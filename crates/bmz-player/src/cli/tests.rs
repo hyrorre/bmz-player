@@ -347,7 +347,10 @@ fn help_text_lists_supported_options() {
     assert!(help.contains("--help-dev"));
     assert!(help.contains("--window-mode"));
     assert!(help.contains("monitors list"));
-    assert!(help.contains("export video <PATH> -o <OUTPUT.mp4>"));
+    assert!(help.contains("export video <PATH> [-o <OUTPUT.mp4>]"));
+    for flag in ["--codec", "--encoder", "--bitrate", "--metadata"] {
+        assert!(help.contains(flag), "export help is missing {flag}");
+    }
     assert!(help.contains("replay import <PATH> [--overwrite] [--controller]"));
     assert!(help.contains("table add"));
     assert!(help.contains("table list"));

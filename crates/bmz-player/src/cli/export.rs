@@ -1,6 +1,64 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_VIDEO_OUTPUT: &str = "{table} {title} {subtitle}.mp4";
+
+pub(crate) fn resolve_video_output(
+    path: &Path,
+    table: &str,
+    title: &str,
+    subtitle: &str,
+) -> Result<PathBuf> {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(path.to_path_buf());
+    };
+    if !name.contains(['{', '}']) {
+        return Ok(path.to_path_buf());
+    }
+    ensure!(
+        path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")),
+        "output must have .mp4 extension"
+    );
+    let stem = name.get(..name.len().saturating_sub(4)).context("invalid output name")?;
+    let mut rest = stem;
+    let mut expanded = String::new();
+    while let Some((literal, token)) = rest.split_once('{') {
+        ensure!(!literal.contains('}'), "unexpected closing brace in output template");
+        expanded.push_str(literal);
+        let (token, next) = token.split_once('}').context("unclosed output placeholder")?;
+        let value = match token {
+            "table" => table,
+            "title" => title,
+            "subtitle" => subtitle,
+            _ => bail!("unknown output placeholder: {{{token}}}"),
+        };
+        expanded.push_str(
+            &crate::paths::sanitize_filename_component(value).replace('{', "｛").replace('}', "｝"),
+        );
+        rest = next;
+    }
+    ensure!(!rest.contains('}'), "unexpected closing brace in output template");
+    expanded.push_str(rest);
+    let expanded = crate::paths::sanitize_filename_component(
+        &expanded.split_whitespace().collect::<Vec<_>>().join(" "),
+    );
+    let end = expanded.floor_char_boundary(180);
+    let stem = expanded[..end].trim_end_matches([' ', '.']);
+    let stem = if stem.is_empty() { "Untitled" } else { stem };
+    let device = stem.split('.').next().unwrap_or(stem).to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            device.strip_prefix(prefix).is_some_and(|number| {
+                matches!(
+                    number,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        });
+    let prefix = if reserved { "_" } else { "" };
+    Ok(path.with_file_name(format!("{prefix}{stem}.mp4")))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct FrameRate {
@@ -48,8 +106,35 @@ pub struct VideoExportOptions {
     pub fps: FrameRate,
     pub replay_slot: Option<u8>,
     pub overwrite: bool,
+    pub metadata: bool,
+    pub battle: bool,
+    pub codec: VideoCodec,
+    pub encoder: VideoEncoder,
+    pub bitrate_kbps: Option<u32>,
     pub ffmpeg: PathBuf,
     pub seed: Option<u64>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoCodec {
+    #[default]
+    H264,
+    Hevc,
+    Av1,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VideoEncoder {
+    Auto,
+    #[default]
+    Software,
+    Nvenc,
+    Qsv,
+    Amf,
+    VideoToolbox,
+    Vaapi,
 }
 
 pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
@@ -58,12 +143,17 @@ pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
         play_overrides: Default::default(),
         print_effective_options: false,
         chart: PathBuf::new(),
-        output: PathBuf::new(),
+        output: DEFAULT_VIDEO_OUTPUT.into(),
         width: 1920,
         height: 1080,
         fps: FrameRate { numerator: 60, denominator: 1 },
         replay_slot: None,
         overwrite: false,
+        metadata: false,
+        battle: false,
+        codec: VideoCodec::default(),
+        encoder: VideoEncoder::default(),
+        bitrate_kbps: None,
         ffmpeg: "ffmpeg".into(),
         seed: None,
     };
@@ -71,6 +161,14 @@ pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
     while let Some(arg) = args.next() {
         if arg == "--overwrite" {
             options.overwrite = true;
+            continue;
+        }
+        if arg == "--metadata" {
+            options.metadata = true;
+            continue;
+        }
+        if matches!(arg.as_str(), super::VIEWER_BATTLE_ARG | super::VIEWER_BATTLE_SHORT_ARG) {
+            options.battle = true;
             continue;
         }
         if !arg.starts_with('-') {
@@ -97,6 +195,31 @@ pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
                 options.replay_slot = Some(slot);
             }
             "--ffmpeg" => options.ffmpeg = value.into(),
+            "--codec" => {
+                options.codec = match value.to_ascii_lowercase().as_str() {
+                    "h264" => VideoCodec::H264,
+                    "h265" | "hevc" => VideoCodec::Hevc,
+                    "av1" => VideoCodec::Av1,
+                    _ => bail!("--codec must be h264, h265 or av1"),
+                }
+            }
+            "--encoder" => {
+                options.encoder = match value.to_ascii_lowercase().as_str() {
+                    "auto" => VideoEncoder::Auto,
+                    "software" => VideoEncoder::Software,
+                    "nvenc" => VideoEncoder::Nvenc,
+                    "qsv" => VideoEncoder::Qsv,
+                    "amf" => VideoEncoder::Amf,
+                    "videotoolbox" => VideoEncoder::VideoToolbox,
+                    "vaapi" => VideoEncoder::Vaapi,
+                    _ => bail!("unknown video encoder: {value}"),
+                }
+            }
+            "--bitrate" => {
+                let kbps = value.parse::<u32>().context("--bitrate requires an integer in kbps")?;
+                ensure!((1..=1_000_000).contains(&kbps), "--bitrate must be 1..=1000000 kbps");
+                options.bitrate_kbps = Some(kbps);
+            }
             "--seed" => options.seed = Some(value.parse()?),
             _ => bail!("unknown export option: {flag}"),
         }
@@ -119,12 +242,35 @@ pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
         options.replay_slot.is_none() || options.seed.is_none(),
         "replay seed cannot be overridden"
     );
+    ensure!(
+        !options.battle || options.replay_slot.is_none(),
+        "--battle is only available for autoplay export"
+    );
     Ok(options)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_output_expands_a_single_safe_filename_and_metadata_is_opt_in() {
+        let options = parse(&["video".into(), "chart.bms".into()]).unwrap();
+        assert!(!options.metadata);
+        assert!(!options.battle);
+        let output =
+            resolve_video_output(&options.output, "sl1", "Title/Part", "[ANOTHER]").unwrap();
+        assert_eq!(output, Path::new("sl1 Title／Part [ANOTHER].mp4"));
+        assert_eq!(
+            resolve_video_output(&options.output, "", "CON", "").unwrap(),
+            Path::new("_CON.mp4")
+        );
+        assert_eq!(
+            resolve_video_output(&options.output, "", "{subtitle}", "end").unwrap(),
+            Path::new("｛subtitle｝ end.mp4")
+        );
+        assert!(resolve_video_output(Path::new("{unknown}.mp4"), "", "", "").is_err());
+    }
     #[test]
     fn rational_clock_has_no_accumulated_drift() {
         let fps = FrameRate::parse("60000/1001").unwrap();
@@ -140,6 +286,10 @@ mod tests {
             "video c.bms -o a.mp4 --fps 60/0",
             "video c.bms -o a.mp4 --resolution 1919x1080",
             "video c.bms -o a.mp4 --replay-slot 5",
+            "video c.bms --battle --replay-slot 1",
+            "video c.bms --codec vp9",
+            "video c.bms --encoder unknown",
+            "video c.bms --bitrate 0",
             "video c.bms -o a.mp4 --tail-seconds 3",
         ] {
             assert!(

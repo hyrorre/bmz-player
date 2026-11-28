@@ -163,9 +163,6 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     && event.state == ElementState::Pressed
                     && !event.repeat
                 {
-                    if self.viewer_standalone {
-                        return;
-                    }
                     if let Some(egui) = self.ui.egui.as_mut() {
                         egui.toggle();
                     }

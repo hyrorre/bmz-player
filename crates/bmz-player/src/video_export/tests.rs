@@ -178,6 +178,11 @@ impl Fixture {
             fps: crate::cli::FrameRate::parse("60").unwrap(),
             replay_slot: None,
             overwrite: false,
+            metadata: true,
+            battle: false,
+            codec: crate::cli::VideoCodec::default(),
+            encoder: crate::cli::VideoEncoder::default(),
+            bitrate_kbps: None,
             ffmpeg: std::env::var_os("BMZ_TEST_FFMPEG")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "ffmpeg".into()),
@@ -326,6 +331,23 @@ impl Fixture {
         self.options.replay_slot = Some(1);
         self.options.seed = None;
     }
+}
+
+#[test]
+fn battle_export_keeps_the_sp_skin_slot_and_displays_autoplay_on_both_sides() {
+    let mut fixture = Fixture::new();
+    fixture.options.battle = true;
+    let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let session = &prepared.play.session;
+    assert_eq!(prepared.mode, crate::select_options::SessionMode::AutoplayBattle);
+    assert!(matches!(
+        (session.play_config_key_mode, session.chart.metadata.key_mode),
+        (bmz_core::lane::KeyMode::K5, bmz_core::lane::KeyMode::K10)
+            | (bmz_core::lane::KeyMode::K7, bmz_core::lane::KeyMode::K14)
+    ));
+    assert!(session.autoplay.is_some());
+    assert!(session.opponent.score.is_some());
+    assert!(session.display_only_lane_mask.iter().any(|&display_only| display_only));
 }
 impl Drop for Fixture {
     fn drop(&mut self) {

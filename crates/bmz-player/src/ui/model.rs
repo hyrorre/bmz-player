@@ -323,7 +323,8 @@ pub struct EguiRunContext<'a, 'practice> {
     pub result_started_at: std::time::Instant,
     pub course_stage_result: bool,
     pub course_preview: Option<&'a SelectCourseRow>,
-    pub(crate) chart_tool_target: Option<&'a crate::storage::library_db::ChartListItem>,
+    pub(crate) chart_tool_target: Option<&'a crate::screens::select_model::SelectChartRow>,
+    pub(crate) video_export: &'a mut super::chart_tools::VideoExportPanel,
     pub course_editor: &'a CourseEditorData,
     pub select_course_builder: Option<SelectCourseBuilderData<'a>>,
     pub practice: Option<&'a mut PracticePanelContext<'practice>>,
@@ -493,7 +494,6 @@ pub struct EguiLayer {
     pub(super) key_config: EguiKeyConfigUiState,
     /// ローカルのコース/段位作成・編集ページの状態。
     pub(super) course_editor: CourseEditorUiState,
-    pub(super) chart_tools: super::chart_tools::ChartTools,
     /// Lua skin の canonicalize をスキン設定 UI の毎フレームで繰り返さないためのキャッシュ。
     pub(super) skin_ui_path_cache: SkinUiPathCache,
     /// ライセンス表示パネルに出す結合済み notice text。

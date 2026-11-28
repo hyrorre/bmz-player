@@ -142,13 +142,19 @@ Commands:
 
   monitors list                                  List monitor IDs for --monitor
 
-  export video <PATH> -o <OUTPUT.mp4> [OPTIONS]  Render Play (skin entry to exit) to a video
+  export video <PATH> [-o <OUTPUT.mp4>] [OPTIONS] Render Play (skin entry to exit) to a video
+    -o, --output PATH          Default: {table} {title} {subtitle}.mp4 (filename placeholders)
     --resolution WIDTHxHEIGHT  Default: 1920x1080 (even dimensions)
     --fps N[/D]                Default: 60; rational FPS supported
+    --codec h264|h265|av1      Default: h264
+    --encoder MODE             software (default), auto, nvenc, qsv, amf, videotoolbox, vaapi
+    --bitrate KBPS             Target video bitrate in kbps; optional
     --replay-slot 1..4         Default: autoplay
+    -B, --battle               Use the 5K/7K battle skin and autoplay on both sides
     --seed N                   Reproducible autoplay arrangement and BMS branches
-    --ffmpeg PATH              FFmpeg with libx264 and AAC (default: ffmpeg)
-    --overwrite                Replace completed output and metadata
+    --ffmpeg PATH              FFmpeg with the selected video encoder and AAC (default: ffmpeg)
+    --overwrite                Replace the video and, with --metadata, the sidecar
+    --metadata                 Write .export.json alongside the video (off by default)
 
 Examples:
   bmz-player /path/to/chart.bms

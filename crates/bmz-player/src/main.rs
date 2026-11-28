@@ -40,12 +40,7 @@ async fn main() -> ExitCode {
     for warning in &invocation.warnings {
         bmz_player::stdio::stderr_line(format_args!("Warning: {warning}"));
     }
-    let mut command = invocation.command;
-    if let Command::Run(options) = &mut command {
-        options.viewer_standalone = options.viewer_play
-            && std::env::var_os(bmz_player::cli::STANDALONE_VIEWER_ENV).as_deref()
-                == Some(std::ffi::OsStr::new("1"));
-    }
+    let command = invocation.command;
     // Song archive entries that no chart load read into memory are read on demand.
     bmz_player::archive_resources::install_fallback();
     if let Command::AudioProbe(options) = &command {
@@ -106,7 +101,7 @@ async fn main() -> ExitCode {
                 }
             };
         }
-        if options.uses_viewer_ipc() {
+        if options.viewer_play {
             let path = options.boot_play_path.as_deref().expect("viewer path validated by CLI");
             let path =
                 match bmz_player::chart_asset::canonical_chart_path(std::path::Path::new(path)) {

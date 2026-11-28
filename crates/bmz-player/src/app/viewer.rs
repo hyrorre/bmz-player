@@ -116,9 +116,8 @@ impl WinitApp {
     }
 
     pub(super) fn route_viewer_keyboard(&mut self, event: &winit::event::KeyEvent) -> bool {
-        if !self.viewer_mode
-            || self.viewer_waiting
-            || self.play.active_play.is_none()
+        if self.viewer_waiting
+            || !self.can_seek_active_play()
             || event.state != ElementState::Pressed
         {
             return false;
@@ -135,6 +134,9 @@ impl WinitApp {
             return true;
         }
 
+        if !self.viewer_mode {
+            return false;
+        }
         if event.repeat {
             return matches!(
                 event.physical_key,
@@ -214,7 +216,7 @@ impl WinitApp {
     }
 
     pub(super) fn route_viewer_mouse_wheel(&mut self, delta: MouseScrollDelta) -> bool {
-        if !self.viewer_mode || self.play.active_play.is_none() {
+        if !self.can_seek_active_play() {
             return false;
         }
         if self.play.play_ending.is_some() {
@@ -272,6 +274,15 @@ impl WinitApp {
             .any(|control| control.standard().is_some_and(|key| keys.contains(&key)))
     }
 
+    fn can_seek_active_play(&self) -> bool {
+        self.play.active_play.as_ref().is_some_and(|active| {
+            self.viewer_mode
+                || (active.running.seek_source.is_some()
+                    && active.running.gameplay.is_running()
+                    && self.play.play_ending.is_none())
+        })
+    }
+
     fn seek_active_viewer(&mut self, seek: ViewerSeek) -> Result<()> {
         self.commit_active_play_lane_state_to_profile();
         let (
@@ -297,15 +308,26 @@ impl WinitApp {
             )
         };
         let target = viewer_seek_target(&chart, current_time, seek);
-        let mut options = self.active_play_retry_options(ResultRetryMode::SameArrange);
-        options.freq_semitones = 0;
-        options.playback_rate_percent = playback_rate_percent;
-        let mut session_options =
-            play_session_options_from_start(&self.play_session_app_config(), options);
+        let (chart, mut session_options) = if self.viewer_mode {
+            let mut options = self.active_play_retry_options(ResultRetryMode::SameArrange);
+            options.freq_semitones = 0;
+            options.playback_rate_percent = playback_rate_percent;
+            let mut session_options =
+                play_session_options_from_start(&self.play_session_app_config(), options);
+            session_options.assist_runtime = assist_runtime;
+            session_options.ln_policy_setting = self.boot.profile_config.play.ln_mode_policy;
+            session_options.rule_mode = self.boot.profile_config.play.rule_mode;
+            (chart, session_options)
+        } else {
+            let (original_chart, options) = self
+                .play
+                .active_play
+                .as_ref()
+                .and_then(|play| play.running.seek_source.as_ref())
+                .context("playback seek options are unavailable")?;
+            (Arc::clone(original_chart), options.as_ref().clone())
+        };
         session_options.sample_rate = sample_rate;
-        session_options.assist_runtime = assist_runtime;
-        session_options.ln_policy_setting = self.boot.profile_config.play.ln_mode_policy;
-        session_options.rule_mode = self.boot.profile_config.play.rule_mode;
         let mut session = build_viewer_seek_session(
             chart,
             play_config_key_mode,
@@ -313,7 +335,9 @@ impl WinitApp {
             session_options,
             input.clone(),
         );
+        session.audio_clock.set_playback_rate_percent(playback_rate_percent);
         session.audio_mix.chart_normalization_gain = normalization_gain;
+        session.missed_note_fall = self.play_skin_has_missed_note_target();
 
         let effects = self.gameplay_sound_output();
         let (carryover_count, feedback) = {

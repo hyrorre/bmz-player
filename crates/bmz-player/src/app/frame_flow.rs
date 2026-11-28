@@ -203,6 +203,10 @@ impl WinitApp {
     /// egui の 1 フレームを構築し、renderer へ描画データを渡す。
     /// `render_current_scene` の前に呼ぶこと。
     pub(super) fn run_egui_frame(&mut self) {
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        if let Some(message) = self.ui.video_export.completion(text) {
+            self.show_left_overlay_toast(message);
+        }
         let profile_change_available = self.profile_change_allowed();
         if let Some(egui) = self.ui.egui.as_mut() {
             egui.set_profile_change_available(profile_change_available);
@@ -246,8 +250,10 @@ impl WinitApp {
         let play_result = self.result.finished_play.as_ref().filter(|_| is_result);
         let course_preview = self.egui_course_preview(scene_kind);
         let chart_tool_target = match self.select.select_items.get(self.select.selected_index) {
-            Some(SelectItem::Chart(row)) if scene_kind == AppSceneKind::Select => {
-                row.chart.as_ref()
+            Some(SelectItem::Chart(row))
+                if scene_kind == AppSceneKind::Select && row.chart.is_some() =>
+            {
+                Some(row)
             }
             _ => None,
         };
@@ -304,6 +310,7 @@ impl WinitApp {
                 course_stage_result,
                 course_preview: course_preview.as_ref(),
                 chart_tool_target,
+                video_export: &mut self.ui.video_export,
                 course_editor,
                 select_course_builder: self.select.course_builder.as_mut().map(|builder| {
                     SelectCourseBuilderData {
@@ -340,7 +347,7 @@ impl WinitApp {
         scene_kind: AppSceneKind,
         scene: &'static str,
     ) -> bool {
-        if crate::cli::latency_validation_enabled() {
+        if crate::cli::latency_validation_enabled() || self.ui.video_export.is_running() {
             return false;
         }
         let practice_overlay = self

@@ -4,9 +4,13 @@
 
 ## 選曲画面から出力する
 
-所持譜面を選び、`Ctrl+F7` または「F1 → ツール → 動画出力」を開きます。
-MP4の保存先を入力するか「参照…」で選び、解像度、FPS、リプレイスロットなどを設定して「動画出力を開始」を押します。
-出力中も選曲画面を使えます。進行状況、完了した出力先、エラーは動画出力ページで確認できます。
+所持譜面を選び、「F1 → ツール → 動画出力」を開きます。
+プロファイルや出力設定を選び、「動画出力を開始」を押します。出力先の初期値はデータフォルダ内の
+`videos/{table} {title} {subtitle}.mp4` です。ファイル名を編集するか、「参照…」で保存先を選べます。
+相対パスはデータフォルダ内の `videos` を基準にします。
+
+「キーコンフィグ → 共通・選曲」の `EXPORT VIDEO` にキーを割り当てると、同じ設定で選択中の譜面を直接出力できます。
+既定は未割り当てです。出力中は進捗バーと画面左上に進捗が表示され、選曲を続けられます。
 コマンドラインからの出力と同じく、下記のFFmpegが必要です。
 
 ## コマンドライン
@@ -16,6 +20,8 @@ bmz-player export video "D:\BMS\song\chart.bms" -o "out.mp4"
 bmz-player --profile default export video "chart.bms" -o "replay.mp4" --replay-slot 1
 bmz-player export video "chart.bms" -o "out.mp4" --resolution 2560x1440 --fps 120
 bmz-player export video "chart.bms" -o "out.mp4" --fps 60000/1001 --seed 42
+bmz-player export video "chart.bms" -o "{table} {title} {subtitle}.mp4" --battle --metadata
+bmz-player export video "chart.bms" -o "out.mp4" --codec h265 --encoder auto --bitrate 8000
 ```
 
 ## 必要環境
@@ -25,7 +31,7 @@ bmz-player export video "chart.bms" -o "out.mp4" --fps 60000/1001 --seed 42
 内部譜面のハッシュを使うため、同じ譜面を通常フォルダでプレイした記録も利用できます。
 
 - ウィンドウや音声出力デバイスは不要です。wgpu対応GPUは必要です。
-- 外部FFmpegの`libx264`と`aac`エンコーダーを使用します。PATHに置くか、`--ffmpeg "C:\tools\ffmpeg.exe"`で指定してください。開始前にエンコーダーの有無を検査します。
+- 選択した映像エンコーダーと `aac` を使える外部FFmpegが必要です。PATHに置くか、`--ffmpeg "C:\tools\ffmpeg.exe"` で指定してください。開始前に設定した解像度とFPSで試験エンコードします。
 - 出力先の親フォルダは事前に用意してください。生成中は同じフォルダの一時ディレクトリへ圧縮映像とステレオf32 PCM（約23MB/分）を保存します。正常終了・通常のエラーでは一時ファイルを削除します。プロセス強制終了時は`.bmz-export-*`が残る場合があります。
 
 ## オプション
@@ -34,14 +40,27 @@ bmz-player export video "chart.bms" -o "out.mp4" --fps 60000/1001 --seed 42
 
 | オプション | 既定値・意味 |
 |---|---|
-| `-o` / `--output` | 必須です。出力先`.mp4` |
+| `-o` / `--output` | 出力先の `.mp4` です。CLIでは現在のフォルダの `{table} {title} {subtitle}.mp4` が既定 |
 | `--profile ID` | 現在のprofileです。読み込みだけで、active_profileは変更しません |
 | `--resolution WIDTHxHEIGHT` | `1920x1080`です。各辺2〜8192の偶数、GPUの上限以内 |
 | `--fps N[/D]` | `60`です。1〜240fps、有理数指定可 |
+| `--codec h264\|h265\|av1` | 映像コーデックです。既定は `h264`。`hevc` は `h265` と同義 |
+| `--encoder MODE` | 既定は `software`。`auto`、`nvenc`、`qsv`、`amf`、`videotoolbox`、`vaapi` を選択可能 |
+| `--bitrate KBPS` | 映像の目標ビットレートを1〜1,000,000 kbpsで指定します。省略時は選択エンコーダーの既定の画質またはビットレート設定 |
 | `--replay-slot 1..4` | 未指定ならオートプレイです。現在のScoreKeyの保存スロットを使用 |
+| `-B` / `--battle` | 5K・7K譜面をBATTLEスキンでオートプレイ出力します。リプレイスロットとの併用は不可 |
 | `--seed N` | オートプレイのBMS分岐・配置の固定です。未指定なら生成して記録 |
 | `--ffmpeg PATH` | `ffmpeg` |
-| `--overwrite` | 既存の動画・メタデータを上書きします。未指定ではエラー |
+| `--overwrite` | 既存の動画を上書きします。`--metadata` 指定時はメタデータも上書きします。 |
+| `--metadata` | 動画と一緒に `.export.json` を保存します。既定はオフ |
+
+ファイル名の `{table}` は難易度表の記号とレベル（例 `sl1`）、`{title}` は曲名、`{subtitle}` はサブタイトルに置換します。
+選曲画面から出力すると、選択行の難易度表を使います。CLIでは有効な難易度表の順番に従って参照します。
+対応する値が空欄なら省略し、ファイル名に使えない記号は置換します。
+
+`auto` は動作するハードウェアエンコーダーを優先し、利用できなければ同じコーデックのソフトウェアエンコーダーを使います。
+種類を明示した場合は、GPU・ドライバー・FFmpegがそのコーデックに対応していなければエラーを出します。
+速くなるのは映像圧縮です。Play画面の描画やGPUからのフレームの読み戻しは引き続き行います。
 
 スキン、配置、ハイスピード、ゲージ、音量などはprofileから取得します。リプレイ時は保存された配置・分岐・入力・FREQを優先し、`--seed`は併用できません。記録時のFREQを譜面時計・音声の速度とピッチ・描画時刻・判定窓に適用します。FREQ記録のない旧リプレイは100%で出力します。再現に必要なBMS分岐記録が不足するリプレイはエラーにします。物理入力向けオフセットと自動入力補正は無効にし、ノーツの表示オフセットは保持します。
 
@@ -61,7 +80,8 @@ bmz-player export video "chart.bms" -o "out.mp4" --fps 60000/1001 --seed 42
 
 ## 成果物と保存
 
-`out.mp4`はH.264（CRF 18、medium、yuv420p）＋AAC（48kHz、ステレオ、320kbps）です。`out.export.json`に譜面hash、seed・分岐、リプレイ、表示・音声設定、スキンパス、バージョン、フレーム数、音声サンプル数を保存します。IR認証設定は含めません。
+`out.mp4` は選択した映像コーデックと AAC（48kHz、ステレオ、320kbps）を含みます。既定の映像はH.264（CRF 18、medium、yuv420p）です。
+`--metadata` を指定すると、`out.export.json` に実際の映像エンコーダー、譜面hash、seed・分岐、リプレイ、表示・音声設定、スキンパス、バージョン、フレーム数、音声サンプル数を保存します。IR認証設定は含めません。
 
 library DBはメモリ内に作り、必要な既存score DBは読み取り専用で開きます。スコア・リプレイ・IRの保存処理やネットワーク取得は実行しません。IR / ライバルのオンライン目標は取得しません。
 

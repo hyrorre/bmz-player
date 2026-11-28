@@ -1,51 +1,20 @@
-use super::SettingsPage;
 use crate::{
     cli::{self, Command},
     i18n::Localizer,
     paths::AppPaths,
-    storage::library_db::{ChartListItem, LibraryDatabase},
+    screens::select_model::SelectChartRow,
+    storage::library_db::LibraryDatabase,
 };
 use anyhow::{Context, Result, ensure};
 use fluent_bundle::FluentArgs;
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command as Process, ExitStatus, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
-use winit::keyboard::{KeyCode, PhysicalKey};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ChartTool {
-    Viewer,
-    Export,
-}
-
-impl ChartTool {
-    pub(crate) fn from_shortcut(key: PhysicalKey) -> Option<Self> {
-        match key {
-            PhysicalKey::Code(KeyCode::F6) => Some(Self::Viewer),
-            PhysicalKey::Code(KeyCode::F7) => Some(Self::Export),
-            _ => None,
-        }
-    }
-
-    pub(super) fn settings_page(self) -> SettingsPage {
-        match self {
-            Self::Viewer => SettingsPage::ChartViewer,
-            Self::Export => SettingsPage::VideoExport,
-        }
-    }
-
-    fn fields(self) -> &'static [Field] {
-        match self {
-            Self::Viewer => VIEWER_FIELDS,
-            Self::Export => EXPORT_FIELDS,
-        }
-    }
-}
 
 const ARRANGE: &[&str] = &[
     "off",
@@ -64,18 +33,16 @@ const ARRANGE: &[&str] = &[
 const ON_OFF: &[&str] = &["on", "off"];
 type Field = (&'static str, &'static str, &'static [&'static str]);
 
-// The flags stay in CLI spelling. The descriptions and default hints are localized.
-const VIEWER_FIELDS: &[Field] = &[
-    ("--start-measure", "chart-tools-measure", &[]),
-    ("--renderer", "chart-tools-renderer", &["auto", "vulkan", "metal", "dx12", "gl"]),
-    ("--window-mode", "chart-tools-window-mode", &["windowed", "borderless", "exclusive"]),
-    ("--window-size", "chart-tools-window-size", &[]),
-    ("--monitor", "chart-tools-monitor", &[]),
-    ("--lua-skin-runtime", "chart-tools-lua-mode", &["auto", "compat"]),
-];
 const EXPORT_FIELDS: &[Field] = &[
     ("--resolution", "chart-tools-resolution", &[]),
     ("--fps", "chart-tools-fps", &[]),
+    ("--codec", "chart-tools-codec", &["h264", "h265", "av1"]),
+    (
+        "--encoder",
+        "chart-tools-encoder",
+        &["software", "auto", "nvenc", "qsv", "amf", "videotoolbox", "vaapi"],
+    ),
+    ("--bitrate", "chart-tools-bitrate", &[]),
     ("--replay-slot", "chart-tools-replay", &["1", "2", "3", "4"]),
     ("--ffmpeg", "chart-tools-ffmpeg", &[]),
 ];
@@ -108,156 +75,215 @@ const PLAY_FIELDS: &[Field] = &[
 ];
 
 #[derive(Default)]
-pub(super) struct ChartTools {
-    viewer: ChartToolForm,
-    export: ChartToolForm,
+pub(crate) struct VideoExportPanel {
+    values: HashMap<&'static str, String>,
+    profile: Option<String>,
+    overwrite: bool,
+    metadata: bool,
+    battle: bool,
+    output: String,
+    job_title: String,
+    notify_on_completion: bool,
+    status: Arc<Mutex<ExportStatus>>,
 }
 
 #[derive(Default)]
-struct ChartToolForm {
-    values: HashMap<&'static str, String>,
-    battle: bool,
-    skip_result: bool,
-    overwrite: bool,
-    output: String,
-    job_title: String,
-    status: Arc<Mutex<ToolStatus>>,
-}
-
-#[derive(Clone, Default)]
-enum ToolStatus {
+enum ExportStatus {
     #[default]
     Idle,
-    Running(String),
-    ViewerClosed,
+    Running {
+        percent: u8,
+        detail: String,
+    },
     Exported(String),
     Inspected(String),
     Error(String),
 }
 
-impl ChartTools {
+impl VideoExportPanel {
+    pub(crate) fn is_running(&self) -> bool {
+        matches!(*self.status.lock().unwrap(), ExportStatus::Running { .. })
+    }
+
+    pub(crate) fn overlay_text(&self, text: Localizer) -> Option<String> {
+        let status = self.status.lock().unwrap();
+        let ExportStatus::Running { percent, .. } = *status else { return None };
+        Some(format!("{} {percent}%  {}", tr!(text, "chart-tools-export"), self.job_title))
+    }
+
+    pub(crate) fn completion(&mut self, text: Localizer) -> Option<String> {
+        if !self.notify_on_completion {
+            return None;
+        }
+        let result = match &*self.status.lock().unwrap() {
+            ExportStatus::Exported(path) => {
+                Some(tr!(text, "chart-tools-exported", "path" => path.as_str()))
+            }
+            ExportStatus::Error(error) => {
+                Some(format!("{}: {error}", tr!(text, "chart-tools-export")))
+            }
+            _ => None,
+        };
+        if result.is_some() {
+            self.notify_on_completion = false;
+        }
+        result
+    }
+
+    pub(super) fn progress_overlay(&self, ctx: &egui::Context, text: Localizer) {
+        if !self.is_running() {
+            return;
+        }
+        egui::Area::new(egui::Id::new("video_export_progress"))
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -24.0))
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| self.show_status(ui, text));
+            });
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
-        tool: ChartTool,
-        chart: Option<&ChartListItem>,
-        app_paths: &AppPaths,
+        chart: Option<&SelectChartRow>,
+        paths: &AppPaths,
         profile_id: &str,
         text: Localizer,
     ) {
-        let form = match tool {
-            ChartTool::Viewer => &mut self.viewer,
-            ChartTool::Export => &mut self.export,
-        };
-        let status = form.status.lock().unwrap().clone();
-        let busy = matches!(status, ToolStatus::Running(_));
-        if let Some(chart) = chart {
-            ui.label(tr!(text, "chart-tools-chart", "title" => chart.title.as_str()));
+        if let Some(row) = chart {
+            ui.label(tr!(text, "chart-tools-chart", "title" => row.display_title()));
         } else {
             ui.label(tr!(text, "chart-tools-select-chart"));
         }
-        let (description, run_label) = match tool {
-            ChartTool::Viewer => ("chart-tools-viewer-help", "chart-tools-open-viewer"),
-            ChartTool::Export => ("chart-tools-export-help", "chart-tools-start-export"),
-        };
-        ui.label(text.text(description));
-
-        ui.add_enabled_ui(!busy, |ui| {
-            form.show_fields(ui, tool, chart, profile_id, text);
+        ui.label(tr!(text, "chart-tools-export-help"));
+        ui.add_enabled_ui(!self.is_running(), |ui| {
+            self.show_fields(ui, paths, chart, profile_id, text);
             ui.separator();
             ui.add_enabled_ui(chart.is_some(), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    let run = ui.button(text.text(run_label)).clicked();
+                    let run = ui.button(tr!(text, "chart-tools-start-export")).clicked();
                     let inspect = ui.button(tr!(text, "chart-tools-inspect")).clicked();
                     if (run || inspect)
-                        && let Some(chart) = chart
+                        && let Some(row) = chart
                     {
-                        form.start(tool, chart, app_paths, profile_id, inspect);
+                        self.start(row, paths, profile_id, inspect);
                     }
                 });
                 ui.small(tr!(text, "chart-tools-inspect-help"));
             });
         });
+        self.show_status(ui, text);
+    }
 
-        match status {
-            ToolStatus::Idle => {}
-            ToolStatus::Running(progress) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spinner();
-                    ui.label(tr!(text, "chart-tools-running"));
-                    ui.label(&form.job_title);
-                    if !progress.is_empty() {
-                        ui.label(progress);
-                    }
-                });
+    fn show_status(&self, ui: &mut egui::Ui, text: Localizer) {
+        match &*self.status.lock().unwrap() {
+            ExportStatus::Idle => {}
+            ExportStatus::Running { percent, detail } => {
+                ui.label(format!("{} · {}", tr!(text, "chart-tools-export"), self.job_title));
+                ui.add(
+                    egui::ProgressBar::new(f32::from(*percent) / 100.0)
+                        .desired_width(255.0)
+                        .show_percentage(),
+                );
+                if detail.is_empty() {
+                    ui.small(tr!(text, "chart-tools-running"));
+                } else {
+                    ui.small(detail);
+                }
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
-            ToolStatus::ViewerClosed => {
-                ui.label(tr!(text, "chart-tools-viewer-closed"));
+            ExportStatus::Exported(path) => {
+                ui.label(tr!(text, "chart-tools-exported", "path" => path.as_str()));
             }
-            ToolStatus::Exported(path) => {
-                ui.label(tr!(text, "chart-tools-exported", "path" => path));
-            }
-            ToolStatus::Inspected(json) => {
+            ExportStatus::Inspected(json) => {
                 ui.add(
                     egui::Label::new(egui::RichText::new(json).monospace()).wrap().selectable(true),
                 );
             }
-            ToolStatus::Error(error) => {
+            ExportStatus::Error(error) => {
                 ui.colored_label(egui::Color32::LIGHT_RED, error);
             }
         }
     }
-}
 
-impl ChartToolForm {
     fn show_fields(
         &mut self,
         ui: &mut egui::Ui,
-        tool: ChartTool,
-        chart: Option<&ChartListItem>,
+        paths: &AppPaths,
+        chart: Option<&SelectChartRow>,
         profile_id: &str,
         text: Localizer,
     ) {
-        if tool == ChartTool::Viewer {
-            ui.checkbox(&mut self.battle, "--battle");
-            ui.small(tr!(text, "chart-tools-battle"));
-            ui.checkbox(&mut self.skip_result, "--skip-result");
-            ui.small(tr!(text, "chart-tools-skip-result"));
-        } else {
-            ui.label("--output");
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.output).hint_text("output.mp4"));
-                if ui.button(tr!(text, "chart-tools-browse")).clicked() {
-                    let mut dialog = rfd::FileDialog::new().add_filter("MP4", &["mp4"]);
-                    if let Some(name) =
-                        Path::new(self.output.trim()).file_name().and_then(|n| n.to_str())
-                    {
-                        dialog = dialog.set_file_name(name);
-                    } else if let Some(chart) = chart {
-                        dialog = dialog.set_file_name(suggested_file_name(&chart.title));
+        ui.label("--output");
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.output).hint_text(cli::DEFAULT_VIDEO_OUTPUT),
+            );
+            if ui.button(tr!(text, "chart-tools-browse")).clicked() {
+                let raw = output_path(paths, &self.output);
+                let suggested = chart
+                    .and_then(|row| {
+                        cli::resolve_video_output(
+                            &raw,
+                            &row.table_text.table_level,
+                            row.display_title(),
+                            row.chart.as_ref()?.subtitle.as_str(),
+                        )
+                        .ok()
+                    })
+                    .unwrap_or(raw);
+                let mut dialog = rfd::FileDialog::new().add_filter("MP4", &["mp4"]);
+                if let Some(parent) = suggested.parent().filter(|parent| parent.is_dir()) {
+                    dialog = dialog.set_directory(parent);
+                }
+                if let Some(name) = suggested.file_name().and_then(|n| n.to_str()) {
+                    dialog = dialog.set_file_name(name);
+                }
+                if let Some(mut path) = dialog.save_file() {
+                    if path.extension().is_none() {
+                        path.set_extension("mp4");
                     }
-                    if let Some(mut path) = dialog.save_file() {
-                        if path.extension().is_none() {
-                            path.set_extension("mp4");
+                    self.output = path.to_string_lossy().into_owned();
+                }
+            }
+        });
+        ui.small(tr!(text, "chart-tools-output"));
+        if let Some(row) = chart
+            && let Some(chart) = row.chart.as_ref()
+            && let Ok(path) = cli::resolve_video_output(
+                &output_path(paths, &self.output),
+                &row.table_text.table_level,
+                &chart.title,
+                &chart.subtitle,
+            )
+        {
+            ui.small(path.display().to_string());
+        }
+        ui.checkbox(&mut self.overwrite, "--overwrite");
+        ui.small(tr!(text, "chart-tools-overwrite"));
+        ui.checkbox(&mut self.metadata, "--metadata");
+        ui.small(tr!(text, "chart-tools-metadata"));
+        ui.checkbox(&mut self.battle, "--battle");
+        ui.small(tr!(text, "chart-tools-battle"));
+
+        let current = tr!(text, "chart-tools-profile", "id" => profile_id);
+        egui::ComboBox::new("video_export_profile", "--profile")
+            .selected_text(self.profile.as_deref().unwrap_or(&current))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.profile, None, current);
+                match crate::profile_cmd::profile_summaries(paths) {
+                    Ok(profiles) => {
+                        for profile in profiles {
+                            let label = format!("{} ({})", profile.display_name, profile.id);
+                            ui.selectable_value(&mut self.profile, Some(profile.id), label);
                         }
-                        self.output = path.to_string_lossy().into_owned();
+                    }
+                    Err(error) => {
+                        ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
                     }
                 }
             });
-            ui.small(tr!(text, "chart-tools-output"));
-            ui.checkbox(&mut self.overwrite, "--overwrite");
-            ui.small(tr!(text, "chart-tools-overwrite"));
-        }
-
-        ui.label("--profile");
-        ui.add(
-            egui::TextEdit::singleline(self.values.entry("--profile").or_default())
-                .id_salt("--profile")
-                .hint_text(profile_id),
-        );
-        ui.small(tr!(text, "chart-tools-profile", "id" => profile_id));
-        for field in tool.fields() {
+        for field in EXPORT_FIELDS {
             self.show_field(ui, *field, text);
         }
         ui.collapsing(tr!(text, "chart-tools-play-options"), |ui| {
@@ -293,35 +319,23 @@ impl ChartToolForm {
         ui.small(text.text(description));
     }
 
-    fn args(&self, tool: ChartTool, profile_id: &str, inspect: bool) -> Vec<String> {
-        let mut args = match tool {
-            ChartTool::Viewer => vec![cli::VIEWER_PLAY_ARG.into()],
-            ChartTool::Export => vec!["export".into(), "video".into()],
-        };
-        let profile = self.values.get("--profile").map(|s| s.trim()).filter(|s| !s.is_empty());
-        args.push(format!("--profile={}", profile.unwrap_or(profile_id)));
-        for &(flag, _, _) in tool.fields().iter().chain(PLAY_FIELDS) {
+    fn args(&self, profile_id: &str, output: &Path, inspect: bool) -> Vec<String> {
+        let mut args = vec!["export".into(), "video".into()];
+        args.push(format!("--profile={}", self.profile.as_deref().unwrap_or(profile_id)));
+        for &(flag, _, _) in EXPORT_FIELDS.iter().chain(PLAY_FIELDS) {
             if let Some(value) = self.values.get(flag).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 args.push(format!("{flag}={value}"));
             }
         }
-        match tool {
-            ChartTool::Viewer => {
-                if self.battle {
-                    args.push(cli::VIEWER_BATTLE_ARG.into());
-                }
-                if self.skip_result {
-                    args.push(cli::SKIP_RESULT_ARG.into());
-                }
-            }
-            ChartTool::Export => {
-                let output = self.output.trim();
-                let output = if inspect && output.is_empty() { "output.mp4" } else { output };
-                args.push(format!("--output={output}"));
-                if self.overwrite {
-                    args.push("--overwrite".into());
-                }
-            }
+        args.push(format!("--output={}", output.display()));
+        if self.overwrite {
+            args.push("--overwrite".into());
+        }
+        if self.metadata {
+            args.push("--metadata".into());
+        }
+        if self.battle {
+            args.push(cli::VIEWER_BATTLE_ARG.into());
         }
         if inspect {
             args.push("--print-effective-options".into());
@@ -329,60 +343,78 @@ impl ChartToolForm {
         args
     }
 
-    fn start(
+    pub(crate) fn start(
         &mut self,
-        tool: ChartTool,
-        chart: &ChartListItem,
-        app_paths: &AppPaths,
+        row: &SelectChartRow,
+        paths: &AppPaths,
         profile_id: &str,
         inspect: bool,
     ) {
-        let args = self.args(tool, profile_id, inspect);
-        let paths = app_paths.clone();
+        let Some(chart) = &row.chart else { return };
+        if self.is_running() {
+            return;
+        }
+        self.notify_on_completion = !inspect;
+        self.job_title.clone_from(&chart.title);
+        let raw = output_path(paths, &self.output);
+        let use_default_directory = !Path::new(self.output.trim()).is_absolute();
+        let table = row.table_text.table_level.clone();
+        let args = self.args(profile_id, &raw, inspect);
+        let paths = paths.clone();
         let status = Arc::clone(&self.status);
         let chart_id = chart.chart_id;
-        self.job_title.clone_from(&chart.title);
-        *status.lock().unwrap() = ToolStatus::Running(String::new());
-        let result = std::thread::Builder::new().name("chart-tool".into()).spawn(move || {
-            let result = run_tool(tool, chart_id, args, &paths, inspect, &status)
-                .unwrap_or_else(|error| ToolStatus::Error(format!("{error:#}")));
-            *status.lock().unwrap() = result;
+        *status.lock().unwrap() = ExportStatus::Running { percent: 0, detail: String::new() };
+        let result = std::thread::Builder::new().name("video-export".into()).spawn(move || {
+            let result = (|| {
+                let db = LibraryDatabase::open_read_only(&paths.library_db)?;
+                let source = db.verified_chart_source(chart_id)?;
+                let path = crate::chart_asset::canonical_chart_path(&source.path)?;
+                let output = cli::resolve_video_output(
+                    &raw,
+                    &table,
+                    &source.chart.title,
+                    &source.chart.subtitle,
+                )?;
+                let mut args = args;
+                // Validate the literal destination and the same option combinations as the CLI.
+                let output_arg = args
+                    .iter_mut()
+                    .find(|arg| arg.starts_with("--output="))
+                    .expect("output argument");
+                *output_arg = format!(
+                    "--output={}",
+                    output.to_str().context("output path is not valid Unicode")?
+                );
+                args.push(path.to_str().context("chart path is not valid Unicode")?.to_owned());
+                let command = cli::parse_command(&args)?;
+                let Command::Export(options) = command else { unreachable!("export args") };
+                if use_default_directory && !inspect {
+                    std::fs::create_dir_all(paths.data_dir.join("videos"))?;
+                }
+                run_export(args, &paths, inspect, &options.output, &status)
+            })();
+            *status.lock().unwrap() =
+                result.unwrap_or_else(|error| ExportStatus::Error(format!("{error:#}")));
         });
         if let Err(error) = result {
-            *self.status.lock().unwrap() = ToolStatus::Error(error.to_string());
+            *self.status.lock().unwrap() = ExportStatus::Error(error.to_string());
         }
     }
 }
 
-fn suggested_file_name(title: &str) -> String {
-    let name: String = title
-        .chars()
-        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
-        .take(80)
-        .collect();
-    let name = name.trim_matches([' ', '.']);
-    format!("{}.mp4", if name.is_empty() { "bmz-export" } else { name })
+fn output_path(paths: &AppPaths, output: &str) -> PathBuf {
+    let output = output.trim();
+    let output = if output.is_empty() { cli::DEFAULT_VIDEO_OUTPUT } else { output };
+    paths.data_dir.join("videos").join(output)
 }
 
-fn run_tool(
-    tool: ChartTool,
-    chart_id: i64,
-    mut args: Vec<String>,
+fn run_export(
+    args: Vec<String>,
     paths: &AppPaths,
     inspect: bool,
-    status: &Mutex<ToolStatus>,
-) -> Result<ToolStatus> {
-    let db = LibraryDatabase::open_read_only(&paths.library_db)?;
-    let chart = db.verified_chart_source(chart_id)?;
-    drop(db);
-    let path = crate::chart_asset::canonical_chart_path(&chart.path)?;
-    args.push(path.to_str().context("chart path is not valid Unicode")?.to_owned());
-    let invocation = cli::parse_cli_command(&args)?;
-    let output_path = match &invocation.command {
-        Command::Export(options) => Some(options.output.display().to_string()),
-        _ => None,
-    };
-
+    output_path: &Path,
+    status: &Mutex<ExportStatus>,
+) -> Result<ExportStatus> {
     let mut child = Process::new(std::env::current_exe()?);
     child.args(args).stdin(Stdio::null());
     child
@@ -390,20 +422,16 @@ fn run_tool(
         .env("BMZ_DATA_DIR", &paths.data_dir)
         .env("BMZ_CACHE_DIR", &paths.cache_dir)
         .env("BMZ_LOGS_DIR", &paths.logs_dir);
-    if tool == ChartTool::Viewer {
-        child.env(cli::STANDALONE_VIEWER_ENV, "1");
-    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        child.creation_flags(CREATE_NO_WINDOW);
+        child.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
 
     if inspect {
         let output = child.output().context("could not launch BMZ Player")?;
         check_exit(output.status, &String::from_utf8_lossy(&output.stderr))?;
-        return Ok(ToolStatus::Inspected(String::from_utf8_lossy(&output.stdout).into_owned()));
+        return Ok(ExportStatus::Inspected(String::from_utf8_lossy(&output.stdout).into_owned()));
     }
 
     let mut child = child
@@ -412,6 +440,7 @@ fn run_tool(
         .spawn()
         .context("could not launch BMZ Player")?;
     let mut diagnostic = String::new();
+    let mut encoder_name = None;
     let mut stderr = BufReader::new(child.stderr.take().expect("stderr is piped"));
     let mut line = Vec::new();
     let read_result = loop {
@@ -423,8 +452,23 @@ fn run_tool(
                 let line = line.trim();
                 if line.starts_with("Error:") {
                     diagnostic = line.to_owned();
-                } else if line.contains(" frames | ") {
-                    *status.lock().unwrap() = ToolStatus::Running(line.to_owned());
+                } else if let Some(name) = line.strip_prefix("Video encoder: ") {
+                    encoder_name = Some(name.to_owned());
+                    if let ExportStatus::Running { detail, .. } = &mut *status.lock().unwrap() {
+                        detail.clear();
+                        detail.push_str(name);
+                    }
+                } else if let Some((detail, percent)) = export_progress(line)
+                    && let ExportStatus::Running { percent: last, detail: message } =
+                        &mut *status.lock().unwrap()
+                {
+                    *last = (*last).max(percent);
+                    *message = encoder_name
+                        .as_ref()
+                        .map_or_else(|| detail.to_owned(), |name| format!("{name} | {detail}"));
+                } else if !diagnostic.is_empty() && diagnostic.len() < 3_500 {
+                    diagnostic.push('\n');
+                    diagnostic.push_str(line);
                 }
             }
             Err(error) => break Err(error),
@@ -433,11 +477,16 @@ fn run_tool(
     drop(stderr);
     check_exit(child.wait()?, &diagnostic)?;
     read_result.context("could not read BMZ Player output")?;
+    Ok(ExportStatus::Exported(output_path.display().to_string()))
+}
 
-    Ok(match output_path {
-        Some(path) => ToolStatus::Exported(path),
-        None => ToolStatus::ViewerClosed,
-    })
+fn export_progress(line: &str) -> Option<(&str, u8)> {
+    if !line.contains(" frames | ") {
+        return None;
+    }
+    let (detail, percent) = line.rsplit_once(" | ")?;
+    let percent = percent.strip_suffix('%')?.parse::<u8>().ok()?.min(99);
+    Some((detail, percent))
 }
 
 fn check_exit(status: ExitStatus, diagnostic: &str) -> Result<()> {
@@ -450,33 +499,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn viewer_arguments_keep_profile_overrides_and_the_chart_path() {
-        let mut form = ChartToolForm { battle: true, skip_result: true, ..Default::default() };
-        form.values.insert("--renderer", "dx12".into());
-        form.values.insert("--start-measure", "12".into());
-        form.values.insert("--green-number", "400".into());
-        let path = "D:/songs/日本語 pack.zip!/song/example.bms";
-        let mut args = form.args(ChartTool::Viewer, "current", false);
-        args.push(path.into());
-        let invocation = cli::parse_cli_command(args).unwrap();
-        let Command::Run(options) = invocation.command else { panic!("expected Viewer") };
-        assert!(options.viewer_play && options.battle_on_start && options.skip_result);
-        assert!(options.uses_viewer_ipc());
-        assert!(!cli::AppOptions { viewer_standalone: true, ..options.clone() }.uses_viewer_ipc());
-        assert_eq!(options.boot_play_path.as_deref(), Some(path));
-        assert_eq!(options.start_measure, Some(12));
-        assert_eq!(options.play_overrides.values["green-number"], serde_json::json!(400));
-        assert_eq!(invocation.profile_id.as_deref(), Some("current"));
-    }
-
-    #[test]
     fn export_form_preserves_values_and_uses_cli_validation() {
-        let mut form = ChartToolForm { output: "out file.mp4".into(), ..Default::default() };
-        form.values.insert("--profile", "other".into());
+        let mut form = VideoExportPanel {
+            profile: Some("other".into()),
+            metadata: true,
+            ..Default::default()
+        };
         form.values.insert("--fps", "60000/1001".into());
         form.values.insert("--replay-slot", "4".into());
-        let parse = |form: &ChartToolForm| {
-            let mut args = form.args(ChartTool::Export, "current", false);
+        let parse = |form: &VideoExportPanel| {
+            let mut args = form.args("current", Path::new("out file.mp4"), false);
             args.push("sample chart.bms".into());
             cli::parse_cli_command(args)
         };
@@ -486,8 +518,18 @@ mod tests {
         assert_eq!(options.output, Path::new("out file.mp4"));
         assert_eq!(options.replay_slot, Some(4));
         assert_eq!(options.fps, cli::FrameRate { numerator: 60_000, denominator: 1_001 });
+        assert!(options.metadata);
         assert!(!options.overwrite);
         form.values.insert("--seed", "42".into());
         assert!(parse(&form).is_err());
+    }
+
+    #[test]
+    fn percent_is_taken_from_export_progress_lines() {
+        assert_eq!(
+            export_progress("23 frames | 1s | ETA 2s | 33%"),
+            Some(("23 frames | 1s | ETA 2s", 33))
+        );
+        assert_eq!(export_progress("log message | 40%"), None);
     }
 }

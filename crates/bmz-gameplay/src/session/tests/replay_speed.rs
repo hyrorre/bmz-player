@@ -134,6 +134,33 @@ fn replay_session(mode: LongNoteMode, opponent: bool) -> GameSession {
     session
 }
 
+#[test]
+fn replay_seek_matches_uninterrupted_judgements_gauge_and_held_notes() {
+    for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn] {
+        for target in [TimeUs(200_000), TimeUs(800_000), TimeUs(2_121_000)] {
+            let mut uninterrupted = replay_session(mode, false);
+            let mut seek = replay_session(mode, false);
+            let before = TimeUs(target.0 - 1);
+            let mut audio = TestAudio::default();
+            for t in [TimeUs(0), before] {
+                uninterrupted.audio_clock.pause_at(t);
+                advance_session_frame(&mut uninterrupted, &mut audio);
+            }
+            prepare_viewer_seek(&mut seek, target);
+            assert_eq!(format!("{:?}", seek.score), format!("{:?}", uninterrupted.score));
+            assert_eq!(seek.gauge.current().value, uninterrupted.gauge.current().value);
+            assert_eq!(seek.lane_keyon_started_at, uninterrupted.lane_keyon_started_at);
+            assert!(seek.pending_keysounds.is_empty());
+            for session in [&mut uninterrupted, &mut seek] {
+                session.audio_clock.pause_at(TimeUs(3_060_000));
+                advance_session_frame(session, &mut audio);
+            }
+            assert_eq!(format!("{:?}", seek.score), format!("{:?}", uninterrupted.score));
+            assert_eq!(seek.gauge.current().value, uninterrupted.gauge.current().value);
+        }
+    }
+}
+
 fn playback_trace(
     mode: LongNoteMode,
     rates: &[u16],

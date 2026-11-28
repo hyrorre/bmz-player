@@ -1,4 +1,5 @@
 use super::*;
+use crate::paths::sanitize_filename_component as sanitize_component;
 
 // Stay below common 255-byte filename limits, including the extension and suffix.
 const MAX_FILENAME_BYTES: usize = 240;
@@ -155,26 +156,6 @@ fn screenshot_title(title: &str, subtitle: &str) -> String {
         .collect::<Vec<_>>()
         .join("_");
     if title.is_empty() { "Untitled".to_string() } else { title }
-}
-
-fn sanitize_component(value: &str) -> String {
-    let value: String = value
-        .chars()
-        .map(|ch| match ch {
-            '\\' => '￥',
-            '/' => '／',
-            ':' => '：',
-            '*' => '＊',
-            '?' => '？',
-            '"' => '”',
-            '<' => '＜',
-            '>' => '＞',
-            '|' => '｜',
-            ch if ch.is_control() => ' ',
-            ch => ch,
-        })
-        .collect();
-    value.trim().trim_matches('.').trim().to_string()
 }
 
 fn screenshot_filename(stamp: &str, name: &ScreenshotName, index: u64) -> String {

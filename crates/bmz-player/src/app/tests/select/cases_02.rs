@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn video_export_shortcut_is_opt_in_and_ignores_repeat() {
+    let mut input = crate::config::play_input::default_profile_input();
+    let key = PhysicalKey::Code(KeyCode::F7);
+    let keys = SceneInputResolver::from_profile(&input);
+    assert_ne!(
+        select_action(key, ElementState::Pressed, false, &keys),
+        Some(SelectAction::ExportVideo)
+    );
+    input.ui.bindings.push(crate::config::profile_config::BindingConfigEntry {
+        device: "keyboard".into(),
+        control: "F7".into(),
+        action: Some(InputActionConfig::SelectExportVideo),
+        lane: None,
+        keyboard_slot: None,
+        scratch: None,
+    });
+    let keys = SceneInputResolver::from_profile(&input);
+    assert_eq!(
+        select_action(key, ElementState::Pressed, false, &keys),
+        Some(SelectAction::ExportVideo)
+    );
+    assert_eq!(select_action(key, ElementState::Pressed, true, &keys), None);
+}
+
+#[test]
 fn select_control_action_does_not_hardcode_button2_as_back() {
     let mut input = crate::config::play_input::default_profile_input();
     let play7 = input.play.get_mut(KeyMode::K7.play_map_key()).expect("7K bindings");

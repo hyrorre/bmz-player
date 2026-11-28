@@ -1369,6 +1369,7 @@ pub fn build_practice_prepared_from_preloaded(
         Some(crate::skin_extension::long_note_mode_index(session.chart.metadata.long_note_mode));
     PreparedPlaySession {
         session,
+        seek_options: None,
         skin_attempt,
         source_ln_profile: preloaded.source_ln_profile,
         chart_length_ms: preloaded.chart_length_ms,
@@ -1448,6 +1449,13 @@ pub fn build_prepared_play_session_from_preloaded(
     let mut applied_arrange = preloaded.applied_arrange;
     applied_arrange.freq_semitones = options.freq_semitones;
     options.opponent_chart = preloaded.opponent_chart;
+    let seek_options = (profile.play.playback_seek_controls
+        && !options.session_mode.is_practice()
+        && (options.autoplay
+            || profile.play.auto_play
+            || options.session_mode.primary_autoplay()
+            || options.replay_player.is_some()))
+    .then(|| Box::new(options.clone()));
     let session =
         build_game_session_with_input_backend(preloaded.chart, profile, options, input_backend);
     let mut session = session;
@@ -1466,6 +1474,7 @@ pub fn build_prepared_play_session_from_preloaded(
         Some(crate::skin_extension::long_note_mode_index(session.chart.metadata.long_note_mode));
     PreparedPlaySession {
         session,
+        seek_options,
         skin_attempt,
         source_ln_profile: preloaded.source_ln_profile,
         chart_length_ms: preloaded.chart_length_ms,

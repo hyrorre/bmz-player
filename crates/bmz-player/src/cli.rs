@@ -7,8 +7,6 @@ pub const AUTOPLAY_ON_START_ARG: &str = "--autoplay-on-start";
 pub const AUTOPLAY_SHORT_ARG: &str = "-a";
 pub const VIEWER_PLAY_ARG: &str = "--viewer-play";
 pub const VIEWER_PLAY_SHORT_ARG: &str = "-P";
-/// Set by the Select menu when spawning a private Viewer window.
-pub const STANDALONE_VIEWER_ENV: &str = "BMZ_STANDALONE_VIEWER";
 pub const VIEWER_BATTLE_ARG: &str = "--battle";
 pub const VIEWER_BATTLE_SHORT_ARG: &str = "-B";
 pub const VIEWER_PROFILE_ARG: &str = "--profile";
@@ -67,7 +65,8 @@ pub(crate) fn configure_latency_stall_test(enabled: bool) {
 
 mod export;
 mod help;
-pub use export::{FrameRate, VideoExportOptions};
+pub(crate) use export::resolve_video_output;
+pub use export::{DEFAULT_VIDEO_OUTPUT, FrameRate, VideoCodec, VideoEncoder, VideoExportOptions};
 pub mod audio_probe;
 mod ir;
 mod model;

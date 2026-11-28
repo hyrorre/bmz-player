@@ -29,35 +29,54 @@ fn random_id() -> Result<uuid::Uuid> {
     Ok(uuid::Uuid::from_bytes(bytes))
 }
 
-pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&str>) -> Result<()> {
-    ensure!(
-        options.overwrite
-            || (!options.output.exists() && !options.output.with_extension("export.json").exists()),
-        "output already exists; use --overwrite"
-    );
-    let ffmpeg_version = encoder::preflight(&options)?;
+pub fn run(
+    mut options: VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+) -> Result<()> {
     crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
     let mut prepared = prepare::prepare(&options, paths, profile_id)?;
+    let chart = &prepared.play.session.chart.metadata;
+    options.output = crate::cli::resolve_video_output(
+        &options.output,
+        &prepared.table_level,
+        &chart.title,
+        &chart.subtitle,
+    )?;
+    ensure!(
+        options.overwrite
+            || (!options.output.exists()
+                && (!options.metadata || !options.output.with_extension("export.json").exists())),
+        "output already exists; use --overwrite"
+    );
+    let (ffmpeg_version, encoding) = encoder::preflight(&options)?;
+    crate::stdio::stderr_line(format_args!("Video encoder: {}", encoding.name));
     let mut renderer = Renderer::default();
     renderer.attach_offscreen(SurfaceSize { width: options.width, height: options.height })?;
     let manifest =
         crate::skin_loader::load_default_skin_into_renderer_from_paths(&mut renderer, paths)?;
+    let skin_key_mode = if prepared.mode.is_battle() {
+        prepared.play.session.play_config_key_mode
+    } else {
+        prepared.play.session.chart.metadata.key_mode
+    };
     let selection = crate::skin_loader::play_skin_selection_for_session(
         &prepared.profile.skin,
-        prepared.play.session.chart.metadata.key_mode,
-        if prepared.replay.is_some() {
-            crate::select_options::SessionMode::Normal
-        } else {
-            crate::select_options::SessionMode::Autoplay
-        },
+        skin_key_mode,
+        prepared.mode,
     );
     let skin_path = if selection.path.is_empty() {
         crate::skin_loader::default_play_skin_document_path_from_paths(paths, selection.key_mode)
     } else {
         paths.resolve_path_ref(selection.path)?
     };
-    let mut runtime_state =
-        crate::app::offline_skin_load_state(&prepared.play, &prepared.profile, prepared.best);
+    let mut runtime_state = crate::app::offline_skin_load_state(
+        &prepared.play,
+        &prepared.profile,
+        prepared.best,
+        skin_key_mode,
+        prepared.mode,
+    );
     runtime_state.screen_size = renderer.render_target_size();
     let context = paths.skin_path_context(&prepared.profile.skin, &skin_path)?;
     let library_roots = context.policy().root_paths();
@@ -119,8 +138,9 @@ pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&st
     let fc_ms = renderer
         .play_skin_timer_animation_duration_ms(48)
         .max(renderer.play_skin_timer_animation_duration_ms(49));
-    let mut metadata = serde_json::json!({
+    let mut metadata = options.metadata.then(|| serde_json::json!({
         "format_version": 1, "bmz_version": env!("CARGO_PKG_VERSION"), "ffmpeg": ffmpeg_version,
+        "video_encoder": encoding.name,
         "options": options, "profile_id": prepared.profile.id, "skin": skin_path,
         "play_settings": prepared.profile.play, "judge_settings": prepared.profile.judge,
         "lane_settings": prepared.profile.lane, "audio_settings": prepared.profile.audio_mix,
@@ -136,7 +156,7 @@ pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&st
         },
         "interval": "play_skin_entry_through_exit", "sample_rate": 48000,
         "physical_input_offset_us": 0,
-    });
+    }));
     let timing = simulation::SceneTiming {
         completion_us: i64::from(renderer.play_skin_clear_completion_ms()) * 1000,
         ..timing
@@ -150,7 +170,7 @@ pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&st
         skin_audio,
         paths,
     )?;
-    let mut encoder = encoder::Encoder::new(&options)?;
+    let mut encoder = encoder::Encoder::new(&options, encoding)?;
     let started = Instant::now();
     let mut last_progress = Instant::now();
     let mut frame = 0;
@@ -180,22 +200,24 @@ pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&st
         if last_progress.elapsed().as_secs() >= 1 {
             let seconds = scene_us as f64 / 1_000_000.0;
             let speed = seconds / started.elapsed().as_secs_f64().max(0.001);
-            let remaining = (simulation.estimated_exit_us() as f64 / 1_000_000.0 - seconds)
-                .max(0.0)
-                / speed.max(0.001);
+            let estimated = simulation.estimated_exit_us().max(1) as f64;
+            let remaining = (estimated / 1_000_000.0 - seconds).max(0.0) / speed.max(0.001);
+            let progress = (100.0 * scene_us as f64 / estimated).clamp(0.0, 99.0) as u8;
             crate::stdio::stderr_line(format_args!(
-                "{frame} frames | {seconds:.2}s | {speed:.2}x | ETA {remaining:.0}s"
+                "{frame} frames | {seconds:.2}s | {speed:.2}x | ETA {remaining:.0}s | {progress}%"
             ));
             last_progress = Instant::now();
         }
     }
-    metadata["frames"] = frame.into();
-    metadata["audio_samples"] = simulation.cursor.into();
-    metadata["scene_exit_us"] = simulation.exit_us.into();
-    metadata["ex_score"] = simulation.prepared.play.session.score.ex_score().into();
-    metadata["judge_counts"] =
-        serde_json::json!(format!("{:?}", simulation.prepared.play.session.score));
-    encoder.finish(&options, &metadata)?;
+    if let Some(metadata) = metadata.as_mut() {
+        metadata["frames"] = frame.into();
+        metadata["audio_samples"] = simulation.cursor.into();
+        metadata["scene_exit_us"] = simulation.exit_us.into();
+        metadata["ex_score"] = simulation.prepared.play.session.score.ex_score().into();
+        metadata["judge_counts"] =
+            serde_json::json!(format!("{:?}", simulation.prepared.play.session.score));
+    }
+    encoder.finish(&options, metadata.as_ref())?;
     crate::stdio::stderr_line(format_args!(
         "Exported {} ({frame} frames)",
         options.output.display()

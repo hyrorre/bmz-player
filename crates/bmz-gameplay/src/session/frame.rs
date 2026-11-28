@@ -296,12 +296,12 @@ fn score_primary_at(
 }
 
 /// Viewer の途中再生開始前に、過去の入力・判定 cursor を無音で進める。
-/// 開始時刻より前に判定時刻を迎えたscore対象ノートはPGREATとして事前集計し、
-/// 境界時刻のノートはその位置からのAutoplay対象として残す。
+/// 通常のAutoplayは境界より前のノートをPGREATで事前集計する。
+/// リプレイと動的分岐の譜面は、境界直前まで実際の採点と分岐を再現する。
 pub fn prepare_viewer_seek(session: &mut GameSession, start_time: TimeUs) {
     // Inputs held for a judgement time at the previous position never score after the seek.
     session.conditional.pending_inputs.clear();
-    if session.chart.metadata.conditional.is_some() {
+    if session.chart.metadata.conditional.is_some() || session.replay_player.is_some() {
         let previous_state = session.state;
         session.state = PlayState::Playing;
         let before = TimeUs(start_time.0.saturating_sub(1));
@@ -343,9 +343,6 @@ pub fn prepare_viewer_seek(session: &mut GameSession, start_time: TimeUs) {
                 session.lane_auto_release_at[lane.index()] = None;
             }
         }
-    }
-    if let Some(replay) = &mut session.replay_player {
-        replay.skip_before(start_time);
     }
     // The seek already restored prefix judgements. Start hold integration here.
     let before = TimeUs(start_time.0.saturating_sub(1));

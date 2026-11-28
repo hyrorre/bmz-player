@@ -384,6 +384,8 @@ impl WinitApp {
             && pressed
             && !repeat
             && let Some(action) = configurable_select_shortcut_action(&control)
+            && (action != SelectAction::ExportVideo
+                || (!self.select.search.is_active() && self.select.course_builder.is_none()))
         {
             self.apply_select_action(action, input.source());
             return;
@@ -396,25 +398,6 @@ impl WinitApp {
             && !in_settings_stack(&self.select.folder_stack)
             && self.handle_search_key(event)
         {
-            return;
-        }
-
-        if pressed
-            && !repeat
-            && self.select.select_option_panel == 0
-            && self.select.course_builder.is_none()
-            && !self.select.ir_battle.active
-            && matches!(self.view_state(), AppViewState::Select)
-            && !in_settings_stack(&self.select.folder_stack)
-            && let Some(tool) = crate::ui::chart_tools::ChartTool::from_shortcut(event.physical_key)
-            && self.pressed_scene_controls().any(|control| {
-                matches!(control.standard(), Some(StandardKey::LControl | StandardKey::RControl))
-            })
-            && let Some(egui) = self.ui.egui.as_mut()
-        {
-            egui.open_chart_tool(tool);
-            self.select.select_exit_hold_started_at = None;
-            self.update_select_option_panel();
             return;
         }
 

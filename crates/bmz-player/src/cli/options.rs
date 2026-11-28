@@ -14,8 +14,6 @@ pub struct AppOptions {
     pub autoplay_on_start: bool,
     /// uBMplay 互換の外部ビューワー起動 (`-P`)。
     pub viewer_play: bool,
-    /// A Viewer opened from Select uses its own window and leaves editor IPC alone.
-    pub viewer_standalone: bool,
     /// 5K/7Kをbattle skinで起動する (`-B`)。
     pub battle_on_start: bool,
     /// 起動済みの外部ビューワーを停止する (`-S`)。
@@ -297,10 +295,6 @@ impl AppOptions {
     /// profileはプロセス単位で読み込むため、明示指定時は既存Viewerへ転送しない。
     pub fn requires_fresh_viewer_process(&self, profile_override: bool) -> bool {
         self.skip_result || profile_override
-    }
-
-    pub fn uses_viewer_ipc(&self) -> bool {
-        self.viewer_play && !self.viewer_standalone
     }
 }
 

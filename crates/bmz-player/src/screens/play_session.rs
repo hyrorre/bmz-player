@@ -336,6 +336,7 @@ impl AppliedArrange {
 
 pub struct PreparedPlaySession {
     pub session: GameSession,
+    pub(crate) seek_options: Option<Box<PlaySessionOptions>>,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
     pub source_ln_profile: ChartLnProfile,
     pub chart_length_ms: u64,

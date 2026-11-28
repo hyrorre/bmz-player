@@ -20,6 +20,8 @@ pub struct Prepared {
     pub ghost: Option<Vec<u8>>,
     pub replay: Option<crate::storage::replay::ReplayFile>,
     pub seed: u64,
+    pub table_level: String,
+    pub mode: crate::select_options::SessionMode,
 }
 
 pub fn prepare(
@@ -49,9 +51,48 @@ pub fn prepare(
         0,
         Some(&paths.library_db),
     )?;
+    let mut table_level = String::new();
+    if options.output.file_name().is_some_and(|name| name.to_string_lossy().contains("{table}")) {
+        let sources: Vec<_> = app
+            .tables
+            .sources
+            .iter()
+            .filter(|source| source.enabled)
+            .map(|source| source.url.clone())
+            .collect();
+        if !sources.is_empty()
+            && paths.library_db.is_file()
+            && let Some(chart) = library.list_charts_by_ids(&[imported.chart_id])?.pop()
+        {
+            let result = LibraryDatabase::open_read_only(&paths.library_db).and_then(|db| {
+                crate::screens::select_model::difficulty_table_text_for_chart_with_active_sources(
+                    &db,
+                    &chart,
+                    &sources,
+                    None,
+                    Some(&sources),
+                )
+            });
+            match result {
+                Ok(table) => table_level = table.table_level,
+                Err(error) => tracing::warn!(%error, "could not read export chart table level"),
+            }
+        }
+    }
     profile.activate_play_mode(imported.chart.metadata.key_mode);
     profile.set_cli_play(options.play_overrides.clone());
     let mut play_options = crate::app::offline_play_options(&profile);
+    if options.battle {
+        ensure!(
+            matches!(
+                imported.chart.metadata.key_mode,
+                bmz_core::lane::KeyMode::K5 | bmz_core::lane::KeyMode::K7
+            ),
+            "--battle for video export requires a 5K or 7K chart"
+        );
+        play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
+        play_options.play_config_key_mode = Some(imported.chart.metadata.key_mode);
+    }
     play_options.read_archive_assets = true;
     play_options.bms_random_seed = Some(seed);
     play_options.arrange_seed = Some((seed & 0xff_ffff) as i64);
@@ -120,6 +161,7 @@ pub fn prepare(
     } else {
         None
     };
+    let mode = play_options.session_mode;
     let mut play =
         load_prepared_play_session_for_chart(&library, imported.chart_id, &profile, play_options)?;
     play.session.offsets.input_offset_us = 0;
@@ -136,5 +178,5 @@ pub fn prepare(
         })
         .transpose()?
         .flatten();
-    Ok(Prepared { play, profile, best, ghost, replay, seed })
+    Ok(Prepared { play, profile, best, ghost, replay, seed, table_level, mode })
 }
