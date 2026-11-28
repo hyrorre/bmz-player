@@ -10,7 +10,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct DetailOptionsState {
     pub cursor: usize,
-    order: Option<[DetailOptionDef; CATALOG.len()]>,
+    order: Option<Box<[DetailOptionDef]>>,
     pub last_presented: Option<(Arc<DetailOptionsSnapshot>, f32, TimeUs)>,
     pub value_latched: bool,
     pub blocked_controls: std::collections::HashSet<InputSource>,
@@ -49,7 +49,7 @@ enum DetailValueEdit {
 
 impl DetailOptionsState {
     fn items(&self) -> &[DetailOptionDef] {
-        self.order.as_ref().map_or(CATALOG, |order| order.as_slice())
+        self.order.as_deref().unwrap_or(CATALOG)
     }
 
     fn selected_item(&self) -> DetailOptionDef {
@@ -58,15 +58,11 @@ impl DetailOptionsState {
 
     fn set_order(&mut self, preferred: &[i64]) {
         let item = self.selected_item().id;
-        let mut ids = preferred
+        let ids = preferred
             .iter()
             .filter_map(|&id| DetailOptionDef::by_id(id))
             .chain(CATALOG.iter().copied().filter(|item| !preferred.contains(&item.id)));
-        self.order = (!preferred.is_empty()).then(|| {
-            std::array::from_fn(|_| {
-                ids.next().expect("validated detail option order includes the entire catalog")
-            })
-        });
+        self.order = (!preferred.is_empty()).then(|| ids.collect());
         self.cursor = self.items().iter().position(|candidate| candidate.id == item).unwrap_or(0);
         self.scroll.reset();
         self.repeat_value = None;
