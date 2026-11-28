@@ -245,6 +245,12 @@ impl WinitApp {
         let course_result = self.result.finished_course.as_ref().filter(|_| is_result);
         let play_result = self.result.finished_play.as_ref().filter(|_| is_result);
         let course_preview = self.egui_course_preview(scene_kind);
+        let chart_tool_target = match self.select.select_items.get(self.select.selected_index) {
+            Some(SelectItem::Chart(row)) if scene_kind == AppSceneKind::Select => {
+                row.chart.as_ref()
+            }
+            _ => None,
+        };
         let course_editor = &self.course_editor_cache.data;
         let practice_media_ready = self.practice_media_ready();
         let practice_input_enabled = self.play.play_ending.is_none();
@@ -297,6 +303,7 @@ impl WinitApp {
                 result_started_at: self.result.result_scene_started_at,
                 course_stage_result,
                 course_preview: course_preview.as_ref(),
+                chart_tool_target,
                 course_editor,
                 select_course_builder: self.select.course_builder.as_mut().map(|builder| {
                     SelectCourseBuilderData {

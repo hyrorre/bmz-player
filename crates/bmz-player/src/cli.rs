@@ -7,6 +7,8 @@ pub const AUTOPLAY_ON_START_ARG: &str = "--autoplay-on-start";
 pub const AUTOPLAY_SHORT_ARG: &str = "-a";
 pub const VIEWER_PLAY_ARG: &str = "--viewer-play";
 pub const VIEWER_PLAY_SHORT_ARG: &str = "-P";
+/// Set by the Select menu when spawning a private Viewer window.
+pub const STANDALONE_VIEWER_ENV: &str = "BMZ_STANDALONE_VIEWER";
 pub const VIEWER_BATTLE_ARG: &str = "--battle";
 pub const VIEWER_BATTLE_SHORT_ARG: &str = "-B";
 pub const VIEWER_PROFILE_ARG: &str = "--profile";

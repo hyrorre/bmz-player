@@ -1,6 +1,6 @@
 use super::*;
 
-const PAGE_COUNT: usize = 19;
+const PAGE_COUNT: usize = 21;
 const MENU_WINDOW_ID: &str = "settings_workspace";
 
 fn menu_collapse_id() -> egui::Id {
@@ -39,6 +39,8 @@ pub(super) enum SettingsPage {
     Downloads,
     CourseEditor,
     RandomTrainer,
+    ChartViewer,
+    VideoExport,
     Debug,
 }
 
@@ -57,7 +59,15 @@ impl SettingsPage {
 
     /// 設定ではなく、サイドバーの「ツール」欄に並べるページ。
     pub(super) fn is_tool(self) -> bool {
-        matches!(self, Self::Downloads | Self::CourseEditor | Self::RandomTrainer | Self::Debug)
+        matches!(
+            self,
+            Self::Downloads
+                | Self::CourseEditor
+                | Self::RandomTrainer
+                | Self::ChartViewer
+                | Self::VideoExport
+                | Self::Debug
+        )
     }
 
     /// 本文が自前のスクロール領域を持ち、ウィンドウ側の ScrollArea で包まないページ。
@@ -84,6 +94,8 @@ impl SettingsPage {
         Self::Downloads,
         Self::CourseEditor,
         Self::RandomTrainer,
+        Self::ChartViewer,
+        Self::VideoExport,
         Self::Debug,
     ];
 
@@ -107,6 +119,8 @@ impl SettingsPage {
             Self::Downloads => "downloads-title",
             Self::CourseEditor => "menu-course-editor",
             Self::RandomTrainer => "menu-random-trainer",
+            Self::ChartViewer => "chart-tools-viewer",
+            Self::VideoExport => "chart-tools-export",
             Self::Debug => "menu-debug",
         })
     }

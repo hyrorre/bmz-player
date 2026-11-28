@@ -536,6 +536,12 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
                 };
                 (bootstrap::bootstrap_with_paths_mode(app_paths, mode, profile_id)?, None)
             };
+            if options.viewer_standalone {
+                // The Select process remains responsible for these integrations.
+                boot.app_config.obs.enabled = false;
+                boot.app_config.discord.enabled = false;
+                boot.app_config.oraja_helper_enabled = false;
+            }
             prepare_boot_chart_options(&mut boot, &mut options)?;
             boot.app_config.set_cli_window(options.window_overrides.clone())?;
             if options.boot_play_path.as_ref().is_some_and(|p| {
@@ -582,7 +588,7 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
         // event loop thread 自体を sleep させず、フレーム待機中も入力イベントを処理する。
         event_loop.set_control_flow(ControlFlow::Wait);
         let event_proxy = event_loop.create_proxy();
-        if options.viewer_play {
+        if options.uses_viewer_ipc() {
             let viewer_event_proxy = event_proxy.clone();
             crate::viewer_ipc::start_listener(move |command| {
                 let _ = viewer_event_proxy.send_event(AppUserEvent::ViewerCommand(command));
@@ -883,6 +889,7 @@ struct WinitApp {
     deferred_boot: Option<DeferredBoot>,
     /// uBMplay互換の外部ビューワーとして起動したプロセスか。
     viewer_mode: bool,
+    viewer_standalone: bool,
     /// ビューワーの単曲再生が終わり、次のIPC命令を待っている状態。
     viewer_waiting: bool,
     /// 現在の外部ビューワー譜面。F5 reload と同じ #RANDOM seed の再利用に使う。

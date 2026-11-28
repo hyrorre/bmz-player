@@ -45,6 +45,7 @@ impl EguiLayer {
             show_fps,
             key_config: EguiKeyConfigUiState::default(),
             course_editor: CourseEditorUiState::default(),
+            chart_tools: Default::default(),
             skin_ui_path_cache: SkinUiPathCache::default(),
             license_notice_text: None,
             update_dialog_active: false,
@@ -115,6 +116,11 @@ impl EguiLayer {
     pub fn open_random_trainer(&mut self) {
         open_menu_window(&self.ctx, &mut self.visible);
         SettingsNavigation::select(&self.ctx, SettingsPage::RandomTrainer);
+    }
+
+    pub(crate) fn open_chart_tool(&mut self, tool: super::chart_tools::ChartTool) {
+        open_menu_window(&self.ctx, &mut self.visible);
+        SettingsNavigation::select(&self.ctx, tool.settings_page());
     }
 
     /// profile側からFPS表示設定が変更されたとき、eguiのcheckbox状態も揃える。
@@ -309,6 +315,7 @@ impl EguiLayer {
             result_started_at,
             course_stage_result,
             course_preview,
+            chart_tool_target,
             course_editor,
             mut select_course_builder,
             mut practice,
@@ -410,6 +417,21 @@ impl EguiLayer {
                 }
                 let profile_name = profile_config.display_name.clone();
                 let build_contents = |ui: &mut egui::Ui, page| match page {
+                    SettingsPage::ChartViewer | SettingsPage::VideoExport => {
+                        let tool = if page == SettingsPage::ChartViewer {
+                            super::chart_tools::ChartTool::Viewer
+                        } else {
+                            super::chart_tools::ChartTool::Export
+                        };
+                        self.chart_tools.show(
+                            ui,
+                            tool,
+                            chart_tool_target,
+                            app_paths,
+                            &profile_config.id,
+                            text,
+                        );
+                    }
                     SettingsPage::Downloads => {
                         ui.add_enabled_ui(settings_editable, |ui| {
                             save_app_config |= downloads::build_archive_setting(

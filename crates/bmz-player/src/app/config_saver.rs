@@ -170,16 +170,25 @@ fn log_queued_save(job: &SaveJob, result: &Result<()>) {
 impl WinitApp {
     /// Waits behind queued saves, for callers that roll back edits on failure.
     pub(super) fn save_profile_config_now(&self) -> Result<()> {
+        if self.viewer_standalone {
+            return Ok(());
+        }
         self.jobs
             .config_saver
             .save_profile(&self.boot.profile_paths.profile_toml, &self.boot.profile_config)
     }
 
     pub(super) fn save_app_config_now(&self) -> Result<()> {
+        if self.viewer_standalone {
+            return Ok(());
+        }
         self.jobs.config_saver.save_app(&self.boot.app_paths.config_toml, &self.boot.app_config)
     }
 
     pub(super) fn queue_profile_config_save(&self, reason: &'static str) {
+        if self.viewer_standalone {
+            return;
+        }
         self.jobs.config_saver.queue_profile(
             &self.boot.profile_paths.profile_toml,
             &self.boot.profile_config,
@@ -188,6 +197,9 @@ impl WinitApp {
     }
 
     pub(super) fn queue_app_config_save(&self, reason: &'static str) {
+        if self.viewer_standalone {
+            return;
+        }
         self.jobs.config_saver.queue_app(
             &self.boot.app_paths.config_toml,
             &self.boot.app_config,

@@ -115,6 +115,7 @@ use settings_panel::*;
 use skin_panel::*;
 pub(crate) use skin_panel::{Lr2SkinTarget, lr2_cycle_skin_item, lr2_skin_items};
 
+pub(crate) mod chart_tools;
 mod download_task_list;
 mod downloads;
 mod fonts;
