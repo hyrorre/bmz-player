@@ -24,7 +24,7 @@ struct Session {
     ComPtr<ID3D12Resource> output;
     ComPtr<ID3D12Fence> copied;
     ComPtr<ID3D12Fence> encoded;
-    HANDLE copy_event = nullptr;
+    HANDLE fence_event = nullptr;
     NV_ENC_REGISTERED_PTR registered_input = nullptr;
     NV_ENC_REGISTERED_PTR registered_output = nullptr;
     NV_ENC_INPUT_RESOURCE_D3D12 input_frame{};
@@ -32,13 +32,19 @@ struct Session {
     uint64_t submitted = 0;
     uint32_t width = 0;
     uint32_t height = 0;
+    bool initialized = false;
+    bool ended = false;
     bool pending = false;
+    bool output_locked = false;
 
     bool start(ID3D12Device *device, ID3D12CommandQueue *render_queue,
                ID3D12Resource *source, unsigned codec, uint32_t fps_num, uint32_t fps_den,
                uint32_t bitrate, char *error, size_t capacity);
     bool submit(ID3D12Resource *source, char *error, size_t capacity);
     bool read(PacketWriter write, void *context, char *error, size_t capacity);
+    bool release_picture(char *error, size_t capacity);
+    bool end(char *error, size_t capacity);
+    bool wait_for_fence(ID3D12Fence *fence, uint64_t value) const;
     ~Session();
 
     bool nv(NVENCSTATUS status, const char *operation, char *error, size_t capacity) const {
@@ -169,6 +175,7 @@ bool Session::start(ID3D12Device *device, ID3D12CommandQueue *render_queue,
     if (!nv(api.nvEncInitializeEncoder(encoder, &init), "initialize DX12 encoder", error, capacity)) {
         return false;
     }
+    initialized = true;
 
     auto input_desc = source_desc;
     input_desc.Flags = D3D12_RESOURCE_FLAG_NONE;
@@ -200,8 +207,8 @@ bool Session::start(ID3D12Device *device, ID3D12CommandQueue *render_queue,
             "create DX12 output fence", error, capacity)) {
         return false;
     }
-    copy_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!copy_event) {
+    fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!fence_event) {
         std::snprintf(error, capacity, "create DX12 cleanup event (%lu)", GetLastError());
         return false;
     }
@@ -293,8 +300,9 @@ bool Session::submit(ID3D12Resource *source, char *error, size_t capacity) {
     picture.frameIdx = static_cast<uint32_t>(sequence - 1);
     picture.inputTimeStamp = sequence - 1;
     picture.inputDuration = 1;
-    pending = nv(api.nvEncEncodePicture(encoder, &picture), "submit DX12 frame", error, capacity);
-    return pending;
+    const auto status = api.nvEncEncodePicture(encoder, &picture);
+    pending = status == NV_ENC_SUCCESS || status == NV_ENC_ERR_NEED_MORE_INPUT;
+    return nv(status, "submit DX12 frame", error, capacity);
 }
 
 bool Session::read(PacketWriter write, void *context, char *error, size_t capacity) {
@@ -304,46 +312,87 @@ bool Session::read(PacketWriter write, void *context, char *error, size_t capaci
     if (!nv(api.nvEncLockBitstream(encoder, &packet), "read compressed NVENC frame", error, capacity)) {
         return false;
     }
+    output_locked = true;
+    pending = false;
     if (write && packet.bitstreamSizeInBytes != 0 && packet.bitstreamBufferPtr) {
         write(context, static_cast<const uint8_t *>(packet.bitstreamBufferPtr), packet.bitstreamSizeInBytes);
     }
-    pending = false;
-    const auto unlock = api.nvEncUnlockBitstream(encoder, &output_frame);
-    const auto unmap_input = api.nvEncUnmapInputResource(encoder, input_frame.pInputBuffer);
-    const auto unmap_output = api.nvEncUnmapInputResource(encoder, output_frame.pOutputBuffer);
-    input_frame.pInputBuffer = nullptr;
-    output_frame.pOutputBuffer = nullptr;
-    return nv(unlock, "unlock NVENC output", error, capacity) &&
-           nv(unmap_input, "unmap NVENC input", error, capacity) &&
-           nv(unmap_output, "unmap NVENC output", error, capacity);
+    return release_picture(error, capacity);
+}
+
+bool Session::release_picture(char *error, size_t capacity) {
+    if (output_locked) {
+        if (!nv(api.nvEncUnlockBitstream(encoder, &output_frame), "unlock NVENC output", error, capacity)) {
+            return false;
+        }
+        output_locked = false;
+    }
+    if (input_frame.pInputBuffer) {
+        if (!nv(api.nvEncUnmapInputResource(encoder, input_frame.pInputBuffer), "unmap NVENC input", error, capacity)) {
+            return false;
+        }
+        input_frame.pInputBuffer = nullptr;
+    }
+    if (output_frame.pOutputBuffer) {
+        if (!nv(api.nvEncUnmapInputResource(encoder, output_frame.pOutputBuffer), "unmap NVENC output", error, capacity)) {
+            return false;
+        }
+        output_frame.pOutputBuffer = nullptr;
+    }
+    return true;
+}
+
+bool Session::end(char *error, size_t capacity) {
+    NV_ENC_PIC_PARAMS eos{};
+    eos.version = NV_ENC_PIC_PARAMS_VER;
+    eos.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
+    ended = nv(api.nvEncEncodePicture(encoder, &eos), "finish DX12 encoder", error, capacity);
+    return ended;
+}
+
+bool Session::wait_for_fence(ID3D12Fence *fence, uint64_t value) const {
+    auto completed = fence->GetCompletedValue();
+    if (completed < value) {
+        bool event_registered = SUCCEEDED(fence->SetEventOnCompletion(value, fence_event));
+        do {
+            if (event_registered) {
+                event_registered = WaitForSingleObject(fence_event, 100) != WAIT_FAILED;
+            } else {
+                Sleep(10);
+            }
+            completed = fence->GetCompletedValue();
+        } while (completed < value);
+    }
+    return completed != UINT64_MAX;
 }
 
 Session::~Session() {
     if (encoder) {
         char ignored[1];
-        if (pending) {
-            read(nullptr, nullptr, ignored, sizeof(ignored));
+        bool device_available = !submitted || wait_for_fence(copied.Get(), submitted);
+        if (device_available && initialized && !ended) {
+            end(ignored, sizeof(ignored));
         }
-        if (submitted && copied->GetCompletedValue() < submitted &&
-            SUCCEEDED(copied->SetEventOnCompletion(submitted, copy_event))) {
-            WaitForSingleObject(copy_event, INFINITE);
+        if (device_available && pending) {
+            // A successful copy only makes the frame available to NVENC.
+            device_available = wait_for_fence(encoded.Get(), submitted);
+            if (device_available) {
+                read(nullptr, nullptr, ignored, sizeof(ignored));
+            }
         }
-        if (input_frame.pInputBuffer) {
-            api.nvEncUnmapInputResource(encoder, input_frame.pInputBuffer);
-        }
-        if (output_frame.pOutputBuffer) {
-            api.nvEncUnmapInputResource(encoder, output_frame.pOutputBuffer);
-        }
-        if (registered_input) {
-            api.nvEncUnregisterResource(encoder, registered_input);
-        }
-        if (registered_output) {
-            api.nvEncUnregisterResource(encoder, registered_output);
+        if (device_available) {
+            release_picture(ignored, sizeof(ignored));
+            if (registered_input && !input_frame.pInputBuffer) {
+                api.nvEncUnregisterResource(encoder, registered_input);
+            }
+            if (registered_output && !output_frame.pOutputBuffer) {
+                api.nvEncUnregisterResource(encoder, registered_output);
+            }
         }
         api.nvEncDestroyEncoder(encoder);
     }
-    if (copy_event) {
-        CloseHandle(copy_event);
+    if (fence_event) {
+        CloseHandle(fence_event);
     }
     if (driver) {
         FreeLibrary(driver);
@@ -378,11 +427,7 @@ int bmz_nvenc_read(void *session, PacketWriter write, void *context, char *error
 }
 
 int bmz_nvenc_end(void *session, char *error, size_t capacity) {
-    auto *s = static_cast<Session *>(session);
-    NV_ENC_PIC_PARAMS eos{};
-    eos.version = NV_ENC_PIC_PARAMS_VER;
-    eos.encodePicFlags = NV_ENC_PIC_FLAG_EOS;
-    return s->nv(s->api.nvEncEncodePicture(s->encoder, &eos), "finish DX12 encoder", error, capacity);
+    return static_cast<Session *>(session)->end(error, capacity);
 }
 
 void bmz_nvenc_close(void *session) {

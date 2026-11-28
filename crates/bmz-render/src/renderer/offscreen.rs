@@ -1,4 +1,4 @@
-use super::{Renderer, ScreenshotCapture};
+use super::{Renderer, ScreenshotCapture, surface::RendererErrorScopes};
 use anyhow::{Context, Result, ensure};
 use std::sync::mpsc;
 
@@ -42,16 +42,21 @@ impl Renderer {
     pub fn offscreen_readback(&self) -> Result<OffscreenReadback> {
         let gpu = self.gpu.as_ref().context("GPU is not attached")?;
         let target = gpu.export_target.as_ref().context("not an offscreen renderer")?;
+        let scopes = RendererErrorScopes::push(&gpu.device);
+        let capture = ScreenshotCapture::new(
+            &gpu.device,
+            gpu.config.width,
+            gpu.config.height,
+            gpu.config.format,
+        );
+        if let Some(error) = scopes.pop() {
+            anyhow::bail!("cannot allocate offscreen readback buffer: {error}");
+        }
         Ok(OffscreenReadback {
             device: gpu.device.clone(),
             queue: gpu.queue.clone(),
             target: target.clone(),
-            capture: ScreenshotCapture::new(
-                &gpu.device,
-                gpu.config.width,
-                gpu.config.height,
-                gpu.config.format,
-            ),
+            capture,
             pending: None,
         })
     }

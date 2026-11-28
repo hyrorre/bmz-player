@@ -33,19 +33,34 @@ fn random_id() -> Result<uuid::Uuid> {
 }
 
 pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&str>) -> Result<()> {
-    let seed = match options.seed {
-        Some(seed) => seed,
-        None => random_id()?.as_u128() as u64,
-    };
     let direct = cfg!(windows)
         && options.codec != VideoCodec::Av1
         && matches!(options.encoder, VideoEncoder::Auto | VideoEncoder::Nvenc)
         && std::env::var_os("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC").as_deref()
             != Some(std::ffi::OsStr::new("1"));
-    match run_attempt(options.clone(), paths, profile_id, seed, direct) {
+    run_with_frame_hook(options, paths, profile_id, direct, |_, _| Ok(()))
+}
+
+fn run_with_frame_hook(
+    mut options: VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+    direct: bool,
+    mut after_capture: impl FnMut(u64, &str) -> Result<()>,
+) -> Result<()> {
+    crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
+    let inputs = prepare::load_inputs(&options, paths, profile_id)?;
+    let chart = &inputs.preloaded.chart.metadata;
+    options.output = crate::cli::resolve_video_output(
+        &options.output,
+        &inputs.table_level,
+        &chart.title,
+        &chart.subtitle,
+    )?;
+    match run_attempt(&options, paths, &inputs, direct, &mut after_capture) {
         Err(error) if error.is::<encoder::DirectFailure>() => {
             report_direct_fallback(&error);
-            run_attempt(options, paths, profile_id, seed, false)
+            run_attempt(&options, paths, &inputs, false, &mut after_capture)
         }
         result => result,
     }
@@ -58,23 +73,12 @@ fn report_direct_fallback(error: &anyhow::Error) {
 }
 
 fn run_attempt(
-    mut options: VideoExportOptions,
+    options: &VideoExportOptions,
     paths: &AppPaths,
-    profile_id: Option<&str>,
-    seed: u64,
+    inputs: &prepare::ExportInputs,
     allow_direct: bool,
+    after_capture: &mut impl FnMut(u64, &str) -> Result<()>,
 ) -> Result<()> {
-    crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
-    let mut seeded_options = options.clone();
-    seeded_options.seed = Some(seed);
-    let mut prepared = prepare::prepare(&seeded_options, paths, profile_id)?;
-    let chart = &prepared.play.session.chart.metadata;
-    options.output = crate::cli::resolve_video_output(
-        &options.output,
-        &prepared.table_level,
-        &chart.title,
-        &chart.subtitle,
-    )?;
     ensure!(
         options.overwrite
             || (!options.output.exists()
@@ -86,13 +90,11 @@ fn run_attempt(
         SurfaceSize { width: options.width, height: options.height },
         allow_direct,
     )?;
+    let mut prepared = inputs.start();
     let (mut encoder, ffmpeg_version, encoding) =
-        encoder::Encoder::new(&options, &renderer, allow_direct)?;
-    crate::stdio::stderr_line(format_args!(
-        "Video encoder: {} ({})",
-        encoding.name,
-        encoder.transport()
-    ));
+        encoder::Encoder::new(options, &renderer, allow_direct)?;
+    let transport = encoder.transport();
+    crate::stdio::stderr_line(format_args!("Video encoder: {} ({})", encoding.name, transport));
     let manifest =
         crate::skin_loader::load_default_skin_into_renderer_from_paths(&mut renderer, paths)?;
     let skin_key_mode = if prepared.mode.is_battle() {
@@ -138,7 +140,7 @@ fn run_attempt(
     )?;
     let mut media = media::Media::load(
         &prepared.play.session.chart,
-        &crate::chart_asset::canonical_chart_path(&options.chart)?,
+        &inputs.chart_path,
         &decoded,
         &mut renderer,
     )?;
@@ -236,6 +238,7 @@ fn run_attempt(
         );
         encoder.capture()?;
         frame += 1;
+        after_capture(frame, transport)?;
         if last_progress.elapsed().as_secs() >= 1 {
             let seconds = scene_us as f64 / 1_000_000.0;
             let speed = seconds / started.elapsed().as_secs_f64().max(0.001);
@@ -256,7 +259,7 @@ fn run_attempt(
         metadata["judge_counts"] =
             serde_json::json!(format!("{:?}", simulation.prepared.play.session.score));
     }
-    encoder.finish(&options, metadata.as_ref())?;
+    encoder.finish(options, metadata.as_ref())?;
     crate::stdio::stderr_line(format_args!(
         "Exported {} ({frame} frames)",
         options.output.display()

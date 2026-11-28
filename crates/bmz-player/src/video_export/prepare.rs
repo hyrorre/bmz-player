@@ -2,16 +2,21 @@ use super::*;
 use crate::{
     config::{
         load::{load_app_config, load_profile_config},
+        play::chart_normalization_output_gain,
         profile_config::ProfileConfig,
     },
     paths::ProfilePaths,
-    screens::play_session::{PreparedPlaySession, load_prepared_play_session_for_chart},
+    screens::play_session::{
+        PlaySessionOptions, PreloadedPlaySession, PreparedPlaySession,
+        build_prepared_play_session_from_preloaded, preload_play_session_for_chart,
+    },
     storage::{
         library_db::LibraryDatabase,
         migration::{LIBRARY_MIGRATIONS, run_migrations},
         score_db::ScoreDatabase,
     },
 };
+use bmz_gameplay::input::backend::NullInputBackend;
 
 pub struct Prepared {
     pub play: PreparedPlaySession,
@@ -20,15 +25,62 @@ pub struct Prepared {
     pub ghost: Option<Vec<u8>>,
     pub replay: Option<crate::storage::replay::ReplayFile>,
     pub seed: u64,
-    pub table_level: String,
     pub mode: crate::select_options::SessionMode,
 }
 
-pub fn prepare(
+pub(super) struct ExportInputs {
+    pub chart_path: PathBuf,
+    pub table_level: String,
+    pub preloaded: PreloadedPlaySession,
+    play_options: PlaySessionOptions,
+    profile: ProfileConfig,
+    best: Option<u32>,
+    ghost: Option<Vec<u8>>,
+    replay: Option<crate::storage::replay::ReplayFile>,
+    seed: u64,
+}
+
+#[cfg(test)]
+pub(super) fn prepare(
     options: &VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
 ) -> Result<Prepared> {
+    Ok(load_inputs(options, paths, profile_id)?.start())
+}
+
+impl ExportInputs {
+    pub fn start(&self) -> Prepared {
+        let mut play = build_prepared_play_session_from_preloaded(
+            self.preloaded.clone_loaded_resources(),
+            &self.profile,
+            self.play_options.clone(),
+            Box::new(NullInputBackend),
+        );
+        play.session.offsets.input_offset_us = 0;
+        play.session.input_offset_auto_adjust_enabled = false;
+        play.session.input_offset_auto_adjust = None;
+        Prepared {
+            play,
+            profile: self.profile.clone(),
+            best: self.best,
+            ghost: self.ghost.clone(),
+            replay: self.replay.clone(),
+            seed: self.seed,
+            mode: self.play_options.session_mode,
+        }
+    }
+}
+
+pub(super) fn load_inputs(
+    options: &VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+) -> Result<ExportInputs> {
+    let seed = match options.seed {
+        Some(seed) => seed,
+        None => super::random_id()?.as_u128() as u64,
+    };
     let app = if paths.config_toml.exists() {
         load_app_config(&paths.config_toml)?
     } else {
@@ -41,7 +93,6 @@ pub fn prepare(
     // Parse/cache writes are isolated in an ephemeral library; the user's DBs never migrate.
     let mut library = LibraryDatabase::open(Path::new(":memory:"))?;
     run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS)?;
-    let seed = options.seed.unwrap_or(super::random_id()?.as_u128() as u64);
     let chart_path = crate::chart_asset::canonical_chart_path(&options.chart)?;
     let imported = crate::storage::import::import_chart_file_with_encoding_source(
         &mut library,
@@ -161,22 +212,36 @@ pub fn prepare(
     } else {
         None
     };
-    let mode = play_options.session_mode;
-    let mut play =
-        load_prepared_play_session_for_chart(&library, imported.chart_id, &profile, play_options)?;
-    play.session.offsets.input_offset_us = 0;
-    play.session.input_offset_auto_adjust_enabled = false;
-    play.session.input_offset_auto_adjust = None;
-    let best = scores.as_ref().map(|db| db.best_ex_score(play.score_key)).transpose()?.flatten();
+    let cli_auto_scratch = profile.cli_auto_scratch();
+    play_options.assist.auto_scratch |= cli_auto_scratch;
+    play_options.score_save_disabled |= cli_auto_scratch;
+    let preloaded = preload_play_session_for_chart(
+        &library,
+        imported.chart_id,
+        PlaySessionOptions { rule_mode: profile.play.rule_mode, ..play_options.clone() },
+        chart_normalization_output_gain(&profile),
+    )?;
+    let best =
+        scores.as_ref().map(|db| db.best_ex_score(preloaded.score_key)).transpose()?.flatten();
     let ghost = scores
         .as_ref()
         .map(|db| {
             db.best_ghost(
-                play.score_key,
-                bmz_gameplay::score::scored_note_count(&play.session.chart),
+                preloaded.score_key,
+                bmz_gameplay::score::scored_note_count(&preloaded.chart),
             )
         })
         .transpose()?
         .flatten();
-    Ok(Prepared { play, profile, best, ghost, replay, seed, table_level, mode })
+    Ok(ExportInputs {
+        chart_path,
+        table_level,
+        preloaded,
+        play_options,
+        profile,
+        best,
+        ghost,
+        replay,
+        seed,
+    })
 }

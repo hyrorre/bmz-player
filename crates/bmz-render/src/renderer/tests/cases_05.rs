@@ -24,6 +24,21 @@ fn offscreen_readback_keeps_order_when_buffers_are_reused() {
 }
 
 #[test]
+#[ignore = "requires an offscreen GPU adapter"]
+fn offscreen_readback_reports_a_staging_buffer_allocation_error() {
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(SurfaceSize { width: 3, height: 2 }).unwrap();
+    // Force the staging buffer descriptor past the device's buffer size limit.
+    renderer.gpu.as_mut().unwrap().config.height = u32::MAX;
+    let Err(error) = renderer.offscreen_readback() else {
+        panic!("expected a buffer allocation error");
+    };
+    assert!(error.to_string().contains("cannot allocate offscreen readback buffer"));
+    renderer.gpu.as_mut().unwrap().config.height = 2;
+    renderer.offscreen_readback().unwrap();
+}
+
+#[test]
 #[ignore = "requires an offscreen GPU adapter; run explicitly for Kaleid potion rendering"]
 fn potion_rgb_inversion_preserves_source_alpha_on_gpu() {
     let mut renderer = Renderer::default();

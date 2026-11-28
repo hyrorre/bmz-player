@@ -780,7 +780,14 @@ fn dx12_nvenc_preserves_fractional_frame_timestamps() {
         fixture.options.codec = codec;
         fixture.options.encoder = encoder;
         fixture.options.output = fixture.root.join(format!("{name}.mp4"));
-        run_attempt(fixture.options.clone(), &fixture.paths, Some("default"), 42, true).unwrap();
+        run_with_frame_hook(
+            fixture.options.clone(),
+            &fixture.paths,
+            Some("default"),
+            true,
+            |_, _| Ok(()),
+        )
+        .unwrap();
         let metadata: serde_json::Value = serde_json::from_slice(
             &fs::read(fixture.options.output.with_extension("export.json")).unwrap(),
         )
@@ -812,6 +819,106 @@ fn dx12_nvenc_preserves_fractional_frame_timestamps() {
         assert_eq!(video["duration_ts"], frames * 1001);
         assert_eq!(video["nb_frames"], frames.to_string());
     }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, and BMZ_TEST_FFMPEG"]
+fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
+    use crate::{
+        config::{load::load_profile_config, save::save_profile_config},
+        storage::replay::{load_replay, save_replay},
+    };
+
+    let mut fixture = Fixture::new();
+    let profile_path = fixture.root.join("profiles/default/profile.toml");
+    let replay_path = fixture.root.join("profiles/default/replay/fixture.json");
+    let mut profile = load_profile_config(&profile_path).unwrap();
+    profile.audio_mix.key_volume = 73;
+    save_profile_config(&profile_path, &profile).unwrap();
+    write_constant_wav(&fixture.root.join("click.wav"), 4800, 8192);
+    fixture.save_replay();
+    fixture.options.encoder = VideoEncoder::Nvenc;
+    let mut replacement = load_replay(&replay_path).unwrap().with_freq_semitones(12);
+    replacement.events.clear();
+
+    let export = |name: &str, direct, after_capture: &mut dyn FnMut(u64, &str) -> Result<()>| {
+        let options = VideoExportOptions {
+            output: fixture.root.join(format!("{name}.mp4")),
+            ..fixture.options.clone()
+        };
+        run_with_frame_hook(
+            options.clone(),
+            &fixture.paths,
+            Some("default"),
+            direct,
+            after_capture,
+        )
+        .unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &fs::read(options.output.with_extension("export.json")).unwrap(),
+        )
+        .unwrap();
+        let hashes = encoder::command(&options.ffmpeg)
+            .arg("-i")
+            .arg(&options.output)
+            .args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-c:v",
+                "rawvideo",
+                "-c:a",
+                "pcm_f32le",
+                "-f",
+                "streamhash",
+                "-hash",
+                "sha256",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(hashes.status.success(), "{}", String::from_utf8_lossy(&hashes.stderr));
+        (metadata, hashes.stdout)
+    };
+    let (baseline, baseline_hashes) = export("original-readback", false, &mut |_, _| Ok(()));
+    assert_eq!(baseline["audio_settings"]["key_volume"], 73);
+    assert!(baseline["ex_score"].as_u64().unwrap() > 0);
+
+    let mut failed = false;
+    let (retry, retry_hashes) = export("fallback", true, &mut |frame, transport| {
+        if frame == 30 && !failed {
+            assert_eq!(transport, "dx12_nvenc");
+            profile.audio_mix.key_volume = 0;
+            save_profile_config(&profile_path, &profile).unwrap();
+            save_replay(&replay_path, &replacement).unwrap();
+            failed = true;
+            return Err(encoder::DirectFailure("injected after submitting frame 30".into()).into());
+        }
+        Ok(())
+    });
+    assert!(failed);
+    assert_eq!(retry["video_transport"], "readback");
+    for key in [
+        "audio_settings",
+        "play_settings",
+        "replay",
+        "applied_arrange",
+        "frames",
+        "audio_samples",
+        "ex_score",
+        "judge_counts",
+    ] {
+        assert_eq!(retry[key], baseline[key], "{key}");
+    }
+    assert_eq!(retry_hashes, baseline_hashes);
+
+    let (changed, changed_hashes) = export("changed-readback", false, &mut |_, _| Ok(()));
+    assert_eq!(changed["audio_settings"]["key_volume"], 0);
+    assert_eq!(changed["ex_score"], 0);
+    assert_ne!(changed["replay"], baseline["replay"]);
+    assert_ne!(changed_hashes, baseline_hashes);
 }
 
 #[test]

@@ -187,7 +187,7 @@ struct ReadbackEncoder {
     child: Option<Child>,
     stdin: Option<BufWriter<ChildStdin>>,
     log: PathBuf,
-    slots: [OffscreenReadback; 2],
+    slots: Vec<OffscreenReadback>,
     pending: Option<usize>,
 }
 
@@ -195,10 +195,14 @@ impl ReadbackEncoder {
     fn new(
         options: &VideoExportOptions,
         encoding: VideoEncoding,
-        renderer: &Renderer,
+        mut allocate_readback: impl FnMut() -> Result<OffscreenReadback>,
         directory: &Path,
     ) -> Result<Self> {
-        let slots = [renderer.offscreen_readback()?, renderer.offscreen_readback()?];
+        let mut slots = vec![allocate_readback()?];
+        match allocate_readback() {
+            Ok(second) => slots.push(second),
+            Err(error) => tracing::warn!(%error, "using one synchronous video readback buffer"),
+        }
         let log = directory.join("ffmpeg.log");
         let mut command = encoding.command(options);
         command
@@ -217,6 +221,10 @@ impl ReadbackEncoder {
     }
 
     fn capture(&mut self) -> Result<()> {
+        if self.slots.len() == 1 {
+            self.slots[0].enqueue()?;
+            return self.write_frame(0);
+        }
         let next = self.pending.map_or(0, |previous| 1 - previous);
         self.slots[next].enqueue()?;
         if let Some(previous) = self.pending.replace(next) {
@@ -302,7 +310,7 @@ impl Encoder {
         encoder.video = Some(FrameSink::Readback(Box::new(ReadbackEncoder::new(
             options,
             encoding,
-            renderer,
+            || renderer.offscreen_readback(),
             &encoder.directory,
         )?)));
         Ok((encoder, version, encoding))
@@ -434,5 +442,74 @@ impl Drop for Encoder {
         self.audio.take();
         // This directory was uniquely created by this invocation; no user files are stored here.
         let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an offscreen GPU and BMZ_TEST_FFMPEG with libx264"]
+    fn readback_encodes_all_frames_with_one_allocated_buffer() {
+        let directory = tempfile::tempdir().unwrap();
+        let crate::cli::Command::Export(mut options) = crate::cli::parse_command([
+            "export",
+            "video",
+            "chart.bms",
+            "-o",
+            "out.mp4",
+            "--resolution",
+            "64x64",
+            "--encoder",
+            "software",
+        ])
+        .unwrap() else {
+            panic!("expected video export options");
+        };
+        if let Some(ffmpeg) = std::env::var_os("BMZ_TEST_FFMPEG") {
+            options.ffmpeg = ffmpeg.into();
+        }
+        let mut renderer = Renderer::default();
+        renderer
+            .attach_offscreen(bmz_render::renderer::SurfaceSize {
+                width: options.width,
+                height: options.height,
+            })
+            .unwrap();
+        let encoding = candidates(options.codec, options.encoder)[0];
+        let mut allocations = 0;
+        let mut encoder = ReadbackEncoder::new(
+            &options,
+            encoding,
+            || {
+                allocations += 1;
+                if allocations == 2 {
+                    bail!("injected readback allocation failure");
+                }
+                renderer.offscreen_readback()
+            },
+            directory.path(),
+        )
+        .unwrap();
+        assert_eq!(allocations, 2);
+        for _ in 0..3 {
+            encoder.capture().unwrap();
+        }
+        encoder.finish().unwrap();
+        let output = command(&options.ffmpeg)
+            .arg("-i")
+            .arg(directory.path().join("video.mp4"))
+            .args(["-f", "framehash", "-"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| !line.starts_with('#') && !line.is_empty())
+                .count(),
+            3
+        );
     }
 }
