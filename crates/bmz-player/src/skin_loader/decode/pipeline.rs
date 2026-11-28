@@ -181,13 +181,7 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
         document_cache,
         Some(&path_context),
     )?;
-    if kind == SkinKind::Select {
-        super::detail_menu::prepare(
-            &mut document,
-            options.get("bmz_detail_options").map(String::as_str) == Some("1"),
-        );
-    }
-    let document_us = elapsed_us(document_start);
+    let mut document_us = elapsed_us(document_start);
     anyhow::ensure!(!cancelled(), "skin decode cancelled");
     tracing::debug!(
         ?kind,
@@ -198,13 +192,6 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
         source_count = document.source.len(),
         "skin decode document load complete"
     );
-    if kind == SkinKind::Select
-        && (options.get("bmz_detail_options").map(String::as_str) != Some("1")
-            || !document.bmz_detail_options_numbers)
-    {
-        document.bmz_detail_options = 0;
-        document.bmz_detail_options_close = false;
-    }
     if let Some(pinned) = pinned_sources {
         for source in &mut document.source {
             if let Some(path) = pinned.get(&source.path) {
@@ -285,6 +272,20 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
         "skin decode sources complete"
     );
     let decoded_pairs = decoded_sources.pairs;
+    if kind == SkinKind::Select {
+        let menu_start = Instant::now();
+        let enabled = options.get("bmz_detail_options").map(String::as_str) == Some("1");
+        if document.bmz_detail_menu.is_some() {
+            let loaded_sources =
+                decoded_pairs.iter().map(|source| source.source_id.as_str()).collect();
+            super::detail_menu::prepare(&mut document, enabled, Some(&loaded_sources));
+        }
+        if !enabled || !document.bmz_detail_options_numbers {
+            document.bmz_detail_options = 0;
+            document.bmz_detail_options_close = false;
+        }
+        document_us += elapsed_us(menu_start);
+    }
 
     let mut stats = SkinDecodeStats {
         document_us,

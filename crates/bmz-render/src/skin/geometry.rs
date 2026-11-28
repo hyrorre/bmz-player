@@ -444,15 +444,15 @@ impl ResolvedSkinFrame {
 pub(super) struct ResolvedSkinClip([Option<u32>; 4]);
 
 impl ResolvedSkinClip {
-    pub(super) fn inherit(&mut self, animation: &SkinAnimationDef) {
-        for (component, value) in self.0.iter_mut().zip([
+    pub(super) fn inherit(&mut self, animation: &SkinAnimationDef, [x, y]: [i32; 2]) {
+        for ((component, delta), value) in self.0.iter_mut().zip([x, y, 0, 0]).zip([
             animation.clip_x,
             animation.clip_y,
             animation.clip_w,
             animation.clip_h,
         ]) {
             if let Some(value) = value.filter(|&value| value != i32::MIN) {
-                *component = Some((value as f32).to_bits());
+                *component = Some((value.saturating_add(delta) as f32).to_bits());
             }
         }
     }

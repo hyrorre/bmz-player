@@ -259,7 +259,7 @@ fn ecfn_detail_options_atomic_activation_and_legacy_fallback() {
             &BTreeMap::new(),
         )
         .unwrap();
-        super::super::decode::detail_menu::prepare(&mut loaded.document, state != "off");
+        super::super::decode::detail_menu::prepare(&mut loaded.document, state != "off", None);
         let active = state == "loaded";
         assert_eq!(
             loaded.document.text.iter().any(|t| t.id == "bmz_select_mode"),

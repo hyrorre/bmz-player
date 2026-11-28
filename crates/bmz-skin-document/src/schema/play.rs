@@ -276,6 +276,8 @@ pub struct SkinDestinationDef {
     pub detail_menu_predicate: Option<DetailMenuPredicate>,
     #[serde(skip)]
     pub detail_menu_center: Option<usize>,
+    #[serde(skip)]
+    pub detail_menu_origin: [i32; 2],
     #[serde(default = "default_stretch")]
     pub stretch: i32,
     #[serde(default, deserialize_with = "deserialize_op_codes")]

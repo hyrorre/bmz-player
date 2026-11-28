@@ -452,7 +452,9 @@ fn luxe_detail_options_enter_exit_and_other_panels_animate_together() {
 #[test]
 fn luxe_detail_options_replaces_only_e2_after_successful_part_load() {
     let source = skin_path().parent().unwrap().to_path_buf();
-    for state in ["loaded", "experimental-off", "disabled", "missing", "failed", "non-bmz"] {
+    for state in
+        ["loaded", "experimental-off", "disabled", "missing", "failed", "non-bmz", "v1", "mixed"]
+    {
         let root = unique_test_dir("bmz-luxe-detail-fallback");
         let parts = root.join("select_skinparts");
         std::fs::create_dir_all(parts.join("default_optionpanel")).unwrap();
@@ -477,10 +479,21 @@ fn luxe_detail_options_replaces_only_e2_after_successful_part_load() {
             )
             .unwrap();
         }
+        if matches!(state, "v1" | "mixed") {
+            std::fs::write(
+                parts.join("default_detailoptions/v1.lua"),
+                detail_options::V1_DETAIL_PART,
+            )
+            .unwrap();
+        }
         std::fs::write(
             parts.join("enable.txt"),
             if state == "disabled" {
                 "default_optionpanel/parts.lua\n"
+            } else if state == "v1" {
+                "default_optionpanel/parts.lua\ndefault_detailoptions/v1.lua\n"
+            } else if state == "mixed" {
+                "default_optionpanel/parts.lua\ndefault_detailoptions/v1.lua\ndefault_detailoptions/parts.lua\n"
             } else {
                 "default_optionpanel/parts.lua\ndefault_detailoptions/parts.lua\n"
             },
@@ -510,10 +523,21 @@ fn luxe_detail_options_replaces_only_e2_after_successful_part_load() {
         super::super::decode::detail_menu::prepare(
             &mut loaded.document,
             state != "experimental-off",
+            None,
         );
-        let active = state == "loaded";
+        let active = matches!(state, "loaded" | "v1" | "mixed");
         assert_eq!(loaded.document.uses_detail_options(), active, "{state}");
         assert_eq!(loaded.document.bmz_detail_options_close, active, "{state}");
+        assert_eq!(
+            loaded.document.detail_menu_layout.is_some(),
+            matches!(state, "loaded" | "mixed")
+        );
+        assert_eq!(
+            loaded.document.destination.iter().any(|entry| matches!(entry,
+                DestinationListEntry::Single(dst) if dst.id == "test-v1-detail")),
+            state == "v1",
+            "{state}"
+        );
         for timer in [22, 32] {
             assert_eq!(
                 loaded.document.destination.iter().any(|entry| matches!(entry,

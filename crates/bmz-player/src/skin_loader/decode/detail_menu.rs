@@ -3,7 +3,11 @@ use anyhow::{Context, Result, ensure};
 use bmz_render::skin::*;
 use std::collections::{HashMap, HashSet};
 
-pub(in crate::skin_loader) fn prepare(document: &mut SkinDocument, enabled: bool) {
+pub(in crate::skin_loader) fn prepare(
+    document: &mut SkinDocument,
+    enabled: bool,
+    loaded_sources: Option<&HashSet<&str>>,
+) {
     let Some(menu) = document.bmz_detail_menu.take() else {
         return;
     };
@@ -11,7 +15,7 @@ pub(in crate::skin_loader) fn prepare(document: &mut SkinDocument, enabled: bool
         && document.skin_type == 5
         && match serde_json::from_value(menu)
             .context("invalid bmzDetailMenu")
-            .and_then(|menu| compile(document, menu))
+            .and_then(|menu| compile(document, menu, loaded_sources))
         {
             Ok(()) => true,
             Err(error) => {
@@ -28,13 +32,20 @@ pub(in crate::skin_loader) fn prepare(document: &mut SkinDocument, enabled: bool
     });
     document.bmz_detail_options = u32::from(active);
     document.bmz_detail_options_numbers = active;
+    if !active {
+        document.bmz_detail_options_close = false;
+    }
 }
 
 fn keep(destination: &SkinDestinationDef, active: bool) -> bool {
     if active { !destination.bmz_legacy_assist } else { !destination.bmz_detail_menu_only }
 }
 
-fn compile(document: &mut SkinDocument, menu: SkinDetailMenu) -> Result<()> {
+fn compile(
+    document: &mut SkinDocument,
+    menu: SkinDetailMenu,
+    loaded_sources: Option<&HashSet<&str>>,
+) -> Result<()> {
     ensure!((1..=DETAIL_MENU_MAX_SLOTS).contains(&menu.slots), "invalid detail menu slots");
     ensure!(menu.center < menu.slots, "detail menu center is outside the visible slots");
     ensure!(menu.step != [0, 0], "detail menu step must move the row");
@@ -75,6 +86,8 @@ fn compile(document: &mut SkinDocument, menu: SkinDetailMenu) -> Result<()> {
         value: Vec::new(),
         imageset: Vec::new(),
         bindings: HashMap::new(),
+        loaded_sources,
+        checked_objects: HashSet::new(),
     };
     for slot in 0..menu.slots + 2 {
         for layer in &menu.rows {
@@ -90,8 +103,20 @@ fn compile(document: &mut SkinDocument, menu: SkinDetailMenu) -> Result<()> {
             }
         }
     }
+    ensure!(!compiler.destination.is_empty(), "detail menu expands to no rows");
     for layer in &menu.footer {
         compiler.layer(layer, DETAIL_MENU_FOOTER, None, &[])?;
+    }
+    for entry in &document.destination {
+        let destinations = match entry {
+            DestinationListEntry::Single(dst) => std::slice::from_ref(dst.as_ref()),
+            DestinationListEntry::Conditional { destinations, .. } => destinations.as_slice(),
+        };
+        for dst in destinations {
+            if dst.bmz_detail_menu_only && dst.id != menu.id {
+                compiler.check_object(&dst.id)?;
+            }
+        }
     }
     let Compiler { text, value, imageset, destination, .. } = compiler;
     document.bmz_detail_options_close = destination
@@ -114,7 +139,7 @@ fn compile(document: &mut SkinDocument, menu: SkinDetailMenu) -> Result<()> {
     Ok(())
 }
 
-struct Compiler<'a> {
+struct Compiler<'a, 's> {
     document: &'a SkinDocument,
     menu: &'a SkinDetailMenu,
     destination: Vec<DestinationListEntry>,
@@ -122,9 +147,11 @@ struct Compiler<'a> {
     value: Vec<SkinValueDef>,
     imageset: Vec<SkinImageSetDef>,
     bindings: HashMap<(String, i32), String>,
+    loaded_sources: Option<&'s HashSet<&'s str>>,
+    checked_objects: HashSet<String>,
 }
 
-impl Compiler<'_> {
+impl Compiler<'_, '_> {
     fn layer(
         &mut self,
         layer: &DetailMenuLayer,
@@ -142,6 +169,10 @@ impl Compiler<'_> {
         if let Some(action) = layer.action {
             ensure!(layer.choices == (action == Choose), "invalid detail menu action for layer");
         }
+        ensure!(
+            !layer.choices || !self.menu.choice_positions.is_empty(),
+            "detail candidate layer needs choicePositions"
+        );
         let positions: &[[i32; 2]] =
             if layer.choices { &self.menu.choice_positions } else { &[[0, 0]] };
         for (index, [x, y]) in positions.iter().copied().enumerate() {
@@ -177,8 +208,9 @@ impl Compiler<'_> {
                 );
                 let mut dst = base.clone();
                 ensure!(!dst.id.is_empty() && !dst.dst.is_empty(), "detail layer needs id and dst");
+                self.check_object(&dst.id)?;
                 if let Some(field) = layer.bind {
-                    dst.id = self.bind(&dst.id, field.binding(slot, choice))?;
+                    dst.id = self.bind(&dst.id, field, slot, choice)?;
                 }
                 dst.op.extend([SKIN_OPTION_DETAIL_OPTIONS_BASE, if opening { 22 } else { -22 }]);
                 if !footer {
@@ -186,6 +218,7 @@ impl Compiler<'_> {
                     dst.bmz_detail_scroll = self.menu.step;
                     dst.bmz_detail_raise = [column, self.menu.raise];
                     dst.detail_menu_center = Some(self.menu.center);
+                    dst.detail_menu_origin = [x, y];
                 }
                 if choice.is_some() {
                     dst.op.push(DetailMenuField::ChoicePresent.binding(slot, choice));
@@ -211,10 +244,8 @@ impl Compiler<'_> {
                 dst.timer = Some(if opening { 22 } else { 32 });
                 dst.clickable = Some(opening && layer.action.is_some());
                 dst.act = layer.action.filter(|_| opening).map(|action| action.event(slot, choice));
-                place(
+                settle_overscan(
                     &mut dst,
-                    x,
-                    y,
                     if opening && overscan { self.menu.overscan_start } else { 0 },
                 )?;
                 self.destination.push(DestinationListEntry::Single(Box::new(dst)));
@@ -223,7 +254,103 @@ impl Compiler<'_> {
         Ok(())
     }
 
-    fn bind(&mut self, id: &str, reference: i32) -> Result<String> {
+    fn check_object(&mut self, id: &str) -> Result<()> {
+        if self.checked_objects.contains(id) {
+            return Ok(());
+        }
+        let document = self.document;
+        let check_source = |source: &str| -> Result<()> {
+            // src=-1 is also used for intentional texture-free hit targets.
+            ensure!(
+                source == "-1"
+                    || self.loaded_sources.is_none_or(|sources| sources.contains(source)),
+                "detail object {id} needs unavailable source {source}"
+            );
+            Ok(())
+        };
+        let check_image = |image: &SkinImageDef| {
+            if let Some(animation) = &image.qwilight_animation {
+                animation.sources.iter().try_for_each(|source| check_source(source))
+            } else {
+                check_source(&image.src)
+            }
+        };
+        let direct_source = id
+            .parse::<i32>()
+            .ok()
+            .filter(|id| *id < 0)
+            .and_then(i32::checked_neg)
+            .map(|id| id.to_string());
+        if let Some(src) =
+            direct_source.filter(|src| document.source.iter().any(|def| def.id == *src))
+        {
+            check_source(&src)?;
+        } else if let Some(image) = document.image.iter().find(|def| def.id == id) {
+            check_image(image)?;
+        } else if let Some(set) = document.imageset.iter().find(|def| def.id == id) {
+            for id in set.images.iter().filter(|id| !id.is_empty() && *id != "-1") {
+                let image = document
+                    .image
+                    .iter()
+                    .find(|def| def.id == *id)
+                    .with_context(|| format!("unknown detail image {id}"))?;
+                check_image(image)?;
+            }
+        } else if let Some(source) = document
+            .value
+            .iter()
+            .find(|def| def.id == id)
+            .map(|def| &def.src)
+            .or_else(|| document.graph.iter().find(|def| def.id == id).map(|def| &def.src))
+            .or_else(|| document.slider.iter().find(|def| def.id == id).map(|def| &def.src))
+            .or_else(|| {
+                document
+                    .hidden_cover
+                    .iter()
+                    .chain(&document.lift_cover)
+                    .find(|def| def.id == id)
+                    .map(|def| &def.src)
+            })
+        {
+            check_source(source)?;
+        } else {
+            macro_rules! has_id {
+                ($($field:ident),+) => { $(document.$field.iter().any(|def| def.id == id))||+ };
+            }
+            ensure!(
+                matches!(id, "-110" | "-111")
+                    || has_id!(
+                        panel,
+                        text,
+                        lr2_charts,
+                        judge,
+                        hiterror_visualizer,
+                        qwilight_visualizer,
+                        timingvisualizer,
+                        timingdistributiongraph,
+                        gaugegraph,
+                        judgegraph,
+                        bpmgraph,
+                        pmchara,
+                        bga
+                    )
+                    || document.gauge.as_ref().is_some_and(|def| def.id == id)
+                    || document.gauges.iter().any(|def| def.id == id),
+                "unknown detail destination {id}"
+            );
+        }
+        self.checked_objects.insert(id.to_owned());
+        Ok(())
+    }
+
+    fn bind(
+        &mut self,
+        id: &str,
+        field: DetailMenuField,
+        slot: usize,
+        choice: Option<usize>,
+    ) -> Result<String> {
+        let reference = field.binding(slot, choice);
         let key = (id.to_owned(), reference);
         if let Some(bound) = self.bindings.get(&key) {
             return Ok(bound.clone());
@@ -242,9 +369,25 @@ impl Compiler<'_> {
             def.id = bound.clone();
             def.ref_id = reference;
             def.value = None;
-            if def.number_ref.is_some() {
-                def.number_ref = Some(reference);
-            }
+            def.constant_text.clear();
+            def.value_expr.clear();
+            def.judge_region = None;
+            def.judge_timing_region = None;
+            def.number_ref = (def.number_ref.is_some()
+                && matches!(
+                    field,
+                    DetailMenuField::ItemId
+                        | DetailMenuField::Category
+                        | DetailMenuField::Value
+                        | DetailMenuField::Scope
+                        | DetailMenuField::ChoiceCount
+                        | DetailMenuField::ValueIndex
+                        | DetailMenuField::Min
+                        | DetailMenuField::Max
+                        | DetailMenuField::Step
+                        | DetailMenuField::ChoiceValue
+                ))
+            .then_some(reference);
             self.text.push(def);
         } else if let Some(def) = self.document.value.iter().find(|def| def.id == id) {
             let mut def = def.clone();
@@ -267,7 +410,7 @@ impl Compiler<'_> {
     }
 }
 
-fn place(destination: &mut SkinDestinationDef, x: i32, y: i32, overscan_start: i32) -> Result<()> {
+fn settle_overscan(destination: &mut SkinDestinationDef, overscan_start: i32) -> Result<()> {
     if overscan_start != 0 {
         // Only the settled part of the entrance belongs to an auxiliary slot.
         let mut settled = None;
@@ -287,18 +430,6 @@ fn place(destination: &mut SkinDestinationDef, x: i32, y: i32, overscan_start: i
         let mut frame = settled.context("missing settled detail menu frame")?;
         frame.time = Some(overscan_start);
         destination.dst.insert(0, SkinDstEntry::Frame(frame));
-    }
-    for entry in &mut destination.dst {
-        let frames = match entry {
-            SkinDstEntry::Frame(frame) => std::slice::from_mut(frame),
-            SkinDstEntry::Conditional { frames, .. } => frames.as_mut_slice(),
-        };
-        for frame in frames {
-            frame.x = frame.x.map(|v| v.saturating_add(x));
-            frame.y = frame.y.map(|v| v.saturating_add(y));
-            frame.clip_x = frame.clip_x.map(|v| v.saturating_add(x));
-            frame.clip_y = frame.clip_y.map(|v| v.saturating_add(y));
-        }
     }
     Ok(())
 }
@@ -322,6 +453,7 @@ mod tests {
         let mut document: SkinDocument = serde_json::from_value(json!({
             "type": 5,
             "text": [{"id":"label","size":20}, {"id":"special","size":24}],
+            "image": [{"id":"hit","src":-1}],
             "destination": [{"id":"legacy","bmzLegacyAssist":true}, {"id":"menu","bmzDetailMenuOnly":true}],
             "bmzDetailMenu": {
                 "id":"menu", "slots":4, "center":0, "step":[0,-54],
@@ -337,13 +469,13 @@ mod tests {
             }
         })).unwrap();
         let mut disabled = document.clone();
-        prepare(&mut disabled, false);
+        prepare(&mut disabled, false, None);
         assert!(!disabled.uses_detail_options());
         assert!(
             matches!(&disabled.destination[..], [DestinationListEntry::Single(dst)] if dst.id == "legacy")
         );
 
-        prepare(&mut document, true);
+        prepare(&mut document, true, None);
         let layout = document.detail_menu_layout.unwrap();
         assert_eq!([layout.slots, layout.center], [4, 0]);
         assert_eq!(layout.order, [201, 104]);
@@ -357,8 +489,9 @@ mod tests {
             DetailMenuAction::from_event(choice.act.unwrap()),
             Some((5, Some(1), DetailMenuAction::Choose))
         );
+        assert_eq!(choice.detail_menu_origin, [90, -216]);
         assert!(matches!(&choice.dst[0], SkinDstEntry::Frame(frame)
-            if frame.x == Some(120) && frame.y == Some(-161)));
+            if frame.x == Some(30) && frame.y == Some(55)));
     }
 
     #[test]
@@ -368,7 +501,7 @@ mod tests {
             "destination":[{"id":"legacy","bmzLegacyAssist":true},{"id":"menu","bmzDetailMenuOnly":true}],
             "bmzDetailMenu":{"id":"menu","slots":4,"center":4,"step":[54,0],"rows":[]}
         })).unwrap();
-        prepare(&mut document, true);
+        prepare(&mut document, true, None);
         assert!(!document.uses_detail_options());
         assert!(document.detail_menu_layout.is_none());
         assert!(

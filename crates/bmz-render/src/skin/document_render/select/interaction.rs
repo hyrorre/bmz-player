@@ -504,7 +504,13 @@ macro_rules! skin_document_render_select_interaction_methods {
             if !destination_mouse_rect_contains(destination, frame, state) {
                 return None;
             }
-            let mut rect = normalize_skin_frame_rect(frame, self.w, self.h);
+            let mut rect = if destination.detail_menu_center.is_some()
+                && let Some(text) = self.text.iter().find(|text| text.id == destination.id)
+            {
+                skin_text_destination_rect(text, frame, self.w, self.h).0
+            } else {
+                normalize_skin_frame_rect(frame, self.w, self.h)
+            };
             if destination.detail_menu_center.is_some()
                 && let Some(clip) = frame.take_clip(self.w, self.h)
             {

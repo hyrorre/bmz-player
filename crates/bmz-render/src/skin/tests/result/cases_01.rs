@@ -164,6 +164,7 @@ fn grade_diff_destinations_use_the_fixed_next_rank_in_select_and_result() {
             bmz_detail_menu_only: false,
             detail_menu_predicate: None,
             detail_menu_center: None,
+            detail_menu_origin: [0, 0],
             stretch: default_stretch(),
             op: vec![op],
             op_expr: Box::default(),

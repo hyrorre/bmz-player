@@ -31,6 +31,7 @@ Y 方向の持ち上げ量です。`overscanStart` は補助枠が現れる開�
 `overscanClose` で退出にも補助枠を描画できます。
 
 `bind` で同じ ID の画像セット・文字・数値定義にデータを渡します。
+文字を束縛すると、元の固定文字列・式・判定表示に代えて束縛先の値を表示します。
 
 | 受け取り先 | フィールド |
 |---|---|
@@ -44,7 +45,7 @@ Y 方向の持ち上げ量です。`overscanStart` は補助枠が現れる開�
 
 `action` は `select`、`choose`（候補レイヤー）、`decrease`、`increase` です。
 操作の対象は画面に提示した項目を基準に解決し、共通の設定更新・保存処理に渡します。
-開閉とスクロールによる変位、選択枠の持ち上げ、destination のクリップをヒット判定にも適用します。
+開閉とスクロールによる変位、選択枠の持ち上げ、文字の揃え位置、destination のクリップをヒット判定にも適用します。
 数値項目は `numeric` と `valueLabel` を使って表示できます。
 
 ## Lua と JSON の例
@@ -83,6 +84,7 @@ skin.bmzDetailMenu = {
 Lua の `bmz.get_option("bmz_detail_menu", "0") == "1"` で対応本体を、
 `bmz.get_option("bmz_detail_options", "0") == "1"` で実験設定の有効化を確認できます。
 `bmzLegacyAssist: true` を付けた旧 Assist の destination は新メニューの展開に成功した場合に除きます。
-実験設定 OFF または定義の不正時は `bmzDetailMenuOnly: true` の destination を除き、旧 Assist を使います。
+実験設定 OFF、行を展開できない定義、参照先のオブジェクトや表示に必要な画像の読み込み失敗では
+`bmzDetailMenuOnly: true` の destination を除き、旧 Assist を使います。
 ルートに新旧両方の宣言がある場合は新定義を優先します。
 旧 ref/event の行番号は同じ順序の一覧を 7 可視枠・中央 3 で参照します。

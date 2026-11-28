@@ -588,7 +588,16 @@ fn mz_detail_options_small_catalogue_inactive_locked_and_external_values() {
 fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
     let source = skin_path().parent().unwrap().to_path_buf();
     for version in [3, 4] {
-        for state in ["loaded", "experimental-off", "disabled", "missing", "failed", "non-bmz"] {
+        for state in [
+            "loaded",
+            "experimental-off",
+            "disabled",
+            "missing",
+            "failed",
+            "non-bmz",
+            "v1",
+            "mixed",
+        ] {
             let root = unique_test_dir("bmz-mz-detail-fallback");
             let advanced = root.join("customize/advanced");
             let legacy = format!("default_optionpanel{version}");
@@ -616,8 +625,21 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
                 )
                 .unwrap();
             }
+            if matches!(state, "v1" | "mixed") {
+                std::fs::write(
+                    advanced.join("default_detailoptions/v1.lua"),
+                    detail_options::V1_DETAIL_PART,
+                )
+                .unwrap();
+            }
             let enable = if state == "disabled" {
                 format!("{legacy}/parts.lua\n")
+            } else if state == "v1" {
+                format!("{legacy}/parts.lua\ndefault_detailoptions/v1.lua\n")
+            } else if state == "mixed" {
+                format!(
+                    "{legacy}/parts.lua\ndefault_detailoptions/v1.lua\ndefault_detailoptions/parts.lua\n"
+                )
             } else {
                 format!("{legacy}/parts.lua\ndefault_detailoptions/parts.lua\n")
             };
@@ -646,11 +668,22 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
             super::super::decode::detail_menu::prepare(
                 &mut loaded.document,
                 state != "experimental-off",
+                None,
             );
-            let active = state == "loaded";
+            let active = matches!(state, "loaded" | "v1" | "mixed");
             assert_eq!(loaded.document.uses_detail_options(), active, "{version}: {state}");
             assert_eq!(loaded.document.bmz_detail_options, u32::from(active), "{version}: {state}");
             assert_eq!(loaded.document.bmz_detail_options_close, active, "{version}: {state}");
+            assert_eq!(
+                loaded.document.detail_menu_layout.is_some(),
+                matches!(state, "loaded" | "mixed")
+            );
+            assert_eq!(
+                loaded.document.destination.iter().any(|entry| matches!(entry,
+                    DestinationListEntry::Single(dst) if dst.id == "test-v1-detail")),
+                state == "v1",
+                "{version}: {state}"
+            );
             for timer in [22, 32] {
                 assert_eq!(
                     loaded.document.destination.iter().any(|entry| matches!(entry,
