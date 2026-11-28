@@ -68,3 +68,18 @@ Windows で `cargo fmt --all --check`、workspace 全体の `cargo check`、
 詳細オプションの通常テスト65件と、導入済み ECFN アセットを使うテスト8件が通過した。
 Windows の `cargo fmt --all --check`、workspace 全体の `cargo check`、
 全ターゲットの Clippy（`-D warnings`）、workspace 全体の `cargo test --no-fail-fast` も通過した。
+
+## 追加レビュー後の回帰検証
+
+E2 から E1・E3 へ直接切り替えても退場スライダーが入力を取らないことと、通常スライダーの
+クリック・ドラッグが使えることを確認した。画像セットは登録済み ID `-1` を描画し、空欄だけの
+セットや実画像が欠損した場合は旧 Assist に戻る。Lua の条件付きキーフレームは選択中の
+スキン設定で評価し、補助枠が指定時刻に確定位置から描画されることを確認した。
+
+修正前の本体 `15ca7e86` と比較し、mz-select と Luxez-Flat の4解像度、各5条件の
+計40フレームで RGBA 562,176,000 バイトが完全一致した。条件は日本語・英語の静止、
+スクロール、登場、退場。詳細オプションの通常テスト67件と既存 ECFN アセットを使うテスト8件が通過した。
+
+Windows の整形チェック、workspace 全体の `cargo check`、全ターゲットの Clippy（`-D warnings`）が通過した。
+初回の全体テストは既存のスキャン一時停止テストが停止したため、その実行を終了した。
+同テストの単独実行と `cargo test --workspace --locked --offline --no-fail-fast -- --test-threads=4` は通過した。

@@ -78,6 +78,7 @@ fn compile(
         );
     }
 
+    let enabled_options = document.enabled_options();
     let mut compiler = Compiler {
         document,
         menu: &menu,
@@ -88,6 +89,7 @@ fn compile(
         bindings: HashMap::new(),
         loaded_sources,
         checked_objects: HashSet::new(),
+        enabled_options: &enabled_options,
     };
     for slot in 0..menu.slots + 2 {
         for layer in &menu.rows {
@@ -149,6 +151,7 @@ struct Compiler<'a, 's> {
     bindings: HashMap<(String, i32), String>,
     loaded_sources: Option<&'s HashSet<&'s str>>,
     checked_objects: HashSet<String>,
+    enabled_options: &'a [i32],
 }
 
 impl Compiler<'_, '_> {
@@ -247,8 +250,11 @@ impl Compiler<'_, '_> {
                 settle_overscan(
                     &mut dst,
                     if opening && overscan { self.menu.overscan_start } else { 0 },
+                    self.enabled_options,
                 )?;
-                self.destination.push(DestinationListEntry::Single(Box::new(dst)));
+                if !dst.dst.is_empty() {
+                    self.destination.push(DestinationListEntry::Single(Box::new(dst)));
+                }
             }
         }
         Ok(())
@@ -292,17 +298,19 @@ impl Compiler<'_, '_> {
         } else if let Some(image) = document.image.iter().find(|def| def.id == id) {
             check_image(image)?;
         } else if let Some(set) = document.imageset.iter().find(|def| def.id == id) {
-            let mut images =
-                set.images.iter().filter(|id| !id.is_empty() && *id != "-1").peekable();
-            ensure!(images.peek().is_some(), "detail image set {id} has no images");
-            for id in images {
-                let image = document
-                    .image
-                    .iter()
-                    .find(|def| def.id == *id)
-                    .with_context(|| format!("unknown detail image {id}"))?;
-                check_image(image)?;
+            let mut has_image = false;
+            for image_id in &set.images {
+                if let Some(image) = document.image.iter().find(|def| def.id == *image_id) {
+                    check_image(image)?;
+                    has_image = true;
+                } else {
+                    ensure!(
+                        matches!(image_id.as_str(), "" | "-1"),
+                        "unknown detail image {image_id}"
+                    );
+                }
             }
+            ensure!(has_image, "detail image set {id} has no images");
         } else if let Some(source) = document
             .value
             .iter()
@@ -417,27 +425,42 @@ impl Compiler<'_, '_> {
     }
 }
 
-fn settle_overscan(destination: &mut SkinDestinationDef, overscan_start: i32) -> Result<()> {
-    if overscan_start != 0 {
-        // Only the settled part of the entrance belongs to an auxiliary slot.
-        let mut settled = None;
-        destination.dst.retain_mut(|entry| {
-            let SkinDstEntry::Frame(frame) = entry else { return true };
-            if frame.time.unwrap_or(0) > overscan_start {
-                return true;
-            }
-            let frame = *frame;
-            if let Some(prev) = &mut settled {
-                inherit_frame(prev, frame);
-            } else {
-                settled = Some(frame);
-            }
-            false
-        });
-        let mut frame = settled.context("missing settled detail menu frame")?;
-        frame.time = Some(overscan_start);
-        destination.dst.insert(0, SkinDstEntry::Frame(frame));
+fn settle_overscan(
+    destination: &mut SkinDestinationDef,
+    overscan_start: i32,
+    enabled_options: &[i32],
+) -> Result<()> {
+    if overscan_start == 0 {
+        return Ok(());
     }
+    // Resolve the same option-dependent timeline as the visible slots before
+    // skipping the entrance animation for an auxiliary slot.
+    let mut settled = None;
+    let mut remaining = Vec::new();
+    for frame in destination.dst.iter().flat_map(|entry| match entry {
+        SkinDstEntry::Frame(frame) => std::slice::from_ref(frame),
+        SkinDstEntry::Conditional { if_ops, frames }
+            if test_skin_dst_if(if_ops, enabled_options) =>
+        {
+            frames.as_slice()
+        }
+        SkinDstEntry::Conditional { .. } => &[],
+    }) {
+        if frame.time.unwrap_or(0) > overscan_start {
+            remaining.push(SkinDstEntry::Frame(*frame));
+        } else if let Some(previous) = &mut settled {
+            inherit_frame(previous, *frame);
+        } else {
+            settled = Some(*frame);
+        }
+    }
+    if let Some(mut frame) = settled {
+        frame.time = Some(overscan_start);
+        remaining.insert(0, SkinDstEntry::Frame(frame));
+    } else {
+        ensure!(remaining.is_empty(), "missing settled detail menu frame");
+    }
+    destination.dst = remaining;
     Ok(())
 }
 
