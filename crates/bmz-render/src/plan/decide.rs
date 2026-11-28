@@ -5,6 +5,7 @@ pub(super) fn plan_decide(
     skin: &SkinContext,
     dynamic_timers: &mut crate::skin::DynamicTimerRuntime,
 ) -> DrawPlan {
+    let mut commands = Vec::new();
     if skin.document().is_some_and(|document| document.skin_type == 6) {
         let play_elapsed_ms =
             (snapshot.play_elapsed_time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
@@ -96,13 +97,9 @@ pub(super) fn plan_decide(
             ..SkinTextState::default()
         };
         let items = skin.static_document_items_for_state_and_text(&state, &text);
-        if !items.is_empty() {
-            let mut commands = Vec::new();
-            crate::skin::append_skin_render_items(&mut commands, &items);
-            push_scene_overlays(&mut commands, &snapshot.overlay);
-            return DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands };
-        }
+        crate::skin::append_skin_render_items(&mut commands, &items);
     }
 
-    plan_play(snapshot, &SkinContext::default(), dynamic_timers)
+    push_scene_overlays(&mut commands, &snapshot.overlay);
+    DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands }
 }

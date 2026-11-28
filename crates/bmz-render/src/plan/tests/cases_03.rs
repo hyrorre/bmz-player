@@ -1207,6 +1207,25 @@ fn select_plan_has_non_empty_commands() {
 }
 
 #[test]
+fn decide_plan_without_skin_keeps_only_scene_overlays() {
+    let snapshot = RenderSnapshot {
+        overlay: crate::snapshot::OverlaySnapshot {
+            fps_text: "FPS 120".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let plan = DrawPlan::from_scene(&AppSceneSnapshot::Decide(snapshot));
+
+    assert_eq!(plan.clear, Color::rgb(0.0, 0.0, 0.0));
+    assert!(matches!(
+        plan.commands.as_slice(),
+        [DrawCommand::Text { text, style, .. }]
+            if text == "FPS 120" && style.layer == TextLayer::Overlay
+    ));
+}
+
+#[test]
 fn decide_plan_activates_fadeout_timer_destinations() {
     let document: SkinDocument = serde_json::from_str(
         r#"
@@ -1235,22 +1254,7 @@ fn decide_plan_activates_fadeout_timer_destinations() {
         &mut dynamic_timers,
     );
 
-    assert!(!inactive.commands.iter().any(|command| {
-        matches!(
-            command,
-            DrawCommand::Rect {
-                rect: Rect { x, y, width, height },
-                color: Color { r, g, b, a },
-            } if approx_eq(*x, 0.0)
-                && approx_eq(*y, 0.0)
-                && approx_eq(*width, 1.0)
-                && approx_eq(*height, 1.0)
-                && approx_eq(*r, 0.0)
-                && approx_eq(*g, 0.0)
-                && approx_eq(*b, 0.0)
-                && approx_eq(*a, 128.0 / 255.0)
-        )
-    }));
+    assert!(inactive.commands.is_empty());
     assert!(active.commands.iter().any(|command| {
         matches!(
             command,
