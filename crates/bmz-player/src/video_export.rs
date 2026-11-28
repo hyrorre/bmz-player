@@ -1,5 +1,8 @@
 //! Deterministic, device-independent Play scene video generation.
-use crate::{cli::VideoExportOptions, paths::AppPaths};
+use crate::{
+    cli::{VideoCodec, VideoEncoder, VideoExportOptions},
+    paths::AppPaths,
+};
 use anyhow::{Context, Result, ensure};
 use bmz_core::time::TimeUs;
 use bmz_render::{
@@ -29,13 +32,42 @@ fn random_id() -> Result<uuid::Uuid> {
     Ok(uuid::Uuid::from_bytes(bytes))
 }
 
-pub fn run(
+pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&str>) -> Result<()> {
+    let seed = match options.seed {
+        Some(seed) => seed,
+        None => random_id()?.as_u128() as u64,
+    };
+    let direct = cfg!(windows)
+        && options.codec != VideoCodec::Av1
+        && matches!(options.encoder, VideoEncoder::Auto | VideoEncoder::Nvenc)
+        && std::env::var_os("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC").as_deref()
+            != Some(std::ffi::OsStr::new("1"));
+    match run_attempt(options.clone(), paths, profile_id, seed, direct) {
+        Err(error) if error.is::<encoder::DirectFailure>() => {
+            report_direct_fallback(&error);
+            run_attempt(options, paths, profile_id, seed, false)
+        }
+        result => result,
+    }
+}
+
+fn report_direct_fallback(error: &anyhow::Error) {
+    crate::stdio::stderr_line(format_args!(
+        "DX12 NVENC unavailable, using CPU readback: {error:#}"
+    ));
+}
+
+fn run_attempt(
     mut options: VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
+    seed: u64,
+    allow_direct: bool,
 ) -> Result<()> {
     crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
-    let mut prepared = prepare::prepare(&options, paths, profile_id)?;
+    let mut seeded_options = options.clone();
+    seeded_options.seed = Some(seed);
+    let mut prepared = prepare::prepare(&seeded_options, paths, profile_id)?;
     let chart = &prepared.play.session.chart.metadata;
     options.output = crate::cli::resolve_video_output(
         &options.output,
@@ -49,10 +81,18 @@ pub fn run(
                 && (!options.metadata || !options.output.with_extension("export.json").exists())),
         "output already exists; use --overwrite"
     );
-    let (ffmpeg_version, encoding) = encoder::preflight(&options)?;
-    crate::stdio::stderr_line(format_args!("Video encoder: {}", encoding.name));
     let mut renderer = Renderer::default();
-    renderer.attach_offscreen(SurfaceSize { width: options.width, height: options.height })?;
+    renderer.attach_offscreen_for_video(
+        SurfaceSize { width: options.width, height: options.height },
+        allow_direct,
+    )?;
+    let (mut encoder, ffmpeg_version, encoding) =
+        encoder::Encoder::new(&options, &renderer, allow_direct)?;
+    crate::stdio::stderr_line(format_args!(
+        "Video encoder: {} ({})",
+        encoding.name,
+        encoder.transport()
+    ));
     let manifest =
         crate::skin_loader::load_default_skin_into_renderer_from_paths(&mut renderer, paths)?;
     let skin_key_mode = if prepared.mode.is_battle() {
@@ -140,7 +180,7 @@ pub fn run(
         .max(renderer.play_skin_timer_animation_duration_ms(49));
     let mut metadata = options.metadata.then(|| serde_json::json!({
         "format_version": 1, "bmz_version": env!("CARGO_PKG_VERSION"), "ffmpeg": ffmpeg_version,
-        "video_encoder": encoding.name,
+        "video_encoder": encoding.name, "video_transport": encoder.transport(),
         "options": options, "profile_id": prepared.profile.id, "skin": skin_path,
         "play_settings": prepared.profile.play, "judge_settings": prepared.profile.judge,
         "lane_settings": prepared.profile.lane, "audio_settings": prepared.profile.audio_mix,
@@ -170,7 +210,6 @@ pub fn run(
         skin_audio,
         paths,
     )?;
-    let mut encoder = encoder::Encoder::new(&options, encoding)?;
     let started = Instant::now();
     let mut last_progress = Instant::now();
     let mut frame = 0;
@@ -195,7 +234,7 @@ pub fn run(
         simulation.apply_skin_lua_effects(
             renderer.take_skin_lua_effects(bmz_render::renderer::SkinRuntimeScene::Play),
         );
-        encoder.frame(&renderer.read_offscreen_rgba()?)?;
+        encoder.capture()?;
         frame += 1;
         if last_progress.elapsed().as_secs() >= 1 {
             let seconds = scene_us as f64 / 1_000_000.0;

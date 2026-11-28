@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+#[ignore = "requires an offscreen GPU adapter"]
+fn offscreen_readback_keeps_order_when_buffers_are_reused() {
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(SurfaceSize { width: 3, height: 2 }).unwrap();
+    let mut slots =
+        [renderer.offscreen_readback().unwrap(), renderer.offscreen_readback().unwrap()];
+    let frames: [(Color, [u8; 4]); 3] = [
+        (Color::rgb(1.0, 0.0, 0.0), [255, 0, 0, 255]),
+        (Color::rgb(0.0, 1.0, 0.0), [0, 255, 0, 255]),
+        (Color::rgb(0.0, 0.0, 1.0), [0, 0, 255, 255]),
+    ];
+    for (frame, &(color, _)) in frames.iter().enumerate() {
+        renderer.last_plan = Some(DrawPlan { clear: color, commands: vec![] });
+        renderer.render_last_plan().unwrap();
+        slots[frame % 2].enqueue().unwrap();
+        if frame > 0 {
+            assert_eq!(slots[(frame - 1) % 2].read().unwrap(), frames[frame - 1].1.repeat(6));
+        }
+    }
+    assert_eq!(slots[0].read().unwrap(), frames[2].1.repeat(6));
+}
+
+#[test]
 #[ignore = "requires an offscreen GPU adapter; run explicitly for Kaleid potion rendering"]
 fn potion_rgb_inversion_preserves_source_alpha_on_gpu() {
     let mut renderer = Renderer::default();

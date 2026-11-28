@@ -71,6 +71,8 @@ Microsoftの[再配布手順](https://learn.microsoft.com/en-us/cpp/windows/redi
 
 ## FFmpeg
 
+WindowsのDX12動画出力は、NVIDIAドライバーに含まれるNVENC API DLLを実行時に読み込みます。ビルドには [FFmpeg/nv-codec-headers n13.0.19.0](https://github.com/FFmpeg/nv-codec-headers/tree/n13.0.19.0) のMITライセンス付き `nvEncodeAPI.h` を使用し、著作権とライセンス表記は[ヘッダー](../crates/bmz-player/native/nvenc/nvEncodeAPI.h)に保持しています。
+
 BMZ Player uses FFmpeg through the Rust `ffmpeg-next` crate.
 
 Current use sites:

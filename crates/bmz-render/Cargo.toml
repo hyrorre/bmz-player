@@ -37,6 +37,7 @@ bmz-font = { path = "../bmz-font" }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win.workspace = true
+windows = { workspace = true, features = ["Win32_Graphics_Direct3D12"] }
 
 [target.'cfg(not(windows))'.dependencies]
 arboard.workspace = true

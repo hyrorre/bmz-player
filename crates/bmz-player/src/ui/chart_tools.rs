@@ -534,7 +534,9 @@ fn run_export(
                     diagnostic = line.to_owned();
                 } else if let Some(name) = line.strip_prefix("Video encoder: ") {
                     encoder_name = Some(name.to_owned());
-                    if let ExportStatus::Running { detail, .. } = &mut *status.lock().unwrap() {
+                    if let ExportStatus::Running { percent, detail } = &mut *status.lock().unwrap()
+                    {
+                        *percent = 0;
                         detail.clear();
                         detail.push_str(name);
                     }

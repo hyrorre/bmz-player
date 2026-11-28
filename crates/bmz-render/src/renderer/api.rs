@@ -62,8 +62,17 @@ fn bga_sampling_accounts_for_crops_and_multiple_draws() {
 impl Renderer {
     /// Create a GPU target without a window or presentation clock.
     pub fn attach_offscreen(&mut self, size: SurfaceSize) -> Result<()> {
+        self.attach_offscreen_for_video(size, false)
+    }
+
+    /// NVENC's DX12 path can consume a BGRA render target with a GPU copy.
+    pub fn attach_offscreen_for_video(
+        &mut self,
+        size: SurfaceSize,
+        prefer_bgra_on_dx12: bool,
+    ) -> Result<()> {
         let mut gpu = WgpuRenderer::new::<wgpu::SurfaceTarget<'static>>(
-            None,
+            RenderTarget::Offscreen { prefer_bgra_on_dx12 },
             size,
             self.present_mode,
             self.frame_latency_mode,
@@ -78,26 +87,6 @@ impl Renderer {
         self.deferred.forget_gpu();
         self.install_pending_sprite_sheets();
         Ok(())
-    }
-
-    /// Wait for the complete rendered frame; never substitute or drop frames.
-    pub fn read_offscreen_rgba(&self) -> Result<Vec<u8>> {
-        let gpu = self.gpu.as_ref().context("GPU is not attached")?;
-        let target = gpu.export_target.as_ref().context("not an offscreen renderer")?;
-        let capture = ScreenshotCapture::new(
-            &gpu.device,
-            gpu.config.width,
-            gpu.config.height,
-            gpu.config.format,
-        );
-        let mut encoder =
-            gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        capture.copy_from_texture(&mut encoder, target);
-        gpu.queue.submit([encoder.finish()]);
-        let rx = capture.start_readback();
-        gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-        rx.recv().context("frame readback disconnected")??;
-        Ok(capture.mapped_rgba())
     }
 
     pub fn attach_surface<T>(

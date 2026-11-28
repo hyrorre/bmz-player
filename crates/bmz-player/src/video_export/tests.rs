@@ -766,6 +766,54 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     assert_eq!(session.score.bp(), 0);
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, and BMZ_TEST_FFMPEG with FFprobe"]
+fn dx12_nvenc_preserves_fractional_frame_timestamps() {
+    let mut fixture = Fixture::new();
+    fixture.options.fps = crate::cli::FrameRate::parse("24000/1001").unwrap();
+    let probe = fixture.options.ffmpeg.with_file_name("ffprobe.exe");
+    for (codec, name, encoder) in [
+        (VideoCodec::H264, "h264", VideoEncoder::Auto),
+        (VideoCodec::Hevc, "hevc", VideoEncoder::Nvenc),
+    ] {
+        fixture.options.codec = codec;
+        fixture.options.encoder = encoder;
+        fixture.options.output = fixture.root.join(format!("{name}.mp4"));
+        run_attempt(fixture.options.clone(), &fixture.paths, Some("default"), 42, true).unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &fs::read(fixture.options.output.with_extension("export.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(metadata["video_transport"], "dx12_nvenc", "{name}");
+        let frames = metadata["frames"].as_u64().unwrap();
+        assert!(frames > 1);
+        let output = std::process::Command::new(&probe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name,avg_frame_rate,time_base,start_pts,duration_ts,nb_frames",
+                "-of",
+                "json",
+            ])
+            .arg(&fixture.options.output)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let video = &data["streams"][0];
+        assert_eq!(video["codec_name"], name);
+        assert_eq!(video["avg_frame_rate"], "24000/1001");
+        assert_eq!(video["time_base"], "1/24000");
+        assert_eq!(video["start_pts"], 0);
+        assert_eq!(video["duration_ts"], frames * 1001);
+        assert_eq!(video["nb_frames"], frames.to_string());
+    }
+}
+
 #[test]
 #[ignore = "requires a working GPU and BMZ_TEST_FFMPEG with libx264/AAC"]
 fn generates_complete_mp4_and_metadata_without_persistence() {

@@ -1,11 +1,27 @@
 use crate::cli::{VideoCodec, VideoEncoder, VideoExportOptions};
 use anyhow::{Context, Result, bail, ensure};
+use bmz_render::renderer::{OffscreenReadback, Renderer};
 use std::{
+    fmt,
     fs::{self, File},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
 };
+
+#[cfg(windows)]
+mod nvenc;
+
+#[derive(Debug)]
+pub(super) struct DirectFailure(pub String);
+
+impl fmt::Display for DirectFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DirectFailure {}
 
 pub fn command(executable: &Path) -> Command {
     let mut cmd = Command::new(executable);
@@ -121,20 +137,29 @@ impl VideoEncoding {
     }
 }
 
-pub(super) fn preflight(options: &VideoExportOptions) -> Result<(String, VideoEncoding)> {
+fn discover_ffmpeg(options: &VideoExportOptions) -> Result<(String, String)> {
     let output = command(&options.ffmpeg).arg("-encoders").output().context(
         "cannot run FFmpeg; install FFmpeg with the selected video encoder and AAC or specify --ffmpeg PATH",
     )?;
     ensure!(output.status.success(), "FFmpeg encoder discovery failed");
-    let encoders = String::from_utf8_lossy(&output.stdout);
-    let listed =
-        |encoder| encoders.lines().any(|line| line.split_whitespace().nth(1) == Some(encoder));
-    ensure!(listed("aac"), "FFmpeg AAC encoder is not available");
+    let encoders = String::from_utf8_lossy(&output.stdout).into_owned();
+    ensure!(encoder_listed(&encoders, "aac"), "FFmpeg AAC encoder is not available");
+    let version = command(&options.ffmpeg).arg("-version").output()?;
+    let version =
+        String::from_utf8_lossy(&version.stdout).lines().next().unwrap_or_default().to_owned();
+    Ok((version, encoders))
+}
+
+fn encoder_listed(encoders: &str, name: &str) -> bool {
+    encoders.lines().any(|line| line.split_whitespace().nth(1) == Some(name))
+}
+
+fn probe_readback_encoder(options: &VideoExportOptions, encoders: &str) -> Result<VideoEncoding> {
     let candidates = candidates(options.codec, options.encoder);
     ensure!(!candidates.is_empty(), "{:?} does not support {:?}", options.encoder, options.codec);
     let mut errors = Vec::new();
     for encoding in candidates {
-        if !listed(encoding.name) {
+        if !encoder_listed(encoders, encoding.name) {
             errors.push(format!("{}: missing from FFmpeg", encoding.name));
             continue;
         }
@@ -150,13 +175,7 @@ pub(super) fn preflight(options: &VideoExportOptions) -> Result<(String, VideoEn
         encoding.output_args(&mut probe, options);
         let result = probe.args(["-frames:v", "1", "-f", "null", "-"]).output()?;
         if result.status.success() {
-            let version = command(&options.ffmpeg).arg("-version").output()?;
-            let version = String::from_utf8_lossy(&version.stdout)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_string();
-            return Ok((version, encoding));
+            return Ok(encoding);
         }
         let error = String::from_utf8_lossy(&result.stderr);
         errors.push(format!("{}: {}", encoding.name, error.trim()));
@@ -164,22 +183,23 @@ pub(super) fn preflight(options: &VideoExportOptions) -> Result<(String, VideoEn
     bail!("No working {:?} encoder:\n{}", options.codec, errors.join("\n"))
 }
 
-pub struct Encoder {
-    pub directory: PathBuf,
+struct ReadbackEncoder {
     child: Option<Child>,
     stdin: Option<BufWriter<ChildStdin>>,
-    audio: Option<BufWriter<File>>,
+    log: PathBuf,
+    slots: [OffscreenReadback; 2],
+    pending: Option<usize>,
 }
 
-impl Encoder {
-    pub(super) fn new(options: &VideoExportOptions, encoding: VideoEncoding) -> Result<Self> {
-        let parent =
-            options.output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let directory = parent.join(format!(".bmz-export-{}", super::random_id()?));
-        fs::create_dir(&directory).context("cannot create export temporary directory")?;
-        let mut encoder = Self { directory, child: None, stdin: None, audio: None };
-        encoder.audio = Some(BufWriter::new(File::create(encoder.directory.join("audio.f32"))?));
-        let stderr = File::create(encoder.directory.join("ffmpeg.log"))?;
+impl ReadbackEncoder {
+    fn new(
+        options: &VideoExportOptions,
+        encoding: VideoEncoding,
+        renderer: &Renderer,
+        directory: &Path,
+    ) -> Result<Self> {
+        let slots = [renderer.offscreen_readback()?, renderer.offscreen_readback()?];
+        let log = directory.join("ffmpeg.log");
         let mut command = encoding.command(options);
         command
             .args(["-f", "rawvideo", "-pixel_format", "rgba", "-video_size"])
@@ -187,23 +207,123 @@ impl Encoder {
             .args(["-framerate", &options.fps.ffmpeg(), "-i", "pipe:0"]);
         encoding.output_args(&mut command, options);
         let mut child = command
-            .arg(encoder.directory.join("video.mp4"))
+            .arg(directory.join("video.mp4"))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(stderr)
+            .stderr(File::create(&log)?)
             .spawn()?;
-        encoder.stdin = child.stdin.take().map(BufWriter::new);
-        encoder.child = Some(child);
-        Ok(encoder)
+        let stdin = child.stdin.take().map(BufWriter::new);
+        Ok(Self { child: Some(child), stdin, log, slots, pending: None })
     }
-    pub fn frame(&mut self, rgba: &[u8]) -> Result<()> {
-        self.stdin.as_mut().context("encoder closed")?.write_all(rgba).with_context(|| {
-            format!(
-                "video encoding failed: {}",
-                fs::read_to_string(self.directory.join("ffmpeg.log")).unwrap_or_default()
-            )
+
+    fn capture(&mut self) -> Result<()> {
+        let next = self.pending.map_or(0, |previous| 1 - previous);
+        self.slots[next].enqueue()?;
+        if let Some(previous) = self.pending.replace(next) {
+            self.write_frame(previous)?;
+        }
+        Ok(())
+    }
+
+    fn write_frame(&mut self, slot: usize) -> Result<()> {
+        let rgba = self.slots[slot].read()?;
+        self.stdin.as_mut().context("encoder closed")?.write_all(&rgba).with_context(|| {
+            format!("video encoding failed: {}", fs::read_to_string(&self.log).unwrap_or_default())
         })
     }
+
+    fn finish(&mut self) -> Result<()> {
+        if let Some(last) = self.pending.take() {
+            self.write_frame(last)?;
+        }
+        if let Some(mut input) = self.stdin.take() {
+            input.flush()?;
+        }
+        let status = self.child.as_mut().context("encoder missing")?.wait()?;
+        self.child = None;
+        ensure!(
+            status.success(),
+            "FFmpeg video encoding failed: {}",
+            fs::read_to_string(&self.log).unwrap_or_default()
+        );
+        Ok(())
+    }
+}
+
+impl Drop for ReadbackEncoder {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+enum FrameSink {
+    Readback(Box<ReadbackEncoder>),
+    #[cfg(windows)]
+    Dx12(Box<nvenc::Dx12Nvenc>),
+}
+
+pub(super) struct Encoder {
+    directory: PathBuf,
+    video: Option<FrameSink>,
+    audio: Option<BufWriter<File>>,
+}
+
+impl Encoder {
+    pub(super) fn new(
+        options: &VideoExportOptions,
+        renderer: &Renderer,
+        _allow_direct: bool,
+    ) -> Result<(Self, String, VideoEncoding)> {
+        let (version, encoders) = discover_ffmpeg(options)?;
+        let parent =
+            options.output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let directory = parent.join(format!(".bmz-export-{}", super::random_id()?));
+        fs::create_dir(&directory).context("cannot create export temporary directory")?;
+        let mut encoder = Self { directory, video: None, audio: None };
+        encoder.audio = Some(BufWriter::new(File::create(encoder.directory.join("audio.f32"))?));
+        #[cfg(windows)]
+        if _allow_direct && let Some(frame) = renderer.nvidia_dx12_offscreen() {
+            let encoding = candidates(options.codec, VideoEncoder::Nvenc)[0];
+            match nvenc::Dx12Nvenc::new(frame, options, &encoder.directory.join("video.bitstream"))
+            {
+                Ok(direct) => {
+                    encoder.video = Some(FrameSink::Dx12(Box::new(direct)));
+                    return Ok((encoder, version, encoding));
+                }
+                Err(error) => {
+                    super::report_direct_fallback(&error);
+                }
+            }
+        }
+        let encoding = probe_readback_encoder(options, &encoders)?;
+        encoder.video = Some(FrameSink::Readback(Box::new(ReadbackEncoder::new(
+            options,
+            encoding,
+            renderer,
+            &encoder.directory,
+        )?)));
+        Ok((encoder, version, encoding))
+    }
+
+    pub fn transport(&self) -> &'static str {
+        match self.video.as_ref().expect("video encoder initialized") {
+            FrameSink::Readback(_) => "readback",
+            #[cfg(windows)]
+            FrameSink::Dx12(_) => "dx12_nvenc",
+        }
+    }
+
+    pub fn capture(&mut self) -> Result<()> {
+        match self.video.as_mut().context("video encoder closed")? {
+            FrameSink::Readback(encoder) => encoder.capture(),
+            #[cfg(windows)]
+            FrameSink::Dx12(encoder) => encoder.capture(),
+        }
+    }
+
     pub fn audio(&mut self, pcm: &[f32]) -> Result<()> {
         let writer = self.audio.as_mut().context("audio closed")?;
         for sample in pcm {
@@ -217,23 +337,33 @@ impl Encoder {
         options: &VideoExportOptions,
         metadata: Option<&serde_json::Value>,
     ) -> Result<()> {
-        if let Some(mut input) = self.stdin.take() {
-            input.flush()?;
-        }
         if let Some(mut audio) = self.audio.take() {
             audio.flush()?;
         }
-        let status = self.child.as_mut().context("encoder missing")?.wait()?;
-        self.child = None;
-        ensure!(
-            status.success(),
-            "FFmpeg video encoding failed: {}",
-            fs::read_to_string(self.directory.join("ffmpeg.log")).unwrap_or_default()
-        );
         let mut muxer = command(&options.ffmpeg);
+        let direct = self.transport() == "dx12_nvenc";
+        match self.video.take().context("video encoder closed")? {
+            FrameSink::Readback(mut encoder) => {
+                encoder.finish()?;
+                muxer.arg("-i").arg(self.directory.join("video.mp4"));
+            }
+            #[cfg(windows)]
+            FrameSink::Dx12(mut encoder) => {
+                encoder.finish()?;
+                muxer
+                    .args([
+                        "-fflags",
+                        "+genpts",
+                        "-f",
+                        if options.codec == VideoCodec::H264 { "h264" } else { "hevc" },
+                        "-framerate",
+                        &options.fps.ffmpeg(),
+                        "-i",
+                    ])
+                    .arg(self.directory.join("video.bitstream"));
+            }
+        }
         muxer
-            .arg("-i")
-            .arg(self.directory.join("video.mp4"))
             .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"])
             .arg(self.directory.join("audio.f32"))
             .args([
@@ -253,7 +383,26 @@ impl Encoder {
         if options.codec == VideoCodec::Hevc {
             muxer.args(["-tag:v", "hvc1"]);
         }
+        if direct {
+            // Each packet is one frame in display order. Rebuild its clock in the
+            // demuxer's time base, then use an exact rational time scale in MP4.
+            let rate = options.fps;
+            let ticks = format!("{}/({}*TB)", rate.denominator, rate.numerator);
+            muxer.args([
+                "-bsf:v",
+                &format!("setts=ts=round(N*{ticks}):duration=round({ticks})"),
+                "-video_track_timescale",
+                &rate.numerator.to_string(),
+            ]);
+        }
         let output = muxer.arg(self.directory.join("complete.mp4")).output()?;
+        if direct && !output.status.success() {
+            return Err(DirectFailure(format!(
+                "FFmpeg could not mux NVENC packets: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+            .into());
+        }
         ensure!(
             output.status.success(),
             "FFmpeg mux failed: {}",
@@ -281,11 +430,7 @@ fn publish(source: &Path, destination: &Path, overwrite: bool) -> Result<()> {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        self.stdin.take();
+        self.video.take();
         self.audio.take();
         // This directory was uniquely created by this invocation; no user files are stored here.
         let _ = fs::remove_dir_all(&self.directory);
