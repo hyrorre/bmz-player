@@ -65,6 +65,10 @@ impl WinitApp {
         {
             return;
         }
+        let folder_exit_controls = self.tracks_autoplay_folder_exit_controls();
+        if folder_exit_controls && self.update_play_hold_controls(&input).stopped {
+            return;
+        }
         if input.pressed()
             && !input.repeat()
             && self.begin_play_fadeout_after_final_notes_control(&input)
@@ -74,10 +78,10 @@ impl WinitApp {
         if self.play.play_ending.is_some() {
             return;
         }
-        if has_play_control_context {
-            self.update_play_e1_control_state(&input);
-        }
-        if has_play_control_context && self.update_play_exit_control_state(&input) {
+        if has_play_control_context
+            && !folder_exit_controls
+            && self.update_play_hold_controls(&input).stopped
+        {
             return;
         }
         if self.active_play_uses_playback_rate_keys()

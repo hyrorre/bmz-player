@@ -526,15 +526,27 @@ impl WinitApp {
         {
             return;
         }
+        let folder_exit_controls = self.tracks_autoplay_folder_exit_controls();
+        let mut play_e1_control = false;
+        if folder_exit_controls {
+            let update = self.update_play_hold_controls(input);
+            if update.stopped {
+                return;
+            }
+            play_e1_control = update.e1;
+        }
         if pressed && self.begin_play_fadeout_after_final_notes_control(input) {
             return;
         }
         if self.play.play_ending.is_some() {
             return;
         }
-        let play_e1_control = has_play_control_context && self.update_play_e1_control_state(input);
-        if has_play_control_context && self.update_play_exit_control_state(input) {
-            return;
+        if has_play_control_context && !folder_exit_controls {
+            let update = self.update_play_hold_controls(input);
+            if update.stopped {
+                return;
+            }
+            play_e1_control = update.e1;
         }
         let play_option_control = pressed
             .then(|| {

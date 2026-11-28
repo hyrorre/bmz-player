@@ -1,6 +1,15 @@
 use super::*;
 use bmz_gameplay::session::PlayEndRequest;
 
+/// プレイ中の E1〜E3 の押下状態を更新した結果。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PlayHoldControlUpdate {
+    /// 入力が E1 だったか。
+    pub(super) e1: bool,
+    /// E2+E3 でプレイを中断したか。
+    pub(super) stopped: bool,
+}
+
 impl WinitApp {
     pub(super) fn consume_active_play(&mut self) {
         if self.viewer_mode && self.viewer_waiting {
@@ -1145,6 +1154,24 @@ impl WinitApp {
             return false;
         }
         self.apply_play_lane_action(PlayLaneAction::ToggleLaneCoverVisibility)
+    }
+
+    /// フォルダ内Autoplayのプレイ中か。最終ノーツ後に E1 / E2 を押すと終了待ちを
+    /// 飛ばして次の曲へ進むため、その押下より先に E1〜E3 の押下状態を更新し、
+    /// 終了演出中も E1+E2 長押し / E2+E3 でキューを止められるようにする。
+    pub(super) fn tracks_autoplay_folder_exit_controls(&self) -> bool {
+        self.select.autoplay_folder.is_some()
+            && (self.play.active_play.is_some() || self.play.pending_play_start.is_some())
+    }
+
+    /// プレイ中の E1〜E3 の押下状態を更新する。
+    pub(super) fn update_play_hold_controls(
+        &mut self,
+        input: &ResolvedInput,
+    ) -> PlayHoldControlUpdate {
+        let e1 = self.update_play_e1_control_state(input);
+        let stopped = self.update_play_exit_control_state(input);
+        PlayHoldControlUpdate { e1, stopped }
     }
 
     pub(super) fn update_play_exit_control_state(&mut self, input: &ResolvedInput) -> bool {

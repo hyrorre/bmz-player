@@ -2,6 +2,21 @@ use super::*;
 
 impl WinitApp {
     pub(super) fn advance_play_ending(&mut self) {
+        let Some(completion) = self.play.play_ending.as_ref().map(|ending| ending.completion)
+        else {
+            return;
+        };
+        // フォルダ内Autoplayでは、終了演出中に成立した E1+E2 長押しでキューを止める。
+        if completion == PlayEndingCompletion::AdvanceAutoplayFolder
+            && self.stop_play_if_exit_hold_elapsed()
+        {
+            self.clear_play_control_holds();
+            return;
+        }
+        let waits_for_exit_hold = play_ending_waits_for_exit_hold(
+            completion,
+            self.play.play_exit_hold_started_at.is_some(),
+        );
         let Some(ending) = &self.play.play_ending else {
             return;
         };
@@ -10,7 +25,7 @@ impl WinitApp {
             return;
         }
         if ending.failed {
-            if ending.started_at.elapsed() >= self.play_close_duration() {
+            if ending.started_at.elapsed() >= self.play_close_duration() && !waits_for_exit_hold {
                 self.finish_play_ending();
             }
             return;
@@ -30,7 +45,9 @@ impl WinitApp {
         else {
             return;
         };
-        if fadeout_started_at.elapsed() >= self.play_fadeout_duration(ending.completion) {
+        if fadeout_started_at.elapsed() >= self.play_fadeout_duration(ending.completion)
+            && !waits_for_exit_hold
+        {
             self.finish_play_ending();
         }
     }
@@ -434,4 +451,13 @@ pub(super) const fn play_ending_completion(
     } else {
         PlayEndingCompletion::Result
     }
+}
+
+/// フォルダ内Autoplayでは、E1+E2 長押しの途中に次の曲へ進まない。
+/// 長押しが成立すれば選曲へ戻り、途中で離せば次の曲へ進む。
+pub(super) const fn play_ending_waits_for_exit_hold(
+    completion: PlayEndingCompletion,
+    exit_hold_started: bool,
+) -> bool {
+    matches!(completion, PlayEndingCompletion::AdvanceAutoplayFolder) && exit_hold_started
 }

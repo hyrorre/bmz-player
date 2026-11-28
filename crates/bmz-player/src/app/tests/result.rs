@@ -390,6 +390,7 @@ fn result_load_numbers_follow_ir_ranking_updates() {
 }
 use crate::app::result_flow_ending::{
     FinishedPlayAction, finished_play_action, play_ending_completion,
+    play_ending_waits_for_exit_hold,
 };
 use crate::app::result_flow_timing::{
     play_fadeout_duration_for_skin, practice_play_fadeout_duration_for_skin,
@@ -1878,4 +1879,16 @@ fn folder_autoplay_completes_play_by_advancing_the_folder() {
         play_ending_completion(false, false, true),
         PlayEndingCompletion::AdvanceAutoplayFolder
     );
+}
+
+#[test]
+fn folder_autoplay_ending_waits_only_while_the_exit_hold_is_running() {
+    use PlayEndingCompletion::*;
+    // E1+E2 長押しの途中は、次の曲へ進まずに成立か解放を待つ。
+    assert!(play_ending_waits_for_exit_hold(AdvanceAutoplayFolder, true));
+    assert!(!play_ending_waits_for_exit_hold(AdvanceAutoplayFolder, false));
+    // 中断後の選曲復帰と、通常のリザルトへの遷移は待たない。
+    for completion in [Select, Result, RetiredCourse] {
+        assert!(!play_ending_waits_for_exit_hold(completion, true));
+    }
 }
