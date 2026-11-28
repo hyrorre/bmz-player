@@ -533,6 +533,7 @@ fn luxe_detail_options_replaces_only_e2_after_successful_part_load() {
         .unwrap();
         super::super::decode::detail_menu::prepare(
             &mut loaded.document,
+            &root.join("music_select.luaskin"),
             state != "experimental-off",
             None,
         );

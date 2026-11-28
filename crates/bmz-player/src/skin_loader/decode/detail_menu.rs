@@ -2,9 +2,11 @@ use crate::select_detail_options::DetailOptionDef;
 use anyhow::{Context, Result, ensure};
 use bmz_render::skin::*;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 pub(in crate::skin_loader) fn prepare(
     document: &mut SkinDocument,
+    skin_path: &Path,
     enabled: bool,
     loaded_sources: Option<&HashSet<&str>>,
 ) {
@@ -19,7 +21,11 @@ pub(in crate::skin_loader) fn prepare(
         {
             Ok(()) => true,
             Err(error) => {
-                tracing::warn!(%error, "using legacy Assist panel");
+                tracing::warn!(
+                    path = %skin_path.display(),
+                    error = %format_args!("{error:#}"),
+                    "using legacy Assist panel"
+                );
                 false
             }
         };
@@ -499,13 +505,13 @@ mod tests {
             }
         })).unwrap();
         let mut disabled = document.clone();
-        prepare(&mut disabled, false, None);
+        prepare(&mut disabled, Path::new("select.json"), false, None);
         assert!(!disabled.uses_detail_options());
         assert!(
             matches!(&disabled.destination[..], [DestinationListEntry::Single(dst)] if dst.id == "legacy")
         );
 
-        prepare(&mut document, true, None);
+        prepare(&mut document, Path::new("select.json"), true, None);
         let layout = document.detail_menu_layout.unwrap();
         assert_eq!([layout.slots, layout.center], [4, 0]);
         assert_eq!(layout.order, [201, 104]);
@@ -531,7 +537,7 @@ mod tests {
             "destination":[{"id":"legacy","bmzLegacyAssist":true},{"id":"menu","bmzDetailMenuOnly":true}],
             "bmzDetailMenu":{"id":"menu","slots":4,"center":4,"step":[54,0],"rows":[]}
         })).unwrap();
-        prepare(&mut document, true, None);
+        prepare(&mut document, Path::new("select.json"), true, None);
         assert!(!document.uses_detail_options());
         assert!(document.detail_menu_layout.is_none());
         assert!(

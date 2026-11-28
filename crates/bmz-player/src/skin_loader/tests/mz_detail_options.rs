@@ -673,6 +673,7 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
             .unwrap();
             super::super::decode::detail_menu::prepare(
                 &mut loaded.document,
+                &root.join("music_select.luaskin"),
                 state != "experimental-off",
                 None,
             );

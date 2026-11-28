@@ -107,3 +107,12 @@ Windows の整形チェック、workspace 全体の `cargo check`、
 詳細オプションの通常テスト70件と、既存 ECFN アセットを使うテスト8件が通過した。
 Windows の整形チェック、`bmz-player` の `cargo check`、全ターゲットの Clippy（`-D warnings`）、
 並列数4でのクレート全体のテストも通過した。
+
+## 旧 Assist へのフォールバック診断
+
+mz-select と Luxez-Flat の文書を v2 の `step`、`close`、本体によるクリック遮断に合わせた。
+JSON の `overscanStrat` という誤記を通常のスキン読み込み経路に渡し、旧 Assist が残ることと、
+警告に読み込んだスキンのパスと ``unknown field `overscanStrat` `` が含まれることを確認した。
+詳細オプションの通常テスト71件と、既存 ECFN アセットを使うテスト8件が通過した。
+Windows の整形チェック、`bmz-player` の `cargo check`、全ターゲットの Clippy（`-D warnings`）、
+並列数4でのクレート全体のテスト（3502件成功）が通過した。

@@ -278,7 +278,7 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
         if document.bmz_detail_menu.is_some() {
             let loaded_sources =
                 decoded_pairs.iter().map(|source| source.source_id.as_str()).collect();
-            super::detail_menu::prepare(&mut document, enabled, Some(&loaded_sources));
+            super::detail_menu::prepare(&mut document, skin_path, enabled, Some(&loaded_sources));
         }
         if !enabled || !document.bmz_detail_options_numbers {
             document.bmz_detail_options = 0;

@@ -334,6 +334,51 @@ pub(super) fn assert_mixed_detail_part_definitions(
 }
 
 #[test]
+fn invalid_detail_menu_warns_with_skin_path_and_unknown_field() {
+    use crate::logging::{LogBuffer, LogBufferLayer, LogLevel};
+    use tracing_subscriber::prelude::*;
+
+    let root = unique_test_dir("bmz-detail-fallback-warning");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("select.json");
+    std::fs::write(
+        &path,
+        r#"{
+            "type":5,
+            "panel":[{"id":"legacy","color":"FFFFFFFF"}],
+            "destination":[
+                {"id":"legacy","bmzLegacyAssist":true,"dst":[{"w":20,"h":20}]},
+                {"id":"menu","bmzDetailMenuOnly":true}
+            ],
+            "bmzDetailMenu":{"id":"menu","slots":1,"center":0,"step":[30,0],"overscanStrat":0,
+                "rows":[{"open":{"id":"legacy","dst":[{"w":20,"h":20}]}}]}
+        }"#,
+    )
+    .unwrap();
+
+    let logs = LogBuffer::default();
+    let subscriber = tracing_subscriber::registry().with(LogBufferLayer::new(logs.clone()));
+    let decoded = tracing::subscriber::with_default(subscriber, || {
+        decode_experimental(&path, SkinKind::Select).unwrap()
+    });
+
+    assert!(!decoded.document.uses_detail_options());
+    assert!(matches!(
+        decoded.document.destination.as_slice(),
+        [DestinationListEntry::Single(dst)] if dst.id == "legacy"
+    ));
+    let entry = logs
+        .snapshot()
+        .into_iter()
+        .find(|entry| {
+            entry.level == LogLevel::Warn && entry.message.contains("using legacy Assist panel")
+        })
+        .expect("falling back to legacy Assist should log a warning");
+    assert!(entry.message.contains(&format!("path={}", path.display())), "{}", entry.message);
+    assert!(entry.message.contains("unknown field `overscanStrat`"), "{}", entry.message);
+}
+
+#[test]
 fn declarative_detail_menu_falls_back_when_rows_or_artwork_are_unavailable() {
     use serde_json::json;
     let root = unique_test_dir("bmz-detail-art-fallback");
