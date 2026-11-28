@@ -466,7 +466,8 @@ Discord Rich Presenceは、BMZ PlayerのApplication IDと画像を使います�
 
 選曲画面で所持譜面を選び、F1の「ツール → 動画出力」を開きます。
 保存先、プロファイル、画質、BATTLEなどを指定できます。「プレイ設定の上書き」で配置・ゲージ・HSを設定します。
-入力欄の値はBMZ Playerの起動中だけ保持し、キーコンフィグの `EXPORT VIDEO` にも適用します。[動画出力](video-export.md#選曲画面から出力する)
+エンコーダーの既定値は `auto` です。入力欄の値はBMZ Playerの起動中だけ保持し、キーコンフィグの `EXPORT VIDEO` にも適用します。
+出力中に「出力キューに追加」を押すと、現在の譜面と指定を予約します。待機中の出力は1件ずつ順番に実行します。[動画出力](video-export.md#選曲画面から出力する)
 
 ### Random Trainer
 

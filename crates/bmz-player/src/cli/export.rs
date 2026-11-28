@@ -127,8 +127,8 @@ pub enum VideoCodec {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VideoEncoder {
-    Auto,
     #[default]
+    Auto,
     Software,
     Nvenc,
     Qsv,
@@ -258,6 +258,7 @@ mod tests {
         let options = parse(&["video".into(), "chart.bms".into()]).unwrap();
         assert!(!options.metadata);
         assert!(!options.battle);
+        assert_eq!(options.encoder, VideoEncoder::Auto);
         let output =
             resolve_video_output(&options.output, "sl1", "Title/Part", "[ANOTHER]").unwrap();
         assert_eq!(output, Path::new("sl1 Title／Part [ANOTHER].mp4"));

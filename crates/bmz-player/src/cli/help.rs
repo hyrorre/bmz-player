@@ -147,7 +147,7 @@ Commands:
     --resolution WIDTHxHEIGHT  Default: 1920x1080 (even dimensions)
     --fps N[/D]                Default: 60; rational FPS supported
     --codec h264|h265|av1      Default: h264
-    --encoder MODE             software (default), auto, nvenc, qsv, amf, videotoolbox, vaapi
+    --encoder MODE             auto (default), software, nvenc, qsv, amf, videotoolbox, vaapi
     --bitrate KBPS             Target video bitrate in kbps; optional
     --replay-slot 1..4         Default: autoplay
     -B, --battle               Use the 5K/7K battle skin and autoplay on both sides

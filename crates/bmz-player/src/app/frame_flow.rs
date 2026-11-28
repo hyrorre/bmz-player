@@ -203,10 +203,6 @@ impl WinitApp {
     /// egui の 1 フレームを構築し、renderer へ描画データを渡す。
     /// `render_current_scene` の前に呼ぶこと。
     pub(super) fn run_egui_frame(&mut self) {
-        let text = Localizer::new(self.boot.profile_config.ui.locale());
-        if let Some(message) = self.ui.video_export.completion(text) {
-            self.show_left_overlay_toast(message);
-        }
         let profile_change_available = self.profile_change_allowed();
         if let Some(egui) = self.ui.egui.as_mut() {
             egui.set_profile_change_available(profile_change_available);

@@ -64,8 +64,8 @@ fn lr2_folder_distribution_uses_source_clock_and_row_major_animation_frames() {
     assert!(document.select_render_items(&sources, &snapshot).is_empty());
     snapshot.rows[0].is_folder = false;
     snapshot.rows[0].kind = SelectRowKind::Song;
-    snapshot.rows[0].download_progress =
-        Some(crate::scene::SelectRowDownloadProgress { fraction: 0.5, lamp: 1 });
+    snapshot.rows[0].task_progress =
+        Some(crate::scene::SelectRowTaskProgress { fraction: 0.5, lamp: 1 });
     assert!(document.select_render_items(&sources, &snapshot).is_empty());
 }
 

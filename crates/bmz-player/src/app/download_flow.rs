@@ -109,10 +109,9 @@ impl WinitApp {
         }
     }
 
-    /// Fills chart rows' download bars from the task list, as LR2oraja
-    /// Endless Dream draws them with the songlist `graph`.
-    pub(super) fn apply_select_download_progress(&self, rows: &mut [SelectRowSnapshot]) {
-        if self.jobs.chart_downloads.tasks().is_empty() {
+    pub(super) fn apply_select_task_progress(&self, rows: &mut [SelectRowSnapshot]) {
+        let video = self.ui.video_export.chart_progress();
+        if video.is_none() && self.jobs.chart_downloads.tasks().is_empty() {
             return;
         }
         let now = Instant::now();
@@ -121,11 +120,18 @@ impl WinitApp {
             else {
                 continue;
             };
-            row.download_progress = self
-                .jobs
-                .chart_downloads
-                .chart_row_task(chart.score_sha256(), chart.score_md5(), now)
-                .map(download_row_progress);
+            row.task_progress = match video {
+                Some((sha256, progress))
+                    if chart.chart.as_ref().is_some_and(|c| c.sha256 == sha256) =>
+                {
+                    Some(progress)
+                }
+                _ => self
+                    .jobs
+                    .chart_downloads
+                    .chart_row_task(chart.score_sha256(), chart.score_md5(), now)
+                    .map(download_row_progress),
+            };
         }
     }
 }
@@ -134,7 +140,7 @@ impl WinitApp {
 /// cancelled) and 6 (completed).
 pub(super) fn download_row_progress(
     task: &crate::song_download::DownloadTask,
-) -> bmz_render::scene::SelectRowDownloadProgress {
+) -> bmz_render::scene::SelectRowTaskProgress {
     use crate::song_download::DownloadState;
     let (fraction, lamp) = match task.state() {
         DownloadState::Queued | DownloadState::Resolving => (0.0, 0),
@@ -149,5 +155,5 @@ pub(super) fn download_row_progress(
         DownloadState::Completed => (1.0, 6),
         DownloadState::Failed => (1.0, 1),
     };
-    bmz_render::scene::SelectRowDownloadProgress { fraction: fraction.clamp(0.0, 1.0), lamp }
+    bmz_render::scene::SelectRowTaskProgress { fraction: fraction.clamp(0.0, 1.0), lamp }
 }

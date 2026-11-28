@@ -284,7 +284,7 @@ impl WinitApp {
             )
         };
         if !self.select.ir_battle.active {
-            self.apply_select_download_progress(&mut rows);
+            self.apply_select_task_progress(&mut rows);
         }
         if matches!(selected, Some(SelectItem::Chart(_)))
             && !self.select.ir_battle.active
@@ -326,7 +326,7 @@ impl WinitApp {
                 &chart_distributions,
                 Some((&self.select.select_ir, self.select.double_option)),
             );
-            self.apply_select_download_progress(&mut displayed_rows);
+            self.apply_select_task_progress(&mut displayed_rows);
             // Preserve selection-only replay/history metadata where windows overlap.
             for row in &mut displayed_rows {
                 if let Some(selected_row) =

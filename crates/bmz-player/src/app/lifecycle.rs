@@ -622,6 +622,13 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.poll_select_maintenance();
                 self.request_redraw();
             }
+            AppUserEvent::VideoExportFinished => {
+                let text = Localizer::new(self.boot.profile_config.ui.locale());
+                if let Some(message) = self.ui.video_export.poll(text) {
+                    self.show_left_overlay_toast(message);
+                }
+                self.request_redraw();
+            }
             AppUserEvent::RivalSync => {
                 self.poll_select_maintenance();
                 self.request_redraw();

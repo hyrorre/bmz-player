@@ -453,6 +453,7 @@ enum AppUserEvent {
     TableFetch,
     RivalSync,
     IrManual,
+    VideoExportFinished,
     #[cfg(target_os = "windows")]
     ShellOpen(ShellOpenCompletion),
     ViewerCommand(crate::viewer_ipc::ViewerCommand),

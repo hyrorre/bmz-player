@@ -6,9 +6,10 @@ use crate::{
     storage::library_db::LibraryDatabase,
 };
 use anyhow::{Context, Result, ensure};
+use bmz_render::scene::SelectRowTaskProgress;
 use fluent_bundle::FluentArgs;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Command as Process, ExitStatus, Stdio},
@@ -40,7 +41,7 @@ const EXPORT_FIELDS: &[Field] = &[
     (
         "--encoder",
         "chart-tools-encoder",
-        &["software", "auto", "nvenc", "qsv", "amf", "videotoolbox", "vaapi"],
+        &["software", "nvenc", "qsv", "amf", "videotoolbox", "vaapi"],
     ),
     ("--bitrate", "chart-tools-bitrate", &[]),
     ("--replay-slot", "chart-tools-replay", &["1", "2", "3", "4"]),
@@ -82,9 +83,25 @@ pub(crate) struct VideoExportPanel {
     metadata: bool,
     battle: bool,
     output: String,
-    job_title: String,
-    notify_on_completion: bool,
+    active: Option<ActiveExport>,
+    pending: VecDeque<ExportRequest>,
     status: Arc<Mutex<ExportStatus>>,
+    on_finished: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+struct ActiveExport {
+    sha256: [u8; 32],
+    title: String,
+    inspect: bool,
+}
+
+struct ExportRequest {
+    chart: ActiveExport,
+    paths: AppPaths,
+    table: String,
+    output: PathBuf,
+    use_default_directory: bool,
+    args: Vec<String>,
 }
 
 #[derive(Default)]
@@ -101,33 +118,60 @@ enum ExportStatus {
 }
 
 impl VideoExportPanel {
+    pub(crate) fn new(on_finished: impl Fn() + Send + Sync + 'static) -> Self {
+        Self { on_finished: Some(Arc::new(on_finished)), ..Self::default() }
+    }
+
     pub(crate) fn is_running(&self) -> bool {
-        matches!(*self.status.lock().unwrap(), ExportStatus::Running { .. })
+        self.active.is_some()
+    }
+
+    pub(crate) fn chart_progress(&self) -> Option<([u8; 32], SelectRowTaskProgress)> {
+        let chart = self.active.as_ref().filter(|chart| !chart.inspect)?;
+        let ExportStatus::Running { percent, .. } = *self.status.lock().unwrap() else {
+            return None;
+        };
+        Some((
+            chart.sha256,
+            SelectRowTaskProgress { fraction: f32::from(percent) / 100.0, lamp: 4 },
+        ))
     }
 
     pub(crate) fn overlay_text(&self, text: Localizer) -> Option<String> {
+        let chart = self.active.as_ref()?;
         let status = self.status.lock().unwrap();
         let ExportStatus::Running { percent, .. } = *status else { return None };
-        Some(format!("{} {percent}%  {}", tr!(text, "chart-tools-export"), self.job_title))
+        let mut message =
+            format!("{} {percent}%  {}", tr!(text, "chart-tools-export"), chart.title);
+        if !self.pending.is_empty() {
+            message.push_str(" · ");
+            message.push_str(&self.pending_text(text));
+        }
+        Some(message)
     }
 
-    pub(crate) fn completion(&mut self, text: Localizer) -> Option<String> {
-        if !self.notify_on_completion {
-            return None;
-        }
-        let result = match &*self.status.lock().unwrap() {
-            ExportStatus::Exported(path) => {
+    pub(crate) fn poll(&mut self, text: Localizer) -> Option<String> {
+        let chart = self.active.as_ref()?;
+        let message = match &*self.status.lock().unwrap() {
+            ExportStatus::Running { .. } => return None,
+            ExportStatus::Exported(path) if !chart.inspect => {
                 Some(tr!(text, "chart-tools-exported", "path" => path.as_str()))
             }
-            ExportStatus::Error(error) => {
-                Some(format!("{}: {error}", tr!(text, "chart-tools-export")))
+            ExportStatus::Error(error) if !chart.inspect => {
+                tracing::warn!(%error, chart = %chart.title, "video export failed");
+                Some(format!("{} · {}\n{error}", tr!(text, "chart-tools-export"), chart.title))
             }
             _ => None,
         };
-        if result.is_some() {
-            self.notify_on_completion = false;
+        self.active = None;
+        if let Some(request) = self.pending.pop_front() {
+            self.launch(request);
         }
-        result
+        message
+    }
+
+    fn pending_text(&self, text: Localizer) -> String {
+        tr!(text, "chart-tools-pending", "count" => self.pending.len() as u32)
     }
 
     pub(super) fn progress_overlay(&self, ctx: &egui::Context, text: Localizer) {
@@ -156,21 +200,24 @@ impl VideoExportPanel {
             ui.label(tr!(text, "chart-tools-select-chart"));
         }
         ui.label(tr!(text, "chart-tools-export-help"));
-        ui.add_enabled_ui(!self.is_running(), |ui| {
-            self.show_fields(ui, paths, chart, profile_id, text);
-            ui.separator();
-            ui.add_enabled_ui(chart.is_some(), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let run = ui.button(tr!(text, "chart-tools-start-export")).clicked();
-                    let inspect = ui.button(tr!(text, "chart-tools-inspect")).clicked();
-                    if (run || inspect)
-                        && let Some(row) = chart
-                    {
-                        self.start(row, paths, profile_id, inspect);
-                    }
-                });
-                ui.small(tr!(text, "chart-tools-inspect-help"));
+        self.show_fields(ui, paths, chart, profile_id, text);
+        ui.separator();
+        ui.add_enabled_ui(chart.is_some(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let busy = self.is_running();
+                let action =
+                    if busy { "chart-tools-queue-export" } else { "chart-tools-start-export" };
+                let run = ui.button(text.text(action)).clicked();
+                let inspect = ui
+                    .add_enabled(!busy, egui::Button::new(tr!(text, "chart-tools-inspect")))
+                    .clicked();
+                if (run || inspect)
+                    && let Some(row) = chart
+                {
+                    self.start(row, paths, profile_id, inspect);
+                }
             });
+            ui.small(tr!(text, "chart-tools-inspect-help"));
         });
         self.show_status(ui, text);
     }
@@ -179,7 +226,9 @@ impl VideoExportPanel {
         match &*self.status.lock().unwrap() {
             ExportStatus::Idle => {}
             ExportStatus::Running { percent, detail } => {
-                ui.label(format!("{} · {}", tr!(text, "chart-tools-export"), self.job_title));
+                if let Some(chart) = &self.active {
+                    ui.label(format!("{} · {}", tr!(text, "chart-tools-export"), chart.title));
+                }
                 ui.add(
                     egui::ProgressBar::new(f32::from(*percent) / 100.0)
                         .desired_width(255.0)
@@ -189,6 +238,9 @@ impl VideoExportPanel {
                     ui.small(tr!(text, "chart-tools-running"));
                 } else {
                     ui.small(detail);
+                }
+                if !self.pending.is_empty() {
+                    ui.small(self.pending_text(text));
                 }
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
@@ -305,7 +357,11 @@ impl VideoExportPanel {
             if choices.is_empty() {
                 ui.add(egui::TextEdit::singleline(value).id_salt(flag).desired_width(180.0));
             } else {
-                let default = tr!(text, "chart-tools-default");
+                let default = if flag == "--encoder" {
+                    "auto".to_owned()
+                } else {
+                    tr!(text, "chart-tools-default")
+                };
                 egui::ComboBox::from_id_salt(flag)
                     .selected_text(if value.is_empty() { default.as_str() } else { value.as_str() })
                     .show_ui(ui, |ui| {
@@ -351,26 +407,44 @@ impl VideoExportPanel {
         inspect: bool,
     ) {
         let Some(chart) = &row.chart else { return };
+        let output = output_path(paths, &self.output);
+        let args = self.args(profile_id, &output, inspect);
+        let request = ExportRequest {
+            chart: ActiveExport { sha256: chart.sha256, title: chart.title.clone(), inspect },
+            paths: paths.clone(),
+            table: row.table_text.table_level.clone(),
+            output,
+            use_default_directory: !Path::new(self.output.trim()).is_absolute(),
+            args,
+        };
+        self.enqueue(request);
+    }
+
+    fn enqueue(&mut self, request: ExportRequest) {
         if self.is_running() {
-            return;
+            self.pending.push_back(request);
+        } else {
+            self.launch(request);
         }
-        self.notify_on_completion = !inspect;
-        self.job_title.clone_from(&chart.title);
-        let raw = output_path(paths, &self.output);
-        let use_default_directory = !Path::new(self.output.trim()).is_absolute();
-        let table = row.table_text.table_level.clone();
-        let args = self.args(profile_id, &raw, inspect);
-        let paths = paths.clone();
+    }
+
+    fn launch(&mut self, request: ExportRequest) {
+        let ExportRequest { chart, paths, table, output, use_default_directory, args } = request;
+        let ActiveExport { sha256, inspect, .. } = chart;
+        self.active = Some(chart);
         let status = Arc::clone(&self.status);
-        let chart_id = chart.chart_id;
+        let on_finished = self.on_finished.clone();
         *status.lock().unwrap() = ExportStatus::Running { percent: 0, detail: String::new() };
         let result = std::thread::Builder::new().name("video-export".into()).spawn(move || {
             let result = (|| {
                 let db = LibraryDatabase::open_read_only(&paths.library_db)?;
+                let chart_id =
+                    db.chart_id_by_sha256(sha256)?.context("chart is no longer in the library")?;
                 let source = db.verified_chart_source(chart_id)?;
+                ensure!(source.chart.sha256 == sha256, "chart changed in the library");
                 let path = crate::chart_asset::canonical_chart_path(&source.path)?;
                 let output = cli::resolve_video_output(
-                    &raw,
+                    &output,
                     &table,
                     &source.chart.title,
                     &source.chart.subtitle,
@@ -395,9 +469,15 @@ impl VideoExportPanel {
             })();
             *status.lock().unwrap() =
                 result.unwrap_or_else(|error| ExportStatus::Error(format!("{error:#}")));
+            if let Some(on_finished) = on_finished {
+                on_finished();
+            }
         });
         if let Err(error) = result {
             *self.status.lock().unwrap() = ExportStatus::Error(error.to_string());
+            if let Some(on_finished) = &self.on_finished {
+                on_finished();
+            }
         }
     }
 }
@@ -518,10 +598,52 @@ mod tests {
         assert_eq!(options.output, Path::new("out file.mp4"));
         assert_eq!(options.replay_slot, Some(4));
         assert_eq!(options.fps, cli::FrameRate { numerator: 60_000, denominator: 1_001 });
+        assert_eq!(options.encoder, cli::VideoEncoder::Auto);
         assert!(options.metadata);
         assert!(!options.overwrite);
         form.values.insert("--seed", "42".into());
         assert!(parse(&form).is_err());
+    }
+
+    #[test]
+    fn video_export_runs_in_queue_order_after_success_and_failure() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut form = VideoExportPanel::new(move || tx.send(()).unwrap());
+        form.active = Some(ActiveExport { sha256: [1; 32], title: "First".into(), inspect: false });
+        *form.status.lock().unwrap() = ExportStatus::Running { percent: 42, detail: String::new() };
+        let text = Localizer::new(crate::i18n::AppLocale::En);
+        for (index, profile, output) in [(2, "second", "two.mp4"), (3, "third", "three.mp4")] {
+            let output = PathBuf::from(output);
+            form.enqueue(ExportRequest {
+                chart: ActiveExport { sha256: [index; 32], title: profile.into(), inspect: false },
+                paths: data.paths.clone(),
+                table: String::new(),
+                args: form.args(profile, &output, false),
+                output,
+                use_default_directory: true,
+            });
+        }
+        assert_eq!(
+            form.chart_progress(),
+            Some(([1; 32], SelectRowTaskProgress { fraction: 0.42, lamp: 4 }))
+        );
+        assert!(form.poll(text).is_none());
+        assert_eq!(form.pending.len(), 2);
+        assert!(rx.try_recv().is_err());
+
+        *form.status.lock().unwrap() = ExportStatus::Exported("one.mp4".into());
+        assert!(form.poll(text).unwrap().contains("one.mp4"));
+        assert_eq!(form.active.as_ref().unwrap().sha256, [2; 32]);
+        assert_eq!(form.pending[0].args, form.args("third", Path::new("three.mp4"), false));
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(form.poll(text).unwrap().contains("second"));
+        assert_eq!(form.active.as_ref().unwrap().sha256, [3; 32]);
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(form.poll(text).unwrap().contains("third"));
+        assert!(!form.is_running());
+        assert!(form.pending.is_empty());
+        assert!(form.chart_progress().is_none());
     }
 
     #[test]

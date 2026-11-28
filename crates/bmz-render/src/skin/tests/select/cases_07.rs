@@ -1048,7 +1048,7 @@ fn table_level_display_number_keeps_integer_part_of_modified_levels() {
 }
 
 #[test]
-fn select_songlist_graph_draws_chart_download_progress_like_endless_dream() {
+fn select_songlist_graph_draws_chart_task_progress_like_endless_dream() {
     let document: SkinDocument = serde_json::from_str(
             r#"
             {
@@ -1071,13 +1071,13 @@ fn select_songlist_graph_draws_chart_download_progress_like_endless_dream() {
         )
         .unwrap();
     let sources = mock_source("1", 44.0, 4.0);
-    let render = |progress: Option<crate::scene::SelectRowDownloadProgress>| {
+    let render = |progress: Option<crate::scene::SelectRowTaskProgress>| {
         let snapshot = SelectSnapshot {
             selected_index: 0,
             rows: vec![SelectRowSnapshot {
                 index: 0,
                 title: "Song".into(),
-                download_progress: progress,
+                task_progress: progress,
                 ..SelectRowSnapshot::default()
             }],
             ..SelectSnapshot::default()
@@ -1096,7 +1096,7 @@ fn select_songlist_graph_draws_chart_download_progress_like_endless_dream() {
 
     assert!(render(None).is_empty());
 
-    let items = render(Some(crate::scene::SelectRowDownloadProgress { fraction: 0.5, lamp: 4 }));
+    let items = render(Some(crate::scene::SelectRowTaskProgress { fraction: 0.5, lamp: 4 }));
     assert_eq!(items.len(), 2);
     let (background, background_uv) = items[0];
     assert!(approx_eq(background.x, 0.10) && approx_eq(background.width, 0.44));
@@ -1109,7 +1109,7 @@ fn select_songlist_graph_draws_chart_download_progress_like_endless_dream() {
 
     // Not started: only the background cell.
     assert_eq!(
-        render(Some(crate::scene::SelectRowDownloadProgress { fraction: 0.0, lamp: 0 })).len(),
+        render(Some(crate::scene::SelectRowTaskProgress { fraction: 0.0, lamp: 0 })).len(),
         1
     );
 }
