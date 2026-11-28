@@ -18,10 +18,18 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn begin_decide_for_chart(&mut self, chart_id: i64, mut options: PlayStartOptions) {
+    pub(super) fn begin_decide_for_chart(&mut self, chart_id: i64, options: PlayStartOptions) {
         let Some(chart_id) = self.resolve_play_chart_id(chart_id) else {
             return;
         };
+        self.begin_decide_for_resolved_chart(chart_id, options);
+    }
+
+    pub(super) fn begin_decide_for_resolved_chart(
+        &mut self,
+        chart_id: i64,
+        mut options: PlayStartOptions,
+    ) {
         self.normalize_key_mode_conversion_options(chart_id, &mut options);
         self.resolve_play_target_from_cache(chart_id, &mut options);
         self.apply_rival_play_overrides(chart_id, &mut options);

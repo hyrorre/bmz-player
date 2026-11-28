@@ -95,6 +95,7 @@ impl PlayEndingTransition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlayEndingCompletion {
     Result,
+    AdvanceAutoplayFolder,
     RetiredCourse,
     ViewerWait,
     ViewerExit,
@@ -243,8 +244,6 @@ pub(super) enum ResultExitAction {
     AdvanceCourse,
     /// コース途中落ちの単曲リザルトを閉じて、コース最終リザルトへ進む。
     FinishCourse,
-    /// フォルダ内 Autoplay の次の譜面を開始する。
-    AdvanceAutoplayFolder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

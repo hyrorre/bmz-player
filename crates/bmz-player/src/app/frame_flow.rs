@@ -573,7 +573,6 @@ impl WinitApp {
             if super::result_support::cached_result_ir_applies(
                 finished.result.autoplay,
                 finished.replay_playback,
-                self.select.autoplay_folder.is_some(),
                 self.viewer_mode || crate::cli::latency_validation_enabled(),
             ) {
                 self.start_cached_result_ir();

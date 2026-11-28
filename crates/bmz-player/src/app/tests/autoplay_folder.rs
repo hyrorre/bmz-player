@@ -175,6 +175,94 @@ fn table_folder_autoplay_walks_every_level_once_per_chart() {
     assert_eq!(chart_ids.last(), Some(&third));
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated Winit event loop; run alone"]
+fn folder_autoplay_enters_decide_once_and_returns_to_select() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let (_data, mut boot, [first, second, third]) = table_boot();
+    boot.app_config.input.gamepad_enabled = false;
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+    for cancel in [false, true] {
+        app.select.select_items = build_select_items_for_stack(
+            &SelectListSource::from(&app.boot),
+            &app.select.virtual_folders,
+            &[],
+            &[],
+        )
+        .unwrap();
+        app.select.selected_index = app
+            .select
+            .select_items
+            .iter()
+            .position(|item| {
+                matches!(item, SelectItem::Folder { kind: SelectRowKind::TableFolder, path, .. }
+                    if path.contains(SOURCE_URL))
+            })
+            .unwrap();
+        assert_eq!(app.view_state(), AppViewState::Select);
+        app.start_autoplay_folder_selected();
+        assert_eq!(app.view_state(), AppViewState::Decide);
+        let decide = app.play.pending_decide.take().unwrap();
+        assert_eq!(decide.chart_id, first);
+        assert!(decide.options.autoplay);
+        app.enter_play_scene(decide.chart_id, decide.options, decide.snapshot);
+        assert_eq!(app.view_state(), AppViewState::Play);
+        assert_eq!(app.play.last_started_chart_id, Some(first));
+        if !cancel {
+            let session = app.select.autoplay_folder.as_ref().unwrap();
+            assert_eq!(session.chart_ids[session.next_index], second);
+            std::fs::remove_file(app.boot.app_paths.data_dir.join("second.bms")).unwrap();
+        }
+
+        // Drive the finish transition without waiting for audio or wall-clock timers.
+        let finish = || {
+            result_play_ending(
+                Instant::now(),
+                false,
+                false,
+                PlayEndingCompletion::AdvanceAutoplayFolder,
+            )
+        };
+        app.play.play_ending = Some(finish());
+        if cancel {
+            assert!(app.stop_play_like_escape("test Escape during play ending"));
+        }
+        app.finish_play_ending();
+        if !cancel {
+            assert_eq!(app.view_state(), AppViewState::Play);
+            assert_eq!(app.play.last_started_chart_id, Some(third));
+            assert!(app.play.pending_decide.is_none());
+            assert!(app.result.finished_play.is_none());
+            app.play.play_ending = Some(finish());
+            app.finish_play_ending();
+        } else {
+            assert_eq!(app.play.last_started_chart_id, Some(first));
+        }
+        assert_eq!(app.view_state(), AppViewState::Select);
+        assert!(app.select.autoplay_folder.is_none());
+        assert!(app.result.finished_play.is_none());
+    }
+}
+
 #[test]
 fn autoplay_from_a_chart_row_cycles_the_open_list_from_the_cursor() {
     let (_data, boot, [first, second, _]) = table_boot();

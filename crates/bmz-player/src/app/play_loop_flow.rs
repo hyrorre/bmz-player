@@ -154,7 +154,10 @@ impl WinitApp {
                 let finish_requested = active_play.running.gameplay.finish_requested();
                 let failed = frame.state == bmz_gameplay::session::PlayState::Failed;
                 let requested_fade = finish_requested && !failed;
-                let early_finished = if let Some(finished) = active_play.running.finished.clone() {
+                let autoplay_folder_active = self.select.autoplay_folder.is_some();
+                let early_finished = if autoplay_folder_active {
+                    None
+                } else if let Some(finished) = active_play.running.finished.clone() {
                     Some(finished)
                 } else if requested_fade || active_play.running.pending_finished.is_some() {
                     None
@@ -235,6 +238,7 @@ impl WinitApp {
                         crate::app::result_flow_ending::play_ending_completion(
                             self.viewer_mode,
                             self.skip_result,
+                            autoplay_folder_active,
                         ),
                     )
                 });
@@ -245,6 +249,10 @@ impl WinitApp {
             }
             Err(error) => {
                 tracing::error!(%error, "failed to advance play session");
+                if self.select.autoplay_folder.is_some() {
+                    self.abort_pending_play_start();
+                    return;
+                }
                 self.play.active_play = None;
                 self.clear_play_meta_image_state();
                 self.play.last_play_snapshot = None;
@@ -255,6 +263,9 @@ impl WinitApp {
 
     /// Save the owner's settled result while Play or its exit fade continues.
     fn start_play_result_save(&mut self) {
+        if self.select.autoplay_folder.is_some() {
+            return;
+        }
         let finish_mode = if self.play.active_course.is_some() {
             crate::screens::play_finish::FinishResultMode::CourseStage
         } else {
@@ -778,7 +789,11 @@ impl WinitApp {
             self.begin_practice_leave_transition(reason);
             return true;
         }
-        if self.play.play_ending.is_some() {
+        if let Some(ending) = &mut self.play.play_ending {
+            if ending.completion == PlayEndingCompletion::AdvanceAutoplayFolder {
+                ending.completion = PlayEndingCompletion::Select;
+                ending.request_fadeout(Instant::now());
+            }
             return true;
         }
         if self.play.active_play.is_none() && self.play.pending_play_start.is_none() {
@@ -789,16 +804,24 @@ impl WinitApp {
             .active_play
             .as_ref()
             .is_some_and(|active_play| active_play.running.session.chart_started());
-        if !chart_started {
+        if !chart_started || self.select.autoplay_folder.is_some() {
             if practice_phase == Some(PracticePhase::Playing) {
                 self.begin_practice_leave_transition(reason);
                 return true;
             }
-            tracing::info!(reason, "fading out play before chart start");
+            tracing::info!(reason, "fading out play to return to select");
+            if chart_started {
+                let hispeed = self
+                    .play
+                    .active_play
+                    .as_ref()
+                    .map(|active| active.running.session.display_hispeed);
+                self.save_configs_after_play(hispeed, reason);
+            }
             if let Some(active_play) = &mut self.play.active_play
                 && let Err(error) = active_play.running.pause_audio()
             {
-                tracing::warn!(%error, "failed to pause pre-play audio during exit");
+                tracing::warn!(%error, "failed to pause play audio during exit");
             }
             self.invalidate_play_preload();
             self.clear_play_control_holds();

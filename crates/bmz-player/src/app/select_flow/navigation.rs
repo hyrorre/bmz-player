@@ -505,18 +505,47 @@ impl WinitApp {
                 return;
             }
         };
-        let Some(&first_chart_id) = chart_ids.first() else {
+        self.select.autoplay_folder = Some(AutoplayFolderSession { chart_ids, next_index: 0 });
+        let Some(first_chart_id) = self.next_autoplay_folder_chart() else {
+            self.select.autoplay_folder = None;
             self.show_left_overlay_toast(text.text("toast-folder-autoplay-empty"));
             return;
         };
         self.clear_active_course_state();
-        self.select.autoplay_folder = Some(AutoplayFolderSession { chart_ids, next_index: 1 });
         let mut options = self.play_start_options();
         options.session_mode = SessionMode::Autoplay;
         options.autoplay = true;
-        self.begin_decide_for_chart(first_chart_id, options);
+        self.begin_decide_for_resolved_chart(first_chart_id, options);
         self.show_left_overlay_toast(text.text("toast-folder-autoplay-started"));
         tracing::info!(folder = %path, first_chart_id, "started folder autoplay");
+    }
+
+    pub(super) fn advance_autoplay_folder(&mut self) {
+        let Some(chart_id) = self.next_autoplay_folder_chart() else {
+            self.abort_pending_play_start();
+            return;
+        };
+        let mut options = self.play_start_options();
+        options.session_mode = SessionMode::Autoplay;
+        options.autoplay = true;
+        self.start_resolved_chart_with_options(chart_id, options);
+        tracing::info!(chart_id, "advanced folder autoplay");
+    }
+
+    fn next_autoplay_folder_chart(&mut self) -> Option<i64> {
+        let session = self.select.autoplay_folder.as_mut()?;
+        while let Some(&chart_id) = session.chart_ids.get(session.next_index) {
+            session.next_index += 1;
+            match self.boot.library_db.verified_chart_source(chart_id) {
+                Ok(source) => return Some(source.chart.chart_id),
+                Err(error) => tracing::warn!(
+                    chart_id,
+                    error = %format_error_chain(&error),
+                    "skipping unavailable chart in folder autoplay"
+                ),
+            }
+        }
+        None
     }
 
     pub(super) fn toggle_favorite_song_selected(&mut self) {

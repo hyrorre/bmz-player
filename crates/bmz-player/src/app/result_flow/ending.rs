@@ -61,8 +61,14 @@ impl WinitApp {
                 return;
             }
             PlayEndingCompletion::Select => {
-                tracing::info!("play fadeout before chart start completed; returning to select");
+                tracing::info!("play cancel fadeout completed; returning to select");
                 self.abort_pending_play_start();
+                return;
+            }
+            PlayEndingCompletion::AdvanceAutoplayFolder => {
+                self.publish_helper_play_end(false);
+                self.play.active_play = None;
+                self.advance_autoplay_folder();
                 return;
             }
             PlayEndingCompletion::RetiredCourse => {
@@ -234,8 +240,6 @@ impl WinitApp {
             // 中間リザルトは scene 時間経過で次の曲へ、それ以外は選曲へ戻る。
             let action = if self.is_course_intermediate_result() {
                 self.course_intermediate_exit_action()
-            } else if self.autoplay_folder_has_next() {
-                ResultExitAction::AdvanceAutoplayFolder
             } else {
                 ResultExitAction::Leave
             };
@@ -320,7 +324,6 @@ impl WinitApp {
             }
             ResultExitAction::AdvanceCourse => self.advance_to_next_course_chart(),
             ResultExitAction::FinishCourse => self.finish_course_after_intermediate_result(),
-            ResultExitAction::AdvanceAutoplayFolder => self.advance_autoplay_folder(),
         }
     }
 
@@ -422,9 +425,12 @@ pub(super) const fn finished_play_action(
 pub(super) const fn play_ending_completion(
     viewer_mode: bool,
     skip_result: bool,
+    autoplay_folder_active: bool,
 ) -> PlayEndingCompletion {
     if viewer_mode && !skip_result {
         PlayEndingCompletion::ViewerWait
+    } else if autoplay_folder_active {
+        PlayEndingCompletion::AdvanceAutoplayFolder
     } else {
         PlayEndingCompletion::Result
     }

@@ -77,14 +77,18 @@ impl WinitApp {
         self.poll_play_preload();
     }
 
-    pub(super) fn start_chart_with_options(
+    pub(super) fn start_chart_with_options(&mut self, chart_id: i64, options: PlayStartOptions) {
+        let Some(chart_id) = self.resolve_play_chart_id(chart_id) else {
+            return;
+        };
+        self.start_resolved_chart_with_options(chart_id, options);
+    }
+
+    pub(super) fn start_resolved_chart_with_options(
         &mut self,
         chart_id: i64,
         mut options: PlayStartOptions,
     ) {
-        let Some(chart_id) = self.resolve_play_chart_id(chart_id) else {
-            return;
-        };
         self.normalize_key_mode_conversion_options(chart_id, &mut options);
         self.resolve_play_target_from_cache(chart_id, &mut options);
         self.request_scene_skin(SkinKind::Decide);

@@ -92,6 +92,10 @@ impl WinitApp {
             return;
         };
         if decide.fadeout_started_at.is_some() {
+            if cancel && self.select.autoplay_folder.is_some() {
+                decide.cancel = true;
+                decide.exit = exit;
+            }
             return;
         }
         decide.cancel = cancel;

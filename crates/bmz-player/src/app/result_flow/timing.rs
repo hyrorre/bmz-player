@@ -101,16 +101,11 @@ impl WinitApp {
     }
 
     pub(super) fn result_auto_exit_duration(&self) -> Option<Duration> {
-        let duration = result_auto_exit_duration_for_document(
+        result_auto_exit_duration_for_document(
             self.renderer.result_skin_document(),
             self.is_course_intermediate_result(),
             self.course_intermediate_auto_advance_enabled(),
-        );
-        if self.autoplay_folder_has_next() && !self.is_course_intermediate_result() {
-            Some(autoplay_folder_result_exit_duration(duration))
-        } else {
-            duration
-        }
+        )
     }
 }
 

@@ -56,6 +56,15 @@ impl WinitApp {
         {
             return;
         }
+        // Folder Autoplay must cancel the queue even after the final notes.
+        if input.pressed()
+            && !input.repeat()
+            && self.select.autoplay_folder.is_some()
+            && input.scene().standard() == Some(StandardKey::Escape)
+            && self.stop_play_like_escape("escape pressed during folder autoplay")
+        {
+            return;
+        }
         if input.pressed()
             && !input.repeat()
             && self.begin_play_fadeout_after_final_notes_control(&input)
