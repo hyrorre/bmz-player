@@ -687,6 +687,77 @@ fn declarative_detail_options_exit_does_not_capture_search_input() {
 }
 
 #[test]
+fn declarative_detail_options_skip_disabled_json_layers() {
+    let root = unique_test_dir("bmz-detail-json-optional-layer");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("select.json");
+    std::fs::write(
+        &path,
+        r#"{
+        "type":5, "w":200, "h":100,
+        "property":[{"name":"Rows","def":"Primary","item":[
+            {"name":"Both","op":901},{"name":"Primary","op":902},{"name":"Hidden","op":903}
+        ]}],
+        "panel":[
+            {"id":"primary","color":"FFFFFFFF"},{"id":"optional","color":"FFFFFFFF"},
+            {"id":"footer","color":"FFFFFFFF"},{"id":"legacy","color":"FFFFFFFF"}
+        ],
+        "destination":[
+            {"id":"legacy","bmzLegacyAssist":true,"dst":[{"x":170,"y":10,"w":20,"h":20}]},
+            {"id":"menu","bmzDetailMenuOnly":true}
+        ],
+        "bmzDetailMenu":{"id":"menu","slots":1,"center":0,"step":[30,0],"rows":[
+            {"action":"select","open":{"id":"primary","dst":[
+                {"if":[-903],"value":{"x":20,"y":10,"w":20,"h":20}}
+            ]}},
+            {"action":"select","open":{"id":"optional","dst":[
+                {"if":[901],"value":{"x":80,"y":10,"w":20,"h":20}}
+            ]},"close":{"id":"optional","dst":[
+                {"if":[901],"value":{"x":80,"y":10,"w":20,"h":20}}
+            ]}}
+        ],"footer":[
+            {"open":{"id":"footer","dst":[
+                {"if":[901],"value":{"x":140,"y":10,"w":20,"h":20}}
+            ]}}
+        ]}
+    }"#,
+    )
+    .unwrap();
+    for (rows, primary, optional) in
+        [("Both", true, true), ("Primary", true, false), ("Hidden", false, false)]
+    {
+        let decoded = decode_beatoraja_skin_with_options(
+            &path,
+            SkinKind::Select,
+            &BTreeMap::from([
+                ("bmz_detail_options".to_owned(), "1".to_owned()),
+                ("Rows".to_owned(), rows.to_owned()),
+            ]),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(decoded.document.uses_detail_options(), primary, "{rows}");
+        assert_eq!(decoded.document.bmz_detail_options_close, optional, "{rows}");
+        let mut renderer = Renderer::default();
+        install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
+            .unwrap();
+        let mut s = menu_snapshot(AppLocale::En, 3);
+        std::sync::Arc::make_mut(s.detail_options.as_mut().unwrap()).menu_geometry = Some([1, 0]);
+        renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+        let commands = &renderer.last_plan().unwrap().commands;
+        for (x, visible) in [(20, primary), (80, optional), (140, optional), (170, !primary)] {
+            let drawn = commands.iter().any(|command| {
+                matches!(command, DrawCommand::Rect { rect, .. }
+                    if (rect.x * 200.0 - x as f32).abs() < 0.01)
+            });
+            assert_eq!(drawn, visible, "{rows}: x={x}");
+        }
+        assert_eq!(renderer.select_skin_click_hit(&s, 0.15, 0.8).is_some(), primary, "{rows}");
+        assert_eq!(renderer.select_skin_click_hit(&s, 0.45, 0.8).is_some(), optional, "{rows}");
+    }
+}
+
+#[test]
 fn declarative_detail_options_resolve_lua_conditions_for_auxiliary_frames() {
     use bmz_render::skin::SkinRenderItem;
     use std::sync::Arc;

@@ -110,7 +110,6 @@ fn compile(
         compiler.destination.iter().any(|entry| matches!(
             entry,
             DestinationListEntry::Single(dst) if dst.timer == Some(22)
-                && destination_animation_frames(&dst.dst, &enabled_options).next().is_some()
         )),
         "detail menu expands to no open rows for the selected skin options"
     );
@@ -214,12 +213,15 @@ impl Compiler<'_, '_> {
                     .filter(|_| !overscan || self.menu.overscan_close)
                     .map(|dst| (false, dst)),
             ) {
+                if destination_animation_frames(&base.dst, self.enabled_options).next().is_none() {
+                    continue;
+                }
                 ensure!(
                     self.destination.len() < 16_384,
                     "too many expanded detail menu destinations"
                 );
+                ensure!(!base.id.is_empty(), "detail layer needs an id");
                 let mut dst = base.clone();
-                ensure!(!dst.id.is_empty() && !dst.dst.is_empty(), "detail layer needs id and dst");
                 self.check_object(&dst.id)?;
                 if let Some(field) = layer.bind {
                     dst.id = self.bind(&dst.id, field, slot, choice)?;
@@ -261,9 +263,7 @@ impl Compiler<'_, '_> {
                     if opening && overscan { self.menu.overscan_start } else { 0 },
                     self.enabled_options,
                 )?;
-                if !dst.dst.is_empty() {
-                    self.destination.push(DestinationListEntry::Single(Box::new(dst)));
-                }
+                self.destination.push(DestinationListEntry::Single(Box::new(dst)));
             }
         }
         Ok(())
@@ -457,12 +457,9 @@ fn settle_overscan(
             settled = Some(*frame);
         }
     }
-    if let Some(mut frame) = settled {
-        frame.time = Some(overscan_start);
-        remaining.insert(0, SkinDstEntry::Frame(frame));
-    } else {
-        ensure!(remaining.is_empty(), "missing settled detail menu frame");
-    }
+    let mut frame = settled.context("missing settled detail menu frame")?;
+    frame.time = Some(overscan_start);
+    remaining.insert(0, SkinDstEntry::Frame(frame));
     destination.dst = remaining;
     Ok(())
 }
