@@ -268,6 +268,14 @@ pub struct SkinDestinationDef {
     /// to 0 one column away as the scroll interpolation moves it. `dy = 0` is off.
     #[serde(default, rename = "bmzDetailRaise")]
     pub bmz_detail_raise: [i32; 2],
+    #[serde(default, rename = "bmzLegacyAssist")]
+    pub bmz_legacy_assist: bool,
+    #[serde(default, rename = "bmzDetailMenuOnly")]
+    pub bmz_detail_menu_only: bool,
+    #[serde(skip)]
+    pub detail_menu_predicate: Option<DetailMenuPredicate>,
+    #[serde(skip)]
+    pub detail_menu_center: Option<usize>,
     #[serde(default = "default_stretch")]
     pub stretch: i32,
     #[serde(default, deserialize_with = "deserialize_op_codes")]

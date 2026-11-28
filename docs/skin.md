@@ -2809,6 +2809,12 @@ destinationに`act` / `click`を置くと、textやpanelもimage / imagesetと�
 }
 ```
 
+### BMZ Select Detail Menu
+
+選曲スキンは `bmzDetailMenu` で詳細パネルの枠数、選択位置、項目順、レイヤーを指定できます。
+Lua と JSON の構文と例は [宣言形式の詳細パネル](select-detail-menu.md) を参照してください。
+以下の v1 参照は従来どおり 7 可視枠と中央 3 を使います。
+
 ### BMZ Select DETAIL OPTIONS v1
 
 新詳細パネル（互換panel 2）の操作状態を公開します。experimental ON時の物理入力はE1開閉 / E2切替です。設定そのものの既存ref/eventと独立した名前空間で、

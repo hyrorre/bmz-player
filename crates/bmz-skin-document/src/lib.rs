@@ -30,6 +30,8 @@ pub use runtime::*;
 
 #[path = "schema/constants.rs"]
 mod schema_constants;
+#[path = "schema/detail_menu.rs"]
+mod schema_detail_menu;
 #[path = "schema/document.rs"]
 mod schema_document;
 #[path = "schema/play.rs"]
@@ -38,6 +40,7 @@ mod schema_play;
 mod schema_visualizers;
 
 pub use schema_constants::*;
+pub use schema_detail_menu::*;
 pub use schema_document::*;
 pub use schema_play::*;
 pub use schema_visualizers::*;

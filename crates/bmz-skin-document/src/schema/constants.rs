@@ -354,6 +354,9 @@ pub fn detail_options_choice_slot(id: i32) -> Option<(usize, usize, i32)> {
 }
 
 pub fn is_detail_options_event(id: i32) -> bool {
+    if super::DetailMenuAction::from_event(id).is_some() {
+        return true;
+    }
     (SKIN_EVENT_DETAIL_OPTIONS_PREVIOUS..=SKIN_EVENT_DETAIL_OPTIONS_SELECT_ID).contains(&id)
         || (SKIN_EVENT_DETAIL_OPTIONS_ROW_BASE..=SKIN_EVENT_DETAIL_OPTIONS_ROW_LAST).contains(&id)
         || detail_options_numeric_event(id).is_some()

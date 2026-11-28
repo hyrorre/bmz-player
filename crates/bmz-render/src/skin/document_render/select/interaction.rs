@@ -303,7 +303,13 @@ macro_rules! skin_document_render_select_interaction_methods {
                     snapshot,
                     selected_row,
                     eval_skin_draw_condition,
-                    test_skin_ops,
+                    |ops, options, state| {
+                        if destination.detail_menu_center.is_some() {
+                            destination_ops_match(destination, options, state)
+                        } else {
+                            test_skin_ops(ops, options, state)
+                        }
+                    },
                 ) {
                     continue;
                 }
@@ -498,7 +504,17 @@ macro_rules! skin_document_render_select_interaction_methods {
             if !destination_mouse_rect_contains(destination, frame, state) {
                 return None;
             }
-            let rect = normalize_skin_frame_rect(frame, self.w, self.h);
+            let mut rect = normalize_skin_frame_rect(frame, self.w, self.h);
+            if destination.detail_menu_center.is_some()
+                && let Some(clip) = frame.take_clip(self.w, self.h)
+            {
+                let right = (rect.x + rect.width).min(clip.x + clip.width);
+                let bottom = (rect.y + rect.height).min(clip.y + clip.height);
+                rect.x = rect.x.max(clip.x);
+                rect.y = rect.y.max(clip.y);
+                rect.width = right - rect.x;
+                rect.height = bottom - rect.y;
+            }
             if rect.width <= 0.0 || rect.height <= 0.0 { None } else { Some(rect) }
         }
 

@@ -75,7 +75,11 @@ fn detail_experimental_off_keeps_legacy_and_on_shows_numbers_without_buttons() {
         install_decoded_skin(&mut renderer, new, bmz_render::skin::default_skin_manifest())
             .unwrap();
         for cursor in [cursor_of(304), cursor_of(702)] {
-            s = snapshot(AppLocale::En, cursor);
+            s = if name.starts_with("default") {
+                snapshot(AppLocale::En, cursor)
+            } else {
+                menu_snapshot(AppLocale::En, cursor)
+            };
             s.time = TimeUs(2_000_000);
             renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
             let row = s.detail_options.as_ref().unwrap().selected().unwrap();
@@ -96,7 +100,8 @@ fn detail_experimental_off_keeps_legacy_and_on_shows_numbers_without_buttons() {
                 assert!(
                     hit.as_ref().is_none_or(|hit| matches!(
                         hit.target,
-                        bmz_render::skin::SkinClickTarget::Event { event_id: 19313, .. }
+                        bmz_render::skin::SkinClickTarget::Event { event_id, .. }
+                            if legacy_equivalent_event(event_id) == 19313
                     )),
                     "{name}: {hit:?}"
                 );
@@ -126,8 +131,7 @@ pub(super) fn assert_number_values_unselected(
     install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
         .unwrap();
     for (id, highlighted) in [(304, false), (702, false), (104, true)] {
-        let s =
-            SelectSnapshot { time: TimeUs(2_000_000), ..snapshot(AppLocale::Ja, cursor_of(id)) };
+        let s = menu_snapshot(AppLocale::Ja, cursor_of(id));
         renderer.prepare_scene(AppSceneSnapshot::Select(s));
         let drawn = renderer.last_plan().unwrap().commands.iter().any(|command| {
             let DrawCommand::Image { texture: t, rect, uv, source_size: Some(size), .. } = command
@@ -185,10 +189,9 @@ pub(super) fn assert_frames_follow_categories(
             let mut sources: Vec<_> = pieces.iter().map(|piece| piece.0).collect();
             // Skins may layer a dim and a bright rim of the same colour.
             sources.dedup();
-            assert_eq!(
-                sources,
-                [source_x(category)],
-                "item {id}, slot {slot}, category {category}"
+            assert!(
+                matches!(sources.as_slice(), [x] if (*x - source_x(category)).abs() < 0.01),
+                "item {id}, slot {slot}, category {category}: {sources:?}"
             );
         }
         // The selected item's centre column stands 24 px above its neighbours.
@@ -239,6 +242,7 @@ pub(super) fn snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
         detail_options: Some(std::sync::Arc::new(DetailOptionsSnapshot {
             cursor,
             viewport_start: detail_options_viewport(cursor, CATALOG.len()),
+            menu_geometry: None,
             items: CATALOG
                 .iter()
                 .map(|item| {
@@ -265,6 +269,178 @@ pub(super) fn snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
         })),
         ..Default::default()
     }
+}
+
+pub(super) fn menu_snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
+    let mut snapshot = snapshot(locale, cursor);
+    std::sync::Arc::make_mut(snapshot.detail_options.as_mut().unwrap()).menu_geometry =
+        Some([7, 3]);
+    snapshot.time = TimeUs(2_000_000);
+    snapshot
+}
+
+pub(super) fn legacy_equivalent_event(event: i32) -> i32 {
+    use bmz_render::skin::DetailMenuAction;
+    match DetailMenuAction::from_event(event) {
+        Some((slot, _, DetailMenuAction::Select)) => 19310 + slot as i32,
+        Some((slot, Some(choice), DetailMenuAction::Choose)) => {
+            19500 + slot as i32 * 64 + choice as i32 * 4
+        }
+        _ => event,
+    }
+}
+
+#[test]
+fn declarative_detail_menu_clips_moving_hits_and_uses_the_displayed_item() {
+    use bmz_render::skin::{DetailMenuAction, SkinClickTarget};
+
+    let root = unique_test_dir("bmz-declarative-detail");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("select.json");
+    std::fs::write(
+        &path,
+        r#"{
+            "type":5, "w":200, "h":100,
+            "panel":[{"id":"row","color":"FFFFFFFF"}],
+            "destination":[{"id":"menu","bmzDetailMenuOnly":true}],
+            "bmzDetailMenu":{"id":"menu","slots":4,"center":1,"step":[40,0],"raise":16,
+                "rows":[{"action":"select","open":{"id":"row","dst":[{
+                    "x":5,"y":10,"w":32,"h":18,"clip_x":8,"clip_y":11,"clip_w":11,"clip_h":10
+                }]}}]}
+        }"#,
+    )
+    .unwrap();
+    let decoded = decode_experimental(&path, SkinKind::Select).unwrap();
+    assert!(decoded.document.uses_detail_options());
+    let mut renderer = Renderer::default();
+    install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
+        .unwrap();
+    let mut s = menu_snapshot(AppLocale::En, 3);
+    let panel = std::sync::Arc::make_mut(s.detail_options.as_mut().unwrap());
+    panel.menu_geometry = Some([4, 1]);
+    panel.viewport_start = detail_options_viewport(2, panel.items.len());
+    assert_eq!(panel.menu_row(1).unwrap().item_id, CATALOG[2].id);
+    assert_eq!(panel.selected().unwrap().item_id, CATALOG[3].id);
+    s.detail_options_scroll = 0.5;
+    let hit = renderer.select_skin_click_hit(&s, 0.36, 0.75).unwrap();
+    let SkinClickTarget::Event { event_id, .. } = hit.target else { panic!() };
+    assert_eq!(DetailMenuAction::from_event(event_id), Some((1, None, DetailMenuAction::Select)));
+    assert!(renderer.select_skin_click_hit(&s, 0.326, 0.75).is_none());
+    assert!(renderer.select_skin_click_hit(&s, 0.36, 0.85).is_none());
+}
+
+#[test]
+#[ignore = "requires baseline skin checkouts and an offscreen GPU adapter"]
+fn detail_menu_reassembled_art_matches_original_rgba() {
+    use bmz_render::renderer::SurfaceSize;
+    use std::time::Instant;
+
+    let baseline = std::path::PathBuf::from(std::env::var_os("BMZ_DETAIL_BASELINE").unwrap());
+    let output = std::env::var_os("BMZ_SKIN_PREVIEW_DIR").map(std::path::PathBuf::from);
+    let mut failures = Vec::new();
+    for skin in ["mz-select", "Luxez-Flat"] {
+        let rel = std::path::Path::new(skin).join("music_select.luaskin");
+        let current = test_app_paths().resource_dir.join("skins").join(&rel);
+        for (width, height) in [(1920, 1080), (1280, 720), (2560, 1080), (3840, 2160)] {
+            let mut renderers = Vec::new();
+            for (variant, path) in [baseline.join(&rel), current.clone()].into_iter().enumerate() {
+                let start = Instant::now();
+                let mut decoded = decode_experimental(&path, SkinKind::Select).unwrap();
+                let elapsed = start.elapsed();
+                assert!(decoded.document.uses_detail_options(), "{}", path.display());
+                assert_eq!(decoded.document.detail_menu_layout.is_some(), variant == 1);
+                // Luxez-Flat displays the wall clock beside the panel. Use the
+                // same clock digits on both sides of the GPU readback.
+                for value in &mut decoded.document.value {
+                    if (24..=26).contains(&value.ref_id) {
+                        value.expr = "12".to_owned();
+                    }
+                }
+                println!(
+                    "{skin} {width}x{height} variant {variant}: {elapsed:?}, {} destinations",
+                    decoded.document.destination.len()
+                );
+                let mut renderer = Renderer::default();
+                renderer.set_default_font_search_paths(vec![
+                    test_app_paths().resource_dir.join("fonts"),
+                ]);
+                install_decoded_skin(
+                    &mut renderer,
+                    decoded,
+                    bmz_render::skin::default_skin_manifest(),
+                )
+                .unwrap();
+                renderer.attach_offscreen(SurfaceSize { width, height }).unwrap();
+                renderers.push(renderer);
+            }
+            for (case, (locale, id, time, scroll, closing)) in [
+                (AppLocale::Ja, 104, 500, 0.0, false),
+                (AppLocale::En, 702, 500, 0.0, false),
+                (AppLocale::Ja, 501, 500, -0.437, false),
+                (AppLocale::En, 104, 210, 0.33, false),
+                (AppLocale::Ja, 702, 125, 0.23, true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut frames = Vec::new();
+                for (variant, renderer) in renderers.iter_mut().enumerate() {
+                    let mut s = if variant == 0 {
+                        SelectSnapshot {
+                            time: TimeUs(2_000_000),
+                            ..snapshot(locale, cursor_of(id))
+                        }
+                    } else {
+                        menu_snapshot(locale, cursor_of(id))
+                    };
+                    s.option_panel_time = TimeUs(time * 1000);
+                    s.detail_options_scroll = scroll;
+                    if closing {
+                        s.option_panel = 0;
+                        s.option_panel_off_times[1] = Some(s.option_panel_time);
+                        s.detail_options_closing =
+                            Some(bmz_render::scene::detail_options::DetailOptionsClosingSnapshot {
+                                panel: s.detail_options.take().unwrap(),
+                                scroll,
+                            });
+                    }
+                    let start = Instant::now();
+                    for _ in 0..12 {
+                        renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+                    }
+                    println!(
+                        "{skin} {width}x{height} case {case} variant {variant}: {:?} per warmed plan",
+                        start.elapsed() / 12
+                    );
+                    renderer.render_scene(AppSceneSnapshot::Select(s)).unwrap();
+                    frames.push(renderer.read_offscreen_rgba().unwrap());
+                }
+                let (before, before_remainder) = frames[0].as_chunks::<4>();
+                let (after, after_remainder) = frames[1].as_chunks::<4>();
+                assert!(before_remainder.is_empty() && after_remainder.is_empty());
+                assert_eq!(before.len(), after.len());
+                let different = before.iter().zip(after).filter(|(a, b)| a != b).count();
+                println!("{skin} {width}x{height} case {case}: {different} differing pixels");
+                if different != 0 {
+                    failures.push((skin, width, height, case, different));
+                    if let Some(output) = &output {
+                        std::fs::create_dir_all(output).unwrap();
+                        for (variant, rgba) in frames.into_iter().enumerate() {
+                            image::RgbaImage::from_raw(width, height, rgba)
+                                .unwrap()
+                                .save(
+                                    output.join(format!(
+                                        "{skin}-{width}-{height}-{case}-{variant}.png"
+                                    )),
+                                )
+                                .unwrap();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "differing frames: {failures:?}");
 }
 
 #[test]

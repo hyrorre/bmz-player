@@ -34,6 +34,11 @@ pub struct SkinDocument {
     /// Opt in to a read-only 300 ms E2 exit snapshot, animated with timer 32.
     #[serde(default, rename = "bmzDetailOptionsClose")]
     pub bmz_detail_options_close: bool,
+    /// Decode separately so an invalid menu can fall back to the original Assist panel.
+    #[serde(default, rename = "bmzDetailMenu")]
+    pub bmz_detail_menu: Option<JsonValue>,
+    #[serde(skip)]
+    pub detail_menu_layout: Option<DetailMenuLayout>,
     /// BMZ play extension: screen-space black-to-clear entry fade in milliseconds.
     /// Scene elapsed time is used; seamless retries skip the fade.
     #[serde(default, rename = "bmzPlayFadein")]

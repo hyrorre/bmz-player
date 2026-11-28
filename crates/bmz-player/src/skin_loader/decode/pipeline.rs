@@ -152,6 +152,12 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
         installed_fonts,
         library_roots,
     } = request;
+    let select_options = (kind == SkinKind::Select).then(|| {
+        let mut options = options.clone();
+        options.insert("bmz_detail_menu".into(), "1".into());
+        options
+    });
+    let options = select_options.as_ref().unwrap_or(options);
     let path_context = SkinPathContext::new(skin_path, library_roots.iter().cloned())?;
     let skin_path = path_context.entry_file();
     let document_start = Instant::now();
@@ -175,6 +181,12 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
         document_cache,
         Some(&path_context),
     )?;
+    if kind == SkinKind::Select {
+        super::detail_menu::prepare(
+            &mut document,
+            options.get("bmz_detail_options").map(String::as_str) == Some("1"),
+        );
+    }
     let document_us = elapsed_us(document_start);
     anyhow::ensure!(!cancelled(), "skin decode cancelled");
     tracing::debug!(

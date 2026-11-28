@@ -754,6 +754,9 @@ impl WinitApp {
             document_textures,
             preserve_dynamic_timers,
         );
+        if kind == SkinKind::Select {
+            self.sync_detail_menu_order();
+        }
         self.skin.pending_skin_render_probe =
             Some(PendingSkinRenderProbe { kind, generation, applied_at: Instant::now() });
         // Reclaim both cache metadata and GPU resources after replacing the scene.
