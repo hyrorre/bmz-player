@@ -1,4 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(windows)]
+use serde::Deserialize;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
@@ -61,6 +63,7 @@ pub(crate) fn resolve_video_output(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(windows, derive(Deserialize))]
 pub struct FrameRate {
     pub numerator: u32,
     pub denominator: u32,
@@ -96,6 +99,7 @@ impl FrameRate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(windows, derive(Deserialize))]
 pub struct VideoExportOptions {
     pub play_overrides: super::PlayOverrides,
     pub print_effective_options: bool,
@@ -116,6 +120,7 @@ pub struct VideoExportOptions {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(windows, derive(Deserialize))]
 #[serde(rename_all = "lowercase")]
 pub enum VideoCodec {
     #[default]
@@ -125,6 +130,7 @@ pub enum VideoCodec {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(windows, derive(Deserialize))]
 #[serde(rename_all = "lowercase")]
 pub enum VideoEncoder {
     #[default]

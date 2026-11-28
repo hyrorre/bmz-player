@@ -3,8 +3,9 @@
 
 namespace nvenc_test {
 
-enum class Fault { Eos, Fence, Lock };
+enum class Fault { Eos, Fence, Lock, Device };
 static Fault fault;
+static ID3D12Device *render_device = nullptr;
 static NV_ENCODE_API_FUNCTION_LIST driver;
 static unsigned frames = 0;
 static bool faulted = false;
@@ -34,6 +35,24 @@ static NVENCSTATUS NVENCAPI encode(void *encoder, NV_ENC_PIC_PARAMS *picture) {
     }
     if (++frames == 2) {
         faulted = true;
+        wchar_t resume[MAX_PATH];
+        const auto length = GetEnvironmentVariableW(L"BMZ_TEST_NVENC_RESUME", resume, MAX_PATH);
+        if (length > 0 && length < MAX_PATH) {
+            trace("awaiting input replacement");
+            const auto deadline = GetTickCount64() + 10'000;
+            while (GetFileAttributesW(resume) == INVALID_FILE_ATTRIBUTES && GetTickCount64() < deadline) {
+                Sleep(20);
+            }
+        }
+        if (fault == Fault::Device) {
+            Microsoft::WRL::ComPtr<ID3D12Device5> removable;
+            if (SUCCEEDED(render_device->QueryInterface(IID_PPV_ARGS(&removable)))) {
+                removable->RemoveDevice();
+                if (FAILED(render_device->GetDeviceRemovedReason())) {
+                    trace("D3D12 device removed");
+                }
+            }
+        }
         if (fault != Fault::Lock) {
             trace("frame accepted without advancing output fence");
             return NV_ENC_SUCCESS;
@@ -63,7 +82,7 @@ static DWORD WINAPI expire_test_worker(void *) {
     ExitProcess(1);
 }
 
-static void install(NV_ENCODE_API_FUNCTION_LIST &api) {
+static void install(NV_ENCODE_API_FUNCTION_LIST &api, ID3D12Device *device) {
     wchar_t mode[16];
     const auto length = GetEnvironmentVariableW(L"BMZ_TEST_NVENC_FAULT", mode, 16);
     if (length == 0 || length >= 16) {
@@ -75,6 +94,8 @@ static void install(NV_ENCODE_API_FUNCTION_LIST &api) {
         fault = Fault::Fence;
     } else if (std::wcscmp(mode, L"lock") == 0) {
         fault = Fault::Lock;
+    } else if (std::wcscmp(mode, L"device") == 0) {
+        fault = Fault::Device;
     } else {
         return;
     }
@@ -82,6 +103,7 @@ static void install(NV_ENCODE_API_FUNCTION_LIST &api) {
         CloseHandle(thread);
     }
     driver = api;
+    render_device = device;
     api.nvEncEncodePicture = encode;
     api.nvEncLockBitstream = lock;
     api.nvEncUnmapInputResource = unmap;

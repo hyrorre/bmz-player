@@ -13,6 +13,10 @@ use bmz_player::logging::{
 async fn main() -> ExitCode {
     bmz_player::stdio::initialize_parent_console();
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if let Some(exit) = bmz_player::video_export::direct_worker_entry(&args) {
+        return exit;
+    }
     let restart = args.is_empty().then(bmz_player::update::sparkle::take_restart).flatten();
     if let Some(context) = &restart {
         args.extend(["--profile".to_owned(), context.profile.clone()]);

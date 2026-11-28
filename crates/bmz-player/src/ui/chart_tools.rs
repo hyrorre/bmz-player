@@ -659,6 +659,42 @@ mod tests {
     #[test]
     #[ignore = "requires NVIDIA DX12, FFmpeg and BMZ_TEST_NVENC_WORKER built with BMZ_NVENC_FAULT_TEST"]
     fn nvenc_cleanup_faults_fall_back_and_advance_the_export_queue() {
+        run_nvenc_queue_faults(
+            &[
+                ("eos", "EOS rejected"),
+                ("fence", "EOS accepted without advancing output fence"),
+                ("lock", "lock rejected"),
+                ("device", "D3D12 device removed"),
+            ],
+            false,
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires BMZ_TEST_NVENC_WORKER and BMZ_TEST_NVENC_OCCUPIED_SESSIONS set to the session limit minus one"]
+    fn nvenc_last_session_can_be_reused_by_readback_and_the_next_job() {
+        let occupied: u32 =
+            std::env::var("BMZ_TEST_NVENC_OCCUPIED_SESSIONS").unwrap().parse().unwrap();
+        let assert_occupied = || {
+            let sessions = Process::new("nvidia-smi")
+                .args(["--query-gpu=encoder.stats.sessionCount", "--format=csv,noheader"])
+                .output()
+                .unwrap();
+            assert!(sessions.status.success());
+            assert_eq!(
+                String::from_utf8(sessions.stdout).unwrap().trim().parse::<u32>().unwrap(),
+                occupied
+            );
+        };
+        assert!(occupied > 0);
+        assert_occupied();
+        run_nvenc_queue_faults(&[("eos", "EOS rejected")], true);
+        assert_occupied();
+    }
+
+    #[cfg(windows)]
+    fn run_nvenc_queue_faults(cases: &[(&'static str, &str)], require_nvenc: bool) {
         use crate::{
             config::{profile_config::ProfileConfig, save::save_profile_config},
             storage::{
@@ -693,11 +729,7 @@ mod tests {
         let sha256 = imported.chart.identity.file_sha256;
         drop(db);
 
-        for (fault, expected_trace) in [
-            ("eos", "EOS rejected"),
-            ("fence", "EOS accepted without advancing output fence"),
-            ("lock", "lock rejected"),
-        ] {
+        for &(fault, expected_trace) in cases {
             let trace = root.join(format!("{fault}.log"));
             let (tx, rx) = std::sync::mpsc::channel();
             let mut panel = VideoExportPanel::new(move || {
@@ -720,8 +752,10 @@ mod tests {
             panel.values.insert("--ffmpeg", ffmpeg.clone());
             let first = root.join(format!("{fault}-first.mp4"));
             let second = root.join(format!("{fault}-second.mp4"));
+            let (first_encoder, second_encoder) =
+                if require_nvenc { ("nvenc", "nvenc") } else { ("auto", "software") };
             for (title, output, encoder) in
-                [("first", &first, "auto"), ("second", &second, "software")]
+                [("first", &first, first_encoder), ("second", &second, second_encoder)]
             {
                 panel.values.insert("--encoder", encoder.into());
                 panel.enqueue(ExportRequest {
@@ -736,7 +770,7 @@ mod tests {
             assert_eq!(panel.pending.len(), 1);
             let text = Localizer::new(crate::i18n::AppLocale::En);
             for output in [&first, &second] {
-                rx.recv_timeout(Duration::from_secs(20))
+                rx.recv_timeout(Duration::from_secs(35))
                     .unwrap_or_else(|_| panic!("{fault} queue timed out"));
                 let message = panel.poll(text).unwrap();
                 assert!(output.is_file(), "{fault}: {message}");
@@ -745,6 +779,9 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(metadata["video_transport"], "readback", "{fault}");
+                if require_nvenc {
+                    assert_eq!(metadata["video_encoder"], "h264_nvenc", "{fault}");
+                }
                 let frames = metadata["frames"].as_u64().unwrap();
                 assert!(frames > 2);
                 eprintln!("{fault}: {} exported via readback ({frames} frames)", output.display());
@@ -754,7 +791,10 @@ mod tests {
 
             let trace = fs::read_to_string(trace).unwrap();
             assert!(trace.contains(expected_trace), "{fault}: {trace}");
-            assert_eq!(trace.matches("lock rejected").count(), if fault == "lock" { 2 } else { 1 });
+            if fault != "device" {
+                let expected_locks = if fault == "lock" || require_nvenc { 2 } else { 1 };
+                assert_eq!(trace.matches("lock rejected").count(), expected_locks);
+            }
             assert!(!trace.contains("unmap after failed lock"), "{fault}: {trace}");
             eprintln!("{fault} injection trace:\n{trace}");
         }

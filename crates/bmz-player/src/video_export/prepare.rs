@@ -13,9 +13,11 @@ use crate::{
     storage::{
         library_db::LibraryDatabase,
         migration::{LIBRARY_MIGRATIONS, run_migrations},
+        replay::ReplayFile,
         score_db::ScoreDatabase,
     },
 };
+use bmz_chart::model::PlayableChart;
 use bmz_gameplay::input::backend::NullInputBackend;
 
 pub struct Prepared {
@@ -23,7 +25,7 @@ pub struct Prepared {
     pub profile: ProfileConfig,
     pub best: Option<u32>,
     pub ghost: Option<Vec<u8>>,
-    pub replay: Option<crate::storage::replay::ReplayFile>,
+    pub replay: Option<ReplayFile>,
     pub seed: u64,
     pub mode: crate::select_options::SessionMode,
 }
@@ -32,11 +34,13 @@ pub(super) struct ExportInputs {
     pub chart_path: PathBuf,
     pub table_level: String,
     pub preloaded: PreloadedPlaySession,
+    #[cfg(windows)]
+    encoding: Option<String>,
     play_options: PlaySessionOptions,
     profile: ProfileConfig,
     best: Option<u32>,
     ghost: Option<Vec<u8>>,
-    replay: Option<crate::storage::replay::ReplayFile>,
+    replay: Option<ReplayFile>,
     seed: u64,
 }
 
@@ -91,8 +95,7 @@ pub(super) fn load_inputs(
     let mut profile = load_profile_config(&profile_paths.profile_toml)
         .with_context(|| format!("cannot read profile {profile_id}"))?;
     // Parse/cache writes are isolated in an ephemeral library; the user's DBs never migrate.
-    let mut library = LibraryDatabase::open(Path::new(":memory:"))?;
-    run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS)?;
+    let mut library = export_library()?;
     let chart_path = crate::chart_asset::canonical_chart_path(&options.chart)?;
     let imported = crate::storage::import::import_chart_file_with_encoding_source(
         &mut library,
@@ -102,6 +105,11 @@ pub(super) fn load_inputs(
         0,
         Some(&paths.library_db),
     )?;
+    #[cfg(windows)]
+    let encoding = library
+        .chart_encoding(&imported.chart.identity.file_sha256)?
+        .1
+        .map(|encoding| encoding.name().to_owned());
     let mut table_level = String::new();
     if options.output.file_name().is_some_and(|name| name.to_string_lossy().contains("{table}")) {
         let sources: Vec<_> = app
@@ -132,22 +140,6 @@ pub(super) fn load_inputs(
     }
     profile.activate_play_mode(imported.chart.metadata.key_mode);
     profile.set_cli_play(options.play_overrides.clone());
-    let mut play_options = crate::app::offline_play_options(&profile);
-    if options.battle {
-        ensure!(
-            matches!(
-                imported.chart.metadata.key_mode,
-                bmz_core::lane::KeyMode::K5 | bmz_core::lane::KeyMode::K7
-            ),
-            "--battle for video export requires a 5K or 7K chart"
-        );
-        play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
-        play_options.play_config_key_mode = Some(imported.chart.metadata.key_mode);
-    }
-    play_options.read_archive_assets = true;
-    play_options.bms_random_seed = Some(seed);
-    play_options.arrange_seed = Some((seed & 0xff_ffff) as i64);
-    play_options.arrange_seed_2p = Some(((seed >> 24) & 0xff_ffff) as i64);
     let scores = profile_paths
         .score_db
         .exists()
@@ -160,7 +152,7 @@ pub(super) fn load_inputs(
                 profile.play.ln_mode_policy,
                 &imported.chart,
             ),
-            play_options
+            crate::app::offline_play_options(&profile)
                 .double_option
                 .normalize_for_key_mode(imported.chart.metadata.key_mode)
                 .score_bucket(),
@@ -172,12 +164,74 @@ pub(super) fn load_inputs(
             .replay_slot(key, slot)?
             .context("replay slot is empty")?;
         let replay_path = profile_paths.root_dir.join(&record.replay_path);
-        let file = crate::storage::replay::load_replay_for_chart_policy_and_double_option(
+        Some(crate::storage::replay::load_replay_for_chart_policy_and_double_option(
             &replay_path,
             imported.chart.identity.file_sha256,
             record.ln_policy,
             record.double_option,
-        )?;
+        )?)
+    } else {
+        None
+    };
+    let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
+    let preloaded = preload(&library, imported.chart_id, &profile, &play_options)?;
+    let best =
+        scores.as_ref().map(|db| db.best_ex_score(preloaded.score_key)).transpose()?.flatten();
+    let ghost = scores
+        .as_ref()
+        .map(|db| {
+            db.best_ghost(
+                preloaded.score_key,
+                bmz_gameplay::score::scored_note_count(&preloaded.chart),
+            )
+        })
+        .transpose()?
+        .flatten();
+    Ok(ExportInputs {
+        chart_path,
+        table_level,
+        preloaded,
+        #[cfg(windows)]
+        encoding,
+        play_options,
+        profile,
+        best,
+        ghost,
+        replay,
+        seed,
+    })
+}
+
+fn export_library() -> Result<LibraryDatabase> {
+    let mut library = LibraryDatabase::open(Path::new(":memory:"))?;
+    run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS)?;
+    Ok(library)
+}
+
+fn play_options(
+    options: &VideoExportOptions,
+    profile: &ProfileConfig,
+    chart: &PlayableChart,
+    replay: Option<&ReplayFile>,
+    seed: u64,
+) -> Result<PlaySessionOptions> {
+    let mut play_options = crate::app::offline_play_options(profile);
+    if options.battle {
+        ensure!(
+            matches!(
+                chart.metadata.key_mode,
+                bmz_core::lane::KeyMode::K5 | bmz_core::lane::KeyMode::K7
+            ),
+            "--battle for video export requires a 5K or 7K chart"
+        );
+        play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
+        play_options.play_config_key_mode = Some(chart.metadata.key_mode);
+    }
+    play_options.read_archive_assets = true;
+    play_options.bms_random_seed = Some(seed);
+    play_options.arrange_seed = Some((seed & 0xff_ffff) as i64);
+    play_options.arrange_seed_2p = Some(((seed >> 24) & 0xff_ffff) as i64);
+    if let Some(file) = replay {
         play_options.session_mode = crate::select_options::SessionMode::Normal;
         play_options.autoplay = false;
         play_options.assist = profile.play.assist.replay_display_options();
@@ -200,7 +254,7 @@ pub(super) fn load_inputs(
         play_options.lr2_seed = file.lr2_seed;
         play_options.bms_switch_choices = file.bms_switch_choices.clone();
         play_options.arrange_pattern = file.lane_shuffle_pattern.clone();
-        if imported.chart.metadata.has_bms_random
+        if chart.metadata.has_bms_random
             && file.bms_random_choices.is_none()
             && !file.uses_legacy_seed_scheme()
         {
@@ -208,40 +262,97 @@ pub(super) fn load_inputs(
                 "replay lacks the BMS random branch choices required for reproducible export"
             );
         }
-        Some(file)
-    } else {
-        None
-    };
+    }
     let cli_auto_scratch = profile.cli_auto_scratch();
     play_options.assist.auto_scratch |= cli_auto_scratch;
     play_options.score_save_disabled |= cli_auto_scratch;
-    let preloaded = preload_play_session_for_chart(
-        &library,
-        imported.chart_id,
+    Ok(play_options)
+}
+
+fn preload(
+    library: &LibraryDatabase,
+    chart_id: i64,
+    profile: &ProfileConfig,
+    play_options: &PlaySessionOptions,
+) -> Result<PreloadedPlaySession> {
+    preload_play_session_for_chart(
+        library,
+        chart_id,
         PlaySessionOptions { rule_mode: profile.play.rule_mode, ..play_options.clone() },
-        chart_normalization_output_gain(&profile),
-    )?;
-    let best =
-        scores.as_ref().map(|db| db.best_ex_score(preloaded.score_key)).transpose()?.flatten();
-    let ghost = scores
-        .as_ref()
-        .map(|db| {
-            db.best_ghost(
-                preloaded.score_key,
-                bmz_gameplay::score::scored_note_count(&preloaded.chart),
-            )
+        chart_normalization_output_gain(profile),
+    )
+}
+
+#[cfg(windows)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct DirectInputs {
+    chart_path: PathBuf,
+    chart_sha256: [u8; 32],
+    encoding: Option<String>,
+    profile: ProfileConfig,
+    best: Option<u32>,
+    ghost: Option<Vec<u8>>,
+    replay: Option<ReplayFile>,
+    seed: u64,
+}
+
+#[cfg(windows)]
+impl ExportInputs {
+    pub fn direct_inputs(&self) -> DirectInputs {
+        let mut profile = self.profile.clone();
+        profile.clear_cli_play();
+        profile.ir = Default::default();
+        DirectInputs {
+            chart_path: self.chart_path.clone(),
+            chart_sha256: self.preloaded.chart.identity.file_sha256,
+            encoding: self.encoding.clone(),
+            profile,
+            best: self.best,
+            ghost: self.ghost.clone(),
+            replay: self.replay.clone(),
+            seed: self.seed,
+        }
+    }
+}
+
+#[cfg(windows)]
+impl DirectInputs {
+    pub fn preload(self, options: &VideoExportOptions) -> Result<ExportInputs> {
+        let Self { chart_path, chart_sha256, encoding, mut profile, best, ghost, replay, seed } =
+            self;
+        let mut library = export_library()?;
+        if let Some(label) = encoding.as_deref() {
+            let encoding = bmz_chart::import::BmsTextEncoding::from_label(label)
+                .context("invalid export chart encoding")?;
+            library.set_chart_encoding(&chart_sha256, Some(encoding))?;
+        }
+        let imported = crate::storage::import::import_chart_file(
+            &mut library,
+            &chart_path,
+            None,
+            Some(seed),
+            0,
+        )?;
+        if imported.chart.identity.file_sha256 != chart_sha256 {
+            return Err(
+                encoder::DirectFailure("chart changed before starting DX12 export".into()).into()
+            );
+        }
+        profile.active_play_mode = imported.chart.metadata.key_mode;
+        profile.set_cli_play(options.play_overrides.clone());
+        let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
+        let preloaded = preload(&library, imported.chart_id, &profile, &play_options)?;
+        Ok(ExportInputs {
+            chart_path,
+            table_level: String::new(),
+            preloaded,
+            encoding,
+            play_options,
+            profile,
+            best,
+            ghost,
+            replay,
+            seed,
         })
-        .transpose()?
-        .flatten();
-    Ok(ExportInputs {
-        chart_path,
-        table_level,
-        preloaded,
-        play_options,
-        profile,
-        best,
-        ghost,
-        replay,
-        seed,
-    })
+    }
 }

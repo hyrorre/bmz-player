@@ -1,8 +1,7 @@
 //! Deterministic, device-independent Play scene video generation.
-use crate::{
-    cli::{VideoCodec, VideoEncoder, VideoExportOptions},
-    paths::AppPaths,
-};
+#[cfg(windows)]
+use crate::cli::{VideoCodec, VideoEncoder};
+use crate::{cli::VideoExportOptions, paths::AppPaths};
 use anyhow::{Context, Result, ensure};
 use bmz_core::time::TimeUs;
 use bmz_render::{
@@ -22,6 +21,11 @@ mod encoder;
 mod media;
 mod prepare;
 mod simulation;
+#[cfg(windows)]
+mod worker;
+#[cfg(windows)]
+#[doc(hidden)]
+pub use worker::direct_worker_entry;
 #[cfg(test)]
 mod tests;
 
@@ -32,24 +36,36 @@ fn random_id() -> Result<uuid::Uuid> {
     Ok(uuid::Uuid::from_bytes(bytes))
 }
 
-pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&str>) -> Result<()> {
-    let direct = cfg!(windows)
-        && options.codec != VideoCodec::Av1
-        && matches!(options.encoder, VideoEncoder::Auto | VideoEncoder::Nvenc)
-        && std::env::var_os("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC").as_deref()
-            != Some(std::ffi::OsStr::new("1"));
-    run_with_frame_hook(options, paths, profile_id, direct, |_, _| Ok(()))
-}
-
-fn run_with_frame_hook(
+pub fn run(
     mut options: VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
-    direct: bool,
-    mut after_capture: impl FnMut(u64, &str) -> Result<()>,
 ) -> Result<()> {
+    let inputs = prepare_export(&mut options, paths, profile_id)?;
+    #[cfg(windows)]
+    if options.codec != VideoCodec::Av1
+        && matches!(options.encoder, VideoEncoder::Auto | VideoEncoder::Nvenc)
+        && std::env::var_os("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC").as_deref()
+            != Some(std::ffi::OsStr::new("1"))
+    {
+        match worker::run_direct(&options, paths, inputs.direct_inputs()) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.is::<encoder::DirectFailure>() => report_direct_fallback(&error),
+            Err(error) => return Err(error),
+        }
+    }
+    // The caller has performed only CPU preparation. It can create a D3D12
+    // device and start FFmpeg after Windows releases the worker's resources.
+    run_attempt(&options, paths, &inputs, false)
+}
+
+fn prepare_export(
+    options: &mut VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+) -> Result<prepare::ExportInputs> {
     crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
-    let inputs = prepare::load_inputs(&options, paths, profile_id)?;
+    let inputs = prepare::load_inputs(options, paths, profile_id)?;
     let chart = &inputs.preloaded.chart.metadata;
     options.output = crate::cli::resolve_video_output(
         &options.output,
@@ -57,15 +73,21 @@ fn run_with_frame_hook(
         &chart.title,
         &chart.subtitle,
     )?;
-    match run_attempt(&options, paths, &inputs, direct, &mut after_capture) {
-        Err(error) if error.is::<encoder::DirectFailure>() => {
-            report_direct_fallback(&error);
-            run_attempt(&options, paths, &inputs, false, &mut after_capture)
-        }
-        result => result,
-    }
+    Ok(inputs)
 }
 
+#[cfg(all(test, windows))]
+fn run_in_process_for_test(
+    mut options: VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+    direct: bool,
+) -> Result<()> {
+    let inputs = prepare_export(&mut options, paths, profile_id)?;
+    run_attempt(&options, paths, &inputs, direct)
+}
+
+#[cfg(windows)]
 fn report_direct_fallback(error: &anyhow::Error) {
     crate::stdio::stderr_line(format_args!(
         "DX12 NVENC unavailable, using CPU readback: {error:#}"
@@ -77,7 +99,6 @@ fn run_attempt(
     paths: &AppPaths,
     inputs: &prepare::ExportInputs,
     allow_direct: bool,
-    after_capture: &mut impl FnMut(u64, &str) -> Result<()>,
 ) -> Result<()> {
     ensure!(
         options.overwrite
@@ -85,11 +106,16 @@ fn run_attempt(
                 && (!options.metadata || !options.output.with_extension("export.json").exists())),
         "output already exists; use --overwrite"
     );
+    let renderer_error = |error: anyhow::Error| {
+        if allow_direct { encoder::DirectFailure(format!("{error:#}")).into() } else { error }
+    };
     let mut renderer = Renderer::default();
-    renderer.attach_offscreen_for_video(
-        SurfaceSize { width: options.width, height: options.height },
-        allow_direct,
-    )?;
+    renderer
+        .attach_offscreen_for_video(
+            SurfaceSize { width: options.width, height: options.height },
+            allow_direct,
+        )
+        .map_err(renderer_error)?;
     let mut prepared = inputs.start();
     let (mut encoder, ffmpeg_version, encoding) =
         encoder::Encoder::new(options, &renderer, allow_direct)?;
@@ -231,14 +257,13 @@ fn run_attempt(
             chart_us,
             scene_us,
         )?;
-        renderer.render_scene(AppSceneSnapshot::Play(snapshot))?;
+        renderer.render_scene(AppSceneSnapshot::Play(snapshot)).map_err(renderer_error)?;
         simulation.acknowledge_frame();
         simulation.apply_skin_lua_effects(
             renderer.take_skin_lua_effects(bmz_render::renderer::SkinRuntimeScene::Play),
         );
         encoder.capture()?;
         frame += 1;
-        after_capture(frame, transport)?;
         if last_progress.elapsed().as_secs() >= 1 {
             let seconds = scene_us as f64 / 1_000_000.0;
             let speed = seconds / started.elapsed().as_secs_f64().max(0.001);

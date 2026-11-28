@@ -780,14 +780,8 @@ fn dx12_nvenc_preserves_fractional_frame_timestamps() {
         fixture.options.codec = codec;
         fixture.options.encoder = encoder;
         fixture.options.output = fixture.root.join(format!("{name}.mp4"));
-        run_with_frame_hook(
-            fixture.options.clone(),
-            &fixture.paths,
-            Some("default"),
-            true,
-            |_, _| Ok(()),
-        )
-        .unwrap();
+        run_in_process_for_test(fixture.options.clone(), &fixture.paths, Some("default"), true)
+            .unwrap();
         let metadata: serde_json::Value = serde_json::from_slice(
             &fs::read(fixture.options.output.with_extension("export.json")).unwrap(),
         )
@@ -823,11 +817,15 @@ fn dx12_nvenc_preserves_fractional_frame_timestamps() {
 
 #[cfg(windows)]
 #[test]
-#[ignore = "requires NVIDIA DX12, NVENC, and BMZ_TEST_FFMPEG"]
+#[ignore = "requires NVIDIA DX12, NVENC, BMZ_TEST_FFMPEG and BMZ_TEST_NVENC_WORKER"]
 fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
     use crate::{
         config::{load::load_profile_config, save::save_profile_config},
         storage::replay::{load_replay, save_replay},
+    };
+    use std::{
+        process::{Command, Stdio},
+        time::Duration,
     };
 
     let mut fixture = Fixture::new();
@@ -842,19 +840,11 @@ fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
     let mut replacement = load_replay(&replay_path).unwrap().with_freq_semitones(12);
     replacement.events.clear();
 
-    let export = |name: &str, direct, after_capture: &mut dyn FnMut(u64, &str) -> Result<()>| {
-        let options = VideoExportOptions {
-            output: fixture.root.join(format!("{name}.mp4")),
-            ..fixture.options.clone()
-        };
-        run_with_frame_hook(
-            options.clone(),
-            &fixture.paths,
-            Some("default"),
-            direct,
-            after_capture,
-        )
-        .unwrap();
+    let options_for = |name: &str| VideoExportOptions {
+        output: fixture.root.join(format!("{name}.mp4")),
+        ..fixture.options.clone()
+    };
+    let output_details = |options: &VideoExportOptions| {
         let metadata: serde_json::Value = serde_json::from_slice(
             &fs::read(options.output.with_extension("export.json")).unwrap(),
         )
@@ -882,23 +872,68 @@ fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
         assert!(hashes.status.success(), "{}", String::from_utf8_lossy(&hashes.stderr));
         (metadata, hashes.stdout)
     };
-    let (baseline, baseline_hashes) = export("original-readback", false, &mut |_, _| Ok(()));
+    let readback = |name| {
+        let options = options_for(name);
+        run_in_process_for_test(options.clone(), &fixture.paths, Some("default"), false).unwrap();
+        output_details(&options)
+    };
+    let (baseline, baseline_hashes) = readback("original-readback");
     assert_eq!(baseline["audio_settings"]["key_volume"], 73);
     assert!(baseline["ex_score"].as_u64().unwrap() > 0);
 
-    let mut failed = false;
-    let (retry, retry_hashes) = export("fallback", true, &mut |frame, transport| {
-        if frame == 30 && !failed {
-            assert_eq!(transport, "dx12_nvenc");
-            profile.audio_mix.key_volume = 0;
-            save_profile_config(&profile_path, &profile).unwrap();
-            save_replay(&replay_path, &replacement).unwrap();
-            failed = true;
-            return Err(encoder::DirectFailure("injected after submitting frame 30".into()).into());
+    let options = options_for("fallback");
+    let trace = fixture.root.join("nvenc.log");
+    let resume = fixture.root.join("resume");
+    let mut export = Command::new(std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap())
+        .args([
+            "export",
+            "video",
+            "--profile=default",
+            "--metadata",
+            "--encoder=nvenc",
+            "--resolution=320x180",
+            "--fps=60",
+            "--replay-slot=1",
+            "--ffmpeg",
+        ])
+        .arg(&options.ffmpeg)
+        .arg("--output")
+        .arg(&options.output)
+        .arg(&options.chart)
+        .env("BMZ_RESOURCE_DIR", &fixture.paths.resource_dir)
+        .env("BMZ_DATA_DIR", &fixture.paths.data_dir)
+        .env("BMZ_CACHE_DIR", &fixture.paths.cache_dir)
+        .env("BMZ_LOGS_DIR", &fixture.paths.logs_dir)
+        .env_remove("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC")
+        .env("BMZ_TEST_NVENC_FAULT", "eos")
+        .env("BMZ_TEST_NVENC_TRACE", &trace)
+        .env("BMZ_TEST_NVENC_RESUME", &resume)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !fs::read_to_string(&trace)
+        .is_ok_and(|trace| trace.contains("awaiting input replacement"))
+    {
+        if Instant::now() >= deadline || export.try_wait().unwrap().is_some() {
+            let _ = export.kill();
+            let result = export.wait_with_output().unwrap();
+            panic!(
+                "direct worker did not reach the injected failure: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
         }
-        Ok(())
-    });
-    assert!(failed);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    profile.audio_mix.key_volume = 0;
+    save_profile_config(&profile_path, &profile).unwrap();
+    save_replay(&replay_path, &replacement).unwrap();
+    fs::write(resume, []).unwrap();
+    let result = export.wait_with_output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(fs::read_to_string(trace).unwrap().contains("EOS rejected"));
+    let (retry, retry_hashes) = output_details(&options);
     assert_eq!(retry["video_transport"], "readback");
     for key in [
         "audio_settings",
@@ -914,7 +949,7 @@ fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
     }
     assert_eq!(retry_hashes, baseline_hashes);
 
-    let (changed, changed_hashes) = export("changed-readback", false, &mut |_, _| Ok(()));
+    let (changed, changed_hashes) = readback("changed-readback");
     assert_eq!(changed["audio_settings"]["key_volume"], 0);
     assert_eq!(changed["ex_score"], 0);
     assert_ne!(changed["replay"], baseline["replay"]);
@@ -925,6 +960,7 @@ fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
 #[ignore = "requires a working GPU and BMZ_TEST_FFMPEG with libx264/AAC"]
 fn generates_complete_mp4_and_metadata_without_persistence() {
     let mut fixture = Fixture::new();
+    fixture.options.encoder = crate::cli::VideoEncoder::Software;
     let crate::cli::Command::Run(overrides) = crate::cli::parse_command([
         "chart.bms",
         "--arrange",

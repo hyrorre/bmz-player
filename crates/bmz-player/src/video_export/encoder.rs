@@ -293,18 +293,16 @@ impl Encoder {
         let mut encoder = Self { directory, video: None, audio: None };
         encoder.audio = Some(BufWriter::new(File::create(encoder.directory.join("audio.f32"))?));
         #[cfg(windows)]
-        if _allow_direct && let Some(frame) = renderer.nvidia_dx12_offscreen() {
+        if _allow_direct {
+            let frame = renderer
+                .nvidia_dx12_offscreen()
+                .ok_or_else(|| DirectFailure("NVIDIA DX12 render target unavailable".into()))?;
             let encoding = candidates(options.codec, VideoEncoder::Nvenc)[0];
-            match nvenc::Dx12Nvenc::new(frame, options, &encoder.directory.join("video.bitstream"))
-            {
-                Ok(direct) => {
-                    encoder.video = Some(FrameSink::Dx12(Box::new(direct)));
-                    return Ok((encoder, version, encoding));
-                }
-                Err(error) => {
-                    super::report_direct_fallback(&error);
-                }
-            }
+            let direct =
+                nvenc::Dx12Nvenc::new(frame, options, &encoder.directory.join("video.bitstream"))
+                    .map_err(|error| DirectFailure(format!("{error:#}")))?;
+            encoder.video = Some(FrameSink::Dx12(Box::new(direct)));
+            return Ok((encoder, version, encoding));
         }
         let encoding = probe_readback_encoder(options, &encoders)?;
         encoder.video = Some(FrameSink::Readback(Box::new(ReadbackEncoder::new(

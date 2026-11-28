@@ -113,7 +113,7 @@ bool Session::start(ID3D12Device *device, ID3D12CommandQueue *render_queue,
         return false;
     }
 #ifdef BMZ_NVENC_FAULT_TEST
-    nvenc_test::install(api);
+    nvenc_test::install(api, device);
 #endif
 
     NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS open{};
