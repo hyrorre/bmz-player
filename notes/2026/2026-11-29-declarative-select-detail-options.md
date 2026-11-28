@@ -55,3 +55,16 @@ Luxez-Flat `1aa36f8` を基準にした。前述のオフスクリーン GPU テ
 詳細オプションの通常テスト63件、導入済み ECFN アセットを使う詳細オプション7件と拡張の独立性1件が通過した。
 Windows で `cargo fmt --all --check`、workspace 全体の `cargo check`、
 全ターゲットの Clippy（`-D warnings`）、workspace 全体の `cargo test --no-fail-fast` も通過した。
+
+## 再レビュー後の回帰検証
+
+空または空欄だけの画像セットで旧 Assist に戻ること、選曲時の STAGEFILE・BACKBMP・BANNER の描画、
+クリック可能な文字の退場中の描画とクリック無効化、v1・v2 をどちらから読み込んでも
+同じ種類・ID の画像や文字定義は v2 が優先されることをテストした。
+
+再レビュー時の本体 `b2085c11`、mz-select `867d88d`、Luxez-Flat `0d0cbea` の GPU 出力を基準にした。
+4 解像度で静止（日本語・英語）、スクロール、登場、退場を比較し、各スキン20フレーム、
+計40フレームの RGBA 562,176,000 バイトが完全に一致した。レガシー版との比較でも40フレームすべてで差分は0ピクセルだった。
+詳細オプションの通常テスト65件と、導入済み ECFN アセットを使うテスト8件が通過した。
+Windows の `cargo fmt --all --check`、workspace 全体の `cargo check`、
+全ターゲットの Clippy（`-D warnings`）、workspace 全体の `cargo test --no-fail-fast` も通過した。

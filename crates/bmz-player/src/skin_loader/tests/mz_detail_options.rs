@@ -597,7 +597,9 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
             "non-bmz",
             "v1",
             "mixed",
+            "mixed-reversed",
         ] {
+            let mixed = matches!(state, "mixed" | "mixed-reversed");
             let root = unique_test_dir("bmz-mz-detail-fallback");
             let advanced = root.join("customize/advanced");
             let legacy = format!("default_optionpanel{version}");
@@ -625,10 +627,10 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
                 )
                 .unwrap();
             }
-            if matches!(state, "v1" | "mixed") {
+            if state == "v1" || mixed {
                 std::fs::write(
                     advanced.join("default_detailoptions/v1.lua"),
-                    detail_options::V1_DETAIL_PART,
+                    detail_options::v1_detail_part("mz_detail"),
                 )
                 .unwrap();
             }
@@ -639,6 +641,10 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
             } else if state == "mixed" {
                 format!(
                     "{legacy}/parts.lua\ndefault_detailoptions/v1.lua\ndefault_detailoptions/parts.lua\n"
+                )
+            } else if state == "mixed-reversed" {
+                format!(
+                    "{legacy}/parts.lua\ndefault_detailoptions/parts.lua\ndefault_detailoptions/v1.lua\n"
                 )
             } else {
                 format!("{legacy}/parts.lua\ndefault_detailoptions/parts.lua\n")
@@ -670,14 +676,18 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
                 state != "experimental-off",
                 None,
             );
-            let active = matches!(state, "loaded" | "v1" | "mixed");
+            let active = matches!(state, "loaded" | "v1") || mixed;
             assert_eq!(loaded.document.uses_detail_options(), active, "{version}: {state}");
             assert_eq!(loaded.document.bmz_detail_options, u32::from(active), "{version}: {state}");
             assert_eq!(loaded.document.bmz_detail_options_close, active, "{version}: {state}");
-            assert_eq!(
-                loaded.document.detail_menu_layout.is_some(),
-                matches!(state, "loaded" | "mixed")
-            );
+            assert_eq!(loaded.document.detail_menu_layout.is_some(), state == "loaded" || mixed);
+            if mixed {
+                detail_options::assert_mixed_detail_part_definitions(
+                    &loaded.document,
+                    "mz_detail",
+                    21,
+                );
+            }
             assert_eq!(
                 loaded.document.destination.iter().any(|entry| matches!(entry,
                     DestinationListEntry::Single(dst) if dst.id == "test-v1-detail")),

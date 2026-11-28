@@ -199,7 +199,7 @@ impl Compiler<'_, '_> {
                 layer
                     .close
                     .as_ref()
-                    .filter(|_| layer.action.is_none() && (!overscan || self.menu.overscan_close))
+                    .filter(|_| !overscan || self.menu.overscan_close)
                     .map(|dst| (false, dst)),
             ) {
                 ensure!(
@@ -259,10 +259,14 @@ impl Compiler<'_, '_> {
             return Ok(());
         }
         let document = self.document;
+        let is_chart_source = |source: &str| {
+            matches!(source, SKIN_SOURCE_STAGEFILE | SKIN_SOURCE_BACKBMP | SKIN_SOURCE_BANNER)
+        };
         let check_source = |source: &str| -> Result<()> {
             // src=-1 is also used for intentional texture-free hit targets.
             ensure!(
                 source == "-1"
+                    || is_chart_source(source)
                     || self.loaded_sources.is_none_or(|sources| sources.contains(source)),
                 "detail object {id} needs unavailable source {source}"
             );
@@ -281,14 +285,17 @@ impl Compiler<'_, '_> {
             .filter(|id| *id < 0)
             .and_then(i32::checked_neg)
             .map(|id| id.to_string());
-        if let Some(src) =
-            direct_source.filter(|src| document.source.iter().any(|def| def.id == *src))
+        if let Some(src) = direct_source
+            .filter(|src| is_chart_source(src) || document.source.iter().any(|def| def.id == *src))
         {
             check_source(&src)?;
         } else if let Some(image) = document.image.iter().find(|def| def.id == id) {
             check_image(image)?;
         } else if let Some(set) = document.imageset.iter().find(|def| def.id == id) {
-            for id in set.images.iter().filter(|id| !id.is_empty() && *id != "-1") {
+            let mut images =
+                set.images.iter().filter(|id| !id.is_empty() && *id != "-1").peekable();
+            ensure!(images.peek().is_some(), "detail image set {id} has no images");
+            for id in images {
                 let image = document
                     .image
                     .iter()

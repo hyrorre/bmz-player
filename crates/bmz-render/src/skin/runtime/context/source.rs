@@ -9,7 +9,7 @@ pub(in crate::skin) fn select_runtime_document_sources<'a>(
     update_runtime_document_source(
         &mut sources,
         base_sources,
-        "100",
+        SKIN_SOURCE_STAGEFILE,
         snapshot
             .stage_background
             .then_some(snapshot.stage_image_size)
@@ -19,7 +19,7 @@ pub(in crate::skin) fn select_runtime_document_sources<'a>(
     update_runtime_document_source(
         &mut sources,
         base_sources,
-        "101",
+        SKIN_SOURCE_BACKBMP,
         snapshot
             .backbmp_image
             .then_some(snapshot.backbmp_image_size)
@@ -29,7 +29,7 @@ pub(in crate::skin) fn select_runtime_document_sources<'a>(
     update_runtime_document_source(
         &mut sources,
         base_sources,
-        "102",
+        SKIN_SOURCE_BANNER,
         snapshot
             .banner_image
             .then_some(snapshot.banner_image_size)
@@ -48,7 +48,7 @@ pub(in crate::skin) fn static_runtime_document_sources<'a>(
     update_runtime_document_source(
         &mut sources,
         base_sources,
-        "100",
+        SKIN_SOURCE_STAGEFILE,
         state
             .stagefile_override
             .filter(|_| state.play_screen)
@@ -64,7 +64,7 @@ pub(in crate::skin) fn static_runtime_document_sources<'a>(
     update_runtime_document_source(
         &mut sources,
         base_sources,
-        "101",
+        SKIN_SOURCE_BACKBMP,
         state
             .has_backbmp
             .then_some((PLAY_BACKBMP_TEXTURE, SkinImageSize { width: 1.0, height: 1.0 })),

@@ -290,17 +290,48 @@ pub(super) fn legacy_equivalent_event(event: i32) -> i32 {
     }
 }
 
-pub(super) const V1_DETAIL_PART: &str = r#"
+pub(super) fn v1_detail_part(prefix: &str) -> String {
+    r#"
     return {load = function()
         if bmz and bmz.get_option("bmz_detail_options", "0") == "1" then
             return {
                 bmzDetailOptions = 1, bmzDetailOptionsNumbers = true, bmzDetailOptionsClose = true,
+                source = {{id = "detail_prefix_art", path = "old-detail.png"}},
+                image = {{id = "detail_prefix_fill0", src = -1}},
+                text = {{id = "detail_prefix_value", align = 0, size = 77},
+                    {id = "test-unrelated-text", size = 12}},
                 destination = {{id = "test-v1-detail", op = {19300}, timer = 22,
                     dst = {{x = 0, y = 0, w = 1, h = 1}}}}
             }
         end
     end}
-"#;
+"#
+    .replace("detail_prefix", prefix)
+}
+
+pub(super) fn assert_mixed_detail_part_definitions(
+    document: &SkinDocument,
+    prefix: &str,
+    value_size: i32,
+) {
+    use bmz_render::skin::{DETAIL_MENU_FOOTER, DetailMenuField};
+
+    let art = format!("{prefix}_art");
+    let sources: Vec<_> = document.source.iter().filter(|def| def.id == art).collect();
+    assert_eq!(sources.len(), 1);
+    assert!(sources[0].path.ends_with("detail-options.png"));
+    let fill = format!("{prefix}_fill0");
+    let images: Vec<_> = document.image.iter().filter(|def| def.id == fill).collect();
+    assert_eq!(images.len(), 1);
+    assert_eq!(images[0].src, art);
+
+    let value = format!("{prefix}_value");
+    assert_eq!(document.text.iter().filter(|def| def.id == value).count(), 1);
+    let reference = DetailMenuField::ValueLabel.binding(DETAIL_MENU_FOOTER, None);
+    let bound = document.text.iter().find(|def| def.ref_id == reference).unwrap();
+    assert_eq!((bound.align, bound.size), (2, value_size));
+    assert!(document.text.iter().any(|def| def.id == "test-unrelated-text"));
+}
 
 #[test]
 fn declarative_detail_menu_falls_back_when_rows_or_artwork_are_unavailable() {
@@ -309,29 +340,46 @@ fn declarative_detail_menu_falls_back_when_rows_or_artwork_are_unavailable() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("select.json");
     let atlas = root.join("atlas.png");
-    for state in ["missing", "corrupt", "empty-choices", "unknown-object", "valid"] {
+    for state in [
+        "missing",
+        "corrupt",
+        "empty-choices",
+        "unknown-object",
+        "empty-imageset",
+        "blank-imageset",
+        "valid-with-blank",
+        "valid",
+    ] {
         match state {
             "missing" => {}
             "corrupt" => std::fs::write(&atlas, "invalid PNG").unwrap(),
             _ => image::RgbaImage::from_pixel(2, 2, image::Rgba([255; 4])).save(&atlas).unwrap(),
         }
         let object = if state == "unknown-object" { "typo" } else { "row" };
+        let images: &[&str] = match state {
+            "empty-imageset" => &[],
+            "blank-imageset" => &["", "-1"],
+            "valid-with-blank" => &["sprite", "-1"],
+            _ => &["sprite"],
+        };
+        let is_choice = state == "empty-choices";
         let document = json!({
             "type": 5,
             "source": [{"id":"atlas","path":"atlas.png"}],
             "image": [{"id":"sprite","src":"atlas","w":2,"h":2}],
-            "imageset": [{"id":"row","images":["sprite"]}],
+            "imageset": [{"id":"row","images":images}],
             "panel": [{"id":"legacy","color":"FFFFFFFF"}],
             "destination": [
                 {"id":"legacy","bmzLegacyAssist":true,"dst":[{"w":2,"h":2}]},
                 {"id":"menu","bmzDetailMenuOnly":true}
             ],
             "bmzDetailMenu": {"id":"menu","slots":4,"center":0,"step":[20,0],
-                "rows":[{"choices":state == "empty-choices","open":{"id":object,"dst":[{"w":2,"h":2}]}}]}
+                "rows":[{"choices":is_choice,"action":if is_choice { "choose" } else { "select" },
+                    "open":{"id":object,"dst":[{"w":2,"h":2}]}}]}
         });
         std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
         let document = decode_experimental(&path, SkinKind::Select).unwrap().document;
-        let active = state == "valid";
+        let active = matches!(state, "valid" | "valid-with-blank");
         assert_eq!(document.uses_detail_options(), active, "{state}");
         assert_eq!(document.detail_menu_layout.is_some(), active, "{state}");
         assert_eq!(
@@ -342,7 +390,125 @@ fn declarative_detail_menu_falls_back_when_rows_or_artwork_are_unavailable() {
         );
         assert!(!document.destination.iter().any(|entry| matches!(
             entry, DestinationListEntry::Single(dst) if dst.id == "menu")));
+        if !active {
+            assert!(!document.destination.iter().any(|entry| matches!(
+                entry, DestinationListEntry::Single(dst) if dst.act.is_some())));
+        }
     }
+}
+
+#[test]
+fn declarative_detail_options_draw_runtime_chart_images() {
+    use bmz_render::skin::{SkinImageSize, SkinRenderItem};
+    use serde_json::json;
+
+    let root = unique_test_dir("bmz-detail-chart-images");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("select.json");
+    let chart_images = [("stage", 100, 191), ("back", 101, 195), ("banner", 102, 193)];
+    let mut image = Vec::new();
+    let mut footer = Vec::new();
+    for (name, source, option) in chart_images {
+        image.push(json!({"id":name,"src":source,"x":0,"y":0,"w":20,"h":12}));
+        for id in [name.to_owned(), format!("-{source}")] {
+            footer.push(json!({"open":{"id":id,"op":[option],"dst":[{"w":20,"h":12}]}}));
+        }
+    }
+    let document = json!({
+        "type":5, "w":200, "h":100,
+        "image":image,
+        "panel":[{"id":"row","color":"FFFFFFFF"}],
+        "destination":[{"id":"menu","bmzDetailMenuOnly":true}],
+        "bmzDetailMenu":{"id":"menu","slots":7,"center":3,"step":[20,0],
+            "rows":[{"open":{"id":"row","dst":[{"w":20,"h":12}]}}],
+            "footer":footer}
+    });
+    std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    let decoded = decode_experimental(&path, SkinKind::Select).unwrap();
+    assert!(decoded.document.uses_detail_options());
+    assert!(decoded.sources.is_empty());
+    let context = SkinContext::from_manifest_and_document(
+        bmz_render::skin::default_skin_manifest(),
+        decoded.document,
+        [],
+    );
+    let mut s = menu_snapshot(AppLocale::En, 3);
+    assert!(
+        context
+            .select_document_items(&s)
+            .iter()
+            .all(|item| { !matches!(item, SkinRenderItem::Image { .. }) })
+    );
+    s.stage_background = true;
+    s.stage_image_size = Some(SkinImageSize { width: 40.0, height: 20.0 });
+    s.backbmp_image = true;
+    s.backbmp_image_size = Some(SkinImageSize { width: 50.0, height: 20.0 });
+    s.banner_image = true;
+    s.banner_image_size = Some(SkinImageSize { width: 60.0, height: 20.0 });
+    let items = context.select_document_items(&s);
+    for width in [40.0, 50.0, 60.0] {
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| matches!(
+                    item,
+                    SkinRenderItem::Image { source_size: Some(size), .. } if size.width == width
+                ))
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn declarative_detail_options_animate_clickable_text_on_exit_without_hits() {
+    use bmz_render::scene::detail_options::DetailOptionsClosingSnapshot;
+    use std::sync::Arc;
+
+    let root = unique_test_dir("bmz-detail-text-exit");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("select.json");
+    std::fs::write(
+        &path,
+        r#"{
+        "type":5, "w":200, "h":100,
+        "text":[{"id":"row","size":18}],
+        "destination":[{"id":"menu","bmzDetailMenuOnly":true}],
+        "bmzDetailMenu":{"id":"menu","slots":1,"center":0,"step":[30,0],
+            "rows":[{"bind":"label","action":"select",
+                "open":{"id":"row","dst":[{"x":20,"y":10,"w":20,"h":18}]},
+                "close":{"id":"row","loop":-1,"dst":[
+                    {"time":0,"x":20,"y":10,"w":20,"h":18},
+                    {"time":250,"x":100,"a":0}
+                ]}
+            }]}
+    }"#,
+    )
+    .unwrap();
+    let decoded = decode_experimental(&path, SkinKind::Select).unwrap();
+    assert!(decoded.document.uses_detail_options());
+    assert!(decoded.document.bmz_detail_options_close);
+    let mut renderer = Renderer::default();
+    install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
+        .unwrap();
+    let mut s = menu_snapshot(AppLocale::En, 3);
+    let panel = Arc::make_mut(s.detail_options.as_mut().unwrap());
+    panel.menu_geometry = Some([1, 0]);
+    let label = panel.menu_row(0).unwrap().label.clone();
+    assert!(renderer.select_skin_click_hit(&s, 0.15, 0.8).is_some());
+
+    s.option_panel = 0;
+    s.option_panel_time = TimeUs(125_000);
+    s.option_panel_off_times[1] = Some(s.option_panel_time);
+    s.detail_options_closing =
+        Some(DetailOptionsClosingSnapshot { panel: s.detail_options.take().unwrap(), scroll: 0.0 });
+    renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+    assert!(renderer.last_plan().unwrap().commands.iter().any(|command| {
+        matches!(command, DrawCommand::Text { text, origin, style, .. }
+            if text == &label && origin.x > 0.1 && (0.0..1.0).contains(&style.color.a))
+    }));
+    assert!(renderer.select_skin_click_hit(&s, 0.15, 0.8).is_none());
+    assert!(renderer.select_skin_click_hit(&s, 0.35, 0.8).is_none());
 }
 
 #[test]
