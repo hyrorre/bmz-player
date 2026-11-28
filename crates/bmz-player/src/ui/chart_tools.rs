@@ -87,6 +87,8 @@ pub(crate) struct VideoExportPanel {
     pending: VecDeque<ExportRequest>,
     status: Arc<Mutex<ExportStatus>>,
     on_finished: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(all(test, windows))]
+    test_worker: Option<Arc<dyn Fn() -> Process + Send + Sync>>,
 }
 
 struct ActiveExport {
@@ -434,6 +436,8 @@ impl VideoExportPanel {
         self.active = Some(chart);
         let status = Arc::clone(&self.status);
         let on_finished = self.on_finished.clone();
+        #[cfg(all(test, windows))]
+        let test_worker = self.test_worker.clone();
         *status.lock().unwrap() = ExportStatus::Running { percent: 0, detail: String::new() };
         let result = std::thread::Builder::new().name("video-export".into()).spawn(move || {
             let result = (|| {
@@ -465,7 +469,10 @@ impl VideoExportPanel {
                 if use_default_directory && !inspect {
                     std::fs::create_dir_all(paths.data_dir.join("videos"))?;
                 }
-                run_export(args, &paths, inspect, &options.output, &status)
+                let worker = Process::new(std::env::current_exe()?);
+                #[cfg(all(test, windows))]
+                let worker = test_worker.as_ref().map(|command| command()).unwrap_or(worker);
+                run_export(worker, args, &paths, inspect, &options.output, &status)
             })();
             *status.lock().unwrap() =
                 result.unwrap_or_else(|error| ExportStatus::Error(format!("{error:#}")));
@@ -489,13 +496,13 @@ fn output_path(paths: &AppPaths, output: &str) -> PathBuf {
 }
 
 fn run_export(
+    mut child: Process,
     args: Vec<String>,
     paths: &AppPaths,
     inspect: bool,
     output_path: &Path,
     status: &Mutex<ExportStatus>,
 ) -> Result<ExportStatus> {
-    let mut child = Process::new(std::env::current_exe()?);
     child.args(args).stdin(Stdio::null());
     child
         .env("BMZ_RESOURCE_DIR", &paths.resource_dir)
@@ -646,6 +653,111 @@ mod tests {
         assert!(!form.is_running());
         assert!(form.pending.is_empty());
         assert!(form.chart_progress().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires NVIDIA DX12, FFmpeg and BMZ_TEST_NVENC_WORKER built with BMZ_NVENC_FAULT_TEST"]
+    fn nvenc_cleanup_faults_fall_back_and_advance_the_export_queue() {
+        use crate::{
+            config::{profile_config::ProfileConfig, save::save_profile_config},
+            storage::{
+                import::import_chart_file,
+                migration::{LIBRARY_MIGRATIONS, run_migrations},
+            },
+        };
+        use std::fs;
+
+        let executable = PathBuf::from(std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap());
+        let ffmpeg = std::env::var("BMZ_TEST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let resources =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data").canonicalize().unwrap();
+        let paths = AppPaths::from_dirs(
+            resources,
+            root.join("data"),
+            root.join("cache"),
+            root.join("logs"),
+        );
+        let profile_path = paths.data_dir.join("profiles/default/profile.toml");
+        fs::create_dir_all(profile_path.parent().unwrap()).unwrap();
+        let mut profile = ProfileConfig::new_default("default", "NVENC fault test", 0);
+        profile.skin = Default::default();
+        save_profile_config(&profile_path, &profile).unwrap();
+        let chart = root.join("chart.bms");
+        fs::write(&chart, "#TITLE Queue fault test\n#BPM 240\n#00111:0100\n").unwrap();
+        let mut db = LibraryDatabase::open(&paths.library_db).unwrap();
+        run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        let imported = import_chart_file(&mut db, &chart, None, Some(42), 0).unwrap();
+        let sha256 = imported.chart.identity.file_sha256;
+        drop(db);
+
+        for (fault, expected_trace) in [
+            ("eos", "EOS rejected"),
+            ("fence", "EOS accepted without advancing output fence"),
+            ("lock", "lock rejected"),
+        ] {
+            let trace = root.join(format!("{fault}.log"));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut panel = VideoExportPanel::new(move || {
+                let _ = tx.send(());
+            });
+            let executable = executable.clone();
+            let trace_path = trace.clone();
+            panel.test_worker = Some(Arc::new(move || {
+                let mut worker = Process::new(&executable);
+                worker
+                    .env_remove("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC")
+                    .env("BMZ_TEST_NVENC_FAULT", fault)
+                    .env("BMZ_TEST_NVENC_TRACE", &trace_path);
+                worker
+            }));
+            panel.metadata = true;
+            panel.values.insert("--resolution", "320x180".into());
+            panel.values.insert("--fps", "12".into());
+            panel.values.insert("--seed", "42".into());
+            panel.values.insert("--ffmpeg", ffmpeg.clone());
+            let first = root.join(format!("{fault}-first.mp4"));
+            let second = root.join(format!("{fault}-second.mp4"));
+            for (title, output, encoder) in
+                [("first", &first, "auto"), ("second", &second, "software")]
+            {
+                panel.values.insert("--encoder", encoder.into());
+                panel.enqueue(ExportRequest {
+                    chart: ActiveExport { sha256, title: title.into(), inspect: false },
+                    paths: paths.clone(),
+                    table: String::new(),
+                    output: output.clone(),
+                    use_default_directory: false,
+                    args: panel.args("default", output, false),
+                });
+            }
+            assert_eq!(panel.pending.len(), 1);
+            let text = Localizer::new(crate::i18n::AppLocale::En);
+            for output in [&first, &second] {
+                rx.recv_timeout(Duration::from_secs(20))
+                    .unwrap_or_else(|_| panic!("{fault} queue timed out"));
+                let message = panel.poll(text).unwrap();
+                assert!(output.is_file(), "{fault}: {message}");
+                let metadata: serde_json::Value = serde_json::from_slice(
+                    &fs::read(output.with_extension("export.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(metadata["video_transport"], "readback", "{fault}");
+                let frames = metadata["frames"].as_u64().unwrap();
+                assert!(frames > 2);
+                eprintln!("{fault}: {} exported via readback ({frames} frames)", output.display());
+            }
+            assert!(!panel.is_running());
+            assert!(panel.pending.is_empty());
+
+            let trace = fs::read_to_string(trace).unwrap();
+            assert!(trace.contains(expected_trace), "{fault}: {trace}");
+            assert_eq!(trace.matches("lock rejected").count(), if fault == "lock" { 2 } else { 1 });
+            assert!(!trace.contains("unmap after failed lock"), "{fault}: {trace}");
+            eprintln!("{fault} injection trace:\n{trace}");
+        }
     }
 
     #[test]

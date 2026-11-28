@@ -36,13 +36,11 @@ unsafe extern "C" {
         error: *mut c_char,
         capacity: usize,
     ) -> i32;
-    fn bmz_nvenc_close(session: *mut c_void);
-    fn bmz_nvenc_end(session: *mut c_void, error: *mut c_char, capacity: usize) -> i32;
+    fn bmz_nvenc_close(session: *mut c_void, error: *mut c_char, capacity: usize) -> i32;
 }
 
 pub(super) struct Dx12Nvenc {
-    session: NonNull<c_void>,
-    frame: Dx12Offscreen,
+    session: Option<(NonNull<c_void>, Dx12Offscreen)>,
     output: BufWriter<File>,
     packet: Vec<u8>,
     pending: bool,
@@ -73,18 +71,19 @@ impl Dx12Nvenc {
             )
         };
         let session = NonNull::new(session).ok_or_else(|| anyhow!(error_text(&error)))?;
-        Ok(Self { session, frame, output, packet: Vec::new(), pending: false })
+        Ok(Self { session: Some((session, frame)), output, packet: Vec::new(), pending: false })
     }
 
     pub fn capture(&mut self) -> Result<()> {
         self.drain()?;
-        self.frame.transition_to_copy_source();
+        let (session, frame) = self.session.as_ref().expect("encoder is open");
+        frame.transition_to_copy_source();
         let mut error = [0; 512];
         // The copy is submitted on the same queue after the wgpu barrier.
         if unsafe {
             bmz_nvenc_submit(
-                self.session.as_ptr(),
-                self.frame.texture.as_raw(),
+                session.as_ptr(),
+                frame.texture.as_raw(),
                 error.as_mut_ptr(),
                 error.len(),
             )
@@ -102,10 +101,11 @@ impl Dx12Nvenc {
         }
         let mut error = [0; 512];
         self.packet.clear();
+        let (session, _) = self.session.as_ref().expect("encoder is open");
         // The callback runs synchronously while the driver's packet is locked.
         let result = unsafe {
             bmz_nvenc_read(
-                self.session.as_ptr(),
+                session.as_ptr(),
                 copy_packet,
                 (&mut self.packet as *mut Vec<u8>).cast(),
                 error.as_mut_ptr(),
@@ -125,20 +125,34 @@ impl Dx12Nvenc {
 
     pub fn finish(&mut self) -> Result<()> {
         self.drain()?;
-        let mut error = [0; 512];
-        // No mapped frame remains pending after `drain`.
-        if unsafe { bmz_nvenc_end(self.session.as_ptr(), error.as_mut_ptr(), error.len()) } == 0 {
-            return Err(DirectFailure(error_text(&error)).into());
-        }
+        self.close()?;
         self.output.flush()?;
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<()> {
+        let Some((session, frame)) = self.session.take() else {
+            return Ok(());
+        };
+        let mut error = [0; 512];
+        // A failed close keeps the native session alive, so keep its wgpu source alive as well.
+        if unsafe { bmz_nvenc_close(session.as_ptr(), error.as_mut_ptr(), error.len()) } == 0 {
+            std::mem::forget(frame);
+            return Err(DirectFailure(format!(
+                "DX12 NVENC resources retained until export process exits: {}",
+                error_text(&error)
+            ))
+            .into());
+        }
         Ok(())
     }
 }
 
 impl Drop for Dx12Nvenc {
     fn drop(&mut self) {
-        // Close before dropping `frame` so in-flight native copies keep their source alive.
-        unsafe { bmz_nvenc_close(self.session.as_ptr()) };
+        if let Err(error) = self.close() {
+            crate::stdio::stderr_line(format_args!("{error:#}"));
+        }
     }
 }
 
