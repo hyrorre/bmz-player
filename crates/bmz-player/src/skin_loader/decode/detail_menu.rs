@@ -82,6 +82,7 @@ fn compile(
     let mut compiler = Compiler {
         document,
         menu: &menu,
+        images: document.image_map(),
         destination: Vec::new(),
         text: Vec::new(),
         value: Vec::new(),
@@ -105,7 +106,14 @@ fn compile(
             }
         }
     }
-    ensure!(!compiler.destination.is_empty(), "detail menu expands to no rows");
+    ensure!(
+        compiler.destination.iter().any(|entry| matches!(
+            entry,
+            DestinationListEntry::Single(dst) if dst.timer == Some(22)
+                && destination_animation_frames(&dst.dst, &enabled_options).next().is_some()
+        )),
+        "detail menu expands to no open rows for the selected skin options"
+    );
     for layer in &menu.footer {
         compiler.layer(layer, DETAIL_MENU_FOOTER, None, &[])?;
     }
@@ -144,6 +152,7 @@ fn compile(
 struct Compiler<'a, 's> {
     document: &'a SkinDocument,
     menu: &'a SkinDetailMenu,
+    images: HashMap<&'a str, &'a SkinImageDef>,
     destination: Vec<DestinationListEntry>,
     text: Vec<SkinTextDef>,
     value: Vec<SkinValueDef>,
@@ -295,12 +304,12 @@ impl Compiler<'_, '_> {
             .filter(|src| is_chart_source(src) || document.source.iter().any(|def| def.id == *src))
         {
             check_source(&src)?;
-        } else if let Some(image) = document.image.iter().find(|def| def.id == id) {
+        } else if let Some(image) = self.images.get(id) {
             check_image(image)?;
         } else if let Some(set) = document.imageset.iter().find(|def| def.id == id) {
             let mut has_image = false;
             for image_id in &set.images {
-                if let Some(image) = document.image.iter().find(|def| def.id == *image_id) {
+                if let Some(image) = self.images.get(image_id.as_str()) {
                     check_image(image)?;
                     has_image = true;
                 } else {
@@ -437,16 +446,10 @@ fn settle_overscan(
     // skipping the entrance animation for an auxiliary slot.
     let mut settled = None;
     let mut remaining = Vec::new();
-    for frame in destination.dst.iter().flat_map(|entry| match entry {
-        SkinDstEntry::Frame(frame) => std::slice::from_ref(frame),
-        SkinDstEntry::Conditional { if_ops, frames }
-            if test_skin_dst_if(if_ops, enabled_options) =>
-        {
-            frames.as_slice()
-        }
-        SkinDstEntry::Conditional { .. } => &[],
-    }) {
-        if frame.time.unwrap_or(0) > overscan_start {
+    let mut time = 0;
+    for frame in destination_animation_frames(&destination.dst, enabled_options) {
+        time = frame.time.unwrap_or(time);
+        if time > overscan_start {
             remaining.push(SkinDstEntry::Frame(*frame));
         } else if let Some(previous) = &mut settled {
             inherit_frame(previous, *frame);

@@ -606,7 +606,10 @@ impl Renderer {
         &self,
         snapshot: &crate::scene::SelectSnapshot,
     ) -> Option<Rect> {
-        let rect = self.select_skin_context.select_search_input_rect(snapshot)?;
+        let closed = self.select_without_detail_options_exit(snapshot);
+        let rect = self
+            .select_skin_context
+            .select_search_input_rect(closed.as_ref().unwrap_or(snapshot))?;
         let Some(surface) = self.gpu.as_ref().map(WgpuRenderer::surface_size) else {
             return Some(rect);
         };

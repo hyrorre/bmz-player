@@ -418,6 +418,53 @@ fn declarative_detail_menu_falls_back_when_rows_or_artwork_are_unavailable() {
 }
 
 #[test]
+fn declarative_detail_options_validate_the_last_image_definition() {
+    use serde_json::json;
+
+    let root = unique_test_dir("bmz-detail-duplicate-image");
+    std::fs::create_dir_all(&root).unwrap();
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([255; 4])).save(root.join("atlas.png")).unwrap();
+    let path = root.join("select.json");
+    for ([first, last], active) in [(["missing", "atlas"], true), (["atlas", "missing"], false)] {
+        let document = json!({
+            "type": 5, "w": 200, "h": 100,
+            "source": [{"id":"atlas","path":"atlas.png"},{"id":"missing","path":"absent.png"}],
+            "image": [
+                {"id":-1,"src":first,"w":2,"h":2},
+                {"id":-1,"src":last,"w":2,"h":2},
+                {"id":"sprite","src":"atlas","w":2,"h":2}
+            ],
+            "imageset": [{"id":"row","images":[-1,"sprite"]}],
+            "panel": [{"id":"legacy","color":"FFFFFFFF"}],
+            "destination": [
+                {"id":"legacy","bmzLegacyAssist":true,"dst":[{"w":20,"h":20}]},
+                {"id":"menu","bmzDetailMenuOnly":true}
+            ],
+            "bmzDetailMenu": {"id":"menu","slots":1,"center":0,"step":[30,0],
+                "rows":[{"open":{"id":"row","dst":[{"w":20,"h":20}]}}]}
+        });
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let decoded = decode_experimental(&path, SkinKind::Select).unwrap();
+        assert_eq!(decoded.document.uses_detail_options(), active, "last source {last}");
+        let mut renderer = Renderer::default();
+        install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
+            .unwrap();
+        let mut s = menu_snapshot(AppLocale::En, 3);
+        std::sync::Arc::make_mut(s.detail_options.as_mut().unwrap()).menu_geometry = Some([1, 0]);
+        renderer.prepare_scene(AppSceneSnapshot::Select(s));
+        let commands = &renderer.last_plan().unwrap().commands;
+        assert_eq!(
+            commands.iter().any(|command| matches!(command, DrawCommand::Image { .. })),
+            active
+        );
+        assert_eq!(
+            commands.iter().any(|command| matches!(command, DrawCommand::Rect { .. })),
+            !active
+        );
+    }
+}
+
+#[test]
 fn declarative_detail_options_draw_runtime_chart_images() {
     use bmz_render::skin::{SkinImageSize, SkinRenderItem};
     use serde_json::json;
@@ -589,6 +636,57 @@ fn declarative_detail_options_exit_does_not_capture_sliders_in_other_panels() {
 }
 
 #[test]
+fn declarative_detail_options_exit_does_not_capture_search_input() {
+    use bmz_render::scene::detail_options::DetailOptionsClosingSnapshot;
+
+    let root = unique_test_dir("bmz-detail-search-exit");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("select.json");
+    std::fs::write(
+        &path,
+        r#"{
+        "type":5, "w":200, "h":100,
+        "text":[
+            {"id":"normal-search","ref":30,"size":12},
+            {"id":"detail-search","ref":30,"size":12}
+        ],
+        "panel":[{"id":"row","color":"FFFFFFFF"}],
+        "destination":[
+            {"id":"normal-search","op":[21],"dst":[{"x":120,"y":50,"w":60,"h":20}]},
+            {"id":"normal-search","op":[23],"dst":[{"x":120,"y":50,"w":60,"h":20}]},
+            {"id":"menu","bmzDetailMenuOnly":true}
+        ],
+        "bmzDetailMenu":{"id":"menu","slots":1,"center":0,"step":[30,0],
+            "rows":[{"open":{"id":"row","dst":[{"x":20,"y":10,"w":20,"h":18}]},
+                "close":{"id":"detail-search","loop":-1,"dst":[
+                    {"time":0,"x":20,"y":10,"w":20,"h":18},
+                    {"time":250,"x":60}
+                ]}
+            }]}
+    }"#,
+    )
+    .unwrap();
+    let decoded = decode_experimental(&path, SkinKind::Select).unwrap();
+    assert!(decoded.document.bmz_detail_options_close);
+    let mut renderer = Renderer::default();
+    install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
+        .unwrap();
+    let mut s = menu_snapshot(AppLocale::En, 3);
+    std::sync::Arc::make_mut(s.detail_options.as_mut().unwrap()).menu_geometry = Some([1, 0]);
+    s.option_panel_off_times[1] = Some(TimeUs(125_000));
+    s.detail_options_closing =
+        Some(DetailOptionsClosingSnapshot { panel: s.detail_options.take().unwrap(), scroll: 0.0 });
+    for panel in [0, 1, 3] {
+        s.option_panel = panel;
+        assert!(s.closing_detail_options().is_some());
+        let without_exit = SelectSnapshot { detail_options_closing: None, ..s.clone() };
+        let expected = renderer.select_skin_search_input_rect(&without_exit);
+        assert_eq!(expected.is_some(), panel != 0);
+        assert_eq!(renderer.select_skin_search_input_rect(&s), expected, "panel {panel}");
+    }
+}
+
+#[test]
 fn declarative_detail_options_resolve_lua_conditions_for_auxiliary_frames() {
     use bmz_render::skin::SkinRenderItem;
     use std::sync::Arc;
@@ -599,15 +697,22 @@ fn declarative_detail_options_resolve_lua_conditions_for_auxiliary_frames() {
     std::fs::write(&path, r#"
         return {
           type=5, w=200, h=100,
-          property={{name="Position",item={{name="Left",op=901},{name="Right",op=902}},def="Left"}},
-          panel={{id="row",color="FFFFFFFF"},{id="optional",color="FFFFFFFF"}},
-          destination={{id="menu",bmzDetailMenuOnly=true}},
+          property={{name="Position",def="Left",item={
+            {name="Left",op=901},{name="Right",op=902},{name="Hidden",op=904},
+          }}},
+          panel={{id="row",color="FFFFFFFF"},{id="optional",color="FFFFFFFF"},
+                 {id="legacy",color="FFFFFFFF"}},
+          destination={
+            {id="legacy",bmzLegacyAssist=true,dst={{x=10,y=10,w=20,h=18}}},
+            {id="menu",bmzDetailMenuOnly=true},
+          },
           bmzDetailMenu={id="menu",slots=1,center=0,step={30,0},overscanStart=200,
             rows={
               {open={id="row",loop=400,dst={
-                {["if"]={901},values={{time=0,x=30,y=10,w=20,h=18},{time=200,x=50},{time=400,x=60}}},
-                {["if"]={902},values={{time=0,x=80,y=10,w=20,h=18},{time=200,x=90},{time=400,x=100}}},
-              }}},
+                {["if"]={901},values={{time=0,x=30,y=10,w=20,h=18},{time=200,x=50},{time=400,x=60},{x=100}}},
+                {["if"]={902},values={{time=0,x=80,y=10,w=20,h=18},{time=200,x=90},{time=400,x=100},{x=140}}},
+              }},
+              close={id="row",dst={{x=30,y=10,w=20,h=18}}}},
               {open={id="optional",dst={
                 {["if"]={903},value={time=0,x=0,y=0,w=1,h=1}},
               }}},
@@ -615,7 +720,7 @@ fn declarative_detail_options_resolve_lua_conditions_for_auxiliary_frames() {
           },
         }
     "#).unwrap();
-    for (position, settled_x) in [("Left", 50), ("Right", 90)] {
+    for (position, settled_x) in [("Left", Some(50)), ("Right", Some(90)), ("Hidden", None)] {
         let decoded = decode_beatoraja_skin_with_options(
             &path,
             SkinKind::Select,
@@ -626,6 +731,14 @@ fn declarative_detail_options_resolve_lua_conditions_for_auxiliary_frames() {
             &BTreeMap::new(),
         )
         .unwrap();
+        let Some(settled_x) = settled_x else {
+            assert!(!decoded.document.uses_detail_options());
+            assert!(matches!(
+                decoded.document.destination.as_slice(),
+                [DestinationListEntry::Single(dst)] if dst.id == "legacy"
+            ));
+            continue;
+        };
         assert!(decoded.document.uses_detail_options(), "{position}");
         let context = SkinContext::from_manifest_and_document(
             bmz_render::skin::default_skin_manifest(),
@@ -638,6 +751,7 @@ fn declarative_detail_options_resolve_lua_conditions_for_auxiliary_frames() {
             (199, vec![settled_x]),
             (200, vec![settled_x - 30, settled_x, settled_x + 30]),
             (300, vec![settled_x - 25, settled_x + 5, settled_x + 35]),
+            (400, vec![settled_x + 20, settled_x + 50, settled_x + 80]),
         ] {
             s.option_panel_time = TimeUs(time * 1000);
             let mut xs = context

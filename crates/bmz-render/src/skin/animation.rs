@@ -78,23 +78,6 @@ pub(super) fn flatten_dst_entries(
     destination_animation_frames(dst, enabled_options).copied().collect()
 }
 
-/// Borrow the document's frame slices instead of allocating/copying a Vec for
-/// each animated destination. Conditions remain live when options change.
-pub(super) fn destination_animation_frames<'a>(
-    dst: &'a [SkinDstEntry],
-    enabled_options: &'a [i32],
-) -> impl Iterator<Item = &'a SkinAnimationDef> + Clone {
-    dst.iter().flat_map(move |entry| match entry {
-        SkinDstEntry::Frame(frame) => std::slice::from_ref(frame),
-        SkinDstEntry::Conditional { if_ops, frames }
-            if test_skin_dst_if(if_ops, enabled_options) =>
-        {
-            frames.as_slice()
-        }
-        SkinDstEntry::Conditional { .. } => &[],
-    })
-}
-
 struct DestinationAnimationMetadata {
     first_time: Option<i32>,
     last_time: i32,
