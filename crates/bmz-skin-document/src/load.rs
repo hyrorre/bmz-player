@@ -748,15 +748,17 @@ mod include_tests {
     fn expanded_node_budget_counts_retained_arrays_objects_and_scalars() -> Result<()> {
         let root = tempfile::tempdir()?;
         // Each object, its array, and the scalar contribute three retained nodes.
-        let values = vec![serde_json::json!({"item": [0]}); (MAX_EXPANSION_NODES - 1) / 3];
-        std::fs::write(root.path().join("values.json"), serde_json::to_vec(&values)?)?;
+        let count = (MAX_EXPANSION_NODES - 1) / 3;
+        let item = serde_json::json!({"item": [0]});
+        std::fs::write(root.path().join("values.json"), serde_json::to_vec(&vec![&item; count])?)?;
         let expanded = expand_json_skin_value(
             serde_json::json!([{"include": "values.json"}]),
             root.path(),
             root.path(),
             &[],
         )?;
-        assert_eq!(expanded.as_array().unwrap().len(), values.len());
+        assert_eq!(expanded.as_array().unwrap().len(), count);
+        drop(expanded);
         assert!(
             expand_json_skin_value(
                 serde_json::json!([{"include": "values.json"}, null]),
