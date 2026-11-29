@@ -584,34 +584,36 @@ impl Default for LoggingConfig {
     }
 }
 
-pub const DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS: &[&str] = &[
-    "https://darksabun.club/table/archive/normal1/",
-    "https://darksabun.club/table/archive/insane1/",
-    "https://rattoto10.jounin.jp/table.html",
-    "https://rattoto10.jounin.jp/table_insane.html",
-    "https://rattoto10.jounin.jp/table_overjoy.html",
-    "https://stellabms.xyz/st/table.html",
-    "https://stellabms.xyz/sl/table.html",
-    "https://stellabms.xyz/so/table.html",
-    "https://stellabms.xyz/sn/table.html",
-    "https://mplwtch.github.io/Solomon/",
-    "https://monibms.github.io/Dystopia/dystopia.html",
-    "https://mocha-repository.info/table/ln_header.json",
-    "https://ladymade-star.github.io/luminous/",
-    "http://minddnim.web.fc2.com/sara/3rd_hard/bms_sara_3rd_hard.html",
-    "https://egret9.github.io/Scramble/",
-    "https://deltabms.yaruki0.net/table/data/dpdelta_head.json",
-    "https://deltabms.yaruki0.net/table/data/insane_head.json",
-    "https://stellabms.xyz/dpst/table.html",
-    "https://stellabms.xyz/dp/table.html",
-    "https://pmsdifficulty.xxxxxxxx.jp/PMSdifficulty.html",
-    "https://pmsdifficulty.xxxxxxxx.jp/insane_PMSdifficulty.html",
-    "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_insane_table.html",
-    "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_upper.html",
-    "https://hibyethere.github.io/table/",
-    "https://classmaterma.github.io/4UE/table.html",
-    "https://classmaterma.github.io/UE/table.html",
-    "https://classmaterma.github.io/8UE/table.html",
+// (Introduced revision, URL) in fresh-install display order. Append new defaults
+// with the next revision so upgrades apply them in release order.
+pub(super) const DEFAULT_DIFFICULTY_TABLE_SOURCES: &[(usize, &str)] = &[
+    (1, "https://darksabun.club/table/archive/normal1/"),
+    (1, "https://darksabun.club/table/archive/insane1/"),
+    (1, "https://rattoto10.jounin.jp/table.html"),
+    (1, "https://rattoto10.jounin.jp/table_insane.html"),
+    (1, "https://rattoto10.jounin.jp/table_overjoy.html"),
+    (1, "https://stellabms.xyz/st/table.html"),
+    (1, "https://stellabms.xyz/sl/table.html"),
+    (1, "https://stellabms.xyz/so/table.html"),
+    (1, "https://stellabms.xyz/sn/table.html"),
+    (1, "https://mplwtch.github.io/Solomon/"),
+    (2, "https://monibms.github.io/Dystopia/dystopia.html"),
+    (1, "https://mocha-repository.info/table/ln_header.json"),
+    (1, "https://ladymade-star.github.io/luminous/"),
+    (1, "http://minddnim.web.fc2.com/sara/3rd_hard/bms_sara_3rd_hard.html"),
+    (1, "https://egret9.github.io/Scramble/"),
+    (2, "https://deltabms.yaruki0.net/table/data/dpdelta_head.json"),
+    (2, "https://deltabms.yaruki0.net/table/data/insane_head.json"),
+    (2, "https://stellabms.xyz/dpst/table.html"),
+    (2, "https://stellabms.xyz/dp/table.html"),
+    (2, "https://pmsdifficulty.xxxxxxxx.jp/PMSdifficulty.html"),
+    (2, "https://pmsdifficulty.xxxxxxxx.jp/insane_PMSdifficulty.html"),
+    (2, "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_insane_table.html"),
+    (2, "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_upper.html"),
+    (1, "https://hibyethere.github.io/table/"),
+    (1, "https://classmaterma.github.io/4UE/table.html"),
+    (1, "https://classmaterma.github.io/UE/table.html"),
+    (1, "https://classmaterma.github.io/8UE/table.html"),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -620,9 +622,11 @@ pub struct DifficultyTablesConfig {
     pub sources: Vec<DifficultyTableSource>,
     #[serde(default)]
     pub auto_fetch_on_startup: bool,
+    #[serde(default)]
+    pub defaults_revision: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DifficultyTableSource {
     pub url: String,
     #[serde(default = "default_true")]
@@ -773,23 +777,23 @@ impl Default for DiscordConfig {
 
 impl Default for DifficultyTablesConfig {
     fn default() -> Self {
-        Self {
-            sources: DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS
-                .iter()
-                .map(|url| DifficultyTableSource { url: (*url).to_string(), enabled: true })
-                .collect(),
-            auto_fetch_on_startup: false,
-        }
+        let mut config =
+            Self { sources: Vec::new(), auto_fetch_on_startup: false, defaults_revision: 0 };
+        config.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
+        config
     }
 }
 
-pub fn ensure_default_difficulty_table_sources(config: &mut AppConfig) {
-    for &url in DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS {
-        if !config.tables.sources.iter().any(|source| source.url == url) {
-            config
-                .tables
-                .sources
-                .push(DifficultyTableSource { url: url.to_string(), enabled: true });
+impl DifficultyTablesConfig {
+    pub(super) fn apply_default_sources(&mut self, defaults: &[(usize, &str)]) {
+        let applied_revision = self.defaults_revision;
+        for &(revision, url) in
+            defaults.iter().filter(|&&(revision, _)| revision > applied_revision)
+        {
+            if !self.sources.iter().any(|source| source.url == url) {
+                self.sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
+            }
+            self.defaults_revision = self.defaults_revision.max(revision);
         }
     }
 }

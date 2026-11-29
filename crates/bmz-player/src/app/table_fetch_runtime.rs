@@ -146,7 +146,7 @@ mod tests {
                         enabled: false,
                     },
                 ],
-                auto_fetch_on_startup: false,
+                ..DifficultyTablesConfig::default()
             },
             ..AppConfig::default()
         };
@@ -177,6 +177,7 @@ mod tests {
                     },
                 ],
                 auto_fetch_on_startup: true,
+                ..DifficultyTablesConfig::default()
             },
             ..AppConfig::default()
         };
@@ -198,7 +199,7 @@ mod tests {
                     url: "https://example.com/disabled".to_string(),
                     enabled: false,
                 }],
-                auto_fetch_on_startup: false,
+                ..DifficultyTablesConfig::default()
             },
             ..AppConfig::default()
         };

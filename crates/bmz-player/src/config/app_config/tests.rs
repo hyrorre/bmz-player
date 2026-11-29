@@ -357,9 +357,30 @@ fn app_config_serializes_vsync_mode_without_legacy_keys() {
 fn app_config_defaults_include_builtin_difficulty_tables() {
     let config = AppConfig::default();
 
-    assert_eq!(config.tables.sources.len(), DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS.len());
+    let default_urls: Vec<_> =
+        DEFAULT_DIFFICULTY_TABLE_SOURCES.iter().map(|&(_, url)| url).collect();
+    let latest_revision =
+        DEFAULT_DIFFICULTY_TABLE_SOURCES.iter().map(|&(revision, _)| revision).max();
+    assert_eq!(Some(config.tables.defaults_revision), latest_revision);
     assert!(config.tables.sources.iter().all(|source| source.enabled));
-    assert_eq!(config.tables.sources[0].url, DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS[0]);
+    assert_eq!(
+        config.tables.sources.iter().map(|source| source.url.as_str()).collect::<Vec<_>>(),
+        default_urls,
+    );
+}
+
+#[test]
+fn released_difficulty_table_default_revisions_keep_their_counts() {
+    for (released_revision, count) in [(1, 18), (2, 9)] {
+        assert_eq!(
+            DEFAULT_DIFFICULTY_TABLE_SOURCES
+                .iter()
+                .filter(|&&(rev, _)| rev == released_revision)
+                .count(),
+            count,
+            "add new default tables with a new revision",
+        );
+    }
 }
 
 #[test]
@@ -411,22 +432,41 @@ fn app_config_defaults_obs_settings() {
 }
 
 #[test]
-fn ensure_default_difficulty_tables_adds_missing_without_reenabling_existing() {
-    let disabled_url = DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS[0].to_string();
-    let mut config = AppConfig {
-        tables: DifficultyTablesConfig {
-            sources: vec![DifficultyTableSource { url: disabled_url.clone(), enabled: false }],
-            auto_fetch_on_startup: true,
-        },
-        ..AppConfig::default()
+fn table_defaults_apply_only_new_batches_and_keep_saved_choices() {
+    const REMOVED: &str = "https://example.com/removed";
+    const DISABLED: &str = "https://example.com/disabled";
+    const CUSTOM: &str = "https://example.com/custom";
+    const NEW: &str = "https://example.com/new";
+    const LATEST: &str = "https://example.com/latest";
+    let defaults = [(1, REMOVED), (2, NEW), (2, DISABLED), (3, LATEST)];
+    let saved_sources = vec![
+        DifficultyTableSource { url: CUSTOM.to_owned(), enabled: true },
+        DifficultyTableSource { url: DISABLED.to_owned(), enabled: false },
+    ];
+    let mut tables = DifficultyTablesConfig {
+        sources: saved_sources.clone(),
+        auto_fetch_on_startup: false,
+        defaults_revision: 1,
     };
 
-    ensure_default_difficulty_table_sources(&mut config);
+    tables.apply_default_sources(&defaults);
+    assert_eq!(tables.defaults_revision, 3);
+    assert_eq!(&tables.sources[..2], &saved_sources);
+    assert_eq!(
+        &tables.sources[2..],
+        &[
+            DifficultyTableSource { url: NEW.to_owned(), enabled: true },
+            DifficultyTableSource { url: LATEST.to_owned(), enabled: true },
+        ],
+    );
 
-    assert_eq!(config.tables.sources.len(), DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS.len());
-    assert!(!config.tables.sources[0].enabled);
-    assert_eq!(config.tables.sources[0].url, disabled_url);
-    assert!(config.tables.auto_fetch_on_startup);
+    tables.sources.retain(|source| source.url != NEW);
+    let mut reloaded: DifficultyTablesConfig =
+        toml::from_str(&toml::to_string_pretty(&tables).unwrap()).unwrap();
+    reloaded.apply_default_sources(&defaults);
+    reloaded.apply_default_sources(&defaults[..3]);
+    assert_eq!(reloaded.defaults_revision, tables.defaults_revision);
+    assert_eq!(reloaded.sources, tables.sources);
 }
 
 #[test]
