@@ -31,8 +31,7 @@ fn set_judge_windows(
         key_mode,
         rule,
     );
-    let windows = judge.window_rates.for_rank(base, percent, rule, key_mode);
-    judge.set_window_set(scale_judge_windows_for_playback_rate(windows, rate));
+    judge.set_ranked_window_set(base, percent, rule, key_mode, rate);
 }
 use super::judgement::{
     update_failed_state_from_gauge, update_gauge_increase_timer_state, update_gauge_max_timer,
@@ -95,7 +94,11 @@ pub fn advance_session_frame(
                 times.audio_now,
                 score_now,
                 cutoff,
-                ScoringTarget::Primary { audio: Some(audio), judgements: Some(&mut judgements) },
+                ScoringTarget::Primary {
+                    audio: Some(audio),
+                    judgements: Some(&mut judgements),
+                    idle: None,
+                },
             );
         }
         update_failed_state_from_gauge(session);
@@ -186,6 +189,8 @@ enum ScoringTarget<'a> {
     Primary {
         audio: Option<&'a mut dyn AudioScheduler>,
         judgements: Option<&'a mut Vec<JudgementEvent>>,
+        /// Seek only: skips replay ticks on which scoring cannot change anything.
+        idle: Option<&'a super::idle_ticks::IdleTicks>,
     },
     Opponent,
 }
@@ -215,12 +220,16 @@ fn advance_scoring(
             chart, runtime, player, audio_now, score_now, cutoff,
         );
         match &mut target {
-            ScoringTarget::Primary { audio, judgements } => {
+            ScoringTarget::Primary { audio, judgements, idle } => {
                 let full_replay = player.is_some();
                 if let Some(replay) = player.filter(|_| !super::input::uses_ordered_inputs(session))
                 {
-                    let ticks = replay.scoring_times_through(step.until, cutoff);
-                    for time in ticks {
+                    // Input-limited steps end at a branch input, which the skip does not track.
+                    let idle = idle.filter(|_| step.input_limit == usize::MAX);
+                    let final_tick =
+                        idle.and_then(|_| replay.scoring_times_through(step.until, cutoff).last());
+                    let mut ticks = replay.scoring_times_through(step.until, cutoff).peekable();
+                    while let Some(time) = ticks.next() {
                         if session.play_end_reached() || session.apply_play_end_request(false) {
                             return;
                         }
@@ -238,6 +247,24 @@ fn advance_scoring(
                             .complete_scoring_tick(session.scoring_closed_at.unwrap_or(time));
                         if session.state != PlayState::Playing {
                             return;
+                        }
+                        // The batch's final tick always runs, so the state at the seek
+                        // target matches processing every tick.
+                        if let Some(due) = idle.and_then(|idle| idle.next_due(session, time)) {
+                            let mut skipped = None;
+                            while let Some(&next) = ticks.peek()
+                                && next < due
+                                && Some(next) != final_tick
+                            {
+                                skipped = ticks.next();
+                            }
+                            if let Some(skipped) = skipped {
+                                session
+                                    .replay_player
+                                    .as_mut()
+                                    .unwrap()
+                                    .complete_scoring_tick(skipped);
+                            }
                         }
                     }
                 } else {
@@ -335,7 +362,11 @@ pub fn prepare_viewer_seek(session: &mut GameSession, start_time: TimeUs) {
             audio_now,
             cutoff.map_or(before, |end| before.min(end)),
             cutoff,
-            ScoringTarget::Primary { audio: None, judgements: None },
+            ScoringTarget::Primary {
+                audio: None,
+                judgements: None,
+                idle: super::idle_ticks::IdleTicks::new(session).as_ref(),
+            },
         );
         advance_battle_opponent(session, audio_now, cutoff);
         // Fast-forward judgement state without emitting historical audio or effects.

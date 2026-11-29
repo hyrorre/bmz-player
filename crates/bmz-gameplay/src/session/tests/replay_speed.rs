@@ -457,3 +457,300 @@ fn replay_failure_stops_scoring_at_the_same_tick_at_every_speed() {
         }
     }
 }
+
+/// Ten minutes of the replay fixture on Key1, optionally with dense taps on Key2-Key7.
+fn long_replay_session(mode: LongNoteMode, dense: bool) -> GameSession {
+    let original = replay_session(mode, false);
+    let mut chart = (*original.chart).clone();
+    let template = chart.lane_notes[Lane::Key1.index()].clone();
+    let pair = chart.long_notes[0].clone();
+    let events = original.replay_player.unwrap().events;
+    let mut replay = ReplayPlayer::default();
+    chart.lane_notes[Lane::Key1.index()].clear();
+    chart.long_notes.clear();
+    for cycle in 0..150u32 {
+        let offset = i64::from(cycle) * 4_000_000;
+        let first_id = cycle * 6;
+        for mut note in template.iter().cloned() {
+            note.id.0 += first_id;
+            note.time.0 += offset;
+            chart.lane_notes[Lane::Key1.index()].push(note);
+        }
+        let mut pair = pair.clone();
+        pair.start_note_id.0 += first_id;
+        pair.end_note_id.0 += first_id;
+        pair.start_time.0 += offset;
+        pair.end_time.0 += offset;
+        chart.long_notes.push(pair);
+        replay.events.extend(events.iter().cloned().map(|mut event| {
+            event.time.0 += offset;
+            event
+        }));
+    }
+    let mut total_notes = 750;
+    if dense {
+        let tap = NoteEvent { kind: NoteKind::Tap, ..template[2].clone() };
+        let mut id = 10_000;
+        for (column, lane) in
+            [Lane::Key2, Lane::Key3, Lane::Key4, Lane::Key5, Lane::Key6, Lane::Key7]
+                .into_iter()
+                .enumerate()
+        {
+            for index in 0..2_000i64 {
+                let time = 100_000 + index * 300_000 + column as i64 * 37_000;
+                id += 1;
+                chart.lane_notes[lane.index()].push(NoteEvent {
+                    id: NoteId(id),
+                    lane,
+                    time: TimeUs(time),
+                    tick: ChartTick(time as u64 / 1_000),
+                    ..tap.clone()
+                });
+                total_notes += 1;
+                if index % 17 == 5 {
+                    continue;
+                }
+                let press = time + (index * 7 % 21 - 10) * 1_000 + 1;
+                for (kind, at) in [(InputKind::Press, press), (InputKind::Release, press + 30_000)]
+                {
+                    replay.events.push(bmz_core::replay::ReplayEvent {
+                        applied_after: None,
+                        lane,
+                        kind,
+                        time: TimeUs(at),
+                        device_kind: InputDeviceKind::Keyboard,
+                        scratch_direction: None,
+                    });
+                }
+            }
+        }
+        replay.events.sort_by_key(|event| event.time);
+    }
+    chart.total_notes = total_notes;
+    chart.end_time = TimeUs(600_000_000);
+    let mut session = session_with_autoplay(chart);
+    session.autoplay = None;
+    session.replay_player = Some(replay);
+    session
+}
+
+fn seek_fingerprint(session: &GameSession) -> String {
+    let mut judgements: Vec<_> = session.result_judgements.iter().collect();
+    judgements.sort_unstable_by_key(|(id, _)| id.0);
+    let state = format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        session.score,
+        judgements,
+        session.gauge.selected,
+        session.gauge.gauges.iter().map(|g| g.value.to_bits()).collect::<Vec<_>>(),
+        session
+            .judge
+            .lanes
+            .iter()
+            .map(|lane| format!("{:?}", lane.active_long))
+            .collect::<Vec<_>>(),
+        session.lane_keyon_started_at,
+        session.lane_hcn_timer,
+    );
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&state, &mut hasher);
+    format!("{:016x} past={}", std::hash::Hasher::finish(&hasher), session.score.past_notes)
+}
+
+#[test]
+#[ignore = "release CPU probe; run alone with --ignored --nocapture"]
+fn profile_long_replay_seek() {
+    assert!(!std::hint::black_box(cfg!(debug_assertions)), "run with --release");
+    for (mode, dense) in
+        [(LongNoteMode::Hcn, false), (LongNoteMode::Hcn, true), (LongNoteMode::Ln, true)]
+    {
+        let template = long_replay_session(mode, dense);
+        for target in [TimeUs(116_200_000), TimeUs(596_200_000)] {
+            let mut times = Vec::new();
+            let mut fingerprint = String::new();
+            for attempt in 0..6 {
+                let mut session = long_replay_session(mode, dense);
+                debug_assert_eq!(session.chart.total_notes, template.chart.total_notes);
+                let start = std::time::Instant::now();
+                prepare_viewer_seek(&mut session, target);
+                let elapsed = start.elapsed().as_secs_f64() * 1_000.0;
+                if attempt == 0 {
+                    fingerprint = seek_fingerprint(&session);
+                } else {
+                    times.push(elapsed);
+                }
+            }
+            times.sort_by(f64::total_cmp);
+            eprintln!(
+                "SEEK mode={mode:?} dense={dense} target={} median_ms={:.1} min_ms={:.1} max_ms={:.1} state={fingerprint}",
+                target.0,
+                times[times.len() / 2],
+                times[0],
+                times[times.len() - 1],
+            );
+        }
+    }
+}
+
+/// A chart and replay mixing taps, Mines under held keys, long notes, early
+/// releases and misses on every 7K lane, from a fixed seed. HARD plays accurately
+/// and holds most Mines, so its gauge fails on a Mine.
+fn random_replay_session(mode: LongNoteMode, seed: u64, hard: bool) -> GameSession {
+    let (hit, error, mine_hold) = if hard { (100, 12_000, 80) } else { (85, 60_000, 40) };
+    let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+    let mut next = |range: std::ops::Range<i64>| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        range.start + (state % (range.end - range.start) as u64) as i64
+    };
+    let mut chart = chart_with_hcn_long_note();
+    chart.metadata.long_note_mode = mode;
+    chart.long_notes.clear();
+    let template = chart.lane_notes[Lane::Key1.index()][0].clone();
+    chart.lane_notes = std::array::from_fn(|_| Vec::new());
+    let mut events = Vec::new();
+    let mut id = 0;
+    let mut total_notes = 0;
+    let lanes = [
+        Lane::Scratch,
+        Lane::Key1,
+        Lane::Key2,
+        Lane::Key3,
+        Lane::Key4,
+        Lane::Key5,
+        Lane::Key6,
+        Lane::Key7,
+    ];
+    for lane in lanes {
+        let mut time = next(300_000..800_000);
+        // Inputs on a lane alternate, and each press comes after the previous release.
+        let mut free_at = 0;
+        let mut input = |kind, at: i64, free_at: &mut i64| {
+            let at = at.max(*free_at + 1_000);
+            *free_at = at;
+            events.push(bmz_core::replay::ReplayEvent {
+                applied_after: None,
+                lane,
+                kind,
+                time: TimeUs(at),
+                device_kind: InputDeviceKind::Keyboard,
+                scratch_direction: None,
+            });
+            at
+        };
+        while time < 14_000_000 {
+            let mut note = |kind, time: i64| {
+                id += 1;
+                chart.lane_notes[lane.index()].push(NoteEvent {
+                    id: NoteId(id),
+                    lane,
+                    kind,
+                    time: TimeUs(time),
+                    tick: ChartTick(time as u64 / 1_000),
+                    // HARD fails on a few Mines, so failure lands on a Mine tick.
+                    damage: (kind == NoteKind::Mine).then_some(if hard { 30.0 } else { 6.0 }),
+                    ..template.clone()
+                });
+                NoteId(id)
+            };
+            match next(0..100) {
+                0..60 => {
+                    note(NoteKind::Tap, time);
+                    total_notes += 1;
+                    if next(0..100) < hit {
+                        let press =
+                            input(InputKind::Press, time + next(-error..error), &mut free_at);
+                        input(InputKind::Release, press + next(20_000..260_000), &mut free_at);
+                    }
+                    time += next(150_000..600_000);
+                }
+                60..75 => {
+                    note(NoteKind::Mine, time);
+                    if next(0..100) < mine_hold {
+                        let press =
+                            input(InputKind::Press, time - next(5_000..80_000), &mut free_at);
+                        input(InputKind::Release, press + next(20_000..200_000), &mut free_at);
+                    }
+                    time += next(100_000..400_000);
+                }
+                _ => {
+                    let end = time + next(200_000..1_500_000);
+                    let start_note_id = note(NoteKind::LongStart, time);
+                    let end_note_id = note(NoteKind::LongEnd, end);
+                    chart.long_notes.push(bmz_chart::model::LongNotePair {
+                        lane,
+                        style: bmz_chart::model::LongNoteStyle::ChannelPair,
+                        mode: Some(mode),
+                        start_note_id,
+                        end_note_id,
+                        start_tick: ChartTick(time as u64 / 1_000),
+                        end_tick: ChartTick(end as u64 / 1_000),
+                        start_time: TimeUs(time),
+                        end_time: TimeUs(end),
+                        sound: None,
+                    });
+                    total_notes += if mode == LongNoteMode::Ln { 1 } else { 2 };
+                    if next(0..100) < hit {
+                        input(InputKind::Press, time + next(-error..error), &mut free_at);
+                        let early = if hard { error } else { 400_000 };
+                        input(InputKind::Release, end + next(-early..error), &mut free_at);
+                    }
+                    time = end + next(150_000..500_000);
+                }
+            }
+        }
+    }
+    events.sort_by_key(|event| event.time);
+    chart.total_notes = total_notes;
+    chart.end_time = TimeUs(15_000_000);
+    let mut session = session_with_autoplay(chart);
+    session.autoplay = None;
+    if hard {
+        session.gauge = GaugeState::new(bmz_core::clear::GaugeType::Hard, 160.0, total_notes);
+    }
+    session.replay_player = Some(ReplayPlayer { events, ..Default::default() });
+    session
+}
+
+#[test]
+fn replay_seek_skipping_idle_ticks_matches_scoring_every_tick() {
+    let state = |session: &GameSession| {
+        let mut judged: Vec<_> = session.judge.judged_notes.iter().collect();
+        judged.sort_unstable_by_key(|(id, _)| id.0);
+        let cursors: Vec<_> = session
+            .judge
+            .lanes
+            .iter()
+            .map(|lane| (lane.next_note_index, lane.next_mine_index))
+            .collect();
+        format!(
+            "{}|{:?}|{judged:?}|{cursors:?}|{:?}|{:?}",
+            seek_fingerprint(session),
+            // Seek restores Ready afterwards. Failure must still match.
+            session.state == PlayState::Failed,
+            session.replay_player.as_ref().map(|replay| (replay.next_index, replay.scored_until())),
+            session.gauge_increase_started_at,
+        )
+    };
+    for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn] {
+        for seed in 1..=4 {
+            let hard = seed >= 3;
+            for target in [TimeUs(4_321_000), TimeUs(9_876_543), TimeUs(14_500_000)] {
+                let mut uninterrupted = random_replay_session(mode, seed, hard);
+                let mut seek = random_replay_session(mode, seed, hard);
+                let mut audio = TestAudio::default();
+                for t in [TimeUs(0), TimeUs(target.0 - 1)] {
+                    uninterrupted.audio_clock.pause_at(t);
+                    advance_session_frame(&mut uninterrupted, &mut audio);
+                }
+                prepare_viewer_seek(&mut seek, target);
+                assert_eq!(
+                    state(&seek),
+                    state(&uninterrupted),
+                    "mode={mode:?} seed={seed} target={target:?}"
+                );
+            }
+        }
+    }
+}
