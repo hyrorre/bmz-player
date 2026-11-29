@@ -123,7 +123,7 @@ pub fn apply_placeholder_session_visuals(
     let classic_hsfix_scale = crate::screens::play_snapshot::classic_hsfix_scale_for_option(
         mode_config.base_hispeed == BaseHispeedConfig::Lr2,
         hs_fix,
-        f64::from(placeholder_hsfix_base_bpm(snapshot, hs_fix)),
+        placeholder_hsfix_base_bpm(snapshot, hs_fix),
         options.playback_rate_percent,
     );
     snapshot.hispeed = if speed_locked {
@@ -135,7 +135,7 @@ pub fn apply_placeholder_session_visuals(
             target_green_number,
             snapshot.lane_cover,
             snapshot.lift,
-            snapshot.now_bpm,
+            snapshot.now_bpm as f32,
             options.playback_rate_percent,
             classic_hsfix_scale,
         )
@@ -203,7 +203,7 @@ pub fn apply_placeholder_session_visuals(
     snapshot.note_display_duration_ms =
         crate::screens::play_snapshot::display_duration_ms_for_bpm_hispeed(
             crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-                f64::from(snapshot.now_bpm),
+                snapshot.now_bpm,
                 options.playback_rate_percent,
             ) as f32,
             snapshot.hispeed,
@@ -1127,7 +1127,7 @@ pub(crate) fn main_bpm_for_chart(
 fn placeholder_hsfix_base_bpm(
     snapshot: &bmz_render::snapshot::RenderSnapshot,
     hs_fix: HsFixOption,
-) -> f32 {
+) -> f64 {
     match hs_fix {
         HsFixOption::Off | HsFixOption::StartBpm | HsFixOption::MainBpm => snapshot.now_bpm,
         HsFixOption::MaxBpm => snapshot.max_bpm,

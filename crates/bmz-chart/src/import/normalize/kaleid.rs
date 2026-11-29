@@ -24,6 +24,7 @@ pub(super) fn emit_kaleid_objects(
             IntermediateObjectKind::BarLine => draft.bar_lines.push(BarLine {
                 measure: object.measure,
                 tick,
+                sub_tick: 0,
                 time: timing.tick_to_time(tick),
             }),
             _ => {}

@@ -347,6 +347,7 @@ mod tests {
             bar_lines: (0..8)
                 .map(|measure| BarLine {
                     measure,
+                    sub_tick: 0,
                     tick: ChartTick(u64::from(measure) * MEASURE_US as u64),
                     time: TimeUs(i64::from(measure) * MEASURE_US),
                 })

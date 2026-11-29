@@ -671,9 +671,9 @@ pub(super) fn apply_play_chart_facts_lua_load_state(
         (177, facts.min_bpm < facts.max_bpm),
     ]);
     state.number_values.extend([
-        (90, facts.max_bpm.round() as i32),
-        (91, facts.min_bpm.round() as i32),
-        (92, facts.main_bpm.round() as i32),
+        (90, facts.max_bpm as i32),
+        (91, facts.min_bpm as i32),
+        (92, facts.main_bpm as i32),
     ]);
 }
 

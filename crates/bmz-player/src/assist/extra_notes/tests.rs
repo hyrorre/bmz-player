@@ -278,11 +278,13 @@ fn extra_notes_check_distant_slow_bpm_notes_and_invalid_tempo() {
         TimingEvent {
             time: TimeUs(400_000),
             tick: ChartTick(0),
+            sub_tick: 0,
             kind: TimingEventKind::BpmChange { bpm: 300.0 },
         },
         TimingEvent {
             time: TimeUs(600_000),
             tick: ChartTick(0),
+            sub_tick: 0,
             kind: TimingEventKind::BpmChange { bpm: f64::NAN },
         },
     ];

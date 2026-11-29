@@ -294,11 +294,13 @@ fn constant_and_time_based_speed_across_bpm_change_and_stop() {
     chart.timing_events = vec![
         TimingEvent {
             tick: ChartTick(1920),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             kind: TimingEventKind::BpmChange { bpm: 240.0 },
         },
         TimingEvent {
             tick: ChartTick(1920),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             kind: TimingEventKind::Stop { duration_us: 500_000 },
         },

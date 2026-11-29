@@ -41,11 +41,13 @@ fn chart_with_bpm_changes() -> PlayableChart {
         timing_events: vec![
             TimingEvent {
                 tick: ChartTick(0),
+                sub_tick: 0,
                 time: TimeUs(500_000),
                 kind: TimingEventKind::BpmChange { bpm: 180.0 },
             },
             TimingEvent {
                 tick: ChartTick(0),
+                sub_tick: 0,
                 time: TimeUs(1_000_000),
                 kind: TimingEventKind::BpmChange { bpm: 90.0 },
             },

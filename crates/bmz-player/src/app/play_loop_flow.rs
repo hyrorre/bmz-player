@@ -759,7 +759,7 @@ impl WinitApp {
     pub(super) fn apply_pending_play_lane_action(&mut self, action: PlayLaneAction) -> bool {
         let speed_locked = active_course_speed_locked(self.play.active_course.as_ref());
         let now_bpm =
-            self.play.last_play_snapshot.as_ref().map_or(120.0, |snapshot| snapshot.now_bpm);
+            self.play.last_play_snapshot.as_ref().map_or(120.0, |snapshot| snapshot.now_bpm as f32);
         let Some(pending) = &mut self.play.pending_play_start else {
             return false;
         };

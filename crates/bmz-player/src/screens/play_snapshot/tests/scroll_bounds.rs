@@ -106,9 +106,15 @@ fn negative_bpm_fold_moves_past_unjudged_notes_back_into_the_snapshot() {
 
     let mut chart = chart();
     chart.lane_notes[Lane::Key1.index()][0] = tap_note(1, Lane::Key1, 1_728, 900_000);
-    chart.bar_lines.push(BarLine { measure: 1, tick: ChartTick(1_728), time: TimeUs(900_000) });
+    chart.bar_lines.push(BarLine {
+        measure: 1,
+        tick: ChartTick(1_728),
+        sub_tick: 0,
+        time: TimeUs(900_000),
+    });
     chart.timing_events.push(TimingEvent {
         tick: ChartTick(1_920),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmReflection,
     });
@@ -147,6 +153,7 @@ fn negative_bpm_fold_keeps_the_missed_hln_body_until_its_end() {
     chart.long_notes[0].mode = Some(LongNoteMode::Hln);
     chart.timing_events.push(TimingEvent {
         tick: ChartTick(1_920),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmReflection,
     });

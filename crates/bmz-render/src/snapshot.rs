@@ -131,9 +131,9 @@ pub struct UpcomingBpmChange {
     /// Real-time milliseconds until the change (playback rate applied).
     pub remaining_ms: i32,
     /// Signed effective BPM immediately before the change (SPEED excluded).
-    pub from_bpm: f32,
+    pub from_bpm: f64,
     /// Signed effective BPM immediately after the change (SPEED excluded).
-    pub to_bpm: f32,
+    pub to_bpm: f64,
 }
 
 /// Skin-independent BPM change facts. Skins choose the preview lead time.
@@ -429,9 +429,9 @@ pub struct RenderSnapshot {
     pub note_display_duration_ms: i32,
     pub hidden_cover: f32,
     pub skin_offsets: SkinOffsetValues,
-    pub now_bpm: f32,
-    pub min_bpm: f32,
-    pub max_bpm: f32,
+    pub now_bpm: f64,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
     pub has_bga: bool,
     /// beatoraja OPTION_NO_LN / OPTION_LN (172/173) 用。
     /// None は開始譜面をまだ特定できない placeholder。
@@ -451,7 +451,7 @@ pub struct RenderSnapshot {
     pub judge_timing_offset_ms: i32,
     pub judge_timing_auto_adjust: bool,
     /// beatoraja `NUMBER_MAINBPM` (92) 用の代表 BPM。
-    pub main_bpm: f32,
+    pub main_bpm: f64,
     /// beatoraja `event_index(BUTTON_HSFIX=55)`。
     pub hsfix_index: i32,
     /// Rm-skin F/S threshold 表示 (ms)。

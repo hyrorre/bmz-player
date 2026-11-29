@@ -308,8 +308,8 @@ pub(super) fn build_select_course_row(
     // intentionally contains the same chart more than once counts every stage.
     let total_notes: u32 = entry_previews.iter().map(|entry| entry.total_notes).sum();
     let total_length_ms: i64 = charts.iter().map(|c| c.length_ms).sum();
-    let min_bpm = charts.iter().map(|c| c.min_bpm as f32).fold(f32::INFINITY, f32::min);
-    let max_bpm = charts.iter().map(|c| c.max_bpm as f32).fold(f32::NEG_INFINITY, f32::max);
+    let min_bpm = charts.iter().map(|c| c.min_bpm).fold(f64::INFINITY, f64::min);
+    let max_bpm = charts.iter().map(|c| c.max_bpm).fold(f64::NEG_INFINITY, f64::max);
     let (min_bpm, max_bpm) =
         if min_bpm.is_finite() && max_bpm.is_finite() { (min_bpm, max_bpm) } else { (0.0, 0.0) };
 

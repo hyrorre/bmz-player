@@ -285,8 +285,8 @@ pub struct SelectCourseRow {
     /// Sum of length in milliseconds across resolved entries.
     pub total_length_ms: i64,
     /// Minimum / maximum BPM among resolved entries.
-    pub min_bpm: f32,
-    pub max_bpm: f32,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
     /// Difficulty band derived from constraints (e.g. "DAN" / "COURSE").
     pub category_label: String,
     /// Trophy names defined for this course (e.g. ["silvermedal", "goldmedal"]).

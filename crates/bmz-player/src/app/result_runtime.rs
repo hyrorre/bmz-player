@@ -80,14 +80,14 @@ pub(super) fn course_result_summary_for_skin(course: &CourseResultSummary) -> Re
             .iter()
             .map(|summary| summary.min_bpm)
             .filter(|bpm| *bpm > 0.0)
-            .reduce(f32::min)
+            .reduce(f64::min)
             .unwrap_or(0.0),
         max_bpm: course
             .entry_summaries
             .iter()
             .map(|summary| summary.max_bpm)
             .filter(|bpm| *bpm > 0.0)
-            .reduce(f32::max)
+            .reduce(f64::max)
             .unwrap_or(0.0),
         main_bpm: last.map(|summary| summary.main_bpm).unwrap_or(0.0),
         total_gauge: last.map(|summary| summary.total_gauge).unwrap_or(0.0),
@@ -502,29 +502,29 @@ fn debug_boot_result_graph(duration_ms: i32) -> bmz_render::snapshot::ResultGrap
     graph
 }
 
-pub(super) fn result_min_bpm(summary: &ResultSummary) -> f32 {
+pub(super) fn result_min_bpm(summary: &ResultSummary) -> f64 {
     summary
         .graph
         .bpm_graph_segments
         .iter()
         .filter(|segment| !segment.is_stop && segment.bpm > 0.0)
         .map(|segment| segment.bpm)
-        .reduce(f32::min)
+        .reduce(f64::min)
         .unwrap_or(summary.min_bpm)
 }
 
-pub(super) fn result_max_bpm(summary: &ResultSummary) -> f32 {
+pub(super) fn result_max_bpm(summary: &ResultSummary) -> f64 {
     summary
         .graph
         .bpm_graph_segments
         .iter()
         .filter(|segment| !segment.is_stop && segment.bpm > 0.0)
         .map(|segment| segment.bpm)
-        .reduce(f32::max)
+        .reduce(f64::max)
         .unwrap_or(summary.max_bpm)
 }
 
-pub(super) fn result_main_bpm(summary: &ResultSummary) -> f32 {
+pub(super) fn result_main_bpm(summary: &ResultSummary) -> f64 {
     summary
         .graph
         .bpm_graph_segments

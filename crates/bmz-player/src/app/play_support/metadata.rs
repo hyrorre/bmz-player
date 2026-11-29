@@ -55,9 +55,9 @@ pub(in crate::app) fn apply_chart_metadata_to_snapshot(
     snapshot.judge_rank = chart.judge_rank;
     snapshot.total_notes = total_notes;
     snapshot.duration = TimeUs(chart.length_ms.saturating_mul(1_000));
-    snapshot.min_bpm = chart.min_bpm as f32;
-    snapshot.max_bpm = chart.max_bpm as f32;
-    snapshot.now_bpm = chart.initial_bpm as f32;
+    snapshot.min_bpm = chart.min_bpm;
+    snapshot.max_bpm = chart.max_bpm;
+    snapshot.now_bpm = chart.initial_bpm;
     snapshot.has_long_notes = Some(chart.has_long_notes);
     // PACEMAKER の MyBest 表示。projected (ghost 進行値) は進捗 0 なので 0。
     snapshot.best_ex_score = best_ex_score;

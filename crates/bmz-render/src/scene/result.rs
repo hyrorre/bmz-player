@@ -246,10 +246,10 @@ pub struct ResultSnapshot {
     /// NUMBER_DURATION に渡す設定済みノーツ表示時間 ms。
     /// NUMBER_DURATION_GREEN は描画state構築時にこの値から導出する。
     pub note_display_duration_ms: Option<i32>,
-    pub initial_bpm: f32,
-    pub min_bpm: f32,
-    pub max_bpm: f32,
-    pub main_bpm: f32,
+    pub initial_bpm: f64,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
+    pub main_bpm: f64,
     pub total_gauge: f32,
     pub judge_rank: Option<i32>,
     /// Final effective note judge window; courses use the last played stage.

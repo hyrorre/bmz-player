@@ -1,6 +1,42 @@
 use super::*;
 
 #[test]
+fn short_measures_keep_their_section_positions_through_a_high_bpm_stop() {
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+
+    let chart = import_chart_bytes_with_assets(
+        std::path::Path::new("short-measures.bms"),
+        b"#TITLE short measures\n#BPM 158\n#00002:1.001953125\n#BPM01 158000158\n#STOP01 47999952\n\
+          #00108:01\n#00109:01\n#00102:0.001953125\n#00202:0.001953125\n\
+          #00302:0.0001220703125\n#00402:0.0001220703125\n#00511:01\n#WAV01 a.wav\n",
+        BmsRandomSource::Seed(Some(1)),
+        AssetLookup::Declared,
+    )
+    .unwrap()
+    .chart;
+    let bars = &chart.bar_lines[1..];
+    assert_eq!(bars.len(), 5);
+    assert!(bars[1..].iter().all(|bar| bar.time == bars[1].time));
+    let now = TimeUs(bars[0].time.0 + 100_000);
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+    session.hispeed = 1.0;
+    let mut snapshot = build_render_snapshot(&session, now, &[], None);
+    let check_lines = |snapshot: &RenderSnapshot| {
+        let positions: Vec<_> = snapshot.bar_lines.iter().map(|bar| bar.y).collect();
+        assert_eq!(positions, [1.0 / 512.0, 2.0 / 512.0, 33.0 / 8192.0, 34.0 / 8192.0]);
+        assert_eq!(snapshot.now_bpm, 158_000_158.0);
+        assert_eq!(snapshot.max_bpm, 158_000_158.0);
+        assert_eq!(snapshot.bpm_change_preview.next.unwrap().to_bpm, 158_000_158.0);
+    };
+    check_lines(&snapshot);
+    let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
+    let [projection, ..] = PlayfieldProjection::pool(&session, &cache);
+    projection.project(&mut snapshot, TimeUs(now.0 + 50_000), &mut Default::default());
+    check_lines(&snapshot);
+}
+
+#[test]
 fn end_of_note_timer_ignores_invisible_notes_after_last_note() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
@@ -78,7 +114,12 @@ fn build_render_snapshot_hides_lane_objects_during_playstart() {
 
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
-    chart.bar_lines.push(BarLine { measure: 1, tick: ChartTick(0), time: TimeUs(1_000_000) });
+    chart.bar_lines.push(BarLine {
+        measure: 1,
+        tick: ChartTick(1920),
+        sub_tick: 0,
+        time: TimeUs(1_000_000),
+    });
     let session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
 
     let playstart = build_render_snapshot(&session, TimeUs(-1_000_000), &[], None);
@@ -127,7 +168,12 @@ fn build_render_snapshot_moves_bar_lines_with_visual_note_position() {
 
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
-    chart.bar_lines.push(BarLine { measure: 1, tick: ChartTick(0), time: TimeUs(1_000_000) });
+    chart.bar_lines.push(BarLine {
+        measure: 1,
+        tick: ChartTick(1920),
+        sub_tick: 0,
+        time: TimeUs(1_000_000),
+    });
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
 
@@ -224,6 +270,7 @@ fn build_render_snapshot_scroll_speed_tracks_bpm_change() {
     c.metadata.initial_bpm = 120.0;
     c.timing_events = vec![TimingEvent {
         tick: ChartTick(TICKS_PER_BEAT as u64 * 4),
+        sub_tick: 0,
         time: TimeUs(2_000_000),
         kind: TimingEventKind::BpmChange { bpm: 240.0 },
     }];
@@ -251,6 +298,7 @@ fn visual_offset_advances_lane_bpm_without_advancing_snapshot_time() {
     c.metadata.initial_bpm = 120.0;
     c.timing_events = vec![TimingEvent {
         tick: ChartTick(TICKS_PER_BEAT as u64 * 4),
+        sub_tick: 0,
         time: TimeUs(2_000_000),
         kind: TimingEventKind::BpmChange { bpm: 240.0 },
     }];
@@ -275,6 +323,7 @@ fn build_render_snapshot_scroll_freezes_during_stop() {
     c.metadata.initial_bpm = 120.0;
     c.timing_events = vec![TimingEvent {
         tick: ChartTick(TICKS_PER_BEAT as u64 * 4),
+        sub_tick: 0,
         time: TimeUs(0),
         kind: TimingEventKind::Stop { duration_us: 1_000_000 },
     }];
@@ -309,6 +358,7 @@ fn build_render_snapshot_hides_same_tick_note_after_stop_starts() {
     c.metadata.initial_bpm = 120.0;
     c.timing_events = vec![TimingEvent {
         tick: ChartTick(stop_tick),
+        sub_tick: 0,
         time: TimeUs(0),
         kind: TimingEventKind::Stop { duration_us: 1_000_000 },
     }];

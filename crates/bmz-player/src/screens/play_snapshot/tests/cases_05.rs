@@ -106,6 +106,7 @@ fn prepared_chart_populates_play_skin_data_without_marking_media_ready() {
     chart.end_time = TimeUs(3_000_000);
     chart.timing_events.push(TimingEvent {
         tick: ChartTick(960),
+        sub_tick: 0,
         time: TimeUs(250_000),
         kind: TimingEventKind::Stop { duration_us: 125_000 },
     });

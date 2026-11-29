@@ -355,7 +355,7 @@ fn antique_effective_bpm_preview_draws_zero_and_signed_values_without_duplicate_
                     )
                 );
             }
-            let digits = |value: f32| (value.abs() as u32).to_string().len();
+            let digits = |value: f64| (value.abs() as u32).to_string().len();
             assert_eq!(
                 digit_rects.len(),
                 digits(from_bpm) + digits(to_bpm),

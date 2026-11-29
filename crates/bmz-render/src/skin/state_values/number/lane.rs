@@ -90,7 +90,7 @@ pub(in crate::skin) fn lane_cover_duration_number_ms_for_bpm(
     } else {
         bmz_visible_lane_fraction(0.0, state.lift)
     };
-    let duration = 240_000.0 / target_bpm as f64 / state.hispeed.max(0.01) as f64 * visible as f64;
+    let duration = 240_000.0 / target_bpm / state.hispeed.max(0.01) as f64 * visible as f64;
     Some(duration.round().max(0.0) as i64)
 }
 
@@ -139,7 +139,7 @@ pub(in crate::skin) fn duration_to_green_number_ms_i64(duration_ms: i64) -> i64 
     duration_ms.max(0).saturating_mul(3).saturating_add(2).saturating_div(5).min(i32::MAX as i64)
 }
 
-pub(in crate::skin) fn bpm_value_or_select(value: f32, fallback: f32) -> Option<f32> {
+pub(in crate::skin) fn bpm_value_or_select(value: f64, fallback: f64) -> Option<f64> {
     if value > 0.0 {
         Some(value)
     } else if fallback > 0.0 {

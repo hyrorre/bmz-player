@@ -239,11 +239,11 @@ pub struct SkinDrawState {
     /// beatoraja image/index ref 342。
     pub hispeed_auto_adjust: bool,
     /// 現在 BPM (NUMBER_NOWBPM=160 に使用)。
-    pub now_bpm: f32,
+    pub now_bpm: f64,
     /// 最小 BPM (NUMBER_MINBPM=91 に使用)。
-    pub min_bpm: f32,
+    pub min_bpm: f64,
     /// 最大 BPM (NUMBER_MAXBPM=90 に使用)。
-    pub max_bpm: f32,
+    pub max_bpm: f64,
     /// 現在の曲にBGAイベントが含まれるかどうか (OPTION_NO_BGA=170 / OPTION_BGA=171)。
     pub has_bga: bool,
     /// 現在の曲に STOP イベントが含まれるかどうか (OPTION_BPMSTOP=1177)。
@@ -371,13 +371,13 @@ pub struct SkinDrawState {
     pub select_chart_peak_density: f32,
     pub select_chart_end_density: f32,
     pub select_chart_total_gauge: f32,
-    pub select_chart_main_bpm: f32,
+    pub select_chart_main_bpm: f64,
     /// 選択中曲の代表BPM。
-    pub select_bpm: f32,
+    pub select_bpm: f64,
     /// 選択中曲の最小BPM。
-    pub select_min_bpm: f32,
+    pub select_min_bpm: f64,
     /// 選択中曲の最大BPM。
-    pub select_max_bpm: f32,
+    pub select_max_bpm: f64,
     /// 選択中曲の長さ ms。
     pub select_length_ms: i64,
     /// 選択中曲のプレイ回数 / クリア回数 / ミスカウント。
@@ -491,7 +491,7 @@ pub struct SkinDrawState {
     /// beatoraja `event_index(SKIN_EVENT_HSFIX)`。0=OFF, 1=START, 2=MAX, 3=MAIN, 4=MIN。
     pub hsfix_index: i32,
     /// beatoraja `NUMBER_MAINBPM` (92) 用の代表 BPM (プレイ中)。
-    pub main_bpm: f32,
+    pub main_bpm: f64,
     /// Rm-skin F/S threshold 表示 (ms)。
     pub fs_threshold_ms: i32,
     /// HSFIX 連動の adjusted hidden cover (0..1)。

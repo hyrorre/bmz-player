@@ -27,6 +27,7 @@ pub(super) fn compress_import_ticks(draft: &mut PlayableChartDraft) {
         event.tick = compress_import_tick(event.tick);
     }
     for event in &mut draft.timing_events {
+        event.sub_tick = (event.tick.0 % crate::timing::IMPORT_TICK_SCALE) as u32;
         event.tick = compress_import_tick(event.tick);
     }
     for event in &mut draft.scroll_events {
@@ -57,6 +58,7 @@ pub(super) fn compress_import_ticks(draft: &mut PlayableChartDraft) {
         event.tick = compress_import_tick(event.tick);
     }
     for line in &mut draft.bar_lines {
+        line.sub_tick = (line.tick.0 % crate::timing::IMPORT_TICK_SCALE) as u32;
         line.tick = compress_import_tick(line.tick);
     }
 }

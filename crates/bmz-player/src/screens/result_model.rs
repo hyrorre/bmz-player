@@ -44,10 +44,10 @@ pub struct ResultSummary {
     pub gauge_type: GaugeType,
     pub total_notes: u32,
     pub duration_ms: i32,
-    pub initial_bpm: f32,
-    pub min_bpm: f32,
-    pub max_bpm: f32,
-    pub main_bpm: f32,
+    pub initial_bpm: f64,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
+    pub main_bpm: f64,
     pub total_gauge: f32,
     pub judge_rank: Option<i32>,
     /// Final effective note judge window in chart time, frozen at session finish.
@@ -163,7 +163,7 @@ impl ResultSummary {
     ) -> Self {
         let metadata = &chart.metadata;
         let duration_ms = (chart.end_time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-        let initial_bpm = metadata.initial_bpm as f32;
+        let initial_bpm = metadata.initial_bpm;
         Self {
             clear_type: result.clear_type,
             chart_md5: Some(chart.identity.file_md5),

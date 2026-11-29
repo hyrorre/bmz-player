@@ -270,6 +270,7 @@ fn bpm_change_chart(key_mode: KeyMode) -> bmz_chart::model::PlayableChart {
     chart.metadata.initial_bpm = 150.0;
     chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: bmz_chart::model::TimingEventKind::BpmChange { bpm: 300.0 },
     });
@@ -364,7 +365,7 @@ fn assert_pending_matches_session(
                     &mut pending.lane,
                     action,
                     profile,
-                    snapshot.now_bpm,
+                    snapshot.now_bpm as f32,
                     false,
                 ));
                 pending.lane_actions.push(action);

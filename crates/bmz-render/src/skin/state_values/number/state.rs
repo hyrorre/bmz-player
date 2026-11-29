@@ -113,9 +113,9 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
             if !select_chart_metadata_available(state) {
                 return None;
             }
-            Some(select_chart_main_bpm(state).unwrap_or(state.select_bpm).round() as i64)
+            Some(i64::from(select_chart_main_bpm(state).unwrap_or(state.select_bpm) as i32))
         }
-        92 => Some(state.main_bpm.round() as i64),
+        92 => Some(i64::from(state.main_bpm as i32)),
         100 => Some(skin_point_score(state) as i64),
         71 | 101 | 171 => Some(state.ex_score as i64),
         72 => Some(state.total_notes as i64 * 2),
@@ -369,21 +369,25 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
             if !select_chart_metadata_available(state) {
                 return None;
             }
-            Some(if state.max_bpm > 0.0 { state.max_bpm } else { state.select_max_bpm }.round()
-                as i64)
+            Some(i64::from(
+                if state.max_bpm > 0.0 { state.max_bpm } else { state.select_max_bpm } as i32
+            ))
         }
         91 => {
             if !select_chart_metadata_available(state) {
                 return None;
             }
-            Some(if state.min_bpm > 0.0 { state.min_bpm } else { state.select_min_bpm }.round()
-                as i64)
+            Some(i64::from(
+                if state.min_bpm > 0.0 { state.min_bpm } else { state.select_min_bpm } as i32
+            ))
         }
         160 => {
             if !select_chart_metadata_available(state) {
                 return None;
             }
-            Some(if state.now_bpm > 0.0 { state.now_bpm } else { state.select_bpm }.round() as i64)
+            Some(i64::from(
+                if state.now_bpm > 0.0 { state.now_bpm } else { state.select_bpm } as i32
+            ))
         }
         // レーンカバー: NUMBER_LANECOVER1=14 (0-1000)
         14 => Some((bmz_lane_cover_for_lift(state.lane_cover, state.lift) * 1000.0).round() as i64),

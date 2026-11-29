@@ -77,7 +77,7 @@ pub(in crate::app) fn select_bpm_graph_segments(
         segments.push(bmz_render::chart_graph::BpmGraphSegment {
             start_ratio: (start_ms / duration_ms).clamp(0.0, 1.0),
             end_ratio: (end_ms / duration_ms).clamp(0.0, 1.0),
-            bpm: change.speed.max(0.0) as f32,
+            bpm: change.speed.max(0.0),
             is_stop: change.speed == 0.0,
         });
     }
@@ -367,9 +367,9 @@ fn select_chart_snapshot(
         table_text_fallback: row.table_text.table_full.clone(),
         judge_rank: chart.and_then(|chart| chart.judge_rank),
         total_notes: scored_total_notes,
-        initial_bpm: chart.map(|chart| chart.initial_bpm as f32).unwrap_or(0.0),
-        min_bpm: chart.map(|chart| chart.min_bpm as f32).unwrap_or(0.0),
-        max_bpm: chart.map(|chart| chart.max_bpm as f32).unwrap_or(0.0),
+        initial_bpm: chart.map(|chart| chart.initial_bpm).unwrap_or(0.0),
+        min_bpm: chart.map(|chart| chart.min_bpm).unwrap_or(0.0),
+        max_bpm: chart.map(|chart| chart.max_bpm).unwrap_or(0.0),
         length_ms: chart.map(|chart| chart.length_ms).unwrap_or(0),
         clear_type: score.map(|score| score.clear_type.clone()).unwrap_or_default(),
         rival_clear_index,
@@ -420,7 +420,7 @@ fn select_chart_snapshot(
                 ) as f32
             })
             .unwrap_or(0.0),
-        chart_main_bpm: chart_main_bpm(row) as f32,
+        chart_main_bpm: chart_main_bpm(row),
         chart_distribution: distribution
             .map(|distribution| select_chart_distribution(&distribution.notes))
             .unwrap_or_default(),

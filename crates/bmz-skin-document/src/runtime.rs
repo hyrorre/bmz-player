@@ -10,7 +10,7 @@ use bmz_core::judge::Judge;
 pub struct BpmGraphSegment {
     pub start_ratio: f32,
     pub end_ratio: f32,
-    pub bpm: f32,
+    pub bpm: f64,
     pub is_stop: bool,
 }
 

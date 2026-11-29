@@ -268,7 +268,7 @@ impl PlayfieldProjection {
         snapshot.stop_lines.clear();
         snapshot.time_lines.clear();
         apply_chart_text(snapshot, &self.chart, chart_now, self.chart_miss_text);
-        snapshot.now_bpm = self.timing_map.bpm_at_time(lane_now) as f32;
+        snapshot.now_bpm = self.timing_map.bpm_at_time(lane_now);
         snapshot.bpm_change_preview =
             bpm_change_preview(&self.cache.bpm_changes, lane_now, self.playback_rate_percent);
         let cursor_tick = self.timing_map.time_to_tick_f64(scroll_render_time(lane_now));
@@ -282,8 +282,7 @@ impl PlayfieldProjection {
             cursor_tick,
         );
         snapshot.note_display_duration_ms = display_duration_ms_for_bpm_hispeed(
-            effective_bpm_for_playback_rate(f64::from(snapshot.now_bpm), self.playback_rate_percent)
-                as f32,
+            effective_bpm_for_playback_rate(snapshot.now_bpm, self.playback_rate_percent) as f32,
             self.hispeed,
             self.duration_lane_cover,
             self.lift,
@@ -298,7 +297,7 @@ impl PlayfieldProjection {
             snapshot.hsfix_index,
             snapshot.now_bpm,
             self.cache.max_bpm,
-            self.chart.metadata.initial_bpm as f32,
+            self.chart.metadata.initial_bpm,
         );
         snapshot.adjusted_rate = compute_adjusted_rate(
             snapshot.hidden_enabled,
@@ -306,7 +305,7 @@ impl PlayfieldProjection {
             snapshot.hsfix_index,
             snapshot.now_bpm,
             self.cache.max_bpm,
-            self.chart.metadata.initial_bpm as f32,
+            self.chart.metadata.initial_bpm,
         );
         snapshot.adjusted_rate_adot =
             snapshot.adjusted_rate.map(|rate| (rate * 100.0).floor() as i32);

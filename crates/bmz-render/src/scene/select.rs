@@ -440,9 +440,9 @@ pub struct SelectRowSnapshot {
     /// 現在の曲の #RANK / 判定ランク。0..4 は VERYHARD..VERYEASY、10 以上は直接倍率。
     pub judge_rank: Option<i32>,
     pub total_notes: u32,
-    pub initial_bpm: f32,
-    pub min_bpm: f32,
-    pub max_bpm: f32,
+    pub initial_bpm: f64,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
     pub length_ms: i64,
     pub clear_type: String,
     /// 選択中ライバルの beatoraja ClearType index (0=NO PLAY .. 10=MAX)。
@@ -485,7 +485,7 @@ pub struct SelectRowSnapshot {
     pub chart_peak_density: f32,
     pub chart_end_density: f32,
     pub chart_total_gauge: f32,
-    pub chart_main_bpm: f32,
+    pub chart_main_bpm: f64,
     pub chart_distribution: Vec<SelectChartDistributionSecond>,
     pub chart_bpm_graph_segments: Vec<BpmGraphSegment>,
     /// beatoraja DirectoryBar-style lamp distribution for folder rows.

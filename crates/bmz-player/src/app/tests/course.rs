@@ -155,7 +155,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
                 bpm_graph_segments: vec![bmz_render::snapshot::BpmGraphSegment {
                     start_ratio: 0.0,
                     end_ratio: 1.0,
-                    bpm: 120.0 + duration_ms as f32,
+                    bpm: 120.0 + f64::from(duration_ms),
                     is_stop: false,
                 }],
                 ..Default::default()

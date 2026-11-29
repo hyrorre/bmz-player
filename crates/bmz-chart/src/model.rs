@@ -370,6 +370,8 @@ impl TimingEventKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimingEvent {
     pub tick: ChartTick,
+    /// Fraction of a tick at the BPM/STOP boundary, in IMPORT_TICK_SCALE units.
+    pub sub_tick: u32,
     pub time: TimeUs,
     pub kind: TimingEventKind,
 }
@@ -469,7 +471,15 @@ pub struct BgaKeyboundEvent {
 pub struct BarLine {
     pub measure: u32,
     pub tick: ChartTick,
+    /// Fraction of a public tick in IMPORT_TICK_SCALE units.
+    pub sub_tick: u32,
     pub time: TimeUs,
+}
+
+impl BarLine {
+    pub fn scroll_tick(&self) -> f64 {
+        crate::timing::fractional_tick(self.tick, self.sub_tick)
+    }
 }
 
 #[derive(Debug, Clone)]

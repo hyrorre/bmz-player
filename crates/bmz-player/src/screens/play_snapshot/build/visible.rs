@@ -224,11 +224,11 @@ fn populate_visible_guide_lines(
 ) {
     let visible_from = scroll.visibility_start(scroll_time);
     let tick_range = tick_upper_bound.map(|upper| (cursor_tick, upper));
-    for bar in visible_bar_lines(&session.chart.bar_lines, visible_from, tick_range) {
+    for bar in visible_bar_lines(&session.chart.bar_lines, visible_from, tick_upper_bound) {
         let Some(alpha) = constant_object_alpha(session, scroll_time, bar.time) else {
             continue;
         };
-        if let Some(y) = scroll.note_y(bar.time, cursor_tick) {
+        if let Some(y) = scroll.visible_y_at_tick(bar.scroll_tick(), cursor_tick) {
             snapshot.bar_lines.push(VisibleBarLine {
                 time: bar.time,
                 y,

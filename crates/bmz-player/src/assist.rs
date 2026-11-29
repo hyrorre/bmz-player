@@ -353,6 +353,8 @@ fn retime_chart_to_constant_bpm(chart: &mut PlayableChart) {
     }
     for line in &mut chart.bar_lines {
         line.tick = tick_at(line.time);
+        line.sub_tick = (timing.time_to_tick_f64(line.time).fract()
+            * bmz_chart::timing::IMPORT_TICK_SCALE as f64) as u32;
     }
 }
 
@@ -653,6 +655,7 @@ mod tests {
             bga_events: Vec::new(),
             timing_events: vec![TimingEvent {
                 tick: ChartTick(960),
+                sub_tick: 0,
                 time: TimeUs(1_000_000),
                 kind: TimingEventKind::BpmChange { bpm: 180.0 },
             }],
@@ -671,8 +674,13 @@ mod tests {
             bga_keybound_events: Vec::new(),
             bga_asset_by_bmp_key: Default::default(),
             bar_lines: vec![
-                BarLine { measure: 0, tick: ChartTick(0), time: TimeUs(0) },
-                BarLine { measure: 1, tick: ChartTick(3_840), time: TimeUs(3_000_000) },
+                BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) },
+                BarLine {
+                    measure: 1,
+                    tick: ChartTick(3_840),
+                    sub_tick: 0,
+                    time: TimeUs(3_000_000),
+                },
             ],
             sounds: Vec::new(),
             bga_assets: Vec::new(),

@@ -68,8 +68,11 @@ impl<'a> ScrollContext<'a> {
     /// ノートの正規化進捗（0.0=判定ライン, 1.0=画面上端）。判定ラインより手前 (delta<0)
     /// と画面上端より奥のノートは `None`。SCROLL を区間積分し、SPEED を一律に掛ける。
     pub(super) fn note_y(&self, note_time: TimeUs, cursor_tick: f64) -> Option<f32> {
-        let note_tick = self.timing_map.time_to_tick_f64(note_time);
-        let delta = self.scroll_delta(cursor_tick, note_tick);
+        self.visible_y_at_tick(self.timing_map.time_to_tick_f64(note_time), cursor_tick)
+    }
+
+    pub(super) fn visible_y_at_tick(&self, tick: f64, cursor_tick: f64) -> Option<f32> {
+        let delta = self.scroll_delta(cursor_tick, tick);
         if delta < 0.0 {
             return None;
         }
@@ -118,21 +121,17 @@ pub(super) fn visible_lane_notes(
 
 /// Simple scroll では tick と画面上の順序が一致するため、二分探索で可視範囲へ
 /// 絞れる。SCROLL・SPEED が有限の正数なら積分の逆変換でも絞り込める。
-/// 0 以下や非有限値があるときは単調性を仮定せず、既存どおり全候補を返して
-/// 表示互換を優先する。
+/// 上限が求まらないときも、beatorajaと同様に通過済みの線は除外する。
+/// 負BPMの折り返しでは呼び出し元が時刻の下限を原点に戻す。
 pub(super) fn visible_bar_lines(
     bar_lines: &[BarLine],
     lower_time: TimeUs,
-    tick_range: Option<(f64, f64)>,
+    upper_tick: Option<f64>,
 ) -> &[BarLine] {
-    let Some((lower_tick, upper_tick)) = tick_range else {
-        return bar_lines;
-    };
-    // STOP 中の開始点と、互換テスト/不正規化チャートの time/tick 不整合を安全に残す。
-    let start_by_time = bar_lines.partition_point(|bar| bar.time < lower_time);
-    let start_by_tick = bar_lines.partition_point(|bar| (bar.tick.0 as f64) < lower_tick);
-    let start = start_by_time.min(start_by_tick);
-    let end = bar_lines.partition_point(|bar| (bar.tick.0 as f64) <= upper_tick);
+    let start = bar_lines.partition_point(|bar| bar.time < lower_time);
+    let end = upper_tick.map_or(bar_lines.len(), |upper| {
+        bar_lines.partition_point(|bar| bar.scroll_tick() <= upper)
+    });
     &bar_lines[start.min(end)..end]
 }
 

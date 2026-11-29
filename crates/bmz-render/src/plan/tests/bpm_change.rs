@@ -17,7 +17,7 @@ fn skin(json: &str) -> SkinContext {
     )
 }
 
-fn snapshot(remaining_ms: i32, from_bpm: f32, to_bpm: f32) -> RenderSnapshot {
+fn snapshot(remaining_ms: i32, from_bpm: f64, to_bpm: f64) -> RenderSnapshot {
     RenderSnapshot {
         bpm_change_preview: BpmChangePreviewSnapshot {
             next: Some(UpcomingBpmChange { remaining_ms, from_bpm, to_bpm }),
@@ -108,6 +108,7 @@ fn effective_bpm_preview_keeps_signed_values_and_numeric_color_direction() {
         (-150.0, -300.0, false, 200),
         (-300.0, -150.0, true, 50),
         (-150.0, 150.0, true, -100),
+        (158_000_158.0, 158_000_159.0, true, 100),
     ] {
         let state = build_play_skin_state(&snapshot(500, from, to), &skin, 0);
         assert!(op(SKIN_OPTION_BMZ_BPM_CHANGE_PREVIEW_ACTIVE, &state));

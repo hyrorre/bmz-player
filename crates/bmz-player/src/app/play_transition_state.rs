@@ -156,7 +156,7 @@ impl PendingPlayStart {
         let initial =
             crate::screens::play_session::initial_session_hispeed(chart, profile, &session_options);
         let mode_config = profile.play_mode_config(self.play_config_key_mode);
-        let now_bpm = snapshot.now_bpm;
+        let now_bpm = snapshot.now_bpm as f32;
         let actions = &self.lane_actions;
         self.lane.rebase_to_prepared_chart(
             snapshot,
@@ -480,7 +480,7 @@ impl PendingPlayLaneState {
         snapshot.note_display_duration_ms =
             crate::screens::play_snapshot::display_duration_ms_for_bpm_hispeed(
                 crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-                    f64::from(snapshot.now_bpm),
+                    snapshot.now_bpm,
                     self.playback_rate_percent,
                 ) as f32,
                 self.hispeed,
@@ -494,12 +494,12 @@ impl PendingPlayLaneState {
 }
 
 fn hsfix_base_bpm_from_snapshot(snapshot: &RenderSnapshot, hs_fix: HsFixOption) -> f32 {
-    match hs_fix {
+    (match hs_fix {
         HsFixOption::Off | HsFixOption::StartBpm => snapshot.now_bpm,
         HsFixOption::MaxBpm => snapshot.max_bpm,
         HsFixOption::MainBpm => snapshot.main_bpm,
         HsFixOption::MinBpm => snapshot.min_bpm,
-    }
+    }) as f32
 }
 
 /// プレイ中の補助操作 (E1/E2 + 鍵盤・SCR、Start2回押し等) の入力 resolver。
