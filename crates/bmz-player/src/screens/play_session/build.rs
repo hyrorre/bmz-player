@@ -277,6 +277,16 @@ pub fn build_game_session_with_input_backend(
     options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
 ) -> GameSession {
+    build_game_session_reusing_chart_index(chart, profile, options, input_backend, None)
+}
+
+pub(crate) fn build_game_session_reusing_chart_index(
+    chart: Arc<PlayableChart>,
+    profile: &ProfileConfig,
+    options: PlaySessionOptions,
+    input_backend: Box<dyn InputBackend>,
+    reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
+) -> GameSession {
     let session_mode = options.session_mode;
     let battle_opponent_options = options.battle_opponent.clone();
     let battle_opponent_chart = options.opponent_chart.clone();
@@ -405,10 +415,11 @@ pub fn build_game_session_with_input_backend(
         bounce_filter: InputBounceFilter::new(input_bounce_config_from_profile(&profile.input)),
     };
 
-    let timing_map = bmz_chart::timing::TimingMap::from_chart_timing_events(
-        chart.metadata.initial_bpm,
-        &chart.timing_events,
-    );
+    let chart_index =
+        reusable_index.filter(|index| index.matches(&chart)).cloned().unwrap_or_else(|| {
+            Arc::new(bmz_gameplay::judge::engine::ChartIndex::new(Arc::clone(&chart)))
+        });
+    let timing_map = Arc::clone(chart_index.timing_map());
     let InitialLaneSpeed {
         speed_locked,
         hispeed_mode,
@@ -627,7 +638,7 @@ pub fn build_game_session_with_input_backend(
         judge_algorithm,
         primary_key_mode,
     )
-    .with_chart_index(chart.clone());
+    .with_shared_chart_index(chart_index);
     judge.window_rates = window_rates;
     if let Some(projection) = &replay_lane_projection {
         judge.set_scratch_lane_mask(projection.playback_scratch_lane_mask);

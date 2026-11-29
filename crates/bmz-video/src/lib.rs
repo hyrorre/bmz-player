@@ -74,7 +74,7 @@ pub fn video_duration_us(path: &Path) -> Result<i64> {
 pub struct VideoBgaDecoder {
     path: PathBuf,
     follow_playback_time: bool,
-    receiver: Option<Receiver<QueuedDecodedFrame>>,
+    receiver: Option<Receiver<ChannelMessage>>,
     clocked_frames: Option<Arc<Mutex<ClockedFrameState>>>,
     pending: VecDeque<DecodedFrame>,
     current: Option<DecodedFrame>,
@@ -87,9 +87,10 @@ pub struct VideoBgaDecoder {
     retirement: Option<retirement::Retirement>,
 }
 
-struct QueuedDecodedFrame {
+struct ChannelMessage {
     generation: u64,
-    frame: DecodedFrame,
+    // EOF travels after the last picture in the same bounded channel.
+    frame: Option<DecodedFrame>,
 }
 
 struct SelectedVideoStream {
@@ -330,7 +331,7 @@ impl VideoBgaDecoder {
 
         if let Some(receiver) = self.receiver.as_ref() {
             while let Ok(queued) = receiver.try_recv() {
-                self.channel_decode.recycle(Some(queued.frame));
+                self.channel_decode.recycle(queued.frame);
             }
         }
         // A blocked sender can still publish an old frame after the drain.
@@ -376,19 +377,17 @@ impl VideoBgaDecoder {
         while self.pending.is_empty() && !self.finished {
             self.wake_decoder();
             let receiver = self.receiver.as_ref().expect("channel decoder");
-            match receiver.recv_timeout(Duration::from_millis(20)) {
+            match receiver.recv() {
                 Ok(queued) if queued.generation != self.channel_decode.generation() => {}
-                Ok(queued) if queued.frame.pts_us <= video_offset_us => {
-                    self.current = Some(queued.frame);
+                Ok(ChannelMessage { frame: Some(frame), .. })
+                    if frame.pts_us <= video_offset_us =>
+                {
+                    self.current = Some(frame);
                     changed = true;
                 }
-                Ok(queued) => self.pending.push_back(queued.frame),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if self.channel_decode.finished() {
-                        self.finished = true;
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Ok(ChannelMessage { frame: Some(frame), .. }) => self.pending.push_back(frame),
+                Ok(ChannelMessage { frame: None, .. }) => self.finished = true,
+                Err(_) => {
                     anyhow::bail!("video decoder failed: {}", self.path.display());
                 }
             }
@@ -427,17 +426,20 @@ impl VideoBgaDecoder {
             loop {
                 match receiver.try_recv() {
                     Ok(queued) if queued.generation != decode_generation => {
-                        self.channel_decode.recycle(Some(queued.frame));
+                        self.channel_decode.recycle(queued.frame);
                     }
-                    Ok(QueuedDecodedFrame { frame, .. }) if frame.pts_us <= video_offset_us => {
+                    Ok(ChannelMessage { frame: Some(frame), .. })
+                        if frame.pts_us <= video_offset_us =>
+                    {
                         self.channel_decode.recycle(latest_due.replace(frame));
                     }
-                    Ok(QueuedDecodedFrame { frame, .. }) => {
+                    Ok(ChannelMessage { frame: Some(frame), .. }) => {
                         self.pending.push_back(frame);
                         break;
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Ok(ChannelMessage { frame: None, .. })
+                    | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         self.finished = true;
                         break;
                     }
@@ -451,10 +453,6 @@ impl VideoBgaDecoder {
 
         // Publish returned buffers before waking a decoder parked on a full channel.
         self.wake_decoder();
-
-        if self.channel_decode.finished() && self.pending.is_empty() {
-            self.finished = true;
-        }
 
         self.current.as_ref()
     }

@@ -93,7 +93,7 @@ pub(crate) struct PlayfieldProjection {
 
 impl PlayfieldProjection {
     pub(crate) fn pool(session: &GameSession, cache: &PlayRenderSnapshotCache) -> [Arc<Self>; 3] {
-        let timing_map = Arc::new(session.timing_map.clone());
+        let timing_map = Arc::clone(&session.timing_map);
         let capacity = session.chart.lane_notes.iter().map(Vec::len).sum();
         std::array::from_fn(|_| {
             let mut projection = Self {
@@ -141,7 +141,7 @@ impl PlayfieldProjection {
         }
         if !Arc::ptr_eq(&self.chart, &session.chart) {
             self.chart = session.chart.clone();
-            self.timing_map = Arc::new(session.timing_map.clone());
+            self.timing_map = Arc::clone(&session.timing_map);
             self.cache = PlayRenderSnapshotCache::from_chart(&session.chart);
         }
         self.hln_bodies.clear();

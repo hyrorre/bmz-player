@@ -12,7 +12,6 @@ fn wait_for_channel_progress() {
 pub(crate) struct ChannelDecodeState {
     restart_target_us: Mutex<i64>,
     generation: AtomicU64,
-    finished_generation: AtomicU64,
     canvas_size: AtomicU64,
     recycled_pixels: Option<Mutex<Option<Vec<u8>>>>,
     allow_yuv: bool,
@@ -24,7 +23,6 @@ impl Default for ChannelDecodeState {
         Self {
             restart_target_us: Mutex::new(0),
             generation: AtomicU64::new(0),
-            finished_generation: AtomicU64::new(u64::MAX),
             canvas_size: AtomicU64::new(0),
             recycled_pixels: None,
             allow_yuv: false,
@@ -83,19 +81,11 @@ impl ChannelDecodeState {
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
-
-    pub(crate) fn mark_finished(&self, generation: u64) {
-        self.finished_generation.store(generation, Ordering::Release);
-    }
-
-    pub(crate) fn finished(&self) -> bool {
-        self.finished_generation.load(Ordering::Acquire) == self.generation()
-    }
 }
 
 pub(crate) fn decode_video_restartable(
     path: &Path,
-    sender: SyncSender<QueuedDecodedFrame>,
+    sender: SyncSender<ChannelMessage>,
     stop_decode: Arc<AtomicBool>,
     channel: Arc<ChannelDecodeState>,
     playback_target_us: Arc<AtomicI64>,
@@ -161,7 +151,11 @@ pub(crate) fn decode_video_restartable(
             ChannelDecodePassEnd::Stop => return Ok(()),
             ChannelDecodePassEnd::Restart => continue,
             ChannelDecodePassEnd::Eof => {
-                channel.mark_finished(generation);
+                match send_channel_message(&sender, None, generation, &stop_decode, &channel) {
+                    ChannelDecodePassEnd::Stop => return Ok(()),
+                    ChannelDecodePassEnd::Restart => continue,
+                    ChannelDecodePassEnd::Eof => {}
+                }
                 while !stop_decode.load(Ordering::Acquire) && channel.generation() == generation {
                     wait_for_channel_progress();
                 }
@@ -176,7 +170,7 @@ pub(crate) fn decode_video_channel_pass(
     selected: &SelectedVideoStream,
     scaler: &mut Option<RgbaVideoScaler>,
     decoded: &mut ffmpeg_next::frame::Video,
-    sender: &SyncSender<QueuedDecodedFrame>,
+    sender: &SyncSender<ChannelMessage>,
     stop_decode: &AtomicBool,
     channel: &ChannelDecodeState,
     playback_target_us: &AtomicI64,
@@ -340,7 +334,7 @@ pub(crate) fn is_skippable_video_packet_error(
 pub(crate) fn publish_last_skipped_channel_frame(
     catch_up: &mut ChannelFrameCatchUp<(ffmpeg_next::frame::Video, i64)>,
     scaler: &mut Option<RgbaVideoScaler>,
-    sender: &SyncSender<QueuedDecodedFrame>,
+    sender: &SyncSender<ChannelMessage>,
     generation: u64,
     stop_decode: &AtomicBool,
     channel: &ChannelDecodeState,
@@ -366,27 +360,37 @@ pub(crate) fn publish_last_skipped_channel_frame(
 }
 
 pub(crate) fn send_decoded_frame(
-    sender: &SyncSender<QueuedDecodedFrame>,
+    sender: &SyncSender<ChannelMessage>,
     frame: DecodedFrame,
     generation: u64,
     stop_decode: &AtomicBool,
     channel: &ChannelDecodeState,
 ) -> Result<ChannelDecodePassEnd> {
-    let mut queued = QueuedDecodedFrame { generation, frame };
+    Ok(send_channel_message(sender, Some(frame), generation, stop_decode, channel))
+}
+
+fn send_channel_message(
+    sender: &SyncSender<ChannelMessage>,
+    frame: Option<DecodedFrame>,
+    generation: u64,
+    stop_decode: &AtomicBool,
+    channel: &ChannelDecodeState,
+) -> ChannelDecodePassEnd {
+    let mut queued = ChannelMessage { generation, frame };
     loop {
         if stop_decode.load(Ordering::Acquire) {
-            return Ok(ChannelDecodePassEnd::Stop);
+            return ChannelDecodePassEnd::Stop;
         }
         if channel.generation() != generation {
-            return Ok(ChannelDecodePassEnd::Restart);
+            return ChannelDecodePassEnd::Restart;
         }
         match sender.try_send(queued) {
-            Ok(()) => return Ok(ChannelDecodePassEnd::Eof),
+            Ok(()) => return ChannelDecodePassEnd::Eof,
             Err(TrySendError::Full(returned)) => {
                 queued = returned;
                 wait_for_channel_progress();
             }
-            Err(TrySendError::Disconnected(_)) => return Ok(ChannelDecodePassEnd::Stop),
+            Err(TrySendError::Disconnected(_)) => return ChannelDecodePassEnd::Stop,
         }
     }
 }

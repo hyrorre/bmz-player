@@ -15,7 +15,7 @@ use super::model::{
 use crate::rule::RuleMode;
 
 mod chart_index;
-use chart_index::ChartIndex;
+pub use chart_index::ChartIndex;
 
 const BSS_REVERSE_PRESS_SUPPRESSION_US: i64 = 30_000;
 

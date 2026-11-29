@@ -167,7 +167,7 @@ pub struct GameSession {
     pub assist: AssistRuntime,
     /// `chart` の BPM 変化と STOP を取り込んだ tick<->time マップ。
     /// スクロール位置を BPM に追従させるために使う。
-    pub timing_map: TimingMap,
+    pub timing_map: Arc<TimingMap>,
     pub audio_clock: AudioClock,
     pub input_system: InputSystem,
     pub judge: JudgeEngine,

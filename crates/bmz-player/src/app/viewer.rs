@@ -434,6 +434,10 @@ impl WinitApp {
             &self.boot.profile_config,
             session_options,
             input.clone(),
+            self.play
+                .active_play
+                .as_ref()
+                .and_then(|active| active.running.seek_chart_index.as_ref()),
         );
         session.audio_clock.set_playback_rate_percent(playback_rate_percent);
         session.audio_mix.chart_normalization_gain = normalization_gain;
@@ -445,6 +449,7 @@ impl WinitApp {
         let audio_marker = (profile_latency && !self.viewer_paused).then(Arc::default);
         let (carryover_count, feedback, generation) = {
             let active = self.play.active_play.as_mut().context("viewer play ended during seek")?;
+            active.running.seek_chart_index = session.judge.chart_index().cloned();
             active.running.gameplay = crate::gameplay_runtime::GameplayClient::new(session);
             active.input = input;
             active.running.play_duration_ms = None;
@@ -689,15 +694,17 @@ fn build_viewer_seek_session(
     profile: &ProfileConfig,
     mut options: crate::screens::play_session::PlaySessionOptions,
     input: SharedInputBackend,
+    chart_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
 ) -> bmz_gameplay::session::GameSession {
     // The reused chart already contains the Battle presentation's duplicated 2P lanes.
     // Preserve the source mode so those lanes remain separate from the player's score.
     options.play_config_key_mode = Some(play_config_key_mode);
-    crate::screens::play_session::build_game_session_with_input_backend(
+    crate::screens::play_session::build_game_session_reusing_chart_index(
         chart,
         profile,
         options,
         Box::new(input),
+        chart_index,
     )
 }
 
@@ -879,13 +886,18 @@ mod tests {
                     ..Default::default()
                 },
             );
+            let chart = Arc::new(chart);
+            let chart_index = Arc::new(bmz_gameplay::judge::engine::ChartIndex::new(chart.clone()));
             let mut session = build_viewer_seek_session(
-                Arc::new(chart),
+                chart,
                 source_mode,
                 &profile,
                 options,
                 SharedInputBackend::default(),
+                Some(&chart_index),
             );
+            assert!(Arc::ptr_eq(session.judge.chart_index().unwrap(), &chart_index));
+            assert!(Arc::ptr_eq(&session.timing_map, chart_index.timing_map()));
             assert_eq!(session.primary_key_mode, source_mode);
             assert_eq!(session.scored_total_notes, 2);
             assert!(session.display_only_lane_mask[Lane::Key8.index()]);
@@ -912,6 +924,129 @@ mod tests {
             assert_eq!((opponent.past_notes, opponent.combo, opponent.ex_score()), (2, 2, 4));
             advance_session_frame(&mut session, &mut audio);
             assert_eq!(session.score.ex_score(), 4);
+        }
+    }
+
+    #[test]
+    #[ignore = "release CPU benchmark; run alone with --ignored --nocapture"]
+    fn profile_replay_seek_chart_index() {
+        use bmz_chart::model::{LongNoteMode, LongNotePair, LongNoteStyle, NoteEvent, NoteKind};
+        use bmz_core::{
+            ids::NoteId,
+            input::{InputDeviceKind, InputKind},
+            replay::ReplayEvent,
+        };
+        use bmz_gameplay::{replay::ReplayPlayer, session::ReplaySeekCache};
+
+        let mut chart = crate::app::tests::app_test_chart();
+        chart.metadata.key_mode = KeyMode::K7;
+        chart.end_time = TimeUs(600_000_000);
+        let mut events = Vec::new();
+        let mut note_id = 0;
+        for cycle in 0..2_000 {
+            for lane in
+                [Lane::Key1, Lane::Key2, Lane::Key3, Lane::Key4, Lane::Key5, Lane::Key6, Lane::Key7]
+            {
+                let start = TimeUs(cycle * 300_000 + lane.index() as i64 * 5_000 + 1_000);
+                let long = lane == Lane::Key1;
+                let end = TimeUs(start.0 + if long { 240_000 } else { 30_000 });
+                for (kind, time) in [(InputKind::Press, start), (InputKind::Release, end)] {
+                    events.push(ReplayEvent {
+                        time,
+                        lane,
+                        kind,
+                        applied_after: None,
+                        device_kind: InputDeviceKind::Keyboard,
+                        scratch_direction: None,
+                    });
+                }
+                let mut note = |time: TimeUs, kind| {
+                    note_id += 1;
+                    let id = NoteId(note_id);
+                    let tick = ChartTick(time.0 as u64 * 960 / 500_000);
+                    chart.lane_notes[lane.index()].push(NoteEvent {
+                        id,
+                        lane,
+                        kind,
+                        time,
+                        tick,
+                        sound: None,
+                        layered_sounds: Vec::new(),
+                        damage: None,
+                    });
+                    (id, tick)
+                };
+                if long {
+                    let (start_note_id, start_tick) = note(start, NoteKind::LongStart);
+                    let (end_note_id, end_tick) = note(end, NoteKind::LongEnd);
+                    chart.long_notes.push(LongNotePair {
+                        lane,
+                        style: LongNoteStyle::ChannelPair,
+                        mode: Some(LongNoteMode::Hcn),
+                        start_note_id,
+                        end_note_id,
+                        start_tick,
+                        end_tick,
+                        start_time: start,
+                        end_time: end,
+                        sound: None,
+                    });
+                } else {
+                    note(start, NoteKind::Tap);
+                }
+                chart.total_notes += 1;
+            }
+        }
+        events.sort_by_key(|event| event.time);
+        let chart = Arc::new(chart);
+        let profile = ProfileConfig::new_default("test", "Test", 1);
+        let mut options =
+            play_session_options_from_start(&AppConfig::default(), Default::default());
+        options.replay_player = Some(ReplayPlayer::new(events));
+        let index = Arc::new(bmz_gameplay::judge::engine::ChartIndex::new(chart.clone()));
+        let build = |cached: bool| {
+            build_viewer_seek_session(
+                chart.clone(),
+                KeyMode::K7,
+                &profile,
+                options.clone(),
+                SharedInputBackend::default(),
+                cached.then_some(&index),
+            )
+        };
+        let mut checkpoint = ReplaySeekCache::default();
+        checkpoint.prepare(&mut build(true), TimeUs(596_100_000));
+        let mut build_times = [Vec::new(), Vec::new()];
+        let mut seek_times = [Vec::new(), Vec::new()];
+        let mut reference = None;
+        for run in 0..40 {
+            let variant = run % 2;
+            let started = Instant::now();
+            let mut session = build(variant == 1);
+            build_times[variant].push(started.elapsed().as_micros());
+            checkpoint.prepare(&mut session, TimeUs(596_200_000));
+            seek_times[variant].push(started.elapsed().as_micros());
+            let signature = (
+                session.result_judgements,
+                session.gauge,
+                format!("{:?}", session.score),
+                format!("{:?}", session.lane_key_hold),
+                format!("{:?}", session.judge.lanes[Lane::Key1.index()].active_long),
+            );
+            assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_some());
+            match &reference {
+                Some(reference) => assert_eq!(reference, &signature),
+                None => reference = Some(signature),
+            }
+        }
+        for (variant, (build, seek)) in build_times.iter_mut().zip(&mut seek_times).enumerate() {
+            build.sort_unstable();
+            seek.sort_unstable();
+            println!(
+                "reuse={variant}: build={} us, build+warm seek={} us",
+                (build[9] + build[10]) / 2,
+                (seek[9] + seek[10]) / 2
+            );
         }
     }
 

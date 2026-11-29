@@ -156,7 +156,7 @@ fn session_with_autoplay_chart(chart: Arc<PlayableChart>) -> GameSession {
         primary_key_mode: chart.metadata.key_mode,
         scored_total_notes: scored_note_count(&chart),
         assist: Default::default(),
-        timing_map,
+        timing_map: Arc::new(timing_map),
         audio_clock: AudioClock::stopped(48_000),
         input_system: InputSystem {
             backend: Box::new(NullInputBackend),

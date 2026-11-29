@@ -40,6 +40,7 @@ struct SkinVideo {
     ops: Vec<Vec<i32>>,
     origin: Option<i64>,
     cycle: i64,
+    next_loop_prefetched: bool,
     decoder: Option<VideoBgaDecoder>,
 }
 
@@ -169,6 +170,7 @@ impl Media {
                 ops,
                 origin: None,
                 cycle: 0,
+                next_loop_prefetched: false,
                 decoder: None,
             });
         }
@@ -198,25 +200,33 @@ impl Media {
             {
                 source.decoder = None;
                 source.origin = None;
+                source.next_loop_prefetched = false;
                 continue;
             }
             let origin = *source.origin.get_or_insert(scene_us);
             let elapsed = scene_us - origin;
             let cycle = elapsed / source.period;
+            if cycle == source.cycle && source.next_loop_prefetched {
+                continue;
+            }
+            let prefetched = source.next_loop_prefetched && cycle == source.cycle + 1;
             match &mut source.decoder {
-                // Keep the worker and start the next loop with a fresh input.
-                Some(decoder) if source.cycle != cycle => decoder.restart(),
+                Some(decoder) if source.cycle != cycle && !prefetched => decoder.restart(),
                 Some(_) => {}
                 None => source.decoder = Some(VideoBgaDecoder::open_for_export(&source.path)?),
             }
             source.cycle = cycle;
-            let (frame, changed) = source
-                .decoder
-                .as_mut()
-                .expect("opened")
-                .frame_at_blocking_with_change(elapsed % source.period)?;
+            let decoder = source.decoder.as_mut().expect("opened");
+            let (frame, changed) =
+                decoder.frame_at_blocking_with_change(elapsed % source.period)?;
             if let (Some(frame), true) = (frame, changed) {
                 upload_video(renderer, source.texture, frame)?;
+            }
+            source.next_loop_prefetched = decoder.is_finished();
+            if source.next_loop_prefetched {
+                // The last picture is already on the GPU. Rewind the same worker
+                // while that picture is still visible so its bounded queue can fill.
+                decoder.restart();
             }
         }
         snapshot.stagefile_override =

@@ -537,7 +537,22 @@ fn video_export_graphs_follow_the_selected_branch() {
 fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
     let fixture = Fixture::new();
     let profile_before = fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap();
-    let mut reference = None;
+    let mut sample_at_a_time = fixture.simulation();
+    let mut pcm = Vec::new();
+    for sample in 1..=48_000 * 12 {
+        sample_at_a_time
+            .advance_to(sample, |block| {
+                pcm.extend_from_slice(block);
+                Ok(())
+            })
+            .unwrap();
+        sample_at_a_time.acknowledge_frame();
+    }
+    let reference = (
+        pcm,
+        format!("{:?}", sample_at_a_time.prepared.play.session.score),
+        sample_at_a_time.exit_us,
+    );
     for fps in [30, 60, 120] {
         let mut simulation = fixture.simulation();
         let mut pcm = Vec::new();
@@ -561,11 +576,7 @@ fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
         assert!(pcm.iter().any(|value| value.abs() > 0.1), "fixture must generate audible PCM");
         let signature =
             (pcm, format!("{:?}", simulation.prepared.play.session.score), simulation.exit_us);
-        if let Some(reference) = &reference {
-            assert_eq!(reference, &signature);
-        } else {
-            reference = Some(signature);
-        }
+        assert_eq!(reference, signature);
         assert!(!fixture.paths.library_db.exists());
         assert!(!fixture.root.join("profiles/default/score.db").exists());
     }

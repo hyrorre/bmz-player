@@ -140,8 +140,8 @@ fn frame(pts_us: i64) -> DecodedFrame {
     }
 }
 
-fn queued_frame(generation: u64, pts_us: i64) -> QueuedDecodedFrame {
-    QueuedDecodedFrame { generation, frame: frame(pts_us) }
+fn queued_frame(generation: u64, pts_us: i64) -> ChannelMessage {
+    ChannelMessage { generation, frame: Some(frame(pts_us)) }
 }
 
 fn decoder_with_pending(pending: impl IntoIterator<Item = i64>) -> VideoBgaDecoder {
@@ -230,7 +230,7 @@ fn profile_video_idle_queues() {
                 .as_ref()
                 .unwrap()
                 .try_iter()
-                .map(|frame| frame.frame.pixels.len())
+                .filter_map(|message| message.frame.map(|frame| frame.pixels.len()))
                 .sum::<usize>();
         }
         eprintln!(
@@ -534,7 +534,7 @@ fn video_timestamp_normalizer_saturates_extreme_values() {
 
 fn decoder_with_channel(
     pending: impl IntoIterator<Item = i64>,
-) -> (SyncSender<QueuedDecodedFrame>, VideoBgaDecoder) {
+) -> (SyncSender<ChannelMessage>, VideoBgaDecoder) {
     let (sender, receiver) = sync_channel(4);
     let decoder = VideoBgaDecoder {
         path: PathBuf::new(),
@@ -599,17 +599,18 @@ fn offline_selection_waits_for_a_future_frame_instead_of_reusing_stale_data() {
 
 #[test]
 fn offline_selection_holds_last_frame_at_verified_eof() {
-    let (_sender, mut decoder) = decoder_with_channel([10, 20]);
-    decoder.channel_decode.mark_finished(0);
+    let (sender, mut decoder) = decoder_with_channel([10]);
+    sender.send(queued_frame(0, 20)).unwrap();
+    sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
     assert_eq!(decoder.frame_at_blocking(100).unwrap().unwrap().pts_us, 20);
     assert_eq!(decoder.frame_at_blocking(200).unwrap().unwrap().pts_us, 20);
 }
 
 #[test]
 fn offline_selection_reports_only_newly_selected_pictures() {
-    let (_sender, mut decoder) = decoder_with_channel([10, 20, 30]);
+    let (sender, mut decoder) = decoder_with_channel([10, 20, 30]);
     decoder.current = None;
-    decoder.channel_decode.mark_finished(0);
+    sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
     for (time, expected_pts, expected_change) in [
         (0, None, false),
         (10, Some(10), true),
@@ -737,7 +738,7 @@ fn polling_does_not_replace_the_requested_channel_restart_position() {
 fn previous_channel_generation_cannot_finish_a_restart() {
     let (sender, mut decoder) = decoder_with_channel([]);
     decoder.restart();
-    decoder.channel_decode.mark_finished(0);
+    sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
 
     assert!(decoder.poll_frame(0).is_none());
     assert!(!decoder.finished);

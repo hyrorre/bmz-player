@@ -6,8 +6,10 @@ use std::sync::Arc;
 /// Own the immutable chart so pointer identity cannot be recycled. A different
 /// chart (including Arc::make_mut edits) safely uses the uncached path.
 #[derive(Debug)]
-pub(super) struct ChartIndex {
+pub struct ChartIndex {
     chart: Arc<PlayableChart>,
+    timing_map: Arc<TimingMap>,
+    note_count: usize,
     notes: HashMap<NoteId, (usize, usize)>,
     hcn: Vec<usize>,
     hcn_prefix_end: Vec<TimeUs>,
@@ -15,12 +17,11 @@ pub(super) struct ChartIndex {
     has_hcn: bool,
     result_end_time: TimeUs,
     has_mines: bool,
-    bpm_reflections: Vec<TickTimePoint>,
 }
 
-impl JudgeEngine {
+impl ChartIndex {
     /// Build during loading, after transforms and before timed input.
-    pub fn with_chart_index(mut self, chart: Arc<PlayableChart>) -> Self {
+    pub fn new(chart: Arc<PlayableChart>) -> Self {
         let count = chart.lane_notes.iter().map(Vec::len).sum();
         let mut notes = HashMap::with_capacity(count);
         for (lane, events) in chart.lane_notes.iter().enumerate() {
@@ -50,12 +51,16 @@ impl JudgeEngine {
                 end
             })
             .collect();
-        self.judged_notes.reserve(count.saturating_sub(self.judged_notes.len()));
         let result_end_time = result_end_time(&chart);
         let has_mines = contains_mines(&chart);
-        let bpm_reflections = chart_reflections(&chart);
-        self.chart_index = Some(Arc::new(ChartIndex {
+        let timing_map = Arc::new(TimingMap::from_chart_timing_events(
+            chart.metadata.initial_bpm,
+            &chart.timing_events,
+        ));
+        Self {
             chart,
+            timing_map,
+            note_count: count,
             notes,
             hcn,
             hcn_prefix_end,
@@ -63,13 +68,35 @@ impl JudgeEngine {
             has_hcn,
             result_end_time,
             has_mines,
-            bpm_reflections,
-        }));
+        }
+    }
+
+    pub fn matches(&self, chart: &PlayableChart) -> bool {
+        std::ptr::eq(self.chart.as_ref(), chart)
+    }
+
+    pub fn timing_map(&self) -> &Arc<TimingMap> {
+        &self.timing_map
+    }
+}
+
+impl JudgeEngine {
+    pub fn with_chart_index(self, chart: Arc<PlayableChart>) -> Self {
+        self.with_shared_chart_index(Arc::new(ChartIndex::new(chart)))
+    }
+
+    pub fn with_shared_chart_index(mut self, index: Arc<ChartIndex>) -> Self {
+        self.judged_notes.reserve(index.note_count.saturating_sub(self.judged_notes.len()));
+        self.chart_index = Some(index);
         self
     }
 
+    pub fn chart_index(&self) -> Option<&Arc<ChartIndex>> {
+        self.chart_index.as_ref()
+    }
+
     fn matching_index(&self, chart: &PlayableChart) -> Option<&ChartIndex> {
-        self.chart_index.as_deref().filter(|index| std::ptr::eq(index.chart.as_ref(), chart))
+        self.chart_index.as_deref().filter(|index| index.matches(chart))
     }
 
     pub(crate) fn has_mines(&self, chart: &PlayableChart) -> bool {
@@ -100,7 +127,7 @@ impl JudgeEngine {
         chart: &PlayableChart,
     ) -> std::borrow::Cow<'a, [TickTimePoint]> {
         match self.matching_index(chart) {
-            Some(index) => std::borrow::Cow::Borrowed(&index.bpm_reflections),
+            Some(index) => std::borrow::Cow::Borrowed(index.timing_map.bpm_reflections()),
             None => std::borrow::Cow::Owned(chart_reflections(chart)),
         }
     }

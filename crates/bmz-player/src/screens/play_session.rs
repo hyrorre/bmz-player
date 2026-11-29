@@ -541,8 +541,8 @@ pub use build::{
     build_game_session_with_input_backend, initial_session_hispeed,
 };
 pub(crate) use build::{
-    beatoraja_chart_last_time, effective_primary_key_mode, judge_algorithm_from_config,
-    main_bpm_for_chart,
+    beatoraja_chart_last_time, build_game_session_reusing_chart_index, effective_primary_key_mode,
+    judge_algorithm_from_config, main_bpm_for_chart,
 };
 pub use preload::{
     ScoredChartMetrics, build_audio_engine_for_chart, build_practice_prepared_from_preloaded,
