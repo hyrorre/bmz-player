@@ -584,6 +584,7 @@ impl Default for LoggingConfig {
     }
 }
 
+/// Difficulty table URLs in the initial default revision.
 pub const DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS: &[&str] = &[
     "https://darksabun.club/table/archive/normal1/",
     "https://darksabun.club/table/archive/insane1/",
@@ -614,15 +615,21 @@ pub const DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS: &[&str] = &[
     "https://classmaterma.github.io/8UE/table.html",
 ];
 
+// Each batch has a revision starting at 1. Add new defaults in a new batch.
+pub(super) const DEFAULT_DIFFICULTY_TABLE_SOURCE_BATCHES: &[&[&str]] =
+    &[DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DifficultyTablesConfig {
     #[serde(default)]
     pub sources: Vec<DifficultyTableSource>,
     #[serde(default)]
     pub auto_fetch_on_startup: bool,
+    #[serde(default = "legacy_table_defaults_revision")]
+    pub defaults_revision: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DifficultyTableSource {
     pub url: String,
     #[serde(default = "default_true")]
@@ -773,25 +780,31 @@ impl Default for DiscordConfig {
 
 impl Default for DifficultyTablesConfig {
     fn default() -> Self {
-        Self {
-            sources: DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS
-                .iter()
-                .map(|url| DifficultyTableSource { url: (*url).to_string(), enabled: true })
-                .collect(),
-            auto_fetch_on_startup: false,
-        }
+        let mut config =
+            Self { sources: Vec::new(), auto_fetch_on_startup: false, defaults_revision: 0 };
+        config.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCE_BATCHES);
+        config
     }
 }
 
-pub fn ensure_default_difficulty_table_sources(config: &mut AppConfig) {
-    for &url in DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS {
-        if !config.tables.sources.iter().any(|source| source.url == url) {
-            config
-                .tables
-                .sources
-                .push(DifficultyTableSource { url: url.to_string(), enabled: true });
+impl DifficultyTablesConfig {
+    pub(super) fn apply_default_sources(&mut self, batches: &[&[&str]]) {
+        if self.defaults_revision >= batches.len() {
+            return;
         }
+
+        for &url in batches[self.defaults_revision..].iter().flat_map(|batch| batch.iter()) {
+            if !self.sources.iter().any(|source| source.url == url) {
+                self.sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
+            }
+        }
+        self.defaults_revision = batches.len();
     }
+}
+
+fn legacy_table_defaults_revision() -> usize {
+    // Missing revision on a saved `[tables]` section means the initial batch was available.
+    1
 }
 
 fn default_true() -> bool {

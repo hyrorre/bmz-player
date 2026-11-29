@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::app_config::{
-    AppConfig, ensure_default_difficulty_table_sources, normalize_song_root_paths,
+    AppConfig, DEFAULT_DIFFICULTY_TABLE_SOURCE_BATCHES, normalize_song_root_paths,
 };
 use super::play_input::{normalize_profile_input, validate_play_inherit_config};
 use super::profile_config::ProfileConfig;
@@ -16,7 +16,7 @@ pub fn load_app_config(path: &Path) -> Result<AppConfig> {
 fn parse_app_config(text: &str) -> Result<AppConfig> {
     let mut config: AppConfig = toml::from_str(text)?;
     normalize_song_root_paths(&mut config.songs.roots);
-    ensure_default_difficulty_table_sources(&mut config);
+    config.tables.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCE_BATCHES);
     config.downloads.migrate_legacy_save_dir();
     for slot in &mut config.input.gamepad_slot_device_ids {
         if slot.as_deref().is_some_and(|id| id.starts_with("gc-session:")) {
@@ -57,6 +57,18 @@ fn parse_profile_config(text: &str) -> Result<ProfileConfig> {
 mod tests {
     use super::*;
     use crate::config::app_config::{GamepadBackendKind, InputBackendKind, PathEntry};
+
+    #[test]
+    fn missing_tables_section_uses_current_defaults() {
+        let defaults = AppConfig::default();
+        let mut legacy = toml::Value::try_from(&defaults).unwrap();
+        legacy.as_table_mut().unwrap().remove("tables");
+
+        let loaded = parse_app_config(&toml::to_string_pretty(&legacy).unwrap()).unwrap();
+
+        assert_eq!(loaded.tables.sources, defaults.tables.sources);
+        assert_eq!(loaded.tables.defaults_revision, defaults.tables.defaults_revision);
+    }
 
     #[test]
     fn ioproc_config_respects_feature_and_preserves_audio_settings() {

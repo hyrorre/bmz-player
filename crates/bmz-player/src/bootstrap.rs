@@ -439,6 +439,51 @@ mod tests {
     }
 
     #[test]
+    fn startup_keeps_deleted_and_disabled_difficulty_tables_saved() {
+        let data = profile_tests::ProfileTestDir::new();
+        let path = &data.paths.config_toml;
+        let mut config = load_or_create_app_config(&data.paths).unwrap();
+        let removed_url = "https://stellabms.xyz/dp/table.html";
+        assert!(config.tables.sources.iter().any(|source| source.url == removed_url));
+        config.tables.sources.retain(|source| source.url != removed_url);
+        config.tables.sources[0].enabled = false;
+
+        // The previous release saved the sources without a revision field.
+        let mut legacy = toml::Value::try_from(&config).unwrap();
+        legacy["tables"].as_table_mut().unwrap().remove("defaults_revision");
+        std::fs::write(path, toml::to_string_pretty(&legacy).unwrap()).unwrap();
+
+        let mut reloaded = load_or_create_app_config(&data.paths).unwrap();
+        assert_eq!(reloaded.tables.sources, config.tables.sources);
+        reloaded.tables.sources.clear();
+        save_app_config(path, &reloaded).unwrap();
+
+        assert!(load_or_create_app_config(&data.paths).unwrap().tables.sources.is_empty());
+    }
+
+    #[test]
+    fn normal_config_save_persists_difficulty_table_default_migration() {
+        let data = profile_tests::ProfileTestDir::new();
+        let path = &data.paths.config_toml;
+        let mut config = AppConfig::default();
+        let default_sources = std::mem::take(&mut config.tables.sources);
+        let current_revision = config.tables.defaults_revision;
+        config.tables.defaults_revision = 0;
+        save_app_config(path, &config).unwrap();
+        let original = std::fs::read_to_string(path).unwrap();
+
+        let loaded = load_or_create_app_config(&data.paths).unwrap();
+        assert_eq!(loaded.tables.sources, default_sources);
+        assert_eq!(loaded.tables.defaults_revision, current_revision);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+
+        save_app_config(path, &loaded).unwrap();
+        let saved: AppConfig = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(saved.tables.sources, default_sources);
+        assert_eq!(saved.tables.defaults_revision, current_revision);
+    }
+
+    #[test]
     fn startup_scan_roots_includes_sample_root_when_auto_scan_is_disabled() {
         let config = AppConfig::default();
 
