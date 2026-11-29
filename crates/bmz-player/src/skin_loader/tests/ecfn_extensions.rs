@@ -203,16 +203,22 @@ fn ecfn_extensions_atomic_fallback_is_independent_of_detail_options() {
                 ),
             )
             .unwrap();
-            let loaded = bmz_skin::load_lua_skin(
+            let mut loaded = bmz_skin::load_lua_skin(
                 &root.join("select.luaskin"),
                 bmz_skin::SkinKind::Select,
-                &BTreeMap::from([(
-                    "bmz_detail_options".into(),
-                    if experimental { "1" } else { "0" }.into(),
-                )]),
+                &BTreeMap::from([
+                    ("bmz_detail_menu".into(), "1".into()),
+                    ("bmz_detail_options".into(), if experimental { "1" } else { "0" }.into()),
+                ]),
                 &BTreeMap::new(),
             )
             .unwrap();
+            let _ = super::super::decode::detail_menu::prepare(
+                &mut loaded.document,
+                &root.join("select.luaskin"),
+                experimental,
+                None,
+            );
             let basic = state == "loaded";
             assert_eq!(loaded.document.text.iter().any(|t| t.id == "bmz_select_mode"), basic);
             assert_eq!(loaded.document.image.iter().any(|i| i.id.starts_with("ecfn_bmz_")), basic);

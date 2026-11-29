@@ -23,6 +23,7 @@ fn select_upload(generation: u64, name: &str) -> PendingUploadResult {
             load_dependencies: Default::default(),
             kind: SkinKind::Select,
             document,
+            detail_menu_warning: None,
             lua_runtime: None,
             fonts: Vec::new(),
             prepared: Vec::new(),
@@ -361,13 +362,24 @@ fn profile_switch_keeps_rendering_old_skin_until_commit_and_on_failure() {
         assert_frame(&mut app, "default", "old");
     }
     // 古い結果は保留中の切替も画面も上書きしない。
-    assert!(!app.apply_uploaded_skin(select_upload(generation - 1, "stale")));
+    let mut stale = select_upload(generation - 1, "stale");
+    stale.uploaded.as_mut().unwrap().detail_menu_warning = Some("stale warning".into());
+    assert!(!app.apply_uploaded_skin(stale));
     app.poll_profile_change();
     assert!(app.jobs.profile_change.is_some());
-    assert!(!app.apply_uploaded_skin(select_upload(generation, "new")));
+    let mut new = select_upload(generation, "new");
+    new.uploaded.as_mut().unwrap().detail_menu_warning =
+        Some("bmzDetailMenu.rows[0]: unknown field `categroies`".into());
+    assert!(!app.apply_uploaded_skin(new));
+    assert!(app.smoke.left_overlay_toast.is_none());
     assert_frame(&mut app, "default", "old");
     app.poll_profile_change();
     assert!(app.jobs.profile_change.is_none());
+    let toast = app.smoke.left_overlay_toast.as_ref().unwrap();
+    for text in ["旧Assist", "bmzDetailMenu.rows[0]", "categroies", "未定義"] {
+        assert!(toast.message.contains(text), "{}", toast.message);
+    }
+    assert!(!toast.message.contains("unknown field"));
     assert_frame(&mut app, "next", "new");
     assert!(!app.select.select_scene_timer_armed);
     assert_eq!(

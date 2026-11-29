@@ -115,7 +115,15 @@ impl WinitApp {
             return;
         }
         if self.detail_options_active() {
-            let snapshot = self.select_snapshot();
+            let mut snapshot = self.select_snapshot();
+            if snapshot.detail_options.as_ref().is_some_and(|panel| panel.menu_geometry.is_some()) {
+                let Some((panel, scroll, time)) = &self.select.detail_options.last_presented else {
+                    return;
+                };
+                snapshot.detail_options = Some(Arc::clone(panel));
+                snapshot.detail_options_scroll = *scroll;
+                snapshot.option_panel_time = *time;
+            }
             if let Some(panel) = snapshot.detail_options.as_ref()
                 && let Some(hit) = self.renderer.select_skin_click_hit(&snapshot, x, y)
                 && let SkinClickTarget::Event { event_id, click } = hit.target

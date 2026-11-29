@@ -336,7 +336,7 @@ fn animation_metadata_matches_inherited_frame_evaluation() {
         let mut first_acc = 0;
         let mut colors = Vec::new();
         for animation in &animations {
-            apply_skin_animation(&mut frame, animation, &SkinDrawState::default());
+            apply_skin_animation(&mut frame, animation, &SkinDrawState::default(), [0, 0]);
             if first_acc == 0 {
                 first_acc = frame.acc;
             }

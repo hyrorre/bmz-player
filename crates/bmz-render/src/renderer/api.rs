@@ -606,7 +606,10 @@ impl Renderer {
         &self,
         snapshot: &crate::scene::SelectSnapshot,
     ) -> Option<Rect> {
-        let rect = self.select_skin_context.select_search_input_rect(snapshot)?;
+        let closed = self.select_without_detail_options_exit(snapshot);
+        let rect = self
+            .select_skin_context
+            .select_search_input_rect(closed.as_ref().unwrap_or(snapshot))?;
         let Some(surface) = self.gpu.as_ref().map(WgpuRenderer::surface_size) else {
             return Some(rect);
         };
@@ -686,7 +689,13 @@ impl Renderer {
         y: f32,
     ) -> Option<SkinSliderHit> {
         let (x, y) = self.select_skin_canvas_point_clamped(x, y);
-        self.select_skin_context.select_slider_drag(snapshot, target, x, y)
+        let closed = self.select_without_detail_options_exit(snapshot);
+        self.select_skin_context.select_slider_drag(
+            closed.as_ref().unwrap_or(snapshot),
+            target,
+            x,
+            y,
+        )
     }
 
     /// Whether the point is over the embedded skin settings of an LR2 select skin
@@ -708,10 +717,9 @@ impl Renderer {
         &self,
         snapshot: &crate::scene::SelectSnapshot,
     ) -> Option<crate::scene::SelectSnapshot> {
-        let closing = snapshot.option_panel == 0
-            && self
-                .select_skin_document()
-                .is_some_and(|doc| doc.uses_detail_options() && doc.bmz_detail_options_close)
+        let closing = self
+            .select_skin_document()
+            .is_some_and(|doc| doc.uses_detail_options() && doc.bmz_detail_options_close)
             && snapshot.closing_detail_options().is_some();
         closing.then(|| crate::scene::SelectSnapshot {
             detail_options_closing: None,

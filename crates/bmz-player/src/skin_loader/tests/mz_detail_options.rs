@@ -110,7 +110,7 @@ fn mz_folder_distribution_options_draw_lamp_and_score_labels() {
 }
 
 fn snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
-    SelectSnapshot { time: TimeUs(2_000_000), ..detail_options::snapshot(locale, cursor) }
+    detail_options::menu_snapshot(locale, cursor)
 }
 
 fn renderer() -> Renderer {
@@ -144,7 +144,9 @@ fn renderer() -> Renderer {
 
 fn event_at(renderer: &Renderer, s: &SelectSnapshot, x: f32, y: f32) -> Option<i32> {
     renderer.select_skin_click_hit(s, x / 1920.0, y / 1080.0).and_then(|hit| match hit.target {
-        SkinClickTarget::Event { event_id, .. } => Some(event_id),
+        SkinClickTarget::Event { event_id, .. } => {
+            Some(detail_options::legacy_equivalent_event(event_id))
+        }
         _ => None,
     })
 }
@@ -377,28 +379,22 @@ fn mz_detail_options_reuses_option_artwork_and_version_font() {
         )
     );
     let decoded = detail_options::decode_experimental(&path, SkinKind::Select).unwrap();
-    for (part, source) in
-        [("mz_detail_button", "mz_detail_panel"), ("mz_detail_value_selected", "mz_detail_cursor")]
-    {
-        for side in ["l", "m", "r"] {
-            let id = format!("{part}_{side}");
-            assert!(decoded.document.image.iter().any(|i| i.id == id && i.src == source), "{id}");
-        }
-    }
-    // Three-slicing never samples the button's baked label (x 390..441 in panel2).
-    for image in decoded.document.image.iter().filter(|i| i.id.starts_with("mz_detail_button_")) {
-        let (x, w) = (image.x, image.w);
-        assert!(x + w <= 390 || x >= 442, "{} samples the baked label", image.id);
+    for (id, width, height) in [("mz_detail_button", 246, 50), ("mz_detail_cursor", 246, 50)] {
+        assert!(
+            decoded
+                .document
+                .image
+                .iter()
+                .any(|i| i.id == id && i.src == "mz_detail_art" && (i.w, i.h) == (width, height)),
+            "{id}"
+        );
     }
     assert!(
         decoded
             .document
             .text
             .iter()
-            .filter(|t| t.id.starts_with("mz_detail_") && t.id.contains("_choice_"))
-            .all(|t| t.font == "select:mz_detail_choices"),
-        "choice font: {:?}",
-        decoded.document.text.iter().find(|t| t.id == "mz_detail_row_3_choice_0")
+            .any(|text| text.id == "mz_detail_choice" && text.font == "select:mz_detail_choices")
     );
     assert!(
         !decoded
@@ -523,8 +519,8 @@ fn mz_detail_options_number_values_use_an_unselected_button() {
     let decoded = detail_options::decode_experimental(&skin_path(), SkinKind::Select).unwrap();
     detail_options::assert_number_values_unselected(
         decoded,
-        "mz_detail_cursor",
-        (616.0, 500.0, 786.0, 550.0),
+        "mz_detail_art",
+        (0.0, 1156.0, 246.0, 1206.0),
     );
 }
 
@@ -533,11 +529,11 @@ fn mz_detail_options_frames_follow_row_categories() {
     // Source x of each option card: panel2 blue for LANE / HI-SPEED and JUDGE;
     // panel3 green GAUGE, orange LONG NOTE, red BGA and pink ASSIST / MODIFIER.
     let rim_x = |category| match category {
-        1 | 7 => 325.0,
-        2 => 552.0,
-        4 => 118.0,
-        6 => 452.0,
-        5 => 692.0,
+        1 | 7 => 0.0,
+        2 => 260.0,
+        4 => 520.0,
+        6 => 780.0,
+        5 => 1040.0,
         _ => panic!("unexpected category {category}"),
     };
     let mut cases: Vec<_> = [104, 201, 601, 501]
@@ -548,7 +544,7 @@ fn mz_detail_options_frames_follow_row_categories() {
     let mut closing = snapshot(AppLocale::Ja, cursor_of(601));
     close_panel(&mut closing, 0);
     cases.push((0, closing));
-    detail_options::assert_frames_follow_categories(&mut renderer(), cases, (3.0, 544.0), rim_x);
+    detail_options::assert_frames_follow_categories(&mut renderer(), cases, (258.0, 550.0), rim_x);
 }
 
 #[test]
@@ -592,7 +588,18 @@ fn mz_detail_options_small_catalogue_inactive_locked_and_external_values() {
 fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
     let source = skin_path().parent().unwrap().to_path_buf();
     for version in [3, 4] {
-        for state in ["loaded", "experimental-off", "disabled", "missing", "failed", "non-bmz"] {
+        for state in [
+            "loaded",
+            "experimental-off",
+            "disabled",
+            "missing",
+            "failed",
+            "non-bmz",
+            "v1",
+            "mixed",
+            "mixed-reversed",
+        ] {
+            let mixed = matches!(state, "mixed" | "mixed-reversed");
             let root = unique_test_dir("bmz-mz-detail-fallback");
             let advanced = root.join("customize/advanced");
             let legacy = format!("default_optionpanel{version}");
@@ -620,8 +627,25 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
                 )
                 .unwrap();
             }
+            if state == "v1" || mixed {
+                std::fs::write(
+                    advanced.join("default_detailoptions/v1.lua"),
+                    detail_options::v1_detail_part("mz_detail"),
+                )
+                .unwrap();
+            }
             let enable = if state == "disabled" {
                 format!("{legacy}/parts.lua\n")
+            } else if state == "v1" {
+                format!("{legacy}/parts.lua\ndefault_detailoptions/v1.lua\n")
+            } else if state == "mixed" {
+                format!(
+                    "{legacy}/parts.lua\ndefault_detailoptions/v1.lua\ndefault_detailoptions/parts.lua\n"
+                )
+            } else if state == "mixed-reversed" {
+                format!(
+                    "{legacy}/parts.lua\ndefault_detailoptions/parts.lua\ndefault_detailoptions/v1.lua\n"
+                )
             } else {
                 format!("{legacy}/parts.lua\ndefault_detailoptions/parts.lua\n")
             };
@@ -634,24 +658,54 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
                 ),
             )
             .unwrap();
-            let loaded = bmz_skin::load_lua_skin(
+            let mut loaded = bmz_skin::load_lua_skin(
                 &root.join("music_select.luaskin"),
                 bmz_skin::SkinKind::Select,
-                &BTreeMap::from([(
-                    "bmz_detail_options".into(),
-                    if state == "experimental-off" { "0" } else { "1" }.into(),
-                )]),
+                &BTreeMap::from([
+                    ("bmz_detail_menu".into(), "1".into()),
+                    (
+                        "bmz_detail_options".into(),
+                        if state == "experimental-off" { "0" } else { "1" }.into(),
+                    ),
+                ]),
                 &BTreeMap::new(),
             )
             .unwrap();
-            let active = state == "loaded";
+            assert!(
+                super::super::decode::detail_menu::prepare(
+                    &mut loaded.document,
+                    &root.join("music_select.luaskin"),
+                    state != "experimental-off",
+                    None,
+                )
+                .is_none()
+            );
+            let active = matches!(state, "loaded" | "v1") || mixed;
             assert_eq!(loaded.document.uses_detail_options(), active, "{version}: {state}");
             assert_eq!(loaded.document.bmz_detail_options, u32::from(active), "{version}: {state}");
             assert_eq!(loaded.document.bmz_detail_options_close, active, "{version}: {state}");
+            assert_eq!(loaded.document.detail_menu_layout.is_some(), state == "loaded" || mixed);
+            assert_eq!(
+                loaded.document.source.iter().any(|source| source.id == "test-v1-only-source"),
+                state == "v1"
+            );
+            if mixed {
+                detail_options::assert_mixed_detail_part_definitions(
+                    &loaded.document,
+                    "mz_detail",
+                    21,
+                );
+            }
+            assert_eq!(
+                loaded.document.destination.iter().any(|entry| matches!(entry,
+                    DestinationListEntry::Single(dst) if dst.id == "test-v1-detail")),
+                state == "v1",
+                "{version}: {state}"
+            );
             for timer in [22, 32] {
                 assert_eq!(
                     loaded.document.destination.iter().any(|entry| matches!(entry,
-                        DestinationListEntry::Single(d) if d.timer == Some(timer) && !d.id.starts_with("mz_detail_")
+                        DestinationListEntry::Single(d) if d.timer == Some(timer) && d.bmz_legacy_assist
                     )),
                     !active,
                     "{version}: {state}, timer {timer}"

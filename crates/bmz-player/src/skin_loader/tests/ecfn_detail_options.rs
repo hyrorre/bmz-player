@@ -42,7 +42,7 @@ pub(super) fn skin_path() -> PathBuf {
 }
 
 fn snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
-    SelectSnapshot { time: TimeUs(2_000_000), ..detail_options::snapshot(locale, cursor) }
+    detail_options::menu_snapshot(locale, cursor)
 }
 
 fn renderer() -> Renderer {
@@ -79,7 +79,9 @@ pub(super) fn decode(experimental: bool) -> DecodedSkin {
 
 pub(super) fn event_at(renderer: &Renderer, s: &SelectSnapshot, x: f32, y: f32) -> Option<i32> {
     renderer.select_skin_click_hit(s, x / 1920.0, y / 1080.0).and_then(|hit| match hit.target {
-        SkinClickTarget::Event { event_id, .. } => Some(event_id),
+        SkinClickTarget::Event { event_id, .. } => {
+            Some(detail_options::legacy_equivalent_event(event_id))
+        }
         _ => None,
     })
 }
@@ -233,8 +235,8 @@ fn ecfn_detail_options_atomic_activation_and_legacy_fallback() {
             std::fs::write(
                 file,
                 text.replace(
-                    "skin.bmzDetailOptions = 1",
-                    "error('test failure')\n skin.bmzDetailOptions = 1",
+                    "skin.bmzDetailMenu = menu",
+                    "error('test failure')\n skin.bmzDetailMenu = menu",
                 ),
             )
             .unwrap();
@@ -247,16 +249,22 @@ fn ecfn_detail_options_atomic_activation_and_legacy_fallback() {
             ),
         )
         .unwrap();
-        let loaded = bmz_skin::load_lua_skin(
+        let mut loaded = bmz_skin::load_lua_skin(
             &root.join("select.luaskin"),
             bmz_skin::SkinKind::Select,
-            &BTreeMap::from([(
-                "bmz_detail_options".into(),
-                if state == "off" { "0" } else { "1" }.into(),
-            )]),
+            &BTreeMap::from([
+                ("bmz_detail_menu".into(), "1".into()),
+                ("bmz_detail_options".into(), if state == "off" { "0" } else { "1" }.into()),
+            ]),
             &BTreeMap::new(),
         )
         .unwrap();
+        let _ = super::super::decode::detail_menu::prepare(
+            &mut loaded.document,
+            &root.join("select.luaskin"),
+            state != "off",
+            None,
+        );
         let active = state == "loaded";
         assert_eq!(
             loaded.document.text.iter().any(|t| t.id == "bmz_select_mode"),

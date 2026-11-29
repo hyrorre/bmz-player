@@ -577,6 +577,7 @@ impl WinitApp {
             load_dependencies,
             kind,
             mut document,
+            detail_menu_warning,
             lua_runtime,
             fonts,
             prepared,
@@ -754,6 +755,25 @@ impl WinitApp {
             document_textures,
             preserve_dynamic_timers,
         );
+        if kind == SkinKind::Select {
+            self.sync_detail_menu_order();
+            if let Some(reason) = detail_menu_warning {
+                let mut args = FluentArgs::new();
+                let message = if let Some((path, field)) = reason.split_once(": unknown field `")
+                    && let Some(field) = field.strip_suffix('`')
+                {
+                    args.set("path", path);
+                    args.set("field", field);
+                    "toast-select-detail-menu-unknown-field"
+                } else {
+                    args.set("reason", reason.as_str());
+                    "toast-select-detail-menu-fallback"
+                };
+                self.show_left_overlay_toast(
+                    Localizer::new(self.boot.profile_config.ui.locale()).format(message, &args),
+                );
+            }
+        }
         self.skin.pending_skin_render_probe =
             Some(PendingSkinRenderProbe { kind, generation, applied_at: Instant::now() });
         // Reclaim both cache metadata and GPU resources after replacing the scene.

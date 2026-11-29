@@ -159,6 +159,7 @@ fn offline_decode(
     .unwrap();
     crate::skin_loader::DecodedSkin {
         document: loaded.document,
+        detail_menu_warning: None,
         lua_runtime: loaded.lua_runtime,
         load_dependencies: loaded.dependencies,
         kind: SkinKind::Play,

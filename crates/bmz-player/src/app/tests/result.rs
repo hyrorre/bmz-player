@@ -1766,6 +1766,7 @@ fn result_and_select_entries_reuse_skin_decodes_started_ahead() {
                     "type": if kind == SkinKind::Result { 7 } else { 5 },
                 }))
                 .unwrap(),
+                detail_menu_warning: None,
                 lua_runtime: None,
                 fonts: Vec::new(),
                 prepared: Vec::new(),

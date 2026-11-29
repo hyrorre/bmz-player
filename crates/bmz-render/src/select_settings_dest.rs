@@ -56,6 +56,11 @@ pub fn test_select_destination_visible(
     eval_draw: impl FnOnce(&str, &SkinDrawState) -> bool,
     test_ops: impl Fn(&[i32], &[i32], &SkinDrawState) -> bool,
 ) -> bool {
+    if let Some(predicate) = &destination.detail_menu_predicate
+        && !crate::scene::detail_options::menu_predicate(predicate, state.detail_options.as_deref())
+    {
+        return false;
+    }
     if !eval_draw(&destination.draw, state) {
         return false;
     }

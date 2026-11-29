@@ -1,5 +1,10 @@
 use super::*;
 
+/// 譜面を選択した後に選曲画面へ供給するスキン素材の ID。
+pub const SKIN_SOURCE_STAGEFILE: &str = "100";
+pub const SKIN_SOURCE_BACKBMP: &str = "101";
+pub const SKIN_SOURCE_BANNER: &str = "102";
+
 /// Skin value / slider 用の BMZ 組み込み式キー。
 pub const SKIN_EXPR_ADJUSTED_COVER: &str = "bmz:adjusted_cover";
 pub const SKIN_EXPR_ADJUSTED_RATE: &str = "bmz:adjusted_rate";
@@ -354,6 +359,9 @@ pub fn detail_options_choice_slot(id: i32) -> Option<(usize, usize, i32)> {
 }
 
 pub fn is_detail_options_event(id: i32) -> bool {
+    if super::DetailMenuAction::from_event(id).is_some() {
+        return true;
+    }
     (SKIN_EVENT_DETAIL_OPTIONS_PREVIOUS..=SKIN_EVENT_DETAIL_OPTIONS_SELECT_ID).contains(&id)
         || (SKIN_EVENT_DETAIL_OPTIONS_ROW_BASE..=SKIN_EVENT_DETAIL_OPTIONS_ROW_LAST).contains(&id)
         || detail_options_numeric_event(id).is_some()

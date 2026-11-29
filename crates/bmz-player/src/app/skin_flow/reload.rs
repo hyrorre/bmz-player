@@ -17,6 +17,7 @@ impl WinitApp {
             // Revocation drops installed Lua VMs even if the replacement fails.
             self.select.slider_drag = SkinSliderDrag::Idle;
             self.renderer.set_select_skin_context(SkinContext::default());
+            self.sync_detail_menu_order();
             self.renderer.set_decide_skin_context(SkinContext::default());
             self.renderer.set_play_skin_context(SkinContext::default(), false);
             self.renderer.set_result_skin_context(SkinContext::default());
