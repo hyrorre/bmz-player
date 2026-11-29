@@ -181,6 +181,41 @@ fn replay_seek_hcn_batch_stops_before_the_miss_after_hard_failure() {
 }
 
 #[test]
+fn replay_seek_does_not_mute_a_missed_hcn_head_again_on_resume() {
+    let chart = normal_gauge_hcn_session().0.chart;
+    let build = || {
+        let (mut session, _) = normal_gauge_hcn_session();
+        session.chart = Arc::clone(&chart);
+        session.judge = session.judge.with_chart_index(Arc::clone(&chart));
+        session.play_keysound_on_miss = true;
+        session.replay_player = Some(ReplayPlayer::default());
+        session
+    };
+    let mut expected = build();
+    let lane = Lane::Key1.index();
+    let target = 1_600_000;
+    let mut audio = TestAudio::default();
+    for now in (0..target).step_by(1_000) {
+        advance_at(&mut expected, &mut audio, now);
+    }
+    assert_eq!(audio.scheduled.len(), 1);
+    assert_eq!(expected.lane_hcn_keysound_muted[lane], Some(true));
+    let resumed = advance_at(&mut expected, &mut audio, target);
+    assert!(resumed.keysound_volumes.is_empty());
+
+    let mut cache = ReplaySeekCache::with_layout(500_000, 3);
+    cache.disable_hcn_batch = false;
+    for _ in 0..2 {
+        let mut actual = build();
+        cache.prepare(&mut actual, TimeUs(target));
+        assert_eq!(actual.lane_hcn_keysound_muted[lane], Some(true));
+        assert!(advance_at(&mut actual, &mut audio, target).keysound_volumes.is_empty());
+        assert_eq!(actual.judge.judged_notes, expected.judge.judged_notes);
+        assert_eq!(actual.gauge, expected.gauge);
+    }
+}
+
+#[test]
 fn fatal_hcn_tick_stops_before_the_following_miss() {
     for (step, gauge) in
         [(1_000, GaugeType::Hard), (10_000, GaugeType::Hard), (10_000, GaugeType::Normal)]

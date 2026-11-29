@@ -358,8 +358,9 @@ fn score_primary_at(
         session.conditional.processed_time = Some(now);
     }
     if judgements.is_none() {
-        // Seek does not deliver these notifications. Keep keysounds until HCN
-        // scoring has finished consulting them.
+        // HCN sees the fresh miss only in this tick. The silent seek consumes it
+        // here, just as audible playback does when it schedules its keysounds.
+        session.pending_keysounds.clear();
         session.pending_mine_hits.clear();
         session.pending_skin_events.clear();
         session.pending_keysound_volumes.clear();
