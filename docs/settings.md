@@ -457,7 +457,7 @@ Windowsでの高速なファイル探索は[Everything連携](everything.md)を�
 - `sources` が空でなく、v0.1.7 から保存される `[discord]` の節がある場合は、版 2 を反映済みとみなします。
 - `[discord]` の節がない非空の一覧は版 1 とみなし、v0.1.7 の追加分のうち未登録の表を補います。
 
-初期表を追加するときは、`config/app_config.rs` の `DEFAULT_DIFFICULTY_TABLE_SOURCES` の末尾に、次の版番号を付けた URL を追記します。
+初期表を追加するときは、`crates/bmz-player/src/config/app_config.rs` の `DEFAULT_DIFFICULTY_TABLE_SOURCES` の末尾に、次の版番号を付けた URL を追記します。
 同じ更新で追加する表には同じ版番号を使います。版 1 は v0.1.6 までの 18 件、版 2 は v0.1.7 で追加した 9 件です。
 新しい版とその件数は `released_difficulty_table_default_revisions_keep_their_counts` に追記します。
 追加済みの表は採用時の版番号を維持します。経緯と検証は[難易度表の作業記録](../notes/2026/2026-11-30-difficulty-table-default-revisions.md)を参照してください。
