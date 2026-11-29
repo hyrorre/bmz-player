@@ -204,10 +204,10 @@ impl Media {
             let elapsed = scene_us - origin;
             let cycle = elapsed / source.period;
             match &mut source.decoder {
-                // Rewinding keeps the input and decode thread open for the next loop.
+                // Keep the worker and start the next loop with a fresh input.
                 Some(decoder) if source.cycle != cycle => decoder.restart(),
                 Some(_) => {}
-                None => source.decoder = Some(VideoBgaDecoder::open(&source.path)?),
+                None => source.decoder = Some(VideoBgaDecoder::open_for_export(&source.path)?),
             }
             source.cycle = cycle;
             let (frame, changed) = source
@@ -292,7 +292,7 @@ impl Media {
                     let decoder = match self.idle_bga.iter().position(|(idle, _)| *idle == id) {
                         // Released decoders were rewound and have decoded their first frames.
                         Some(index) => self.idle_bga.remove(index).1,
-                        None => VideoBgaDecoder::open(&self.videos[&id])?,
+                        None => VideoBgaDecoder::open_for_export(&self.videos[&id])?,
                     };
                     self.active_bga[channel] = Some((id, start, decoder));
                 }
@@ -344,7 +344,7 @@ impl Media {
 
 impl Media {
     /// Keeps the channel's decoder for a later start of the same video, such as the next POOR.
-    /// Rewinding now lets it decode the first frames while the video is hidden.
+    /// Restarting now lets it open and decode the first frames while the video is hidden.
     fn release_bga(&mut self, channel: usize) {
         // Each idle decoder holds a few decoded frames, about 40 MB at 1920x1080.
         const IDLE_DECODERS: usize = 2;

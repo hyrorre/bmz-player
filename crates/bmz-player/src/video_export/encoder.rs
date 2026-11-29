@@ -4,9 +4,13 @@ use bmz_render::renderer::{OffscreenReadback, ReadbackLayout, Renderer};
 use std::{
     fmt,
     fs::{self, File, TryLockError},
-    io::Write,
+    io::{Read, Seek, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Command, ExitStatus, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -175,32 +179,70 @@ impl VideoEncoding {
     }
 }
 
-fn discover_ffmpeg(options: &VideoExportOptions) -> Result<(String, String)> {
+struct ProbeProcess {
+    child: Child,
+    output: File,
+}
+
+impl ProbeProcess {
+    fn spawn(command: &mut Command, capture_errors: bool) -> Result<Self> {
+        // Use a file so the probe can wait for cancellation without blocking on a pipe.
+        let output = tempfile::tempfile()?;
+        command.stdin(Stdio::null()).stdout(output.try_clone()?);
+        command.stderr(if capture_errors {
+            Stdio::from(output.try_clone()?)
+        } else {
+            Stdio::null()
+        });
+        Ok(Self { child: command.spawn()?, output })
+    }
+
+    fn output(mut self, cancelled: &AtomicBool) -> Result<(ExitStatus, String)> {
+        loop {
+            ensure!(!cancelled.load(Ordering::Acquire), "FFmpeg discovery cancelled");
+            if let Some(status) = self.child.try_wait()? {
+                self.output.rewind()?;
+                let mut bytes = Vec::new();
+                self.output.read_to_end(&mut bytes)?;
+                return Ok((status, String::from_utf8_lossy(&bytes).into_owned()));
+            }
+            std::thread::park_timeout(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for ProbeProcess {
+    fn drop(&mut self) {
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+fn discover_ffmpeg(
+    options: &VideoExportOptions,
+    cancelled: &AtomicBool,
+) -> Result<(String, String)> {
     let missing = "cannot run FFmpeg; install FFmpeg with the selected video encoder and AAC or specify --ffmpeg PATH";
+    ensure!(!cancelled.load(Ordering::Acquire), "FFmpeg discovery cancelled");
     // Each FFmpeg start takes about 0.1 s on Windows, so both queries run at once.
-    let piped = |argument: &str| {
-        command(&options.ffmpeg)
-            .arg(argument)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-    };
-    let encoders = piped("-encoders").context(missing)?;
-    let version = piped("-version").context(missing)?;
-    let output = encoders.wait_with_output().context(missing)?;
-    let version = version.wait_with_output()?;
-    ensure!(output.status.success(), "FFmpeg encoder discovery failed");
-    let encoders = String::from_utf8_lossy(&output.stdout).into_owned();
+    let start = |argument| ProbeProcess::spawn(command(&options.ffmpeg).arg(argument), false);
+    let encoders = start("-encoders").context(missing)?;
+    let version = start("-version").context(missing)?;
+    let (status, encoders) = encoders.output(cancelled).context(missing)?;
+    let (_, version) = version.output(cancelled)?;
+    ensure!(status.success(), "FFmpeg encoder discovery failed");
     ensure!(encoder_listed(&encoders, "aac"), "FFmpeg AAC encoder is not available");
-    let version =
-        String::from_utf8_lossy(&version.stdout).lines().next().unwrap_or_default().to_owned();
+    let version = version.lines().next().unwrap_or_default().to_owned();
     Ok((version, encoders))
 }
 
-/// FFmpeg discovery and the readback encoder probe, started before the GPU device
-/// and the skin load so their process starts and hardware probe overlap that work.
-pub(super) struct EncoderProbe(std::thread::JoinHandle<Result<ProbeResult>>);
+/// FFmpeg discovery and the readback encoder probe overlap GPU device setup.
+pub(super) struct EncoderProbe {
+    cancelled: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<ProbeResult>>>,
+}
 
 struct ProbeResult {
     version: String,
@@ -211,21 +253,43 @@ impl EncoderProbe {
     pub fn start(options: &VideoExportOptions, allow_direct: bool) -> Result<Self> {
         let options = options.clone();
         let probe_readback = !(cfg!(windows) && allow_direct);
-        let thread = std::thread::Builder::new()
-            .name("bmz-export-ffmpeg-probe".into())
-            .spawn(move || {
-                let (version, encoders) = discover_ffmpeg(&options)?;
-                let readback = probe_readback
-                    .then(|| probe_readback_encoder(&options, &encoders))
-                    .transpose()?;
-                Ok(ProbeResult { version, readback })
-            })
-            .context("could not start FFmpeg discovery")?;
-        Ok(Self(thread))
+        Self::spawn(move |cancelled| {
+            let (version, encoders) = discover_ffmpeg(&options, cancelled)?;
+            let readback = probe_readback
+                .then(|| probe_readback_encoder(&options, &encoders, cancelled))
+                .transpose()?;
+            Ok(ProbeResult { version, readback })
+        })
     }
 
-    fn finish(self) -> Result<ProbeResult> {
-        self.0.join().map_err(|_| anyhow::anyhow!("FFmpeg discovery panicked"))?
+    fn spawn(
+        work: impl FnOnce(&AtomicBool) -> Result<ProbeResult> + Send + 'static,
+    ) -> Result<Self> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
+        let thread = std::thread::Builder::new()
+            .name("bmz-export-ffmpeg-probe".into())
+            .spawn(move || work(&worker_cancelled))
+            .context("could not start FFmpeg discovery")?;
+        Ok(Self { cancelled, thread: Some(thread) })
+    }
+
+    fn finish(mut self) -> Result<ProbeResult> {
+        self.thread
+            .take()
+            .unwrap()
+            .join()
+            .map_err(|_| anyhow::anyhow!("FFmpeg discovery panicked"))?
+    }
+}
+
+impl Drop for EncoderProbe {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.cancelled.store(true, Ordering::Release);
+            thread.thread().unpark();
+            let _ = thread.join();
+        }
     }
 }
 
@@ -233,11 +297,16 @@ fn encoder_listed(encoders: &str, name: &str) -> bool {
     encoders.lines().any(|line| line.split_whitespace().nth(1) == Some(name))
 }
 
-fn probe_readback_encoder(options: &VideoExportOptions, encoders: &str) -> Result<VideoEncoding> {
+fn probe_readback_encoder(
+    options: &VideoExportOptions,
+    encoders: &str,
+    cancelled: &AtomicBool,
+) -> Result<VideoEncoding> {
     let candidates = candidates(options.codec, options.encoder);
     ensure!(!candidates.is_empty(), "{:?} does not support {:?}", options.encoder, options.codec);
     let mut errors = Vec::new();
     for encoding in candidates {
+        ensure!(!cancelled.load(Ordering::Acquire), "FFmpeg discovery cancelled");
         if !encoder_listed(encoders, encoding.name) {
             errors.push(format!("{}: missing from FFmpeg", encoding.name));
             continue;
@@ -252,11 +321,11 @@ fn probe_readback_encoder(options: &VideoExportOptions, encoders: &str) -> Resul
             options.fps.ffmpeg(),
         ));
         encoding.output_args(&mut probe, options);
-        let result = probe.args(["-frames:v", "1", "-f", "null", "-"]).output()?;
-        if result.status.success() {
+        let process = ProbeProcess::spawn(probe.args(["-frames:v", "1", "-f", "null", "-"]), true)?;
+        let (status, error) = process.output(cancelled)?;
+        if status.success() {
             return Ok(encoding);
         }
-        let error = String::from_utf8_lossy(&result.stderr);
         errors.push(format!("{}: {}", encoding.name, error.trim()));
     }
     bail!("No working {:?} encoder:\n{}", options.codec, errors.join("\n"))
@@ -872,6 +941,48 @@ impl Drop for Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_encoder_probe_stops_its_children() {
+        const LOCK: &str = "BMZ_TEST_ENCODER_PROBE_LOCK";
+        if let Some(path) = std::env::var_os(LOCK).map(PathBuf::from) {
+            let lock = File::create(&path).unwrap();
+            lock.lock().unwrap();
+            fs::write(path.with_extension("ready"), "").unwrap();
+            std::thread::sleep(Duration::from_secs(10));
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let locks = [root.path().join("encoders.lock"), root.path().join("version.lock")];
+        let paths = locks.clone();
+        let probe = EncoderProbe::spawn(move |cancelled| {
+            let child = |path: &Path| {
+                ProbeProcess::spawn(
+                    Command::new(std::env::current_exe()?)
+                        .args(["--exact", "video_export::encoder::tests::cancelling_encoder_probe_stops_its_children"])
+                        .env(LOCK, path),
+                    true,
+                )
+            };
+            let first = child(&paths[0])?;
+            let _second = child(&paths[1])?;
+            first.output(cancelled)?;
+            unreachable!("the probe must be cancelled while waiting for output");
+        })
+        .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !locks.iter().all(|path| path.with_extension("ready").exists()) {
+            assert!(std::time::Instant::now() < deadline, "probe children did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let started = std::time::Instant::now();
+        drop(probe);
+        assert!(started.elapsed() < Duration::from_secs(3));
+        for path in locks {
+            File::options().read(true).write(true).open(path).unwrap().try_lock().unwrap();
+        }
+    }
 
     #[test]
     fn failed_video_publication_removes_new_metadata() {

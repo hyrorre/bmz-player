@@ -180,6 +180,11 @@ impl VideoBgaDecoder {
         Self::open_inner(path, false, ChannelDecodeState::default())
     }
 
+    /// Use a fresh input and decoder on restart for deterministic offline frame timing.
+    pub fn open_for_export(path: &Path) -> Result<Self> {
+        Self::open_inner(path, false, ChannelDecodeState::for_export())
+    }
+
     /// Open a chart video for live playback at the given canvas size.
     pub fn open_for_playback(path: &Path, canvas_size: [u32; 2]) -> Result<Self> {
         Self::open_inner(path, false, ChannelDecodeState::for_playback(canvas_size, false))

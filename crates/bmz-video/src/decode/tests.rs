@@ -328,6 +328,63 @@ fn restart_rewinds_channel_decoder_to_first_frame() {
 }
 
 #[test]
+fn export_restart_preserves_elementary_video_frames_and_timestamps() {
+    use ffmpeg_next::{Packet, codec, format::Pixel, frame::Video};
+
+    bmz_ffmpeg::ensure_init().unwrap();
+    let codec = codec::encoder::find(codec::Id::MPEG1VIDEO).unwrap();
+    let mut encoder = codec::Context::new_with_codec(codec).encoder().video().unwrap();
+    encoder.set_width(32);
+    encoder.set_height(32);
+    encoder.set_format(Pixel::YUV420P);
+    encoder.set_time_base((1, 25));
+    encoder.set_frame_rate(Some((25, 1)));
+    let mut encoder = encoder.open_as(codec).unwrap();
+    let mut bytes = Vec::new();
+    let mut packet = Packet::empty();
+    for value in 0..16 {
+        let mut frame = Video::new(Pixel::YUV420P, 32, 32);
+        frame.set_pts(Some(value));
+        frame.data_mut(0).fill(30 + value as u8 * 10);
+        frame.data_mut(1).fill(128);
+        frame.data_mut(2).fill(128);
+        encoder.send_frame(&frame).unwrap();
+        while encoder.receive_packet(&mut packet).is_ok() {
+            bytes.extend_from_slice(packet.data().unwrap());
+        }
+    }
+    encoder.send_eof().unwrap();
+    while encoder.receive_packet(&mut packet).is_ok() {
+        bytes.extend_from_slice(packet.data().unwrap());
+    }
+    let path = std::env::temp_dir().join(format!("bmz-export-restart-{}.m1v", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let frames = |decoder: &mut VideoBgaDecoder| {
+        (0..18)
+            .map(|index| {
+                let frame = decoder.frame_at_blocking(index * 40_000).unwrap().unwrap();
+                (frame.pts_us, frame.pixels.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut export = VideoBgaDecoder::open_for_export(&path).unwrap();
+    let first = frames(&mut export);
+    assert_ne!(first[0].1, first[8].1);
+    for _ in 0..2 {
+        export.restart();
+        assert!(frames(&mut export) == first, "restarting must reproduce the first pass");
+    }
+    drop(export);
+    // Retired workers close the file asynchronously on Windows.
+    for _ in 0..100 {
+        if std::fs::remove_file(&path).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
 fn channel_catch_up_preserves_latest_skipped_frame_for_eof() {
     let mut catch_up = ChannelFrameCatchUp::default();
 

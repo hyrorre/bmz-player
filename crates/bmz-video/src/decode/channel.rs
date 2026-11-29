@@ -16,6 +16,7 @@ pub(crate) struct ChannelDecodeState {
     canvas_size: AtomicU64,
     recycled_pixels: Option<Mutex<Option<Vec<u8>>>>,
     allow_yuv: bool,
+    reopen_on_restart: bool,
 }
 
 impl Default for ChannelDecodeState {
@@ -27,11 +28,16 @@ impl Default for ChannelDecodeState {
             canvas_size: AtomicU64::new(0),
             recycled_pixels: None,
             allow_yuv: false,
+            reopen_on_restart: false,
         }
     }
 }
 
 impl ChannelDecodeState {
+    pub(crate) fn for_export() -> Self {
+        Self { reopen_on_restart: true, ..Self::default() }
+    }
+
     pub(crate) fn for_playback(canvas_size: [u32; 2], allow_yuv: bool) -> Self {
         let state = Self { recycled_pixels: Some(Mutex::new(None)), allow_yuv, ..Self::default() };
         state.set_canvas_size(canvas_size);
@@ -128,6 +134,12 @@ pub(crate) fn decode_video_restartable(
                         scaler = None;
                     }
                 }
+            } else if channel.reopen_on_restart {
+                // Even a successful seek to zero can change synthesized timestamps.
+                ictx = crate::open_input(path)?;
+                selected = select_video_stream(&ictx)?;
+                decoder = open_video_decoder(&selected)?;
+                scaler = None;
             } else {
                 rewind_video_decoder(&mut ictx, &mut decoder)?;
             }
