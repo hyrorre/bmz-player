@@ -62,6 +62,15 @@ impl WinitApp {
         {
             return;
         }
+        if self
+            .play
+            .play_ending
+            .as_ref()
+            .is_some_and(|ending| ending.completion == PlayEndingCompletion::ViewerWait)
+        {
+            // Entering viewer wait clears the queue. Apply the seek first, even during cooldown.
+            self.apply_pending_viewer_seek(true);
+        }
         let Some(mut ending) = self.play.play_ending.take() else {
             return;
         };

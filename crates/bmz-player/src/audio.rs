@@ -11,6 +11,7 @@ use bmz_audio::loader::LoadedSampleReport;
 use bmz_chart::model::BgaAssetId;
 use bmz_core::ids::SoundId;
 use bmz_core::time::TimeUs;
+use bmz_gameplay::session::ReplaySeekCache;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -121,6 +122,12 @@ pub struct AudioRuntime {
 
 pub struct RunningPlaySession {
     pub gameplay: GameplayClient,
+    replay_seek_cache: ReplaySeekCache,
+    pub(crate) seek_chart_index: Option<Arc<bmz_gameplay::judge::engine::ChartIndex>>,
+    pub(crate) seek_source: Option<(
+        Arc<bmz_chart::model::PlayableChart>,
+        Box<crate::screens::play_session::PlaySessionOptions>,
+    )>,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
     pub source_ln_profile: ChartLnProfile,
     /// Duration recorded in `library.db` when this play was preloaded.
@@ -187,6 +194,16 @@ impl AppAudioOutput {
 
     pub fn clock(&self) -> AudioClock {
         self.source.clock()
+    }
+
+    pub(crate) fn restore_clock(&mut self, clock: &AudioClock) {
+        let now = std::time::Instant::now();
+        let chart_time = clock.now_at(now);
+        if clock.running {
+            self.source.play_at(chart_time, now);
+        } else {
+            self.source.pause_at(chart_time);
+        }
     }
 
     pub fn set_playback_rate_percent(&mut self, rate: u16) {
@@ -342,10 +359,10 @@ impl RunningPlaySession {
         &mut self,
         chart_zero_time: TimeUs,
         remain_paused: bool,
+        audio_marker: Option<Arc<std::sync::OnceLock<std::time::Instant>>>,
     ) -> Result<usize> {
-        self.gameplay.edit(move |session| {
-            bmz_gameplay::session::prepare_viewer_seek(session, chart_zero_time)
-        });
+        let cache = &mut self.replay_seek_cache;
+        self.gameplay.configure_prepared(|session| cache.prepare(session, chart_zero_time));
         self.start(chart_zero_time)?;
         if remain_paused {
             self.audio.source.pause_at(chart_zero_time);
@@ -367,7 +384,7 @@ impl RunningPlaySession {
         let replaced = if remain_paused {
             self.audio.engine.replace_playback_paused(carryover)
         } else {
-            self.audio.engine.replace_playback(carryover)
+            self.audio.engine.replace_playback_observed(carryover, audio_marker)
         };
         if !replaced {
             bail!(
@@ -543,6 +560,8 @@ pub fn open_prepared_play_audio(
     let mut audio = open_app_audio_output(runtime, prepared.audio);
     audio.set_playback_rate_percent(prepared.playback_rate_percent);
     let mut session = prepared.session;
+    let seek_chart_index = session.judge.chart_index().cloned();
+    let seek_source = prepared.seek_options.map(|options| (Arc::clone(&session.chart), options));
     session.audio_clock = audio.clock();
     let target_ex_score = prepared
         .resolved_target
@@ -551,9 +570,12 @@ pub fn open_prepared_play_audio(
         .or_else(|| prepared.target_option.target_ex_score(session.scored_total_notes));
 
     RunningPlaySession {
+        replay_seek_cache: ReplaySeekCache::default(),
         render_snapshot_cache: prepared.render_snapshot_cache,
         archive_resources: prepared.archive_resources,
         gameplay: GameplayClient::new(session),
+        seek_chart_index,
+        seek_source,
         skin_attempt: prepared.skin_attempt,
         source_ln_profile: prepared.source_ln_profile,
         chart_length_ms: prepared.chart_length_ms,

@@ -8,7 +8,7 @@ pub(in crate::skin) use songlist_parts::SongListBarParts;
 
 pub(in crate::skin) enum SelectBarGraph<'a> {
     Distribution(&'a [u32]),
-    Download(crate::scene::SelectRowDownloadProgress),
+    TaskProgress(crate::scene::SelectRowTaskProgress),
 }
 
 /// SkinDocumentの描画・hit test・レーン寸法を利用する公開API。

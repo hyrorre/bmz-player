@@ -723,17 +723,21 @@ mod tests {
             keyboard_keys,
             [
                 "Q", "W", "E", "R", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "F3", "F5",
-                "F8", "F9", "F10", "F11", "F12", "(none)",
+                "F8", "F9", "F10", "F11", "F12", "(none)", "(none)",
             ]
         );
-        for (row, &slot) in
-            rows[rows.len() - KEY_BINDING_SLOTS.len()..].iter().zip(KEY_BINDING_SLOTS)
-        {
-            assert_eq!(
-                row.target,
-                KeyBindingTarget::Action { action: InputActionConfig::OpenRandomTrainer, slot }
-            );
-        }
+        let slots_for = |action| {
+            rows.iter()
+                .filter_map(|row| match row.target {
+                    KeyBindingTarget::Action { action: candidate, slot } if action == candidate => {
+                        Some(slot)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(slots_for(InputActionConfig::OpenRandomTrainer), KEY_BINDING_SLOTS);
+        assert_eq!(slots_for(InputActionConfig::SelectExportVideo), KEY_BINDING_SLOTS);
     }
 
     #[test]

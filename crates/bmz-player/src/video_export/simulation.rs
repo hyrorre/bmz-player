@@ -8,8 +8,10 @@ use bmz_audio::{
     queue::{ScheduledSound, ScheduledSoundQueue},
 };
 use bmz_core::ids::SoundId;
-use bmz_gameplay::session::{PlayState, advance_session_frame};
+use bmz_gameplay::session::{PlayState, advance_offline_session_frame};
 use std::collections::HashMap;
+
+const PCM_BLOCK_FRAMES: usize = 4096;
 
 #[derive(Clone, Copy)]
 pub struct SceneTiming {
@@ -54,6 +56,9 @@ pub struct Simulation {
     pub prepared: prepare::Prepared,
     timing: SceneTiming,
     pub cursor: u64,
+    audio_cursor: u64,
+    pcm: Vec<f32>,
+    system_pcm: Vec<f32>,
     processed: bool,
     queue: ScheduledSoundQueue,
     pub exit_us: Option<i64>,
@@ -70,6 +75,7 @@ pub struct Simulation {
     skin_events: Vec<bmz_gameplay::session::SkinRuntimeEvent>,
     judge_graph: crate::screens::result_model::PlayJudgeGraphTracker,
     note_graphs: bmz_render::snapshot::PlayNoteGraphs,
+    target_note_count: u32,
 }
 
 impl Simulation {
@@ -143,6 +149,8 @@ impl Simulation {
             }
         }
         let note_graphs = prepared.play.render_snapshot_cache.play_note_graphs.clone();
+        let target_note_count =
+            bmz_gameplay::score::scored_note_count(&prepared.play.session.chart);
         let judge_graph = crate::screens::result_model::PlayJudgeGraphTracker::new(
             &prepared.play.session.chart,
             &prepared.play.session.result_judgements,
@@ -152,6 +160,9 @@ impl Simulation {
             prepared,
             timing,
             cursor: 0,
+            audio_cursor: 0,
+            pcm: Vec::with_capacity(PCM_BLOCK_FRAMES * 2),
+            system_pcm: vec![0.0; PCM_BLOCK_FRAMES * 2],
             processed: false,
             queue: ScheduledSoundQueue::new(),
             exit_us: None,
@@ -168,6 +179,7 @@ impl Simulation {
             skin_events: Vec::new(),
             judge_graph,
             note_graphs,
+            target_note_count,
         };
         let volume = result.system_volume();
         result.skin_audio.start_scene(result.system_bgm_volume(), volume);
@@ -204,6 +216,7 @@ impl Simulation {
         self.processed = true;
         let scene_us = (u128::from(self.cursor) * 1_000_000 / 48_000) as i64;
         if scene_us >= self.timing.ready_us && !self.ready_played {
+            self.mix_before_cursor()?;
             self.sound(SoundType::PlayReady)?;
             self.ready_played = true;
             self.skin_audio.trigger_timer(40, self.system_bgm_volume(), self.system_volume());
@@ -223,9 +236,11 @@ impl Simulation {
         // The live scratch accumulator consumes whole milliseconds. Preserve its
         // fractional interval when the offline owner ticks at audio-sample rate.
         let scratch_anchor = session.scratch_angle_last_render_at;
-        let previous_chart = session.chart.clone();
-        let frame = advance_session_frame(session, &mut self.queue);
-        if !std::sync::Arc::ptr_eq(&previous_chart, &session.chart) {
+        let previous_chart =
+            session.chart.metadata.conditional.is_some().then(|| session.chart.clone());
+        let frame = advance_offline_session_frame(session, &mut self.queue);
+        if previous_chart.is_some_and(|before| !std::sync::Arc::ptr_eq(&before, &session.chart)) {
+            self.target_note_count = bmz_gameplay::score::scored_note_count(&session.chart);
             self.prepared.play.render_snapshot_cache =
                 crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&session.chart);
             self.judge_graph.rebind_chart(
@@ -241,7 +256,23 @@ impl Simulation {
         {
             session.scratch_angle_last_render_at = Some(anchor);
         }
-        self.prepared.play.audio.schedule_all(self.queue.drain_in_request_order());
+        let play_finished = self.finish_us.is_none()
+            && matches!(frame.state, PlayState::Finished | PlayState::Failed);
+        let start_fadeout =
+            !self.fadeout_triggered && self.fadeout_us.is_some_and(|start| scene_us >= start);
+        if !self.queue.is_empty()
+            || !frame.keysound_volumes.is_empty()
+            || !frame.mine_hits.is_empty()
+            || (self.prepared.profile.play.guide_se && !frame.judgements.is_empty())
+            || play_finished
+            || start_fadeout
+        {
+            // Mutations at the cursor must see every earlier sample already mixed.
+            self.mix_before_cursor()?;
+        }
+        if !self.queue.is_empty() {
+            self.prepared.play.audio.schedule_all(self.queue.drain_in_request_order());
+        }
         for (id, volume) in frame.keysound_volumes {
             self.prepared.play.audio.set_sound_volume(id, volume);
         }
@@ -266,9 +297,7 @@ impl Simulation {
                 })?;
             }
         }
-        if self.finish_us.is_none()
-            && matches!(frame.state, PlayState::Finished | PlayState::Failed)
-        {
+        if play_finished {
             self.finish_us = Some(scene_us);
             if frame.state == PlayState::Failed {
                 self.exit_us = Some(scene_us + self.timing.close_us);
@@ -291,6 +320,33 @@ impl Simulation {
         }
         Ok(())
     }
+
+    fn mix_before_cursor(&mut self) -> Result<()> {
+        let frames = (self.cursor - self.audio_cursor) as usize;
+        if frames == 0 {
+            return Ok(());
+        }
+        let offset = self.pcm.len();
+        self.pcm.resize(offset + 2 * frames, 0.0);
+        let pcm = &mut self.pcm[offset..];
+        let system = &mut self.system_pcm[..2 * frames];
+        self.prepared.play.audio.render_stereo(self.audio_cursor, pcm);
+        ensure!(
+            self.system_processor.render_stereo(self.audio_cursor, system),
+            "offline audio command processing failed"
+        );
+        let audible = self.exit_us.map_or(frames, |end| {
+            let end_frame = (u128::from(end.max(0) as u64) * 48_000).div_ceil(1_000_000) as u64;
+            end_frame.saturating_sub(self.audio_cursor).min(frames as u64) as usize
+        });
+        for (sample, system) in pcm[..2 * audible].iter_mut().zip(system) {
+            *sample += *system;
+        }
+        pcm[2 * audible..].fill(0.0);
+        self.audio_cursor = self.cursor;
+        Ok(())
+    }
+
     pub fn advance_to(
         &mut self,
         target: u64,
@@ -298,28 +354,17 @@ impl Simulation {
     ) -> Result<()> {
         // A sample-clock simulation keeps judgement/HCN/volume changes independent
         // of the requested video FPS. No audio callback or wall clock is consulted.
-        let mut block = Vec::with_capacity(8192);
         while self.cursor < target {
-            self.process()?;
-            let mut pcm = [0.0; 2];
-            let mut system = [0.0; 2];
-            self.prepared.play.audio.render_stereo(self.cursor, &mut pcm);
-            ensure!(
-                self.system_processor.render_stereo(self.cursor, &mut system),
-                "offline audio command processing failed"
-            );
-            let ended = self
-                .exit_us
-                .is_some_and(|end| (u128::from(self.cursor) * 1_000_000 / 48_000) as i64 >= end);
-            block.extend(if ended { [0.0, 0.0] } else { [pcm[0] + system[0], pcm[1] + system[1]] });
-            self.cursor += 1;
-            self.processed = false;
-            if block.len() >= 8192 {
-                write(&block)?;
-                block.clear();
+            let end = self.cursor.saturating_add(PCM_BLOCK_FRAMES as u64).min(target);
+            while self.cursor < end {
+                self.process()?;
+                self.cursor += 1;
+                self.processed = false;
             }
+            self.mix_before_cursor()?;
+            write(&self.pcm)?;
+            self.pcm.clear();
         }
-        write(&block)?;
         self.process()
     }
     pub fn acknowledge_frame(&mut self) {
@@ -361,10 +406,9 @@ impl Simulation {
         let session = &play.session;
         let chart_us =
             self.timing.chart_time(scene_us, session.audio_clock.playback_rate_percent());
-        let target = play.target_option.target_ex_score_with_best(
-            bmz_gameplay::score::scored_note_count(&session.chart),
-            self.prepared.best,
-        );
+        let target = play
+            .target_option
+            .target_ex_score_with_best(self.target_note_count, self.prepared.best);
         let mut snapshot = build_render_snapshot_with_target_and_bga_frames_cached(
             session,
             TimeUs(chart_us),

@@ -376,6 +376,9 @@ CIジョブ、IDEとターミナルなど、別のテストプロセスが同時
   `-Z unstable-options --report-time`（JSONなら`--format json`も）を渡すと確認できます。
   stableのlibtestでは、実行時に環境変数`RUSTC_BOOTSTRAP=1`が必要です。作業ディレクトリは
   対象crateのディレクトリにし、WindowsではFFmpegのDLLがあるディレクトリをPATHに加えます。
+- Windowsで `CPAL_ASIO_DIR` を指定する場合は、展開済みASIO SDKのルートを指定します。
+  指定したディレクトリが存在しないと、初回ビルドはSDKヘッダーを読み込めず失敗します。
+  成果物が残っている環境でも、Cargoが監視対象の欠落を検出し、音声関連crateと利用側を毎回再ビルドします。
 
 ### パスの別名とOS差
 

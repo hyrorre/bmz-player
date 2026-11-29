@@ -1644,6 +1644,305 @@ fn rank_se_is_used_only_after_result_bgms_and_never_downgrades_rank() {
 #[cfg(target_os = "windows")]
 #[test]
 #[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn queued_viewer_seek_survives_natural_end_but_yields_to_exit() {
+    use bmz_chart::model::{BgaAssetId, BgaAssetKind, BgaAssetRef, BgaEvent, BgaEventKind};
+    use bmz_core::time::ChartTick;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    boot.app_config.input.gamepad_enabled = false;
+    boot.profile_config.play.bga = crate::config::profile_config::BgaModeConfig::On;
+    let id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
+        &boot.library_db,
+        &boot.app_config,
+        &boot.profile_config,
+        id,
+        Default::default(),
+    )
+    .unwrap();
+    let runtime = AudioRuntime::open(&boot.app_config.audio).unwrap();
+    let mut started = open_prepared_winit_play_session(&boot.score_db, &runtime, prepared).unwrap();
+    let late_bga = BgaAssetId(1);
+    started.running.gameplay.configure_prepared(|session| {
+        let chart = Arc::make_mut(&mut session.chart);
+        chart.metadata.has_bga = true;
+        chart.bga_assets.push(BgaAssetRef {
+            id: late_bga,
+            path: PathBuf::from("late.png"),
+            kind: BgaAssetKind::Static,
+        });
+        chart.bga_events.push(BgaEvent {
+            tick: ChartTick(0),
+            time: TimeUs(0),
+            asset: Some(late_bga),
+            kind: BgaEventKind::Base,
+        });
+    });
+    started.running.render_snapshot_cache =
+        crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(
+            &started.running.session.chart,
+        );
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.play.active_play = Some(started);
+    let generation = |app: &WinitApp| app.play.active_play.as_ref().unwrap().input.generation();
+    let wheel_back = MouseScrollDelta::LineDelta(0.0, -1.0);
+    let initial_generation = generation(&app);
+    let natural_end =
+        || result_play_ending(Instant::now(), false, false, PlayEndingCompletion::ViewerWait);
+
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    assert_eq!(generation(&app), initial_generation);
+    app.play.play_ending = Some(natural_end());
+    app.advance_play_ending();
+    assert!(!app.viewer_waiting);
+    assert!(app.play.play_ending.is_none());
+    let seek_generation = generation(&app);
+    assert_ne!(seek_generation, initial_generation);
+
+    app.viewer_paused = true;
+    let paused_elapsed = TimeUs(1_000_000);
+    let paused_ready = Some(TimeUs(750_000));
+    app.viewer_paused_play_elapsed = Some(paused_elapsed);
+    app.play.last_play_snapshot = Some(RenderSnapshot {
+        ex_score: 42,
+        ready_elapsed_time: paused_ready,
+        bga_base: Some(crate::screens::play_snapshot::display_bga_frame(
+            bmz_chart::model::BgaAssetId(3),
+            1,
+            1,
+        )),
+        ..Default::default()
+    });
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    assert!(app.apply_pending_viewer_seek(true));
+    let seek_generation = generation(&app);
+    let seek_time = app.play.last_play_snapshot.as_ref().unwrap().time;
+    assert!(app.play.last_play_snapshot.as_ref().unwrap().bga_base.is_none());
+    let displayed = crate::screens::play_snapshot::display_bga_frame(late_bga, 32, 16);
+    app.play.active_play.as_mut().unwrap().running.bga_frames.insert(late_bga, displayed);
+    for _ in 0..2 {
+        app.consume_active_play();
+        let snapshot = app.play.last_play_snapshot.as_ref().unwrap();
+        assert!(app.viewer_paused);
+        assert_eq!(snapshot.time, seek_time);
+        assert_eq!(snapshot.play_elapsed_time, paused_elapsed);
+        assert_eq!(snapshot.ready_elapsed_time, paused_ready);
+        assert_eq!(snapshot.ex_score, 0);
+        let bga = snapshot.bga_base.unwrap();
+        assert_eq!((bga.texture_id, bga.width), (displayed.texture_id, 32.0));
+    }
+
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    app.play.play_ending = Some(natural_end());
+    assert!(app.begin_viewer_exit_transition("test exit"));
+    app.apply_pending_viewer_seek(true);
+    assert_eq!(generation(&app), seek_generation);
+    assert_eq!(app.play.play_ending.as_ref().unwrap().completion, PlayEndingCompletion::ViewerExit);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn terminal_play_applies_pending_seek_unless_explicitly_ended_or_restart_fails() {
+    use bmz_gameplay::session::{PlayEndRequest, PlayState, advance_session_frame};
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    boot.profile_config.play.playback_seek_controls = true;
+    boot.app_config.input.gamepad_enabled = false;
+    let id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let audio = AudioRuntime::open(&boot.app_config.audio).unwrap();
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    let start_play = |app: &mut WinitApp, replay: bool| {
+        let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
+            &app.boot.library_db,
+            &app.boot.app_config,
+            &app.boot.profile_config,
+            id,
+            PlayStartOptions {
+                autoplay: !replay,
+                replay_player: replay.then(Default::default),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut started =
+            open_prepared_winit_play_session(&app.boot.score_db, &audio, prepared).unwrap();
+        started.running.gameplay.configure_prepared(|session| {
+            let note = session.chart.lane_notes.iter().flatten().next().unwrap().time;
+            session.audio_clock.pause_at(note);
+            advance_session_frame(session, &mut bmz_audio::queue::ScheduledSoundQueue::new());
+            assert_eq!(session.state, PlayState::Playing);
+            session.audio_clock.running = true;
+        });
+        started.running.start_gameplay_runtime(None, 0).unwrap();
+        app.play.active_play = Some(started);
+        app.viewer_waiting = false;
+        app.play.play_ready_sound_started_at = Some(Instant::now());
+    };
+    let generation = |app: &WinitApp| app.play.active_play.as_ref().unwrap().input.generation();
+    let wheel_back = MouseScrollDelta::LineDelta(0.0, -1.0);
+    let consume_until_seek_or_end = |app: &mut WinitApp, original| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while generation(app) == original && app.play.play_ending.is_none() {
+            app.consume_active_play();
+            assert!(Instant::now() < deadline, "play did not seek or end");
+            std::thread::yield_now();
+        }
+    };
+    for (viewer, skip_result, folder, replay, fail_seek) in [
+        (true, false, false, false, false),
+        (true, true, false, false, false),
+        (false, false, false, false, false),
+        (false, false, false, true, false),
+        (false, false, true, false, false),
+        (false, false, false, false, true),
+    ] {
+        app.viewer_mode = viewer;
+        app.skip_result = skip_result;
+        app.select.autoplay_folder =
+            folder.then(|| AutoplayFolderSession { chart_ids: vec![id], next_index: 0 });
+        start_play(&mut app, replay);
+        let original = generation(&app);
+        assert!(app.route_viewer_mouse_wheel(wheel_back));
+        let active = app.play.active_play.as_mut().unwrap();
+        if fail_seek {
+            // The replacement batch requires at least two command slots.
+            active.running.audio.engine = bmz_audio::command::AudioEngineHandle::with_capacity(
+                bmz_audio::engine::AudioEngine::new(48_000),
+                1,
+            );
+        }
+        assert!(active.running.gameplay.edit(|session| {
+            session.audio_clock.pause_at(TimeUs(20_000_000));
+            session.audio_clock.running = true;
+        }));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(
+            active.running.gameplay.session.state,
+            PlayState::Finished | PlayState::Failed
+        ) {
+            active.running.gameplay.poll();
+            assert!(Instant::now() < deadline, "terminal frame was not published");
+            std::thread::yield_now();
+        }
+        app.play.last_play_snapshot = Some(RenderSnapshot { ex_score: 123, ..Default::default() });
+        app.consume_active_play();
+        if fail_seek {
+            assert_eq!(generation(&app), original);
+            assert_eq!(
+                app.play.play_ending.take().unwrap().completion,
+                PlayEndingCompletion::Result
+            );
+            assert!(app.play.active_play.as_ref().unwrap().running.gameplay.result.is_some());
+        } else {
+            assert_ne!(generation(&app), original);
+            assert!(app.play.play_ending.is_none());
+            assert_ne!(app.play.last_play_snapshot.as_ref().unwrap().ex_score, 123);
+        }
+    }
+
+    app.viewer_mode = true;
+    start_play(&mut app, false);
+    let original = generation(&app);
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    let start = app.test_input(&PhysicalControl::KeyboardKey("Q".into()), true, false);
+    assert!(app.begin_play_fadeout_after_final_notes_control(&start));
+    assert!(!app.apply_pending_viewer_seek(true));
+    consume_until_seek_or_end(&mut app, original);
+    assert_eq!(generation(&app), original);
+    assert_eq!(app.play.play_ending.as_ref().unwrap().completion, PlayEndingCompletion::ViewerWait);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.viewer_waiting {
+        app.advance_play_ending();
+        assert!(Instant::now() < deadline, "explicit finish did not enter wait");
+        std::thread::yield_now();
+    }
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    assert!(app.apply_pending_viewer_seek(true));
+    assert_ne!(generation(&app), original);
+
+    app.viewer_mode = false;
+    start_play(&mut app, false);
+    let active = app.play.active_play.as_ref().unwrap();
+    assert!(active.running.gameplay.final_notes_processed());
+    assert!(active.running.gameplay.request_play_end(PlayEndRequest::ManualStop));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while active.running.gameplay.end_request_active() {
+        assert!(Instant::now() < deadline, "manual stop was not processed");
+        std::thread::yield_now();
+    }
+    let original = generation(&app);
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    assert!(app.apply_pending_viewer_seek(true));
+    assert_ne!(generation(&app), original);
+
+    start_play(&mut app, true);
+    let original = generation(&app);
+    let active = app.play.active_play.as_mut().unwrap();
+    assert!(!active.running.gameplay.final_notes_processed());
+    assert!(active.running.gameplay.request_play_end(PlayEndRequest::ManualStop));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while active.running.gameplay.session.state != PlayState::Failed {
+        active.running.gameplay.poll();
+        assert!(Instant::now() < deadline, "manual stop was not accepted");
+        std::thread::yield_now();
+    }
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    assert!(!app.apply_pending_viewer_seek(true));
+    assert_eq!(generation(&app), original);
+
+    app.viewer_mode = true;
+    start_play(&mut app, false);
+    app.play.active_play.as_mut().unwrap().running.audio.engine =
+        bmz_audio::command::AudioEngineHandle::with_capacity(
+            bmz_audio::engine::AudioEngine::new(48_000),
+            1,
+        );
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    assert!(!app.apply_pending_viewer_seek(true));
+    assert!(app.viewer_waiting);
+    assert!(app.play.active_play.is_none());
+    assert!(app.begin_viewer_exit_transition("exit after failed seek"));
+    assert_eq!(app.play.play_ending.as_ref().unwrap().completion, PlayEndingCompletion::ViewerExit);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
 fn requested_fade_starts_while_the_score_database_is_locked() {
     use bmz_gameplay::session::{PlayState, advance_session_frame};
     use winit::platform::windows::EventLoopBuilderExtWindows;

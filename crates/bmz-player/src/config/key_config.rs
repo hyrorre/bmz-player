@@ -211,6 +211,7 @@ pub const SELECT_ACTIONS: &[InputActionConfig] = &[
     InputActionConfig::SelectOpenFolder,
     InputActionConfig::SelectReload,
     InputActionConfig::SelectAutoplayFolder,
+    InputActionConfig::SelectExportVideo,
 ];
 
 pub const PLAY_ACTIONS: &[InputActionConfig] = &[
@@ -644,6 +645,7 @@ pub fn action_label(action: InputActionConfig) -> &'static str {
         InputActionConfig::SelectOpenFolder => "OPEN FOLDER / COPY HASH",
         InputActionConfig::SelectReload => "RELOAD",
         InputActionConfig::SelectAutoplayFolder => "AUTOPLAY FOLDER",
+        InputActionConfig::SelectExportVideo => "EXPORT VIDEO",
         InputActionConfig::SelectOpenIr => "OPEN IR",
         InputActionConfig::SelectOpenKeyConfig => "KEY CONFIG",
         InputActionConfig::Screenshot => "SCREENSHOT",

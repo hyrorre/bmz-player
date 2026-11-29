@@ -147,7 +147,10 @@ fn chart_with_mine(time: TimeUs, damage: f64) -> PlayableChart {
 }
 
 fn session_with_autoplay(chart: PlayableChart) -> GameSession {
-    let chart = Arc::new(chart);
+    session_with_autoplay_chart(Arc::new(chart))
+}
+
+fn session_with_autoplay_chart(chart: Arc<PlayableChart>) -> GameSession {
     let timing_map =
         TimingMap::from_chart_timing_events(chart.metadata.initial_bpm, &chart.timing_events);
     GameSession {
@@ -159,7 +162,7 @@ fn session_with_autoplay(chart: PlayableChart) -> GameSession {
         primary_key_mode: chart.metadata.key_mode,
         scored_total_notes: scored_note_count(&chart),
         assist: Default::default(),
-        timing_map,
+        timing_map: Arc::new(timing_map),
         audio_clock: AudioClock::stopped(48_000),
         input_system: InputSystem {
             backend: Box::new(NullInputBackend),

@@ -309,6 +309,9 @@ impl EguiLayer {
             result_started_at,
             course_stage_result,
             course_preview,
+            chart_tool_target,
+            chart_tool_profile,
+            video_export,
             course_editor,
             mut select_course_builder,
             mut practice,
@@ -403,6 +406,9 @@ impl EguiLayer {
                 select_course_builder_action =
                     build_select_course_builder_panel(ui.ctx(), builder, text);
             }
+            if !*visible_flag && info.scene != "Play" {
+                video_export.progress_overlay(ui.ctx(), text);
+            }
             if *visible_flag {
                 let ctx = ui.ctx();
                 if let Some(preview) = course_preview {
@@ -410,6 +416,16 @@ impl EguiLayer {
                 }
                 let profile_name = profile_config.display_name.clone();
                 let build_contents = |ui: &mut egui::Ui, page| match page {
+                    SettingsPage::VideoExport => {
+                        video_export.show(
+                            ui,
+                            chart_tool_target,
+                            app_paths,
+                            profile_config,
+                            chart_tool_profile,
+                            text,
+                        );
+                    }
                     SettingsPage::Downloads => {
                         ui.add_enabled_ui(settings_editable, |ui| {
                             save_app_config |= downloads::build_archive_setting(

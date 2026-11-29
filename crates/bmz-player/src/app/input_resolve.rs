@@ -225,6 +225,7 @@ const SHORTCUT_ACTIONS: &[InputActionConfig] = &[
     InputActionConfig::SelectOpenFolder,
     InputActionConfig::SelectReload,
     InputActionConfig::SelectAutoplayFolder,
+    InputActionConfig::SelectExportVideo,
     InputActionConfig::SelectOpenIr,
     InputActionConfig::SelectOpenKeyConfig,
     InputActionConfig::Screenshot,

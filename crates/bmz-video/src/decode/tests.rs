@@ -140,8 +140,8 @@ fn frame(pts_us: i64) -> DecodedFrame {
     }
 }
 
-fn queued_frame(generation: u64, pts_us: i64) -> QueuedDecodedFrame {
-    QueuedDecodedFrame { generation, frame: frame(pts_us) }
+fn queued_frame(generation: u64, pts_us: i64) -> ChannelMessage {
+    ChannelMessage { generation, frame: Some(frame(pts_us)) }
 }
 
 fn decoder_with_pending(pending: impl IntoIterator<Item = i64>) -> VideoBgaDecoder {
@@ -230,7 +230,7 @@ fn profile_video_idle_queues() {
                 .as_ref()
                 .unwrap()
                 .try_iter()
-                .map(|frame| frame.frame.pixels.len())
+                .filter_map(|message| message.frame.map(|frame| frame.pixels.len()))
                 .sum::<usize>();
         }
         eprintln!(
@@ -325,6 +325,97 @@ fn restart_rewinds_channel_decoder_to_first_frame() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(first_after_restart, Some(0));
+}
+
+#[test]
+fn export_restart_preserves_elementary_video_frames_and_timestamps() {
+    use ffmpeg_next::{Packet, codec, format::Pixel, frame::Video};
+
+    bmz_ffmpeg::ensure_init().unwrap();
+    let codec = codec::encoder::find(codec::Id::MPEG1VIDEO).unwrap();
+    let mut encoder = codec::Context::new_with_codec(codec).encoder().video().unwrap();
+    encoder.set_width(32);
+    encoder.set_height(32);
+    encoder.set_format(Pixel::YUV420P);
+    encoder.set_time_base((1, 25));
+    encoder.set_frame_rate(Some((25, 1)));
+    let mut encoder = encoder.open_as(codec).unwrap();
+    let mut bytes = Vec::new();
+    let mut packet = Packet::empty();
+    for value in 0..16 {
+        let mut frame = Video::new(Pixel::YUV420P, 32, 32);
+        frame.set_pts(Some(value));
+        frame.data_mut(0).fill(30 + value as u8 * 10);
+        frame.data_mut(1).fill(128);
+        frame.data_mut(2).fill(128);
+        encoder.send_frame(&frame).unwrap();
+        while encoder.receive_packet(&mut packet).is_ok() {
+            bytes.extend_from_slice(packet.data().unwrap());
+        }
+    }
+    encoder.send_eof().unwrap();
+    while encoder.receive_packet(&mut packet).is_ok() {
+        bytes.extend_from_slice(packet.data().unwrap());
+    }
+    let path = std::env::temp_dir().join(format!("bmz-export-restart-{}.m1v", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let frames = |decoder: &mut VideoBgaDecoder| {
+        (0..18)
+            .map(|index| {
+                let frame = decoder.frame_at_blocking(index * 40_000).unwrap().unwrap();
+                (frame.pts_us, frame.pixels.clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut export = VideoBgaDecoder::open_for_export(&path).unwrap();
+    let first = frames(&mut export);
+    assert_ne!(first[0].1, first[8].1);
+    for _ in 0..2 {
+        export.restart();
+        assert!(frames(&mut export) == first, "restarting must reproduce the first pass");
+    }
+    drop(export);
+    // Retired workers close the file asynchronously on Windows.
+    for _ in 0..100 {
+        if std::fs::remove_file(&path).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn export_yuv420_uses_the_same_frame_times_after_restart() {
+    let path = std::env::temp_dir().join(format!("bmz-export-planes-{}.y4m", std::process::id()));
+    let mut bytes = b"YUV4MPEG2 W2048 H1088 F25:1 Ip A1:1 C420jpeg\n".to_vec();
+    for level in [32, 112, 220] {
+        bytes.extend_from_slice(b"FRAME\n");
+        bytes.resize(bytes.len() + 2048 * 1088, level);
+        bytes.resize(bytes.len() + 2048 * 1088 / 2, 128);
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let mut export = VideoBgaDecoder::open_for_export(&path).unwrap();
+    let mut rgba = VideoBgaDecoder::open(&path).unwrap();
+    let frames = |decoder: &mut VideoBgaDecoder, format| {
+        [0, 20_000, 40_000, 79_999, 120_000].map(|time| {
+            let frame = decoder.frame_at_blocking(time).unwrap().unwrap();
+            assert_eq!(frame.format, format);
+            assert_eq!(frame.source_size, [2048, 1088]);
+            frame.pts_us
+        })
+    };
+    let reference = frames(&mut rgba, DecodedPixelFormat::Rgba);
+    assert_eq!(frames(&mut export, DecodedPixelFormat::Yuv420), reference);
+    export.restart();
+    assert_eq!(frames(&mut export, DecodedPixelFormat::Yuv420), reference);
+    drop((export, rgba));
+    for _ in 0..100 {
+        if std::fs::remove_file(&path).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("could not remove the retired video fixture");
 }
 
 #[test]
@@ -443,7 +534,7 @@ fn video_timestamp_normalizer_saturates_extreme_values() {
 
 fn decoder_with_channel(
     pending: impl IntoIterator<Item = i64>,
-) -> (SyncSender<QueuedDecodedFrame>, VideoBgaDecoder) {
+) -> (SyncSender<ChannelMessage>, VideoBgaDecoder) {
     let (sender, receiver) = sync_channel(4);
     let decoder = VideoBgaDecoder {
         path: PathBuf::new(),
@@ -508,10 +599,29 @@ fn offline_selection_waits_for_a_future_frame_instead_of_reusing_stale_data() {
 
 #[test]
 fn offline_selection_holds_last_frame_at_verified_eof() {
-    let (_sender, mut decoder) = decoder_with_channel([10, 20]);
-    decoder.channel_decode.mark_finished(0);
+    let (sender, mut decoder) = decoder_with_channel([10]);
+    sender.send(queued_frame(0, 20)).unwrap();
+    sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
     assert_eq!(decoder.frame_at_blocking(100).unwrap().unwrap().pts_us, 20);
     assert_eq!(decoder.frame_at_blocking(200).unwrap().unwrap().pts_us, 20);
+}
+
+#[test]
+fn offline_selection_reports_only_newly_selected_pictures() {
+    let (sender, mut decoder) = decoder_with_channel([10, 20, 30]);
+    decoder.current = None;
+    sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
+    for (time, expected_pts, expected_change) in [
+        (0, None, false),
+        (10, Some(10), true),
+        (15, Some(10), false),
+        (25, Some(20), true),
+        (30, Some(30), true),
+        (100, Some(30), false),
+    ] {
+        let (frame, changed) = decoder.frame_at_blocking_with_change(time).unwrap();
+        assert_eq!((frame.map(|frame| frame.pts_us), changed), (expected_pts, expected_change));
+    }
 }
 
 #[test]
@@ -628,7 +738,7 @@ fn polling_does_not_replace_the_requested_channel_restart_position() {
 fn previous_channel_generation_cannot_finish_a_restart() {
     let (sender, mut decoder) = decoder_with_channel([]);
     decoder.restart();
-    decoder.channel_decode.mark_finished(0);
+    sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
 
     assert!(decoder.poll_frame(0).is_none());
     assert!(!decoder.finished);

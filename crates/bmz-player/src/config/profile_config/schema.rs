@@ -286,6 +286,8 @@ pub struct PlayDefaultsConfig {
     pub show_hidden_notes: bool,
     #[serde(default)]
     pub hide_auto_scratch_notes: bool,
+    #[serde(default)]
+    pub playback_seek_controls: bool,
 }
 
 impl PlayDefaultsConfig {

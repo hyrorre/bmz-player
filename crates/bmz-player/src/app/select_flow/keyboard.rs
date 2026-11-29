@@ -388,6 +388,8 @@ impl WinitApp {
             && pressed
             && !repeat
             && let Some(action) = configurable_select_shortcut_action(&control)
+            && (action != SelectAction::ExportVideo
+                || (!self.select.search.is_active() && self.select.course_builder.is_none()))
         {
             self.apply_select_action(action, input.source());
             return;

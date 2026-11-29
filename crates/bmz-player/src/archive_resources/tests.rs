@@ -127,6 +127,24 @@ fn zip_and_solid_7z_charts_read_only_their_assets_into_memory() {
 }
 
 #[test]
+fn deferred_solid_archive_keeps_only_the_chart_until_media_load() {
+    let temp = Temp::new("deferred");
+    let path = temp.0.join("song.7z");
+    write_7z(&path, &entries(CHART));
+    let locator = ChartLocator::Archive { container: path, entry: "song/chart.bms".into() };
+    let resolved = locator.resolve_with_archive_prefetch(false).unwrap();
+    let chart =
+        import_bms_chart_with_random_source(&resolved.path, BmsRandomSource::Seed(Some(1)), true)
+            .unwrap()
+            .chart;
+    let resources = resolved.resources().unwrap();
+    assert_eq!(loaded(resources), ["song/chart.bms"]);
+    load_deferred_chart_assets(resources.clone(), &resolved.path, &chart).unwrap();
+    assert!(loaded(resources).contains(&"song/kick.WAV"));
+    assert!(loaded(resources).contains(&"song/bga.png"));
+}
+
+#[test]
 fn reloading_an_unchanged_archive_reuses_its_set_and_a_rewrite_replaces_it() {
     let temp = Temp::new("reuse");
     let path = temp.0.join("song.zip");

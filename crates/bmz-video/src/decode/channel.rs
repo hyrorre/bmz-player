@@ -12,10 +12,10 @@ fn wait_for_channel_progress() {
 pub(crate) struct ChannelDecodeState {
     restart_target_us: Mutex<i64>,
     generation: AtomicU64,
-    finished_generation: AtomicU64,
     canvas_size: AtomicU64,
     recycled_pixels: Option<Mutex<Option<Vec<u8>>>>,
     allow_yuv: bool,
+    reopen_on_restart: bool,
 }
 
 impl Default for ChannelDecodeState {
@@ -23,15 +23,24 @@ impl Default for ChannelDecodeState {
         Self {
             restart_target_us: Mutex::new(0),
             generation: AtomicU64::new(0),
-            finished_generation: AtomicU64::new(u64::MAX),
             canvas_size: AtomicU64::new(0),
             recycled_pixels: None,
             allow_yuv: false,
+            reopen_on_restart: false,
         }
     }
 }
 
 impl ChannelDecodeState {
+    pub(crate) fn for_export() -> Self {
+        Self {
+            recycled_pixels: Some(Mutex::new(None)),
+            reopen_on_restart: true,
+            allow_yuv: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn for_playback(canvas_size: [u32; 2], allow_yuv: bool) -> Self {
         let state = Self { recycled_pixels: Some(Mutex::new(None)), allow_yuv, ..Self::default() };
         state.set_canvas_size(canvas_size);
@@ -77,19 +86,11 @@ impl ChannelDecodeState {
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
-
-    pub(crate) fn mark_finished(&self, generation: u64) {
-        self.finished_generation.store(generation, Ordering::Release);
-    }
-
-    pub(crate) fn finished(&self) -> bool {
-        self.finished_generation.load(Ordering::Acquire) == self.generation()
-    }
 }
 
 pub(crate) fn decode_video_restartable(
     path: &Path,
-    sender: SyncSender<QueuedDecodedFrame>,
+    sender: SyncSender<ChannelMessage>,
     stop_decode: Arc<AtomicBool>,
     channel: Arc<ChannelDecodeState>,
     playback_target_us: Arc<AtomicI64>,
@@ -128,6 +129,12 @@ pub(crate) fn decode_video_restartable(
                         scaler = None;
                     }
                 }
+            } else if channel.reopen_on_restart {
+                // Even a successful seek to zero can change synthesized timestamps.
+                ictx = crate::open_input(path)?;
+                selected = select_video_stream(&ictx)?;
+                decoder = open_video_decoder(&selected)?;
+                scaler = None;
             } else {
                 rewind_video_decoder(&mut ictx, &mut decoder)?;
             }
@@ -149,7 +156,11 @@ pub(crate) fn decode_video_restartable(
             ChannelDecodePassEnd::Stop => return Ok(()),
             ChannelDecodePassEnd::Restart => continue,
             ChannelDecodePassEnd::Eof => {
-                channel.mark_finished(generation);
+                match send_channel_message(&sender, None, generation, &stop_decode, &channel) {
+                    ChannelDecodePassEnd::Stop => return Ok(()),
+                    ChannelDecodePassEnd::Restart => continue,
+                    ChannelDecodePassEnd::Eof => {}
+                }
                 while !stop_decode.load(Ordering::Acquire) && channel.generation() == generation {
                     wait_for_channel_progress();
                 }
@@ -164,7 +175,7 @@ pub(crate) fn decode_video_channel_pass(
     selected: &SelectedVideoStream,
     scaler: &mut Option<RgbaVideoScaler>,
     decoded: &mut ffmpeg_next::frame::Video,
-    sender: &SyncSender<QueuedDecodedFrame>,
+    sender: &SyncSender<ChannelMessage>,
     stop_decode: &AtomicBool,
     channel: &ChannelDecodeState,
     playback_target_us: &AtomicI64,
@@ -328,7 +339,7 @@ pub(crate) fn is_skippable_video_packet_error(
 pub(crate) fn publish_last_skipped_channel_frame(
     catch_up: &mut ChannelFrameCatchUp<(ffmpeg_next::frame::Video, i64)>,
     scaler: &mut Option<RgbaVideoScaler>,
-    sender: &SyncSender<QueuedDecodedFrame>,
+    sender: &SyncSender<ChannelMessage>,
     generation: u64,
     stop_decode: &AtomicBool,
     channel: &ChannelDecodeState,
@@ -354,27 +365,37 @@ pub(crate) fn publish_last_skipped_channel_frame(
 }
 
 pub(crate) fn send_decoded_frame(
-    sender: &SyncSender<QueuedDecodedFrame>,
+    sender: &SyncSender<ChannelMessage>,
     frame: DecodedFrame,
     generation: u64,
     stop_decode: &AtomicBool,
     channel: &ChannelDecodeState,
 ) -> Result<ChannelDecodePassEnd> {
-    let mut queued = QueuedDecodedFrame { generation, frame };
+    Ok(send_channel_message(sender, Some(frame), generation, stop_decode, channel))
+}
+
+fn send_channel_message(
+    sender: &SyncSender<ChannelMessage>,
+    frame: Option<DecodedFrame>,
+    generation: u64,
+    stop_decode: &AtomicBool,
+    channel: &ChannelDecodeState,
+) -> ChannelDecodePassEnd {
+    let mut queued = ChannelMessage { generation, frame };
     loop {
         if stop_decode.load(Ordering::Acquire) {
-            return Ok(ChannelDecodePassEnd::Stop);
+            return ChannelDecodePassEnd::Stop;
         }
         if channel.generation() != generation {
-            return Ok(ChannelDecodePassEnd::Restart);
+            return ChannelDecodePassEnd::Restart;
         }
         match sender.try_send(queued) {
-            Ok(()) => return Ok(ChannelDecodePassEnd::Eof),
+            Ok(()) => return ChannelDecodePassEnd::Eof,
             Err(TrySendError::Full(returned)) => {
                 queued = returned;
                 wait_for_channel_progress();
             }
-            Err(TrySendError::Disconnected(_)) => return Ok(ChannelDecodePassEnd::Stop),
+            Err(TrySendError::Disconnected(_)) => return ChannelDecodePassEnd::Stop,
         }
     }
 }
@@ -384,7 +405,7 @@ mod recycle_tests {
     use super::*;
 
     #[test]
-    fn playback_reuses_one_spare_and_offline_keeps_none() {
+    fn playback_and_export_reuse_one_spare() {
         let frame = || DecodedFrame {
             pts_us: 0,
             width: 2,
@@ -393,16 +414,16 @@ mod recycle_tests {
             pixels: vec![0; 16],
             format: DecodedPixelFormat::Rgba,
         };
-        let playback = ChannelDecodeState::for_playback([2, 2], false);
-        let first = frame();
-        let first_ptr = first.pixels.as_ptr();
-        playback.recycle(Some(first));
-        playback.recycle(Some(frame()));
-        let returned = playback.take_pixels().unwrap();
-        assert_eq!(returned.as_ptr(), first_ptr);
-        assert!(playback.take_pixels().is_none());
-        let offline = ChannelDecodeState::default();
-        offline.recycle(Some(frame()));
-        assert!(offline.take_pixels().is_none());
+        for state in
+            [ChannelDecodeState::for_playback([2, 2], false), ChannelDecodeState::for_export()]
+        {
+            let first = frame();
+            let first_ptr = first.pixels.as_ptr();
+            state.recycle(Some(first));
+            state.recycle(Some(frame()));
+            let returned = state.take_pixels().unwrap();
+            assert_eq!(returned.as_ptr(), first_ptr);
+            assert!(state.take_pixels().is_none());
+        }
     }
 }

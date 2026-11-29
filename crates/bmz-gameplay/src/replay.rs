@@ -93,34 +93,34 @@ impl ReplayPlayer {
     /// [`Self::complete_scoring_tick`] only after its processing has finished,
     /// so an interrupted batch never reports unprocessed ticks as scored.
     /// The owner's cutoff can include a recorded stop between regular ticks.
-    pub(crate) fn scoring_times_through(&self, now: TimeUs, cutoff: Option<TimeUs>) -> Vec<TimeUs> {
+    pub(crate) fn scoring_times_through(
+        &self,
+        now: TimeUs,
+        cutoff: Option<TimeUs>,
+    ) -> impl Iterator<Item = TimeUs> + use<> {
         let finish = cutoff.filter(|end| *end <= now);
         let now = finish.unwrap_or(now);
-        if now.0 < 0 {
-            // A live press after READY can have a negative judgement time. Preserve
-            // that input if play stops before the delayed scoring clock reaches zero.
-            if let Some(end) = finish
-                && self.scored_until().is_none()
-                && self.events.first().is_some_and(|e| e.delivery_time() <= end)
-            {
-                return vec![end];
+        // READY does not run regular ticks before chart zero.
+        let start = self.next_scoring_time.unwrap_or(TimeUs(0));
+        let first = (now.0 >= 0 && start <= now).then_some(start);
+        let last = finish.filter(|end| {
+            if end.0 < 0 {
+                // A live press after READY can have a negative judgement time. Preserve
+                // that input if play stops before the delayed scoring clock reaches zero.
+                self.scored_until().is_none()
+                    && self.events.first().is_some_and(|e| e.delivery_time() <= *end)
+            } else if let Some(first) = first {
+                // Include a recorded stop that falls between regular ticks.
+                end.0.rem_euclid(REPLAY_SCORING_STEP_US)
+                    != first.0.rem_euclid(REPLAY_SCORING_STEP_US)
+            } else {
+                self.scored_until().is_none_or(|last| last < *end)
             }
-            return Vec::new();
-        }
-        // READY does not score before chart zero, including negative recorded inputs.
-        let mut time = self.next_scoring_time.unwrap_or(TimeUs(0));
-        let mut times = Vec::new();
-        while time <= now {
-            times.push(time);
-            time = TimeUs(time.0.saturating_add(REPLAY_SCORING_STEP_US));
-        }
-        // A recorded exit or stop can fall between the usual 1 ms scoring ticks.
-        if let Some(end) = finish
-            && times.last().copied().or_else(|| self.scored_until()).is_none_or(|last| last < end)
-        {
-            times.push(end);
-        }
-        times
+        });
+        std::iter::successors(first, move |time| {
+            time.0.checked_add(REPLAY_SCORING_STEP_US).map(TimeUs).filter(|time| *time <= now)
+        })
+        .chain(last)
     }
 
     pub fn new(events: Vec<ReplayEvent>) -> Self {
@@ -201,28 +201,28 @@ mod tests {
         };
 
         assert_eq!(
-            replay.scoring_times_through(TimeUs(4_000), Some(end)),
+            replay.scoring_times_through(TimeUs(4_000), Some(end)).collect::<Vec<_>>(),
             [TimeUs(0), TimeUs(1_000), TimeUs(2_000), end]
         );
         replay.complete_scoring_tick(end);
-        assert!(replay.scoring_times_through(TimeUs(5_000), Some(end)).is_empty());
+        assert_eq!(replay.scoring_times_through(TimeUs(5_000), Some(end)).next(), None);
     }
 
     #[test]
     fn scoring_cursor_does_not_repeat_ticks_and_resumes_after_seek() {
         let mut replay = ReplayPlayer::default();
-        let due = replay.scoring_times_through(TimeUs(2_500), None);
+        let due = replay.scoring_times_through(TimeUs(2_500), None).collect::<Vec<_>>();
         assert_eq!(due, vec![TimeUs(0), TimeUs(1_000), TimeUs(2_000)]);
         for time in due {
             replay.complete_scoring_tick(time);
         }
-        assert!(replay.scoring_times_through(TimeUs(2_999), None).is_empty());
+        assert_eq!(replay.scoring_times_through(TimeUs(2_999), None).next(), None);
         assert_eq!(
-            replay.scoring_times_through(TimeUs(4_000), None),
+            replay.scoring_times_through(TimeUs(4_000), None).collect::<Vec<_>>(),
             vec![TimeUs(3_000), TimeUs(4_000)]
         );
         replay.skip_before(TimeUs(10_000));
-        assert_eq!(replay.scoring_times_through(TimeUs(10_000), None), vec![TimeUs(10_000)]);
+        assert_eq!(replay.scoring_times_through(TimeUs(10_000), None).next(), Some(TimeUs(10_000)));
     }
 
     #[test]
@@ -230,15 +230,18 @@ mod tests {
         let mut replay = ReplayPlayer::default();
         assert_eq!(replay.scored_until(), None);
         let due = replay.scoring_times_through(TimeUs(1_300_600), None);
-        assert_eq!(due.last(), Some(&TimeUs(1_300_000)));
+        assert_eq!(due.last(), Some(TimeUs(1_300_000)));
         // Listing a batch does not count as processing it.
         assert_eq!(replay.scored_until(), None);
         replay.complete_scoring_tick(TimeUs(0));
         assert_eq!(replay.scored_until(), Some(TimeUs(0)));
         replay.complete_scoring_tick(TimeUs(1_300_000));
         assert_eq!(replay.scored_until(), Some(TimeUs(1_300_000)));
-        assert_eq!(replay.scoring_times_through(TimeUs(1_300_600), None), Vec::<TimeUs>::new());
-        assert_eq!(replay.scoring_times_through(TimeUs(1_301_000), None), vec![TimeUs(1_301_000)]);
+        assert_eq!(replay.scoring_times_through(TimeUs(1_300_600), None).next(), None);
+        assert_eq!(
+            replay.scoring_times_through(TimeUs(1_301_000), None).next(),
+            Some(TimeUs(1_301_000))
+        );
     }
 
     #[test]

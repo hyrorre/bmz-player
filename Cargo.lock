@@ -784,6 +784,7 @@ dependencies = [
  "unicode-properties",
  "unicode-segmentation",
  "wgpu",
+ "windows 0.62.0",
 ]
 
 [[package]]

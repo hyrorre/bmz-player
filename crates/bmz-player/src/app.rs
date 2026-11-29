@@ -453,6 +453,7 @@ enum AppUserEvent {
     TableFetch,
     RivalSync,
     IrManual,
+    VideoExportFinished,
     #[cfg(target_os = "windows")]
     ShellOpen(ShellOpenCompletion),
     ViewerCommand(crate::viewer_ipc::ViewerCommand),
@@ -885,6 +886,7 @@ struct WinitApp {
     viewer_mode: bool,
     /// ビューワーの単曲再生が終わり、次のIPC命令を待っている状態。
     viewer_waiting: bool,
+    viewer_seeks: Box<viewer::ViewerSeeks>,
     /// 現在の外部ビューワー譜面。F5 reload と同じ #RANDOM seed の再利用に使う。
     viewer_chart_path: Option<PathBuf>,
     viewer_bms_random_seed: Option<u64>,
@@ -978,9 +980,10 @@ pub(crate) fn offline_skin_load_state(
     play: &crate::screens::play_session::PreparedPlaySession,
     profile: &crate::config::profile_config::ProfileConfig,
     best: Option<u32>,
+    skin_key_mode: KeyMode,
+    mode: SessionMode,
 ) -> bmz_skin::LuaLoadRuntimeState {
     let replay = play.session.replay_player.clone();
-    let mode = if replay.is_some() { SessionMode::Normal } else { SessionMode::Autoplay };
     let options = PlayStartOptions {
         session_mode: mode,
         autoplay: replay.is_none(),
@@ -1003,11 +1006,8 @@ pub(crate) fn offline_skin_load_state(
         Some(play.session.chart.identity.file_md5),
         Some(play.session.chart.identity.file_sha256),
     );
-    let selection = crate::skin_loader::play_skin_selection_for_session(
-        &profile.skin,
-        play.session.chart.metadata.key_mode,
-        mode,
-    );
+    let selection =
+        crate::skin_loader::play_skin_selection_for_session(&profile.skin, skin_key_mode, mode);
     lua_runtime_state_with_skin_offsets(runtime, selection.offsets)
 }
 

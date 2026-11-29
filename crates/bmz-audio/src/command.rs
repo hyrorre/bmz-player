@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, TryLockError, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use bmz_core::ids::SoundId;
 
@@ -31,6 +31,7 @@ pub enum AudioEngineCommand {
     Schedule(ScheduledSound),
     ScheduleAll(Vec<ScheduledSound>),
     ClearPlayback,
+    MarkPlaybackReplaced(Arc<OnceLock<Instant>>),
     SetPlaybackPaused {
         paused: bool,
         at: std::time::Instant,
@@ -104,6 +105,9 @@ impl AudioEngineCommand {
             Self::Schedule(sound) => engine.schedule(sound),
             Self::ScheduleAll(sounds) => engine.schedule_all(sounds),
             Self::ClearPlayback => engine.clear_playback(),
+            Self::MarkPlaybackReplaced(marker) => {
+                let _ = marker.set(Instant::now());
+            }
             Self::SetPlaybackPaused { paused, at } => {
                 engine.set_playback_paused_at(paused, output_frame, at);
             }
@@ -394,7 +398,17 @@ impl AudioEngineHandle {
     /// 現在の voice / schedule を破棄し、その直後にシーク位置の carry-over 音を
     /// 同じ command batch で登録して再開する。古い frame 基準の音が新しい再生へ漏れない。
     pub fn replace_playback(&self, sounds: Vec<ScheduledSound>) -> bool {
-        let mut commands = Vec::with_capacity(usize::from(!sounds.is_empty()) + 2);
+        self.replace_playback_observed(sounds, None)
+    }
+
+    /// Optionally records when the audio callback applies the replacement batch.
+    pub fn replace_playback_observed(
+        &self,
+        sounds: Vec<ScheduledSound>,
+        marker: Option<Arc<OnceLock<Instant>>>,
+    ) -> bool {
+        let mut commands =
+            Vec::with_capacity(usize::from(!sounds.is_empty()) + usize::from(marker.is_some()) + 2);
         commands.push(AudioEngineCommand::SetPlaybackPaused {
             paused: false,
             at: std::time::Instant::now(),
@@ -402,6 +416,9 @@ impl AudioEngineHandle {
         commands.push(AudioEngineCommand::ClearPlayback);
         if !sounds.is_empty() {
             commands.push(AudioEngineCommand::ScheduleAll(sounds));
+        }
+        if let Some(marker) = marker {
+            commands.push(AudioEngineCommand::MarkPlaybackReplaced(marker));
         }
         self.push_commands(commands)
     }
@@ -1151,11 +1168,15 @@ mod tests {
         assert!(processor.render_stereo(0, &mut output));
         assert_eq!(output, vec![0.0, 0.0]);
 
-        assert!(
-            handle.replace_playback(vec![ScheduledSound::one_shot(100, SoundId(1), 1.0, 0.0,)])
-        );
+        let marker = Arc::new(OnceLock::new());
+        assert!(handle.replace_playback_observed(
+            vec![ScheduledSound::one_shot(100, SoundId(1), 1.0, 0.0)],
+            Some(marker.clone()),
+        ));
+        assert!(marker.get().is_none());
         assert!(processor.render_stereo(100, &mut output));
         assert_eq!(output, vec![1.0, 1.0]);
+        assert!(marker.get().is_some());
     }
 
     #[test]

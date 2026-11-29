@@ -1,6 +1,58 @@
 use super::*;
 
 #[test]
+fn export_ffmpeg_args_keep_quoted_values_and_assign_each_stage() {
+    let Command::Export(options) = parse_command([
+        "export",
+        "video",
+        "chart.bms",
+        "--ffmpeg-video-args=-preset slow -crf 16",
+        "--ffmpeg-audio-args",
+        "-b:a 192k",
+        r#"--ffmpeg-mux-args=-metadata title="演奏 #1 & $test" -metadata comment=C:\BMS\a -metadata comment= -movflags -faststart"#,
+    ])
+    .unwrap() else {
+        panic!("expected export");
+    };
+    assert_eq!(options.ffmpeg_video_args, ["-preset", "slow", "-crf", "16"]);
+    assert_eq!(options.ffmpeg_audio_args, ["-b:a", "192k"]);
+    assert_eq!(
+        options.ffmpeg_mux_args,
+        [
+            "-metadata",
+            "title=演奏 #1 & $test",
+            "-metadata",
+            r"comment=C:\BMS\a",
+            "-metadata",
+            "comment=",
+            "-movflags",
+            "-faststart"
+        ]
+    );
+}
+
+#[test]
+fn export_ffmpeg_args_reject_malformed_or_unmanaged_options() {
+    for (flag, value, message) in [
+        ("--ffmpeg-video-args", "-i clip.mp4", "unsupported option -i"),
+        ("--ffmpeg-video-args", "-c:v libx265", "unsupported option -c:v"),
+        ("--ffmpeg-video-args", "-preset -crf -g 10", "-preset requires a value"),
+        ("--ffmpeg-audio-args", "-b:a", "-b:a requires a value"),
+        ("--ffmpeg-audio-args", "-preset fast", "unsupported option -preset"),
+        ("--ffmpeg-mux-args", "-metadata title", "requires KEY=VALUE"),
+        ("--ffmpeg-mux-args", "-metadata title='take", "unclosed quote"),
+        ("--ffmpeg-mux-args", "-metadata title=take output.mp4", "unsupported option output.mp4"),
+        ("--ffmpeg-mux-args", "-metadata title=Take #2", "unsupported option #2"),
+        ("--ffmpeg-mux-args", r#"-metadata """#, "-metadata requires a value"),
+        ("--ffmpeg-mux-args", "-metadata title=take -y", "unsupported option -y"),
+    ] {
+        let error =
+            parse_command(["export", "video", "chart.bms", flag, value]).unwrap_err().to_string();
+        assert!(error.contains(flag) && error.contains(message), "{error}");
+    }
+}
+
+#[test]
 fn archive_locator_is_preserved_for_all_existing_playback_modes() {
     let locator = "C:/BMS/set.zip!/folder/chart.pms";
     for flag in ["-a", "-P", "-r1", "--practice"] {
@@ -347,7 +399,10 @@ fn help_text_lists_supported_options() {
     assert!(help.contains("--help-dev"));
     assert!(help.contains("--window-mode"));
     assert!(help.contains("monitors list"));
-    assert!(help.contains("export video <PATH> -o <OUTPUT.mp4>"));
+    assert!(help.contains("export video <PATH> [-o <OUTPUT.mp4>]"));
+    for flag in ["--codec", "--encoder", "--bitrate", "--metadata"] {
+        assert!(help.contains(flag), "export help is missing {flag}");
+    }
     assert!(help.contains("replay import <PATH> [--overwrite] [--controller]"));
     assert!(help.contains("table add"));
     assert!(help.contains("table list"));

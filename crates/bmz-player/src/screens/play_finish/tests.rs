@@ -2268,7 +2268,7 @@ fn session() -> GameSession {
         primary_key_mode: chart.metadata.key_mode,
         scored_total_notes: bmz_gameplay::score::scored_note_count(&chart),
         assist: Default::default(),
-        timing_map,
+        timing_map: Arc::new(timing_map),
         audio_clock: bmz_audio::clock::AudioClock::stopped(48_000),
         input_system: InputSystem {
             backend: Box::new(NullInputBackend),

@@ -21,9 +21,7 @@ use crate::judge::model::{
     JudgeOutcome, JudgeWindow, JudgeWindows, JudgementEvent, KeySoundEvent, KeySoundTrigger,
     MineHitEvent,
 };
-use crate::judge::window::{
-    judge_percent_at_time_for_keymode, scale_judge_windows_for_playback_rate,
-};
+use crate::judge::window::judge_percent_at_time_for_keymode;
 use crate::replay::{ReplayPlayer, ReplayRecorder};
 use crate::rule::RuleMode;
 use crate::score::ScoreState;
@@ -43,10 +41,12 @@ mod audio;
 pub mod conditional;
 mod frame;
 mod hcn;
+mod idle_ticks;
 mod input;
 mod judgement;
 pub mod latency;
 mod opponent;
+mod replay_seek;
 mod state;
 mod stop;
 
@@ -56,6 +56,7 @@ pub use hcn::*;
 pub use input::*;
 pub use judgement::*;
 pub use opponent::*;
+pub use replay_seek::ReplaySeekCache;
 pub use state::*;
 pub use stop::{PlayEndRequest, PlayEndSignal};
 

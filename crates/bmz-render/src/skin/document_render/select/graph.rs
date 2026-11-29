@@ -68,9 +68,8 @@ macro_rules! skin_document_render_select_graph_methods {
             }
             let data = if select_row_shows_folder_distribution(row) {
                 SelectBarGraph::Distribution(&row.folder_lamp_counts)
-            } else if let Some(progress) = row.download_progress.filter(|_| !graph.lr2_distribution)
-            {
-                SelectBarGraph::Download(progress)
+            } else if let Some(progress) = row.task_progress.filter(|_| !graph.lr2_distribution) {
+                SelectBarGraph::TaskProgress(progress)
             } else {
                 return Vec::new();
             };
@@ -122,7 +121,7 @@ macro_rules! skin_document_render_select_graph_methods {
             } else {
                 match data {
                     SelectBarGraph::Distribution(counts) => counts.len() as i32,
-                    SelectBarGraph::Download(_) => 11,
+                    SelectBarGraph::TaskProgress(_) => 11,
                 }
             };
             let columns = graph.divx.max(min_columns);
@@ -198,7 +197,7 @@ macro_rules! skin_document_render_select_graph_methods {
             let dst = normalize_skin_frame_rect(frame, self.w, self.h);
             let counts = match data {
                 SelectBarGraph::Distribution(counts) => counts,
-                SelectBarGraph::Download(progress) => {
+                SelectBarGraph::TaskProgress(progress) => {
                     // Endless Dream: cell 0 fills the region, and the progress cell
                     // fills a 1px-inset bar from the left.
                     let mut items = vec![cell(0, dst)];

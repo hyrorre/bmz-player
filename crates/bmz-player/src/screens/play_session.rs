@@ -336,6 +336,7 @@ impl AppliedArrange {
 
 pub struct PreparedPlaySession {
     pub session: GameSession,
+    pub(crate) seek_options: Option<Box<PlaySessionOptions>>,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
     pub source_ln_profile: ChartLnProfile,
     pub chart_length_ms: u64,
@@ -540,8 +541,8 @@ pub use build::{
     build_game_session_with_input_backend, initial_session_hispeed,
 };
 pub(crate) use build::{
-    beatoraja_chart_last_time, effective_primary_key_mode, judge_algorithm_from_config,
-    main_bpm_for_chart,
+    beatoraja_chart_last_time, build_game_session_reusing_chart_index, effective_primary_key_mode,
+    judge_algorithm_from_config, main_bpm_for_chart,
 };
 pub use preload::{
     ScoredChartMetrics, build_audio_engine_for_chart, build_practice_prepared_from_preloaded,
@@ -553,6 +554,7 @@ pub use preload::{
     preload_play_session_reloading_audio_with_progress, scored_chart_metrics_for_chart,
     scored_chart_metrics_from_prepared, scored_note_count_for_chart,
 };
+pub(crate) use preload::{preload_prepared_play_chart, prepare_play_chart};
 pub use seven_to_eight::apply_seven_to_eight;
 pub use seven_to_nine::{apply_seven_to_nine, seven_to_nine_replay_lane_projection};
 pub use seven_to_six::{apply_seven_to_six, normalize_arrange_for_scratchless_conversion};

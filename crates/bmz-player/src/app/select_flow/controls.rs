@@ -909,6 +909,7 @@ impl WinitApp {
                 SelectAction::OpenFolder => self.handle_select_open_folder_action(),
                 SelectAction::Reload => self.reload_from_select_context(),
                 SelectAction::AutoplayFolder => self.start_autoplay_folder_selected(),
+                SelectAction::ExportVideo => {}
                 SelectAction::OpenPrimaryIr => self.open_primary_ir_for_selected(),
                 SelectAction::OpenKeyConfig => self.execute_select_skin_event(13, 0),
                 SelectAction::CycleRival => self.cycle_active_rival(1),
@@ -946,6 +947,28 @@ impl WinitApp {
             SelectAction::OpenFolder => self.handle_select_open_folder_action(),
             SelectAction::Reload => self.reload_from_select_context(),
             SelectAction::AutoplayFolder => self.start_autoplay_folder_selected(),
+            SelectAction::ExportVideo => {
+                match self.select.select_items.get(self.select.selected_index) {
+                    Some(SelectItem::Chart(row)) if row.chart.is_some() => {
+                        let profile = select_video_export_profile(
+                            &self.boot.profile_config,
+                            self.selected_source_key_mode(),
+                            self.selected_play_config_key_mode(),
+                            self.current_select_play_options(),
+                        );
+                        if let Err(error) =
+                            self.ui.video_export.start(row, &self.boot.app_paths, &profile, false)
+                        {
+                            self.show_left_overlay_toast(format!("{error:#}"));
+                        }
+                    }
+                    _ => self.show_left_overlay_toast(
+                        Localizer::new(self.boot.profile_config.ui.locale())
+                            .text("chart-tools-select-chart"),
+                    ),
+                }
+                self.select.select_exit_hold_started_at = None;
+            }
             SelectAction::OpenPrimaryIr => self.open_primary_ir_for_selected(),
             SelectAction::OpenKeyConfig => self.execute_select_skin_event(13, 0),
             SelectAction::CycleRival => self.cycle_active_rival(1),

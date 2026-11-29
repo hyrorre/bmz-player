@@ -427,5 +427,10 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                 egui::Slider::new(&mut profile.play.play_exit_hold_ms, 100..=5000)
                     .text(tr!(text, "profile-play-exit-hold-duration")),
             );
+            ui.checkbox(
+                &mut profile.play.playback_seek_controls,
+                tr!(text, "profile-playback-seek-controls"),
+            );
+            ui.small(tr!(text, "profile-playback-seek-controls-help"));
         });
 }

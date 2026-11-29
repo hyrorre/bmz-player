@@ -118,6 +118,9 @@ impl WinitApp {
             self.select.detail_options.last_presented = detail_frame;
         }
         self.frame.record_surface_status(Instant::now(), surface_status);
+        if play_view && surface_status == Some(RenderSurfaceStatus::Rendered) {
+            self.record_viewer_seek_present();
+        }
         if surface_status == Some(RenderSurfaceStatus::Rendered) && !self.smoke.first_present_logged
         {
             self.smoke.first_present_logged = true;

@@ -44,7 +44,7 @@ pub(crate) struct Retirement {
 
 struct RetiredDecoder {
     thread: Option<std::thread::JoinHandle<()>>,
-    receiver: Option<Receiver<QueuedDecodedFrame>>,
+    receiver: Option<Receiver<ChannelMessage>>,
     pending: VecDeque<DecodedFrame>,
     current: Option<DecodedFrame>,
     clocked: Option<Arc<Mutex<ClockedFrameState>>>,

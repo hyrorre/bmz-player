@@ -93,7 +93,7 @@ pub struct GaugeDefinition {
     pub guts: &'static [(f32, f32)],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GaugeRuntimeDefinition {
     pub gauge_type: GaugeType,
     pub clear_type: Option<ClearType>,
@@ -106,7 +106,7 @@ pub struct GaugeRuntimeDefinition {
     pub guts: &'static [(f32, f32)],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SingleGaugeState {
     pub definition: GaugeRuntimeDefinition,
     pub value: f32,
@@ -118,7 +118,7 @@ pub struct GaugeCarryValue {
     pub value: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GaugeState {
     pub selected: GaugeType,
     pub original: GaugeType,

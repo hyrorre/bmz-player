@@ -245,6 +245,25 @@ impl WinitApp {
         let course_result = self.result.finished_course.as_ref().filter(|_| is_result);
         let play_result = self.result.finished_play.as_ref().filter(|_| is_result);
         let course_preview = self.egui_course_preview(scene_kind);
+        let chart_tool_target = match self.select.select_items.get(self.select.selected_index) {
+            Some(SelectItem::Chart(row))
+                if scene_kind == AppSceneKind::Select && row.chart.is_some() =>
+            {
+                Some(row)
+            }
+            _ => None,
+        };
+        let export_options = self.current_select_play_options();
+        let export_source_mode = self.selected_source_key_mode();
+        let export_play_mode = self.selected_play_config_key_mode();
+        let export_profile = |profile: &ProfileConfig| {
+            select_video_export_profile(
+                profile,
+                export_source_mode,
+                export_play_mode,
+                export_options,
+            )
+        };
         let course_editor = &self.course_editor_cache.data;
         let practice_media_ready = self.practice_media_ready();
         let practice_input_enabled = self.play.play_ending.is_none();
@@ -297,6 +316,9 @@ impl WinitApp {
                 result_started_at: self.result.result_scene_started_at,
                 course_stage_result,
                 course_preview: course_preview.as_ref(),
+                chart_tool_target,
+                chart_tool_profile: &export_profile,
+                video_export: &mut self.ui.video_export,
                 course_editor,
                 select_course_builder: self.select.course_builder.as_mut().map(|builder| {
                     SelectCourseBuilderData {
@@ -333,7 +355,9 @@ impl WinitApp {
         scene_kind: AppSceneKind,
         scene: &'static str,
     ) -> bool {
-        if crate::cli::latency_validation_enabled() {
+        if crate::cli::latency_validation_enabled()
+            || (scene_kind != AppSceneKind::Play && self.ui.video_export.is_running())
+        {
             return false;
         }
         let practice_overlay = self

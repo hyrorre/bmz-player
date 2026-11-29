@@ -85,6 +85,12 @@ fn archive_export_prepare_resolves_media_and_replay_by_internal_chart_hash() {
     let archive = crate::chart_asset::archive_tests::ArchiveFixture::new();
     let mut fixture = Fixture::new();
     fixture.options.chart = archive.locator.clone();
+    let inputs = prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let resources = inputs.prepared_chart.archive_resources.as_ref().unwrap();
+    assert!(resources.loaded("song/chart.bms").is_some());
+    assert!(resources.loaded("shared/key.wav").is_none());
+    assert!(resources.loaded("song/stage.png").is_none());
+    assert!(inputs.start().unwrap().play.audio.samples.source_count() > 0);
     fixture.save_replay();
     let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
     assert!(prepared.replay.is_some());
@@ -102,6 +108,78 @@ fn archive_export_prepare_resolves_media_and_replay_by_internal_chart_hash() {
     assert!(prepared.play.archive_resources.is_some());
     assert!(!fixture.paths.cache_dir.join("song-archives").exists());
     assert!(Path::new(&chart.metadata.stage_file).is_absolute());
+}
+
+#[cfg(windows)]
+#[test]
+fn direct_worker_snapshot_preserves_legacy_replay_layout_and_nonfinite_profile_fields() {
+    let mut fixture = Fixture::new();
+    fixture.use_legacy_replay_with_scratch_conversion();
+    let inputs = prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let request = serde_json::to_vec(&inputs.direct_inputs().unwrap()).unwrap();
+    let snapshot: prepare::DirectInputs = serde_json::from_slice(&request).unwrap();
+    let direct = snapshot.prepare(&fixture.options).unwrap().start().unwrap();
+    let fallback = inputs.start().unwrap();
+    for prepared in [&direct, &fallback] {
+        let replay = prepared.replay.as_ref().unwrap();
+        assert_eq!(replay.version, 1);
+        assert_eq!(replay.arrange_seed, None);
+        assert!(prepared.profile.lane.classic_hispeed_step.is_nan());
+        assert!(prepared.play.applied_arrange.seven_to_six());
+        assert_eq!(prepared.play.applied_arrange.seed, Some(0));
+        assert_eq!(prepared.play.applied_arrange.bms_random_choices, [1]);
+    }
+    let layout = |prepared: &prepare::Prepared| {
+        prepared
+            .play
+            .session
+            .chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .map(|note| (note.lane, note.time, note.sound))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(layout(&direct), layout(&fallback));
+}
+
+#[cfg(windows)]
+#[test]
+fn deferred_export_rejects_replaced_or_added_sound_files() {
+    let fixture = Fixture::new();
+    let prepare =
+        || prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let wav = fixture.root.join("click.wav");
+    let original = fs::metadata(&wav).unwrap();
+    let inputs = prepare();
+    write_constant_wav(&wav, 2, 2000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wav)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(original.modified().unwrap()))
+        .unwrap();
+    let replaced = fs::metadata(&wav).unwrap();
+    assert_eq!(original.len(), replaced.len());
+    assert_eq!(original.modified().unwrap(), replaced.modified().unwrap());
+    let error = inputs.start().err().expect("source with the same timestamp was changed");
+    assert!(error.to_string().contains("chart sound files changed"));
+
+    for (name, frames) in [("click.wav", 4800), ("click.ogg", 200)] {
+        let inputs = prepare();
+        write_constant_wav(&fixture.root.join(name), frames, 2000);
+        let error = inputs.start().err().expect("source changed after preparing export");
+        assert!(error.to_string().contains("chart sound files changed"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn deferred_export_keeps_a_valid_sound_when_another_candidate_is_a_directory() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.root.join("click.ogg")).unwrap();
+    let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    assert!(prepared.play.audio.samples.source_count() > 0);
 }
 
 #[test]
@@ -178,9 +256,17 @@ impl Fixture {
             fps: crate::cli::FrameRate::parse("60").unwrap(),
             replay_slot: None,
             overwrite: false,
+            metadata: true,
+            battle: false,
+            codec: crate::cli::VideoCodec::default(),
+            encoder: crate::cli::VideoEncoder::default(),
+            bitrate_kbps: None,
             ffmpeg: std::env::var_os("BMZ_TEST_FFMPEG")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "ffmpeg".into()),
+            ffmpeg_video_args: Vec::new(),
+            ffmpeg_audio_args: Vec::new(),
+            ffmpeg_mux_args: Vec::new(),
             seed: Some(42),
         };
         Self { root, paths, options }
@@ -230,6 +316,79 @@ impl Fixture {
     }
     fn save_replay(&mut self) {
         self.save_replay_at_freq(0);
+    }
+
+    #[cfg(windows)]
+    fn use_legacy_replay_with_scratch_conversion(&mut self) {
+        use crate::config::{
+            load::load_profile_config, profile_config::KeyModeConversionConfig,
+            save::save_profile_config,
+        };
+        fs::write(
+            &self.options.chart,
+            concat!(
+                "#TITLE Old replay\n#BPM 240\n#WAV01 click.wav\n#BMP01 broken.png\n#00104:01\n#00219:01\n",
+                "#RANDOM 3\n#IF 1\n#00116:01\n#ENDIF\n#IF 3\n#00114:01\n#ENDIF\n#ENDRANDOM\n",
+            ),
+        )
+        .unwrap();
+        fs::write(self.root.join("broken.png"), b"not an image").unwrap();
+        self.save_replay();
+        let path = self.root.join("profiles/default/replay/fixture.json");
+        let replay = crate::storage::replay::load_replay(&path).unwrap();
+        let v1 = serde_json::json!({
+            "version": 1,
+            "chart_sha256": replay.chart_sha256,
+            "played_at": replay.played_at,
+            "events": replay.events,
+        });
+        fs::write(path, toml::to_string(&v1).unwrap()).unwrap();
+        let path = self.root.join("profiles/default/profile.toml");
+        let mut profile = load_profile_config(&path).unwrap();
+        profile.play.key_mode_conversion = KeyModeConversionConfig::SevenToSix;
+        profile.lane.classic_hispeed_step = f32::NAN;
+        save_profile_config(&path, &profile).unwrap();
+        self.options.seed = Some(42);
+    }
+
+    #[cfg(windows)]
+    fn nvenc_command(&self, output: &Path) -> std::process::Command {
+        use std::os::windows::process::CommandExt;
+
+        let mut command =
+            std::process::Command::new(std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap());
+        command
+            .args([
+                "export",
+                "video",
+                "--profile=default",
+                "--metadata",
+                "--overwrite",
+                "--encoder=nvenc",
+                "--resolution=320x180",
+                "--fps",
+                &self.options.fps.ffmpeg(),
+            ])
+            .arg("--ffmpeg")
+            .arg(&self.options.ffmpeg)
+            .arg("--output")
+            .arg(output)
+            .arg(&self.options.chart)
+            .env("BMZ_RESOURCE_DIR", &self.paths.resource_dir)
+            .env("BMZ_DATA_DIR", &self.paths.data_dir)
+            .env("BMZ_CACHE_DIR", &self.paths.cache_dir)
+            .env("BMZ_LOGS_DIR", &self.paths.logs_dir)
+            .env_remove("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC")
+            .env_remove("BMZ_TEST_NVENC_FAULT")
+            .env_remove("BMZ_TEST_NVENC_TRACE")
+            .env_remove("BMZ_TEST_NVENC_RESUME")
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        if let Some(slot) = self.options.replay_slot {
+            command.arg(format!("--replay-slot={slot}"));
+        } else if let Some(seed) = self.options.seed {
+            command.arg(format!("--seed={seed}"));
+        }
+        command
     }
     fn save_replay_at_freq(&mut self, freq: i8) {
         use crate::storage::{
@@ -327,6 +486,23 @@ impl Fixture {
         self.options.seed = None;
     }
 }
+
+#[test]
+fn battle_export_keeps_the_sp_skin_slot_and_displays_autoplay_on_both_sides() {
+    let mut fixture = Fixture::new();
+    fixture.options.battle = true;
+    let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let session = &prepared.play.session;
+    assert_eq!(prepared.mode, crate::select_options::SessionMode::AutoplayBattle);
+    assert!(matches!(
+        (session.play_config_key_mode, session.chart.metadata.key_mode),
+        (bmz_core::lane::KeyMode::K5, bmz_core::lane::KeyMode::K10)
+            | (bmz_core::lane::KeyMode::K7, bmz_core::lane::KeyMode::K14)
+    ));
+    assert!(session.autoplay.is_some());
+    assert!(session.opponent.score.is_some());
+    assert!(session.display_only_lane_mask.iter().any(|&display_only| display_only));
+}
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
@@ -391,17 +567,41 @@ fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
         assert_eq!(profile_before, fs::read(profile_path).unwrap());
         (pcm, format!("{:?}", simulation.prepared.play.session.score), simulation.exit_us)
     };
-    let rates = [30, 60, 120];
-    let results = std::thread::scope(|scope| {
+    // Keep these simulations off the shared Rayon pool used by the scan tests.
+    std::thread::scope(|scope| {
+        let rates = [30, 60, 120];
         let workers = rates.map(|fps| scope.spawn(move || simulate(fps)));
-        workers.map(|worker| worker.join().unwrap())
+
+        let fixture = Fixture::new();
+        let profile_path = fixture.root.join("profiles/default/profile.toml");
+        let profile_before = fs::read(&profile_path).unwrap();
+        let mut sample_at_a_time = fixture.simulation();
+        let mut pcm = Vec::new();
+        for sample in 1..=48_000 * 12 {
+            sample_at_a_time
+                .advance_to(sample, |block| {
+                    pcm.extend_from_slice(block);
+                    Ok(())
+                })
+                .unwrap();
+            sample_at_a_time.acknowledge_frame();
+        }
+        let reference = (
+            pcm,
+            format!("{:?}", sample_at_a_time.prepared.play.session.score),
+            sample_at_a_time.exit_us,
+        );
+        assert!(!fixture.paths.library_db.exists());
+        assert!(!fixture.root.join("profiles/default/score.db").exists());
+        assert_eq!(profile_before, fs::read(profile_path).unwrap());
+
+        for (fps, worker) in rates.into_iter().zip(workers) {
+            let (pcm, score, exit) = worker.join().unwrap();
+            assert!(reference.0 == pcm, "{fps} FPS changed the exported PCM");
+            assert_eq!(reference.1, score, "{fps} FPS changed the score");
+            assert_eq!(reference.2, exit, "{fps} FPS changed the exit time");
+        }
     });
-    let (reference_pcm, reference_score, reference_exit) = &results[0];
-    for (&fps, (pcm, score, exit)) in rates[1..].iter().zip(&results[1..]) {
-        assert!(pcm == reference_pcm, "{fps} FPS changed the exported PCM");
-        assert_eq!(score, reference_score, "{fps} FPS changed the score");
-        assert_eq!(exit, reference_exit, "{fps} FPS changed the exit time");
-    }
 }
 
 /// 48 kHz mono 16-bit PCM of a constant sample.
@@ -431,31 +631,30 @@ fn play_skin_lua_audio_and_volume_effects_reach_pcm_at_any_fps() {
     use bmz_render::skin::{
         SkinAudioActionDef, SkinAudioActionKind, SkinLuaEffect, SkinVolumeChannel,
     };
-    let fixture = Fixture::new();
-    let profile_before = fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap();
-    let se = fixture.root.join("se.wav");
-    // 0.1 s, so the one-shot at 1.2 s ends before the window closes.
-    write_constant_wav(&se, 4800, 8192);
-    let audio = |action| {
-        SkinLuaEffect::Audio(SkinAudioActionDef {
-            action,
-            path: se.to_string_lossy().into_owned(),
-            volume: 1.0,
-        })
-    };
-    // Effects a Lua time condition would emit on the frame drawn at these scene times.
-    let effects_at = |scene_ms: u64| match scene_ms {
-        0 => vec![
-            SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Key, value: 0.0 },
-            SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Bgm, value: 0.0 },
-        ],
-        500 => vec![audio(SkinAudioActionKind::Loop)],
-        800 => vec![audio(SkinAudioActionKind::Stop)],
-        1200 => vec![audio(SkinAudioActionKind::Play)],
-        _ => Vec::new(),
-    };
-    let mut reference = None;
-    for fps in [30, 60, 120] {
+    let simulate = |fps: u64| {
+        let fixture = Fixture::new();
+        let profile_before = fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap();
+        let se = fixture.root.join("se.wav");
+        // 0.1 s, so the one-shot at 1.2 s ends before the window closes.
+        write_constant_wav(&se, 4800, 8192);
+        let audio = |action| {
+            SkinLuaEffect::Audio(SkinAudioActionDef {
+                action,
+                path: se.to_string_lossy().into_owned(),
+                volume: 1.0,
+            })
+        };
+        // Effects a Lua time condition would emit on the frame drawn at these scene times.
+        let effects_at = |scene_ms: u64| match scene_ms {
+            0 => vec![
+                SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Key, value: 0.0 },
+                SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Bgm, value: 0.0 },
+            ],
+            500 => vec![audio(SkinAudioActionKind::Loop)],
+            800 => vec![audio(SkinAudioActionKind::Stop)],
+            1200 => vec![audio(SkinAudioActionKind::Play)],
+            _ => Vec::new(),
+        };
         let mut simulation = fixture.simulation();
         let mut pcm = Vec::new();
         for frame in 0..=fps * 3 / 2 {
@@ -467,7 +666,7 @@ fn play_skin_lua_audio_and_volume_effects_reach_pcm_at_any_fps() {
                 .unwrap();
             let scene_us = frame * 1_000_000 / fps;
             simulation.acknowledge_frame();
-            if scene_us % 1000 == 0 {
+            if scene_us.is_multiple_of(1000) {
                 simulation.apply_skin_lua_effects(effects_at(scene_us / 1000));
             }
         }
@@ -482,16 +681,20 @@ fn play_skin_lua_audio_and_volume_effects_reach_pcm_at_any_fps() {
         assert!(silent(window(810, 1200)), "audio_stop and key volume 0 must silence");
         assert!(audible(window(1201, 1300)), "audio_play must sound once");
         assert!(silent(window(1310, 1500)));
-        if let Some(reference) = &reference {
-            assert_eq!(reference, &pcm, "{fps} fps changed the PCM");
-        } else {
-            reference = Some(pcm);
-        }
-    }
-    assert_eq!(
-        profile_before,
-        fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap()
-    );
+        drop(simulation);
+        assert_eq!(
+            profile_before,
+            fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap()
+        );
+        pcm
+    };
+    let [at_30, at_60, at_120] = std::thread::scope(|scope| {
+        [30, 60, 120]
+            .map(|fps| scope.spawn(move || simulate(fps)))
+            .map(|worker| worker.join().unwrap())
+    });
+    assert_eq!(at_30, at_60, "60 fps changed the PCM");
+    assert_eq!(at_30, at_120, "120 fps changed the PCM");
 }
 
 #[test]
@@ -651,12 +854,11 @@ fn saved_freq_replay_scales_chart_duration_audio_speed_and_pitch() {
 
 #[test]
 fn saved_replay_reproduces_judgements_without_modifying_score_database() {
-    let mut fixture = Fixture::new();
-    fixture.save_replay();
-    let score_path = fixture.root.join("profiles/default/score.db");
-    let before = fs::read(&score_path).unwrap();
-    let mut reference = None;
-    for fps in [30, 120] {
+    let simulate = |fps: u64| {
+        let mut fixture = Fixture::new();
+        fixture.save_replay();
+        let score_path = fixture.root.join("profiles/default/score.db");
+        let before = fs::read(&score_path).unwrap();
         let mut simulation = fixture.simulation();
         assert!(simulation.prepared.play.session.replay_player.is_some());
         let mut pcm = Vec::new();
@@ -672,14 +874,15 @@ fn saved_replay_reproduces_judgements_without_modifying_score_database() {
         let expected =
             bmz_gameplay::score::scored_note_count(&simulation.prepared.play.session.chart) * 2;
         assert_eq!(simulation.prepared.play.session.score.ex_score(), expected);
-        let result = (pcm, format!("{:?}", simulation.prepared.play.session.score));
-        if let Some(reference) = &reference {
-            assert_eq!(reference, &result);
-        } else {
-            reference = Some(result);
-        }
-    }
-    assert_eq!(before, fs::read(score_path).unwrap());
+        let score = format!("{:?}", simulation.prepared.play.session.score);
+        drop(simulation);
+        assert_eq!(before, fs::read(score_path).unwrap());
+        (pcm, score)
+    };
+    let [at_30, at_120] = std::thread::scope(|scope| {
+        [30, 120].map(|fps| scope.spawn(move || simulate(fps))).map(|worker| worker.join().unwrap())
+    });
+    assert_eq!(at_30, at_120);
 }
 
 #[test]
@@ -753,10 +956,348 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     assert_eq!(session.score.bp(), 0);
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, and BMZ_TEST_FFMPEG with FFprobe"]
+fn dx12_nvenc_preserves_fractional_frame_timestamps() {
+    let mut fixture = Fixture::new();
+    fixture.options.fps = crate::cli::FrameRate::parse("24000/1001").unwrap();
+    let probe = fixture.options.ffmpeg.with_file_name("ffprobe.exe");
+    for (codec, name, encoder) in [
+        (VideoCodec::H264, "h264", VideoEncoder::Auto),
+        (VideoCodec::Hevc, "hevc", VideoEncoder::Nvenc),
+    ] {
+        fixture.options.codec = codec;
+        fixture.options.encoder = encoder;
+        fixture.options.output = fixture.root.join(format!("{name}.mp4"));
+        run_in_process_for_test(fixture.options.clone(), &fixture.paths, Some("default"), true)
+            .unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &fs::read(fixture.options.output.with_extension("export.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(metadata["video_transport"], "dx12_nvenc", "{name}");
+        let frames = metadata["frames"].as_u64().unwrap();
+        assert!(frames > 1);
+        let output = std::process::Command::new(&probe)
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=codec_name,avg_frame_rate,time_base,start_pts,duration_ts,nb_frames",
+                "-of",
+                "json",
+            ])
+            .arg(&fixture.options.output)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let video = &data["streams"][0];
+        assert_eq!(video["codec_name"], name);
+        assert_eq!(video["avg_frame_rate"], "24000/1001");
+        assert_eq!(video["time_base"], "1/24000");
+        assert_eq!(video["start_pts"], 0);
+        assert_eq!(video["duration_ts"], frames * 1001);
+        assert_eq!(video["nb_frames"], frames.to_string());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, BMZ_TEST_FFMPEG with FFprobe, and BMZ_TEST_NVENC_WORKER"]
+fn ffmpeg_extra_args_apply_to_direct_readback_and_fallback() {
+    let fixture = Fixture::new();
+    let audio = encoder::command(&fixture.options.ffmpeg)
+        .args(["-y", "-f", "lavfi", "-i", "anoisesrc=sample_rate=48000:duration=4:seed=42"])
+        .args(["-ac", "2", "-c:a", "pcm_s16le"])
+        .arg(fixture.root.join("click.wav"))
+        .output()
+        .unwrap();
+    assert!(audio.status.success(), "{}", String::from_utf8_lossy(&audio.stderr));
+    let read = |output: &Path| -> (serde_json::Value, serde_json::Value) {
+        let probe =
+            std::process::Command::new(fixture.options.ffmpeg.with_file_name("ffprobe.exe"))
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_type,profile,bit_rate,nb_frames:format_tags=title",
+                    "-of",
+                    "json",
+                ])
+                .arg(output)
+                .output()
+                .unwrap();
+        assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
+        let metadata = fs::read(output.with_extension("export.json")).unwrap();
+        (serde_json::from_slice(&probe.stdout).unwrap(), serde_json::from_slice(&metadata).unwrap())
+    };
+    let baseline = fixture.root.join("baseline.mp4");
+    let result = fixture.nvenc_command(&baseline).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let (media, baseline_metadata) = read(&baseline);
+    assert_eq!(baseline_metadata["video_transport"], "dx12_nvenc");
+    let bitrate = |media: &serde_json::Value| {
+        media["streams"][1]["bit_rate"].as_str().unwrap().parse::<u64>().unwrap()
+    };
+    let baseline_bitrate = bitrate(&media);
+    let baseline_frames = media["streams"][0]["nb_frames"].clone();
+
+    for (name, fault, transport) in [
+        ("direct", false, "dx12_nvenc"),
+        ("fallback", true, "readback"),
+        ("video-args", false, "readback"),
+    ] {
+        let output = fixture.root.join(format!("{name}.mp4"));
+        let mut command = fixture.nvenc_command(&output);
+        command.args([
+            "--ffmpeg-audio-args=-b:a 48k",
+            r#"--ffmpeg-mux-args=-metadata title="演奏 1""#,
+        ]);
+        if fault {
+            command.env("BMZ_TEST_NVENC_FAULT", "eos");
+        }
+        if name == "video-args" {
+            command.arg("--ffmpeg-video-args=-preset p1 -profile:v baseline");
+        }
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
+        let (media, metadata) = read(&output);
+        assert_eq!(metadata["video_transport"], transport);
+        assert_eq!(metadata["video_encoder"], "h264_nvenc");
+        assert_eq!(metadata["audio_samples"], baseline_metadata["audio_samples"]);
+        assert_eq!(media["streams"][0]["nb_frames"], baseline_frames);
+        assert_eq!(media["format"]["tags"]["title"], "演奏 1");
+        assert!(bitrate(&media) * 2 < baseline_bitrate, "{name}: {media}");
+        if name == "video-args" {
+            assert!(media["streams"][0]["profile"].as_str().unwrap().contains("Baseline"));
+        }
+    }
+
+    let sidecar = baseline.with_extension("export.json");
+    let old_video = fs::read(&baseline).unwrap();
+    let old_sidecar = fs::read(&sidecar).unwrap();
+    let result =
+        fixture.nvenc_command(&baseline).arg("--ffmpeg-video-args=-crf 16").output().unwrap();
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("crf") && error.contains("has not been used for any stream"), "{error}");
+    assert_eq!(fs::read(&baseline).unwrap(), old_video);
+    assert_eq!(fs::read(&sidecar).unwrap(), old_sidecar);
+
+    for readback in [false, true] {
+        let mut command = fixture.nvenc_command(&baseline);
+        if readback {
+            command.env("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC", "1");
+        }
+        let result = command.arg("--ffmpeg-mux-args=-movflags faststrat").output().unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{error}");
+        assert!(error.contains("FFmpeg MP4 options probe failed"), "{error}");
+        assert!(error.contains("faststrat"), "{error}");
+        assert!(!error.contains("Video encoder:"), "{error}");
+        assert!(!error.contains("using CPU readback"), "{error}");
+        assert_eq!(fs::read(&baseline).unwrap(), old_video);
+        assert_eq!(fs::read(&sidecar).unwrap(), old_sidecar);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, BMZ_TEST_FFMPEG and BMZ_TEST_NVENC_WORKER"]
+fn isolated_worker_matches_readback_for_a_legacy_replay_and_reports_bga_warnings() {
+    let mut fixture = Fixture::new();
+    fixture.options.fps = crate::cli::FrameRate::parse("12").unwrap();
+    fixture.use_legacy_replay_with_scratch_conversion();
+    let direct = fixture.root.join("direct.mp4");
+    let readback = fixture.root.join("fallback.mp4");
+    let attempt = fixture.nvenc_command(&direct).env("RUST_LOG", "warn").output().unwrap();
+    assert!(attempt.status.success(), "{}", String::from_utf8_lossy(&attempt.stderr));
+    let fallback =
+        fixture.nvenc_command(&readback).env("BMZ_TEST_NVENC_FAULT", "eos").output().unwrap();
+    assert!(fallback.status.success(), "{}", String::from_utf8_lossy(&fallback.stderr));
+    let metadata = |path: &Path| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path.with_extension("export.json")).unwrap()).unwrap()
+    };
+    let direct_metadata = metadata(&direct);
+    let readback_metadata = metadata(&readback);
+    assert_eq!(direct_metadata["video_transport"], "dx12_nvenc");
+    assert_eq!(readback_metadata["video_transport"], "readback");
+    for key in ["replay", "applied_arrange", "frames", "ex_score", "judge_counts"] {
+        assert_eq!(direct_metadata[key], readback_metadata[key], "{key}");
+    }
+    assert!(String::from_utf8_lossy(&attempt.stderr).contains("BGA image unavailable"));
+    assert!(String::from_utf8_lossy(&attempt.stderr).contains("broken.png"));
+}
+
+#[cfg(windows)]
+fn wait_for_paused_nvenc(mut export: std::process::Child, trace: &Path) -> std::process::Child {
+    use std::time::Duration;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !fs::read_to_string(trace).is_ok_and(|trace| trace.contains("awaiting input replacement"))
+    {
+        if Instant::now() >= deadline || export.try_wait().unwrap().is_some() {
+            let _ = export.kill();
+            let result = export.wait_with_output().unwrap();
+            panic!(
+                "direct worker did not reach the injected failure: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    export
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, BMZ_TEST_FFMPEG and BMZ_TEST_NVENC_WORKER"]
+fn terminating_the_export_coordinator_also_stops_its_worker() {
+    use std::{io::Read, process::Stdio, sync::mpsc, time::Duration};
+
+    let fixture = Fixture::new();
+    let trace = fixture.root.join("nvenc.log");
+    let output = &fixture.options.output;
+    let export = fixture
+        .nvenc_command(output)
+        .env("BMZ_TEST_NVENC_FAULT", "eos")
+        .env("BMZ_TEST_NVENC_TRACE", &trace)
+        .env("BMZ_TEST_NVENC_RESUME", fixture.root.join("never-resume"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut export = wait_for_paused_nvenc(export, &trace);
+    let mut stderr = export.stderr.take().unwrap();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut log = Vec::new();
+        let _ = send.send(stderr.read_to_end(&mut log));
+    });
+    export.kill().unwrap();
+    assert!(!export.wait().unwrap().success());
+    // The paused worker inherits stderr. EOF requires both processes to close the pipe.
+    receive.recv_timeout(Duration::from_secs(5)).expect("DX12 worker still holds stderr").unwrap();
+    assert!(!output.exists());
+    assert!(!output.with_extension("export.json").exists());
+    assert!(!fs::read_to_string(trace).unwrap().contains("frame accepted without advancing"));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, BMZ_TEST_FFMPEG and BMZ_TEST_NVENC_WORKER"]
+fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
+    use crate::{
+        config::{load::load_profile_config, save::save_profile_config},
+        storage::replay::{load_replay, save_replay},
+    };
+    use std::process::Stdio;
+
+    let mut fixture = Fixture::new();
+    let profile_path = fixture.root.join("profiles/default/profile.toml");
+    let replay_path = fixture.root.join("profiles/default/replay/fixture.json");
+    let mut profile = load_profile_config(&profile_path).unwrap();
+    profile.audio_mix.key_volume = 73;
+    save_profile_config(&profile_path, &profile).unwrap();
+    write_constant_wav(&fixture.root.join("click.wav"), 4800, 8192);
+    fixture.save_replay();
+    fixture.options.encoder = VideoEncoder::Nvenc;
+    let mut replacement = load_replay(&replay_path).unwrap().with_freq_semitones(12);
+    replacement.events.clear();
+
+    let options_for = |name: &str| VideoExportOptions {
+        output: fixture.root.join(format!("{name}.mp4")),
+        ..fixture.options.clone()
+    };
+    let output_details = |options: &VideoExportOptions| {
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &fs::read(options.output.with_extension("export.json")).unwrap(),
+        )
+        .unwrap();
+        let hashes = encoder::command(&options.ffmpeg)
+            .arg("-i")
+            .arg(&options.output)
+            .args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-c:v",
+                "rawvideo",
+                "-c:a",
+                "pcm_f32le",
+                "-f",
+                "streamhash",
+                "-hash",
+                "sha256",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(hashes.status.success(), "{}", String::from_utf8_lossy(&hashes.stderr));
+        (metadata, hashes.stdout)
+    };
+    let readback = |name| {
+        let options = options_for(name);
+        run_in_process_for_test(options.clone(), &fixture.paths, Some("default"), false).unwrap();
+        output_details(&options)
+    };
+    let (baseline, baseline_hashes) = readback("original-readback");
+    assert_eq!(baseline["audio_settings"]["key_volume"], 73);
+    assert!(baseline["ex_score"].as_u64().unwrap() > 0);
+
+    let options = options_for("fallback");
+    let trace = fixture.root.join("nvenc.log");
+    let resume = fixture.root.join("resume");
+    let export = fixture
+        .nvenc_command(&options.output)
+        .env("BMZ_TEST_NVENC_FAULT", "eos")
+        .env("BMZ_TEST_NVENC_TRACE", &trace)
+        .env("BMZ_TEST_NVENC_RESUME", &resume)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let export = wait_for_paused_nvenc(export, &trace);
+    profile.audio_mix.key_volume = 0;
+    save_profile_config(&profile_path, &profile).unwrap();
+    save_replay(&replay_path, &replacement).unwrap();
+    fs::write(resume, []).unwrap();
+    let result = export.wait_with_output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(fs::read_to_string(trace).unwrap().contains("EOS rejected"));
+    let (retry, retry_hashes) = output_details(&options);
+    assert_eq!(retry["video_transport"], "readback");
+    for key in [
+        "audio_settings",
+        "play_settings",
+        "replay",
+        "applied_arrange",
+        "frames",
+        "audio_samples",
+        "ex_score",
+        "judge_counts",
+    ] {
+        assert_eq!(retry[key], baseline[key], "{key}");
+    }
+    assert_eq!(retry_hashes, baseline_hashes);
+
+    let (changed, changed_hashes) = readback("changed-readback");
+    assert_eq!(changed["audio_settings"]["key_volume"], 0);
+    assert_eq!(changed["ex_score"], 0);
+    assert_ne!(changed["replay"], baseline["replay"]);
+    assert_ne!(changed_hashes, baseline_hashes);
+}
+
 #[test]
 #[ignore = "requires a working GPU and BMZ_TEST_FFMPEG with libx264/AAC"]
 fn generates_complete_mp4_and_metadata_without_persistence() {
     let mut fixture = Fixture::new();
+    fixture.options.encoder = crate::cli::VideoEncoder::Software;
     let crate::cli::Command::Run(overrides) = crate::cli::parse_command([
         "chart.bms",
         "--arrange",

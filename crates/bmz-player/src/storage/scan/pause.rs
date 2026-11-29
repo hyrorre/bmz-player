@@ -204,6 +204,7 @@ mod tests {
             }
             Some(item * 2)
         });
+        drop(paused_tx);
         resumer.join().unwrap();
         assert_eq!(results, items.iter().map(|item| item * 2).collect::<Vec<_>>());
         assert!(calls.load(Ordering::SeqCst) > items.len());

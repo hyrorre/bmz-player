@@ -121,7 +121,7 @@ pub(super) fn prefetch_chart_with_byte_limit(
             );
             return Ok(false);
         }
-        let opened = open_indexed_chart(chart, control, &index, resources)?;
+        let opened = open_indexed_chart(chart, control, &index, resources, true)?;
         if !opened.speculative.is_empty() {
             let mut sets = SPECULATIVE.get_or_init(Mutex::default).lock().unwrap();
             sets.retain(|(set, _)| set.strong_count() > 0);

@@ -25,7 +25,7 @@ impl WinitApp {
             && self.viewer_paused
             && self.play.active_play.as_ref().is_some_and(|play| play.running.gameplay.is_running())
         {
-            self.update_viewer_paused_snapshot();
+            self.refresh_viewer_play_snapshot();
             return;
         }
         self.restore_presentation_playback_rate();
@@ -81,23 +81,11 @@ impl WinitApp {
                     && !active_play.running.practice_mode
                     && !active_play.running.score_save_disabled;
                 let mut snapshot = frame.render_snapshot;
-                // gameplayと同じ絶対時刻で動画を選び、前snapshot参照による
-                // 常時1フレーム分のBGA表示遅延を発生させない。
-                crate::video_bga::update_video_bga_frames(
+                update_play_snapshot_bga(
                     &mut self.renderer,
                     &mut active_play.running,
-                    snapshot.time,
-                );
-                let channel_textures = crate::animated_bga::update_animated_bga_frames(
-                    &mut self.renderer,
-                    &mut active_play.running,
-                    snapshot.time,
-                );
-                crate::video_bga::resolve_snapshot_textures(
                     &mut snapshot,
-                    &active_play.running.bga_frames,
                 );
-                crate::animated_bga::apply_channel_textures(&mut snapshot, &channel_textures);
                 self.apply_profile_fast_slow_filter(&mut snapshot);
                 snapshot.ready_elapsed_time = ready_elapsed_time;
                 snapshot.seamless_play_entry = seamless_play_entry;
@@ -113,6 +101,11 @@ impl WinitApp {
                 }
             }
             Ok(frame) => {
+                // Finish, save and notify only if a queued seek did not replace this play.
+                if self.apply_pending_viewer_seek(true) {
+                    return;
+                }
+                let Some(active_play) = &mut self.play.active_play else { return };
                 if self
                     .play
                     .practice_session
@@ -478,7 +471,7 @@ impl WinitApp {
             bmz_gameplay::session::drain_pre_ready_visual_inputs(session, play_elapsed_time);
         });
         let start_result = if self.viewer_mode {
-            active_play.running.start_viewer_seek(chart_zero_time, self.viewer_paused).map(
+            active_play.running.start_viewer_seek(chart_zero_time, self.viewer_paused, None).map(
                 |carryover_count| {
                     tracing::info!(
                         chart_time_us = chart_zero_time.0,
@@ -877,6 +870,7 @@ impl WinitApp {
         if !stopped {
             return false;
         }
+        self.cancel_pending_viewer_seek();
         self.clear_play_control_holds();
         if practice_phase == Some(PracticePhase::Playing) {
             if let Some(active_play) = &mut self.play.active_play
@@ -1301,4 +1295,17 @@ impl WinitApp {
         self.apply_play_table_text(&mut snapshot);
         self.play.last_play_snapshot = Some(snapshot);
     }
+}
+
+pub(super) fn update_play_snapshot_bga(
+    renderer: &mut Renderer,
+    running: &mut crate::audio::RunningPlaySession,
+    snapshot: &mut RenderSnapshot,
+) {
+    // Use the snapshot's chart time, including when the clock is paused.
+    let now = snapshot.time;
+    crate::video_bga::update_video_bga_frames(renderer, running, now);
+    let channel_textures = crate::animated_bga::update_animated_bga_frames(renderer, running, now);
+    crate::video_bga::resolve_snapshot_textures(snapshot, &running.bga_frames);
+    crate::animated_bga::apply_channel_textures(snapshot, &channel_textures);
 }

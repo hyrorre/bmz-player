@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet, hash_map::Entry};
 use bmz_chart::model::{BgaAssetId, BgaAssetKind, BgaEventKind};
 use bmz_core::judge::Judge;
 use bmz_core::time::TimeUs;
+use bmz_gameplay::judge::model::JudgementEvent;
 use bmz_render::plan::TextureId;
 use bmz_video::{DecodedFrame, DecodedPixelFormat, VideoBgaDecoder};
 
@@ -90,6 +91,20 @@ pub fn active_bga_channels(
     chart_now: TimeUs,
     cache: &crate::screens::play_snapshot::PlayRenderSnapshotCache,
 ) -> Vec<ActiveBgaChannel> {
+    timeline_bga_channels(
+        &session.recent_judgements,
+        session.poor_bga_duration_us,
+        chart_now,
+        cache,
+    )
+}
+
+pub(crate) fn timeline_bga_channels(
+    recent_judgements: &[JudgementEvent],
+    poor_duration_us: i64,
+    chart_now: TimeUs,
+    cache: &crate::screens::play_snapshot::PlayRenderSnapshotCache,
+) -> Vec<ActiveBgaChannel> {
     let mut channels = Vec::with_capacity(4);
     for kind in [BgaEventKind::Base, BgaEventKind::Layer, BgaEventKind::Layer2] {
         if let Some(event) = cache.bga_event_at(kind, chart_now)
@@ -99,9 +114,8 @@ pub fn active_bga_channels(
         }
     }
 
-    let poor_duration_us = session.poor_bga_duration_us;
     if poor_duration_us > 0
-        && let Some(judgement) = session.recent_judgements.iter().rev().find(|j| {
+        && let Some(judgement) = recent_judgements.iter().rev().find(|j| {
             matches!(j.judge, Judge::Bad | Judge::Poor)
                 && chart_now.0 >= j.time.0
                 && chart_now.0 < j.time.0 + poor_duration_us

@@ -622,6 +622,13 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.poll_select_maintenance();
                 self.request_redraw();
             }
+            AppUserEvent::VideoExportFinished => {
+                let text = Localizer::new(self.boot.profile_config.ui.locale());
+                if let Some(message) = self.ui.video_export.poll(text) {
+                    self.show_left_overlay_toast(message);
+                }
+                self.request_redraw();
+            }
             AppUserEvent::RivalSync => {
                 self.poll_select_maintenance();
                 self.request_redraw();
@@ -709,6 +716,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             event_loop.exit();
             return;
         }
+        self.apply_pending_viewer_seek(false);
         self.update_event_loop_probe_context();
         if std::mem::take(&mut self.ui.device_events_reconfigure_pending) {
             self.configure_device_events(event_loop);
@@ -736,6 +744,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             }
         }
         self.schedule_next_frame(event_loop);
+        self.schedule_pending_viewer_seek(event_loop);
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
@@ -794,6 +803,7 @@ impl WinitApp {
             return;
         }
         self.integrations.exit_prepared = true;
+        self.ui.video_export.shutdown();
         #[cfg(target_os = "linux")]
         {
             self.ui.idle_inhibitor = None;

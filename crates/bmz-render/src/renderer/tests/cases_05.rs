@@ -1,6 +1,73 @@
 use super::*;
 
 #[test]
+#[ignore = "requires an offscreen GPU adapter"]
+fn offscreen_readback_keeps_order_when_buffers_are_reused() {
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(SurfaceSize { width: 3, height: 2 }).unwrap();
+    let mut slots =
+        [renderer.offscreen_readback().unwrap(), renderer.offscreen_readback().unwrap()];
+    let frames: [(Color, [u8; 4]); 3] = [
+        (Color::rgb(1.0, 0.0, 0.0), [255, 0, 0, 255]),
+        (Color::rgb(0.0, 1.0, 0.0), [0, 255, 0, 255]),
+        (Color::rgb(0.0, 0.0, 1.0), [0, 0, 255, 255]),
+    ];
+    for (frame, &(color, _)) in frames.iter().enumerate() {
+        renderer.last_plan = Some(DrawPlan { clear: color, commands: vec![] });
+        renderer.render_last_plan().unwrap();
+        slots[frame % 2].enqueue().unwrap();
+        if frame > 0 {
+            assert_eq!(slots[(frame - 1) % 2].read().unwrap(), frames[frame - 1].1.repeat(6));
+        }
+    }
+    assert_eq!(slots[0].read().unwrap(), frames[2].1.repeat(6));
+}
+
+#[test]
+#[ignore = "requires an offscreen GPU adapter"]
+fn offscreen_nv12_readback_converts_with_bt601_limited_range() {
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(SurfaceSize { width: 8, height: 4 }).unwrap();
+    assert!(renderer.supports_nv12_readback());
+    renderer.last_plan = Some(DrawPlan {
+        clear: Color::rgb(1.0, 0.0, 0.0),
+        commands: vec![DrawCommand::Rect {
+            rect: Rect { x: 0.0, y: 0.0, width: 0.5, height: 1.0 },
+            color: Color::rgb(1.0, 1.0, 1.0),
+        }],
+    });
+    renderer.render_last_plan().unwrap();
+    let mut readback = renderer.offscreen_readback_nv12().unwrap();
+    assert_eq!(readback.layout(), crate::renderer::ReadbackLayout::Nv12);
+    for _ in 0..2 {
+        readback.enqueue().unwrap();
+        let nv12 = readback.read().unwrap();
+        let luma_row = [235, 235, 235, 235, 81, 81, 81, 81];
+        let chroma_row = [128, 128, 128, 128, 90, 240, 90, 240];
+        assert_eq!(nv12, [luma_row.repeat(4), chroma_row.repeat(2)].concat());
+    }
+    // Width 6 cannot be packed four luma samples per word.
+    renderer.attach_offscreen(SurfaceSize { width: 6, height: 4 }).unwrap();
+    assert!(!renderer.supports_nv12_readback());
+    assert!(renderer.offscreen_readback_nv12().is_err());
+}
+
+#[test]
+#[ignore = "requires an offscreen GPU adapter"]
+fn offscreen_readback_reports_a_staging_buffer_allocation_error() {
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(SurfaceSize { width: 3, height: 2 }).unwrap();
+    // Force the staging buffer descriptor past the device's buffer size limit.
+    renderer.gpu.as_mut().unwrap().config.height = u32::MAX;
+    let Err(error) = renderer.offscreen_readback() else {
+        panic!("expected a buffer allocation error");
+    };
+    assert!(error.to_string().contains("cannot allocate offscreen readback buffer"));
+    renderer.gpu.as_mut().unwrap().config.height = 2;
+    renderer.offscreen_readback().unwrap();
+}
+
+#[test]
 #[ignore = "requires an offscreen GPU adapter; run explicitly for Kaleid potion rendering"]
 fn potion_rgb_inversion_preserves_source_alpha_on_gpu() {
     let mut renderer = Renderer::default();
