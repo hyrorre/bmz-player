@@ -1,0 +1,157 @@
+use super::{
+    frame::{advance_viewer_seek_prefix, prepare_viewer_seek_inner},
+    idle_ticks::IdleTicks,
+    *,
+};
+
+const CHECKPOINT_INTERVAL_US: i64 = 30_000_000;
+
+/// One silent scoring checkpoint for nearby seeks within a loaded replay.
+#[derive(Default)]
+pub struct ReplaySeekCache {
+    checkpoint: Option<Box<Checkpoint>>,
+}
+
+impl ReplaySeekCache {
+    /// Prepare a freshly built session at the requested chart time.
+    pub fn prepare(&mut self, session: &mut GameSession, target: TimeUs) {
+        prepare_viewer_seek_inner(session, target, Some(self));
+    }
+
+    pub(super) fn restore_prefix(
+        &mut self,
+        session: &mut GameSession,
+        target: TimeUs,
+        idle: Option<&IdleTicks>,
+    ) {
+        let anchor = TimeUs(target.0 / CHECKPOINT_INTERVAL_US * CHECKPOINT_INTERVAL_US);
+        if anchor.0 <= 0
+            || idle.is_none()
+            || session.opponent.independent.is_some()
+            || session.display_only_lane_mask.iter().any(|&display_only| display_only)
+            || session.replay_lane_projection.is_some()
+            || session.recorded_replay_end().is_some()
+            || session.conditional.processed_time.is_some()
+            || !session.recent_inputs.is_empty()
+        {
+            return;
+        }
+        let rules = Rules::from_session(session);
+        if let Some(checkpoint) = &self.checkpoint
+            && Arc::ptr_eq(&checkpoint.chart, &session.chart)
+            && checkpoint.rules == rules
+            && checkpoint.events == session.replay_player.as_ref().unwrap().events
+            && checkpoint.anchor <= anchor
+        {
+            checkpoint.state.restore(session);
+            if checkpoint.anchor == anchor || session.state != PlayState::Playing {
+                return;
+            }
+        }
+        advance_viewer_seek_prefix(session, anchor, idle);
+        self.checkpoint = Some(Box::new(Checkpoint {
+            chart: Arc::clone(&session.chart),
+            events: session.replay_player.as_ref().unwrap().events.clone(),
+            rules,
+            anchor,
+            state: ScoringState::capture(session),
+        }));
+    }
+}
+
+struct Checkpoint {
+    chart: Arc<PlayableChart>,
+    events: Vec<bmz_core::replay::ReplayEvent>,
+    rules: Rules,
+    anchor: TimeUs,
+    state: ScoringState,
+}
+
+#[derive(PartialEq)]
+struct Rules {
+    base_windows: JudgeWindows,
+    rates: crate::judge::window::JudgeWindowRates,
+    algorithm: crate::judge::model::JudgeAlgorithm,
+    rule_mode: RuleMode,
+    key_mode: KeyMode,
+    judge_rate: u16,
+    gauge: GaugeState,
+    course_combo: (bool, u32, u32),
+    empty_poor_breaks_combo: bool,
+    play_keysound_on_miss: bool,
+    auto_keysound: bool,
+}
+
+impl Rules {
+    fn from_session(session: &GameSession) -> Self {
+        Self {
+            base_windows: session.base_judge_windows,
+            rates: session.judge.window_rates,
+            algorithm: session.judge.algorithm,
+            rule_mode: session.rule_mode,
+            key_mode: session.primary_key_mode,
+            judge_rate: session.replay_judge_rate_percent,
+            gauge: session.gauge.clone(),
+            course_combo: (
+                session.course_combo_carry_active,
+                session.course_combo_carry,
+                session.course_max_combo,
+            ),
+            empty_poor_breaks_combo: session.score.empty_poor_breaks_combo,
+            play_keysound_on_miss: session.play_keysound_on_miss,
+            auto_keysound: session.audio_mix.auto_keysound,
+        }
+    }
+}
+
+// Keep capture and restore symmetric. The device input, audio clock, schedulers
+// and play-end signal belong to the new live session.
+macro_rules! scoring_state {
+    ($($field:ident: $ty:ty),+ $(,)?) => {
+        struct ScoringState {
+            replay_cursor: (usize, Option<TimeUs>),
+            processed_time: Option<TimeUs>,
+            $($field: $ty,)+
+        }
+
+        impl ScoringState {
+            fn capture(session: &GameSession) -> Self {
+                let replay = session.replay_player.as_ref().unwrap();
+                Self {
+                    replay_cursor: (replay.next_index, replay.next_scoring_time),
+                    processed_time: session.conditional.processed_time,
+                    $($field: Clone::clone(&session.$field),)+
+                }
+            }
+
+            fn restore(&self, session: &mut GameSession) {
+                let replay = session.replay_player.as_mut().unwrap();
+                (replay.next_index, replay.next_scoring_time) = self.replay_cursor;
+                session.conditional.processed_time = self.processed_time;
+                $(session.$field.clone_from(&self.$field);)+
+            }
+        }
+    };
+}
+
+scoring_state! {
+    judge: JudgeEngine,
+    score: ScoreState,
+    gauge: GaugeState,
+    course_combo_carry_active: bool,
+    course_max_combo: u32,
+    recent_inputs: Vec<InputEvent>,
+    lane_keyon_started_at: [Option<TimeUs>; LANE_COUNT],
+    lane_keyoff_started_at: [Option<TimeUs>; LANE_COUNT],
+    lane_key_hold: [LaneKeyHold; LANE_COUNT],
+    recent_display_judgements: Vec<DisplayJudgementEvent>,
+    next_skin_event_sequence: u64,
+    result_judgements: HashMap<NoteId, ResultJudgementDetail>,
+    gauge_increase_started_at: Option<TimeUs>,
+    lane_hcn_timer: [Option<HcnLaneTimer>; LANE_COUNT],
+    lane_hcn_keysound_muted: [Option<bool>; LANE_COUNT],
+    pending_keysounds: Vec<KeySoundEvent>,
+    state: PlayState,
+    scoring_closed_at: Option<TimeUs>,
+    last_hcn_gauge_at: Option<TimeUs>,
+}

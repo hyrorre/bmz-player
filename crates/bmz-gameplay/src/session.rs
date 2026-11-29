@@ -46,6 +46,7 @@ mod input;
 mod judgement;
 pub mod latency;
 mod opponent;
+mod replay_seek;
 mod state;
 mod stop;
 
@@ -55,6 +56,7 @@ pub use hcn::*;
 pub use input::*;
 pub use judgement::*;
 pub use opponent::*;
+pub use replay_seek::ReplaySeekCache;
 pub use state::*;
 pub use stop::{PlayEndRequest, PlayEndSignal};
 

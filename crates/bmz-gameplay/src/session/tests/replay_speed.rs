@@ -592,6 +592,105 @@ fn profile_long_replay_seek() {
     }
 }
 
+fn fresh_seek_session(template: &GameSession) -> GameSession {
+    let mut session = session_with_autoplay_chart(Arc::clone(&template.chart));
+    session.autoplay = None;
+    session.replay_player = template.replay_player.clone();
+    session.gauge = template.gauge.clone();
+    session
+}
+
+#[test]
+fn replay_seek_checkpoint_matches_cold_seeks_and_rejects_changed_gauge() {
+    let template = long_replay_session(LongNoteMode::Hcn, true);
+    let mut cache = ReplaySeekCache::default();
+    for (target, hard) in [
+        (32_199_321, false),
+        (37_340_000, false),
+        (31_230_000, false),
+        (62_045_000, false),
+        (34_000_000, false),
+        (32_199_321, true),
+        (34_000_000, true),
+    ] {
+        let mut cold = fresh_seek_session(&template);
+        if hard {
+            cold.gauge = GaugeState::new(bmz_core::clear::GaugeType::Hard, 160.0, 12_750);
+            cold.gauge.set_initial_value(1.0);
+        }
+        let mut cached = fresh_seek_session(&cold);
+        let target = TimeUs(target);
+        prepare_viewer_seek(&mut cold, target);
+        cache.prepare(&mut cached, target);
+        if hard {
+            assert_eq!(cold.state, PlayState::Failed);
+        }
+        assert_eq!(seek_fingerprint(&cold), seek_fingerprint(&cached), "{target:?}");
+        assert_eq!(cold.state, cached.state);
+        assert_eq!(cold.scoring_closed_at, cached.scoring_closed_at);
+        assert_eq!(cold.conditional.processed_time, cached.conditional.processed_time);
+        assert_eq!(cold.lane_keyoff_started_at, cached.lane_keyoff_started_at);
+        assert_eq!(cold.lane_hcn_keysound_muted, cached.lane_hcn_keysound_muted);
+        assert_eq!(cold.recent_display_judgements, cached.recent_display_judgements);
+        assert_eq!(cold.next_skin_event_sequence, cached.next_skin_event_sequence);
+        assert!(cached.pending_skin_events.is_empty() && cached.pending_keysounds.is_empty());
+        for elapsed in [0, 100_000, 330_000] {
+            let time = TimeUs(target.0 + elapsed);
+            cold.audio_clock.pause_at(time);
+            cached.audio_clock.pause_at(time);
+            let expected = advance_session_frame(&mut cold, &mut TestAudio::default());
+            let restored = advance_session_frame(&mut cached, &mut TestAudio::default());
+            assert_eq!(expected.state, restored.state);
+            assert_eq!(expected.judgements, restored.judgements);
+            assert_eq!(expected.skin_events, restored.skin_events);
+            assert_eq!(expected.keysound_volumes, restored.keysound_volumes);
+            assert_eq!(seek_fingerprint(&cold), seek_fingerprint(&cached));
+        }
+    }
+}
+
+#[test]
+#[ignore = "release CPU probe; run alone with --ignored --nocapture"]
+fn profile_replay_seek_checkpoint() {
+    assert!(!std::hint::black_box(cfg!(debug_assertions)), "run with --release");
+    for (mode, dense) in
+        [(LongNoteMode::Hcn, false), (LongNoteMode::Hcn, true), (LongNoteMode::Ln, true)]
+    {
+        let template = long_replay_session(mode, dense);
+        let target = TimeUs(596_200_000);
+        let mut warmed = ReplaySeekCache::default();
+        warmed.prepare(&mut fresh_seek_session(&template), TimeUs(594_000_000));
+        let mut times: [Vec<f64>; 3] = std::array::from_fn(|_| Vec::new());
+        let mut fingerprint = None;
+        for attempt in 0..6 {
+            for offset in 0..3 {
+                let method = (attempt + offset) % 3;
+                let mut session = fresh_seek_session(&template);
+                let mut cold = ReplaySeekCache::default();
+                let start = std::time::Instant::now();
+                match method {
+                    0 => prepare_viewer_seek(&mut session, target),
+                    1 => cold.prepare(&mut session, target),
+                    _ => warmed.prepare(&mut session, target),
+                }
+                let elapsed = start.elapsed().as_secs_f64() * 1_000.0;
+                if attempt > 0 {
+                    times[method].push(elapsed);
+                }
+                let state = seek_fingerprint(&session);
+                assert_eq!(&state, fingerprint.get_or_insert_with(|| state.clone()));
+            }
+        }
+        let [before, cold, warm] = times.map(|mut samples| {
+            samples.sort_by(f64::total_cmp);
+            samples[samples.len() / 2]
+        });
+        eprintln!(
+            "CHECKPOINT mode={mode:?} dense={dense} before={before:.1} cold={cold:.1} warm={warm:.1}"
+        );
+    }
+}
+
 /// A chart and replay mixing taps, Mines under held keys, long notes, early
 /// releases and misses on every 7K lane, from a fixed seed. HARD plays accurately
 /// and holds most Mines, so its gauge fails on a Mine.

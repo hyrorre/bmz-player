@@ -11,6 +11,7 @@ use bmz_audio::loader::LoadedSampleReport;
 use bmz_chart::model::BgaAssetId;
 use bmz_core::ids::SoundId;
 use bmz_core::time::TimeUs;
+use bmz_gameplay::session::ReplaySeekCache;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -121,6 +122,7 @@ pub struct AudioRuntime {
 
 pub struct RunningPlaySession {
     pub gameplay: GameplayClient,
+    replay_seek_cache: ReplaySeekCache,
     pub(crate) seek_source: Option<(
         Arc<bmz_chart::model::PlayableChart>,
         Box<crate::screens::play_session::PlaySessionOptions>,
@@ -347,9 +349,8 @@ impl RunningPlaySession {
         chart_zero_time: TimeUs,
         remain_paused: bool,
     ) -> Result<usize> {
-        self.gameplay.edit(move |session| {
-            bmz_gameplay::session::prepare_viewer_seek(session, chart_zero_time)
-        });
+        let cache = &mut self.replay_seek_cache;
+        self.gameplay.configure_prepared(|session| cache.prepare(session, chart_zero_time));
         self.start(chart_zero_time)?;
         if remain_paused {
             self.audio.source.pause_at(chart_zero_time);
@@ -556,6 +557,7 @@ pub fn open_prepared_play_audio(
         .or_else(|| prepared.target_option.target_ex_score(session.scored_total_notes));
 
     RunningPlaySession {
+        replay_seek_cache: ReplaySeekCache::default(),
         render_snapshot_cache: prepared.render_snapshot_cache,
         archive_resources: prepared.archive_resources,
         gameplay: GameplayClient::new(session),

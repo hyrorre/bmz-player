@@ -347,28 +347,26 @@ fn score_primary_at(
 /// 通常のAutoplayは境界より前のノートをPGREATで事前集計する。
 /// リプレイと動的分岐の譜面は、境界直前まで実際の採点と分岐を再現する。
 pub fn prepare_viewer_seek(session: &mut GameSession, start_time: TimeUs) {
+    prepare_viewer_seek_inner(session, start_time, None);
+}
+
+pub(super) fn prepare_viewer_seek_inner(
+    session: &mut GameSession,
+    start_time: TimeUs,
+    cache: Option<&mut ReplaySeekCache>,
+) {
     // Inputs held for a judgement time at the previous position never score after the seek.
     session.conditional.pending_inputs.clear();
     if session.chart.metadata.conditional.is_some() || session.replay_player.is_some() {
         let previous_state = session.state;
         session.state = PlayState::Playing;
-        let before = TimeUs(start_time.0.saturating_sub(1));
-        let cutoff =
-            session.recorded_replay_end().map(|end| end.scored_through.unwrap_or(end.ended_at));
-        let audio_now =
-            session.recorded_replay_end().map_or(before, |end| before.min(end.ended_at));
-        advance_scoring(
-            session,
-            audio_now,
-            cutoff.map_or(before, |end| before.min(end)),
-            cutoff,
-            ScoringTarget::Primary {
-                audio: None,
-                judgements: None,
-                idle: super::idle_ticks::IdleTicks::new(session).as_ref(),
-            },
-        );
-        advance_battle_opponent(session, audio_now, cutoff);
+        let idle = super::idle_ticks::IdleTicks::new(session);
+        if let Some(cache) = cache {
+            cache.restore_prefix(session, start_time, idle.as_ref());
+        }
+        if session.state == PlayState::Playing {
+            advance_viewer_seek_prefix(session, start_time, idle.as_ref());
+        }
         // Fast-forward judgement state without emitting historical audio or effects.
         session.pending_keysounds.clear();
         session.pending_keysound_volumes.clear();
@@ -429,6 +427,25 @@ pub fn prepare_viewer_seek(session: &mut GameSession, start_time: TimeUs) {
     session.bgm_scheduler = BgmScheduler::starting_at(&session.chart, start_time);
     session.auto_keysound_scheduler =
         AutoKeysoundScheduler::starting_at(&session.chart, start_time);
+}
+
+pub(super) fn advance_viewer_seek_prefix(
+    session: &mut GameSession,
+    start_time: TimeUs,
+    idle: Option<&super::idle_ticks::IdleTicks>,
+) {
+    let before = TimeUs(start_time.0.saturating_sub(1));
+    let cutoff =
+        session.recorded_replay_end().map(|end| end.scored_through.unwrap_or(end.ended_at));
+    let audio_now = session.recorded_replay_end().map_or(before, |end| before.min(end.ended_at));
+    advance_scoring(
+        session,
+        audio_now,
+        cutoff.map_or(before, |end| before.min(end)),
+        cutoff,
+        ScoringTarget::Primary { audio: None, judgements: None, idle },
+    );
+    advance_battle_opponent(session, audio_now, cutoff);
 }
 
 fn apply_viewer_pgreat_prefix(session: &mut GameSession, start_time: TimeUs) {

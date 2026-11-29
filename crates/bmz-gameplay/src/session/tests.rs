@@ -141,7 +141,10 @@ fn chart_with_mine(time: TimeUs, damage: f64) -> PlayableChart {
 }
 
 fn session_with_autoplay(chart: PlayableChart) -> GameSession {
-    let chart = Arc::new(chart);
+    session_with_autoplay_chart(Arc::new(chart))
+}
+
+fn session_with_autoplay_chart(chart: Arc<PlayableChart>) -> GameSession {
     let timing_map =
         TimingMap::from_chart_timing_events(chart.metadata.initial_bpm, &chart.timing_events);
     GameSession {
