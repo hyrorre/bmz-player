@@ -5,11 +5,10 @@ use crate::select_detail_options::{CATALOG, DetailContext};
 use bmz_render::scene::detail_options::{DetailOptionsSnapshot, detail_options_viewport};
 
 pub(super) fn decode_experimental(path: &Path, kind: SkinKind) -> anyhow::Result<DecodedSkin> {
-    decode_beatoraja_skin_with_options(
+    decode_with_shared_fonts(
         path,
         kind,
         &BTreeMap::from([("bmz_detail_options".into(), "1".into())]),
-        &BTreeMap::new(),
     )
 }
 
@@ -20,7 +19,7 @@ fn detail_default_skin_preserves_song_info_when_closed() {
         let decoded = if experimental {
             decode_experimental(&path, SkinKind::Select)
         } else {
-            decode_beatoraja_skin(&path, SkinKind::Select)
+            decode_with_shared_fonts(&path, SkinKind::Select, &BTreeMap::new())
         }
         .unwrap();
         let mut ids = std::collections::HashSet::new();
@@ -60,7 +59,7 @@ fn detail_experimental_off_keeps_legacy_and_on_shows_numbers_without_buttons() {
     {
         let path = test_app_paths().resource_dir.join("skins").join(name);
         assert!(path.exists());
-        let old = decode_beatoraja_skin(&path, SkinKind::Select).unwrap();
+        let old = decode_with_shared_fonts(&path, SkinKind::Select, &BTreeMap::new()).unwrap();
         assert!(!old.document.uses_detail_options(), "{name}: defaults off");
         let mut renderer = Renderer::default();
         install_decoded_skin(&mut renderer, old, bmz_render::skin::default_skin_manifest())
