@@ -1,4 +1,4 @@
-use super::detail_options::cursor_of;
+use super::detail_options::{cursor_of, panel_event_test};
 use super::*;
 
 use crate::i18n::AppLocale;
@@ -16,31 +16,38 @@ fn skin_path() -> PathBuf {
 }
 
 #[test]
+fn mz_folder_distribution_defaults_off_and_supports_explicit_off() {
+    for options in [BTreeMap::new(), BTreeMap::from([("フォルダ分布".into(), "OFF".into())])]
+    {
+        let loaded = load_skin_document_uncached(
+            &skin_path(),
+            SkinKind::Select,
+            &options,
+            &BTreeMap::new(),
+            &LuaLoadRuntimeState::default(),
+        )
+        .unwrap();
+        assert!(
+            loaded.document.graph.iter().all(|graph| graph.distribution.is_none()),
+            "{options:?}"
+        );
+    }
+}
+
+#[test]
 fn mz_folder_distribution_options_draw_lamp_and_score_labels() {
     use bmz_render::plan::{TextOverflow, TextSegmentEnd};
     use bmz_render::skin::SkinGraphDistribution;
 
     for (mode, expected) in [
-        (None, None),
-        (Some("OFF"), None),
-        (Some("LAMP"), Some(SkinGraphDistribution::CurrentFolderLamp)),
-        (Some("SCORE"), Some(SkinGraphDistribution::CurrentFolderScoreRank)),
+        ("LAMP", SkinGraphDistribution::CurrentFolderLamp),
+        ("SCORE", SkinGraphDistribution::CurrentFolderScoreRank),
     ] {
-        let options = mode.into_iter().map(|mode| ("フォルダ分布".into(), mode.into())).collect();
-        let decoded = decode_beatoraja_skin_with_options(
-            &skin_path(),
-            SkinKind::Select,
-            &options,
-            &BTreeMap::new(),
-        )
-        .unwrap();
+        let options = BTreeMap::from([("フォルダ分布".into(), mode.into())]);
+        let decoded = decode_with_shared_fonts(&skin_path(), SkinKind::Select, &options).unwrap();
         let graphs: Vec<_> = decoded.document.graph.iter().filter_map(|g| g.distribution).collect();
-        assert_eq!(graphs, expected.into_iter().collect::<Vec<_>>(), "{mode:?}");
-
-        if !matches!(mode, Some("LAMP" | "SCORE")) {
-            continue;
-        }
-        let score_texture = if mode == Some("SCORE") {
+        assert_eq!(graphs, [expected], "{mode}");
+        let score_texture = if mode == "SCORE" {
             let source = decoded
                 .sources
                 .iter()
@@ -101,7 +108,7 @@ fn mz_folder_distribution_options_draw_lamp_and_score_labels() {
                 _ => None,
             })
             .collect();
-        if mode == Some("SCORE") {
+        if mode == "SCORE" {
             assert_eq!(labels, ["AAA", "F"]);
         } else {
             assert_eq!(labels, ["PFC", "FC", "EXH", "EASY", "FAILED", "NO PLAY"]);
@@ -464,6 +471,7 @@ fn mz_detail_options_all_items_choices_and_animated_clicks() {
             for scroll in [-1.0, -0.5, 0.0, 0.5, 1.0] {
                 s.detail_options_scroll = scroll;
                 renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+                let event_at = panel_event_test(&renderer, &s);
                 let panel = s.detail_options.as_ref().unwrap();
                 let commands = &renderer.last_plan().unwrap().commands;
                 let has_text = |label: &str| {
@@ -484,19 +492,19 @@ fn mz_detail_options_all_items_choices_and_animated_clicks() {
                         continue;
                     }
                     assert!(has_text(&row.label), "missing item {}", row.item_id);
-                    assert_eq!(event_at(&renderer, &s, x, 220.0), Some(19310 + slot as i32));
+                    assert_eq!(event_at(x, 220.0), Some(19310 + slot as i32));
                     for (index, choice) in row.choices.iter().enumerate() {
                         assert!(has_text(&choice.label));
                         assert_eq!(
-                            event_at(&renderer, &s, x, CHOICE_Y + index as f32 * CHOICE_PITCH),
+                            event_at(x, CHOICE_Y + index as f32 * CHOICE_PITCH),
                             Some(19500 + slot as i32 * 64 + index as i32 * 4)
                         );
                     }
                 }
                 // Transparent space still consumes clicks; no navigation buttons remain.
-                assert_eq!(event_at(&renderer, &s, 1474.0, 958.0), None);
+                assert_eq!(event_at(1474.0, 958.0), None);
                 assert!(renderer.select_skin_slider_hit(&s, 0.5, 0.3).is_none());
-                assert_eq!(event_at(&renderer, &s, 960.0, 30.0), None);
+                assert_eq!(event_at(960.0, 30.0), None);
             }
         }
     }

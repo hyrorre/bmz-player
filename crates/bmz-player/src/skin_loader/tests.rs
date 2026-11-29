@@ -46,6 +46,53 @@ fn unique_test_dir(name: &str) -> crate::test_dir::TestDir {
     crate::test_dir::TestDir::new(name)
 }
 
+/// Decodes a bundled skin with one font cache shared by the whole test process, as the
+/// app shares one between skin loads. Bitmap font pages dominate the decode of the
+/// bundled select skins (mz-select has 44 pages of up to 2048x2048) and many tests decode
+/// the same skin. The first decode of each path runs alone, so tests that start together
+/// wait for its fonts instead of all decoding them. Only fonts are shared: the skin
+/// document and images are read again. Do not use it where a test rewrites font files.
+fn decode_with_shared_fonts(
+    skin_path: &Path,
+    kind: SkinKind,
+    options: &BTreeMap<String, String>,
+) -> Result<DecodedSkin> {
+    with_shared_font_cache(skin_path, |cache| {
+        decode_beatoraja_skin_with_options_and_runtime_state_and_source_cache(
+            skin_path,
+            kind,
+            options,
+            &BTreeMap::new(),
+            &LuaLoadRuntimeState::default(),
+            None,
+            Some(cache),
+        )
+    })
+}
+
+fn with_shared_font_cache(
+    skin_path: &Path,
+    decode: impl Fn(SharedSkinFontCache) -> Result<DecodedSkin>,
+) -> Result<DecodedSkin> {
+    use std::sync::{LazyLock, OnceLock};
+    // Holds the fonts of every bundled select skin at once (about 1.3 GB of pages).
+    static FONT_CACHE: LazyLock<SharedSkinFontCache> =
+        LazyLock::new(|| Arc::new(Mutex::new(SkinFontCache::with_limit_bytes(2 << 30))));
+    static FIRST_DECODES: LazyLock<Mutex<HashMap<PathBuf, Arc<OnceLock<()>>>>> =
+        LazyLock::new(Default::default);
+    let decode = || decode(Arc::clone(&FONT_CACHE));
+    let first = Arc::clone(
+        FIRST_DECODES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .entry(skin_path.to_path_buf())
+            .or_default(),
+    );
+    let mut decoded = None;
+    first.get_or_init(|| decoded = Some(decode()));
+    decoded.unwrap_or_else(decode)
+}
+
 #[path = "tests/adfx02_bpm_preview.rs"]
 mod adfx02_bpm_preview;
 #[path = "tests/animated_source.rs"]

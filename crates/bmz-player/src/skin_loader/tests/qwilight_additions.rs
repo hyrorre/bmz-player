@@ -64,7 +64,7 @@ fn qwilight_cr_minimal_completion_gpu() {
 
 fn expanded_fixture() -> (tempfile::TempDir, DecodedSkin) {
     use std::io::Write;
-    let (root, _) = fixture();
+    let root = write_fixture();
     let path = root.path().join("skin.yaml");
     let mut yaml=fs::read_to_string(&path).unwrap()
         .replacen("frame:\n","frame:\n  band!-frame: 300\n  last-frame: 300\n  yell!-frame: 300\n  band-frame: 3\n  band-framerate: 10\n  main-frame: 2\n  main-framerate: 10\n  judgment-main-frame: 2\n  judgment-main-framerate: 10\n  main-judgment-meter-frame: 50\n",1)

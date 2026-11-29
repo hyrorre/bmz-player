@@ -28,9 +28,9 @@ fn place(glyph: CachedGlyph, stretch_x: f32) -> Placed {
     }
 }
 
-fn texel(atlas: &[u8], atlas_width: u32, x: i32, y: i32) -> [f32; 4] {
+fn texel(atlas: &[u8], atlas_width: u32, x: i32, y: i32) -> &[u8] {
     let index = ((y as u32 * atlas_width + x as u32) * 4) as usize;
-    std::array::from_fn(|channel| atlas[index + channel] as f32 / 255.0)
+    &atlas[index..index + 4]
 }
 
 /// テクスチャ座標（texel 単位）でのバイリニア標本。パディングの外は読まない。
@@ -57,31 +57,42 @@ fn bilinear(atlas: &[u8], atlas_width: u32, glyph: &CachedGlyph, u: f32, v: f32)
         (texel(atlas, atlas_width, clamp_x(x0), clamp_y(y0 + 1.0)), (1.0 - fx) * fy),
         (texel(atlas, atlas_width, clamp_x(x0 + 1.0), clamp_y(y0 + 1.0)), fx * fy),
     ];
-    std::array::from_fn(|channel| corners.iter().map(|(t, w)| t[channel] * w).sum())
+    std::array::from_fn(|channel| {
+        corners.iter().map(|(t, w)| (f32::from(t[channel]) / 255.0) * w).sum()
+    })
 }
 
 const SUBSAMPLES: usize = 4;
 
-fn render(atlas: &TextAtlasCache, placed: &Placed, x0: i32, y0: i32, w: usize, h: usize) -> Canvas {
-    let size = atlas.size();
-    let pixels = atlas.pixels_for_size(size);
+fn render(
+    pixels: &[u8],
+    atlas_width: u32,
+    placed: &Placed,
+    x0: i32,
+    y0: i32,
+    w: usize,
+    h: usize,
+) -> Canvas {
     let mut canvas = Canvas { pixels: vec![[0.0; 4]; w * h] };
     let glyph = &placed.glyph;
     for py in 0..h {
         for px in 0..w {
             let mut sum = [0.0; 4];
             for sy in 0..SUBSAMPLES {
+                let y = (y0 + py as i32) as f32 + (sy as f32 + 0.5) / SUBSAMPLES as f32;
+                let qy = (y - placed.offset.1) / placed.size.1;
+                if !(0.0..1.0).contains(&qy) {
+                    continue;
+                }
                 for sx in 0..SUBSAMPLES {
                     let x = (x0 + px as i32) as f32 + (sx as f32 + 0.5) / SUBSAMPLES as f32;
-                    let y = (y0 + py as i32) as f32 + (sy as f32 + 0.5) / SUBSAMPLES as f32;
                     let qx = (x - placed.offset.0) / placed.size.0;
-                    let qy = (y - placed.offset.1) / placed.size.1;
-                    if !(0.0..1.0).contains(&qx) || !(0.0..1.0).contains(&qy) {
+                    if !(0.0..1.0).contains(&qx) {
                         continue;
                     }
                     let sample = bilinear(
-                        &pixels,
-                        size.width,
+                        pixels,
+                        atlas_width,
                         glyph,
                         qx * glyph.width as f32,
                         qy * glyph.height as f32,
@@ -159,8 +170,10 @@ fn shrink_diff(face: &TextFace, ch: char, px: f32, ratio: f32, paint: Paint) -> 
     let bottom =
         (before.offset.1 + before.size.1).max(after.offset.1 + after.size.1).ceil() as i32 + 1;
     let (width, height) = ((right - left) as usize, (bottom - top) as usize);
-    let before = render(&atlas, &before, left, top, width, height);
-    let after = render(&atlas, &after, left, top, width, height);
+    let size = atlas.size();
+    let pixels = atlas.pixels_for_size(size);
+    let before = render(&pixels, size.width, &before, left, top, width, height);
+    let after = render(&pixels, size.width, &after, left, top, width, height);
     Some(compare(&before, &after))
 }
 

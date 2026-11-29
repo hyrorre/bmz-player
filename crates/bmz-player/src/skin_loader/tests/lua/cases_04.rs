@@ -80,27 +80,35 @@ fn select_lua_skins_decode_with_explicit_library_root_when_available() {
         if !skin_path.is_file() {
             continue;
         }
-        let decoded = decode_beatoraja_skin_request(BeatorajaSkinDecodeRequest {
-            pinned_sources: None,
-            skin_path: &skin_path,
-            kind: SkinKind::Select,
-            options: &options,
-            files: &files,
-            runtime_state: &runtime_state,
-            library_roots: std::slice::from_ref(&skin_root),
-            document_cache: None,
-            source_cache: None,
-            texture_cache: None,
-            font_cache: None,
-            installed_fonts: None,
-        })
+        let decode = |font_cache| {
+            decode_beatoraja_skin_request(BeatorajaSkinDecodeRequest {
+                pinned_sources: None,
+                skin_path: &skin_path,
+                kind: SkinKind::Select,
+                options: &options,
+                files: &files,
+                runtime_state: &runtime_state,
+                library_roots: std::slice::from_ref(&skin_root),
+                document_cache: None,
+                source_cache: None,
+                texture_cache: None,
+                font_cache,
+                installed_fonts: None,
+            })
+        };
+        let bundled = relative.starts_with("mz-select/") || relative.starts_with("Luxez-Flat/");
+        let decoded = if bundled {
+            with_shared_font_cache(&skin_path, |cache| decode(Some(cache)))
+        } else {
+            decode(None)
+        }
         .unwrap_or_else(|error| panic!("{label} should decode with app path context: {error:#}"));
 
         assert!(
             !decoded.document.destination.is_empty(),
             "{label} should not decode into an empty select skin"
         );
-        if relative.starts_with("mz-select/") || relative.starts_with("Luxez-Flat/") {
+        if bundled {
             let text = decoded
                 .document
                 .text
@@ -243,7 +251,7 @@ fn bundled_select_ln_force_badge_tracks_setting_without_changing_clicks() {
         if !path.is_file() {
             continue;
         }
-        let decoded = decode_beatoraja_skin(&path, SkinKind::Select).unwrap();
+        let decoded = decode_with_shared_fonts(&path, SkinKind::Select, &BTreeMap::new()).unwrap();
         let text =
             decoded.document.text.iter().find(|text| text.id == "bmz_ln_force_badge").unwrap();
         assert!(
@@ -300,11 +308,12 @@ fn wmii_fhd_lua_visual_offset_preserves_json_digit_and_blank_padding_when_availa
         return;
     }
 
-    let decoded = decode_beatoraja_skin_with_options(
+    let decoded = load_skin_document_uncached(
         &skin_path,
         SkinKind::Play,
         &BTreeMap::from([("Display Judge Panel".to_string(), "On".to_string())]),
         &BTreeMap::new(),
+        &LuaLoadRuntimeState::default(),
     )
     .unwrap();
     let visual_offset = decoded

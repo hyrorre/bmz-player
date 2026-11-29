@@ -1318,9 +1318,36 @@ fn lr2_continue_theme_fill_keeps_inherited_and_skips_unusable_provider_slots() {
 }
 
 #[test]
-fn same_theme_lr2_skins_fill_continue_slots_left_by_other_scenes_when_available() {
+fn same_theme_lr2_skins_fill_continue_slots_wmix() {
+    // Course Result and Play use the shutter from Result.
+    check_continue_slots(&[
+        ("WMIX_HD/courseresult/courseresult.lr2skin", "28", "select/shutter"),
+        ("WMIX_HD/play/HDPLAY_W.lr2skin", "28", "select/shutter"),
+    ]);
+}
+
+#[test]
+fn same_theme_lr2_skins_fill_continue_slots_endless_circulation() {
+    // Play uses the shutter from Result, and Decide uses the level numbers from Select.
+    check_continue_slots(&[
+        ("EndlessCirculation/Play/play_SESP.lr2skin", "27", "Shutter"),
+        ("EndlessCirculation/SE-Decide/decide.lr2skin", "0", "SE-Select"),
+    ]);
+}
+
+#[test]
+fn same_theme_lr2_skins_fill_continue_slots_red_belt_and_3r() {
+    // RED_BELT's clear marks survive the intervening Play, and 3R's level numbers come from Select.
+    check_continue_slots(&[
+        ("RED_BELT/Result/result.lr2skin", "24", "RED_BELT"),
+        ("3R/Decide/decide_simple.lr2skin", "0", "Select"),
+    ]);
+}
+
+fn check_continue_slots(cases: &[(&str, &str, &str)]) {
     let skins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins");
     let roots = [skins.clone()];
+    let document_cache = crate::skin_loader::SharedSkinDocumentCache::default();
     let context = |path: &Path| bmz_skin::SkinPathContext::new(path, roots.clone()).unwrap();
     let load_with_theme_fill = |relative: &str| {
         let path = skins.join(relative);
@@ -1329,7 +1356,7 @@ fn same_theme_lr2_skins_fill_continue_slots_left_by_other_scenes_when_available(
             let assets = crate::skin_loader::resolve_lr2_continue_assets_with_context(
                 &context(&provider),
                 &bmz_skin::LuaLoadRuntimeState::default(),
-                None,
+                Some(document_cache.clone()),
             )
             .unwrap_or_else(|error| panic!("{}: {error:#}", provider.display()));
             state.lr2_continue_assets =
@@ -1345,18 +1372,7 @@ fn same_theme_lr2_skins_fill_continue_slots_left_by_other_scenes_when_available(
         .document
     };
     // Image slots each skin draws from CONTINUE and the file LR2 would still hold there.
-    for (skin, slot, expected) in [
-        // W-MIX Course Result / Play shutters come from the W-MIX Result.
-        ("WMIX_HD/courseresult/courseresult.lr2skin", "28", "select/shutter"),
-        ("WMIX_HD/play/HDPLAY_W.lr2skin", "28", "select/shutter"),
-        // ECSE Play fades with the shutter its Result loads.
-        ("EndlessCirculation/Play/play_SESP.lr2skin", "27", "Shutter"),
-        // RED_BELT Result clear marks come from its Decide (Play in between).
-        ("RED_BELT/Result/result.lr2skin", "24", "RED_BELT"),
-        // ECSE / 3R Decide level numbers come from their Select.
-        ("EndlessCirculation/SE-Decide/decide.lr2skin", "0", "SE-Select"),
-        ("3R/Decide/decide_simple.lr2skin", "0", "Select"),
-    ] {
+    for &(skin, slot, expected) in cases {
         if !skins.join(skin).is_file() {
             eprintln!("SKIP missing {skin}");
             continue;

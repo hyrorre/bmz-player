@@ -153,7 +153,14 @@ fn ecfn_play7_judge_combo_x_matches_beatoraja_layout_when_available() {
     if !skin_path.is_file() {
         return;
     }
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Play).unwrap();
+    let decoded = load_skin_document_uncached(
+        &skin_path,
+        SkinKind::Play,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &LuaLoadRuntimeState::default(),
+    )
+    .unwrap();
     let mock_texture = SkinDocumentTexture {
         source_id: "mock".to_string(),
         texture: SkinTextureId(1),
@@ -299,9 +306,14 @@ fn ecfn_play14_judge1_combo_is_right_of_judge_with_score_graph_when_available() 
         return;
     }
     let options = BTreeMap::from([("スコアグラフ".to_string(), "On".to_string())]);
-    let decoded =
-        decode_beatoraja_skin_with_options(&skin_path, SkinKind::Play, &options, &BTreeMap::new())
-            .expect("ECFN play14 should decode when its score graph layout is enabled");
+    let decoded = load_skin_document_uncached(
+        &skin_path,
+        SkinKind::Play,
+        &options,
+        &BTreeMap::new(),
+        &LuaLoadRuntimeState::default(),
+    )
+    .expect("ECFN play14 should decode when its score graph layout is enabled");
     let judge0 = decoded.document.judge.iter().find(|judge| judge.id == "judge").expect("judge");
     let judge1 = decoded.document.judge.iter().find(|judge| judge.id == "judge1").expect("judge1");
     assert_eq!(judge0.index, 0);

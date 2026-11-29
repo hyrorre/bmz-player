@@ -554,13 +554,7 @@ fn m_select_lua_select_skin_renders_items_when_available() {
     if !skin_path.is_file() {
         return;
     }
-    let decoded = decode_beatoraja_skin_with_options(
-        &skin_path,
-        SkinKind::Select,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-    )
-    .unwrap();
+    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
     assert!(decoded.document.text.iter().any(|text| {
         text.id == "defaultNotesProcessingCounter_notes"
             || text.id == "defaultNotesProcessingCounter_stroke"
@@ -909,7 +903,7 @@ fn luxe_flat_lua_select_skin_keeps_operating_time_refs_when_available() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Select).unwrap();
+    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
     for (id, value_expr) in [
         ("default_playerdata_diff_count", "bmz:nearest_rank_diff_abs"),
         ("tn_count", SKIN_EXPR_SELECT_TOTAL_NOTES_RATIO_INTEGER),
@@ -1202,20 +1196,38 @@ fn rm_skin_play_lua_skins_can_be_decoded_when_available() {
 }
 
 #[test]
-fn ecfn_lua_skins_can_be_decoded_when_available() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins/ECFN");
-    let cases = [
-        (root.join("select/select.luaskin"), SkinKind::Select),
-        (root.join("play/play7.luaskin"), SkinKind::Play),
-        (root.join("RESULT/result.luaskin"), SkinKind::Result),
-    ];
-    for (skin_path, kind) in cases {
-        if !skin_path.is_file() {
-            continue;
-        }
-        let decoded = decode_beatoraja_skin(&skin_path, kind).unwrap();
+fn ecfn_lua_skins_can_be_decoded_select() {
+    assert_ecfn_decodes("select/select.luaskin", SkinKind::Select);
+}
+
+#[test]
+fn ecfn_lua_skins_can_be_decoded_play() {
+    assert_ecfn_decodes("play/play7.luaskin", SkinKind::Play);
+}
+
+#[test]
+fn ecfn_lua_skins_can_be_decoded_result() {
+    assert_ecfn_decodes("RESULT/result.luaskin", SkinKind::Result);
+}
+
+fn assert_ecfn_decodes(entry: &str, kind: SkinKind) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins/ECFN").join(entry);
+    if path.is_file() {
+        let decoded = decode_beatoraja_skin(&path, kind).unwrap();
         assert!(!decoded.document.destination.is_empty());
     }
+}
+
+fn load_select_document(path: &Path) -> LoadedSkinDocumentForDecode {
+    load_skin_document(
+        path,
+        SkinKind::Select,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &LuaLoadRuntimeState::default(),
+        None,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -1226,8 +1238,8 @@ fn luxe_flat_lua_select_skin_keeps_score_availability_guards_when_available() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Select).unwrap();
-    let clear_state = decoded
+    let loaded = load_select_document(&skin_path);
+    let clear_state = loaded
         .document
         .destination
         .iter()
@@ -1251,8 +1263,8 @@ fn mz_select_lua_select_skin_keeps_local_score_availability_guards() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Select).unwrap();
-    let guarded = decoded
+    let loaded = load_select_document(&skin_path);
+    let guarded = loaded
         .document
         .destination
         .iter()
@@ -1281,8 +1293,8 @@ fn mz_select_daily_results_read_bmz_daily_statistics() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Select).unwrap();
-    let document = &decoded.document;
+    let loaded = load_select_document(&skin_path);
+    let document = &loaded.document;
     let text = |id: &str| document.text.iter().find(|text| text.id == id).unwrap();
     // The skin's own files are neither the source nor written on BMZ.
     assert_eq!(text("defaultNotesProcessingCounter_rank").ref_id, 1943);
@@ -1310,7 +1322,7 @@ fn mz_select_daily_results_read_bmz_daily_statistics() {
         player_stats: bmz_render::scene::PlayerStatsSnapshot { daily, ..Default::default() },
         ..Default::default()
     };
-    let adapter = LuaSkinDrawRuntimeAdapter::new(decoded.lua_runtime.unwrap());
+    let adapter = LuaSkinDrawRuntimeAdapter::new(loaded.lua_runtime.unwrap());
     let texts = BTreeMap::new();
     // Callbacks that only return a ref are inferred as `numberRef`.
     let value = |id: &str| {

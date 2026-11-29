@@ -5,12 +5,22 @@ use crate::select_detail_options::{CATALOG, DetailContext};
 use bmz_render::scene::detail_options::{DetailOptionsSnapshot, detail_options_viewport};
 
 pub(super) fn decode_experimental(path: &Path, kind: SkinKind) -> anyhow::Result<DecodedSkin> {
-    decode_beatoraja_skin_with_options(
+    decode_with_shared_fonts(
         path,
         kind,
         &BTreeMap::from([("bmz_detail_options".into(), "1".into())]),
-        &BTreeMap::new(),
     )
+}
+
+pub(super) fn panel_event_test(
+    renderer: &Renderer,
+    snapshot: &SelectSnapshot,
+) -> impl Fn(f32, f32) -> Option<i32> {
+    let hit_at = renderer.prepare_select_skin_click_test(snapshot);
+    move |x, y| match hit_at(x / 1920.0, y / 1080.0)?.target {
+        bmz_render::skin::SkinClickTarget::Event { event_id, .. } => Some(event_id),
+        _ => None,
+    }
 }
 
 #[test]
@@ -20,7 +30,7 @@ fn detail_default_skin_preserves_song_info_when_closed() {
         let decoded = if experimental {
             decode_experimental(&path, SkinKind::Select)
         } else {
-            decode_beatoraja_skin(&path, SkinKind::Select)
+            decode_with_shared_fonts(&path, SkinKind::Select, &BTreeMap::new())
         }
         .unwrap();
         let mut ids = std::collections::HashSet::new();
@@ -54,53 +64,59 @@ fn detail_default_skin_preserves_song_info_when_closed() {
 }
 
 #[test]
-fn detail_experimental_off_keeps_legacy_and_on_shows_numbers_without_buttons() {
-    for name in
-        ["default/select.json", "mz-select/music_select.luaskin", "Luxez-Flat/music_select.luaskin"]
-    {
-        let path = test_app_paths().resource_dir.join("skins").join(name);
-        assert!(path.exists());
-        let old = decode_beatoraja_skin(&path, SkinKind::Select).unwrap();
-        assert!(!old.document.uses_detail_options(), "{name}: defaults off");
-        let mut renderer = Renderer::default();
-        install_decoded_skin(&mut renderer, old, bmz_render::skin::default_skin_manifest())
-            .unwrap();
-        let mut s = snapshot(AppLocale::En, cursor_of(304));
+fn detail_experimental_off_keeps_legacy_default() {
+    assert_detail_options_toggle("default/select.json");
+}
+
+#[test]
+fn detail_experimental_off_keeps_legacy_mz_select() {
+    assert_detail_options_toggle("mz-select/music_select.luaskin");
+}
+
+#[test]
+fn detail_experimental_off_keeps_legacy_luxez_flat() {
+    assert_detail_options_toggle("Luxez-Flat/music_select.luaskin");
+}
+
+fn assert_detail_options_toggle(name: &str) {
+    let path = test_app_paths().resource_dir.join("skins").join(name);
+    assert!(path.exists());
+    let old = decode_with_shared_fonts(&path, SkinKind::Select, &BTreeMap::new()).unwrap();
+    assert!(!old.document.uses_detail_options(), "{name}: defaults off");
+    let mut renderer = Renderer::default();
+    install_decoded_skin(&mut renderer, old, bmz_render::skin::default_skin_manifest()).unwrap();
+    let mut s = snapshot(AppLocale::En, cursor_of(304));
+    s.time = TimeUs(2_000_000);
+    renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+    assert!(!renderer.last_plan().unwrap().commands.iter().any(|command| matches!(command,
+            DrawCommand::Text { text, .. } if text == "GREEN NUMBER")));
+    let new = decode_experimental(&path, SkinKind::Select).unwrap();
+    assert!(new.document.bmz_detail_options_numbers);
+    install_decoded_skin(&mut renderer, new, bmz_render::skin::default_skin_manifest()).unwrap();
+    for cursor in [cursor_of(304), cursor_of(702)] {
+        s = snapshot(AppLocale::En, cursor);
         s.time = TimeUs(2_000_000);
         renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
-        assert!(!renderer.last_plan().unwrap().commands.iter().any(|command| matches!(command,
-            DrawCommand::Text { text, .. } if text == "GREEN NUMBER")));
-        let new = decode_experimental(&path, SkinKind::Select).unwrap();
-        assert!(new.document.bmz_detail_options_numbers);
-        install_decoded_skin(&mut renderer, new, bmz_render::skin::default_skin_manifest())
-            .unwrap();
-        for cursor in [cursor_of(304), cursor_of(702)] {
-            s = snapshot(AppLocale::En, cursor);
-            s.time = TimeUs(2_000_000);
-            renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
-            let row = s.detail_options.as_ref().unwrap().selected().unwrap();
-            assert!(renderer.last_plan().unwrap().commands.iter().any(|command| matches!(command,
+        let row = s.detail_options.as_ref().unwrap().selected().unwrap();
+        assert!(renderer.last_plan().unwrap().commands.iter().any(|command| matches!(command,
                 DrawCommand::Text { text, .. } if text == &row.value_label)));
+        assert!(!renderer.last_plan().unwrap().commands.iter().any(|command| matches!(command,
+                DrawCommand::Text { text, .. } if text == "+" || text == "−")));
+        for direction in 0..2 {
+            let (x, y) = if name.starts_with("default") {
+                ((64.0 + 165.0 * 3.0 + 42.0 + direction as f32 * 75.0) / 1280.0, 225.0 / 720.0)
+            } else {
+                ((9.0 + 274.0 * 3.0 + 68.0 + direction as f32 * 122.0) / 1920.0, 355.0 / 1080.0)
+            };
+            // Removing the buttons must also remove their invisible edit targets.
+            let hit = renderer.select_skin_click_hit(&s, x, y);
             assert!(
-                !renderer.last_plan().unwrap().commands.iter().any(|command| matches!(command,
-                DrawCommand::Text { text, .. } if text == "+" || text == "−"))
+                hit.as_ref().is_none_or(|hit| matches!(
+                    hit.target,
+                    bmz_render::skin::SkinClickTarget::Event { event_id: 19313, .. }
+                )),
+                "{name}: {hit:?}"
             );
-            for direction in 0..2 {
-                let (x, y) = if name.starts_with("default") {
-                    ((64.0 + 165.0 * 3.0 + 42.0 + direction as f32 * 75.0) / 1280.0, 225.0 / 720.0)
-                } else {
-                    ((9.0 + 274.0 * 3.0 + 68.0 + direction as f32 * 122.0) / 1920.0, 355.0 / 1080.0)
-                };
-                // Removing the buttons must also remove their invisible edit targets.
-                let hit = renderer.select_skin_click_hit(&s, x, y);
-                assert!(
-                    hit.as_ref().is_none_or(|hit| matches!(
-                        hit.target,
-                        bmz_render::skin::SkinClickTarget::Event { event_id: 19313, .. }
-                    )),
-                    "{name}: {hit:?}"
-                );
-            }
         }
     }
 }
@@ -279,6 +295,7 @@ fn detail_default_skin_decodes_all_rows_and_routes_only_panel_clicks() {
         for cursor in 0..CATALOG.len() {
             let s = snapshot(locale, cursor);
             renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+            let hit_at = renderer.prepare_select_skin_click_test(&s);
             let plan = renderer.last_plan().unwrap();
             let panel = s.detail_options.as_ref().unwrap();
             for slot in 0..7 {
@@ -292,13 +309,8 @@ fn detail_default_skin_decodes_all_rows_and_routes_only_panel_clicks() {
                 );
                 for (choice, value) in row.choices.iter().enumerate() {
                     assert!(plan.commands.iter().any(|cmd| matches!(cmd, DrawCommand::Text { text, .. } if text == &value.label)), "missing choice {} for {}", choice, row.item_id);
-                    let hit = renderer
-                        .select_skin_click_hit(
-                            &s,
-                            0.10 + slot as f32 * 0.129,
-                            0.29 + choice as f32 * 0.041,
-                        )
-                        .unwrap();
+                    let hit =
+                        hit_at(0.10 + slot as f32 * 0.129, 0.29 + choice as f32 * 0.041).unwrap();
                     assert!(
                         matches!(hit.target, bmz_render::skin::SkinClickTarget::Event { event_id, .. } if event_id == 19500 + slot as i32 * 64 + choice as i32 * 4)
                     );

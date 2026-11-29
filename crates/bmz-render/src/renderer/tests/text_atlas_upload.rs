@@ -54,8 +54,10 @@ impl SimulatedTexture {
     fn stain_unused(&mut self, atlas: &TextAtlasCache) {
         let mut used = vec![false; (self.size.width * self.size.height) as usize];
         for glyph in atlas.glyphs.values() {
-            for (x, y) in padded_pixels(glyph) {
-                used[(y * self.size.width + x) as usize] = true;
+            let (xs, ys) = padded_bounds(glyph);
+            for y in ys {
+                let row = y * self.size.width;
+                used[(row + xs.start) as usize..(row + xs.end) as usize].fill(true);
             }
         }
         for (index, used) in used.iter().enumerate() {
@@ -67,12 +69,12 @@ impl SimulatedTexture {
 }
 
 /// グリフの領域と、線形補間で読む周囲1pxのパディング。
-fn padded_pixels(glyph: &CachedGlyph) -> impl Iterator<Item = (u32, u32)> {
-    let (x0, y0) =
-        (glyph.atlas_origin.0 - TEXT_ATLAS_PADDING, glyph.atlas_origin.1 - TEXT_ATLAS_PADDING);
-    let (width, height) =
-        (glyph.width + TEXT_ATLAS_PADDING * 2, glyph.height + TEXT_ATLAS_PADDING * 2);
-    (y0..y0 + height).flat_map(move |y| (x0..x0 + width).map(move |x| (x, y)))
+fn padded_bounds(glyph: &CachedGlyph) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+    let (x, y) = glyph.atlas_origin;
+    (
+        x - TEXT_ATLAS_PADDING..x + glyph.width + TEXT_ATLAS_PADDING,
+        y - TEXT_ATLAS_PADDING..y + glyph.height + TEXT_ATLAS_PADDING,
+    )
 }
 
 /// 1フレームぶんの転送内容（`CachedTextFrameBuilder::finish` と同じ取り出し方）。
@@ -93,24 +95,22 @@ fn assert_texture_matches(texture: &SimulatedTexture, atlas: &TextAtlasCache, st
     for glyph in atlas.glyphs.values() {
         assert!(glyph.atlas_origin.0 + glyph.width + TEXT_ATLAS_PADDING <= size.width, "{stage}");
         assert!(glyph.atlas_origin.1 + glyph.height + TEXT_ATLAS_PADDING <= size.height, "{stage}");
-        for (x, y) in padded_pixels(glyph) {
-            let index = ((y * size.width + x) * 4) as usize;
-            assert_eq!(
-                texture.pixels[index..index + 4],
-                cpu[index..index + 4],
-                "{stage}: pixel ({x}, {y}) of {glyph:?}"
-            );
-            let inside = x >= glyph.atlas_origin.0
-                && y >= glyph.atlas_origin.1
-                && x < glyph.atlas_origin.0 + glyph.width
-                && y < glyph.atlas_origin.1 + glyph.height;
-            if !inside {
-                assert_eq!(
-                    texture.pixels[index + 3],
-                    0,
-                    "{stage}: padding ({x}, {y}) of {glyph:?}"
-                );
-            }
+        let (xs, ys) = padded_bounds(glyph);
+        let border = TEXT_ATLAS_PADDING as usize * 4;
+        for y in ys {
+            let row = y * size.width;
+            let bytes = ((row + xs.start) * 4) as usize..((row + xs.end) * 4) as usize;
+            let pixels = &texture.pixels[bytes.clone()];
+            assert!(pixels == &cpu[bytes], "{stage}: row {y} of {glyph:?}");
+            let transparent =
+                |slice: &[u8]| slice.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0);
+            let padding_ok =
+                if (glyph.atlas_origin.1..glyph.atlas_origin.1 + glyph.height).contains(&y) {
+                    transparent(&pixels[..border]) && transparent(&pixels[pixels.len() - border..])
+                } else {
+                    transparent(pixels)
+                };
+            assert!(padding_ok, "{stage}: padding in row {y} of {glyph:?}");
         }
     }
 }
