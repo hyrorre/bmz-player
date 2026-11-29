@@ -362,8 +362,6 @@ fn video_export_graphs_follow_the_selected_branch() {
 
 #[test]
 fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
-    use rayon::prelude::*;
-
     let simulate = |fps: u64| {
         let fixture = Fixture::new();
         let profile_path = fixture.root.join("profiles/default/profile.toml");
@@ -394,7 +392,10 @@ fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
         (pcm, format!("{:?}", simulation.prepared.play.session.score), simulation.exit_us)
     };
     let rates = [30, 60, 120];
-    let results: Vec<_> = rates.into_par_iter().map(simulate).collect();
+    let results = std::thread::scope(|scope| {
+        let workers = rates.map(|fps| scope.spawn(move || simulate(fps)));
+        workers.map(|worker| worker.join().unwrap())
+    });
     let (reference_pcm, reference_score, reference_exit) = &results[0];
     for (&fps, (pcm, score, exit)) in rates[1..].iter().zip(&results[1..]) {
         assert!(pcm == reference_pcm, "{fps} FPS changed the exported PCM");
