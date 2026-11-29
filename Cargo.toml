@@ -100,3 +100,10 @@ libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "tga", "webp"] }
 gif = "0.14.2"
 everything-ipc = "0.1.4"
+
+# Dependencies (image/font decoders, Lua, SQLite and others) dominate the time of
+# skin and database tests. Debug builds of the app use the same optimized
+# dependencies. Workspace crates stay unoptimized for debugging and fast
+# incremental builds. `cargo test` shares these artifacts.
+[profile.dev.package."*"]
+opt-level = 1
