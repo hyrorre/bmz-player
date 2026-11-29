@@ -4,7 +4,7 @@ use crate::screens::play_snapshot::{
 };
 use bmz_chart::model::{BgaAssetId, BgaAssetKind, BgaEventKind, PlayableChart};
 use bmz_render::{plan::TextureId, snapshot::RenderSnapshot};
-use bmz_video::VideoBgaDecoder;
+use bmz_video::{DecodedFrame, DecodedPixelFormat, VideoBgaDecoder};
 use std::collections::HashMap;
 
 pub struct Media {
@@ -216,12 +216,7 @@ impl Media {
                 .expect("opened")
                 .frame_at_blocking_with_change(elapsed % source.period)?;
             if let (Some(frame), true) = (frame, changed) {
-                renderer.upsert_rgba_texture_ref(
-                    source.texture,
-                    frame.width,
-                    frame.height,
-                    &frame.pixels,
-                )?;
+                upload_video(renderer, source.texture, frame)?;
             }
         }
         snapshot.stagefile_override =
@@ -302,12 +297,7 @@ impl Media {
             let (frame, changed) = decoder.frame_at_blocking_with_change(chart_us - start)?;
             if let Some(frame) = frame {
                 if changed {
-                    renderer.upsert_rgba_texture_ref(
-                        TextureId(display.texture_id),
-                        frame.width,
-                        frame.height,
-                        &frame.pixels,
-                    )?;
+                    upload_video(renderer, TextureId(display.texture_id), frame)?;
                 }
                 display.width = frame.width as f32;
                 display.height = frame.height as f32;
@@ -355,6 +345,17 @@ impl Media {
             self.idle_bga.remove(0);
         }
         self.idle_bga.push((id, decoder));
+    }
+}
+
+fn upload_video(renderer: &mut Renderer, texture: TextureId, frame: &DecodedFrame) -> Result<()> {
+    match frame.format {
+        DecodedPixelFormat::Rgba => {
+            renderer.upsert_rgba_texture_ref(texture, frame.width, frame.height, &frame.pixels)
+        }
+        DecodedPixelFormat::Yuv420 => {
+            renderer.upsert_yuv420_texture(texture, frame.width, frame.height, &frame.pixels)
+        }
     }
 }
 

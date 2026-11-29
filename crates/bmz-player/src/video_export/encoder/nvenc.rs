@@ -24,14 +24,17 @@ unsafe extern "C" {
         error: *mut c_char,
         capacity: usize,
     ) -> *mut c_void;
+    fn bmz_nvenc_slots() -> usize;
     fn bmz_nvenc_submit(
         session: *mut c_void,
+        index: usize,
         texture: *mut c_void,
         error: *mut c_char,
         capacity: usize,
     ) -> i32;
     fn bmz_nvenc_read(
         session: *mut c_void,
+        index: usize,
         write: unsafe extern "C" fn(*mut c_void, *const u8, u32),
         context: *mut c_void,
         error: *mut c_char,
@@ -44,7 +47,9 @@ pub(super) struct Dx12Nvenc {
     session: Option<(NonNull<c_void>, Dx12Offscreen)>,
     output: BufWriter<File>,
     packet: Vec<u8>,
-    pending: bool,
+    slots: usize,
+    next: usize,
+    pending: usize,
 }
 
 impl Dx12Nvenc {
@@ -73,11 +78,20 @@ impl Dx12Nvenc {
             )
         };
         let session = NonNull::new(session).ok_or_else(|| anyhow!(error_text(&error)))?;
-        Ok(Self { session: Some((session, frame)), output, packet: Vec::new(), pending: false })
+        Ok(Self {
+            session: Some((session, frame)),
+            output,
+            packet: Vec::new(),
+            slots: unsafe { bmz_nvenc_slots() },
+            next: 0,
+            pending: 0,
+        })
     }
 
     pub fn capture(&mut self) -> Result<()> {
-        self.drain()?;
+        if self.pending == self.slots {
+            self.drain()?;
+        }
         let (session, frame) = self.session.as_ref().expect("encoder is open");
         frame.transition_to_copy_source();
         let mut error = [0; 512];
@@ -85,6 +99,7 @@ impl Dx12Nvenc {
         if unsafe {
             bmz_nvenc_submit(
                 session.as_ptr(),
+                self.next,
                 frame.texture.as_raw(),
                 error.as_mut_ptr(),
                 error.len(),
@@ -93,14 +108,13 @@ impl Dx12Nvenc {
         {
             return Err(DirectFailure(error_text(&error)).into());
         }
-        self.pending = true;
+        self.next = (self.next + 1) % self.slots;
+        self.pending += 1;
         Ok(())
     }
 
     fn drain(&mut self) -> Result<()> {
-        if !self.pending {
-            return Ok(());
-        }
+        let oldest = (self.next + self.slots - self.pending) % self.slots;
         let mut error = [0; 512];
         self.packet.clear();
         let (session, _) = self.session.as_ref().expect("encoder is open");
@@ -108,16 +122,17 @@ impl Dx12Nvenc {
         let result = unsafe {
             bmz_nvenc_read(
                 session.as_ptr(),
+                oldest,
                 copy_packet,
                 (&mut self.packet as *mut Vec<u8>).cast(),
                 error.as_mut_ptr(),
                 error.len(),
             )
         };
-        self.pending = false;
         if result == 0 {
             return Err(DirectFailure(error_text(&error)).into());
         }
+        self.pending -= 1;
         if self.packet.is_empty() {
             return Err(DirectFailure("NVENC produced an empty frame".into()).into());
         }
@@ -126,7 +141,9 @@ impl Dx12Nvenc {
     }
 
     pub fn finish(&mut self) -> Result<()> {
-        self.drain()?;
+        while self.pending != 0 {
+            self.drain()?;
+        }
         self.close()?;
         self.output.flush()?;
         Ok(())

@@ -35,7 +35,7 @@ impl Default for ChannelDecodeState {
 
 impl ChannelDecodeState {
     pub(crate) fn for_export() -> Self {
-        Self { reopen_on_restart: true, ..Self::default() }
+        Self { reopen_on_restart: true, allow_yuv: true, ..Self::default() }
     }
 
     pub(crate) fn for_playback(canvas_size: [u32; 2], allow_yuv: bool) -> Self {

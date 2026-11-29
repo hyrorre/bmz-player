@@ -1139,7 +1139,7 @@ mod tests {
             let trace = fs::read_to_string(trace).unwrap();
             assert!(trace.contains(expected_trace), "{fault}: {trace}");
             if fault != "device" && stop.is_none() {
-                let expected_locks = if fault == "lock" || require_nvenc { 2 } else { 1 };
+                let expected_locks = if fault == "lock" { 2 } else { 0 };
                 assert_eq!(trace.matches("lock rejected").count(), expected_locks);
             }
             assert!(!trace.contains("unmap after failed lock"), "{fault}: {trace}");

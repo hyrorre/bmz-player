@@ -385,6 +385,40 @@ fn export_restart_preserves_elementary_video_frames_and_timestamps() {
 }
 
 #[test]
+fn export_yuv420_uses_the_same_frame_times_after_restart() {
+    let path = std::env::temp_dir().join(format!("bmz-export-planes-{}.y4m", std::process::id()));
+    let mut bytes = b"YUV4MPEG2 W2048 H1088 F25:1 Ip A1:1 C420jpeg\n".to_vec();
+    for level in [32, 112, 220] {
+        bytes.extend_from_slice(b"FRAME\n");
+        bytes.resize(bytes.len() + 2048 * 1088, level);
+        bytes.resize(bytes.len() + 2048 * 1088 / 2, 128);
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let mut export = VideoBgaDecoder::open_for_export(&path).unwrap();
+    let mut rgba = VideoBgaDecoder::open(&path).unwrap();
+    let frames = |decoder: &mut VideoBgaDecoder, format| {
+        [0, 20_000, 40_000, 79_999, 120_000].map(|time| {
+            let frame = decoder.frame_at_blocking(time).unwrap().unwrap();
+            assert_eq!(frame.format, format);
+            assert_eq!(frame.source_size, [2048, 1088]);
+            frame.pts_us
+        })
+    };
+    let reference = frames(&mut rgba, DecodedPixelFormat::Rgba);
+    assert_eq!(frames(&mut export, DecodedPixelFormat::Yuv420), reference);
+    export.restart();
+    assert_eq!(frames(&mut export, DecodedPixelFormat::Yuv420), reference);
+    drop((export, rgba));
+    for _ in 0..100 {
+        if std::fs::remove_file(&path).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("could not remove the retired video fixture");
+}
+
+#[test]
 fn channel_catch_up_preserves_latest_skipped_frame_for_eof() {
     let mut catch_up = ChannelFrameCatchUp::default();
 

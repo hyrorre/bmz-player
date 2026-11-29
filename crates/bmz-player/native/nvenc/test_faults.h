@@ -9,6 +9,10 @@ static ID3D12Device *render_device = nullptr;
 static NV_ENCODE_API_FUNCTION_LIST driver;
 static unsigned frames = 0;
 static bool faulted = false;
+static bool lock_rejected = false;
+static NV_ENC_OUTPUT_PTR fault_output = nullptr;
+static NV_ENC_INPUT_PTR fault_mapped_input = nullptr;
+static NV_ENC_OUTPUT_PTR fault_mapped_output = nullptr;
 
 static void trace(const char *message) {
     wchar_t path[MAX_PATH];
@@ -35,6 +39,9 @@ static NVENCSTATUS NVENCAPI encode(void *encoder, NV_ENC_PIC_PARAMS *picture) {
     }
     if (++frames == 2) {
         faulted = true;
+        fault_output = picture->outputBitstream;
+        fault_mapped_input = static_cast<NV_ENC_INPUT_RESOURCE_D3D12 *>(picture->inputBuffer)->pInputBuffer;
+        fault_mapped_output = static_cast<NV_ENC_OUTPUT_RESOURCE_D3D12 *>(picture->outputBitstream)->pOutputBuffer;
         wchar_t resume[MAX_PATH];
         const auto length = GetEnvironmentVariableW(L"BMZ_TEST_NVENC_RESUME", resume, MAX_PATH);
         if (length > 0 && length < MAX_PATH) {
@@ -62,7 +69,8 @@ static NVENCSTATUS NVENCAPI encode(void *encoder, NV_ENC_PIC_PARAMS *picture) {
 }
 
 static NVENCSTATUS NVENCAPI lock(void *encoder, NV_ENC_LOCK_BITSTREAM *packet) {
-    if (faulted) {
+    if (faulted && packet->outputBitstream == fault_output) {
+        lock_rejected = true;
         trace("lock rejected");
         return NV_ENC_ERR_GENERIC;
     }
@@ -70,7 +78,7 @@ static NVENCSTATUS NVENCAPI lock(void *encoder, NV_ENC_LOCK_BITSTREAM *packet) {
 }
 
 static NVENCSTATUS NVENCAPI unmap(void *encoder, NV_ENC_INPUT_PTR resource) {
-    if (faulted) {
+    if (lock_rejected && (resource == fault_mapped_input || resource == fault_mapped_output)) {
         trace("unmap after failed lock");
     }
     return driver.nvEncUnmapInputResource(encoder, resource);
