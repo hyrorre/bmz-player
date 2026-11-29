@@ -741,14 +741,26 @@ fn run_export(
     let staged = workspace.as_ref().expect("export staging folder").path().join(STAGED_OUTPUT);
     ensure_output_available(options)?;
     if options.metadata {
-        publish(
-            &staged.with_extension("export.json"),
-            &output_path.with_extension("export.json"),
-            options.overwrite,
-        )?;
+        let staged_metadata = staged.with_extension("export.json");
+        record_published_output(&staged_metadata, output_path)?;
+        publish(&staged_metadata, &output_path.with_extension("export.json"), options.overwrite)?;
     }
     publish(&staged, output_path, options.overwrite)?;
     Ok(ExportStatus::Exported(output_path.display().to_string()))
+}
+
+/// The export process records its staging file. Record the file this owner publishes instead.
+fn record_published_output(metadata: &Path, output: &Path) -> Result<()> {
+    let mut value: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(metadata).context("could not read staged export metadata")?,
+    )?;
+    let recorded = value
+        .pointer_mut("/options/output")
+        .context("staged export metadata has no output path")?;
+    *recorded = serde_json::to_value(output)?;
+    std::fs::write(metadata, serde_json::to_vec_pretty(&value)?)
+        .context("could not update staged export metadata")?;
+    Ok(())
 }
 
 fn export_progress(line: &str) -> Option<(&str, u8)> {
@@ -1061,6 +1073,7 @@ mod tests {
                 );
                 assert_eq!(metadata["play_settings"]["gauge"], "Hard");
                 assert_eq!(metadata["lane_settings"]["classic_hispeed"], 2.5);
+                assert_eq!(metadata["options"]["output"], output.to_str().unwrap(), "{fault}");
                 if require_nvenc {
                     assert_eq!(metadata["video_encoder"], "h264_nvenc", "{fault}");
                 }
@@ -1080,6 +1093,35 @@ mod tests {
             assert!(!trace.contains("unmap after failed lock"), "{fault}: {trace}");
             eprintln!("{fault} injection trace:\n{trace}");
         }
+    }
+
+    #[test]
+    fn published_metadata_records_the_destination_instead_of_the_staging_file() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join(".bmz-export-test");
+        std::fs::create_dir(&workspace).unwrap();
+        let staged = workspace.join(STAGED_OUTPUT);
+        let staged_metadata = staged.with_extension("export.json");
+        let output = root.path().join("videos").join("sl1 Title [ANOTHER].mp4");
+        let original = serde_json::json!({
+            "format_version": 1,
+            "options": { "chart": "chart.bms", "output": staged, "overwrite": false },
+            "frames": 79,
+        });
+        std::fs::write(&staged_metadata, serde_json::to_vec_pretty(&original).unwrap()).unwrap();
+
+        record_published_output(&staged_metadata, &output).unwrap();
+
+        let recorded: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&staged_metadata).unwrap()).unwrap();
+        let mut expected = original;
+        expected["options"]["output"] = output.to_str().unwrap().into();
+        assert_eq!(recorded, expected);
+        let keys: Vec<_> = recorded.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["format_version", "options", "frames"]);
+
+        std::fs::write(&staged_metadata, br#"{"options":{}}"#).unwrap();
+        assert!(record_published_output(&staged_metadata, &output).is_err());
     }
 
     #[test]
