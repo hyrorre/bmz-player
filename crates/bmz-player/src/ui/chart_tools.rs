@@ -52,6 +52,11 @@ const EXPORT_FIELDS: &[Field] = &[
     ("--replay-slot", "chart-tools-replay", &["1", "2", "3", "4"]),
     ("--ffmpeg", "chart-tools-ffmpeg", &[]),
 ];
+const FFMPEG_FIELDS: &[Field] = &[
+    ("--ffmpeg-video-args", "chart-tools-ffmpeg-video-args", &[]),
+    ("--ffmpeg-audio-args", "chart-tools-ffmpeg-audio-args", &[]),
+    ("--ffmpeg-mux-args", "chart-tools-ffmpeg-mux-args", &[]),
+];
 const PLAY_FIELDS: &[Field] = &[
     ("--arrange", "chart-tools-arrange", ARRANGE),
     ("--arrange-2p", "chart-tools-arrange-2p", ARRANGE),
@@ -430,6 +435,11 @@ impl VideoExportPanel {
         for field in EXPORT_FIELDS {
             self.show_field(ui, *field, text);
         }
+        ui.collapsing(tr!(text, "chart-tools-ffmpeg-options"), |ui| {
+            for field in FFMPEG_FIELDS {
+                self.show_field(ui, *field, text);
+            }
+        });
         ui.collapsing(tr!(text, "chart-tools-play-options"), |ui| {
             for field in PLAY_FIELDS {
                 self.show_field(ui, *field, text);
@@ -445,9 +455,14 @@ impl VideoExportPanel {
     ) {
         let value = self.values.entry(flag).or_default();
         ui.horizontal_wrapped(|ui| {
-            ui.label(flag);
+            let ffmpeg_options = cli::ffmpeg_option_names(flag);
+            let label = ui.label(flag);
+            if let Some(options) = ffmpeg_options {
+                label.on_hover_text(options.join(" "));
+            }
             if choices.is_empty() {
-                ui.add(egui::TextEdit::singleline(value).id_salt(flag).desired_width(180.0));
+                let width = if ffmpeg_options.is_some() { 360.0 } else { 180.0 };
+                ui.add(egui::TextEdit::singleline(value).id_salt(flag).desired_width(width));
             } else {
                 let default = if flag == "--encoder" {
                     "auto".to_owned()
@@ -470,7 +485,7 @@ impl VideoExportPanel {
     fn args(&self, profile_id: &str, output: &Path, inspect: bool) -> Vec<String> {
         let mut args = vec!["export".into(), "video".into()];
         args.push(format!("--profile={}", self.profile.as_deref().unwrap_or(profile_id)));
-        for &(flag, _, _) in EXPORT_FIELDS.iter().chain(PLAY_FIELDS) {
+        for &(flag, _, _) in EXPORT_FIELDS.iter().chain(FFMPEG_FIELDS).chain(PLAY_FIELDS) {
             if let Some(value) = self.values.get(flag).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 args.push(format!("{flag}={value}"));
             }
@@ -499,6 +514,11 @@ impl VideoExportPanel {
         inspect: bool,
     ) -> Result<()> {
         let chart = row.chart.as_ref().context("select a chart to export")?;
+        for &(flag, _, _) in FFMPEG_FIELDS {
+            if let Some(value) = self.values.get(flag) {
+                cli::parse_ffmpeg_args(flag, value)?;
+            }
+        }
         let output = output_path(paths, &self.output);
         let args = self.args(&profile.id, &output, inspect);
         let profile_toml = self.profile_toml(paths, profile)?;
@@ -841,6 +861,7 @@ mod tests {
         };
         form.values.insert("--fps", "60000/1001".into());
         form.values.insert("--replay-slot", "4".into());
+        form.values.insert("--ffmpeg-mux-args", r#"-metadata title="queued take""#.into());
         let parse = |form: &VideoExportPanel| {
             let mut args = form.args("current", Path::new("out file.mp4"), false);
             args.push("sample chart.bms".into());
@@ -853,6 +874,7 @@ mod tests {
         assert_eq!(options.replay_slot, Some(4));
         assert_eq!(options.fps, cli::FrameRate { numerator: 60_000, denominator: 1_001 });
         assert_eq!(options.encoder, cli::VideoEncoder::Auto);
+        assert_eq!(options.ffmpeg_mux_args, ["-metadata", "title=queued take"]);
         assert!(options.metadata);
         assert!(!options.overwrite);
         form.values.insert("--seed", "42".into());
@@ -869,6 +891,7 @@ mod tests {
         let text = Localizer::new(crate::i18n::AppLocale::En);
         for (index, profile, output) in [(2, "second", "two.mp4"), (3, "third", "three.mp4")] {
             let output = PathBuf::from(output);
+            form.values.insert("--ffmpeg-mux-args", format!(r#"-metadata title="{profile} take""#));
             form.enqueue(ExportRequest {
                 chart: ActiveExport { sha256: [index; 32], title: profile.into(), inspect: false },
                 paths: data.paths.clone(),
@@ -886,11 +909,13 @@ mod tests {
         assert!(form.poll(text).is_none());
         assert_eq!(form.pending.len(), 2);
         assert!(rx.try_recv().is_err());
+        let third_args = form.args("third", Path::new("three.mp4"), false);
+        form.values.insert("--ffmpeg-mux-args", "-metadata title=edited".into());
 
         *form.status.lock().unwrap() = ExportStatus::Exported("one.mp4".into());
         assert!(form.poll(text).unwrap().contains("one.mp4"));
         assert_eq!(form.active.as_ref().unwrap().sha256, [2; 32]);
-        assert_eq!(form.pending[0].args, form.args("third", Path::new("three.mp4"), false));
+        assert_eq!(form.pending[0].args, third_args);
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(form.poll(text).unwrap().contains("second"));
         assert_eq!(form.active.as_ref().unwrap().sha256, [3; 32]);
@@ -970,11 +995,69 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn run_nvenc_queue_faults(
-        cases: &[(&'static str, &str)],
-        require_nvenc: bool,
-        stop: Option<QueueStop>,
-    ) {
+    #[test]
+    #[ignore = "requires a GPU, external FFmpeg with libx264 and BMZ_TEST_NVENC_WORKER"]
+    fn ffmpeg_option_failure_preserves_previous_output_and_advances_queue() {
+        use std::fs;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (paths, profile, sha256) = export_queue_fixture(temp.path());
+        let executable = PathBuf::from(std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap());
+        let ffmpeg = std::env::var("BMZ_TEST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut panel = VideoExportPanel::new(move || tx.send(()).unwrap());
+        panel.test_worker = Some(Arc::new(move || Process::new(&executable)));
+        panel.overwrite = true;
+        panel.metadata = true;
+        panel.values.extend([
+            ("--resolution", "320x180".into()),
+            ("--fps", "12".into()),
+            ("--encoder", "software".into()),
+            ("--ffmpeg", ffmpeg),
+        ]);
+        let first = temp.path().join("existing.mp4");
+        let sidecar = first.with_extension("export.json");
+        let second = temp.path().join("next.mp4");
+        fs::write(&first, "before").unwrap();
+        fs::write(&sidecar, "before JSON").unwrap();
+        for (title, output, video_args) in
+            [("bad", &first, "-preset bmz-invalid-preset"), ("good", &second, "-preset ultrafast")]
+        {
+            panel.values.insert("--ffmpeg-video-args", video_args.into());
+            panel.values.insert("--ffmpeg-mux-args", format!("-metadata title={title}"));
+            panel.enqueue(ExportRequest {
+                chart: ActiveExport { sha256, title: title.into(), inspect: false },
+                paths: paths.clone(),
+                table: String::new(),
+                output: output.clone(),
+                use_default_directory: false,
+                args: panel.args("default", output, false),
+                profile_toml: panel.profile_toml(&paths, &profile).unwrap(),
+            });
+        }
+        assert_eq!(panel.pending.len(), 1);
+        panel.values.insert("--ffmpeg-mux-args", "-metadata title=edited".into());
+        let text = Localizer::new(crate::i18n::AppLocale::En);
+        rx.recv_timeout(Duration::from_secs(35)).unwrap();
+        let error = panel.poll(text).unwrap();
+        assert!(error.contains("bmz-invalid-preset"), "{error}");
+        assert_eq!(fs::read_to_string(first).unwrap(), "before");
+        assert_eq!(fs::read_to_string(sidecar).unwrap(), "before JSON");
+        rx.recv_timeout(Duration::from_secs(35)).unwrap();
+        let message = panel.poll(text).unwrap();
+        assert!(second.is_file(), "{message}");
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(second.with_extension("export.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            metadata["options"]["ffmpeg_mux_args"],
+            serde_json::json!(["-metadata", "title=good"])
+        );
+        assert!(!panel.is_running());
+    }
+
+    #[cfg(windows)]
+    fn export_queue_fixture(root: &Path) -> (AppPaths, ProfileConfig, [u8; 32]) {
         use crate::{
             config::{profile_config::ProfileConfig, save::save_profile_config},
             storage::{
@@ -984,10 +1067,6 @@ mod tests {
         };
         use std::fs;
 
-        let executable = PathBuf::from(std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap());
-        let ffmpeg = std::env::var("BMZ_TEST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
         let resources =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data").canonicalize().unwrap();
         let paths = AppPaths::from_dirs(
@@ -998,7 +1077,7 @@ mod tests {
         );
         let profile_path = paths.data_dir.join("profiles/default/profile.toml");
         fs::create_dir_all(profile_path.parent().unwrap()).unwrap();
-        let mut profile = ProfileConfig::new_default("default", "NVENC fault test", 0);
+        let mut profile = ProfileConfig::new_default("default", "Export queue test", 0);
         profile.skin = Default::default();
         save_profile_config(&profile_path, &profile).unwrap();
         let chart = root.join("chart.bms");
@@ -1006,9 +1085,24 @@ mod tests {
         let mut db = LibraryDatabase::open(&paths.library_db).unwrap();
         run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
         let imported = import_chart_file(&mut db, &chart, None, Some(42), 0).unwrap();
-        let sha256 = imported.chart.identity.file_sha256;
-        drop(db);
+        (paths, profile, imported.chart.identity.file_sha256)
+    }
 
+    #[cfg(windows)]
+    fn run_nvenc_queue_faults(
+        cases: &[(&'static str, &str)],
+        require_nvenc: bool,
+        stop: Option<QueueStop>,
+    ) {
+        use crate::config::save::save_profile_config;
+        use std::fs;
+
+        let executable = PathBuf::from(std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap());
+        let ffmpeg = std::env::var("BMZ_TEST_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let (paths, profile, sha256) = export_queue_fixture(root);
+        let profile_path = paths.data_dir.join("profiles/default/profile.toml");
         for &(fault, expected_trace) in cases {
             let trace = root.join(format!("{fault}.log"));
             let (tx, rx) = std::sync::mpsc::channel();

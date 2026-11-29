@@ -222,6 +222,10 @@ chart-tools-resolution = 视频宽x高。每边须为 2–8192 的偶数。默�
 chart-tools-fps = 视频帧率为 1–240 fps，支持 60000/1001 等分数。默认 60。
 chart-tools-replay = 已保存的回放槽位。未指定时自动演奏。回放使用记录时的配置和血槽。
 chart-tools-ffmpeg = FFmpeg 可执行文件路径。未指定时使用 PATH 中的 ffmpeg。
+chart-tools-ffmpeg-options = FFmpeg 高级设置
+chart-tools-ffmpeg-video-args = 视频编码的附加参数。软件 H.264 示例：-preset slow -crf 16。填写后会从 GPU 读回画面。
+chart-tools-ffmpeg-audio-args = AAC 编码的附加参数。示例：-b:a 192k。
+chart-tools-ffmpeg-mux-args = MP4 封装的附加参数。示例：-metadata title="My Replay"。
 chart-tools-arrange = 1P 轨道配置。
 chart-tools-arrange-2p = 2P 轨道配置。
 chart-tools-double = 指定 DP 左右交换、对战或对战自动搓盘。

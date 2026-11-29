@@ -66,6 +66,7 @@ fn run_with_snapshot(
     let output = staged_output.unwrap_or(&options.output);
     #[cfg(windows)]
     if options.codec != VideoCodec::Av1
+        && options.ffmpeg_video_args.is_empty()
         && matches!(options.encoder, VideoEncoder::Auto | VideoEncoder::Nvenc)
         && std::env::var_os("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC").as_deref()
             != Some(std::ffi::OsStr::new("1"))

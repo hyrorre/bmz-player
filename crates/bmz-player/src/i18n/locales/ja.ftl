@@ -222,6 +222,10 @@ chart-tools-resolution = 動画の幅x高さ。各辺2〜8192の偶数。既定�
 chart-tools-fps = 動画のフレームレート。1〜240 fps。60000/1001のような指定も可能。既定は60。
 chart-tools-replay = 保存済みリプレイのスロット。未指定時はオートプレイ。リプレイは記録時の配置やゲージを使います。
 chart-tools-ffmpeg = FFmpeg実行ファイルのパス。未指定時はPATH上の ffmpeg。
+chart-tools-ffmpeg-options = FFmpeg 詳細設定
+chart-tools-ffmpeg-video-args = 映像エンコードの追加引数。例は -preset slow -crf 16（H.264 ソフトウェア）。入力すると読み戻しを使用します。
+chart-tools-ffmpeg-audio-args = AAC エンコードの追加引数。例は -b:a 192k。
+chart-tools-ffmpeg-mux-args = MP4 結合の追加引数。例は -metadata title="My Replay"。
 chart-tools-arrange = 1P側のレーン配置。
 chart-tools-arrange-2p = 2P側のレーン配置。
 chart-tools-double = DPの左右反転、BATTLE、BATTLE AUTO SCRATCHを指定します。

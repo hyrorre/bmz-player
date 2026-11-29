@@ -222,6 +222,10 @@ chart-tools-resolution = 동영상 너비x높이입니다. 각 변은 2–8192�
 chart-tools-fps = 동영상 프레임률은 1–240fps입니다. 60000/1001과 같은 비율도 가능합니다. 기본값은 60입니다.
 chart-tools-replay = 저장된 리플레이 슬롯입니다. 지정하지 않으면 자동 재생합니다. 리플레이는 기록된 배치와 게이지를 사용합니다.
 chart-tools-ffmpeg = FFmpeg 실행 파일 경로입니다. 지정하지 않으면 PATH의 ffmpeg를 사용합니다.
+chart-tools-ffmpeg-options = FFmpeg 고급 설정
+chart-tools-ffmpeg-video-args = 동영상 인코더 추가 인수입니다. 소프트웨어 H.264 예: -preset slow -crf 16. 지정하면 GPU에서 프레임을 읽어옵니다.
+chart-tools-ffmpeg-audio-args = AAC 인코더 추가 인수입니다. 예: -b:a 192k.
+chart-tools-ffmpeg-mux-args = MP4 결합 추가 인수입니다. 예: -metadata title="My Replay".
 chart-tools-arrange = 1P 레인 배치입니다.
 chart-tools-arrange-2p = 2P 레인 배치입니다.
 chart-tools-double = DP의 좌우 교환, 배틀 또는 배틀 자동 스크래치를 설정합니다.

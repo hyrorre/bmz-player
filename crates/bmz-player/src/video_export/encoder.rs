@@ -99,6 +99,11 @@ impl VideoEncoding {
     }
 
     fn output_args(self, command: &mut Command, options: &VideoExportOptions) {
+        self.default_output_args(command, options);
+        command.args(&options.ffmpeg_video_args);
+    }
+
+    fn default_output_args(self, command: &mut Command, options: &VideoExportOptions) {
         command.args(["-an", "-c:v", self.name, "-fps_mode", "passthrough"]);
         match self.backend {
             VideoEncoder::Software => {
@@ -321,6 +326,10 @@ fn probe_readback_encoder(
         // Listing an encoder only verifies the FFmpeg build. Test the codec,
         // device, pixel format and requested dimensions before rendering.
         let mut probe = encoding.command(options);
+        let custom = !options.ffmpeg_video_args.is_empty();
+        if custom {
+            probe.args(["-loglevel", "warning"]);
+        }
         probe.args(["-f", "lavfi", "-i"]).arg(format!(
             "color=size={}x{}:rate={},format=rgba",
             options.width,
@@ -334,7 +343,8 @@ fn probe_readback_encoder(
             true,
         )?;
         let (status, error) = process.output(cancelled)?;
-        if status.success() {
+        // FFmpeg may exit successfully after ignoring an option for this encoder.
+        if status.success() && !(custom && error.contains("has not been used for any stream")) {
             return Ok(encoding);
         }
         errors.push(format!("{}: {}", encoding.name, error.trim()));
@@ -541,6 +551,7 @@ impl AudioEncoder {
         let mut child = command(&options.ffmpeg)
             .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"])
             .args(["-c:a", "aac", "-b:a", "320k"])
+            .args(&options.ffmpeg_audio_args)
             .arg(directory.join("audio.m4a"))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -757,7 +768,7 @@ impl Encoder {
             ]);
         }
         let video = self.directory.join("complete.mp4");
-        let muxed = muxer.arg(&video).output()?;
+        let muxed = muxer.args(&options.ffmpeg_mux_args).arg(&video).output()?;
         if direct && !muxed.status.success() {
             return Err(DirectFailure(format!(
                 "FFmpeg could not mux NVENC packets: {}",

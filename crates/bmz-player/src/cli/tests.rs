@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn export_ffmpeg_args_keep_quoted_values_and_assign_each_stage() {
+    let Command::Export(options) = parse_command([
+        "export",
+        "video",
+        "chart.bms",
+        "--ffmpeg-video-args=-preset slow -crf 16",
+        "--ffmpeg-audio-args",
+        "-b:a 192k",
+        r#"--ffmpeg-mux-args=-metadata title="演奏 #1 & $test" -metadata comment= -movflags -faststart"#,
+    ])
+    .unwrap() else {
+        panic!("expected export");
+    };
+    assert_eq!(options.ffmpeg_video_args, ["-preset", "slow", "-crf", "16"]);
+    assert_eq!(options.ffmpeg_audio_args, ["-b:a", "192k"]);
+    assert_eq!(
+        options.ffmpeg_mux_args,
+        ["-metadata", "title=演奏 #1 & $test", "-metadata", "comment=", "-movflags", "-faststart"]
+    );
+}
+
+#[test]
+fn export_ffmpeg_args_reject_malformed_or_unmanaged_options() {
+    for (flag, value, message) in [
+        ("--ffmpeg-video-args", "-i clip.mp4", "unsupported option -i"),
+        ("--ffmpeg-video-args", "-c:v libx265", "unsupported option -c:v"),
+        ("--ffmpeg-video-args", "-preset -crf -g 10", "-preset requires a value"),
+        ("--ffmpeg-audio-args", "-b:a", "-b:a requires a value"),
+        ("--ffmpeg-audio-args", "-preset fast", "unsupported option -preset"),
+        ("--ffmpeg-mux-args", "-metadata title", "requires KEY=VALUE"),
+        ("--ffmpeg-mux-args", "-metadata title='take", "unclosed quote"),
+        ("--ffmpeg-mux-args", "-metadata title=take output.mp4", "unsupported option output.mp4"),
+        ("--ffmpeg-mux-args", "-metadata title=take -y", "unsupported option -y"),
+    ] {
+        let error =
+            parse_command(["export", "video", "chart.bms", flag, value]).unwrap_err().to_string();
+        assert!(error.contains(flag) && error.contains(message), "{error}");
+    }
+}
+
+#[test]
 fn archive_locator_is_preserved_for_all_existing_playback_modes() {
     let locator = "C:/BMS/set.zip!/folder/chart.pms";
     for flag in ["-a", "-P", "-r1", "--practice"] {

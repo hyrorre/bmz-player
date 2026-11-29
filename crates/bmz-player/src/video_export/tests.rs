@@ -264,6 +264,9 @@ impl Fixture {
             ffmpeg: std::env::var_os("BMZ_TEST_FFMPEG")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "ffmpeg".into()),
+            ffmpeg_video_args: Vec::new(),
+            ffmpeg_audio_args: Vec::new(),
+            ffmpeg_mux_args: Vec::new(),
             seed: Some(42),
         };
         Self { root, paths, options }
@@ -975,6 +978,90 @@ fn dx12_nvenc_preserves_fractional_frame_timestamps() {
         assert_eq!(video["duration_ts"], frames * 1001);
         assert_eq!(video["nb_frames"], frames.to_string());
     }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, BMZ_TEST_FFMPEG with FFprobe, and BMZ_TEST_NVENC_WORKER"]
+fn ffmpeg_extra_args_apply_to_direct_readback_and_fallback() {
+    let fixture = Fixture::new();
+    let audio = encoder::command(&fixture.options.ffmpeg)
+        .args(["-y", "-f", "lavfi", "-i", "anoisesrc=sample_rate=48000:duration=4:seed=42"])
+        .args(["-ac", "2", "-c:a", "pcm_s16le"])
+        .arg(fixture.root.join("click.wav"))
+        .output()
+        .unwrap();
+    assert!(audio.status.success(), "{}", String::from_utf8_lossy(&audio.stderr));
+    let read = |output: &Path| -> (serde_json::Value, serde_json::Value) {
+        let probe =
+            std::process::Command::new(fixture.options.ffmpeg.with_file_name("ffprobe.exe"))
+                .args([
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "stream=codec_type,profile,bit_rate,nb_frames:format_tags=title",
+                    "-of",
+                    "json",
+                ])
+                .arg(output)
+                .output()
+                .unwrap();
+        assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
+        let metadata = fs::read(output.with_extension("export.json")).unwrap();
+        (serde_json::from_slice(&probe.stdout).unwrap(), serde_json::from_slice(&metadata).unwrap())
+    };
+    let baseline = fixture.root.join("baseline.mp4");
+    let result = fixture.nvenc_command(&baseline).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let (media, baseline_metadata) = read(&baseline);
+    assert_eq!(baseline_metadata["video_transport"], "dx12_nvenc");
+    let bitrate = |media: &serde_json::Value| {
+        media["streams"][1]["bit_rate"].as_str().unwrap().parse::<u64>().unwrap()
+    };
+    let baseline_bitrate = bitrate(&media);
+    let baseline_frames = media["streams"][0]["nb_frames"].clone();
+
+    for (name, fault, transport) in [
+        ("direct", false, "dx12_nvenc"),
+        ("fallback", true, "readback"),
+        ("video-args", false, "readback"),
+    ] {
+        let output = fixture.root.join(format!("{name}.mp4"));
+        let mut command = fixture.nvenc_command(&output);
+        command.args([
+            "--ffmpeg-audio-args=-b:a 48k",
+            r#"--ffmpeg-mux-args=-metadata title="演奏 1""#,
+        ]);
+        if fault {
+            command.env("BMZ_TEST_NVENC_FAULT", "eos");
+        }
+        if name == "video-args" {
+            command.arg("--ffmpeg-video-args=-preset p1 -profile:v baseline");
+        }
+        let result = command.output().unwrap();
+        assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
+        let (media, metadata) = read(&output);
+        assert_eq!(metadata["video_transport"], transport);
+        assert_eq!(metadata["video_encoder"], "h264_nvenc");
+        assert_eq!(metadata["audio_samples"], baseline_metadata["audio_samples"]);
+        assert_eq!(media["streams"][0]["nb_frames"], baseline_frames);
+        assert_eq!(media["format"]["tags"]["title"], "演奏 1");
+        assert!(bitrate(&media) * 2 < baseline_bitrate, "{name}: {media}");
+        if name == "video-args" {
+            assert!(media["streams"][0]["profile"].as_str().unwrap().contains("Baseline"));
+        }
+    }
+
+    let sidecar = baseline.with_extension("export.json");
+    let old_video = fs::read(&baseline).unwrap();
+    let old_sidecar = fs::read(&sidecar).unwrap();
+    let result =
+        fixture.nvenc_command(&baseline).arg("--ffmpeg-video-args=-crf 16").output().unwrap();
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("crf") && error.contains("has not been used for any stream"), "{error}");
+    assert_eq!(fs::read(&baseline).unwrap(), old_video);
+    assert_eq!(fs::read(&sidecar).unwrap(), old_sidecar);
 }
 
 #[cfg(windows)]

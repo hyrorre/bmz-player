@@ -223,6 +223,10 @@ chart-tools-resolution = 影片闊x高。每邊須為 2–8192 的偶數。預�
 chart-tools-fps = 影片幀率為 1–240 fps，支援 60000/1001 等分數。預設 60。
 chart-tools-replay = 已儲存的重播欄位。未指定時自動演奏。重播使用記錄時的配置和量表。
 chart-tools-ffmpeg = FFmpeg 執行檔路徑。未指定時使用 PATH 內的 ffmpeg。
+chart-tools-ffmpeg-options = FFmpeg 進階設定
+chart-tools-ffmpeg-video-args = 影片編碼的附加參數。軟件 H.264 例子：-preset slow -crf 16。填寫後會從 GPU 讀回畫面。
+chart-tools-ffmpeg-audio-args = AAC 編碼的附加參數。例子：-b:a 192k。
+chart-tools-ffmpeg-mux-args = MP4 封裝的附加參數。例子：-metadata title="My Replay"。
 chart-tools-arrange = 1P 軌道配置。
 chart-tools-arrange-2p = 2P 軌道配置。
 chart-tools-double = 指定 DP 左右交換、對戰或對戰自動轉盤。

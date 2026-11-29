@@ -67,6 +67,7 @@ mod export;
 mod help;
 pub(crate) use export::resolve_video_output;
 pub use export::{DEFAULT_VIDEO_OUTPUT, FrameRate, VideoCodec, VideoEncoder, VideoExportOptions};
+pub(crate) use export::{ffmpeg_option_names, parse_ffmpeg_args};
 pub mod audio_probe;
 mod ir;
 mod model;

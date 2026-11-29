@@ -222,6 +222,10 @@ chart-tools-resolution = Video width x height. Use even dimensions from 2 to 819
 chart-tools-fps = Video frame rate, 1–240 fps. Ratios such as 60000/1001 are accepted. Default is 60.
 chart-tools-replay = Saved replay slot. Unspecified uses autoplay. Replays use the recorded arrangement and gauge.
 chart-tools-ffmpeg = Path to FFmpeg. Unspecified uses ffmpeg on PATH.
+chart-tools-ffmpeg-options = Advanced FFmpeg options
+chart-tools-ffmpeg-video-args = Extra video encoder options. Example: -preset slow -crf 16 for software H.264. Uses readback when set.
+chart-tools-ffmpeg-audio-args = Extra AAC encoder options. Example: -b:a 192k.
+chart-tools-ffmpeg-mux-args = Extra MP4 muxer options. Example: -metadata title="My Replay".
 chart-tools-arrange = Player 1 lane arrangement.
 chart-tools-arrange-2p = Player 2 lane arrangement.
 chart-tools-double = Set DP flip, battle or battle auto-scratch.

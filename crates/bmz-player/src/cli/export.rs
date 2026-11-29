@@ -116,6 +116,12 @@ pub struct VideoExportOptions {
     pub encoder: VideoEncoder,
     pub bitrate_kbps: Option<u32>,
     pub ffmpeg: PathBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ffmpeg_video_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ffmpeg_audio_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ffmpeg_mux_args: Vec<String>,
     pub seed: Option<u64>,
 }
 
@@ -143,6 +149,61 @@ pub enum VideoEncoder {
     Vaapi,
 }
 
+pub(crate) fn ffmpeg_option_names(flag: &str) -> Option<&'static [&'static str]> {
+    Some(match flag {
+        "--ffmpeg-video-args" => &[
+            "-preset",
+            "-tune",
+            "-crf",
+            "-cq",
+            "-g",
+            "-bf",
+            "-profile:v",
+            "-level:v",
+            "-rc",
+            "-maxrate",
+            "-bufsize",
+            "-rc-lookahead",
+            "-multipass",
+            "-cpu-used",
+            "-threads:v",
+            "-spatial-aq",
+            "-temporal-aq",
+            "-aq-strength",
+        ],
+        "--ffmpeg-audio-args" => &["-b:a", "-q:a", "-aac_coder"],
+        "--ffmpeg-mux-args" => &["-metadata", "-movflags"],
+        _ => return None,
+    })
+}
+
+pub(crate) fn parse_ffmpeg_args(flag: &str, value: &str) -> Result<Vec<String>> {
+    let allowed = ffmpeg_option_names(flag).expect("an FFmpeg argument field");
+    let args = shlex::split(value)
+        .with_context(|| format!("{flag}: unclosed quote or incomplete escape"))?;
+    for pair in args.chunks(2) {
+        let option = &pair[0];
+        ensure!(allowed.contains(&option.as_str()), "{flag}: unsupported option {option}");
+        let argument = pair.get(1).with_context(|| format!("{flag}: {option} requires a value"))?;
+        let looks_like_option = argument
+            .strip_prefix('-')
+            .is_some_and(|suffix| !suffix.starts_with(|c: char| c.is_ascii_digit() || c == '.'));
+        ensure!(
+            !argument.is_empty()
+                && !argument.contains('\0')
+                && (!looks_like_option || option == "-movflags"),
+            "{flag}: {option} requires a value"
+        );
+        if option == "-metadata" {
+            ensure!(
+                argument.split_once('=').is_some_and(|(key, _)| !key.is_empty()),
+                "{flag}: -metadata requires KEY=VALUE"
+            );
+        }
+    }
+    Ok(args)
+}
+
 pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
     ensure!(args.first().is_some_and(|s| s == "video"), "Use: export video PATH -o OUTPUT.mp4");
     let mut options = VideoExportOptions {
@@ -161,6 +222,9 @@ pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
         encoder: VideoEncoder::default(),
         bitrate_kbps: None,
         ffmpeg: "ffmpeg".into(),
+        ffmpeg_video_args: Vec::new(),
+        ffmpeg_audio_args: Vec::new(),
+        ffmpeg_mux_args: Vec::new(),
         seed: None,
     };
     let mut args = args[1..].iter();
@@ -201,6 +265,9 @@ pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
                 options.replay_slot = Some(slot);
             }
             "--ffmpeg" => options.ffmpeg = value.into(),
+            "--ffmpeg-video-args" => options.ffmpeg_video_args = parse_ffmpeg_args(flag, value)?,
+            "--ffmpeg-audio-args" => options.ffmpeg_audio_args = parse_ffmpeg_args(flag, value)?,
+            "--ffmpeg-mux-args" => options.ffmpeg_mux_args = parse_ffmpeg_args(flag, value)?,
             "--codec" => {
                 options.codec = match value.to_ascii_lowercase().as_str() {
                     "h264" => VideoCodec::H264,
