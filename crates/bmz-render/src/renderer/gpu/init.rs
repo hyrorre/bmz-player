@@ -162,7 +162,13 @@ impl WgpuRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: config.format,
-                usage: config.usage,
+                // Readback exports convert this target to NV12 in a compute pass. The
+                // DX12 NVENC path copies it directly and keeps the original usage.
+                usage: if prefer_bgra_on_dx12 {
+                    config.usage
+                } else {
+                    config.usage | wgpu::TextureUsages::TEXTURE_BINDING
+                },
                 view_formats: &[],
             })
         });

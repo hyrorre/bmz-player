@@ -92,21 +92,29 @@ impl ScreenshotCapture {
     }
 
     pub(super) fn mapped_rgba(&self) -> Vec<u8> {
+        let mut rgba = Vec::new();
+        self.mapped_rgba_into(&mut rgba);
+        rgba
+    }
+
+    /// Reuses `rgba` so a video export does not allocate a frame per capture.
+    pub(super) fn mapped_rgba_into(&self, rgba: &mut Vec<u8>) {
         let slice = self.buffer.slice(..);
         let mapped = slice.get_mapped_range();
-        let rgba = unpack_screenshot_rgba(
+        unpack_screenshot_rgba_into(
             &mapped,
             self.width,
             self.height,
             self.padded_bytes_per_row,
             self.format,
+            rgba,
         );
         drop(mapped);
         self.buffer.unmap();
-        rgba
     }
 }
 
+#[cfg(test)]
 pub(super) fn unpack_screenshot_rgba(
     mapped: &[u8],
     width: u32,
@@ -114,14 +122,26 @@ pub(super) fn unpack_screenshot_rgba(
     padded_bytes_per_row: u32,
     format: wgpu::TextureFormat,
 ) -> Vec<u8> {
-    let mut rgba = vec![0; width as usize * height as usize * 4];
+    let mut rgba = Vec::new();
+    unpack_screenshot_rgba_into(mapped, width, height, padded_bytes_per_row, format, &mut rgba);
+    rgba
+}
+
+fn unpack_screenshot_rgba_into(
+    mapped: &[u8],
+    width: u32,
+    height: u32,
+    padded_bytes_per_row: u32,
+    format: wgpu::TextureFormat,
+    rgba: &mut Vec<u8>,
+) {
     let row_bytes = width as usize * 4;
     let padded_row_bytes = padded_bytes_per_row as usize;
+    rgba.clear();
+    rgba.reserve(row_bytes * height as usize);
     for y in 0..height as usize {
         let src_offset = y * padded_row_bytes;
-        let dst_offset = y * row_bytes;
-        rgba[dst_offset..dst_offset + row_bytes]
-            .copy_from_slice(&mapped[src_offset..src_offset + row_bytes]);
+        rgba.extend_from_slice(&mapped[src_offset..src_offset + row_bytes]);
     }
 
     if matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
@@ -129,8 +149,6 @@ pub(super) fn unpack_screenshot_rgba(
             pixel.swap(0, 2);
         }
     }
-
-    rgba
 }
 
 pub(super) fn encode_screenshot_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>> {

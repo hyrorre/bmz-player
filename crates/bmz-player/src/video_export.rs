@@ -26,6 +26,7 @@ mod media;
 mod prepare;
 pub(crate) mod queued;
 mod simulation;
+mod timing;
 #[cfg(windows)]
 mod worker;
 #[doc(hidden)]
@@ -95,7 +96,12 @@ fn prepare_export(
     profile: Option<ProfileConfig>,
 ) -> Result<prepare::ExportInputs> {
     crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
+    let started = Instant::now();
     let inputs = prepare::load_inputs_with_profile(options, paths, profile_id, profile)?;
+    crate::stdio::stderr_line(format_args!(
+        "Export preparation: {:.3}s",
+        started.elapsed().as_secs_f64()
+    ));
     let chart = &inputs.prepared_chart.chart.metadata;
     options.output = crate::cli::resolve_video_output(
         &options.output,
@@ -145,22 +151,29 @@ fn run_attempt(
     allow_direct: bool,
 ) -> Result<()> {
     ensure_output_available(output, options.metadata, options.overwrite)?;
+    let mut phases = timing::ExportTiming::default();
+    let setup_started = Instant::now();
+    let probe = encoder::EncoderProbe::start(options, allow_direct)?;
     let renderer_error = |error: anyhow::Error| {
         if allow_direct { encoder::DirectFailure(format!("{error:#}")).into() } else { error }
     };
     let mut renderer = Renderer::default();
-    renderer
-        .attach_offscreen_for_video(
+    timing::ExportTiming::measure(&mut phases.device, || {
+        renderer.attach_offscreen_for_video(
             SurfaceSize { width: options.width, height: options.height },
             allow_direct,
         )
-        .map_err(renderer_error)?;
+    })
+    .map_err(renderer_error)?;
     let (mut encoder, ffmpeg_version, encoding) =
-        encoder::Encoder::new(options, output, &renderer, allow_direct)?;
+        timing::ExportTiming::measure(&mut phases.encoder, || {
+            encoder::Encoder::new(options, output, &renderer, probe)
+        })?;
     let transport = encoder.transport();
     crate::stdio::stderr_line(format_args!("Video encoder: {} ({})", encoding.name, transport));
     let chart_path = inputs.chart_path.clone();
     let mut prepared = inputs.start()?;
+    let skin_started = Instant::now();
     let manifest =
         crate::skin_loader::load_default_skin_into_renderer_from_paths(&mut renderer, paths)?;
     let skin_key_mode = if prepared.mode.is_battle() {
@@ -204,8 +217,9 @@ fn run_attempt(
             installed_fonts: None,
         },
     )?;
-    let mut media =
-        media::Media::load(&prepared.play.session.chart, &chart_path, &decoded, &mut renderer)?;
+    let mut media = timing::ExportTiming::measure(&mut phases.media_load, || {
+        media::Media::load(&prepared.play.session.chart, &chart_path, &decoded, &mut renderer)
+    })?;
     let system_handle =
         bmz_audio::command::AudioEngineHandle::new(bmz_audio::engine::AudioEngine::new(48_000));
     let skin_audio = crate::skin_audio::SkinAudioRuntime::install(
@@ -217,6 +231,7 @@ fn run_attempt(
     let timing =
         media.presentation_timing(simulation::SceneTiming::from_document(&decoded.document));
     crate::skin_loader::install_decoded_skin(&mut renderer, decoded, manifest)?;
+    phases.skin = skin_started.elapsed().saturating_sub(phases.media_load);
     prepared.play.audio.spectrum().set_enabled(renderer.play_skin_document().is_some_and(
         |document| {
             document
@@ -245,6 +260,7 @@ fn run_attempt(
     let mut metadata = options.metadata.then(|| serde_json::json!({
         "format_version": 1, "bmz_version": env!("CARGO_PKG_VERSION"), "ffmpeg": ffmpeg_version,
         "video_encoder": encoding.name, "video_transport": encoder.transport(),
+        "readback_pixel_format": encoder.readback_pixel_format(),
         "options": options, "profile_id": prepared.profile.id, "skin": skin_path,
         "play_settings": prepared.profile.play, "judge_settings": prepared.profile.judge,
         "lane_settings": prepared.profile.lane, "audio_settings": prepared.profile.audio_mix,
@@ -274,31 +290,40 @@ fn run_attempt(
         skin_audio,
         paths,
     )?;
+    phases.setup = setup_started.elapsed();
     let started = Instant::now();
     let mut last_progress = Instant::now();
     let mut frame = 0;
     loop {
         let scene_us = options.fps.time_us(frame);
+        let simulate_started = Instant::now();
         simulation.advance_to(options.fps.samples(frame), |pcm| encoder.audio(pcm))?;
         if simulation.exit_us.is_some_and(|end| scene_us >= end) && frame > 0 {
+            phases.simulate += simulate_started.elapsed();
             break;
         }
         let mut snapshot = simulation.snapshot(scene_us, &media.catalog);
         snapshot.current_fps = options.fps.numerator / options.fps.denominator;
         let chart_us = snapshot.time.0;
-        media.update(
-            &simulation.prepared.play.session.chart,
-            &mut snapshot,
-            &mut renderer,
-            chart_us,
-            scene_us,
-        )?;
-        renderer.render_scene(AppSceneSnapshot::Play(snapshot)).map_err(renderer_error)?;
-        simulation.acknowledge_frame();
-        simulation.apply_skin_lua_effects(
-            renderer.take_skin_lua_effects(bmz_render::renderer::SkinRuntimeScene::Play),
-        );
-        encoder.capture()?;
+        phases.simulate += simulate_started.elapsed();
+        timing::ExportTiming::measure(&mut phases.media, || {
+            media.update(
+                &simulation.prepared.play.session.chart,
+                &mut snapshot,
+                &mut renderer,
+                chart_us,
+                scene_us,
+            )
+        })?;
+        timing::ExportTiming::measure(&mut phases.render, || -> Result<()> {
+            renderer.render_scene(AppSceneSnapshot::Play(snapshot)).map_err(renderer_error)?;
+            simulation.acknowledge_frame();
+            simulation.apply_skin_lua_effects(
+                renderer.take_skin_lua_effects(bmz_render::renderer::SkinRuntimeScene::Play),
+            );
+            Ok(())
+        })?;
+        timing::ExportTiming::measure(&mut phases.capture, || encoder.capture())?;
         frame += 1;
         if last_progress.elapsed().as_secs() >= 1 {
             let seconds = scene_us as f64 / 1_000_000.0;
@@ -320,7 +345,11 @@ fn run_attempt(
         metadata["judge_counts"] =
             serde_json::json!(format!("{:?}", simulation.prepared.play.session.score));
     }
-    encoder.finish(options, output, metadata.as_ref())?;
+    phases.frames = started.elapsed();
+    timing::ExportTiming::measure(&mut phases.finish, || {
+        encoder.finish(options, output, metadata.as_ref())
+    })?;
     crate::stdio::stderr_line(format_args!("Exported {} ({frame} frames)", output.display()));
+    crate::stdio::stderr_line(format_args!("{}", phases.summary()));
     Ok(())
 }

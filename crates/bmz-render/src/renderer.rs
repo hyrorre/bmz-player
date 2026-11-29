@@ -64,7 +64,7 @@ use font::{load_default_font, load_symbol_faces};
 use geometry::*;
 #[cfg(windows)]
 pub use offscreen::Dx12Offscreen;
-pub use offscreen::OffscreenReadback;
+pub use offscreen::{OffscreenReadback, ReadbackLayout};
 pub use pipeline::GpuUploader;
 use pipeline::*;
 pub use screenshot::ScreenshotClipboard;

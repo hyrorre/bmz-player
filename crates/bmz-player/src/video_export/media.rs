@@ -11,6 +11,8 @@ pub struct Media {
     pub catalog: BgaFrameCatalog,
     videos: HashMap<BgaAssetId, PathBuf>,
     active_bga: [Option<(BgaAssetId, i64, VideoBgaDecoder)>; 4],
+    /// Decoders of videos no channel shows now, kept open for their next start.
+    idle_bga: Vec<(BgaAssetId, VideoBgaDecoder)>,
     output_texture_base: u32,
     stagefile_size: Option<bmz_render::skin::SkinImageSize>,
     backbmp: bool,
@@ -75,6 +77,7 @@ impl Media {
             skin_videos: Vec::new(),
             document: decoded.document.clone(),
             active_bga: std::array::from_fn(|_| None),
+            idle_bga: Vec::new(),
             output_texture_base: max_texture.checked_add(16).context("texture ID overflow")?,
             stagefile_size: None,
             backbmp: false,
@@ -200,10 +203,13 @@ impl Media {
             let origin = *source.origin.get_or_insert(scene_us);
             let elapsed = scene_us - origin;
             let cycle = elapsed / source.period;
-            if source.decoder.is_none() || source.cycle != cycle {
-                source.decoder = Some(VideoBgaDecoder::open(&source.path)?);
-                source.cycle = cycle;
+            match &mut source.decoder {
+                // Rewinding keeps the input and decode thread open for the next loop.
+                Some(decoder) if source.cycle != cycle => decoder.restart(),
+                Some(_) => {}
+                None => source.decoder = Some(VideoBgaDecoder::open(&source.path)?),
             }
+            source.cycle = cycle;
             let (frame, changed) = source
                 .decoder
                 .as_mut()
@@ -246,7 +252,7 @@ impl Media {
         .enumerate()
         {
             let Some(display) = selected.as_mut() else {
-                self.active_bga[channel] = None;
+                self.release_bga(channel);
                 continue;
             };
             if let Some(&id) = self
@@ -255,7 +261,7 @@ impl Media {
                 .keys()
                 .find(|id| bga_texture_id(**id) == display.texture_id)
             {
-                self.active_bga[channel] = None;
+                self.release_bga(channel);
                 if let Some(start) = bga_event_start(chart, judgements, kind, id, chart_us) {
                     animated_channels.push(crate::video_bga::ActiveBgaChannel {
                         kind,
@@ -265,20 +271,31 @@ impl Media {
                 }
                 continue;
             }
-            let Some((&id, path)) =
-                self.videos.iter().find(|(id, _)| bga_texture_id(**id) == display.texture_id)
+            let Some(id) =
+                self.videos.keys().copied().find(|id| bga_texture_id(*id) == display.texture_id)
             else {
-                self.active_bga[channel] = None;
+                self.release_bga(channel);
                 continue;
             };
             let Some(start) = bga_event_start(chart, judgements, kind, id, chart_us) else {
                 continue;
             };
-            if !self.active_bga[channel]
-                .as_ref()
-                .is_some_and(|(old_id, old_start, _)| *old_id == id && *old_start == start)
-            {
-                self.active_bga[channel] = Some((id, start, VideoBgaDecoder::open(path)?));
+            match &mut self.active_bga[channel] {
+                Some((active_id, active_start, decoder)) if *active_id == id => {
+                    if *active_start != start {
+                        decoder.restart();
+                        *active_start = start;
+                    }
+                }
+                _ => {
+                    self.release_bga(channel);
+                    let decoder = match self.idle_bga.iter().position(|(idle, _)| *idle == id) {
+                        // Released decoders were rewound and have decoded their first frames.
+                        Some(index) => self.idle_bga.remove(index).1,
+                        None => VideoBgaDecoder::open(&self.videos[&id])?,
+                    };
+                    self.active_bga[channel] = Some((id, start, decoder));
+                }
             }
             let decoder = &mut self.active_bga[channel].as_mut().expect("opened").2;
             display.texture_id = self.output_texture_base + channel as u32;
@@ -322,6 +339,22 @@ impl Media {
         }
         crate::animated_bga::apply_channel_textures(snapshot, &separate);
         upload_error.map_or(Ok(()), Err)
+    }
+}
+
+impl Media {
+    /// Keeps the channel's decoder for a later start of the same video, such as the next POOR.
+    /// Rewinding now lets it decode the first frames while the video is hidden.
+    fn release_bga(&mut self, channel: usize) {
+        // Each idle decoder holds a few decoded frames, about 40 MB at 1920x1080.
+        const IDLE_DECODERS: usize = 2;
+        let Some((id, _, mut decoder)) = self.active_bga[channel].take() else { return };
+        decoder.restart();
+        self.idle_bga.retain(|(idle, _)| *idle != id);
+        if self.idle_bga.len() == IDLE_DECODERS {
+            self.idle_bga.remove(0);
+        }
+        self.idle_bga.push((id, decoder));
     }
 }
 

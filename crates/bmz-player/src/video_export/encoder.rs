@@ -1,10 +1,10 @@
 use crate::cli::{VideoCodec, VideoEncoder, VideoExportOptions};
 use anyhow::{Context, Result, bail, ensure};
-use bmz_render::renderer::{OffscreenReadback, Renderer};
+use bmz_render::renderer::{OffscreenReadback, ReadbackLayout, Renderer};
 use std::{
     fmt,
     fs::{self, File, TryLockError},
-    io::{BufWriter, Write},
+    io::Write,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     time::Duration,
@@ -176,16 +176,57 @@ impl VideoEncoding {
 }
 
 fn discover_ffmpeg(options: &VideoExportOptions) -> Result<(String, String)> {
-    let output = command(&options.ffmpeg).arg("-encoders").output().context(
-        "cannot run FFmpeg; install FFmpeg with the selected video encoder and AAC or specify --ffmpeg PATH",
-    )?;
+    let missing = "cannot run FFmpeg; install FFmpeg with the selected video encoder and AAC or specify --ffmpeg PATH";
+    // Each FFmpeg start takes about 0.1 s on Windows, so both queries run at once.
+    let piped = |argument: &str| {
+        command(&options.ffmpeg)
+            .arg(argument)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+    };
+    let encoders = piped("-encoders").context(missing)?;
+    let version = piped("-version").context(missing)?;
+    let output = encoders.wait_with_output().context(missing)?;
+    let version = version.wait_with_output()?;
     ensure!(output.status.success(), "FFmpeg encoder discovery failed");
     let encoders = String::from_utf8_lossy(&output.stdout).into_owned();
     ensure!(encoder_listed(&encoders, "aac"), "FFmpeg AAC encoder is not available");
-    let version = command(&options.ffmpeg).arg("-version").output()?;
     let version =
         String::from_utf8_lossy(&version.stdout).lines().next().unwrap_or_default().to_owned();
     Ok((version, encoders))
+}
+
+/// FFmpeg discovery and the readback encoder probe, started before the GPU device
+/// and the skin load so their process starts and hardware probe overlap that work.
+pub(super) struct EncoderProbe(std::thread::JoinHandle<Result<ProbeResult>>);
+
+struct ProbeResult {
+    version: String,
+    readback: Option<VideoEncoding>,
+}
+
+impl EncoderProbe {
+    pub fn start(options: &VideoExportOptions, allow_direct: bool) -> Result<Self> {
+        let options = options.clone();
+        let probe_readback = !(cfg!(windows) && allow_direct);
+        let thread = std::thread::Builder::new()
+            .name("bmz-export-ffmpeg-probe".into())
+            .spawn(move || {
+                let (version, encoders) = discover_ffmpeg(&options)?;
+                let readback = probe_readback
+                    .then(|| probe_readback_encoder(&options, &encoders))
+                    .transpose()?;
+                Ok(ProbeResult { version, readback })
+            })
+            .context("could not start FFmpeg discovery")?;
+        Ok(Self(thread))
+    }
+
+    fn finish(self) -> Result<ProbeResult> {
+        self.0.join().map_err(|_| anyhow::anyhow!("FFmpeg discovery panicked"))?
+    }
 }
 
 fn encoder_listed(encoders: &str, name: &str) -> bool {
@@ -221,12 +262,18 @@ fn probe_readback_encoder(options: &VideoExportOptions, encoders: &str) -> Resul
     bail!("No working {:?} encoder:\n{}", options.codec, errors.join("\n"))
 }
 
+/// Frames the GPU can copy while FFmpeg consumes earlier ones.
+const READBACK_SLOTS: usize = 3;
+/// Copied frames that can wait for FFmpeg before rendering waits.
+const QUEUED_FRAMES: usize = 2;
+
 struct ReadbackEncoder {
     child: Option<Child>,
-    stdin: Option<BufWriter<ChildStdin>>,
+    writer: Option<PipeWriter>,
     log: PathBuf,
     slots: Vec<OffscreenReadback>,
-    pending: Option<usize>,
+    /// The slot to fill next. It holds the oldest pending frame when every slot is busy.
+    next: usize,
 }
 
 impl ReadbackEncoder {
@@ -237,14 +284,21 @@ impl ReadbackEncoder {
         directory: &Path,
     ) -> Result<Self> {
         let mut slots = vec![allocate_readback()?];
-        match allocate_readback() {
-            Ok(second) => slots.push(second),
-            Err(error) => tracing::warn!(%error, "using one synchronous video readback buffer"),
+        let layout = slots[0].layout();
+        while slots.len() < READBACK_SLOTS {
+            match allocate_readback() {
+                Ok(slot) if slot.layout() == layout => slots.push(slot),
+                Ok(_) => break,
+                Err(error) => {
+                    tracing::warn!(%error, slots = slots.len(), "using fewer video readback buffers");
+                    break;
+                }
+            }
         }
         let log = directory.join("ffmpeg.log");
         let mut command = encoding.command(options);
         command
-            .args(["-f", "rawvideo", "-pixel_format", "rgba", "-video_size"])
+            .args(["-f", "rawvideo", "-pixel_format", pixel_format(layout), "-video_size"])
             .arg(format!("{}x{}", options.width, options.height))
             .args(["-framerate", &options.fps.ffmpeg(), "-i", "pipe:0"]);
         encoding.output_args(&mut command, options);
@@ -254,36 +308,51 @@ impl ReadbackEncoder {
             .stdout(Stdio::null())
             .stderr(File::create(&log)?)
             .spawn()?;
-        let stdin = child.stdin.take().map(BufWriter::new);
-        Ok(Self { child: Some(child), stdin, log, slots, pending: None })
+        let stdin = child.stdin.take().context("FFmpeg stdin is piped")?;
+        let mut encoder = Self { child: Some(child), writer: None, log, slots, next: 0 };
+        encoder.writer = Some(PipeWriter::spawn(stdin, "bmz-export-video-writer", QUEUED_FRAMES)?);
+        Ok(encoder)
     }
 
     fn capture(&mut self) -> Result<()> {
-        if self.slots.len() == 1 {
-            self.slots[0].enqueue()?;
-            return self.write_frame(0);
+        let slot = self.next;
+        if self.slots[slot].is_pending() {
+            self.write_frame(slot)?;
         }
-        let next = self.pending.map_or(0, |previous| 1 - previous);
-        self.slots[next].enqueue()?;
-        if let Some(previous) = self.pending.replace(next) {
-            self.write_frame(previous)?;
-        }
+        self.slots[slot].enqueue()?;
+        self.next = (slot + 1) % self.slots.len();
         Ok(())
     }
 
     fn write_frame(&mut self, slot: usize) -> Result<()> {
-        let rgba = self.slots[slot].read()?;
-        self.stdin.as_mut().context("encoder closed")?.write_all(&rgba).with_context(|| {
-            format!("video encoding failed: {}", fs::read_to_string(&self.log).unwrap_or_default())
-        })
+        let writer = self.writer.as_mut().context("encoder closed")?;
+        let mut frame = writer.buffer();
+        self.slots[slot].read_into(&mut frame)?;
+        if writer.send(frame) {
+            return Ok(());
+        }
+        let error = writer.finish().err().map_or_else(String::new, |error| error.to_string());
+        bail!(
+            "video encoding failed ({error}): {}",
+            fs::read_to_string(&self.log).unwrap_or_default()
+        )
     }
 
     fn finish(&mut self) -> Result<()> {
-        if let Some(last) = self.pending.take() {
-            self.write_frame(last)?;
+        // Pending frames are written in the order they were captured.
+        for offset in 0..self.slots.len() {
+            let slot = (self.next + offset) % self.slots.len();
+            if self.slots[slot].is_pending() {
+                self.write_frame(slot)?;
+            }
         }
-        if let Some(mut input) = self.stdin.take() {
-            input.flush()?;
+        if let Some(mut writer) = self.writer.take() {
+            writer.finish().with_context(|| {
+                format!(
+                    "video encoding failed: {}",
+                    fs::read_to_string(&self.log).unwrap_or_default()
+                )
+            })?;
         }
         let status = self.child.as_mut().context("encoder missing")?.wait()?;
         self.child = None;
@@ -298,9 +367,74 @@ impl ReadbackEncoder {
 
 impl Drop for ReadbackEncoder {
     fn drop(&mut self) {
+        if let Some(writer) = &mut self.writer {
+            writer.close();
+        }
         if let Some(child) = &mut self.child {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        // The writer stops once FFmpeg's pipe closes.
+        if let Some(mut writer) = self.writer.take() {
+            let _ = writer.finish();
+        }
+    }
+}
+
+fn pixel_format(layout: ReadbackLayout) -> &'static str {
+    match layout {
+        ReadbackLayout::Rgba => "rgba",
+        ReadbackLayout::Nv12 => "nv12",
+    }
+}
+
+/// Writes chunks to an FFmpeg pipe on its own thread, so rendering continues
+/// while FFmpeg encodes the previous chunks.
+struct PipeWriter {
+    frames: Option<std::sync::mpsc::SyncSender<Vec<u8>>>,
+    spare: std::sync::mpsc::Receiver<Vec<u8>>,
+    thread: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+}
+
+impl PipeWriter {
+    fn spawn(mut stdin: ChildStdin, name: &str, depth: usize) -> Result<Self> {
+        let (frames, queued) = std::sync::mpsc::sync_channel::<Vec<u8>>(depth);
+        let (returned, spare) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                for frame in queued {
+                    stdin.write_all(&frame)?;
+                    let _ = returned.send(frame);
+                }
+                // Dropping stdin tells FFmpeg that the last chunk was sent.
+                Ok(())
+            })
+            .context("could not start an FFmpeg pipe writer")?;
+        Ok(Self { frames: Some(frames), spare, thread: Some(thread) })
+    }
+
+    /// A buffer returned by the writer, or a new one while the pipeline fills.
+    fn buffer(&self) -> Vec<u8> {
+        self.spare.try_recv().unwrap_or_default()
+    }
+
+    /// False when the writer stopped. [`Self::finish`] reports why.
+    fn send(&self, frame: Vec<u8>) -> bool {
+        self.frames.as_ref().is_some_and(|frames| frames.send(frame).is_ok())
+    }
+
+    fn close(&mut self) {
+        self.frames = None;
+    }
+
+    fn finish(&mut self) -> std::io::Result<()> {
+        self.close();
+        match self.thread.take() {
+            Some(thread) => thread
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("FFmpeg pipe writer panicked"))),
+            None => Ok(()),
         }
     }
 }
@@ -311,10 +445,93 @@ enum FrameSink {
     Dx12(Box<nvenc::Dx12Nvenc>),
 }
 
+/// Encodes the mixed PCM to AAC while frames render, so muxing only copies streams.
+struct AudioEncoder {
+    child: Option<Child>,
+    writer: Option<PipeWriter>,
+    log: PathBuf,
+}
+
+impl AudioEncoder {
+    /// About one second of 60 fps frames can wait before mixing waits for FFmpeg.
+    const QUEUED_CHUNKS: usize = 64;
+
+    fn new(options: &VideoExportOptions, directory: &Path) -> Result<Self> {
+        let log = directory.join("audio.log");
+        let mut child = command(&options.ffmpeg)
+            .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"])
+            .args(["-c:a", "aac", "-b:a", "320k"])
+            .arg(directory.join("audio.m4a"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(File::create(&log)?)
+            .spawn()
+            .context("could not start the FFmpeg audio encoder")?;
+        let stdin = child.stdin.take().context("FFmpeg stdin is piped")?;
+        let mut encoder = Self { child: Some(child), writer: None, log };
+        encoder.writer =
+            Some(PipeWriter::spawn(stdin, "bmz-export-audio-writer", Self::QUEUED_CHUNKS)?);
+        Ok(encoder)
+    }
+
+    fn write(&mut self, pcm: &[f32]) -> Result<()> {
+        let writer = self.writer.as_mut().context("audio closed")?;
+        let mut bytes = writer.buffer();
+        bytes.clear();
+        bytes.reserve(pcm.len() * 4);
+        for sample in pcm {
+            ensure!(sample.is_finite(), "non-finite mixed audio sample");
+            bytes.extend_from_slice(&sample.clamp(-1.0, 1.0).to_le_bytes());
+        }
+        if writer.send(bytes) {
+            return Ok(());
+        }
+        let error = writer.finish().err().map_or_else(String::new, |error| error.to_string());
+        bail!(
+            "audio encoding failed ({error}): {}",
+            fs::read_to_string(&self.log).unwrap_or_default()
+        )
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if let Some(mut writer) = self.writer.take() {
+            writer.finish().with_context(|| {
+                format!(
+                    "audio encoding failed: {}",
+                    fs::read_to_string(&self.log).unwrap_or_default()
+                )
+            })?;
+        }
+        let status = self.child.as_mut().context("audio encoder missing")?.wait()?;
+        self.child = None;
+        ensure!(
+            status.success(),
+            "FFmpeg audio encoding failed: {}",
+            fs::read_to_string(&self.log).unwrap_or_default()
+        );
+        Ok(())
+    }
+}
+
+impl Drop for AudioEncoder {
+    fn drop(&mut self) {
+        if let Some(writer) = &mut self.writer {
+            writer.close();
+        }
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(mut writer) = self.writer.take() {
+            let _ = writer.finish();
+        }
+    }
+}
+
 pub(super) struct Encoder {
     directory: PathBuf,
     video: Option<FrameSink>,
-    audio: Option<BufWriter<File>>,
+    audio: Option<AudioEncoder>,
 }
 
 impl Encoder {
@@ -322,17 +539,17 @@ impl Encoder {
         options: &VideoExportOptions,
         output: &Path,
         renderer: &Renderer,
-        _allow_direct: bool,
+        probe: EncoderProbe,
     ) -> Result<(Self, String, VideoEncoding)> {
-        let (version, encoders) = discover_ffmpeg(options)?;
+        let ProbeResult { version, readback } = probe.finish()?;
         let parent =
             output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let directory = parent.join(format!(".bmz-export-{}", super::random_id()?));
         fs::create_dir(&directory).context("cannot create export temporary directory")?;
         let mut encoder = Self { directory, video: None, audio: None };
-        encoder.audio = Some(BufWriter::new(File::create(encoder.directory.join("audio.f32"))?));
+        encoder.audio = Some(AudioEncoder::new(options, &encoder.directory)?);
         #[cfg(windows)]
-        if _allow_direct {
+        if readback.is_none() {
             let frame = renderer
                 .nvidia_dx12_offscreen()
                 .ok_or_else(|| DirectFailure("NVIDIA DX12 render target unavailable".into()))?;
@@ -343,14 +560,37 @@ impl Encoder {
             encoder.video = Some(FrameSink::Dx12(Box::new(direct)));
             return Ok((encoder, version, encoding));
         }
-        let encoding = probe_readback_encoder(options, &encoders)?;
+        let encoding = readback.context("readback encoder was not probed")?;
+        // NV12 conversion on the GPU reduces the readback to 1.5 bytes per pixel and
+        // removes FFmpeg's RGB conversion. RGBA remains for comparisons and odd sizes.
+        let nv12 = renderer.supports_nv12_readback()
+            && std::env::var_os("BMZ_VIDEO_EXPORT_RGBA_READBACK").as_deref()
+                != Some(std::ffi::OsStr::new("1"));
         encoder.video = Some(FrameSink::Readback(Box::new(ReadbackEncoder::new(
             options,
             encoding,
-            || renderer.offscreen_readback(),
+            || {
+                if nv12 {
+                    renderer.offscreen_readback_nv12().or_else(|error| {
+                        tracing::warn!(%error, "using RGBA video readback");
+                        renderer.offscreen_readback()
+                    })
+                } else {
+                    renderer.offscreen_readback()
+                }
+            },
             &encoder.directory,
         )?)));
         Ok((encoder, version, encoding))
+    }
+
+    /// Pixels sent to FFmpeg by the readback transport.
+    pub fn readback_pixel_format(&self) -> Option<&'static str> {
+        match self.video.as_ref()? {
+            FrameSink::Readback(encoder) => Some(pixel_format(encoder.slots[0].layout())),
+            #[cfg(windows)]
+            FrameSink::Dx12(_) => None,
+        }
     }
 
     pub fn transport(&self) -> &'static str {
@@ -370,21 +610,18 @@ impl Encoder {
     }
 
     pub fn audio(&mut self, pcm: &[f32]) -> Result<()> {
-        let writer = self.audio.as_mut().context("audio closed")?;
-        for sample in pcm {
-            ensure!(sample.is_finite(), "non-finite mixed audio sample");
-            writer.write_all(&sample.clamp(-1.0, 1.0).to_le_bytes())?;
-        }
-        Ok(())
+        self.audio.as_mut().context("audio closed")?.write(pcm)
     }
+
     pub fn finish(
         &mut self,
         options: &VideoExportOptions,
         output: &Path,
         metadata: Option<&serde_json::Value>,
     ) -> Result<()> {
+        // FFmpeg encoded the audio during rendering. This waits for its last frames.
         if let Some(mut audio) = self.audio.take() {
-            audio.flush()?;
+            audio.finish()?;
         }
         let mut muxer = command(&options.ffmpeg);
         let direct = self.transport() == "dx12_nvenc";
@@ -409,23 +646,18 @@ impl Encoder {
                     .arg(self.directory.join("video.bitstream"));
             }
         }
-        muxer
-            .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"])
-            .arg(self.directory.join("audio.f32"))
-            .args([
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0",
-                "-c:v",
-                "copy",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "320k",
-                "-movflags",
-                "+faststart",
-            ]);
+        muxer.arg("-i").arg(self.directory.join("audio.m4a")).args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "copy",
+            "-movflags",
+            "+faststart",
+        ]);
         if options.codec == VideoCodec::Hevc {
             muxer.args(["-tag:v", "hvc1"]);
         }
