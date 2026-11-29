@@ -601,6 +601,82 @@ fn fresh_seek_session(template: &GameSession) -> GameSession {
 }
 
 #[test]
+fn hcn_dummy_index_matches_lane_search_with_duplicate_ids_and_replacement() {
+    let mut chart = chart_with_hcn_long_note();
+    let pair = &chart.long_notes[0];
+    let lane = &mut chart.lane_notes[pair.lane.index()];
+    let duplicate = lane.iter().find(|note| note.id == pair.start_note_id).unwrap();
+    lane.push(NoteEvent { kind: NoteKind::DummyLongStart, ..duplicate.clone() });
+    let chart = Arc::new(chart);
+    let session = session_with_autoplay_chart(Arc::clone(&chart));
+    assert!(session.judge.is_dummy_long(&chart, 0, &chart.long_notes[0]));
+    let replacement = chart_with_hcn_long_note();
+    assert!(!session.judge.is_dummy_long(&replacement, 0, &replacement.long_notes[0]));
+}
+
+#[test]
+fn seek_batches_stable_hcn_only_between_scoring_boundaries() {
+    let single = replay_session(LongNoteMode::Hcn, false);
+    let mut multiple = replay_session(LongNoteMode::Hcn, false);
+    let mut chart = multiple.chart.as_ref().clone();
+    let mut pair = chart.long_notes[0].clone();
+    pair.lane = Lane::Key2;
+    pair.start_note_id.0 += 10;
+    pair.end_note_id.0 += 10;
+    chart.lane_notes[Lane::Key2.index()] = chart.lane_notes[Lane::Key1.index()][..2]
+        .iter()
+        .cloned()
+        .map(|mut note| {
+            note.lane = Lane::Key2;
+            note.id.0 += 10;
+            note
+        })
+        .collect();
+    chart.long_notes.push(pair);
+    chart.total_notes += 1;
+    multiple.chart = Arc::new(chart);
+    let replay = multiple.replay_player.as_mut().unwrap();
+    let mut second_lane = replay.events[..2].to_vec();
+    for event in &mut second_lane {
+        event.lane = Lane::Key2;
+        event.time.0 += 7_000;
+    }
+    replay.events.extend(second_lane);
+    replay.events.sort_by_key(|event| event.time);
+    for template in [&single, &multiple] {
+        for target in [
+            215_999, 216_001, 217_000, 217_001, 310_001, 310_002, 312_000, 532_001, 750_001,
+            1_000_001,
+        ] {
+            let target = TimeUs(target);
+            let mut expected = fresh_seek_session(template);
+            ReplaySeekCache::with_layout(i64::MAX, 1).prepare(&mut expected, target);
+            let mut actual = fresh_seek_session(template);
+            prepare_viewer_seek(&mut actual, target);
+            for elapsed in [0, 1_000, 70_000] {
+                assert_eq!(seek_fingerprint(&actual), seek_fingerprint(&expected), "{target:?}");
+                assert_eq!(actual.last_hcn_gauge_at, expected.last_hcn_gauge_at);
+                assert_eq!(actual.lane_hcn_keysound_muted, expected.lane_hcn_keysound_muted);
+                assert_eq!(actual.scoring_closed_at, expected.scoring_closed_at);
+                expected.audio_clock.pause_at(TimeUs(target.0 + elapsed));
+                actual.audio_clock.pause_at(TimeUs(target.0 + elapsed));
+                let mut expected_audio = TestAudio::default();
+                let mut actual_audio = TestAudio::default();
+                let left = advance_session_frame(&mut expected, &mut expected_audio);
+                let right = advance_session_frame(&mut actual, &mut actual_audio);
+                assert_eq!(left.judgements, right.judgements);
+                assert_eq!(left.skin_events, right.skin_events);
+                assert_eq!(left.keysound_volumes, right.keysound_volumes);
+                assert_eq!(
+                    format!("{:?}", expected_audio.scheduled),
+                    format!("{:?}", actual_audio.scheduled)
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn replay_seek_checkpoint_matches_cold_seeks_and_rejects_changed_gauge() {
     let template = long_replay_session(LongNoteMode::Hcn, true);
     let mut cache = ReplaySeekCache::default();
@@ -687,6 +763,70 @@ fn profile_replay_seek_checkpoint() {
         });
         eprintln!(
             "CHECKPOINT mode={mode:?} dense={dense} before={before:.1} cold={cold:.1} warm={warm:.1}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "release CPU benchmark; run alone with --ignored --nocapture"]
+fn profile_replay_seek_checkpoint_layouts() {
+    use crate::judge::engine::ChartIndex;
+    let template = long_replay_session(LongNoteMode::Hcn, true);
+    let layouts =
+        [(30_000_000, 1), (10_000_000, 3), (5_000_000, 3), (5_000_000, 3), (5_000_000, 3)];
+    let indexed = Arc::new(ChartIndex::new(Arc::clone(&template.chart)));
+    let linear = Arc::new(ChartIndex::new(Arc::clone(&template.chart)).without_dummy_long_index());
+    let fresh = |index: &Arc<ChartIndex>| {
+        let mut session = fresh_seek_session(&template);
+        session.judge = session.judge.with_shared_chart_index(Arc::clone(index));
+        session
+    };
+    for (name, seed, targets) in [
+        ("warm", 596_000_000, &[596_200_000][..]),
+        (
+            "back-and-forth",
+            568_000_000,
+            &[568_200_000, 576_200_000, 568_400_000, 578_300_000, 571_800_000, 576_600_000][..],
+        ),
+        ("cold", 0, &[596_200_000][..]),
+    ] {
+        let mut results: [Vec<_>; 5] = Default::default();
+        let expected = targets
+            .iter()
+            .map(|&target| {
+                let mut session = fresh(&linear);
+                ReplaySeekCache::with_layout(i64::MAX, 1).prepare(&mut session, TimeUs(target));
+                seek_fingerprint(&session)
+            })
+            .collect::<Vec<_>>();
+        for round in 0..5 {
+            for offset in 0..layouts.len() {
+                let variant = (round + offset) % layouts.len();
+                let (interval, capacity) = layouts[variant];
+                let index = if variant >= 3 { &indexed } else { &linear };
+                let mut cache = ReplaySeekCache::with_layout(interval, capacity);
+                cache.disable_hcn_batch = variant != 4;
+                if seed != 0 {
+                    cache.prepare(&mut fresh(index), TimeUs(seed));
+                }
+                let mut elapsed = std::time::Duration::ZERO;
+                for (&target, expected) in targets.iter().zip(&expected) {
+                    let mut session = fresh(index);
+                    let start = std::time::Instant::now();
+                    cache.prepare(&mut session, TimeUs(target));
+                    elapsed += start.elapsed();
+                    assert_eq!(&seek_fingerprint(&session), expected);
+                }
+                results[variant].push(elapsed.as_secs_f64() * 1_000.0);
+            }
+        }
+        let medians = results.map(|mut times| {
+            times.sort_by(f64::total_cmp);
+            times[2]
+        });
+        eprintln!(
+            "SEEK_LAYOUT {name}: 30s/1={:.3} 10s/3={:.3} 5s/3={:.3} 5s/3+index={:.3} 5s/3+index+batching={:.3} ms",
+            medians[0], medians[1], medians[2], medians[3], medians[4]
         );
     }
 }

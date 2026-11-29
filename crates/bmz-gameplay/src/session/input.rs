@@ -316,8 +316,7 @@ fn present_unscored_input(session: &mut GameSession, input: InputEvent) {
     push_skin_runtime_event(session, SkinRuntimeEventKind::Input(input));
     if input.kind != InputKind::Press
         || session.judge.consume_scratch_press_suppression(input)
-        || hold_note_passing_at(session, input.lane, input.time, LongNoteMode::Hcn)
-        || hold_note_passing_at(session, input.lane, input.time, LongNoteMode::Hln)
+        || hold_note_passing_at(session, input.lane, input.time)
     {
         return;
     }
@@ -569,6 +568,18 @@ pub(super) fn process_timed_inputs(
     now: TimeUs,
     input_limit: usize,
 ) -> Vec<JudgementEvent> {
+    if session.autoplay.is_none()
+        && session.conditional.pending_inputs.is_empty()
+        && session.replay_player.as_ref().is_none_or(|replay| {
+            replay.next_index >= input_limit
+                || replay
+                    .events
+                    .get(replay.next_index)
+                    .is_none_or(|event| event.delivery_time() > now)
+        })
+    {
+        return Vec::new();
+    }
     let mut inputs = take_human_scoring_inputs(session, now);
     append_replay_inputs(session, now, input_limit, &mut inputs);
     if let Some(auto) = &mut session.autoplay {
@@ -739,27 +750,21 @@ fn evaluate_session_input(session: &mut GameSession, input: InputEvent) -> Judge
         session.timing_map.reflected_judge_time(input.time)
     };
     let mut outcome = session.judge.process_input_at(&session.chart, input, judge_time);
-    if input.kind == InputKind::Press {
-        let hcn_passing = hold_note_passing_at(session, input.lane, input.time, LongNoteMode::Hcn);
-        let hln_passing = hold_note_passing_at(session, input.lane, input.time, LongNoteMode::Hln);
-        if outcome.events.is_empty()
-            && outcome.keysounds.is_empty()
-            && !outcome.consumed_input
-            && !hcn_passing
-            && !hln_passing
-            && !session.chart.metadata.free_zones.iter().any(|zone| {
-                zone.lane == input.lane
-                    && input.time >= zone.start_time
-                    && input.time <= zone.end_time
-            })
-            && let Some(note_id) = fallback_keysound_note_id(session, input.lane, judge_time)
-        {
-            outcome.keysounds.push(KeySoundEvent {
-                note_id,
-                time: input.time,
-                trigger: KeySoundTrigger::Fallback,
-            });
-        }
+    if input.kind == InputKind::Press
+        && outcome.events.is_empty()
+        && outcome.keysounds.is_empty()
+        && !outcome.consumed_input
+        && !hold_note_passing_at(session, input.lane, input.time)
+        && !session.chart.metadata.free_zones.iter().any(|zone| {
+            zone.lane == input.lane && input.time >= zone.start_time && input.time <= zone.end_time
+        })
+        && let Some(note_id) = fallback_keysound_note_id(session, input.lane, judge_time)
+    {
+        outcome.keysounds.push(KeySoundEvent {
+            note_id,
+            time: input.time,
+            trigger: KeySoundTrigger::Fallback,
+        });
     }
     outcome
 }
@@ -779,15 +784,13 @@ fn apply_input_outcome(
     apply_judge_outcome_with_display_time(session, outcome, display_time)
 }
 
-fn hold_note_passing_at(
-    session: &GameSession,
-    lane: Lane,
-    time: TimeUs,
-    mode: LongNoteMode,
-) -> bool {
-    session.chart.long_notes.iter().any(|pair| {
+fn hold_note_passing_at(session: &GameSession, lane: Lane, time: TimeUs) -> bool {
+    session.judge.hcn_pairs_at(&session.chart, time).any(|(_, pair)| {
         pair.lane == lane
-            && pair.mode.unwrap_or(session.chart.metadata.long_note_mode) == mode
+            && matches!(
+                pair.mode.unwrap_or(session.chart.metadata.long_note_mode),
+                LongNoteMode::Hcn | LongNoteMode::Hln
+            )
             && time.0 >= pair.start_time.0
             && time.0 < pair.end_time.0
     })

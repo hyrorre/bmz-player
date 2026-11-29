@@ -96,7 +96,7 @@ pub fn update_hcn_lane_timers(session: &mut GameSession, audio_now: TimeUs) {
 }
 
 /// beatoraja `JudgeManager` の `hcnmduration` (200ms)。
-const HCN_UPDATE_US: i64 = 200_000;
+pub(super) const HCN_UPDATE_US: i64 = 200_000;
 
 fn hcn_timer_for_pair(
     chart: &PlayableChart,
@@ -107,7 +107,7 @@ fn hcn_timer_for_pair(
     previous: Option<HcnLaneTimer>,
     now: TimeUs,
 ) -> Option<HcnLaneTimer> {
-    if chart.is_free_zone_inner(pair.start_note_id) || chart.is_dummy_long(pair) {
+    if chart.is_free_zone_inner(pair.start_note_id) || judge.is_dummy_long(chart, index, pair) {
         return None;
     }
     if pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln {

@@ -33,7 +33,12 @@ impl Default for ChannelDecodeState {
 
 impl ChannelDecodeState {
     pub(crate) fn for_export() -> Self {
-        Self { reopen_on_restart: true, allow_yuv: true, ..Self::default() }
+        Self {
+            recycled_pixels: Some(Mutex::new(None)),
+            reopen_on_restart: true,
+            allow_yuv: true,
+            ..Self::default()
+        }
     }
 
     pub(crate) fn for_playback(canvas_size: [u32; 2], allow_yuv: bool) -> Self {
@@ -400,7 +405,7 @@ mod recycle_tests {
     use super::*;
 
     #[test]
-    fn playback_reuses_one_spare_and_offline_keeps_none() {
+    fn playback_and_export_reuse_one_spare() {
         let frame = || DecodedFrame {
             pts_us: 0,
             width: 2,
@@ -409,16 +414,16 @@ mod recycle_tests {
             pixels: vec![0; 16],
             format: DecodedPixelFormat::Rgba,
         };
-        let playback = ChannelDecodeState::for_playback([2, 2], false);
-        let first = frame();
-        let first_ptr = first.pixels.as_ptr();
-        playback.recycle(Some(first));
-        playback.recycle(Some(frame()));
-        let returned = playback.take_pixels().unwrap();
-        assert_eq!(returned.as_ptr(), first_ptr);
-        assert!(playback.take_pixels().is_none());
-        let offline = ChannelDecodeState::default();
-        offline.recycle(Some(frame()));
-        assert!(offline.take_pixels().is_none());
+        for state in
+            [ChannelDecodeState::for_playback([2, 2], false), ChannelDecodeState::for_export()]
+        {
+            let first = frame();
+            let first_ptr = first.pixels.as_ptr();
+            state.recycle(Some(first));
+            state.recycle(Some(frame()));
+            let returned = state.take_pixels().unwrap();
+            assert_eq!(returned.as_ptr(), first_ptr);
+            assert!(state.take_pixels().is_none());
+        }
     }
 }

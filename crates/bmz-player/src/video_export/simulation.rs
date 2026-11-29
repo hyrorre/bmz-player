@@ -8,7 +8,7 @@ use bmz_audio::{
     queue::{ScheduledSound, ScheduledSoundQueue},
 };
 use bmz_core::ids::SoundId;
-use bmz_gameplay::session::{PlayState, advance_session_frame};
+use bmz_gameplay::session::{PlayState, advance_offline_session_frame};
 use std::collections::HashMap;
 
 const PCM_BLOCK_FRAMES: usize = 4096;
@@ -75,6 +75,7 @@ pub struct Simulation {
     skin_events: Vec<bmz_gameplay::session::SkinRuntimeEvent>,
     judge_graph: crate::screens::result_model::PlayJudgeGraphTracker,
     note_graphs: bmz_render::snapshot::PlayNoteGraphs,
+    target_note_count: u32,
 }
 
 impl Simulation {
@@ -148,6 +149,8 @@ impl Simulation {
             }
         }
         let note_graphs = prepared.play.render_snapshot_cache.play_note_graphs.clone();
+        let target_note_count =
+            bmz_gameplay::score::scored_note_count(&prepared.play.session.chart);
         let judge_graph = crate::screens::result_model::PlayJudgeGraphTracker::new(
             &prepared.play.session.chart,
             &prepared.play.session.result_judgements,
@@ -176,6 +179,7 @@ impl Simulation {
             skin_events: Vec::new(),
             judge_graph,
             note_graphs,
+            target_note_count,
         };
         let volume = result.system_volume();
         result.skin_audio.start_scene(result.system_bgm_volume(), volume);
@@ -232,9 +236,11 @@ impl Simulation {
         // The live scratch accumulator consumes whole milliseconds. Preserve its
         // fractional interval when the offline owner ticks at audio-sample rate.
         let scratch_anchor = session.scratch_angle_last_render_at;
-        let previous_chart = session.chart.clone();
-        let frame = advance_session_frame(session, &mut self.queue);
-        if !std::sync::Arc::ptr_eq(&previous_chart, &session.chart) {
+        let previous_chart =
+            session.chart.metadata.conditional.is_some().then(|| session.chart.clone());
+        let frame = advance_offline_session_frame(session, &mut self.queue);
+        if previous_chart.is_some_and(|before| !std::sync::Arc::ptr_eq(&before, &session.chart)) {
+            self.target_note_count = bmz_gameplay::score::scored_note_count(&session.chart);
             self.prepared.play.render_snapshot_cache =
                 crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&session.chart);
             self.judge_graph.rebind_chart(
@@ -400,10 +406,9 @@ impl Simulation {
         let session = &play.session;
         let chart_us =
             self.timing.chart_time(scene_us, session.audio_clock.playback_rate_percent());
-        let target = play.target_option.target_ex_score_with_best(
-            bmz_gameplay::score::scored_note_count(&session.chart),
-            self.prepared.best,
-        );
+        let target = play
+            .target_option
+            .target_ex_score_with_best(self.target_note_count, self.prepared.best);
         let mut snapshot = build_render_snapshot_with_target_and_bga_frames_cached(
             session,
             TimeUs(chart_us),

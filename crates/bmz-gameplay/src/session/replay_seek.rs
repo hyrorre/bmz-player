@@ -4,15 +4,24 @@ use super::{
     *,
 };
 
-const CHECKPOINT_INTERVAL_US: i64 = 30_000_000;
+const DEFAULT_LAYOUT: (i64, usize) = (5_000_000, 3);
 
-/// One silent scoring checkpoint for nearby seeks within a loaded replay.
+/// Recent silent scoring checkpoints for nearby seeks within a loaded replay.
 #[derive(Default)]
 pub struct ReplaySeekCache {
-    checkpoint: Option<Box<Checkpoint>>,
+    replay: Option<Box<CachedReplay>>,
+    #[cfg(test)]
+    layout: Option<(i64, usize)>,
+    #[cfg(test)]
+    pub(super) disable_hcn_batch: bool,
 }
 
 impl ReplaySeekCache {
+    #[cfg(test)]
+    pub(super) fn with_layout(interval_us: i64, capacity: usize) -> Self {
+        Self { replay: None, layout: Some((interval_us, capacity)), disable_hcn_batch: true }
+    }
+
     /// Prepare a freshly built session at the requested chart time.
     pub fn prepare(&mut self, session: &mut GameSession, target: TimeUs) {
         prepare_viewer_seek_inner(session, target, Some(self));
@@ -24,7 +33,11 @@ impl ReplaySeekCache {
         target: TimeUs,
         idle: Option<&IdleTicks>,
     ) {
-        let anchor = TimeUs(target.0 / CHECKPOINT_INTERVAL_US * CHECKPOINT_INTERVAL_US);
+        #[cfg(test)]
+        let (interval_us, capacity) = self.layout.unwrap_or(DEFAULT_LAYOUT);
+        #[cfg(not(test))]
+        let (interval_us, capacity) = DEFAULT_LAYOUT;
+        let anchor = TimeUs(target.0 / interval_us * interval_us);
         if anchor.0 <= 0
             || idle.is_none()
             || session.opponent.independent.is_some()
@@ -37,34 +50,49 @@ impl ReplaySeekCache {
             return;
         }
         let rules = Rules::from_session(session);
-        if let Some(checkpoint) = &self.checkpoint
-            && Arc::ptr_eq(&checkpoint.chart, &session.chart)
-            && checkpoint.rules == rules
-            && checkpoint.events == session.replay_player.as_ref().unwrap().events
-            && checkpoint.anchor <= anchor
+        let events = &session.replay_player.as_ref().unwrap().events;
+        if !self.replay.as_ref().is_some_and(|replay| {
+            Arc::ptr_eq(&replay.chart, &session.chart)
+                && replay.rules == rules
+                && replay.events == *events
+        }) {
+            self.replay = Some(Box::new(CachedReplay {
+                chart: Arc::clone(&session.chart),
+                events: events.clone(),
+                rules,
+                checkpoints: Vec::new(),
+            }));
+        }
+        let replay = self.replay.as_mut().unwrap();
+        if let Some((index, _)) = replay
+            .checkpoints
+            .iter()
+            .enumerate()
+            .filter(|(_, (at, _))| *at <= anchor)
+            .max_by_key(|(_, (at, _))| *at)
         {
-            checkpoint.state.restore(session);
-            if checkpoint.anchor == anchor || session.state != PlayState::Playing {
+            let (at, state) = replay.checkpoints.remove(index);
+            state.restore(session);
+            replay.checkpoints.push((at, state));
+            if at == anchor || session.state != PlayState::Playing {
                 return;
             }
         }
         advance_viewer_seek_prefix(session, anchor, idle);
-        self.checkpoint = Some(Box::new(Checkpoint {
-            chart: Arc::clone(&session.chart),
-            events: session.replay_player.as_ref().unwrap().events.clone(),
-            rules,
-            anchor,
-            state: ScoringState::capture(session),
-        }));
+        if Arc::ptr_eq(&replay.chart, &session.chart) {
+            if replay.checkpoints.len() == capacity {
+                replay.checkpoints.remove(0);
+            }
+            replay.checkpoints.push((anchor, Box::new(ScoringState::capture(session))));
+        }
     }
 }
 
-struct Checkpoint {
+struct CachedReplay {
     chart: Arc<PlayableChart>,
     events: Vec<bmz_core::replay::ReplayEvent>,
     rules: Rules,
-    anchor: TimeUs,
-    state: ScoringState,
+    checkpoints: Vec<(TimeUs, Box<ScoringState>)>,
 }
 
 #[derive(PartialEq)]

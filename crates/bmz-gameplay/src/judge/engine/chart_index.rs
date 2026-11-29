@@ -12,6 +12,7 @@ pub struct ChartIndex {
     note_count: usize,
     notes: HashMap<NoteId, (usize, usize)>,
     hcn: Vec<usize>,
+    dummy_longs: Vec<bool>,
     hcn_prefix_end: Vec<TimeUs>,
     hcn_sorted: bool,
     has_hcn: bool,
@@ -43,6 +44,12 @@ impl ChartIndex {
         let hcn_sorted = hcn.windows(2).all(|pair| {
             chart.long_notes[pair[0]].start_time <= chart.long_notes[pair[1]].start_time
         });
+        let dummy_longs = if hcn.is_empty() {
+            Vec::new()
+        } else {
+            let starts = chart.long_note_starts();
+            chart.long_notes.iter().map(|pair| starts.is_dummy(pair)).collect()
+        };
         let mut end = TimeUs(i64::MIN);
         let hcn_prefix_end = hcn
             .iter()
@@ -63,6 +70,7 @@ impl ChartIndex {
             note_count: count,
             notes,
             hcn,
+            dummy_longs,
             hcn_prefix_end,
             hcn_sorted,
             has_hcn,
@@ -77,6 +85,12 @@ impl ChartIndex {
 
     pub fn timing_map(&self) -> &Arc<TimingMap> {
         &self.timing_map
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_dummy_long_index(mut self) -> Self {
+        self.dummy_longs.clear();
+        self
     }
 }
 
@@ -97,6 +111,17 @@ impl JudgeEngine {
 
     fn matching_index(&self, chart: &PlayableChart) -> Option<&ChartIndex> {
         self.chart_index.as_deref().filter(|index| index.matches(chart))
+    }
+
+    pub(crate) fn is_dummy_long(
+        &self,
+        chart: &PlayableChart,
+        index: usize,
+        pair: &LongNotePair,
+    ) -> bool {
+        self.matching_index(chart)
+            .and_then(|chart_index| chart_index.dummy_longs.get(index).copied())
+            .unwrap_or_else(|| chart.is_dummy_long(pair))
     }
 
     pub(crate) fn has_mines(&self, chart: &PlayableChart) -> bool {

@@ -51,15 +51,38 @@ pub fn advance_session_frame(
     session: &mut GameSession,
     audio: &mut dyn AudioScheduler,
 ) -> SessionFrame {
-    super::latency::begin_advance();
+    advance_session_frame_inner::<true>(session, audio)
+}
+
+/// Advances an offline export whose physical input backend is empty.
+pub fn advance_offline_session_frame(
+    session: &mut GameSession,
+    audio: &mut dyn AudioScheduler,
+) -> SessionFrame {
+    advance_session_frame_inner::<false>(session, audio)
+}
+
+fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
+    session: &mut GameSession,
+    audio: &mut dyn AudioScheduler,
+) -> SessionFrame {
+    if DEVICE_INPUT {
+        super::latency::begin_advance();
+    }
     let times = compute_frame_times(session);
-    sync_input_timestamp_anchor(session);
+    if DEVICE_INPUT {
+        sync_input_timestamp_anchor(session);
+    }
     rebase_pre_ready_visual_times(session, times.audio_now);
     update_scratch_angle_phase(session, times.audio_now);
     let mut judgements = Vec::new();
 
     if session.state == PlayState::Ready && times.audio_now.0 < 0 {
-        drain_pre_ready_visual_inputs(session, times.audio_now);
+        if DEVICE_INPUT {
+            drain_pre_ready_visual_inputs(session, times.audio_now);
+        } else if !session.autoplay.as_ref().is_some_and(AutoplayController::is_full) {
+            update_recent_inputs(session, &[], times.audio_now);
+        }
     } else if session.state == PlayState::Ready {
         session.state = PlayState::Playing;
     }
@@ -75,7 +98,7 @@ pub fn advance_session_frame(
         let full_replay = session.replay_player.is_some() && session.replay_lane_mask.is_none();
         let cutoff =
             session.recorded_replay_end().map(|end| end.scored_through.unwrap_or(end.ended_at));
-        if session.scoring_closed_at.is_none() {
+        if DEVICE_INPUT && session.scoring_closed_at.is_none() {
             if full_replay {
                 drain_human_inputs(session);
             } else {
@@ -360,7 +383,11 @@ pub(super) fn prepare_viewer_seek_inner(
     if session.chart.metadata.conditional.is_some() || session.replay_player.is_some() {
         let previous_state = session.state;
         session.state = PlayState::Playing;
-        let idle = super::idle_ticks::IdleTicks::new(session);
+        #[cfg(test)]
+        let batch_hcn = cache.as_ref().is_none_or(|cache| !cache.disable_hcn_batch);
+        #[cfg(not(test))]
+        let batch_hcn = true;
+        let idle = super::idle_ticks::IdleTicks::new(session, batch_hcn);
         if let Some(cache) = cache {
             cache.restore_prefix(session, start_time, idle.as_ref());
         }

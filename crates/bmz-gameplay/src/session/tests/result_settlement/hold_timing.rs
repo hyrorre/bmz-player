@@ -148,6 +148,39 @@ fn fatal_hcn_session(gauge: GaugeType) -> (GameSession, SharedBackend) {
 }
 
 #[test]
+fn replay_seek_hcn_batch_stops_before_the_miss_after_hard_failure() {
+    let mut recorder = ReplayRecorder::default();
+    recorder.record(human_press(TimeUs(1_000_000)));
+    recorder.record(human_release(TimeUs(1_050_000)));
+    let build = || {
+        let (mut session, _) = fatal_hcn_session(GaugeType::Hard);
+        session.replay_player = Some(ReplayPlayer::new(recorder.events.clone()));
+        session
+    };
+    for target in [11_299_999, 11_300_001, 11_301_001, 11_310_001] {
+        let mut expected = build();
+        let mut actual = build();
+        let target = TimeUs(target);
+        ReplaySeekCache::with_layout(i64::MAX, 1).prepare(&mut expected, target);
+        prepare_viewer_seek(&mut actual, target);
+        assert_eq!(actual.state, expected.state);
+        assert_eq!(actual.scoring_closed_at, expected.scoring_closed_at);
+        assert_eq!(actual.last_hcn_gauge_at, expected.last_hcn_gauge_at);
+        assert_eq!(actual.gauge, expected.gauge);
+        assert_eq!(actual.judge.judged_notes, expected.judge.judged_notes);
+        assert_eq!(
+            actual.replay_player.as_ref().unwrap().scored_until(),
+            expected.replay_player.as_ref().unwrap().scored_until()
+        );
+        if target.0 >= 11_301_001 {
+            assert_eq!(actual.state, PlayState::Failed);
+            assert_eq!(actual.scoring_closed_at, Some(TimeUs(11_300_001)));
+            assert!(!actual.judge.judged_notes.contains_key(&NoteId(3)));
+        }
+    }
+}
+
+#[test]
 fn fatal_hcn_tick_stops_before_the_following_miss() {
     for (step, gauge) in
         [(1_000, GaugeType::Hard), (10_000, GaugeType::Hard), (10_000, GaugeType::Normal)]

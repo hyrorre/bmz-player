@@ -371,6 +371,7 @@ impl VideoBgaDecoder {
         anyhow::ensure!(!self.follow_playback_time, "offline selection requires channel mode");
         let mut changed = false;
         while self.pending.front().is_some_and(|f| f.pts_us <= video_offset_us) {
+            self.channel_decode.recycle(self.current.take());
             self.current = self.pending.pop_front();
             changed = true;
         }
@@ -378,11 +379,13 @@ impl VideoBgaDecoder {
             self.wake_decoder();
             let receiver = self.receiver.as_ref().expect("channel decoder");
             match receiver.recv() {
-                Ok(queued) if queued.generation != self.channel_decode.generation() => {}
+                Ok(queued) if queued.generation != self.channel_decode.generation() => {
+                    self.channel_decode.recycle(queued.frame);
+                }
                 Ok(ChannelMessage { frame: Some(frame), .. })
                     if frame.pts_us <= video_offset_us =>
                 {
-                    self.current = Some(frame);
+                    self.channel_decode.recycle(self.current.replace(frame));
                     changed = true;
                 }
                 Ok(ChannelMessage { frame: Some(frame), .. }) => self.pending.push_back(frame),
