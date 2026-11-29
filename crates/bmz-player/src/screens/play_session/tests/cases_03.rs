@@ -63,6 +63,7 @@ fn apply_arrange_random_moves_notes_between_lanes() {
         lane: Lane::Key1,
         kind: NoteKind::Tap,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -254,11 +255,13 @@ fn s_random_keeps_long_note_end_on_start_lane() {
     chart.lane_notes[Lane::Key1.index()].push(NoteEvent {
         kind: NoteKind::LongStart,
         tick: ChartTick(0),
+        sub_tick: 0,
         ..note(1, Lane::Key1, 1_000_000)
     });
     chart.lane_notes[Lane::Key1.index()].push(NoteEvent {
         kind: NoteKind::LongEnd,
         tick: ChartTick(48),
+        sub_tick: 0,
         ..note(2, Lane::Key1, 2_000_000)
     });
     chart.long_notes.push(LongNotePair {
@@ -268,7 +271,9 @@ fn s_random_keeps_long_note_end_on_start_lane() {
         start_note_id: NoteId(1),
         end_note_id: NoteId(2),
         start_tick: ChartTick(0),
+        start_sub_tick: 0,
         end_tick: ChartTick(48),
+        end_sub_tick: 0,
         start_time: TimeUs(1_000_000),
         end_time: TimeUs(2_000_000),
         sound: None,

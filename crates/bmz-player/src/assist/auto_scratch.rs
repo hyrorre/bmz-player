@@ -34,7 +34,12 @@ pub fn move_auto_scratch_notes_to_background(chart: &mut PlayableChart, lanes: &
             };
             if note.kind.is_scheduled_keysound() {
                 for sound in note.sounds() {
-                    chart.bgm_events.push(SoundEvent { tick: note.tick, time: note.time, sound });
+                    chart.bgm_events.push(SoundEvent {
+                        tick: note.tick,
+                        sub_tick: note.sub_tick,
+                        time: note.time,
+                        sound,
+                    });
                     moved_sound = true;
                 }
             }

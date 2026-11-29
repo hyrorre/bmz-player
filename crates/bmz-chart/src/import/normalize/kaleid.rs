@@ -61,7 +61,9 @@ pub(super) fn emit_kaleid_objects(
                     start_note_id: start_id,
                     end_note_id: end_id,
                     start_tick: start,
+                    start_sub_tick: 0,
                     end_tick: tick,
+                    end_sub_tick: 0,
                     start_time,
                     end_time: at,
                     sound: None,
@@ -158,7 +160,9 @@ pub(super) fn emit_kaleid_objects(
                 note_id,
                 lane,
                 start_tick: start,
+                start_sub_tick: 0,
                 end_tick: end,
+                end_sub_tick: 0,
                 start_time: timing.tick_to_time(start),
                 end_time,
                 inner_notes: inner,
@@ -188,7 +192,17 @@ fn silent_note(
     time: TimeUs,
     damage: Option<f64>,
 ) -> NoteEvent {
-    NoteEvent { id, lane, kind, tick, time, sound: None, layered_sounds: Vec::new(), damage }
+    NoteEvent {
+        id,
+        lane,
+        kind,
+        tick,
+        sub_tick: 0,
+        time,
+        sound: None,
+        layered_sounds: Vec::new(),
+        damage,
+    }
 }
 
 fn diagnostic(draft: &mut PlayableChartDraft, warnings: &mut Vec<ImportWarning>, message: String) {

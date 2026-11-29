@@ -275,6 +275,7 @@ mod tests {
             lane,
             kind: NoteKind::Tap,
             tick: ChartTick(time_us as u64),
+            sub_tick: 0,
             time: TimeUs(time_us),
             sound: Some(SoundId(sound)),
             layered_sounds: Vec::new(),

@@ -72,7 +72,7 @@ fn chart_with_bpm_changes() -> PlayableChart {
 }
 
 pub(super) fn chart() -> PlayableChart {
-    let note = tap_note(1, Lane::Key1, 0, 1_000_000);
+    let note = tap_note(1, Lane::Key1, 1920, 1_000_000);
     let mut lane_notes = std::array::from_fn(|_| Vec::new());
     lane_notes[Lane::Key1.index()].push(note);
 
@@ -116,6 +116,7 @@ fn tap_note(id: u32, lane: Lane, tick: u64, time_us: i64) -> NoteEvent {
         lane,
         kind: NoteKind::Tap,
         tick: ChartTick(tick),
+        sub_tick: 0,
         time: TimeUs(time_us),
         sound: None,
         layered_sounds: Vec::new(),
@@ -131,7 +132,8 @@ fn chart_with_long_note() -> PlayableChart {
         id: NoteId(1),
         lane: Lane::Key1,
         kind: NoteKind::LongStart,
-        tick: ChartTick(0),
+        tick: ChartTick(960),
+        sub_tick: 0,
         time: TimeUs(500_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -141,7 +143,8 @@ fn chart_with_long_note() -> PlayableChart {
         id: NoteId(2),
         lane: Lane::Key1,
         kind: NoteKind::LongEnd,
-        tick: ChartTick(0),
+        tick: ChartTick(2880),
+        sub_tick: 0,
         time: TimeUs(1_500_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -161,8 +164,10 @@ fn chart_with_long_note() -> PlayableChart {
             mode: None,
             start_note_id: NoteId(1),
             end_note_id: NoteId(2),
-            start_tick: ChartTick(0),
-            end_tick: ChartTick(0),
+            start_tick: ChartTick(960),
+            start_sub_tick: 0,
+            end_tick: ChartTick(2880),
+            end_sub_tick: 0,
             start_time: TimeUs(500_000),
             end_time: TimeUs(1_500_000),
             sound: None,

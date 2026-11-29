@@ -8,7 +8,9 @@ fn short_measures_keep_their_section_positions_through_a_high_bpm_stop() {
         std::path::Path::new("short-measures.bms"),
         b"#TITLE short measures\n#BPM 158\n#00002:1.001953125\n#BPM01 158000158\n#STOP01 47999952\n\
           #00108:01\n#00109:01\n#00102:0.001953125\n#00202:0.001953125\n\
-          #00302:0.0001220703125\n#00402:0.0001220703125\n#00511:01\n#WAV01 a.wav\n",
+          #00302:0.0001220703125\n#00402:0.0001220703125\n\
+          #00211:01\n#00311:01\n#00411:01\n#00511:01\n#00252:01\n#00552:01\n\
+          #004D3:01\n#00334:01\n#WAV01 a.wav\n",
         BmsRandomSource::Seed(Some(1)),
         AssetLookup::Declared,
     )
@@ -21,10 +23,23 @@ fn short_measures_keep_their_section_positions_through_a_high_bpm_stop() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
+    session.show_hidden_notes = true;
     let mut snapshot = build_render_snapshot(&session, now, &[], None);
     let check_lines = |snapshot: &RenderSnapshot| {
         let positions: Vec<_> = snapshot.bar_lines.iter().map(|bar| bar.y).collect();
         assert_eq!(positions, [1.0 / 512.0, 2.0 / 512.0, 33.0 / 8192.0, 34.0 / 8192.0]);
+        let taps = &snapshot.visible_notes[Lane::Key1.index()];
+        assert_eq!(taps.iter().map(|note| note.y).collect::<Vec<_>>(), positions);
+        let [long] = snapshot.visible_long_notes.as_slice() else { panic!("expected one LN") };
+        assert_eq!((long.head_y, long.tail_y), (positions[0], positions[3]));
+        let [mine] = snapshot.visible_mines[Lane::Key3.index()].as_slice() else {
+            panic!("expected one mine")
+        };
+        assert_eq!(mine.y, positions[2]);
+        let [hidden] = snapshot.visible_notes[Lane::Key4.index()].as_slice() else {
+            panic!("expected one invisible note")
+        };
+        assert_eq!(hidden.y, positions[1]);
         assert_eq!(snapshot.now_bpm, 158_000_158.0);
         assert_eq!(snapshot.max_bpm, 158_000_158.0);
         assert_eq!(snapshot.bpm_change_preview.next.unwrap().to_bpm, 158_000_158.0);
@@ -37,6 +52,34 @@ fn short_measures_keep_their_section_positions_through_a_high_bpm_stop() {
 }
 
 #[test]
+fn visible_lane_candidates_keep_reordered_notes_at_the_same_microsecond() {
+    let notes = [0, 104, 105, 106, 103, 200].map(|tick| {
+        let time = if (100..110).contains(&tick) { 100 } else { tick as i64 };
+        tap_note(tick as u32, Lane::Key1, tick, time)
+    });
+    let candidates = visible_lane_notes(&notes, Some(TimeUs(1)), None, Some(103.0));
+    assert!(candidates.iter().any(|note| note.tick == ChartTick(103)));
+    assert!(candidates.iter().all(|note| note.time == TimeUs(100)));
+}
+
+#[test]
+fn note_and_bar_reach_the_judge_line_on_a_rounded_up_microsecond() {
+    let mut chart = chart();
+    chart.metadata.initial_bpm = 151.0;
+    let tick = ChartTick(u64::from(TICKS_PER_MEASURE));
+    let time = TimeUs(bmz_chart::timing::ticks_to_us(tick.0, 151.0));
+    chart.lane_notes[Lane::Key1.index()][0] = tap_note(1, Lane::Key1, tick.0, time.0);
+    chart.bar_lines.push(BarLine { measure: 1, tick, sub_tick: 0, time });
+    chart.end_time = time;
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+    assert!(session.timing_map.time_to_tick_f64(time) > tick.0 as f64);
+    let snapshot = build_render_snapshot(&session, time, &[], None);
+    assert_eq!(snapshot.visible_notes[Lane::Key1.index()][0].y, 0.0);
+    assert_eq!(snapshot.bar_lines[0].y, 0.0);
+}
+
+#[test]
 fn end_of_note_timer_ignores_invisible_notes_after_last_note() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut chart = chart();
@@ -45,6 +88,7 @@ fn end_of_note_timer_ignores_invisible_notes_after_last_note() {
         lane: Lane::Key2,
         kind: NoteKind::Invisible,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(2_000_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -71,6 +115,7 @@ fn cached_end_of_note_time_uses_last_renderable_note() {
         lane: Lane::Key2,
         kind: NoteKind::Invisible,
         tick: ChartTick(3_840),
+        sub_tick: 0,
         time: TimeUs(2_000_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -81,6 +126,7 @@ fn cached_end_of_note_time_uses_last_renderable_note() {
         lane: Lane::Key3,
         kind: NoteKind::Mine,
         tick: ChartTick(5_760),
+        sub_tick: 0,
         time: TimeUs(3_000_000),
         sound: None,
         layered_sounds: Vec::new(),

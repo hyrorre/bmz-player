@@ -9,6 +9,7 @@ fn note(id: u32, lane: Lane, kind: NoteKind, at: i64, sounds: &[u32]) -> NoteEve
         lane,
         kind,
         tick: ChartTick(at as u64),
+        sub_tick: 0,
         time: TimeUs(at),
         sound: sounds.first().copied().map(SoundId),
         layered_sounds: sounds.iter().skip(1).copied().map(SoundId).collect(),
@@ -17,7 +18,7 @@ fn note(id: u32, lane: Lane, kind: NoteKind, at: i64, sounds: &[u32]) -> NoteEve
 }
 
 fn bgm(at: i64, sound: u32) -> SoundEvent {
-    SoundEvent { tick: ChartTick(at as u64), time: TimeUs(at), sound: SoundId(sound) }
+    SoundEvent { tick: ChartTick(at as u64), sub_tick: 0, time: TimeUs(at), sound: SoundId(sound) }
 }
 
 fn scratch_chart() -> PlayableChart {
@@ -40,7 +41,9 @@ fn scratch_chart() -> PlayableChart {
         start_note_id: NoteId(12),
         end_note_id: NoteId(13),
         start_tick: ChartTick(200),
+        start_sub_tick: 0,
         end_tick: ChartTick(300),
+        end_sub_tick: 0,
         start_time: TimeUs(200),
         end_time: TimeUs(300),
         sound: Some(SoundId(7)),
@@ -121,7 +124,9 @@ fn free_zones_on_auto_lanes_are_removed() {
         note_id: NoteId(15),
         lane: Lane::Scratch,
         start_tick: ChartTick(50),
+        start_sub_tick: 0,
         end_tick: ChartTick(450),
+        end_sub_tick: 0,
         start_time: TimeUs(50),
         end_time: TimeUs(450),
         inner_notes: vec![NoteId(10)],

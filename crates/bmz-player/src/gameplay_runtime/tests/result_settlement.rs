@@ -22,6 +22,7 @@ fn single_note_chart() -> Arc<PlayableChart> {
         lane: Lane::Key1,
         kind: NoteKind::Tap,
         tick: ChartTick(192),
+        sub_tick: 0,
         time: TimeUs(END_US),
         sound: Some(SoundId(1)),
         layered_sounds: Vec::new(),

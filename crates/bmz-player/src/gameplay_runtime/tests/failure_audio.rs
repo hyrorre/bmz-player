@@ -23,8 +23,8 @@ fn fixture(capacity: usize) -> (GameplayRuntime, AudioEngineHandle, SharedInputB
     session.audio_clock =
         AudioClock::with_position(SAMPLE_RATE, 0, 0, Arc::new(AtomicU64::new(0)), true);
     Arc::make_mut(&mut session.chart).bgm_events = vec![
-        SoundEvent { tick: ChartTick(0), time: TimeUs(0), sound: SoundId(2) },
-        SoundEvent { tick: ChartTick(125), time: TimeUs(650_000), sound: SoundId(3) },
+        SoundEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), sound: SoundId(2) },
+        SoundEvent { tick: ChartTick(125), sub_tick: 0, time: TimeUs(650_000), sound: SoundId(3) },
     ];
     let mut engine = AudioEngine::new(SAMPLE_RATE);
     for id in 1..=3 {

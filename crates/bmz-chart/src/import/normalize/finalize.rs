@@ -6,29 +6,32 @@ fn compress_import_tick(tick: ChartTick) -> ChartTick {
     ChartTick(tick.0 / crate::timing::IMPORT_TICK_SCALE)
 }
 
+fn split_import_tick(tick: ChartTick) -> (ChartTick, u32) {
+    (compress_import_tick(tick), (tick.0 % IMPORT_TICK_SCALE) as u32)
+}
+
 pub(super) fn compress_import_ticks(draft: &mut PlayableChartDraft) {
     for zone in &mut draft.metadata.free_zones {
-        zone.start_tick = compress_import_tick(zone.start_tick);
-        zone.end_tick = compress_import_tick(zone.end_tick);
+        (zone.start_tick, zone.start_sub_tick) = split_import_tick(zone.start_tick);
+        (zone.end_tick, zone.end_sub_tick) = split_import_tick(zone.end_tick);
     }
     for notes in &mut draft.lane_notes {
         for note in notes {
-            note.tick = compress_import_tick(note.tick);
+            (note.tick, note.sub_tick) = split_import_tick(note.tick);
         }
     }
     for pair in &mut draft.long_notes {
-        pair.start_tick = compress_import_tick(pair.start_tick);
-        pair.end_tick = compress_import_tick(pair.end_tick);
+        (pair.start_tick, pair.start_sub_tick) = split_import_tick(pair.start_tick);
+        (pair.end_tick, pair.end_sub_tick) = split_import_tick(pair.end_tick);
     }
     for event in &mut draft.bgm_events {
-        event.tick = compress_import_tick(event.tick);
+        (event.tick, event.sub_tick) = split_import_tick(event.tick);
     }
     for event in &mut draft.bga_events {
         event.tick = compress_import_tick(event.tick);
     }
     for event in &mut draft.timing_events {
-        event.sub_tick = (event.tick.0 % crate::timing::IMPORT_TICK_SCALE) as u32;
-        event.tick = compress_import_tick(event.tick);
+        (event.tick, event.sub_tick) = split_import_tick(event.tick);
     }
     for event in &mut draft.scroll_events {
         event.tick = compress_import_tick(event.tick);
@@ -58,8 +61,7 @@ pub(super) fn compress_import_ticks(draft: &mut PlayableChartDraft) {
         event.tick = compress_import_tick(event.tick);
     }
     for line in &mut draft.bar_lines {
-        line.sub_tick = (line.tick.0 % crate::timing::IMPORT_TICK_SCALE) as u32;
-        line.tick = compress_import_tick(line.tick);
+        (line.tick, line.sub_tick) = split_import_tick(line.tick);
     }
 }
 

@@ -56,6 +56,7 @@ fn with_trailing_invisible(mut chart: PlayableChart) -> PlayableChart {
         lane: Lane::Key1,
         kind: NoteKind::Invisible,
         tick: ChartTick(960),
+        sub_tick: 0,
         time: TimeUs(5_000_000),
         sound: Some(SoundId(8)),
         layered_sounds: Vec::new(),
@@ -326,6 +327,7 @@ fn mine_passage_uses_timestamped_edges_in_live_play_and_replay() {
                 lane: Lane::Key2,
                 kind: NoteKind::Mine,
                 tick: ChartTick(960),
+                sub_tick: 0,
                 time: TimeUs(mine_time),
                 sound: None,
                 layered_sounds: Vec::new(),
@@ -797,6 +799,7 @@ fn trailing_invisible_does_not_skip_a_late_mine_or_its_input_window() {
         lane: Lane::Key1,
         kind: NoteKind::Mine,
         tick: ChartTick(192),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -1061,7 +1064,12 @@ fn early_finish_replays_hcn_released_with_a_positive_offset() {
 fn early_finish_replay_queues_the_same_bgm_tail_as_live_play() {
     let mut chart = tap_chart(TimeUs(0));
     chart.bgm_events = [150_000, 200_000, 200_001]
-        .map(|time| SoundEvent { tick: ChartTick(0), time: TimeUs(time), sound: SoundId(3) })
+        .map(|time| SoundEvent {
+            tick: ChartTick(0),
+            sub_tick: 0,
+            time: TimeUs(time),
+            sound: SoundId(3),
+        })
         .into();
     let (mut live, keys) = dx_human_session(chart.clone(), 0);
     let mut audio = TestAudio::default();
@@ -1360,6 +1368,7 @@ fn bss_end_chart(end: TimeUs) -> PlayableChart {
         lane: Lane::Scratch,
         kind,
         tick: ChartTick(tick),
+        sub_tick: 0,
         time,
         sound: None,
         layered_sounds: Vec::new(),
@@ -1377,7 +1386,9 @@ fn bss_end_chart(end: TimeUs) -> PlayableChart {
         start_note_id: NoteId(2),
         end_note_id: NoteId(3),
         start_tick: ChartTick(96),
+        start_sub_tick: 0,
         end_tick: ChartTick(192),
+        end_sub_tick: 0,
         start_time: start,
         end_time: end,
         sound: None,

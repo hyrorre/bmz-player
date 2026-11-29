@@ -7,6 +7,7 @@ fn optional_play_behaviors_reach_session_without_changing_score_chart_or_practic
     let mut chart = chart();
     chart.bgm_events.push(SoundEvent {
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(7_000_000),
         sound: SoundId(1),
     });
@@ -85,6 +86,7 @@ fn result_wait_uses_bgm_and_hidden_notes_and_handles_empty_chart() {
     );
     chart.bgm_events.push(SoundEvent {
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(7_000_000),
         sound: SoundId(1),
     });
@@ -98,6 +100,7 @@ fn result_wait_uses_bgm_and_hidden_notes_and_handles_empty_chart() {
         lane: Lane::Key1,
         kind: NoteKind::Invisible,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(9_000_000),
         sound: None,
         layered_sounds: Vec::new(),

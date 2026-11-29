@@ -2388,6 +2388,7 @@ fn chart() -> PlayableChart {
         lane: Lane::Key1,
         kind: NoteKind::Tap,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(0),
         sound: None,
         layered_sounds: Vec::new(),
@@ -2738,6 +2739,7 @@ fn extra_notes_with_an_effect_keep_clear_only_for_clear_and_forced_failure() {
         chart.bgm_events.push(bmz_chart::model::SoundEvent {
             time: chart.lane_notes[Lane::Key1.index()][0].time,
             tick: ChartTick(0),
+            sub_tick: 0,
             sound: bmz_core::ids::SoundId(1),
         });
         let mut runtime = crate::assist::apply_chart_assists(chart, config, 0);

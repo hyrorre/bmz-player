@@ -200,6 +200,7 @@ fn positive_scroll_bound_keeps_every_visible_tick_across_changes_and_duplicates(
             for speed in [0.01, 1.0, 10.0] {
                 let context = ScrollContext {
                     timing_map: &timing,
+                    render_time: TimeUs(0),
                     hispeed: 2.345,
                     visible_lane_fraction: 0.73,
                     lookahead_ticks: 768.0,
@@ -234,6 +235,7 @@ fn non_forward_scroll_and_speed_keep_unrestricted_candidates() {
     for speed in [0.0, -1.0, f64::INFINITY, f64::NAN] {
         let context = ScrollContext {
             timing_map: &timing,
+            render_time: TimeUs(0),
             hispeed: 1.0,
             visible_lane_fraction: 1.0,
             lookahead_ticks: 768.0,

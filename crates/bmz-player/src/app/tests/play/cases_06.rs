@@ -20,6 +20,7 @@ fn speed_chart(
         lane: Lane::Key1,
         kind: NoteKind::Tap,
         tick: ChartTick(1920),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         sound: None,
         layered_sounds: Vec::new(),

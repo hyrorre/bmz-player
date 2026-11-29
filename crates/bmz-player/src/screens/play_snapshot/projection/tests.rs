@@ -253,6 +253,7 @@ fn mixed_chart() -> PlayableChart {
                 lane,
                 kind: NoteKind::LongStart,
                 tick: ChartTick(960),
+                sub_tick: 0,
                 time: TimeUs(500_000),
                 ..template.clone()
             },
@@ -261,6 +262,7 @@ fn mixed_chart() -> PlayableChart {
                 lane,
                 kind: NoteKind::LongEnd,
                 tick: ChartTick(3456),
+                sub_tick: 0,
                 time: TimeUs(1_800_000),
                 ..template.clone()
             },
@@ -272,7 +274,9 @@ fn mixed_chart() -> PlayableChart {
             start_note_id: NoteId(id),
             end_note_id: NoteId(id + 1),
             start_tick: ChartTick(960),
+            start_sub_tick: 0,
             end_tick: ChartTick(3456),
+            end_sub_tick: 0,
             start_time: TimeUs(500_000),
             end_time: TimeUs(1_800_000),
             sound: None,

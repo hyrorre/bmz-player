@@ -30,6 +30,7 @@ fn launched(
             id: NoteId(i as u32),
             lane: Lane::ALL[i],
             tick: bmz_core::time::ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             kind: NoteKind::Tap,
             sound: None,

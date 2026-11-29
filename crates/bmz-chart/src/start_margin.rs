@@ -216,6 +216,7 @@ mod tests {
             lane,
             kind: NoteKind::Tap,
             tick: ChartTick(tick),
+            sub_tick: 0,
             time: TimeUs(time_us),
             sound: None,
             layered_sounds: Vec::new(),
@@ -246,6 +247,7 @@ mod tests {
         chart.lane_notes[Lane::Scratch.index()].push(tap(1, Lane::Scratch, 0, 0));
         chart.bgm_events.push(SoundEvent {
             tick: ChartTick(7680),
+            sub_tick: 0,
             time: TimeUs(3_200_000),
             sound: SoundId(1),
         });
@@ -286,6 +288,7 @@ mod tests {
             lane: Lane::Key1,
             kind: NoteKind::Invisible,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: None,
             layered_sounds: Vec::new(),
@@ -305,6 +308,7 @@ mod tests {
             lane: Lane::Key1,
             kind: NoteKind::Mine,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: None,
             layered_sounds: Vec::new(),

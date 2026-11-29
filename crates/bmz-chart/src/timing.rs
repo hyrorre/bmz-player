@@ -10,7 +10,7 @@ pub const TICKS_PER_MEASURE: u32 = TICKS_PER_BEAT * BEATS_PER_MEASURE;
 /// 整数tickへ丸める前に、十分な精度で時間を計算するために使う。
 pub const IMPORT_TICK_SCALE: u64 = 1_000_000;
 
-pub(crate) fn fractional_tick(tick: ChartTick, sub_tick: u32) -> f64 {
+pub fn fractional_tick(tick: ChartTick, sub_tick: u32) -> f64 {
     tick.0 as f64 + f64::from(sub_tick) / IMPORT_TICK_SCALE as f64
 }
 

@@ -280,6 +280,7 @@ fn bpm_change_chart(key_mode: KeyMode) -> bmz_chart::model::PlayableChart {
             lane: Lane::Key1,
             kind: NoteKind::Tap,
             tick: bmz_core::time::ChartTick(96 + index as u64 * 24),
+            sub_tick: 0,
             time: TimeUs(time),
             sound: None,
             layered_sounds: Vec::new(),

@@ -651,6 +651,7 @@ mod tests {
                         lane,
                         kind: NoteKind::Tap,
                         tick: ChartTick((note_index as u64 + 1) * 192),
+                        sub_tick: 0,
                         time: TimeUs(time),
                         sound: None,
                         layered_sounds: Vec::new(),
