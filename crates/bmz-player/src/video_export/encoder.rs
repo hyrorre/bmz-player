@@ -3,10 +3,11 @@ use anyhow::{Context, Result, bail, ensure};
 use bmz_render::renderer::{OffscreenReadback, Renderer};
 use std::{
     fmt,
-    fs::{self, File},
+    fs::{self, File, TryLockError},
     io::{BufWriter, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
+    time::Duration,
 };
 
 #[cfg(windows)]
@@ -465,15 +466,64 @@ impl Encoder {
     }
 }
 
-pub(crate) fn publish_export(
+fn publish_export(
     video: &Path,
     metadata: Option<&Path>,
     output: &Path,
     overwrite: bool,
 ) -> Result<()> {
-    let sidecar = output.with_extension("export.json");
-    let _publication = lock_export_publication(&sidecar)?;
+    ExportPublication::acquire(output, None)?.publish(video, metadata, overwrite)
+}
+
+pub(crate) struct ExportPublication<'a> {
+    output: &'a Path,
+    _lock: File,
+}
+
+impl<'a> ExportPublication<'a> {
+    pub(crate) fn acquire(
+        output: &'a Path,
+        check_cancelled: Option<&dyn Fn() -> Result<()>>,
+    ) -> Result<Self> {
+        if let Some(check_cancelled) = check_cancelled {
+            check_cancelled()?;
+        }
+        let lock = open_export_publication_lock(output)?;
+        if let Some(check_cancelled) = check_cancelled {
+            loop {
+                check_cancelled()?;
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(25)),
+                    Err(TryLockError::Error(error)) => {
+                        return Err(error).context("could not lock export publication");
+                    }
+                }
+            }
+        } else {
+            lock.lock().context("could not lock export publication")?;
+        }
+        Ok(Self { output, _lock: lock })
+    }
+
+    pub(crate) fn publish(
+        self,
+        video: &Path,
+        metadata: Option<&Path>,
+        overwrite: bool,
+    ) -> Result<()> {
+        publish_locked(video, metadata, self.output, overwrite)
+    }
+}
+
+fn publish_locked(
+    video: &Path,
+    metadata: Option<&Path>,
+    output: &Path,
+    overwrite: bool,
+) -> Result<()> {
     let Some(metadata) = metadata else { return publish(video, output, overwrite) };
+    let sidecar = output.with_extension("export.json");
     let backup = if overwrite {
         let parent =
             output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -516,20 +566,55 @@ pub(crate) fn publish_export(
     Ok(())
 }
 
-fn lock_export_publication(sidecar: &Path) -> Result<File> {
-    let parent = sidecar.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+#[cfg(not(unix))]
+fn open_export_publication_lock(output: &Path) -> Result<File> {
+    let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let locks = parent.join(".bmz-video-locks");
     fs::create_dir_all(&locks).context("could not create export publication lock directory")?;
-    let name = sidecar.file_name().context("export metadata path has no file name")?;
+    let name = output.file_name().context("export path has no file name")?;
     // Keep the file so waiting and future publishers lock the same file.
-    let lock = File::options()
+    File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(locks.join(name).with_extension("lock"))
-        .context("could not open export publication lock")?;
-    lock.lock().context("could not lock export publication")?;
+        .open(locks.join(name).with_extension("lck"))
+        .context("could not open export publication lock")
+}
+
+#[cfg(unix)]
+fn open_export_publication_lock(output: &Path) -> Result<File> {
+    use std::ffi::OsString;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // Reserve four bytes for the markers so the lock cannot be an MP4 or sidecar name.
+    let mut name = OsString::from(".bv");
+    name.push(output.file_stem().context("export path has no file stem")?);
+    name.push("~");
+    let path = parent.join(name);
+    let mut options = File::options();
+    options.read(true).write(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let lock = match options.open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let staged = tempfile::NamedTempFile::new_in(parent)?;
+            // Install the lock with shared permissions in one step, even with a restrictive umask.
+            staged.as_file().set_permissions(fs::Permissions::from_mode(0o666))?;
+            match staged.persist_noclobber(&path) {
+                Ok(file) => file,
+                Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
+                    options.open(&path).context("could not open export publication lock")?
+                }
+                Err(error) => {
+                    return Err(error.error).context("could not install export publication lock");
+                }
+            }
+        }
+        Err(error) => return Err(error).context("could not open export publication lock"),
+    };
+    ensure!(lock.metadata()?.is_file(), "export publication lock is not a regular file");
     Ok(lock)
 }
 
@@ -571,6 +656,41 @@ mod tests {
         assert_eq!(error.to_string(), "could not publish video");
         assert_eq!(fs::read_to_string(&output).unwrap(), "old video");
         assert!(!output.with_extension("export.json").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn metadata_free_export_can_publish_a_maximum_length_video_filename() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join(format!("{}.mp4", "x".repeat(251)));
+        let staged_video = root.path().join("new.mp4");
+        fs::write(&staged_video, "new video").unwrap();
+
+        publish_export(&staged_video, None, &output, false).unwrap();
+
+        assert_eq!(fs::read_to_string(output).unwrap(), "new video");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publication_lock_ignores_unrelated_lock_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("out.mp4");
+        let unrelated = output.with_extension("lck");
+        let path = root.path().join(".bvout~");
+        fs::write(&unrelated, "another application's lock").unwrap();
+        fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o444)).unwrap();
+        let first = open_export_publication_lock(&output).unwrap();
+        assert_eq!(first.metadata().unwrap().permissions().mode() & 0o777, 0o666);
+        first.lock().unwrap();
+        let second = open_export_publication_lock(&output).unwrap();
+        assert!(matches!(second.try_lock(), Err(TryLockError::WouldBlock)));
+        drop(first);
+        second.try_lock().unwrap();
+        assert!(path.is_file());
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), "another application's lock");
     }
 
     #[cfg(windows)]
@@ -641,7 +761,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let output = root.path().join("out.mp4");
         let sidecar = output.with_extension("export.json");
-        let held = lock_export_publication(&sidecar).unwrap();
+        let held = ExportPublication::acquire(&output, None).unwrap();
         let mut children = Vec::new();
         for name in ["no-overwrite", "overwrite"] {
             let staged = root.path().join(name);

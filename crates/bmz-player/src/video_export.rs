@@ -19,7 +19,7 @@ use std::{
 };
 
 mod encoder;
-pub(crate) use encoder::publish_export;
+pub(crate) use encoder::ExportPublication;
 #[cfg(windows)]
 pub(crate) mod job;
 mod media;

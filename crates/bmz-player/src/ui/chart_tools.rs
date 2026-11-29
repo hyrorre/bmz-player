@@ -6,7 +6,7 @@ use crate::{
     screens::select_model::SelectChartRow,
     storage::library_db::LibraryDatabase,
     video_export::{
-        ensure_output_available, publish_export,
+        ExportPublication, ensure_output_available,
         queued::{QueuedExport, STAGED_OUTPUT, WORKER_ARG},
     },
 };
@@ -733,15 +733,31 @@ fn run_export(
     check_exit(exit_status?, &diagnostic)?;
     sent.context("could not send video export request")?;
     read_result.context("could not read BMZ Player output")?;
+    let staged = workspace.as_ref().expect("export staging folder").path().join(STAGED_OUTPUT);
+    publish_queued_export(&staged, options, control)
+}
+
+fn publish_queued_export(
+    staged: &Path,
+    options: &cli::VideoExportOptions,
+    control: &Mutex<ExportControl>,
+) -> Result<ExportStatus> {
+    let output_path = &options.output;
+    let publication = ExportPublication::acquire(
+        output_path,
+        Some(&|| {
+            ensure!(!control.lock().unwrap().cancelled, "video export cancelled");
+            Ok(())
+        }),
+    )?;
     {
         let mut control = control.lock().unwrap();
         ensure!(!control.cancelled, "video export cancelled");
         control.publishing = true;
     }
-    let staged = workspace.as_ref().expect("export staging folder").path().join(STAGED_OUTPUT);
     ensure_output_available(output_path, options.metadata, options.overwrite)?;
     let staged_metadata = options.metadata.then(|| staged.with_extension("export.json"));
-    publish_export(&staged, staged_metadata.as_deref(), output_path, options.overwrite)?;
+    publication.publish(staged, staged_metadata.as_deref(), options.overwrite)?;
     Ok(ExportStatus::Exported(output_path.display().to_string()))
 }
 
@@ -762,6 +778,59 @@ fn check_exit(status: ExitStatus, diagnostic: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_a_publication_lock_wait_leaves_files_untouched_and_allows_the_next_export() {
+        let root = tempfile::tempdir().unwrap();
+        let staged = root.path().join("ready.mp4");
+        std::fs::write(&staged, "video").unwrap();
+        std::fs::write(staged.with_extension("export.json"), "metadata").unwrap();
+        let Command::Export(mut options) =
+            cli::parse_command(["export", "video", "chart.bms"]).unwrap()
+        else {
+            panic!("expected export");
+        };
+        options.output = root.path().join("locked.mp4");
+        options.metadata = true;
+        let held = ExportPublication::acquire(&options.output, None).unwrap();
+        let control = Arc::new(Mutex::new(ExportControl::default()));
+        let owner = ExportOwner(Arc::clone(&control));
+        let (started, start) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn({
+            let options = options.clone();
+            let staged = staged.clone();
+            let control = Arc::clone(&control);
+            move || {
+                started.send(()).unwrap();
+                done.send(publish_queued_export(&staged, &options, &control)).unwrap();
+            }
+        });
+        start.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(matches!(
+            finished.recv_timeout(Duration::from_millis(100)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
+        assert!(!control.lock().unwrap().publishing);
+        owner.cancel();
+        let error = finished.recv_timeout(Duration::from_secs(2)).unwrap().err().unwrap();
+        assert_eq!(error.to_string(), "video export cancelled");
+        worker.join().unwrap();
+        assert!(!options.output.exists());
+        assert!(!options.output.with_extension("export.json").exists());
+
+        let next_options =
+            cli::VideoExportOptions { output: root.path().join("next.mp4"), ..options.clone() };
+        let result =
+            publish_queued_export(&staged, &next_options, &Mutex::new(ExportControl::default()));
+        assert!(matches!(result, Ok(ExportStatus::Exported(_))));
+        assert_eq!(std::fs::read_to_string(&next_options.output).unwrap(), "video");
+        assert_eq!(
+            std::fs::read_to_string(next_options.output.with_extension("export.json")).unwrap(),
+            "metadata"
+        );
+        drop(held);
+    }
 
     #[test]
     fn export_form_preserves_values_and_uses_cli_validation() {
