@@ -538,25 +538,10 @@ fn video_export_graphs_follow_the_selected_branch() {
 
 #[test]
 fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
-    let fixture = Fixture::new();
-    let profile_before = fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap();
-    let mut sample_at_a_time = fixture.simulation();
-    let mut pcm = Vec::new();
-    for sample in 1..=48_000 * 12 {
-        sample_at_a_time
-            .advance_to(sample, |block| {
-                pcm.extend_from_slice(block);
-                Ok(())
-            })
-            .unwrap();
-        sample_at_a_time.acknowledge_frame();
-    }
-    let reference = (
-        pcm,
-        format!("{:?}", sample_at_a_time.prepared.play.session.score),
-        sample_at_a_time.exit_us,
-    );
-    for fps in [30, 60, 120] {
+    let simulate = |fps: u64| {
+        let fixture = Fixture::new();
+        let profile_path = fixture.root.join("profiles/default/profile.toml");
+        let profile_before = fs::read(&profile_path).unwrap();
         let mut simulation = fixture.simulation();
         let mut pcm = Vec::new();
         for frame in 0..=fps * 12 {
@@ -577,16 +562,46 @@ fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
             simulation.acknowledge_frame();
         }
         assert!(pcm.iter().any(|value| value.abs() > 0.1), "fixture must generate audible PCM");
-        let signature =
-            (pcm, format!("{:?}", simulation.prepared.play.session.score), simulation.exit_us);
-        assert_eq!(reference, signature);
         assert!(!fixture.paths.library_db.exists());
         assert!(!fixture.root.join("profiles/default/score.db").exists());
-    }
-    assert_eq!(
-        profile_before,
-        fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap()
-    );
+        assert_eq!(profile_before, fs::read(profile_path).unwrap());
+        (pcm, format!("{:?}", simulation.prepared.play.session.score), simulation.exit_us)
+    };
+    // Keep these simulations off the shared Rayon pool used by the scan tests.
+    std::thread::scope(|scope| {
+        let rates = [30, 60, 120];
+        let workers = rates.map(|fps| scope.spawn(move || simulate(fps)));
+
+        let fixture = Fixture::new();
+        let profile_path = fixture.root.join("profiles/default/profile.toml");
+        let profile_before = fs::read(&profile_path).unwrap();
+        let mut sample_at_a_time = fixture.simulation();
+        let mut pcm = Vec::new();
+        for sample in 1..=48_000 * 12 {
+            sample_at_a_time
+                .advance_to(sample, |block| {
+                    pcm.extend_from_slice(block);
+                    Ok(())
+                })
+                .unwrap();
+            sample_at_a_time.acknowledge_frame();
+        }
+        let reference = (
+            pcm,
+            format!("{:?}", sample_at_a_time.prepared.play.session.score),
+            sample_at_a_time.exit_us,
+        );
+        assert!(!fixture.paths.library_db.exists());
+        assert!(!fixture.root.join("profiles/default/score.db").exists());
+        assert_eq!(profile_before, fs::read(profile_path).unwrap());
+
+        for (fps, worker) in rates.into_iter().zip(workers) {
+            let (pcm, score, exit) = worker.join().unwrap();
+            assert!(reference.0 == pcm, "{fps} FPS changed the exported PCM");
+            assert_eq!(reference.1, score, "{fps} FPS changed the score");
+            assert_eq!(reference.2, exit, "{fps} FPS changed the exit time");
+        }
+    });
 }
 
 /// 48 kHz mono 16-bit PCM of a constant sample.
@@ -697,39 +712,46 @@ fn scene_timing_includes_entry_and_exit_animation() {
 }
 
 #[test]
-fn clear_completion_starts_at_settlement_and_waits_only_for_remaining_frames() {
+fn clear_completion_starts_at_settlement_with_a_short_animation() {
+    assert_clear_completion_timing(2000);
+}
+
+#[test]
+fn clear_completion_starts_at_settlement_with_a_long_animation() {
+    assert_clear_completion_timing(8000);
+}
+
+fn assert_clear_completion_timing(duration_ms: i64) {
     let fixture = Fixture::new();
     fs::write(
         fixture.options.chart.clone(),
         "#TITLE Clear timing\n#BPM 120\n#TOTAL 1000\n#WAV01 click.wav\n#00111:0101010101010101\n",
     )
     .unwrap();
-    for duration_ms in [2000, 8000] {
-        let mut simulation = fixture.simulation_with_completion(0, 0, duration_ms * 1000);
-        // Miss the first note, then autoplay the rest to obtain a non-FC clear.
-        let autoplay = simulation.prepared.play.session.autoplay.take();
-        simulation.advance_to(48_000 * 27 / 10, |_| Ok(())).unwrap();
-        simulation.prepared.play.session.autoplay = autoplay;
-        simulation.advance_to(48_000 * 5, |_| Ok(())).unwrap();
-        let snapshot = simulation.snapshot(5_000_000, &Default::default());
-        assert!(snapshot.gauge >= snapshot.gauge_border);
-        assert_eq!(snapshot.full_combo_elapsed_ms, None);
-        assert_eq!(snapshot.music_end_elapsed_ms, None);
-        assert!(snapshot.result_settled_elapsed_ms.is_some_and(|elapsed| elapsed > 0));
-        let settled = simulation.prepared.play.session.natural_result_settled_at.unwrap();
+    let mut simulation = fixture.simulation_with_completion(0, 0, duration_ms * 1000);
+    // Miss the first note, then autoplay the rest to obtain a non-FC clear.
+    let autoplay = simulation.prepared.play.session.autoplay.take();
+    simulation.advance_to(48_000 * 27 / 10, |_| Ok(())).unwrap();
+    simulation.prepared.play.session.autoplay = autoplay;
+    simulation.advance_to(48_000 * 5, |_| Ok(())).unwrap();
+    let snapshot = simulation.snapshot(5_000_000, &Default::default());
+    assert!(snapshot.gauge >= snapshot.gauge_border);
+    assert_eq!(snapshot.full_combo_elapsed_ms, None);
+    assert_eq!(snapshot.music_end_elapsed_ms, None);
+    assert!(snapshot.result_settled_elapsed_ms.is_some_and(|elapsed| elapsed > 0));
+    let settled = simulation.prepared.play.session.natural_result_settled_at.unwrap();
 
-        simulation.advance_to(48_000 * 10, |_| Ok(())).unwrap();
-        let snapshot = simulation.snapshot(10_000_000, &Default::default());
-        let music_elapsed = snapshot.music_end_elapsed_ms.unwrap();
-        let settled_elapsed = snapshot.result_settled_elapsed_ms.unwrap();
-        assert!(settled_elapsed > music_elapsed);
-        assert_eq!(simulation.prepared.play.session.natural_result_settled_at, Some(settled));
-        let remaining_ms = (duration_ms - i64::from(settled_elapsed - music_elapsed)).max(0);
-        let finish_us = 10_000_000 - i64::from(music_elapsed) * 1000;
-        let expected_exit_us = finish_us + remaining_ms.max(100) * 1000 + 300_000;
-        // Snapshot timer values truncate sub-millisecond audio-frame times.
-        assert!((simulation.exit_us.unwrap() - expected_exit_us).abs() < 2000);
-    }
+    simulation.advance_to(48_000 * 10, |_| Ok(())).unwrap();
+    let snapshot = simulation.snapshot(10_000_000, &Default::default());
+    let music_elapsed = snapshot.music_end_elapsed_ms.unwrap();
+    let settled_elapsed = snapshot.result_settled_elapsed_ms.unwrap();
+    assert!(settled_elapsed > music_elapsed);
+    assert_eq!(simulation.prepared.play.session.natural_result_settled_at, Some(settled));
+    let remaining_ms = (duration_ms - i64::from(settled_elapsed - music_elapsed)).max(0);
+    let finish_us = 10_000_000 - i64::from(music_elapsed) * 1000;
+    let expected_exit_us = finish_us + remaining_ms.max(100) * 1000 + 300_000;
+    // Snapshot timer values truncate sub-millisecond audio-frame times.
+    assert!((simulation.exit_us.unwrap() - expected_exit_us).abs() < 2000);
 }
 
 #[test]

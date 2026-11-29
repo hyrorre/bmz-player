@@ -248,19 +248,44 @@ fn playback_trace(
     trace
 }
 
-#[test]
-fn replay_scoring_is_independent_of_speed_frame_cadence_and_visual_offset() {
-    for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn, LongNoteMode::Hln] {
-        for opponent in [false, true] {
-            let baseline = playback_trace(mode, &[100], 0, opponent, None);
-            for offset in [0, -20_000] {
-                for rates in [&[25][..], &[50], &[100], &[200], &[300], &[25, 300, 50, 200, 100]] {
-                    assert_eq!(
-                        playback_trace(mode, rates, offset, opponent, None),
-                        baseline,
-                        "mode={mode:?}, opponent={opponent}, rates={rates:?}, offset={offset}"
-                    );
-                }
+macro_rules! replay_speed_tests {
+    ($module:ident, $mode:ident) => {
+        mod $module {
+            use super::*;
+
+            #[test]
+            fn replay_scoring_is_independent_of_speed_frame_cadence_and_visual_offset() {
+                check_replay_scoring(LongNoteMode::$mode);
+            }
+
+            #[test]
+            fn replay_long_note_end_boundaries_keep_the_same_scoring_at_every_speed_for_player() {
+                check_end_boundaries(LongNoteMode::$mode, false);
+            }
+
+            #[test]
+            fn replay_long_note_end_boundaries_keep_the_same_scoring_at_every_speed_for_opponent() {
+                check_end_boundaries(LongNoteMode::$mode, true);
+            }
+        }
+    };
+}
+
+replay_speed_tests!(ln, Ln);
+replay_speed_tests!(cn, Cn);
+replay_speed_tests!(hcn, Hcn);
+replay_speed_tests!(hln, Hln);
+
+fn check_replay_scoring(mode: LongNoteMode) {
+    for opponent in [false, true] {
+        let baseline = playback_trace(mode, &[100], 0, opponent, None);
+        for offset in [0, -20_000] {
+            for rates in [&[25][..], &[50], &[100], &[200], &[300], &[25, 300, 50, 200, 100]] {
+                assert_eq!(
+                    playback_trace(mode, rates, offset, opponent, None),
+                    baseline,
+                    "mode={mode:?}, opponent={opponent}, rates={rates:?}, offset={offset}"
+                );
             }
         }
     }
@@ -293,20 +318,15 @@ fn practice_human_input_keeps_speed_scaled_judge_windows() {
     }
 }
 
-#[test]
-fn replay_long_note_end_boundaries_keep_the_same_scoring_at_every_speed() {
-    for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn, LongNoteMode::Hln] {
-        for end_time in [983_999, 984_000, 1_000_000, 1_016_000, 1_016_001] {
-            for opponent in [false, true] {
-                let baseline = playback_trace(mode, &[100], 0, opponent, Some(end_time));
-                for rates in [&[25][..], &[50], &[200], &[300], &[25, 300, 50, 200, 100]] {
-                    assert_eq!(
-                        playback_trace(mode, rates, 0, opponent, Some(end_time)),
-                        baseline,
-                        "mode={mode:?}, opponent={opponent}, rates={rates:?}, end_time={end_time}"
-                    );
-                }
-            }
+fn check_end_boundaries(mode: LongNoteMode, opponent: bool) {
+    for end_time in [983_999, 984_000, 1_000_000, 1_016_000, 1_016_001] {
+        let baseline = playback_trace(mode, &[100], 0, opponent, Some(end_time));
+        for rates in [&[25][..], &[50], &[200], &[300], &[25, 300, 50, 200, 100]] {
+            assert_eq!(
+                playback_trace(mode, rates, 0, opponent, Some(end_time)),
+                baseline,
+                "mode={mode:?}, opponent={opponent}, rates={rates:?}, end_time={end_time}"
+            );
         }
     }
 }
@@ -952,8 +972,7 @@ fn random_replay_session(mode: LongNoteMode, seed: u64, hard: bool) -> GameSessi
     session
 }
 
-#[test]
-fn replay_seek_skipping_idle_ticks_matches_scoring_every_tick() {
+fn assert_replay_seek_matches_scoring_every_tick(mode: LongNoteMode, seed: u64) {
     let state = |session: &GameSession| {
         let mut judged: Vec<_> = session.judge.judged_notes.iter().collect();
         judged.sort_unstable_by_key(|(id, _)| id.0);
@@ -972,24 +991,50 @@ fn replay_seek_skipping_idle_ticks_matches_scoring_every_tick() {
             session.gauge_increase_started_at,
         )
     };
-    for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn] {
-        for seed in 1..=4 {
-            let hard = seed >= 3;
-            for target in [TimeUs(4_321_000), TimeUs(9_876_543), TimeUs(14_500_000)] {
-                let mut uninterrupted = random_replay_session(mode, seed, hard);
-                let mut seek = random_replay_session(mode, seed, hard);
-                let mut audio = TestAudio::default();
-                for t in [TimeUs(0), TimeUs(target.0 - 1)] {
-                    uninterrupted.audio_clock.pause_at(t);
-                    advance_session_frame(&mut uninterrupted, &mut audio);
-                }
-                prepare_viewer_seek(&mut seek, target);
-                assert_eq!(
-                    state(&seek),
-                    state(&uninterrupted),
-                    "mode={mode:?} seed={seed} target={target:?}"
-                );
-            }
+    let hard = seed >= 3;
+    for target in [TimeUs(4_321_000), TimeUs(9_876_543), TimeUs(14_500_000)] {
+        let mut uninterrupted = random_replay_session(mode, seed, hard);
+        let mut seek = random_replay_session(mode, seed, hard);
+        let mut audio = TestAudio::default();
+        for t in [TimeUs(0), TimeUs(target.0 - 1)] {
+            uninterrupted.audio_clock.pause_at(t);
+            advance_session_frame(&mut uninterrupted, &mut audio);
         }
+        prepare_viewer_seek(&mut seek, target);
+        assert_eq!(
+            state(&seek),
+            state(&uninterrupted),
+            "mode={mode:?} seed={seed} target={target:?}"
+        );
+    }
+}
+
+mod replay_seek_skipping_idle_ticks_matches_scoring_every_tick {
+    use super::{LongNoteMode, assert_replay_seek_matches_scoring_every_tick};
+
+    macro_rules! cases {
+        ($($test:ident: $mode:ident, $seed:literal);+ $(;)?) => {
+            $(
+                #[test]
+                fn $test() {
+                    assert_replay_seek_matches_scoring_every_tick(LongNoteMode::$mode, $seed);
+                }
+            )+
+        };
+    }
+
+    cases! {
+        ln_seed_1: Ln, 1;
+        ln_seed_2: Ln, 2;
+        ln_seed_3: Ln, 3;
+        ln_seed_4: Ln, 4;
+        cn_seed_1: Cn, 1;
+        cn_seed_2: Cn, 2;
+        cn_seed_3: Cn, 3;
+        cn_seed_4: Cn, 4;
+        hcn_seed_1: Hcn, 1;
+        hcn_seed_2: Hcn, 2;
+        hcn_seed_3: Hcn, 3;
+        hcn_seed_4: Hcn, 4;
     }
 }

@@ -183,10 +183,13 @@ mod tests {
         let pause = ScanPause::new();
         let calls = AtomicUsize::new(0);
         let items: Vec<usize> = (0..64).collect();
+        let (paused_tx, paused_rx) = std::sync::mpsc::channel();
+        // The shared Rayon pool may start the paused item after the resumer.
         let resumer = {
             let pause = pause.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(50));
+                paused_rx.recv().unwrap();
+                std::thread::sleep(Duration::from_millis(20));
                 pause.set_paused(false);
             })
         };
@@ -194,10 +197,12 @@ mod tests {
             if calls.fetch_add(1, Ordering::SeqCst) == 3 {
                 // The pause arrives while this item is in progress.
                 pause.set_paused(true);
+                paused_tx.send(()).unwrap();
                 return None;
             }
             Some(item * 2)
         });
+        drop(paused_tx);
         resumer.join().unwrap();
         assert_eq!(results, items.iter().map(|item| item * 2).collect::<Vec<_>>());
         assert!(calls.load(Ordering::SeqCst) > items.len());

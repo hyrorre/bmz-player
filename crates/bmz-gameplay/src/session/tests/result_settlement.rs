@@ -942,50 +942,63 @@ fn viewer_seek_discards_inputs_waiting_for_their_judgement_time() {
 }
 
 #[test]
-fn ordinary_hcn_replay_matches_a_positive_offset_release() {
+fn ordinary_hcn_replay_matches_a_positive_offset_release_before_1400ms() {
+    for release in (1_300_000..1_400_000).step_by(20_000) {
+        assert_positive_offset_release(release, 1_000);
+    }
+}
+
+#[test]
+fn ordinary_hcn_replay_matches_a_positive_offset_release_from_1400ms() {
+    for release in (1_400_000..=1_500_000).step_by(20_000) {
+        assert_positive_offset_release(release, 1_000);
+    }
+}
+
+#[test]
+fn ordinary_hcn_replay_matches_a_positive_offset_release_at_coarser_steps() {
+    for (release, step) in [(1_352_000, 2_000), (1_353_000, 3_100)] {
+        assert_positive_offset_release(release, step);
+    }
+}
+
+fn assert_positive_offset_release(release: i64, step: i64) {
     use crate::result::PlayResult;
     // Before inputs waited for their judgement time, the live release left the HCN
     // 50ms before its replay did, and some of these releases ended 1.5 apart.
-    for (release, step) in (1_300_000..=1_500_000)
-        .step_by(20_000)
-        .map(|t| (t, 1_000))
-        .chain([(1_352_000, 2_000), (1_353_000, 3_100)])
-    {
-        let (mut live, keys) = normal_gauge_hcn_session();
-        live.offsets.input_offset_us = 50_000;
-        let mut audio = TestAudio::default();
-        let mut now = 950_000;
-        while now <= 2_400_000 {
-            if now == 950_000 {
-                keys.press();
-            }
-            if now == release {
-                keys.release();
-            }
-            advance_at(&mut live, &mut audio, now);
-            now += step;
+    let (mut live, keys) = normal_gauge_hcn_session();
+    live.offsets.input_offset_us = 50_000;
+    let mut audio = TestAudio::default();
+    let mut now = 950_000;
+    while now <= 2_400_000 {
+        if now == 950_000 {
+            keys.press();
         }
-        advance_at(&mut live, &mut audio, 12_000_000);
-        assert_eq!(live.state, PlayState::Finished);
-        assert_eq!(live.replay_recorder.events[1].time, TimeUs(release + 50_000));
-        let saved =
-            PlayResult::from_states(&live.chart, &live.score, &live.gauge, live.state, false);
-        let (mut own, _) = normal_gauge_hcn_session();
-        let recording = ReplayPlayer::new(live.replay_recorder.events);
-        own.opponent.independent =
-            Some(independent_replay(normal_gauge_hcn_session().0, recording.clone()));
-        own.replay_player = Some(recording);
-        advance_at(&mut own, &mut audio, 12_000_000);
-        let played = PlayResult::from_states(&own.chart, &own.score, &own.gauge, own.state, false);
-        assert_eq!(
-            (played.gauge_value, played.clear_type, played.record_bp()),
-            (saved.gauge_value, saved.clear_type, saved.record_bp()),
-            "release={release}"
-        );
-        let rival = own.opponent.independent.as_ref().unwrap();
-        assert_eq!(rival.gauge.carry_values(), live.gauge.carry_values(), "release={release}");
-        assert_eq!(own.gauge.carry_values(), live.gauge.carry_values(), "release={release}");
+        if now == release {
+            keys.release();
+        }
+        advance_at(&mut live, &mut audio, now);
+        now += step;
     }
+    advance_at(&mut live, &mut audio, 12_000_000);
+    assert_eq!(live.state, PlayState::Finished);
+    assert_eq!(live.replay_recorder.events[1].time, TimeUs(release + 50_000));
+    let saved = PlayResult::from_states(&live.chart, &live.score, &live.gauge, live.state, false);
+    let (mut own, _) = normal_gauge_hcn_session();
+    let recording = ReplayPlayer::new(live.replay_recorder.events);
+    own.opponent.independent =
+        Some(independent_replay(normal_gauge_hcn_session().0, recording.clone()));
+    own.replay_player = Some(recording);
+    advance_at(&mut own, &mut audio, 12_000_000);
+    let played = PlayResult::from_states(&own.chart, &own.score, &own.gauge, own.state, false);
+    assert_eq!(
+        (played.gauge_value, played.clear_type, played.record_bp()),
+        (saved.gauge_value, saved.clear_type, saved.record_bp()),
+        "release={release}"
+    );
+    let rival = own.opponent.independent.as_ref().unwrap();
+    assert_eq!(rival.gauge.carry_values(), live.gauge.carry_values(), "release={release}");
+    assert_eq!(own.gauge.carry_values(), live.gauge.carry_values(), "release={release}");
 }
 
 #[test]
