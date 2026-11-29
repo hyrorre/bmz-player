@@ -154,6 +154,23 @@ fn reloading_an_unchanged_archive_reuses_its_set_and_a_rewrite_replaces_it() {
 
 #[test]
 fn select_prefetch_reuses_the_play_set_and_still_drops_unused_entries() {
+    // Other archive tests can evict a recent set between drop(prefetched) and load().
+    // Run with an empty registry so this also exercises reuse without a live owner.
+    const CHILD: &str = "BMZ_TEST_PREFETCH_REUSE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "archive_resources::tests::select_prefetch_reuses_the_play_set_and_still_drops_unused_entries"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let temp = Temp::new("prefetch");
     let path = temp.0.join("song.7z");
     write_7z(&path, &entries(CHART));
