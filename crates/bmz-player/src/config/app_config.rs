@@ -584,40 +584,37 @@ impl Default for LoggingConfig {
     }
 }
 
-/// Difficulty table URLs in the initial default revision.
-pub const DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS: &[&str] = &[
-    "https://darksabun.club/table/archive/normal1/",
-    "https://darksabun.club/table/archive/insane1/",
-    "https://rattoto10.jounin.jp/table.html",
-    "https://rattoto10.jounin.jp/table_insane.html",
-    "https://rattoto10.jounin.jp/table_overjoy.html",
-    "https://stellabms.xyz/st/table.html",
-    "https://stellabms.xyz/sl/table.html",
-    "https://stellabms.xyz/so/table.html",
-    "https://stellabms.xyz/sn/table.html",
-    "https://mplwtch.github.io/Solomon/",
-    "https://monibms.github.io/Dystopia/dystopia.html",
-    "https://mocha-repository.info/table/ln_header.json",
-    "https://ladymade-star.github.io/luminous/",
-    "http://minddnim.web.fc2.com/sara/3rd_hard/bms_sara_3rd_hard.html",
-    "https://egret9.github.io/Scramble/",
-    "https://deltabms.yaruki0.net/table/data/dpdelta_head.json",
-    "https://deltabms.yaruki0.net/table/data/insane_head.json",
-    "https://stellabms.xyz/dpst/table.html",
-    "https://stellabms.xyz/dp/table.html",
-    "https://pmsdifficulty.xxxxxxxx.jp/PMSdifficulty.html",
-    "https://pmsdifficulty.xxxxxxxx.jp/insane_PMSdifficulty.html",
-    "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_insane_table.html",
-    "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_upper.html",
-    "https://hibyethere.github.io/table/",
-    "https://classmaterma.github.io/4UE/table.html",
-    "https://classmaterma.github.io/UE/table.html",
-    "https://classmaterma.github.io/8UE/table.html",
+// (Introduced revision, URL) in fresh-install display order. Append new defaults
+// with the next revision so upgrades apply them in release order.
+pub(super) const DEFAULT_DIFFICULTY_TABLE_SOURCES: &[(usize, &str)] = &[
+    (1, "https://darksabun.club/table/archive/normal1/"),
+    (1, "https://darksabun.club/table/archive/insane1/"),
+    (1, "https://rattoto10.jounin.jp/table.html"),
+    (1, "https://rattoto10.jounin.jp/table_insane.html"),
+    (1, "https://rattoto10.jounin.jp/table_overjoy.html"),
+    (1, "https://stellabms.xyz/st/table.html"),
+    (1, "https://stellabms.xyz/sl/table.html"),
+    (1, "https://stellabms.xyz/so/table.html"),
+    (1, "https://stellabms.xyz/sn/table.html"),
+    (1, "https://mplwtch.github.io/Solomon/"),
+    (2, "https://monibms.github.io/Dystopia/dystopia.html"),
+    (1, "https://mocha-repository.info/table/ln_header.json"),
+    (1, "https://ladymade-star.github.io/luminous/"),
+    (1, "http://minddnim.web.fc2.com/sara/3rd_hard/bms_sara_3rd_hard.html"),
+    (1, "https://egret9.github.io/Scramble/"),
+    (2, "https://deltabms.yaruki0.net/table/data/dpdelta_head.json"),
+    (2, "https://deltabms.yaruki0.net/table/data/insane_head.json"),
+    (2, "https://stellabms.xyz/dpst/table.html"),
+    (2, "https://stellabms.xyz/dp/table.html"),
+    (2, "https://pmsdifficulty.xxxxxxxx.jp/PMSdifficulty.html"),
+    (2, "https://pmsdifficulty.xxxxxxxx.jp/insane_PMSdifficulty.html"),
+    (2, "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_insane_table.html"),
+    (2, "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_upper.html"),
+    (1, "https://hibyethere.github.io/table/"),
+    (1, "https://classmaterma.github.io/4UE/table.html"),
+    (1, "https://classmaterma.github.io/UE/table.html"),
+    (1, "https://classmaterma.github.io/8UE/table.html"),
 ];
-
-// Each batch has a revision starting at 1. Add new defaults in a new batch.
-pub(super) const DEFAULT_DIFFICULTY_TABLE_SOURCE_BATCHES: &[&[&str]] =
-    &[DEFAULT_DIFFICULTY_TABLE_SOURCE_URLS];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DifficultyTablesConfig {
@@ -625,7 +622,7 @@ pub struct DifficultyTablesConfig {
     pub sources: Vec<DifficultyTableSource>,
     #[serde(default)]
     pub auto_fetch_on_startup: bool,
-    #[serde(default = "legacy_table_defaults_revision")]
+    #[serde(default)]
     pub defaults_revision: usize,
 }
 
@@ -782,29 +779,23 @@ impl Default for DifficultyTablesConfig {
     fn default() -> Self {
         let mut config =
             Self { sources: Vec::new(), auto_fetch_on_startup: false, defaults_revision: 0 };
-        config.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCE_BATCHES);
+        config.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
         config
     }
 }
 
 impl DifficultyTablesConfig {
-    pub(super) fn apply_default_sources(&mut self, batches: &[&[&str]]) {
-        if self.defaults_revision >= batches.len() {
-            return;
-        }
-
-        for &url in batches[self.defaults_revision..].iter().flat_map(|batch| batch.iter()) {
+    pub(super) fn apply_default_sources(&mut self, defaults: &[(usize, &str)]) {
+        let applied_revision = self.defaults_revision;
+        for &(revision, url) in
+            defaults.iter().filter(|&&(revision, _)| revision > applied_revision)
+        {
             if !self.sources.iter().any(|source| source.url == url) {
                 self.sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
             }
+            self.defaults_revision = self.defaults_revision.max(revision);
         }
-        self.defaults_revision = batches.len();
     }
-}
-
-fn legacy_table_defaults_revision() -> usize {
-    // Missing revision on a saved `[tables]` section means the initial batch was available.
-    1
 }
 
 fn default_true() -> bool {
