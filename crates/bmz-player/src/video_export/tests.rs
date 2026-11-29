@@ -362,10 +362,12 @@ fn video_export_graphs_follow_the_selected_branch() {
 
 #[test]
 fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
-    let fixture = Fixture::new();
-    let profile_before = fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap();
-    let mut reference = None;
-    for fps in [30, 60, 120] {
+    use rayon::prelude::*;
+
+    let simulate = |fps: u64| {
+        let fixture = Fixture::new();
+        let profile_path = fixture.root.join("profiles/default/profile.toml");
+        let profile_before = fs::read(&profile_path).unwrap();
         let mut simulation = fixture.simulation();
         let mut pcm = Vec::new();
         for frame in 0..=fps * 12 {
@@ -386,20 +388,19 @@ fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
             simulation.acknowledge_frame();
         }
         assert!(pcm.iter().any(|value| value.abs() > 0.1), "fixture must generate audible PCM");
-        let signature =
-            (pcm, format!("{:?}", simulation.prepared.play.session.score), simulation.exit_us);
-        if let Some(reference) = &reference {
-            assert_eq!(reference, &signature);
-        } else {
-            reference = Some(signature);
-        }
         assert!(!fixture.paths.library_db.exists());
         assert!(!fixture.root.join("profiles/default/score.db").exists());
+        assert_eq!(profile_before, fs::read(profile_path).unwrap());
+        (pcm, format!("{:?}", simulation.prepared.play.session.score), simulation.exit_us)
+    };
+    let rates = [30, 60, 120];
+    let results: Vec<_> = rates.into_par_iter().map(simulate).collect();
+    let (reference_pcm, reference_score, reference_exit) = &results[0];
+    for (&fps, (pcm, score, exit)) in rates[1..].iter().zip(&results[1..]) {
+        assert!(pcm == reference_pcm, "{fps} FPS changed the exported PCM");
+        assert_eq!(score, reference_score, "{fps} FPS changed the score");
+        assert_eq!(exit, reference_exit, "{fps} FPS changed the exit time");
     }
-    assert_eq!(
-        profile_before,
-        fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap()
-    );
 }
 
 /// 48 kHz mono 16-bit PCM of a constant sample.

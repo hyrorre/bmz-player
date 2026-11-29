@@ -584,16 +584,19 @@ fn dedicated_runtime_matches_original_session_advance() {
     assert_eq!(run_with_render_stall(100).0, *probe.fingerprint.lock().unwrap());
 }
 #[test]
-fn autoplay_and_replay_are_invariant_to_render_stalls() {
-    for mode in [1, 2] {
-        let expected = run_mode_with_render_stall(0, mode);
-        for stall in [16, 33, 100, 250] {
-            assert_eq!(
-                run_mode_with_render_stall(stall, mode),
-                expected,
-                "mode {mode}, stall {stall}"
-            );
-        }
+fn autoplay_is_invariant_to_render_stalls() {
+    assert_mode_is_invariant_to_render_stalls(1);
+}
+
+#[test]
+fn replay_is_invariant_to_render_stalls() {
+    assert_mode_is_invariant_to_render_stalls(2);
+}
+
+fn assert_mode_is_invariant_to_render_stalls(mode: u8) {
+    let expected = run_mode_with_render_stall(0, mode);
+    for stall in [16, 33, 100, 250] {
+        assert_eq!(run_mode_with_render_stall(stall, mode), expected, "mode {mode}, stall {stall}");
     }
 }
 
