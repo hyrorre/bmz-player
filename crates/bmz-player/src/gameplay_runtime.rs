@@ -179,6 +179,10 @@ impl GameplayClient {
         self.worker.as_ref().is_some_and(|worker| worker.finish_requested.load(Ordering::Relaxed))
     }
 
+    pub(crate) fn end_request_active(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| worker.play_end.is_pending_or_accepted())
+    }
+
     /// Latest render-only setting wins even when the session command queue is full.
     pub fn set_hispeed_transition_ms(&self, duration_ms: u32) {
         let duration_ms = duration_ms.min(1000);

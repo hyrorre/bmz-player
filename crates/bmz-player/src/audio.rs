@@ -196,6 +196,16 @@ impl AppAudioOutput {
         self.source.clock()
     }
 
+    pub(crate) fn restore_clock(&mut self, clock: &AudioClock) {
+        let now = std::time::Instant::now();
+        let chart_time = clock.now_at(now);
+        if clock.running {
+            self.source.play_at(chart_time, now);
+        } else {
+            self.source.pause_at(chart_time);
+        }
+    }
+
     pub fn set_playback_rate_percent(&mut self, rate: u16) {
         if let Some(change) = self.source.set_playback_rate_percent(rate)
             && !self.engine.apply_playback_rate_change(change)

@@ -229,7 +229,10 @@ impl WinitApp {
         if self.play.play_ending.is_some() {
             return true;
         }
-        if event.state != ElementState::Pressed || self.play.active_play.is_none() {
+        if event.state != ElementState::Pressed
+            || (self.play.active_play.is_none()
+                && event.physical_key != PhysicalKey::Code(KeyCode::Escape))
+        {
             return false;
         }
 
@@ -337,6 +340,10 @@ impl WinitApp {
         })
     }
 
+    pub(super) fn cancel_pending_viewer_seek(&mut self) {
+        self.viewer_seeks.pending = None;
+    }
+
     fn queue_viewer_seek(&mut self, seek: ViewerSeek) {
         let Some(active) = &self.play.active_play else { return };
         let conditional_chart = active.running.session.chart.metadata.conditional.is_some();
@@ -353,29 +360,31 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn apply_pending_viewer_seek(&mut self, force: bool) {
+    pub(super) fn apply_pending_viewer_seek(&mut self, force: bool) -> bool {
         let now = Instant::now();
-        let Some(batch) = self.viewer_seeks.take_ready(now, force) else { return };
+        let Some(batch) = self.viewer_seeks.take_ready(now, force) else { return false };
         if !self.can_seek_active_play()
-            || self
-                .play
-                .play_ending
-                .as_ref()
-                .is_some_and(|ending| ending.completion != PlayEndingCompletion::ViewerWait)
-            || !self
-                .play
-                .active_play
-                .as_ref()
-                .is_some_and(|play| play.input.generation() == batch.input_generation)
+            || self.play.play_ending.as_ref().is_some_and(|ending| {
+                ending.completion != PlayEndingCompletion::ViewerWait
+                    || ending.fadeout_started_at.is_some()
+            })
+            || !self.play.active_play.as_ref().is_some_and(|play| {
+                play.input.generation() == batch.input_generation
+                    && (self.viewer_waiting
+                        || (!play.running.gameplay.finish_requested()
+                            && !play.running.gameplay.end_request_active()))
+            })
         {
-            return;
+            return false;
         }
         self.viewer_seeks.last_started = Some(now);
-        if let Err(error) = self.seek_active_viewer(&batch) {
+        let result = self.seek_active_viewer(&batch);
+        if let Err(error) = &result {
             tracing::warn!(%error, target_time_us = batch.target.0, "viewer seek failed");
             self.show_left_overlay_toast(format!("Viewer seek failed: {error:#}"));
         }
         self.request_redraw();
+        result.is_ok()
     }
 
     pub(super) fn schedule_pending_viewer_seek(
@@ -458,8 +467,48 @@ impl WinitApp {
         let audio_marker = (profile_latency && !self.viewer_paused).then(Arc::default);
         let (carryover_count, feedback, generation) = {
             let active = self.play.active_play.as_mut().context("viewer play ended during seek")?;
-            active.running.seek_chart_index = session.judge.chart_index().cloned();
-            active.running.gameplay = crate::gameplay_runtime::GameplayClient::new(session);
+            let chart_index = session.judge.chart_index().cloned();
+            let previous = std::mem::replace(
+                &mut active.running.gameplay,
+                crate::gameplay_runtime::GameplayClient::new(session),
+            );
+            // The ending still needs its result if the replacement cannot start.
+            let ending = if matches!(
+                previous.session.state,
+                bmz_gameplay::session::PlayState::Finished
+                    | bmz_gameplay::session::PlayState::Failed
+            ) {
+                Some((previous, active.running.audio.clock()))
+            } else {
+                drop(previous);
+                None
+            };
+            let restarted = active
+                .running
+                .start_viewer_seek(target, self.viewer_paused, audio_marker.clone())
+                .and_then(|carryover_count| {
+                    if let Err(error) = active.running.start_gameplay_runtime(
+                        effects,
+                        self.boot.profile_config.lane.hispeed_transition_ms,
+                    ) {
+                        active.running.audio.engine.set_playback_paused(true);
+                        return Err(error);
+                    }
+                    Ok(carryover_count)
+                });
+            let carryover_count = match restarted {
+                Ok(count) => count,
+                Err(error) => {
+                    if let Some((previous, clock)) = ending {
+                        active.running.audio.restore_clock(&clock);
+                        active.running.gameplay = previous;
+                    } else {
+                        self.abort_pending_play_start();
+                    }
+                    return Err(error);
+                }
+            };
+            active.running.seek_chart_index = chart_index;
             active.input = input;
             active.running.play_duration_ms = None;
             active.running.finished = None;
@@ -471,15 +520,6 @@ impl WinitApp {
             crate::video_bga::prepare_reused_video_decoders_for_seek(
                 &mut active.running.video_bga_decoders,
             );
-            let carryover_count = active.running.start_viewer_seek(
-                target,
-                self.viewer_paused,
-                audio_marker.clone(),
-            )?;
-            active.running.start_gameplay_runtime(
-                effects,
-                self.boot.profile_config.lane.hispeed_transition_ms,
-            )?;
             let feedback = viewer_seek_feedback(&active.running.session.chart, target);
             (carryover_count, feedback, active.input.generation())
         };
@@ -490,13 +530,15 @@ impl WinitApp {
             audio: audio_marker,
             first_frame: None,
         });
-        self.play.viewer_ready_timer_offset =
-            self.play_ready_animation_elapsed_time().unwrap_or(TimeUs(0));
+        self.play.viewer_ready_timer_offset = self.viewer_ready_elapsed_time().unwrap_or(TimeUs(0));
         self.play.play_entry_presentation = PlayEntryPresentation::ViewerSeek;
         self.play.play_ready_sound_started_at = Some(Instant::now());
         self.play.play_ending = None;
         self.result.finished_play = None;
         self.viewer_waiting = false;
+        if !self.refresh_viewer_play_snapshot() {
+            self.viewer_seeks.latency = None;
+        }
         self.sync_input_capture_target();
         tracing::info!(
             target_time_us = target.0,
@@ -598,18 +640,42 @@ impl WinitApp {
         Ok(())
     }
 
-    pub(super) fn update_viewer_paused_snapshot(&mut self) {
-        let Some(play_elapsed) = self.viewer_paused_play_elapsed else {
-            return;
+    pub(super) fn refresh_viewer_play_snapshot(&mut self) -> bool {
+        let play_elapsed = self.play_elapsed_time();
+        let ready_elapsed = self.viewer_ready_elapsed_time();
+        let Some(active) = &mut self.play.active_play else { return false };
+        let Ok(frame) = consume_running_play_snapshot(&mut active.running, play_elapsed) else {
+            return false;
         };
-        let chart_time =
-            self.play.active_play.as_ref().map(|active| active.running.audio.clock().now());
-        if let Some(snapshot) = &mut self.play.last_play_snapshot {
-            snapshot.play_elapsed_time = play_elapsed;
-            if let Some(chart_time) = chart_time {
-                snapshot.time = chart_time;
-            }
+        let mut snapshot = frame.render_snapshot;
+        if self.viewer_paused {
+            snapshot.time = active.running.audio.clock().now();
         }
+        // Resolve texture IDs from the worker's original slots, even at the same time.
+        super::play_loop_flow::update_play_snapshot_bga(
+            &mut self.renderer,
+            &mut active.running,
+            &mut snapshot,
+        );
+        snapshot.ready_elapsed_time = ready_elapsed;
+        snapshot.seamless_play_entry = self.play.play_entry_presentation.is_seamless();
+        snapshot.stagefile_background = self.play.play_stagefile_loaded;
+        snapshot.stagefile_image_size = self.play.play_stagefile_size;
+        snapshot.backbmp_background = self.play.play_backbmp_loaded;
+        self.apply_profile_fast_slow_filter(&mut snapshot);
+        self.apply_course_skin_context(&mut snapshot);
+        self.apply_play_table_text(&mut snapshot);
+        self.play.last_play_snapshot = Some(snapshot);
+        true
+    }
+
+    fn viewer_ready_elapsed_time(&self) -> Option<TimeUs> {
+        if self.viewer_paused
+            && let Some(snapshot) = &self.play.last_play_snapshot
+        {
+            return snapshot.ready_elapsed_time;
+        }
+        self.play_ready_animation_elapsed_time()
     }
 
     /// ViewerのPlay/待機画面を明示的に抜け、プロセスを終了する。
