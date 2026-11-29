@@ -1643,6 +1643,66 @@ fn rank_se_is_used_only_after_result_bgms_and_never_downgrades_rank() {
 #[cfg(target_os = "windows")]
 #[test]
 #[ignore = "requires a Windows audio output and its own Winit event loop"]
+fn queued_viewer_seek_survives_natural_end_but_yields_to_exit() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    boot.app_config.input.gamepad_enabled = false;
+    let id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
+        &boot.library_db,
+        &boot.app_config,
+        &boot.profile_config,
+        id,
+        Default::default(),
+    )
+    .unwrap();
+    let runtime = AudioRuntime::open(&boot.app_config.audio).unwrap();
+    let started = open_prepared_winit_play_session(&boot.score_db, &runtime, prepared).unwrap();
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.play.active_play = Some(started);
+    let generation = |app: &WinitApp| app.play.active_play.as_ref().unwrap().input.generation();
+    let wheel_back = MouseScrollDelta::LineDelta(0.0, -1.0);
+    let initial_generation = generation(&app);
+    let natural_end =
+        || result_play_ending(Instant::now(), false, false, PlayEndingCompletion::ViewerWait);
+
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    assert_eq!(generation(&app), initial_generation);
+    app.play.play_ending = Some(natural_end());
+    app.advance_play_ending();
+    assert!(!app.viewer_waiting);
+    assert!(app.play.play_ending.is_none());
+    let seek_generation = generation(&app);
+    assert_ne!(seek_generation, initial_generation);
+
+    assert!(app.route_viewer_mouse_wheel(wheel_back));
+    app.play.play_ending = Some(natural_end());
+    assert!(app.begin_viewer_exit_transition("test exit"));
+    app.apply_pending_viewer_seek(true);
+    assert_eq!(generation(&app), seek_generation);
+    assert_eq!(app.play.play_ending.as_ref().unwrap().completion, PlayEndingCompletion::ViewerExit);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
 fn requested_fade_starts_while_the_score_database_is_locked() {
     use bmz_gameplay::session::{PlayState, advance_session_frame};
     use winit::platform::windows::EventLoopBuilderExtWindows;

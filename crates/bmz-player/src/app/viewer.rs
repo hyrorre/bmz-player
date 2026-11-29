@@ -297,7 +297,12 @@ impl WinitApp {
         {
             return false;
         }
-        if self.play.play_ending.is_some() {
+        if self
+            .play
+            .play_ending
+            .as_ref()
+            .is_some_and(|ending| ending.completion != PlayEndingCompletion::ViewerWait)
+        {
             return true;
         }
 
@@ -352,7 +357,11 @@ impl WinitApp {
         let now = Instant::now();
         let Some(batch) = self.viewer_seeks.take_ready(now, force) else { return };
         if !self.can_seek_active_play()
-            || self.play.play_ending.is_some()
+            || self
+                .play
+                .play_ending
+                .as_ref()
+                .is_some_and(|ending| ending.completion != PlayEndingCompletion::ViewerWait)
             || !self
                 .play
                 .active_play
