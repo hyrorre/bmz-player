@@ -50,7 +50,15 @@ fn warning_summary(error: &anyhow::Error) -> String {
     };
     let detail = error.inner().to_string();
     let detail = detail.lines().next().unwrap_or_default();
-    let summary = detail.rsplit_once(", expected one of ").map_or(detail, |(summary, _)| summary);
+    // serde appends the accepted names in several forms ("one of ...", "`a` or `b`",
+    // "there are no fields"); keep only the unknown name and leave the list to the log.
+    let summary = ["unknown field `", "unknown variant `"]
+        .into_iter()
+        .find_map(|prefix| {
+            let end = detail.strip_prefix(prefix)?.find('`')?;
+            Some(&detail[..prefix.len() + end + 1])
+        })
+        .unwrap_or(detail);
     let path = error.path().to_string();
     let path = summary
         .strip_prefix("unknown field `")
@@ -717,5 +725,37 @@ mod tests {
         assert!(
             matches!(&document.destination[..], [DestinationListEntry::Single(dst)] if dst.id == "legacy")
         );
+    }
+
+    #[test]
+    fn detail_menu_warning_names_only_the_unknown_key() {
+        // Two-field structs make serde write "expected `id` or `replace`" instead of
+        // "expected one of ...", and the select toast reads the name from the summary.
+        for (rows, items, expected) in [
+            (
+                json!([{"categroies":[1]}]),
+                json!([]),
+                "bmzDetailMenu.rows[0]: unknown field `categroies`",
+            ),
+            (
+                json!([]),
+                json!([{"id":201,"replce":{}}]),
+                "bmzDetailMenu.items[0]: unknown field `replce`",
+            ),
+            (
+                json!([{"bind":"lable"}]),
+                json!([]),
+                "bmzDetailMenu.rows[0].bind: unknown variant `lable`",
+            ),
+        ] {
+            let mut document: SkinDocument = serde_json::from_value(json!({
+                "type":5,
+                "bmzDetailMenu":{"id":"menu","slots":1,"center":0,"step":[1,0],
+                    "rows":rows,"items":items}
+            }))
+            .unwrap();
+            let warning = prepare(&mut document, Path::new("select.json"), true, None);
+            assert_eq!(warning.as_deref(), Some(expected));
+        }
     }
 }
