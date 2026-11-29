@@ -515,6 +515,24 @@ fn offline_selection_holds_last_frame_at_verified_eof() {
 }
 
 #[test]
+fn offline_selection_reports_only_newly_selected_pictures() {
+    let (_sender, mut decoder) = decoder_with_channel([10, 20, 30]);
+    decoder.current = None;
+    decoder.channel_decode.mark_finished(0);
+    for (time, expected_pts, expected_change) in [
+        (0, None, false),
+        (10, Some(10), true),
+        (15, Some(10), false),
+        (25, Some(20), true),
+        (30, Some(30), true),
+        (100, Some(30), false),
+    ] {
+        let (frame, changed) = decoder.frame_at_blocking_with_change(time).unwrap();
+        assert_eq!((frame.map(|frame| frame.pts_us), changed), (expected_pts, expected_change));
+    }
+}
+
+#[test]
 fn poll_frame_skips_overdue_intermediate_frames() {
     let mut decoder = decoder_with_pending([10, 20, 30]);
 

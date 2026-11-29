@@ -353,9 +353,20 @@ impl VideoBgaDecoder {
     /// Offline selection waits for the first future PTS or EOF, so decode speed
     /// cannot affect the selected picture. Use `open`, not the live clock mode.
     pub fn frame_at_blocking(&mut self, video_offset_us: i64) -> Result<Option<&DecodedFrame>> {
+        self.frame_at_blocking_with_change(video_offset_us).map(|(frame, _)| frame)
+    }
+
+    /// Also reports whether offline selection advanced to a new picture on this call,
+    /// so a caller keeping the previous picture can avoid a redundant upload.
+    pub fn frame_at_blocking_with_change(
+        &mut self,
+        video_offset_us: i64,
+    ) -> Result<(Option<&DecodedFrame>, bool)> {
         anyhow::ensure!(!self.follow_playback_time, "offline selection requires channel mode");
+        let mut changed = false;
         while self.pending.front().is_some_and(|f| f.pts_us <= video_offset_us) {
             self.current = self.pending.pop_front();
+            changed = true;
         }
         while self.pending.is_empty() && !self.finished {
             self.wake_decoder();
@@ -363,7 +374,8 @@ impl VideoBgaDecoder {
             match receiver.recv_timeout(Duration::from_millis(20)) {
                 Ok(queued) if queued.generation != self.channel_decode.generation() => {}
                 Ok(queued) if queued.frame.pts_us <= video_offset_us => {
-                    self.current = Some(queued.frame)
+                    self.current = Some(queued.frame);
+                    changed = true;
                 }
                 Ok(queued) => self.pending.push_back(queued.frame),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -376,7 +388,7 @@ impl VideoBgaDecoder {
                 }
             }
         }
-        Ok(self.current.as_ref())
+        Ok((self.current.as_ref(), changed))
     }
 
     /// チャンネルをdrainして `video_offset_us` 以下の最新フレームを返す。

@@ -95,7 +95,7 @@ pub fn advance_session_frame(
                 times.audio_now,
                 score_now,
                 cutoff,
-                ScoringTarget::Primary { audio: Some(audio), judgements: &mut judgements },
+                ScoringTarget::Primary { audio: Some(audio), judgements: Some(&mut judgements) },
             );
         }
         update_failed_state_from_gauge(session);
@@ -183,7 +183,10 @@ pub fn advance_session_frame(
 }
 
 enum ScoringTarget<'a> {
-    Primary { audio: Option<&'a mut dyn AudioScheduler>, judgements: &'a mut Vec<JudgementEvent> },
+    Primary {
+        audio: Option<&'a mut dyn AudioScheduler>,
+        judgements: Option<&'a mut Vec<JudgementEvent>>,
+    },
     Opponent,
 }
 
@@ -221,7 +224,13 @@ fn advance_scoring(
                         if session.play_end_reached() || session.apply_play_end_request(false) {
                             return;
                         }
-                        score_primary_at(session, time, true, step.input_limit, judgements);
+                        score_primary_at(
+                            session,
+                            time,
+                            true,
+                            step.input_limit,
+                            judgements.as_deref_mut(),
+                        );
                         session
                             .replay_player
                             .as_mut()
@@ -237,7 +246,7 @@ fn advance_scoring(
                         step.until,
                         full_replay,
                         step.input_limit,
-                        judgements,
+                        judgements.as_deref_mut(),
                     );
                 }
                 let Some(at) = step.branch else { return };
@@ -273,26 +282,38 @@ fn score_primary_at(
     now: TimeUs,
     full_replay: bool,
     input_limit: usize,
-    judgements: &mut Vec<JudgementEvent>,
+    mut judgements: Option<&mut Vec<JudgementEvent>>,
 ) {
-    judgements.extend(super::input::process_timed_inputs(session, now, input_limit));
+    let mut collect = |events| {
+        if let Some(judgements) = &mut judgements {
+            judgements.extend(events);
+        }
+    };
+    collect(super::input::process_timed_inputs(session, now, input_limit));
     if super::input::uses_ordered_inputs(session) || session.judge.has_hcn(&session.chart) {
-        judgements.extend(super::conditional::advance_time(session, now));
-        return;
+        collect(super::conditional::advance_time(session, now));
+    } else {
+        sync_judge_windows(session, now);
+        if session.state == PlayState::Playing || full_replay {
+            collect(process_mine_passes(session, now));
+        }
+        if session.state == PlayState::Playing
+            || full_replay
+            || !session.chart.metadata.kaleid.effective.hln
+        {
+            collect(process_misses(session, now));
+        }
+        update_hcn_lane_timers(session, now);
+        update_failed_state_from_gauge(session);
+        session.conditional.processed_time = Some(now);
     }
-    sync_judge_windows(session, now);
-    if session.state == PlayState::Playing || full_replay {
-        judgements.extend(process_mine_passes(session, now));
+    if judgements.is_none() {
+        // Seek does not deliver these notifications. Keep keysounds until HCN
+        // scoring has finished consulting them.
+        session.pending_mine_hits.clear();
+        session.pending_skin_events.clear();
+        session.pending_keysound_volumes.clear();
     }
-    if session.state == PlayState::Playing
-        || full_replay
-        || !session.chart.metadata.kaleid.effective.hln
-    {
-        judgements.extend(process_misses(session, now));
-    }
-    update_hcn_lane_timers(session, now);
-    update_failed_state_from_gauge(session);
-    session.conditional.processed_time = Some(now);
 }
 
 /// Viewer の途中再生開始前に、過去の入力・判定 cursor を無音で進める。
@@ -314,7 +335,7 @@ pub fn prepare_viewer_seek(session: &mut GameSession, start_time: TimeUs) {
             audio_now,
             cutoff.map_or(before, |end| before.min(end)),
             cutoff,
-            ScoringTarget::Primary { audio: None, judgements: &mut Vec::new() },
+            ScoringTarget::Primary { audio: None, judgements: None },
         );
         advance_battle_opponent(session, audio_now, cutoff);
         // Fast-forward judgement state without emitting historical audio or effects.
@@ -548,9 +569,8 @@ fn score_battle_opponent_through(
     cutoff: Option<TimeUs>,
 ) {
     let opponent = session.opponent.independent.as_ref().unwrap();
-    let replay_times =
+    let mut ticks =
         opponent.replay_player.as_ref().map(|p| p.scoring_times_through(step.until, cutoff));
-    let mut ticks = replay_times.map(Vec::into_iter);
     while !session.play_end_reached() && !session.apply_play_end_request(false) {
         let time = match &mut ticks {
             Some(ticks) => ticks.next(),

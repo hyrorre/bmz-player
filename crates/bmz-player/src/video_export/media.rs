@@ -204,12 +204,12 @@ impl Media {
                 source.decoder = Some(VideoBgaDecoder::open(&source.path)?);
                 source.cycle = cycle;
             }
-            if let Some(frame) = source
+            let (frame, changed) = source
                 .decoder
                 .as_mut()
                 .expect("opened")
-                .frame_at_blocking(elapsed % source.period)?
-            {
+                .frame_at_blocking_with_change(elapsed % source.period)?;
+            if let (Some(frame), true) = (frame, changed) {
                 renderer.upsert_rgba_texture_ref(
                     source.texture,
                     frame.width,
@@ -282,13 +282,16 @@ impl Media {
             }
             let decoder = &mut self.active_bga[channel].as_mut().expect("opened").2;
             display.texture_id = self.output_texture_base + channel as u32;
-            if let Some(frame) = decoder.frame_at_blocking(chart_us - start)? {
-                renderer.upsert_rgba_texture_ref(
-                    TextureId(display.texture_id),
-                    frame.width,
-                    frame.height,
-                    &frame.pixels,
-                )?;
+            let (frame, changed) = decoder.frame_at_blocking_with_change(chart_us - start)?;
+            if let Some(frame) = frame {
+                if changed {
+                    renderer.upsert_rgba_texture_ref(
+                        TextureId(display.texture_id),
+                        frame.width,
+                        frame.height,
+                        &frame.pixels,
+                    )?;
+                }
                 display.width = frame.width as f32;
                 display.height = frame.height as f32;
             }

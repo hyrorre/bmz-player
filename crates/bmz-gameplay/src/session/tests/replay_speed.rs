@@ -148,9 +148,25 @@ fn replay_seek_matches_uninterrupted_judgements_gauge_and_held_notes() {
             }
             prepare_viewer_seek(&mut seek, target);
             assert_eq!(format!("{:?}", seek.score), format!("{:?}", uninterrupted.score));
-            assert_eq!(seek.gauge.current().value, uninterrupted.gauge.current().value);
+            assert_eq!(seek.result_judgements, uninterrupted.result_judgements);
+            let gauges = |session: &GameSession| -> Vec<_> {
+                session.gauge.gauges.iter().map(|gauge| gauge.value.to_bits()).collect()
+            };
+            assert_eq!(seek.gauge.selected, uninterrupted.gauge.selected);
+            assert_eq!(gauges(&seek), gauges(&uninterrupted));
             assert_eq!(seek.lane_keyon_started_at, uninterrupted.lane_keyon_started_at);
+            assert_eq!(seek.lane_hcn_timer, uninterrupted.lane_hcn_timer);
+            let hold = |session: &GameSession| {
+                format!("{:?}", session.judge.lanes[Lane::Key1.index()].active_long)
+            };
+            assert_eq!(hold(&seek), hold(&uninterrupted));
+            if target == TimeUs(200_000) {
+                assert!(seek.judge.lanes[Lane::Key1.index()].active_long.is_some());
+            }
             assert!(seek.pending_keysounds.is_empty());
+            assert!(seek.pending_keysound_volumes.is_empty());
+            assert!(seek.pending_mine_hits.is_empty());
+            assert!(seek.pending_skin_events.is_empty());
             for session in [&mut uninterrupted, &mut seek] {
                 session.audio_clock.pause_at(TimeUs(3_060_000));
                 advance_session_frame(session, &mut audio);
