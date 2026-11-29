@@ -211,10 +211,11 @@ pub(super) fn assert_exit_passes_pointer_input(
 ) -> Vec<Option<bmz_render::skin::SkinClickHit>> {
     assert!(s.closing_detail_options().is_some());
     let closed = SelectSnapshot { detail_options_closing: None, ..s.clone() };
+    let hit_at = renderer.prepare_select_skin_click_test(s);
     points
         .iter()
         .map(|&(x, y)| {
-            let hit = renderer.select_skin_click_hit(s, x, y);
+            let hit = hit_at(x, y);
             assert_eq!(hit, renderer.select_skin_click_hit(&closed, x, y));
             assert!(!hit.is_some_and(|hit| matches!(hit.target,
                 bmz_render::skin::SkinClickTarget::Event { event_id, .. }
@@ -287,6 +288,32 @@ pub(super) fn legacy_equivalent_event(event: i32) -> i32 {
         }
         _ => event,
     }
+}
+
+fn hit_event(hit: Option<bmz_render::skin::SkinClickHit>) -> Option<i32> {
+    match hit?.target {
+        bmz_render::skin::SkinClickTarget::Event { event_id, .. } => {
+            Some(legacy_equivalent_event(event_id))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn event_at(
+    renderer: &Renderer,
+    snapshot: &SelectSnapshot,
+    x: f32,
+    y: f32,
+) -> Option<i32> {
+    hit_event(renderer.select_skin_click_hit(snapshot, x / 1920.0, y / 1080.0))
+}
+
+pub(super) fn panel_event_test(
+    renderer: &Renderer,
+    snapshot: &SelectSnapshot,
+) -> impl Fn(f32, f32) -> Option<i32> {
+    let hit_at = renderer.prepare_select_skin_click_test(snapshot);
+    move |x, y| hit_event(hit_at(x / 1920.0, y / 1080.0))
 }
 
 pub(super) fn v1_detail_part(prefix: &str) -> String {

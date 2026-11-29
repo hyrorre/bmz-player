@@ -1,9 +1,8 @@
-use super::detail_options::cursor_of;
+use super::detail_options::{cursor_of, event_at, panel_event_test};
 use super::*;
 use crate::i18n::AppLocale;
 use crate::select_detail_options::CATALOG;
 use bmz_render::scene::detail_options::{DetailOptionsClosingSnapshot, detail_options_column};
-use bmz_render::skin::SkinClickTarget;
 
 // First choice of the normal-card layout: 1:1 38 px buttons every 41 px from y = 244.
 const CHOICE_Y: f32 = 263.0;
@@ -54,15 +53,6 @@ fn renderer() -> Renderer {
     renderer
 }
 
-fn event_at(renderer: &Renderer, s: &SelectSnapshot, x: f32, y: f32) -> Option<i32> {
-    renderer.select_skin_click_hit(s, x / 1920.0, y / 1080.0).and_then(|hit| match hit.target {
-        SkinClickTarget::Event { event_id, .. } => {
-            Some(detail_options::legacy_equivalent_event(event_id))
-        }
-        _ => None,
-    })
-}
-
 fn close(s: &mut SelectSnapshot, next: u8, elapsed: i64) {
     s.detail_options_closing = Some(DetailOptionsClosingSnapshot {
         panel: s.detail_options.take().unwrap(),
@@ -96,6 +86,7 @@ fn luxe_detail_options_all_items_choices_and_moving_hits() {
             for scroll in [-1.0, -0.5, 0.0, 0.5, 1.0] {
                 s.detail_options_scroll = scroll;
                 renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+                let event_at = panel_event_test(&renderer, &s);
                 let panel = s.detail_options.as_ref().unwrap();
                 let commands = &renderer.last_plan().unwrap().commands;
                 let has_text = |label: &str| {
@@ -117,30 +108,21 @@ fn luxe_detail_options_all_items_choices_and_moving_hits() {
                     }
                     let row = panel.row(slot).unwrap();
                     assert!(has_text(&row.label), "missing {}", row.item_id);
-                    assert_eq!(
-                        event_at(&renderer, &s, x, header_y_at(column)),
-                        Some(19310 + slot as i32)
-                    );
+                    assert_eq!(event_at(x, header_y_at(column)), Some(19310 + slot as i32));
                     for (index, choice) in row.choices.iter().enumerate() {
                         assert!(has_text(&choice.label));
                         assert_eq!(
-                            event_at(
-                                &renderer,
-                                &s,
-                                x,
-                                choice_y_at(column) + index as f32 * CHOICE_PITCH
-                            ),
+                            event_at(x, choice_y_at(column) + index as f32 * CHOICE_PITCH),
                             Some(19500 + slot as i32 * 64 + index as i32 * 4)
                         );
                     }
                 }
                 for (x, y) in [(960.0, 60.0), (1474.0, 958.0)] {
-                    assert_eq!(event_at(&renderer, &s, x, y), None);
+                    assert_eq!(event_at(x, y), None);
                 }
                 // The old EXTRA MODE hover rectangle must never capture a click.
                 assert!(
-                    event_at(&renderer, &s, 1520.0, 558.0)
-                        .is_none_or(bmz_render::skin::is_detail_options_event)
+                    event_at(1520.0, 558.0).is_none_or(bmz_render::skin::is_detail_options_event)
                 );
                 assert!(renderer.select_skin_slider_hit(&s, 0.5, 0.3).is_none());
             }

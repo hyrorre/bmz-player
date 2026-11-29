@@ -9,10 +9,9 @@ macro_rules! skin_document_render_select_interaction_public_methods {
             x: f32,
             y: f32,
         ) -> Option<SkinClickHit> {
-            self.select_click_hits(sources, snapshot, settings_dest_index, lua_draw_runtime)
-                .into_iter()
-                .rev()
-                .find(|hit| rect_contains(hit.rect, x, y))
+            let hits =
+                self.select_click_hits(sources, snapshot, settings_dest_index, lua_draw_runtime);
+            SkinClickHit::topmost_at(&hits, x, y)
         }
 
         fn result_click_hit(&self, state: &SkinDrawState, x: f32, y: f32) -> Option<SkinClickHit> {

@@ -1212,6 +1212,18 @@ fn ecfn_lua_skins_can_be_decoded_when_available() {
     }
 }
 
+fn load_select_document(path: &Path) -> LoadedSkinDocumentForDecode {
+    load_skin_document(
+        path,
+        SkinKind::Select,
+        &BTreeMap::from([("bmz_detail_menu".into(), "1".into())]),
+        &BTreeMap::new(),
+        &LuaLoadRuntimeState::default(),
+        None,
+    )
+    .unwrap()
+}
+
 #[test]
 fn luxe_flat_lua_select_skin_keeps_score_availability_guards_when_available() {
     let skin_path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1220,8 +1232,8 @@ fn luxe_flat_lua_select_skin_keeps_score_availability_guards_when_available() {
         return;
     }
 
-    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
-    let clear_state = decoded
+    let loaded = load_select_document(&skin_path);
+    let clear_state = loaded
         .document
         .destination
         .iter()
@@ -1245,8 +1257,8 @@ fn mz_select_lua_select_skin_keeps_local_score_availability_guards() {
         return;
     }
 
-    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
-    let guarded = decoded
+    let loaded = load_select_document(&skin_path);
+    let guarded = loaded
         .document
         .destination
         .iter()
@@ -1275,8 +1287,8 @@ fn mz_select_daily_results_read_bmz_daily_statistics() {
         return;
     }
 
-    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
-    let document = &decoded.document;
+    let loaded = load_select_document(&skin_path);
+    let document = &loaded.document;
     let text = |id: &str| document.text.iter().find(|text| text.id == id).unwrap();
     // The skin's own files are neither the source nor written on BMZ.
     assert_eq!(text("defaultNotesProcessingCounter_rank").ref_id, 1943);
@@ -1304,7 +1316,7 @@ fn mz_select_daily_results_read_bmz_daily_statistics() {
         player_stats: bmz_render::scene::PlayerStatsSnapshot { daily, ..Default::default() },
         ..Default::default()
     };
-    let adapter = LuaSkinDrawRuntimeAdapter::new(decoded.lua_runtime.unwrap());
+    let adapter = LuaSkinDrawRuntimeAdapter::new(loaded.lua_runtime.unwrap());
     let texts = BTreeMap::new();
     // Callbacks that only return a ref are inferred as `numberRef`.
     let value = |id: &str| {

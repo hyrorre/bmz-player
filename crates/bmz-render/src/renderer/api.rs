@@ -588,16 +588,29 @@ impl Renderer {
         x: f32,
         y: f32,
     ) -> Option<SkinClickHit> {
-        let closed = self.select_without_detail_options_exit(snapshot);
-        let snapshot = closed.as_ref().unwrap_or(snapshot);
+        self.prepare_select_skin_click_test(snapshot)(x, y)
+    }
+
+    /// Queries multiple surface points against the same snapshot and last drawn Lua frame.
+    pub fn prepare_select_skin_click_test(
+        &self,
+        snapshot: &crate::scene::SelectSnapshot,
+    ) -> impl Fn(f32, f32) -> Option<SkinClickHit> {
         let detail_options_only =
             snapshot.detail_options.is_some() && self.select_uses_detail_options();
-        self.skin_click_hit(self.select_skin_canvas_render_policy(), x, y, |x, y| {
-            self.select_skin_context.select_click_hit(snapshot, x, y).filter(|hit| {
-                !detail_options_only
-                    || matches!(hit.target, SkinClickTarget::Event { event_id, .. } if bmz_skin_document::is_detail_options_event(event_id))
+        let hits = std::cell::LazyCell::new(move || {
+            let closed = self.select_without_detail_options_exit(snapshot);
+            self.select_skin_context.select_click_hits(closed.as_ref().unwrap_or(snapshot))
+        });
+        let policy = self.select_skin_canvas_render_policy();
+        move |x, y| {
+            self.skin_click_hit(policy, x, y, |x, y| {
+                SkinClickHit::topmost_at(&hits, x, y).filter(|hit| {
+                    !detail_options_only
+                        || matches!(hit.target, SkinClickTarget::Event { event_id, .. } if bmz_skin_document::is_detail_options_event(event_id))
+                })
             })
-        })
+        }
     }
 
     /// Search input bounds in normalized surface coordinates, including the

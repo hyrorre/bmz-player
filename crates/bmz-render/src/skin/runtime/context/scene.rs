@@ -347,14 +347,16 @@ impl SkinContext {
         x: f32,
         y: f32,
     ) -> Option<SkinClickHit> {
-        let document = self.document.as_ref()?;
-        document.select_click_hit_with_lua(
+        SkinClickHit::topmost_at(&self.select_click_hits(snapshot), x, y)
+    }
+
+    pub(crate) fn select_click_hits(&self, snapshot: &SelectSnapshot) -> Vec<SkinClickHit> {
+        let Some(document) = self.document.as_ref() else { return Vec::new() };
+        document.select_click_hits(
             &self.document_sources,
             snapshot,
             &self.select_settings_dest_index,
             self.lua_draw_runtime.as_ref(),
-            x,
-            y,
         )
     }
 

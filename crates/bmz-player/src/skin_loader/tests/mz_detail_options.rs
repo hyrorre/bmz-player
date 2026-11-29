@@ -1,9 +1,8 @@
-use super::detail_options::cursor_of;
+use super::detail_options::{cursor_of, event_at, panel_event_test};
 use super::*;
 
 use crate::i18n::AppLocale;
 use crate::select_detail_options::CATALOG;
-use bmz_render::skin::SkinClickTarget;
 
 // First choice of the panel2-style card: 50 px cells stacked from y = 245.
 const CHOICE_Y: f32 = 270.0;
@@ -134,15 +133,6 @@ fn renderer() -> Renderer {
     install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
         .unwrap();
     renderer
-}
-
-fn event_at(renderer: &Renderer, s: &SelectSnapshot, x: f32, y: f32) -> Option<i32> {
-    renderer.select_skin_click_hit(s, x / 1920.0, y / 1080.0).and_then(|hit| match hit.target {
-        SkinClickTarget::Event { event_id, .. } => {
-            Some(detail_options::legacy_equivalent_event(event_id))
-        }
-        _ => None,
-    })
 }
 
 fn close_panel(s: &mut SelectSnapshot, elapsed_ms: i64) {
@@ -454,6 +444,7 @@ fn mz_detail_options_all_items_choices_and_animated_clicks() {
             for scroll in [-1.0, -0.5, 0.0, 0.5, 1.0] {
                 s.detail_options_scroll = scroll;
                 renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+                let event_at = panel_event_test(&renderer, &s);
                 let panel = s.detail_options.as_ref().unwrap();
                 let commands = &renderer.last_plan().unwrap().commands;
                 let has_text = |label: &str| {
@@ -474,19 +465,19 @@ fn mz_detail_options_all_items_choices_and_animated_clicks() {
                         continue;
                     }
                     assert!(has_text(&row.label), "missing item {}", row.item_id);
-                    assert_eq!(event_at(&renderer, &s, x, 220.0), Some(19310 + slot as i32));
+                    assert_eq!(event_at(x, 220.0), Some(19310 + slot as i32));
                     for (index, choice) in row.choices.iter().enumerate() {
                         assert!(has_text(&choice.label));
                         assert_eq!(
-                            event_at(&renderer, &s, x, CHOICE_Y + index as f32 * CHOICE_PITCH),
+                            event_at(x, CHOICE_Y + index as f32 * CHOICE_PITCH),
                             Some(19500 + slot as i32 * 64 + index as i32 * 4)
                         );
                     }
                 }
                 // Transparent space still consumes clicks; no navigation buttons remain.
-                assert_eq!(event_at(&renderer, &s, 1474.0, 958.0), None);
+                assert_eq!(event_at(1474.0, 958.0), None);
                 assert!(renderer.select_skin_slider_hit(&s, 0.5, 0.3).is_none());
-                assert_eq!(event_at(&renderer, &s, 960.0, 30.0), None);
+                assert_eq!(event_at(960.0, 30.0), None);
             }
         }
     }
