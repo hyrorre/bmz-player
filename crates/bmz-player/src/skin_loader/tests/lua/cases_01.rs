@@ -1196,18 +1196,24 @@ fn rm_skin_play_lua_skins_can_be_decoded_when_available() {
 }
 
 #[test]
-fn ecfn_lua_skins_can_be_decoded_when_available() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins/ECFN");
-    let cases = [
-        (root.join("select/select.luaskin"), SkinKind::Select),
-        (root.join("play/play7.luaskin"), SkinKind::Play),
-        (root.join("RESULT/result.luaskin"), SkinKind::Result),
-    ];
-    for (skin_path, kind) in cases {
-        if !skin_path.is_file() {
-            continue;
-        }
-        let decoded = decode_beatoraja_skin(&skin_path, kind).unwrap();
+fn ecfn_lua_skins_can_be_decoded_select() {
+    assert_ecfn_decodes("select/select.luaskin", SkinKind::Select);
+}
+
+#[test]
+fn ecfn_lua_skins_can_be_decoded_play() {
+    assert_ecfn_decodes("play/play7.luaskin", SkinKind::Play);
+}
+
+#[test]
+fn ecfn_lua_skins_can_be_decoded_result() {
+    assert_ecfn_decodes("RESULT/result.luaskin", SkinKind::Result);
+}
+
+fn assert_ecfn_decodes(entry: &str, kind: SkinKind) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins/ECFN").join(entry);
+    if path.is_file() {
+        let decoded = decode_beatoraja_skin(&path, kind).unwrap();
         assert!(!decoded.document.destination.is_empty());
     }
 }

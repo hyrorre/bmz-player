@@ -97,8 +97,8 @@ fn frame_pixels(
     texture_id: TextureId,
     native: &RgbaImageAsset,
     (left, top, w, h): (f32, f32, usize, usize),
-) -> Vec<Vec<Vec<[u8; 4]>>> {
-    let mut pixels = vec![vec![Vec::new(); w]; h];
+) -> Vec<Option<[u8; 4]>> {
+    let mut pixels = vec![None; w * h];
     for command in &renderer.last_plan().unwrap().commands {
         let DrawCommand::Image { texture, rect, uv, .. } = command else { continue };
         if *texture != texture_id {
@@ -117,7 +117,8 @@ fn frame_pixels(
                 let sx = (u * native.width as f32).floor() as usize;
                 let sy = (v * native.height as f32).floor() as usize;
                 let offset = (sy * native.width as usize + sx) * 4;
-                pixels[py][px].push(native.pixels[offset..offset + 4].try_into().unwrap());
+                let rgba = native.pixels[offset..offset + 4].try_into().unwrap();
+                assert!(pixels[py * w + px].replace(rgba).is_none(), "overlap at ({px}, {py})");
             }
         }
     }
@@ -308,10 +309,7 @@ fn luxe_battle_info_frames_keep_the_native_edge_glow_continuous() {
         let pixels = frame_pixels(&renderer, texture, &native, panel);
         let (w, h) = (panel.2, panel.3);
         let at = |x: usize, y: usize| {
-            let drawn = &pixels[y][x];
-            // Overlapping translucent strips would darken; gaps would show through.
-            assert_eq!(drawn.len(), 1, "{key_mode:?} ({x}, {y}) must be drawn exactly once");
-            drawn[0]
+            pixels[y * w + x].unwrap_or_else(|| panic!("{key_mode:?} ({x}, {y}) was not drawn"))
         };
         let native_at = |x: usize, y: usize| {
             let offset = (y * native.width as usize + x) * 4;

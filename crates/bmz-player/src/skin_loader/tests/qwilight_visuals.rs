@@ -2,7 +2,7 @@ use super::*;
 #[path = "qwilight_additions.rs"]
 mod additions;
 
-fn fixture() -> (tempfile::TempDir, DecodedSkin) {
+fn write_fixture() -> tempfile::TempDir {
     use std::io::Write;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("skin.yaml");
@@ -89,7 +89,12 @@ point:
         zip.write_all(&png_bytes(2, 2, [index as u8, 255, 255, 255])).unwrap();
     }
     zip.finish().unwrap();
-    let decoded = decode_qwilight(&path, root.path(), 6, BTreeMap::new());
+    root
+}
+
+fn fixture() -> (tempfile::TempDir, DecodedSkin) {
+    let root = write_fixture();
+    let decoded = decode_qwilight(&root.path().join("skin.yaml"), root.path(), 6, BTreeMap::new());
     (root, decoded)
 }
 
@@ -112,7 +117,7 @@ fn sources(decoded: &DecodedSkin) -> std::collections::HashMap<String, SkinDocum
 
 #[test]
 fn qwilight_judge_line_decoration_follows_pipeline_order() {
-    let (root, _) = fixture();
+    let root = write_fixture();
     let path = root.path().join("skin.yaml");
     let yaml = fs::read_to_string(&path).unwrap();
     for (pipeline, after_notes) in [("31, 102, 7", false), ("31, 7, 102", true)] {
@@ -163,7 +168,7 @@ fn digits(decoded: &DecodedSkin, id: &str, state: &SkinDrawState) -> String {
 }
 
 fn information_fixture() -> (tempfile::TempDir, DecodedSkin) {
-    let (root, _) = fixture();
+    let root = write_fixture();
     let path = root.path().join("skin.yaml");
     let mut yaml = fs::read_to_string(&path).unwrap().replace(
         "pipeline: 100, 101, 102, 2, 3, 8, 31, 7, 6, 54, 55, 56, 15, 9, 10",

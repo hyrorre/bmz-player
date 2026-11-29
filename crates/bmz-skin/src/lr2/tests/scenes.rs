@@ -208,18 +208,34 @@ fn wmix_course_result_emits_stage_levels_from_course_options() {
 }
 
 #[test]
-fn lr2_scene_assets_decode_when_available() {
+fn lr2_scene_assets_decode_select_when_available() {
+    check_installed_scenes(
+        crate::SkinKind::Select,
+        &[
+            "LR2/Select/select.lr2skin",
+            "WMIX_HD/select/select.lr2skin",
+            "Seraphic/Select/[+]select.lr2skin",
+            "ECBE/Select/select.lr2skin",
+        ],
+    );
+}
+
+#[test]
+fn lr2_scene_assets_decode_result_when_available() {
+    check_installed_scenes(
+        crate::SkinKind::Result,
+        &[
+            "LR2/Result/result.lr2skin",
+            "WMIX_HD/result/WMIX_RESULT.lr2skin",
+            "WMIX_HD/courseresult/courseresult.lr2skin",
+            "Seraphic/Result/[+]result.lr2skin",
+        ],
+    );
+}
+
+fn check_installed_scenes(kind: crate::SkinKind, paths: &[&str]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins");
-    for (relative, kind) in [
-        ("LR2/Select/select.lr2skin", crate::SkinKind::Select),
-        ("WMIX_HD/select/select.lr2skin", crate::SkinKind::Select),
-        ("Seraphic/Select/[+]select.lr2skin", crate::SkinKind::Select),
-        ("ECBE/Select/select.lr2skin", crate::SkinKind::Select),
-        ("LR2/Result/result.lr2skin", crate::SkinKind::Result),
-        ("WMIX_HD/result/WMIX_RESULT.lr2skin", crate::SkinKind::Result),
-        ("WMIX_HD/courseresult/courseresult.lr2skin", crate::SkinKind::Result),
-        ("Seraphic/Result/[+]result.lr2skin", crate::SkinKind::Result),
-    ] {
+    for relative in paths {
         let path = root.join(relative);
         if !path.is_file() {
             eprintln!("SKIP missing {relative}");

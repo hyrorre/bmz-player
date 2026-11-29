@@ -166,7 +166,7 @@ fn milliondollar_result_song_info_uses_runtime_judge_rank_and_ln_mode_when_avail
         return;
     }
 
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
+    let decoded = load_skin_document_uncached(
         &skin_path,
         SkinKind::Result,
         &BTreeMap::new(),
@@ -229,7 +229,7 @@ fn milliondollar_result_uses_integer_only_gauge_layout_at_one_hundred_percent_wh
         return;
     }
 
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
+    let decoded = load_skin_document_uncached(
         &skin_path,
         SkinKind::Result,
         &BTreeMap::new(),
@@ -264,7 +264,7 @@ fn milliondollar_result_rank_diff_uses_load_time_result_scores_when_available() 
         return;
     }
 
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
+    let decoded = load_skin_document_uncached(
         &skin_path,
         SkinKind::Result,
         &BTreeMap::new(),
@@ -435,14 +435,9 @@ fn starseeker_result_misscount_diff_uses_runtime_number_color_block() {
         option_values: BTreeMap::new(),
         ..LuaLoadRuntimeState::default()
     };
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
-        &skin_path,
-        SkinKind::Result,
-        &options,
-        &files,
-        &runtime_state,
-    )
-    .expect("decode starseeker result skin with misscount diff");
+    let decoded =
+        load_skin_document_uncached(&skin_path, SkinKind::Result, &options, &files, &runtime_state)
+            .expect("decode starseeker result skin with misscount diff");
 
     let diff_misscount = decoded
         .document
@@ -644,7 +639,14 @@ fn rmz_play7_keeps_runtime_stagefile_loading_destinations_when_available() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Play).unwrap();
+    let decoded = load_skin_document_uncached(
+        &skin_path,
+        SkinKind::Play,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &LuaLoadRuntimeState::default(),
+    )
+    .unwrap();
     let destinations = decoded.document.all_destinations(&decoded.document.enabled_options());
     let stagefile_destinations =
         destinations.iter().filter(|destination| destination.id == "-100").collect::<Vec<_>>();

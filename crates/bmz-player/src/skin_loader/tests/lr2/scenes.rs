@@ -92,9 +92,13 @@ fn lr2_added_scene_assets_default() {
 }
 
 #[test]
-fn lr2_added_scene_assets_wmix() {
+fn lr2_added_scene_assets_wmix_select() {
+    assert_scene_assets(&[("WMIX_HD/select/select.lr2skin", SkinKind::Select)]);
+}
+
+#[test]
+fn lr2_added_scene_assets_wmix_results() {
     assert_scene_assets(&[
-        ("WMIX_HD/select/select.lr2skin", SkinKind::Select),
         ("WMIX_HD/result/WMIX_RESULT.lr2skin", SkinKind::Result),
         ("WMIX_HD/courseresult/courseresult.lr2skin", SkinKind::Result),
     ]);

@@ -221,9 +221,14 @@ fn starseeker_frame_filepath_selection_merges_frame_destinations_when_available(
     let mut files = BTreeMap::new();
     files.insert("フレーム".to_string(), "custom/frame/AC_SP/starseeker".to_string());
 
-    let decoded =
-        decode_beatoraja_skin_with_options(&skin_path, SkinKind::Play, &BTreeMap::new(), &files)
-            .expect("decode starseeker frame skin");
+    let decoded = load_skin_document_uncached(
+        &skin_path,
+        SkinKind::Play,
+        &BTreeMap::new(),
+        &files,
+        &LuaLoadRuntimeState::default(),
+    )
+    .expect("decode starseeker frame skin");
 
     assert!(
         decoded.document.source.iter().any(|source| source.id == "main_frame"),

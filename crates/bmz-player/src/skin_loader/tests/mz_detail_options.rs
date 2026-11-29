@@ -15,25 +15,38 @@ fn skin_path() -> PathBuf {
 }
 
 #[test]
+fn mz_folder_distribution_defaults_off_and_supports_explicit_off() {
+    for options in [BTreeMap::new(), BTreeMap::from([("フォルダ分布".into(), "OFF".into())])]
+    {
+        let loaded = load_skin_document_uncached(
+            &skin_path(),
+            SkinKind::Select,
+            &options,
+            &BTreeMap::new(),
+            &LuaLoadRuntimeState::default(),
+        )
+        .unwrap();
+        assert!(
+            loaded.document.graph.iter().all(|graph| graph.distribution.is_none()),
+            "{options:?}"
+        );
+    }
+}
+
+#[test]
 fn mz_folder_distribution_options_draw_lamp_and_score_labels() {
     use bmz_render::plan::{TextOverflow, TextSegmentEnd};
     use bmz_render::skin::SkinGraphDistribution;
 
     for (mode, expected) in [
-        (None, None),
-        (Some("OFF"), None),
-        (Some("LAMP"), Some(SkinGraphDistribution::CurrentFolderLamp)),
-        (Some("SCORE"), Some(SkinGraphDistribution::CurrentFolderScoreRank)),
+        ("LAMP", SkinGraphDistribution::CurrentFolderLamp),
+        ("SCORE", SkinGraphDistribution::CurrentFolderScoreRank),
     ] {
-        let options = mode.into_iter().map(|mode| ("フォルダ分布".into(), mode.into())).collect();
+        let options = BTreeMap::from([("フォルダ分布".into(), mode.into())]);
         let decoded = decode_with_shared_fonts(&skin_path(), SkinKind::Select, &options).unwrap();
         let graphs: Vec<_> = decoded.document.graph.iter().filter_map(|g| g.distribution).collect();
-        assert_eq!(graphs, expected.into_iter().collect::<Vec<_>>(), "{mode:?}");
-
-        if !matches!(mode, Some("LAMP" | "SCORE")) {
-            continue;
-        }
-        let score_texture = if mode == Some("SCORE") {
+        assert_eq!(graphs, [expected], "{mode}");
+        let score_texture = if mode == "SCORE" {
             let source = decoded
                 .sources
                 .iter()
@@ -94,7 +107,7 @@ fn mz_folder_distribution_options_draw_lamp_and_score_labels() {
                 _ => None,
             })
             .collect();
-        if mode == Some("SCORE") {
+        if mode == "SCORE" {
             assert_eq!(labels, ["AAA", "F"]);
         } else {
             assert_eq!(labels, ["PFC", "FC", "EXH", "EASY", "FAILED", "NO PLAY"]);

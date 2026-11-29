@@ -308,11 +308,12 @@ fn wmii_fhd_lua_visual_offset_preserves_json_digit_and_blank_padding_when_availa
         return;
     }
 
-    let decoded = decode_beatoraja_skin_with_options(
+    let decoded = load_skin_document_uncached(
         &skin_path,
         SkinKind::Play,
         &BTreeMap::from([("Display Judge Panel".to_string(), "On".to_string())]),
         &BTreeMap::new(),
+        &LuaLoadRuntimeState::default(),
     )
     .unwrap();
     let visual_offset = decoded

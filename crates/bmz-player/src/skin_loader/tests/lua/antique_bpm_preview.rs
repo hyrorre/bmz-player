@@ -655,7 +655,16 @@ fn antique_bpm_preview_custom_offset_adjusts_position_size_and_alpha_when_availa
 /// In the draw plan, LIFT and the judge / judge detail offsets move the preview
 /// exactly as far as FAST (which uses offsets 3, 32 and 33 in antique).
 #[test]
-fn antique_bpm_preview_moves_with_lift_and_judge_offsets_when_available() {
+fn antique_bpm_preview_moves_with_lift_and_judge_offsets_inside_the_lane() {
+    check_preview_offsets(&["TYPE A (判定文字の上)", "TYPE B (判定文字の下)"]);
+}
+
+#[test]
+fn antique_bpm_preview_moves_with_lift_and_judge_offsets_outside_the_lane() {
+    check_preview_offsets(&["TYPE C (レーン外・判定文字の横)", "TYPE D (レーン外・判定線の横)"]);
+}
+
+fn check_preview_offsets(types: &[&str]) {
     use bmz_core::judge::{Judge, TimingSide};
     use bmz_core::lane::Lane;
     use bmz_render::skin_offset::{SkinOffsetValue, SkinOffsetValues};
@@ -742,12 +751,7 @@ fn antique_bpm_preview_moves_with_lift_and_judge_offsets_when_available() {
             .expect("FAST image");
         (arrow, fast)
     };
-    for type_label in [
-        "TYPE A (判定文字の上)",
-        "TYPE B (判定文字の下)",
-        "TYPE C (レーン外・判定文字の横)",
-        "TYPE D (レーン外・判定線の横)",
-    ] {
+    for &type_label in types {
         let mut renderer = load_renderer(type_label);
         let (arrow, fast) = positions(&mut renderer, 0.0, &[]);
         // TYPE A follows all FAST offsets; B/C do not follow the judge detail
