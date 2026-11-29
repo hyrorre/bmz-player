@@ -19,7 +19,7 @@ use std::{
 };
 
 mod encoder;
-pub(crate) use encoder::publish;
+pub(crate) use encoder::publish_export;
 #[cfg(windows)]
 pub(crate) mod job;
 mod media;
@@ -51,7 +51,7 @@ fn random_id() -> Result<uuid::Uuid> {
 }
 
 pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&str>) -> Result<()> {
-    run_with_snapshot(options, paths, profile_id, None)
+    run_with_snapshot(options, paths, profile_id, None, None)
 }
 
 fn run_with_snapshot(
@@ -59,8 +59,10 @@ fn run_with_snapshot(
     paths: &AppPaths,
     profile_id: Option<&str>,
     profile: Option<ProfileConfig>,
+    staged_output: Option<&Path>,
 ) -> Result<()> {
     let inputs = prepare_export(&mut options, paths, profile_id, profile)?;
+    let output = staged_output.unwrap_or(&options.output);
     #[cfg(windows)]
     if options.codec != VideoCodec::Av1
         && matches!(options.encoder, VideoEncoder::Auto | VideoEncoder::Nvenc)
@@ -74,7 +76,7 @@ fn run_with_snapshot(
                     "could not send export settings: {error:#}"
                 )))
             })
-            .and_then(|snapshot| worker::run_direct(&options, paths, snapshot));
+            .and_then(|snapshot| worker::run_direct(&options, output, paths, snapshot));
         match direct {
             Ok(()) => return Ok(()),
             Err(error) if error.is::<encoder::DirectFailure>() => report_direct_fallback(&error),
@@ -83,7 +85,7 @@ fn run_with_snapshot(
     }
     // The caller has performed only CPU preparation. It can create a D3D12
     // device and start FFmpeg after Windows releases the worker's resources.
-    run_attempt(&options, paths, inputs, false)
+    run_attempt(&options, output, paths, inputs, false)
 }
 
 fn prepare_export(
@@ -112,7 +114,7 @@ fn run_in_process_for_test(
     direct: bool,
 ) -> Result<()> {
     let inputs = prepare_export(&mut options, paths, profile_id, None)?;
-    run_attempt(&options, paths, inputs, direct)
+    run_attempt(&options, &options.output, paths, inputs, direct)
 }
 
 #[cfg(windows)]
@@ -122,11 +124,14 @@ fn report_direct_fallback(error: &anyhow::Error) {
     ));
 }
 
-pub(crate) fn ensure_output_available(options: &VideoExportOptions) -> Result<()> {
+pub(crate) fn ensure_output_available(
+    output: &Path,
+    metadata: bool,
+    overwrite: bool,
+) -> Result<()> {
     ensure!(
-        options.overwrite
-            || (!options.output.exists()
-                && (!options.metadata || !options.output.with_extension("export.json").exists())),
+        overwrite
+            || (!output.exists() && (!metadata || !output.with_extension("export.json").exists())),
         "output already exists; use --overwrite"
     );
     Ok(())
@@ -134,11 +139,12 @@ pub(crate) fn ensure_output_available(options: &VideoExportOptions) -> Result<()
 
 fn run_attempt(
     options: &VideoExportOptions,
+    output: &Path,
     paths: &AppPaths,
     inputs: prepare::ExportInputs,
     allow_direct: bool,
 ) -> Result<()> {
-    ensure_output_available(options)?;
+    ensure_output_available(output, options.metadata, options.overwrite)?;
     let renderer_error = |error: anyhow::Error| {
         if allow_direct { encoder::DirectFailure(format!("{error:#}")).into() } else { error }
     };
@@ -150,7 +156,7 @@ fn run_attempt(
         )
         .map_err(renderer_error)?;
     let (mut encoder, ffmpeg_version, encoding) =
-        encoder::Encoder::new(options, &renderer, allow_direct)?;
+        encoder::Encoder::new(options, output, &renderer, allow_direct)?;
     let transport = encoder.transport();
     crate::stdio::stderr_line(format_args!("Video encoder: {} ({})", encoding.name, transport));
     let chart_path = inputs.chart_path.clone();
@@ -314,10 +320,7 @@ fn run_attempt(
         metadata["judge_counts"] =
             serde_json::json!(format!("{:?}", simulation.prepared.play.session.score));
     }
-    encoder.finish(options, metadata.as_ref())?;
-    crate::stdio::stderr_line(format_args!(
-        "Exported {} ({frame} frames)",
-        options.output.display()
-    ));
+    encoder.finish(options, output, metadata.as_ref())?;
+    crate::stdio::stderr_line(format_args!("Exported {} ({frame} frames)", output.display()));
     Ok(())
 }

@@ -319,12 +319,13 @@ pub(super) struct Encoder {
 impl Encoder {
     pub(super) fn new(
         options: &VideoExportOptions,
+        output: &Path,
         renderer: &Renderer,
         _allow_direct: bool,
     ) -> Result<(Self, String, VideoEncoding)> {
         let (version, encoders) = discover_ffmpeg(options)?;
         let parent =
-            options.output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let directory = parent.join(format!(".bmz-export-{}", super::random_id()?));
         fs::create_dir(&directory).context("cannot create export temporary directory")?;
         let mut encoder = Self { directory, video: None, audio: None };
@@ -378,6 +379,7 @@ impl Encoder {
     pub fn finish(
         &mut self,
         options: &VideoExportOptions,
+        output: &Path,
         metadata: Option<&serde_json::Value>,
     ) -> Result<()> {
         if let Some(mut audio) = self.audio.take() {
@@ -438,30 +440,82 @@ impl Encoder {
                 &rate.numerator.to_string(),
             ]);
         }
-        let output = muxer.arg(self.directory.join("complete.mp4")).output()?;
-        if direct && !output.status.success() {
+        let video = self.directory.join("complete.mp4");
+        let muxed = muxer.arg(&video).output()?;
+        if direct && !muxed.status.success() {
             return Err(DirectFailure(format!(
                 "FFmpeg could not mux NVENC packets: {}",
-                String::from_utf8_lossy(&output.stderr)
+                String::from_utf8_lossy(&muxed.stderr)
             ))
             .into());
         }
         ensure!(
-            output.status.success(),
+            muxed.status.success(),
             "FFmpeg mux failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            String::from_utf8_lossy(&muxed.stderr)
         );
-        if let Some(metadata) = metadata {
-            let staged = self.directory.join("metadata.json");
-            fs::write(&staged, serde_json::to_vec_pretty(metadata)?)?;
-            publish(&staged, &options.output.with_extension("export.json"), options.overwrite)?;
-        }
-        publish(&self.directory.join("complete.mp4"), &options.output, options.overwrite)?;
-        Ok(())
+        let staged_metadata = metadata
+            .map(|metadata| -> Result<_> {
+                let staged = self.directory.join("metadata.json");
+                fs::write(&staged, serde_json::to_vec_pretty(metadata)?)?;
+                Ok(staged)
+            })
+            .transpose()?;
+        publish_export(&video, staged_metadata.as_deref(), output, options.overwrite)
     }
 }
 
-pub(crate) fn publish(source: &Path, destination: &Path, overwrite: bool) -> Result<()> {
+pub(crate) fn publish_export(
+    video: &Path,
+    metadata: Option<&Path>,
+    output: &Path,
+    overwrite: bool,
+) -> Result<()> {
+    let Some(metadata) = metadata else { return publish(video, output, overwrite) };
+    let sidecar = output.with_extension("export.json");
+    let backup = if overwrite {
+        let parent =
+            output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let directory =
+            tempfile::Builder::new().prefix(".bmz-export-backup-").tempdir_in(parent)?;
+        let previous = directory.path().join("previous.export.json");
+        let backed_up = fs::hard_link(&sidecar, &previous).or_else(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Err(error)
+            } else {
+                fs::copy(&sidecar, &previous).map(|_| ())
+            }
+        });
+        match backed_up {
+            Ok(()) => Some(directory),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error).context("could not back up previous export metadata"),
+        }
+    } else {
+        None
+    };
+    // A locked sidecar fails before touching the video. Restore the sidecar if the video fails.
+    publish(metadata, &sidecar, overwrite).context("could not publish export metadata")?;
+    if let Err(error) = publish(video, output, overwrite) {
+        let restore = match &backup {
+            Some(directory) => fs::rename(directory.path().join("previous.export.json"), &sidecar),
+            None => fs::remove_file(&sidecar),
+        };
+        if let Err(restore_error) = restore {
+            if let Some(directory) = backup {
+                bail!(
+                    "could not publish video ({error:#}) or restore metadata ({restore_error}). Previous metadata: {}",
+                    directory.keep().join("previous.export.json").display()
+                );
+            }
+            bail!("could not publish video ({error:#}) or remove new metadata ({restore_error})");
+        }
+        return Err(error).context("could not publish video");
+    }
+    Ok(())
+}
+
+fn publish(source: &Path, destination: &Path, overwrite: bool) -> Result<()> {
     if overwrite {
         fs::rename(source, destination)?;
     } else {
@@ -483,6 +537,59 @@ impl Drop for Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_video_publication_removes_new_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("out.mp4");
+        let staged_metadata = root.path().join("new.json");
+        fs::write(&output, "old video").unwrap();
+        fs::write(&staged_metadata, "new metadata").unwrap();
+
+        let error =
+            publish_export(&root.path().join("new.mp4"), Some(&staged_metadata), &output, false)
+                .unwrap_err();
+
+        assert_eq!(error.to_string(), "could not publish video");
+        assert_eq!(fs::read_to_string(&output).unwrap(), "old video");
+        assert!(!output.with_extension("export.json").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_destination_preserves_the_previous_video_and_metadata() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("out.mp4");
+        let sidecar = output.with_extension("export.json");
+        let staged_video = root.path().join("new.mp4");
+        let staged_metadata = root.path().join("new.json");
+        fs::write(&output, "previous video").unwrap();
+        fs::write(&sidecar, "previous metadata").unwrap();
+        fs::write(&staged_video, "new video").unwrap();
+
+        for locked in [&output, &sidecar] {
+            fs::write(&staged_metadata, "new metadata").unwrap();
+            let lock = File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(locked)
+                .unwrap();
+            assert!(publish_export(&staged_video, Some(&staged_metadata), &output, true).is_err());
+            assert_eq!(fs::read_to_string(&output).unwrap(), "previous video");
+            assert_eq!(fs::read_to_string(&sidecar).unwrap(), "previous metadata");
+            assert!(root.path().read_dir().unwrap().all(|entry| {
+                !entry.unwrap().file_name().to_string_lossy().starts_with(".bmz-export-backup-")
+            }));
+            drop(lock);
+        }
+
+        publish_export(&staged_video, Some(&staged_metadata), &output, true).unwrap();
+        assert_eq!(fs::read_to_string(output).unwrap(), "new video");
+        assert_eq!(fs::read_to_string(sidecar).unwrap(), "new metadata");
+    }
 
     #[cfg(windows)]
     #[test]

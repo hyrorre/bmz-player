@@ -41,10 +41,15 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
             );
         }
         let _logging = initialize_worker_logging(&paths)?;
-        let crate::cli::Command::Export(mut options) = invocation.command else { unreachable!() };
+        let crate::cli::Command::Export(options) = invocation.command else { unreachable!() };
         let workspace = request.workspace.context("video export needs a staging folder")?;
-        options.output = workspace.join(STAGED_OUTPUT);
-        run_with_snapshot(options, &paths, profile_id, Some(profile))
+        run_with_snapshot(
+            options,
+            &paths,
+            profile_id,
+            Some(profile),
+            Some(&workspace.join(STAGED_OUTPUT)),
+        )
     })();
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,

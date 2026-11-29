@@ -15,11 +15,13 @@ const DX12_ERROR: u8 = 3;
 #[derive(Serialize, Deserialize)]
 struct Request {
     options: VideoExportOptions,
+    output: PathBuf,
     inputs: DirectInputs,
 }
 
 pub(super) fn run_direct(
     options: &VideoExportOptions,
+    output: &Path,
     paths: &AppPaths,
     inputs: DirectInputs,
 ) -> Result<()> {
@@ -45,7 +47,10 @@ pub(super) fn run_direct(
     }
     let sent = (|| -> Result<()> {
         let mut stdin = BufWriter::new(child.stdin.take().expect("worker stdin is piped"));
-        serde_json::to_writer(&mut stdin, &Request { options: options.clone(), inputs })?;
+        serde_json::to_writer(
+            &mut stdin,
+            &Request { options: options.clone(), output: output.to_owned(), inputs },
+        )?;
         stdin.flush()?;
         Ok(())
     })();
@@ -72,7 +77,7 @@ pub fn direct_worker_entry(args: &[String]) -> Option<ExitCode> {
         return None;
     }
     let result = (|| -> Result<()> {
-        let Request { options, inputs } =
+        let Request { options, output, inputs } =
             serde_json::from_reader(BufReader::new(io::stdin().lock())).map_err(|error| {
                 DirectFailure(format!("could not read DX12 export request: {error}"))
             })?;
@@ -83,7 +88,7 @@ pub fn direct_worker_entry(args: &[String]) -> Option<ExitCode> {
         crate::archive_resources::install_fallback();
         let inputs =
             inputs.prepare(&options).map_err(|error| DirectFailure(format!("{error:#}")))?;
-        run_attempt(&options, &paths, inputs, true)
+        run_attempt(&options, &output, &paths, inputs, true)
     })();
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
