@@ -471,8 +471,9 @@ pub(crate) fn publish_export(
     output: &Path,
     overwrite: bool,
 ) -> Result<()> {
-    let Some(metadata) = metadata else { return publish(video, output, overwrite) };
     let sidecar = output.with_extension("export.json");
+    let _publication = lock_export_publication(&sidecar)?;
+    let Some(metadata) = metadata else { return publish(video, output, overwrite) };
     let backup = if overwrite {
         let parent =
             output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -513,6 +514,23 @@ pub(crate) fn publish_export(
         return Err(error).context("could not publish video");
     }
     Ok(())
+}
+
+fn lock_export_publication(sidecar: &Path) -> Result<File> {
+    let parent = sidecar.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let locks = parent.join(".bmz-video-locks");
+    fs::create_dir_all(&locks).context("could not create export publication lock directory")?;
+    let name = sidecar.file_name().context("export metadata path has no file name")?;
+    // Keep the file so waiting and future publishers lock the same file.
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(locks.join(name).with_extension("lock"))
+        .context("could not open export publication lock")?;
+    lock.lock().context("could not lock export publication")?;
+    Ok(lock)
 }
 
 fn publish(source: &Path, destination: &Path, overwrite: bool) -> Result<()> {
@@ -589,6 +607,74 @@ mod tests {
         publish_export(&staged_video, Some(&staged_metadata), &output, true).unwrap();
         assert_eq!(fs::read_to_string(output).unwrap(), "new video");
         assert_eq!(fs::read_to_string(sidecar).unwrap(), "new metadata");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_exports_keep_the_successful_video_and_metadata_together() {
+        use std::time::{Duration, Instant};
+
+        const STAGING: &str = "BMZ_TEST_EXPORT_PUBLICATION_STAGING";
+        if let Some(staged) = std::env::var_os(STAGING).map(PathBuf::from) {
+            let overwrite = staged.ends_with("overwrite");
+            let output = staged.parent().unwrap().join("out.mp4");
+            fs::write(staged.join("ready"), "").unwrap();
+            let result = publish_export(
+                &staged.join("video"),
+                Some(&staged.join("meta")),
+                &output,
+                overwrite,
+            );
+            match result {
+                Ok(()) => {}
+                Err(error) if !overwrite => assert!(
+                    error.chain().any(|cause| cause
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::AlreadyExists)),
+                    "{error:#}"
+                ),
+                Err(error) => panic!("{error:#}"),
+            }
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("out.mp4");
+        let sidecar = output.with_extension("export.json");
+        let held = lock_export_publication(&sidecar).unwrap();
+        let mut children = Vec::new();
+        for name in ["no-overwrite", "overwrite"] {
+            let staged = root.path().join(name);
+            fs::create_dir(&staged).unwrap();
+            fs::write(staged.join("video"), format!("{name} video")).unwrap();
+            fs::write(staged.join("meta"), format!("{name} metadata")).unwrap();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "video_export::encoder::tests::concurrent_exports_keep_the_successful_video_and_metadata_together",
+                ])
+                .env(STAGING, &staged)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            children.push((child, staged));
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !children.iter().all(|(_, staged)| staged.join("ready").exists()) {
+            assert!(Instant::now() < deadline, "publisher did not reach the test boundary");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(children.iter_mut().all(|(child, _)| child.try_wait().unwrap().is_none()));
+        assert!(!output.exists());
+        assert!(!sidecar.exists());
+        drop(held);
+
+        for (mut child, _) in children {
+            assert!(child.wait().unwrap().success());
+        }
+        assert_eq!(fs::read_to_string(output).unwrap(), "overwrite video");
+        assert_eq!(fs::read_to_string(sidecar).unwrap(), "overwrite metadata");
     }
 
     #[cfg(windows)]
