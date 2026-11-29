@@ -554,13 +554,7 @@ fn m_select_lua_select_skin_renders_items_when_available() {
     if !skin_path.is_file() {
         return;
     }
-    let decoded = decode_beatoraja_skin_with_options(
-        &skin_path,
-        SkinKind::Select,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-    )
-    .unwrap();
+    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
     assert!(decoded.document.text.iter().any(|text| {
         text.id == "defaultNotesProcessingCounter_notes"
             || text.id == "defaultNotesProcessingCounter_stroke"
@@ -909,7 +903,7 @@ fn luxe_flat_lua_select_skin_keeps_operating_time_refs_when_available() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Select).unwrap();
+    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
     for (id, value_expr) in [
         ("default_playerdata_diff_count", "bmz:nearest_rank_diff_abs"),
         ("tn_count", SKIN_EXPR_SELECT_TOTAL_NOTES_RATIO_INTEGER),
@@ -1226,7 +1220,7 @@ fn luxe_flat_lua_select_skin_keeps_score_availability_guards_when_available() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Select).unwrap();
+    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
     let clear_state = decoded
         .document
         .destination
@@ -1251,7 +1245,7 @@ fn mz_select_lua_select_skin_keeps_local_score_availability_guards() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Select).unwrap();
+    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
     let guarded = decoded
         .document
         .destination
@@ -1281,7 +1275,7 @@ fn mz_select_daily_results_read_bmz_daily_statistics() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Select).unwrap();
+    let decoded = decode_with_shared_fonts(&skin_path, SkinKind::Select, &BTreeMap::new()).unwrap();
     let document = &decoded.document;
     let text = |id: &str| document.text.iter().find(|text| text.id == id).unwrap();
     // The skin's own files are neither the source nor written on BMZ.

@@ -84,20 +84,46 @@ fn lr2_result_cache_follows_rank_branch_changes() {
 }
 
 #[test]
-fn lr2_added_scene_assets_decode_through_app_when_available() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins");
-    for (relative, kind) in [
+fn lr2_added_scene_assets_default() {
+    assert_scene_assets(&[
         ("LR2/Select/select.lr2skin", SkinKind::Select),
-        ("WMIX_HD/select/select.lr2skin", SkinKind::Select),
-        ("Seraphic/Select/[+]select.lr2skin", SkinKind::Select),
-        ("ECBE/Select/select.lr2skin", SkinKind::Select),
-        ("LITONE5/Select/select.lr2skin", SkinKind::Select),
-        ("LITONE5/Play/AC9.lr2skin", SkinKind::Play),
         ("LR2/Result/result.lr2skin", SkinKind::Result),
+    ]);
+}
+
+#[test]
+fn lr2_added_scene_assets_wmix() {
+    assert_scene_assets(&[
+        ("WMIX_HD/select/select.lr2skin", SkinKind::Select),
         ("WMIX_HD/result/WMIX_RESULT.lr2skin", SkinKind::Result),
         ("WMIX_HD/courseresult/courseresult.lr2skin", SkinKind::Result),
+    ]);
+}
+
+#[test]
+fn lr2_added_scene_assets_seraphic() {
+    assert_scene_assets(&[
+        ("Seraphic/Select/[+]select.lr2skin", SkinKind::Select),
         ("Seraphic/Result/[+]result.lr2skin", SkinKind::Result),
-    ] {
+    ]);
+}
+
+#[test]
+fn lr2_added_scene_assets_ecbe() {
+    assert_scene_assets(&[("ECBE/Select/select.lr2skin", SkinKind::Select)]);
+}
+
+#[test]
+fn lr2_added_scene_assets_litone() {
+    assert_scene_assets(&[
+        ("LITONE5/Select/select.lr2skin", SkinKind::Select),
+        ("LITONE5/Play/AC9.lr2skin", SkinKind::Play),
+    ]);
+}
+
+fn assert_scene_assets(cases: &[(&str, SkinKind)]) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins");
+    for &(relative, kind) in cases {
         let path = root.join(relative);
         if !path.is_file() {
             eprintln!("SKIP missing {relative}");

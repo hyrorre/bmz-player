@@ -713,7 +713,26 @@ fn wmii_fhd_play_lua_features_when_available() {
 }
 
 #[test]
-fn wmii_fhd_play_stage_draws_follow_scene_modes_when_available() {
+fn wmii_fhd_play_stage_draws_follow_scene_modes_5k() {
+    check_wmii_stage_draws(["play5ac.luaskin", "play5wide.luaskin"]);
+}
+
+#[test]
+fn wmii_fhd_play_stage_draws_follow_scene_modes_7k() {
+    check_wmii_stage_draws(["play7ac.luaskin", "play7wide.luaskin"]);
+}
+
+#[test]
+fn wmii_fhd_play_stage_draws_follow_scene_modes_10k() {
+    check_wmii_stage_draws(["play10ac.luaskin", "play10wide.luaskin"]);
+}
+
+#[test]
+fn wmii_fhd_play_stage_draws_follow_scene_modes_14k() {
+    check_wmii_stage_draws(["play14ac.luaskin", "play14wide.luaskin"]);
+}
+
+fn check_wmii_stage_draws(names: [&str; 2]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins/WMII_FHD/play");
     let modes = [
         ("normal", false, false, false, ["number(0) < 0", "!option(290)", "number(0) < 0"]),
@@ -722,16 +741,7 @@ fn wmii_fhd_play_stage_draws_follow_scene_modes_when_available() {
         ("course", false, false, true, ["number(0) < 0", "!option(290)", "number(0) < 0"]),
     ];
 
-    for name in [
-        "play5ac.luaskin",
-        "play5wide.luaskin",
-        "play7ac.luaskin",
-        "play7wide.luaskin",
-        "play10ac.luaskin",
-        "play10wide.luaskin",
-        "play14ac.luaskin",
-        "play14wide.luaskin",
-    ] {
+    for name in names {
         let path = root.join(name);
         if !path.is_file() {
             continue;

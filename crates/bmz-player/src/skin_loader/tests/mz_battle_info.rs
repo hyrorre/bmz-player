@@ -6,7 +6,7 @@ use bmz_render::scene::{SelectBattleSnapshot, SelectRivalSnapshot, SelectRowKind
 fn mz_battle_info_switches_all_three_bodies_and_keeps_player_options_separate() {
     let path = test_app_paths().resource_dir.join("skins/mz-select/music_select.luaskin");
     assert!(path.exists(), "initialize mz-select to verify the actual assets");
-    let decoded = decode_beatoraja_skin(&path, SkinKind::Select).unwrap();
+    let decoded = decode_with_shared_fonts(&path, SkinKind::Select, &BTreeMap::new()).unwrap();
     let font_path = |id: &str| {
         let text = decoded.document.text.iter().find(|text| text.id == id).unwrap();
         let font_id = text.font.rsplit(':').next().unwrap();
@@ -170,7 +170,7 @@ fn mz_battle_info_switches_all_three_bodies_and_keeps_player_options_separate() 
 fn mz_battle_info_colors_keys_by_the_parity_of_their_original_lane() {
     let path = test_app_paths().resource_dir.join("skins/mz-select/music_select.luaskin");
     assert!(path.exists(), "initialize mz-select to verify the actual assets");
-    let decoded = decode_beatoraja_skin(&path, SkinKind::Select).unwrap();
+    let decoded = decode_with_shared_fonts(&path, SkinKind::Select, &BTreeMap::new()).unwrap();
     let keys = decoded.sources.iter().find(|source| source.source_id == "mz_battle_keys").unwrap();
     let (texture, width) = (bmz_render::plan::TextureId(keys.texture.0), keys.size.width);
     let mut renderer = Renderer::default();

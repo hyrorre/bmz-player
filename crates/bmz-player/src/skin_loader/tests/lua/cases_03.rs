@@ -336,6 +336,7 @@ fn starseeker_result_rank_diff_uses_library_scope_and_runtime_values_when_availa
         ("フォント".to_string(), "_font/starseeker".to_string()),
         ("シャッター".to_string(), "Shutter/TYPE-M".to_string()),
     ]);
+    let context = SkinPathContext::new(&skin_path, library_roots).unwrap();
     for (mode, score, expected_diff, expected_y) in [
         ("NEXT RANK", 2969, 135, 292),
         ("NEXT RANK", 3104, 0, 165),
@@ -350,28 +351,22 @@ fn starseeker_result_rank_diff_uses_library_scope_and_runtime_values_when_availa
             ..Default::default()
         };
         let options = BTreeMap::from([("ランク差分表示".to_string(), mode.to_string())]);
-        let decoded = decode_beatoraja_skin_request(BeatorajaSkinDecodeRequest {
-            skin_path: &skin_path,
-            kind: SkinKind::Result,
-            options: &options,
-            files: &files,
-            runtime_state: &runtime_state,
-            document_cache: None,
-            source_cache: None,
-            texture_cache: None,
-            font_cache: None,
-            installed_fonts: None,
-            // Match app loading: rank_diff.lua lives above the Result entry directory.
-            library_roots: &library_roots,
-            pinned_sources: None,
-        })
-        .expect("decode Starseeker Result within the skin library");
-        let has_rank_modes = decoded.document.property.iter().any(|p| p.name == "ランク差分表示");
+        let loaded = load_skin_document_with_path_context(
+            &skin_path,
+            SkinKind::Result,
+            &options,
+            &files,
+            &runtime_state,
+            None,
+            Some(&context),
+        )
+        .expect("load Starseeker Result within the skin library");
+        let has_rank_modes = loaded.document.property.iter().any(|p| p.name == "ランク差分表示");
         if !has_rank_modes && mode == "NEAREST RANK" {
             // Older installations only support NEXT RANK through ref 154.
             continue;
         }
-        let value = decoded
+        let value = loaded
             .document
             .value
             .iter()
@@ -389,7 +384,7 @@ fn starseeker_result_rank_diff_uses_library_scope_and_runtime_values_when_availa
             .expect("rank-difference number should retain a Lua callback")
             .parse::<usize>()
             .expect("valid Lua callback ID");
-        let mut lua_runtime = decoded.lua_runtime.expect("Starseeker value callback runtime");
+        let mut lua_runtime = loaded.lua_runtime.expect("Starseeker value callback runtime");
         let text_values = BTreeMap::new();
         let provider = RenderLuaMainState {
             state: &state,

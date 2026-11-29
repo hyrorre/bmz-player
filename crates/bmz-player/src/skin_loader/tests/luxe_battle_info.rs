@@ -129,13 +129,17 @@ fn luxe_battle_info_switches_sp_dp_and_restores_native_panels_in_both_lua_modes(
     let path = test_app_paths().resource_dir.join("skins/Luxez-Flat/music_select.luaskin");
     assert!(path.exists(), "initialize Luxez-Flat to verify its actual assets");
     for mode in [bmz_skin::LuaSkinRuntimeMode::Auto, bmz_skin::LuaSkinRuntimeMode::Compat] {
-        let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
-            &path,
-            SkinKind::Select,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &bmz_skin::LuaLoadRuntimeState { runtime_mode: mode, ..Default::default() },
-        )
+        let decoded = with_shared_font_cache(&path, |cache| {
+            decode_beatoraja_skin_with_options_and_runtime_state_and_source_cache(
+                &path,
+                SkinKind::Select,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &bmz_skin::LuaLoadRuntimeState { runtime_mode: mode, ..Default::default() },
+                None,
+                Some(cache),
+            )
+        })
         .unwrap();
         assert!(decoded.document.text.iter().any(|text| text.id == "luxe_battle_dp_title"));
         assert!(
@@ -279,14 +283,7 @@ fn luxe_battle_info_switches_sp_dp_and_restores_native_panels_in_both_lua_modes(
 fn luxe_battle_info_frames_keep_the_native_edge_glow_continuous() {
     let path = test_app_paths().resource_dir.join("skins/Luxez-Flat/music_select.luaskin");
     assert!(path.exists(), "initialize Luxez-Flat to verify its actual assets");
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
-        &path,
-        SkinKind::Select,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &bmz_skin::LuaLoadRuntimeState::default(),
-    )
-    .unwrap();
+    let decoded = decode_with_shared_fonts(&path, SkinKind::Select, &BTreeMap::new()).unwrap();
     let native = |id: &str| {
         let source = decoded.sources.iter().find(|source| source.source_id == id).unwrap();
         (TextureId(source.texture.0), source.asset.clone().unwrap())
@@ -346,14 +343,7 @@ fn luxe_battle_info_frames_keep_the_native_edge_glow_continuous() {
 fn luxe_battle_info_draws_lanes_8_and_9_like_the_numbered_tiles() {
     let path = test_app_paths().resource_dir.join("skins/Luxez-Flat/music_select.luaskin");
     assert!(path.exists(), "initialize Luxez-Flat to verify its actual assets");
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
-        &path,
-        SkinKind::Select,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &bmz_skin::LuaLoadRuntimeState::default(),
-    )
-    .unwrap();
+    let decoded = decode_with_shared_fonts(&path, SkinKind::Select, &BTreeMap::new()).unwrap();
     let keys = TextureId(
         decoded
             .sources

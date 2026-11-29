@@ -57,13 +57,7 @@ fn decode_with_shared_fonts(
     kind: SkinKind,
     options: &BTreeMap<String, String>,
 ) -> Result<DecodedSkin> {
-    use std::sync::{LazyLock, OnceLock};
-    // Holds the fonts of every bundled select skin at once (about 1.3 GB of pages).
-    static FONT_CACHE: LazyLock<SharedSkinFontCache> =
-        LazyLock::new(|| Arc::new(Mutex::new(SkinFontCache::with_limit_bytes(2 << 30))));
-    static FIRST_DECODES: LazyLock<Mutex<HashMap<PathBuf, Arc<OnceLock<()>>>>> =
-        LazyLock::new(Default::default);
-    let decode = || {
+    with_shared_font_cache(skin_path, |cache| {
         decode_beatoraja_skin_with_options_and_runtime_state_and_source_cache(
             skin_path,
             kind,
@@ -71,9 +65,22 @@ fn decode_with_shared_fonts(
             &BTreeMap::new(),
             &LuaLoadRuntimeState::default(),
             None,
-            Some(Arc::clone(&FONT_CACHE)),
+            Some(cache),
         )
-    };
+    })
+}
+
+fn with_shared_font_cache(
+    skin_path: &Path,
+    decode: impl Fn(SharedSkinFontCache) -> Result<DecodedSkin>,
+) -> Result<DecodedSkin> {
+    use std::sync::{LazyLock, OnceLock};
+    // Holds the fonts of every bundled select skin at once (about 1.3 GB of pages).
+    static FONT_CACHE: LazyLock<SharedSkinFontCache> =
+        LazyLock::new(|| Arc::new(Mutex::new(SkinFontCache::with_limit_bytes(2 << 30))));
+    static FIRST_DECODES: LazyLock<Mutex<HashMap<PathBuf, Arc<OnceLock<()>>>>> =
+        LazyLock::new(Default::default);
+    let decode = || decode(Arc::clone(&FONT_CACHE));
     let first = Arc::clone(
         FIRST_DECODES
             .lock()

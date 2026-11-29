@@ -27,13 +27,7 @@ fn mz_folder_distribution_options_draw_lamp_and_score_labels() {
         (Some("SCORE"), Some(SkinGraphDistribution::CurrentFolderScoreRank)),
     ] {
         let options = mode.into_iter().map(|mode| ("フォルダ分布".into(), mode.into())).collect();
-        let decoded = decode_beatoraja_skin_with_options(
-            &skin_path(),
-            SkinKind::Select,
-            &options,
-            &BTreeMap::new(),
-        )
-        .unwrap();
+        let decoded = decode_with_shared_fonts(&skin_path(), SkinKind::Select, &options).unwrap();
         let graphs: Vec<_> = decoded.document.graph.iter().filter_map(|g| g.distribution).collect();
         assert_eq!(graphs, expected.into_iter().collect::<Vec<_>>(), "{mode:?}");
 
