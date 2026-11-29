@@ -348,6 +348,7 @@ impl RunningPlaySession {
         &mut self,
         chart_zero_time: TimeUs,
         remain_paused: bool,
+        audio_marker: Option<Arc<std::sync::OnceLock<std::time::Instant>>>,
     ) -> Result<usize> {
         let cache = &mut self.replay_seek_cache;
         self.gameplay.configure_prepared(|session| cache.prepare(session, chart_zero_time));
@@ -372,7 +373,7 @@ impl RunningPlaySession {
         let replaced = if remain_paused {
             self.audio.engine.replace_playback_paused(carryover)
         } else {
-            self.audio.engine.replace_playback(carryover)
+            self.audio.engine.replace_playback_observed(carryover, audio_marker)
         };
         if !replaced {
             bail!(

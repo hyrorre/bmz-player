@@ -106,6 +106,9 @@ impl WinitApp {
         }
         let surface_status = render_status.as_ref().ok().copied();
         self.frame.record_surface_status(Instant::now(), surface_status);
+        if play_view && surface_status == Some(RenderSurfaceStatus::Rendered) {
+            self.record_viewer_seek_present();
+        }
         if surface_status == Some(RenderSurfaceStatus::Rendered) && !self.smoke.first_present_logged
         {
             self.smoke.first_present_logged = true;

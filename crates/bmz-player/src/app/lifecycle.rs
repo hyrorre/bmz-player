@@ -716,6 +716,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             event_loop.exit();
             return;
         }
+        self.apply_pending_viewer_seek(false);
         self.update_event_loop_probe_context();
         if std::mem::take(&mut self.ui.device_events_reconfigure_pending) {
             self.configure_device_events(event_loop);
@@ -743,6 +744,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             }
         }
         self.schedule_next_frame(event_loop);
+        self.schedule_pending_viewer_seek(event_loop);
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {

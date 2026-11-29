@@ -2,6 +2,7 @@ use super::*;
 
 const VIEWER_SHORT_SEEK_US: i64 = 3_000_000;
 const VIEWER_SNAPPED_SEEK_US: i64 = 5_000_000;
+const VIEWER_SEEK_INTERVAL: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewerSeek {
@@ -11,8 +12,65 @@ enum ViewerSeek {
     Home,
 }
 
+#[derive(Default)]
+pub(super) struct ViewerSeeks {
+    pending: Option<SeekBatch>,
+    last_started: Option<Instant>,
+    latency: Option<SeekLatency>,
+}
+
+struct SeekBatch {
+    input_generation: u64,
+    target: TimeUs,
+    input_at: Instant,
+    count: u32,
+}
+
+struct SeekLatency {
+    input_at: Instant,
+    target: TimeUs,
+    generation: u64,
+    audio: Option<Arc<std::sync::OnceLock<Instant>>>,
+    first_frame: Option<Instant>,
+}
+
+impl ViewerSeeks {
+    fn push(
+        &mut self,
+        chart: &PlayableChart,
+        input_generation: u64,
+        current: TimeUs,
+        seek: ViewerSeek,
+        input_at: Instant,
+    ) {
+        let previous =
+            self.pending.take().filter(|batch| batch.input_generation == input_generation);
+        // Apply snapping and clamping to each operation in the order it arrived.
+        let from = previous.as_ref().map_or(current, |batch| batch.target);
+        self.pending = Some(SeekBatch {
+            input_generation,
+            target: viewer_seek_target(chart, from, seek),
+            input_at,
+            count: previous.map_or(1, |batch| batch.count.saturating_add(1)),
+        });
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.pending.as_ref()?;
+        self.last_started.map(|at| at + VIEWER_SEEK_INTERVAL)
+    }
+
+    fn take_ready(&mut self, now: Instant, force: bool) -> Option<SeekBatch> {
+        if !force && self.deadline().is_some_and(|at| at > now) {
+            return None;
+        }
+        self.pending.take()
+    }
+}
+
 impl WinitApp {
     pub(super) fn stop_viewer_playback(&mut self) {
+        self.viewer_seeks = ViewerSeeks::default();
         if self.play.active_play.is_some() {
             self.commit_active_play_lane_state_to_profile();
             let pause_result = {
@@ -127,10 +185,7 @@ impl WinitApp {
         let control = self.viewer_modifier_held([StandardKey::LControl, StandardKey::RControl]);
         let seek = viewer_keyboard_seek(event.physical_key, shift, control);
         if let Some(seek) = seek {
-            if let Err(error) = self.seek_active_viewer(seek) {
-                tracing::warn!(%error, ?seek, "viewer keyboard seek failed");
-                self.show_left_overlay_toast(format!("Viewer seek failed: {error:#}"));
-            }
+            self.queue_viewer_seek(seek);
             return true;
         }
 
@@ -145,6 +200,7 @@ impl WinitApp {
         }
         match event.physical_key {
             PhysicalKey::Code(KeyCode::Space) => {
+                self.apply_pending_viewer_seek(true);
                 if let Err(error) = self.toggle_viewer_pause() {
                     tracing::warn!(%error, "viewer pause toggle failed");
                     self.show_left_overlay_toast(format!("Viewer pause failed: {error:#}"));
@@ -180,10 +236,7 @@ impl WinitApp {
         let shift = self.viewer_modifier_held([StandardKey::LShift, StandardKey::RShift]);
         let control = self.viewer_modifier_held([StandardKey::LControl, StandardKey::RControl]);
         if let Some(seek) = viewer_keyboard_seek(event.physical_key, shift, control) {
-            if let Err(error) = self.seek_active_viewer(seek) {
-                tracing::warn!(%error, ?seek, "viewer waiting seek failed");
-                self.show_left_overlay_toast(format!("Viewer seek failed: {error:#}"));
-            }
+            self.queue_viewer_seek(seek);
             return true;
         }
         if event.repeat {
@@ -194,10 +247,8 @@ impl WinitApp {
         }
         match event.physical_key {
             PhysicalKey::Code(KeyCode::Space) => {
-                if let Err(error) = self.seek_active_viewer(ViewerSeek::Seconds(0)) {
-                    tracing::warn!(%error, "viewer waiting resume failed");
-                    self.show_left_overlay_toast(format!("Viewer resume failed: {error:#}"));
-                }
+                self.queue_viewer_seek(ViewerSeek::Seconds(0));
+                self.apply_pending_viewer_seek(true);
                 true
             }
             PhysicalKey::Code(KeyCode::F5) => {
@@ -234,10 +285,7 @@ impl WinitApp {
         } else {
             ViewerSeek::Measures(direction)
         };
-        if let Err(error) = self.seek_active_viewer(seek) {
-            tracing::warn!(%error, ?seek, "viewer mouse-wheel seek failed");
-            self.show_left_overlay_toast(format!("Viewer seek failed: {error:#}"));
-        }
+        self.queue_viewer_seek(seek);
         true
     }
 
@@ -254,6 +302,7 @@ impl WinitApp {
         }
 
         tracing::info!(reason, "started viewer fadeout before app exit");
+        self.viewer_seeks = ViewerSeeks::default();
         if let Some(active) = &mut self.play.active_play {
             let chart_time = active.running.audio.clock().now();
             if let Err(error) = active.running.pause_viewer_playback(chart_time) {
@@ -283,7 +332,60 @@ impl WinitApp {
         })
     }
 
-    fn seek_active_viewer(&mut self, seek: ViewerSeek) -> Result<()> {
+    fn queue_viewer_seek(&mut self, seek: ViewerSeek) {
+        let Some(active) = &self.play.active_play else { return };
+        let conditional_chart = active.running.session.chart.metadata.conditional.is_some();
+        self.viewer_seeks.push(
+            &active.running.session.chart,
+            active.input.generation(),
+            active.running.audio.clock().now(),
+            seek,
+            Instant::now(),
+        );
+        // The next input must see the bar lines selected by the restored branch.
+        if conditional_chart {
+            self.apply_pending_viewer_seek(true);
+        }
+    }
+
+    pub(super) fn apply_pending_viewer_seek(&mut self, force: bool) {
+        let now = Instant::now();
+        let Some(batch) = self.viewer_seeks.take_ready(now, force) else { return };
+        if !self.can_seek_active_play()
+            || self.play.play_ending.is_some()
+            || !self
+                .play
+                .active_play
+                .as_ref()
+                .is_some_and(|play| play.input.generation() == batch.input_generation)
+        {
+            return;
+        }
+        self.viewer_seeks.last_started = Some(now);
+        if let Err(error) = self.seek_active_viewer(&batch) {
+            tracing::warn!(%error, target_time_us = batch.target.0, "viewer seek failed");
+            self.show_left_overlay_toast(format!("Viewer seek failed: {error:#}"));
+        }
+        self.request_redraw();
+    }
+
+    pub(super) fn schedule_pending_viewer_seek(
+        &self,
+        event_loop: &winit::event_loop::ActiveEventLoop,
+    ) {
+        if let Some(deadline) = self.viewer_seeks.deadline()
+            && match event_loop.control_flow() {
+                winit::event_loop::ControlFlow::Wait => true,
+                winit::event_loop::ControlFlow::WaitUntil(earlier) => deadline < earlier,
+                winit::event_loop::ControlFlow::Poll => false,
+            }
+        {
+            event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(deadline));
+        }
+    }
+
+    fn seek_active_viewer(&mut self, batch: &SeekBatch) -> Result<()> {
+        let started = Instant::now();
         self.commit_active_play_lane_state_to_profile();
         let (
             chart,
@@ -293,7 +395,6 @@ impl WinitApp {
             normalization_gain,
             assist_runtime,
             playback_rate_percent,
-            current_time,
         ) = {
             let active = self.play.active_play.as_ref().context("viewer play is not active")?;
             (
@@ -304,10 +405,9 @@ impl WinitApp {
                 active.running.session.audio_mix.chart_normalization_gain,
                 active.running.session.assist,
                 active.running.playback_rate_percent,
-                active.running.audio.clock().now(),
             )
         };
-        let target = viewer_seek_target(&chart, current_time, seek);
+        let target = batch.target;
         let (chart, mut session_options) = if self.viewer_mode {
             let mut options = self.active_play_retry_options(ResultRetryMode::SameArrange);
             options.freq_semitones = 0;
@@ -340,7 +440,10 @@ impl WinitApp {
         session.missed_note_fall = self.play_skin_has_missed_note_target();
 
         let effects = self.gameplay_sound_output();
-        let (carryover_count, feedback) = {
+        let profile_latency =
+            tracing::enabled!(target: "bmz_player::viewer_seek", tracing::Level::DEBUG);
+        let audio_marker = (profile_latency && !self.viewer_paused).then(Arc::default);
+        let (carryover_count, feedback, generation) = {
             let active = self.play.active_play.as_mut().context("viewer play ended during seek")?;
             active.running.gameplay = crate::gameplay_runtime::GameplayClient::new(session);
             active.input = input;
@@ -354,14 +457,25 @@ impl WinitApp {
             crate::video_bga::prepare_reused_video_decoders_for_seek(
                 &mut active.running.video_bga_decoders,
             );
-            let carryover_count = active.running.start_viewer_seek(target, self.viewer_paused)?;
+            let carryover_count = active.running.start_viewer_seek(
+                target,
+                self.viewer_paused,
+                audio_marker.clone(),
+            )?;
             active.running.start_gameplay_runtime(
                 effects,
                 self.boot.profile_config.lane.hispeed_transition_ms,
             )?;
             let feedback = viewer_seek_feedback(&active.running.session.chart, target);
-            (carryover_count, feedback)
+            (carryover_count, feedback, active.input.generation())
         };
+        self.viewer_seeks.latency = profile_latency.then_some(SeekLatency {
+            input_at: batch.input_at,
+            target,
+            generation,
+            audio: audio_marker,
+            first_frame: None,
+        });
         self.play.viewer_ready_timer_offset =
             self.play_ready_animation_elapsed_time().unwrap_or(TimeUs(0));
         self.play.play_entry_presentation = PlayEntryPresentation::ViewerSeek;
@@ -370,12 +484,46 @@ impl WinitApp {
         self.result.finished_play = None;
         self.viewer_waiting = false;
         self.sync_input_capture_target();
-        tracing::info!(target_time_us = target.0, carryover_count, ?seek, "viewer seek applied");
+        tracing::info!(
+            target_time_us = target.0,
+            carryover_count,
+            inputs = batch.count,
+            queue_us = started.duration_since(batch.input_at).as_micros() as u64,
+            resume_us = batch.input_at.elapsed().as_micros() as u64,
+            "viewer seek applied"
+        );
         self.show_left_overlay_toast(feedback);
         Ok(())
     }
 
+    pub(super) fn record_viewer_seek_present(&mut self) {
+        let Some(mut seek) = self.viewer_seeks.latency.take() else { return };
+        if !self
+            .play
+            .active_play
+            .as_ref()
+            .is_some_and(|play| play.input.generation() == seek.generation)
+        {
+            return;
+        }
+        let frame = *seek.first_frame.get_or_insert_with(Instant::now);
+        let audio = match &seek.audio {
+            Some(marker) => {
+                let Some(&audio) = marker.get() else {
+                    self.viewer_seeks.latency = Some(seek);
+                    return;
+                };
+                Some(audio)
+            }
+            None => None,
+        };
+        let elapsed = |at: Instant| at.duration_since(seek.input_at).as_micros() as u64;
+        tracing::debug!(target: "bmz_player::viewer_seek", target_time_us = seek.target.0,
+            video_us = elapsed(frame), audio_us = ?audio.map(elapsed), "viewer seek latency");
+    }
+
     fn reload_active_viewer(&mut self, reroll: bool) -> Result<()> {
+        self.apply_pending_viewer_seek(true);
         let path = self.viewer_chart_path.clone().context("viewer chart path is unavailable")?;
         let active = self.play.active_play.as_ref().context("viewer play is not active")?;
         let measure = viewer_measure_at_time(
@@ -654,6 +802,45 @@ mod tests {
             .collect();
         chart.end_time = TimeUs(12_000_000);
         chart
+    }
+
+    #[test]
+    fn seek_burst_keeps_sequential_snapping_and_waits_for_the_next_slot() {
+        let now = Instant::now();
+        let chart = chart_with_bars();
+        let mut seeks = ViewerSeeks { last_started: Some(now), ..Default::default() };
+        let steps = [
+            ViewerSeek::Home,
+            ViewerSeek::Measures(-1),
+            ViewerSeek::SnappedSeconds(5_000_000),
+            ViewerSeek::Seconds(1_400_000),
+            ViewerSeek::Measures(1),
+        ];
+        let original = TimeUs(5_200_000);
+        let expected =
+            steps.into_iter().fold(original, |from, seek| viewer_seek_target(&chart, from, seek));
+        for (i, seek) in steps.into_iter().enumerate() {
+            seeks.push(&chart, 1, original, seek, now + Duration::from_millis(i as u64));
+        }
+        let deadline = now + VIEWER_SEEK_INTERVAL;
+        assert!(seeks.take_ready(deadline - Duration::from_millis(1), false).is_none());
+        let batch = seeks.take_ready(deadline, false).unwrap();
+        assert_eq!(batch.target, expected);
+        assert_eq!(batch.count, steps.len() as u32);
+        assert!(seeks.take_ready(deadline, false).is_none());
+    }
+
+    #[test]
+    fn seek_burst_drops_an_old_play_and_allows_an_immediate_first_seek() {
+        let now = Instant::now();
+        let chart = chart_with_bars();
+        let mut seeks = ViewerSeeks::default();
+        seeks.push(&chart, 1, TimeUs(7_000_000), ViewerSeek::Home, now);
+        seeks.push(&chart, 2, TimeUs(7_000_000), ViewerSeek::Measures(1), now);
+        let batch = seeks.take_ready(now, false).unwrap();
+        assert_eq!(batch.input_generation, 2);
+        assert_eq!(batch.target, TimeUs(9_000_000));
+        assert_eq!(batch.count, 1);
     }
 
     #[test]

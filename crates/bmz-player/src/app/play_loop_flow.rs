@@ -469,7 +469,7 @@ impl WinitApp {
             bmz_gameplay::session::drain_pre_ready_visual_inputs(session, play_elapsed_time);
         });
         let start_result = if self.viewer_mode {
-            active_play.running.start_viewer_seek(chart_zero_time, self.viewer_paused).map(
+            active_play.running.start_viewer_seek(chart_zero_time, self.viewer_paused, None).map(
                 |carryover_count| {
                     tracing::info!(
                         chart_time_us = chart_zero_time.0,
