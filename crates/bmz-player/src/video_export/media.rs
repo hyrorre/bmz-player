@@ -1,8 +1,10 @@
 use super::*;
 use crate::screens::play_snapshot::{
-    BgaFrameCatalog, bga_texture_id, display_bga_frame, display_video_bga_frame,
+    BgaFrameCatalog, PlayRenderSnapshotCache, bga_texture_id, display_bga_frame,
+    display_video_bga_frame,
 };
 use bmz_chart::model::{BgaAssetId, BgaAssetKind, BgaEventKind, PlayableChart};
+use bmz_gameplay::session::GameSession;
 use bmz_render::{plan::TextureId, snapshot::RenderSnapshot};
 use bmz_video::{DecodedFrame, DecodedPixelFormat, VideoBgaDecoder};
 use std::{collections::HashMap, sync::Arc};
@@ -183,7 +185,8 @@ impl Media {
 
     pub fn update(
         &mut self,
-        chart: &Arc<PlayableChart>,
+        session: &GameSession,
+        cache: &PlayRenderSnapshotCache,
         snapshot: &mut RenderSnapshot,
         renderer: &mut Renderer,
         chart_us: i64,
@@ -250,11 +253,11 @@ impl Media {
                 meta.uploaded = Some(index);
             }
         }
+        let chart = &session.chart;
         let judgements = &snapshot.recent_judgements;
         if !Arc::ptr_eq(chart, &self.bga_event_starts.chart) {
             self.bga_event_starts = BgaEventStarts::new(chart);
         }
-        let mut animated_channels = Vec::new();
         for (channel, (kind, selected)) in [
             (BgaEventKind::Base, &mut snapshot.bga_base),
             (BgaEventKind::Layer, &mut snapshot.bga_layer),
@@ -268,22 +271,6 @@ impl Media {
                 self.release_bga(channel);
                 continue;
             };
-            if let Some(&id) = self
-                .animated_bga
-                .catalog
-                .keys()
-                .find(|id| bga_texture_id(**id) == display.texture_id)
-            {
-                self.release_bga(channel);
-                if let Some(start) = self.bga_event_starts.start(judgements, kind, id, chart_us) {
-                    animated_channels.push(crate::video_bga::ActiveBgaChannel {
-                        kind,
-                        asset_id: id,
-                        origin: bmz_core::time::TimeUs(start),
-                    });
-                }
-                continue;
-            }
             let Some(id) =
                 self.videos.keys().copied().find(|id| bga_texture_id(*id) == display.texture_id)
             else {
@@ -321,13 +308,13 @@ impl Media {
                 display.height = frame.height as f32;
             }
         }
-        // Same channel priority and texture assignment as live play.
-        let animated_channels = crate::animated_bga::prioritized(animated_channels);
         let mut upload_error = None;
         let mut released = Vec::new();
-        let separate = self.animated_bga.update(
-            &animated_channels,
-            bmz_core::time::TimeUs(chart_us),
+        update_chart_animations(
+            &mut self.animated_bga,
+            session,
+            cache,
+            snapshot,
             |texture_id, frame| match renderer.upsert_rgba_texture_ref(
                 TextureId(texture_id),
                 frame.width,
@@ -345,9 +332,31 @@ impl Media {
         for texture_id in released {
             renderer.remove_image_texture(TextureId(texture_id));
         }
-        crate::animated_bga::apply_channel_textures(snapshot, &separate);
         upload_error.map_or(Ok(()), Err)
     }
+}
+
+fn update_chart_animations(
+    animations: &mut crate::animated_bga::AnimatedBgaState,
+    session: &GameSession,
+    cache: &PlayRenderSnapshotCache,
+    snapshot: &mut RenderSnapshot,
+    upload: impl FnMut(u32, &bmz_render::assets::RgbaImageAsset) -> bool,
+    release: impl FnMut(u32),
+) {
+    let channels = if snapshot.bga_enabled && !animations.catalog.is_empty() {
+        // #SWBGA changes the drawn asset without restarting the timeline's animation.
+        crate::animated_bga::prioritized(crate::video_bga::timeline_bga_channels(
+            &session.recent_judgements,
+            session.poor_bga_duration_us,
+            snapshot.time,
+            cache,
+        ))
+    } else {
+        Vec::new()
+    };
+    let separate = animations.update(&channels, snapshot.time, upload, release);
+    crate::animated_bga::apply_channel_textures(snapshot, &separate);
 }
 
 impl Media {
@@ -431,6 +440,69 @@ mod tests {
         model::BgaEvent,
     };
     use bmz_core::time::ChartTick;
+
+    #[test]
+    fn keybound_layer_keeps_last_written_animation_frame() {
+        use bmz_render::assets::{AnimatedImage, RgbaImageAsset};
+        let asset = BgaAssetId(1);
+        let texture = bga_texture_id(asset);
+        let other = BgaAssetId(2);
+        let mut chart = chart_with_events(0);
+        Arc::make_mut(&mut chart).bga_events = [(0, asset), (200_000, other), (500_000, asset)]
+            .map(|(time, asset)| BgaEvent {
+                kind: BgaEventKind::Layer,
+                tick: ChartTick(time as u64),
+                time: TimeUs(time),
+                asset: Some(asset),
+            })
+            .to_vec();
+        let cache = PlayRenderSnapshotCache::from_chart(&chart);
+        let session = crate::screens::play_session::build_game_session(
+            chart,
+            &crate::config::profile_config::ProfileConfig::new_default("default", "Default", 1),
+            Default::default(),
+        );
+        let frames = [10, 20]
+            .map(|value| {
+                (
+                    RgbaImageAsset { width: 1, height: 1, pixels: vec![value; 4] },
+                    std::time::Duration::from_millis(100),
+                )
+            })
+            .to_vec();
+        let mut animations = crate::animated_bga::AnimatedBgaState::default();
+        animations
+            .insert_uploaded_first(asset, Arc::new(AnimatedImage::new(frames, None).unwrap()));
+        let mut pixel = 10;
+        for (now, selected, expected_pixel) in [
+            (150_000, asset, 20),
+            (200_000, other, 20),
+            (250_000, asset, 20), // #SWBGA shows A after the usual Layer changed to B.
+            (400_000, other, 20),
+            (500_000, asset, 10),
+        ] {
+            let mut snapshot = RenderSnapshot {
+                time: TimeUs(now),
+                bga_enabled: true,
+                bga_layer: Some(display_bga_frame(selected, 1, 1)),
+                ..Default::default()
+            };
+            update_chart_animations(
+                &mut animations,
+                &session,
+                &cache,
+                &mut snapshot,
+                |id, frame| {
+                    assert_eq!(id, texture);
+                    pixel = frame.pixels[0];
+                    true
+                },
+                |_| {},
+            );
+            assert_eq!(snapshot.bga_layer.unwrap().texture_id, bga_texture_id(selected));
+            assert_eq!(pixel, expected_pixel);
+        }
+    }
 
     fn chart_with_events(count: u32) -> Arc<PlayableChart> {
         let mut chart = import_chart_bytes_with_random_source(

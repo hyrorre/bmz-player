@@ -153,7 +153,7 @@ fn run_attempt(
     ensure_output_available(output, options.metadata, options.overwrite)?;
     let mut phases = timing::ExportTiming::default();
     let setup_started = Instant::now();
-    let probe = encoder::EncoderProbe::start(options, allow_direct)?;
+    let probe = encoder::EncoderProbe::start(options, output, allow_direct)?;
     let renderer_error = |error: anyhow::Error| {
         if allow_direct { encoder::DirectFailure(format!("{error:#}")).into() } else { error }
     };
@@ -308,7 +308,8 @@ fn run_attempt(
         phases.simulate += simulate_started.elapsed();
         timing::ExportTiming::measure(&mut phases.media, || {
             media.update(
-                &simulation.prepared.play.session.chart,
+                &simulation.prepared.play.session,
+                &simulation.prepared.play.render_snapshot_cache,
                 &mut snapshot,
                 &mut renderer,
                 chart_us,

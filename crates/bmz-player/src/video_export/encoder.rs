@@ -185,16 +185,20 @@ struct ProbeProcess {
 }
 
 impl ProbeProcess {
-    fn spawn(command: &mut Command, capture_errors: bool) -> Result<Self> {
+    fn spawn(command: &mut Command, directory: &Path, capture_errors: bool) -> Result<Self> {
         // Use a file so the probe can wait for cancellation without blocking on a pipe.
-        let output = tempfile::tempfile()?;
+        let output =
+            tempfile::tempfile_in(directory).context("cannot create FFmpeg probe output file")?;
         command.stdin(Stdio::null()).stdout(output.try_clone()?);
         command.stderr(if capture_errors {
             Stdio::from(output.try_clone()?)
         } else {
             Stdio::null()
         });
-        Ok(Self { child: command.spawn()?, output })
+        let child = command.spawn().context(
+            "cannot run FFmpeg; install FFmpeg with the selected video encoder and AAC or specify --ffmpeg PATH",
+        )?;
+        Ok(Self { child, output })
     }
 
     fn output(mut self, cancelled: &AtomicBool) -> Result<(ExitStatus, String)> {
@@ -222,15 +226,16 @@ impl Drop for ProbeProcess {
 
 fn discover_ffmpeg(
     options: &VideoExportOptions,
+    directory: &Path,
     cancelled: &AtomicBool,
 ) -> Result<(String, String)> {
-    let missing = "cannot run FFmpeg; install FFmpeg with the selected video encoder and AAC or specify --ffmpeg PATH";
     ensure!(!cancelled.load(Ordering::Acquire), "FFmpeg discovery cancelled");
     // Each FFmpeg start takes about 0.1 s on Windows, so both queries run at once.
-    let start = |argument| ProbeProcess::spawn(command(&options.ffmpeg).arg(argument), false);
-    let encoders = start("-encoders").context(missing)?;
-    let version = start("-version").context(missing)?;
-    let (status, encoders) = encoders.output(cancelled).context(missing)?;
+    let start =
+        |argument| ProbeProcess::spawn(command(&options.ffmpeg).arg(argument), directory, false);
+    let encoders = start("-encoders")?;
+    let version = start("-version")?;
+    let (status, encoders) = encoders.output(cancelled)?;
     let (_, version) = version.output(cancelled)?;
     ensure!(status.success(), "FFmpeg encoder discovery failed");
     ensure!(encoder_listed(&encoders, "aac"), "FFmpeg AAC encoder is not available");
@@ -250,13 +255,14 @@ struct ProbeResult {
 }
 
 impl EncoderProbe {
-    pub fn start(options: &VideoExportOptions, allow_direct: bool) -> Result<Self> {
+    pub fn start(options: &VideoExportOptions, output: &Path, allow_direct: bool) -> Result<Self> {
         let options = options.clone();
+        let directory = output_parent(output).to_owned();
         let probe_readback = !(cfg!(windows) && allow_direct);
         Self::spawn(move |cancelled| {
-            let (version, encoders) = discover_ffmpeg(&options, cancelled)?;
+            let (version, encoders) = discover_ffmpeg(&options, &directory, cancelled)?;
             let readback = probe_readback
-                .then(|| probe_readback_encoder(&options, &encoders, cancelled))
+                .then(|| probe_readback_encoder(&options, &directory, &encoders, cancelled))
                 .transpose()?;
             Ok(ProbeResult { version, readback })
         })
@@ -299,6 +305,7 @@ fn encoder_listed(encoders: &str, name: &str) -> bool {
 
 fn probe_readback_encoder(
     options: &VideoExportOptions,
+    directory: &Path,
     encoders: &str,
     cancelled: &AtomicBool,
 ) -> Result<VideoEncoding> {
@@ -321,7 +328,11 @@ fn probe_readback_encoder(
             options.fps.ffmpeg(),
         ));
         encoding.output_args(&mut probe, options);
-        let process = ProbeProcess::spawn(probe.args(["-frames:v", "1", "-f", "null", "-"]), true)?;
+        let process = ProbeProcess::spawn(
+            probe.args(["-frames:v", "1", "-f", "null", "-"]),
+            directory,
+            true,
+        )?;
         let (status, error) = process.output(cancelled)?;
         if status.success() {
             return Ok(encoding);
@@ -603,6 +614,10 @@ pub(super) struct Encoder {
     audio: Option<AudioEncoder>,
 }
 
+fn output_parent(output: &Path) -> &Path {
+    output.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."))
+}
+
 impl Encoder {
     pub(super) fn new(
         options: &VideoExportOptions,
@@ -611,8 +626,7 @@ impl Encoder {
         probe: EncoderProbe,
     ) -> Result<(Self, String, VideoEncoding)> {
         let ProbeResult { version, readback } = probe.finish()?;
-        let parent =
-            output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let parent = output_parent(output);
         let directory = parent.join(format!(".bmz-export-{}", super::random_id()?));
         fs::create_dir(&directory).context("cannot create export temporary directory")?;
         let mut encoder = Self { directory, video: None, audio: None };
@@ -962,6 +976,7 @@ mod tests {
                     Command::new(std::env::current_exe()?)
                         .args(["--exact", "video_export::encoder::tests::cancelling_encoder_probe_stops_its_children"])
                         .env(LOCK, path),
+                    path.parent().unwrap(),
                     true,
                 )
             };
