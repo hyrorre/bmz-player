@@ -155,6 +155,7 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
     let select_options = (kind == SkinKind::Select).then(|| {
         let mut options = options.clone();
         options.insert("bmz_detail_menu".into(), "1".into());
+        options.insert("bmz_detail_menu_templates".into(), "1".into());
         options
     });
     let options = select_options.as_ref().unwrap_or(options);
@@ -272,13 +273,19 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
         "skin decode sources complete"
     );
     let decoded_pairs = decoded_sources.pairs;
+    let mut detail_menu_warning = None;
     if kind == SkinKind::Select {
         let menu_start = Instant::now();
         let enabled = options.get("bmz_detail_options").map(String::as_str) == Some("1");
         if document.bmz_detail_menu.is_some() {
             let loaded_sources =
                 decoded_pairs.iter().map(|source| source.source_id.as_str()).collect();
-            super::detail_menu::prepare(&mut document, skin_path, enabled, Some(&loaded_sources));
+            detail_menu_warning = super::detail_menu::prepare(
+                &mut document,
+                skin_path,
+                enabled,
+                Some(&loaded_sources),
+            );
         }
         if !enabled || !document.bmz_detail_options_numbers {
             document.bmz_detail_options = 0;
@@ -397,6 +404,7 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
         load_dependencies,
         kind,
         document,
+        detail_menu_warning,
         lua_runtime,
         fonts: decoded_fonts.fonts,
         sources,

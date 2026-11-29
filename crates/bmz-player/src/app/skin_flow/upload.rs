@@ -577,6 +577,7 @@ impl WinitApp {
             load_dependencies,
             kind,
             mut document,
+            detail_menu_warning,
             lua_runtime,
             fonts,
             prepared,
@@ -756,6 +757,14 @@ impl WinitApp {
         );
         if kind == SkinKind::Select {
             self.sync_detail_menu_order();
+            if let Some(reason) = detail_menu_warning {
+                let mut args = FluentArgs::new();
+                args.set("reason", reason);
+                self.show_left_overlay_toast(
+                    Localizer::new(self.boot.profile_config.ui.locale())
+                        .format("toast-select-detail-menu-fallback", &args),
+                );
+            }
         }
         self.skin.pending_skin_render_probe =
             Some(PendingSkinRenderProbe { kind, generation, applied_at: Instant::now() });

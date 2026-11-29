@@ -19,12 +19,23 @@
   `choicePositions` は最大 32 要素です。背景、選択中の装飾、文字をそれぞれレイヤーにすると、
   全候補の背景を描き終えてから装飾と文字を描けます。
 - `items: [{id, replace}]` は項目別の差し替えです。`replace` は共通レイヤーの `key` をキーにし、
-  その描画位置に入るレイヤーを指定します。`footer` は全枠の後に描画する画面座標のレイヤーで、
-  論理的な選択項目のデータを参照します。
+  その描画位置に入るレイヤーを指定します。
+- `background` は全枠の前に、`footer` は全枠の後に描画します。どちらも画面座標で指定でき、
+  論理的な選択項目のデータを参照します。`choices` と `action` は行で使います。
 
 ## レイヤー
 
-`open` と任意の `close` に通常の destination を指定します。本体は timer 22 と 32 を適用します。
+`transition: {dx:-1920, time:300, acc:2}` のように、静止位置から画面外への変位 `dx` / `dy` と
+所要時間 `time`（1〜300ms）を設定できます。省略した変位と加減速 `acc` は 0 です。
+`acc` は 0 が等速、1 が加速、2 が減速、3 が終端での切り替えです。
+各レイヤーの `destination` には静止位置を表すキーフレームを一つ指定します。
+本体が登場・退場を生成し、クリック領域も登場に合わせて動かします。`action` 付きのレイヤーは登場時だけ生成します。
+
+個別にアニメーションさせるレイヤーは、従来どおり `open` と任意の `close` に通常の destination を指定します。
+本体は timer 22 と 32 を適用します。暗幕のように位置を変えずフェードさせる場合に使えます。
+`background`・`footer` のレイヤーは `always: true` とタイマーを持たない `destination` を指定すると、
+メニューの描画中に登場・退場の変位を受けずに表示されます。
+
 スキン設定に合うキーフレームがないレイヤーは読み飛ばし、有効な行を表示します。
 操作を持つレイヤーも `close` で描画できます。別のパネルへ切り替えた場合も、退出中のレイヤーは
 クリック、スライダー操作、検索欄への入力を受け取りません。
@@ -67,9 +78,10 @@ destination の `id` に `-100`・`-101`・`-102` を指定して参照できま
   "destination": [{"id":"detail-menu", "bmzDetailMenuOnly":true}],
   "bmzDetailMenu": {
     "id":"detail-menu", "slots":4, "center":0, "step":[240,0], "order":[201,104],
+    "transition":{"dx":-1920, "time":300, "acc":2},
     "rows": [{
       "bind":"label", "action":"select",
-      "open":{"id":"detail-name", "dst":[{"x":20,"y":160,"w":220,"h":30}]}
+      "destination":{"id":"detail-name", "dst":[{"x":20,"y":160,"w":220,"h":30}]}
     }]
   }
 }
@@ -80,9 +92,10 @@ table.insert(skin.text, {id = "detail-name", font = "main", size = 20})
 table.insert(skin.destination, {id = "detail-menu", bmzDetailMenuOnly = true})
 skin.bmzDetailMenu = {
     id = "detail-menu", slots = 4, center = 0, step = {240, 0}, order = {201, 104},
+    transition = {dx = -1920, time = 300, acc = 2},
     rows = {{
         bind = "label", action = "select",
-        open = {id = "detail-name", dst = {{x = 20, y = 160, w = 220, h = 30}}},
+        destination = {id = "detail-name", dst = {{x = 20, y = 160, w = 220, h = 30}}},
     }},
 }
 ```
@@ -91,13 +104,18 @@ skin.bmzDetailMenu = {
 
 Lua の `bmz.get_option("bmz_detail_menu", "0") == "1"` で対応本体を、
 `bmz.get_option("bmz_detail_options", "0") == "1"` で実験設定の有効化を確認できます。
+共通の開閉テンプレート、`background`、`always` の対応は
+`bmz.get_option("bmz_detail_menu_templates", "0") == "1"` で確認できます。
 `bmzLegacyAssist: true` を付けた旧 Assist の destination は新メニューの展開に成功した場合に除きます。
 実験設定 OFF、定義が不正な場合、選択中のスキン設定で登場する行がない場合、中身のない画像セット、
 参照先のオブジェクトや表示に必要な画像の読み込み失敗では
 `bmzDetailMenuOnly: true` の destination を除き、旧 Assist を使います。
-`bmzDetailMenu` の解析や展開に失敗すると、ログの `using legacy Assist panel` 警告にスキンのパスと原因を出力します。
+`bmzDetailMenu` の解析や展開に失敗すると、選曲画面に旧 Assist へ戻ったことと原因を通知します。
+BMZメニューのデバッグ表示では、`using legacy Assist panel` の警告でスキンのパスと、
+原因になったフィールドやレイヤーを確認できます。
 `imageset` 内の `-1` は、同じ ID の画像定義があればその画像を参照します。未定義の `-1` は空欄です。
 同じ ID の画像が複数ある場合は、通常の描画と同じく最後の定義を使います。
 ルートに新旧両方の宣言がある場合は新定義を優先します。
-mz-select と Luxez-Flat では、v1・v2 パーツを併用すると、読み込み順に関わらず同じ種類・ID の定義は v2 を使います。
+mz-select と Luxez-Flat では、v2 パーツが読み込めれば、列挙順に関わらず v1 パーツをマージしません。
+v2 パーツが提供されない場合は、利用できる v1 パーツをマージします。
 旧 ref/event の行番号は同じ順序の一覧を 7 可視枠・中央 3 で参照します。

@@ -213,7 +213,7 @@ fn ecfn_extensions_atomic_fallback_is_independent_of_detail_options() {
                 &BTreeMap::new(),
             )
             .unwrap();
-            super::super::decode::detail_menu::prepare(
+            let _ = super::super::decode::detail_menu::prepare(
                 &mut loaded.document,
                 &root.join("select.luaskin"),
                 experimental,

@@ -36,11 +36,26 @@ pub struct SkinDetailMenu {
     pub overscan_start: i32,
     #[serde(default)]
     pub overscan_close: bool,
+    pub transition: Option<DetailMenuTransition>,
+    #[serde(default)]
+    pub background: Vec<DetailMenuLayer>,
     pub rows: Vec<DetailMenuLayer>,
     #[serde(default)]
     pub footer: Vec<DetailMenuLayer>,
     #[serde(default)]
     pub items: Vec<DetailMenuItem>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetailMenuTransition {
+    #[serde(default)]
+    pub dx: i32,
+    #[serde(default)]
+    pub dy: i32,
+    pub time: i32,
+    #[serde(default)]
+    pub acc: i32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,7 +82,10 @@ pub struct DetailMenuLayer {
     pub categories: Vec<i64>,
     #[serde(default)]
     pub action: Option<DetailMenuAction>,
-    pub open: SkinDestinationDef,
+    pub destination: Option<SkinDestinationDef>,
+    #[serde(default)]
+    pub always: bool,
+    pub open: Option<SkinDestinationDef>,
     pub close: Option<SkinDestinationDef>,
 }
 

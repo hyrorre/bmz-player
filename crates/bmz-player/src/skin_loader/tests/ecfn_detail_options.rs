@@ -259,7 +259,7 @@ fn ecfn_detail_options_atomic_activation_and_legacy_fallback() {
             &BTreeMap::new(),
         )
         .unwrap();
-        super::super::decode::detail_menu::prepare(
+        let _ = super::super::decode::detail_menu::prepare(
             &mut loaded.document,
             &root.join("select.luaskin"),
             state != "off",

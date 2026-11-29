@@ -296,10 +296,11 @@ pub(super) fn v1_detail_part(prefix: &str) -> String {
         if bmz and bmz.get_option("bmz_detail_options", "0") == "1" then
             return {
                 bmzDetailOptions = 1, bmzDetailOptionsNumbers = true, bmzDetailOptionsClose = true,
-                source = {{id = "detail_prefix_art", path = "old-detail.png"}},
+                source = {{id = "detail_prefix_art", path = "old-detail.png"},
+                    {id = "test-v1-only-source", path = "old-detail-only.png"}},
                 image = {{id = "detail_prefix_fill0", src = -1}},
                 text = {{id = "detail_prefix_value", align = 0, size = 77},
-                    {id = "test-unrelated-text", size = 12}},
+                    {id = "test-v1-only-text", size = 12}},
                 destination = {{id = "test-v1-detail", op = {19300}, timer = 22,
                     dst = {{x = 0, y = 0, w = 1, h = 1}}}}
             }
@@ -330,11 +331,12 @@ pub(super) fn assert_mixed_detail_part_definitions(
     let reference = DetailMenuField::ValueLabel.binding(DETAIL_MENU_FOOTER, None);
     let bound = document.text.iter().find(|def| def.ref_id == reference).unwrap();
     assert_eq!((bound.align, bound.size), (2, value_size));
-    assert!(document.text.iter().any(|def| def.id == "test-unrelated-text"));
+    assert!(!document.source.iter().any(|def| def.id == "test-v1-only-source"));
+    assert!(!document.text.iter().any(|def| def.id == "test-v1-only-text"));
 }
 
 #[test]
-fn invalid_detail_menu_warns_with_skin_path_and_unknown_field() {
+fn invalid_detail_menu_warns_with_skin_path_and_location_of_unknown_field() {
     use crate::logging::{LogBuffer, LogBufferLayer, LogLevel};
     use tracing_subscriber::prelude::*;
 
@@ -350,8 +352,8 @@ fn invalid_detail_menu_warns_with_skin_path_and_unknown_field() {
                 {"id":"legacy","bmzLegacyAssist":true,"dst":[{"w":20,"h":20}]},
                 {"id":"menu","bmzDetailMenuOnly":true}
             ],
-            "bmzDetailMenu":{"id":"menu","slots":1,"center":0,"step":[30,0],"overscanStrat":0,
-                "rows":[{"open":{"id":"legacy","dst":[{"w":20,"h":20}]}}]}
+            "bmzDetailMenu":{"id":"menu","slots":1,"center":0,"step":[30,0],
+                "rows":[{"categroies":[1],"open":{"id":"legacy","dst":[{"w":20,"h":20}]}}]}
         }"#,
     )
     .unwrap();
@@ -375,7 +377,10 @@ fn invalid_detail_menu_warns_with_skin_path_and_unknown_field() {
         })
         .expect("falling back to legacy Assist should log a warning");
     assert!(entry.message.contains(&format!("path={}", path.display())), "{}", entry.message);
-    assert!(entry.message.contains("unknown field `overscanStrat`"), "{}", entry.message);
+    let reason = decoded.detail_menu_warning.unwrap();
+    assert!(reason.contains("rows[0]"), "{reason}");
+    assert!(reason.contains("unknown field `categroies`"), "{reason}");
+    assert!(entry.message.contains(&reason), "{}", entry.message);
 }
 
 #[test]
@@ -389,6 +394,7 @@ fn declarative_detail_menu_falls_back_when_rows_or_artwork_are_unavailable() {
         "missing",
         "corrupt",
         "empty-choices",
+        "background-only",
         "unknown-object",
         "empty-imageset",
         "blank-imageset",
@@ -419,19 +425,26 @@ fn declarative_detail_menu_falls_back_when_rows_or_artwork_are_unavailable() {
             "source": [{"id":"atlas","path":source_path}],
             "image": [{"id":sprite_id,"src":"atlas","w":2,"h":2}],
             "imageset": [{"id":"row","images":images}],
-            "panel": [{"id":"legacy","color":"FFFFFFFF"}],
+            "panel": [{"id":"legacy","color":"FFFFFFFF"}, {"id":"shade","color":"00000080"}],
             "destination": [
                 {"id":"legacy","bmzLegacyAssist":true,"dst":[{"w":2,"h":2}]},
                 {"id":"menu","bmzDetailMenuOnly":true}
             ],
             "bmzDetailMenu": {"id":"menu","slots":4,"center":0,"step":[20,0],
+                "background":[{"open":{"id":"shade","dst":[{"w":2,"h":2}]}}],
                 "rows":[{"choices":is_choice,"action":if is_choice { "choose" } else { "select" },
-                    "open":{"id":object,"dst":[{"w":2,"h":2}]}}]}
+                    "open":{"id":object,"dst":if state == "background-only" { json!([]) } else {
+                        json!([{"w":2,"h":2}])
+                    }}}]}
         });
         std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
         let decoded = decode_experimental(&path, SkinKind::Select).unwrap();
         let document = &decoded.document;
         let active = matches!(state, "valid" | "valid-with-blank" | "registered-minus-one");
+        assert_eq!(decoded.detail_menu_warning.is_none(), active, "{state}");
+        if state == "background-only" {
+            assert!(decoded.detail_menu_warning.as_ref().unwrap().contains("no open rows"));
+        }
         assert_eq!(document.uses_detail_options(), active, "{state}");
         assert_eq!(document.detail_menu_layout.is_some(), active, "{state}");
         assert_eq!(
@@ -1000,7 +1013,8 @@ fn detail_menu_reassembled_art_matches_original_rgba() {
                 let mut decoded = decode_experimental(&path, SkinKind::Select).unwrap();
                 let elapsed = start.elapsed();
                 assert!(decoded.document.uses_detail_options(), "{}", path.display());
-                assert_eq!(decoded.document.detail_menu_layout.is_some(), variant == 1);
+                let declarative = decoded.document.detail_menu_layout.is_some();
+                assert!(variant == 0 || declarative, "{}", path.display());
                 // Luxez-Flat displays the wall clock beside the panel. Use the
                 // same clock digits on both sides of the GPU readback.
                 for value in &mut decoded.document.value {
@@ -1023,7 +1037,7 @@ fn detail_menu_reassembled_art_matches_original_rgba() {
                 )
                 .unwrap();
                 renderer.attach_offscreen(SurfaceSize { width, height }).unwrap();
-                renderers.push(renderer);
+                renderers.push((renderer, declarative));
             }
             for (case, (locale, id, time, scroll, closing)) in [
                 (AppLocale::Ja, 104, 500, 0.0, false),
@@ -1036,8 +1050,8 @@ fn detail_menu_reassembled_art_matches_original_rgba() {
             .enumerate()
             {
                 let mut frames = Vec::new();
-                for (variant, renderer) in renderers.iter_mut().enumerate() {
-                    let mut s = if variant == 0 {
+                for (variant, (renderer, declarative)) in renderers.iter_mut().enumerate() {
+                    let mut s = if !*declarative {
                         SelectSnapshot {
                             time: TimeUs(2_000_000),
                             ..snapshot(locale, cursor_of(id))

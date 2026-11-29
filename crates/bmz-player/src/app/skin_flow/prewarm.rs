@@ -253,6 +253,7 @@ mod tests {
                 },
                 kind: SkinKind::Select,
                 document: serde_json::from_value(serde_json::json!({"type": 5})).unwrap(),
+                detail_menu_warning: None,
                 lua_runtime: None,
                 fonts: Vec::new(),
                 prepared: Vec::new(),

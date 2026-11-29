@@ -595,6 +595,7 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
             "missing",
             "failed",
             "non-bmz",
+            "old-menu-api",
             "v1",
             "mixed",
             "mixed-reversed",
@@ -664,6 +665,10 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
                 &BTreeMap::from([
                     ("bmz_detail_menu".into(), "1".into()),
                     (
+                        "bmz_detail_menu_templates".into(),
+                        if state == "old-menu-api" { "0" } else { "1" }.into(),
+                    ),
+                    (
                         "bmz_detail_options".into(),
                         if state == "experimental-off" { "0" } else { "1" }.into(),
                     ),
@@ -671,17 +676,24 @@ fn mz_detail_options_capability_requires_a_successfully_loaded_part() {
                 &BTreeMap::new(),
             )
             .unwrap();
-            super::super::decode::detail_menu::prepare(
-                &mut loaded.document,
-                &root.join("music_select.luaskin"),
-                state != "experimental-off",
-                None,
+            assert!(
+                super::super::decode::detail_menu::prepare(
+                    &mut loaded.document,
+                    &root.join("music_select.luaskin"),
+                    state != "experimental-off",
+                    None,
+                )
+                .is_none()
             );
             let active = matches!(state, "loaded" | "v1") || mixed;
             assert_eq!(loaded.document.uses_detail_options(), active, "{version}: {state}");
             assert_eq!(loaded.document.bmz_detail_options, u32::from(active), "{version}: {state}");
             assert_eq!(loaded.document.bmz_detail_options_close, active, "{version}: {state}");
             assert_eq!(loaded.document.detail_menu_layout.is_some(), state == "loaded" || mixed);
+            assert_eq!(
+                loaded.document.source.iter().any(|source| source.id == "test-v1-only-source"),
+                state == "v1"
+            );
             if mixed {
                 detail_options::assert_mixed_detail_part_definitions(
                     &loaded.document,
