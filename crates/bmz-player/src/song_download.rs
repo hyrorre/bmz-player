@@ -533,8 +533,7 @@ async fn download_chart_inner(
     } else {
         &staging_dir
     };
-    std::fs::rename(staged, &final_path)
-        .with_context(|| format!("取得した譜面を保存できませんでした: {}", final_path.display()))?;
+    commit_staged(staged, &final_path, control, STAGED_RENAME_RETRY_LIMIT).await?;
     std::fs::remove_file(&archive_path).ok();
 
     let result = ChartDownloadResult {
@@ -768,6 +767,43 @@ fn extract_archive_controlled(
     control: &DownloadControl,
 ) -> Result<()> {
     crate::song_archive::extract_to(archive_path, destination, &control.archive_control())
+}
+
+/// Total backoff before a denied move of the staged download is reported.
+const STAGED_RENAME_RETRY_LIMIT: Duration = Duration::from_secs(2);
+
+/// Moves the staged folder or archive to its final name. On Windows a file scanner
+/// (for example Defender's real-time protection) opens files right after they are
+/// written, and moving their folder is denied until it closes them, so that error
+/// is retried until the backoff reaches `retry_limit`. Other errors and other
+/// platforms fail at once.
+async fn commit_staged(
+    staged: &Path,
+    final_path: &Path,
+    control: &DownloadControl,
+    retry_limit: Duration,
+) -> Result<()> {
+    let mut delay = Duration::from_millis(10);
+    let mut waited = Duration::ZERO;
+    loop {
+        match std::fs::rename(staged, final_path) {
+            Err(error)
+                if cfg!(windows)
+                    && error.kind() == std::io::ErrorKind::PermissionDenied
+                    && waited < retry_limit =>
+            {
+                tokio::time::sleep(delay).await;
+                waited += delay;
+                delay = (delay * 2).min(Duration::from_millis(250));
+                control.check()?;
+            }
+            result => {
+                return result.with_context(|| {
+                    format!("取得した譜面を保存できませんでした: {}", final_path.display())
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]
