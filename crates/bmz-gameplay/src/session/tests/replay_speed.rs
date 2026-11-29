@@ -216,8 +216,13 @@ macro_rules! replay_speed_tests {
             }
 
             #[test]
-            fn replay_long_note_end_boundaries_keep_the_same_scoring_at_every_speed() {
-                check_end_boundaries(LongNoteMode::$mode);
+            fn replay_long_note_end_boundaries_keep_the_same_scoring_at_every_speed_for_player() {
+                check_end_boundaries(LongNoteMode::$mode, false);
+            }
+
+            #[test]
+            fn replay_long_note_end_boundaries_keep_the_same_scoring_at_every_speed_for_opponent() {
+                check_end_boundaries(LongNoteMode::$mode, true);
             }
         }
     };
@@ -270,17 +275,15 @@ fn practice_human_input_keeps_speed_scaled_judge_windows() {
     }
 }
 
-fn check_end_boundaries(mode: LongNoteMode) {
+fn check_end_boundaries(mode: LongNoteMode, opponent: bool) {
     for end_time in [983_999, 984_000, 1_000_000, 1_016_000, 1_016_001] {
-        for opponent in [false, true] {
-            let baseline = playback_trace(mode, &[100], 0, opponent, Some(end_time));
-            for rates in [&[25][..], &[50], &[200], &[300], &[25, 300, 50, 200, 100]] {
-                assert_eq!(
-                    playback_trace(mode, rates, 0, opponent, Some(end_time)),
-                    baseline,
-                    "mode={mode:?}, opponent={opponent}, rates={rates:?}, end_time={end_time}"
-                );
-            }
+        let baseline = playback_trace(mode, &[100], 0, opponent, Some(end_time));
+        for rates in [&[25][..], &[50], &[200], &[300], &[25, 300, 50, 200, 100]] {
+            assert_eq!(
+                playback_trace(mode, rates, 0, opponent, Some(end_time)),
+                baseline,
+                "mode={mode:?}, opponent={opponent}, rates={rates:?}, end_time={end_time}"
+            );
         }
     }
 }
