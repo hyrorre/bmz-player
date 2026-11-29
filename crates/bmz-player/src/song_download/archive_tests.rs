@@ -162,6 +162,42 @@ fn kept_archive_retries_scanning_then_refetches_if_the_file_is_removed() {
     assert_eq!(manager.task(id).unwrap().state(), DownloadState::Completed);
 }
 
+/// A scanner reading a freshly extracted file with read sharing only (as real-time
+/// protection does) denies moving its folder on Windows. Under a busy parallel test
+/// run this failed a download. The commit now waits for the scanner to close it.
+#[cfg(windows)]
+#[tokio::test]
+async fn staged_folder_commit_waits_for_a_scanner_to_close_an_extracted_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    let root = tempfile::tempdir().unwrap();
+    let staged = root.path().join("extracted");
+    let chart = staged.join("song/chart.bms");
+    std::fs::create_dir_all(chart.parent().unwrap()).unwrap();
+    std::fs::write(&chart, fixtures::CHART).unwrap();
+    let final_path = root.path().join("song-final");
+    let scanner =
+        std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&chart).unwrap();
+    let control = DownloadControl::default();
+
+    let denied = commit_staged(&staged, &final_path, &control, Duration::ZERO).await.unwrap_err();
+    assert!(denied.to_string().contains("取得した譜面を保存できませんでした"), "{denied:#}");
+    assert_eq!(
+        denied.downcast_ref::<std::io::Error>().map(std::io::Error::kind),
+        Some(std::io::ErrorKind::PermissionDenied)
+    );
+
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        drop(scanner);
+    });
+    // The limit only bounds a scanner that never closes; this one closes shortly.
+    commit_staged(&staged, &final_path, &control, Duration::from_secs(60)).await.unwrap();
+    release.join().unwrap();
+    assert_eq!(std::fs::read(final_path.join("song/chart.bms")).unwrap(), fixtures::CHART);
+    assert!(!staged.exists());
+}
+
 #[tokio::test]
 async fn invalid_kept_archives_do_not_publish_files_or_remove_existing_songs() {
     let mut corrupt_gzip = archive(&[("chart.bms", fixtures::CHART)]);
