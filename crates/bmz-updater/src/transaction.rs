@@ -409,29 +409,36 @@ mod tests {
     }
 
     #[test]
-    fn layout_migration_recovers_at_every_move_boundary_and_on_io_failure() {
+    fn layout_migration_recovers_at_every_move_boundary_after_interruption() {
+        check_layout_migration_recovery(true);
+    }
+
+    #[test]
+    fn layout_migration_recovers_at_every_move_boundary_after_io_failure() {
+        check_layout_migration_recovery(false);
+    }
+
+    fn check_layout_migration_recovery(interrupted: bool) {
         for step in 0..16 {
-            for interrupted in [false, true] {
-                let (root, work) = fixture_with_layout(false, true);
-                let outcome = std::panic::catch_unwind(|| {
-                    apply_with_checkpoint(root.path(), &work, |current| {
-                        if current == step {
-                            assert!(!interrupted, "simulated termination");
-                            anyhow::bail!("simulated IO failure");
-                        }
-                        Ok(())
-                    })
-                });
-                if interrupted {
-                    assert!(outcome.is_err());
-                } else {
-                    assert!(outcome.unwrap().is_err());
-                }
-                recover(root.path()).unwrap();
-                assert_original(root.path());
-                assert!(!root.path().join(crate::MANIFEST).exists());
-                assert!(!root.path().join(crate::HELPER).exists());
+            let (root, work) = fixture_with_layout(false, true);
+            let outcome = std::panic::catch_unwind(|| {
+                apply_with_checkpoint(root.path(), &work, |current| {
+                    if current == step {
+                        assert!(!interrupted, "simulated termination");
+                        anyhow::bail!("simulated IO failure");
+                    }
+                    Ok(())
+                })
+            });
+            if interrupted {
+                assert!(outcome.is_err());
+            } else {
+                assert!(outcome.unwrap().is_err());
             }
+            recover(root.path()).unwrap();
+            assert_original(root.path());
+            assert!(!root.path().join(crate::MANIFEST).exists());
+            assert!(!root.path().join(crate::HELPER).exists());
         }
     }
 
