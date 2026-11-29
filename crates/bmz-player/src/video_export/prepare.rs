@@ -7,8 +7,9 @@ use crate::{
     },
     paths::ProfilePaths,
     screens::play_session::{
-        PlaySessionOptions, PreloadedPlaySession, PreparedPlaySession,
-        build_prepared_play_session_from_preloaded, preload_play_session_for_chart,
+        PlaySessionOptions, PreparedPlayChart, PreparedPlaySession,
+        build_prepared_play_session_from_preloaded, preload_prepared_play_chart,
+        prepare_play_chart,
     },
     storage::{
         library_db::LibraryDatabase,
@@ -33,9 +34,13 @@ pub struct Prepared {
 pub(super) struct ExportInputs {
     pub chart_path: PathBuf,
     pub table_level: String,
-    pub preloaded: PreloadedPlaySession,
+    pub prepared_chart: PreparedPlayChart,
+    library: LibraryDatabase,
+    chart_id: i64,
     #[cfg(windows)]
     encoding: Option<String>,
+    #[cfg(windows)]
+    sound_files: Vec<(PathBuf, SoundFileStamp)>,
     play_options: PlaySessionOptions,
     profile: ProfileConfig,
     best: Option<u32>,
@@ -50,29 +55,55 @@ pub(super) fn prepare(
     paths: &AppPaths,
     profile_id: Option<&str>,
 ) -> Result<Prepared> {
-    Ok(load_inputs(options, paths, profile_id)?.start())
+    load_inputs(options, paths, profile_id)?.start()
 }
 
 impl ExportInputs {
-    pub fn start(&self) -> Prepared {
+    pub fn start(self) -> Result<Prepared> {
+        let started_at = Instant::now();
+        if let Some(resources) = &self.prepared_chart.archive_resources {
+            crate::archive_resources::load_deferred_chart_assets(
+                resources.clone(),
+                &self.chart_path,
+                &self.prepared_chart.chart,
+            )?;
+        }
+        #[cfg(windows)]
+        if self.prepared_chart.archive_resources.is_none() {
+            validate_sound_files(&self.prepared_chart.chart, &self.sound_files)?;
+        }
+        let preloaded = preload_prepared_play_chart(
+            &self.library,
+            self.chart_id,
+            self.prepared_chart,
+            &self.play_options,
+            chart_normalization_output_gain(&self.profile),
+            started_at,
+            |_, _| {},
+        )?;
+        #[cfg(windows)]
+        if preloaded.archive_resources.is_none() {
+            validate_sound_files(&preloaded.chart, &self.sound_files)?;
+        }
+        let mode = self.play_options.session_mode;
         let mut play = build_prepared_play_session_from_preloaded(
-            self.preloaded.clone_loaded_resources(),
+            preloaded,
             &self.profile,
-            self.play_options.clone(),
+            self.play_options,
             Box::new(NullInputBackend),
         );
         play.session.offsets.input_offset_us = 0;
         play.session.input_offset_auto_adjust_enabled = false;
         play.session.input_offset_auto_adjust = None;
-        Prepared {
+        Ok(Prepared {
             play,
-            profile: self.profile.clone(),
+            profile: self.profile,
             best: self.best,
-            ghost: self.ghost.clone(),
-            replay: self.replay.clone(),
+            ghost: self.ghost,
+            replay: self.replay,
             seed: self.seed,
-            mode: self.play_options.session_mode,
-        }
+            mode,
+        })
     }
 }
 
@@ -174,15 +205,21 @@ pub(super) fn load_inputs(
         None
     };
     let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
-    let preloaded = preload(&library, imported.chart_id, &profile, &play_options)?;
+    let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
+    #[cfg(windows)]
+    let sound_files = if prepared_chart.archive_resources.is_none() {
+        sound_files(&prepared_chart.chart)?
+    } else {
+        Vec::new()
+    };
     let best =
-        scores.as_ref().map(|db| db.best_ex_score(preloaded.score_key)).transpose()?.flatten();
+        scores.as_ref().map(|db| db.best_ex_score(prepared_chart.score_key)).transpose()?.flatten();
     let ghost = scores
         .as_ref()
         .map(|db| {
             db.best_ghost(
-                preloaded.score_key,
-                bmz_gameplay::score::scored_note_count(&preloaded.chart),
+                prepared_chart.score_key,
+                bmz_gameplay::score::scored_note_count(&prepared_chart.chart),
             )
         })
         .transpose()?
@@ -190,9 +227,13 @@ pub(super) fn load_inputs(
     Ok(ExportInputs {
         chart_path,
         table_level,
-        preloaded,
+        prepared_chart,
+        library,
+        chart_id: imported.chart_id,
         #[cfg(windows)]
         encoding,
+        #[cfg(windows)]
+        sound_files,
         play_options,
         profile,
         best,
@@ -243,9 +284,12 @@ fn play_options(
         play_options.arrange = file.arrange_option();
         play_options.arrange_2p = file.arrange_2p_option();
         play_options.double_option = file.double_option();
-        play_options.arrange_seed = file.arrange_seed;
-        play_options.arrange_seed_2p = file.arrange_seed_2p;
         play_options.legacy_arrange_seed = file.uses_legacy_seed_scheme();
+        // Keep the old shared #RANDOM seed of zero when a replay has no stored seed.
+        let missing_seed =
+            if play_options.legacy_arrange_seed { Some(0) } else { play_options.arrange_seed };
+        play_options.arrange_seed = file.arrange_seed.or(missing_seed);
+        play_options.arrange_seed_2p = file.arrange_seed_2p.or(play_options.arrange_seed_2p);
         play_options.s_random_scheme = file.effective_s_random_scheme()?;
         play_options.s_random_scheme_2p = Some(file.effective_s_random_scheme_2p()?);
         play_options.h_random_threshold_ms = file.h_random_threshold_ms;
@@ -269,18 +313,89 @@ fn play_options(
     Ok(play_options)
 }
 
-fn preload(
-    library: &LibraryDatabase,
-    chart_id: i64,
-    profile: &ProfileConfig,
-    play_options: &PlaySessionOptions,
-) -> Result<PreloadedPlaySession> {
-    preload_play_session_for_chart(
-        library,
-        chart_id,
-        PlaySessionOptions { rule_mode: profile.play.rule_mode, ..play_options.clone() },
-        chart_normalization_output_gain(profile),
+#[cfg(windows)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct SoundFileStamp {
+    size: u64,
+    modified: u64,
+    created: u64,
+    changed: Option<i64>,
+    identity: Option<(u64, [u8; 16])>,
+}
+
+#[cfg(windows)]
+fn sound_files(chart: &PlayableChart) -> Result<Vec<(PathBuf, SoundFileStamp)>> {
+    use std::collections::BTreeSet;
+    use std::os::windows::fs::MetadataExt;
+
+    let requested: BTreeSet<_> = chart.sounds.iter().map(|sound| sound.path.as_path()).collect();
+    let paths: BTreeSet<_> =
+        requested.into_iter().flat_map(bmz_chart::sound_asset::sound_asset_candidates).collect();
+    let mut files = Vec::new();
+    for path in paths {
+        let metadata = std::fs::metadata(&path)?;
+        if !metadata.is_file() {
+            continue;
+        }
+        let (changed, identity) = sound_file_change_and_identity(&path);
+        let stamp = SoundFileStamp {
+            size: metadata.file_size(),
+            modified: metadata.last_write_time(),
+            created: metadata.creation_time(),
+            changed,
+            identity,
+        };
+        files.push((path, stamp));
+    }
+    Ok(files)
+}
+
+#[cfg(windows)]
+fn sound_file_change_and_identity(path: &Path) -> (Option<i64>, Option<(u64, [u8; 16])>) {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo, FileIdInfo,
+        GetFileInformationByHandleEx,
+    };
+
+    let Ok(file) = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path) else {
+        return (None, None);
+    };
+    let mut basic = FILE_BASIC_INFO::default();
+    let mut id = FILE_ID_INFO::default();
+    // Windows can preserve LastWriteTime during an overwrite. Record the change time and ID too.
+    let has_basic = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut basic).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } != 0;
+    let has_id = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut id).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    } != 0;
+    (
+        has_basic.then_some(basic.ChangeTime),
+        has_id.then_some((id.VolumeSerialNumber, id.FileId.Identifier)),
     )
+}
+
+#[cfg(windows)]
+fn validate_sound_files(
+    chart: &PlayableChart,
+    expected: &[(PathBuf, SoundFileStamp)],
+) -> Result<()> {
+    ensure!(
+        sound_files(chart)? == expected,
+        "chart sound files changed during video export preparation"
+    );
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -288,8 +403,10 @@ fn preload(
 pub(super) struct DirectInputs {
     chart_path: PathBuf,
     chart_sha256: [u8; 32],
+    archive_generation: Option<String>,
     encoding: Option<String>,
-    profile: ProfileConfig,
+    sound_files: Vec<(PathBuf, SoundFileStamp)>,
+    profile_toml: String,
     best: Option<u32>,
     ghost: Option<Vec<u8>>,
     replay: Option<ReplayFile>,
@@ -298,28 +415,46 @@ pub(super) struct DirectInputs {
 
 #[cfg(windows)]
 impl ExportInputs {
-    pub fn direct_inputs(&self) -> DirectInputs {
+    pub fn direct_inputs(&self) -> Result<DirectInputs> {
         let mut profile = self.profile.clone();
         profile.clear_cli_play();
         profile.ir = Default::default();
-        DirectInputs {
+        Ok(DirectInputs {
             chart_path: self.chart_path.clone(),
-            chart_sha256: self.preloaded.chart.identity.file_sha256,
+            chart_sha256: self.prepared_chart.chart.identity.file_sha256,
+            archive_generation: self
+                .prepared_chart
+                .archive_resources
+                .as_ref()
+                .map(|r| r.generation().to_owned()),
             encoding: self.encoding.clone(),
-            profile,
+            sound_files: self.sound_files.clone(),
+            // Use the profile's native format to preserve NaN and infinity.
+            profile_toml: toml::to_string(&profile)?,
             best: self.best,
             ghost: self.ghost.clone(),
             replay: self.replay.clone(),
             seed: self.seed,
-        }
+        })
     }
 }
 
 #[cfg(windows)]
 impl DirectInputs {
-    pub fn preload(self, options: &VideoExportOptions) -> Result<ExportInputs> {
-        let Self { chart_path, chart_sha256, encoding, mut profile, best, ghost, replay, seed } =
-            self;
+    pub fn prepare(self, options: &VideoExportOptions) -> Result<ExportInputs> {
+        let Self {
+            chart_path,
+            chart_sha256,
+            archive_generation,
+            encoding,
+            sound_files,
+            profile_toml,
+            best,
+            ghost,
+            replay,
+            seed,
+        } = self;
+        let mut profile: ProfileConfig = toml::from_str(&profile_toml)?;
         let mut library = export_library()?;
         if let Some(label) = encoding.as_deref() {
             let encoding = bmz_chart::import::BmsTextEncoding::from_label(label)
@@ -341,12 +476,20 @@ impl DirectInputs {
         profile.active_play_mode = imported.chart.metadata.key_mode;
         profile.set_cli_play(options.play_overrides.clone());
         let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
-        let preloaded = preload(&library, imported.chart_id, &profile, &play_options)?;
+        let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
+        ensure!(
+            prepared_chart.archive_resources.as_ref().map(|r| r.generation())
+                == archive_generation.as_deref(),
+            "song archive changed before starting DX12 export"
+        );
         Ok(ExportInputs {
             chart_path,
             table_level: String::new(),
-            preloaded,
+            prepared_chart,
+            library,
+            chart_id: imported.chart_id,
             encoding,
+            sound_files,
             play_options,
             profile,
             best,

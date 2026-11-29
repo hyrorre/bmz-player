@@ -60,17 +60,20 @@ pub struct OpenedChart {
 /// archive is unchanged. Solid archives also read the chart's folder in the same pass, since
 /// every later read decodes the archive from the start again.
 pub fn open_chart(container: &Path, chart: &str, control: &ArchiveControl) -> Result<OpenedChart> {
-    prefetch::with_load_lock(container, control, || open_chart_locked(container, chart, control))
+    open_chart_with_prefetch(container, chart, control, true)
 }
 
-fn open_chart_locked(
+pub(crate) fn open_chart_with_prefetch(
     container: &Path,
     chart: &str,
     control: &ArchiveControl,
+    prefetch_solid_assets: bool,
 ) -> Result<OpenedChart> {
-    let index = song_archive::inspect(container, control)?;
-    let resources = resources_for_index(container, &index);
-    open_indexed_chart(chart, control, &index, resources)
+    prefetch::with_load_lock(container, control, || {
+        let index = song_archive::inspect(container, control)?;
+        let resources = resources_for_index(container, &index);
+        open_indexed_chart(chart, control, &index, resources, prefetch_solid_assets)
+    })
 }
 
 fn resources_for_index(container: &Path, index: &ArchiveIndex) -> Arc<SongResourceSet> {
@@ -87,12 +90,13 @@ fn open_indexed_chart(
     control: &ArchiveControl,
     index: &ArchiveIndex,
     resources: Arc<SongResourceSet>,
+    prefetch_solid_assets: bool,
 ) -> Result<OpenedChart> {
     let mut speculative = prefetch::take_speculative(&resources);
     // A folder locator has no chart entry to read.
     if resources.contains(chart) && resources.loaded(chart).is_none() {
         let folder = chart.rsplit_once('/').map_or("", |(folder, _)| folder);
-        let solid = index.solid;
+        let solid = index.solid && prefetch_solid_assets;
         let pick =
             |entry: &ArchiveEntry| entry.name == chart || (solid && in_folder(&entry.name, folder));
         speculative.extend(load(
@@ -140,6 +144,15 @@ pub fn load_chart_assets(
     prefetch::with_load_lock(opened.resources.container(), control, || {
         load_chart_assets_locked(opened, chart_path, chart, control)
     })
+}
+
+pub(crate) fn load_deferred_chart_assets(
+    resources: Arc<SongResourceSet>,
+    chart_path: &Path,
+    chart: &PlayableChart,
+) -> Result<()> {
+    let opened = OpenedChart { resources, speculative: Vec::new() };
+    load_chart_assets(&opened, chart_path, chart, &ArchiveControl::default())
 }
 
 fn load_chart_assets_locked(

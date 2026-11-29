@@ -424,13 +424,24 @@ impl LibraryDatabase {
         chart_id: i64,
         random: BmsRandomSource,
     ) -> Result<(ChartSource, ResolvedChartSource, ImportResult)> {
+        self.resolve_chart_source_for_play(chart_id, random, true)
+    }
+
+    pub(crate) fn resolve_chart_source_for_play(
+        &self,
+        chart_id: i64,
+        random: BmsRandomSource,
+        prefetch_assets: bool,
+    ) -> Result<(ChartSource, ResolvedChartSource, ImportResult)> {
         let (source, (resolved, import)) = self.load_source_using(chart_id, |source| {
-            let resolved = source.locator()?.resolve()?;
+            let resolved = source.locator()?.resolve_with_archive_prefetch(prefetch_assets)?;
             let bytes = bmz_song_resource::read_file(&resolved.path)?;
             let import =
                 self.import_chart_source(source, &resolved.path, &bytes, random.clone(), true)?;
             resolved.validate_chart_assets(&import.chart)?;
-            resolved.load_chart_assets(&import.chart)?;
+            if prefetch_assets {
+                resolved.load_chart_assets(&import.chart)?;
+            }
             Ok((resolved, import))
         })?;
         Ok((source, resolved, import))

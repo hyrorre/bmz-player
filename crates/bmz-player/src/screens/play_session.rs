@@ -554,6 +554,7 @@ pub use preload::{
     preload_play_session_reloading_audio_with_progress, scored_chart_metrics_for_chart,
     scored_chart_metrics_from_prepared, scored_note_count_for_chart,
 };
+pub(crate) use preload::{preload_prepared_play_chart, prepare_play_chart};
 pub use seven_to_eight::apply_seven_to_eight;
 pub use seven_to_nine::{apply_seven_to_nine, seven_to_nine_replay_lane_projection};
 pub use seven_to_six::{apply_seven_to_six, normalize_arrange_for_scratchless_conversion};

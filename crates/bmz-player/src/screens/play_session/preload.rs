@@ -516,10 +516,29 @@ pub fn preload_play_session_for_chart_with_callbacks(
     on_progress: impl FnMut(usize, usize),
 ) -> Result<PreloadedPlaySession> {
     let preload_started_at = Instant::now();
+    let chart = prepare_play_chart(library_db, chart_id, &options, true)?;
+    on_chart(&chart);
+    preload_prepared_play_chart(
+        library_db,
+        chart_id,
+        chart,
+        &options,
+        normalization_output_gain,
+        preload_started_at,
+        on_progress,
+    )
+}
+
+pub(crate) fn prepare_play_chart(
+    library_db: &LibraryDatabase,
+    chart_id: i64,
+    options: &PlaySessionOptions,
+    prefetch_assets: bool,
+) -> Result<PreparedPlayChart> {
     let chart_length_ms =
         library_db.chart_length_ms_by_id(chart_id)?.unwrap_or_default().max(0) as u64;
     let chart_parse_started_at = Instant::now();
-    let imported = load_transformed_chart_for_play(library_db, chart_id, &options)?;
+    let imported = load_play_chart(library_db, chart_id, options, prefetch_assets)?;
     let opponent_chart = if let Some(opponent) = &options.battle_opponent {
         let mut opponent_options = options.clone();
         opponent_options.session_mode = SessionMode::Normal;
@@ -556,7 +575,7 @@ pub fn preload_play_session_for_chart_with_callbacks(
         opponent_options.s_random_scheme_2p = opponent.s_random_scheme_2p;
         opponent_options.h_random_threshold_ms = opponent.h_random_threshold_ms;
         Some(Arc::new(
-            load_transformed_chart_for_play(library_db, chart_id, &opponent_options)?.chart,
+            load_play_chart(library_db, chart_id, &opponent_options, prefetch_assets)?.chart,
         ))
     } else {
         None
@@ -633,7 +652,19 @@ pub fn preload_play_session_for_chart_with_callbacks(
         sound_regions = sound_counts.region_count,
         "play preload parsed and prepared chart"
     );
-    on_chart(&prepared_chart);
+    Ok(prepared_chart)
+}
+
+pub(crate) fn preload_prepared_play_chart(
+    library_db: &LibraryDatabase,
+    chart_id: i64,
+    prepared_chart: PreparedPlayChart,
+    options: &PlaySessionOptions,
+    normalization_output_gain: f32,
+    preload_started_at: Instant,
+    on_progress: impl FnMut(usize, usize),
+) -> Result<PreloadedPlaySession> {
+    let sound_counts = sound_preload_counts(&prepared_chart.chart);
     let audio_load_started_at = Instant::now();
     let (audio, sample_report) = build_audio_engine_for_chart_with_progress(
         &prepared_chart.chart,
@@ -659,10 +690,13 @@ pub fn preload_play_session_for_chart_with_callbacks(
         normalization_output_gain,
         (options.session_mode.is_battle() || options.battle_opponent.is_some())
             && matches!(
-                (imported.source_key_mode, prepared_chart.chart.metadata.key_mode),
-                (KeyMode::K5, KeyMode::K10) | (KeyMode::K7, KeyMode::K14)
+                (
+                    prepared_chart.skin_attempt.source_key_mode,
+                    prepared_chart.chart.metadata.key_mode
+                ),
+                (Some(KeyMode::K5), KeyMode::K10) | (Some(KeyMode::K7), KeyMode::K14)
             ),
-        imported.archive_source,
+        prepared_chart.archive_resources.is_some(),
     )?;
     tracing::info!(
         chart_id,
@@ -748,7 +782,6 @@ pub fn preload_play_session_reloading_audio_with_progress(
 }
 
 pub(super) struct TransformedPlayChart {
-    pub(super) archive_source: bool,
     pub(super) archive_resources: Option<Arc<bmz_song_resource::SongResourceSet>>,
     pub(super) chart: PlayableChart,
     pub(super) source_ln_profile: ChartLnProfile,
@@ -769,22 +802,22 @@ pub fn load_source_chart_for_chart(
 }
 
 /// A chart import for play and, for archive charts, the in-memory entries its assets read.
-pub(super) struct PlayChartImport {
-    pub(super) import: ImportResult,
-    pub(super) archive_source: bool,
-    pub(super) archive_resources: Option<Arc<bmz_song_resource::SongResourceSet>>,
+struct PlayChartImport {
+    import: ImportResult,
+    archive_resources: Option<Arc<bmz_song_resource::SongResourceSet>>,
 }
 
-pub(super) fn load_source_chart_import_for_play(
+fn load_source_chart_import_for_play(
     library_db: &LibraryDatabase,
     chart_id: i64,
     options: &PlaySessionOptions,
+    prefetch_assets: bool,
 ) -> Result<PlayChartImport> {
     let random = bms_random_source_for_chart(options);
     let mut archive_resources = None;
     let (source, import) = if options.read_archive_assets {
         let (source, resolved, mut import) =
-            library_db.load_chart_source_with_assets(chart_id, random)?;
+            library_db.resolve_chart_source_for_play(chart_id, random, prefetch_assets)?;
         if let Some(resources) = resolved.resources() {
             // Keep DB metadata unchanged, but give this play's metadata assets the virtual
             // paths of the same in-memory archive generation as its sounds and BGA.
@@ -811,21 +844,26 @@ pub(super) fn load_source_chart_import_for_play(
         "chart source changed during preload; retry to use {}",
         source.path.display()
     );
-    Ok(PlayChartImport {
-        import,
-        archive_source: source.locator()?.is_archive(),
-        archive_resources,
-    })
+    Ok(PlayChartImport { import, archive_resources })
 }
 
+#[cfg(test)]
 pub(super) fn load_transformed_chart_for_play(
     library_db: &LibraryDatabase,
     chart_id: i64,
     options: &PlaySessionOptions,
 ) -> Result<TransformedPlayChart> {
-    let loaded = load_source_chart_import_for_play(library_db, chart_id, options)?;
+    load_play_chart(library_db, chart_id, options, true)
+}
+
+fn load_play_chart(
+    library_db: &LibraryDatabase,
+    chart_id: i64,
+    options: &PlaySessionOptions,
+    prefetch_assets: bool,
+) -> Result<TransformedPlayChart> {
+    let loaded = load_source_chart_import_for_play(library_db, chart_id, options, prefetch_assets)?;
     let mut transformed = transform_chart_import(loaded.import, options)?;
-    transformed.archive_source = loaded.archive_source;
     transformed.archive_resources = loaded.archive_resources;
     Ok(transformed)
 }
@@ -1184,7 +1222,6 @@ fn transform_chart_for_play(
     }
 
     TransformedPlayChart {
-        archive_source: false,
         archive_resources: None,
         chart,
         source_ln_profile,

@@ -99,15 +99,23 @@ impl ChartLocator {
     /// Opens the chart with a runtime virtual path bound to its resource set.
     /// The stable locator stays unchanged; nothing is extracted to disk.
     pub fn resolve(&self) -> Result<ResolvedChartSource> {
+        self.resolve_with_archive_prefetch(true)
+    }
+
+    pub(crate) fn resolve_with_archive_prefetch(
+        &self,
+        prefetch_solid_assets: bool,
+    ) -> Result<ResolvedChartSource> {
         match self {
             Self::File(path) => {
                 Ok(ResolvedChartSource { locator: self.clone(), path: path.clone(), archive: None })
             }
             Self::Archive { container, entry } => {
-                let opened = crate::archive_resources::open_chart(
+                let opened = crate::archive_resources::open_chart_with_prefetch(
                     container,
                     entry,
                     &ArchiveControl::default(),
+                    prefetch_solid_assets,
                 )?;
                 Ok(ResolvedChartSource {
                     locator: self.clone(),

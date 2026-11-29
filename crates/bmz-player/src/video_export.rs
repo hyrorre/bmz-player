@@ -48,7 +48,15 @@ pub fn run(
         && std::env::var_os("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC").as_deref()
             != Some(std::ffi::OsStr::new("1"))
     {
-        match worker::run_direct(&options, paths, inputs.direct_inputs()) {
+        let direct = inputs
+            .direct_inputs()
+            .map_err(|error| {
+                anyhow::Error::new(encoder::DirectFailure(format!(
+                    "could not send export settings: {error:#}"
+                )))
+            })
+            .and_then(|snapshot| worker::run_direct(&options, paths, snapshot));
+        match direct {
             Ok(()) => return Ok(()),
             Err(error) if error.is::<encoder::DirectFailure>() => report_direct_fallback(&error),
             Err(error) => return Err(error),
@@ -56,7 +64,7 @@ pub fn run(
     }
     // The caller has performed only CPU preparation. It can create a D3D12
     // device and start FFmpeg after Windows releases the worker's resources.
-    run_attempt(&options, paths, &inputs, false)
+    run_attempt(&options, paths, inputs, false)
 }
 
 fn prepare_export(
@@ -66,7 +74,7 @@ fn prepare_export(
 ) -> Result<prepare::ExportInputs> {
     crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
     let inputs = prepare::load_inputs(options, paths, profile_id)?;
-    let chart = &inputs.preloaded.chart.metadata;
+    let chart = &inputs.prepared_chart.chart.metadata;
     options.output = crate::cli::resolve_video_output(
         &options.output,
         &inputs.table_level,
@@ -84,7 +92,7 @@ fn run_in_process_for_test(
     direct: bool,
 ) -> Result<()> {
     let inputs = prepare_export(&mut options, paths, profile_id)?;
-    run_attempt(&options, paths, &inputs, direct)
+    run_attempt(&options, paths, inputs, direct)
 }
 
 #[cfg(windows)]
@@ -97,7 +105,7 @@ fn report_direct_fallback(error: &anyhow::Error) {
 fn run_attempt(
     options: &VideoExportOptions,
     paths: &AppPaths,
-    inputs: &prepare::ExportInputs,
+    inputs: prepare::ExportInputs,
     allow_direct: bool,
 ) -> Result<()> {
     ensure!(
@@ -116,11 +124,12 @@ fn run_attempt(
             allow_direct,
         )
         .map_err(renderer_error)?;
-    let mut prepared = inputs.start();
     let (mut encoder, ffmpeg_version, encoding) =
         encoder::Encoder::new(options, &renderer, allow_direct)?;
     let transport = encoder.transport();
     crate::stdio::stderr_line(format_args!("Video encoder: {} ({})", encoding.name, transport));
+    let chart_path = inputs.chart_path.clone();
+    let mut prepared = inputs.start()?;
     let manifest =
         crate::skin_loader::load_default_skin_into_renderer_from_paths(&mut renderer, paths)?;
     let skin_key_mode = if prepared.mode.is_battle() {
@@ -164,12 +173,8 @@ fn run_attempt(
             installed_fonts: None,
         },
     )?;
-    let mut media = media::Media::load(
-        &prepared.play.session.chart,
-        &inputs.chart_path,
-        &decoded,
-        &mut renderer,
-    )?;
+    let mut media =
+        media::Media::load(&prepared.play.session.chart, &chart_path, &decoded, &mut renderer)?;
     let system_handle =
         bmz_audio::command::AudioEngineHandle::new(bmz_audio::engine::AudioEngine::new(48_000));
     let skin_audio = crate::skin_audio::SkinAudioRuntime::install(

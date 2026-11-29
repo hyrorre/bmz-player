@@ -85,6 +85,12 @@ fn archive_export_prepare_resolves_media_and_replay_by_internal_chart_hash() {
     let archive = crate::chart_asset::archive_tests::ArchiveFixture::new();
     let mut fixture = Fixture::new();
     fixture.options.chart = archive.locator.clone();
+    let inputs = prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let resources = inputs.prepared_chart.archive_resources.as_ref().unwrap();
+    assert!(resources.loaded("song/chart.bms").is_some());
+    assert!(resources.loaded("shared/key.wav").is_none());
+    assert!(resources.loaded("song/stage.png").is_none());
+    assert!(inputs.start().unwrap().play.audio.samples.source_count() > 0);
     fixture.save_replay();
     let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
     assert!(prepared.replay.is_some());
@@ -102,6 +108,78 @@ fn archive_export_prepare_resolves_media_and_replay_by_internal_chart_hash() {
     assert!(prepared.play.archive_resources.is_some());
     assert!(!fixture.paths.cache_dir.join("song-archives").exists());
     assert!(Path::new(&chart.metadata.stage_file).is_absolute());
+}
+
+#[cfg(windows)]
+#[test]
+fn direct_worker_snapshot_preserves_legacy_replay_layout_and_nonfinite_profile_fields() {
+    let mut fixture = Fixture::new();
+    fixture.use_legacy_replay_with_scratch_conversion();
+    let inputs = prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let request = serde_json::to_vec(&inputs.direct_inputs().unwrap()).unwrap();
+    let snapshot: prepare::DirectInputs = serde_json::from_slice(&request).unwrap();
+    let direct = snapshot.prepare(&fixture.options).unwrap().start().unwrap();
+    let fallback = inputs.start().unwrap();
+    for prepared in [&direct, &fallback] {
+        let replay = prepared.replay.as_ref().unwrap();
+        assert_eq!(replay.version, 1);
+        assert_eq!(replay.arrange_seed, None);
+        assert!(prepared.profile.lane.classic_hispeed_step.is_nan());
+        assert!(prepared.play.applied_arrange.seven_to_six());
+        assert_eq!(prepared.play.applied_arrange.seed, Some(0));
+        assert_eq!(prepared.play.applied_arrange.bms_random_choices, [1]);
+    }
+    let layout = |prepared: &prepare::Prepared| {
+        prepared
+            .play
+            .session
+            .chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .map(|note| (note.lane, note.time, note.sound))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(layout(&direct), layout(&fallback));
+}
+
+#[cfg(windows)]
+#[test]
+fn deferred_export_rejects_replaced_or_added_sound_files() {
+    let fixture = Fixture::new();
+    let prepare =
+        || prepare::load_inputs(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let wav = fixture.root.join("click.wav");
+    let original = fs::metadata(&wav).unwrap();
+    let inputs = prepare();
+    write_constant_wav(&wav, 2, 2000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wav)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(original.modified().unwrap()))
+        .unwrap();
+    let replaced = fs::metadata(&wav).unwrap();
+    assert_eq!(original.len(), replaced.len());
+    assert_eq!(original.modified().unwrap(), replaced.modified().unwrap());
+    let error = inputs.start().err().expect("source with the same timestamp was changed");
+    assert!(error.to_string().contains("chart sound files changed"));
+
+    for (name, frames) in [("click.wav", 4800), ("click.ogg", 200)] {
+        let inputs = prepare();
+        write_constant_wav(&fixture.root.join(name), frames, 2000);
+        let error = inputs.start().err().expect("source changed after preparing export");
+        assert!(error.to_string().contains("chart sound files changed"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn deferred_export_keeps_a_valid_sound_when_another_candidate_is_a_directory() {
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.root.join("click.ogg")).unwrap();
+    let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    assert!(prepared.play.audio.samples.source_count() > 0);
 }
 
 #[test]
@@ -235,6 +313,79 @@ impl Fixture {
     }
     fn save_replay(&mut self) {
         self.save_replay_at_freq(0);
+    }
+
+    #[cfg(windows)]
+    fn use_legacy_replay_with_scratch_conversion(&mut self) {
+        use crate::config::{
+            load::load_profile_config, profile_config::KeyModeConversionConfig,
+            save::save_profile_config,
+        };
+        fs::write(
+            &self.options.chart,
+            concat!(
+                "#TITLE Old replay\n#BPM 240\n#WAV01 click.wav\n#BMP01 broken.png\n#00104:01\n#00219:01\n",
+                "#RANDOM 3\n#IF 1\n#00116:01\n#ENDIF\n#IF 3\n#00114:01\n#ENDIF\n#ENDRANDOM\n",
+            ),
+        )
+        .unwrap();
+        fs::write(self.root.join("broken.png"), b"not an image").unwrap();
+        self.save_replay();
+        let path = self.root.join("profiles/default/replay/fixture.json");
+        let replay = crate::storage::replay::load_replay(&path).unwrap();
+        let v1 = serde_json::json!({
+            "version": 1,
+            "chart_sha256": replay.chart_sha256,
+            "played_at": replay.played_at,
+            "events": replay.events,
+        });
+        fs::write(path, toml::to_string(&v1).unwrap()).unwrap();
+        let path = self.root.join("profiles/default/profile.toml");
+        let mut profile = load_profile_config(&path).unwrap();
+        profile.play.key_mode_conversion = KeyModeConversionConfig::SevenToSix;
+        profile.lane.classic_hispeed_step = f32::NAN;
+        save_profile_config(&path, &profile).unwrap();
+        self.options.seed = Some(42);
+    }
+
+    #[cfg(windows)]
+    fn nvenc_command(&self, output: &Path) -> std::process::Command {
+        use std::os::windows::process::CommandExt;
+
+        let mut command =
+            std::process::Command::new(std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap());
+        command
+            .args([
+                "export",
+                "video",
+                "--profile=default",
+                "--metadata",
+                "--overwrite",
+                "--encoder=nvenc",
+                "--resolution=320x180",
+                "--fps",
+                &self.options.fps.ffmpeg(),
+            ])
+            .arg("--ffmpeg")
+            .arg(&self.options.ffmpeg)
+            .arg("--output")
+            .arg(output)
+            .arg(&self.options.chart)
+            .env("BMZ_RESOURCE_DIR", &self.paths.resource_dir)
+            .env("BMZ_DATA_DIR", &self.paths.data_dir)
+            .env("BMZ_CACHE_DIR", &self.paths.cache_dir)
+            .env("BMZ_LOGS_DIR", &self.paths.logs_dir)
+            .env_remove("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC")
+            .env_remove("BMZ_TEST_NVENC_FAULT")
+            .env_remove("BMZ_TEST_NVENC_TRACE")
+            .env_remove("BMZ_TEST_NVENC_RESUME")
+            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        if let Some(slot) = self.options.replay_slot {
+            command.arg(format!("--replay-slot={slot}"));
+        } else if let Some(seed) = self.options.seed {
+            command.arg(format!("--seed={seed}"));
+        }
+        command
     }
     fn save_replay_at_freq(&mut self, freq: i8) {
         use crate::storage::{
@@ -818,15 +969,94 @@ fn dx12_nvenc_preserves_fractional_frame_timestamps() {
 #[cfg(windows)]
 #[test]
 #[ignore = "requires NVIDIA DX12, NVENC, BMZ_TEST_FFMPEG and BMZ_TEST_NVENC_WORKER"]
+fn isolated_worker_matches_readback_for_a_legacy_replay_and_reports_bga_warnings() {
+    let mut fixture = Fixture::new();
+    fixture.options.fps = crate::cli::FrameRate::parse("12").unwrap();
+    fixture.use_legacy_replay_with_scratch_conversion();
+    let direct = fixture.root.join("direct.mp4");
+    let readback = fixture.root.join("fallback.mp4");
+    let attempt = fixture.nvenc_command(&direct).env("RUST_LOG", "warn").output().unwrap();
+    assert!(attempt.status.success(), "{}", String::from_utf8_lossy(&attempt.stderr));
+    let fallback =
+        fixture.nvenc_command(&readback).env("BMZ_TEST_NVENC_FAULT", "eos").output().unwrap();
+    assert!(fallback.status.success(), "{}", String::from_utf8_lossy(&fallback.stderr));
+    let metadata = |path: &Path| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path.with_extension("export.json")).unwrap()).unwrap()
+    };
+    let direct_metadata = metadata(&direct);
+    let readback_metadata = metadata(&readback);
+    assert_eq!(direct_metadata["video_transport"], "dx12_nvenc");
+    assert_eq!(readback_metadata["video_transport"], "readback");
+    for key in ["replay", "applied_arrange", "frames", "ex_score", "judge_counts"] {
+        assert_eq!(direct_metadata[key], readback_metadata[key], "{key}");
+    }
+    assert!(String::from_utf8_lossy(&attempt.stderr).contains("BGA image unavailable"));
+    assert!(String::from_utf8_lossy(&attempt.stderr).contains("broken.png"));
+}
+
+#[cfg(windows)]
+fn wait_for_paused_nvenc(mut export: std::process::Child, trace: &Path) -> std::process::Child {
+    use std::time::Duration;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !fs::read_to_string(trace).is_ok_and(|trace| trace.contains("awaiting input replacement"))
+    {
+        if Instant::now() >= deadline || export.try_wait().unwrap().is_some() {
+            let _ = export.kill();
+            let result = export.wait_with_output().unwrap();
+            panic!(
+                "direct worker did not reach the injected failure: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    export
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, BMZ_TEST_FFMPEG and BMZ_TEST_NVENC_WORKER"]
+fn terminating_the_export_coordinator_also_stops_its_worker() {
+    use std::{io::Read, process::Stdio, sync::mpsc, time::Duration};
+
+    let fixture = Fixture::new();
+    let trace = fixture.root.join("nvenc.log");
+    let output = &fixture.options.output;
+    let export = fixture
+        .nvenc_command(output)
+        .env("BMZ_TEST_NVENC_FAULT", "eos")
+        .env("BMZ_TEST_NVENC_TRACE", &trace)
+        .env("BMZ_TEST_NVENC_RESUME", fixture.root.join("never-resume"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut export = wait_for_paused_nvenc(export, &trace);
+    let mut stderr = export.stderr.take().unwrap();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut log = Vec::new();
+        let _ = send.send(stderr.read_to_end(&mut log));
+    });
+    export.kill().unwrap();
+    assert!(!export.wait().unwrap().success());
+    // The paused worker inherits stderr. EOF requires both processes to close the pipe.
+    receive.recv_timeout(Duration::from_secs(5)).expect("DX12 worker still holds stderr").unwrap();
+    assert!(!output.exists());
+    assert!(!output.with_extension("export.json").exists());
+    assert!(!fs::read_to_string(trace).unwrap().contains("frame accepted without advancing"));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires NVIDIA DX12, NVENC, BMZ_TEST_FFMPEG and BMZ_TEST_NVENC_WORKER"]
 fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
     use crate::{
         config::{load::load_profile_config, save::save_profile_config},
         storage::replay::{load_replay, save_replay},
     };
-    use std::{
-        process::{Command, Stdio},
-        time::Duration,
-    };
+    use std::process::Stdio;
 
     let mut fixture = Fixture::new();
     let profile_path = fixture.root.join("profiles/default/profile.toml");
@@ -884,27 +1114,8 @@ fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
     let options = options_for("fallback");
     let trace = fixture.root.join("nvenc.log");
     let resume = fixture.root.join("resume");
-    let mut export = Command::new(std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap())
-        .args([
-            "export",
-            "video",
-            "--profile=default",
-            "--metadata",
-            "--encoder=nvenc",
-            "--resolution=320x180",
-            "--fps=60",
-            "--replay-slot=1",
-            "--ffmpeg",
-        ])
-        .arg(&options.ffmpeg)
-        .arg("--output")
-        .arg(&options.output)
-        .arg(&options.chart)
-        .env("BMZ_RESOURCE_DIR", &fixture.paths.resource_dir)
-        .env("BMZ_DATA_DIR", &fixture.paths.data_dir)
-        .env("BMZ_CACHE_DIR", &fixture.paths.cache_dir)
-        .env("BMZ_LOGS_DIR", &fixture.paths.logs_dir)
-        .env_remove("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC")
+    let export = fixture
+        .nvenc_command(&options.output)
         .env("BMZ_TEST_NVENC_FAULT", "eos")
         .env("BMZ_TEST_NVENC_TRACE", &trace)
         .env("BMZ_TEST_NVENC_RESUME", &resume)
@@ -912,20 +1123,7 @@ fn dx12_failure_mid_export_restarts_with_the_original_profile_and_replay() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !fs::read_to_string(&trace)
-        .is_ok_and(|trace| trace.contains("awaiting input replacement"))
-    {
-        if Instant::now() >= deadline || export.try_wait().unwrap().is_some() {
-            let _ = export.kill();
-            let result = export.wait_with_output().unwrap();
-            panic!(
-                "direct worker did not reach the injected failure: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let export = wait_for_paused_nvenc(export, &trace);
     profile.audio_mix.key_volume = 0;
     save_profile_config(&profile_path, &profile).unwrap();
     save_replay(&replay_path, &replacement).unwrap();
