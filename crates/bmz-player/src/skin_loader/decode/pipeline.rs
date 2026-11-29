@@ -155,7 +155,6 @@ pub(crate) fn decode_beatoraja_skin_request_cancellable(
     let select_options = (kind == SkinKind::Select).then(|| {
         let mut options = options.clone();
         options.insert("bmz_detail_menu".into(), "1".into());
-        options.insert("bmz_detail_menu_templates".into(), "1".into());
         options
     });
     let options = select_options.as_ref().unwrap_or(options);

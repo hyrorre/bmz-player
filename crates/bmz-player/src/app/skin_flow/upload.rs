@@ -759,10 +759,18 @@ impl WinitApp {
             self.sync_detail_menu_order();
             if let Some(reason) = detail_menu_warning {
                 let mut args = FluentArgs::new();
-                args.set("reason", reason);
+                let message = if let Some((path, field)) = reason.split_once(": unknown field `")
+                    && let Some(field) = field.strip_suffix('`')
+                {
+                    args.set("path", path);
+                    args.set("field", field);
+                    "toast-select-detail-menu-unknown-field"
+                } else {
+                    args.set("reason", reason.as_str());
+                    "toast-select-detail-menu-fallback"
+                };
                 self.show_left_overlay_toast(
-                    Localizer::new(self.boot.profile_config.ui.locale())
-                        .format("toast-select-detail-menu-fallback", &args),
+                    Localizer::new(self.boot.profile_config.ui.locale()).format(message, &args),
                 );
             }
         }

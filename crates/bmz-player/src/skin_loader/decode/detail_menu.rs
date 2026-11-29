@@ -20,13 +20,12 @@ pub(in crate::skin_loader) fn prepare(
         {
             Ok(()) => true,
             Err(error) => {
-                let reason = format!("{error:#}");
                 tracing::warn!(
                     path = %skin_path.display(),
-                    error = %reason,
+                    error = %format_args!("{error:#}"),
                     "using legacy Assist panel"
                 );
-                warning = Some(reason);
+                warning = Some(warning_summary(&error));
                 false
             }
         };
@@ -43,6 +42,30 @@ pub(in crate::skin_loader) fn prepare(
         document.bmz_detail_options_close = false;
     }
     warning
+}
+
+fn warning_summary(error: &anyhow::Error) -> String {
+    let Some(error) = error.downcast_ref::<serde_path_to_error::Error<serde_json::Error>>() else {
+        return format!("{error:#}").lines().next().unwrap_or_default().to_owned();
+    };
+    let detail = error.inner().to_string();
+    let detail = detail.lines().next().unwrap_or_default();
+    let summary = detail.rsplit_once(", expected one of ").map_or(detail, |(summary, _)| summary);
+    let path = error.path().to_string();
+    let path = summary
+        .strip_prefix("unknown field `")
+        .and_then(|field| field.strip_suffix('`'))
+        .and_then(|field| match path.strip_suffix(field)? {
+            "" => Some(""),
+            parent => parent.strip_suffix('.'),
+        })
+        .unwrap_or(&path);
+    let location = if path.is_empty() || path == "." {
+        "bmzDetailMenu".to_owned()
+    } else {
+        format!("bmzDetailMenu.{path}")
+    };
+    format!("{location}: {summary}")
 }
 
 fn keep(destination: &SkinDestinationDef, active: bool) -> bool {
@@ -503,11 +526,11 @@ fn transition_destination(
     transition: DetailMenuTransition,
     opening: bool,
 ) -> SkinDestinationDef {
-    let shift = |coord: Option<i32>, delta| {
-        if delta == 0 { coord } else { Some(coord.unwrap_or(0).saturating_add(delta)) }
+    let shift = |coord: &mut Option<i32>, delta| {
+        if delta == 0 { *coord } else { Some(coord.get_or_insert(0).saturating_add(delta)) }
     };
-    let x = shift(rest.x, transition.dx);
-    let y = shift(rest.y, transition.dy);
+    let x = shift(&mut rest.x, transition.dx);
+    let y = shift(&mut rest.y, transition.dy);
     let first = SkinAnimationDef {
         time: Some(0),
         acc: Some(transition.acc),

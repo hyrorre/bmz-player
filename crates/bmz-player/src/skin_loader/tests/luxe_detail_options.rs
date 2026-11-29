@@ -459,7 +459,6 @@ fn luxe_detail_options_replaces_only_e2_after_successful_part_load() {
         "missing",
         "failed",
         "non-bmz",
-        "old-menu-api",
         "v1",
         "mixed",
         "mixed-reversed",
@@ -524,10 +523,6 @@ fn luxe_detail_options_replaces_only_e2_after_successful_part_load() {
             bmz_skin::SkinKind::Select,
             &BTreeMap::from([
                 ("bmz_detail_menu".into(), "1".into()),
-                (
-                    "bmz_detail_menu_templates".into(),
-                    if state == "old-menu-api" { "0" } else { "1" }.into(),
-                ),
                 (
                     "bmz_detail_options".into(),
                     if state == "experimental-off" { "0" } else { "1" }.into(),

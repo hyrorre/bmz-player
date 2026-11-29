@@ -29,6 +29,7 @@
 所要時間 `time`（1〜300ms）を設定できます。省略した変位と加減速 `acc` は 0 です。
 `acc` は 0 が等速、1 が加速、2 が減速、3 が終端での切り替えです。
 各レイヤーの `destination` には静止位置を表すキーフレームを一つ指定します。
+座標 `x` / `y` の既定値は 0 です。
 本体が登場・退場を生成し、クリック領域も登場に合わせて動かします。`action` 付きのレイヤーは登場時だけ生成します。
 
 個別にアニメーションさせるレイヤーは、従来どおり `open` と任意の `close` に通常の destination を指定します。
@@ -104,15 +105,13 @@ skin.bmzDetailMenu = {
 
 Lua の `bmz.get_option("bmz_detail_menu", "0") == "1"` で対応本体を、
 `bmz.get_option("bmz_detail_options", "0") == "1"` で実験設定の有効化を確認できます。
-共通の開閉テンプレート、`background`、`always` の対応は
-`bmz.get_option("bmz_detail_menu_templates", "0") == "1"` で確認できます。
 `bmzLegacyAssist: true` を付けた旧 Assist の destination は新メニューの展開に成功した場合に除きます。
 実験設定 OFF、定義が不正な場合、選択中のスキン設定で登場する行がない場合、中身のない画像セット、
 参照先のオブジェクトや表示に必要な画像の読み込み失敗では
 `bmzDetailMenuOnly: true` の destination を除き、旧 Assist を使います。
-`bmzDetailMenu` の解析や展開に失敗すると、選曲画面に旧 Assist へ戻ったことと原因を通知します。
+`bmzDetailMenu` の解析や展開に失敗すると、選曲画面に旧 Assist へ戻ったことと原因の要約を通知します。
 BMZメニューのデバッグ表示では、`using legacy Assist panel` の警告でスキンのパスと、
-原因になったフィールドやレイヤーを確認できます。
+原因になったフィールドやレイヤー、エラーの全文を確認できます。
 `imageset` 内の `-1` は、同じ ID の画像定義があればその画像を参照します。未定義の `-1` は空欄です。
 同じ ID の画像が複数ある場合は、通常の描画と同じく最後の定義を使います。
 ルートに新旧両方の宣言がある場合は新定義を優先します。

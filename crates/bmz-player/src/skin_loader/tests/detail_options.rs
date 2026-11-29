@@ -336,7 +336,7 @@ pub(super) fn assert_mixed_detail_part_definitions(
 }
 
 #[test]
-fn invalid_detail_menu_warns_with_skin_path_and_location_of_unknown_field() {
+fn invalid_detail_menu_keeps_the_full_error_in_the_log_and_summarizes_the_unknown_field() {
     use crate::logging::{LogBuffer, LogBufferLayer, LogLevel};
     use tracing_subscriber::prelude::*;
 
@@ -377,10 +377,17 @@ fn invalid_detail_menu_warns_with_skin_path_and_location_of_unknown_field() {
         })
         .expect("falling back to legacy Assist should log a warning");
     assert!(entry.message.contains(&format!("path={}", path.display())), "{}", entry.message);
-    let reason = decoded.detail_menu_warning.unwrap();
-    assert!(reason.contains("rows[0]"), "{reason}");
-    assert!(reason.contains("unknown field `categroies`"), "{reason}");
-    assert!(entry.message.contains(&reason), "{}", entry.message);
+    assert_eq!(
+        decoded.detail_menu_warning.as_deref(),
+        Some("bmzDetailMenu.rows[0]: unknown field `categroies`")
+    );
+    assert!(entry.message.contains("rows[0]"), "{}", entry.message);
+    assert!(
+        entry.message.contains("unknown field `categroies`, expected one of"),
+        "{}",
+        entry.message
+    );
+    assert!(entry.message.contains("`categories`"), "{}", entry.message);
 }
 
 #[test]
@@ -946,6 +953,48 @@ fn declarative_detail_text_uses_bound_labels_and_implicit_row_origins_for_paint_
             assert!(renderer.select_skin_click_hit(&s, 0.41, y).is_none());
         }
     }
+}
+
+#[test]
+fn detail_options_transition_draws_and_hits_rows_with_omitted_coordinates() {
+    use bmz_render::skin::{DetailMenuAction, SkinClickTarget};
+
+    let root = unique_test_dir("bmz-detail-transition-origin");
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("select.json");
+    std::fs::write(
+        &path,
+        r#"{
+            "type":5, "w":200, "h":100,
+            "panel":[{"id":"row","color":"FFFFFFFF"}],
+            "destination":[{"id":"menu","bmzDetailMenuOnly":true}],
+            "bmzDetailMenu":{"id":"menu","slots":1,"center":0,"step":[30,0],
+                "transition":{"dx":-80,"dy":-60,"time":200},"overscanStart":200,
+                "rows":[{"action":"select","destination":{"id":"row","dst":[{"w":24,"h":20}]}}]}
+        }"#,
+    )
+    .unwrap();
+    let decoded = decode_experimental(&path, SkinKind::Select).unwrap();
+    assert!(decoded.document.uses_detail_options());
+    let mut renderer = Renderer::default();
+    install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
+        .unwrap();
+    let mut s = menu_snapshot(AppLocale::En, 3);
+    std::sync::Arc::make_mut(s.detail_options.as_mut().unwrap()).menu_geometry = Some([1, 0]);
+    s.option_panel_time = TimeUs(200_000);
+    renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+    for x in [0.0, 0.15] {
+        assert!(
+            renderer.last_plan().unwrap().commands.iter().any(|command| {
+                matches!(command, DrawCommand::Rect { rect, .. }
+                if (rect.x - x).abs() < 0.0001 && (rect.y - 0.8).abs() < 0.0001)
+            }),
+            "missing row at x={x}"
+        );
+    }
+    let hit = renderer.select_skin_click_hit(&s, 0.05, 0.9).unwrap();
+    let SkinClickTarget::Event { event_id, .. } = hit.target else { panic!() };
+    assert_eq!(DetailMenuAction::from_event(event_id), Some((0, None, DetailMenuAction::Select)));
 }
 
 #[test]

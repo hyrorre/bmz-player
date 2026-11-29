@@ -368,16 +368,18 @@ fn profile_switch_keeps_rendering_old_skin_until_commit_and_on_failure() {
     app.poll_profile_change();
     assert!(app.jobs.profile_change.is_some());
     let mut new = select_upload(generation, "new");
-    new.uploaded.as_mut().unwrap().detail_menu_warning = Some("unknown detail menu field".into());
+    new.uploaded.as_mut().unwrap().detail_menu_warning =
+        Some("bmzDetailMenu.rows[0]: unknown field `categroies`".into());
     assert!(!app.apply_uploaded_skin(new));
     assert!(app.smoke.left_overlay_toast.is_none());
     assert_frame(&mut app, "default", "old");
     app.poll_profile_change();
     assert!(app.jobs.profile_change.is_none());
     let toast = app.smoke.left_overlay_toast.as_ref().unwrap();
-    assert!(
-        toast.message.contains("Assist") && toast.message.contains("unknown detail menu field")
-    );
+    for text in ["旧Assist", "bmzDetailMenu.rows[0]", "categroies", "未定義"] {
+        assert!(toast.message.contains(text), "{}", toast.message);
+    }
+    assert!(!toast.message.contains("unknown field"));
     assert_frame(&mut app, "next", "new");
     assert!(!app.select.select_scene_timer_armed);
     assert_eq!(
