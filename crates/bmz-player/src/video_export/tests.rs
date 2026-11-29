@@ -631,31 +631,30 @@ fn play_skin_lua_audio_and_volume_effects_reach_pcm_at_any_fps() {
     use bmz_render::skin::{
         SkinAudioActionDef, SkinAudioActionKind, SkinLuaEffect, SkinVolumeChannel,
     };
-    let fixture = Fixture::new();
-    let profile_before = fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap();
-    let se = fixture.root.join("se.wav");
-    // 0.1 s, so the one-shot at 1.2 s ends before the window closes.
-    write_constant_wav(&se, 4800, 8192);
-    let audio = |action| {
-        SkinLuaEffect::Audio(SkinAudioActionDef {
-            action,
-            path: se.to_string_lossy().into_owned(),
-            volume: 1.0,
-        })
-    };
-    // Effects a Lua time condition would emit on the frame drawn at these scene times.
-    let effects_at = |scene_ms: u64| match scene_ms {
-        0 => vec![
-            SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Key, value: 0.0 },
-            SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Bgm, value: 0.0 },
-        ],
-        500 => vec![audio(SkinAudioActionKind::Loop)],
-        800 => vec![audio(SkinAudioActionKind::Stop)],
-        1200 => vec![audio(SkinAudioActionKind::Play)],
-        _ => Vec::new(),
-    };
-    let mut reference = None;
-    for fps in [30, 60, 120] {
+    let simulate = |fps: u64| {
+        let fixture = Fixture::new();
+        let profile_before = fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap();
+        let se = fixture.root.join("se.wav");
+        // 0.1 s, so the one-shot at 1.2 s ends before the window closes.
+        write_constant_wav(&se, 4800, 8192);
+        let audio = |action| {
+            SkinLuaEffect::Audio(SkinAudioActionDef {
+                action,
+                path: se.to_string_lossy().into_owned(),
+                volume: 1.0,
+            })
+        };
+        // Effects a Lua time condition would emit on the frame drawn at these scene times.
+        let effects_at = |scene_ms: u64| match scene_ms {
+            0 => vec![
+                SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Key, value: 0.0 },
+                SkinLuaEffect::SetVolume { channel: SkinVolumeChannel::Bgm, value: 0.0 },
+            ],
+            500 => vec![audio(SkinAudioActionKind::Loop)],
+            800 => vec![audio(SkinAudioActionKind::Stop)],
+            1200 => vec![audio(SkinAudioActionKind::Play)],
+            _ => Vec::new(),
+        };
         let mut simulation = fixture.simulation();
         let mut pcm = Vec::new();
         for frame in 0..=fps * 3 / 2 {
@@ -667,7 +666,7 @@ fn play_skin_lua_audio_and_volume_effects_reach_pcm_at_any_fps() {
                 .unwrap();
             let scene_us = frame * 1_000_000 / fps;
             simulation.acknowledge_frame();
-            if scene_us % 1000 == 0 {
+            if scene_us.is_multiple_of(1000) {
                 simulation.apply_skin_lua_effects(effects_at(scene_us / 1000));
             }
         }
@@ -682,16 +681,20 @@ fn play_skin_lua_audio_and_volume_effects_reach_pcm_at_any_fps() {
         assert!(silent(window(810, 1200)), "audio_stop and key volume 0 must silence");
         assert!(audible(window(1201, 1300)), "audio_play must sound once");
         assert!(silent(window(1310, 1500)));
-        if let Some(reference) = &reference {
-            assert_eq!(reference, &pcm, "{fps} fps changed the PCM");
-        } else {
-            reference = Some(pcm);
-        }
-    }
-    assert_eq!(
-        profile_before,
-        fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap()
-    );
+        drop(simulation);
+        assert_eq!(
+            profile_before,
+            fs::read(fixture.root.join("profiles/default/profile.toml")).unwrap()
+        );
+        pcm
+    };
+    let [at_30, at_60, at_120] = std::thread::scope(|scope| {
+        [30, 60, 120]
+            .map(|fps| scope.spawn(move || simulate(fps)))
+            .map(|worker| worker.join().unwrap())
+    });
+    assert_eq!(at_30, at_60, "60 fps changed the PCM");
+    assert_eq!(at_30, at_120, "120 fps changed the PCM");
 }
 
 #[test]
@@ -851,12 +854,11 @@ fn saved_freq_replay_scales_chart_duration_audio_speed_and_pitch() {
 
 #[test]
 fn saved_replay_reproduces_judgements_without_modifying_score_database() {
-    let mut fixture = Fixture::new();
-    fixture.save_replay();
-    let score_path = fixture.root.join("profiles/default/score.db");
-    let before = fs::read(&score_path).unwrap();
-    let mut reference = None;
-    for fps in [30, 120] {
+    let simulate = |fps: u64| {
+        let mut fixture = Fixture::new();
+        fixture.save_replay();
+        let score_path = fixture.root.join("profiles/default/score.db");
+        let before = fs::read(&score_path).unwrap();
         let mut simulation = fixture.simulation();
         assert!(simulation.prepared.play.session.replay_player.is_some());
         let mut pcm = Vec::new();
@@ -872,14 +874,15 @@ fn saved_replay_reproduces_judgements_without_modifying_score_database() {
         let expected =
             bmz_gameplay::score::scored_note_count(&simulation.prepared.play.session.chart) * 2;
         assert_eq!(simulation.prepared.play.session.score.ex_score(), expected);
-        let result = (pcm, format!("{:?}", simulation.prepared.play.session.score));
-        if let Some(reference) = &reference {
-            assert_eq!(reference, &result);
-        } else {
-            reference = Some(result);
-        }
-    }
-    assert_eq!(before, fs::read(score_path).unwrap());
+        let score = format!("{:?}", simulation.prepared.play.session.score);
+        drop(simulation);
+        assert_eq!(before, fs::read(score_path).unwrap());
+        (pcm, score)
+    };
+    let [at_30, at_120] = std::thread::scope(|scope| {
+        [30, 120].map(|fps| scope.spawn(move || simulate(fps))).map(|worker| worker.join().unwrap())
+    });
+    assert_eq!(at_30, at_120);
 }
 
 #[test]

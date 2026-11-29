@@ -70,19 +70,28 @@ fn assert_alignment(data: SystemFontData, coverage: FontCoverage) {
 }
 
 #[test]
-fn bundled_cjk_faces_align_at_ui_sizes_and_scales() {
-    for (index, coverage) in [
-        FontCoverage::Japanese,
-        FontCoverage::Korean,
-        FontCoverage::SimplifiedChinese,
-        FontCoverage::TraditionalChinese,
-        FontCoverage::HongKong,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        assert_alignment(noto_data(index as u32), coverage);
-    }
+fn bundled_cjk_japanese_aligns_at_ui_sizes_and_scales() {
+    assert_alignment(noto_data(0), FontCoverage::Japanese);
+}
+
+#[test]
+fn bundled_cjk_korean_aligns_at_ui_sizes_and_scales() {
+    assert_alignment(noto_data(1), FontCoverage::Korean);
+}
+
+#[test]
+fn bundled_cjk_simplified_chinese_aligns_at_ui_sizes_and_scales() {
+    assert_alignment(noto_data(2), FontCoverage::SimplifiedChinese);
+}
+
+#[test]
+fn bundled_cjk_traditional_chinese_aligns_at_ui_sizes_and_scales() {
+    assert_alignment(noto_data(3), FontCoverage::TraditionalChinese);
+}
+
+#[test]
+fn bundled_cjk_hong_kong_aligns_at_ui_sizes_and_scales() {
+    assert_alignment(noto_data(4), FontCoverage::HongKong);
 }
 
 #[test]
