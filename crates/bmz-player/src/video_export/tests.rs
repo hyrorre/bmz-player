@@ -1062,6 +1062,22 @@ fn ffmpeg_extra_args_apply_to_direct_readback_and_fallback() {
     assert!(error.contains("crf") && error.contains("has not been used for any stream"), "{error}");
     assert_eq!(fs::read(&baseline).unwrap(), old_video);
     assert_eq!(fs::read(&sidecar).unwrap(), old_sidecar);
+
+    for readback in [false, true] {
+        let mut command = fixture.nvenc_command(&baseline);
+        if readback {
+            command.env("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC", "1");
+        }
+        let result = command.arg("--ffmpeg-mux-args=-movflags faststrat").output().unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{error}");
+        assert!(error.contains("FFmpeg MP4 options probe failed"), "{error}");
+        assert!(error.contains("faststrat"), "{error}");
+        assert!(!error.contains("Video encoder:"), "{error}");
+        assert!(!error.contains("using CPU readback"), "{error}");
+        assert_eq!(fs::read(&baseline).unwrap(), old_video);
+        assert_eq!(fs::read(&sidecar).unwrap(), old_sidecar);
+    }
 }
 
 #[cfg(windows)]

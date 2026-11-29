@@ -179,8 +179,34 @@ pub(crate) fn ffmpeg_option_names(flag: &str) -> Option<&'static [&'static str]>
 
 pub(crate) fn parse_ffmpeg_args(flag: &str, value: &str) -> Result<Vec<String>> {
     let allowed = ffmpeg_option_names(flag).expect("an FFmpeg argument field");
-    let args = shlex::split(value)
-        .with_context(|| format!("{flag}: unclosed quote or incomplete escape"))?;
+    let mut args = Vec::new();
+    let mut argument = String::new();
+    let mut quote = None;
+    let mut in_argument = false;
+    for ch in value.chars() {
+        match quote {
+            Some(mark) if ch == mark => quote = None,
+            Some(_) => argument.push(ch),
+            None if ch.is_whitespace() => {
+                if in_argument {
+                    args.push(std::mem::take(&mut argument));
+                    in_argument = false;
+                }
+            }
+            None => {
+                in_argument = true;
+                if matches!(ch, '\'' | '"') {
+                    quote = Some(ch);
+                } else {
+                    argument.push(ch);
+                }
+            }
+        }
+    }
+    ensure!(quote.is_none(), "{flag}: unclosed quote");
+    if in_argument {
+        args.push(argument);
+    }
     for pair in args.chunks(2) {
         let option = &pair[0];
         ensure!(allowed.contains(&option.as_str()), "{flag}: unsupported option {option}");

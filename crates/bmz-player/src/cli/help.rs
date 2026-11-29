@@ -153,9 +153,9 @@ Commands:
     -B, --battle               Use the 5K/7K battle skin and autoplay on both sides
     --seed N                   Reproducible autoplay arrangement and BMS branches
     --ffmpeg PATH              FFmpeg with the selected video encoder and AAC (default: ffmpeg)
-    --ffmpeg-video-args ARGS    FFmpeg video options, e.g. \"-preset slow -crf 16\" (uses readback)
-    --ffmpeg-audio-args ARGS    FFmpeg AAC options, e.g. \"-b:a 192k\"
-    --ffmpeg-mux-args ARGS      FFmpeg MP4 options, e.g. '-metadata title=\"My Replay\"'
+    --ffmpeg-video-args ARGS   FFmpeg video options, e.g. \"-preset slow -crf 16\" (uses readback)
+    --ffmpeg-audio-args ARGS   FFmpeg AAC options, e.g. \"-b:a 192k\"
+    --ffmpeg-mux-args ARGS     FFmpeg MP4 options, e.g. '-metadata title=\"My Replay\"'
       Video options: -preset -tune -crf -cq -g -bf -profile:v -level:v -rc -maxrate -bufsize
                      -rc-lookahead -multipass -cpu-used -threads:v -spatial-aq -temporal-aq -aq-strength
       AAC options: -b:a -q:a -aac_coder

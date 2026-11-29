@@ -9,7 +9,7 @@ fn export_ffmpeg_args_keep_quoted_values_and_assign_each_stage() {
         "--ffmpeg-video-args=-preset slow -crf 16",
         "--ffmpeg-audio-args",
         "-b:a 192k",
-        r#"--ffmpeg-mux-args=-metadata title="演奏 #1 & $test" -metadata comment= -movflags -faststart"#,
+        r#"--ffmpeg-mux-args=-metadata title="演奏 #1 & $test" -metadata comment=C:\BMS\a -metadata comment= -movflags -faststart"#,
     ])
     .unwrap() else {
         panic!("expected export");
@@ -18,7 +18,16 @@ fn export_ffmpeg_args_keep_quoted_values_and_assign_each_stage() {
     assert_eq!(options.ffmpeg_audio_args, ["-b:a", "192k"]);
     assert_eq!(
         options.ffmpeg_mux_args,
-        ["-metadata", "title=演奏 #1 & $test", "-metadata", "comment=", "-movflags", "-faststart"]
+        [
+            "-metadata",
+            "title=演奏 #1 & $test",
+            "-metadata",
+            r"comment=C:\BMS\a",
+            "-metadata",
+            "comment=",
+            "-movflags",
+            "-faststart"
+        ]
     );
 }
 
@@ -33,6 +42,8 @@ fn export_ffmpeg_args_reject_malformed_or_unmanaged_options() {
         ("--ffmpeg-mux-args", "-metadata title", "requires KEY=VALUE"),
         ("--ffmpeg-mux-args", "-metadata title='take", "unclosed quote"),
         ("--ffmpeg-mux-args", "-metadata title=take output.mp4", "unsupported option output.mp4"),
+        ("--ffmpeg-mux-args", "-metadata title=Take #2", "unsupported option #2"),
+        ("--ffmpeg-mux-args", r#"-metadata """#, "-metadata requires a value"),
         ("--ffmpeg-mux-args", "-metadata title=take -y", "unsupported option -y"),
     ] {
         let error =

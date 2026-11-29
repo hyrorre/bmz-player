@@ -248,7 +248,7 @@ fn discover_ffmpeg(
     Ok((version, encoders))
 }
 
-/// FFmpeg discovery and the readback encoder probe overlap GPU device setup.
+/// FFmpeg discovery and the output probes overlap GPU device setup.
 pub(super) struct EncoderProbe {
     cancelled: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<Result<ProbeResult>>>,
@@ -266,6 +266,9 @@ impl EncoderProbe {
         let probe_readback = !(cfg!(windows) && allow_direct);
         Self::spawn(move |cancelled| {
             let (version, encoders) = discover_ffmpeg(&options, &directory, cancelled)?;
+            if !options.ffmpeg_mux_args.is_empty() {
+                probe_mp4_muxer(&options, &directory, cancelled)?;
+            }
             let readback = probe_readback
                 .then(|| probe_readback_encoder(&options, &directory, &encoders, cancelled))
                 .transpose()?;
@@ -306,6 +309,37 @@ impl Drop for EncoderProbe {
 
 fn encoder_listed(encoders: &str, name: &str) -> bool {
     encoders.lines().any(|line| line.split_whitespace().nth(1) == Some(name))
+}
+
+fn mp4_mux_options(command: &mut Command, options: &VideoExportOptions) {
+    command.args(["-movflags", "+faststart"]).args(&options.ffmpeg_mux_args);
+}
+
+fn pcm_input(command: &mut Command, input: impl AsRef<std::ffi::OsStr>) {
+    command.args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"]).arg(input);
+}
+
+fn probe_mp4_muxer(
+    options: &VideoExportOptions,
+    directory: &Path,
+    cancelled: &AtomicBool,
+) -> Result<()> {
+    ensure!(!cancelled.load(Ordering::Acquire), "FFmpeg MP4 probe cancelled");
+    let work =
+        tempfile::tempdir_in(directory).context("could not create FFmpeg MP4 probe directory")?;
+    // The extra options apply to the container. AAC exercises the real muxer
+    // without requiring a video encoder or using an NVENC session.
+    let pcm = work.path().join("probe.f32");
+    fs::write(&pcm, [0; 2 * 4 * 2048]).context("could not write FFmpeg MP4 probe audio")?;
+    let mut probe = command(&options.ffmpeg);
+    pcm_input(&mut probe, &pcm);
+    probe.args(["-c:a", "aac"]);
+    mp4_mux_options(&mut probe, options);
+    let (status, error) =
+        ProbeProcess::spawn(probe.arg(work.path().join("probe.mp4")), directory, true)?
+            .output(cancelled)?;
+    ensure!(status.success(), "FFmpeg MP4 options probe failed: {}", error.trim());
+    Ok(())
 }
 
 fn probe_readback_encoder(
@@ -548,8 +582,9 @@ impl AudioEncoder {
 
     fn new(options: &VideoExportOptions, directory: &Path) -> Result<Self> {
         let log = directory.join("audio.log");
-        let mut child = command(&options.ffmpeg)
-            .args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"])
+        let mut command = command(&options.ffmpeg);
+        pcm_input(&mut command, "pipe:0");
+        let mut child = command
             .args(["-c:a", "aac", "-b:a", "320k"])
             .args(&options.ffmpeg_audio_args)
             .arg(directory.join("audio.m4a"))
@@ -740,18 +775,10 @@ impl Encoder {
                     .arg(self.directory.join("video.bitstream"));
             }
         }
-        muxer.arg("-i").arg(self.directory.join("audio.m4a")).args([
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a:0",
-            "-c:v",
-            "copy",
-            "-c:a",
-            "copy",
-            "-movflags",
-            "+faststart",
-        ]);
+        muxer
+            .arg("-i")
+            .arg(self.directory.join("audio.m4a"))
+            .args(["-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "copy"]);
         if options.codec == VideoCodec::Hevc {
             muxer.args(["-tag:v", "hvc1"]);
         }
@@ -768,7 +795,8 @@ impl Encoder {
             ]);
         }
         let video = self.directory.join("complete.mp4");
-        let muxed = muxer.args(&options.ffmpeg_mux_args).arg(&video).output()?;
+        mp4_mux_options(&mut muxer, options);
+        let muxed = muxer.arg(&video).output()?;
         if direct && !muxed.status.success() {
             return Err(DirectFailure(format!(
                 "FFmpeg could not mux NVENC packets: {}",
