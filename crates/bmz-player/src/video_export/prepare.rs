@@ -107,10 +107,20 @@ impl ExportInputs {
     }
 }
 
+#[cfg(test)]
 pub(super) fn load_inputs(
     options: &VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
+) -> Result<ExportInputs> {
+    load_inputs_with_profile(options, paths, profile_id, None)
+}
+
+pub(super) fn load_inputs_with_profile(
+    options: &VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+    profile: Option<ProfileConfig>,
 ) -> Result<ExportInputs> {
     let seed = match options.seed {
         Some(seed) => seed,
@@ -123,8 +133,11 @@ pub(super) fn load_inputs(
     };
     let profile_id = profile_id.unwrap_or(&app.active_profile);
     let profile_paths: ProfilePaths = crate::paths::resolve_profile_paths(paths, profile_id)?;
-    let mut profile = load_profile_config(&profile_paths.profile_toml)
-        .with_context(|| format!("cannot read profile {profile_id}"))?;
+    let mut profile = match profile {
+        Some(profile) => profile,
+        None => load_profile_config(&profile_paths.profile_toml)
+            .with_context(|| format!("cannot read profile {profile_id}"))?,
+    };
     // Parse/cache writes are isolated in an ephemeral library; the user's DBs never migrate.
     let mut library = export_library()?;
     let chart_path = crate::chart_asset::canonical_chart_path(&options.chart)?;

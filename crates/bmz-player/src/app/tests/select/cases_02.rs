@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn video_export_snapshot_copies_select_options_without_changing_the_active_profile() {
+    let mut profile = crate::config::profile_config::ProfileConfig::new_default("test", "Test", 0);
+    profile.activate_play_mode(KeyMode::K14);
+    profile.lane.hispeed = 3.5;
+    let mut options = select_play_options_from_profile(&profile.play);
+    options.arrange = ArrangeOption::Mirror;
+    options.arrange_2p = ArrangeOption::Random;
+    options.gauge = GaugeTypeConfig::Hard;
+    options.double_option = DoubleOption::Battle;
+    options.hs_fix = HsFixOption::MainBpm;
+    let snapshot =
+        select_video_export_profile(&profile, Some(KeyMode::K7), Some(KeyMode::K14), options);
+    let snapshot: crate::config::profile_config::ProfileConfig =
+        toml::from_str(&toml::to_string(&snapshot).unwrap()).unwrap();
+    assert_eq!(select_play_options_from_profile(&snapshot.play), options);
+    assert_eq!(snapshot.play_mode_config(KeyMode::K14).hispeed, 3.5);
+    assert_eq!(snapshot.play_mode_config(KeyMode::K14).hs_fix, snapshot.play.hs_fix);
+    assert_ne!(select_play_options_from_profile(&profile.play), options);
+}
+
+#[test]
 fn video_export_shortcut_is_opt_in_and_ignores_repeat() {
     let mut input = crate::config::play_input::default_profile_input();
     let key = PhysicalKey::Code(KeyCode::F7);

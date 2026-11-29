@@ -20,6 +20,7 @@ unsafe extern "C" {
         fps_num: u32,
         fps_den: u32,
         bitrate: u32,
+        quality: u8,
         error: *mut c_char,
         capacity: usize,
     ) -> *mut c_void;
@@ -66,6 +67,7 @@ impl Dx12Nvenc {
                 options.fps.numerator,
                 options.fps.denominator,
                 options.bitrate_kbps.unwrap_or(0) * 1000,
+                super::NVENC_DEFAULT_CQ,
                 error.as_mut_ptr(),
                 error.len(),
             )

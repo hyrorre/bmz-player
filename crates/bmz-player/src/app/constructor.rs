@@ -288,12 +288,12 @@ impl WinitApp {
             && boot.app_config.updates.enabled
             && boot.app_config.updates.check_on_startup)
             .then_some(("startup update check", false));
-        let video_export = crate::ui::chart_tools::VideoExportPanel::new({
+        let video_export = Box::new(crate::ui::chart_tools::VideoExportPanel::new({
             let proxy = event_proxy.clone();
             move || {
                 let _ = proxy.send_event(AppUserEvent::VideoExportFinished);
             }
-        });
+        }));
 
         // Return the heap-owned app directly. Returning `Self` first also reserves
         // full-size temporaries in the async startup frame in debug builds, leaving

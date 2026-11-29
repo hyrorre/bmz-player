@@ -1,6 +1,7 @@
 //! Deterministic, device-independent Play scene video generation.
 #[cfg(windows)]
 use crate::cli::{VideoCodec, VideoEncoder};
+use crate::config::profile_config::ProfileConfig;
 use crate::{cli::VideoExportOptions, paths::AppPaths};
 use anyhow::{Context, Result, ensure};
 use bmz_core::time::TimeUs;
@@ -18,16 +19,29 @@ use std::{
 };
 
 mod encoder;
+pub(crate) use encoder::publish;
+#[cfg(windows)]
+pub(crate) mod job;
 mod media;
 mod prepare;
+pub(crate) mod queued;
 mod simulation;
 #[cfg(windows)]
 mod worker;
+#[doc(hidden)]
+pub use queued::queued_worker_entry;
 #[cfg(windows)]
 #[doc(hidden)]
 pub use worker::direct_worker_entry;
 #[cfg(test)]
 mod tests;
+
+fn initialize_worker_logging(paths: &AppPaths) -> Result<crate::logging::LoggingRuntime> {
+    let logging =
+        crate::logging::load_startup_logging_config(&paths.config_toml).unwrap_or_default();
+    let rust_log = std::env::var("RUST_LOG").ok();
+    crate::logging::initialize_logging(paths, logging, rust_log.as_deref())
+}
 
 fn random_id() -> Result<uuid::Uuid> {
     let mut bytes = [0; 16];
@@ -36,12 +50,17 @@ fn random_id() -> Result<uuid::Uuid> {
     Ok(uuid::Uuid::from_bytes(bytes))
 }
 
-pub fn run(
+pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&str>) -> Result<()> {
+    run_with_snapshot(options, paths, profile_id, None)
+}
+
+fn run_with_snapshot(
     mut options: VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
+    profile: Option<ProfileConfig>,
 ) -> Result<()> {
-    let inputs = prepare_export(&mut options, paths, profile_id)?;
+    let inputs = prepare_export(&mut options, paths, profile_id, profile)?;
     #[cfg(windows)]
     if options.codec != VideoCodec::Av1
         && matches!(options.encoder, VideoEncoder::Auto | VideoEncoder::Nvenc)
@@ -71,9 +90,10 @@ fn prepare_export(
     options: &mut VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
+    profile: Option<ProfileConfig>,
 ) -> Result<prepare::ExportInputs> {
     crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
-    let inputs = prepare::load_inputs(options, paths, profile_id)?;
+    let inputs = prepare::load_inputs_with_profile(options, paths, profile_id, profile)?;
     let chart = &inputs.prepared_chart.chart.metadata;
     options.output = crate::cli::resolve_video_output(
         &options.output,
@@ -91,7 +111,7 @@ fn run_in_process_for_test(
     profile_id: Option<&str>,
     direct: bool,
 ) -> Result<()> {
-    let inputs = prepare_export(&mut options, paths, profile_id)?;
+    let inputs = prepare_export(&mut options, paths, profile_id, None)?;
     run_attempt(&options, paths, inputs, direct)
 }
 
@@ -102,18 +122,23 @@ fn report_direct_fallback(error: &anyhow::Error) {
     ));
 }
 
-fn run_attempt(
-    options: &VideoExportOptions,
-    paths: &AppPaths,
-    inputs: prepare::ExportInputs,
-    allow_direct: bool,
-) -> Result<()> {
+pub(crate) fn ensure_output_available(options: &VideoExportOptions) -> Result<()> {
     ensure!(
         options.overwrite
             || (!options.output.exists()
                 && (!options.metadata || !options.output.with_extension("export.json").exists())),
         "output already exists; use --overwrite"
     );
+    Ok(())
+}
+
+fn run_attempt(
+    options: &VideoExportOptions,
+    paths: &AppPaths,
+    inputs: prepare::ExportInputs,
+    allow_direct: bool,
+) -> Result<()> {
+    ensure_output_available(options)?;
     let renderer_error = |error: anyhow::Error| {
         if allow_direct { encoder::DirectFailure(format!("{error:#}")).into() } else { error }
     };

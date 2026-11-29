@@ -1,18 +1,23 @@
 use crate::{
     cli::{self, Command},
+    config::profile_config::ProfileConfig,
     i18n::Localizer,
     paths::AppPaths,
     screens::select_model::SelectChartRow,
     storage::library_db::LibraryDatabase,
+    video_export::{
+        ensure_output_available, publish,
+        queued::{QueuedExport, STAGED_OUTPUT, WORKER_ARG},
+    },
 };
 use anyhow::{Context, Result, ensure};
 use bmz_render::scene::SelectRowTaskProgress;
 use fluent_bundle::FluentArgs;
 use std::{
     collections::{HashMap, VecDeque},
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command as Process, ExitStatus, Stdio},
+    process::{ChildStdin, Command as Process, ExitStatus, Stdio},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -83,7 +88,9 @@ pub(crate) struct VideoExportPanel {
     metadata: bool,
     battle: bool,
     output: String,
+    submission_error: Option<String>,
     active: Option<ActiveExport>,
+    owner: Option<ExportOwner>,
     pending: VecDeque<ExportRequest>,
     status: Arc<Mutex<ExportStatus>>,
     on_finished: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -91,6 +98,7 @@ pub(crate) struct VideoExportPanel {
     test_worker: Option<Arc<dyn Fn() -> Process + Send + Sync>>,
 }
 
+#[derive(Clone)]
 struct ActiveExport {
     sha256: [u8; 32],
     title: String,
@@ -104,6 +112,38 @@ struct ExportRequest {
     output: PathBuf,
     use_default_directory: bool,
     args: Vec<String>,
+    profile_toml: String,
+}
+
+#[derive(Default)]
+struct ExportControl {
+    cancelled: bool,
+    publishing: bool,
+    process: Option<ExportProcess>,
+}
+
+struct ExportProcess {
+    #[cfg(windows)]
+    _job: crate::video_export::job::ExportJob,
+    _input: ChildStdin,
+}
+
+struct ExportOwner(Arc<Mutex<ExportControl>>);
+
+impl ExportOwner {
+    fn cancel(&self) {
+        let mut control = self.0.lock().unwrap();
+        if !control.publishing {
+            control.cancelled = true;
+            control.process = None;
+        }
+    }
+}
+
+impl Drop for ExportOwner {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 
 #[derive(Default)]
@@ -117,6 +157,7 @@ enum ExportStatus {
     Exported(String),
     Inspected(String),
     Error(String),
+    Cancelled,
 }
 
 impl VideoExportPanel {
@@ -126,6 +167,11 @@ impl VideoExportPanel {
 
     pub(crate) fn is_running(&self) -> bool {
         self.active.is_some()
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        self.pending.clear();
+        self.owner = None;
     }
 
     pub(crate) fn chart_progress(&self) -> Option<([u8; 32], SelectRowTaskProgress)> {
@@ -163,9 +209,11 @@ impl VideoExportPanel {
                 tracing::warn!(%error, chart = %chart.title, "video export failed");
                 Some(format!("{} · {}\n{error}", tr!(text, "chart-tools-export"), chart.title))
             }
+            ExportStatus::Cancelled if !chart.inspect => Some(tr!(text, "chart-tools-cancelled")),
             _ => None,
         };
         self.active = None;
+        self.owner = None;
         if let Some(request) = self.pending.pop_front() {
             self.launch(request);
         }
@@ -184,7 +232,12 @@ impl VideoExportPanel {
             .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -24.0))
             .interactable(false)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| self.show_status(ui, text));
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    self.show_status(ui, text);
+                    if !self.pending.is_empty() {
+                        ui.small(self.pending_text(text));
+                    }
+                });
             });
     }
 
@@ -193,7 +246,8 @@ impl VideoExportPanel {
         ui: &mut egui::Ui,
         chart: Option<&SelectChartRow>,
         paths: &AppPaths,
-        profile_id: &str,
+        profile: &ProfileConfig,
+        snapshot: &dyn Fn(&ProfileConfig) -> ProfileConfig,
         text: Localizer,
     ) {
         if let Some(row) = chart {
@@ -202,7 +256,7 @@ impl VideoExportPanel {
             ui.label(tr!(text, "chart-tools-select-chart"));
         }
         ui.label(tr!(text, "chart-tools-export-help"));
-        self.show_fields(ui, paths, chart, profile_id, text);
+        self.show_fields(ui, paths, chart, &profile.id, text);
         ui.separator();
         ui.add_enabled_ui(chart.is_some(), |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -216,12 +270,48 @@ impl VideoExportPanel {
                 if (run || inspect)
                     && let Some(row) = chart
                 {
-                    self.start(row, paths, profile_id, inspect);
+                    self.submission_error = self
+                        .start(row, paths, &snapshot(profile), inspect)
+                        .err()
+                        .map(|error| format!("{error:#}"));
                 }
             });
             ui.small(tr!(text, "chart-tools-inspect-help"));
         });
+        if let Some(error) = &self.submission_error {
+            ui.colored_label(egui::Color32::LIGHT_RED, error);
+        }
         self.show_status(ui, text);
+        if let Some(owner) = &self.owner {
+            let (stopping, publishing) = {
+                let control = owner.0.lock().unwrap();
+                (control.cancelled, control.publishing)
+            };
+            let label =
+                if stopping { "chart-tools-cancelling" } else { "chart-tools-cancel-export" };
+            if ui
+                .add_enabled(!stopping && !publishing, egui::Button::new(text.text(label)))
+                .clicked()
+            {
+                owner.cancel();
+            }
+        }
+        if !self.pending.is_empty() {
+            ui.collapsing(self.pending_text(text), |ui| {
+                let mut remove = None;
+                for (index, request) in self.pending.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(&request.chart.title);
+                        if ui.button(text.text("chart-tools-cancel-pending")).clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                }
+                if let Some(index) = remove {
+                    self.pending.remove(index);
+                }
+            });
+        }
     }
 
     fn show_status(&self, ui: &mut egui::Ui, text: Localizer) {
@@ -241,9 +331,6 @@ impl VideoExportPanel {
                 } else {
                     ui.small(detail);
                 }
-                if !self.pending.is_empty() {
-                    ui.small(self.pending_text(text));
-                }
                 ui.ctx().request_repaint_after(Duration::from_millis(250));
             }
             ExportStatus::Exported(path) => {
@@ -256,6 +343,9 @@ impl VideoExportPanel {
             }
             ExportStatus::Error(error) => {
                 ui.colored_label(egui::Color32::LIGHT_RED, error);
+            }
+            ExportStatus::Cancelled => {
+                ui.label(tr!(text, "chart-tools-cancelled"));
             }
         }
     }
@@ -405,12 +495,13 @@ impl VideoExportPanel {
         &mut self,
         row: &SelectChartRow,
         paths: &AppPaths,
-        profile_id: &str,
+        profile: &ProfileConfig,
         inspect: bool,
-    ) {
-        let Some(chart) = &row.chart else { return };
+    ) -> Result<()> {
+        let chart = row.chart.as_ref().context("select a chart to export")?;
         let output = output_path(paths, &self.output);
-        let args = self.args(profile_id, &output, inspect);
+        let args = self.args(&profile.id, &output, inspect);
+        let profile_toml = self.profile_toml(paths, profile)?;
         let request = ExportRequest {
             chart: ActiveExport { sha256: chart.sha256, title: chart.title.clone(), inspect },
             paths: paths.clone(),
@@ -418,8 +509,24 @@ impl VideoExportPanel {
             output,
             use_default_directory: !Path::new(self.output.trim()).is_absolute(),
             args,
+            profile_toml,
         };
         self.enqueue(request);
+        Ok(())
+    }
+
+    fn profile_toml(&self, paths: &AppPaths, current: &ProfileConfig) -> Result<String> {
+        let mut profile = if let Some(id) = self.profile.as_deref().filter(|id| *id != current.id) {
+            let root = crate::paths::resolve_profile_paths(paths, id)?;
+            crate::config::load::load_profile_config(&root.profile_toml)
+                .with_context(|| format!("cannot read profile {id}"))?
+        } else {
+            current.clone()
+        };
+        // The editable mirror is deserialized as K7. Keep the mode map and mirror in sync.
+        profile.activate_play_mode(bmz_core::lane::KeyMode::K7);
+        profile.ir = Default::default();
+        Ok(toml::to_string(&profile)?)
     }
 
     fn enqueue(&mut self, request: ExportRequest) {
@@ -430,10 +537,11 @@ impl VideoExportPanel {
         }
     }
 
-    fn launch(&mut self, request: ExportRequest) {
-        let ExportRequest { chart, paths, table, output, use_default_directory, args } = request;
-        let ActiveExport { sha256, inspect, .. } = chart;
-        self.active = Some(chart);
+    fn launch(&mut self, mut request: ExportRequest) {
+        let ActiveExport { sha256, .. } = request.chart;
+        self.active = Some(request.chart.clone());
+        let control = Arc::new(Mutex::new(ExportControl::default()));
+        self.owner = Some(ExportOwner(control.clone()));
         let status = Arc::clone(&self.status);
         let on_finished = self.on_finished.clone();
         #[cfg(all(test, windows))]
@@ -441,19 +549,19 @@ impl VideoExportPanel {
         *status.lock().unwrap() = ExportStatus::Running { percent: 0, detail: String::new() };
         let result = std::thread::Builder::new().name("video-export".into()).spawn(move || {
             let result = (|| {
-                let db = LibraryDatabase::open_read_only(&paths.library_db)?;
+                let db = LibraryDatabase::open_read_only(&request.paths.library_db)?;
                 let chart_id =
                     db.chart_id_by_sha256(sha256)?.context("chart is no longer in the library")?;
                 let source = db.verified_chart_source(chart_id)?;
                 ensure!(source.chart.sha256 == sha256, "chart changed in the library");
                 let path = crate::chart_asset::canonical_chart_path(&source.path)?;
                 let output = cli::resolve_video_output(
-                    &output,
-                    &table,
+                    &request.output,
+                    &request.table,
                     &source.chart.title,
                     &source.chart.subtitle,
                 )?;
-                let mut args = args;
+                let args = &mut request.args;
                 // Validate the literal destination and the same option combinations as the CLI.
                 let output_arg = args
                     .iter_mut()
@@ -464,18 +572,23 @@ impl VideoExportPanel {
                     output.to_str().context("output path is not valid Unicode")?
                 );
                 args.push(path.to_str().context("chart path is not valid Unicode")?.to_owned());
-                let command = cli::parse_command(&args)?;
+                let command = cli::parse_command(args.iter())?;
                 let Command::Export(options) = command else { unreachable!("export args") };
-                if use_default_directory && !inspect {
-                    std::fs::create_dir_all(paths.data_dir.join("videos"))?;
-                }
                 let worker = Process::new(std::env::current_exe()?);
                 #[cfg(all(test, windows))]
                 let worker = test_worker.as_ref().map(|command| command()).unwrap_or(worker);
-                run_export(worker, args, &paths, inspect, &options.output, &status)
+                run_export(worker, request, &options, &status, &control)
             })();
-            *status.lock().unwrap() =
-                result.unwrap_or_else(|error| ExportStatus::Error(format!("{error:#}")));
+            let cancelled = {
+                let mut control = control.lock().unwrap();
+                control.process = None;
+                control.cancelled
+            };
+            *status.lock().unwrap() = match result {
+                Ok(status) => status,
+                Err(_) if cancelled => ExportStatus::Cancelled,
+                Err(error) => ExportStatus::Error(format!("{error:#}")),
+            };
             if let Some(on_finished) = on_finished {
                 on_finished();
             }
@@ -497,13 +610,39 @@ fn output_path(paths: &AppPaths, output: &str) -> PathBuf {
 
 fn run_export(
     mut child: Process,
-    args: Vec<String>,
-    paths: &AppPaths,
-    inspect: bool,
-    output_path: &Path,
+    request: ExportRequest,
+    options: &cli::VideoExportOptions,
     status: &Mutex<ExportStatus>,
+    control: &Mutex<ExportControl>,
 ) -> Result<ExportStatus> {
-    child.args(args).stdin(Stdio::null());
+    let ExportRequest { chart, paths, args, profile_toml, use_default_directory, .. } = request;
+    let inspect = chart.inspect;
+    let output_path = &options.output;
+    ensure!(!control.lock().unwrap().cancelled, "video export cancelled");
+    let workspace = if inspect {
+        None
+    } else {
+        ensure_output_available(options)?;
+        let parent = output_path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if use_default_directory {
+            std::fs::create_dir_all(parent).context("could not create video output folder")?;
+        }
+        Some(tempfile::Builder::new().prefix(".bmz-export-").tempdir_in(parent)?)
+    };
+    let mut payload = serde_json::to_vec(&QueuedExport {
+        profile_toml,
+        workspace: workspace.as_ref().map(|dir| dir.path().to_owned()),
+    })?;
+    payload.push(b'\n');
+    child
+        .arg(WORKER_ARG)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(if inspect { Stdio::piped() } else { Stdio::null() })
+        .stderr(Stdio::piped());
     child
         .env("BMZ_RESOURCE_DIR", &paths.resource_dir)
         .env("BMZ_DATA_DIR", &paths.data_dir)
@@ -514,18 +653,40 @@ fn run_export(
         use std::os::windows::process::CommandExt;
         child.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     }
-
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        child.process_group(0);
+    }
+    #[cfg(windows)]
+    let job = crate::video_export::job::ExportJob::new()?;
+    let mut child = child.spawn().context("could not launch BMZ Player")?;
+    #[cfg(windows)]
+    if let Err(error) = job.assign(&child) {
+        drop(child.stdin.take());
+        child.wait()?;
+        return Err(error).context("could not attach video export to its job");
+    }
+    let mut input = child.stdin.take().expect("stdin is piped");
+    let sent = input.write_all(&payload);
+    let process = ExportProcess {
+        #[cfg(windows)]
+        _job: job,
+        _input: input,
+    };
+    {
+        let mut control = control.lock().unwrap();
+        if !control.cancelled && sent.is_ok() {
+            control.process = Some(process);
+        }
+    }
     if inspect {
-        let output = child.output().context("could not launch BMZ Player")?;
+        let output = child.wait_with_output().context("could not wait for BMZ Player")?;
         check_exit(output.status, &String::from_utf8_lossy(&output.stderr))?;
+        sent.context("could not send video export request")?;
         return Ok(ExportStatus::Inspected(String::from_utf8_lossy(&output.stdout).into_owned()));
     }
 
-    let mut child = child
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("could not launch BMZ Player")?;
     let mut diagnostic = String::new();
     let mut encoder_name = None;
     let mut stderr = BufReader::new(child.stderr.take().expect("stderr is piped"));
@@ -564,8 +725,29 @@ fn run_export(
         }
     };
     drop(stderr);
-    check_exit(child.wait()?, &diagnostic)?;
+    if read_result.is_err() {
+        control.lock().unwrap().process = None;
+    }
+    let exit_status = child.wait();
+    control.lock().unwrap().process = None;
+    check_exit(exit_status?, &diagnostic)?;
+    sent.context("could not send video export request")?;
     read_result.context("could not read BMZ Player output")?;
+    {
+        let mut control = control.lock().unwrap();
+        ensure!(!control.cancelled, "video export cancelled");
+        control.publishing = true;
+    }
+    let staged = workspace.as_ref().expect("export staging folder").path().join(STAGED_OUTPUT);
+    ensure_output_available(options)?;
+    if options.metadata {
+        publish(
+            &staged.with_extension("export.json"),
+            &output_path.with_extension("export.json"),
+            options.overwrite,
+        )?;
+    }
+    publish(&staged, output_path, options.overwrite)?;
     Ok(ExportStatus::Exported(output_path.display().to_string()))
 }
 
@@ -631,6 +813,7 @@ mod tests {
                 args: form.args(profile, &output, false),
                 output,
                 use_default_directory: true,
+                profile_toml: String::new(),
             });
         }
         assert_eq!(
@@ -667,6 +850,7 @@ mod tests {
                 ("device", "D3D12 device removed"),
             ],
             false,
+            None,
         );
     }
 
@@ -689,12 +873,45 @@ mod tests {
         };
         assert!(occupied > 0);
         assert_occupied();
-        run_nvenc_queue_faults(&[("eos", "EOS rejected")], true);
+        run_nvenc_queue_faults(&[("eos", "EOS rejected")], true, None);
         assert_occupied();
     }
 
     #[cfg(windows)]
-    fn run_nvenc_queue_faults(cases: &[(&'static str, &str)], require_nvenc: bool) {
+    #[test]
+    #[ignore = "requires NVIDIA DX12, FFmpeg and BMZ_TEST_NVENC_WORKER built with BMZ_NVENC_FAULT_TEST"]
+    fn cancelling_video_export_stops_its_processes_and_runs_the_next_job() {
+        run_nvenc_queue_faults(
+            &[("eos", "awaiting input replacement")],
+            false,
+            Some(QueueStop::CancelActive),
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires NVIDIA DX12, FFmpeg and BMZ_TEST_NVENC_WORKER built with BMZ_NVENC_FAULT_TEST"]
+    fn stopping_the_game_cancels_the_active_and_waiting_export_jobs() {
+        run_nvenc_queue_faults(
+            &[("eos", "awaiting input replacement")],
+            false,
+            Some(QueueStop::Shutdown),
+        );
+    }
+
+    #[cfg(windows)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum QueueStop {
+        CancelActive,
+        Shutdown,
+    }
+
+    #[cfg(windows)]
+    fn run_nvenc_queue_faults(
+        cases: &[(&'static str, &str)],
+        require_nvenc: bool,
+        stop: Option<QueueStop>,
+    ) {
         use crate::{
             config::{profile_config::ProfileConfig, save::save_profile_config},
             storage::{
@@ -737,12 +954,16 @@ mod tests {
             });
             let executable = executable.clone();
             let trace_path = trace.clone();
+            let resume = root.join("never-resume");
             panel.test_worker = Some(Arc::new(move || {
                 let mut worker = Process::new(&executable);
                 worker
                     .env_remove("BMZ_VIDEO_EXPORT_DISABLE_DX12_NVENC")
                     .env("BMZ_TEST_NVENC_FAULT", fault)
                     .env("BMZ_TEST_NVENC_TRACE", &trace_path);
+                if stop.is_some() {
+                    worker.env("BMZ_TEST_NVENC_RESUME", &resume);
+                }
                 worker
             }));
             panel.metadata = true;
@@ -750,26 +971,81 @@ mod tests {
             panel.values.insert("--fps", "12".into());
             panel.values.insert("--seed", "42".into());
             panel.values.insert("--ffmpeg", ffmpeg.clone());
-            let first = root.join(format!("{fault}-first.mp4"));
+            let first = paths.data_dir.join("videos/nested").join(format!("{fault}-first.mp4"));
             let second = root.join(format!("{fault}-second.mp4"));
+            let old_video = b"previous video";
+            let old_metadata = b"previous metadata";
+            if stop == Some(QueueStop::CancelActive) {
+                panel.overwrite = true;
+                fs::create_dir_all(first.parent().unwrap()).unwrap();
+                fs::write(&first, old_video).unwrap();
+                fs::write(first.with_extension("export.json"), old_metadata).unwrap();
+            }
             let (first_encoder, second_encoder) =
                 if require_nvenc { ("nvenc", "nvenc") } else { ("auto", "software") };
-            for (title, output, encoder) in
-                [("first", &first, first_encoder), ("second", &second, second_encoder)]
+            for (title, output, encoder, use_default_directory) in
+                [("first", &first, first_encoder, true), ("second", &second, second_encoder, false)]
             {
                 panel.values.insert("--encoder", encoder.into());
+                let mut snapshot = profile.clone();
+                snapshot.play.random = crate::config::profile_config::RandomOptionConfig::Mirror;
+                snapshot.play.gauge = crate::config::profile_config::GaugeTypeConfig::Hard;
+                snapshot.lane.hispeed = 2.5;
                 panel.enqueue(ExportRequest {
                     chart: ActiveExport { sha256, title: title.into(), inspect: false },
                     paths: paths.clone(),
                     table: String::new(),
                     output: output.clone(),
-                    use_default_directory: false,
+                    use_default_directory,
                     args: panel.args("default", output, false),
+                    profile_toml: panel.profile_toml(&paths, &snapshot).unwrap(),
                 });
             }
             assert_eq!(panel.pending.len(), 1);
+            let mut changed = profile.clone();
+            changed.play.random = crate::config::profile_config::RandomOptionConfig::Random;
+            save_profile_config(&profile_path, &changed).unwrap();
             let text = Localizer::new(crate::i18n::AppLocale::En);
+            if let Some(stop) = stop {
+                let shutdown = stop == QueueStop::Shutdown;
+                let deadline = std::time::Instant::now() + Duration::from_secs(15);
+                while !fs::read_to_string(&trace).is_ok_and(|trace| trace.contains(expected_trace))
+                {
+                    assert!(std::time::Instant::now() < deadline, "export did not reach the pause");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                if shutdown {
+                    panel.shutdown();
+                } else {
+                    panel.owner.as_ref().unwrap().cancel();
+                }
+                rx.recv_timeout(Duration::from_secs(5)).expect("cancelled export did not exit");
+                assert!(matches!(*panel.status.lock().unwrap(), ExportStatus::Cancelled));
+                panel.poll(text);
+                if shutdown {
+                    assert!(!first.exists());
+                    assert!(!first.with_extension("export.json").exists());
+                } else {
+                    assert_eq!(fs::read(&first).unwrap(), old_video);
+                    assert_eq!(
+                        fs::read(first.with_extension("export.json")).unwrap(),
+                        old_metadata
+                    );
+                }
+                assert!(fs::read_dir(first.parent().unwrap()).unwrap().all(|entry| {
+                    !entry.unwrap().file_name().to_string_lossy().starts_with(".bmz-export-")
+                }));
+                if shutdown {
+                    assert!(!panel.is_running());
+                    assert!(panel.pending.is_empty());
+                    assert!(!second.exists());
+                    continue;
+                }
+            }
             for output in [&first, &second] {
+                if stop.is_some() && output == &first {
+                    continue;
+                }
                 rx.recv_timeout(Duration::from_secs(35))
                     .unwrap_or_else(|_| panic!("{fault} queue timed out"));
                 let message = panel.poll(text).unwrap();
@@ -779,6 +1055,12 @@ mod tests {
                 )
                 .unwrap();
                 assert_eq!(metadata["video_transport"], "readback", "{fault}");
+                assert_eq!(
+                    metadata["applied_arrange"]["p1"],
+                    crate::select_options::ArrangeOption::Mirror.as_str()
+                );
+                assert_eq!(metadata["play_settings"]["gauge"], "Hard");
+                assert_eq!(metadata["lane_settings"]["classic_hispeed"], 2.5);
                 if require_nvenc {
                     assert_eq!(metadata["video_encoder"], "h264_nvenc", "{fault}");
                 }
@@ -791,7 +1073,7 @@ mod tests {
 
             let trace = fs::read_to_string(trace).unwrap();
             assert!(trace.contains(expected_trace), "{fault}: {trace}");
-            if fault != "device" {
+            if fault != "device" && stop.is_none() {
                 let expected_locks = if fault == "lock" || require_nvenc { 2 } else { 1 };
                 assert_eq!(trace.matches("lock rejected").count(), expected_locks);
             }

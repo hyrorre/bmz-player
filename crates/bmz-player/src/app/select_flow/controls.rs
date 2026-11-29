@@ -949,10 +949,19 @@ impl WinitApp {
             SelectAction::AutoplayFolder => self.start_autoplay_folder_selected(),
             SelectAction::ExportVideo => {
                 match self.select.select_items.get(self.select.selected_index) {
-                    Some(SelectItem::Chart(row)) if row.chart.is_some() => self
-                        .ui
-                        .video_export
-                        .start(row, &self.boot.app_paths, &self.boot.profile_config.id, false),
+                    Some(SelectItem::Chart(row)) if row.chart.is_some() => {
+                        let profile = select_video_export_profile(
+                            &self.boot.profile_config,
+                            self.selected_source_key_mode(),
+                            self.selected_play_config_key_mode(),
+                            self.current_select_play_options(),
+                        );
+                        if let Err(error) =
+                            self.ui.video_export.start(row, &self.boot.app_paths, &profile, false)
+                        {
+                            self.show_left_overlay_toast(format!("{error:#}"));
+                        }
+                    }
                     _ => self.show_left_overlay_toast(
                         Localizer::new(self.boot.profile_config.ui.locale())
                             .text("chart-tools-select-chart"),

@@ -801,6 +801,7 @@ impl WinitApp {
             return;
         }
         self.integrations.exit_prepared = true;
+        self.ui.video_export.shutdown();
         #[cfg(target_os = "linux")]
         {
             self.ui.idle_inhibitor = None;

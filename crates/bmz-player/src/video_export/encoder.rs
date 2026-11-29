@@ -23,6 +23,9 @@ impl fmt::Display for DirectFailure {
 
 impl std::error::Error for DirectFailure {}
 
+#[cfg(windows)]
+const NVENC_DEFAULT_CQ: u8 = 20;
+
 pub fn command(executable: &Path) -> Command {
     let mut cmd = Command::new(executable);
     #[cfg(windows)]
@@ -120,6 +123,40 @@ impl VideoEncoding {
                 command.args(["-cpu-used", "6"]);
             }
             _ => {}
+        }
+        #[cfg(windows)]
+        if matches!(self.name, "h264_nvenc" | "hevc_nvenc") {
+            command.args([
+                "-preset",
+                "p4",
+                "-tune",
+                "hq",
+                "-rc",
+                "vbr",
+                "-g",
+                "250",
+                "-bf",
+                "0",
+                "-rc-lookahead",
+                "0",
+                "-multipass",
+                "disabled",
+                "-profile:v",
+                if options.codec == VideoCodec::H264 { "high" } else { "main" },
+            ]);
+            if let Some(bitrate) = options.bitrate_kbps {
+                command.args([
+                    "-b:v",
+                    &format!("{bitrate}k"),
+                    "-maxrate",
+                    &format!("{bitrate}k"),
+                    "-bufsize",
+                    &format!("{}k", u64::from(bitrate) * 2),
+                ]);
+            } else {
+                command.args(["-b:v", "0", "-cq", &NVENC_DEFAULT_CQ.to_string()]);
+            }
+            return;
         }
         if let Some(bitrate) = options.bitrate_kbps {
             command.arg("-b:v").arg(format!("{bitrate}k"));
@@ -424,7 +461,7 @@ impl Encoder {
     }
 }
 
-fn publish(source: &Path, destination: &Path, overwrite: bool) -> Result<()> {
+pub(crate) fn publish(source: &Path, destination: &Path, overwrite: bool) -> Result<()> {
     if overwrite {
         fs::rename(source, destination)?;
     } else {
@@ -446,6 +483,49 @@ impl Drop for Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn nvenc_readback_uses_the_direct_encoder_rate_control() {
+        for (codec, profile) in [("h264", "high"), ("h265", "main")] {
+            for bitrate in [None, Some(8000)] {
+                let mut options = vec!["export", "video", "chart.bms", "--codec", codec];
+                if bitrate.is_some() {
+                    options.extend(["--bitrate", "8000"]);
+                }
+                let crate::cli::Command::Export(options) =
+                    crate::cli::parse_command(options).unwrap()
+                else {
+                    panic!("expected export");
+                };
+                let encoding = candidates(options.codec, VideoEncoder::Nvenc)[0];
+                let mut command = encoding.command(&options);
+                encoding.output_args(&mut command, &options);
+                let args = command.get_args().map(|arg| arg.to_str().unwrap()).collect::<Vec<_>>();
+                let has = |key, value| args.windows(2).any(|pair| pair == [key, value]);
+                for (flag, value) in [
+                    ("-preset", "p4"),
+                    ("-tune", "hq"),
+                    ("-rc", "vbr"),
+                    ("-g", "250"),
+                    ("-bf", "0"),
+                    ("-profile:v", profile),
+                    ("-multipass", "disabled"),
+                ] {
+                    assert!(has(flag, value), "{flag}");
+                }
+                if bitrate.is_some() {
+                    assert!(has("-b:v", "8000k"));
+                    assert!(has("-maxrate", "8000k"));
+                    assert!(has("-bufsize", "16000k"));
+                    assert!(!args.contains(&"-cq"));
+                } else {
+                    assert!(has("-b:v", "0"));
+                    assert!(has("-cq", "20"));
+                }
+            }
+        }
+    }
 
     #[test]
     #[ignore = "requires an offscreen GPU and BMZ_TEST_FFMPEG with libx264"]

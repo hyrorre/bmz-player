@@ -395,7 +395,7 @@ pub(super) struct UiRuntimeState {
     /// 本体設定 / スキン設定 / デバッグ表示用の egui レイヤ。
     /// ウィンドウ生成時に初期化される。
     pub(super) egui: Option<EguiLayer>,
-    pub(super) video_export: crate::ui::chart_tools::VideoExportPanel,
+    pub(super) video_export: Box<crate::ui::chart_tools::VideoExportPanel>,
     #[cfg(target_os = "linux")]
     pub(super) wayland_clipboard: Option<Arc<crate::wayland_clipboard::WaylandClipboard>>,
     #[cfg(target_os = "linux")]

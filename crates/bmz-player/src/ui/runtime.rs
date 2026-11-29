@@ -310,6 +310,7 @@ impl EguiLayer {
             course_stage_result,
             course_preview,
             chart_tool_target,
+            chart_tool_profile,
             video_export,
             course_editor,
             mut select_course_builder,
@@ -405,7 +406,7 @@ impl EguiLayer {
                 select_course_builder_action =
                     build_select_course_builder_panel(ui.ctx(), builder, text);
             }
-            if !*visible_flag {
+            if !*visible_flag && info.scene != "Play" {
                 video_export.progress_overlay(ui.ctx(), text);
             }
             if *visible_flag {
@@ -420,7 +421,8 @@ impl EguiLayer {
                             ui,
                             chart_tool_target,
                             app_paths,
-                            &profile_config.id,
+                            profile_config,
+                            chart_tool_profile,
                             text,
                         );
                     }

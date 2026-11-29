@@ -42,7 +42,7 @@ struct Session {
 
     bool start(ID3D12Device *device, ID3D12CommandQueue *render_queue,
                ID3D12Resource *source, unsigned codec, uint32_t fps_num, uint32_t fps_den,
-               uint32_t bitrate, char *error, size_t capacity);
+               uint32_t bitrate, uint8_t quality, char *error, size_t capacity);
     bool submit(ID3D12Resource *source, char *error, size_t capacity);
     bool read(PacketWriter write, void *context, char *error, size_t capacity);
     bool release_picture(char *error, size_t capacity);
@@ -83,7 +83,7 @@ NV_ENC_FENCE_POINT_D3D12 fence_point(ID3D12Fence *fence, uint64_t value, bool si
 
 bool Session::start(ID3D12Device *device, ID3D12CommandQueue *render_queue,
                     ID3D12Resource *source, unsigned codec, uint32_t fps_num, uint32_t fps_den,
-                    uint32_t bitrate, char *error, size_t capacity) {
+                    uint32_t bitrate, uint8_t quality, char *error, size_t capacity) {
     const auto source_desc = source->GetDesc();
     if (source_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM || codec > 1) {
         std::snprintf(error, capacity, "unsupported DX12 export texture or codec");
@@ -143,11 +143,11 @@ bool Session::start(ID3D12Device *device, ID3D12CommandQueue *render_queue,
     config.rcParams.enableLookahead = 0;
     config.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
     config.rcParams.rateControlMode = NV_ENC_PARAMS_RC_VBR;
-    if (bitrate != 0) {
-        config.rcParams.averageBitRate = bitrate;
-        config.rcParams.maxBitRate = bitrate;
-        config.rcParams.vbvBufferSize = bitrate * 2;
-    }
+    config.rcParams.averageBitRate = bitrate;
+    config.rcParams.maxBitRate = bitrate;
+    config.rcParams.vbvBufferSize = bitrate * 2;
+    config.rcParams.targetQuality = bitrate == 0 ? quality : 0;
+    config.rcParams.targetQualityLSB = 0;
     if (codec == 0) {
         auto &h264 = config.encodeCodecConfig.h264Config;
         h264.chromaFormatIDC = 1;
@@ -422,14 +422,16 @@ Session::~Session() {
 extern "C" {
 
 void *bmz_nvenc_open(void *device, void *queue, void *texture, unsigned codec,
-                     uint32_t fps_num, uint32_t fps_den, uint32_t bitrate, char *error, size_t capacity) {
+                     uint32_t fps_num, uint32_t fps_den, uint32_t bitrate, uint8_t quality,
+                     char *error, size_t capacity) {
     auto *session = new (std::nothrow) Session;
     if (!session) {
         std::snprintf(error, capacity, "allocate DX12 encoder session");
         return nullptr;
     }
     if (!session->start(static_cast<ID3D12Device *>(device), static_cast<ID3D12CommandQueue *>(queue),
-                        static_cast<ID3D12Resource *>(texture), codec, fps_num, fps_den, bitrate, error, capacity)) {
+                        static_cast<ID3D12Resource *>(texture), codec, fps_num, fps_den, bitrate, quality,
+                        error, capacity)) {
         char ignored[1];
         if (session->close(ignored, sizeof(ignored))) {
             delete session;

@@ -420,8 +420,11 @@ impl WinitApp {
         if let Some(progress) = &self.jobs.table_fetch.progress {
             tasks.push(format!("TABLE {} / {}", progress.completed, progress.total));
         }
-        if let Some(text) =
-            self.ui.video_export.overlay_text(Localizer::new(self.boot.profile_config.ui.locale()))
+        if self.current_scene_kind() != AppSceneKind::Play
+            && let Some(text) = self
+                .ui
+                .video_export
+                .overlay_text(Localizer::new(self.boot.profile_config.ui.locale()))
         {
             tasks.push(text);
         }
