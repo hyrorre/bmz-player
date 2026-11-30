@@ -489,9 +489,6 @@ fn returning_to_select_reshuffles_system_sound_sets() {
 #[test]
 fn left_overlay_hides_toast_while_screenshot_pending() {
     let toast = Some(("スクリーンショットを保存しました", Duration::from_millis(100)));
-    assert_eq!(resolve_left_overlay_text(true, toast, "SCAN 1 / 2"), "SCAN 1 / 2");
-    assert_eq!(
-        resolve_left_overlay_text(false, toast, "SCAN 1 / 2"),
-        "スクリーンショットを保存しました"
-    );
+    assert_eq!(visible_left_overlay_toast(true, toast), None);
+    assert_eq!(visible_left_overlay_toast(false, toast), Some("スクリーンショットを保存しました"));
 }

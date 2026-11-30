@@ -207,21 +207,21 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                 }
             });
             let previous_conversion = profile.play.key_mode_conversion;
-            ui.horizontal_wrapped(|ui| {
-                let label = tr!(text, "profile-play-key-mode-conversion");
-                egui::ComboBox::new("profile_key_mode_conversion", &label)
-                    .selected_text(profile.play.key_mode_conversion.as_str())
-                    .show_ui(ui, |ui| {
-                        for value in KeyModeConversionConfig::VALUES {
-                            ui.selectable_value(
-                                &mut profile.play.key_mode_conversion,
-                                value,
-                                value.as_str(),
-                            );
-                        }
-                    });
-                setting_help(ui, text, &label, "profile-play-key-mode-conversion-help");
+            egui::ComboBox::new(
+                "profile_key_mode_conversion",
+                tr!(text, "profile-play-key-mode-conversion"),
+            )
+            .selected_text(profile.play.key_mode_conversion.as_str())
+            .show_ui(ui, |ui| {
+                for value in KeyModeConversionConfig::VALUES {
+                    ui.selectable_value(
+                        &mut profile.play.key_mode_conversion,
+                        value,
+                        value.as_str(),
+                    );
+                }
             });
+            ui.label(tr!(text, "profile-play-key-mode-conversion-help"));
             if profile.play.key_mode_conversion != previous_conversion
                 && profile.play.key_mode_conversion != KeyModeConversionConfig::Off
             {

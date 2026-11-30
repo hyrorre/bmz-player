@@ -474,7 +474,8 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.advance_result_exit();
                 let transition_us = instant_elapsed_us_u64(transition_start);
                 let egui_start = Instant::now();
-                self.run_egui_frame();
+                let song_scan_status = self.active_song_scan_text();
+                self.run_egui_frame(song_scan_status.as_deref());
                 let egui_us = instant_elapsed_us_u64(egui_start);
                 if !self.first_frame_startup_completed {
                     self.ensure_audio_output();
@@ -483,7 +484,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.consume_active_play();
                 let consume_active_play_us = instant_elapsed_us_u64(consume_active_play_start);
                 let scene_start = Instant::now();
-                let scene_profile = self.render_current_scene();
+                let scene_profile = self.render_current_scene(song_scan_status.as_deref());
                 let scene_us = instant_elapsed_us_u64(scene_start);
                 let post_scene_start = Instant::now();
                 if !self.first_frame_startup_completed {

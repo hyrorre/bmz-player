@@ -215,7 +215,9 @@ fn screenshot_capture_binds_name_to_rendered_frame_after_transition() {
     app.screenshots.pending.as_mut().unwrap().stamp = STAMP.into();
     let toast = app.smoke.left_overlay_toast.as_ref().unwrap().message.clone();
     assert!(!toast.is_empty());
-    assert_ne!(app.left_overlay_text(), toast);
+    let overlay = app.build_overlay_snapshot(None);
+    assert!(overlay.left_text.is_empty());
+    assert!(overlay.notice_text.is_empty());
     assert!(!app.renderer.has_pending_screenshot());
     // Input was received in Select; the next rendered frame is already Result.
     let mut finished = debug_boot_finished_play_session();
@@ -224,13 +226,14 @@ fn screenshot_capture_binds_name_to_rendered_frame_after_transition() {
     finished.summary.clear_type = ClearType::Failed;
     finished.summary.best_clear_type = Some(ClearType::Max);
     app.result.finished_play = Some(finished);
-    app.render_current_scene();
+    app.render_current_scene(None);
     let Some(AppSceneSnapshot::Result(rendered)) = app.renderer.last_scene() else {
         panic!("the captured frame must be Result");
     };
     assert_eq!(rendered.title, "Played Song");
     assert_eq!(rendered.clear_type, ClearType::Failed);
-    assert_ne!(rendered.overlay.left_text, toast);
+    assert!(rendered.overlay.left_text.is_empty());
+    assert!(rendered.overlay.notice_text.is_empty());
     app.flush_pending_screenshots("screenshot regression test");
     let path = dir.join(format!("{STAMP}_Played Song_[ANOTHER]_Failed.png"));
     let png = image::open(&path).unwrap();
@@ -240,7 +243,7 @@ fn screenshot_capture_binds_name_to_rendered_frame_after_transition() {
     let explicit = dir.join("explicit.png");
     app.smoke.smoke_screenshot_path = Some(explicit.clone());
     app.smoke.smoke_exit_after_frames = Some(1);
-    app.render_current_scene();
+    app.render_current_scene(None);
     app.flush_pending_screenshots("explicit smoke screenshot regression test");
     assert!(explicit.is_file());
     assert!(path.is_file());

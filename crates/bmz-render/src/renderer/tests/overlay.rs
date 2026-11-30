@@ -37,9 +37,10 @@ fn select_plan_appends_three_output_overlays_after_scene_text() {
 fn select_overlay_plan() -> DrawPlan {
     DrawPlan::from_scene(&AppSceneSnapshot::Select(SelectSnapshot {
         overlay: OverlaySnapshot {
-            left_text: "Screenshot saved".into(),
+            notice_text: "Screenshot saved".into(),
             fps_text: "FPS 144".into(),
             text: "bmz-player".into(),
+            ..Default::default()
         },
         ..Default::default()
     }))

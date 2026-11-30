@@ -178,7 +178,7 @@ pub(super) fn plan_play(
     DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands }
 }
 
-/// Adds BMS `#TEXT` after the existing top-left overlay text (toasts, tasks).
+/// Adds BMS `#TEXT` after the existing compact top-left overlay text.
 pub(super) fn append_chart_text_overlay(left_text: &mut String, chart_text: &str) {
     if !left_text.is_empty() {
         left_text.push_str(" | ");

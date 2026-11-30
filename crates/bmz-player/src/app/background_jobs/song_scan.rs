@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::scan::ScanSummary;
 
 const SONG_SCAN_START_RETRY_DELAY: Duration = Duration::from_secs(5);
 const SONG_SCAN_START_MAX_ATTEMPTS: u8 = 5;
@@ -11,10 +12,7 @@ enum SongScanStart {
 
 /// The startup rescan usually finds nothing. Keep the playing preview, banner
 /// caches and list position when it changed no registration Select reads.
-fn startup_scan_left_library_unchanged(
-    scope: SongScanScope,
-    summary: &crate::storage::scan::ScanSummary,
-) -> bool {
+fn startup_scan_left_library_unchanged(scope: SongScanScope, summary: &ScanSummary) -> bool {
     scope == SongScanScope::Startup
         && summary.imported == 0
         && summary.failed == 0
@@ -22,7 +20,7 @@ fn startup_scan_left_library_unchanged(
         && summary.document_flags_updated == 0
 }
 
-fn song_scan_result_message(summary: &crate::storage::scan::ScanSummary) -> &'static str {
+fn song_scan_result_message(summary: &ScanSummary) -> &'static str {
     if summary.failed != 0 || summary.discovery_skipped != 0 || summary.deferred != 0 {
         "library-scan-incomplete"
     } else if summary.imported != 0
@@ -33,6 +31,38 @@ fn song_scan_result_message(summary: &crate::storage::scan::ScanSummary) -> &'st
     } else {
         "library-scan-unchanged"
     }
+}
+
+fn song_scan_error_message(error: &anyhow::Error, text: Localizer) -> String {
+    tracing::error!(error = %format_error_chain(error), "song scan failed");
+    let mut args = FluentArgs::new();
+    args.set("error", format!("{error:#}"));
+    text.format("toast-library-scan-failed", &args)
+}
+
+fn song_scan_completion_toast(
+    summary: &ScanSummary,
+    scope: SongScanScope,
+    cleanup_error: Option<&anyhow::Error>,
+    download_failed: bool,
+    text: Localizer,
+) -> Option<String> {
+    let mut messages = Vec::new();
+    if let Some(error) = cleanup_error {
+        messages.push(song_scan_error_message(error, text));
+    } else if matches!(scope, SongScanScope::Library | SongScanScope::Paths) {
+        messages.push(text.text(song_scan_result_message(summary)));
+    }
+    if download_failed {
+        messages.push(text.text("toast-chart-download-failed"));
+    }
+    if let Some(reason) = &summary.everything_fallback_reason {
+        let mut args = FluentArgs::new();
+        args.set("count", i64::from(summary.everything_fallback_roots));
+        args.set("reason", reason.as_str());
+        messages.push(text.format("toast-everything-fallback", &args));
+    }
+    (!messages.is_empty()).then(|| messages.join("\n"))
 }
 
 impl SongScanRuntime {
@@ -50,7 +80,6 @@ impl SongScanRuntime {
             let notify = self.retry_at.is_none();
             // Even a terminal failure must not let the next request start on the next frame.
             self.retry_at = Some(now + SONG_SCAN_START_RETRY_DELAY);
-            self.progress = None;
             request.start_failures += 1;
             if request.start_failures >= SONG_SCAN_START_MAX_ATTEMPTS {
                 let error = error.context(format!(
@@ -70,7 +99,6 @@ impl SongScanRuntime {
         // Keep registrations available for retry (and late arrivals) until a worker owns them.
         registrations.retain(|(id, _)| !ids.contains(id));
         self.retry_at = None;
-        self.progress = Some(ScanProgress::default());
         self.pending = Some(pending);
         SongScanStart::Started
     }
@@ -85,13 +113,8 @@ impl WinitApp {
     }
 
     fn song_scan_error(&mut self, error: &anyhow::Error) {
-        tracing::error!(error = %format_error_chain(error), "song scan failed");
-        let mut args = FluentArgs::new();
-        args.set("error", format!("{error:#}"));
-        self.show_left_overlay_toast(
-            Localizer::new(self.boot.profile_config.ui.locale())
-                .format("toast-library-scan-failed", &args),
-        );
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        self.show_left_overlay_toast(song_scan_error_message(error, text));
     }
 
     pub(in crate::app) fn reload_from_select_context(&mut self) {
@@ -150,7 +173,7 @@ impl WinitApp {
             crate::songs_cmd::configured_library_roots(&self.boot.app_config, &self.boot.app_paths)
         };
         let library_roots = match scope {
-            SongScanScope::Paths => None,
+            SongScanScope::Paths | SongScanScope::Downloads => None,
             SongScanScope::Library => {
                 if let Err(error) =
                     self.save_app_config_now().and_then(|()| self.publish_song_scope())
@@ -181,8 +204,7 @@ impl WinitApp {
         pause.set_paused(!self.select_maintenance_allowed());
         self.jobs.song_scan.pause = pause.clone();
         let (tx, rx) = mpsc::channel();
-        let progress = Arc::new(Mutex::new(ScanProgress::default()));
-        let worker_progress = Arc::clone(&progress);
+        let worker_progress = Arc::new(Mutex::new(ScanProgress::default()));
         let downloads: Vec<_> = self
             .jobs
             .download_registrations
@@ -205,7 +227,7 @@ impl WinitApp {
         }
         let pending = PendingSongScan {
             finished: rx,
-            progress,
+            progress: Arc::downgrade(&worker_progress),
             library_roots,
             scope,
             download_ids,
@@ -233,7 +255,7 @@ impl WinitApp {
                                 *worker_progress.lock().unwrap() = progress;
                             },
                         )?;
-                        if scope == SongScanScope::Paths {
+                        if matches!(scope, SongScanScope::Paths | SongScanScope::Downloads) {
                             library_db.register_partial_song_roots(&roots)?;
                         }
                         let downloaded = crate::song_download::verify_download_registrations(
@@ -242,6 +264,7 @@ impl WinitApp {
                         )?;
                         Ok(SongScanResult { report, downloaded })
                     })();
+                    drop(worker_progress);
                     let _ = tx.send(result);
                 })
             },
@@ -267,12 +290,12 @@ impl WinitApp {
         let Some(pending) = self.jobs.song_scan.pending.take() else {
             return;
         };
-        self.jobs.song_scan.progress = Some(*pending.progress.lock().unwrap());
         let mut keep_pending = true;
         match pending.finished.try_recv() {
             Ok(Ok(result)) => {
                 let mut report = result.report;
                 let mut roots_reconciled = false;
+                let mut cleanup_error = None;
                 if let Some(roots) = &pending.library_roots {
                     let current = crate::songs_cmd::configured_library_roots(
                         &self.boot.app_config,
@@ -298,7 +321,7 @@ impl WinitApp {
                             report.summary.removed_files += removed;
                             roots_reconciled = true;
                         }
-                        Err(error) => self.song_scan_error(&error),
+                        Err(error) => cleanup_error = Some(error),
                     }
                 }
                 tracing::info!(
@@ -358,28 +381,6 @@ impl WinitApp {
                         "song scan complete with skipped paths"
                     );
                 }
-                self.jobs.song_scan.progress = None;
-                let cleanup_succeeded = pending.library_roots.is_none() || roots_reconciled;
-                let result_message = song_scan_result_message(&report.summary);
-                let fallback_reason = report.summary.everything_fallback_reason.as_ref();
-                let manual_scan =
-                    pending.scope != SongScanScope::Startup && pending.download_ids.is_empty();
-                if cleanup_succeeded
-                    && manual_scan
-                    && (result_message == "library-scan-incomplete" || fallback_reason.is_none())
-                {
-                    self.show_left_overlay_toast(
-                        Localizer::new(self.boot.profile_config.ui.locale()).text(result_message),
-                    );
-                } else if cleanup_succeeded && let Some(reason) = fallback_reason {
-                    let mut args = FluentArgs::new();
-                    args.set("count", i64::from(report.summary.everything_fallback_roots));
-                    args.set("reason", reason.clone());
-                    self.show_left_overlay_toast(
-                        Localizer::new(self.boot.profile_config.ui.locale())
-                            .format("toast-everything-fallback", &args),
-                    );
-                }
                 if !roots_reconciled
                     || !startup_scan_left_library_unchanged(pending.scope, &report.summary)
                 {
@@ -404,11 +405,15 @@ impl WinitApp {
                         download_failed |= self.finish_download_selection(id);
                     }
                 }
-                if download_failed {
-                    self.show_left_overlay_toast(
-                        Localizer::new(self.boot.profile_config.ui.locale())
-                            .text("toast-chart-download-failed"),
-                    );
+                let text = Localizer::new(self.boot.profile_config.ui.locale());
+                if let Some(message) = song_scan_completion_toast(
+                    &report.summary,
+                    pending.scope,
+                    cleanup_error.as_ref(),
+                    download_failed,
+                    text,
+                ) {
+                    self.show_left_overlay_toast(message);
                 }
                 keep_pending = false;
             }
@@ -424,7 +429,6 @@ impl WinitApp {
                     self.jobs.chart_downloads.finish_scan(*id, &[], Some(&format!("{error:#}")));
                 }
                 self.song_scan_error(&error);
-                self.jobs.song_scan.progress = None;
                 keep_pending = false;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -444,7 +448,6 @@ impl WinitApp {
                     );
                 }
                 self.song_scan_error(&anyhow::anyhow!("song scan worker disconnected"));
-                self.jobs.song_scan.progress = None;
                 keep_pending = false;
             }
         }
@@ -461,6 +464,121 @@ mod tests {
         ChartDownloadIdentity, ChartDownloadManager, ChartDownloadRequest, ChartDownloadResult,
         ChartDownloadSource, DownloadState, MissingChartAction,
     };
+
+    #[test]
+    fn song_scan_result_covers_changes_and_incomplete_scans() {
+        let unchanged = "library-scan-unchanged";
+        let complete = "library-scan-complete";
+        let incomplete = "library-scan-incomplete";
+        for (summary, expected) in [
+            (ScanSummary::default(), unchanged),
+            (ScanSummary { skipped: 1, warnings: 1, ..Default::default() }, unchanged),
+            (ScanSummary { imported: 1, ..Default::default() }, complete),
+            (ScanSummary { removed_files: 1, ..Default::default() }, complete),
+            (ScanSummary { document_flags_updated: 1, ..Default::default() }, complete),
+            (ScanSummary { failed: 1, ..Default::default() }, incomplete),
+            (ScanSummary { discovery_skipped: 1, ..Default::default() }, incomplete),
+            (ScanSummary { deferred: 1, ..Default::default() }, incomplete),
+            (ScanSummary { imported: 1, failed: 1, ..Default::default() }, incomplete),
+        ] {
+            assert_eq!(song_scan_result_message(&summary), expected, "{summary:?}");
+        }
+    }
+
+    #[test]
+    fn song_scan_toast_keeps_everything_fallback_alongside_the_outcome() {
+        let text = Localizer::new(crate::i18n::AppLocale::En);
+        let reason = "index unavailable";
+        let mut args = FluentArgs::new();
+        args.set("count", 2_i64);
+        args.set("reason", reason);
+        let fallback = text.format("toast-everything-fallback", &args);
+        let cleanup_error = anyhow::anyhow!("roots changed");
+
+        for (mut summary, key) in [
+            (ScanSummary::default(), "library-scan-unchanged"),
+            (ScanSummary { imported: 1, ..Default::default() }, "library-scan-complete"),
+            (ScanSummary { deferred: 1, ..Default::default() }, "library-scan-incomplete"),
+        ] {
+            for with_fallback in [false, true] {
+                summary.everything_fallback_reason = with_fallback.then(|| reason.to_string());
+                summary.everything_fallback_roots = if with_fallback { 2 } else { 0 };
+                let toast = |scope, cleanup_error, failed| {
+                    song_scan_completion_toast(&summary, scope, cleanup_error, failed, text)
+                };
+                let expected = |first: Option<String>| match (first, with_fallback) {
+                    (Some(first), true) => Some(format!("{first}\n{fallback}")),
+                    (None, true) => Some(fallback.clone()),
+                    (first, false) => first,
+                };
+                for scope in [SongScanScope::Library, SongScanScope::Paths] {
+                    assert_eq!(toast(scope, None, false), expected(Some(text.text(key))));
+                }
+                for scope in [SongScanScope::Startup, SongScanScope::Downloads] {
+                    assert_eq!(toast(scope, None, false), expected(None));
+                }
+                assert_eq!(
+                    toast(SongScanScope::Downloads, None, true),
+                    expected(Some(text.text("toast-chart-download-failed")))
+                );
+                let mut args = FluentArgs::new();
+                args.set("error", "roots changed");
+                assert_eq!(
+                    toast(SongScanScope::Library, Some(&cleanup_error), false),
+                    expected(Some(text.format("toast-library-scan-failed", &args)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn queued_manual_scan_reports_incomplete_result_when_download_joins() {
+        let path = Path::new("downloads/song.zip");
+        let mut downloads = ChartDownloadManager::default();
+        let id = submit(&mut downloads, DownloadState::Scanning);
+        let mut scan = SongScanRuntime::default();
+        scan.queued.push_back(request("manual reload", path));
+        assert!(scan.has_download_scan_for(path));
+        let mut registrations = vec![registration(&downloads, id, path)];
+        let now = Instant::now();
+        let request = scan.take_ready(now).unwrap();
+        let (tx, finished) = mpsc::channel();
+        let pending = PendingSongScan { finished, scope: request.scope, ..pending(vec![id]) };
+        let reason = "index unavailable";
+        let summary = ScanSummary {
+            deferred: 1,
+            everything_fallback_roots: 1,
+            everything_fallback_reason: Some(reason.into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            scan.start_worker(pending, request, &mut registrations, &mut downloads, now, || {
+                thread::Builder::new().spawn(move || {
+                    let report = ScanReport { summary, ..Default::default() };
+                    tx.send(Ok(SongScanResult { report, downloaded: Vec::new() })).unwrap();
+                })
+            }),
+            SongScanStart::Started
+        ));
+        assert!(registrations.is_empty());
+        assert!(scan.queued.is_empty());
+        let pending = scan.pending.take().unwrap();
+        assert_eq!(pending.download_ids, [id]);
+        let result = pending.finished.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        let text = Localizer::new(crate::i18n::AppLocale::En);
+        let mut args = FluentArgs::new();
+        args.set("count", 1_i64);
+        args.set("reason", reason);
+        let expected = format!(
+            "{}\n{}",
+            text.text("library-scan-incomplete"),
+            text.format("toast-everything-fallback", &args),
+        );
+        assert_eq!(
+            song_scan_completion_toast(&result.report.summary, pending.scope, None, false, text),
+            Some(expected)
+        );
+    }
 
     fn submit(manager: &mut ChartDownloadManager, state: DownloadState) -> u64 {
         let request_id = manager.tasks().len() as u64;
@@ -503,7 +621,7 @@ mod tests {
         let (_, finished) = mpsc::channel();
         PendingSongScan {
             finished,
-            progress: Arc::new(Mutex::default()),
+            progress: std::sync::Weak::new(),
             library_roots: None,
             scope: SongScanScope::Paths,
             download_ids,
@@ -598,7 +716,6 @@ mod tests {
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
             .unwrap();
-        assert!(scan.progress.is_some());
         assert!(scan.retry_at.is_none());
     }
 
@@ -635,7 +752,6 @@ mod tests {
             true,
         );
         assert!(scan.pending.is_none());
-        assert!(scan.progress.is_none());
         assert_eq!(registrations.len(), 3);
         assert!(scan.has_download_scan_for(&saved));
         assert!(scan.has_download_scan_for(&other_path));
@@ -684,7 +800,6 @@ mod tests {
         assert_eq!(std::fs::read(&saved).unwrap(), b"saved archive bytes");
         // Applying a worker result releases the next queued scan, without another delay.
         scan.pending = None;
-        scan.progress = None;
         assert_eq!(scan.take_ready(ready_at).unwrap().label, "second");
         assert_eq!(scan.take_ready(ready_at).unwrap().label, "third");
         assert!(scan.take_ready(ready_at).is_none());
@@ -753,7 +868,6 @@ mod tests {
             );
         }
         assert!(scan.pending.is_none());
-        assert!(scan.progress.is_none());
         assert!(!scan.has_download_scan_for(&saved));
         assert!(scan.has_download_scan_for(&other_path));
         assert_eq!(registrations.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [unrelated]);
@@ -813,7 +927,6 @@ mod tests {
             "a scan must stop blocking the queue after five failed starts"
         );
         assert!(scan.pending.is_none());
-        assert!(scan.progress.is_none());
         let next_at = now + SONG_SCAN_START_RETRY_DELAY * 5;
         assert!(scan.take_ready(next_at - Duration::from_nanos(1)).is_none());
         // A new request has its own five attempts, even during a continuous outage.
@@ -869,7 +982,6 @@ mod tests {
                 attempt == 0,
             );
             assert!(scan.pending.is_none());
-            assert!(scan.progress.is_none());
             assert!(
                 scan.take_ready(at + SONG_SCAN_START_RETRY_DELAY - Duration::from_nanos(1))
                     .is_none()
@@ -888,7 +1000,6 @@ mod tests {
             recovered_at,
         );
         scan.pending = None;
-        scan.progress = None;
         let next = scan.take_ready(recovered_at).unwrap();
         assert_eq!(next.label, "next");
         // A new failure after recovery starts a new notification period.

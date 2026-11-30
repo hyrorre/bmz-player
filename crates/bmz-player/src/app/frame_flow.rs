@@ -202,7 +202,7 @@ impl WinitApp {
 
     /// egui の 1 フレームを構築し、renderer へ描画データを渡す。
     /// `render_current_scene` の前に呼ぶこと。
-    pub(super) fn run_egui_frame(&mut self) {
+    pub(super) fn run_egui_frame(&mut self, song_scan_status: Option<&str>) {
         let profile_change_available = self.profile_change_allowed();
         if let Some(egui) = self.ui.egui.as_mut() {
             egui.set_profile_change_available(profile_change_available);
@@ -223,7 +223,6 @@ impl WinitApp {
             self.sync_selected_play_mode();
         }
         let scene = egui_scene_name(scene_kind);
-        let song_scan_status = self.active_song_scan_text();
         let is_result = scene_kind == AppSceneKind::Result;
         let course_result_active = is_result && self.result.finished_course.is_some();
         let course_stage_result = is_result && self.is_course_intermediate_result();
@@ -332,7 +331,7 @@ impl WinitApp {
                 profile_root: &self.boot.profile_paths.root_dir,
                 app_paths: &self.boot.app_paths,
                 difficulty_tables: &self.select.difficulty_tables,
-                song_scan_status: song_scan_status.as_deref(),
+                song_scan_status,
                 log_buffer: &self.ui.log_buffer,
                 update_dialog,
                 obs_connection_status: &obs_connection_status,

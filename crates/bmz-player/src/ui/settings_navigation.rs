@@ -559,7 +559,9 @@ mod tests {
     }
 
     #[test]
-    fn setting_help_opens_with_keyboard_and_escape_closes_the_popup() {
+    fn setting_help_opens_with_keyboard_and_escape_keeps_the_bmz_menu_open() {
+        use crate::ui::runtime::{MenuEscape, menu_escape_action};
+
         let ctx = egui::Context::default();
         let text = Localizer::new(AppLocale::En);
         let frame = |events| {
@@ -580,6 +582,11 @@ mod tests {
         frame(vec![press(egui::Key::Tab)]);
         frame(vec![press(egui::Key::Enter)]);
         assert!(egui::Popup::is_any_open(&ctx));
+        // Escape arrives before the next egui pass, just after the popup opened.
+        assert!(!ctx.any_popup_open());
+        let action = menu_escape_action(&ctx, true, false);
+        assert_eq!(action, MenuEscape::KeptForPopup);
+        assert!(action.handled());
         frame(vec![press(egui::Key::Escape)]);
         assert!(!egui::Popup::is_any_open(&ctx));
     }

@@ -317,3 +317,29 @@ fn chart_text_overlay_is_used_only_when_the_skin_does_not_show_chart_text() {
     assert_eq!(overlay_texts(&chart_text_skin(), "", "Hello")[..3], ["Hello"; 3]);
     assert_eq!(overlay_texts(&chart_text_skin(), "", "Hello").len(), 4);
 }
+
+#[test]
+fn play_plan_keeps_chart_text_and_background_tasks_compact() {
+    let plan = DrawPlan::from_scene(&AppSceneSnapshot::Play(RenderSnapshot {
+        chart_text: "Chart text".into(),
+        chart_text_overlay: true,
+        overlay: crate::snapshot::OverlaySnapshot {
+            left_text: "REPLAY 1 / 2 | TABLE 2 / 3".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let Some(DrawCommand::Text { origin, text, style, .. }) = plan.commands.last() else {
+        panic!("expected compact play overlay");
+    };
+    assert_eq!(text, "REPLAY 1 / 2 | TABLE 2 / 3 | Chart text");
+    assert_eq!(*origin, Point { x: 0.015, y: 0.015 });
+    assert_eq!(style.layer, TextLayer::Overlay);
+    assert_eq!(style.align, TextAlign::Left);
+    assert_eq!(style.size, 14.0 / 1080.0);
+    assert_eq!(style.color, Color::rgba(0.9, 0.9, 0.9, 0.65));
+    assert_eq!(style.max_width, 1.0);
+    assert!(!style.wrapping);
+    assert!(style.outline.is_none());
+    assert!(style.shadow.is_some());
+}

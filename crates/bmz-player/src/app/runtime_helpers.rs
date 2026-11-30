@@ -35,22 +35,18 @@ pub(super) fn now_unix_millis() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|duration| duration.as_millis()).unwrap_or(0)
 }
 
-/// 左上オーバーレイ文字列を決める。
+/// 左上に表示する有効なトーストを返す。
 ///
 /// 撮影フレーム (`hide_toast`) ではトーストを隠し、連続撮影時の写り込みを防ぐ。
-pub(super) fn resolve_left_overlay_text(
+pub(super) fn visible_left_overlay_toast(
     hide_toast: bool,
     toast: Option<(&str, Duration)>,
-    fallback: &str,
-) -> String {
-    if !hide_toast
-        && let Some((message, age)) = toast
-        && age < LEFT_OVERLAY_TOAST_DURATION
-        && !message.is_empty()
-    {
-        return message.to_string();
-    }
-    fallback.to_string()
+) -> Option<&str> {
+    toast
+        .filter(|(message, age)| {
+            !hide_toast && *age < LEFT_OVERLAY_TOAST_DURATION && !message.is_empty()
+        })
+        .map(|(message, _)| message)
 }
 
 pub(super) fn song_scan_progress_text(progress: ScanProgress, text: Localizer) -> String {

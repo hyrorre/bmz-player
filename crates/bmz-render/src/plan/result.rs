@@ -77,9 +77,12 @@ pub(super) fn push_scene_overlays(
     commands: &mut Vec<DrawCommand>,
     overlay: &crate::snapshot::OverlaySnapshot,
 ) {
-    push_scene_overlay_text(commands, &overlay.left_text, 0.015, TextAlign::Left);
-    push_scene_overlay_text(commands, &overlay.fps_text, 0.015, TextAlign::Right);
-    push_scene_overlay_text(commands, &overlay.text, 0.975, TextAlign::Right);
+    const TOP: f32 = 0.015;
+    push_scene_overlay_text(commands, &overlay.left_text, TOP, TextAlign::Left, false);
+    let notice_y = if overlay.left_text.is_empty() { TOP } else { TOP + 20.0 / 1080.0 };
+    push_scene_overlay_text(commands, &overlay.notice_text, notice_y, TextAlign::Left, true);
+    push_scene_overlay_text(commands, &overlay.fps_text, TOP, TextAlign::Right, false);
+    push_scene_overlay_text(commands, &overlay.text, 0.975, TextAlign::Right, false);
 }
 
 fn push_scene_overlay_text(
@@ -87,18 +90,18 @@ fn push_scene_overlay_text(
     overlay: &str,
     origin_y: f32,
     align: TextAlign,
+    is_notice: bool,
 ) {
     if overlay.is_empty() {
         return;
     }
     // TextStyle.size は「画面高に対する比率」で扱われる (renderer.rs 側で * surface.height)。
-    // 1080p基準で、左上の案内は22px、右側の補助表示は14px。
+    // 1080p基準で、通知は22px、補助表示は14px。
     const OVERLAY_FONT_SIZE_RATIO: f32 = 14.0 / 1080.0;
     const OVERLAY_SHADOW_OFFSET_RATIO: f32 = 1.0 / 1080.0;
     // TextAlign::Right は max_width > 0 のときだけ効く (renderer.rs)。
     // origin.x を右端ボックスの左端、max_width をボックス幅にして右寄せする。
-    let is_notice = align == TextAlign::Left;
-    let origin_x = if is_notice { 0.015 } else { -0.015 };
+    let origin_x = if align == TextAlign::Left { 0.015 } else { -0.015 };
     commands.push(DrawCommand::Text {
         origin: Point { x: origin_x, y: origin_y },
         text: overlay.to_string(),

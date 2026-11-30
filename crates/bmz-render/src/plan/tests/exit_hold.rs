@@ -44,7 +44,7 @@ fn builtin_indicator_draws_a_panel_and_fill_proportional_to_progress() {
 
     push_exit_hold_indicator(&mut commands, 0.5);
     assert!(commands.iter().any(|command| matches!(command,
-        DrawCommand::Text { text, .. } if text == LABEL)));
+        DrawCommand::Text { text, style, .. } if text == LABEL && style.size == 14.0 / 1080.0)));
     let rects: Vec<_> = commands
         .iter()
         .filter_map(|command| match command {

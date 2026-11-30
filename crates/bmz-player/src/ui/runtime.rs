@@ -92,10 +92,7 @@ impl EguiLayer {
     /// ポップアップはキーボードフォーカスを持たず egui-winit が未消費と報告するため、
     /// その ESC は [`MenuEscape::KeptForPopup`] として画面側へ渡さない。
     pub fn close_on_escape(&mut self, egui_consumed: bool) -> MenuEscape {
-        // The winit event arrives between egui passes. Memory sees a popup as
-        // soon as it opens, before Context::any_popup_open observes that pass.
-        let popup_open = egui::Popup::is_any_open(&self.ctx) || self.ctx.any_popup_open();
-        let action = menu_escape_action(self.visible, egui_consumed, popup_open);
+        let action = menu_escape_action(&self.ctx, self.visible, egui_consumed);
         if action == MenuEscape::ClosedMenu {
             self.toggle();
         }
@@ -711,13 +708,15 @@ impl MenuEscape {
 }
 
 pub(super) fn menu_escape_action(
+    ctx: &egui::Context,
     menu_visible: bool,
     egui_consumed: bool,
-    popup_open: bool,
 ) -> MenuEscape {
+    // The winit event arrives between egui passes. Popup memory can already
+    // contain an open popup before the current pass has registered it.
     if !menu_visible || egui_consumed {
         MenuEscape::NotHandled
-    } else if popup_open {
+    } else if egui::Popup::is_any_open(ctx) || ctx.any_popup_open() {
         MenuEscape::KeptForPopup
     } else {
         MenuEscape::ClosedMenu

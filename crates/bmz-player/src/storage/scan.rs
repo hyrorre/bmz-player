@@ -43,6 +43,8 @@ pub struct ScanSummary {
 pub enum SongScanScope {
     Paths,
     Library,
+    /// A partial scan queued solely to register downloads.
+    Downloads,
     /// Saved configuration was already loaded and published during bootstrap.
     Startup,
 }

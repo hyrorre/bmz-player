@@ -13,7 +13,8 @@ pub(super) struct PendingSystemSoundLoad {
 
 pub(super) struct PendingSongScan {
     pub(super) finished: Receiver<Result<SongScanResult>>,
-    pub(super) progress: Arc<Mutex<ScanProgress>>,
+    /// Only the running worker owns progress. The result can wait for Select after it exits.
+    pub(super) progress: std::sync::Weak<Mutex<ScanProgress>>,
     pub(super) library_roots: Option<Vec<PathEntry>>,
     pub(super) scope: SongScanScope,
     pub(super) download_ids: Vec<u64>,
