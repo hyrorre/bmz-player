@@ -80,7 +80,7 @@ async function save() {
       <p v-if="policy.updated_at" class="mt-1 text-sm text-muted">
         {{
           t('admin.clientVersion.lastUpdated', {
-            actor: policy.updated_by,
+            actor: policy.updated_by_display_name || policy.updated_by,
             date: formatDateTime(policy.updated_at),
           })
         }}

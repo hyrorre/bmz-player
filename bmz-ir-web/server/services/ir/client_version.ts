@@ -1,5 +1,5 @@
-import { desc } from 'drizzle-orm'
-import { createError, setResponseStatus, type H3Event } from 'h3'
+import { desc, eq } from 'drizzle-orm'
+import { createError } from 'h3'
 import { db, schema } from 'hub:db'
 import {
   meetsMinimumClientVersion,
@@ -7,16 +7,32 @@ import {
   type ClientVersionPolicy,
 } from '../../../shared/utils/clientVersion'
 
-export async function getClientVersionPolicy(): Promise<ClientVersionPolicy> {
-  const current = await db.query.irClientVersionPolicies.findFirst({
+function latestClientVersionPolicy() {
+  return db.query.irClientVersionPolicies.findFirst({
     orderBy: [desc(schema.irClientVersionPolicies.revision)],
   })
+}
+
+async function policyResponse(
+  current: typeof schema.irClientVersionPolicies.$inferSelect | undefined,
+): Promise<ClientVersionPolicy> {
+  const profile = current
+    ? await db.query.profiles.findFirst({
+        columns: { displayName: true },
+        where: eq(schema.profiles.id, current.updatedBy),
+      })
+    : undefined
   return {
     minimum_version: current?.minimumVersion ?? null,
     revision: current?.revision ?? 0,
     updated_by: current?.updatedBy ?? null,
+    updated_by_display_name: profile?.displayName || null,
     updated_at: current?.updatedAt.toISOString() ?? null,
   }
+}
+
+export async function getClientVersionPolicy(): Promise<ClientVersionPolicy> {
+  return policyResponse(await latestClientVersionPolicy())
 }
 
 export async function updateClientVersionPolicy(
@@ -36,9 +52,9 @@ export async function updateClientVersionPolicy(
     throw createError({ statusCode: 400, statusMessage: 'Invalid client version policy' })
   }
 
-  const current = await getClientVersionPolicy()
-  if (current.revision === revision) {
-    if (current.minimum_version === minimum) return current
+  const current = await latestClientVersionPolicy()
+  if ((current?.revision ?? 0) === revision) {
+    if ((current?.minimumVersion ?? null) === minimum) return policyResponse(current)
     const [saved] = await db
       .insert(schema.irClientVersionPolicies)
       .values({
@@ -49,32 +65,19 @@ export async function updateClientVersionPolicy(
       })
       .onConflictDoNothing({ target: schema.irClientVersionPolicies.revision })
       .returning()
-    if (saved) {
-      return {
-        minimum_version: saved.minimumVersion,
-        revision: saved.revision,
-        updated_by: saved.updatedBy,
-        updated_at: saved.updatedAt.toISOString(),
-      }
-    }
+    if (saved) return policyResponse(saved)
   }
   throw createError({ statusCode: 409, statusMessage: 'Client version policy has changed' })
 }
 
-export async function clientVersionRejection(
-  event: H3Event,
-  client: { name: unknown; version: unknown },
-) {
+export async function assertSupportedClientVersion(client: { name: unknown; version: unknown }) {
   if (typeof client.name !== 'string' || client.name.trim().toLowerCase() !== 'bmz') return
-  const { minimum_version: minimum } = await getClientVersionPolicy()
-  if (minimum !== null && !meetsMinimumClientVersion(client.version, minimum)) {
-    const statusMessage = `BMZ Player v${minimum} or later is required for score submission`
-    // Desktop releases omit Accept. Return JSON directly so Nitro cannot negotiate an HTML error.
-    setResponseStatus(event, 422, statusMessage)
-    return {
+  const minimum = (await latestClientVersionPolicy())?.minimumVersion
+  if (minimum != null && !meetsMinimumClientVersion(client.version, minimum)) {
+    throw createError({
       statusCode: 422,
-      statusMessage,
+      statusMessage: `BMZ Player v${minimum} or later is required for score submission`,
       data: { code: 'CLIENT_VERSION_UNSUPPORTED', minimum_version: minimum },
-    }
+    })
   }
 }

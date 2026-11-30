@@ -2,6 +2,7 @@ export interface ClientVersionPolicy {
   minimum_version: string | null
   revision: number
   updated_by: string | null
+  updated_by_display_name: string | null
   updated_at: string | null
 }
 

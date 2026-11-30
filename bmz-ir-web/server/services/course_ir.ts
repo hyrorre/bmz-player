@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
 import { isUniqueConstraintError } from '../utils/db_errors'
 import { assertCanSubmit } from './moderation/enforcement'
+import { assertSupportedClientVersion } from './ir/client_version'
 import { IrIdempotencyCollisionError } from './ir/idempotency'
 import { fillMissingMetadata } from './ir/metadata'
 import {
@@ -258,8 +259,18 @@ export async function submitCourseScore(
   // course_hash は course.charts から計算され、validate で一致を確認済み。
   // 構成譜面のいずれかが hidden / blocked なら、再送も含めて登録しない。
   await assertCanSubmit(user.id, payload.course.charts)
+  const findExisting = () =>
+    db.query.courseScores.findFirst({
+      where: and(
+        eq(schema.courseScores.playerId, user.id),
+        eq(schema.courseScores.idempotencyKey, payload.idempotency_key),
+      ),
+    })
+  const prior = await findExisting()
+  if (!prior) await assertSupportedClientVersion(payload.client)
+
   const clearRank = CLEAR_RANK[payload.result.clear] ?? 0
-  const verification = await resolveVerification(user.id, payload)
+  const verification = prior?.verification ?? (await resolveVerification(user.id, payload))
 
   const deviceType = payload.play_options.device_type as CourseDeviceType
   // best 更新と同じ値を参照するため、DB default に任せずアプリ側で
@@ -299,13 +310,6 @@ export async function submitCourseScore(
     idempotencyKey: payload.idempotency_key,
   }
 
-  const findExisting = () =>
-    db.query.courseScores.findFirst({
-      where: and(
-        eq(schema.courseScores.playerId, user.id),
-        eq(schema.courseScores.idempotencyKey, payload.idempotency_key),
-      ),
-    })
   const checkExisting = (existing: typeof schema.courseScores.$inferSelect) => {
     // Compare persisted gameplay fields. Evidence and client version can change
     // on a retry; they must not replace the original verification result.
@@ -330,7 +334,6 @@ export async function submitCourseScore(
       }
     }
   }
-  const prior = await findExisting()
   if (prior) checkExisting(prior)
   await upsertCourse(payload)
 

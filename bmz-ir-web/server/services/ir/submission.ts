@@ -5,6 +5,7 @@ import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { db, schema } from 'hub:db'
 import { isScoreHistoryRevisionMismatch, isUniqueConstraintError } from '../../utils/db_errors'
 import { assertCanSubmit, assertCanWriteScore } from '../moderation/enforcement'
+import { assertSupportedClientVersion } from './client_version'
 import { assertIdempotentSubmission } from './idempotency'
 import { fillMissingMetadata } from './metadata'
 import type {
@@ -99,7 +100,7 @@ export async function submitScore(
   // 保存済みのスコアを再送しても、成功応答やランキングを返さない。
   await assertCanSubmit(user.id, [payload.chart.sha256])
 
-  // 同一 idempotency key の再送は、当時の evidence 形式がすでに廃止されていても
+  // 同一 idempotency key の再送は、投稿時のバージョンや evidence 形式が古くても
   // 保存済み score を成功として返す。初回送信の検証・保存には到達させない。
   const existing = await findIdempotentScore(user.id, payload.idempotency_key)
   if (existing) {
@@ -121,6 +122,7 @@ export async function submitScore(
     return idempotentScoreResponse(existing, rankings)
   }
 
+  await assertSupportedClientVersion(payload.client)
   const verification = await resolveVerification(user.id, payload)
   await upsertChart(payload, doubleOption)
 

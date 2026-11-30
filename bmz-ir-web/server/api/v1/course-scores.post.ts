@@ -2,7 +2,6 @@ import { createError, readBody } from 'h3'
 import { submitCourseScore, validateCourseScoreSubmission } from '../../services/course_ir'
 import { IrEvidenceValidationError } from '../../services/ir'
 import { IrIdempotencyCollisionError } from '../../services/ir/idempotency'
-import { clientVersionRejection } from '../../services/ir/client_version'
 import { requireIrUser } from '../../utils/auth'
 import { IrModerationError, moderationHttpError } from '../../services/moderation/enforcement'
 import { SCORE_SUBMIT_RATE_LIMIT, checkUserRateLimit } from '../../utils/rate_limit'
@@ -20,8 +19,6 @@ export default defineEventHandler(async (event) => {
       statusMessage: error instanceof Error ? error.message : 'invalid course score payload',
     })
   }
-  const rejection = await clientVersionRejection(event, payload.client)
-  if (rejection) return rejection
   try {
     return await submitCourseScore(user, payload)
   } catch (error) {

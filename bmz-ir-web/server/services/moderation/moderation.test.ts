@@ -2678,6 +2678,7 @@ describe('administrator operations and audit logs', () => {
       minimum_version: null,
       revision: 0,
       updated_by: null,
+      updated_by_display_name: null,
       updated_at: null,
     })
     await expectHttpError(update(admin, undefined, 0), 400)
@@ -2694,7 +2695,12 @@ describe('administrator operations and audit logs', () => {
       { reason: { statusCode: 409 } },
     ])
     const enabled = await read(admin)
-    expect(enabled).toMatchObject({ minimum_version: '0.5.4', revision: 1, updated_by: 'admin' })
+    expect(enabled).toMatchObject({
+      minimum_version: '0.5.4',
+      revision: 1,
+      updated_by: 'admin',
+      updated_by_display_name: 'ADMIN',
+    })
     expect(Number.isFinite(Date.parse(enabled.updated_at))).toBeTrue()
     expect(await update(admin, '0.5.4', 1)).toEqual(enabled)
     await expectHttpError(update(admin, null, 0), 409)
@@ -2702,7 +2708,10 @@ describe('administrator operations and audit logs', () => {
       minimum_version: null,
       revision: 2,
       updated_by: 'admin',
+      updated_by_display_name: 'ADMIN',
     })
+    await db.update(schema.profiles).set({ displayName: '' }).where(eq(schema.profiles.id, 'admin'))
+    expect(await read(admin)).toMatchObject({ updated_by: 'admin', updated_by_display_name: null })
     expect(
       (await db.select().from(schema.irClientVersionPolicies)).map((row) => row.minimumVersion),
     ).toEqual(['0.5.4', null])
@@ -2720,12 +2729,9 @@ describe('administrator operations and audit logs', () => {
       return { status: request.node.res.statusCode ?? 200, body }
     }
     const rejection = {
-      status: 422,
-      body: {
-        statusCode: 422,
-        statusMessage: 'BMZ Player v0.5.4 or later is required for score submission',
-        data: { code: 'CLIENT_VERSION_UNSUPPORTED', minimum_version: '0.5.4' },
-      },
+      statusCode: 422,
+      statusMessage: 'BMZ Player v0.5.4 or later is required for score submission',
+      data: { code: 'CLIENT_VERSION_UNSUPPORTED', minimum_version: '0.5.4' },
     }
     const update = (minimum: string | null, revision: number) =>
       clientVersionPutHandler(
@@ -2745,7 +2751,7 @@ describe('administrator operations and audit logs', () => {
         [courseScoresPostHandler, course],
       ] as const) {
         const request = { ...payload, client: { ...payload.client, version } } as typeof payload
-        expect(await post(handler, request)).toEqual(rejection)
+        await expect(post(handler, request)).rejects.toMatchObject(rejection)
       }
     }
     expect(await db.select().from(schema.charts)).toHaveLength(0)
@@ -2772,13 +2778,12 @@ describe('administrator operations and audit logs', () => {
     const accepted = await post(courseScoresPostHandler, course)
     expect(accepted.status).toBe(200)
     expect(accepted.body.course_score_id).toBeDefined()
-    course.client.version = '0.5.3'
-    expect(await post(courseScoresPostHandler, course)).toEqual(rejection)
-
     await update(null, 1)
+    course.client.version = '0.5.3'
+    course.idempotency_key = 'old-course-after-release'
     expect(await post(courseScoresPostHandler, course)).toMatchObject({
       status: 200,
-      body: { course_score_id: accepted.body.course_score_id, best_updated: false },
+      body: { accepted: true },
     })
     const legacy = submission()
     legacy.client.version = '0.5.3'
@@ -2786,6 +2791,71 @@ describe('administrator operations and audit logs', () => {
       status: 200,
       body: { accepted: true },
     })
+  })
+
+  test('moderation precedes idempotent retries and the version floor on both score routes', async () => {
+    const { accessToken: admin } = await createAuthTokens('admin')
+    const { accessToken: player } = await createAuthTokens('alice')
+    const post = (handler: Handler, body: Record<string, unknown>) =>
+      handler(event({ method: 'POST', body, token: player }))
+    const single = submission({ key: 'old-single' })
+    const course = coursePayload([CHART_A], 'old-course')
+    single.client.version = '0.5.3'
+    course.client.version = '0.5.3'
+    const originalSingle = await post(scoresPostHandler, { ...single })
+    const originalCourse = await post(courseScoresPostHandler, course)
+    await clientVersionPutHandler(
+      event({
+        method: 'PUT',
+        token: admin,
+        body: { minimum_version: '0.5.4', expected_revision: 0 },
+      }),
+    )
+
+    const evidence = { client_signature: 'obsolete' }
+    expect(await post(scoresPostHandler, { ...single, evidence })).toMatchObject({
+      accepted: true,
+      score_id: originalSingle.score_id,
+    })
+    await db.delete(schema.bestCourseScores)
+    expect(await post(courseScoresPostHandler, { ...course, evidence })).toMatchObject({
+      accepted: true,
+      course_score_id: originalCourse.course_score_id,
+      best_updated: true,
+    })
+    expect(await db.select().from(schema.scores)).toHaveLength(1)
+    expect(await db.select().from(schema.courseScores)).toHaveLength(1)
+    await expectHttpError(
+      post(scoresPostHandler, { ...single, result: { ...single.result, max_combo: 99 } }),
+      409,
+    )
+    await expectHttpError(
+      post(courseScoresPostHandler, { ...course, result: { ...course.result, bp: 6 } }),
+      409,
+    )
+
+    const requests = [
+      [scoresPostHandler, { ...single }],
+      [courseScoresPostHandler, course],
+    ] as const
+    await setChartStatus(CHART_A, 'blocked')
+    for (const [handler, body] of requests) {
+      await expectHttpError(post(handler, body), 403, 'CHART_BLOCKED')
+      await expectHttpError(
+        post(handler, { ...body, idempotency_key: 'blocked-new' }),
+        403,
+        'CHART_BLOCKED',
+      )
+    }
+    await setUserStatus('alice', 'submit_suspended')
+    for (const [handler, body] of requests) {
+      await expectHttpError(post(handler, body), 403, 'ACCOUNT_SUSPENDED')
+      await expectHttpError(
+        post(handler, { ...body, idempotency_key: 'suspended-new' }),
+        403,
+        'ACCOUNT_SUSPENDED',
+      )
+    }
   })
 
   test('charts of a user can be listed, narrowed to sole uploads, and blocked together', async () => {

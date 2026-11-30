@@ -1,6 +1,5 @@
 import { createError, getQuery, readBody } from 'h3'
 import { IrIdempotencyCollisionError } from '../../services/ir/idempotency'
-import { clientVersionRejection } from '../../services/ir/client_version'
 import {
   IrEvidenceValidationError,
   parseRankingScope,
@@ -26,9 +25,6 @@ export default defineEventHandler(async (event) => {
       statusMessage: error instanceof Error ? error.message : 'invalid score payload',
     })
   }
-  const rejection = await clientVersionRejection(event, payload.client)
-  if (rejection) return rejection
-
   const query = getQuery(event)
   const include = String(query.include ?? '')
   const rankingLimit = Math.max(1, Math.min(200, Number(query.ranking_limit ?? 100) || 100))
