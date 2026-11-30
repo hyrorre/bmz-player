@@ -636,6 +636,13 @@ export const chartModeration = sqliteTable(
   (table) => [index('idx_chart_moderation_status').on(table.status)],
 )
 
+export const irClientVersionPolicies = sqliteTable('ir_client_version_policies', {
+  revision: integer('revision').primaryKey(),
+  minimumVersion: text('minimum_version'),
+  updatedBy: text('updated_by').notNull(),
+  updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
+})
+
 export const moderationAuditLogs = sqliteTable(
   'moderation_audit_logs',
   {

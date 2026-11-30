@@ -104,6 +104,8 @@ DELETE /api/v1/rivals/{player_id}
 GET    /api/v1/rivals/{player_id}/comparison   # score identityごとのEX / BP比較
 GET    /api/v1/rivals/{player_id}/scores       # 選んだライバル1人の譜面別ベスト
 POST   /api/v1/admin/difficulty-tables/sync    # 管理者による難易度表の即時同期
+GET    /api/v1/admin/client-version          # 管理者: BMZ Player の最低投稿バージョン
+PUT    /api/v1/admin/client-version          # 管理者: 最低投稿バージョンの設定・解除
 GET    /api/v1/admin/moderation/users          # 管理者: ユーザー検索（?q=&status=&limit=&offset=）
 GET    /api/v1/admin/moderation/users/{id}     # 管理者: ユーザーの状態・直近の監査ログ
 POST   /api/v1/admin/moderation/users/{id}/status   # 管理者: 送信停止・BAN・解除
@@ -666,6 +668,25 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 - 難易度表を即時に同期する管理APIは、ログイン済みのユーザーのうち`NUXT_IR_ADMIN_USER_IDS`（カンマ区切り）に含まれるIDだけが実行できます。未設定の場合は全員を拒否します。
 - Cronと管理APIが重なった場合は、D1の期限付きのロックで片方を`already_running`としてスキップします。
 - 同期の失敗は、Cloudflare LogsへURLと原因を最大10件、各500文字まで記録します。全件が失敗した場合は、最初の原因を管理APIの502エラーにも含めます。
+
+## クライアントバージョンの制限
+
+BMZ IR の管理画面で「クライアントバージョン」を開き、投稿を受理する最低バージョンを設定します。
+初期設定は制限なしです。`0.5.4`（または `v0.5.4`）を保存すると、v0.5.3 以下の BMZ Player が作った投稿を拒否します。空欄で保存すると解除できます。
+設定は D1 に記録し、保存後に判定を開始する投稿から適用します。
+
+- `POST /api/v1/scores` と `POST /api/v1/course-scores` で、`client.name` が `BMZ`（大文字・小文字を区別しない）の投稿に適用します。ログイン・ランキング閲覧・既存スコアのリプレイ操作は引き続き利用できます。
+- `client.version` を SemVer の優先順位で比較します。最低バージョンには正式版を指定します。`0.5.4-rc.1` は `0.5.4` より古く、`0.5.10` は新しいバージョンとして扱います。ビルドメタデータは比較に使いません。
+- 制限中にバージョンが古いか、空欄・不正な形式の場合は、スコアやランキングに書き込む前に HTTP 422 を JSON で返します。`data.code` は `CLIENT_VERSION_UNSUPPORTED`、`data.minimum_version` は必要な最低バージョンです。
+- バージョンは投稿本文の自己申告値です。取り込み由来のスコアも、取り込み元の版にかかわらず、投稿本文を生成した BMZ Player のバージョンで判定します。受理後は既存の集計規則に従います。
+
+管理 API の PUT は `{ "minimum_version": "0.5.4", "expected_revision": 0 }` を受け付けます。`minimum_version` が `null` の場合は解除します。
+`expected_revision` には取得時の `revision` を使い、競合時は 409 を返します。変更ごとに設定値、更新者、日時を保存します。
+
+本番の初回配備では D1 migration `0025_ir_client_version_policies.sql` を Worker 更新前に適用します。
+有効化の前に、旧バージョンの送信待ちを同期してから更新するようプレイヤーへ案内します。
+アップデート後の再送でも保存済み本文の `client.version` は元の値を使うため、下限を下げるか解除するまで、下限未満の版で保存した投稿は拒否されます。
+拒否された投稿は従来の失敗ジョブとしてキューに残り、制限の解除後は送信キューから手動で再送できます。
 
 ## アカウント・譜面の制限
 

@@ -89,6 +89,11 @@ const refreshHandler = (await import('../../api/v1/auth/refresh.post')).default 
 const logoutHandler = (await import('../../api/v1/auth/logout.post')).default as Handler
 const registerHandler = (await import('../../api/v1/auth/register.post')).default as Handler
 const scoresPostHandler = (await import('../../api/v1/scores.post')).default as Handler
+const courseScoresPostHandler = (await import('../../api/v1/course-scores.post')).default as Handler
+const clientVersionGetHandler = (await import('../../api/v1/admin/client-version.get'))
+  .default as Handler
+const clientVersionPutHandler = (await import('../../api/v1/admin/client-version.put'))
+  .default as Handler
 const chartsIndexHandler = (await import('../../api/v1/charts/index.get')).default as Handler
 const difficultyTablesHandler = (await import('../../api/v1/difficulty-tables.get'))
   .default as Handler
@@ -144,6 +149,7 @@ beforeEach(async () => {
   await db.delete(schema.difficultyTables)
   await db.delete(schema.userModeration)
   await db.delete(schema.chartModeration)
+  await db.delete(schema.irClientVersionPolicies)
   await db.delete(schema.authRateLimits)
   await db.delete(schema.sessions)
   await db.delete(schema.profiles)
@@ -2651,6 +2657,137 @@ describe('course visibility with several courses', () => {
 })
 
 describe('administrator operations and audit logs', () => {
+  test('client version policy requires an admin and records only successful changes', async () => {
+    const { accessToken: admin } = await createAuthTokens('admin')
+    const { accessToken: regular } = await createAuthTokens('alice')
+    const read = (token?: string) => clientVersionGetHandler(event({ token }))
+    const update = (token: string | undefined, minimum: unknown, revision: number) =>
+      clientVersionPutHandler(
+        event({
+          method: 'PUT',
+          token,
+          body: { minimum_version: minimum, expected_revision: revision, updated_by: 'alice' },
+        }),
+      )
+
+    await expectHttpError(read(), 401)
+    await expectHttpError(read(regular), 403)
+    await expectHttpError(update(undefined, '0.5.4', 0), 401)
+    await expectHttpError(update(regular, '0.5.4', 0), 403)
+    expect(await read(admin)).toEqual({
+      minimum_version: null,
+      revision: 0,
+      updated_by: null,
+      updated_at: null,
+    })
+    await expectHttpError(update(admin, undefined, 0), 400)
+    await expectHttpError(update(admin, '0.5.4-rc.1', 0), 400)
+    await expectHttpError(update(admin, '0.05.4', 0), 400)
+    await expectHttpError(update(admin, '0.5.4', -1), 400)
+
+    const results = await Promise.allSettled([
+      update(admin, 'v0.5.4', 0),
+      update(admin, 'v0.5.4', 0),
+    ])
+    expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1)
+    expect(results.filter((result) => result.status === 'rejected')).toMatchObject([
+      { reason: { statusCode: 409 } },
+    ])
+    const enabled = await read(admin)
+    expect(enabled).toMatchObject({ minimum_version: '0.5.4', revision: 1, updated_by: 'admin' })
+    expect(Number.isFinite(Date.parse(enabled.updated_at))).toBeTrue()
+    expect(await update(admin, '0.5.4', 1)).toEqual(enabled)
+    await expectHttpError(update(admin, null, 0), 409)
+    expect(await update(admin, null, 1)).toMatchObject({
+      minimum_version: null,
+      revision: 2,
+      updated_by: 'admin',
+    })
+    expect(
+      (await db.select().from(schema.irClientVersionPolicies)).map((row) => row.minimumVersion),
+    ).toEqual(['0.5.4', null])
+  })
+
+  test('the shared submission policy rejects old single and course scores before writing', async () => {
+    const { accessToken: admin } = await createAuthTokens('admin')
+    const { accessToken: player } = await createAuthTokens('alice')
+    const post = async (
+      handler: Handler,
+      payload: IrScoreSubmission | ReturnType<typeof coursePayload>,
+    ) => {
+      const request = event({ method: 'POST', body: { ...payload }, token: player })
+      const body = await handler(request)
+      return { status: request.node.res.statusCode ?? 200, body }
+    }
+    const rejection = {
+      status: 422,
+      body: {
+        statusCode: 422,
+        statusMessage: 'BMZ Player v0.5.4 or later is required for score submission',
+        data: { code: 'CLIENT_VERSION_UNSUPPORTED', minimum_version: '0.5.4' },
+      },
+    }
+    const update = (minimum: string | null, revision: number) =>
+      clientVersionPutHandler(
+        event({
+          method: 'PUT',
+          token: admin,
+          body: { minimum_version: minimum, expected_revision: revision },
+        }),
+      )
+
+    const single = submission()
+    const course = coursePayload([CHART_A], 'version-course')
+    await update('0.5.4', 0)
+    for (const version of ['0.5.3', '0.5.4-rc.1', '0.5.4-01', '', undefined]) {
+      for (const [handler, payload] of [
+        [scoresPostHandler, single],
+        [courseScoresPostHandler, course],
+      ] as const) {
+        const request = { ...payload, client: { ...payload.client, version } } as typeof payload
+        expect(await post(handler, request)).toEqual(rejection)
+      }
+    }
+    expect(await db.select().from(schema.charts)).toHaveLength(0)
+    expect(await db.select().from(schema.scores)).toHaveLength(0)
+    expect(await db.select().from(schema.bestScores)).toHaveLength(0)
+    expect(await db.select().from(schema.irCourses)).toHaveLength(0)
+    expect(await db.select().from(schema.courseScores)).toHaveLength(0)
+    expect(await db.select().from(schema.bestCourseScores)).toHaveLength(0)
+
+    single.client.version = 'v0.5.4+build.1'
+    single.play_options.source_kind = 'beatoraja'
+    expect(await post(scoresPostHandler, single)).toMatchObject({
+      status: 200,
+      body: { accepted: true },
+    })
+    expect((await db.select().from(schema.scores))[0]?.sourceKind).toBe('beatoraja')
+    const otherClient = submission()
+    otherClient.client = { ...otherClient.client, name: 'OtherPlayer', version: 'legacy' }
+    expect(await post(scoresPostHandler, otherClient)).toMatchObject({
+      status: 200,
+      body: { accepted: true },
+    })
+    course.client.version = '0.5.10'
+    const accepted = await post(courseScoresPostHandler, course)
+    expect(accepted.status).toBe(200)
+    expect(accepted.body.course_score_id).toBeDefined()
+    course.client.version = '0.5.3'
+    expect(await post(courseScoresPostHandler, course)).toEqual(rejection)
+
+    await update(null, 1)
+    expect(await post(courseScoresPostHandler, course)).toMatchObject({
+      status: 200,
+      body: { course_score_id: accepted.body.course_score_id, best_updated: false },
+    })
+    const legacy = submission()
+    legacy.client.version = '0.5.3'
+    expect(await post(scoresPostHandler, legacy)).toMatchObject({
+      status: 200,
+      body: { accepted: true },
+    })
+  })
+
   test('charts of a user can be listed, narrowed to sole uploads, and blocked together', async () => {
     const admin = await createAuthTokens('admin')
     const regular = await createAuthTokens('alice')

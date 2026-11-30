@@ -2,12 +2,17 @@
 const { t } = useI18n()
 const { user } = useUserSession()
 const { account, failed, isAdmin } = useIrAccount()
-const tab = ref<'users' | 'charts' | 'audit'>('users')
+const tab = ref<'users' | 'charts' | 'audit' | 'client-version'>('users')
 
 const tabItems = computed(() => [
   { label: t('admin.tabs.users'), value: 'users' as const, icon: 'i-lucide-users' },
   { label: t('admin.tabs.charts'), value: 'charts' as const, icon: 'i-lucide-list-music' },
   { label: t('admin.tabs.audit'), value: 'audit' as const, icon: 'i-lucide-history' },
+  {
+    label: t('admin.clientVersion.title'),
+    value: 'client-version' as const,
+    icon: 'i-lucide-tag',
+  },
 ])
 
 useSeoMeta({ title: () => t('admin.title'), robots: 'noindex, nofollow' })
@@ -35,7 +40,8 @@ useSeoMeta({ title: () => t('admin.title'), robots: 'noindex, nofollow' })
         <UTabs v-model="tab" :items="tabItems" :content="false" class="mb-6" />
         <AdminModerationUsersPanel v-if="tab === 'users'" :current-user-id="account.id" />
         <AdminModerationChartsPanel v-else-if="tab === 'charts'" />
-        <AdminModerationAuditPanel v-else />
+        <AdminModerationAuditPanel v-else-if="tab === 'audit'" />
+        <AdminClientVersionPanel v-else />
       </template>
     </section>
   </main>
