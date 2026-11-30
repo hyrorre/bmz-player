@@ -329,12 +329,7 @@ impl WinitApp {
         let mix = &self.boot.profile_config.audio_mix;
         skin_input.audio_volumes = [mix.master_volume, mix.key_volume, mix.bgm_volume]
             .map(crate::config::play::volume_unit_to_f32);
-        skin_input.freq_semitones = scene_freq_semitones(
-            self.current_scene_kind(),
-            self.boot.profile_config.play.freq_semitones,
-            self.session_freq_semitones(),
-            self.result.last_play_freq_semitones,
-        );
+        skin_input.freq_semitones = self.freq_for_scene(self.current_scene_kind());
         apply_skin_logical_input_to_scene(&mut scene, skin_input);
         self.apply_operating_time_to_scene(&mut scene);
         self.apply_skin_runtime_info_to_scene(&mut scene);
@@ -345,8 +340,8 @@ impl WinitApp {
 
     /// Decide / Play / Result の対象セッションが実際に使うFREQ。
     /// 段位の0固定やreplayの記録値は開始optionsへ反映済みなので、それを優先する。
-    pub(super) fn session_freq_semitones(&self) -> Option<i8> {
-        match self.current_scene_kind() {
+    pub(super) fn freq_for_scene(&self, scene: AppSceneKind) -> i8 {
+        let session = match scene {
             AppSceneKind::Select => None,
             AppSceneKind::Decide => {
                 self.play.pending_decide.as_ref().map(|decide| decide.options.freq_semitones)
@@ -367,7 +362,13 @@ impl WinitApp {
                 .finished_play
                 .as_ref()
                 .map(|finished| finished.applied_arrange.freq_semitones),
-        }
+        };
+        scene_freq_semitones(
+            scene,
+            self.boot.profile_config.play.freq_semitones,
+            session,
+            self.result.last_play_freq_semitones,
+        )
     }
 
     pub(super) fn operating_time_ms(&self) -> i32 {

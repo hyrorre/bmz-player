@@ -356,7 +356,7 @@ pub(super) struct SkinRuntimeState {
     pub(super) last_play_skin_signature: Option<PlaySkinSignature>,
     /// 直近 install をリクエストした Result context の用途と設定 fingerprint。
     /// Renderer の Result context は 1 本だけなので、通常/コース最終結果で差し替える。
-    pub(super) last_result_skin_signature: Option<ResultSkinSignature>,
+    pub(super) last_result_skin_signature: Option<Box<ResultSkinSignature>>,
     /// Result skin decoded once the play's score was final.
     pub(super) result_skin_prewarm: Option<Box<PrewarmedSceneSkin>>,
     /// Select skin decoded while Result is shown.

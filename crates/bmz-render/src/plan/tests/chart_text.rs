@@ -57,6 +57,76 @@ fn json_text_reads_chart_text_by_id_name_and_ref() {
 }
 
 #[test]
+fn play_and_result_draw_the_freq_title_and_effective_bpms() {
+    use serde_json::json;
+
+    let fields = [10, 11, 12, 160, 91, 90, 92];
+    for skin_type in [0, 7] {
+        let document = serde_json::from_value(json!({
+            "type": skin_type, "w": 100, "h": 100,
+            "text": fields.map(|id| if id < 90 {
+                json!({"id": id.to_string(), "ref": id, "size": 12})
+            } else {
+                json!({"id": id.to_string(), "numberRef": id, "size": 12})
+            }),
+            "destination": fields.map(|id| json!({
+                "id": id.to_string(), "dst": [{"x": 0, "y": 0, "w": 100, "h": 12}]
+            }))
+        }))
+        .unwrap();
+        let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), document, []);
+        for (freq, rate, title, bpms) in [
+            (0, 100, "曲名", ["120", "80", "1000", "150"]),
+            (3, 119, "[1.19x] 曲名", ["142", "95", "1190", "178"]),
+            (-12, 50, "[0.50x] 曲名", ["60", "40", "500", "75"]),
+            (12, 200, "[2.00x] 曲名", ["240", "160", "2000", "300"]),
+        ] {
+            let input = crate::snapshot::SkinLogicalInputSnapshot {
+                freq_semitones: freq,
+                ..Default::default()
+            };
+            let scene = if skin_type == 0 {
+                AppSceneSnapshot::Play(RenderSnapshot {
+                    title: "曲名".into(),
+                    subtitle: "Sub".into(),
+                    skin_input: input,
+                    now_bpm: 120.0,
+                    min_bpm: 80.0,
+                    max_bpm: 1000.0,
+                    main_bpm: 150.0,
+                    playback_rate_percent: Some(rate),
+                    ..Default::default()
+                })
+            } else {
+                let AppSceneSnapshot::Result(mut result) = crate::sample::sample_result_scene()
+                else {
+                    unreachable!()
+                };
+                result.title = "曲名".into();
+                result.subtitle = "Sub".into();
+                result.skin_input = input;
+                result.initial_bpm = 120.0;
+                result.min_bpm = 80.0;
+                result.max_bpm = 1000.0;
+                result.main_bpm = 150.0;
+                AppSceneSnapshot::Result(result)
+            };
+            let plan = DrawPlan::from_scene_with_skin(&scene, &skin, &mut Default::default());
+            let texts: Vec<_> = plan
+                .commands
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    DrawCommand::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(&texts[..3], [title, "Sub", &format!("{title} Sub")]);
+            assert_eq!(&texts[3..7], bpms);
+        }
+    }
+}
+
+#[test]
 fn chart_text_visible_option_is_false_before_the_first_event_and_for_empty_text() {
     let skin = chart_text_skin();
     assert!(plan_texts(&skin, RenderSnapshot::default()).is_empty());

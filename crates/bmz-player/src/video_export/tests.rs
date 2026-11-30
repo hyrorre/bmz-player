@@ -858,6 +858,8 @@ fn saved_freq_replay_scales_chart_duration_and_uses_recorded_audio_mode() {
         assert!(tone[tone_frames..].iter().all(|value| value.abs() < 0.0001));
         assert_eq!(simulation.prepared.play.session.score.ex_score(), 2);
         let at_one_second = simulation.snapshot(1_400_000, &Default::default());
+        assert_eq!(at_one_second.skin_input.freq_semitones, freq);
+        assert_eq!(at_one_second.playback_rate_percent, Some(rate));
         // The snapshot must use the same chart clock as judgement/audio.
         let expected = TimeUs(1_000_000 * i64::from(rate) / 100);
         assert_eq!(at_one_second.time, expected);

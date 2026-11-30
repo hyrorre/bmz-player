@@ -527,7 +527,7 @@ impl WinitApp {
                 skin_video_sources: initial_skin_video_sources,
                 pending_skin_render_probe: None,
                 last_play_skin_signature: None,
-                last_result_skin_signature: initial_result_skin_signature,
+                last_result_skin_signature: initial_result_skin_signature.map(Box::new),
                 result_skin_prewarm: None,
                 select_skin_prewarm: None,
             },

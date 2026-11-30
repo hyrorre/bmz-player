@@ -164,6 +164,8 @@ pub struct Lr2ContinueAssets {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LuaLoadRuntimeState {
+    /// Applied FREQ used when chart metadata arrives during Play or Result skin loading.
+    pub freq_semitones: i8,
     /// Resolved assets from the previous LR2 scene; immutable for a Result entry.
     pub lr2_continue_assets: std::sync::Arc<Lr2ContinueAssets>,
     /// Physical output pixels; zero when no render target is attached.
