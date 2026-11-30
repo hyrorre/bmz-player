@@ -49,3 +49,10 @@ Linux VMで、Cargoには `PATH="$HOME/.cargo/bin:$PATH"` と
 - `cargo fmt --all --check`、`git diff --check`、`cargo check --workspace --locked -j 1`、`cargo clippy --workspace --all-targets --locked -j 1 -- -D warnings` はすべて成功しました。
 - 全6言語のG-BATTLE節と、プレイオプションから同節へのリンクを原稿で確認しました。
 - Web版は `bun install --frozen-lockfile` を再試行し、レジストリへの接続拒否で失敗しました。マニュアルテストは `marked` を解決できず、Prettierと型検査も依存不足で実行できませんでした。IRテストは依存不足で停止しました。マニュアルテストのBunによるバンドル構文確認は成功しました。
+
+## 2026-12-01 最終検証と合格確認
+
+- 担当側で最終状態を検証しました。`cargo fmt --check` とワークスペースのClippy（`--all-targets`、`-D warnings`）が成功し、bmz-renderとbmz-playerのテストは失敗34件すべてが既存ベースライン、サブモジュール未初期化による環境要因のスキンテスト4件、既知の不安定テスト1件（単独実行で成功）のいずれかで、新規失敗はありませんでした。
+- Web版は sandbox の外で `bun install --frozen-lockfile` が成功し、`manual.test.ts` を含む `test:ir:ui` 37件、`vue-tsc --noEmit`、i18nカタログテスト7件、対象ファイルのPrettierがすべて成功しました。
+- Astraの合格確認は全7件解消で合格、Opus 5.5の合格確認も合格でした。Opusの条件に従い、本節の追記と `docs/settings.md` の手動スキャン結果の表示条件の明確化を行いました。PR説明のヘルプ項目数は9件にそろえます。
+- 実機での見た目（22px通知とEscape長押しパネルやFPS表示の重なり、F1スピナーの見え方）は未確認です。
