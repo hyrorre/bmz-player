@@ -48,7 +48,7 @@ fn builtin_indicator_draws_a_panel_and_fill_proportional_to_progress() {
     let rects: Vec<_> = commands
         .iter()
         .filter_map(|command| match command {
-            DrawCommand::Rect { rect, .. } => Some(*rect),
+            DrawCommand::OverlayRect { rect, .. } => Some(*rect),
             _ => None,
         })
         .collect();
@@ -89,6 +89,82 @@ fn opted_out_select_skin_draws_its_own_indicator_from_the_exit_hold_option() {
     );
     assert_eq!(plan_texts(&skin, held(600)), ["BYE"]);
     assert!(plan_texts(&skin, ExitHoldSnapshot::default()).is_empty());
+}
+
+#[test]
+fn json_skin_can_replace_system_messages_in_each_scene() {
+    let overlay = crate::snapshot::OverlaySnapshot {
+        left_text: "Scanning".into(),
+        notice_text: "Complete".into(),
+        fps_text: "FPS 144".into(),
+        ..Default::default()
+    };
+    let AppSceneSnapshot::Result(mut result) = crate::sample::sample_result_scene() else {
+        unreachable!("sample result scene")
+    };
+    result.overlay = overlay.clone();
+    let scenes = [
+        (
+            5,
+            AppSceneSnapshot::Select(SelectSnapshot {
+                overlay: overlay.clone(),
+                ..Default::default()
+            }),
+        ),
+        (
+            6,
+            AppSceneSnapshot::Decide(RenderSnapshot {
+                overlay: overlay.clone(),
+                ..Default::default()
+            }),
+        ),
+        (
+            0,
+            AppSceneSnapshot::Play(RenderSnapshot {
+                overlay,
+                chart_text: "Chart text".into(),
+                chart_text_overlay: true,
+                ..Default::default()
+            }),
+        ),
+        (7, AppSceneSnapshot::Result(result)),
+    ];
+    for (skin_type, scene) in scenes {
+        let document = serde_json::from_value(serde_json::json!({
+            "type": skin_type,
+            "w": 320,
+            "h": 180,
+            "bmzSystemMessage": { "builtin": false },
+            "text": [{ "id": "message", "size": 14, "value": "bmz_system_message" }],
+            "destination": [{ "id": "message", "op": [20301],
+                "dst": [{ "x": 20, "y": 140, "w": 280, "h": 24 }] }]
+        }))
+        .unwrap();
+        let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), document, []);
+        let plan = DrawPlan::from_scene_with_skin(
+            &scene,
+            &skin,
+            &mut crate::skin::DynamicTimerRuntime::default(),
+        );
+        let labels: Vec<_> = plan
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                DrawCommand::Text { text, style, .. } => Some((text.as_str(), style.layer)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(labels.iter().filter(|(text, _)| *text == "Complete").count(), 1, "{skin_type}");
+        assert!(
+            !labels
+                .iter()
+                .any(|(text, layer)| *text == "Scanning" || *layer == TextLayer::OverlayPanel)
+        );
+        assert!(labels.contains(&("FPS 144", TextLayer::Overlay)));
+        if skin_type == 0 {
+            assert!(labels.contains(&("Chart text", TextLayer::Overlay)));
+        }
+    }
 }
 
 #[test]

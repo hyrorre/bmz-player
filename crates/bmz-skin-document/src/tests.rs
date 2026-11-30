@@ -338,6 +338,18 @@ fn bmz_exit_hold_declaration_defaults_to_the_builtin_indicator() {
 }
 
 #[test]
+fn bmz_system_message_declaration_keeps_the_builtin_display_by_default() {
+    let decode =
+        |json: &str| serde_json::from_str::<SkinDocument>(json).unwrap().bmz_system_message;
+    assert_eq!(decode("{}"), None);
+    assert_eq!(decode(r#"{"bmzSystemMessage":{}}"#), Some(SkinSystemMessageDef { builtin: true }));
+    assert_eq!(
+        decode(r#"{"bmzSystemMessage":{"builtin":false}}"#),
+        Some(SkinSystemMessageDef { builtin: false })
+    );
+}
+
+#[test]
 fn font_fallback_accepts_beatoraja_string_and_object_forms() {
     let document: SkinDocument = serde_json::from_value(serde_json::json!({
         "font": [

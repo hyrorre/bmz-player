@@ -21,6 +21,7 @@ pub(super) fn plan_result(
             chart_md5: snapshot.chart_md5.as_ref(),
             chart_sha256: snapshot.chart_sha256.as_ref(),
             player_name: snapshot.player_name.as_str(),
+            system_message: snapshot.overlay.system_message(),
             resolved_target_name: Some(snapshot.target_name.as_str()),
             target: &snapshot.target,
             title: snapshot.title.as_str(),
@@ -44,12 +45,11 @@ pub(super) fn plan_result(
         if document.lr2 || !items.is_empty() {
             let mut commands = Vec::with_capacity(items.len() + 3);
             crate::skin::append_skin_render_items(&mut commands, &items);
-            push_scene_overlays(&mut commands, &snapshot.overlay);
             return DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands };
         }
     }
 
-    let mut plan = plan_result_fallback(ResultFallbackSummary {
+    plan_result_fallback(ResultFallbackSummary {
         clear_type: snapshot.clear_type.as_str(),
         ex_score: snapshot.ex_score,
         ex_score_rate: snapshot.ex_score_rate,
@@ -68,21 +68,45 @@ pub(super) fn plan_result(
             snapshot, 0,
         ))
         .unwrap_or_default(),
-    });
-    push_scene_overlays(&mut plan.commands, &snapshot.overlay);
-    plan
+    })
 }
 
 pub(super) fn push_scene_overlays(
     commands: &mut Vec<DrawCommand>,
     overlay: &crate::snapshot::OverlaySnapshot,
+    message_top: f32,
+    builtin_message: bool,
+    chart_text: &str,
 ) {
     const TOP: f32 = 0.015;
-    push_scene_overlay_text(commands, &overlay.left_text, TOP, TextAlign::Left, false);
-    let notice_y = if overlay.left_text.is_empty() { TOP } else { TOP + 20.0 / 1080.0 };
-    push_scene_overlay_text(commands, &overlay.notice_text, notice_y, TextAlign::Left, true);
-    push_scene_overlay_text(commands, &overlay.fps_text, TOP, TextAlign::Right, false);
-    push_scene_overlay_text(commands, &overlay.text, 0.975, TextAlign::Right, false);
+    let status =
+        if builtin_message && overlay.notice_text.is_empty() { &overlay.left_text } else { "" };
+    let left = match (status.is_empty(), chart_text.is_empty()) {
+        (true, _) => std::borrow::Cow::Borrowed(chart_text),
+        (false, true) => std::borrow::Cow::Borrowed(status),
+        (false, false) => format!("{status} | {chart_text}").into(),
+    };
+    push_scene_overlay_text(
+        commands,
+        &left,
+        message_top,
+        TextAlign::Left,
+        false,
+        !status.is_empty(),
+    );
+    if builtin_message {
+        let notice_y = if left.is_empty() { message_top } else { message_top + 20.0 / 1080.0 };
+        push_scene_overlay_text(
+            commands,
+            &overlay.notice_text,
+            notice_y,
+            TextAlign::Left,
+            true,
+            true,
+        );
+    }
+    push_scene_overlay_text(commands, &overlay.fps_text, TOP, TextAlign::Right, false, false);
+    push_scene_overlay_text(commands, &overlay.text, 0.975, TextAlign::Right, false, false);
 }
 
 fn push_scene_overlay_text(
@@ -91,6 +115,7 @@ fn push_scene_overlay_text(
     origin_y: f32,
     align: TextAlign,
     is_notice: bool,
+    panel: bool,
 ) {
     if overlay.is_empty() {
         return;
@@ -117,11 +142,11 @@ fn push_scene_overlay_text(
             } else {
                 Color::rgba(0.9, 0.9, 0.9, 0.65)
             },
-            layer: TextLayer::Overlay,
+            layer: if panel { TextLayer::OverlayPanel } else { TextLayer::Overlay },
             align,
-            max_width: if is_notice { 0.8 } else { 1.0 },
+            max_width: if panel { 0.8 } else { 1.0 },
             overflow: TextOverflow::Overflow,
-            wrapping: is_notice,
+            wrapping: panel,
             outline: is_notice
                 .then_some(TextOutline { color: Color::rgb(0.0, 0.0, 0.0), width: 1.5 / 1080.0 }),
             shadow: (!is_notice).then_some(TextShadow {
@@ -196,6 +221,7 @@ pub(super) fn build_result_skin_draw_state(
             .filter(|elapsed_after_rank| *elapsed_after_rank >= 0)
     };
     crate::skin::SkinDrawState {
+        system_message_visible: !snapshot.overlay.system_message().is_empty(),
         screen_size: snapshot.screen_size,
         elapsed_ms,
         operating_time_ms: snapshot.operating_time_ms,

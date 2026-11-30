@@ -263,6 +263,12 @@ pub struct OverlaySnapshot {
     pub fps_text: String,
 }
 
+impl OverlaySnapshot {
+    pub(crate) fn system_message(&self) -> &str {
+        if self.notice_text.is_empty() { &self.left_text } else { &self.notice_text }
+    }
+}
+
 /// BMZ skin extension logical inputs in E1/E2/E3/E4/UI Left/Right/Up/Down order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkinLogicalInputSnapshot {

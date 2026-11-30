@@ -329,6 +329,10 @@ pub const SKIN_OPTION_BMZ_CHART_MISS_TEXT_ACTIVE: i32 = 20_104;
 /// Elapsed ms since the miss message display (re)started. OFF while inactive.
 pub const SKIN_TIMER_BMZ_CHART_MISS_TEXT: i32 = 20_105;
 
+/// Currently displayed system notification or background task status.
+pub const SKIN_TEXT_BMZ_SYSTEM_MESSAGE: i32 = 20_300;
+pub const SKIN_OPTION_BMZ_SYSTEM_MESSAGE_VISIBLE: i32 = 20_301;
+
 pub fn detail_options_numeric_event(id: i32) -> Option<(usize, i32)> {
     (SKIN_EVENT_DETAIL_OPTIONS_NUMERIC_BASE..=SKIN_EVENT_DETAIL_OPTIONS_NUMERIC_LAST)
         .contains(&id)

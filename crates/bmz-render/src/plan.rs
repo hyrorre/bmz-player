@@ -78,6 +78,12 @@ pub enum DrawCommand {
         rect: Rect,
         color: Color,
     },
+    /// A rectangle in the trailing output overlay, with a radius relative to output height.
+    OverlayRect {
+        rect: Rect,
+        color: Color,
+        radius: f32,
+    },
     RectBatch {
         rects: Arc<[RectCommand]>,
         cache: Option<RectBatchCache>,
@@ -202,6 +208,8 @@ pub enum TextLayer {
     Skin,
     /// Text appended at the end of the plan and drawn in output coordinates.
     Overlay,
+    /// Output text with a background fitted to its laid-out glyphs.
+    OverlayPanel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,12 +261,51 @@ impl DrawPlan {
         dynamic_timers: &mut crate::skin::DynamicTimerRuntime,
     ) -> Self {
         skin.begin_frame();
-        match scene {
-            AppSceneSnapshot::Select(snapshot) => plan_select(snapshot, skin, dynamic_timers),
-            AppSceneSnapshot::Decide(snapshot) => plan_decide(snapshot, skin, dynamic_timers),
-            AppSceneSnapshot::Play(snapshot) => plan_play(snapshot, skin, dynamic_timers),
-            AppSceneSnapshot::Result(snapshot) => plan_result(snapshot, skin, dynamic_timers),
+        let (mut plan, overlay) = match scene {
+            AppSceneSnapshot::Select(snapshot) => {
+                (plan_select(snapshot, skin, dynamic_timers), &snapshot.overlay)
+            }
+            AppSceneSnapshot::Decide(snapshot) => {
+                (plan_decide(snapshot, skin, dynamic_timers), &snapshot.overlay)
+            }
+            AppSceneSnapshot::Play(snapshot) => {
+                (plan_play(snapshot, skin, dynamic_timers), &snapshot.overlay)
+            }
+            AppSceneSnapshot::Result(snapshot) => {
+                (plan_result(snapshot, skin, dynamic_timers), &snapshot.overlay)
+            }
+        };
+        let document = skin.document().filter(|document| match scene {
+            AppSceneSnapshot::Select(_) => document.skin_type == 5,
+            AppSceneSnapshot::Decide(_) => document.skin_type == 6,
+            AppSceneSnapshot::Play(_) => true,
+            AppSceneSnapshot::Result(_) => matches!(document.skin_type, 7 | 15),
+        });
+        let mut message_top = 0.015;
+        if let AppSceneSnapshot::Select(snapshot) = scene
+            && document.and_then(|document| document.bmz_exit_hold).is_none_or(|def| def.builtin)
+            && snapshot.exit_hold.progress() > 0.0
+        {
+            push_exit_hold_indicator(&mut plan.commands, snapshot.exit_hold.progress());
+            message_top = 0.088;
         }
+        // A Lua callback that read #TEXT while drawing this frame counts as handling it.
+        let chart_text = match scene {
+            AppSceneSnapshot::Play(snapshot)
+                if snapshot.chart_text_overlay
+                    && !snapshot.chart_text.is_empty()
+                    && !skin.shows_chart_text() =>
+            {
+                &snapshot.chart_text
+            }
+            _ => "",
+        };
+        let builtin = document
+            .filter(|document| !document.lr2)
+            .and_then(|document| document.bmz_system_message)
+            .is_none_or(|def| def.builtin);
+        push_scene_overlays(&mut plan.commands, overlay, message_top, builtin, chart_text);
+        plan
     }
 }
 
@@ -300,11 +347,21 @@ fn push_exit_hold_indicator(commands: &mut Vec<DrawCommand>, progress: f32) {
         FILL_START.b + (FILL_END.b - FILL_START.b) * progress,
         alpha,
     );
-    commands.push(DrawCommand::Rect {
+    commands.push(DrawCommand::OverlayRect {
         rect: PANEL,
         color: Color::rgba(0.04, 0.05, 0.07, 0.84 * alpha),
+        radius: 6.0 / 1080.0,
     });
-    commands.push(DrawCommand::Rect { rect: Rect { width: ACCENT_WIDTH, ..PANEL }, color: fill });
+    commands.push(DrawCommand::OverlayRect {
+        rect: Rect {
+            x: PANEL.x + ACCENT_WIDTH,
+            y: PANEL.y + 0.008,
+            width: ACCENT_WIDTH,
+            height: PANEL.height - 0.016,
+        },
+        color: fill,
+        radius: 0.0,
+    });
     commands.push(DrawCommand::Text {
         origin: Point { x: PANEL.x + ACCENT_WIDTH, y: PANEL.y + LABEL_TOP },
         text: "HOLD ESC TO EXIT".to_string(),
@@ -316,7 +373,7 @@ fn push_exit_hold_indicator(commands: &mut Vec<DrawCommand>, progress: f32) {
             size: LABEL_SIZE,
             bitmap_size: None,
             color: Color::rgba(0.94, 0.95, 0.97, alpha),
-            layer: TextLayer::Ui,
+            layer: TextLayer::Overlay,
             align: TextAlign::Center,
             max_width: PANEL.width - ACCENT_WIDTH,
             overflow: TextOverflow::Overflow,
@@ -331,11 +388,15 @@ fn push_exit_hold_indicator(commands: &mut Vec<DrawCommand>, progress: f32) {
         width: PANEL.width - ACCENT_WIDTH - TRACK_INSET_X * 2.0,
         height: TRACK_HEIGHT,
     };
-    commands
-        .push(DrawCommand::Rect { rect: track, color: Color::rgba(1.0, 1.0, 1.0, 0.14 * alpha) });
-    commands.push(DrawCommand::Rect {
+    commands.push(DrawCommand::OverlayRect {
+        rect: track,
+        color: Color::rgba(1.0, 1.0, 1.0, 0.14 * alpha),
+        radius: 0.0,
+    });
+    commands.push(DrawCommand::OverlayRect {
         rect: Rect { width: track.width * progress, ..track },
         color: fill,
+        radius: 0.0,
     });
 }
 

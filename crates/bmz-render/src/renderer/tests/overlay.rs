@@ -19,19 +19,73 @@ fn select_plan_appends_three_output_overlays_after_scene_text() {
         assert_eq!(text, expected_text);
         assert_eq!(*origin, Point { x: expected_x, y: expected_y });
         assert_eq!(style.align, expected_align);
-        assert_eq!(style.layer, TextLayer::Overlay);
         if expected_align == TextAlign::Left {
+            assert_eq!(style.layer, TextLayer::OverlayPanel);
             assert_eq!(style.size, 22.0 / 1080.0);
             assert_eq!(style.color, Color::rgb(1.0, 1.0, 1.0));
             assert!(style.outline.is_some());
             assert!(style.wrapping);
         } else {
+            assert_eq!(style.layer, TextLayer::Overlay);
             assert_eq!(style.size, 14.0 / 1080.0);
             assert_eq!(style.color, Color::rgba(0.9, 0.9, 0.9, 0.65));
             assert!(style.outline.is_none());
             assert!(style.shadow.is_some());
         }
     }
+}
+
+#[test]
+#[ignore = "requires a GPU; run explicitly for system message changes"]
+fn message_panels_fit_wrapped_text_and_stay_below_exit_hold_on_white() {
+    let surface = SurfaceSize { width: 960, height: 540 };
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(surface).unwrap();
+    let mut draw = |text: String, held| {
+        let mut plan = DrawPlan::from_scene(&AppSceneSnapshot::Select(SelectSnapshot {
+            overlay: OverlaySnapshot { notice_text: text, ..Default::default() },
+            exit_hold: crate::snapshot::ExitHoldSnapshot { elapsed_ms: held, duration_ms: 1000 },
+            ..Default::default()
+        }));
+        plan.commands.retain(|command| {
+            matches!(command, DrawCommand::OverlayRect { .. })
+                || matches!(command, DrawCommand::Text { style, .. }
+                    if matches!(style.layer, TextLayer::Overlay | TextLayer::OverlayPanel))
+        });
+        plan.clear = Color::rgb(1.0, 1.0, 1.0);
+        renderer.last_plan = Some(plan);
+        assert_eq!(renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Rendered);
+        renderer.read_offscreen_rgba().unwrap()
+    };
+    let red = |pixels: &[u8], x: u32, y: u32| pixels[((y * surface.width + x) * 4) as usize];
+    let bounds = |pixels: &[u8], first_row: u32| {
+        let mut edges = [surface.width, surface.height, 0, 0];
+        for y in first_row..surface.height {
+            for x in 0..surface.width {
+                if red(pixels, x, y) < 245 {
+                    edges = [edges[0].min(x), edges[1].min(y), edges[2].max(x), edges[3].max(y)];
+                }
+            }
+        }
+        assert!(edges[0] < edges[2] && edges[1] < edges[3]);
+        edges
+    };
+    let short = draw("Scan complete".into(), None);
+    let [left, top, right, bottom] = bounds(&short, 0);
+    assert_eq!(red(&short, left, top), 255, "rounded corner leaves the background visible");
+    assert!((1..245).contains(&red(&short, (left + right) / 2, top)));
+
+    let long = draw("Checking charts in a folder containing updated entries. ".repeat(10), None);
+    let [wide_left, wide_top, wide_right, wide_bottom] = bounds(&long, 0);
+    assert!(wide_right - wide_left > right - left);
+    assert!(wide_bottom - wide_top > bottom - top);
+    assert!(wide_right < surface.width * 9 / 10);
+
+    let both = draw("Scan complete".into(), Some(500));
+    assert!((0..40).any(|y| red(&both, 28, y) < 245), "exit hold panel is drawn");
+    assert!((0..surface.width).all(|x| red(&both, x, 43) == 255), "gap between both panels");
+    let [_, message_top, _, _] = bounds(&both, 44);
+    assert!(message_top > top, "notification is placed below exit hold");
 }
 
 fn select_overlay_plan() -> DrawPlan {

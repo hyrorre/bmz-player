@@ -221,6 +221,7 @@ pub(super) struct PlanGeometry {
     pub(super) rects: Vec<u8>,
     pub(super) images: Vec<u8>,
     pub(super) steps: Vec<DrawStep>,
+    pub(super) output_steps: Vec<DrawStep>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -504,6 +505,14 @@ pub(super) fn encode_plan_geometry_into(
                 ]));
                 push_or_extend_rects(steps, start..rects.len());
             }
+            DrawCommand::OverlayRect { rect, color, radius } => append_overlay_rect(
+                rects,
+                steps,
+                canvas_viewport.transform_rect(*rect),
+                *color,
+                *radius,
+                surface_size,
+            ),
             DrawCommand::RectBatch { rects: batch, cache } => {
                 let transformed_batch: Vec<_> = batch
                     .iter()
@@ -655,6 +664,114 @@ pub(super) fn visible_rect(rect: Rect) -> bool {
 
 pub(super) fn visible_alpha(alpha: f32) -> bool {
     alpha.is_finite() && alpha > 0.0
+}
+
+pub(super) fn append_output_geometry(
+    commands: &[DrawCommand],
+    text_frame: &TextFrame,
+    scene_text_count: usize,
+    mut cursor: usize,
+    surface: SurfaceSize,
+    geometry: &mut PlanGeometry,
+) {
+    let rects = &mut geometry.rects;
+    let steps = &mut geometry.output_steps;
+    steps.clear();
+    let mut quad_counts = text_frame.command_quad_counts[scene_text_count..].iter();
+    for command in commands {
+        match command {
+            DrawCommand::OverlayRect { rect, color, radius } => {
+                append_overlay_rect(rects, steps, *rect, *color, *radius, surface);
+            }
+            DrawCommand::Text { style, .. } => {
+                let end = cursor + quad_counts.next().copied().unwrap_or(0) * TEXT_INSTANCE_BYTES;
+                if end > cursor {
+                    if style.layer == TextLayer::OverlayPanel {
+                        let rect =
+                            output_text_background(&text_frame.instances[cursor..end], surface);
+                        append_overlay_rect(
+                            rects,
+                            steps,
+                            rect,
+                            Color::rgba(0.07, 0.07, 0.07, 0.82),
+                            6.0 / 1080.0,
+                            surface,
+                        );
+                    }
+                    push_or_extend_text(steps, cursor..end);
+                }
+                cursor = end;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn output_text_background(instances: &[u8], surface: SurfaceSize) -> Rect {
+    // Use final glyph quads, including wrapping, fallback fonts and outlines.
+    let mut left = f32::INFINITY;
+    let mut top = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    for instance in instances.as_chunks::<TEXT_INSTANCE_BYTES>().0 {
+        let [x, y, width, height]: [f32; 4] = bytemuck::pod_read_unaligned(&instance[..16]);
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + width);
+        bottom = bottom.max(y + height);
+    }
+    let pad_y = 4.0 / 1080.0;
+    let pad_x = 8.0 / 1080.0 * surface.height as f32 / surface.width as f32;
+    let x = (left - pad_x).clamp(0.0, 1.0);
+    let y = (top - pad_y).clamp(0.0, 1.0);
+    Rect {
+        x,
+        y,
+        width: (right + pad_x).clamp(x, 1.0) - x,
+        height: (bottom + pad_y).clamp(y, 1.0) - y,
+    }
+}
+
+fn append_overlay_rect(
+    rects: &mut Vec<u8>,
+    steps: &mut Vec<DrawStep>,
+    rect: Rect,
+    color: Color,
+    radius: f32,
+    surface: SurfaceSize,
+) {
+    if !visible_rect(rect) || !visible_alpha(color.a) {
+        return;
+    }
+    let start = rects.len();
+    let mut row = |x: f32, y: f32, width: f32, height: f32| {
+        if width > 0.0 && height > 0.0 {
+            rects.extend_from_slice(bytemuck::bytes_of(&[
+                x, y, width, height, color.r, color.g, color.b, color.a,
+            ]));
+        }
+    };
+    let aspect = surface.width as f32 / surface.height as f32;
+    let radius = radius.min(rect.height * 0.5).min(rect.width * aspect * 0.5);
+    if radius > 0.0 {
+        // Disjoint strips keep the existing rectangle pipeline and blend each pixel once.
+        let count = (radius * surface.height as f32).ceil().clamp(1.0, 32.0) as u32;
+        let step = radius / count as f32;
+        for i in 0..count {
+            let from = i as f32 * step;
+            let to = if i + 1 == count { radius } else { (i + 1) as f32 * step };
+            let dy = 1.0 - (from + to) * 0.5 / radius;
+            let inset = radius * (1.0 - (1.0 - dy * dy).sqrt()) / aspect;
+            row(rect.x + inset, rect.y + from, rect.width - 2.0 * inset, to - from);
+            row(rect.x + inset, rect.y + rect.height - to, rect.width - 2.0 * inset, to - from);
+        }
+        row(rect.x, rect.y + radius, rect.width, rect.height - 2.0 * radius);
+    } else {
+        row(rect.x, rect.y, rect.width, rect.height);
+    }
+    if rects.len() > start {
+        push_or_extend_rects(steps, start..rects.len());
+    }
 }
 
 pub(super) fn sampling_uv_for_filter(

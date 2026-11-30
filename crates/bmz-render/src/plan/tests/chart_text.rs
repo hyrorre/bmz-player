@@ -334,12 +334,12 @@ fn play_plan_keeps_chart_text_and_background_tasks_compact() {
     };
     assert_eq!(text, "REPLAY 1 / 2 | TABLE 2 / 3 | Chart text");
     assert_eq!(*origin, Point { x: 0.015, y: 0.015 });
-    assert_eq!(style.layer, TextLayer::Overlay);
+    assert_eq!(style.layer, TextLayer::OverlayPanel);
     assert_eq!(style.align, TextAlign::Left);
     assert_eq!(style.size, 14.0 / 1080.0);
     assert_eq!(style.color, Color::rgba(0.9, 0.9, 0.9, 0.65));
-    assert_eq!(style.max_width, 1.0);
-    assert!(!style.wrapping);
+    assert_eq!(style.max_width, 0.8);
+    assert!(style.wrapping);
     assert!(style.outline.is_none());
     assert!(style.shadow.is_some());
 }

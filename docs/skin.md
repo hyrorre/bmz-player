@@ -3504,6 +3504,33 @@ Lua skinはロード結果のtableに同じキー（`bmzExitHold = { builtin = f
 }
 ```
 
+### BMZ System Message Refs
+
+選曲・決定・プレイ・リザルトで、本体のシステム通知や処理進捗をスキンが参照できます。
+既定では本体がウィンドウ左上に、文字の幅と折り返し後の行数に合わせた半透明の角丸背景とともに表示します。
+JSON／Luaスキンで `bmzSystemMessage` の `builtin` を `false` にすると、システムメッセージをスキン内で描画する方式に切り替わります。
+宣言または `builtin` の省略時は本体が表示します。
+
+| ID | kind | 名前 | 動作 |
+| ---: | --- | --- | --- |
+| 20300 | text | `bmz_system_message` | 表示中の通知、または通知がないときの処理進捗です。表示がない間は空文字を返します |
+| 20301 | option | `bmz_system_message_visible` | 20300が空文字でなければ有効です |
+
+```json
+{
+  "bmzSystemMessage": { "builtin": false },
+  "text": [{ "id": "system_message", "font": "message_font", "size": 24, "value": "bmz_system_message" }],
+  "destination": [
+    { "id": "system_message", "op": [20301], "dst": [{ "x": 24, "y": 664, "w": 920, "h": 32 }] }
+  ]
+}
+```
+
+Luaスキンはロード結果のtableに `bmzSystemMessage = { builtin = false }` を設定します。
+`main_state.text("bmz_system_message")` と `main_state.option("bmz_system_message_visible")` で参照できます。
+スクリーンショットの撮影フレームでは、本体の通知表示と同じ条件で撮影結果などの通知を除いた値を返します。
+FPS・バージョンとBMSの譜面テキストは、それぞれの表示設定に従います。
+
 ### BMZ Chart Text Refs
 
 BMSの`#TEXTxx`とチャンネル99（`#xxx99`）で指定した譜面テキストを、既存のtext部品で

@@ -72,6 +72,7 @@ macro_rules! skin_document_render_select_render_methods {
                 chart_md5: selected_row.and_then(|row| row.chart_md5.as_ref()),
                 chart_sha256: selected_row.and_then(|row| row.chart_sha256.as_ref()),
                 player_name: &snapshot.player_name,
+                system_message: snapshot.overlay.system_message(),
                 title: select_detail_title(snapshot, selected_row),
                 subtitle: select_detail_subtitle(snapshot, selected_row),
                 artist: select_detail_artist(snapshot, selected_row),
@@ -528,6 +529,7 @@ macro_rules! skin_document_render_select_render_methods {
                 keyboard_held: snapshot.skin_input.keyboard,
                 skin_offsets: snapshot.skin_offsets,
                 exit_hold: snapshot.exit_hold,
+                system_message_visible: !snapshot.overlay.system_message().is_empty(),
                 select_bar_elapsed_ms: (snapshot.selection_time.0 / 1_000)
                     .clamp(i32::MIN as i64, i32::MAX as i64) as i32,
                 select_option_panel_elapsed_ms: (snapshot.option_panel_time.0 / 1_000)

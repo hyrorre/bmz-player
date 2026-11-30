@@ -251,7 +251,9 @@ pub(super) fn apply_draw_command_alpha(commands: &mut [DrawCommand], alpha: f32)
             DrawCommand::Image { tint, .. } | DrawCommand::RotatedImage { tint, .. } => {
                 tint.a *= alpha;
             }
-            DrawCommand::Rect { color, .. } => color.a *= alpha,
+            DrawCommand::Rect { color, .. } | DrawCommand::OverlayRect { color, .. } => {
+                color.a *= alpha;
+            }
             DrawCommand::RectBatch { rects, .. } => {
                 for rect in Arc::make_mut(rects) {
                     rect.color.a *= alpha;
@@ -299,7 +301,7 @@ pub(super) fn apply_draw_command_alpha_offset(commands: &mut [DrawCommand], alph
             DrawCommand::Image { tint, .. } | DrawCommand::RotatedImage { tint, .. } => {
                 tint.a = (tint.a + alpha_delta).clamp(0.0, 1.0);
             }
-            DrawCommand::Rect { color, .. } => {
+            DrawCommand::Rect { color, .. } | DrawCommand::OverlayRect { color, .. } => {
                 color.a = (color.a + alpha_delta).clamp(0.0, 1.0);
             }
             DrawCommand::RectBatch { rects, .. } => {

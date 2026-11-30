@@ -118,6 +118,8 @@ pub struct SkinTextState<'a> {
     pub chart_text: &'a str,
     /// BMS `#TEXT00` のミス表示文字列 (BMZ text 20103)。
     pub chart_miss_text: &'a str,
+    /// The message already selected for display by the app.
+    pub system_message: &'a str,
     /// beatoraja `SkinProperty.STRING_SEARCHWORD` (`ref=30`) input overlay.
     /// Current song search query as typed by the user.
     pub search_word: &'a str,
@@ -172,6 +174,7 @@ impl<'a> Default for SkinTextState<'a> {
             course_titles: [""; 10],
             chart_text: "",
             chart_miss_text: "",
+            system_message: "",
             search_word: "",
             rival: "",
             search_word_alpha: 1.0,
