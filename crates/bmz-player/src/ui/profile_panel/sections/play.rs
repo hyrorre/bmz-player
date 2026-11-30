@@ -64,21 +64,22 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                         ui.selectable_value(&mut profile.play.gauge, value, label);
                     }
                 });
-            egui::ComboBox::new(
-                "profile_gauge_auto_shift",
-                tr!(text, "profile-play-gauge-auto-shift"),
-            )
-            .selected_text(gauge_auto_shift_label(profile.play.gauge_auto_shift))
-            .show_ui(ui, |ui| {
-                for (value, label) in [
-                    (GaugeAutoShiftConfig::Off, "OFF"),
-                    (GaugeAutoShiftConfig::Continue, "CONTINUE"),
-                    (GaugeAutoShiftConfig::HardToGroove, "HARD->GROOVE"),
-                    (GaugeAutoShiftConfig::BestClear, "BEST CLEAR"),
-                    (GaugeAutoShiftConfig::SelectToUnder, "SELECT UNDER"),
-                ] {
-                    ui.selectable_value(&mut profile.play.gauge_auto_shift, value, label);
-                }
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-play-gauge-auto-shift");
+                egui::ComboBox::new("profile_gauge_auto_shift", &label)
+                    .selected_text(gauge_auto_shift_label(profile.play.gauge_auto_shift))
+                    .show_ui(ui, |ui| {
+                        for (value, label) in [
+                            (GaugeAutoShiftConfig::Off, "OFF"),
+                            (GaugeAutoShiftConfig::Continue, "CONTINUE"),
+                            (GaugeAutoShiftConfig::HardToGroove, "HARD->GROOVE"),
+                            (GaugeAutoShiftConfig::BestClear, "BEST CLEAR"),
+                            (GaugeAutoShiftConfig::SelectToUnder, "SELECT UNDER"),
+                        ] {
+                            ui.selectable_value(&mut profile.play.gauge_auto_shift, value, label);
+                        }
+                    });
+                setting_help(ui, text, &label, "settings-entry-description-gauge-auto-shift");
             });
             egui::ComboBox::new("profile_gas_floor", tr!(text, "profile-play-gas-floor"))
                 .selected_text(bottom_shiftable_gauge_label(profile.play.bottom_shiftable_gauge))
@@ -178,13 +179,17 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
             } else {
                 SessionMode::Normal
             });
-            egui::ComboBox::new("profile_session_mode", tr!(text, "profile-play-session-mode"))
-                .selected_text(session_mode.as_str())
-                .show_ui(ui, |ui| {
-                    for value in SessionMode::VALUES {
-                        ui.selectable_value(&mut session_mode, value, value.as_str());
-                    }
-                });
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-play-session-mode");
+                egui::ComboBox::new("profile_session_mode", &label)
+                    .selected_text(session_mode.as_str())
+                    .show_ui(ui, |ui| {
+                        for value in SessionMode::VALUES {
+                            ui.selectable_value(&mut session_mode, value, value.as_str());
+                        }
+                    });
+                setting_help(ui, text, &label, "profile-play-session-mode-help");
+            });
             profile.play.session_mode = Some(session_mode);
             profile.play.auto_play = session_mode.primary_autoplay();
             egui::ComboBox::new(
@@ -202,21 +207,21 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                 }
             });
             let previous_conversion = profile.play.key_mode_conversion;
-            egui::ComboBox::new(
-                "profile_key_mode_conversion",
-                tr!(text, "profile-play-key-mode-conversion"),
-            )
-            .selected_text(profile.play.key_mode_conversion.as_str())
-            .show_ui(ui, |ui| {
-                for value in KeyModeConversionConfig::VALUES {
-                    ui.selectable_value(
-                        &mut profile.play.key_mode_conversion,
-                        value,
-                        value.as_str(),
-                    );
-                }
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-play-key-mode-conversion");
+                egui::ComboBox::new("profile_key_mode_conversion", &label)
+                    .selected_text(profile.play.key_mode_conversion.as_str())
+                    .show_ui(ui, |ui| {
+                        for value in KeyModeConversionConfig::VALUES {
+                            ui.selectable_value(
+                                &mut profile.play.key_mode_conversion,
+                                value,
+                                value.as_str(),
+                            );
+                        }
+                    });
+                setting_help(ui, text, &label, "profile-play-key-mode-conversion-help");
             });
-            ui.label(tr!(text, "profile-play-key-mode-conversion-help"));
             if profile.play.key_mode_conversion != previous_conversion
                 && profile.play.key_mode_conversion != KeyModeConversionConfig::Off
             {

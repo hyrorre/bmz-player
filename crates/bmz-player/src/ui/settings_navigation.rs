@@ -481,9 +481,56 @@ fn build_manual_button(ui: &mut egui::Ui, text: Localizer) {
     }
 }
 
+pub(super) fn setting_help(
+    ui: &mut egui::Ui,
+    text: Localizer,
+    setting_label: &str,
+    description_key: &str,
+) {
+    let button = ui.small_button("[i]");
+    let mut args = FluentArgs::new();
+    args.set("setting", setting_label);
+    let accessible_label = text.format("settings-open-item-help", &args);
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, button.enabled(), &accessible_label)
+    });
+    egui::Popup::from_toggle_button_response(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_max_width(320.0);
+            ui.add(egui::Label::new(text.text(description_key)).wrap());
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_help_opens_with_keyboard_and_escape_closes_the_popup() {
+        let ctx = egui::Context::default();
+        let text = Localizer::new(AppLocale::En);
+        let frame = |events| {
+            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                setting_help(ui, text, "Session mode", "profile-play-session-mode-help");
+            });
+        };
+        let press = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        frame(Vec::new());
+        assert!(!egui::Popup::is_any_open(&ctx));
+        frame(vec![press(egui::Key::Tab)]);
+        frame(vec![press(egui::Key::Enter)]);
+        assert!(egui::Popup::is_any_open(&ctx));
+        frame(vec![press(egui::Key::Escape)]);
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
 
     #[test]
     fn autosave_debounces_changes_flushes_on_close_and_retries_failures() {
