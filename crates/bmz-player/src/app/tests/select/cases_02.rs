@@ -558,11 +558,11 @@ fn key9_gamepad_release_stops_select_hold_move() {
         app.select.ir_battle.active = ir_battle;
         app.boot.profile_config.input.controller_release_bounce_ms = bounce_ms;
         app.route_gamepad_button_event(&button(true));
-        assert_eq!(app.select.select_hold_move, Some(SelectMove::Previous));
+        assert_eq!(app.select.select_hold_move, Some(SelectHoldMove::List(SelectMove::Previous)));
         // bounce filter が同時刻の release を捨てても、物理状態で止める。
         app.route_gamepad_button_event(&button(false));
         assert_eq!(app.select.select_hold_move, None, "battle {ir_battle} bounce {bounce_ms}ms");
-        app.advance_select_hold_move();
+        app.advance_select_hold_move(Instant::now());
         assert_eq!(app.select.select_hold_move, None);
     }
 }

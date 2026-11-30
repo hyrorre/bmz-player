@@ -79,7 +79,7 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn advance_select_hold_move(&mut self) {
+    pub(super) fn advance_select_hold_move(&mut self, now: Instant) {
         if !self.ui.focused {
             self.clear_select_hold();
             return;
@@ -89,29 +89,45 @@ impl WinitApp {
             return;
         }
         self.release_select_hold_without_pressed_control();
-        let (Some(select_move), Some(started_at), Some(last_trigger_at)) = (
+        let (Some(hold_move), Some(started_at), Some(last_trigger_at)) = (
             self.select.select_hold_move,
             self.select.select_hold_started_at,
             self.select.select_hold_last_trigger_at,
         ) else {
             return;
         };
-        let now = Instant::now();
+        if matches!(hold_move, SelectHoldMove::DetailOption(_)) && !self.detail_options_active() {
+            self.clear_select_hold();
+            return;
+        }
         let elapsed = now.duration_since(started_at);
         if elapsed < select_scroll_repeat_interval(self.select_scroll_duration_low()) {
             return;
         }
         let since_last = now.duration_since(last_trigger_at);
-        if since_last >= select_scroll_repeat_interval(self.select_scroll_duration_high()) {
+        let duration = self.select_scroll_duration_high();
+        if since_last >= select_scroll_repeat_interval(duration) {
             self.select.select_hold_last_trigger_at = Some(now);
-            self.move_selection_with_duration(select_move, self.select_scroll_duration_high());
+            match hold_move {
+                SelectHoldMove::List(select_move) => {
+                    self.move_selection_with_duration(select_move, duration);
+                }
+                SelectHoldMove::DetailOption(direction) => {
+                    self.move_detail_options_with_scroll(direction, duration);
+                }
+            }
         }
     }
 
-    pub(super) fn start_select_hold_move(&mut self, select_move: SelectMove, control: InputSource) {
-        self.select.select_hold_move = Some(select_move);
-        self.select.select_hold_started_at = Some(Instant::now());
-        self.select.select_hold_last_trigger_at = Some(Instant::now());
+    pub(super) fn start_select_hold_move(
+        &mut self,
+        hold_move: SelectHoldMove,
+        control: InputSource,
+    ) {
+        let now = Instant::now();
+        self.select.select_hold_move = Some(hold_move);
+        self.select.select_hold_started_at = Some(now);
+        self.select.select_hold_last_trigger_at = Some(now);
         self.select.select_hold_control = Some(control);
     }
 
@@ -1133,7 +1149,7 @@ fn search_mode_cancels_held_ctrl_scratch_scroll() {
     app.select.select_hold_last_trigger_at = Some(earlier);
 
     app.set_search_mode(true);
-    app.advance_select_hold_move();
+    app.advance_select_hold_move(Instant::now());
     assert_eq!(app.select.selected_index, 1);
     assert!(app.select.select_hold_move.is_none());
 }

@@ -25,6 +25,12 @@ impl SelectScoreRefreshState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectHoldMove {
+    List(SelectMove),
+    DetailOption(i32),
+}
+
 pub(super) struct SelectRuntimeState {
     /// 選曲画面の F10 で開始したフォルダ内 Autoplay。
     pub(super) autoplay_folder: Option<AutoplayFolderSession>,
@@ -77,7 +83,7 @@ pub(super) struct SelectRuntimeState {
     pub(super) select_sort: SelectSort,
     pub(super) select_keys: SceneInputResolver,
     pub(super) select_bar_scroll: SelectBarScroll,
-    pub(super) select_hold_move: Option<SelectMove>,
+    pub(super) select_hold_move: Option<SelectHoldMove>,
     pub(super) select_hold_started_at: Option<Instant>,
     pub(super) select_hold_last_trigger_at: Option<Instant>,
     pub(super) select_hold_control: Option<InputSource>,

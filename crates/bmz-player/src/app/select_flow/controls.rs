@@ -643,7 +643,7 @@ impl WinitApp {
         if let Some(select_move) = settings_browse_move_control(control) {
             self.move_selection(select_move);
             if let Some(source) = input.source() {
-                self.start_select_hold_move(select_move, source.clone());
+                self.start_select_hold_move(SelectHoldMove::List(select_move), source.clone());
             }
             return true;
         }
@@ -926,7 +926,10 @@ impl WinitApp {
                             | SelectMove::JumpNext
                     ) && let Some(control) = hold_control
                     {
-                        self.start_select_hold_move(select_move, control.clone());
+                        self.start_select_hold_move(
+                            SelectHoldMove::List(select_move),
+                            control.clone(),
+                        );
                     }
                 }
                 SelectAction::FavoriteSong
@@ -998,7 +1001,7 @@ impl WinitApp {
                         | SelectMove::JumpNext
                 ) && let Some(control) = hold_control
                 {
-                    self.start_select_hold_move(select_move, control.clone());
+                    self.start_select_hold_move(SelectHoldMove::List(select_move), control.clone());
                 }
             }
         }

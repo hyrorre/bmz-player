@@ -381,7 +381,13 @@ impl WinitApp {
             self.select.detail_options.repeat_value = None;
         }
         match self.select.detail_options.input_edge(action, input.pressed(), input.repeat(), held) {
-            Some(DetailInput::Move(direction)) => self.move_detail_options(direction),
+            Some(DetailInput::Move(direction)) => {
+                self.move_detail_options(direction);
+                self.start_select_hold_move(
+                    SelectHoldMove::DetailOption(direction),
+                    source.clone(),
+                );
+            }
             Some(DetailInput::Value(direction)) => {
                 self.change_detail_options_value(direction);
                 if matches!(
@@ -1050,19 +1056,12 @@ mod tests {
     }
 
     #[cfg(target_os = "windows")]
-    #[test]
-    #[ignore = "creates a Winit event loop; run alone with --ignored"]
-    fn detail_scroll_input_routes_snapshot_cache_and_click_use_the_displayed_window() {
-        use winit::platform::windows::EventLoopBuilderExtWindows;
-
-        let event_loop =
-            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
-        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
-        let mut boot = data.boot();
+    fn detail_options_test_app(
+        mut boot: BootstrappedApp,
+        event_loop: &EventLoop<AppUserEvent>,
+    ) -> Box<WinitApp> {
         boot.app_config.input.gamepad_enabled = false;
         boot.app_config.select.experimental_detail_options = true;
-        boot.app_config.select.scroll_duration_low_ms = 1000;
-        boot.app_config.select.scroll_duration_high_ms = 10;
         let (maintenance_tx, _) = tokio::sync::watch::channel(false);
         let mut app = WinitApp::new(
             boot,
@@ -1091,8 +1090,144 @@ mod tests {
             vec![],
             false,
         );
-        app.select.select_option_panel = 2;
+        app.select.option_session.panel = 2;
+        app.update_select_option_panel();
         assert!(app.detail_options_active());
+        app
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "creates a Winit event loop; run alone with --ignored"]
+    fn detail_cursor_hold_repeats_digital_moves_at_select_scroll_cadence() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+
+        let event_loop =
+            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut app = detail_options_test_app(data.boot(), &event_loop);
+        app.boot.app_config.select.scroll_duration_low_ms = 200;
+        app.boot.app_config.select.scroll_duration_high_ms = 80;
+        app.select.select_items = (0..3)
+            .map(|index| SelectItem::Folder {
+                path: format!("folder-{index}"),
+                name: format!("Folder {index}"),
+                kind: bmz_render::scene::SelectRowKind::Folder,
+                summary: None,
+            })
+            .collect();
+        app.select.selected_index = 1;
+
+        let key = |app: &mut WinitApp, key, state, repeat| {
+            let event = ControlInputEvent::keyboard_parts(PhysicalKey::Code(key), state, repeat);
+            app.input.track_control(&event);
+            let input = app.resolve_control_event(event);
+            app.sync_select_holds_from_pressed_controls();
+            if !app.detail_options_blocks_held_input(&input) {
+                assert!(app.route_detail_options_input(&input));
+            }
+        };
+        let ms = Duration::from_millis;
+        let count = CATALOG.len();
+        key(&mut app, KeyCode::ArrowLeft, ElementState::Pressed, false);
+        assert_eq!(app.select.detail_options.cursor, count - 1);
+        let start = app.select.select_hold_started_at.unwrap();
+        key(&mut app, KeyCode::ArrowLeft, ElementState::Pressed, true);
+        assert_eq!(app.select.select_hold_started_at, Some(start));
+        for (elapsed, cursor) in
+            [(179, count - 1), (180, count - 2), (239, count - 2), (240, count - 3)]
+        {
+            app.advance_select_hold_move(start + ms(elapsed));
+            assert_eq!(app.select.detail_options.cursor, cursor);
+        }
+
+        key(&mut app, KeyCode::ArrowRight, ElementState::Pressed, false);
+        assert_eq!(app.select.detail_options.cursor, count - 2);
+        key(&mut app, KeyCode::ArrowLeft, ElementState::Released, false);
+        let reversed_at = app.select.select_hold_started_at.unwrap();
+        for (elapsed, cursor) in [(180, count - 1), (240, 0)] {
+            app.advance_select_hold_move(reversed_at + ms(elapsed));
+            assert_eq!(app.select.detail_options.cursor, cursor);
+        }
+        key(&mut app, KeyCode::ArrowRight, ElementState::Released, false);
+        app.advance_select_hold_move(reversed_at + ms(300));
+        assert_eq!(app.select.detail_options.cursor, 0);
+
+        let scratch = |pressed, synthesized_analog_axis, millis: u128| {
+            crate::input::gamepad::GamepadButtonEvent {
+                name: "Axis1-".into(),
+                device_id: DeviceId(16),
+                pressed,
+                timestamp: bmz_gameplay::input::backend::DeviceTimestamp::MonotonicNs(
+                    millis * 1_000_000,
+                ),
+                synthesized_analog_axis,
+            }
+        };
+        app.boot.profile_config.input.controller_release_bounce_ms = 20;
+        app.route_gamepad_button_event(&scratch(true, true, 0));
+        assert_eq!(app.select.detail_options.cursor, 0);
+        assert!(app.select.select_hold_move.is_none());
+        app.route_gamepad_button_event(&scratch(false, true, 100));
+
+        app.route_gamepad_button_event(&scratch(true, false, 200));
+        assert_eq!(app.select.detail_options.cursor, 1);
+        let start = app.select.select_hold_started_at.unwrap();
+        app.advance_select_hold_move(start + ms(180));
+        assert_eq!(app.select.detail_options.cursor, 2);
+        app.route_gamepad_button_event(&scratch(false, false, 200));
+        app.advance_select_hold_move(start + ms(240));
+        assert_eq!(app.select.detail_options.cursor, 2);
+        assert!(app.select.select_hold_move.is_none());
+
+        app.route_gamepad_button_event(&scratch(true, false, 500));
+        let start = app.select.select_hold_started_at.unwrap();
+        app.select.option_session.panel = 1;
+        app.update_select_option_panel();
+        app.advance_select_hold_move(start + ms(180));
+        app.select.option_session.panel = 2;
+        app.update_select_option_panel();
+        app.route_gamepad_button_event(&scratch(true, false, 700));
+        app.advance_select_hold_move(start + ms(240));
+        assert_eq!(app.select.detail_options.cursor, 3);
+        assert!(app.select.select_hold_move.is_none());
+        app.route_gamepad_button_event(&scratch(false, false, 800));
+
+        app.boot.profile_config.input.select_input_mode = SelectInputModeConfig::Key9;
+        app.select.select_keys = SceneInputResolver::from_profile(&app.boot.profile_config.input);
+        key(&mut app, KeyCode::KeyX, ElementState::Pressed, false);
+        assert_eq!(app.select.detail_options.cursor, 2);
+        let start = app.select.select_hold_started_at.unwrap();
+        key(&mut app, KeyCode::KeyX, ElementState::Released, false);
+        app.advance_select_hold_move(start + ms(180));
+        assert_eq!(app.select.detail_options.cursor, 2);
+
+        key(&mut app, KeyCode::KeyV, ElementState::Pressed, false);
+        let start = app.select.select_hold_started_at.unwrap();
+        app.advance_select_hold_move(start + ms(180));
+        assert_eq!(app.select.detail_options.cursor, 4);
+        app.ui.focused = false;
+        app.update_select_option_panel();
+        app.advance_select_hold_move(start + ms(240));
+        assert_eq!(app.select.detail_options.cursor, 4);
+        assert!(app.select.select_hold_move.is_none());
+        assert_eq!(app.select.selected_index, 1);
+        assert!(!app.select.detail_options.dirty);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "creates a Winit event loop; run alone with --ignored"]
+    fn detail_scroll_input_routes_snapshot_cache_and_click_use_the_displayed_window() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+
+        let event_loop =
+            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        boot.app_config.select.scroll_duration_low_ms = 1000;
+        boot.app_config.select.scroll_duration_high_ms = 10;
+        let mut app = detail_options_test_app(boot, &event_loop);
 
         // Exercise the actual wheel and analog routes, including their durations.
         for rows in [1, -1, 3, -3] {
