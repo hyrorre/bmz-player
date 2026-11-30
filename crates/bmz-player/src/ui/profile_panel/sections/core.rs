@@ -110,16 +110,16 @@ pub(in crate::ui::profile_panel) fn build_profile_judge_section(
         .scope(tr!(text, "settings-scope-profile"))
         .id_salt("profile_judge")
         .show(ui, |ui| {
-            offset_ms_slider(
-                ui,
-                &mut profile.judge.input_offset_us,
-                &tr!(text, "profile-judge-input-offset"),
-            );
-            offset_ms_slider(
-                ui,
-                &mut profile.judge.visual_offset_us,
-                &tr!(text, "profile-judge-visual-offset"),
-            );
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-judge-input-offset");
+                offset_ms_slider(ui, &mut profile.judge.input_offset_us, &label);
+                setting_help(ui, text, &label, "settings-entry-description-input-offset");
+            });
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-judge-visual-offset");
+                offset_ms_slider(ui, &mut profile.judge.visual_offset_us, &label);
+                setting_help(ui, text, &label, "settings-entry-description-visual-offset");
+            });
             ui.checkbox(
                 &mut profile.judge.visual_offset_auto_adjust,
                 tr!(text, "profile-judge-auto-adjust"),
