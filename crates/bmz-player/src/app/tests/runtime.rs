@@ -6,7 +6,7 @@ fn download_scan_coalescing_tracks_running_and_queued_directories() {
     let (_tx, rx) = mpsc::channel();
     scans.pending = Some(PendingSongScan {
         finished: rx,
-        progress: Arc::new(AtomicU64::new(0)),
+        progress: Arc::new(Mutex::default()),
         library_roots: None,
         scope: SongScanScope::Paths,
         download_ids: vec![1],
@@ -690,10 +690,15 @@ fn window_attributes_use_configured_video_size() {
 }
 
 #[test]
-fn song_scan_progress_atomic_value_roundtrips() {
-    let progress = ScanProgress { done: 123, total: 456 };
+fn song_scan_progress_describes_discovery_checking_and_finishing() {
+    let text = Localizer::new(crate::i18n::AppLocale::En);
+    let discovering = ScanProgress { total: 45, ..Default::default() };
+    let checking = ScanProgress { phase: ScanPhase::Checking, done: 12, total: 45 };
+    let finishing = ScanProgress { phase: ScanPhase::Finishing, done: 45, total: 45 };
 
-    assert_eq!(unpack_scan_progress(pack_scan_progress(progress)), progress);
+    assert_eq!(song_scan_progress_text(discovering, text), "Finding charts (45 found)");
+    assert_eq!(song_scan_progress_text(checking, text), "Checking charts 12 / 45");
+    assert_eq!(song_scan_progress_text(finishing, text), "Finishing library scan");
 }
 
 #[test]

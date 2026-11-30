@@ -22,6 +22,19 @@ fn startup_scan_left_library_unchanged(
         && summary.document_flags_updated == 0
 }
 
+fn song_scan_result_message(summary: &crate::storage::scan::ScanSummary) -> &'static str {
+    if summary.failed != 0 || summary.discovery_skipped != 0 || summary.deferred != 0 {
+        "library-scan-incomplete"
+    } else if summary.imported != 0
+        || summary.removed_files != 0
+        || summary.document_flags_updated != 0
+    {
+        "library-scan-complete"
+    } else {
+        "library-scan-unchanged"
+    }
+}
+
 impl SongScanRuntime {
     fn start_worker(
         &mut self,
@@ -168,7 +181,7 @@ impl WinitApp {
         pause.set_paused(!self.select_maintenance_allowed());
         self.jobs.song_scan.pause = pause.clone();
         let (tx, rx) = mpsc::channel();
-        let progress = Arc::new(AtomicU64::new(pack_scan_progress(ScanProgress::default())));
+        let progress = Arc::new(Mutex::new(ScanProgress::default()));
         let worker_progress = Arc::clone(&progress);
         let downloads: Vec<_> = self
             .jobs
@@ -217,8 +230,7 @@ impl WinitApp {
                             force,
                             &pause,
                             |progress| {
-                                worker_progress
-                                    .store(pack_scan_progress(progress), Ordering::Relaxed);
+                                *worker_progress.lock().unwrap() = progress;
                             },
                         )?;
                         if scope == SongScanScope::Paths {
@@ -255,8 +267,7 @@ impl WinitApp {
         let Some(pending) = self.jobs.song_scan.pending.take() else {
             return;
         };
-        self.jobs.song_scan.progress =
-            Some(unpack_scan_progress(pending.progress.load(Ordering::Relaxed)));
+        self.jobs.song_scan.progress = Some(*pending.progress.lock().unwrap());
         let mut keep_pending = true;
         match pending.finished.try_recv() {
             Ok(Ok(result)) => {
@@ -348,8 +359,19 @@ impl WinitApp {
                     );
                 }
                 self.jobs.song_scan.progress = None;
-                // Falling back silently made the Everything setting look ineffective.
-                if let Some(reason) = &report.summary.everything_fallback_reason {
+                let cleanup_succeeded = pending.library_roots.is_none() || roots_reconciled;
+                let result_message = song_scan_result_message(&report.summary);
+                let fallback_reason = report.summary.everything_fallback_reason.as_ref();
+                let manual_scan =
+                    pending.scope != SongScanScope::Startup && pending.download_ids.is_empty();
+                if cleanup_succeeded
+                    && manual_scan
+                    && (result_message == "library-scan-incomplete" || fallback_reason.is_none())
+                {
+                    self.show_left_overlay_toast(
+                        Localizer::new(self.boot.profile_config.ui.locale()).text(result_message),
+                    );
+                } else if cleanup_succeeded && let Some(reason) = fallback_reason {
                     let mut args = FluentArgs::new();
                     args.set("count", i64::from(report.summary.everything_fallback_roots));
                     args.set("reason", reason.clone());
@@ -421,7 +443,7 @@ impl WinitApp {
                         Some("scan worker disconnected"),
                     );
                 }
-                tracing::warn!("song scan worker disconnected");
+                self.song_scan_error(&anyhow::anyhow!("song scan worker disconnected"));
                 self.jobs.song_scan.progress = None;
                 keep_pending = false;
             }
@@ -481,7 +503,7 @@ mod tests {
         let (_, finished) = mpsc::channel();
         PendingSongScan {
             finished,
-            progress: Arc::new(AtomicU64::new(pack_scan_progress(ScanProgress::default()))),
+            progress: Arc::new(Mutex::default()),
             library_roots: None,
             scope: SongScanScope::Paths,
             download_ids,

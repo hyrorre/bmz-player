@@ -53,12 +53,17 @@ pub(super) fn resolve_left_overlay_text(
     fallback.to_string()
 }
 
-pub(super) fn pack_scan_progress(progress: ScanProgress) -> u64 {
-    (u64::from(progress.done) << 32) | u64::from(progress.total)
-}
-
-pub(super) fn unpack_scan_progress(packed: u64) -> ScanProgress {
-    ScanProgress { done: (packed >> 32) as u32, total: packed as u32 }
+pub(super) fn song_scan_progress_text(progress: ScanProgress, text: Localizer) -> String {
+    let mut args = FluentArgs::new();
+    args.set("total", i64::from(progress.total));
+    match progress.phase {
+        ScanPhase::Discovering => text.format("library-scan-discovering", &args),
+        ScanPhase::Checking => {
+            args.set("done", i64::from(progress.done));
+            text.format("library-scan-checking", &args)
+        }
+        ScanPhase::Finishing => text.text("library-scan-finishing"),
+    }
 }
 
 pub(super) fn screenshot_dir(config_dir: &str, data_dir: &Path) -> PathBuf {

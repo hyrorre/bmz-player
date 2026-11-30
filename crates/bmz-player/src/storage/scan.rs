@@ -133,8 +133,18 @@ pub struct ScanTiming {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScanPhase {
+    #[default]
+    Discovering,
+    Checking,
+    Finishing,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScanProgress {
+    pub phase: ScanPhase,
     pub done: u32,
+    /// Number found so far during discovery, then the number to check.
     pub total: u32,
 }
 
@@ -398,10 +408,16 @@ mod tests {
         .unwrap();
 
         assert_eq!(report.summary.imported, 2);
-        assert_eq!(progress.first(), Some(&ScanProgress { done: 0, total: 0 }));
-        assert!(progress.contains(&ScanProgress { done: 0, total: 1 }));
-        assert!(progress.contains(&ScanProgress { done: 0, total: 2 }));
-        assert_eq!(progress.last(), Some(&ScanProgress { done: 2, total: 2 }));
+        assert_eq!(progress.first(), Some(&ScanProgress::default()));
+        assert!(progress.contains(&ScanProgress { total: 1, ..Default::default() }));
+        assert!(progress.contains(&ScanProgress { total: 2, ..Default::default() }));
+        let checking_started = ScanProgress { phase: ScanPhase::Checking, done: 0, total: 2 };
+        let checking_done = ScanProgress { phase: ScanPhase::Checking, done: 2, total: 2 };
+        assert!(progress.contains(&checking_started));
+        assert!(progress.ends_with(&[
+            checking_done,
+            ScanProgress { phase: ScanPhase::Finishing, ..checking_done },
+        ]));
         assert!(progress.windows(2).all(|pair| pair[0].done <= pair[1].done));
         assert!(progress.windows(2).all(|pair| pair[0].total <= pair[1].total));
 
@@ -452,8 +468,11 @@ mod tests {
         assert_eq!(report.discovery_issues[0].path, missing_root);
         assert_eq!(report.discovery_issues[0].operation, ScanDiscoveryOperation::OpenDirectory);
         assert_eq!(report.discovery_issues[0].error_kind, io::ErrorKind::NotFound);
-        assert!(progress.contains(&ScanProgress { done: 0, total: 1 }));
-        assert_eq!(progress.last(), Some(&ScanProgress { done: 1, total: 1 }));
+        assert!(progress.contains(&ScanProgress { total: 1, ..Default::default() }));
+        assert_eq!(
+            progress.last(),
+            Some(&ScanProgress { phase: ScanPhase::Finishing, done: 1, total: 1 })
+        );
         assert!(progress.windows(2).all(|pair| pair[0].total <= pair[1].total));
 
         let missing_last_scan: Option<i64> = db

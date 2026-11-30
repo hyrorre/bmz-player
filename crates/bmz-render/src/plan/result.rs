@@ -92,12 +92,13 @@ fn push_scene_overlay_text(
         return;
     }
     // TextStyle.size は「画面高に対する比率」で扱われる (renderer.rs 側で * surface.height)。
-    // ここでは 1080p を基準に 14px 相当へ合わせる。
+    // 1080p基準で、左上の案内は22px、右側の補助表示は14px。
     const OVERLAY_FONT_SIZE_RATIO: f32 = 14.0 / 1080.0;
     const OVERLAY_SHADOW_OFFSET_RATIO: f32 = 1.0 / 1080.0;
     // TextAlign::Right は max_width > 0 のときだけ効く (renderer.rs)。
     // origin.x を右端ボックスの左端、max_width をボックス幅にして右寄せする。
-    let origin_x = if align == TextAlign::Left { 0.015 } else { -0.015 };
+    let is_notice = align == TextAlign::Left;
+    let origin_x = if is_notice { 0.015 } else { -0.015 };
     commands.push(DrawCommand::Text {
         origin: Point { x: origin_x, y: origin_y },
         text: overlay.to_string(),
@@ -106,16 +107,21 @@ fn push_scene_overlay_text(
         style: TextStyle {
             gradient: None,
             font_id: None,
-            size: OVERLAY_FONT_SIZE_RATIO,
+            size: if is_notice { 22.0 / 1080.0 } else { OVERLAY_FONT_SIZE_RATIO },
             bitmap_size: None,
-            color: Color::rgba(0.9, 0.9, 0.9, 0.65),
+            color: if is_notice {
+                Color::rgb(1.0, 1.0, 1.0)
+            } else {
+                Color::rgba(0.9, 0.9, 0.9, 0.65)
+            },
             layer: TextLayer::Overlay,
             align,
-            max_width: 1.0,
+            max_width: if is_notice { 0.8 } else { 1.0 },
             overflow: TextOverflow::Overflow,
-            wrapping: false,
-            outline: None,
-            shadow: Some(TextShadow {
+            wrapping: is_notice,
+            outline: is_notice
+                .then_some(TextOutline { color: Color::rgb(0.0, 0.0, 0.0), width: 1.5 / 1080.0 }),
+            shadow: (!is_notice).then_some(TextShadow {
                 color: Color::rgba(0.0, 0.0, 0.0, 0.55),
                 offset: Point { x: OVERLAY_SHADOW_OFFSET_RATIO, y: OVERLAY_SHADOW_OFFSET_RATIO },
             }),

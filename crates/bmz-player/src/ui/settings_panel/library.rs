@@ -177,6 +177,12 @@ pub(super) fn build_library_settings_sections(
                     *full_rescan_clicked = true;
                 }
             });
+            if let Some(status) = state.song_scan_status {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label(status);
+                });
+            }
             ui.label(tr!(text, "settings-song-scan-help"));
             ui.small(tr!(text, "settings-library-reparse-all-help"));
         });

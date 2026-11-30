@@ -20,6 +20,17 @@ fn select_plan_appends_three_output_overlays_after_scene_text() {
         assert_eq!(*origin, Point { x: expected_x, y: expected_y });
         assert_eq!(style.align, expected_align);
         assert_eq!(style.layer, TextLayer::Overlay);
+        if expected_align == TextAlign::Left {
+            assert_eq!(style.size, 22.0 / 1080.0);
+            assert_eq!(style.color, Color::rgb(1.0, 1.0, 1.0));
+            assert!(style.outline.is_some());
+            assert!(style.wrapping);
+        } else {
+            assert_eq!(style.size, 14.0 / 1080.0);
+            assert_eq!(style.color, Color::rgba(0.9, 0.9, 0.9, 0.65));
+            assert!(style.outline.is_none());
+            assert!(style.shadow.is_some());
+        }
     }
 }
 

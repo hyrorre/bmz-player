@@ -223,6 +223,7 @@ impl WinitApp {
             self.sync_selected_play_mode();
         }
         let scene = egui_scene_name(scene_kind);
+        let song_scan_status = self.active_song_scan_text();
         let is_result = scene_kind == AppSceneKind::Result;
         let course_result_active = is_result && self.result.finished_course.is_some();
         let course_stage_result = is_result && self.is_course_intermediate_result();
@@ -331,6 +332,7 @@ impl WinitApp {
                 profile_root: &self.boot.profile_paths.root_dir,
                 app_paths: &self.boot.app_paths,
                 difficulty_tables: &self.select.difficulty_tables,
+                song_scan_status: song_scan_status.as_deref(),
                 log_buffer: &self.ui.log_buffer,
                 update_dialog,
                 obs_connection_status: &obs_connection_status,

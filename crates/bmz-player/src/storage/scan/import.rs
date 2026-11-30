@@ -93,8 +93,8 @@ pub fn scan_song_roots_with_pause(
         let discovery =
             discover_chart_files_with_pause(root_path, root.recursive, scan, pause, |root_total| {
                 on_progress(ScanProgress {
-                    done: 0,
                     total: files_before_root.saturating_add(root_total),
+                    ..Default::default()
                 });
             });
         let discovery_ms = discovery_start.elapsed().as_millis();
@@ -155,7 +155,8 @@ pub fn scan_song_roots_with_pause(
             backend: discovery.backend,
         });
     }
-    on_progress(ScanProgress { done: 0, total: files_total });
+    let checking = |done| ScanProgress { phase: ScanPhase::Checking, done, total: files_total };
+    on_progress(checking(0));
 
     // Discovery precedes all writes. Preserve positive evidence from every root,
     // including incomplete scans, until all imports have finished.
@@ -289,7 +290,7 @@ pub fn scan_song_roots_with_pause(
         let skip_check_ms = skip_start.elapsed().as_millis().saturating_sub(other_roots_ms);
         report.timing.skip_check_ms += skip_check_ms;
         progress_done = progress_done.saturating_add(unchanged_count).min(files_total);
-        on_progress(ScanProgress { done: progress_done, total: files_total });
+        on_progress(checking(progress_done));
 
         let archive_start = Instant::now();
         let mut failed_archives = std::collections::HashSet::new();
@@ -334,7 +335,7 @@ pub fn scan_song_roots_with_pause(
                 }
             }
             progress_done = progress_done.saturating_add(count).min(files_total);
-            on_progress(ScanProgress { done: progress_done, total: files_total });
+            on_progress(checking(progress_done));
         }
 
         report.timing.archive_ms += archive_start.elapsed().as_millis();
@@ -578,7 +579,7 @@ pub fn scan_song_roots_with_pause(
                 batch_done += parsed.len();
                 progress_done =
                     progress_done.saturating_add(usize_to_u32(parsed.len())).min(files_total);
-                on_progress(ScanProgress { done: progress_done, total: files_total });
+                on_progress(checking(progress_done));
             }
             parser.join().map_err(|_| anyhow::anyhow!("chart parser thread panicked"))
         })?;
@@ -639,6 +640,7 @@ pub fn scan_song_roots_with_pause(
         }
     }
 
+    on_progress(ScanProgress { phase: ScanPhase::Finishing, ..checking(files_total) });
     let prune_start = Instant::now();
     let mut validated = Vec::new();
     for (root_path, root_id, recursive, backend, archives) in pending_prune {
@@ -706,7 +708,6 @@ pub fn scan_song_roots_with_pause(
     report.timing.prune_ms = prune_start.elapsed().as_millis();
     report.timing.commit_ms = commit_time.as_millis();
     report.timing.batch_wait_ms = batch_wait_time.as_millis();
-    on_progress(ScanProgress { done: files_total, total: files_total });
     report.timing.total_ms = total_start.elapsed().as_millis();
     Ok(report)
 }
