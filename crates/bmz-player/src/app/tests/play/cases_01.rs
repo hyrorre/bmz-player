@@ -277,6 +277,55 @@ fn play_control_hold_state_rebuilds_from_pressed_controls() {
 }
 
 #[test]
+fn speed_key_press_and_release_scale_the_chart_clock_and_speed_pcm() {
+    use bmz_audio::clock::AudioClock;
+    use bmz_audio::command::AudioEngineHandle;
+    use bmz_audio::engine::AudioEngine;
+    use bmz_audio::sample::DecodedSample;
+    use bmz_core::freq::FreqAudioMode;
+
+    let chart = bmz_chart::import::import_chart_bytes_with_random_source(
+        Path::new("speed.bms"),
+        b"#TITLE Speed\n#BPM 120\n#WAV01 a.wav\n#00111:01\n",
+        bmz_chart::import::BmsRandomSource::Seed(None),
+        false,
+    )
+    .unwrap()
+    .chart;
+    let id = chart.sounds[0].id;
+    let mut engine = AudioEngine::new(8_000);
+    engine.insert_sample(
+        id,
+        DecodedSample { channels: 1, sample_rate: 8_000, frames: vec![0.003; 80] },
+    );
+    engine.prepare_chart_audio(&chart, FreqAudioMode::Speed, 50, || false).unwrap();
+    let mut clock = AudioClock::with_position(8_000, 0, 0, Arc::default(), true);
+    clock.set_playback_rate_percent(50);
+    let handle = AudioEngineHandle::new(engine);
+    let mut processor = handle.processor();
+    let input = crate::config::play_input::default_profile_input();
+    let play_input = play_option_input_for(&input, KeyMode::K7);
+    let key = (W_KEYBOARD_DEVICE_ID, PhysicalControl::KeyboardKey("3".into()));
+    let mut pressed = HashSet::from([key.clone()]);
+    for (expected_rate, expected_frames) in [(100, 80), (50, 160)] {
+        let rate = effective_autoplay_replay_playback_rate(&pressed, Some(&play_input), 50);
+        let change = clock.set_playback_rate_percent(rate).unwrap();
+        assert_eq!(clock.playback_rate_percent(), expected_rate);
+        assert!(handle.apply_playback_rate_change(change));
+        assert!(handle.play_now(id, 1.0, false));
+        let mut output = [0.0; 322];
+        assert!(processor.render_stereo(0, &mut output));
+        assert!(output[..expected_frames * 2].iter().all(|&pcm| pcm == 0.003));
+        assert!(output[expected_frames * 2..].iter().all(|&pcm| pcm == 0.0));
+        pressed.remove(&key);
+    }
+    let low = HashSet::from([(W_KEYBOARD_DEVICE_ID, PhysicalControl::KeyboardKey("1".into()))]);
+    let high = HashSet::from([(W_KEYBOARD_DEVICE_ID, PhysicalControl::KeyboardKey("4".into()))]);
+    assert_eq!(effective_autoplay_replay_playback_rate(&low, Some(&play_input), 50), 25);
+    assert_eq!(effective_autoplay_replay_playback_rate(&high, Some(&play_input), 200), 300);
+}
+
+#[test]
 fn autoplay_replay_speed_keys_use_top_row_hold_priority() {
     let keyboard =
         |control: &str| (W_KEYBOARD_DEVICE_ID, PhysicalControl::KeyboardKey(control.to_string()));

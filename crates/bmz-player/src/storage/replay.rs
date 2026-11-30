@@ -63,6 +63,8 @@ pub struct ReplayFile {
     /// from before FREQ and FREQ 0 plays share one layout and play at 100%.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freq_semitones: Option<i8>,
+    #[serde(default)]
+    pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge_algorithm: Option<JudgeAlgorithm>,
     /// See [`REPLAY_JUDGE_REVISION`].
@@ -194,6 +196,7 @@ impl ReplayFile {
             gauge_type: String::new(),
             h_random_threshold_ms: None,
             freq_semitones: None,
+            freq_audio_mode: Default::default(),
             judge_algorithm: None,
             input_excludes_start_margin: false,
             arrange_seed,
@@ -774,6 +777,7 @@ events = []
         assert_eq!(replay.h_random_threshold_ms, None);
         assert_eq!(replay.freq_semitones, None);
         assert_eq!(replay.recorded_freq_semitones(), 0);
+        assert_eq!(replay.freq_audio_mode, bmz_core::freq::FreqAudioMode::Frequency);
     }
 
     #[test]
@@ -821,6 +825,12 @@ events = []
         let loaded: ReplayFile = toml::from_str(&toml::to_string(&raised).unwrap()).unwrap();
         assert_eq!(loaded.freq_semitones, Some(7));
         assert_eq!(loaded.recorded_freq_semitones(), 7);
+        for mode in bmz_core::freq::FreqAudioMode::ALL {
+            let mut replay = raised.clone();
+            replay.freq_audio_mode = mode;
+            let loaded = parse_replay(&toml::to_string(&replay).unwrap()).unwrap();
+            assert_eq!(loaded.freq_audio_mode, mode);
+        }
     }
 
     #[test]

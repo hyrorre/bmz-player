@@ -710,6 +710,7 @@ fn finish_session_result_returns_summary() {
         seven_to_nine_type: Default::default(),
         seven_to_nine_rule_mode: Default::default(),
         freq_semitones: 3,
+        freq_audio_mode: bmz_core::freq::FreqAudioMode::Speed,
     };
 
     let finished = finish_session_result(
@@ -748,6 +749,7 @@ fn finish_session_result_returns_summary() {
             .unwrap();
     assert_eq!(recorded.freq_semitones, Some(3));
     assert_eq!(recorded.recorded_freq_semitones(), 3);
+    assert_eq!(recorded.freq_audio_mode, bmz_core::freq::FreqAudioMode::Speed);
     assert_eq!(recorded.lr2_seed, Some(2179));
     assert_eq!(recorded.random_seed, Some(6481));
     let jobs = network_db.pending_ir_score_jobs(1_700_000_102, 10).unwrap();

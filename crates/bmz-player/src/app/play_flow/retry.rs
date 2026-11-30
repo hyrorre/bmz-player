@@ -19,6 +19,7 @@ impl WinitApp {
             options.chart_zero_time = self.play_skin_playstart_offset();
         }
 
+        self.audio.draining_audio = None;
         if let Some(cache) = self.play.play_media_cache.take()
             && cache.chart_id == chart_id
         {

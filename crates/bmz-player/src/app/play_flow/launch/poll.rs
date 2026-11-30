@@ -10,6 +10,7 @@ fn failed_preload_targets_launch(
 
 impl WinitApp {
     pub(super) fn poll_play_preload(&mut self) {
+        self.poll_practice_audio();
         if self.play.play_ending.as_ref().is_some_and(|ending| {
             matches!(
                 ending.completion,
@@ -144,7 +145,7 @@ impl WinitApp {
         let Some(play_start) = self.play.pending_play_start.as_ref() else {
             return;
         };
-        let Some(prepared) = self.play.preloaded_play_session.take() else {
+        let Some(mut prepared) = self.play.preloaded_play_session.take() else {
             return;
         };
         let chart_id = play_start.chart_id;
@@ -161,6 +162,7 @@ impl WinitApp {
             return;
         }
         let opened = if preload_matches {
+            prepared.session_options.viewer_replay_seek = self.viewer_mode;
             let prepared =
                 prepare_winit_play_session_from_preloaded(&self.boot.profile_config, prepared);
             self.open_prepared_winit_play_session(prepared)
@@ -443,6 +445,7 @@ impl WinitApp {
         };
         options.assist.auto_scratch |= cli_auto_scratch;
         crate::screens::play_start::apply_freq_option(&mut options, freq_semitones);
+        options.freq_audio_mode = self.boot.profile_config.play.freq_audio_mode;
         options
     }
 

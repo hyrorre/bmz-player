@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use bmz_core::freq::FreqAudioMode;
 use bmz_core::ids::SoundId;
 
 use crate::mixer::MixerState;
@@ -15,6 +16,7 @@ pub struct AudioEngine {
     paused_at_output_frame: Option<u64>,
     paused_at_time: Option<std::time::Instant>,
     watched_sound: Option<(SoundId, Arc<()>)>,
+    chart_audio: Option<(FreqAudioMode, u16)>,
 }
 
 impl AudioEngine {
@@ -27,10 +29,14 @@ impl AudioEngine {
             paused_at_output_frame: None,
             paused_at_time: None,
             watched_sound: None,
+            chart_audio: None,
         }
     }
 
+    /// Start at FREQUENCY 100% with the bank's original PCM.
+    /// Use `clone_loaded_samples` to reuse chart audio preparation and its base rate.
     pub fn with_sample_bank(output_sample_rate: u32, mut samples: SampleBank) -> Self {
+        samples.stretched = None;
         samples.resample_all_to(output_sample_rate);
         Self {
             queue: ScheduledSoundQueue::new(),
@@ -40,7 +46,52 @@ impl AudioEngine {
             paused_at_output_frame: None,
             paused_at_time: None,
             watched_sound: None,
+            chart_audio: None,
         }
+    }
+
+    /// Reuse immutable PCM with fresh voices, queues, and clocks.
+    pub fn clone_loaded_samples(&self) -> Self {
+        let mut engine = Self::new(self.output_sample_rate());
+        engine.samples = self.samples.clone();
+        engine.chart_audio = self.chart_audio;
+        engine.set_playback_rate_percent(self.chart_audio_settings().1);
+        engine
+    }
+
+    /// Install a complete preparation from the original regions. The bank
+    /// and mixer retain their previous configuration on failure.
+    pub fn prepare_chart_audio(
+        &mut self,
+        chart: &bmz_chart::model::PlayableChart,
+        mode: FreqAudioMode,
+        base_rate: u16,
+        cancelled: impl Fn() -> bool,
+    ) -> anyhow::Result<()> {
+        let base_rate = crate::clock::clamp_playback_rate_percent(base_rate);
+        let needs_stretch = mode == FreqAudioMode::Speed && base_rate != 100;
+        if needs_stretch {
+            let variants = crate::stretch::required_variants(&self.samples, chart, &cancelled)?;
+            let stretched =
+                crate::stretch::prepare(&self.samples, variants, base_rate, &cancelled)?;
+            self.samples.stretched = Some(Box::new(stretched));
+        } else {
+            self.samples.stretched = None;
+        }
+        self.samples.set_chart_slices(chart);
+        self.chart_audio = Some((mode, base_rate));
+        self.set_playback_rate_percent(base_rate);
+        Ok(())
+    }
+
+    pub fn chart_audio_settings(&self) -> (FreqAudioMode, u16) {
+        self.chart_audio.unwrap_or((FreqAudioMode::Frequency, 100))
+    }
+
+    pub fn validate_output_sample_rate(rate: u32) -> anyhow::Result<()> {
+        crate::decode_limits::AudioDecodeLimits::default()
+            .check_format(1, rate)
+            .map_err(anyhow::Error::msg)
     }
 
     pub fn insert_sample(&mut self, id: bmz_core::ids::SoundId, sample: DecodedSample) {
@@ -90,10 +141,15 @@ impl AudioEngine {
     /// 出力サンプルレートを変更し、保持中の全サンプルを新レートへ揃える。
     /// cpal ストリームへ source 登録される際(実レート確定時)に呼ばれる。
     pub fn set_output_sample_rate(&mut self, rate: u32) {
-        if rate == 0 || rate == self.mixer.output_sample_rate {
+        if rate == self.mixer.output_sample_rate || Self::validate_output_sample_rate(rate).is_err()
+        {
             return;
         }
-        self.samples.resample_all_to(rate);
+        // Chart PCM and its slice variants are immutable. The mixer already
+        // handles sample/device rate ratios without a second PCM allocation.
+        if self.chart_audio.is_none() {
+            self.samples.resample_all_to(rate);
+        }
         self.mixer.output_sample_rate = rate;
     }
 
@@ -168,7 +224,15 @@ impl AudioEngine {
 
     pub fn set_playback_rate_percent(&mut self, rate: u16) {
         let rate = crate::clock::clamp_playback_rate_percent(rate);
-        self.mixer.playback_rate = f64::from(rate) / 100.0;
+        self.mixer.playback_rate = self.sample_playback_rate(rate);
+    }
+
+    fn sample_playback_rate(&self, chart_rate: u16) -> f64 {
+        let divisor = match self.chart_audio {
+            Some((FreqAudioMode::Speed | FreqAudioMode::Unprocessed, base)) => base,
+            _ => 100,
+        };
+        f64::from(chart_rate) / f64::from(divisor)
     }
 
     pub fn apply_playback_rate_change(&mut self, mut change: crate::clock::PlaybackRateChange) {
@@ -179,6 +243,7 @@ impl AudioEngine {
         }
         self.queue.apply_playback_rate_change(change);
         self.mixer.apply_playback_rate_change(change);
+        self.mixer.playback_rate = self.sample_playback_rate(change.new_rate_percent);
     }
 
     /// 指定 sound_id のスケジュール済み音および再生中 voice の音量を更新する。
@@ -397,6 +462,7 @@ mod tests {
             start_frame: 2,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -446,6 +512,7 @@ mod tests {
             start_frame: 0,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -461,6 +528,7 @@ mod tests {
             start_frame: 2,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -524,6 +592,7 @@ mod tests {
                 start_frame: 0,
                 sample_offset_frames: 0,
                 sample_end_frames: None,
+                source_slice: None,
                 sound_id: SoundId(1),
                 volume: 1.0,
                 pan: 0.0,
@@ -539,6 +608,7 @@ mod tests {
                 start_frame: 2,
                 sample_offset_frames: 0,
                 sample_end_frames: None,
+                source_slice: None,
                 sound_id: SoundId(2),
                 volume: 1.0,
                 pan: 0.0,
@@ -599,6 +669,7 @@ mod tests {
                 start_frame: 20,
                 sample_offset_frames: 0,
                 sample_end_frames: None,
+                source_slice: None,
                 sound_id: SoundId(2),
                 volume: 1.0,
                 pan: 0.0,
@@ -614,6 +685,7 @@ mod tests {
                 start_frame: 10,
                 sample_offset_frames: 0,
                 sample_end_frames: None,
+                source_slice: None,
                 sound_id: SoundId(1),
                 volume: 1.0,
                 pan: 0.0,
@@ -670,6 +742,7 @@ mod tests {
             start_frame: 0,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -755,6 +828,7 @@ mod tests {
             start_frame: 2,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -796,6 +870,7 @@ mod tests {
             start_frame: 0,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,

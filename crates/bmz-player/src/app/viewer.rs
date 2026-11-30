@@ -148,13 +148,11 @@ impl WinitApp {
         self.reset_viewer_playback();
         self.select.session_mode = viewer_session_mode(battle);
         self.viewer_waiting = false;
-        let mut options = preserved_options.unwrap_or_else(|| self.play_start_options());
-        options.session_mode = viewer_session_mode(battle);
-        options.autoplay = true;
-        options.score_save_disabled = true;
-        // The Viewer previews the chart at its own rate, independent of FREQ.
-        crate::screens::play_start::apply_freq_option(&mut options, 0);
-        options.bms_random_seed = Some(bms_random_seed);
+        let mut options = viewer_start_options(
+            preserved_options.unwrap_or_else(|| self.play_start_options()),
+            battle,
+            bms_random_seed,
+        );
         if !self.prepare_session_mode_or_show_error(imported.chart_id, &mut options) {
             self.viewer_waiting = true;
             bail!("viewer chart is unavailable for the active session mode");
@@ -334,7 +332,7 @@ impl WinitApp {
     fn can_seek_active_play(&self) -> bool {
         self.play.active_play.as_ref().is_some_and(|active| {
             self.viewer_mode
-                || (active.running.seek_source.is_some()
+                || (active.running.seek_options.is_some()
                     && active.running.gameplay.is_running()
                     && self.play.play_ending.is_none())
         })
@@ -405,60 +403,35 @@ impl WinitApp {
     fn seek_active_viewer(&mut self, batch: &SeekBatch) -> Result<()> {
         let started = Instant::now();
         self.commit_active_play_lane_state_to_profile();
-        let (
-            chart,
-            play_config_key_mode,
-            input,
-            sample_rate,
-            normalization_gain,
-            assist_runtime,
-            playback_rate_percent,
-        ) = {
-            let active = self.play.active_play.as_ref().context("viewer play is not active")?;
-            (
-                Arc::clone(&active.running.session.chart),
-                active.running.session.play_config_key_mode,
-                SharedInputBackend::default(),
-                active.running.audio.engine.output_sample_rate(),
-                active.running.session.audio_mix.chart_normalization_gain,
-                active.running.session.assist,
-                active.running.playback_rate_percent,
-            )
-        };
         let target = batch.target;
-        let (chart, mut session_options) = if self.viewer_mode {
-            let mut options = self.active_play_retry_options(ResultRetryMode::SameArrange);
-            options.freq_semitones = 0;
-            options.playback_rate_percent = playback_rate_percent;
-            let mut session_options =
-                play_session_options_from_start(&self.play_session_app_config(), options);
-            session_options.assist_runtime = assist_runtime;
-            session_options.ln_policy_setting = self.boot.profile_config.play.ln_mode_policy;
-            session_options.rule_mode = self.boot.profile_config.play.rule_mode;
-            (chart, session_options)
-        } else {
-            let (original_chart, options) = self
-                .play
-                .active_play
-                .as_ref()
-                .and_then(|play| play.running.seek_source.as_ref())
-                .context("playback seek options are unavailable")?;
-            (Arc::clone(original_chart), options.as_ref().clone())
-        };
-        session_options.sample_rate = sample_rate;
+        let active = self.play.active_play.as_ref().context("viewer play is not active")?;
+        let running = &active.running;
+        let mut session_options =
+            viewer_seek_options(self.viewer_mode, running.seek_options.as_deref(), || {
+                let mut options = self.active_play_retry_options(ResultRetryMode::SameArrange);
+                options.freq_audio_mode = running.applied_arrange.freq_audio_mode;
+                crate::screens::play_start::apply_freq_option(&mut options, 0);
+                let mut session_options =
+                    play_session_options_from_start(&self.play_session_app_config(), options);
+                session_options.assist_runtime = running.session.assist;
+                session_options.ln_policy_setting = self.boot.profile_config.play.ln_mode_policy;
+                session_options.rule_mode = self.boot.profile_config.play.rule_mode;
+                session_options
+            })?;
+        session_options.sample_rate = running.audio.engine.output_sample_rate();
+        let input = SharedInputBackend::default();
         let mut session = build_viewer_seek_session(
-            chart,
-            play_config_key_mode,
+            Arc::clone(&running.seek_chart),
+            running.seek_best_lamp,
+            running.session.play_config_key_mode,
             &self.boot.profile_config,
             session_options,
             input.clone(),
-            self.play
-                .active_play
-                .as_ref()
-                .and_then(|active| active.running.seek_chart_index.as_ref()),
+            running.seek_chart_index.as_ref(),
         );
-        session.audio_clock.set_playback_rate_percent(playback_rate_percent);
-        session.audio_mix.chart_normalization_gain = normalization_gain;
+        session.audio_clock.set_playback_rate_percent(running.playback_rate_percent);
+        session.audio_mix.chart_normalization_gain =
+            running.session.audio_mix.chart_normalization_gain;
         session.missed_note_fall = self.play_skin_has_missed_note_target();
 
         let effects = self.gameplay_sound_output();
@@ -758,13 +731,39 @@ const fn viewer_session_mode(battle: bool) -> SessionMode {
     if battle { SessionMode::AutoplayBattle } else { SessionMode::Autoplay }
 }
 
+fn viewer_start_options(
+    mut options: PlayStartOptions,
+    battle: bool,
+    bms_random_seed: u64,
+) -> PlayStartOptions {
+    crate::screens::play_start::apply_freq_option(&mut options, 0);
+    options.session_mode = viewer_session_mode(battle);
+    options.autoplay = true;
+    options.score_save_disabled = true;
+    options.bms_random_seed = Some(bms_random_seed);
+    options
+}
+
 fn instant_for_elapsed(elapsed: TimeUs) -> Instant {
     let micros = elapsed.0.max(0) as u64;
     Instant::now().checked_sub(Duration::from_micros(micros)).unwrap_or_else(Instant::now)
 }
 
+fn viewer_seek_options(
+    viewer_mode: bool,
+    started: Option<&crate::screens::play_session::PlaySessionOptions>,
+    viewer_autoplay_options: impl FnOnce() -> crate::screens::play_session::PlaySessionOptions,
+) -> Result<crate::screens::play_session::PlaySessionOptions> {
+    match started {
+        Some(options) if !viewer_mode || options.replay_player.is_some() => Ok(options.clone()),
+        _ if viewer_mode => Ok(viewer_autoplay_options()),
+        _ => anyhow::bail!("playback seek options are unavailable"),
+    }
+}
+
 fn build_viewer_seek_session(
     chart: Arc<PlayableChart>,
+    best_lamp: u8,
     play_config_key_mode: KeyMode,
     profile: &ProfileConfig,
     mut options: crate::screens::play_session::PlaySessionOptions,
@@ -774,13 +773,15 @@ fn build_viewer_seek_session(
     // The reused chart already contains the Battle presentation's duplicated 2P lanes.
     // Preserve the source mode so those lanes remain separate from the player's score.
     options.play_config_key_mode = Some(play_config_key_mode);
-    crate::screens::play_session::build_game_session_reusing_chart_index(
+    let mut session = crate::screens::play_session::build_game_session_reusing_chart_index(
         chart,
         profile,
         options,
         Box::new(input),
         chart_index,
-    )
+    );
+    session.conditional.best_lamp = best_lamp;
+    session
 }
 
 fn viewer_pause_feedback(chart_time: TimeUs) -> String {
@@ -927,6 +928,225 @@ mod tests {
     }
 
     #[test]
+    fn external_viewer_start_and_reload_use_neutral_freq() {
+        use crate::screens::play_start::apply_freq_option;
+        use bmz_core::freq::FreqAudioMode;
+
+        let mut profile_options =
+            PlayStartOptions { freq_audio_mode: FreqAudioMode::Speed, ..Default::default() };
+        apply_freq_option(&mut profile_options, 12);
+        assert_eq!(profile_options.playback_rate_percent, 200);
+        let first = viewer_start_options(profile_options, false, 17);
+        let mut preserved = first.clone();
+        preserved.playback_rate_percent = 300;
+        let reloaded = viewer_start_options(preserved, true, 17);
+        for start in [first, reloaded] {
+            let session_options = play_session_options_from_start(&AppConfig::default(), start);
+            assert_eq!(session_options.freq_semitones, 0);
+            assert_eq!(session_options.playback_rate_percent, 100);
+            assert_eq!(session_options.freq_audio_mode, FreqAudioMode::Speed);
+        }
+    }
+
+    #[test]
+    fn external_viewer_reseeks_with_the_bmson_slice_from_before_the_branch() {
+        assert_external_viewer_reseeks_with_bmson_slice("AUTO==1", 0);
+    }
+
+    #[test]
+    fn external_viewer_reseeks_with_the_preplay_lamp() {
+        assert_external_viewer_reseeks_with_bmson_slice("LAMP>0", 5);
+    }
+
+    fn viewer_bmson_with_bpm_branch(condition: &str) -> Arc<PlayableChart> {
+        let source = r#"{
+                "version":"1.0.0",
+                "info":{"title":"Seek","artist":"Test","genre":"Test","level":1,
+                    "mode_hint":"beat-7k","init_bpm":120,"resolution":240},
+                "sound_channels":[{"name":"a.wav","notes":[
+                    {"x":0,"y":0,"l":0,"c":false},{"x":1,"y":480,"l":0,"c":true}
+                ]}],
+                "conditional_blocks":[{"y":120,"branches":[
+                    {"when":"CONDITION","bpm_events":[{"y":120,"bpm":240}]},{"default":true}
+                ]}]
+            }"#
+        .replace("CONDITION", condition);
+        let chart = bmz_chart::import::import_chart_bytes_with_random_source(
+            Path::new("seek.bmson"),
+            source.as_bytes(),
+            bmz_chart::import::BmsRandomSource::Seed(None),
+            false,
+        )
+        .unwrap()
+        .chart;
+        Arc::new(chart)
+    }
+
+    fn assert_external_viewer_reseeks_with_bmson_slice(condition: &str, best_lamp: u8) {
+        use bmz_audio::{engine::AudioEngine, sample::DecodedSample};
+        use bmz_core::freq::FreqAudioMode::Frequency;
+        use bmz_gameplay::session::{ReplaySeekCache, advance_session_frame};
+
+        let seek_chart = viewer_bmson_with_bpm_branch(condition);
+        let id = seek_chart.bgm_events[0].sound;
+        let slice_duration = |chart: &PlayableChart| {
+            chart.sounds.iter().find(|asset| asset.id == id).unwrap().slice.unwrap().duration_us
+        };
+        let profile = ProfileConfig::new_default("test", "Test", 1);
+        let options = play_session_options_from_start(
+            &AppConfig::default(),
+            viewer_start_options(PlayStartOptions::default(), false, 17),
+        );
+        let open_seek = |index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>| {
+            build_viewer_seek_session(
+                seek_chart.clone(),
+                best_lamp,
+                KeyMode::K7,
+                &profile,
+                options.clone(),
+                SharedInputBackend::default(),
+                index,
+            )
+        };
+        let mut live = open_seek(None);
+        let mut cache = ReplaySeekCache::default();
+        let mut audio = AudioEngine::new(8_000);
+        audio.insert_sample(
+            id,
+            DecodedSample { channels: 1, sample_rate: 8_000, frames: vec![0.5; 16_000] },
+        );
+        live.audio_clock.pause_at(TimeUs(400_000));
+        live.audio_clock.running = true;
+        advance_session_frame(&mut live, &mut audio);
+        assert!(!live.conditional.decisions.is_empty());
+        assert_eq!(slice_duration(&live.chart), Some(625_000));
+        assert_eq!(slice_duration(&seek_chart), Some(1_000_000));
+
+        for target in [TimeUs(800_000), TimeUs(100_000), TimeUs(800_000)] {
+            let mut seek = open_seek(live.judge.chart_index());
+            cache.prepare(&mut seek, target);
+            assert_eq!(seek.conditional.best_lamp, best_lamp);
+            if target.0 == 100_000 {
+                assert!(seek.conditional.decisions.is_empty());
+                assert_eq!(slice_duration(&seek.chart), Some(1_000_000));
+            } else {
+                let (_, carryover) = seek.bgm_after_seek(target, 1.0, |sound, elapsed| {
+                    audio.samples.seek_offset(sound, elapsed, Frequency, 100)
+                });
+                assert_eq!(seek.audio_clock.playback_rate_percent(), 100);
+                assert_eq!(slice_duration(&seek.chart), Some(625_000));
+                assert_eq!(carryover.len(), 1);
+                assert_eq!(carryover[0].source_slice.unwrap().duration_us, Some(1_000_000));
+                assert_eq!(carryover[0].sample_offset_frames, 6_400);
+            }
+            live = seek;
+        }
+    }
+
+    #[test]
+    fn external_viewer_replay_seek_restores_recorded_inputs_branch_and_freq() {
+        use crate::screens::play_session::{
+            PreloadedPlaySession, build_prepared_play_session_from_preloaded,
+        };
+        use bmz_audio::{engine::AudioEngine, sample::DecodedSample};
+        use bmz_core::{
+            freq::FreqAudioMode::Speed,
+            input::{InputDeviceKind, InputKind},
+            replay::{BranchDecision, ReplayEvent},
+        };
+        use bmz_gameplay::{replay::ReplayPlayer, session::ReplaySeekCache};
+
+        let chart = viewer_bmson_with_bpm_branch("LAMP>0");
+        let decision = BranchDecision { block: 0, branch: 0, time: TimeUs(250_000) };
+        let replay = ReplayPlayer {
+            branch_decisions: Some(vec![decision]),
+            ..ReplayPlayer::new(vec![ReplayEvent {
+                time: TimeUs(625_000),
+                lane: Lane::Key1,
+                kind: InputKind::Press,
+                applied_after: None,
+                device_kind: InputDeviceKind::Keyboard,
+                scratch_direction: None,
+            }])
+        };
+        let mut start = PlayStartOptions {
+            replay_player: Some(replay),
+            freq_audio_mode: Speed,
+            ..Default::default()
+        };
+        crate::screens::play_start::apply_freq_option(&mut start, 12);
+        let mut options = play_session_options_from_start(&AppConfig::default(), start);
+        options.viewer_replay_seek = true;
+        let profile = ProfileConfig::new_default("test", "Test", 1);
+        assert!(!profile.play.playback_seek_controls);
+        let mut audio = AudioEngine::new(8_000);
+        for asset in &chart.sounds {
+            audio.insert_sample(
+                asset.id,
+                DecodedSample { channels: 1, sample_rate: 8_000, frames: vec![0.5; 8_000] },
+            );
+        }
+        audio.prepare_chart_audio(&chart, Speed, 200, || false).unwrap();
+        let prepared = build_prepared_play_session_from_preloaded(
+            PreloadedPlaySession {
+                chart: chart.clone(),
+                skin_attempt: Default::default(),
+                source_ln_profile: Default::default(),
+                chart_length_ms: 1_000,
+                audio,
+                sample_report: Vec::new(),
+                chart_normalization_gain: 1.0,
+                render_snapshot_cache:
+                    crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&chart),
+                applied_arrange: Default::default(),
+                score_key: crate::storage::score_db::ScoreKey::new(
+                    chart.identity.file_sha256,
+                    crate::ln_policy::LnScorePolicy::AutoLn,
+                ),
+                assist_runtime: Default::default(),
+                score_save_disabled: true,
+                opponent_chart: None,
+                archive_resources: None,
+            },
+            &profile,
+            options,
+            Box::new(SharedInputBackend::default()),
+        );
+        let mut cache = ReplaySeekCache::default();
+        let mut chart_index = prepared.session.judge.chart_index().cloned();
+        for target in [TimeUs(800_000), TimeUs(400_000), TimeUs(800_000)] {
+            let options = viewer_seek_options(true, prepared.seek_options.as_deref(), || {
+                panic!("Viewer replay must use its recorded start options")
+            })
+            .unwrap();
+            assert_eq!((options.freq_semitones, options.freq_audio_mode), (12, Speed));
+            let mut seek = build_viewer_seek_session(
+                chart.clone(),
+                0,
+                KeyMode::K7,
+                &profile,
+                options,
+                SharedInputBackend::default(),
+                chart_index.as_ref(),
+            );
+            assert_eq!(seek.audio_clock.playback_rate_percent(), 200);
+            assert_eq!(seek.replay_judge_rate_percent, 200);
+            cache.prepare(&mut seek, target);
+            assert_eq!(seek.conditional.decisions.as_slice(), std::slice::from_ref(&decision));
+            assert!(seek.conditional.evaluations[0].from_replay);
+            let past_note = target.0 > 625_000;
+            assert_eq!(seek.score.ex_score(), if past_note { 2 } else { 0 });
+            assert_eq!(seek.replay_player.as_ref().unwrap().next_index, usize::from(past_note));
+            let (_, carryover) = seek.bgm_after_seek(target, 1.0, |sound, elapsed| {
+                let (mode, base) = prepared.audio.chart_audio_settings();
+                prepared.audio.samples.seek_offset(sound, elapsed, mode, base)
+            });
+            assert_eq!(carryover[0].sample_offset_frames, target.0 as u64 / 250);
+            chart_index = seek.judge.chart_index().cloned();
+        }
+    }
+
+    #[test]
     fn viewer_battle_seek_keeps_prefix_and_boundary_scores_separate() {
         use bmz_chart::model::{NoteEvent, NoteKind};
         use bmz_core::ids::NoteId;
@@ -967,6 +1187,7 @@ mod tests {
             let chart_index = Arc::new(bmz_gameplay::judge::engine::ChartIndex::new(chart.clone()));
             let mut session = build_viewer_seek_session(
                 chart,
+                0,
                 source_mode,
                 &profile,
                 options,
@@ -1087,6 +1308,7 @@ mod tests {
         let build = |cached: bool| {
             build_viewer_seek_session(
                 chart.clone(),
+                0,
                 KeyMode::K7,
                 &profile,
                 options.clone(),

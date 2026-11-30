@@ -1000,10 +1000,6 @@ impl WinitApp {
     }
 
     pub(super) fn sync_autoplay_replay_playback_rate(&mut self) {
-        let held_rate = held_autoplay_replay_playback_rate(
-            &self.input.pressed_play_inputs,
-            self.play.play_option_input.as_ref(),
-        );
         let Some(active_play) = &mut self.play.active_play else {
             return;
         };
@@ -1012,11 +1008,12 @@ impl WinitApp {
         {
             return;
         }
-        // Releasing the speed keys returns to the FREQ the session started at.
-        let session_rate = crate::config::play::freq_playback_rate_percent(
-            active_play.running.applied_arrange.freq_semitones,
+        // Speed keys multiply the session's base rate for as long as they are held.
+        let rate = effective_autoplay_replay_playback_rate(
+            &self.input.pressed_play_inputs,
+            self.play.play_option_input.as_ref(),
+            active_play.running.base_playback_rate_percent(),
         );
-        let rate = held_rate.unwrap_or(session_rate);
         // The READY hold runs at 1x; the requested rate applies once it ends.
         if let Some((_, requested_rate)) = &mut self.play.presentation.rate_restore {
             *requested_rate = rate;

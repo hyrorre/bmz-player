@@ -14,6 +14,7 @@ pub struct ConditionalRuntime {
     pub pending_inputs: PendingInputs,
     pub error: Option<String>,
     pub(super) processed_time: Option<TimeUs>,
+    pub(super) bgm_seek_history: Option<Box<BgmSeekHistory>>,
 }
 
 impl ConditionalRuntime {
@@ -271,6 +272,9 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
     ) else {
         return;
     };
+    if let Some(history) = &mut session.conditional.bgm_seek_history {
+        history.record_before(&session.chart, at);
+    }
     rebind_audio(session, &chart, at);
     session.scored_total_notes =
         crate::score::scored_note_count_excluding_lanes(&chart, &session.display_only_lane_mask);

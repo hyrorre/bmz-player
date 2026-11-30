@@ -985,4 +985,29 @@ impl ConditionalProgram {
         }
         Ok(assets.into_values().collect())
     }
+
+    /// Include partial decisions (unresolved blocks use DEFAULT), since a voice can
+    /// start before later blocks are evaluated and retain its original boundaries.
+    pub fn visit_sound_variants(
+        &self,
+        combination_limit: usize,
+        mut visit: impl FnMut(&[SoundAssetRef]) -> Result<(), ImportError>,
+    ) -> Result<(), ImportError> {
+        let combinations = self.blocks.iter().try_fold(1usize, |count, block| {
+            count.checked_mul(block.branches.len()).filter(|&n| n <= combination_limit)
+        });
+        let combinations = combinations.ok_or_else(|| {
+            invalid(&format!("SPEED audio exceeds {combination_limit} CONDITIONAL combinations"))
+        })?;
+        let mut choices = vec![None; self.blocks.len()];
+        for mut index in 0..combinations {
+            for (choice, block) in choices.iter_mut().zip(&self.blocks) {
+                let branch = index % block.branches.len();
+                *choice = (branch < block.conditions.len()).then_some(branch);
+                index /= block.branches.len();
+            }
+            visit(&self.materialize(&choices)?.sounds)?;
+        }
+        Ok(())
+    }
 }

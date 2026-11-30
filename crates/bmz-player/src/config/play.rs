@@ -158,6 +158,12 @@ pub fn freq_playback_rate_percent(semitones: i8) -> u16 {
     (100.0 * 2f64.powf(f64::from(semitones) / 12.0)).round() as u16
 }
 
+pub fn format_freq(semitones: i8) -> String {
+    let semitones = clamp_freq_semitones(semitones);
+    let percent = freq_playback_rate_percent(semitones);
+    if semitones == 0 { format!("0 ({percent}%)") } else { format!("{semitones:+} ({percent}%)") }
+}
+
 pub fn play_offsets_from_profile(profile: &ProfileConfig) -> PlayOffsets {
     play_offsets_from_profile_for_mode(profile, profile.active_play_mode)
 }

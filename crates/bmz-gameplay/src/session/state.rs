@@ -523,53 +523,65 @@ impl BgmScheduler {
         volume: f32,
         mut sample_duration_us: impl FnMut(SoundId) -> Option<i64>,
     ) -> (Self, Vec<ScheduledSound>) {
-        let scheduler = Self::starting_at(chart, start_time);
+        Self::carryover(chart, start_time, clock, volume, None, |sound, elapsed| {
+            (sample_duration_us(sound.sound_id)? > elapsed).then(|| {
+                (u128::try_from(elapsed).unwrap_or(0) * u128::from(clock.sample_rate) / 1_000_000)
+                    .min(u128::from(u64::MAX)) as u64
+            })
+        })
+    }
+
+    fn carryover(
+        chart: &PlayableChart,
+        start_time: TimeUs,
+        clock: &AudioClock,
+        volume: f32,
+        history: Option<&BgmSeekHistory>,
+        mut seek_offset: impl FnMut(ScheduledSound, i64) -> Option<u64>,
+    ) -> (Self, Vec<ScheduledSound>) {
+        let mut scheduler = Self::starting_at(chart, start_time);
+        if let Some(history) = history {
+            for (index, key) in
+                chart.metadata.conditional_bgm_keys.iter().enumerate().skip(scheduler.next_index)
+            {
+                if history.played.contains(key) {
+                    scheduler.skip.insert(index);
+                }
+            }
+        }
         // A boundary event restarts the same sound at the requested position,
         // so its pre-seek voice must not be heard even for the first callback.
         let mut seen_sounds = chart.bgm_events[scheduler.next_index..]
             .iter()
-            .take_while(|event| event.time == start_time)
-            .map(|event| event.sound)
+            .enumerate()
+            .take_while(|(_, event)| event.time == start_time)
+            .filter(|(index, _)| !scheduler.skip.contains(&(index + scheduler.next_index)))
+            .map(|(_, event)| event.sound)
             .collect::<std::collections::HashSet<_>>();
-        let mut carryover = chart.bgm_events[..scheduler.next_index]
-            .iter()
-            .rev()
-            .filter(|event| seen_sounds.insert(event.sound))
-            .filter_map(|event| {
-                let duration_us = sample_duration_us(event.sound)?.max(0);
-                let elapsed_us = start_time.0.saturating_sub(event.time.0);
-                if duration_us <= elapsed_us {
-                    return None;
+        let mut carryover = Vec::new();
+        let mut add = |id, event: BgmSeekEvent| {
+            if seen_sounds.insert(id) {
+                let mut sound = event.sound;
+                sound.start_time = clock.time_to_instant(start_time);
+                sound.start_frame = clock.start_output_frame;
+                sound.volume = (volume * sound.volume).clamp(0.0, 1.0);
+                if let Some(offset) = seek_offset(sound, start_time.0.saturating_sub(event.time.0))
+                {
+                    sound.sample_offset_frames = offset;
+                    carryover.push((event.time, sound));
                 }
-                let sample_offset_frames = (u128::try_from(elapsed_us).unwrap_or(0)
-                    * u128::from(clock.sample_rate)
-                    / 1_000_000)
-                    .min(u128::from(u64::MAX)) as u64;
-                let chart_volume = bmz_chart::volume::chart_channel_volume_factor(
-                    bmz_chart::volume::chart_volume_at_time(&chart.bgm_volume_events, event.time),
-                );
-                Some((
-                    event.time,
-                    ScheduledSound {
-                        immediate: false,
-                        start_time: clock.time_to_instant(start_time),
-                        start_frame: clock.start_output_frame,
-                        sample_offset_frames,
-                        sample_end_frames: None,
-                        sound_id: event.sound,
-                        volume: (volume * chart_volume).clamp(0.0, 1.0),
-                        pan: 0.0,
-                        loop_playback: false,
-                        fade_in_frames: 0,
-                        fade_out_frames: 0,
-                        catch_up: true,
-                        restart_policy: RestartPolicy::StopSameSound,
-                    }
-                    .with_chart_slice(chart, clock.sample_rate),
-                ))
-            })
-            .collect::<Vec<_>>();
-        carryover.sort_by_key(|(time, _)| *time);
+            }
+        };
+        if let Some(history) = history {
+            for (&id, &event) in &history.latest {
+                add(id, event);
+            }
+        } else {
+            for event in chart.bgm_events[..scheduler.next_index].iter().rev() {
+                add(event.sound, BgmSeekEvent::new(chart, event));
+            }
+        }
+        carryover.sort_by_key(|(time, sound)| (*time, sound.sound_id.0));
         (scheduler, carryover.into_iter().map(|(_, sound)| sound).collect())
     }
 
@@ -608,6 +620,7 @@ impl BgmScheduler {
                     },
                     sample_offset_frames: 0,
                     sample_end_frames: None,
+                    source_slice: None,
                     sound_id: event.sound,
                     volume: (volume * chart_volume).clamp(0.0, 1.0),
                     pan: 0.0,
@@ -617,7 +630,7 @@ impl BgmScheduler {
                     catch_up: clock.schedule_ahead,
                     restart_policy: RestartPolicy::StopSameSound,
                 }
-                .with_chart_slice(chart, clock.sample_rate),
+                .with_chart_slice(chart),
             );
 
             self.next_index += 1;
@@ -626,6 +639,80 @@ impl BgmScheduler {
 
     pub fn is_done(&self, chart: &PlayableChart) -> bool {
         self.next_index >= chart.bgm_events.len()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BgmSeekEvent {
+    time: TimeUs,
+    sound: ScheduledSound,
+}
+
+impl BgmSeekEvent {
+    fn new(chart: &PlayableChart, event: &bmz_chart::model::SoundEvent) -> Self {
+        let volume = bmz_chart::volume::chart_channel_volume_factor(
+            bmz_chart::volume::chart_volume_at_time(&chart.bgm_volume_events, event.time),
+        );
+        let mut sound =
+            ScheduledSound::one_shot(0, event.sound, volume, 0.0).with_chart_slice(chart);
+        sound.restart_policy = RestartPolicy::StopSameSound;
+        Self { time: event.time, sound }
+    }
+}
+
+/// Captures the original slice and restart behavior at each branch boundary
+/// while the seek is restoring the conditional timeline.
+#[derive(Debug, Default)]
+pub(super) struct BgmSeekHistory {
+    since: Option<TimeUs>,
+    played: std::collections::HashSet<bmz_chart::conditional::BgmKey>,
+    latest: std::collections::HashMap<SoundId, BgmSeekEvent>,
+}
+
+impl BgmSeekHistory {
+    pub(super) fn record_before(&mut self, chart: &PlayableChart, until: TimeUs) {
+        let start = self
+            .since
+            .map_or(0, |since| chart.bgm_events.partition_point(|event| event.time < since));
+        for (index, event) in chart
+            .bgm_events
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take_while(|(_, event)| event.time < until)
+        {
+            if chart
+                .metadata
+                .conditional_bgm_keys
+                .get(index)
+                .is_none_or(|key| self.played.insert(*key))
+            {
+                self.latest.insert(event.sound, BgmSeekEvent::new(chart, event));
+            }
+        }
+        self.since = Some(until);
+    }
+}
+
+impl GameSession {
+    pub fn clear_bgm_seek_history(&mut self) {
+        self.conditional.bgm_seek_history = None;
+    }
+
+    pub fn bgm_after_seek(
+        &self,
+        start_time: TimeUs,
+        volume: f32,
+        seek_offset: impl FnMut(ScheduledSound, i64) -> Option<u64>,
+    ) -> (BgmScheduler, Vec<ScheduledSound>) {
+        BgmScheduler::carryover(
+            &self.chart,
+            start_time,
+            &self.audio_clock,
+            volume,
+            self.conditional.bgm_seek_history.as_deref(),
+            seek_offset,
+        )
     }
 }
 
@@ -693,6 +780,7 @@ impl AutoKeysoundScheduler {
                             },
                             sample_offset_frames: 0,
                             sample_end_frames: None,
+                            source_slice: None,
                             sound_id,
                             volume: (volume * chart_volume).clamp(0.0, 1.0),
                             pan: 0.0,
@@ -706,7 +794,7 @@ impl AutoKeysoundScheduler {
                             catch_up: false,
                             restart_policy: RestartPolicy::StopSameSound,
                         }
-                        .with_chart_slice(chart, clock.sample_rate),
+                        .with_chart_slice(chart),
                     );
                 }
             }

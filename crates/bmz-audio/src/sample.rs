@@ -1,7 +1,12 @@
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
 
+use bmz_chart::model::{ChartSourceFormat, PlayableChart, SoundSlice};
 use bmz_core::ids::SoundId;
+
+pub use crate::stretch::StretchPcmRelease;
+use crate::stretch::StretchReservation;
 
 /// Generous per-source headroom (+18 dBFS), not a clipping ceiling for a mix.
 /// Vorbis overshoot above unity is valid; values beyond this are treated as
@@ -26,24 +31,57 @@ pub struct DecodedSample {
 #[derive(Debug, Clone)]
 pub struct SampleRegion {
     source: Arc<DecodedSample>,
-    start_frame: usize,
-    end_frame: usize,
+    pub(crate) start_frame: usize,
+    pub(crate) end_frame: usize,
+    // The source Arc is dropped first. Aliases and cloned regions keep the
+    // reservation alive for as long as they can access the prepared PCM.
+    _reservation: Option<Arc<StretchReservation>>,
 }
 
 impl SampleRegion {
-    fn new(source: Arc<DecodedSample>, start_frame: usize, end_frame: usize) -> Self {
+    pub(crate) fn new(source: Arc<DecodedSample>, start_frame: usize, end_frame: usize) -> Self {
         let source_frames = source.frame_count();
         let start_frame = start_frame.min(source_frames);
         let end_frame = end_frame.clamp(start_frame, source_frames);
-        Self { source, start_frame, end_frame }
+        Self { source, start_frame, end_frame, _reservation: None }
+    }
+
+    pub(crate) fn stretched(source: Arc<DecodedSample>, reservation: StretchReservation) -> Self {
+        Self {
+            start_frame: 0,
+            end_frame: source.frame_count(),
+            source,
+            _reservation: Some(Arc::new(reservation)),
+        }
     }
 
     pub fn sample_rate(&self) -> u32 {
         self.source.sample_rate
     }
 
+    pub(crate) fn source(&self) -> &DecodedSample {
+        &self.source
+    }
+
+    pub(crate) fn source_identity(&self) -> Weak<DecodedSample> {
+        Arc::downgrade(&self.source)
+    }
+
     pub fn frame_count(&self) -> usize {
         self.end_frame - self.start_frame
+    }
+
+    pub(crate) fn with_source_slice(&self, slice: SoundSlice) -> Self {
+        let (start, end) = source_slice_frames(slice, self.sample_rate());
+        let start_frame = start.min(self.source.frame_count());
+        let end_frame = end.clamp(start_frame, self.source.frame_count());
+        Self { start_frame, end_frame, ..self.clone() }
+    }
+
+    pub(crate) fn chart_slice_range(&self, slice: SoundSlice) -> (usize, usize) {
+        let (start, end) = slice_frame_range(self.source(), slice);
+        let start = start.clamp(self.start_frame, self.end_frame);
+        (start, end.clamp(start, self.end_frame))
     }
 
     pub fn sample_stereo(&self, frame: usize) -> (f32, f32) {
@@ -130,6 +168,8 @@ impl SampleRegion {
 #[derive(Debug, Clone, Default)]
 pub struct SampleBank {
     samples: Vec<Option<SampleRegion>>,
+    chart_slices: Option<Arc<HashMap<SoundId, SoundSlice>>>,
+    pub(crate) stretched: Option<Box<crate::stretch::StretchedSamples>>,
 }
 
 impl SampleBank {
@@ -156,10 +196,85 @@ impl SampleBank {
         let index = id.0 as usize;
         self.reserve_slot(id);
         self.samples[index] = Some(SampleRegion::new(source, start_frame, end_frame));
+        if let Some(stretched) = &mut self.stretched {
+            stretched.regions.remove(&id);
+            if stretched.regions.is_empty() {
+                self.stretched = None;
+            }
+        }
+    }
+
+    pub fn stretch_pcm_release(&self) -> Option<StretchPcmRelease> {
+        Some(self.stretched.as_ref()?.release.clone())
     }
 
     pub fn get(&self, id: SoundId) -> Option<&SampleRegion> {
         self.samples.get(id.0 as usize)?.as_ref()
+    }
+
+    pub(crate) fn regions(&self) -> impl Iterator<Item = (SoundId, &SampleRegion)> {
+        self.samples
+            .iter()
+            .enumerate()
+            .filter_map(|(index, region)| Some((SoundId(index as u32), region.as_ref()?)))
+    }
+
+    pub(crate) fn set_chart_slices(&mut self, chart: &PlayableChart) {
+        self.chart_slices = if chart.metadata.source_format == ChartSourceFormat::Bmson
+            && chart.metadata.conditional.is_none()
+        {
+            // Normal BMSON schedules by ID. Keep its current slice metadata
+            // even when the bank contains the original, unsliced source.
+            let slices: HashMap<_, _> =
+                chart.sounds.iter().filter_map(|asset| Some((asset.id, asset.slice?))).collect();
+            (!slices.is_empty()).then(|| Arc::new(slices))
+        } else {
+            None
+        };
+    }
+
+    pub(crate) fn playback_region(
+        &self,
+        id: SoundId,
+        source_slice: Option<SoundSlice>,
+    ) -> Option<Cow<'_, SampleRegion>> {
+        if let Some(bank) = &self.stretched
+            && let Some(region) =
+                bank.regions.get(&id).and_then(|regions| regions.get(source_slice))
+        {
+            return Some(Cow::Borrowed(region));
+        }
+        let region = self.get(id)?;
+        if let Some(slice) = source_slice {
+            return Some(Cow::Owned(region.with_source_slice(slice)));
+        }
+        if let Some(slice) = self.chart_slices.as_ref().and_then(|slices| slices.get(&id)) {
+            let (start_frame, end_frame) = region.chart_slice_range(*slice);
+            if (start_frame, end_frame) != (region.start_frame, region.end_frame) {
+                return Some(Cow::Owned(SampleRegion { start_frame, end_frame, ..region.clone() }));
+            }
+        }
+        Some(Cow::Borrowed(region))
+    }
+
+    /// Translate elapsed chart time into the selected PCM region and discard
+    /// voices whose real playback duration has already elapsed.
+    pub fn seek_offset(
+        &self,
+        sound: crate::queue::ScheduledSound,
+        elapsed_chart_us: i64,
+        mode: bmz_core::freq::FreqAudioMode,
+        base_rate_percent: u16,
+    ) -> Option<u64> {
+        let region = self.playback_region(sound.sound_id, sound.source_slice)?;
+        let pcm_rate = match mode {
+            bmz_core::freq::FreqAudioMode::Frequency => 100,
+            _ => crate::clock::clamp_playback_rate_percent(base_rate_percent),
+        };
+        let frames =
+            u128::try_from(elapsed_chart_us).ok()? * u128::from(region.sample_rate()) * 100
+                / (1_000_000 * u128::from(pcm_rate));
+        (frames < region.frame_count() as u128).then_some(frames as u64)
     }
 
     /// 登録済みの再生region数を返す。
@@ -193,6 +308,7 @@ impl SampleBank {
                 .or_insert_with(|| Arc::new(source.resampled_to(target_rate)))
                 .clone();
             if resampled.sample_rate != source.sample_rate {
+                self.stretched = None;
                 let old_frame_count = source.frame_count();
                 let new_frame_count = resampled.frame_count();
                 region.start_frame =
@@ -204,6 +320,32 @@ impl SampleBank {
             region.source = resampled;
         }
     }
+}
+
+pub(crate) fn slice_frame_range(sample: &DecodedSample, slice: SoundSlice) -> (usize, usize) {
+    if sample.channels == 0 || sample.sample_rate == 0 {
+        return (0, sample.frame_count());
+    }
+    let frame_count = sample.frame_count();
+    let start_frame = ((slice.start_us as u128 * sample.sample_rate as u128) / 1_000_000)
+        .min(frame_count as u128) as usize;
+    let end_frame = slice.duration_us.map_or(frame_count, |duration_us| {
+        let duration_frames = (duration_us as u128 * sample.sample_rate as u128) / 1_000_000;
+        (start_frame as u128 + duration_frames).min(frame_count as u128) as usize
+    });
+    (start_frame, end_frame)
+}
+
+pub(crate) fn source_slice_frames(slice: SoundSlice, sample_rate: u32) -> (usize, usize) {
+    let frame = |us: u64| {
+        (u128::from(us) * u128::from(sample_rate) / 1_000_000).min(usize::MAX as u128) as usize
+    };
+    (
+        frame(slice.start_us),
+        slice
+            .duration_us
+            .map_or(usize::MAX, |duration| frame(slice.start_us.saturating_add(duration))),
+    )
 }
 
 fn scale_region_boundary(boundary: usize, old_frame_count: usize, new_frame_count: usize) -> usize {
@@ -357,6 +499,27 @@ mod tests {
 
         assert_eq!(bank.get(SoundId(2)).unwrap().sample_stereo(0), (0.5, 0.5));
         assert!(bank.get(SoundId(1)).is_none());
+    }
+
+    #[test]
+    fn a_missing_stretched_slice_plays_the_requested_raw_frames() {
+        let id = SoundId(1);
+        let mut bank = SampleBank::default();
+        bank.insert(
+            id,
+            DecodedSample { channels: 1, sample_rate: 1_000, frames: vec![0.1, 0.2, 0.3, 0.4] },
+        );
+        let variants = HashMap::from([((id, None), (0, 4))]);
+        bank.stretched =
+            Some(Box::new(crate::stretch::prepare(&bank, variants, 200, &|| false).unwrap()));
+
+        let slice = SoundSlice { start_us: 1_000, duration_us: Some(2_000) };
+        let region = bank.playback_region(id, Some(slice)).unwrap();
+        assert!(region.shares_source_with(bank.get(id).unwrap()));
+        assert_eq!(region.frame_count(), 2);
+        assert_eq!(region.sample_stereo(0), (0.2, 0.2));
+        assert_eq!(region.sample_stereo(1), (0.3, 0.3));
+        assert!(!bank.playback_region(id, None).unwrap().shares_source_with(&region));
     }
 
     #[test]

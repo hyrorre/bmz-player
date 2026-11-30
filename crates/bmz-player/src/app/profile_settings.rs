@@ -100,7 +100,8 @@ impl WinitApp {
                     != self.boot.profile_config.play.seven_to_nine_rule_mode
                 || before.play.s_random_correction
                     != self.boot.profile_config.play.s_random_correction
-                || before.play.freq_semitones != self.boot.profile_config.play.freq_semitones)
+                || before.play.freq_semitones != self.boot.profile_config.play.freq_semitones
+                || before.play.freq_audio_mode != self.boot.profile_config.play.freq_audio_mode)
         {
             self.invalidate_play_preload();
             self.play.play_media_cache = None;

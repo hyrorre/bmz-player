@@ -140,18 +140,21 @@ pub struct PlaySessionOptions {
     /// Explicitly disables score/lamp/replay/IR persistence without presenting
     /// the session as practice or autoplay.
     pub score_save_disabled: bool,
-    /// Fixed chart/audio rate for this session, clamped by `bmz-audio`.
+    /// Base chart rate for this session, clamped by `bmz-audio`.
     /// Fresh plays derive it from LR2 FREQ (50..=200). FREQ below 0 disables
-    /// persistence, FREQ above 0 stays score eligible; Practice and Viewer set
-    /// their own rate and never save.
+    /// persistence, FREQ above 0 stays score eligible. Practice sets its own
+    /// rate. Practice and Viewer never save scores.
     pub playback_rate_percent: u16,
-    /// LR2 FREQ semitones behind `playback_rate_percent`. 0 for Practice,
-    /// Viewer and replays recorded before FREQ existed.
+    /// LR2 FREQ semitones behind `playback_rate_percent`. 0 for Practice and
+    /// replays recorded before FREQ existed.
     pub freq_semitones: i8,
+    pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     pub assist: AssistOptionConfig,
     /// 譜面変換時に確定した実効 assist。preload 後に内部で設定する。
     pub assist_runtime: AssistRuntime,
     pub replay_player: Option<ReplayPlayer>,
+    /// External Viewer replay seeks are available independently of the in-game controls.
+    pub viewer_replay_seek: bool,
     /// `SessionMode::GBattle` opponent. Preload builds a separately arranged
     /// opponent chart and gameplay advances this replay without taking over
     /// the primary input lanes.
@@ -289,6 +292,7 @@ pub struct AppliedArrange {
     pub seven_to_nine_rule_mode: SevenToNineRuleMode,
     /// LR2 FREQ the session actually played at. Recorded into replays.
     pub freq_semitones: i8,
+    pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
 }
 
 impl AppliedArrange {
@@ -424,10 +428,7 @@ impl PreloadedPlaySession {
             skin_attempt: self.skin_attempt,
             source_ln_profile: self.source_ln_profile,
             chart_length_ms: self.chart_length_ms,
-            audio: AudioEngine::with_sample_bank(
-                self.audio.output_sample_rate(),
-                self.audio.samples.clone(),
-            ),
+            audio: self.audio.clone_loaded_samples(),
             sample_report: self.sample_report.clone(),
             chart_normalization_gain: self.chart_normalization_gain,
             render_snapshot_cache: self.render_snapshot_cache.clone(),
@@ -455,9 +456,11 @@ impl Default for PlaySessionOptions {
             score_save_disabled: false,
             playback_rate_percent: 100,
             freq_semitones: 0,
+            freq_audio_mode: Default::default(),
             assist: AssistOptionConfig::default(),
             assist_runtime: AssistRuntime::default(),
             replay_player: None,
+            viewer_replay_seek: false,
             battle_opponent: None,
             opponent_chart: None,
             sample_rate: 48_000,
@@ -554,7 +557,10 @@ pub use preload::{
     preload_play_session_reloading_audio_with_progress, scored_chart_metrics_for_chart,
     scored_chart_metrics_from_prepared, scored_note_count_for_chart,
 };
-pub(crate) use preload::{preload_prepared_play_chart, prepare_play_chart};
+pub(crate) use preload::{
+    load_play_session_for_chart_with_callbacks, load_play_session_reloading_audio_with_progress,
+    preload_prepared_play_chart, prepare_play_chart, prepare_preloaded_play_audio,
+};
 pub use seven_to_eight::apply_seven_to_eight;
 pub use seven_to_nine::{apply_seven_to_nine, seven_to_nine_replay_lane_projection};
 pub use seven_to_six::{apply_seven_to_six, normalize_arrange_for_scratchless_conversion};

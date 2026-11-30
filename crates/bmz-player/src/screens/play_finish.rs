@@ -634,6 +634,7 @@ fn finish_session_snapshot_result(
                     s_random_scheme_2p: applied_arrange.s_random_scheme_2p,
                     h_random_threshold_ms: applied_arrange.h_random_threshold_ms,
                     freq_semitones: applied_arrange.freq_semitones,
+                    freq_audio_mode: applied_arrange.freq_audio_mode,
                     arrange_pattern,
                     update_score: snapshot.assist.score_update_enabled(),
                     mode: finish_mode.store_mode(),

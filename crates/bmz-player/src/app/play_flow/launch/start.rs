@@ -454,6 +454,9 @@ impl WinitApp {
         chart_id: i64,
         mut active_play: StartedInputPlaySession,
     ) {
+        if let Some(pcm) = active_play.running.stretch_pcm_release() {
+            self.play.previous_play_pcm = Some(pcm);
+        }
         let mut lane_target = PlayLaneTarget::Lift;
         if let Some(pending) =
             self.play.pending_play_start.as_ref().filter(|pending| pending.chart_id == chart_id)

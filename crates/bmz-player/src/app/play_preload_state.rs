@@ -9,7 +9,14 @@ pub(super) struct PendingPlayPreload {
     pub(super) audio_progress: Arc<AtomicU32>,
     pub(super) prepared_chart: Arc<OnceLock<PreparedPlayChart>>,
     pub(super) skin_chart_state: PlaySkinChartState,
+    pub(super) cancelled: Arc<AtomicBool>,
     pub(super) rx: Receiver<PlayPreloadResult>,
+}
+
+impl Drop for PendingPlayPreload {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 pub(super) struct PlayPreloadResult {

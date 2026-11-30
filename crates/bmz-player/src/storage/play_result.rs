@@ -60,6 +60,7 @@ pub struct StorePlayResultRequest {
     pub h_random_threshold_ms: Option<u32>,
     /// LR2 FREQ semitones the play ran at; 0 is not written to the replay.
     pub freq_semitones: i8,
+    pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     pub arrange_pattern: Option<Vec<u8>>,
     /// false の場合は beatoraja の `updateScore=false` と同様に、
     /// クリアランプ・回数・profile 全体統計だけを更新する。
@@ -156,6 +157,7 @@ pub fn store_play_result(
                 request.h_random_threshold_ms,
             )
             .with_freq_semitones(request.freq_semitones);
+            replay.freq_audio_mode = request.freq_audio_mode;
             replay.lr2_seed = request.lr2_seed;
             replay.judge_algorithm = Some(request.judge_algorithm);
             match save_play_history_replay(profile_paths, &replay, result.chart_sha256) {

@@ -382,6 +382,8 @@ pub(super) fn prepare_viewer_seek_inner(
     // Inputs held for a judgement time at the previous position never score after the seek.
     session.conditional.pending_inputs.clear();
     if session.chart.metadata.conditional.is_some() || session.replay_player.is_some() {
+        session.conditional.bgm_seek_history =
+            session.chart.metadata.conditional.is_some().then(Box::default);
         let previous_state = session.state;
         session.state = PlayState::Playing;
         #[cfg(test)]
@@ -394,6 +396,9 @@ pub(super) fn prepare_viewer_seek_inner(
         }
         if session.state == PlayState::Playing {
             advance_viewer_seek_prefix(session, start_time, idle.as_ref());
+        }
+        if let Some(history) = &mut session.conditional.bgm_seek_history {
+            history.record_before(&session.chart, start_time);
         }
         // Fast-forward judgement state without emitting historical audio or effects.
         session.pending_keysounds.clear();

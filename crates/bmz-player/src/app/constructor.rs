@@ -399,6 +399,7 @@ impl WinitApp {
                 pending_course_metrics: None,
                 preloaded_play_session: None,
                 play_preload_generation: 0,
+                play_audio_preparation: Arc::default(),
                 course_metrics_generation: 0,
                 play_media_cache: None,
                 play_ending: None,
@@ -433,6 +434,8 @@ impl WinitApp {
                 play_e3_held: false,
                 play_exit_hold_started_at: None,
                 practice_session: None,
+                pending_practice_audio: None,
+                previous_play_pcm: None,
                 practice_chart_zero_time: None,
             },
             result: ResultRuntimeState {

@@ -246,11 +246,21 @@ pub(in crate::app) fn autoplay_replay_playback_rate_from_pressed_inputs(
     pressed_inputs: &HashSet<(DeviceId, PhysicalControl)>,
     play_input: Option<&PlayOptionInput>,
 ) -> u16 {
-    held_autoplay_replay_playback_rate(pressed_inputs, play_input).unwrap_or(100)
+    effective_autoplay_replay_playback_rate(pressed_inputs, play_input, 100)
 }
 
-/// Rate of the held speed key, or `None` to return to the session's own rate.
-pub(in crate::app) fn held_autoplay_replay_playback_rate(
+pub(in crate::app) fn effective_autoplay_replay_playback_rate(
+    pressed_inputs: &HashSet<(DeviceId, PhysicalControl)>,
+    play_input: Option<&PlayOptionInput>,
+    base_rate: u16,
+) -> u16 {
+    let factor = held_autoplay_replay_playback_rate(pressed_inputs, play_input).unwrap_or(100);
+    let rate = (u32::from(base_rate) * u32::from(factor) + 50) / 100;
+    bmz_audio::clock::clamp_playback_rate_percent(u16::try_from(rate).unwrap_or(u16::MAX))
+}
+
+/// Factor of the held speed key, or `None` to return to the session's own rate.
+fn held_autoplay_replay_playback_rate(
     pressed_inputs: &HashSet<(DeviceId, PhysicalControl)>,
     play_input: Option<&PlayOptionInput>,
 ) -> Option<u16> {

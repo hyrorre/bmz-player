@@ -218,6 +218,7 @@ pub struct PlayStartOptions {
     /// LR2 FREQ semitones that produced `playback_rate_percent`. Set both
     /// together through [`apply_freq_option`].
     pub freq_semitones: i8,
+    pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     pub assist: AssistOptionConfig,
     pub replay_player: Option<ReplayPlayer>,
     /// Target required by `SessionMode::GBattle`.
@@ -283,6 +284,13 @@ pub struct PlayStartOptions {
     /// `CourseGaugeConstraint::Lr2/Keys5/Keys7/Keys9/Keys24` を解釈して設定。
     /// `None` なら `PlaySessionOptions` 側でチャート由来の値が使われる。
     pub course_gauge_property_override: Option<GaugeProperty>,
+}
+
+impl PlayStartOptions {
+    pub fn base_playback_rate_percent(&self) -> u16 {
+        let rate = if self.playback_rate_percent == 0 { 100 } else { self.playback_rate_percent };
+        bmz_audio::clock::clamp_playback_rate_percent(rate)
+    }
 }
 
 pub struct StartedInputPlaySession {
@@ -378,17 +386,13 @@ pub fn play_session_options_from_start(
         seven_to_nine_type: start_options.seven_to_nine_type,
         seven_to_nine_rule_mode: start_options.seven_to_nine_rule_mode,
         score_save_disabled: start_options.score_save_disabled,
-        playback_rate_percent: bmz_audio::clock::clamp_playback_rate_percent(
-            if start_options.playback_rate_percent == 0 {
-                100
-            } else {
-                start_options.playback_rate_percent
-            },
-        ),
+        playback_rate_percent: start_options.base_playback_rate_percent(),
         freq_semitones: start_options.freq_semitones,
+        freq_audio_mode: start_options.freq_audio_mode,
         assist: start_options.assist,
         assist_runtime: Default::default(),
         replay_player: start_options.replay_player,
+        viewer_replay_seek: false,
         battle_opponent,
         opponent_chart: None,
         sample_rate: app_config.audio.sample_rate,
@@ -501,7 +505,7 @@ pub fn start_running_play_session_for_chart_with_audio_runtime_and_input_backend
         input_backend,
     )?;
     let score_key = prepared.score_key;
-    let mut running = open_prepared_play_audio(runtime, prepared, score_key);
+    let mut running = open_prepared_play_audio(runtime, prepared, score_key)?;
     // 表示値とFIRST_PLAY判定にはscore保存可否にかかわらず既存履歴が必要。
     let best = score_db.best_scores_for_charts(&[score_key]).ok().and_then(|mut rows| rows.pop());
     running.best_ex_score = best.as_ref().map(|best| best.ex_score);
@@ -509,11 +513,7 @@ pub fn start_running_play_session_for_chart_with_audio_runtime_and_input_backend
         .as_ref()
         .map(|best| bmz_core::clear::ClearType::rank_from_label(&best.clear_type))
         .unwrap_or(0);
-    running.gameplay.configure_prepared(|session| {
-        if session.replay_player.as_ref().is_none_or(|replay| replay.kaleid.is_none()) {
-            session.conditional.best_lamp = lamp;
-        }
-    });
+    running.set_preplay_lamp_from_score(lamp);
     running.skin_attempt.best_score_options = best.and_then(|best| best.play_options);
     if !running.score_save_disabled {
         running.best_ghost =
@@ -578,7 +578,7 @@ pub fn open_prepared_winit_play_session(
     prepared: PreparedInputPlaySession,
 ) -> Result<StartedInputPlaySession> {
     let score_key = prepared.prepared.score_key;
-    let mut running = open_prepared_play_audio(runtime, prepared.prepared, score_key);
+    let mut running = open_prepared_play_audio(runtime, prepared.prepared, score_key)?;
     // 表示値とFIRST_PLAY判定にはscore保存可否にかかわらず既存履歴が必要。
     let best = score_db.best_scores_for_charts(&[score_key]).ok().and_then(|mut rows| rows.pop());
     running.best_ex_score = best.as_ref().map(|best| best.ex_score);
@@ -586,11 +586,7 @@ pub fn open_prepared_winit_play_session(
         .as_ref()
         .map(|best| bmz_core::clear::ClearType::rank_from_label(&best.clear_type))
         .unwrap_or(0);
-    running.gameplay.configure_prepared(|session| {
-        if session.replay_player.as_ref().is_none_or(|replay| replay.kaleid.is_none()) {
-            session.conditional.best_lamp = lamp;
-        }
-    });
+    running.set_preplay_lamp_from_score(lamp);
     running.skin_attempt.best_score_options = best.and_then(|best| best.play_options);
     if !running.score_save_disabled {
         running.best_ghost =
@@ -803,6 +799,7 @@ pub fn apply_queued_replay(
     options.arrange_pattern = replay.replay.lane_shuffle_pattern.clone();
     // Play back at the recorded rate, not the player's current FREQ.
     options.freq_semitones = replay.replay.recorded_freq_semitones();
+    options.freq_audio_mode = replay.replay.freq_audio_mode;
     options.playback_rate_percent = freq_playback_rate_percent(options.freq_semitones);
     // Replays of past plays were recorded by a human; never autoplay them.
     options.autoplay = false;
@@ -845,6 +842,7 @@ mod tests {
             seven_to_nine_type: SevenToNineType::default(),
             seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
             freq_semitones: 0,
+            freq_audio_mode: Default::default(),
         };
         apply_arrange_override(&mut options, &arrange);
 
@@ -1153,9 +1151,12 @@ mod tests {
 
     #[test]
     fn queued_course_replay_plays_at_its_recorded_freq() {
-        let replay =
+        use bmz_core::freq::FreqAudioMode;
+
+        let mut replay =
             ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new())
                 .with_freq_semitones(4);
+        replay.freq_audio_mode = FreqAudioMode::Speed;
         let queued = crate::storage::replay::QueuedCourseReplay {
             position: 0,
             chart_id: 1,
@@ -1165,11 +1166,13 @@ mod tests {
         // The current profile FREQ must not leak into the replay.
         let mut options = PlayStartOptions::default();
         apply_freq_option(&mut options, -2);
+        options.freq_audio_mode = FreqAudioMode::Unprocessed;
 
         apply_queued_replay(&mut options, &queued).unwrap();
 
         assert_eq!(options.freq_semitones, 4);
         assert_eq!(options.playback_rate_percent, 126);
+        assert_eq!(options.freq_audio_mode, FreqAudioMode::Speed);
     }
 
     #[test]

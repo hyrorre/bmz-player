@@ -1,4 +1,126 @@
 use super::*;
+use crate::app::play_preload::wait_for_previous_play_pcm;
+use crate::screens::practice::PracticeProperty;
+
+pub(in crate::app) struct PendingPracticeAudio {
+    generation: u64,
+    chart_id: i64,
+    property: PracticeProperty,
+    mode: bmz_core::freq::FreqAudioMode,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    rx: mpsc::Receiver<Result<PreloadedInputPlaySession>>,
+}
+
+impl PendingPracticeAudio {
+    fn matches(
+        &self,
+        generation: u64,
+        practice: &PracticeSession,
+        mode: bmz_core::freq::FreqAudioMode,
+    ) -> bool {
+        self.generation == generation
+            && self.chart_id == practice.chart_id
+            && self.mode == mode
+            && practice.phase == PracticePhase::Config
+            && practice.property == self.property
+    }
+}
+
+impl Drop for PendingPracticeAudio {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bmz_core::freq::FreqAudioMode;
+
+    #[test]
+    fn practice_audio_result_requires_the_current_configuration_and_generation() {
+        let mut practice = PracticeSession {
+            chart_id: 1,
+            chart_sha256: [0; 32],
+            chart_title: String::new(),
+            property: PracticeProperty { playback_rate_percent: 300, ..Default::default() },
+            rules: crate::screens::practice::PracticeRuleContext {
+                key_mode: KeyMode::K7,
+                rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
+            },
+            phase: PracticePhase::Config,
+            max_end_time_ms: 10_000,
+            last_graph: Arc::default(),
+            graph_start_time_ms: 0,
+            is_double: false,
+            cursor: 0,
+            preview_time_ms: None,
+            battle_target: None,
+        };
+        let (_, rx) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let pending = PendingPracticeAudio {
+            generation: 4,
+            chart_id: 1,
+            property: practice.property.clone(),
+            mode: FreqAudioMode::Speed,
+            cancelled: cancelled.clone(),
+            rx,
+        };
+        assert!(pending.matches(4, &practice, FreqAudioMode::Speed));
+        assert!(!pending.matches(5, &practice, FreqAudioMode::Speed));
+        assert!(!pending.matches(4, &practice, FreqAudioMode::Unprocessed));
+        practice.property.playback_rate_percent = 200;
+        assert!(!pending.matches(4, &practice, FreqAudioMode::Speed));
+        drop(pending);
+        assert!(cancelled.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn next_practice_round_waits_for_the_retired_callback_pcm() {
+        use bmz_audio::{command::AudioEngineHandle, engine::AudioEngine, sample::DecodedSample};
+        use bmz_core::ids::SoundId;
+
+        let mut chart = crate::app::tests::app_test_chart();
+        chart.sounds.push(bmz_chart::model::SoundAssetRef {
+            id: SoundId(0),
+            path: "key.wav".into(),
+            slice: None,
+        });
+        let mut raw = AudioEngine::new(8_000);
+        raw.insert_sample(
+            SoundId(0),
+            DecodedSample { channels: 1, sample_rate: 8_000, frames: vec![0.25; 80] },
+        );
+        let mut first = raw.clone_loaded_samples();
+        first.prepare_chart_audio(&chart, FreqAudioMode::Speed, 50, || false).unwrap();
+        let previous = first.samples.stretch_pcm_release().unwrap();
+        let owner = AudioEngineHandle::new(first);
+        let retired_callback = owner.processor();
+        drop(owner);
+        assert!(!previous.is_released());
+        assert!(wait_for_previous_play_pcm(Some(&previous), || true).is_err());
+
+        thread::scope(|scope| {
+            let (waiting_tx, waiting_rx) = mpsc::channel();
+            let (next, chart, previous) = (&mut raw, &chart, &previous);
+            let worker = scope.spawn(move || {
+                wait_for_previous_play_pcm(Some(previous), || {
+                    let _ = waiting_tx.send(());
+                    false
+                })
+                .unwrap();
+                next.prepare_chart_audio(chart, FreqAudioMode::Speed, 50, || false).unwrap();
+            });
+            waiting_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(!previous.is_released());
+            drop(retired_callback);
+            worker.join().unwrap();
+        });
+        assert!(previous.is_released());
+        assert_eq!(raw.chart_audio_settings(), (FreqAudioMode::Speed, 50));
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PracticeGamepadAction {
@@ -343,6 +465,7 @@ impl WinitApp {
         self.play.practice_session.is_some()
             && self.play.preloaded_play_session.is_some()
             && self.play.pending_play_preload.is_none()
+            && self.play.pending_practice_audio.is_none()
             && self.play.play_ending.is_none()
     }
 
@@ -350,6 +473,7 @@ impl WinitApp {
         if self.play.play_ending.is_some() {
             return;
         }
+        self.play.pending_practice_audio = None;
         if let Some(practice) = &self.play.practice_session
             && let Err(error) = save_practice_property(
                 &self.boot.profile_paths,
@@ -441,27 +565,107 @@ impl WinitApp {
         {
             tracing::warn!(error = %format_args!("{error:#}"), "failed to save practice property");
         }
-        self.play.practice_chart_zero_time =
-            Some(practice_chart_zero_time(&property, self.play_skin_playstart_offset()));
-        if let Some(practice) = &mut self.play.practice_session {
-            practice.phase = PracticePhase::Playing;
+        let Some(preloaded) = self.play.preloaded_play_session.as_ref() else {
+            return;
+        };
+        let mut preloaded = preloaded.clone_loaded_resources();
+        let mode = self.boot.profile_config.play.freq_audio_mode;
+        let rate = property.playback_rate_percent;
+        preloaded.session_options.freq_audio_mode = mode;
+        self.audio.draining_audio = None;
+        self.play.pending_practice_audio = None;
+        if mode != bmz_core::freq::FreqAudioMode::Speed || rate == 100 {
+            let result = preloaded
+                .preloaded
+                .audio
+                .prepare_chart_audio(&preloaded.preloaded.chart, mode, rate, || false)
+                .map(|()| preloaded);
+            self.install_practice_audio(chart_id, &property, result);
+            return;
         }
-
-        let preloaded = match self.play.preloaded_play_session.as_ref() {
-            Some(preloaded) => preloaded.clone_loaded_resources(),
-            None => {
-                tracing::error!(chart_id, "practice start without preloaded session");
-                self.play.practice_chart_zero_time = None;
-                if let Some(practice) = &mut self.play.practice_session {
-                    practice.phase = PracticePhase::Config;
+        let audio_preparation = self.play.play_audio_preparation.clone();
+        let previous_pcm = self.play.previous_play_pcm.clone();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
+        let (tx, rx) = mpsc::channel();
+        let spawn =
+            thread::Builder::new().name(format!("practice-audio-{chart_id}")).spawn(move || {
+                let cancelled = || worker_cancelled.load(Ordering::Relaxed);
+                if let Err(error) = wait_for_previous_play_pcm(previous_pcm.as_ref(), cancelled) {
+                    let _ = tx.send(Err(error));
+                    return;
                 }
+                let _guard = audio_preparation.lock().unwrap_or_else(|error| error.into_inner());
+                let result = preloaded.preloaded.audio.prepare_chart_audio(
+                    &preloaded.preloaded.chart,
+                    mode,
+                    rate,
+                    cancelled,
+                );
+                let _ = tx.send(result.map(|()| preloaded));
+            });
+        if let Err(error) = spawn {
+            self.install_practice_audio(chart_id, &property, Err(error.into()));
+            return;
+        }
+        self.play.pending_practice_audio = Some(Box::new(PendingPracticeAudio {
+            generation: self.play.play_preload_generation,
+            chart_id,
+            property,
+            mode,
+            cancelled,
+            rx,
+        }));
+    }
+
+    pub(in crate::app) fn poll_practice_audio(&mut self) {
+        let Some(pending) = self.play.pending_practice_audio.take() else { return };
+        if self.play.play_ending.is_some()
+            || self.play.practice_session.as_ref().is_none_or(|practice| {
+                !pending.matches(
+                    self.play.play_preload_generation,
+                    practice,
+                    self.boot.profile_config.play.freq_audio_mode,
+                )
+            })
+        {
+            return;
+        }
+        let result = match pending.rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => {
+                self.play.pending_practice_audio = Some(pending);
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(anyhow::anyhow!("practice audio worker disconnected"))
+            }
+        };
+        self.install_practice_audio(pending.chart_id, &pending.property, result);
+    }
+
+    fn install_practice_audio(
+        &mut self,
+        chart_id: i64,
+        property: &PracticeProperty,
+        result: Result<PreloadedInputPlaySession>,
+    ) {
+        let preloaded = match result {
+            Ok(preloaded) => preloaded,
+            Err(error) => {
+                tracing::error!(chart_id, %error, "failed to prepare practice audio");
+                self.show_left_overlay_toast(format!("Practice audio: {error:#}"));
                 return;
             }
         };
-
+        self.play.practice_chart_zero_time =
+            Some(practice_chart_zero_time(property, self.play_skin_playstart_offset()));
+        if let Some(practice) = &mut self.play.practice_session {
+            practice.phase = PracticePhase::Playing;
+        }
         let prepared_winit = prepare_practice_winit_play_session_from_preloaded(
             &self.boot.profile_config,
-            &property,
+            property,
             preloaded,
         );
         // Exclusive output を含め、前ラウンドの出力streamを新しいstreamより先に解放する。
@@ -474,6 +678,7 @@ impl WinitApp {
             }
             Err(error) => {
                 tracing::error!(%error, chart_id, "failed to open practice play session");
+                self.show_left_overlay_toast(format!("Practice audio: {error:#}"));
                 self.play.practice_chart_zero_time = None;
                 if let Some(practice) = &mut self.play.practice_session {
                     practice.phase = PracticePhase::Config;

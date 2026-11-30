@@ -310,6 +310,7 @@ fn schedule_preview_sounds(
             start_frame: time_us_to_frame(event.time.0, sample_rate),
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             volume,
             pan: 0.0,
             loop_playback: false,
@@ -318,7 +319,7 @@ fn schedule_preview_sounds(
             restart_policy: RestartPolicy::StopSameSound,
             catch_up: true,
         }
-        .with_chart_slice(chart, sample_rate)
+        .with_chart_slice(chart)
     });
     engine.schedule_all(bgm_events);
 
@@ -343,6 +344,7 @@ fn schedule_preview_sounds(
                         start_frame: time_us_to_frame(note.time.0, sample_rate),
                         sample_offset_frames: 0,
                         sample_end_frames: None,
+                        source_slice: None,
                         volume,
                         pan: 0.0,
                         loop_playback: false,
@@ -351,7 +353,7 @@ fn schedule_preview_sounds(
                         restart_policy: RestartPolicy::StopSameSound,
                         catch_up: true,
                     }
-                    .with_chart_slice(chart, sample_rate)
+                    .with_chart_slice(chart)
                 })
             })
     });

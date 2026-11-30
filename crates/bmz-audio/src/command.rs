@@ -1038,13 +1038,68 @@ mod tests {
     }
 
     #[test]
+    fn inserting_another_sound_keeps_the_active_speed_voice_on_prepared_pcm() {
+        use bmz_core::freq::FreqAudioMode::Speed;
+
+        let chart = bmz_chart::import::import_chart_bytes_with_random_source(
+            std::path::Path::new("bgm.bms"),
+            b"#TITLE BGM\n#BPM 120\n#WAV01 a.wav\n#00101:01\n",
+            bmz_chart::import::BmsRandomSource::Seed(None),
+            false,
+        )
+        .unwrap()
+        .chart;
+        let mut engine = AudioEngine::new(8_000);
+        let bgm = chart.sounds[0].id;
+        let added = SoundId(bgm.0 + 1);
+        let sample =
+            |value| DecodedSample { channels: 1, sample_rate: 8_000, frames: vec![value; 80] };
+        engine.insert_sample(bgm, sample(0.25));
+        engine.prepare_chart_audio(&chart, Speed, 200, || false).unwrap();
+        let mut reference = engine.clone_loaded_samples();
+        reference.play_now(bgm, 1.0, false);
+        let mut expected = [0.0; 82];
+        reference.render_stereo(0, &mut expected);
+        assert!(expected[78] > 0.0);
+        assert_eq!(expected[80..], [0.0; 2]);
+
+        let handle = AudioEngineHandle::new(engine);
+        let mut processor = handle.processor();
+        assert!(handle.play_now(bgm, 1.0, false));
+        let mut prefix = [0.0; 40];
+        assert!(processor.render_stereo(0, &mut prefix));
+        assert_eq!(prefix, expected[..40]);
+
+        assert!(handle.insert_sample(added, sample(0.5)));
+        let mut suffix = [0.0; 42];
+        assert!(processor.render_stereo(20, &mut suffix));
+        assert_eq!(suffix, expected[40..]);
+        assert!(handle.play_now(added, 1.0, false));
+        let mut new_sound = [0.0; 2];
+        assert!(processor.render_stereo(41, &mut new_sound));
+        assert_eq!(new_sound, [0.5; 2]);
+    }
+
+    #[test]
     fn terminal_stop_preserves_paused_state_and_shared_pcm_for_new_source() {
+        let chart = bmz_chart::import::import_chart_bytes_with_random_source(
+            std::path::Path::new("retry.bms"),
+            b"#TITLE Retry\n#BPM 120\n#WAV01 a.wav\n#00111:01\n",
+            bmz_chart::import::BmsRandomSource::Seed(None),
+            false,
+        )
+        .unwrap()
+        .chart;
+        let id = chart.sounds[0].id;
+        use bmz_core::freq::FreqAudioMode::{Frequency, Speed};
         let mut engine = AudioEngine::new(48_000);
         engine.insert_sample(
-            SoundId(1),
+            id,
             DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![0.25; 8] },
         );
-        engine.schedule(ScheduledSound::one_shot(0, SoundId(1), 1.0, 0.0));
+        engine.prepare_chart_audio(&chart, Speed, 200, || false).unwrap();
+        assert_eq!(engine.samples.playback_region(id, None).unwrap().frame_count(), 4);
+        engine.schedule(ScheduledSound::one_shot(0, id, 1.0, 0.0));
         engine.set_playback_paused(true, 0);
         let old = AudioEngineHandle::new(engine);
         let mut old_processor = old.processor();
@@ -1052,16 +1107,18 @@ mod tests {
         old_processor.apply_pending_commands_for_tests();
         assert!(old.engine.lock().unwrap().playback_paused());
         let (rate, bank) = old.clone_sample_bank().unwrap();
-        let retry = AudioEngineHandle::new(AudioEngine::with_sample_bank(rate, bank));
+        let retry = AudioEngine::with_sample_bank(rate, bank);
+        assert_eq!(retry.chart_audio_settings(), (Frequency, 100));
+        let retry = AudioEngineHandle::new(retry);
         let mut retry_processor = retry.processor();
-        assert!(retry.play_now(SoundId(1), 1.0, false));
+        assert!(retry.play_now(id, 1.0, false));
         // A late, repeated stop belongs only to the old source.
         old.stop_playback();
-        let mut output = [0.0; 2];
+        let mut output = [0.0; 16];
         assert!(retry_processor.render_stereo(0, &mut output));
-        assert_eq!(output, [0.25; 2]);
+        assert_eq!(output, [0.25; 16]);
         assert!(old_processor.render_stereo(0, &mut output));
-        assert_eq!(output, [0.0; 2]);
+        assert_eq!(output, [0.0; 16]);
     }
 
     #[test]
