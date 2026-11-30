@@ -487,26 +487,85 @@ impl QueryDef {
         rule_mode: RuleMode,
         active_song_roots: Option<&[String]>,
     ) -> Result<Vec<ChartListItem>> {
+        if active_song_roots.is_some_and(<[String]>::is_empty) || self.limit() == Some(0) {
+            return Ok(Vec::new());
+        }
         let query = VirtualQuery::parse(self.filter())?;
         let order_by = self.order_by().map(parse_order_by).transpose()?;
-        let needs = |fields: &[Field]| {
-            query.uses_any(fields)
-                || order_by.as_ref().is_some_and(|order| fields.contains(&order.field))
-        };
-
-        // Keep the candidate hashes and the score facts on the same score DB snapshot.
-        let score_snapshot = query
-            .requires_positive_play_count()
+        let played_only = query.requires_positive_play_count();
+        // A caller may already own the snapshot.
+        let score_snapshot = (played_only && score_db.conn().is_autocommit())
             .then(|| score_db.conn().unchecked_transaction())
             .transpose()?;
-        let charts = if score_snapshot.is_some() {
-            let hashes = score_db.played_chart_hashes(rule_mode)?;
-            library_db.list_charts_by_hashes_in_song_roots(&hashes, active_song_roots)?
-        } else {
-            match active_song_roots {
-                Some(roots) => library_db.list_charts_in_song_roots(roots)?,
-                None => library_db.list_all_charts()?,
+        let rank = |charts| {
+            query.rank_charts(
+                charts,
+                library_db,
+                score_db,
+                ln_policy_setting,
+                rule_mode,
+                order_by.as_ref(),
+            )
+        };
+        const WINDOW: usize = 32;
+        let mut ranked = None;
+        if played_only
+            && let Some(limit) = self.limit().filter(|&n| n <= WINDOW)
+            && matches!(order_by, Some(OrderBy { field: Field::PlayCount, descending: true }))
+        {
+            let (hashes, next_count) = score_db.top_played_chart_hashes(rule_mode, WINDOW)?;
+            let top =
+                rank(library_db.list_charts_by_hashes_in_song_roots(&hashes, active_song_roots)?)?;
+            // Ties at the boundary may still win on title or chart ID.
+            if next_count.is_none_or(|next| {
+                top.get(limit - 1)
+                    .and_then(|c| c.score.as_ref())
+                    .is_some_and(|s| s.play_count > next)
+            }) {
+                ranked = Some(top);
+            } else if top.len() < limit
+                && let Some(roots) = active_song_roots
+            {
+                // Few of the most-played charts may belong to a small active root.
+                let local = library_db.list_charts_in_song_roots(roots, Some(WINDOW + 1))?;
+                if local.len() <= WINDOW {
+                    ranked = Some(rank(local)?);
+                }
             }
+        }
+        let mut candidates = if let Some(ranked) = ranked {
+            ranked
+        } else if played_only {
+            let hashes = score_db.played_chart_hashes(rule_mode)?;
+            rank(library_db.list_charts_by_hashes_in_song_roots(&hashes, active_song_roots)?)?
+        } else {
+            rank(match active_song_roots {
+                Some(roots) => library_db.list_charts_in_song_roots(roots, None)?,
+                None => library_db.list_all_charts()?,
+            })?
+        };
+        if let Some(snapshot) = score_snapshot {
+            snapshot.commit()?;
+        }
+        if let Some(limit) = self.limit() {
+            candidates.truncate(limit);
+        }
+        Ok(candidates.into_iter().map(|candidate| candidate.chart).collect())
+    }
+}
+
+impl VirtualQuery {
+    fn rank_charts(
+        &self,
+        charts: Vec<ChartListItem>,
+        library_db: &LibraryDatabase,
+        score_db: &ScoreDatabase,
+        ln_policy_setting: LnPolicySetting,
+        rule_mode: RuleMode,
+        order_by: Option<&OrderBy>,
+    ) -> Result<Vec<VirtualChartCandidate>> {
+        let needs = |fields: &[Field]| {
+            self.uses_any(fields) || order_by.is_some_and(|order| fields.contains(&order.field))
         };
         let score_keys = charts
             .iter()
@@ -535,7 +594,7 @@ impl QueryDef {
             HashMap::new()
         };
         let needs_updates = needs(&[Field::LampUpdatedAt, Field::ScoreUpdatedAt]);
-        let day_count = query.required_local_days().max(usize::from(needs_updates));
+        let day_count = self.required_local_days().max(usize::from(needs_updates));
         let local_days = score_db.recent_local_day_ranges(day_count)?;
         let update_map = if needs_updates {
             let update_start = local_days.last().map_or(0, |range| range.0);
@@ -543,10 +602,6 @@ impl QueryDef {
         } else {
             HashMap::new()
         };
-
-        if let Some(snapshot) = score_snapshot {
-            snapshot.commit()?;
-        }
 
         let mut candidates = charts
             .into_iter()
@@ -559,7 +614,7 @@ impl QueryDef {
                 chart,
                 score_key,
             })
-            .filter(|candidate| query.matches(&candidate.facts(), &local_days))
+            .filter(|candidate| self.matches(&candidate.facts(), &local_days))
             .collect::<Vec<_>>();
 
         if let Some(order_by) = order_by {
@@ -573,11 +628,7 @@ impl QueryDef {
         }
         let mut seen_sha256 = HashSet::new();
         candidates.retain(|candidate| seen_sha256.insert(candidate.chart.sha256));
-        if let Some(limit) = self.limit() {
-            candidates.truncate(limit);
-        }
-
-        Ok(candidates.into_iter().map(|candidate| candidate.chart).collect())
+        Ok(candidates)
     }
 }
 

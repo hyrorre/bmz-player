@@ -377,10 +377,19 @@ impl LibraryDatabase {
 
     /// Apply the Select root filter once per distinct folder, before decoding and
     /// sorting chart metadata. Keep rowid order for ties in the original list.
-    pub(crate) fn list_charts_in_song_roots(&self, roots: &[String]) -> Result<Vec<ChartListItem>> {
+    /// A bounded probe can skip the title sort when the caller ranks by play count.
+    pub(crate) fn list_charts_in_song_roots(
+        &self,
+        roots: &[String],
+        probe_limit: Option<usize>,
+    ) -> Result<Vec<ChartListItem>> {
         if roots.is_empty() {
             return Ok(Vec::new());
         }
+        let order_or_limit = match probe_limit {
+            Some(limit) => format!("LIMIT {limit}"),
+            None => "ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE, play_level COLLATE NOCASE, id".into(),
+        };
         let mut stmt = self.conn.prepare(&format!(
             "WITH roots(path) AS MATERIALIZED (SELECT value FROM json_each(?1)),
                   folders AS (SELECT DISTINCT folder_path FROM charts)
@@ -390,7 +399,7 @@ impl LibraryDatabase {
                      WHERE {FOLDER_IN_SONG_ROOT}
                  )
              )
-             ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE, play_level COLLATE NOCASE, id"
+             {order_or_limit}"
         ))?;
         let rows = stmt.query_map([song_roots_json(roots)?], chart_list_item_from_row)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)

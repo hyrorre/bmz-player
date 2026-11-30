@@ -1,6 +1,32 @@
 use super::*;
 
 impl ScoreDatabase {
+    /// Any score key omitted from this window has at most the returned play count.
+    pub(crate) fn top_played_chart_hashes(
+        &self,
+        rule_mode: RuleMode,
+        window: usize,
+    ) -> Result<(Vec<String>, Option<u32>)> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT chart_sha256, play_count FROM score_best
+             WHERE rule_mode = ?1 AND double_option = ?2 AND play_count > 0
+             ORDER BY play_count DESC LIMIT ?3",
+        )?;
+        let mut rows = stmt.query(params![
+            rule_mode.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            window + 1
+        ])?;
+        let mut hashes = Vec::new();
+        while let Some(row) = rows.next()? {
+            if hashes.len() == window {
+                return Ok((hashes, Some(row.get(1)?)));
+            }
+            hashes.push(row.get(0)?);
+        }
+        Ok((hashes, None))
+    }
+
     /// Candidate hashes for Select queries that require `play_count > 0`.
     /// The chart's resolved LN policy is checked by the caller.
     pub(crate) fn played_chart_hashes(&self, rule_mode: RuleMode) -> Result<Vec<String>> {

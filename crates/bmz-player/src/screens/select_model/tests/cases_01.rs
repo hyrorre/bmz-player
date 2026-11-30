@@ -57,7 +57,7 @@ fn virtual_folder_root_filter_matches_in_memory_selection_and_tie_order() {
             .map(|c| c.chart_id)
             .collect();
         let actual: Vec<_> = library
-            .list_charts_in_song_roots(&roots)
+            .list_charts_in_song_roots(&roots, None)
             .unwrap()
             .into_iter()
             .map(|c| c.chart_id)
@@ -427,7 +427,10 @@ fn my_best_score_prefilter_preserves_selection_and_summary() {
         .unwrap();
         (charts, summary)
     };
+    let outer = scores.conn().unchecked_transaction().unwrap();
     let optimized = load();
+    assert!(!scores.conn().is_autocommit());
+    outer.rollback().unwrap();
     std::fs::write(
         profile.path().join(VIRTUAL_FOLDER_CONFIG_FILE),
         r#"
@@ -448,6 +451,84 @@ limit = 10
         (0..10).map(|i| format!("Chart {i:02}")).collect::<Vec<_>>()
     );
     assert_eq!(optimized.1.lamp_counts[1], 1);
+}
+
+#[test]
+fn my_best_empty_roots_do_not_query_either_database() {
+    let library = LibraryDatabase::from_connection(Connection::open_in_memory().unwrap());
+    let scores = ScoreDatabase::from_connection(Connection::open_in_memory().unwrap());
+    let profile = tempfile::tempdir().unwrap();
+    let items = load_select_items_in_virtual_folder(
+        &library,
+        &scores,
+        profile.path(),
+        "bmz-filter:my-best",
+        LnPolicySetting::AutoLn,
+        RuleMode::Beatoraja,
+        Some(&[]),
+    )
+    .unwrap();
+    assert!(items.is_empty());
+    let summary = virtual_folder_summary(
+        &library,
+        &scores,
+        profile.path(),
+        "bmz-filter:my-best",
+        LnPolicySetting::AutoLn,
+        RuleMode::Beatoraja,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(summary, SelectFolderSummary::default());
+}
+
+#[test]
+fn my_best_includes_ties_and_qualifying_charts_outside_the_initial_window() {
+    let (mut library, mut scores) = open_in_memory_dbs();
+    let profile = tempfile::tempdir().unwrap();
+    for i in (0..48).rev() {
+        let chart = chart(&format!("Chart {i:02}"));
+        let path = format!("/wide/{i}/song.bms");
+        library.upsert_chart_import(&record_for_chart(&path, &chart)).unwrap();
+        scores.insert_score(&score_for_chart(chart.identity.file_sha256)).unwrap();
+    }
+    scores.conn().execute("UPDATE score_best SET play_count = 2", []).unwrap();
+    let low = chart("Only local chart");
+    library.upsert_chart_import(&record_for_chart("/small/song.bms", &low)).unwrap();
+    scores.insert_score(&score_for_chart(low.identity.file_sha256)).unwrap();
+
+    // Put an unprobed tie first in title order, regardless of SQLite's tie order.
+    let (window, _) = scores.top_played_chart_hashes(RuleMode::Beatoraja, 32).unwrap();
+    let outside = (0..48)
+        .map(|i| chart(&format!("Chart {i:02}")))
+        .find(|c| !window.contains(&hash_to_hex(&c.identity.file_sha256)))
+        .unwrap();
+    library
+        .conn()
+        .execute(
+            "UPDATE charts SET title = 'A tie winner' WHERE sha256 = ?1",
+            [hash_to_hex(&outside.identity.file_sha256)],
+        )
+        .unwrap();
+    let load = |roots| {
+        load_select_items_in_virtual_folder(
+            &library,
+            &scores,
+            profile.path(),
+            "bmz-filter:my-best",
+            LnPolicySetting::AutoLn,
+            RuleMode::Beatoraja,
+            roots,
+        )
+        .unwrap()
+    };
+    let all = load(None);
+    assert_eq!(all.len(), 10);
+    assert_eq!(all[0].display_name(), "A tie winner");
+    let small_roots = ["/small".to_string()];
+    let small = load(Some(&small_roots));
+    assert_eq!(small.len(), 1);
+    assert_eq!(small[0].display_name(), "Only local chart");
 }
 
 #[test]
