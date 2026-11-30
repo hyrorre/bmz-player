@@ -2728,10 +2728,14 @@ describe('administrator operations and audit logs', () => {
       const body = await handler(request)
       return { status: request.node.res.statusCode ?? 200, body }
     }
+    // Exact body: old Players cannot read statusMessage when Nitro adds `error: true`.
     const rejection = {
-      statusCode: 422,
-      statusMessage: 'BMZ Player v0.5.4 or later is required for score submission',
-      data: { code: 'CLIENT_VERSION_UNSUPPORTED', minimum_version: '0.5.4' },
+      status: 422,
+      body: {
+        statusCode: 422,
+        statusMessage: 'BMZ Player v0.5.4 or later is required for score submission',
+        data: { code: 'CLIENT_VERSION_UNSUPPORTED', minimum_version: '0.5.4' },
+      },
     }
     const update = (minimum: string | null, revision: number) =>
       clientVersionPutHandler(
@@ -2751,7 +2755,7 @@ describe('administrator operations and audit logs', () => {
         [courseScoresPostHandler, course],
       ] as const) {
         const request = { ...payload, client: { ...payload.client, version } } as typeof payload
-        await expect(post(handler, request)).rejects.toMatchObject(rejection)
+        expect(await post(handler, request)).toEqual(rejection)
       }
     }
     expect(await db.select().from(schema.charts)).toHaveLength(0)

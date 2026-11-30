@@ -2,6 +2,7 @@ import { createError, readBody } from 'h3'
 import { submitCourseScore, validateCourseScoreSubmission } from '../../services/course_ir'
 import { IrEvidenceValidationError } from '../../services/ir'
 import { IrIdempotencyCollisionError } from '../../services/ir/idempotency'
+import { IrClientVersionError, clientVersionErrorResponse } from '../../services/ir/client_version'
 import { requireIrUser } from '../../utils/auth'
 import { IrModerationError, moderationHttpError } from '../../services/moderation/enforcement'
 import { SCORE_SUBMIT_RATE_LIMIT, checkUserRateLimit } from '../../utils/rate_limit'
@@ -22,6 +23,9 @@ export default defineEventHandler(async (event) => {
   try {
     return await submitCourseScore(user, payload)
   } catch (error) {
+    if (error instanceof IrClientVersionError) {
+      return clientVersionErrorResponse(event, error)
+    }
     if (error instanceof IrModerationError) {
       throw moderationHttpError(error.code)
     }

@@ -20,3 +20,10 @@ BMZ Player v0.5.3 以下の投稿を任意のタイミングで止められる�
 - 修正後のローカル Worker に `Accept` なし、`*/*`、`application/json` で送信した。両投稿 API の新規 422 は標準エラー処理で JSON となり、`statusMessage` と `data.code` が入った。送信停止・譜面ブロック・BAN ログインも JSON 403 とそれぞれの `data.code` を実測した。前回の配布版で本文が省略表示された原因は未特定。
 - 管理タブの最終更新欄にプロフィールの表示名が出ることを内蔵ブラウザーで確認した。操作履歴タブの対象と、設定履歴の保存先を `docs/ir.md` に記載した。
 - Prettier、`vue-tsc --noEmit`、IR テスト 275 件、Nuxt ビルドが通過。今回は HTTP リクエストで検証し、配布版と本番は未実施。
+
+## 2026-11-30 の再レビュー対応
+
+- 配布版で本文が省略表示された原因を特定した。Nitro 標準のエラー本文は `"error": true` を含む。v0.5.3・v0.5.4 と当時の main の Player は、エラー本文の `error` を文字列として読むため、本文全体の解析に失敗していた。この場合、送信ログは `422 Unprocessable Entity (response body omitted, N bytes)` だけになる。同じ構造体を使った serde の単体実行で、Nitro 標準の本文は `invalid type: boolean true` で失敗し、`error` を含まない本文は `statusMessage` を読めることを確認した。
+- `data.code` は別の構造体で読むため、403 の制限コードの判定は動いていた。一方で、既存の 400・403・409・429 も、送信ログではメッセージが省略されていた。
+- IR は最低バージョンの判定で専用のエラー型を投げ、両方の投稿 API が `statusCode`・`statusMessage`・`data` だけの 422 を直接返す。判定の順序は前回の対応のまま。
+- Player はエラー本文を JSON の値として読み、`statusMessage`・`message`・`error` のうち空でない文字列を優先順に使う。Nitro 標準の本文の形を単体テストに追加した。

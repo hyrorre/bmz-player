@@ -1,5 +1,5 @@
 import { desc, eq } from 'drizzle-orm'
-import { createError } from 'h3'
+import { createError, setResponseStatus, type H3Event } from 'h3'
 import { db, schema } from 'hub:db'
 import {
   meetsMinimumClientVersion,
@@ -70,14 +70,30 @@ export async function updateClientVersionPolicy(
   throw createError({ statusCode: 409, statusMessage: 'Client version policy has changed' })
 }
 
+export class IrClientVersionError extends Error {
+  constructor(readonly minimumVersion: string) {
+    super(`BMZ Player v${minimumVersion} or later is required for score submission`)
+    this.name = 'IrClientVersionError'
+  }
+}
+
 export async function assertSupportedClientVersion(client: { name: unknown; version: unknown }) {
   if (typeof client.name !== 'string' || client.name.trim().toLowerCase() !== 'bmz') return
   const minimum = (await latestClientVersionPolicy())?.minimumVersion
   if (minimum != null && !meetsMinimumClientVersion(client.version, minimum)) {
-    throw createError({
-      statusCode: 422,
-      statusMessage: `BMZ Player v${minimum} or later is required for score submission`,
-      data: { code: 'CLIENT_VERSION_UNSUPPORTED', minimum_version: minimum },
-    })
+    throw new IrClientVersionError(minimum)
+  }
+}
+
+/**
+ * Nitro の標準エラー本文は `"error": true` を含み、v0.5.4 以前の Player はその本文から
+ * statusMessage を読めない。古い Player にも更新案内を出すため、この本文だけ直接返す。
+ */
+export function clientVersionErrorResponse(event: H3Event, error: IrClientVersionError) {
+  setResponseStatus(event, 422, error.message)
+  return {
+    statusCode: 422,
+    statusMessage: error.message,
+    data: { code: 'CLIENT_VERSION_UNSUPPORTED', minimum_version: error.minimumVersion },
   }
 }
