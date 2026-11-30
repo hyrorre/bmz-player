@@ -7,10 +7,14 @@ Play against a replay or an IR score, or change how fast a song plays.
 1. Select a chart on the song select screen and press **Tab** to open the opponent list. On a controller, hold **KEY4**. With 9K song select controls, hold **KEY8**.
 2. Pick a saved replay or a player from the IR rankings and confirm to start the battle.
 
+To keep the opponent list open, press **Tab** from the song list. Pressing **Tab** while the list is already open, including when you opened it by holding a key, closes it.
+
+Keep holding the key while you select and confirm an opponent. If the opponent uses an IR replay, hold the key until the replay finishes loading. Releasing the key early closes the list and discards the pending result.
+
 ## FREQ
 
 FREQ changes the playback speed of the whole song in semitone steps. Select **Settings → Play → FREQ** in the song list. On a keyboard, press **Enter** to edit the value, press **↑ / ↓** to adjust it, then press **Enter** to confirm.
 
-0 is normal speed (100%). Negative values slow the song down and positive values speed it up. For example, -12 plays at half speed.
+0 is normal speed (100%). Negative values slow the song down and positive values speed it up. For example, -12 plays at half speed and +12 at double speed.
 
-Below 0, the game does not save the score, clear lamp, or replay, or submit the score to IR. DAN courses always run at normal speed.
+Below 0, the game does not save the score, clear lamp, or replay, or submit the score to IR. DAN courses lock FREQ to 0 and always run at normal speed.

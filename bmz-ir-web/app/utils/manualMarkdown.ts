@@ -97,6 +97,11 @@ export function renderManualMarkdown(
       }
     },
     renderer: {
+      heading({ depth, text, tokens }: Tokens.Heading) {
+        // G-BATTLEやFREQのように、全言語で共通の見出しをリンク先にする。
+        const id = /^[a-z0-9]+(?:-[a-z0-9]+)*$/iu.test(text) ? ` id="${text.toLowerCase()}"` : ''
+        return `<h${depth}${id}>${this.parser.parseInline(tokens)}</h${depth}>\n`
+      },
       link({ href, title, tokens }: Tokens.Link) {
         const text = this.parser.parseInline(tokens)
         const titleAttribute = title ? ` title="${escapeHtml(title)}"` : ''
