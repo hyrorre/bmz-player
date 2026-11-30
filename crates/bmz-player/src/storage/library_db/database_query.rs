@@ -2,6 +2,15 @@ use super::*;
 use crate::storage::score_db::ScoreKey;
 use bmz_gameplay::rule::RuleMode;
 
+const FOLDER_IN_SONG_ROOT: &str = "rtrim(replace(folder_path, char(92), '/'), '/') = roots.path
+    OR instr(replace(folder_path, char(92), '/'), roots.path || '/') = 1";
+
+fn song_roots_json(roots: &[String]) -> serde_json::Result<String> {
+    let roots: Vec<_> =
+        roots.iter().map(|r| r.replace('\\', "/").trim_end_matches('/').to_owned()).collect();
+    serde_json::to_string(&roots)
+}
+
 impl LibraryDatabase {
     /// Returns every chart row with the given file SHA-256.
     ///
@@ -372,21 +381,39 @@ impl LibraryDatabase {
         if roots.is_empty() {
             return Ok(Vec::new());
         }
-        let roots: Vec<_> =
-            roots.iter().map(|r| r.replace('\\', "/").trim_end_matches('/').to_owned()).collect();
         let mut stmt = self.conn.prepare(&format!(
             "WITH roots(path) AS MATERIALIZED (SELECT value FROM json_each(?1)),
                   folders AS (SELECT DISTINCT folder_path FROM charts)
              SELECT {CHART_LIST_ITEM_COLUMNS} FROM charts WHERE folder_path IN (
                  SELECT folder_path FROM folders WHERE EXISTS (
                      SELECT 1 FROM roots
-                     WHERE rtrim(replace(folder_path, char(92), '/'), '/') = roots.path
-                        OR instr(replace(folder_path, char(92), '/'), roots.path || '/') = 1
+                     WHERE {FOLDER_IN_SONG_ROOT}
                  )
              )
              ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE, play_level COLLATE NOCASE, id"
         ))?;
-        let rows = stmt.query_map([serde_json::to_string(&roots)?], chart_list_item_from_row)?;
+        let rows = stmt.query_map([song_roots_json(roots)?], chart_list_item_from_row)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub(crate) fn list_charts_by_hashes_in_song_roots(
+        &self,
+        hashes: &[String],
+        roots: Option<&[String]>,
+    ) -> Result<Vec<ChartListItem>> {
+        if hashes.is_empty() || roots.is_some_and(<[String]>::is_empty) {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "WITH roots(path) AS MATERIALIZED (SELECT value FROM json_each(?2))
+             SELECT {CHART_LIST_ITEM_COLUMNS} FROM charts
+             WHERE sha256 IN (SELECT value FROM json_each(?1))
+               AND (?2 IS NULL OR EXISTS (SELECT 1 FROM roots WHERE {FOLDER_IN_SONG_ROOT}))
+             ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE, play_level COLLATE NOCASE, id"
+        ))?;
+        let roots = roots.map(song_roots_json).transpose()?;
+        let rows = stmt
+            .query_map(params![serde_json::to_string(hashes)?, roots], chart_list_item_from_row)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
     }
 

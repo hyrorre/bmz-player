@@ -494,9 +494,19 @@ impl QueryDef {
                 || order_by.as_ref().is_some_and(|order| fields.contains(&order.field))
         };
 
-        let charts = match active_song_roots {
-            Some(roots) => library_db.list_charts_in_song_roots(roots)?,
-            None => library_db.list_all_charts()?,
+        // Keep the candidate hashes and the score facts on the same score DB snapshot.
+        let score_snapshot = query
+            .requires_positive_play_count()
+            .then(|| score_db.conn().unchecked_transaction())
+            .transpose()?;
+        let charts = if score_snapshot.is_some() {
+            let hashes = score_db.played_chart_hashes(rule_mode)?;
+            library_db.list_charts_by_hashes_in_song_roots(&hashes, active_song_roots)?
+        } else {
+            match active_song_roots {
+                Some(roots) => library_db.list_charts_in_song_roots(roots)?,
+                None => library_db.list_all_charts()?,
+            }
         };
         let score_keys = charts
             .iter()
@@ -533,6 +543,10 @@ impl QueryDef {
         } else {
             HashMap::new()
         };
+
+        if let Some(snapshot) = score_snapshot {
+            snapshot.commit()?;
+        }
 
         let mut candidates = charts
             .into_iter()

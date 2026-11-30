@@ -1,6 +1,20 @@
 use super::*;
 
 impl ScoreDatabase {
+    /// Candidate hashes for Select queries that require `play_count > 0`.
+    /// The chart's resolved LN policy is checked by the caller.
+    pub(crate) fn played_chart_hashes(&self, rule_mode: RuleMode) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT DISTINCT chart_sha256 FROM score_best
+             WHERE rule_mode = ?1 AND double_option = ?2 AND play_count > 0",
+        )?;
+        let rows = stmt.query_map(
+            params![rule_mode.as_str(), DoubleOptionScoreBucket::Off.as_str()],
+            |row| row.get(0),
+        )?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
     /// Read a consistent snapshot for local rivals without modifying the source DB.
     pub fn all_best_scores(&self) -> Result<Vec<BestScoreSummary>> {
         let transaction = self.conn.unchecked_transaction()?;

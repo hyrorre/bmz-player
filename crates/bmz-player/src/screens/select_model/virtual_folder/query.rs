@@ -172,9 +172,23 @@ impl VirtualQuery {
     pub(super) fn uses_any(&self, fields: &[Field]) -> bool {
         self.expression.uses_any(fields)
     }
+
+    pub(super) fn requires_positive_play_count(&self) -> bool {
+        self.expression.requires_positive_play_count()
+    }
 }
 
 impl Expr {
+    fn requires_positive_play_count(&self) -> bool {
+        match self {
+            Self::And(left, right) => {
+                left.requires_positive_play_count() || right.requires_positive_play_count()
+            }
+            Self::Compare(Field::PlayCount, CompareOp::Gt, Literal::Number(value)) => *value == 0.0,
+            _ => false,
+        }
+    }
+
     fn uses_any(&self, fields: &[Field]) -> bool {
         match self {
             Self::And(left, right) | Self::Or(left, right) => {

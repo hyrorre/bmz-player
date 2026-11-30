@@ -357,6 +357,131 @@ fn built_in_score_folders_exclude_no_play_scores() {
 }
 
 #[test]
+fn my_best_score_prefilter_preserves_selection_and_summary() {
+    let (mut library, mut scores) = open_in_memory_dbs();
+    let roots = [r"\songs\".to_string()];
+    for i in (0..11).rev() {
+        let played = chart(&format!("Chart {i:02}"));
+        let path = format!("/songs/pack.zip!/chart-{i}/song.bms");
+        library.upsert_chart_import(&record_for_chart(&path, &played)).unwrap();
+        if i == 0 {
+            library
+                .upsert_chart_import(&record_for_chart("/songs/copy/song.bms", &played))
+                .unwrap();
+        }
+        let mut score = score_for_chart(played.identity.file_sha256);
+        if i == 0 {
+            score.clear_type = ClearType::Failed;
+        }
+        scores.insert_score(&score).unwrap();
+    }
+    for (title, path) in [
+        ("A Disabled root", "/songs-disabled/song.bms"),
+        ("B Other LN policy", "/songs/other-ln/song.bms"),
+        ("C Other rule", "/songs/other-rule/song.bms"),
+        ("D Other DP bucket", "/songs/other-dp/song.bms"),
+        ("E Unplayed", "/songs/unplayed/song.bms"),
+    ] {
+        let chart = chart(title);
+        library.upsert_chart_import(&record_for_chart(path, &chart)).unwrap();
+        let mut score = score_for_chart(chart.identity.file_sha256);
+        match title.as_bytes()[0] {
+            b'B' => score.ln_policy = LnScorePolicy::ForceCn,
+            b'C' => score.rule_mode = RuleMode::Dx.as_str().into(),
+            b'D' => score.double_option = crate::select_options::DoubleOptionScoreBucket::Battle,
+            b'E' => continue,
+            _ => {}
+        }
+        scores.insert_score(&score).unwrap();
+    }
+
+    let profile = tempfile::tempdir().unwrap();
+    let path = "bmz-filter:my-best";
+    let load = || {
+        let items = load_select_items_in_virtual_folder(
+            &library,
+            &scores,
+            profile.path(),
+            path,
+            LnPolicySetting::AutoLn,
+            RuleMode::Beatoraja,
+            Some(&roots),
+        )
+        .unwrap();
+        let charts: Vec<_> = items
+            .into_iter()
+            .filter_map(|item| match item {
+                SelectItem::Chart(row) => row.chart.map(|chart| (chart.chart_id, chart.title)),
+                _ => None,
+            })
+            .collect();
+        let summary = virtual_folder_summary(
+            &library,
+            &scores,
+            profile.path(),
+            path,
+            LnPolicySetting::AutoLn,
+            RuleMode::Beatoraja,
+            &roots,
+        )
+        .unwrap();
+        (charts, summary)
+    };
+    let optimized = load();
+    std::fs::write(
+        profile.path().join(VIRTUAL_FOLDER_CONFIG_FILE),
+        r#"
+version = 1
+[[folders]]
+id = "my-best"
+name = "MY BEST"
+[folders.query]
+filter = "clear > 0 && !(play_count == 0)"
+order_by = "play_count desc"
+limit = 10
+"#,
+    )
+    .unwrap();
+    assert_eq!(optimized, load());
+    assert_eq!(
+        optimized.0.into_iter().map(|(_, title)| title).collect::<Vec<_>>(),
+        (0..10).map(|i| format!("Chart {i:02}")).collect::<Vec<_>>()
+    );
+    assert_eq!(optimized.1.lamp_counts[1], 1);
+}
+
+#[test]
+fn my_best_override_can_include_unplayed_charts() {
+    let (mut library, scores) = open_in_memory_dbs();
+    let unplayed = chart("Unplayed");
+    library.upsert_chart_import(&record_for_chart("/songs/unplayed.bms", &unplayed)).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(
+        profile.path().join(VIRTUAL_FOLDER_CONFIG_FILE),
+        r#"
+version = 1
+[[folders]]
+id = "my-best"
+name = "MY BEST"
+query = "play_count > 0 || play_count == 0"
+"#,
+    )
+    .unwrap();
+    let items = load_select_items_in_virtual_folder(
+        &library,
+        &scores,
+        profile.path(),
+        "bmz-filter:my-best",
+        LnPolicySetting::AutoLn,
+        RuleMode::Beatoraja,
+        None,
+    )
+    .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].display_name(), "Unplayed");
+}
+
+#[test]
 fn load_select_items_in_folder_attaches_replay_slots_from_replay_slots_table() {
     let (mut library_db, mut score_db) = open_in_memory_dbs();
     let alpha = chart("Alpha");
