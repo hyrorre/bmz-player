@@ -159,7 +159,7 @@ You can choose a rank goal such as AAA, a top IR score, a rival's score, and mor
 | PRACTICE | Practice with a chosen section and speed. Scores are not saved |
 | AUTOPLAY | Plays automatically. Scores are not saved |
 | AUTOPLAY BATTLE | Plays automatically on the battle screen. Scores are not saved |
-| G-BATTLE | Play against a saved replay or an IR score |
+| [G-BATTLE](09-features.md) | Play against a saved replay or an IR score |
 
 ## When scores are not saved
 
