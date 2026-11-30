@@ -290,6 +290,7 @@ fn play_options(
         play_options.autoplay = false;
         play_options.assist = profile.play.assist.replay_display_options();
         play_options.freq_semitones = file.recorded_freq_semitones();
+        play_options.freq_audio_mode = file.freq_audio_mode;
         play_options.playback_rate_percent =
             crate::config::play::freq_playback_rate_percent(play_options.freq_semitones);
         play_options.replay_player = Some(file.player());

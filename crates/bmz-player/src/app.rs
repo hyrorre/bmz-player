@@ -988,6 +988,7 @@ pub(crate) fn offline_skin_load_state(
         session_mode: mode,
         autoplay: replay.is_none(),
         replay_player: replay,
+        freq_semitones: play.applied_arrange.freq_semitones,
         score_save_disabled: true,
         target: play.target_option,
         ..Default::default()

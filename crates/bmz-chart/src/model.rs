@@ -501,7 +501,7 @@ pub struct SoundAssetRef {
     pub slice: Option<SoundSlice>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SoundSlice {
     pub start_us: u64,
     /// `None` はファイル終端まで再生する。

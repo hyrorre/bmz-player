@@ -276,13 +276,13 @@ impl WinitApp {
         let ir_name = result_ir_skin_name(&self.boot.profile_config.ir);
         let runtime_state = self.result_lua_runtime_state(slot, table_song, ir_name);
         let signature = result_skin_signature_for_config(skin, slot, runtime_state);
-        if self.skin.last_result_skin_signature.as_ref() == Some(&signature) {
+        if self.skin.last_result_skin_signature.as_deref() == Some(&signature) {
             tracing::debug!(?slot, "result skin reuse (signature unchanged)");
             return;
         }
 
         let (_, trimmed, options, files, mut runtime_state) = signature.clone();
-        self.skin.last_result_skin_signature = Some(signature);
+        self.skin.last_result_skin_signature = Some(Box::new(signature));
         let generation = self.skin.skin_pipeline.begin_result_load(refresh);
 
         let (path, path_label, options, files) = if trimmed.is_empty() {
@@ -368,6 +368,7 @@ impl WinitApp {
             &self.boot.profile_config.display_name,
         );
         if let Some(summary) = summary {
+            runtime_state.freq_semitones = self.freq_for_scene(AppSceneKind::Result);
             let raw_clear_type = self
                 .is_course_intermediate_result()
                 .then(|| self.result.finished_play.as_ref().map(|play| play.result.clear_type))
@@ -420,10 +421,11 @@ impl WinitApp {
     }
 
     pub(super) fn refresh_result_skin_load_numbers(&mut self) {
-        let Some((slot, path, ..)) = self.skin.last_result_skin_signature.clone() else {
+        let Some((slot, path, ..)) = self.skin.last_result_skin_signature.as_deref() else {
             return;
         };
-        let Ok(resolved) = self.boot.app_paths.resolve_path_ref(&path) else { return };
+        let slot = *slot;
+        let Ok(resolved) = self.boot.app_paths.resolve_path_ref(path) else { return };
         if !resolved
             .extension()
             .and_then(|ext| ext.to_str())

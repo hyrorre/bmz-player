@@ -9,7 +9,6 @@ use bmz_audio::command::{AudioCommandQueueDiagnostics, AudioEngineHandle};
 use bmz_audio::engine::AudioEngine;
 use bmz_audio::loader::LoadedSampleReport;
 use bmz_chart::model::BgaAssetId;
-use bmz_core::ids::SoundId;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::session::ReplaySeekCache;
 use std::collections::{HashMap, HashSet};
@@ -124,10 +123,10 @@ pub struct RunningPlaySession {
     pub gameplay: GameplayClient,
     replay_seek_cache: ReplaySeekCache,
     pub(crate) seek_chart_index: Option<Arc<bmz_gameplay::judge::engine::ChartIndex>>,
-    pub(crate) seek_source: Option<(
-        Arc<bmz_chart::model::PlayableChart>,
-        Box<crate::screens::play_session::PlaySessionOptions>,
-    )>,
+    /// The chart before any runtime branch changes its timing or sound slices.
+    pub(crate) seek_chart: Arc<bmz_chart::model::PlayableChart>,
+    pub(crate) seek_best_lamp: u8,
+    pub(crate) seek_options: Option<Box<crate::screens::play_session::PlaySessionOptions>>,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
     pub source_ln_profile: ChartLnProfile,
     /// Duration recorded in `library.db` when this play was preloaded.
@@ -135,9 +134,8 @@ pub struct RunningPlaySession {
     /// Frozen hardware-clock duration from chart time zero to the first terminal state.
     pub play_duration_ms: Option<u64>,
     pub audio: AppAudioOutput,
-    /// Decoded sample lengths used to determine which BGM voices survive a
-    /// viewer seek. Durations stay valid if the output source is resampled.
-    bgm_sample_duration_us: HashMap<SoundId, i64>,
+    seek_samples: bmz_audio::sample::SampleBank,
+    chart_audio: (bmz_core::freq::FreqAudioMode, u16),
     pub sample_report: Vec<LoadedSampleReport>,
     pub finished: Option<FinishedPlaySession>,
     pub pending_finished: Option<PendingFinishedPlaySession>,
@@ -343,6 +341,24 @@ impl RunningPlaySession {
         let clock = self.audio.clock();
         self.gameplay.edit(move |session| session.audio_clock = clock);
     }
+
+    pub fn base_playback_rate_percent(&self) -> u16 {
+        self.chart_audio.1
+    }
+
+    pub(crate) fn set_preplay_lamp_from_score(&mut self, lamp: u8) {
+        self.seek_best_lamp = self.gameplay.configure_prepared(|session| {
+            if session.replay_player.as_ref().is_none_or(|replay| replay.kaleid.is_none()) {
+                session.conditional.best_lamp = lamp;
+            }
+            session.conditional.best_lamp
+        });
+    }
+
+    pub(crate) fn stretch_pcm_release(&self) -> Option<bmz_audio::sample::StretchPcmRelease> {
+        self.seek_samples.stretch_pcm_release()
+    }
+
     pub fn set_playback_rate_percent(&mut self, rate: u16) {
         self.audio.set_playback_rate_percent(rate);
         self.sync_gameplay_clock();
@@ -371,15 +387,17 @@ impl RunningPlaySession {
         let bgm_volume = self.session.audio_mix.master_volume
             * self.session.audio_mix.effective_normalization_gain()
             * self.session.audio_mix.bgm_volume;
-        let (scheduler, carryover) =
-            bmz_gameplay::session::BgmScheduler::starting_at_with_carryover(
-                &self.session.chart,
-                chart_zero_time,
-                &self.session.audio_clock,
-                bgm_volume,
-                |sound_id| self.bgm_sample_duration_us.get(&sound_id).copied(),
-            );
-        self.gameplay.edit(move |session| session.bgm_scheduler = scheduler);
+        let samples = &self.seek_samples;
+        let (mode, base) = self.chart_audio;
+        let carryover = self.gameplay.configure_prepared(|session| {
+            let (scheduler, carryover) =
+                session.bgm_after_seek(chart_zero_time, bgm_volume, |sound, elapsed| {
+                    samples.seek_offset(sound, elapsed, mode, base)
+                });
+            session.bgm_scheduler = scheduler;
+            session.clear_bgm_seek_history();
+            carryover
+        });
         let carryover_count = carryover.len();
         let replaced = if remain_paused {
             self.audio.engine.replace_playback_paused(carryover)
@@ -537,31 +555,17 @@ pub fn open_prepared_play_audio(
     runtime: &AudioRuntime,
     prepared: PreparedPlaySession,
     score_key: ScoreKey,
-) -> RunningPlaySession {
-    let bgm_sample_duration_us = prepared
-        .session
-        .chart
-        .bgm_events
-        .iter()
-        .filter_map(|event| {
-            let sample = prepared.audio.samples.get(event.sound)?;
-            let sample_rate = sample.sample_rate();
-            if sample_rate == 0 {
-                return None;
-            }
-            let sample_rate = u128::from(sample_rate);
-            let duration_us = (sample.frame_count() as u128 * 1_000_000)
-                .saturating_add(sample_rate - 1)
-                / sample_rate;
-            let duration_us = duration_us.min(i64::MAX as u128) as i64;
-            Some((event.sound, duration_us))
-        })
-        .collect();
+) -> Result<RunningPlaySession> {
+    AudioEngine::validate_output_sample_rate(runtime.sample_rate())
+        .context("unsupported play output sample rate")?;
+    let seek_samples = prepared.audio.samples.clone();
+    let chart_audio = prepared.audio.chart_audio_settings();
     let mut audio = open_app_audio_output(runtime, prepared.audio);
     audio.set_playback_rate_percent(prepared.playback_rate_percent);
     let mut session = prepared.session;
     let seek_chart_index = session.judge.chart_index().cloned();
-    let seek_source = prepared.seek_options.map(|options| (Arc::clone(&session.chart), options));
+    let seek_chart = Arc::clone(&session.chart);
+    let seek_best_lamp = session.conditional.best_lamp;
     session.audio_clock = audio.clock();
     let target_ex_score = prepared
         .resolved_target
@@ -569,19 +573,22 @@ pub fn open_prepared_play_audio(
         .map(|target| target.ex_score)
         .or_else(|| prepared.target_option.target_ex_score(session.scored_total_notes));
 
-    RunningPlaySession {
+    Ok(RunningPlaySession {
         replay_seek_cache: ReplaySeekCache::default(),
         render_snapshot_cache: prepared.render_snapshot_cache,
         archive_resources: prepared.archive_resources,
         gameplay: GameplayClient::new(session),
         seek_chart_index,
-        seek_source,
+        seek_chart,
+        seek_best_lamp,
+        seek_options: prepared.seek_options,
         skin_attempt: prepared.skin_attempt,
         source_ln_profile: prepared.source_ln_profile,
         chart_length_ms: prepared.chart_length_ms,
         play_duration_ms: None,
         audio,
-        bgm_sample_duration_us,
+        seek_samples,
+        chart_audio,
         sample_report: prepared.sample_report,
         finished: None,
         pending_finished: None,
@@ -603,7 +610,7 @@ pub fn open_prepared_play_audio(
         video_bga_decoders: HashMap::new(),
         failed_video_bga: HashSet::new(),
         animated_bga: Default::default(),
-    }
+    })
 }
 
 fn cpal_output_config(config: &AudioConfig) -> Result<CpalOutputConfig> {

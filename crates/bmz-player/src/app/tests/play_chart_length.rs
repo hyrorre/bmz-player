@@ -360,6 +360,8 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
             library_db_path: boot.app_paths.library_db.clone(),
             normalization_output_gain: 1.0,
         },
+        Arc::default(),
+        None,
     );
     queue(&mut pipeline, &path, 41, pending.skin_chart_state.clone());
     let prepared = pending.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap();
@@ -385,6 +387,8 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         first,
         options.clone(),
         PlayPreloadSource::Cached { chart: Box::new(cached), normalization_gain: 1.0 },
+        Arc::default(),
+        None,
     );
     queue(&mut pipeline, &path, 42, retry.skin_chart_state.clone());
     let retried = retry.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap();
@@ -410,6 +414,8 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
             library_db_path: boot.app_paths.library_db.clone(),
             normalization_output_gain: 1.0,
         },
+        Arc::default(),
+        None,
     );
     queue(&mut pipeline, &path, 43, replay.skin_chart_state.clone());
     let replayed = replay.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap();
@@ -430,6 +436,8 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
             library_db_path: boot.app_paths.library_db.clone(),
             normalization_output_gain: 1.0,
         },
+        Arc::default(),
+        None,
     );
     queue(&mut pipeline, &path, 44, course.skin_chart_state.clone());
     pending.skin_chart_state.finish(Ok(facts(999_000))); // Late old publication cannot replace either value.
@@ -579,6 +587,8 @@ fn cancelled_and_failed_chart_preloads_release_skin_decode() {
             library_db_path: boot.app_paths.library_db.clone(),
             normalization_output_gain: 1.0,
         },
+        Arc::default(),
+        None,
     );
     queue(&mut pipeline, &path, 2, failed.skin_chart_state.clone());
     assert!(receive(&pipeline).result.is_err());
@@ -665,6 +675,39 @@ fn play_chart_length_app_decode_reuse_and_generation_binding() {
     app.ensure_skin_ready(SkinKind::Play);
     assert_eq!(app.renderer.play_skin_document().unwrap().text[0].constant_text, "2:0");
     app.invalidate_play_preload();
+}
+
+#[test]
+fn play_preload_reuse_checks_the_audio_mode_and_prepared_rate() {
+    use bmz_core::freq::FreqAudioMode;
+
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let chart_id = register(&mut boot, "freq", "#TITLE FREQ\n#BPM 120\n#00111:01\n");
+    let mut options =
+        PlayStartOptions { freq_audio_mode: FreqAudioMode::Speed, ..Default::default() };
+    crate::screens::play_start::apply_freq_option(&mut options, 12);
+    let session_options = play_session_options_from_start(&boot.app_config, options.clone());
+    let preloaded = PreloadedInputPlaySession {
+        chart_id,
+        preloaded: crate::screens::play_session::preload_play_session_for_chart(
+            &boot.library_db,
+            chart_id,
+            session_options.clone(),
+            1.0,
+        )
+        .unwrap(),
+        input: SharedInputBackend::default(),
+        session_options,
+    };
+    assert!(preloaded_matches_start(&preloaded, chart_id, &options));
+
+    let different_mode =
+        PlayStartOptions { freq_audio_mode: FreqAudioMode::Unprocessed, ..options.clone() };
+    assert!(!preloaded_matches_start(&preloaded, chart_id, &different_mode));
+
+    let different_rate = PlayStartOptions { playback_rate_percent: 100, ..options };
+    assert!(!preloaded_matches_start(&preloaded, chart_id, &different_rate));
 }
 
 #[test]

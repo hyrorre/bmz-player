@@ -416,12 +416,11 @@ fn analysis_duration_frames(
 }
 
 fn analysis_slice(chart: &PlayableChart, sound_id: SoundId, sample_rate: u32) -> (usize, usize) {
-    let sound = crate::queue::ScheduledSound::one_shot(0, sound_id, 1.0, 0.0)
-        .with_chart_slice(chart, sample_rate);
-    (
-        usize::try_from(sound.sample_offset_frames).unwrap_or(usize::MAX),
-        sound.sample_end_frames.and_then(|end| usize::try_from(end).ok()).unwrap_or(usize::MAX),
-    )
+    let sound =
+        crate::queue::ScheduledSound::one_shot(0, sound_id, 1.0, 0.0).with_chart_slice(chart);
+    sound
+        .source_slice
+        .map_or((0, usize::MAX), |slice| crate::sample::source_slice_frames(slice, sample_rate))
 }
 
 fn time_to_frame(time: TimeUs, sample_rate: u32) -> u64 {

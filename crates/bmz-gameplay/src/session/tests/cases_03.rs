@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn conditional_seek_carries_the_slice_from_before_the_branch() {
+    let chart = bmz_chart::import::import_chart_bytes_with_random_source(
+        std::path::Path::new("seek.bmson"),
+        br#"{
+            "version":"1.0.0",
+            "info":{"title":"Seek","artist":"Test","genre":"Test","level":1,
+                "mode_hint":"beat-7k","init_bpm":120,"resolution":240},
+            "sound_channels":[{"name":"a.wav","notes":[
+                {"x":0,"y":0,"l":0,"c":false},{"x":1,"y":480,"l":0,"c":true}
+            ]}],
+            "conditional_blocks":[{"y":120,"branches":[
+                {"when":"AUTO==1","bpm_events":[{"y":120,"bpm":240}]},{"default":true}
+            ]}]
+        }"#,
+        bmz_chart::import::BmsRandomSource::Seed(None),
+        false,
+    )
+    .unwrap()
+    .chart;
+    let id = chart.bgm_events[0].sound;
+    let original_slice = chart.sounds.iter().find(|asset| asset.id == id).unwrap().slice;
+    assert_eq!(original_slice.unwrap().duration_us, Some(1_000_000));
+    let mut session = session_with_autoplay(chart);
+
+    let target = TimeUs(800_000);
+    ReplaySeekCache::default().prepare(&mut session, target);
+    let selected_slice = session.chart.sounds.iter().find(|asset| asset.id == id).unwrap().slice;
+    assert_ne!(selected_slice, original_slice);
+    let (_, carryover) = session.bgm_after_seek(target, 1.0, |sound, elapsed| {
+        assert_eq!(elapsed, 800_000);
+        assert_eq!(sound.source_slice, original_slice);
+        Some(6_400)
+    });
+    assert_eq!(carryover.len(), 1);
+    assert_eq!(carryover[0].sample_offset_frames, 6_400);
+}
+
+#[test]
 fn process_mine_passes_ignores_autoplay_lane() {
     let mut session = session_with_autoplay(chart_with_mine(TimeUs(1_000_000), 8.0));
     session.lane_keyon_started_at[Lane::Key1.index()] = Some(TimeUs(900_000));

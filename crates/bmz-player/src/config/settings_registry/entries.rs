@@ -372,6 +372,15 @@ define_settings! {
         },
         format: |profile| format_freq(profile.play.freq_semitones),
     }
+    FreqAudio(FreqAudioMode) {
+        value: [field play.freq_audio_mode],
+        adjust: |profile, delta| {
+            profile.play.freq_audio_mode =
+                cycle_in_slice(&FreqAudioMode::ALL, profile.play.freq_audio_mode, delta > 0);
+            true
+        },
+        format: |profile| profile.play.freq_audio_mode.label().to_string(),
+    }
     SevenToNinePattern(SevenToNinePattern) {
         value: [field play.seven_to_nine_pattern],
         adjust: |profile, delta| {

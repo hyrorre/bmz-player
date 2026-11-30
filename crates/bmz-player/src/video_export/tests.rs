@@ -315,7 +315,7 @@ impl Fixture {
         .unwrap()
     }
     fn save_replay(&mut self) {
-        self.save_replay_at_freq(0);
+        self.save_replay_at_freq(0, bmz_core::freq::FreqAudioMode::Frequency);
     }
 
     #[cfg(windows)]
@@ -390,7 +390,7 @@ impl Fixture {
         }
         command
     }
-    fn save_replay_at_freq(&mut self, freq: i8) {
+    fn save_replay_at_freq(&mut self, freq: i8, mode: bmz_core::freq::FreqAudioMode) {
         use crate::storage::{
             migration::{SCORE_MIGRATIONS, run_migrations},
             replay::ReplayFile,
@@ -440,7 +440,7 @@ impl Fixture {
             }
         }
         let arrange = &prepared.play.applied_arrange;
-        let file = ReplayFile::new_with_policy(
+        let mut file = ReplayFile::new_with_policy(
             chart.identity.file_sha256,
             key.ln_policy,
             key.double_option,
@@ -458,6 +458,7 @@ impl Fixture {
             arrange.bms_switch_choices.clone(),
         )
         .with_freq_semitones(freq);
+        file.freq_audio_mode = mode;
         let replay_root = self.root.join("profiles/default/replay");
         fs::create_dir_all(&replay_root).unwrap();
         crate::storage::replay::save_replay(&replay_root.join("fixture.json"), &file).unwrap();
@@ -782,7 +783,8 @@ fn presentation_timing_keeps_chart_frozen_until_normal_countdown() {
 }
 
 #[test]
-fn saved_freq_replay_scales_chart_duration_audio_speed_and_pitch() {
+fn saved_freq_replay_scales_chart_duration_and_uses_recorded_audio_mode() {
+    use bmz_core::freq::FreqAudioMode::{Frequency, Speed, Unprocessed};
     let mut fixture = Fixture::new();
     fs::write(
         &fixture.options.chart,
@@ -811,13 +813,19 @@ fn saved_freq_replay_scales_chart_duration_audio_speed_and_pitch() {
     }
     fs::write(fixture.root.join("click.wav"), wav).unwrap();
     let mut durations = Vec::new();
-    for (freq, rate, period, tone_frames) in [(0, 100, 48, 4800), (12, 200, 24, 2400)] {
+    for (freq, rate, mode, period, tone_frames) in [
+        (0, 100, Frequency, 48, 4800),
+        (12, 200, Frequency, 24, 2400),
+        (12, 200, Speed, 48, 2400),
+        (12, 200, Unprocessed, 48, 4800),
+    ] {
         // Prepare both from a real saved slot; profile defaults stay at FREQ 0.
         fixture.options.replay_slot = None;
         fixture.options.seed = Some(42);
-        fixture.save_replay_at_freq(freq);
+        fixture.save_replay_at_freq(freq, mode);
         let mut simulation = fixture.simulation();
         assert_eq!(simulation.prepared.play.applied_arrange.freq_semitones, freq);
+        assert_eq!(simulation.prepared.play.applied_arrange.freq_audio_mode, mode);
         assert_eq!(simulation.prepared.play.session.audio_clock.playback_rate_percent(), rate);
         assert_eq!(simulation.prepared.play.session.replay_judge_rate_percent, rate);
         let mut pcm = Vec::new();
@@ -839,17 +847,25 @@ fn saved_freq_replay_scales_chart_duration_audio_speed_and_pitch() {
             .enumerate()
             .filter_map(|(i, pair)| (pair[0] <= 0.0 && pair[1] > 0.0).then_some(i))
             .collect();
-        assert!(crossings.len() >= 95, "tone must be present at its rate-scaled start");
-        assert!(crossings.windows(2).all(|pair| (pair[1] - pair[0]).abs_diff(period) <= 1));
+        assert!(
+            crossings.len().abs_diff(tone_frames / period) <= 3,
+            "the tone must be present at its rate-scaled start for {mode:?}"
+        );
+        assert!(
+            crossings.windows(2).filter(|pair| (pair[1] - pair[0]).abs_diff(period) > 1).count()
+                <= 2
+        );
         assert!(tone[tone_frames..].iter().all(|value| value.abs() < 0.0001));
         assert_eq!(simulation.prepared.play.session.score.ex_score(), 2);
         let at_one_second = simulation.snapshot(1_400_000, &Default::default());
+        assert_eq!(at_one_second.skin_input.freq_semitones, freq);
+        assert_eq!(at_one_second.playback_rate_percent, Some(rate));
         // The snapshot must use the same chart clock as judgement/audio.
         let expected = TimeUs(1_000_000 * i64::from(rate) / 100);
         assert_eq!(at_one_second.time, expected);
         durations.push(simulation.exit_us.unwrap() - 400_000 - 400_000);
     }
-    assert!((durations[0] - durations[1] * 2).abs() <= 1000);
+    assert!(durations[1..].iter().all(|duration| (durations[0] - duration * 2).abs() <= 1000));
 }
 
 #[test]

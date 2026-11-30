@@ -420,6 +420,7 @@ impl Simulation {
             &play.render_snapshot_cache,
         );
         snapshot.play_elapsed_time = TimeUs(scene_us);
+        snapshot.skin_input.freq_semitones = play.applied_arrange.freq_semitones;
         snapshot.audio_spectrum = play.audio.spectrum().bands();
         snapshot.play_note_graphs.clone_from(&self.note_graphs);
         refresh_play_skin_visuals(&mut snapshot, session);

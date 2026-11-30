@@ -597,6 +597,7 @@ impl ProfileConfig {
                 random2: RandomOptionConfig::Off,
                 s_random_correction: SRandomCorrectionConfig::default(),
                 freq_semitones: 0,
+                freq_audio_mode: Default::default(),
                 double_option: DoubleOptionConfig::Off,
                 hs_fix: HsFixConfig::Off,
                 target: TargetOptionConfig::None,

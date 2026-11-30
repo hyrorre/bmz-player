@@ -309,6 +309,8 @@ pub struct SkinDrawState {
     pub select_bgm_volume: f32,
     /// profile の FREQ（半音、-12..=12）。LR2 number 66 / slider 26 が読む。
     pub freq_semitones: i8,
+    /// Rate applied to displayed BPM numbers. Graphs retain chart-space BPM.
+    pub playback_rate_percent: u16,
     /// 選択中バーにバナー画像があるか (OPTION_NO_BANNER=192 / OPTION_BANNER=193)。
     pub select_has_banner: bool,
     /// 選択中 SongData と同じフォルダに `.txt` があるか (OPTION_NO_TEXT/TEXT=174/175)。
@@ -522,6 +524,12 @@ pub struct SkinDrawState {
     pub select_chart_key_mode: Option<KeyMode>,
 }
 
+impl SkinDrawState {
+    pub(in crate::skin) fn displayed_bpm(&self, bpm: f64) -> f64 {
+        bmz_core::freq::bpm_at_playback_rate(bpm, self.playback_rate_percent)
+    }
+}
+
 impl Default for SkinDrawState {
     fn default() -> Self {
         Self {
@@ -709,6 +717,7 @@ impl Default for SkinDrawState {
             select_key_volume: 1.0,
             select_bgm_volume: 1.0,
             freq_semitones: 0,
+            playback_rate_percent: 100,
             select_has_banner: false,
             select_has_document: false,
             select_play_level: 0,

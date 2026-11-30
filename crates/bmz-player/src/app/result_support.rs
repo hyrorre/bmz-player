@@ -432,6 +432,13 @@ pub(super) fn apply_result_summary_lua_load_state(
         &summary.subartist,
     );
     apply_judge_rank_lua_load_state(runtime_state, summary.judge_rank);
+    apply_chart_bpm_lua_load_state(
+        runtime_state,
+        summary.initial_bpm,
+        result_min_bpm(summary),
+        result_max_bpm(summary),
+        result_main_bpm(summary),
+    );
     runtime_state.event_index_values.insert(
         308,
         i32::try_from(result_long_note_mode_index(summary.long_note_mode)).unwrap_or_default(),
@@ -601,9 +608,15 @@ fn apply_chart_text_lua_load_state(
     subartist: &str,
 ) {
     state.text_values.extend([
-        (10, title.to_string()),
+        (10, bmz_core::freq::freq_title(title.to_string(), state.freq_semitones)),
         (11, subtitle.to_string()),
-        (12, bmz_render::skin::full_label(title, subtitle)),
+        (
+            12,
+            bmz_core::freq::freq_title(
+                bmz_render::skin::full_label(title, subtitle),
+                state.freq_semitones,
+            ),
+        ),
         (13, genre.to_string()),
         (14, artist.to_string()),
         (15, subartist.to_string()),
@@ -670,11 +683,27 @@ pub(super) fn apply_play_chart_facts_lua_load_state(
         (176, facts.min_bpm >= facts.max_bpm),
         (177, facts.min_bpm < facts.max_bpm),
     ]);
-    state.number_values.extend([
-        (90, facts.max_bpm as i32),
-        (91, facts.min_bpm as i32),
-        (92, facts.main_bpm as i32),
-    ]);
+    apply_chart_bpm_lua_load_state(
+        state,
+        facts.main_bpm,
+        facts.min_bpm,
+        facts.max_bpm,
+        facts.main_bpm,
+    );
+}
+
+fn apply_chart_bpm_lua_load_state(
+    state: &mut bmz_skin::LuaLoadRuntimeState,
+    initial: f64,
+    min: f64,
+    max: f64,
+    main: f64,
+) {
+    let rate = bmz_core::freq::freq_playback_rate_percent(state.freq_semitones);
+    state.number_values.extend(
+        [(90, max), (91, min), (92, main), (160, initial)]
+            .map(|(id, bpm)| (id, bmz_core::freq::bpm_at_playback_rate(bpm, rate) as i32)),
+    );
 }
 
 pub(super) fn apply_chart_length_lua_load_state(
@@ -747,6 +776,7 @@ pub(super) fn lua_runtime_state_for_play(
             (3, bmz_render::skin::target_setting_name(&options.target.as_string())),
         ]),
         option_values,
+        freq_semitones: options.freq_semitones,
         ..Default::default()
     };
     apply_skin_attempt_lua_load_state(&mut runtime_state, skin_attempt);

@@ -1,6 +1,6 @@
 use super::play::{
     CONSTANT_FADE_MAX_MS, CONSTANT_FADE_MIN_MS, FREQ_SEMITONES_MAX, FREQ_SEMITONES_MIN,
-    TARGET_GREEN_NUMBER_MAX, TARGET_GREEN_NUMBER_MIN, freq_playback_rate_percent, quantize_hispeed,
+    TARGET_GREEN_NUMBER_MAX, TARGET_GREEN_NUMBER_MIN, format_freq, quantize_hispeed,
 };
 use super::profile_config::{
     AssistLongNoteMode, AssistMineMode, AssistOptionConfig, AssistScrollMode, BgaExpandConfig,
@@ -15,7 +15,7 @@ use super::profile_config::{
     SevenToNineType, SongPreviewMode, TargetOptionConfig, normalize_classic_hispeed_step,
     normalize_floating_hispeed_step, normalize_hispeed_change_ratio,
 };
-use bmz_core::lane::KeyMode;
+use bmz_core::{freq::FreqAudioMode, lane::KeyMode};
 use bmz_gameplay::rule::RuleMode;
 
 use crate::i18n::AppLocale;
@@ -62,7 +62,6 @@ impl SettingsEntryId {
         Self::SessionMode,
         Self::SRandomCorrection,
         Self::KeyModeConversion,
-        Self::Freq,
         Self::MisslayerDurationMs,
         Self::WaitAllNotesResult,
         Self::HideMisslayerOnGood,
@@ -95,6 +94,8 @@ impl SettingsEntryId {
         Self::AssistExtraNoteDepth,
         Self::AssistExtraNoteScratch,
         Self::AssistExtraNoteType,
+        Self::Freq,
+        Self::FreqAudio,
     ];
 
     pub const ASSIST_JUDGE_ENTRIES: &'static [Self] = &[
@@ -246,6 +247,7 @@ impl SettingsEntryId {
             Self::SRandomCorrection => "S-RANDOM CORRECTION",
             Self::KeyModeConversion => "KEY CONVERSION",
             Self::Freq => "FREQ",
+            Self::FreqAudio => "FREQ AUDIO",
             Self::SevenToNinePattern => "7K TO 9K PATTERN",
             Self::SevenToNineType => "7K TO 9K TYPE",
             Self::SevenToNineRuleMode => "7K TO 9K RULE",
@@ -386,6 +388,7 @@ impl SettingsEntryId {
             Self::SRandomCorrection => "settings-entry-description-s-random-correction",
             Self::KeyModeConversion => "settings-entry-description-key-mode-conversion",
             Self::Freq => "settings-entry-description-freq",
+            Self::FreqAudio => "settings-entry-description-freq-audio",
             Self::SevenToNinePattern => "settings-entry-description-seven-to-nine-pattern",
             Self::SevenToNineType => "settings-entry-description-seven-to-nine-type",
             Self::SevenToNineRuleMode => "settings-entry-description-seven-to-nine-rule-mode",
@@ -787,11 +790,12 @@ mod tests {
     }
 
     #[test]
-    fn freq_follows_key_conversion_and_steps_semitones_within_one_octave() {
-        let play = SettingsEntryId::PLAY_ENTRIES;
+    fn freq_follows_extra_note_type_and_steps_semitones_within_one_octave() {
+        let play = SettingsEntryId::ASSIST_NOTE_ENTRIES;
         let index = play.iter().position(|&entry| entry == SettingsEntryId::Freq);
         let index = index.expect("FREQ is a play entry");
-        assert_eq!(play[index - 1], SettingsEntryId::KeyModeConversion);
+        assert_eq!(play[index - 1], SettingsEntryId::AssistExtraNoteType);
+        assert_eq!(play[index + 1], SettingsEntryId::FreqAudio);
         assert!(SettingsEntryId::Freq.is_play_setting());
         assert_eq!(SettingsEntryId::Freq.label(), "FREQ");
         assert_eq!(settings_adjust_step(SettingsEntryId::Freq), 1);

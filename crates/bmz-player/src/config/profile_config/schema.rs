@@ -238,6 +238,8 @@ pub struct PlayDefaultsConfig {
     #[serde(default)]
     pub freq_semitones: i8,
     #[serde(default)]
+    pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
+    #[serde(default)]
     pub double_option: DoubleOptionConfig,
     #[serde(default)]
     pub hs_fix: HsFixConfig,

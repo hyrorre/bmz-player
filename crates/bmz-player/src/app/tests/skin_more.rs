@@ -29,6 +29,35 @@ fn play_and_result_lua_load_preserve_a_lone_subtitle_and_subartist() {
 }
 
 #[test]
+fn play_and_result_lua_load_use_the_rounded_freq_rate_for_song_metadata() {
+    let facts = crate::screens::play_snapshot::PlaySkinChartFacts {
+        title: "曲名".into(),
+        subtitle: "Sub".into(),
+        main_bpm: 120.0,
+        min_bpm: 80.0,
+        max_bpm: 1000.0,
+        ..Default::default()
+    };
+    let mut summary = debug_boot_result_summary();
+    summary.graph = Default::default();
+    summary.title.clone_from(&facts.title);
+    summary.subtitle.clone_from(&facts.subtitle);
+    summary.min_bpm = facts.min_bpm;
+    summary.max_bpm = facts.max_bpm;
+    summary.initial_bpm = facts.main_bpm;
+    summary.main_bpm = facts.main_bpm;
+    let mut play = bmz_skin::LuaLoadRuntimeState { freq_semitones: 3, ..Default::default() };
+    let mut result = play.clone();
+    apply_play_chart_facts_lua_load_state(&mut play, &facts);
+    apply_result_summary_lua_load_state(&mut result, &summary, "", "", "");
+    for state in [play, result] {
+        assert_eq!(state.text_values[&10], "[1.19x] 曲名");
+        assert_eq!(state.text_values[&12], "[1.19x] 曲名 Sub");
+        assert_eq!([90, 91, 92, 160].map(|id| state.number_values[&id]), [1190, 95, 142, 142]);
+    }
+}
+
+#[test]
 fn chart_hashes_are_available_during_lua_load_and_cleared_without_a_chart() {
     let root = std::env::temp_dir().join(format!(
         "bmz-chart-hashes-{}-{}",

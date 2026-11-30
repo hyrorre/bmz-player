@@ -197,6 +197,9 @@ pub(super) fn build_result_skin_draw_state(
         select_key_volume: snapshot.skin_input.audio_volumes[1],
         select_bgm_volume: snapshot.skin_input.audio_volumes[2],
         freq_semitones: snapshot.skin_input.freq_semitones,
+        playback_rate_percent: bmz_core::freq::freq_playback_rate_percent(
+            snapshot.skin_input.freq_semitones,
+        ),
         skin_offsets: snapshot.skin_offsets,
         skin_attempt: snapshot.skin_attempt,
         select_arrange_index: crate::skin::select_arrange_index(&snapshot.arrange),

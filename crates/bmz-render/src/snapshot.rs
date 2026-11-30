@@ -430,6 +430,8 @@ pub struct RenderSnapshot {
     pub hidden_cover: f32,
     pub skin_offsets: SkinOffsetValues,
     pub now_bpm: f64,
+    /// Current chart-clock rate when a Play session supplies the snapshot.
+    pub playback_rate_percent: Option<u16>,
     pub min_bpm: f64,
     pub max_bpm: f64,
     pub has_bga: bool,

@@ -3,7 +3,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bmz_chart::model::{PlayableChart, SoundAssetRef, SoundSlice};
+use bmz_chart::model::{PlayableChart, SoundAssetRef};
 use bmz_chart::sound_asset::{first_sound_asset_candidate, sound_asset_candidates};
 use bmz_chart::volume::volwav_factor;
 use thiserror::Error;
@@ -13,7 +13,7 @@ use crate::decode_limits::{
     AudioDecodeLimits, DecodeReservation, MAX_CHART_SAMPLE_BYTES, MAX_SAMPLE_BYTES,
 };
 use crate::engine::AudioEngine;
-use crate::sample::DecodedSample;
+use crate::sample::{DecodedSample, slice_frame_range};
 
 #[derive(Debug, Error)]
 pub enum SampleLoadError {
@@ -478,21 +478,6 @@ fn load_asset(
     }
 }
 
-fn slice_frame_range(sample: &DecodedSample, slice: SoundSlice) -> (usize, usize) {
-    let channels = sample.channels as usize;
-    if channels == 0 || sample.sample_rate == 0 {
-        return (0, sample.frame_count());
-    }
-    let frame_count = sample.frame_count();
-    let start_frame = ((slice.start_us as u128 * sample.sample_rate as u128) / 1_000_000)
-        .min(frame_count as u128) as usize;
-    let end_frame = slice.duration_us.map_or(frame_count, |duration_us| {
-        let duration_frames = (duration_us as u128 * sample.sample_rate as u128) / 1_000_000;
-        (start_frame as u128 + duration_frames).min(frame_count as u128) as usize
-    });
-    (start_frame, end_frame)
-}
-
 fn decode_wav(
     path: &Path,
     bytes: &[u8],
@@ -660,7 +645,7 @@ mod tests {
     use std::collections::HashMap;
 
     use bmz_chart::hash::compute_chart_identity;
-    use bmz_chart::model::{ChartMetadata, PlayableChart, SoundAssetRef};
+    use bmz_chart::model::{ChartMetadata, PlayableChart, SoundAssetRef, SoundSlice};
     use bmz_core::ids::SoundId;
     use bmz_core::time::TimeUs;
 
@@ -1121,6 +1106,108 @@ mod tests {
         assert!((second.sample_stereo(0).0 - 0.5).abs() < 0.001);
         assert!((second.sample_stereo(second.frame_count() - 1).0 - 0.9).abs() < 0.001);
         assert!(first.shares_source_with(second));
+    }
+
+    #[test]
+    fn regular_bmson_speed_uses_its_slice_from_a_conditional_bank() {
+        use crate::queue::{AudioScheduler, ScheduledSound};
+        use bmz_core::freq::FreqAudioMode::Speed;
+
+        let (mut engine, mut regular) = regular_bmson_with_conditional_bank();
+        let id = regular.sounds[0].id;
+        engine.prepare_chart_audio(&regular, Speed, 200, || false).unwrap();
+        engine.schedule(ScheduledSound::one_shot(0, id, 1.0, 0.0));
+        let mut output = vec![0.0; 8_002];
+        engine.render_stereo(0, &mut output);
+        assert!(output[..8_000].iter().all(|&sample| sample == 0.25));
+        assert_eq!(output[8_000..], [0.0; 2]);
+
+        regular.sounds[0].slice =
+            Some(SoundSlice { start_us: 1_000_000, duration_us: Some(500_000) });
+        engine.prepare_chart_audio(&regular, Speed, 200, || false).unwrap();
+        let region = engine.samples.playback_region(id, None).unwrap();
+        assert_eq!(region.frame_count(), 2_000);
+        assert_eq!(region.sample_stereo(0), (0.5, 0.5));
+    }
+
+    #[test]
+    fn regular_bmson_reused_bank_keeps_original_slice_without_stretching() {
+        use crate::command::AudioEngineHandle;
+        use crate::queue::{AudioScheduler, ScheduledSound};
+        use bmz_core::freq::FreqAudioMode::{Frequency, Speed, Unprocessed};
+
+        let (source, mut regular) = regular_bmson_with_conditional_bank();
+        let id = regular.sounds[0].id;
+        let original = source.samples.get(id).unwrap().clone();
+        let handle = AudioEngineHandle::new(source);
+        let (rate, bank) = handle.clone_sample_bank().unwrap();
+        let mut engine = AudioEngine::with_sample_bank(rate, bank);
+        engine.prepare_chart_audio(&regular, Speed, 200, || false).unwrap();
+
+        for (mode, rate) in [(Speed, 100), (Unprocessed, 150), (Frequency, 100), (Unprocessed, 100)]
+        {
+            engine.prepare_chart_audio(&regular, mode, rate, || false).unwrap();
+            let sound = ScheduledSound::one_shot(0, id, 1.0, 0.0).with_chart_slice(&regular);
+            assert_eq!(sound.source_slice, None);
+            let region = engine.samples.playback_region(id, None).unwrap();
+            assert!(region.shares_source_with(&original));
+            assert_eq!(region.frame_count(), 8_000);
+            assert_eq!(engine.samples.get(id).unwrap().frame_count(), 16_000);
+            let chart_end_us = i64::from(rate) * 10_000;
+            let before_end = chart_end_us - i64::from(rate) * 2;
+            assert_eq!(engine.samples.seek_offset(sound, before_end, mode, rate), Some(7_998));
+            assert_eq!(engine.samples.seek_offset(sound, chart_end_us, mode, rate), None);
+
+            engine.schedule(sound);
+            let mut output = vec![0.0; 16_002];
+            engine.render_stereo(0, &mut output);
+            assert!(output[..16_000].iter().all(|&sample| sample == 0.25));
+            assert_eq!(output[16_000..], [0.0; 2]);
+        }
+
+        let reused = AudioEngine::with_sample_bank(rate, engine.samples.clone());
+        assert_eq!(reused.samples.playback_region(id, None).unwrap().frame_count(), 8_000);
+        regular.sounds[0].slice = None;
+        engine.prepare_chart_audio(&regular, Speed, 100, || false).unwrap();
+        assert_eq!(engine.samples.playback_region(id, None).unwrap().frame_count(), 16_000);
+    }
+
+    fn regular_bmson_with_conditional_bank() -> (AudioEngine, PlayableChart) {
+        let temp = temp_dir("reuse-conditional-samples");
+        let path = temp.path().join("key.wav");
+        std::fs::write(&path, b"dummy").unwrap();
+        let conditional = bmz_chart::import::import_chart_bytes_with_random_source(
+            &temp.path().join("slice.bmson"),
+            br#"{
+                "version":"1.0.0",
+                "info":{"title":"Slice","artist":"Test","genre":"Test","level":1,
+                    "mode_hint":"beat-7k","init_bpm":120,"resolution":240},
+                "sound_channels":[{"name":"key.wav","notes":[
+                    {"x":0,"y":0,"l":0,"c":false},{"x":1,"y":480,"l":0,"c":true}
+                ]}],
+                "conditional_blocks":[
+                    {"y":120,"branches":[{"when":"AUTO==1","bpm_events":[{"y":120,"bpm":240}]},{"default":true}]}
+                ]
+            }"#,
+            bmz_chart::import::BmsRandomSource::Seed(None),
+            false,
+        )
+        .unwrap()
+        .chart;
+        let mut regular = conditional.clone();
+        regular.metadata.conditional = None;
+        let first = &regular.sounds[0];
+        let id = first.id;
+        assert_eq!(first.slice.unwrap().duration_us, Some(1_000_000));
+
+        let mut pcm = vec![0.25; 16_000];
+        pcm[8_000..].fill(0.5);
+        let mut loader = TestLoader::default();
+        loader.samples.insert(path, DecodedSample { channels: 1, sample_rate: 8_000, frames: pcm });
+        let mut engine = AudioEngine::new(8_000);
+        load_chart_samples(&mut engine, &conditional, &mut loader).unwrap();
+        assert_eq!(engine.samples.get(id).unwrap().frame_count(), 16_000);
+        (engine, regular)
     }
 
     #[test]

@@ -382,6 +382,7 @@ pub fn build_audio_engine_for_chart(
     sample_rate: u32,
     loader: &mut dyn SampleLoader,
 ) -> Result<(AudioEngine, Vec<LoadedSampleReport>)> {
+    AudioEngine::validate_output_sample_rate(sample_rate)?;
     let mut audio = AudioEngine::new(sample_rate);
     let sample_report = load_chart_samples(&mut audio, chart, loader)?;
     Ok((audio, sample_report))
@@ -411,6 +412,7 @@ pub(super) fn build_audio_engine_for_chart_with_progress(
     sample_rate: u32,
     on_progress: impl FnMut(usize, usize),
 ) -> Result<(AudioEngine, Vec<LoadedSampleReport>)> {
+    AudioEngine::validate_output_sample_rate(sample_rate)?;
     let mut audio = AudioEngine::new(sample_rate);
     let make_loader = || {
         Box::new(bmz_audio::sample_cache::CachedSampleLoader::new(
@@ -515,17 +517,39 @@ pub fn preload_play_session_for_chart_with_callbacks(
     on_chart: impl FnOnce(&PreparedPlayChart),
     on_progress: impl FnMut(usize, usize),
 ) -> Result<PreloadedPlaySession> {
+    let mut preloaded = load_play_session_for_chart_with_callbacks(
+        library_db,
+        chart_id,
+        &options,
+        normalization_output_gain,
+        on_chart,
+        on_progress,
+        || false,
+    )?;
+    prepare_preloaded_play_audio(&mut preloaded, &options, || false)?;
+    Ok(preloaded)
+}
+
+pub(crate) fn load_play_session_for_chart_with_callbacks(
+    library_db: &LibraryDatabase,
+    chart_id: i64,
+    options: &PlaySessionOptions,
+    normalization_output_gain: f32,
+    on_chart: impl FnOnce(&PreparedPlayChart),
+    on_progress: impl FnMut(usize, usize),
+    cancelled: impl Fn() -> bool,
+) -> Result<PreloadedPlaySession> {
     let preload_started_at = Instant::now();
-    let chart = prepare_play_chart(library_db, chart_id, &options, true)?;
+    let chart = prepare_play_chart(library_db, chart_id, options, true)?;
     on_chart(&chart);
-    preload_prepared_play_chart(
+    load_prepared_play_chart(
         library_db,
         chart_id,
         chart,
-        &options,
+        options,
         normalization_output_gain,
         preload_started_at,
-        on_progress,
+        (on_progress, cancelled),
     )
 }
 
@@ -664,6 +688,29 @@ pub(crate) fn preload_prepared_play_chart(
     preload_started_at: Instant,
     on_progress: impl FnMut(usize, usize),
 ) -> Result<PreloadedPlaySession> {
+    let mut preloaded = load_prepared_play_chart(
+        library_db,
+        chart_id,
+        prepared_chart,
+        options,
+        normalization_output_gain,
+        preload_started_at,
+        (on_progress, || false),
+    )?;
+    prepare_preloaded_play_audio(&mut preloaded, options, || false)?;
+    Ok(preloaded)
+}
+
+fn load_prepared_play_chart(
+    library_db: &LibraryDatabase,
+    chart_id: i64,
+    prepared_chart: PreparedPlayChart,
+    options: &PlaySessionOptions,
+    normalization_output_gain: f32,
+    preload_started_at: Instant,
+    (on_progress, cancelled): (impl FnMut(usize, usize), impl Fn() -> bool),
+) -> Result<PreloadedPlaySession> {
+    anyhow::ensure!(!cancelled(), "play preload cancelled");
     let sound_counts = sound_preload_counts(&prepared_chart.chart);
     let audio_load_started_at = Instant::now();
     let (audio, sample_report) = build_audio_engine_for_chart_with_progress(
@@ -671,6 +718,7 @@ pub(crate) fn preload_prepared_play_chart(
         options.sample_rate,
         on_progress,
     )?;
+    anyhow::ensure!(!cancelled(), "play preload cancelled");
     let audio_load_elapsed = audio_load_started_at.elapsed();
     tracing::info!(
         chart_id,
@@ -698,14 +746,15 @@ pub(crate) fn preload_prepared_play_chart(
             ),
         prepared_chart.archive_resources.is_some(),
     )?;
+    let normalization_elapsed = normalization_started_at.elapsed();
     tracing::info!(
         chart_id,
-        normalization_elapsed_ms = normalization_started_at.elapsed().as_millis(),
-        preload_elapsed_ms = preload_started_at.elapsed().as_millis(),
+        normalization_elapsed_ms = normalization_elapsed.as_millis(),
+        raw_preload_elapsed_ms = preload_started_at.elapsed().as_millis(),
         sound_sources = sound_counts.source_count,
         sound_regions = sound_counts.region_count,
         chart_normalization_gain,
-        "play preload complete"
+        "play preload normalized audio"
     );
 
     Ok(PreloadedPlaySession {
@@ -734,7 +783,23 @@ pub(crate) fn preload_prepared_play_chart(
 /// mixer voices, scheduled sounds, or any other playback state across retries.
 pub fn preload_play_session_reloading_audio_with_progress(
     prepared_chart: PreparedPlayChart,
-    sample_rate: u32,
+    options: &PlaySessionOptions,
+    chart_normalization_gain: f32,
+    on_progress: impl FnMut(usize, usize),
+) -> Result<PreloadedPlaySession> {
+    let mut preloaded = load_play_session_reloading_audio_with_progress(
+        prepared_chart,
+        options,
+        chart_normalization_gain,
+        on_progress,
+    )?;
+    prepare_preloaded_play_audio(&mut preloaded, options, || false)?;
+    Ok(preloaded)
+}
+
+pub(crate) fn load_play_session_reloading_audio_with_progress(
+    prepared_chart: PreparedPlayChart,
+    options: &PlaySessionOptions,
     chart_normalization_gain: f32,
     on_progress: impl FnMut(usize, usize),
 ) -> Result<PreloadedPlaySession> {
@@ -754,7 +819,7 @@ pub fn preload_play_session_reloading_audio_with_progress(
     let sound_counts = sound_preload_counts(&chart);
     let audio_load_started_at = Instant::now();
     let (audio, sample_report) =
-        build_audio_engine_for_chart_with_progress(&chart, sample_rate, on_progress)?;
+        build_audio_engine_for_chart_with_progress(&chart, options.sample_rate, on_progress)?;
     tracing::info!(
         audio_load_elapsed_ms = audio_load_started_at.elapsed().as_millis(),
         sound_sources = sound_counts.source_count,
@@ -779,6 +844,26 @@ pub fn preload_play_session_reloading_audio_with_progress(
         opponent_chart,
         archive_resources,
     })
+}
+
+pub(crate) fn prepare_preloaded_play_audio(
+    preloaded: &mut PreloadedPlaySession,
+    options: &PlaySessionOptions,
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    anyhow::ensure!(!cancelled(), "play preload cancelled");
+    let (mode, rate) = if options.session_mode.is_practice() {
+        (bmz_core::freq::FreqAudioMode::Frequency, 100)
+    } else {
+        (options.freq_audio_mode, options.playback_rate_percent)
+    };
+    let started = Instant::now();
+    preloaded.audio.prepare_chart_audio(&preloaded.chart, mode, rate, cancelled)?;
+    tracing::info!(
+        audio_prepare_elapsed_ms = started.elapsed().as_millis(),
+        "play preload prepared audio"
+    );
+    Ok(())
 }
 
 pub(super) struct TransformedPlayChart {
@@ -1213,6 +1298,7 @@ fn transform_chart_for_play(
     applied_arrange.seven_to_nine_type = options.seven_to_nine_type;
     applied_arrange.seven_to_nine_rule_mode = options.seven_to_nine_rule_mode;
     applied_arrange.freq_semitones = options.freq_semitones;
+    applied_arrange.freq_audio_mode = options.freq_audio_mode;
     let conversion_persistence_disabled = applied_arrange.score_persistence_disabled();
     chart.metadata.kaleid.effective = bmz_chart::kaleid::features_for_chart(&chart);
     // Kaleidの実効機能は譜面の内容で決め、自動演奏用のダミー化を含めない。
@@ -1342,6 +1428,7 @@ pub fn build_practice_prepared_from_preloaded(
     applied_arrange.seven_to_nine_pattern = preloaded.applied_arrange.seven_to_nine_pattern;
     applied_arrange.seven_to_nine_type = preloaded.applied_arrange.seven_to_nine_type;
     applied_arrange.seven_to_nine_rule_mode = preloaded.applied_arrange.seven_to_nine_rule_mode;
+    applied_arrange.freq_audio_mode = options.freq_audio_mode;
     options.session_mode = SessionMode::Practice;
     let mut assist_runtime = preloaded.assist_runtime;
     crate::assist::merge_arrange_assist_level(
@@ -1485,13 +1572,16 @@ pub fn build_prepared_play_session_from_preloaded(
     // A cached retry chart keeps its arrangement but plays at this start's FREQ.
     let mut applied_arrange = preloaded.applied_arrange;
     applied_arrange.freq_semitones = options.freq_semitones;
+    applied_arrange.freq_audio_mode = options.freq_audio_mode;
     options.opponent_chart = preloaded.opponent_chart;
-    let seek_options = (profile.play.playback_seek_controls
-        && !options.session_mode.is_practice()
-        && (options.autoplay
-            || profile.play.auto_play
-            || options.session_mode.primary_autoplay()
-            || options.replay_player.is_some()))
+    let replay = options.replay_player.is_some();
+    let seek_options = (!options.session_mode.is_practice()
+        && ((options.viewer_replay_seek && replay)
+            || (profile.play.playback_seek_controls
+                && (replay
+                    || options.autoplay
+                    || profile.play.auto_play
+                    || options.session_mode.primary_autoplay()))))
     .then(|| Box::new(options.clone()));
     let session =
         build_game_session_with_input_backend(preloaded.chart, profile, options, input_backend);

@@ -1,5 +1,19 @@
 use super::*;
 use crate::screens::play_session::{PlaySessionOptions, PreloadedPlaySession};
+use bmz_audio::sample::StretchPcmRelease;
+
+pub(super) fn wait_for_previous_play_pcm(
+    previous: Option<&StretchPcmRelease>,
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while previous.is_some_and(|pcm| !pcm.is_released()) {
+        anyhow::ensure!(!cancelled(), "play audio preparation cancelled");
+        anyhow::ensure!(Instant::now() < deadline, "previous play audio did not retire");
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
 
 pub(super) enum PlayPreloadSource {
     Import { library_db_path: PathBuf, normalization_output_gain: f32 },
@@ -12,6 +26,8 @@ impl PendingPlayPreload {
         chart_id: i64,
         session_options: PlaySessionOptions,
         source: PlayPreloadSource,
+        audio_preparation: Arc<std::sync::Mutex<()>>,
+        previous_pcm: Option<StretchPcmRelease>,
     ) -> Self {
         let input = SharedInputBackend::default();
         let gamepad_slots = session_options.gamepad_slots;
@@ -28,18 +44,39 @@ impl PendingPlayPreload {
         let worker_progress = Arc::clone(&audio_progress);
         let worker_chart = Arc::clone(&prepared_chart);
         let worker_skin_chart = skin_chart_state.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = cancelled.clone();
         let (tx, rx) = mpsc::channel();
         thread::Builder::new()
             .name(format!("play-preload-{chart_id}"))
             .spawn(move || {
+                let mut preparation_guard = None;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    source.load(
+                    let cancelled = || worker_cancelled.load(Ordering::Relaxed);
+                    let mut preloaded = source.load(
                         chart_id,
                         &session_options,
                         &worker_chart,
                         &worker_skin_chart,
                         &worker_progress,
-                    )
+                        cancelled,
+                    )?;
+                    if !session_options.session_mode.is_practice()
+                        && session_options.freq_audio_mode == bmz_core::freq::FreqAudioMode::Speed
+                        && session_options.playback_rate_percent != 100
+                    {
+                        wait_for_previous_play_pcm(previous_pcm.as_ref(), cancelled)?;
+                    }
+                    // Hold through publication so a superseded result releases its PCM
+                    // even if cancellation races with the end of preparation.
+                    preparation_guard =
+                        Some(audio_preparation.lock().unwrap_or_else(|error| error.into_inner()));
+                    crate::screens::play_session::prepare_preloaded_play_audio(
+                        &mut preloaded,
+                        &session_options,
+                        cancelled,
+                    )?;
+                    Ok(preloaded)
                 }))
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("play preload worker panicked")))
                 .map(|preloaded| PreloadedInputPlaySession {
@@ -53,6 +90,7 @@ impl PendingPlayPreload {
                     worker_skin_chart.finish(Err(error.clone()));
                 }
                 let _ = tx.send(PlayPreloadResult { generation, chart_id, result });
+                drop(preparation_guard);
             })
             .expect("failed to spawn play preload thread");
         Self {
@@ -63,6 +101,7 @@ impl PendingPlayPreload {
             audio_progress,
             prepared_chart,
             skin_chart_state,
+            cancelled,
             rx,
         }
     }
@@ -76,17 +115,19 @@ impl PlayPreloadSource {
         prepared: &OnceLock<PreparedPlayChart>,
         skin_chart_state: &PlaySkinChartState,
         progress: &AtomicU32,
+        cancelled: impl Fn() -> bool,
     ) -> Result<PreloadedPlaySession> {
+        anyhow::ensure!(!cancelled(), "play preload cancelled");
         let report_progress = |loaded, total| {
             progress.store(resource_load_progress_units(loaded, total), Ordering::Relaxed);
         };
         match self {
             Self::Import { library_db_path, normalization_output_gain } => {
                 let library = LibraryDatabase::open(&library_db_path)?;
-                crate::screens::play_session::preload_play_session_for_chart_with_callbacks(
+                crate::screens::play_session::load_play_session_for_chart_with_callbacks(
                     &library,
                     chart_id,
-                    options.clone(),
+                    options,
                     normalization_output_gain,
                     |chart| {
                         let _ = prepared.set(chart.clone());
@@ -94,12 +135,13 @@ impl PlayPreloadSource {
                             .finish(Ok(Arc::clone(&chart.render_snapshot_cache.skin_chart)));
                     },
                     report_progress,
+                    cancelled,
                 )
             }
             Self::Cached { chart, normalization_gain } => {
-                crate::screens::play_session::preload_play_session_reloading_audio_with_progress(
+                crate::screens::play_session::load_play_session_reloading_audio_with_progress(
                     *chart,
-                    options.sample_rate,
+                    options,
                     normalization_gain,
                     report_progress,
                 )
@@ -142,8 +184,24 @@ impl WinitApp {
         self.play.play_preload_generation = self.play.play_preload_generation.wrapping_add(1);
         let generation = self.play.play_preload_generation;
         self.play.preloaded_play_session = None;
-        self.play.pending_play_preload =
-            Some(PendingPlayPreload::spawn(generation, chart_id, options, source));
+        self.play.pending_play_preload = None;
+        self.play.pending_practice_audio = None;
+        // Course preloads may run while the previous output is still playing.
+        // Once the app drops that output, only the retiring callback can still own it.
+        let previous_pcm = if self.play.active_play.is_none() && self.audio.draining_audio.is_none()
+        {
+            self.play.previous_play_pcm.clone()
+        } else {
+            None
+        };
+        self.play.pending_play_preload = Some(PendingPlayPreload::spawn(
+            generation,
+            chart_id,
+            options,
+            source,
+            self.play.play_audio_preparation.clone(),
+            previous_pcm,
+        ));
         tracing::info!(chart_id, generation, "play preload started");
         generation
     }

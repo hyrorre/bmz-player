@@ -81,7 +81,7 @@ pub(super) fn skin_state_text_with_draw_state(
             "{} {} {}",
             state.table_level,
             state.table_text_primary,
-            full_label(state.title, state.subtitle)
+            skin_main_state_text(12, draw_state, state)
         );
     }
     if text.value_expr.trim() == SKIN_EXPR_DIFFICULTY_NAME {
@@ -228,9 +228,18 @@ pub(super) fn skin_main_state_text(
         }
         2 => state.player_name.to_string(),
         3 => target_setting_name(state.target),
-        10 => state.title.to_string(),
+        10 | 12 => {
+            let title = if ref_id == 10 {
+                state.title.to_string()
+            } else {
+                full_label(state.title, state.subtitle)
+            };
+            let freq = draw_state
+                .filter(|draw| draw.play_screen || draw.result_failed.is_some())
+                .map_or(0, |draw| draw.freq_semitones);
+            bmz_core::freq::freq_title(title, freq)
+        }
         11 => state.subtitle.to_string(),
-        12 => full_label(state.title, state.subtitle),
         13 => state.genre.to_string(),
         14 => state.artist.to_string(),
         15 => state.subartist.to_string(),

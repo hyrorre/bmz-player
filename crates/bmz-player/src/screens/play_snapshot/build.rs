@@ -372,6 +372,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         skin_offsets: skin_offsets_from_session(session, chart_now, play_elapsed_time),
         now_bpm,
         min_bpm: cache.min_bpm,
+        playback_rate_percent: Some(session.audio_clock.playback_rate_percent()),
         max_bpm: cache.max_bpm,
         has_bga: session.chart.metadata.has_bga,
         has_long_notes: Some(!session.chart.long_notes.is_empty()),

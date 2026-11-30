@@ -39,6 +39,7 @@ impl ReplaySeekCache {
         let (interval_us, capacity) = DEFAULT_LAYOUT;
         let anchor = TimeUs(target.0 / interval_us * interval_us);
         if anchor.0 <= 0
+            || session.chart.metadata.conditional.is_some()
             || idle.is_none()
             || session.opponent.independent.is_some()
             || session.display_only_lane_mask.iter().any(|&display_only| display_only)

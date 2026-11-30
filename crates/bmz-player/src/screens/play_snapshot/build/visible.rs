@@ -256,6 +256,10 @@ fn populate_visible_guide_lines(
         };
         let (label, lines) = match event.kind {
             TimingEventKind::BpmChange { bpm } => {
+                let bpm = bmz_core::freq::bpm_at_playback_rate(
+                    bpm,
+                    snapshot.playback_rate_percent.unwrap_or(100),
+                );
                 (format!("BPM{}", bpm as i32), &mut snapshot.bpm_lines)
             }
             TimingEventKind::Stop { duration_us } => {
