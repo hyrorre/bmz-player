@@ -95,20 +95,11 @@ impl Field {
         match self {
             Self::Mode => Some(Value::String(&facts.chart.mode)),
             Self::Level => facts.chart.play_level.parse::<f64>().ok().map(Value::Number),
-            Self::Density => facts.analysis.map(|analysis| Value::Number(analysis.density)),
-            Self::PeakDensity => {
-                facts.analysis.map(|analysis| Value::Number(analysis.peak_density))
-            }
-            Self::EndDensity => facts.analysis.map(|analysis| Value::Number(analysis.end_density)),
-            Self::ScratchRate => facts.analysis.map(|analysis| {
-                let total = analysis.normal_notes.saturating_add(analysis.long_notes);
-                let scratch = analysis.scratch_notes.saturating_add(analysis.long_scratch_notes);
-                Value::Number(ratio(scratch, total))
-            }),
-            Self::LongNoteRate => facts.analysis.map(|analysis| {
-                let total = analysis.normal_notes.saturating_add(analysis.long_notes);
-                Value::Number(ratio(analysis.long_notes, total))
-            }),
+            Self::Density
+            | Self::PeakDensity
+            | Self::EndDensity
+            | Self::ScratchRate
+            | Self::LongNoteRate => self.analysis_value(facts.analysis?),
             Self::Clear => Some(Value::Number(
                 facts
                     .score
@@ -126,6 +117,20 @@ impl Field {
             Self::LampUpdatedAt => Some(Value::Timestamps(&facts.update_times.lamp)),
             Self::ScoreUpdatedAt => Some(Value::Timestamps(&facts.update_times.score)),
         }
+    }
+
+    fn analysis_value(self, analysis: &super::ChartAnalysisSummary) -> Option<Value<'static>> {
+        let total = analysis.normal_notes.saturating_add(analysis.long_notes);
+        Some(Value::Number(match self {
+            Self::Density => analysis.density,
+            Self::PeakDensity => analysis.peak_density,
+            Self::EndDensity => analysis.end_density,
+            Self::ScratchRate => {
+                ratio(analysis.scratch_notes.saturating_add(analysis.long_scratch_notes), total)
+            }
+            Self::LongNoteRate => ratio(analysis.long_notes, total),
+            _ => return None,
+        }))
     }
 }
 
@@ -162,7 +167,7 @@ impl VirtualQuery {
     }
 
     pub(super) fn matches(&self, facts: &VirtualChartFacts<'_>, local_days: &[(i64, i64)]) -> bool {
-        self.expression.matches(facts, local_days)
+        self.expression.matches(&|field| field.value(facts), local_days)
     }
 
     pub(super) fn required_local_days(&self) -> usize {
@@ -176,9 +181,73 @@ impl VirtualQuery {
     pub(super) fn requires_positive_play_count(&self) -> bool {
         self.expression.requires_positive_play_count()
     }
+
+    pub(super) fn requires_score(&self) -> bool {
+        self.expression.only_uses(&[Field::Clear, Field::PlayCount, Field::ScoreRate])
+            && !self.expression.matches(&|_| Some(Value::Number(0.0)), &[])
+    }
+
+    pub(super) fn clear_filter(&self) -> Option<impl Fn(&str) -> bool + '_> {
+        self.expression.only_uses(&[Field::Clear]).then_some(|label: &str| {
+            let rank = bmz_core::clear::ClearType::rank_from_label(label);
+            self.expression.matches(&|_| Some(Value::Number(rank.into())), &[])
+        })
+    }
+
+    pub(super) fn date_filter(&self, days: &[(i64, i64)]) -> Option<(Field, (i64, i64))> {
+        match self.expression {
+            Expr::InTimeRange(field, range) => {
+                Some((field, time_range(range, days).unwrap_or((0, 0))))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn metadata_ids(&self, db: &super::LibraryDatabase) -> Result<Option<Vec<i64>>> {
+        let expr = &self.expression;
+        if expr.only_uses(&[Field::Mode, Field::Level]) {
+            return Ok(Some(db.matching_level_ids(|mode, level| {
+                expr.matches(
+                    &|field| match field {
+                        Field::Mode => Some(Value::String(mode)),
+                        Field::Level => level.parse().ok().map(Value::Number),
+                        _ => None,
+                    },
+                    &[],
+                )
+            })?));
+        }
+        // An absent analysis row can satisfy a negated predicate. Keep the full path then.
+        if expr.matches(&|_| None, &[]) {
+            return Ok(None);
+        }
+        if expr.only_uses(&[
+            Field::Density,
+            Field::PeakDensity,
+            Field::EndDensity,
+            Field::ScratchRate,
+            Field::LongNoteRate,
+        ]) {
+            return Ok(Some(db.matching_analysis_ids(|analysis| {
+                expr.matches(&|field| field.analysis_value(analysis), &[])
+            })?));
+        }
+        Ok(None)
+    }
 }
 
 impl Expr {
+    fn only_uses(&self, fields: &[Field]) -> bool {
+        match self {
+            Self::And(left, right) | Self::Or(left, right) => {
+                left.only_uses(fields) && right.only_uses(fields)
+            }
+            Self::Not(expr) => expr.only_uses(fields),
+            Self::Compare(field, ..) | Self::InList(field, ..) | Self::InTimeRange(field, ..) => {
+                fields.contains(field)
+            }
+        }
+    }
     fn requires_positive_play_count(&self) -> bool {
         match self {
             Self::And(left, right) => {
@@ -201,22 +270,26 @@ impl Expr {
         }
     }
 
-    fn matches(&self, facts: &VirtualChartFacts<'_>, local_days: &[(i64, i64)]) -> bool {
+    fn matches<'a>(
+        &self,
+        value: &impl Fn(Field) -> Option<Value<'a>>,
+        local_days: &[(i64, i64)],
+    ) -> bool {
         match self {
             Self::And(left, right) => {
-                left.matches(facts, local_days) && right.matches(facts, local_days)
+                left.matches(value, local_days) && right.matches(value, local_days)
             }
             Self::Or(left, right) => {
-                left.matches(facts, local_days) || right.matches(facts, local_days)
+                left.matches(value, local_days) || right.matches(value, local_days)
             }
-            Self::Not(expr) => !expr.matches(facts, local_days),
+            Self::Not(expr) => !expr.matches(value, local_days),
             Self::Compare(field, op, literal) => {
-                field.value(facts).is_some_and(|value| compare(value, *op, literal))
+                value(*field).is_some_and(|value| compare(value, *op, literal))
             }
-            Self::InList(field, values) => field.value(facts).is_some_and(|value| {
+            Self::InList(field, values) => value(*field).is_some_and(|value| {
                 values.iter().any(|literal| compare(value, CompareOp::Eq, literal))
             }),
-            Self::InTimeRange(field, range) => field.value(facts).is_some_and(|value| {
+            Self::InTimeRange(field, range) => value(*field).is_some_and(|value| {
                 let Some((start, end)) = time_range(*range, local_days) else {
                     return false;
                 };

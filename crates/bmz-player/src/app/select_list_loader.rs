@@ -182,16 +182,7 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
     use crate::storage::{
         collection_db::CollectionDatabase, library_db::LibraryDatabase, score_db::ScoreDatabase,
     };
-    let library_db = LibraryDatabase::open_read_only(&request.library_path)?;
-    let score_db = ScoreDatabase::open_read_only(&request.profile_paths.score_db)?;
-    let collection_db = CollectionDatabase::open_read_only(&request.profile_paths.collection_db)?;
-    let source = SelectListSource {
-        app_config: &request.app_config,
-        profile_config: &request.profile_config,
-        library_db: &library_db,
-        score_db: &score_db,
-        collection_db: &collection_db,
-    };
+    let mut databases = None;
     let virtual_folders = VirtualFolderCatalog::load(&request.profile_paths.root_dir)
         .map_err(|error| format!("{error:#}"));
     let mut collections = SelectCollectionCache::default();
@@ -202,9 +193,41 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
         request.selected_index,
         request.selected_key.clone(),
         |stack| {
+            // Folder-only rows already have their display order and key/difficulty filters keep them.
+            if let Some(path) = stack.last() {
+                if let Some(items) =
+                    virtual_folders.as_ref().ok().and_then(|catalog| catalog.child_folders(path))
+                {
+                    return Ok((items, request.mode));
+                }
+                if path == FAVORITE_ROOT_PATH || path == FAVORITE_SONG_PATH {
+                    let collection =
+                        CollectionDatabase::open_read_only(&request.profile_paths.collection_db)?;
+                    let items = if path == FAVORITE_ROOT_PATH {
+                        favorite_root_items(&collection)?
+                    } else {
+                        load_select_items_for_favorite_songs(&collection)?
+                    };
+                    return Ok((items, request.mode));
+                }
+            }
+            let (library_db, score_db, collection_db) = match &mut databases {
+                Some(databases) => databases,
+                None => databases.insert((
+                    LibraryDatabase::open_read_only(&request.library_path)?,
+                    ScoreDatabase::open_read_only(&request.profile_paths.score_db)?,
+                    CollectionDatabase::open_read_only(&request.profile_paths.collection_db)?,
+                )),
+            };
             load_items_for_stack(
                 SelectListContext {
-                    boot: source,
+                    boot: SelectListSource {
+                        app_config: &request.app_config,
+                        profile_config: &request.profile_config,
+                        library_db,
+                        score_db,
+                        collection_db,
+                    },
                     collections: &mut collections,
                     virtual_folders: &virtual_folders,
                 },
@@ -216,7 +239,7 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
             )
         },
     )?;
-    if let Some(prepared) = &mut prepared {
+    if let (Some(prepared), Some((library_db, _, _))) = (&mut prepared, databases) {
         // Table levels already resolved copies before enrichment. For other lists
         // only a replacement needs new metadata and analysis.
         let table_level = matches!(

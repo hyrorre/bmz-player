@@ -27,18 +27,41 @@ impl ScoreDatabase {
         Ok((hashes, None))
     }
 
-    /// Candidate hashes for Select queries that require `play_count > 0`.
-    /// The chart's resolved LN policy is checked by the caller.
-    pub(crate) fn played_chart_hashes(&self, rule_mode: RuleMode) -> Result<Vec<String>> {
+    /// The caller checks the resolved LN policy and the complete folder predicate.
+    pub(crate) fn scored_chart_hashes(
+        &self,
+        rule_mode: RuleMode,
+        played_only: bool,
+        clear_filter: Option<impl Fn(&str) -> bool>,
+    ) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT chart_sha256 FROM score_best
-             WHERE rule_mode = ?1 AND double_option = ?2 AND play_count > 0",
+            "SELECT chart_sha256, clear_type FROM score_best
+             WHERE rule_mode = ?1 AND double_option = ?2 AND (NOT ?3 OR play_count > 0)",
         )?;
-        let rows = stmt.query_map(
-            params![rule_mode.as_str(), DoubleOptionScoreBucket::Off.as_str()],
-            |row| row.get(0),
+        let mut rows = stmt.query(params![
+            rule_mode.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            played_only
+        ])?;
+        let mut hashes = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some(filter) = &clear_filter
+                && !filter(row.get_ref(1)?.as_str()?)
+            {
+                continue;
+            }
+            hashes.push(row.get(0)?);
+        }
+        Ok(hashes)
+    }
+
+    pub(crate) fn local_history_hashes_between(&self, start: i64, end: i64) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT DISTINCT lower(chart_sha256) FROM score_history
+             WHERE source_kind = 'Local' AND autoplay = 0 AND played_at >= ?1 AND played_at < ?2",
         )?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+        let rows = stmt.query_map(params![start, end], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Read a consistent snapshot for local rivals without modifying the source DB.

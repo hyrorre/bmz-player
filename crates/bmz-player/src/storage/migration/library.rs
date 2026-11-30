@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) const DOCUMENT_INDEX_VERSION: i32 = 40;
+pub(super) const VIRTUAL_FOLDER_INDEX_VERSION: i32 = 42;
 
 pub const LIBRARY_MIGRATIONS: &[Migration] = &[
     Migration {
@@ -994,5 +995,17 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
     Migration {
         version: 41,
         statements: &["ALTER TABLE difficulty_table_entries ADD COLUMN mode TEXT;"],
+    },
+    Migration {
+        version: VIRTUAL_FOLDER_INDEX_VERSION,
+        // Keep folder predicates off the large metadata and graph payload pages.
+        statements: &[
+            "CREATE INDEX idx_charts_mode_level ON charts(mode, play_level);",
+            "DROP INDEX IF EXISTS idx_charts_mode;",
+            "CREATE INDEX idx_charts_select_folder ON charts(rtrim(replace(folder_path, char(92), '/'), '/'));",
+            "CREATE INDEX idx_chart_analysis_summary ON chart_analysis(
+                 density, peak_density, end_density, normal_notes, long_notes,
+                 scratch_notes, long_scratch_notes, main_bpm);",
+        ],
     },
 ];

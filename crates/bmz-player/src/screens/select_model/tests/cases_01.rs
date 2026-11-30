@@ -63,6 +63,8 @@ fn virtual_folder_root_filter_matches_in_memory_selection_and_tie_order() {
             .map(|c| c.chart_id)
             .collect();
         assert_eq!(actual, expected, "{roots:?}");
+        let small = library.small_song_root_charts(&roots, 32).unwrap().unwrap();
+        assert_eq!(small.iter().map(|c| c.chart_id).collect::<Vec<_>>(), expected, "{roots:?}");
     }
 }
 
@@ -137,6 +139,90 @@ query = "mode == '7K' && level >= 10"
     .unwrap();
     assert_eq!(inactive.lamp_counts.iter().sum::<u32>(), 0);
     std::fs::remove_dir_all(profile_root).unwrap();
+}
+
+#[test]
+fn virtual_folder_candidate_filters_match_full_evaluation() {
+    let (mut library, mut scores) = open_in_memory_dbs();
+    // Exercise the per-query paths even with a tiny fixture, as before index maintenance.
+    library.conn().execute("DROP INDEX idx_charts_select_folder", []).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let today = scores.recent_local_day_ranges(1).unwrap()[0].0;
+    for (name, level) in [("Recent", "1e1"), ("Older", "10?"), ("No analysis", "0")] {
+        let mut chart = chart(name);
+        chart.metadata.play_level = level.into();
+        chart.total_notes = 1;
+        library
+            .upsert_chart_import(&record_for_chart(&format!("/songs/{name}.bms"), &chart))
+            .unwrap();
+        if name == "Recent" {
+            let mut score = score_for_chart(chart.identity.file_sha256);
+            score.played_at = today;
+            scores.insert_score(&score).unwrap();
+            // A stored best can have a clear even with no imported play count.
+            scores.conn().execute("UPDATE score_best SET play_count = 0", []).unwrap();
+        }
+    }
+    library.conn().execute_batch(
+        "UPDATE chart_analysis SET normal_notes = 8, scratch_notes = 2, long_notes = 2, long_scratch_notes = 0, density = 3;
+         DELETE FROM chart_analysis WHERE chart_id = (SELECT id FROM charts WHERE title = 'No analysis');
+         UPDATE chart_file_links SET chart_id = (SELECT id FROM charts WHERE title = 'Older')
+         WHERE chart_id = (SELECT id FROM charts WHERE title = 'No analysis');"
+    ).unwrap();
+    library.conn().execute("UPDATE chart_files SET first_seen_at = ?1", [today]).unwrap();
+    library
+        .conn()
+        .execute(
+            "UPDATE chart_files SET first_seen_at = ?1 WHERE path LIKE '%Older.bms'",
+            [today - 1],
+        )
+        .unwrap();
+    let roots = ["/songs".to_owned()];
+    for (filter, count) in [
+        ("mode == '7K' && level == 10", 1),
+        ("density >= 3 && density < 4", 2),
+        ("scratch_rate >= 0.2 && long_note_rate == 0.2", 2),
+        ("!(density < 3)", 3),
+        ("clear == 5", 1),
+        ("clear == 0", 2),
+        ("clear > 0 && score_rate >= 88.88", 1),
+        ("lamp_updated_at in local_day(0)", 1),
+        ("score_updated_at in local_day(0)", 1),
+        ("added_at in local_day(0)", 1),
+    ] {
+        // The tautologies use additional fields, forcing the general query evaluator.
+        let reference = format!("({filter}) && (mode == '7K' || mode != '7K') && play_count >= 0");
+        std::fs::write(profile.path().join(VIRTUAL_FOLDER_CONFIG_FILE), format!(
+            "version = 1\n[[folders]]\nid = 'fast'\nname = 'Fast'\nquery = \"{filter}\"\n[[folders]]\nid = 'full'\nname = 'Full'\nquery = \"{reference}\"\n"
+        )).unwrap();
+        let result = |id| {
+            let path = format!("bmz-filter:{id}");
+            let items = load_select_items_in_virtual_folder(
+                &library,
+                &scores,
+                profile.path(),
+                &path,
+                LnPolicySetting::AutoLn,
+                RuleMode::Beatoraja,
+                Some(&roots),
+            )
+            .unwrap();
+            let summary = virtual_folder_summary(
+                &library,
+                &scores,
+                profile.path(),
+                &path,
+                LnPolicySetting::AutoLn,
+                RuleMode::Beatoraja,
+                &roots,
+            )
+            .unwrap();
+            (items.into_iter().map(|i| i.display_name().to_string()).collect::<Vec<_>>(), summary)
+        };
+        let actual = result("fast");
+        assert_eq!(actual.0.len(), count, "{filter}");
+        assert_eq!(actual, result("full"), "{filter}");
+    }
 }
 
 #[test]

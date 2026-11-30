@@ -11,20 +11,18 @@ pub fn load_select_items_for_favorite_charts(
     active_table_sources: Option<&[String]>,
 ) -> Result<Vec<SelectItem>> {
     let records = collection_db.favorite_chart_records()?;
+    let hashes: Vec<_> = records.iter().map(|r| hash_to_hex(&r.chart_sha256)).collect();
+    let mut copies = HashMap::<_, Vec<_>>::new();
+    for chart in library_db.favorite_chart_copies(&hashes, active_song_roots)? {
+        copies.entry(chart.sha256).or_default().push(chart);
+    }
     let mut found_charts = Vec::new();
     let mut missing_records = Vec::new();
-    let mut seen_chart_ids = HashSet::new();
     for record in records {
-        let mut charts = library_db.list_charts_by_sha256(record.chart_sha256)?;
-        retain_active_charts(&mut charts, active_song_roots);
-        if charts.is_empty() {
+        if let Some(charts) = copies.get_mut(&record.chart_sha256) {
+            found_charts.append(charts);
+        } else {
             missing_records.push(record);
-            continue;
-        }
-        for chart in charts {
-            if seen_chart_ids.insert(chart.chart_id) {
-                found_charts.push(chart);
-            }
         }
     }
 
@@ -74,11 +72,7 @@ pub fn load_select_items_for_favorite_song(
     active_song_roots: Option<&[String]>,
     active_table_sources: Option<&[String]>,
 ) -> Result<Vec<SelectItem>> {
-    let Some(record) = collection_db
-        .favorite_song_records()?
-        .into_iter()
-        .find(|record| record.representative_sha256 == representative_sha256)
-    else {
+    let Some(record) = collection_db.favorite_song_record(&representative_sha256)? else {
         return Ok(Vec::new());
     };
     let folder_paths = resolved_favorite_song_folders(library_db, &record)?;

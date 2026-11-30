@@ -5,6 +5,15 @@ use bmz_gameplay::rule::RuleMode;
 const FOLDER_IN_SONG_ROOT: &str = "rtrim(replace(folder_path, char(92), '/'), '/') = roots.path
     OR instr(replace(folder_path, char(92), '/'), roots.path || '/') = 1";
 
+const ANALYSIS_SUMMARY_COLUMNS: &str =
+    "chart_id, normal_notes, long_notes, scratch_notes, long_scratch_notes,
+    density, peak_density, end_density, main_bpm";
+
+const CHART_TITLE_ORDER: &str =
+    "title COLLATE NOCASE, artist COLLATE NOCASE, play_level COLLATE NOCASE, id";
+const CHART_COPY_ORDER: &str =
+    "folder_path COLLATE NOCASE, title COLLATE NOCASE, play_level COLLATE NOCASE, id";
+
 fn song_roots_json(roots: &[String]) -> serde_json::Result<String> {
     let roots: Vec<_> =
         roots.iter().map(|r| r.replace('\\', "/").trim_end_matches('/').to_owned()).collect();
@@ -21,7 +30,7 @@ impl LibraryDatabase {
             "SELECT {CHART_LIST_ITEM_COLUMNS}
              FROM charts
              WHERE sha256 = ?1
-             ORDER BY folder_path COLLATE NOCASE, title COLLATE NOCASE, play_level COLLATE NOCASE"
+             ORDER BY {CHART_COPY_ORDER}"
         ))?;
         let rows = stmt.query_map(params![hash_to_hex(&sha256)], chart_list_item_from_row)?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
@@ -405,25 +414,93 @@ impl LibraryDatabase {
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// Prefer checking a small active library directly. Until background migration
+    /// creates the path index, probing the whole library would defeat the shortcut.
+    pub(crate) fn small_song_root_charts(
+        &self,
+        roots: &[String],
+        limit: usize,
+    ) -> Result<Option<Vec<ChartListItem>>> {
+        let indexed: bool = self.conn.prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'idx_charts_select_folder')"
+        )?.query_row([], |row| row.get(0))?;
+        if !indexed {
+            return Ok(None);
+        }
+        // In binary collation '/' is immediately before '0'. These bounds match
+        // literal descendants, including archive paths and SQL wildcard characters.
+        let folder = "rtrim(replace(folder_path, char(92), '/'), '/')";
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT charts.id FROM json_each(?1) r CROSS JOIN charts
+             WHERE {folder} = r.value OR ({folder} >= r.value || '/' AND {folder} < r.value || '0')
+             LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![song_roots_json(roots)?, limit + 1], |row| row.get(0))?;
+        let ids = rows.collect::<rusqlite::Result<Vec<i64>>>()?;
+        if ids.len() > limit {
+            return Ok(None);
+        }
+        self.list_charts_by_ids_in_song_roots(&ids, None).map(Some)
+    }
+
     pub(crate) fn list_charts_by_hashes_in_song_roots(
         &self,
         hashes: &[String],
         roots: Option<&[String]>,
     ) -> Result<Vec<ChartListItem>> {
-        if hashes.is_empty() || roots.is_some_and(<[String]>::is_empty) {
+        self.list_charts_by_candidates("sha256", hashes, roots, CHART_TITLE_ORDER)
+    }
+
+    pub(crate) fn favorite_chart_copies(
+        &self,
+        hashes: &[String],
+        roots: Option<&[String]>,
+    ) -> Result<Vec<ChartListItem>> {
+        self.list_charts_by_candidates("sha256", hashes, roots, CHART_COPY_ORDER)
+    }
+
+    pub(crate) fn list_charts_by_ids_in_song_roots(
+        &self,
+        ids: &[i64],
+        roots: Option<&[String]>,
+    ) -> Result<Vec<ChartListItem>> {
+        self.list_charts_by_candidates("id", ids, roots, CHART_TITLE_ORDER)
+    }
+
+    fn list_charts_by_candidates(
+        &self,
+        column: &str,
+        candidates: &[impl serde::Serialize],
+        roots: Option<&[String]>,
+        order: &str,
+    ) -> Result<Vec<ChartListItem>> {
+        if candidates.is_empty() || roots.is_some_and(<[String]>::is_empty) {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare_cached(&format!(
             "WITH roots(path) AS MATERIALIZED (SELECT value FROM json_each(?2))
              SELECT {CHART_LIST_ITEM_COLUMNS} FROM charts
-             WHERE sha256 IN (SELECT value FROM json_each(?1))
+             WHERE {column} IN (SELECT value FROM json_each(?1))
                AND (?2 IS NULL OR EXISTS (SELECT 1 FROM roots WHERE {FOLDER_IN_SONG_ROOT}))
-             ORDER BY title COLLATE NOCASE, artist COLLATE NOCASE, play_level COLLATE NOCASE, id"
+             ORDER BY {order}"
         ))?;
         let roots = roots.map(song_roots_json).transpose()?;
-        let rows = stmt
-            .query_map(params![serde_json::to_string(hashes)?, roots], chart_list_item_from_row)?;
+        let rows = stmt.query_map(
+            params![serde_json::to_string(candidates)?, roots],
+            chart_list_item_from_row,
+        )?;
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
+    pub(crate) fn chart_ids_first_seen_between(&self, start: i64, end: i64) -> Result<Vec<i64>> {
+        // For charts linked to multiple files the caller checks the earliest timestamp.
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT DISTINCT l.chart_id FROM chart_files f
+             JOIN chart_file_links l ON l.chart_file_id = f.id
+             WHERE f.first_seen_at >= ?1 AND f.first_seen_at < ?2",
+        )?;
+        let rows = stmt.query_map(params![start, end], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Returns the first time each chart was discovered through any linked file.
@@ -702,6 +779,38 @@ impl LibraryDatabase {
         Ok(out)
     }
 
+    pub(crate) fn matching_level_ids(
+        &self,
+        matches: impl Fn(&str, &str) -> bool,
+    ) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare_cached("SELECT id, mode, play_level FROM charts")?;
+        let mut ids = Vec::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if matches(row.get_ref(1)?.as_str()?, row.get_ref(2)?.as_str()?) {
+                ids.push(row.get(0)?);
+            }
+        }
+        Ok(ids)
+    }
+
+    pub(crate) fn matching_analysis_ids(
+        &self,
+        matches: impl Fn(&ChartAnalysisSummary) -> bool,
+    ) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(&format!("SELECT {ANALYSIS_SUMMARY_COLUMNS} FROM chart_analysis"))?;
+        let mut ids = Vec::new();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if matches(&chart_analysis_summary_from_row_with_offset(row, 1)?) {
+                ids.push(row.get(0)?);
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn chart_analysis_summaries_by_chart_ids(
         &self,
         ids: &[i64],
@@ -717,8 +826,7 @@ impl LibraryDatabase {
         for chunk in unique_ids.chunks(CHART_ANALYSIS_LOOKUP_BATCH_SIZE) {
             let placeholders = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(", ");
             let sql = format!(
-                "SELECT chart_id, normal_notes, long_notes, scratch_notes, long_scratch_notes,
-                    density, peak_density, end_density, main_bpm
+                "SELECT {ANALYSIS_SUMMARY_COLUMNS}
                  FROM chart_analysis
                  WHERE chart_id IN ({placeholders})"
             );

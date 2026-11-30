@@ -32,7 +32,8 @@ pub fn favorite_root_item() -> SelectItem {
 
 pub fn favorite_root_items(collection_db: &CollectionDatabase) -> Result<Vec<SelectItem>> {
     let mut items = Vec::new();
-    if !collection_db.favorite_chart_records()?.is_empty() {
+    let (has_charts, has_songs) = collection_db.favorite_folder_contents()?;
+    if has_charts {
         items.push(SelectItem::Folder {
             path: FAVORITE_CHART_PATH.to_string(),
             name: "FAVORITE CHART".to_string(),
@@ -40,7 +41,7 @@ pub fn favorite_root_items(collection_db: &CollectionDatabase) -> Result<Vec<Sel
             summary: None,
         });
     }
-    if !collection_db.favorite_song_records()?.is_empty() {
+    if has_songs {
         items.push(SelectItem::Folder {
             path: FAVORITE_SONG_PATH.to_string(),
             name: "FAVORITE SONG".to_string(),

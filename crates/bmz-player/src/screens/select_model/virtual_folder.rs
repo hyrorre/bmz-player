@@ -399,6 +399,14 @@ impl VirtualFolderCatalog {
         self.folders.iter().map(|folder| folder_item(folder, VIRTUAL_FOLDER_PATH_PREFIX)).collect()
     }
 
+    pub(crate) fn child_folders(&self, path: &str) -> Option<Vec<SelectItem>> {
+        let folder = find_folder(&self.folders, path)?;
+        folder
+            .query
+            .is_none()
+            .then(|| folder.items.iter().map(|child| folder_item(child, path)).collect())
+    }
+
     pub fn breadcrumb(&self, path: &str) -> Option<String> {
         let rest = path.strip_prefix(VIRTUAL_FOLDER_PATH_PREFIX)?;
         let mut current = self.folders.as_ref();
@@ -493,10 +501,41 @@ impl QueryDef {
         let query = VirtualQuery::parse(self.filter())?;
         let order_by = self.order_by().map(parse_order_by).transpose()?;
         let played_only = query.requires_positive_play_count();
+        let scored_only = played_only || query.requires_score();
+        let needs_updates = query.uses_any(&[Field::LampUpdatedAt, Field::ScoreUpdatedAt]);
         // A caller may already own the snapshot.
-        let score_snapshot = (played_only && score_db.conn().is_autocommit())
+        let score_snapshot = ((scored_only || needs_updates) && score_db.conn().is_autocommit())
             .then(|| score_db.conn().unchecked_transaction())
             .transpose()?;
+        let day_count = query.required_local_days().max(usize::from(needs_updates));
+        let local_days = score_db.recent_local_day_ranges(day_count)?;
+        let date_filter = query.date_filter(&local_days);
+        let library_snapshot = library_db
+            .conn()
+            .is_autocommit()
+            .then(|| library_db.conn().unchecked_transaction())
+            .transpose()?;
+        const WINDOW: usize = 32;
+        let small_scope = match active_song_roots {
+            Some(roots) => library_db.small_song_root_charts(roots, WINDOW)?,
+            None => None,
+        };
+        if small_scope.is_none()
+            && order_by.is_none()
+            && let Some(ids) = query.metadata_ids(library_db)?
+        {
+            let mut charts =
+                library_db.list_charts_by_ids_in_song_roots(&ids, active_song_roots)?;
+            let mut seen = HashSet::new();
+            charts.retain(|c| seen.insert(c.sha256));
+            if let Some(limit) = self.limit() {
+                charts.truncate(limit);
+            }
+            if let Some(snapshot) = library_snapshot {
+                snapshot.commit()?;
+            }
+            return Ok(charts);
+        }
         let rank = |charts| {
             query.rank_charts(
                 charts,
@@ -505,11 +544,12 @@ impl QueryDef {
                 ln_policy_setting,
                 rule_mode,
                 order_by.as_ref(),
+                &local_days,
             )
         };
-        const WINDOW: usize = 32;
-        let mut ranked = None;
-        if played_only
+        let mut ranked = small_scope.map(rank).transpose()?;
+        if ranked.is_none()
+            && played_only
             && let Some(limit) = self.limit().filter(|&n| n <= WINDOW)
             && matches!(order_by, Some(OrderBy { field: Field::PlayCount, descending: true }))
         {
@@ -535,9 +575,20 @@ impl QueryDef {
         }
         let mut candidates = if let Some(ranked) = ranked {
             ranked
-        } else if played_only {
-            let hashes = score_db.played_chart_hashes(rule_mode)?;
+        } else if scored_only {
+            let hashes =
+                score_db.scored_chart_hashes(rule_mode, played_only, query.clear_filter())?;
             rank(library_db.list_charts_by_hashes_in_song_roots(&hashes, active_song_roots)?)?
+        } else if let Some((Field::LampUpdatedAt | Field::ScoreUpdatedAt, (start, end))) =
+            date_filter
+        {
+            let hashes = score_db.local_history_hashes_between(start, end)?;
+            rank(library_db.list_charts_by_hashes_in_song_roots(&hashes, active_song_roots)?)?
+        } else if let Some((Field::AddedAt, (start, end))) = date_filter
+            && !(start..end).contains(&0)
+        {
+            let ids = library_db.chart_ids_first_seen_between(start, end)?;
+            rank(library_db.list_charts_by_ids_in_song_roots(&ids, active_song_roots)?)?
         } else {
             rank(match active_song_roots {
                 Some(roots) => library_db.list_charts_in_song_roots(roots, None)?,
@@ -545,6 +596,9 @@ impl QueryDef {
             })?
         };
         if let Some(snapshot) = score_snapshot {
+            snapshot.commit()?;
+        }
+        if let Some(snapshot) = library_snapshot {
             snapshot.commit()?;
         }
         if let Some(limit) = self.limit() {
@@ -563,6 +617,7 @@ impl VirtualQuery {
         ln_policy_setting: LnPolicySetting,
         rule_mode: RuleMode,
         order_by: Option<&OrderBy>,
+        local_days: &[(i64, i64)],
     ) -> Result<Vec<VirtualChartCandidate>> {
         let needs = |fields: &[Field]| {
             self.uses_any(fields) || order_by.is_some_and(|order| fields.contains(&order.field))
@@ -594,8 +649,6 @@ impl VirtualQuery {
             HashMap::new()
         };
         let needs_updates = needs(&[Field::LampUpdatedAt, Field::ScoreUpdatedAt]);
-        let day_count = self.required_local_days().max(usize::from(needs_updates));
-        let local_days = score_db.recent_local_day_ranges(day_count)?;
         let update_map = if needs_updates {
             let update_start = local_days.last().map_or(0, |range| range.0);
             score_db.chart_update_times_since(&score_keys, update_start)?
@@ -614,7 +667,7 @@ impl VirtualQuery {
                 chart,
                 score_key,
             })
-            .filter(|candidate| self.matches(&candidate.facts(), &local_days))
+            .filter(|candidate| self.matches(&candidate.facts(), local_days))
             .collect::<Vec<_>>();
 
         if let Some(order_by) = order_by {

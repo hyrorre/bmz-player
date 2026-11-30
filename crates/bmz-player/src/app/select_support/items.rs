@@ -139,8 +139,13 @@ fn load_items_for_stack_with_startup(
         apply_select_mode_filter(&mut items, resolved);
         apply_select_difficulty_filter(&mut items, difficulty_filter);
         apply_select_sort(&mut items, sort);
-        if let Err(error) = StartupPhase::optional(startup, "select_list_collection_flags")
-            .result(collection_cache.apply(boot.library_db, boot.collection_db, &mut items))
+        // Favorite chart and song detail loaders already attach flags for their public callers.
+        let flags_loaded = stack.last().is_some_and(|p| {
+            p == FAVORITE_CHART_PATH || parse_favorite_song_detail_path(p).is_some()
+        });
+        if !flags_loaded
+            && let Err(error) = StartupPhase::optional(startup, "select_list_collection_flags")
+                .result(collection_cache.apply(boot.library_db, boot.collection_db, &mut items))
         {
             tracing::error!(%error, "failed to apply collection flags to select items");
         }
@@ -169,6 +174,17 @@ fn build_select_items_for_stack_with_startup(
 ) -> Result<Vec<SelectItem>> {
     let phase = StartupPhase::optional(startup, "select_list_sources");
     let active_song_roots = enabled_root_paths(boot.app_config);
+    if let Some(path) = stack.last().filter(|p| p.starts_with(VIRTUAL_FOLDER_PATH_PREFIX)) {
+        phase.complete();
+        return virtual_folders.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?.load_items(
+            boot.library_db,
+            boot.score_db,
+            path,
+            boot.profile_config.play.ln_mode_policy,
+            boot.profile_config.play.rule_mode,
+            Some(&active_song_roots),
+        );
+    }
     let mut active_table_sources = table_source_order(boot.app_config);
     if let Some(identity) = RianTableIdentity::from_ir_config(&boot.profile_config.ir) {
         match StartupPhase::optional(startup, "select_list_cached_ir_sources")
@@ -261,16 +277,6 @@ fn build_select_items_for_stack_with_startup(
                 &active_table_sources,
                 Some(&active_song_roots),
                 Some(&active_table_sources),
-            )?
-        }
-        Some(path) if path.starts_with(VIRTUAL_FOLDER_PATH_PREFIX) => {
-            virtual_folders.as_ref().map_err(|error| anyhow::anyhow!("{error}"))?.load_items(
-                boot.library_db,
-                boot.score_db,
-                path,
-                boot.profile_config.play.ln_mode_policy,
-                boot.profile_config.play.rule_mode,
-                Some(&active_song_roots),
             )?
         }
         Some(path) if path.starts_with(TABLE_ROOT_PATH) => match parse_table_path(path) {
