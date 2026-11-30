@@ -253,8 +253,10 @@ pub enum CourseStageMarker {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlaySnapshot {
-    /// 左上に常時表示する文字列。
+    /// 左上に通常のサイズで表示する補助情報。
     pub left_text: String,
+    /// 左上で拡大・折り返し表示する通知。
+    pub notice_text: String,
     /// 右下に常時表示する文字列。
     pub text: String,
     /// 右上に常時表示する FPS 文字列。

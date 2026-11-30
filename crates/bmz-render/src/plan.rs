@@ -284,7 +284,7 @@ fn push_exit_hold_indicator(commands: &mut Vec<DrawCommand>, progress: f32) {
     const PANEL: Rect = Rect { x: 0.008, y: 0.012, width: 0.18, height: 0.064 };
     const ACCENT_WIDTH: f32 = 0.003;
     const LABEL_TOP: f32 = 0.010;
-    const LABEL_SIZE: f32 = 0.022;
+    const LABEL_SIZE: f32 = 14.0 / 1080.0;
     const TRACK_INSET_X: f32 = 0.012;
     const TRACK_TOP: f32 = 0.044;
     const TRACK_HEIGHT: f32 = 0.008;

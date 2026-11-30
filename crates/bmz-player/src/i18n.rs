@@ -288,6 +288,16 @@ mod tests {
     }
 
     #[test]
+    fn g_battle_settings_help_includes_the_9k_key_in_every_catalog() {
+        for locale in AppLocale::SUPPORTED {
+            let help = text(locale, "profile-play-session-mode-help");
+            for key in ["KEY4", "9K", "KEY8"] {
+                assert!(help.contains(key), "{} help is missing {key}", locale.code());
+            }
+        }
+    }
+
+    #[test]
     fn locales_map_to_region_appropriate_font_coverage() {
         use bmz_render::FontCoverage;
 
