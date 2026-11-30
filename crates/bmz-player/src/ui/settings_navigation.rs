@@ -487,24 +487,76 @@ pub(super) fn setting_help(
     setting_label: &str,
     description_key: &str,
 ) {
-    let button = ui.small_button("[i]");
+    let font = egui::FontSelection::Default
+        .resolve_with_fallback(ui.style(), egui::TextStyle::Button.into());
+    let icon = if ui.fonts_mut(|fonts| fonts.has_glyph(&font, 'ⓘ')) { "ⓘ" } else { "[i]" };
+    let button = ui.small_button(icon);
     let mut args = FluentArgs::new();
     args.set("setting", setting_label);
     let accessible_label = text.format("settings-open-item-help", &args);
     button.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, button.enabled(), &accessible_label)
     });
-    egui::Popup::from_toggle_button_response(&button)
+    let show_description = |ui: &mut egui::Ui| {
+        ui.set_max_width(320.0);
+        ui.add(egui::Label::new(text.text(description_key)).wrap());
+    };
+    let popup = egui::Popup::from_toggle_button_response(&button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_max_width(320.0);
-            ui.add(egui::Label::new(text.text(description_key)).wrap());
-        });
+        .show(show_description);
+    if popup.is_none() {
+        button.on_hover_ui(show_description);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_help_shows_description_while_hovered() {
+        let ctx = egui::Context::default();
+        let text = Localizer::new(AppLocale::En);
+        let key = "profile-play-session-mode-help";
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let frame = |time, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    time: Some(time),
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ui| setting_help(ui, text, "Session mode", key),
+            )
+        };
+        let initial = frame(0.0, Vec::new());
+        let icon = initial
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::Shape::Text(label) = &shape.shape
+                    && matches!(label.galley.text(), "ⓘ" | "[i]")
+                {
+                    return Some(label.pos + label.galley.rect.center().to_vec2());
+                }
+                None
+            })
+            .expect("help icon");
+        let description = text.text(key);
+        let has_tooltip = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(label) if label.galley.text() == description)
+            })
+        };
+
+        assert!(!has_tooltip(&initial));
+        let _ = frame(0.1, vec![egui::Event::PointerMoved(icon)]);
+        let _ = frame(1.0, Vec::new());
+        assert!(has_tooltip(&frame(2.0, Vec::new())));
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(!has_tooltip(&frame(3.0, vec![egui::Event::PointerMoved(viewport.max)])));
+    }
 
     #[test]
     fn setting_help_opens_with_keyboard_and_escape_closes_the_popup() {

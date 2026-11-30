@@ -55,7 +55,10 @@ pub(super) fn build_integration_settings_sections(
     SettingsSection::new(SettingsPage::Integration, "Discord")
         .scope(tr!(text, "settings-scope-app"))
         .show(ui, |ui| {
-            ui.checkbox(&mut config.discord.enabled, "Rich Presence");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut config.discord.enabled, "Rich Presence");
+                setting_help(ui, text, "Rich Presence", "settings-discord-rich-presence-help");
+            });
             ui.checkbox(
                 &mut config.discord.show_song_details,
                 tr!(text, "settings-discord-song-details"),
@@ -66,10 +69,11 @@ pub(super) fn build_integration_settings_sections(
     SettingsSection::new(SettingsPage::Integration, "oraja_helper")
         .scope(tr!(text, "settings-scope-app"))
         .show(ui, |ui| {
-            ui.checkbox(
-                &mut config.oraja_helper_enabled,
-                tr!(text, "settings-oraja-helper-enabled"),
-            );
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "settings-oraja-helper-enabled");
+                ui.checkbox(&mut config.oraja_helper_enabled, &label);
+                setting_help(ui, text, &label, "settings-oraja-helper-enabled-help");
+            });
         });
 
     *obs_enabled_changed |= build_obs_settings_section(
