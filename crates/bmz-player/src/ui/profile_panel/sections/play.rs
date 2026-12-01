@@ -391,31 +391,39 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                         egui::Slider::new(&mut assist.extra_note_type, 0..=2)
                             .text("EXTRA NOTE TYPE (beatoraja reserved)"),
                     );
-                    ui.add(
-                        egui::Slider::new(
-                            &mut profile.play.freq_semitones,
-                            FREQ_SEMITONES_MIN..=FREQ_SEMITONES_MAX,
-                        )
-                        .text("FREQ")
-                        .custom_formatter(|value, _| format_freq(value as i8))
-                        .custom_parser(|text| {
-                            text.split_whitespace().next()?.parse::<i8>().ok().map(f64::from)
-                        }),
-                    )
-                    .on_hover_text(tr!(text, "settings-entry-description-freq"));
-                    egui::ComboBox::from_label("FREQ AUDIO")
-                        .selected_text(profile.play.freq_audio_mode.label())
-                        .show_ui(ui, |ui| {
-                            for mode in bmz_core::freq::FreqAudioMode::ALL {
-                                ui.selectable_value(
-                                    &mut profile.play.freq_audio_mode,
-                                    mode,
-                                    mode.label(),
-                                );
-                            }
-                        })
-                        .response
-                        .on_hover_text(tr!(text, "settings-entry-description-freq-audio"));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::Slider::new(
+                                &mut profile.play.freq_semitones,
+                                FREQ_SEMITONES_MIN..=FREQ_SEMITONES_MAX,
+                            )
+                            .text("FREQ")
+                            .custom_formatter(|value, _| format_freq(value as i8))
+                            .custom_parser(|text| {
+                                text.split_whitespace().next()?.parse::<i8>().ok().map(f64::from)
+                            }),
+                        );
+                        setting_help(ui, text, "FREQ", "settings-entry-description-freq");
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        egui::ComboBox::from_label("FREQ AUDIO")
+                            .selected_text(profile.play.freq_audio_mode.label())
+                            .show_ui(ui, |ui| {
+                                for mode in bmz_core::freq::FreqAudioMode::ALL {
+                                    ui.selectable_value(
+                                        &mut profile.play.freq_audio_mode,
+                                        mode,
+                                        mode.label(),
+                                    );
+                                }
+                            });
+                        setting_help(
+                            ui,
+                            text,
+                            "FREQ AUDIO",
+                            "settings-entry-description-freq-audio",
+                        );
+                    });
 
                     if assist.expand_judge {
                         ui.separator();

@@ -143,20 +143,27 @@ pub(in crate::ui::profile_panel) fn build_profile_judge_section(
                         judge_algorithm_label(JudgeAlgorithmConfig::Lowest),
                     );
                 });
-            egui::ComboBox::new("profile_fast_slow_scope", tr!(text, "profile-fast-slow-mode"))
-                .selected_text(fast_slow_scope_label(text, profile.judge.fast_slow_display_scope))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut profile.judge.fast_slow_display_scope,
-                        FastSlowDisplayScope::Auto,
-                        fast_slow_scope_label(text, FastSlowDisplayScope::Auto),
-                    );
-                    ui.selectable_value(
-                        &mut profile.judge.fast_slow_display_scope,
-                        FastSlowDisplayScope::ThresholdMs,
-                        fast_slow_scope_label(text, FastSlowDisplayScope::ThresholdMs),
-                    );
-                });
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-fast-slow-mode");
+                egui::ComboBox::new("profile_fast_slow_scope", &label)
+                    .selected_text(fast_slow_scope_label(
+                        text,
+                        profile.judge.fast_slow_display_scope,
+                    ))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut profile.judge.fast_slow_display_scope,
+                            FastSlowDisplayScope::Auto,
+                            fast_slow_scope_label(text, FastSlowDisplayScope::Auto),
+                        );
+                        ui.selectable_value(
+                            &mut profile.judge.fast_slow_display_scope,
+                            FastSlowDisplayScope::ThresholdMs,
+                            fast_slow_scope_label(text, FastSlowDisplayScope::ThresholdMs),
+                        );
+                    });
+                setting_help(ui, text, &label, "profile-fast-slow-mode-help");
+            });
             if profile.judge.fast_slow_display_scope == FastSlowDisplayScope::ThresholdMs {
                 ui.add(
                     egui::Slider::new(&mut profile.judge.fast_slow_display_threshold_ms, 0..=50)

@@ -206,14 +206,18 @@ pub(super) fn build_integration_settings_sections(
                     ui.label(tr!(text, "settings-input-macos-retry"));
                 }
             }
-            egui::ComboBox::new("gamepad_backend", tr!(text, "settings-input-gamepad-backend"))
-                .selected_text(gamepad_backend_label(&config.input.gamepad_backend, text))
-                .show_ui(ui, |ui| {
-                    for backend in available.gamepads() {
-                        let label = gamepad_backend_label(&backend, text);
-                        ui.selectable_value(&mut config.input.gamepad_backend, backend, label);
-                    }
-                });
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "settings-input-gamepad-backend");
+                egui::ComboBox::new("gamepad_backend", &label)
+                    .selected_text(gamepad_backend_label(&config.input.gamepad_backend, text))
+                    .show_ui(ui, |ui| {
+                        for backend in available.gamepads() {
+                            let label = gamepad_backend_label(&backend, text);
+                            ui.selectable_value(&mut config.input.gamepad_backend, backend, label);
+                        }
+                    });
+                setting_help(ui, text, &label, "settings-input-gamepad-backend-help");
+            });
             let backend = match state.active_gamepad_backend {
                 Some(name) if name != crate::input::capture::InputCapture::KEYBOARD_ONLY => {
                     name.to_owned()

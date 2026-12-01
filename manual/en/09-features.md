@@ -13,8 +13,13 @@ Keep holding the key while you select and confirm an opponent. If the opponent u
 
 ## FREQ
 
-FREQ changes the playback speed of the whole song in semitone steps. Select **Settings → Play → FREQ** in the song list. On a keyboard, press **Enter** to edit the value, press **↑ / ↓** to adjust it, then press **Enter** to confirm.
+FREQ changes the playback speed of the whole song in semitone steps. 0 is normal speed (100%). Negative values slow the song down and positive values speed it up. For example, -12 plays at half speed and +12 at double speed.
 
-0 is normal speed (100%). Negative values slow the song down and positive values speed it up. For example, -12 plays at half speed and +12 at double speed.
+You can change FREQ in any of these places:
+
+- **Settings → Play → Assist / Modifiers → Note Generation → FREQ** in the song list. On a keyboard, press **Enter** to edit the value, press **↑ / ↓** to adjust it, then press **Enter** to confirm.
+- **ASSIST / MODIFIERS** in BMZ Menu → **Gameplay**.
+- The detail panel of the experimental detail options. Turn on **Experimental detail options** in BMZ Menu → **Song selection** to use it with supported skins. On the song select screen, press **E1** to open the option panel, then press **E2** to switch to the detail panel. FREQ is the last item.
+- The pitch slider of an LR2 skin. If the skin has one, move the slider on the song select screen.
 
 Below 0, the game does not save the score, clear lamp, or replay, or submit the score to IR. DAN courses lock FREQ to 0 and always run at normal speed.
