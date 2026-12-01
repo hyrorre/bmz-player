@@ -823,7 +823,6 @@ toast-kaleid-partial = 譜面將以部分支援的方式播放：{ $detail }
 toast-folder-autoplay-only-normal-folder = 此項目無法使用資料夾 Autoplay
 toast-folder-autoplay-charts-load-failed = 無法取得資料夾內的譜面
 toast-folder-autoplay-empty = 資料夾內沒有譜面
-toast-select-folder-empty = 沒有可顯示的項目
 toast-select-folder-empty-returned = 沒有可顯示的項目，已返回上層資料夾
 toast-select-folder-load-failed = 資料夾載入失敗
 toast-folder-autoplay-started = 已開始資料夾 Autoplay

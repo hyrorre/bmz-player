@@ -144,6 +144,7 @@ impl WinitApp {
 
     pub(super) fn update_select_option_panel(&mut self) {
         let unavailable = !matches!(self.view_state(), AppViewState::Select)
+            || self.select_navigation_pending()
             || in_settings_stack(&self.select.folder_stack)
             || !self.ui.focused
             || self.select.search.is_active()
@@ -897,7 +898,7 @@ impl WinitApp {
         action: SelectAction,
         hold_control: Option<&InputSource>,
     ) {
-        if self.jobs.profile_change.is_some() {
+        if self.jobs.profile_change.is_some() || self.select_navigation_pending() {
             return;
         }
         if self.select.ir_battle.active {

@@ -1,4 +1,8 @@
 use super::*;
+use crate::system_sound::SoundType;
+
+const SELECT_NAVIGATION_DIM_ALPHA: u8 = 48;
+const SELECT_FOLDER_FEEDBACK_DURATION: Duration = Duration::from_millis(140);
 
 impl WinitApp {
     pub(in crate::app) fn reload_select_items(&mut self) {
@@ -24,8 +28,12 @@ impl WinitApp {
     }
 
     pub(in crate::app) fn change_select_list(&mut self, action: SelectListAction) -> bool {
+        let navigation = action.is_navigation();
+        if navigation && self.select_navigation_pending() {
+            return false;
+        }
         self.cancel_select_ir_battle_hold();
-        if matches!(action, SelectListAction::Enter(_) | SelectListAction::Exit) {
+        if navigation {
             self.close_select_ir_battle();
         }
         if !self.select_list_load_allowed() {
@@ -51,7 +59,71 @@ impl WinitApp {
             difficulty: self.select.select_difficulty_filter,
             sort: self.select.select_sort,
         });
+        if navigation {
+            let last_analog_tick = self.select.select_analog_last_tick_at;
+            self.input.suppress_select_navigation_holds();
+            self.cancel_select_option_session();
+            self.sync_select_holds_from_pressed_controls();
+            self.select.select_exit_requested = false;
+            self.select.select_exit_hold_started_at = None;
+            if last_analog_tick.is_some() {
+                self.select.select_analog_last_tick_at = last_analog_tick;
+                self.select.select_analog_suppress_until_idle = true;
+            }
+            if let Some(egui) = &mut self.ui.egui {
+                egui.cancel_select_navigation_input();
+            }
+        }
         true // Accepted; navigation feedback is emitted only after successful installation.
+    }
+
+    pub(in crate::app) fn select_navigation_pending(&self) -> bool {
+        self.select.list_loader.navigation_pending() && self.select_list_load_allowed()
+    }
+
+    pub(in crate::app) fn route_select_navigation_control(
+        &mut self,
+        event: &ControlInputEvent,
+    ) -> bool {
+        let navigating = self.select_navigation_pending();
+        let Some(fresh_press) = self.input.track_select_navigation_control(event, navigating)
+        else {
+            return false;
+        };
+        if navigating && fresh_press && !event.synthesized_analog_axis {
+            let input = self.resolve_control_event(event.clone());
+            if input.scene().standard() == Some(StandardKey::Escape) {
+                if self.select.list_loader.cancel_navigation() {
+                    self.play_select_folder_feedback(SoundType::FolderOpen);
+                    self.request_redraw();
+                }
+            } else if input.scene().has_shortcut(InputActionConfig::Screenshot) {
+                self.request_manual_screenshot();
+            }
+        }
+        true
+    }
+
+    pub(in crate::app) fn select_navigation_dim_alpha(&self) -> u8 {
+        if self.select_navigation_pending() {
+            return SELECT_NAVIGATION_DIM_ALPHA;
+        }
+        if let Some(started_at) = self.select.select_folder_feedback_started_at
+            && self.view_state() == AppViewState::Select
+        {
+            let remaining = SELECT_FOLDER_FEEDBACK_DURATION.saturating_sub(started_at.elapsed());
+            return (f32::from(SELECT_NAVIGATION_DIM_ALPHA) * remaining.as_secs_f32()
+                / SELECT_FOLDER_FEEDBACK_DURATION.as_secs_f32())
+            .round() as u8;
+        }
+        0
+    }
+
+    fn play_select_folder_feedback(&mut self, sound: SoundType) {
+        let now = Instant::now();
+        self.restart_select_bar_timer_without_scroll(now);
+        self.select.select_folder_feedback_started_at = Some(now);
+        self.play_system_sound(sound);
     }
 
     fn select_list_load_allowed(&self) -> bool {
@@ -90,11 +162,12 @@ impl WinitApp {
             Some(prepared) => prepared,
             None => {
                 if let SelectListAction::Enter(path) = &action {
-                    let text = Localizer::new(self.boot.profile_config.ui.locale());
+                    self.play_select_folder_feedback(SoundType::FolderOpen);
                     if parse_search_query(path).is_some() && self.select.search.is_active() {
-                        self.select.search.set_no_results(text.text("select-search-no-results"));
-                    } else {
-                        self.show_left_overlay_toast(text.text("toast-select-folder-empty"));
+                        self.select.search.set_no_results(
+                            Localizer::new(self.boot.profile_config.ui.locale())
+                                .text("select-search-no-results"),
+                        );
                     }
                 }
                 return;
@@ -167,7 +240,9 @@ impl WinitApp {
         if folder_changed {
             self.clear_select_hold();
             self.reset_selected_replay_slot();
-            self.restart_select_bar_timer_without_scroll(Instant::now());
+            if !action.is_navigation() {
+                self.restart_select_bar_timer_without_scroll(Instant::now());
+            }
         }
         if prepared.left_empty_folder {
             self.show_left_overlay_toast(
@@ -176,12 +251,8 @@ impl WinitApp {
             );
         }
         match action {
-            SelectListAction::Enter(_) => {
-                self.play_system_sound(crate::system_sound::SoundType::FolderOpen)
-            }
-            SelectListAction::Exit => {
-                self.play_system_sound(crate::system_sound::SoundType::FolderClose)
-            }
+            SelectListAction::Enter(_) => self.play_select_folder_feedback(SoundType::FolderOpen),
+            SelectListAction::Exit => self.play_select_folder_feedback(SoundType::FolderClose),
             _ => {}
         }
         tracing::debug!(target: "bmz_player::select_profile",

@@ -375,6 +375,7 @@ impl WinitApp {
                 select_scene_timer_armed: false,
                 select_scene_started_at: now,
                 select_bar_started_at: now,
+                select_folder_feedback_started_at: None,
                 option_panel_started_at: now,
                 option_panel_off_started_at: [None; 6],
                 select_option_panel: 0,

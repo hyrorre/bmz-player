@@ -822,7 +822,6 @@ toast-kaleid-partial = 譜面を部分対応で再生します: { $detail }
 toast-folder-autoplay-only-normal-folder = この項目では Autoplay できません
 toast-folder-autoplay-charts-load-failed = フォルダ内の譜面を取得できませんでした
 toast-folder-autoplay-empty = フォルダ内に譜面がありません
-toast-select-folder-empty = 表示できる項目がありません
 toast-select-folder-empty-returned = 表示できる項目がなくなったため、親フォルダに戻りました
 toast-select-folder-load-failed = フォルダの読み込みに失敗しました
 toast-folder-autoplay-started = フォルダ内 Autoplay を開始しました

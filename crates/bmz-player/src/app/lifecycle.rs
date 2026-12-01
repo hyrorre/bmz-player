@@ -64,7 +64,19 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             return;
         }
 
-        if let WindowEvent::KeyboardInput { event, .. } = &event
+        let select_navigation_pending = self.select_navigation_pending();
+        let navigation_consumed_keyboard = if (select_navigation_pending
+            || self.input.has_select_navigation_holds())
+            && let WindowEvent::KeyboardInput { event, is_synthetic, .. } = &event
+        {
+            let mut control = ControlInputEvent::keyboard(event);
+            control.repeat |= *is_synthetic;
+            self.route_select_navigation_control(&control)
+        } else {
+            false
+        };
+        if !navigation_consumed_keyboard
+            && let WindowEvent::KeyboardInput { event, .. } = &event
             && self.capture_egui_key_config_keyboard(event)
         {
             return;
@@ -106,15 +118,30 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         // 同時に動かしてしまう。Release は egui の押下状態を残さないため供給する。
         let suppress_egui_event = match &event {
             WindowEvent::KeyboardInput { event, .. } => {
-                play_owns_keyboard_input && event.state == ElementState::Pressed
+                (play_owns_keyboard_input || navigation_consumed_keyboard)
+                    && event.state == ElementState::Pressed
             }
-            WindowEvent::Ime(_) => play_owns_keyboard_input,
+            WindowEvent::Ime(_) => play_owns_keyboard_input || select_navigation_pending,
+            WindowEvent::MouseInput { state, .. } => {
+                select_navigation_pending && *state == ElementState::Pressed
+            }
+            WindowEvent::MouseWheel { .. }
+            | WindowEvent::PinchGesture { .. }
+            | WindowEvent::RotationGesture { .. }
+            | WindowEvent::PanGesture { .. }
+            | WindowEvent::DoubleTapGesture { .. } => select_navigation_pending,
+            WindowEvent::Touch(touch) => {
+                use winit::event::TouchPhase;
+                select_navigation_pending
+                    && matches!(touch.phase, TouchPhase::Started | TouchPhase::Moved)
+            }
             _ => false,
         };
         let (egui_consumed, search_paste) = if suppress_egui_event {
             (false, None)
         } else {
-            let search_active = self.select.search.is_active()
+            let search_active = !select_navigation_pending
+                && self.select.search.is_active()
                 && self.ui.focused
                 && self.jobs.profile_change.is_none()
                 && matches!(self.view_state(), AppViewState::Select)
@@ -153,11 +180,14 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 }
             }
             WindowEvent::DroppedFile(path) => {
-                if self.jobs.profile_change.is_none() {
+                if !select_navigation_pending && self.jobs.profile_change.is_none() {
                     self.open_dropped_chart(path);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if navigation_consumed_keyboard {
+                    return;
+                }
                 // F1 で egui メニューを開閉する。
                 if event.physical_key == PhysicalKey::Code(KeyCode::F1)
                     && event.state == ElementState::Pressed
@@ -281,7 +311,8 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 }
             }
             WindowEvent::Ime(ime) => {
-                if self.jobs.profile_change.is_some()
+                if select_navigation_pending
+                    || self.jobs.profile_change.is_some()
                     || play_owns_keyboard_input
                     || practice_overlay
                     || egui_consumed
@@ -445,12 +476,14 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.reconcile_keyboard_modifier_releases();
                 self.consume_captured_gamepad_events();
                 if !self.viewer_waiting {
-                    self.advance_select_option_session();
-                    self.update_select_option_panel();
-                    self.advance_select_hold_move(Instant::now());
-                    self.advance_select_ir_battle_hold();
-                    self.advance_select_analog_scroll();
-                    self.advance_detail_value_repeat();
+                    if !self.select_navigation_pending() {
+                        self.advance_select_option_session();
+                        self.update_select_option_panel();
+                        self.advance_select_hold_move(Instant::now());
+                        self.advance_select_ir_battle_hold();
+                        self.advance_select_analog_scroll();
+                        self.advance_detail_value_repeat();
+                    }
                     self.flush_lr2_freq_slider_save();
                 }
                 self.advance_result_ir_scroll_hold();

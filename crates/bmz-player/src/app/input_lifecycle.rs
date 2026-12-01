@@ -104,9 +104,7 @@ impl WinitApp {
             .into_iter()
             .filter(|key| {
                 crate::input::winit::physical_key_to_control(*key).is_some_and(|control| {
-                    self.input
-                        .pressed_play_inputs
-                        .contains(&(crate::input::winit::W_KEYBOARD_DEVICE_ID, control))
+                    self.input.source_held(crate::input::winit::W_KEYBOARD_DEVICE_ID, &control)
                 })
             })
             .collect();

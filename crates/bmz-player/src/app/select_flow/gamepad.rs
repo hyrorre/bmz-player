@@ -59,16 +59,6 @@ impl WinitApp {
             self.resync_gamepad_pressed_controls(pressed_buttons);
         }
         for tick in &output.axis_ticks {
-            // キーコンフィグ待ち受け中は合成 Press を待たず、生 tick から直接捕捉する。
-            // 軸が active のままでも (押しっぱなし扱いで Press が出なくても) 確実に拾える。
-            let control = format!("{}{}", tick.name, if tick.ticks > 0 { "+" } else { "-" });
-            if self.capture_egui_key_config_axis(&control) {
-                continue;
-            }
-            if self.select.key_config_edit.as_ref().is_some_and(|session| session.listening) {
-                self.apply_key_config_gamepad(&control);
-                continue;
-            }
             self.route_gamepad_axis_ticks(tick.device_id, &tick.name, tick.ticks);
         }
     }
@@ -102,6 +92,9 @@ impl WinitApp {
             return;
         }
         let control_event = ControlInputEvent::gamepad_button(event);
+        if self.route_select_navigation_control(&control_event) {
+            return;
+        }
         self.input.track_control(&control_event);
         let input = self.resolve_control_event(control_event);
         let mut device_event = crate::input::gamepad::to_device_input_event(event);
@@ -193,6 +186,9 @@ impl WinitApp {
         pressed_buttons: &[crate::input::gamepad::GamepadPressedButton],
     ) {
         self.input.replace_gamepad_pressed_controls(pressed_buttons);
+        if self.select_navigation_pending() {
+            self.input.suppress_select_navigation_holds();
+        }
         self.sync_select_holds_from_pressed_controls();
         self.reconcile_select_option_session();
         self.sync_play_control_holds_from_pressed_controls();
@@ -212,6 +208,19 @@ impl WinitApp {
     }
 
     pub(super) fn route_gamepad_axis_ticks(&mut self, device: DeviceId, axis: &str, ticks: i32) {
+        if self.select_navigation_pending() {
+            self.suppress_select_analog_until_idle();
+            return;
+        }
+        // 待ち受け中は合成 Press を待たず、回り続けている軸の tick も直接捕捉する。
+        let control = format!("{axis}{}", if ticks > 0 { "+" } else { "-" });
+        if self.capture_egui_key_config_axis(&control) {
+            return;
+        }
+        if self.select.key_config_edit.as_ref().is_some_and(|session| session.listening) {
+            self.apply_key_config_gamepad(&control);
+            return;
+        }
         if self.viewer_waiting {
             return;
         }

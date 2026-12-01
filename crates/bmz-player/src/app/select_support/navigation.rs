@@ -9,6 +9,12 @@ pub(in crate::app) enum SelectListAction {
     Exit,
 }
 
+impl SelectListAction {
+    pub(in crate::app) fn is_navigation(&self) -> bool {
+        matches!(self, Self::Enter(_) | Self::Exit)
+    }
+}
+
 pub(in crate::app) struct PreparedSelectList {
     pub folder_stack: Vec<String>,
     pub selected_index_stack: Vec<usize>,

@@ -312,6 +312,7 @@ pub struct EguiRunContext<'a, 'practice> {
     pub download_preview: &'a crate::song_download::BulkDownloadPreview,
     pub download_scope: Option<crate::song_download::BulkDownloadScope>,
     pub info: &'a DebugInfo,
+    pub(crate) select_navigation_dim_alpha: u8,
     pub log_buffer: &'a LogBuffer,
     pub app_config: &'a mut AppConfig,
     pub profile_config: &'a mut ProfileConfig,

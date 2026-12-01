@@ -95,6 +95,7 @@ pub(super) struct SelectRuntimeState {
     pub(super) select_scene_timer_armed: bool,
     pub(super) select_scene_started_at: Instant,
     pub(super) select_bar_started_at: Instant,
+    pub(super) select_folder_feedback_started_at: Option<Instant>,
     pub(super) option_panel_started_at: Instant,
     pub(super) option_panel_off_started_at: [Option<Instant>; 6],
     pub(super) select_option_panel: u8,

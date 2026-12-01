@@ -43,6 +43,8 @@ Example: `20261105_203045_123_Song_[ANOTHER]_Hard.png`.
 
 You can also use the mouse. Scroll the wheel to move the cursor, click the selected row to confirm, and right-click to close the folder.
 
+The list dims while a folder loads. Press Esc to cancel and resume choosing a song from the current list.
+
 ### Change the list
 
 | Key | Action |

@@ -825,7 +825,6 @@ toast-kaleid-partial = Partial chart interpretation: { $detail }
 toast-folder-autoplay-only-normal-folder = Folder Autoplay is not available for this item
 toast-folder-autoplay-charts-load-failed = Could not load charts in this folder
 toast-folder-autoplay-empty = This folder contains no charts
-toast-select-folder-empty = No items to display
 toast-select-folder-empty-returned = No items remain. Returned to the parent folder
 toast-select-folder-load-failed = Failed to load the folder
 toast-folder-autoplay-started = Started Folder Autoplay

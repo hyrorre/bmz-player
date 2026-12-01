@@ -72,6 +72,7 @@ pub(super) struct AppInputRuntime {
     pub(super) select_e_action_holds: HashSet<InputActionConfig>,
     /// 押下中の物理入力 (入力元ごと)。同名ボタンでもデバイスが違えば別の入力として扱う。
     pub(super) pressed_play_inputs: HashSet<(DeviceId, PhysicalControl)>,
+    select_navigation_holds: HashSet<(DeviceId, PhysicalControl)>,
     /// 最新の論理スロット割り当て。gamepad poll ごとに更新し、入力の解決に使う。
     pub(super) gamepad_slots: crate::input::gamepad::GamepadSlotMap,
     raw_input_pressed_keys: HashSet<PhysicalKey>,
@@ -114,7 +115,8 @@ impl AppInputRuntime {
 
     /// この入力元が押下中か。
     pub(super) fn source_held(&self, device: DeviceId, control: &PhysicalControl) -> bool {
-        self.pressed_play_inputs.contains(&(device, control.clone()))
+        let source = (device, control.clone());
+        self.pressed_play_inputs.contains(&source) || self.select_navigation_holds.contains(&source)
     }
     /// Windows may mark the other Shift's first Press as a repeat because
     /// both keys share VK_SHIFT. Only an already held physical key can repeat.
@@ -160,8 +162,37 @@ impl AppInputRuntime {
                 self.pressed_play_inputs.insert(input);
             } else {
                 self.pressed_play_inputs.remove(&input);
+                self.select_navigation_holds.remove(&input);
             }
         }
+    }
+
+    pub(super) fn suppress_select_navigation_holds(&mut self) {
+        self.select_navigation_holds.extend(self.pressed_play_inputs.drain());
+    }
+
+    pub(super) fn has_select_navigation_holds(&self) -> bool {
+        !self.select_navigation_holds.is_empty()
+    }
+
+    /// Some consumes the event and reports whether it was a fresh press.
+    pub(super) fn track_select_navigation_control(
+        &mut self,
+        event: &ControlInputEvent,
+        navigating: bool,
+    ) -> Option<bool> {
+        let Some(physical) = &event.physical else { return navigating.then_some(false) };
+        let source = (event.device, physical.clone());
+        if !navigating && !self.select_navigation_holds.contains(&source) {
+            return None;
+        }
+        let fresh_press = if event.pressed {
+            self.select_navigation_holds.insert(source) && !event.repeat
+        } else {
+            self.track_control(event);
+            false
+        };
+        Some(fresh_press)
     }
 
     pub(super) fn replace_gamepad_pressed_controls(
@@ -174,6 +205,10 @@ impl AppInputRuntime {
             self.pressed_play_inputs
                 .insert((button.device_id, PhysicalControl::GamepadButton(button.name.clone())));
         }
+        self.select_navigation_holds.retain(|source| {
+            matches!(source.1, PhysicalControl::KeyboardKey(_))
+                || self.pressed_play_inputs.remove(source)
+        });
     }
 
     pub(super) fn select_e_action_held(&self) -> bool {
@@ -255,6 +290,7 @@ impl AppInputRuntime {
     pub(super) fn handle_focus_lost(&mut self) -> InputReleaseBatch {
         self.discard_gamepad_output_until_resynced = true;
         self.pressed_play_inputs.clear();
+        self.select_navigation_holds.clear();
         self.release_keyboard_inputs()
     }
 
@@ -415,6 +451,44 @@ mod tests {
         runtime.track_control(&released);
         assert!(!held_named(&runtime, "ButtonSouth"));
         assert!(runtime.pressed_play_inputs.is_empty());
+    }
+
+    #[test]
+    fn navigation_discards_held_keys_and_gamepad_buttons_until_released() {
+        let mut runtime = AppInputRuntime::default();
+        let keyboard = |key, state, repeat| {
+            ControlInputEvent::keyboard_parts(PhysicalKey::Code(key), state, repeat)
+        };
+        let escape = keyboard(KeyCode::Escape, ElementState::Pressed, false);
+        let escape_up = keyboard(KeyCode::Escape, ElementState::Released, false);
+        runtime.track_control(&escape);
+        runtime.suppress_select_navigation_holds();
+        assert_eq!(runtime.track_select_navigation_control(&escape, true), Some(false));
+        assert!(!runtime.keyboard_key_held("Escape"));
+        assert_eq!(runtime.track_select_navigation_control(&escape_up, true), Some(false));
+        assert_eq!(runtime.track_select_navigation_control(&escape, true), Some(true));
+
+        let down = keyboard(KeyCode::ArrowDown, ElementState::Pressed, false);
+        let down_repeat = keyboard(KeyCode::ArrowDown, ElementState::Pressed, true);
+        assert_eq!(runtime.track_select_navigation_control(&down, true), Some(true));
+        assert_eq!(runtime.track_select_navigation_control(&down_repeat, false), Some(false));
+        assert_eq!(runtime.track_select_navigation_control(&escape, false), Some(false));
+        assert_eq!(runtime.pressed_keyboard_keys().count(), 0);
+        let down_up = keyboard(KeyCode::ArrowDown, ElementState::Released, false);
+        assert_eq!(runtime.track_select_navigation_control(&down_up, false), Some(false));
+        assert_eq!(runtime.track_select_navigation_control(&down, false), None);
+
+        let device_id = DeviceId(16);
+        let press = ControlInputEvent::gamepad(device_id, "Button1", true);
+        assert_eq!(runtime.track_select_navigation_control(&press, true), Some(true));
+        runtime.replace_gamepad_pressed_controls(&[GamepadPressedButton {
+            device_id,
+            name: "Button1".into(),
+        }]);
+        assert_eq!(runtime.pressed_sources().count(), 0);
+        assert_eq!(runtime.track_select_navigation_control(&press, false), Some(false));
+        runtime.replace_gamepad_pressed_controls(&[]);
+        assert_eq!(runtime.track_select_navigation_control(&press, false), None);
     }
 
     #[test]

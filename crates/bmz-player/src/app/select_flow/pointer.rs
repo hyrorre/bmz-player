@@ -2,7 +2,9 @@ use super::*;
 
 impl WinitApp {
     pub(super) fn route_mouse_wheel(&mut self, delta: MouseScrollDelta) {
-        if self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false)) {
+        if self.select_navigation_pending()
+            || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false))
+        {
             return;
         }
         if self.jobs.profile_change.is_some() {
@@ -70,7 +72,7 @@ impl WinitApp {
         if button == MouseButton::Left {
             self.select.slider_drag = SkinSliderDrag::Idle;
         }
-        if state == ElementState::Released {
+        if state == ElementState::Released || self.select_navigation_pending() {
             return;
         }
         if self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false)) {
@@ -263,7 +265,8 @@ impl WinitApp {
         if self.select.slider_drag == SkinSliderDrag::Idle {
             return;
         }
-        if self.viewer_waiting
+        if self.select_navigation_pending()
+            || self.viewer_waiting
             || self.jobs.profile_change.is_some()
             || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false))
         {

@@ -822,7 +822,6 @@ toast-kaleid-partial = 채보를 부분적으로 해석하여 재생합니다: {
 toast-folder-autoplay-only-normal-folder = 이 항목에서는 폴더 Autoplay를 사용할 수 없습니다
 toast-folder-autoplay-charts-load-failed = 폴더 안의 채보를 불러올 수 없습니다
 toast-folder-autoplay-empty = 폴더 안에 채보가 없습니다
-toast-select-folder-empty = 표시할 항목이 없습니다
 toast-select-folder-empty-returned = 표시할 항목이 없어 상위 폴더로 돌아갔습니다
 toast-select-folder-load-failed = 폴더를 불러오지 못했습니다
 toast-folder-autoplay-started = 폴더 Autoplay를 시작했습니다
