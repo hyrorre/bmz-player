@@ -1316,7 +1316,7 @@ mod tests {
         app.reset_select_analog_scroll();
         let ticks = app.boot.profile_config.input.analog_ticks_per_scroll.max(1) as i32;
         let tick = app.resolve_gamepad_axis_tick(DeviceId(16), "Axis1", -ticks);
-        app.accumulate_select_analog_ticks(tick.scene_scroll);
+        app.accumulate_select_analog_ticks(tick.scene_scroll.unwrap(), Instant::now());
         assert_eq!(app.select.select_analog_scroll_buffer, ticks);
         let cursor = app.select.detail_options.cursor;
         app.route_mouse_wheel(MouseScrollDelta::LineDelta(0.0, -1.0));

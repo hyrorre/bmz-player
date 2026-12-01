@@ -71,7 +71,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         {
             let mut control = ControlInputEvent::keyboard(event);
             control.repeat |= *is_synthetic;
-            self.route_select_navigation_control(&control)
+            self.route_select_navigation_control(&control, select_navigation_pending)
         } else {
             false
         };

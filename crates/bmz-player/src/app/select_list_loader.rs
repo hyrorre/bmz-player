@@ -1,5 +1,6 @@
 use super::*;
 use crate::screens::select_model::{SelectCollectionCache, VirtualFolderCatalog};
+use bmz_gameplay::input::backend::monotonic_timestamp_ns;
 
 pub(super) struct SelectListRequest {
     pub action: SelectListAction,
@@ -37,6 +38,7 @@ pub(super) struct SelectListLoader {
     active: Option<SelectListWorker>,
     queued: Option<Box<SelectListRequest>>,
     requested_action: Option<SelectListAction>,
+    navigation_ended_at_ns: u128,
     // A refresh absorbed by a navigation must survive if that navigation never installs.
     navigation_refresh: Option<SelectListAction>,
     /// A refresh that arrived or was interrupted outside Select. Every return
@@ -77,6 +79,20 @@ impl SelectListLoader {
         self.requested_action.as_ref().is_some_and(SelectListAction::is_navigation)
     }
 
+    pub(super) fn input_buffered_before_navigation_ended(
+        &self,
+        timestamp: DeviceTimestamp,
+    ) -> bool {
+        matches!(timestamp, DeviceTimestamp::MonotonicNs(ns) if ns < self.navigation_ended_at_ns)
+    }
+
+    fn finish_request(&mut self) {
+        if self.navigation_pending() {
+            self.navigation_ended_at_ns = monotonic_timestamp_ns();
+        }
+        self.requested_action = None;
+    }
+
     pub(super) fn cancel_navigation(&mut self) -> bool {
         if !self.navigation_pending() {
             return false;
@@ -92,7 +108,7 @@ impl SelectListLoader {
         if self.loading() {
             self.generation.fetch_add(1, Ordering::Relaxed);
             self.queued = None;
-            self.requested_action = None;
+            self.finish_request();
             self.navigation_refresh = None;
         }
     }
@@ -161,7 +177,7 @@ impl SelectListLoader {
             {
                 self.defer(refresh);
             }
-            self.requested_action = None;
+            self.finish_request();
         }
         self.start_queued();
         completed
@@ -366,11 +382,13 @@ mod tests {
         );
         tx.send((SelectListAction::Refresh, Err(anyhow::anyhow!("obsolete")))).unwrap();
         assert!(loader.poll().is_none(), "old errors must not replace the latest request");
+        let buffered = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
         let (action, result) = complete(&mut loader);
         assert!(matches!(action, SelectListAction::Enter(_)));
         assert!(result.unwrap().prepared.is_none(), "empty entry keeps the current view");
         assert!(!loader.loading());
         assert!(!loader.navigation_pending());
+        assert!(loader.input_buffered_before_navigation_ended(buffered));
         assert!(matches!(loader.take_deferred(), Some(SelectListAction::Refresh)));
     }
 
@@ -400,9 +418,15 @@ mod tests {
         loader.active = Some(SelectListWorker::Query(0, rx));
         loader.requested_action = Some(SelectListAction::Exit);
         tx.send((SelectListAction::Exit, Err(anyhow::anyhow!("obsolete")))).unwrap();
+        let buffered = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
+        assert!(!loader.input_buffered_before_navigation_ended(buffered));
         assert!(loader.cancel_navigation());
         assert!(!loader.loading());
         assert!(!loader.navigation_pending());
+        assert!(loader.input_buffered_before_navigation_ended(buffered));
+        assert!(!loader.input_buffered_before_navigation_ended(DeviceTimestamp::MonotonicNs(
+            monotonic_timestamp_ns()
+        )));
         assert!(loader.poll().is_none());
         assert!(matches!(loader.active, Some(SelectListWorker::Retire(_))));
     }

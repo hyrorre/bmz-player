@@ -16,7 +16,7 @@ use bmz_core::input::{InputKind, ScratchDirection};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 use bmz_gameplay::input::backend::{
-    DeviceId, DeviceInputEvent, InputBackend, InputBouncePolicy, PhysicalControl,
+    DeviceId, DeviceInputEvent, DeviceTimestamp, InputBackend, InputBouncePolicy, PhysicalControl,
 };
 use bmz_gameplay::input::binding::LaneBinding;
 use bmz_gameplay::rule::RuleMode;

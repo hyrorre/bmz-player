@@ -1,4 +1,23 @@
 use super::*;
+use crate::input::gamepad::GamepadAxisTickEvent;
+use bmz_gameplay::input::backend::monotonic_observation;
+
+fn scratch_tick_at(timestamp: DeviceTimestamp, now: (Instant, u128)) -> Instant {
+    let (now, now_ns) = now;
+    let age_ns = match timestamp {
+        DeviceTimestamp::MonotonicNs(captured_ns) => now_ns.saturating_sub(captured_ns),
+        _ => 0,
+    };
+    let age_ns = u64::try_from(age_ns).unwrap_or(u64::MAX);
+    now.checked_sub(Duration::from_nanos(age_ns)).unwrap_or(now)
+}
+
+fn select_scratch_is_idle(last_tick_at: Option<Instant>, tick_at: Instant) -> bool {
+    last_tick_at.is_none_or(|last| {
+        tick_at.saturating_duration_since(last)
+            > Duration::from_millis(SELECT_ANALOG_SCROLL_TOLERANCE_MS)
+    })
+}
 
 impl WinitApp {
     pub(super) fn consume_captured_gamepad_events(&mut self) {
@@ -59,7 +78,7 @@ impl WinitApp {
             self.resync_gamepad_pressed_controls(pressed_buttons);
         }
         for tick in &output.axis_ticks {
-            self.route_gamepad_axis_ticks(tick.device_id, &tick.name, tick.ticks);
+            self.route_gamepad_axis_tick(tick);
         }
     }
 
@@ -92,7 +111,8 @@ impl WinitApp {
             return;
         }
         let control_event = ControlInputEvent::gamepad_button(event);
-        if self.route_select_navigation_control(&control_event) {
+        let navigation_blocked = self.select_navigation_blocks_gamepad_input(event.timestamp);
+        if self.route_select_navigation_control(&control_event, navigation_blocked) {
             return;
         }
         self.input.track_control(&control_event);
@@ -207,9 +227,16 @@ impl WinitApp {
                 .is_some_and(crate::ui::EguiLayer::key_config_controller_listening)
     }
 
-    pub(super) fn route_gamepad_axis_ticks(&mut self, device: DeviceId, axis: &str, ticks: i32) {
-        if self.select_navigation_pending() {
-            self.suppress_select_analog_until_idle();
+    fn route_gamepad_axis_tick(&mut self, event: &GamepadAxisTickEvent) {
+        let GamepadAxisTickEvent { device_id, name: axis, timestamp, ticks } = event;
+        let (device, ticks) = (*device_id, *ticks);
+        if self.select_navigation_blocks_gamepad_input(*timestamp) {
+            if self.resolve_gamepad_axis_tick(device, axis, ticks).scene_scroll.is_some() {
+                self.suppress_select_analog_until_idle_at(scratch_tick_at(
+                    *timestamp,
+                    monotonic_observation(),
+                ));
+            }
             return;
         }
         // 待ち受け中は合成 Press を待たず、回り続けている軸の tick も直接捕捉する。
@@ -244,7 +271,12 @@ impl WinitApp {
         if self.accumulate_result_ir_analog_ticks(tick.scene_scroll) {
             return;
         }
-        self.accumulate_select_analog_ticks(tick.scene_scroll);
+        if let Some(delta) = tick.scene_scroll {
+            self.accumulate_select_analog_ticks(
+                delta,
+                scratch_tick_at(*timestamp, monotonic_observation()),
+            );
+        }
     }
 
     pub(super) fn apply_practice_analog_cursor_ticks(
@@ -361,7 +393,7 @@ impl WinitApp {
     }
 
     /// 選曲画面のアナログスクラッチ tick を蓄積する。回転量比例スクロール用。
-    pub(super) fn accumulate_select_analog_ticks(&mut self, scene_scroll: Option<i32>) {
+    pub(super) fn accumulate_select_analog_ticks(&mut self, delta: i32, tick_at: Instant) {
         if !matches!(self.view_state(), AppViewState::Select)
             || self.play.active_play.is_some()
             || self.play.pending_decide.is_some()
@@ -372,15 +404,10 @@ impl WinitApp {
         {
             return;
         }
-        let Some(delta) = scene_scroll else {
-            return;
-        };
-        let now = Instant::now();
         // tick が途切れていたら古い端数を捨てる (beatoraja の 200ms tolerance 相当)
-        let idle = self.select.select_analog_last_tick_at.is_none_or(|t| {
-            now.duration_since(t) > Duration::from_millis(SELECT_ANALOG_SCROLL_TOLERANCE_MS)
-        });
-        self.select.select_analog_last_tick_at = Some(now);
+        let idle = select_scratch_is_idle(self.select.select_analog_last_tick_at, tick_at);
+        self.select.select_analog_last_tick_at =
+            self.select.select_analog_last_tick_at.max(Some(tick_at));
         update_analog_scroll_buffer(
             &mut self.select.select_analog_scroll_buffer,
             &mut self.select.select_analog_suppress_until_idle,
@@ -392,9 +419,14 @@ impl WinitApp {
     /// キーコンフィグ確定/キャンセル後、回転中のスクラッチが止まるまで
     /// アナログスクロールを無効化する。
     pub(super) fn suppress_select_analog_until_idle(&mut self) {
+        self.suppress_select_analog_until_idle_at(Instant::now());
+    }
+
+    fn suppress_select_analog_until_idle_at(&mut self, at: Instant) {
         self.select.select_analog_suppress_until_idle = true;
         self.select.select_analog_scroll_buffer = 0;
-        self.select.select_analog_last_tick_at = Some(Instant::now());
+        self.select.select_analog_last_tick_at =
+            self.select.select_analog_last_tick_at.max(Some(at));
     }
 
     pub(super) fn reset_select_analog_scroll(&mut self) {
@@ -763,5 +795,35 @@ impl WinitApp {
         {
             self.apply_select_action(action, input.source());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_scratch_ticks_use_the_captured_gap_to_end_suppression() {
+        let observation = (Instant::now(), 600_000_000);
+        let at = |ns| scratch_tick_at(DeviceTimestamp::MonotonicNs(ns), observation);
+        let last_blocked = at(270_000_000);
+        let mut suppressed = true;
+        let mut scroll = 0;
+        update_analog_scroll_buffer(
+            &mut scroll,
+            &mut suppressed,
+            select_scratch_is_idle(Some(last_blocked), at(290_000_000)),
+            2,
+        );
+        assert!(suppressed);
+        assert_eq!(scroll, 0);
+        update_analog_scroll_buffer(
+            &mut scroll,
+            &mut suppressed,
+            select_scratch_is_idle(Some(at(290_000_000)), at(510_000_000)),
+            3,
+        );
+        assert!(!suppressed);
+        assert_eq!(scroll, 3);
     }
 }

@@ -84,13 +84,14 @@ impl WinitApp {
     pub(in crate::app) fn route_select_navigation_control(
         &mut self,
         event: &ControlInputEvent,
+        blocked: bool,
     ) -> bool {
-        let navigating = self.select_navigation_pending();
-        let Some(fresh_press) = self.input.track_select_navigation_control(event, navigating)
+        let bounce = input_bounce_config_from_profile(&self.boot.profile_config.input);
+        let Some(fresh_press) = self.input.track_select_navigation_control(event, blocked, bounce)
         else {
             return false;
         };
-        if navigating && fresh_press && !event.synthesized_analog_axis {
+        if blocked && fresh_press && !event.synthesized_analog_axis {
             let input = self.resolve_control_event(event.clone());
             if input.scene().standard() == Some(StandardKey::Escape) {
                 if self.select.list_loader.cancel_navigation() {
@@ -102,6 +103,14 @@ impl WinitApp {
             }
         }
         true
+    }
+
+    pub(in crate::app) fn select_navigation_blocks_gamepad_input(
+        &self,
+        timestamp: DeviceTimestamp,
+    ) -> bool {
+        self.select_navigation_pending()
+            || self.select.list_loader.input_buffered_before_navigation_ended(timestamp)
     }
 
     pub(in crate::app) fn select_navigation_dim_alpha(&self) -> u8 {
