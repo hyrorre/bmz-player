@@ -216,8 +216,7 @@ fn screenshot_capture_binds_name_to_rendered_frame_after_transition() {
     let toast = app.smoke.left_overlay_toast.as_ref().unwrap().message.clone();
     assert!(!toast.is_empty());
     let overlay = app.build_overlay_snapshot(None);
-    assert!(overlay.left_text.is_empty());
-    assert!(overlay.notice_text.is_empty());
+    assert!(overlay.system_message.is_empty());
     assert!(!app.renderer.has_pending_screenshot());
     // Input was received in Select; the next rendered frame is already Result.
     let mut finished = debug_boot_finished_play_session();
@@ -232,8 +231,7 @@ fn screenshot_capture_binds_name_to_rendered_frame_after_transition() {
     };
     assert_eq!(rendered.title, "Played Song");
     assert_eq!(rendered.clear_type, ClearType::Failed);
-    assert!(rendered.overlay.left_text.is_empty());
-    assert!(rendered.overlay.notice_text.is_empty());
+    assert!(rendered.overlay.system_message.is_empty());
     app.flush_pending_screenshots("screenshot regression test");
     let path = dir.join(format!("{STAMP}_Played Song_[ANOTHER]_Failed.png"));
     let png = image::open(&path).unwrap();

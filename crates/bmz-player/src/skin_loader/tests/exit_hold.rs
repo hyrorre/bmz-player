@@ -118,7 +118,10 @@ fn lua_select_skin_can_replace_system_messages_without_duplicate_output() {
         select_texts(
             &mut renderer,
             SelectSnapshot {
-                overlay: OverlaySnapshot { left_text: "Scanning".into(), ..Default::default() },
+                overlay: OverlaySnapshot {
+                    system_message: "Scanning".into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
         ),
@@ -128,7 +131,10 @@ fn lua_select_skin_can_replace_system_messages_without_duplicate_output() {
         select_texts(
             &mut renderer,
             SelectSnapshot {
-                overlay: OverlaySnapshot { notice_text: "Complete".into(), ..Default::default() },
+                overlay: OverlaySnapshot {
+                    system_message: "Complete".into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             }
         ),

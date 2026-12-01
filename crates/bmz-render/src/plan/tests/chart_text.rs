@@ -256,14 +256,14 @@ fn miss_text_refs_option_and_timer_are_exposed() {
     );
 }
 
-fn overlay_texts(skin: &SkinContext, left_text: &str, chart_text: &str) -> Vec<String> {
+fn overlay_texts(skin: &SkinContext, system_message: &str, chart_text: &str) -> Vec<String> {
     plan_texts(
         skin,
         RenderSnapshot {
             chart_text: chart_text.into(),
             chart_text_overlay: true,
             overlay: crate::snapshot::OverlaySnapshot {
-                left_text: left_text.to_string(),
+                system_message: system_message.to_string(),
                 ..Default::default()
             },
             ..Default::default()
@@ -319,27 +319,34 @@ fn chart_text_overlay_is_used_only_when_the_skin_does_not_show_chart_text() {
 }
 
 #[test]
-fn play_plan_keeps_chart_text_and_background_tasks_compact() {
-    let plan = DrawPlan::from_scene(&AppSceneSnapshot::Play(RenderSnapshot {
-        chart_text: "Chart text".into(),
-        chart_text_overlay: true,
-        overlay: crate::snapshot::OverlaySnapshot {
-            left_text: "REPLAY 1 / 2 | TABLE 2 / 3".into(),
+fn play_plan_uses_one_message_style_for_notices_tasks_and_chart_text() {
+    for (message, chart, expected) in [
+        ("Screenshot saved", "", "Screenshot saved"),
+        ("TABLE 0 / 1", "", "TABLE 0 / 1"),
+        ("", "Chart text", "Chart text"),
+        ("TABLE 0 / 1", "Chart text", "TABLE 0 / 1 | Chart text"),
+    ] {
+        let plan = DrawPlan::from_scene(&AppSceneSnapshot::Play(RenderSnapshot {
+            chart_text: chart.into(),
+            chart_text_overlay: true,
+            overlay: crate::snapshot::OverlaySnapshot {
+                system_message: message.into(),
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    }));
-    let Some(DrawCommand::Text { origin, text, style, .. }) = plan.commands.last() else {
-        panic!("expected compact play overlay");
-    };
-    assert_eq!(text, "REPLAY 1 / 2 | TABLE 2 / 3 | Chart text");
-    assert_eq!(*origin, Point { x: 0.015, y: 0.015 });
-    assert_eq!(style.layer, TextLayer::OverlayPanel);
-    assert_eq!(style.align, TextAlign::Left);
-    assert_eq!(style.size, 14.0 / 1080.0);
-    assert_eq!(style.color, Color::rgba(0.9, 0.9, 0.9, 0.65));
-    assert_eq!(style.max_width, 0.8);
-    assert!(style.wrapping);
-    assert!(style.outline.is_none());
-    assert!(style.shadow.is_some());
+        }));
+        let mut messages = plan.commands.iter().filter_map(|command| match command {
+            DrawCommand::Text { origin, text, style, .. }
+                if style.layer == TextLayer::OverlayPanel =>
+            {
+                Some((origin, text, style))
+            }
+            _ => None,
+        });
+        let (origin, text, style) = messages.next().expect("left overlay panel");
+        assert!(messages.next().is_none());
+        assert_eq!(text, expected);
+        assert_eq!(*origin, Point { x: 0.015, y: 0.015 });
+        assert_eq!(*style, SYSTEM_MESSAGE_TEXT);
+    }
 }

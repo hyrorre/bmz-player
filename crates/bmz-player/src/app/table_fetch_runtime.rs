@@ -6,6 +6,7 @@ use anyhow::Result;
 
 use crate::bootstrap::BootstrappedApp;
 use crate::config::app_config::AppConfig;
+use crate::i18n::{FluentArgs, Localizer};
 use crate::ir::table::RianTableIdentity;
 use crate::table_cmd::{
     TableFetchDownloadBatchResult, TableFetchDownloadOutcome, TableFetchOutcome,
@@ -88,6 +89,20 @@ impl TableFetchRuntime {
             .filter(|url| !self.queued_urls.iter().any(|queued| queued == url))
             .collect()
     }
+
+    pub(super) fn status_text(&self, text: Localizer) -> Option<String> {
+        let mut args = FluentArgs::new();
+        if let Some(progress) = &self.progress {
+            args.set("done", progress.completed);
+            args.set("total", progress.total);
+            Some(text.format("table-fetch-progress", &args))
+        } else if !self.queued_urls.is_empty() {
+            args.set("total", self.queued_urls.len());
+            Some(text.format("table-fetch-queued", &args))
+        } else {
+            None
+        }
+    }
 }
 
 pub(super) fn startup_difficulty_table_fetch_urls_for_boot(
@@ -127,6 +142,33 @@ fn startup_difficulty_table_fetch_urls(
 mod tests {
     use super::*;
     use crate::config::app_config::{DifficultyTableSource, DifficultyTablesConfig};
+    use crate::i18n::AppLocale;
+
+    #[test]
+    fn table_fetch_status_tracks_queued_active_and_finished_work() {
+        let mut runtime = TableFetchRuntime::new(false, None);
+        let text = Localizer::new(AppLocale::Ja);
+        assert_eq!(runtime.status_text(text), None);
+
+        runtime.queued_urls = vec!["https://example.com/table".into()];
+        assert_eq!(runtime.status_text(text).as_deref(), Some("難易度表の取得待ち（1件）"));
+
+        runtime.progress = Some(TableFetchProgress {
+            label: "fetch test".into(),
+            total: 2,
+            completed: 0,
+            succeeded: 0,
+            failed: 0,
+            outcomes: Vec::new(),
+        });
+        assert_eq!(runtime.status_text(text).as_deref(), Some("難易度表の取得 0 / 2"));
+        runtime.progress.as_mut().unwrap().completed = 1;
+        assert_eq!(runtime.status_text(text).as_deref(), Some("難易度表の取得 1 / 2"));
+
+        runtime.queued_urls.clear();
+        runtime.progress = None;
+        assert_eq!(runtime.status_text(text), None);
+    }
 
     #[test]
     fn startup_table_fetch_urls_include_unfetched_enabled_sources() {

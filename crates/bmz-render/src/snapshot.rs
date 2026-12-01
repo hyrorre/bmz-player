@@ -253,20 +253,12 @@ pub enum CourseStageMarker {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlaySnapshot {
-    /// 左上に通常のサイズで表示する補助情報。
-    pub left_text: String,
-    /// 左上で拡大・折り返し表示する通知。
-    pub notice_text: String,
+    /// 左上に表示する通知またはバックグラウンド処理の進捗。
+    pub system_message: String,
     /// 右下に常時表示する文字列。
     pub text: String,
     /// 右上に常時表示する FPS 文字列。
     pub fps_text: String,
-}
-
-impl OverlaySnapshot {
-    pub(crate) fn system_message(&self) -> &str {
-        if self.notice_text.is_empty() { &self.left_text } else { &self.notice_text }
-    }
 }
 
 /// BMZ skin extension logical inputs in E1/E2/E3/E4/UI Left/Right/Up/Down order.

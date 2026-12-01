@@ -740,8 +740,8 @@ fn song_scan_progress_tracks_worker_until_completion_is_applied_in_select() {
 }
 
 #[test]
-fn left_overlay_uses_notice_style_for_toasts_and_auxiliary_style_for_progress() {
-    use crate::app::scene_state::left_overlay_texts;
+fn left_overlay_shows_a_toast_first_and_progress_otherwise() {
+    use crate::app::scene_state::left_overlay_text;
 
     let progress = "Checking charts 12 / 45";
     let tasks = "REPLAY 3 / 5 | TABLE 1 / 2";
@@ -750,8 +750,8 @@ fn left_overlay_uses_notice_style_for_toasts_and_auxiliary_style_for_progress() 
     {
         for toast in ["Screenshot saved", "OpenGL fallback", "Scan complete", "Download failed"] {
             assert_eq!(
-                left_overlay_texts(&view, Some(toast), Some(progress), || tasks.into()),
-                (String::new(), toast.into())
+                left_overlay_text(&view, Some(toast), Some(progress), || tasks.into()),
+                toast
             );
         }
         let expected = if view == AppViewState::Select {
@@ -759,14 +759,11 @@ fn left_overlay_uses_notice_style_for_toasts_and_auxiliary_style_for_progress() 
         } else {
             tasks.into()
         };
-        assert_eq!(
-            left_overlay_texts(&view, None, Some(progress), || tasks.into()),
-            (expected, String::new())
-        );
+        assert_eq!(left_overlay_text(&view, None, Some(progress), || tasks.into()), expected);
     }
     assert_eq!(
-        left_overlay_texts(&AppViewState::Select, None, Some(progress), String::new),
-        (progress.into(), String::new())
+        left_overlay_text(&AppViewState::Select, None, Some(progress), String::new),
+        progress
     );
 }
 

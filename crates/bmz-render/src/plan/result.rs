@@ -21,7 +21,7 @@ pub(super) fn plan_result(
             chart_md5: snapshot.chart_md5.as_ref(),
             chart_sha256: snapshot.chart_sha256.as_ref(),
             player_name: snapshot.player_name.as_str(),
-            system_message: snapshot.overlay.system_message(),
+            system_message: &snapshot.overlay.system_message,
             resolved_target_name: Some(snapshot.target_name.as_str()),
             target: &snapshot.target,
             title: snapshot.title.as_str(),
@@ -69,92 +69,6 @@ pub(super) fn plan_result(
         ))
         .unwrap_or_default(),
     })
-}
-
-pub(super) fn push_scene_overlays(
-    commands: &mut Vec<DrawCommand>,
-    overlay: &crate::snapshot::OverlaySnapshot,
-    message_top: f32,
-    builtin_message: bool,
-    chart_text: &str,
-) {
-    const TOP: f32 = 0.015;
-    let status =
-        if builtin_message && overlay.notice_text.is_empty() { &overlay.left_text } else { "" };
-    let left = match (status.is_empty(), chart_text.is_empty()) {
-        (true, _) => std::borrow::Cow::Borrowed(chart_text),
-        (false, true) => std::borrow::Cow::Borrowed(status),
-        (false, false) => format!("{status} | {chart_text}").into(),
-    };
-    push_scene_overlay_text(
-        commands,
-        &left,
-        message_top,
-        TextAlign::Left,
-        false,
-        !status.is_empty(),
-    );
-    if builtin_message {
-        let notice_y = if left.is_empty() { message_top } else { message_top + 20.0 / 1080.0 };
-        push_scene_overlay_text(
-            commands,
-            &overlay.notice_text,
-            notice_y,
-            TextAlign::Left,
-            true,
-            true,
-        );
-    }
-    push_scene_overlay_text(commands, &overlay.fps_text, TOP, TextAlign::Right, false, false);
-    push_scene_overlay_text(commands, &overlay.text, 0.975, TextAlign::Right, false, false);
-}
-
-fn push_scene_overlay_text(
-    commands: &mut Vec<DrawCommand>,
-    overlay: &str,
-    origin_y: f32,
-    align: TextAlign,
-    is_notice: bool,
-    panel: bool,
-) {
-    if overlay.is_empty() {
-        return;
-    }
-    // TextStyle.size は「画面高に対する比率」で扱われる (renderer.rs 側で * surface.height)。
-    // 1080p基準で、通知は22px、補助表示は14px。
-    const OVERLAY_FONT_SIZE_RATIO: f32 = 14.0 / 1080.0;
-    const OVERLAY_SHADOW_OFFSET_RATIO: f32 = 1.0 / 1080.0;
-    // TextAlign::Right は max_width > 0 のときだけ効く (renderer.rs)。
-    // origin.x を右端ボックスの左端、max_width をボックス幅にして右寄せする。
-    let origin_x = if align == TextAlign::Left { 0.015 } else { -0.015 };
-    commands.push(DrawCommand::Text {
-        origin: Point { x: origin_x, y: origin_y },
-        text: overlay.to_string(),
-        caret: None,
-        post_scale: Point { x: 1.0, y: 1.0 },
-        style: TextStyle {
-            gradient: None,
-            font_id: None,
-            size: if is_notice { 22.0 / 1080.0 } else { OVERLAY_FONT_SIZE_RATIO },
-            bitmap_size: None,
-            color: if is_notice {
-                Color::rgb(1.0, 1.0, 1.0)
-            } else {
-                Color::rgba(0.9, 0.9, 0.9, 0.65)
-            },
-            layer: if panel { TextLayer::OverlayPanel } else { TextLayer::Overlay },
-            align,
-            max_width: if panel { 0.8 } else { 1.0 },
-            overflow: TextOverflow::Overflow,
-            wrapping: panel,
-            outline: is_notice
-                .then_some(TextOutline { color: Color::rgb(0.0, 0.0, 0.0), width: 1.5 / 1080.0 }),
-            shadow: (!is_notice).then_some(TextShadow {
-                color: Color::rgba(0.0, 0.0, 0.0, 0.55),
-                offset: Point { x: OVERLAY_SHADOW_OFFSET_RATIO, y: OVERLAY_SHADOW_OFFSET_RATIO },
-            }),
-        },
-    });
 }
 
 /// リザルト画面の `SkinDrawState` を snapshot から構築する。
@@ -221,7 +135,7 @@ pub(super) fn build_result_skin_draw_state(
             .filter(|elapsed_after_rank| *elapsed_after_rank >= 0)
     };
     crate::skin::SkinDrawState {
-        system_message_visible: !snapshot.overlay.system_message().is_empty(),
+        system_message_visible: !snapshot.overlay.system_message.is_empty(),
         screen_size: snapshot.screen_size,
         elapsed_ms,
         operating_time_ms: snapshot.operating_time_ms,

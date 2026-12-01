@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use bmz_chart::model::LongNoteMode;
@@ -14,8 +15,8 @@ use crate::skin::{
 };
 use crate::skin_offset::{SKIN_OFFSET_BAR_LINE, SkinOffsetValues};
 use crate::snapshot::{
-    DisplayBgaFrame, DisplayJudgeCounts, FastSlowJudgeCounts, NoteVisualKind, RenderSnapshot,
-    ResultGraphSnapshot, ResultTimingPoint,
+    DisplayBgaFrame, DisplayJudgeCounts, FastSlowJudgeCounts, NoteVisualKind, OverlaySnapshot,
+    RenderSnapshot, ResultGraphSnapshot, ResultTimingPoint,
 };
 use crate::text::{BitmapTextStyle, TextRenderer};
 
@@ -323,6 +324,76 @@ impl Color {
     }
 }
 
+const SYSTEM_MESSAGE_TEXT: TextStyle = TextStyle {
+    font_id: None,
+    size: 22.0 / 1080.0,
+    bitmap_size: None,
+    color: Color::rgb(1.0, 1.0, 1.0),
+    layer: TextLayer::OverlayPanel,
+    align: TextAlign::Left,
+    max_width: 0.8,
+    overflow: TextOverflow::Overflow,
+    wrapping: true,
+    outline: Some(TextOutline { color: Color::rgb(0.0, 0.0, 0.0), width: 1.5 / 1080.0 }),
+    shadow: None,
+    gradient: None,
+};
+
+fn push_scene_overlays(
+    commands: &mut Vec<DrawCommand>,
+    overlay: &OverlaySnapshot,
+    message_top: f32,
+    builtin_message: bool,
+    chart_text: &str,
+) {
+    const RIGHT_TEXT: TextStyle = TextStyle {
+        size: 14.0 / 1080.0,
+        color: Color::rgba(0.9, 0.9, 0.9, 0.65),
+        layer: TextLayer::Overlay,
+        align: TextAlign::Right,
+        max_width: 1.0,
+        wrapping: false,
+        outline: None,
+        shadow: Some(TextShadow {
+            color: Color::rgba(0.0, 0.0, 0.0, 0.55),
+            offset: Point { x: 1.0 / 1080.0, y: 1.0 / 1080.0 },
+        }),
+        ..SYSTEM_MESSAGE_TEXT
+    };
+    let message = if builtin_message { overlay.system_message.as_str() } else { "" };
+    let left = match (message.is_empty(), chart_text.is_empty()) {
+        (true, _) => Cow::Borrowed(chart_text),
+        (false, true) => Cow::Borrowed(message),
+        (false, false) => Cow::Owned(format!("{message} | {chart_text}")),
+    };
+    push_output_text(commands, left, Point { x: 0.015, y: message_top }, SYSTEM_MESSAGE_TEXT);
+    push_output_text(
+        commands,
+        overlay.fps_text.as_str(),
+        Point { x: -0.015, y: 0.015 },
+        RIGHT_TEXT,
+    );
+    push_output_text(commands, overlay.text.as_str(), Point { x: -0.015, y: 0.975 }, RIGHT_TEXT);
+}
+
+fn push_output_text(
+    commands: &mut Vec<DrawCommand>,
+    text: impl Into<String>,
+    origin: Point,
+    style: TextStyle,
+) {
+    let text = text.into();
+    if !text.is_empty() {
+        commands.push(DrawCommand::Text {
+            origin,
+            text,
+            caret: None,
+            post_scale: Point { x: 1.0, y: 1.0 },
+            style,
+        });
+    }
+}
+
 fn push_exit_hold_indicator(commands: &mut Vec<DrawCommand>, progress: f32) {
     let progress = progress.clamp(0.0, 1.0);
     if progress <= 0.0 {
@@ -331,7 +402,6 @@ fn push_exit_hold_indicator(commands: &mut Vec<DrawCommand>, progress: f32) {
     const PANEL: Rect = Rect { x: 0.008, y: 0.012, width: 0.18, height: 0.064 };
     const ACCENT_WIDTH: f32 = 0.003;
     const LABEL_TOP: f32 = 0.010;
-    const LABEL_SIZE: f32 = 14.0 / 1080.0;
     const TRACK_INSET_X: f32 = 0.012;
     const TRACK_TOP: f32 = 0.044;
     const TRACK_HEIGHT: f32 = 0.008;
@@ -362,26 +432,24 @@ fn push_exit_hold_indicator(commands: &mut Vec<DrawCommand>, progress: f32) {
         color: fill,
         radius: 0.0,
     });
-    commands.push(DrawCommand::Text {
-        origin: Point { x: PANEL.x + ACCENT_WIDTH, y: PANEL.y + LABEL_TOP },
-        text: "HOLD ESC TO EXIT".to_string(),
-        caret: None,
-        post_scale: Point { x: 1.0, y: 1.0 },
-        style: TextStyle {
-            gradient: None,
-            font_id: None,
-            size: LABEL_SIZE,
-            bitmap_size: None,
-            color: Color::rgba(0.94, 0.95, 0.97, alpha),
+    push_output_text(
+        commands,
+        "HOLD ESC TO EXIT",
+        Point { x: PANEL.x + ACCENT_WIDTH, y: PANEL.y + LABEL_TOP },
+        TextStyle {
+            color: Color::rgba(1.0, 1.0, 1.0, alpha),
             layer: TextLayer::Overlay,
             align: TextAlign::Center,
             max_width: PANEL.width - ACCENT_WIDTH,
-            overflow: TextOverflow::Overflow,
+            overflow: TextOverflow::ShrinkUniform,
             wrapping: false,
-            outline: None,
-            shadow: None,
+            outline: SYSTEM_MESSAGE_TEXT.outline.map(|outline| TextOutline {
+                color: Color { a: alpha, ..outline.color },
+                ..outline
+            }),
+            ..SYSTEM_MESSAGE_TEXT
         },
-    });
+    );
     let track = Rect {
         x: PANEL.x + ACCENT_WIDTH + TRACK_INSET_X,
         y: PANEL.y + TRACK_TOP,

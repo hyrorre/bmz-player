@@ -386,15 +386,13 @@ impl WinitApp {
     }
 
     pub(super) fn build_overlay_snapshot(&self, song_scan_status: Option<&str>) -> OverlaySnapshot {
-        let (left_text, notice_text) = left_overlay_texts(
-            &self.view_state(),
-            self.visible_overlay_toast(),
-            song_scan_status,
-            || self.background_task_overlay_text(),
-        );
         OverlaySnapshot {
-            left_text,
-            notice_text,
+            system_message: left_overlay_text(
+                &self.view_state(),
+                self.visible_overlay_toast(),
+                song_scan_status,
+                || self.background_task_overlay_text(),
+            ),
             text: self.always_overlay_text(),
             fps_text: self.skin_fps_overlay_text(),
         }
@@ -412,6 +410,7 @@ impl WinitApp {
 
     fn background_task_overlay_text(&self) -> String {
         let mut tasks = Vec::new();
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
         if let Some(pending) = &self.jobs.pending_replay_import {
             tasks.push(format!(
                 "REPLAY {} / {}",
@@ -419,16 +418,13 @@ impl WinitApp {
                 pending.total.load(Ordering::Relaxed)
             ));
         }
-        if let Some(progress) = &self.jobs.table_fetch.progress {
-            tasks.push(format!("TABLE {} / {}", progress.completed, progress.total));
+        if let Some(status) = self.jobs.table_fetch.status_text(text) {
+            tasks.push(status);
         }
         if self.current_scene_kind() != AppSceneKind::Play
-            && let Some(text) = self
-                .ui
-                .video_export
-                .overlay_text(Localizer::new(self.boot.profile_config.ui.locale()))
+            && let Some(status) = self.ui.video_export.overlay_text(text)
         {
-            tasks.push(text);
+            tasks.push(status);
         }
         tasks.join(" | ")
     }
@@ -631,14 +627,14 @@ impl WinitApp {
     }
 }
 
-pub(super) fn left_overlay_texts(
+pub(super) fn left_overlay_text(
     view: &AppViewState,
     toast: Option<&str>,
     song_scan_status: Option<&str>,
     background_tasks: impl FnOnce() -> String,
-) -> (String, String) {
+) -> String {
     if let Some(toast) = toast {
-        return (String::new(), toast.into());
+        return toast.into();
     }
     let mut left_text = background_tasks();
     if *view == AppViewState::Select
@@ -649,7 +645,7 @@ pub(super) fn left_overlay_texts(
         }
         left_text.push_str(status);
     }
-    (left_text, String::new())
+    left_text
 }
 
 pub(super) const fn viewer_uses_play_scene(

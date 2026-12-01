@@ -335,6 +335,7 @@ pub struct EguiRunContext<'a, 'practice> {
     /// 取得済み難易度表のメタデータ。設定済み URL の表示名解決に使う。
     pub difficulty_tables: &'a [DifficultyTableRecord],
     pub song_scan_status: Option<&'a str>,
+    pub table_fetch_status: Option<&'a str>,
     pub update_dialog: Option<UpdateDialog<'a>>,
     pub obs_connection_status: &'a crate::obs::ObsConnectionStatus,
     /// 現在の backend が認識しているゲームパッド一覧。未初期化時は空。

@@ -36,6 +36,7 @@ pub(super) struct SettingsPanelState<'a> {
     pub(super) replay_import_error: &'a str,
     pub(super) replay_import_progress: Option<ReplayImportProgress>,
     pub(super) song_scan_status: Option<&'a str>,
+    pub(super) table_fetch_status: Option<&'a str>,
     pub(super) audio_device_picker: &'a mut AudioDevicePickerState,
     pub(super) obs_scene_picker: &'a mut ObsScenePickerState,
     pub(super) obs_connection_status: &'a crate::obs::ObsConnectionStatus,

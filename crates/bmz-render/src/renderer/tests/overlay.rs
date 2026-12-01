@@ -43,7 +43,7 @@ fn message_panels_fit_wrapped_text_and_stay_below_exit_hold_on_white() {
     renderer.attach_offscreen(surface).unwrap();
     let mut draw = |text: String, held| {
         let mut plan = DrawPlan::from_scene(&AppSceneSnapshot::Select(SelectSnapshot {
-            overlay: OverlaySnapshot { notice_text: text, ..Default::default() },
+            overlay: OverlaySnapshot { system_message: text, ..Default::default() },
             exit_hold: crate::snapshot::ExitHoldSnapshot { elapsed_ms: held, duration_ms: 1000 },
             ..Default::default()
         }));
@@ -91,10 +91,9 @@ fn message_panels_fit_wrapped_text_and_stay_below_exit_hold_on_white() {
 fn select_overlay_plan() -> DrawPlan {
     DrawPlan::from_scene(&AppSceneSnapshot::Select(SelectSnapshot {
         overlay: OverlaySnapshot {
-            notice_text: "Screenshot saved".into(),
+            system_message: "Screenshot saved".into(),
             fps_text: "FPS 144".into(),
             text: "bmz-player".into(),
-            ..Default::default()
         },
         ..Default::default()
     }))

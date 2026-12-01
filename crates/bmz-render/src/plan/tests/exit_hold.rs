@@ -44,7 +44,8 @@ fn builtin_indicator_draws_a_panel_and_fill_proportional_to_progress() {
 
     push_exit_hold_indicator(&mut commands, 0.5);
     assert!(commands.iter().any(|command| matches!(command,
-        DrawCommand::Text { text, style, .. } if text == LABEL && style.size == 14.0 / 1080.0)));
+        DrawCommand::Text { text, style, .. }
+            if text == LABEL && style.size == 22.0 / 1080.0 && style.overflow == TextOverflow::ShrinkUniform)));
     let rects: Vec<_> = commands
         .iter()
         .filter_map(|command| match command {
@@ -94,8 +95,7 @@ fn opted_out_select_skin_draws_its_own_indicator_from_the_exit_hold_option() {
 #[test]
 fn json_skin_can_replace_system_messages_in_each_scene() {
     let overlay = crate::snapshot::OverlaySnapshot {
-        left_text: "Scanning".into(),
-        notice_text: "Complete".into(),
+        system_message: "Complete".into(),
         fps_text: "FPS 144".into(),
         ..Default::default()
     };
@@ -155,14 +155,10 @@ fn json_skin_can_replace_system_messages_in_each_scene() {
             })
             .collect();
         assert_eq!(labels.iter().filter(|(text, _)| *text == "Complete").count(), 1, "{skin_type}");
-        assert!(
-            !labels
-                .iter()
-                .any(|(text, layer)| *text == "Scanning" || *layer == TextLayer::OverlayPanel)
-        );
+        assert!(!labels.contains(&("Complete", TextLayer::OverlayPanel)));
         assert!(labels.contains(&("FPS 144", TextLayer::Overlay)));
         if skin_type == 0 {
-            assert!(labels.contains(&("Chart text", TextLayer::Overlay)));
+            assert!(labels.contains(&("Chart text", TextLayer::OverlayPanel)));
         }
     }
 }

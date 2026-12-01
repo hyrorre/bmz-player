@@ -236,6 +236,12 @@ pub(super) fn build_library_settings_sections(
                 &mut config.tables.auto_fetch_on_startup,
                 tr!(text, "settings-tables-fetch-on-startup"),
             );
+            if let Some(status) = state.table_fetch_status {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label(status);
+                });
+            }
             let mut table_action = None;
             let table_len = config.tables.sources.len();
             for (index, source) in config.tables.sources.iter_mut().enumerate() {
