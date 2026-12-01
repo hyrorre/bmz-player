@@ -12,6 +12,129 @@ fn folder(path: &str) -> SelectItem {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone (Linux requires X11)"]
+fn folder_navigation_locks_input_and_reissues_refresh_after_cancel() {
+    use crate::config::profile_config::{BindingConfigEntry, LaneConfig};
+    use crate::input::gamepad::GamepadButtonEvent;
+    use bmz_gameplay::input::backend::monotonic_timestamp_ns;
+    #[cfg(target_os = "windows")]
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    fn finish_list(app: &mut WinitApp) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.select.list_loader.loading() {
+            app.poll_select_list();
+            assert!(Instant::now() < deadline, "select list load timed out");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    let mut builder = EventLoop::<AppUserEvent>::with_user_event();
+    #[cfg(target_os = "linux")]
+    builder.with_x11();
+    let event_loop = builder.with_any_thread(true).build().unwrap();
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    boot.profile_config.input.select_input_mode = SelectInputModeConfig::Key9;
+    boot.profile_config.input.play.entry(KeyMode::K9.play_map_key().into()).or_default().bindings =
+        vec![BindingConfigEntry {
+            device: "gamepad".into(),
+            control: "Button24".into(),
+            keyboard_slot: None,
+            lane: Some(LaneConfig::Key4),
+            action: None,
+            scratch: None,
+        }];
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+    app.select.folder_stack.clear();
+    app.select.select_items = vec![folder("before"), folder("selected"), folder("after")];
+    app.select.selected_index = 1;
+    let sort = app.select.select_sort;
+    let level = "bmz-filter:level";
+    assert!(app.change_select_list(SelectListAction::Enter(level.into())));
+
+    app.apply_select_action(SelectAction::Move(SelectMove::Next), None);
+    assert_eq!(app.select.selected_index, 1);
+    app.route_mouse_wheel(MouseScrollDelta::LineDelta(0.0, 1.0));
+    assert_eq!(app.select.selected_index, 1);
+    app.execute_select_skin_event(12, 1);
+    assert_eq!(app.select.select_sort, sort);
+
+    std::fs::write(
+        app.boot.profile_paths.root_dir.join("select-folders.toml"),
+        "version = 1\n[[folders]]\nid = 'refresh-test'\nname = 'Refresh test'\nquery = 'level >= 0'\n",
+    )
+    .unwrap();
+    app.reload_select_items();
+    let mut button = GamepadButtonEvent {
+        name: "Button24".into(),
+        device_id: DeviceId(2),
+        pressed: true,
+        timestamp: DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns()),
+        synthesized_analog_axis: false,
+    };
+    let escape =
+        |state| ControlInputEvent::keyboard_parts(PhysicalKey::Code(KeyCode::Escape), state, false);
+    assert!(app.route_select_navigation_control(&escape(ElementState::Pressed), true));
+    assert!(!app.select_navigation_pending());
+    assert!(!app.select.list_loader.loading());
+    assert!(app.select.folder_stack.is_empty());
+
+    app.route_gamepad_button_event(&button);
+    assert_eq!(app.select.selected_index, 1, "the buffered press must not move the cursor");
+    button.pressed = false;
+    button.timestamp = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
+    app.route_gamepad_button_event(&button);
+    button.pressed = true;
+    app.route_gamepad_button_event(&button);
+    assert_eq!(app.select.selected_index, 0, "a fresh press can move the cursor");
+    app.route_select_navigation_control(&escape(ElementState::Released), false);
+
+    app.poll_select_list();
+    assert!(app.select.list_loader.loading(), "the next poll restarts the deferred refresh");
+    assert!(!app.select_navigation_pending(), "a background refresh does not lock input");
+    finish_list(&mut app);
+    assert!(
+        app.select
+            .select_items
+            .iter()
+            .any(|item| matches!(item, SelectItem::Folder { name, .. } if name == "Refresh test"))
+    );
+
+    app.change_select_list(SelectListAction::Enter(level.into()));
+    finish_list(&mut app);
+    let level_7k = "bmz-filter:level/7k";
+    app.change_select_list(SelectListAction::Enter(level_7k.into()));
+    finish_list(&mut app);
+    assert_eq!(app.select.folder_stack, [level, level_7k]);
+    app.apply_select_action(SelectAction::ExitFolder, None);
+    assert!(app.select_navigation_pending());
+    assert!(app.route_select_navigation_control(&escape(ElementState::Pressed), true));
+    assert!(app.select_navigation_pending(), "Escape does not cancel a return to the parent");
+    finish_list(&mut app);
+    assert_eq!(app.select.folder_stack, [level]);
+}
+
 fn load(
     boot: &BootstrappedApp,
     stack: &[String],

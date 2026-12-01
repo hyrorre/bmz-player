@@ -94,7 +94,7 @@ impl WinitApp {
         if blocked && fresh_press && !event.synthesized_analog_axis {
             let input = self.resolve_control_event(event.clone());
             if input.scene().standard() == Some(StandardKey::Escape) {
-                if self.select.list_loader.cancel_navigation() {
+                if self.select.list_loader.cancel_folder_entry() {
                     self.play_select_folder_feedback(SoundType::FolderOpen);
                     self.request_redraw();
                 }

@@ -39,7 +39,7 @@ pub(super) struct SelectListLoader {
     queued: Option<Box<SelectListRequest>>,
     requested_action: Option<SelectListAction>,
     navigation_ended_at_ns: u128,
-    // A refresh absorbed by a navigation must survive if that navigation never installs.
+    // Refresh the current folder once navigation has installed or been cancelled.
     navigation_refresh: Option<SelectListAction>,
     /// A refresh that arrived or was interrupted outside Select. Every return
     /// path re-issues it, including Decide cancel which does not reload itself.
@@ -47,9 +47,8 @@ pub(super) struct SelectListLoader {
 }
 
 impl SelectListLoader {
-    pub(super) fn request(&mut self, mut request: SelectListRequest) {
-        // Maintenance/option refreshes must not cancel a folder navigation that
-        // the user already requested against the still-visible old list.
+    pub(super) fn request(&mut self, request: SelectListRequest) {
+        // A refresh can wait for the navigation to finish without extending the input lock.
         if let Some(previous) = &self.requested_action {
             match (previous.is_navigation(), request.action.is_navigation()) {
                 (true, false) => {
@@ -57,7 +56,7 @@ impl SelectListLoader {
                     {
                         self.navigation_refresh = Some(request.action);
                     }
-                    request.action = previous.clone();
+                    return;
                 }
                 (false, true) => self.navigation_refresh = Some(previous.clone()),
                 _ => {}
@@ -93,15 +92,19 @@ impl SelectListLoader {
         self.requested_action = None;
     }
 
-    pub(super) fn cancel_navigation(&mut self) -> bool {
-        if !self.navigation_pending() {
+    pub(super) fn cancel_folder_entry(&mut self) -> bool {
+        if !matches!(self.requested_action, Some(SelectListAction::Enter(_))) {
             return false;
         }
+        self.defer_navigation_refresh();
+        self.cancel();
+        true
+    }
+
+    fn defer_navigation_refresh(&mut self) {
         if let Some(refresh) = self.navigation_refresh.take() {
             self.defer(refresh);
         }
-        self.cancel();
-        true
     }
 
     pub(super) fn cancel(&mut self) {
@@ -132,9 +135,8 @@ impl SelectListLoader {
             && let Some(action) = self.requested_action.clone()
         {
             self.defer(action);
-            if !self.cancel_navigation() {
-                self.cancel();
-            }
+            self.defer_navigation_refresh();
+            self.cancel();
         }
     }
 
@@ -171,12 +173,8 @@ impl SelectListLoader {
                 },
             }
         }
-        if let Some((_, result)) = &completed {
-            if let Some(refresh) = self.navigation_refresh.take()
-                && !result.as_ref().is_ok_and(|list| list.prepared.is_some())
-            {
-                self.defer(refresh);
-            }
+        if completed.is_some() {
+            self.defer_navigation_refresh();
             self.finish_request();
         }
         self.start_queued();
@@ -363,33 +361,30 @@ mod tests {
     }
 
     #[test]
-    fn list_requests_coalesce_and_keep_navigation_across_refresh() {
+    fn refreshes_do_not_invalidate_running_navigation() {
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
         let boot = data.boot();
         let mut loader = SelectListLoader::default();
         let (tx, rx) = mpsc::channel();
+        let action = SelectListAction::Enter("bmz-filter:level".into());
         loader.active = Some(SelectListWorker::Query(0, rx));
-        loader.request(request(&boot, SelectListAction::Enter("bmz-table:".into())));
-        assert!(loader.navigation_pending());
+        loader.requested_action = Some(action.clone());
+        loader.request(request(&boot, SelectListAction::RefreshDownloads));
         loader.request(request(&boot, SelectListAction::Refresh));
-        assert!(loader.navigation_pending(), "a merged refresh keeps the navigation locked");
-        assert!(
-            matches!(&loader.queued.as_ref().unwrap().action, SelectListAction::Enter(path) if path == "bmz-table:")
-        );
-        assert!(
-            matches!(loader.active, Some(SelectListWorker::Query(0, _))),
-            "only one worker can be active"
-        );
-        tx.send((SelectListAction::Refresh, Err(anyhow::anyhow!("obsolete")))).unwrap();
-        assert!(loader.poll().is_none(), "old errors must not replace the latest request");
+        assert!(loader.navigation_pending());
+        assert!(loader.queued.is_none());
+        assert!(loader.take_deferred().is_none());
+        let result = load(&request(&boot, action.clone()));
+        tx.send((action, result)).unwrap();
         let buffered = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
-        let (action, result) = complete(&mut loader);
+        let (action, result) = loader.poll().expect("apply the original navigation result");
         assert!(matches!(action, SelectListAction::Enter(_)));
-        assert!(result.unwrap().prepared.is_none(), "empty entry keeps the current view");
+        let prepared = result.unwrap().prepared.unwrap();
+        assert_eq!(prepared.folder_stack, ["bmz-filter:level"]);
         assert!(!loader.loading());
         assert!(!loader.navigation_pending());
         assert!(loader.input_buffered_before_navigation_ended(buffered));
-        assert!(matches!(loader.take_deferred(), Some(SelectListAction::Refresh)));
+        assert!(matches!(loader.take_deferred(), Some(SelectListAction::RefreshDownloads)));
     }
 
     #[test]
@@ -416,11 +411,12 @@ mod tests {
         let mut loader = SelectListLoader::default();
         let (tx, rx) = mpsc::channel();
         loader.active = Some(SelectListWorker::Query(0, rx));
-        loader.requested_action = Some(SelectListAction::Exit);
-        tx.send((SelectListAction::Exit, Err(anyhow::anyhow!("obsolete")))).unwrap();
+        let action = SelectListAction::Enter("bmz-table:".into());
+        loader.requested_action = Some(action.clone());
+        tx.send((action, Err(anyhow::anyhow!("obsolete")))).unwrap();
         let buffered = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
         assert!(!loader.input_buffered_before_navigation_ended(buffered));
-        assert!(loader.cancel_navigation());
+        assert!(loader.cancel_folder_entry());
         assert!(!loader.loading());
         assert!(!loader.navigation_pending());
         assert!(loader.input_buffered_before_navigation_ended(buffered));
@@ -432,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn navigation_cancel_keeps_a_merged_download_refresh() {
+    fn navigation_cancel_keeps_a_deferred_download_refresh() {
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
         let boot = data.boot();
         let mut loader = SelectListLoader::default();
@@ -440,12 +436,25 @@ mod tests {
         loader.active = Some(SelectListWorker::Query(0, rx));
         loader.request(request(&boot, SelectListAction::RefreshDownloads));
         assert!(!loader.navigation_pending());
-        assert!(!loader.cancel_navigation());
+        assert!(!loader.cancel_folder_entry());
         loader.request(request(&boot, SelectListAction::Enter("bmz-table:".into())));
         loader.request(request(&boot, SelectListAction::Refresh));
-        assert!(loader.cancel_navigation());
+        assert!(loader.cancel_folder_entry());
         assert!(!loader.navigation_pending());
         assert!(matches!(loader.take_deferred(), Some(SelectListAction::RefreshDownloads)));
+    }
+
+    #[test]
+    fn folder_exit_ignores_cancel_but_can_be_suspended() {
+        let mut loader = SelectListLoader::default();
+        let (_tx, rx) = mpsc::channel();
+        loader.active = Some(SelectListWorker::Query(0, rx));
+        loader.requested_action = Some(SelectListAction::Exit);
+        assert!(!loader.cancel_folder_entry());
+        assert!(loader.navigation_pending());
+        loader.suspend();
+        assert!(!loader.navigation_pending());
+        assert!(matches!(loader.take_deferred(), Some(SelectListAction::Refresh)));
     }
 
     #[test]
