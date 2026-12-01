@@ -776,8 +776,22 @@ fn left_overlay_shows_a_toast_first_and_progress_otherwise() {
 
 #[test]
 fn left_overlay_expires_toast() {
-    let toast = Some(("スクリーンショットを保存しました", LEFT_OVERLAY_TOAST_DURATION));
+    let toast = Some((
+        "スクリーンショットを保存しました",
+        LEFT_OVERLAY_TOAST_DURATION,
+        LEFT_OVERLAY_TOAST_DURATION,
+    ));
     assert_eq!(visible_left_overlay_toast(false, toast), None);
+}
+
+#[test]
+fn left_overlay_keeps_detail_toast_for_its_own_duration() {
+    let message = "難易度表を取得できませんでした（2件）";
+    let detail = Some((message, LEFT_OVERLAY_TOAST_DURATION, LEFT_OVERLAY_DETAIL_TOAST_DURATION));
+    assert_eq!(visible_left_overlay_toast(false, detail), Some(message));
+    let expired =
+        Some((message, LEFT_OVERLAY_DETAIL_TOAST_DURATION, LEFT_OVERLAY_DETAIL_TOAST_DURATION));
+    assert_eq!(visible_left_overlay_toast(false, expired), None);
 }
 
 #[test]

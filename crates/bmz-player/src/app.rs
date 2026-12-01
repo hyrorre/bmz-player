@@ -419,7 +419,7 @@ use skin_workers::*;
 use table_fetch_runtime::{
     PendingTableStore, RianTableFetchOutcome, RianTableFetchWorkerResult, TableFetchProgress,
     TableFetchRuntime, TableFetchWorkerEvent, TableStoreCompletion,
-    startup_difficulty_table_fetch_urls_for_boot,
+    startup_difficulty_table_fetch_urls_for_boot, table_fetch_result_message,
 };
 
 #[cfg(test)]

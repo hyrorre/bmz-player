@@ -195,7 +195,9 @@ impl WinitApp {
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 tracing::warn!("rianIR table fetch worker disconnected");
-                self.show_left_overlay_toast(format!("{provider_name} TABLE: worker disconnected"));
+                let message =
+                    self.account_table_message("toast-account-table-interrupted", provider_name);
+                self.show_left_overlay_toast(message);
                 return;
             }
         };
@@ -220,9 +222,9 @@ impl WinitApp {
             RianTableFetchOutcome::Completed(Err(error)) => {
                 // stale-while-revalidate: 既存キャッシュは消さず、そのまま選曲に残す。
                 tracing::warn!(%error, "failed to fetch rianIR tables; keeping cached tables");
-                self.show_left_overlay_toast(format!(
-                    "{provider_name} TABLE: fetch failed (using cache)"
-                ));
+                let message =
+                    self.account_table_message("toast-account-table-fetch-failed", provider_name);
+                self.show_left_overlay_toast(message);
             }
             RianTableFetchOutcome::Paused => {
                 self.jobs.table_fetch.rian_last_started_at = None;
@@ -432,14 +434,16 @@ impl WinitApp {
                         .map(|progress| progress.label.as_str())
                         .unwrap_or("table fetch");
                     tracing::error!(%label, %error, "table fetch worker failed");
-                    self.show_left_overlay_toast("TABLE: fetch failed");
+                    let text = Localizer::new(self.boot.profile_config.ui.locale());
+                    self.show_left_overlay_toast(text.text("toast-table-fetch-error"));
                     break;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     keep_pending = false;
                     tracing::warn!("table fetch worker disconnected");
-                    self.show_left_overlay_toast("TABLE: worker disconnected");
+                    let text = Localizer::new(self.boot.profile_config.ui.locale());
+                    self.show_left_overlay_toast(text.text("toast-table-fetch-interrupted"));
                     break;
                 }
             }
@@ -487,15 +491,22 @@ impl WinitApp {
                 match result {
                     Ok((table_count, entry_count)) => {
                         self.refresh_difficulty_tables_and_select();
-                        self.show_left_overlay_toast(format!(
-                            "{provider_name} TABLE: {table_count} tables, {entry_count} entries"
-                        ));
+                        let text = Localizer::new(self.boot.profile_config.ui.locale());
+                        let mut args = FluentArgs::new();
+                        args.set("provider", provider_name);
+                        args.set("tables", table_count);
+                        args.set("entries", entry_count);
+                        self.show_left_overlay_toast(
+                            text.format("toast-account-table-updated", &args),
+                        );
                     }
                     Err(error) => {
                         tracing::error!(%error, "failed to store account tables");
-                        self.show_left_overlay_toast(format!(
-                            "{provider_name} TABLE: cache update failed"
-                        ));
+                        let message = self.account_table_message(
+                            "toast-account-table-store-failed",
+                            provider_name,
+                        );
+                        self.show_left_overlay_toast(message);
                     }
                 }
             }
@@ -543,6 +554,25 @@ impl WinitApp {
             self.invalidate_select_folder_summaries();
             self.reload_select_items();
         }
-        self.show_left_overlay_toast(format!("TABLE: {succeeded} succeeded, {failed} failed"));
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        if let Some(message) =
+            table_fetch_result_message(&report.outcomes, &self.select.difficulty_tables, text)
+        {
+            // 取得できなかった表名は読むのに時間がかかるため、通常より長く表示する。
+            let duration = if failed > 0 {
+                LEFT_OVERLAY_DETAIL_TOAST_DURATION
+            } else {
+                LEFT_OVERLAY_TOAST_DURATION
+            };
+            self.show_left_overlay_toast_for(message, duration);
+        }
+    }
+
+    /// rianIR / BMS-IR のアカウント別難易度表の通知文。
+    fn account_table_message(&self, key: &str, provider_name: &str) -> String {
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        let mut args = FluentArgs::new();
+        args.set("provider", provider_name);
+        text.format(key, &args)
     }
 }

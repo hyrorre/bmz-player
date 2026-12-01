@@ -404,7 +404,7 @@ impl WinitApp {
             self.smoke
                 .left_overlay_toast
                 .as_ref()
-                .map(|toast| (toast.message.as_str(), toast.shown_at.elapsed())),
+                .map(|toast| (toast.message.as_str(), toast.shown_at.elapsed(), toast.duration)),
         )
     }
 

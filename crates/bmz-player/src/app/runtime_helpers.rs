@@ -37,16 +37,15 @@ pub(super) fn now_unix_millis() -> u128 {
 
 /// 左上に表示する有効なトーストを返す。
 ///
+/// `toast` は (本文, 表示してからの時間, 表示時間)。
 /// 撮影フレーム (`hide_toast`) ではトーストを隠し、連続撮影時の写り込みを防ぐ。
 pub(super) fn visible_left_overlay_toast(
     hide_toast: bool,
-    toast: Option<(&str, Duration)>,
+    toast: Option<(&str, Duration, Duration)>,
 ) -> Option<&str> {
     toast
-        .filter(|(message, age)| {
-            !hide_toast && *age < LEFT_OVERLAY_TOAST_DURATION && !message.is_empty()
-        })
-        .map(|(message, _)| message)
+        .filter(|(message, age, duration)| !hide_toast && age < duration && !message.is_empty())
+        .map(|(message, _, _)| message)
 }
 
 pub(super) fn song_scan_progress_text(progress: ScanProgress, text: Localizer) -> String {

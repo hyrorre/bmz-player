@@ -1057,8 +1057,16 @@ impl WinitApp {
     }
 
     pub(super) fn show_left_overlay_toast(&mut self, message: impl Into<String>) {
+        self.show_left_overlay_toast_for(message, LEFT_OVERLAY_TOAST_DURATION);
+    }
+
+    pub(super) fn show_left_overlay_toast_for(
+        &mut self,
+        message: impl Into<String>,
+        duration: std::time::Duration,
+    ) {
         self.smoke.left_overlay_toast =
-            Some(LeftOverlayToast { message: message.into(), shown_at: Instant::now() });
+            Some(LeftOverlayToast { message: message.into(), shown_at: Instant::now(), duration });
         if let Some(window) = &self.window {
             window.request_redraw();
         }
