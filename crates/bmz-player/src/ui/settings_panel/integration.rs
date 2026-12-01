@@ -233,7 +233,6 @@ pub(super) fn build_integration_settings_sections(
                     4 => "settings-input-gc-failed",
                     _ => "settings-input-gc-unavailable",
                 }));
-                ui.label(tr!(text, "settings-input-gc-pad-help"));
             }
             ui.checkbox(&mut config.input.keyboard_enabled, tr!(text, "settings-input-keyboard"));
             ui.checkbox(&mut config.input.gamepad_enabled, tr!(text, "settings-input-gamepad"));

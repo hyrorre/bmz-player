@@ -172,22 +172,28 @@ mod tests {
         };
         assert_eq!(runtime.status_text(text, true), None);
         runtime.progress = Some(active_batch());
-        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得 0 / 1"));
+        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表を取得中（0 / 1件）"));
 
         runtime.queued_urls.push("https://example.com/next".into());
-        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得 0 / 2"));
-        assert_eq!(runtime.status_text(text, false).as_deref(), Some("難易度表の取得待ち 0 / 2"));
+        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表を取得中（0 / 2件）"));
+        assert_eq!(
+            runtime.status_text(text, false).as_deref(),
+            Some("難易度表の取得待ち（0 / 2件）")
+        );
         runtime.progress.as_mut().unwrap().completed = 1;
         runtime.finish_batch(1);
-        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得待ち 1 / 2"));
+        assert_eq!(
+            runtime.status_text(text, true).as_deref(),
+            Some("難易度表の取得待ち（1 / 2件）")
+        );
         runtime.queued_urls.clear();
         runtime.progress = Some(active_batch());
-        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得 1 / 2"));
+        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表を取得中（1 / 2件）"));
         runtime.finish_batch(1);
         assert_eq!(runtime.status_text(text, true), None);
 
         runtime.progress = Some(active_batch());
-        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得 0 / 1"));
+        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表を取得中（0 / 1件）"));
     }
 
     #[test]

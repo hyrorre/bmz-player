@@ -280,19 +280,28 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                 .scope(tr!(text, "settings-scope-profile"))
                 .id_salt("profile_play_assist")
                 .show(ui, |ui| {
-                    let mut auto_scratch = profile.play.assist.auto_scratch;
-                    if ui
-                        .checkbox(&mut auto_scratch, "AUTO SCRATCH")
-                        .on_hover_text(tr!(text, "settings-entry-description-assist-auto-scratch"))
-                        .changed()
-                    {
-                        profile.play.set_auto_scratch(auto_scratch);
-                    }
-                    ui.checkbox(
-                        &mut profile.play.hide_auto_scratch_notes,
-                        tr!(text, "profile-play-hide-auto-scratch-notes"),
-                    )
-                    .on_hover_text(tr!(text, "settings-entry-description-hide-auto-scratch-notes"));
+                    ui.horizontal_wrapped(|ui| {
+                        let mut auto_scratch = profile.play.assist.auto_scratch;
+                        if ui.checkbox(&mut auto_scratch, "AUTO SCRATCH").changed() {
+                            profile.play.set_auto_scratch(auto_scratch);
+                        }
+                        setting_help(
+                            ui,
+                            text,
+                            "AUTO SCRATCH",
+                            "settings-entry-description-assist-auto-scratch",
+                        );
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        let label = tr!(text, "profile-play-hide-auto-scratch-notes");
+                        ui.checkbox(&mut profile.play.hide_auto_scratch_notes, &label);
+                        setting_help(
+                            ui,
+                            text,
+                            &label,
+                            "settings-entry-description-hide-auto-scratch-notes",
+                        );
+                    });
                     let assist = &mut profile.play.assist;
                     ui.checkbox(&mut assist.expand_judge, "EXPAND JUDGE");
                     ui.checkbox(&mut assist.judge_area, "JUDGE AREA");
@@ -381,11 +390,21 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                             }
                         });
 
-                    ui.add(
-                        egui::Slider::new(&mut assist.extra_note_depth, 0..=EXTRA_NOTE_MAX_DEPTH)
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            egui::Slider::new(
+                                &mut assist.extra_note_depth,
+                                0..=EXTRA_NOTE_MAX_DEPTH,
+                            )
                             .text("EXTRA NOTE DEPTH"),
-                    )
-                    .on_hover_text(tr!(text, "settings-entry-description-assist-extra-note-depth"));
+                        );
+                        setting_help(
+                            ui,
+                            text,
+                            "EXTRA NOTE DEPTH",
+                            "settings-entry-description-assist-extra-note-depth",
+                        );
+                    });
                     ui.checkbox(&mut assist.extra_note_scratch, "EXTRA NOTE SCRATCH");
                     ui.add(
                         egui::Slider::new(&mut assist.extra_note_type, 0..=2)
@@ -444,16 +463,16 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
             ui.checkbox(&mut profile.play.note_retention, tr!(text, "profile-play-note-retention"));
             ui.checkbox(&mut profile.play.show_ln_tail_cap, tr!(text, "profile-play-ln-tail-cap"));
             ui.checkbox(&mut profile.play.guide_se, tr!(text, "profile-play-guide-se"));
-            ui.checkbox(
-                &mut profile.play.wait_all_notes_result,
-                tr!(text, "profile-play-wait-all-notes-result"),
-            )
-            .on_hover_text(tr!(text, "settings-entry-description-wait-all-notes-result"));
-            ui.checkbox(
-                &mut profile.play.play_keysound_on_miss,
-                tr!(text, "profile-play-play-keysound-on-miss"),
-            )
-            .on_hover_text(tr!(text, "settings-entry-description-play-keysound-on-miss"));
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-play-wait-all-notes-result");
+                ui.checkbox(&mut profile.play.wait_all_notes_result, &label);
+                setting_help(ui, text, &label, "settings-entry-description-wait-all-notes-result");
+            });
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "profile-play-play-keysound-on-miss");
+                ui.checkbox(&mut profile.play.play_keysound_on_miss, &label);
+                setting_help(ui, text, &label, "settings-entry-description-play-keysound-on-miss");
+            });
             ui.add(
                 egui::Slider::new(&mut profile.play.misslayer_duration_ms, 0..=5000)
                     .text(tr!(text, "profile-play-miss-layer-duration")),
