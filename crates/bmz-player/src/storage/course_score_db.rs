@@ -137,6 +137,37 @@ pub(super) fn insert_course_score(
     Ok(course_score_id)
 }
 
+pub(super) fn insert_imported_course_score(
+    conn: &mut Connection,
+    record: &CourseScoreInsert,
+) -> Result<bool> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM course_scores
+         WHERE course_hash = ?1 AND played_at = ?2 AND ln_policy = ?3 AND rule_mode = ?4
+           AND arrange = ?5 AND clear_type = ?6 AND ex_score = ?7 AND max_ex_score = ?8
+           AND max_combo = ?9 AND bp = ?10 AND replay_only = 0)",
+        params![
+            record.course_hash,
+            record.played_at,
+            record.ln_policy.as_str(),
+            record.rule_mode.as_str(),
+            record.arrange,
+            record.clear_type,
+            record.ex_score,
+            record.max_ex_score,
+            record.max_combo,
+            record.bp
+        ],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        insert_course_score_rows(&tx, record, false, "Local", "", "")?;
+    }
+    tx.commit()?;
+    Ok(!exists)
+}
+
 fn insert_course_score_rows(
     tx: &Transaction<'_>,
     record: &CourseScoreInsert,

@@ -490,6 +490,7 @@ fn import_beatoraja_scores_with_device_type(
         if table == "score" { read_beatoraja_player_stats(&source) } else { Ok(None) };
     let mut report = ScoreImportReport::default();
     let mut chart_cache: HashMap<[u8; 32], ChartSource> = HashMap::new();
+    let mut course_index = None;
     let sql = format!(
         "SELECT sha256, mode, clear, epg, lpg, egr, lgr, egd, lgd, ebd, lbd,
                 epr, lpr, ems, lms, notes, combo, minbp, ghost, seed, date, option
@@ -508,18 +509,19 @@ fn import_beatoraja_scores_with_device_type(
                 continue;
             }
         };
-        // beatoraja stores course (dan) results in the same `score` table, keyed
-        // by the concatenation of every constituent chart sha256.  A single chart
-        // hash is 64 hex chars, so a course key is a multiple of 64 longer than 64
-        // (e.g. 256 for a 4-song course).  These are not importable as single-chart
-        // scores: bmz models course results in dedicated tables, and the concatenated
-        // key cannot be unambiguously mapped back to a bmz course (table-defined
-        // courses sharing a song set differ only by constraint, which the key omits).
-        // Treat them as skipped rather than failed, and keep the log quiet.
-        if is_course_hash(&row.sha256, 64) {
-            report.skipped += 1;
-            report.issue(ScoreImportIssueKind::Unsupported, "beatoraja course score");
-            tracing::debug!(len = row.sha256.len(), "skipped beatoraja course score");
+        if is_course_hash(&row.sha256, 64)
+            || (table == "score" && row.sha256.len() == 64 && row.mode >= 10)
+        {
+            if table == "score" {
+                let index = match &course_index {
+                    Some(index) => index,
+                    None => course_index.insert(BeatorajaCourseIndex::load(library_db)?),
+                };
+                index.import(&row, kind, library_db, &mut chart_cache, score_db, &mut report)?;
+            } else {
+                report.skipped += 1;
+                report.issue(ScoreImportIssueKind::Unsupported, "beatoraja course history row");
+            }
             continue;
         }
         let chart_sha256 = match hex_to_hash::<32>(&row.sha256) {
@@ -705,11 +707,13 @@ fn read_beatoraja_player_stats(source: &Connection) -> Result<Option<PlayerStats
     Ok(stats)
 }
 
+mod beatoraja_course;
 mod course;
 mod ghost;
 mod options;
 mod rows;
 
+use beatoraja_course::BeatorajaCourseIndex;
 use course::*;
 use ghost::*;
 use options::*;
