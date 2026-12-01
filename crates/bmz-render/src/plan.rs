@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use bmz_chart::model::LongNoteMode;
@@ -279,7 +278,7 @@ impl DrawPlan {
         let document = skin.document().filter(|document| match scene {
             AppSceneSnapshot::Select(_) => document.skin_type == 5,
             AppSceneSnapshot::Decide(_) => document.skin_type == 6,
-            AppSceneSnapshot::Play(_) => true,
+            AppSceneSnapshot::Play(_) => false,
             AppSceneSnapshot::Result(_) => matches!(document.skin_type, 7 | 15),
         });
         let mut message_top = 0.015;
@@ -290,22 +289,28 @@ impl DrawPlan {
             push_exit_hold_indicator(&mut plan.commands, snapshot.exit_hold.progress());
             message_top = 0.088;
         }
-        // A Lua callback that read #TEXT while drawing this frame counts as handling it.
-        let chart_text = match scene {
-            AppSceneSnapshot::Play(snapshot)
+        let message = match scene {
+            AppSceneSnapshot::Play(snapshot) => {
+                // A Lua callback that read #TEXT this frame counts as handling it.
                 if snapshot.chart_text_overlay
                     && !snapshot.chart_text.is_empty()
-                    && !skin.shows_chart_text() =>
+                    && !skin.shows_chart_text()
+                {
+                    snapshot.chart_text.as_ref()
+                } else {
+                    ""
+                }
+            }
+            _ if document
+                .filter(|document| !document.lr2)
+                .and_then(|document| document.bmz_system_message)
+                .is_none_or(|def| def.builtin) =>
             {
-                &snapshot.chart_text
+                overlay.system_message.as_str()
             }
             _ => "",
         };
-        let builtin = document
-            .filter(|document| !document.lr2)
-            .and_then(|document| document.bmz_system_message)
-            .is_none_or(|def| def.builtin);
-        push_scene_overlays(&mut plan.commands, overlay, message_top, builtin, chart_text);
+        push_scene_overlays(&mut plan.commands, overlay, message_top, message);
         plan
     }
 }
@@ -343,8 +348,7 @@ fn push_scene_overlays(
     commands: &mut Vec<DrawCommand>,
     overlay: &OverlaySnapshot,
     message_top: f32,
-    builtin_message: bool,
-    chart_text: &str,
+    message: &str,
 ) {
     const RIGHT_TEXT: TextStyle = TextStyle {
         size: 14.0 / 1080.0,
@@ -360,13 +364,7 @@ fn push_scene_overlays(
         }),
         ..SYSTEM_MESSAGE_TEXT
     };
-    let message = if builtin_message { overlay.system_message.as_str() } else { "" };
-    let left = match (message.is_empty(), chart_text.is_empty()) {
-        (true, _) => Cow::Borrowed(chart_text),
-        (false, true) => Cow::Borrowed(message),
-        (false, false) => Cow::Owned(format!("{message} | {chart_text}")),
-    };
-    push_output_text(commands, left, Point { x: 0.015, y: message_top }, SYSTEM_MESSAGE_TEXT);
+    push_output_text(commands, message, Point { x: 0.015, y: message_top }, SYSTEM_MESSAGE_TEXT);
     push_output_text(
         commands,
         overlay.fps_text.as_str(),
@@ -376,17 +374,11 @@ fn push_scene_overlays(
     push_output_text(commands, overlay.text.as_str(), Point { x: -0.015, y: 0.975 }, RIGHT_TEXT);
 }
 
-fn push_output_text(
-    commands: &mut Vec<DrawCommand>,
-    text: impl Into<String>,
-    origin: Point,
-    style: TextStyle,
-) {
-    let text = text.into();
+fn push_output_text(commands: &mut Vec<DrawCommand>, text: &str, origin: Point, style: TextStyle) {
     if !text.is_empty() {
         commands.push(DrawCommand::Text {
             origin,
-            text,
+            text: text.into(),
             caret: None,
             post_scale: Point { x: 1.0, y: 1.0 },
             style,

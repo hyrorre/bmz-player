@@ -269,8 +269,13 @@ impl WinitApp {
         let practice_input_enabled = self.play.play_ending.is_none();
         let practice_default_position = self.renderer.play_skin_practice_position();
         let update_allowed = self.select_maintenance_allowed();
-        let table_fetch_status =
-            self.jobs.table_fetch.status_text(Localizer::new(self.boot.profile_config.ui.locale()));
+        let system_progress_visible = scene_kind != AppSceneKind::Play;
+        let table_fetch_status = if system_progress_visible {
+            let text = Localizer::new(self.boot.profile_config.ui.locale());
+            self.jobs.table_fetch.status_text(text, update_allowed)
+        } else {
+            None
+        };
         let mut practice_panel_ctx = practice_panel_context(
             self.play.practice_session.as_mut(),
             practice_media_ready,
@@ -333,7 +338,7 @@ impl WinitApp {
                 profile_root: &self.boot.profile_paths.root_dir,
                 app_paths: &self.boot.app_paths,
                 difficulty_tables: &self.select.difficulty_tables,
-                song_scan_status,
+                song_scan_status: song_scan_status.filter(|_| system_progress_visible),
                 table_fetch_status: table_fetch_status.as_deref(),
                 log_buffer: &self.ui.log_buffer,
                 update_dialog,

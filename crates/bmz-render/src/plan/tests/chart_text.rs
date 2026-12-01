@@ -296,8 +296,7 @@ fn chart_text_overlay_is_used_only_when_the_skin_does_not_show_chart_text() {
     let fallback = SkinContext::from_manifest(SkinManifest::default());
     let last = |left: &str, chart: &str| overlay_texts(&fallback, left, chart).pop();
     assert_eq!(last("", "Hello").as_deref(), Some("Hello"));
-    assert_eq!(last("SCAN 1 / 2", "Hello").as_deref(), Some("SCAN 1 / 2 | Hello"));
-    assert_eq!(last("SCAN 1 / 2", "").as_deref(), Some("SCAN 1 / 2"));
+    assert_eq!(last("SCAN 1 / 2", "Hello").as_deref(), Some("Hello"));
     // Without the app's request the plan never adds chart text by itself.
     assert!(
         !plan_texts(&fallback, RenderSnapshot { chart_text: "Hello".into(), ..Default::default() })
@@ -319,19 +318,20 @@ fn chart_text_overlay_is_used_only_when_the_skin_does_not_show_chart_text() {
 }
 
 #[test]
-fn play_plan_uses_one_message_style_for_notices_tasks_and_chart_text() {
-    for (message, chart, expected) in [
-        ("Screenshot saved", "", "Screenshot saved"),
-        ("TABLE 0 / 1", "", "TABLE 0 / 1"),
-        ("", "Chart text", "Chart text"),
-        ("TABLE 0 / 1", "Chart text", "TABLE 0 / 1 | Chart text"),
+fn play_plan_hides_system_messages_and_keeps_chart_text_and_right_overlays() {
+    for (message, chart) in [
+        ("Screenshot saved", ""),
+        ("TABLE 0 / 1", ""),
+        ("", "Chart text"),
+        ("TABLE 0 / 1", "Chart text"),
     ] {
         let plan = DrawPlan::from_scene(&AppSceneSnapshot::Play(RenderSnapshot {
             chart_text: chart.into(),
             chart_text_overlay: true,
             overlay: crate::snapshot::OverlaySnapshot {
                 system_message: message.into(),
-                ..Default::default()
+                fps_text: "FPS 144".into(),
+                text: "bmz-player".into(),
             },
             ..Default::default()
         }));
@@ -343,10 +343,17 @@ fn play_plan_uses_one_message_style_for_notices_tasks_and_chart_text() {
             }
             _ => None,
         });
-        let (origin, text, style) = messages.next().expect("left overlay panel");
+        if !chart.is_empty() {
+            let (origin, text, style) = messages.next().expect("chart text panel");
+            assert_eq!(text, chart);
+            assert_eq!(*origin, Point { x: 0.015, y: 0.015 });
+            assert_eq!(*style, SYSTEM_MESSAGE_TEXT);
+        }
         assert!(messages.next().is_none());
-        assert_eq!(text, expected);
-        assert_eq!(*origin, Point { x: 0.015, y: 0.015 });
-        assert_eq!(*style, SYSTEM_MESSAGE_TEXT);
+        for label in ["FPS 144", "bmz-player"] {
+            assert!(plan.commands.iter().any(|command| matches!(command,
+                DrawCommand::Text { text, style, .. }
+                    if text == label && style.layer == TextLayer::Overlay)));
+        }
     }
 }

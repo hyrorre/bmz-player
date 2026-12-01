@@ -51,6 +51,7 @@ pub(super) struct TableFetchRuntime {
     pub(super) pending_urls: HashSet<String>,
     pub(super) queued_urls: Vec<String>,
     pub(super) progress: Option<TableFetchProgress>,
+    completed_previous_batches: usize,
     pub(super) rian_identity: Option<RianTableIdentity>,
     pub(super) rian_generation: u64,
     pub(super) pending_rian: Option<Receiver<RianTableFetchWorkerResult>>,
@@ -71,6 +72,7 @@ impl TableFetchRuntime {
             pending_urls: HashSet::new(),
             queued_urls: Vec::new(),
             progress: None,
+            completed_previous_batches: 0,
             rian_identity,
             rian_generation: 0,
             pending_rian: None,
@@ -90,18 +92,30 @@ impl TableFetchRuntime {
             .collect()
     }
 
-    pub(super) fn status_text(&self, text: Localizer) -> Option<String> {
-        let mut args = FluentArgs::new();
-        if let Some(progress) = &self.progress {
-            args.set("done", progress.completed);
-            args.set("total", progress.total);
-            Some(text.format("table-fetch-progress", &args))
-        } else if !self.queued_urls.is_empty() {
-            args.set("total", self.queued_urls.len());
-            Some(text.format("table-fetch-queued", &args))
+    pub(super) fn finish_batch(&mut self, completed: usize) {
+        self.pending_urls.clear();
+        self.progress = None;
+        if self.queued_urls.is_empty() {
+            self.completed_previous_batches = 0;
         } else {
-            None
+            self.completed_previous_batches += completed;
         }
+    }
+
+    pub(super) fn status_text(&self, text: Localizer, can_fetch: bool) -> Option<String> {
+        if self.progress.is_none() && self.queued_urls.is_empty() {
+            return None;
+        }
+        let (completed, total) = self.progress.as_ref().map_or((0, 0), |p| (p.completed, p.total));
+        let mut args = FluentArgs::new();
+        args.set("done", self.completed_previous_batches + completed);
+        args.set("total", self.completed_previous_batches + total + self.queued_urls.len());
+        let key = if can_fetch && self.progress.is_some() {
+            "table-fetch-progress"
+        } else {
+            "table-fetch-queued"
+        };
+        Some(text.format(key, &args))
     }
 }
 
@@ -148,26 +162,32 @@ mod tests {
     fn table_fetch_status_tracks_queued_active_and_finished_work() {
         let mut runtime = TableFetchRuntime::new(false, None);
         let text = Localizer::new(AppLocale::Ja);
-        assert_eq!(runtime.status_text(text), None);
-
-        runtime.queued_urls = vec!["https://example.com/table".into()];
-        assert_eq!(runtime.status_text(text).as_deref(), Some("難易度表の取得待ち（1件）"));
-
-        runtime.progress = Some(TableFetchProgress {
+        let active_batch = || TableFetchProgress {
             label: "fetch test".into(),
-            total: 2,
+            total: 1,
             completed: 0,
             succeeded: 0,
             failed: 0,
             outcomes: Vec::new(),
-        });
-        assert_eq!(runtime.status_text(text).as_deref(), Some("難易度表の取得 0 / 2"));
-        runtime.progress.as_mut().unwrap().completed = 1;
-        assert_eq!(runtime.status_text(text).as_deref(), Some("難易度表の取得 1 / 2"));
+        };
+        assert_eq!(runtime.status_text(text, true), None);
+        runtime.progress = Some(active_batch());
+        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得 0 / 1"));
 
+        runtime.queued_urls.push("https://example.com/next".into());
+        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得 0 / 2"));
+        assert_eq!(runtime.status_text(text, false).as_deref(), Some("難易度表の取得待ち 0 / 2"));
+        runtime.progress.as_mut().unwrap().completed = 1;
+        runtime.finish_batch(1);
+        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得待ち 1 / 2"));
         runtime.queued_urls.clear();
-        runtime.progress = None;
-        assert_eq!(runtime.status_text(text), None);
+        runtime.progress = Some(active_batch());
+        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得 1 / 2"));
+        runtime.finish_batch(1);
+        assert_eq!(runtime.status_text(text, true), None);
+
+        runtime.progress = Some(active_batch());
+        assert_eq!(runtime.status_text(text, true).as_deref(), Some("難易度表の取得 0 / 1"));
     }
 
     #[test]

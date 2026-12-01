@@ -418,12 +418,12 @@ impl WinitApp {
                 pending.total.load(Ordering::Relaxed)
             ));
         }
-        if let Some(status) = self.jobs.table_fetch.status_text(text) {
+        if let Some(status) =
+            self.jobs.table_fetch.status_text(text, self.select_maintenance_allowed())
+        {
             tasks.push(status);
         }
-        if self.current_scene_kind() != AppSceneKind::Play
-            && let Some(status) = self.ui.video_export.overlay_text(text)
-        {
+        if let Some(status) = self.ui.video_export.overlay_text(text) {
             tasks.push(status);
         }
         tasks.join(" | ")
@@ -633,6 +633,9 @@ pub(super) fn left_overlay_text(
     song_scan_status: Option<&str>,
     background_tasks: impl FnOnce() -> String,
 ) -> String {
+    if *view == AppViewState::Play {
+        return String::new();
+    }
     if let Some(toast) = toast {
         return toast.into();
     }

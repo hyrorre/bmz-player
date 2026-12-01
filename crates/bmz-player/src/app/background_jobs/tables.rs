@@ -377,6 +377,8 @@ impl WinitApp {
             return;
         };
         let mut keep_pending = true;
+        // A terminal worker failure settles all of its requests, even without individual results.
+        let mut completed = self.jobs.table_fetch.pending_urls.len();
         for _ in 0..16 {
             match rx.try_recv() {
                 Ok(TableFetchWorkerEvent::Downloaded(downloaded)) => {
@@ -404,7 +406,7 @@ impl WinitApp {
                         .as_mut()
                         .map(|progress| std::mem::take(&mut progress.outcomes))
                         .unwrap_or_default();
-                    let completed = batch.requested.saturating_sub(batch.remaining_urls.len());
+                    completed = batch.requested.saturating_sub(batch.remaining_urls.len());
                     if completed > 0 {
                         self.finish_table_fetch(TableFetchReport {
                             requested: completed,
@@ -447,8 +449,7 @@ impl WinitApp {
             return;
         }
 
-        self.jobs.table_fetch.pending_urls.clear();
-        self.jobs.table_fetch.progress = None;
+        self.jobs.table_fetch.finish_batch(completed);
         self.start_queued_table_fetch_if_idle();
     }
 

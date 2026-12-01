@@ -93,7 +93,7 @@ fn opted_out_select_skin_draws_its_own_indicator_from_the_exit_hold_option() {
 }
 
 #[test]
-fn json_skin_can_replace_system_messages_in_each_scene() {
+fn json_skin_can_replace_system_messages_outside_play() {
     let overlay = crate::snapshot::OverlaySnapshot {
         system_message: "Complete".into(),
         fps_text: "FPS 144".into(),
@@ -154,7 +154,11 @@ fn json_skin_can_replace_system_messages_in_each_scene() {
                 _ => None,
             })
             .collect();
-        assert_eq!(labels.iter().filter(|(text, _)| *text == "Complete").count(), 1, "{skin_type}");
+        assert_eq!(
+            labels.iter().filter(|(text, _)| *text == "Complete").count(),
+            usize::from(skin_type != 0),
+            "{skin_type}"
+        );
         assert!(!labels.contains(&("Complete", TextLayer::OverlayPanel)));
         assert!(labels.contains(&("FPS 144", TextLayer::Overlay)));
         if skin_type == 0 {

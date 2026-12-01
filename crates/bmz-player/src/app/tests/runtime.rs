@@ -745,9 +745,7 @@ fn left_overlay_shows_a_toast_first_and_progress_otherwise() {
 
     let progress = "Checking charts 12 / 45";
     let tasks = "REPLAY 3 / 5 | TABLE 1 / 2";
-    for view in
-        [AppViewState::Select, AppViewState::Decide, AppViewState::Play, AppViewState::Result]
-    {
+    for view in [AppViewState::Select, AppViewState::Decide, AppViewState::Result] {
         for toast in ["Screenshot saved", "OpenGL fallback", "Scan complete", "Download failed"] {
             assert_eq!(
                 left_overlay_text(&view, Some(toast), Some(progress), || tasks.into()),
@@ -764,6 +762,15 @@ fn left_overlay_shows_a_toast_first_and_progress_otherwise() {
     assert_eq!(
         left_overlay_text(&AppViewState::Select, None, Some(progress), String::new),
         progress
+    );
+    assert!(
+        left_overlay_text(&AppViewState::Play, Some("Complete"), Some(progress), || {
+            tasks.into()
+        })
+        .is_empty()
+    );
+    assert!(
+        left_overlay_text(&AppViewState::Play, None, Some(progress), || tasks.into()).is_empty()
     );
 }
 
