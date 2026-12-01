@@ -290,7 +290,6 @@ impl EguiLayer {
         &mut self,
         window: &Window,
         font_coverage: bmz_render::FontCoverage,
-        select_navigation_dim_alpha: u8,
     ) -> EguiFrame {
         if font_coverage != self.font_coverage {
             install_cjk_fonts(&self.ctx, font_coverage, &self.font_search_paths);
@@ -298,9 +297,7 @@ impl EguiLayer {
         }
         self.update_dialog_active = false;
         let raw_input = self.state.take_egui_input(window);
-        let full_output = self.ctx.run_ui(raw_input, |ui| {
-            draw_select_navigation_dim(ui.ctx(), select_navigation_dim_alpha);
-        });
+        let full_output = self.ctx.run_ui(raw_input, |_| {});
         self.state.handle_platform_output(window, full_output.platform_output);
         let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         EguiFrame {
@@ -317,7 +314,6 @@ impl EguiLayer {
             download_preview,
             download_scope,
             info,
-            select_navigation_dim_alpha,
             log_buffer,
             app_config,
             profile_config,
@@ -390,7 +386,6 @@ impl EguiLayer {
             update_dialog.is_some() && (info.scene == "Select" || *visible_flag);
         self.update_dialog_active = update_dialog_allowed;
         let full_output = ctx.run_ui(raw_input, |ui| {
-            draw_select_navigation_dim(ui.ctx(), select_navigation_dim_alpha);
             if crate::cli::latency_validation_enabled() {
                 egui::Area::new(egui::Id::new("latency_test_banner"))
                     .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 8.0))
@@ -790,16 +785,6 @@ impl EguiKeyConfigUiState {
             target: active.target,
             control: control.to_string(),
         })
-    }
-}
-
-fn draw_select_navigation_dim(ctx: &egui::Context, alpha: u8) {
-    if alpha != 0 {
-        ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
-            egui::Id::new("select_navigation_dim"),
-        ))
-        .rect_filled(ctx.viewport_rect(), 0.0, egui::Color32::from_black_alpha(alpha));
     }
 }
 

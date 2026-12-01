@@ -1,9 +1,6 @@
 use super::*;
 use crate::system_sound::SoundType;
 
-const SELECT_NAVIGATION_DIM_ALPHA: u8 = 48;
-const SELECT_FOLDER_FEEDBACK_DURATION: Duration = Duration::from_millis(140);
-
 impl WinitApp {
     pub(in crate::app) fn reload_select_items(&mut self) {
         self.change_select_list(SelectListAction::Refresh);
@@ -113,25 +110,8 @@ impl WinitApp {
             || self.select.list_loader.input_buffered_before_navigation_ended(timestamp)
     }
 
-    pub(in crate::app) fn select_navigation_dim_alpha(&self) -> u8 {
-        if self.select_navigation_pending() {
-            return SELECT_NAVIGATION_DIM_ALPHA;
-        }
-        if let Some(started_at) = self.select.select_folder_feedback_started_at
-            && self.view_state() == AppViewState::Select
-        {
-            let remaining = SELECT_FOLDER_FEEDBACK_DURATION.saturating_sub(started_at.elapsed());
-            return (f32::from(SELECT_NAVIGATION_DIM_ALPHA) * remaining.as_secs_f32()
-                / SELECT_FOLDER_FEEDBACK_DURATION.as_secs_f32())
-            .round() as u8;
-        }
-        0
-    }
-
     fn play_select_folder_feedback(&mut self, sound: SoundType) {
-        let now = Instant::now();
-        self.restart_select_bar_timer_without_scroll(now);
-        self.select.select_folder_feedback_started_at = Some(now);
+        self.restart_select_bar_timer_without_scroll(Instant::now());
         self.play_system_sound(sound);
     }
 

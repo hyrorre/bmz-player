@@ -239,7 +239,6 @@ impl WinitApp {
         }
         let info = self.egui_debug_info(&window, scene);
         let skin_meta = self.egui_skin_meta();
-        let select_navigation_dim_alpha = self.select_navigation_dim_alpha();
 
         // コース graph は egui を Option から取り出した後、clone せず参照で渡す。
         let download_scope = self.bulk_download_scope();
@@ -307,7 +306,6 @@ impl WinitApp {
                 download_preview: &self.jobs.bulk_download,
                 download_scope,
                 info: &info,
-                select_navigation_dim_alpha,
                 app_config: &mut self.boot.app_config,
                 profile_config: &mut self.boot.profile_config,
                 random_trainer: &mut self.select.random_trainer,
@@ -385,11 +383,8 @@ impl WinitApp {
         let Some(mut egui) = self.ui.egui.take() else {
             return true;
         };
-        let frame = egui.run_idle_frame(
-            window,
-            self.boot.profile_config.ui.locale().font_coverage(),
-            self.select_navigation_dim_alpha(),
-        );
+        let frame =
+            egui.run_idle_frame(window, self.boot.profile_config.ui.locale().font_coverage());
         self.ui.egui = Some(egui);
         self.renderer.set_egui_frame(frame);
         true
