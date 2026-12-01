@@ -13,6 +13,8 @@ You do not need to copy the song files.
 LR2 scores are matched against the charts BMZ Player has loaded,
 so scores for charts that are not loaded yet are not imported.
 
+To import beatoraja grade or course scores, register the corresponding courses in BMZ Player first. For grades from a difficulty table, add the table in Settings and wait for it to load. If you already imported your scores, import the same `score.db` again after the table has loaded.
+
 ## 2. Import scores
 
 Open Settings → **Data import** → **Import Scores**.

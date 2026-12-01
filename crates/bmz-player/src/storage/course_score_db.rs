@@ -144,12 +144,12 @@ pub(super) fn insert_imported_course_score(
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let exists: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM course_scores
-         WHERE course_hash = ?1 AND played_at = ?2 AND ln_policy = ?3 AND rule_mode = ?4
-           AND arrange = ?5 AND clear_type = ?6 AND ex_score = ?7 AND max_ex_score = ?8
-           AND max_combo = ?9 AND bp = ?10 AND replay_only = 0)",
+         WHERE course_hash = ?1 AND ln_policy = ?2 AND rule_mode = ?3
+           AND arrange = ?4 AND clear_type = ?5 AND ex_score = ?6 AND max_ex_score = ?7
+           AND max_combo = ?8 AND bp = ?9
+           AND id IN (SELECT course_score_id FROM beatoraja_course_aggregates))",
         params![
             record.course_hash,
-            record.played_at,
             record.ln_policy.as_str(),
             record.rule_mode.as_str(),
             record.arrange,
@@ -162,7 +162,8 @@ pub(super) fn insert_imported_course_score(
         |row| row.get(0),
     )?;
     if !exists {
-        insert_course_score_rows(&tx, record, false, "Local", "", "")?;
+        let id = insert_course_score_rows(&tx, record, false, "Local", "", "")?;
+        tx.execute("INSERT INTO beatoraja_course_aggregates(course_score_id) VALUES (?1)", [id])?;
     }
     tx.commit()?;
     Ok(!exists)
@@ -494,6 +495,7 @@ pub(super) fn achieved_trophy_names_for_definition(
            AND ln_policy = ?2
            AND rule_mode = ?3
            AND replay_only = 0
+           AND id NOT IN (SELECT course_score_id FROM beatoraja_course_aggregates)
            AND course_clear = 1
            AND arrange IN ('Normal', 'Mirror', 'Random')",
     )?;

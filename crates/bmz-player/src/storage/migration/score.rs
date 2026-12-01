@@ -1384,4 +1384,25 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
             updated_at INTEGER NOT NULL
         );"],
     },
+    Migration {
+        version: 42,
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS beatoraja_course_aggregates (
+                 course_score_id INTEGER PRIMARY KEY REFERENCES course_scores(id) ON DELETE CASCADE
+             );",
+            // The initial course importer wrote an empty gauge type and no stages.
+            // Played courses and LR2 imports write a gauge type; replay-only rows carry their own flag.
+            "INSERT OR IGNORE INTO beatoraja_course_aggregates
+             SELECT id FROM course_scores
+             WHERE gauge_type = '' AND replay_only = 0 AND trophies_json = '[]'
+               AND max_ex_score > 0 AND source <> '' AND course_key <> ''
+               AND NOT EXISTS (SELECT 1 FROM course_score_charts WHERE course_score_id = course_scores.id)
+               AND NOT EXISTS (SELECT 1 FROM score_history WHERE course_score_id = course_scores.id)
+               AND NOT EXISTS (SELECT 1 FROM course_trophy_achievements WHERE course_score_id = course_scores.id);",
+            "UPDATE course_scores SET
+                 course_clear = CASE WHEN clear_type IN ('AssistEasy', 'LightAssistEasy') THEN 0 ELSE course_clear END,
+                 arrange = CASE WHEN arrange = 'Random' THEN 'Random (unspecified)' ELSE arrange END
+             WHERE id IN (SELECT course_score_id FROM beatoraja_course_aggregates);",
+        ],
+    },
 ];

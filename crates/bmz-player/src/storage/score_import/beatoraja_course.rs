@@ -37,17 +37,19 @@ impl BeatorajaCourseIndex {
             return Ok(());
         };
         // All candidates have the same stages, including their LN declarations.
-        let mut profile = ChartLnProfile::default();
+        let mut stages = Vec::with_capacity(candidates[0].1.chart_sha256s.len());
         for &sha in &candidates[0].1.chart_sha256s {
             match import_chart_metadata(library, sha, chart_cache) {
-                Ok(chart) => profile = profile.merge(chart.ln_profile),
+                Ok(chart) => stages.push(chart),
                 Err(error) => {
-                    report.skipped += 1;
+                    report.failed += 1;
                     report.issue(ScoreImportIssueKind::Metadata, format!("{key}: {error:#}"));
                     return Ok(());
                 }
             }
         }
+        let profile =
+            stages.iter().fold(ChartLnProfile::default(), |p, chart| p.merge(chart.ln_profile));
         let mut matching = candidates.iter().filter(|(course, _)| {
             matches_mode(&course.definition.constraints, row.mode, profile.has_undefined_ln)
         });
@@ -59,7 +61,9 @@ impl BeatorajaCourseIndex {
             );
             return Ok(());
         };
-        if let Some((other, _)) = matching.next() {
+        if let Some((other, _)) =
+            matching.find(|(_, other)| other.course_hash != identity.course_hash)
+        {
             report.skipped += 1;
             report.issue(
                 ScoreImportIssueKind::Unsupported,
@@ -71,6 +75,23 @@ impl BeatorajaCourseIndex {
             return Ok(());
         }
         report.matched += 1;
+        let ln_policy = score_ln_policy(beatoraja_mode_to_ln_setting(row.mode % 10), profile);
+        let expected: u64 =
+            stages.iter().map(|chart| u64::from(chart.scored_total_notes(ln_policy))).sum();
+        if expected != u64::from(row.total_notes) {
+            report.failed += 1;
+            report.issue(
+                ScoreImportIssueKind::NoteCountMismatch,
+                format!(
+                    "{}: mode={}, source={}, expected {}={expected}",
+                    course.definition.title,
+                    row.mode,
+                    row.total_notes,
+                    ln_policy.as_str()
+                ),
+            );
+            return Ok(());
+        }
         let ex_score = beatoraja_ex_score(row);
         let Some(max_ex_score) = row.total_notes.checked_mul(2).filter(|_| {
             score_summary_is_sane(row.total_notes, row.max_combo, ex_score)
@@ -91,13 +112,13 @@ impl BeatorajaCourseIndex {
         let clear = beatoraja_clear_type(row.clear);
         let failed = matches!(clear, ClearType::NoPlay | ClearType::Failed);
         let arrange = match row.mode / 10 % 10 {
-            1 => ArrangeOption::Mirror,
-            2 => ArrangeOption::Random,
-            _ => ArrangeOption::Normal,
+            1 => ArrangeOption::Mirror.to_persistent_str(),
+            2 => "Random (unspecified)",
+            _ => ArrangeOption::Normal.to_persistent_str(),
         };
         let record = CourseScoreInsert {
             course_hash: identity.course_hash.clone(),
-            ln_policy: score_ln_policy(beatoraja_mode_to_ln_setting(row.mode % 10), profile),
+            ln_policy,
             rule_mode: kind.rule_mode_enum(),
             source: course.source.clone(),
             course_key: course.definition.key.clone(),
@@ -113,8 +134,9 @@ impl BeatorajaCourseIndex {
             max_combo: row.max_combo,
             bp,
             course_failed: failed,
-            course_clear: !failed,
-            arrange: arrange.to_persistent_str().to_owned(),
+            course_clear: !failed
+                && !matches!(clear, ClearType::AssistEasy | ClearType::LightAssistEasy),
+            arrange: arrange.to_owned(),
             trophies_json: "[]".into(),
             played_at: normalize_imported_played_at(row.date).unwrap_or(0),
             charts: Vec::new(),

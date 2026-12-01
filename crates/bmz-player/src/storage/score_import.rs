@@ -509,9 +509,7 @@ fn import_beatoraja_scores_with_device_type(
                 continue;
             }
         };
-        if is_course_hash(&row.sha256, 64)
-            || (table == "score" && row.sha256.len() == 64 && row.mode >= 10)
-        {
+        if is_course_hash(&row.sha256, 64) || (row.sha256.len() == 64 && row.mode >= 10) {
             if table == "score" {
                 let index = match &course_index {
                     Some(index) => index,

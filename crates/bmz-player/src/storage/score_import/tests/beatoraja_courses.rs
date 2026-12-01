@@ -58,6 +58,7 @@ fn imports_unique_ordered_stages_and_mode_and_skips_ambiguous_rows() {
         register(&mut library, name, &forward, &["grade_mirror", constraint]);
     }
     register(&mut library, "reverse", &reverse, &["grade_mirror", "gauge_lr2"]);
+    register(&mut library, "normal copy", &forward, &["grade_mirror", "gauge_lr2"]);
     register(&mut library, "CN", &forward, &["grade_random", "no_great", "cn", "gauge_7k"]);
     let key = (hash_to_hex(&first) + &hash_to_hex(&other.identity.file_sha256)).repeat(2);
     let source = Connection::open_in_memory().unwrap();
@@ -69,6 +70,8 @@ fn imports_unique_ordered_stages_and_mode_and_skips_ambiguous_rows() {
             mode,
         );
     }
+    // CN scores both ends of the undefined LN in each occurrence of the first chart.
+    source.execute("UPDATE score SET notes = 130 WHERE mode = 32021", []).unwrap();
     let import = |library: &LibraryDatabase, scores: &mut ScoreDatabase| {
         import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, library, scores, 42).unwrap()
     };
@@ -92,7 +95,7 @@ fn imports_unique_ordered_stages_and_mode_and_skips_ambiguous_rows() {
             ("normal".into(), "Normal".into(), "ForceLn".into()),
             ("no good".into(), "Mirror".into(), "ForceLn".into()),
             ("no speed".into(), "Normal".into(), "ForceLn".into()),
-            ("CN".into(), "Random".into(), "ForceCn".into()),
+            ("CN".into(), "Random (unspecified)".into(), "ForceCn".into()),
         ]
     );
     let hash: String = scores
@@ -109,7 +112,10 @@ fn imports_unique_ordered_stages_and_mode_and_skips_ambiguous_rows() {
         scores.best_course_clear(&hash, LnScorePolicy::ForceLn, RuleMode::Beatoraja).unwrap(),
         Some(ClearType::ExHard)
     );
-    assert_eq!(import(&library, &mut scores).imported, 0);
+    source.execute("UPDATE score SET date = date + 120000", []).unwrap();
+    let repeat = import(&library, &mut scores);
+    assert_eq!((repeat.imported, repeat.skipped, repeat.failed), (0, 7, 0));
+    assert_eq!(stored(&scores).len(), 4);
 
     // The class restriction isn't recorded separately from the actual arrangement.
     register(&mut library, "normal only", &forward, &["grade", "gauge_lr2"]);
@@ -148,4 +154,85 @@ fn no_undefined_ln_collapses_fixed_ln_modes_and_keeps_single_chart_scores_separa
         (SELECT COUNT(*) FROM course_scores WHERE title='single' AND arrange='Mirror' AND rule_mode='Dx')",
         [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!(rows, (1, 1));
+
+    source.execute_batch("ALTER TABLE score RENAME TO scoredatalog").unwrap();
+    let (_, mut log_scores, _, _) = open_test_databases();
+    let log = import_beatoraja_scores(
+        &source,
+        ScoreImportKind::Lr2OrajaDx,
+        &library,
+        &mut log_scores,
+        42,
+    )
+    .unwrap();
+    assert_eq!((log.imported, log.skipped, log.failed), (1, 3, 0));
+}
+
+#[test]
+fn course_import_reports_note_count_and_metadata_failures() {
+    let (mut library, mut scores, sha, _) =
+        open_test_databases_with_chart(undefined_ln_chart(64, 2));
+    let stage = CourseEntry {
+        title_hint: String::new(),
+        sha256: Some(hash_to_hex(&sha)),
+        md5: None,
+        chart_id: None,
+    };
+    register(&mut library, "CN", &[stage.clone(), stage], &["cn"]);
+    let source = Connection::open_in_memory().unwrap();
+    // 128 would fit LN, but mode=1 and the explicit CN constraint require 132.
+    create_beatoraja_source_with_sha256(&source, &hash_to_hex(&sha).repeat(2), 42, 1);
+    for reason in [ScoreImportIssueKind::NoteCountMismatch, ScoreImportIssueKind::Metadata] {
+        let report =
+            import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, &mut scores, 42)
+                .unwrap();
+        assert_eq!((report.imported, report.skipped, report.failed), (0, 0, 1));
+        assert_eq!(report.issues[0].kind, reason);
+        if reason == ScoreImportIssueKind::NoteCountMismatch {
+            assert!(report.issues[0].example.contains("132"));
+            library.conn().execute("UPDATE charts SET import_version = 0", []).unwrap();
+        }
+    }
+}
+
+#[test]
+fn aggregate_lamps_are_preserved_without_awarding_trophies_or_assisted_passes() {
+    let (mut library, mut scores, sha, _) = open_test_databases();
+    let stage = CourseEntry {
+        title_hint: String::new(),
+        sha256: Some(hash_to_hex(&sha)),
+        md5: None,
+        chart_id: None,
+    };
+    register(&mut library, "grade", &[stage], &["grade_mirror", "gauge_lr2"]);
+    let source = Connection::open_in_memory().unwrap();
+    create_beatoraja_source(&source, &sha, 42, 10000);
+    for (lamp, expected_clear) in [(2, false), (3, false), (5, true)] {
+        source.execute("UPDATE score SET clear = ?1", [lamp]).unwrap();
+        let report =
+            import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, &mut scores, 42)
+                .unwrap();
+        assert_eq!(report.imported, 1);
+        let (hash, stored_lamp, passed, failed): (String, String, bool, bool) = scores.conn().query_row(
+            "SELECT course_hash, clear_type, course_clear, course_failed FROM course_scores ORDER BY id DESC LIMIT 1",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!(stored_lamp, beatoraja_clear_type(lamp).as_str());
+        assert_eq!((passed, failed), (expected_clear, false));
+        let trophy = bmz_core::course::CourseTrophy {
+            name: "gold".into(),
+            max_miss_rate: 2.5,
+            min_score_rate: 88.0,
+        };
+        assert!(
+            scores
+                .achieved_trophy_names_for_definition(
+                    &hash,
+                    LnScorePolicy::ForceLn,
+                    RuleMode::Beatoraja,
+                    &[trophy]
+                )
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
