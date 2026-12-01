@@ -447,7 +447,6 @@ pub(super) struct SongScanRuntime {
     pub(super) pending: Option<PendingSongScan>,
     /// Select外の要求とworker起動待ちをFIFOで保持する。
     pub(super) queued: VecDeque<QueuedSongScan>,
-    pub(super) progress: Option<ScanProgress>,
     /// Survives a request reaching its attempt limit; cleared only after a worker starts.
     pub(super) retry_at: Option<Instant>,
     /// Holds the running startup rescan outside Select. Other scans get an inert handle.
@@ -455,6 +454,11 @@ pub(super) struct SongScanRuntime {
 }
 
 impl SongScanRuntime {
+    pub(super) fn active_progress(&self) -> Option<ScanProgress> {
+        let progress = self.pending.as_ref()?.progress.upgrade()?;
+        Some(*progress.lock().unwrap())
+    }
+
     pub(super) fn take_ready(&mut self, now: Instant) -> Option<QueuedSongScan> {
         if self.pending.is_some() || self.retry_at.is_some_and(|at| now < at) {
             return None;

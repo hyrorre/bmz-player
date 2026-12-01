@@ -260,22 +260,26 @@ pub(super) fn build_audio_video_settings_sections(
                 egui::Slider::new(&mut config.video.height, 480..=2160)
                     .text(tr!(text, "settings-video-height")),
             );
-            egui::ComboBox::new(
-                "video_internal_resolution",
-                tr!(text, "settings-video-internal-resolution"),
-            )
-            .selected_text(internal_resolution_mode_label(&config.video.internal_resolution, text))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut config.video.internal_resolution,
-                    InternalResolutionModeConfig::Native,
-                    tr!(text, "settings-video-internal-resolution-native"),
-                );
-                ui.selectable_value(
-                    &mut config.video.internal_resolution,
-                    InternalResolutionModeConfig::Skin,
-                    tr!(text, "settings-video-internal-resolution-skin"),
-                );
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "settings-video-internal-resolution");
+                egui::ComboBox::new("video_internal_resolution", &label)
+                    .selected_text(internal_resolution_mode_label(
+                        &config.video.internal_resolution,
+                        text,
+                    ))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut config.video.internal_resolution,
+                            InternalResolutionModeConfig::Native,
+                            tr!(text, "settings-video-internal-resolution-native"),
+                        );
+                        ui.selectable_value(
+                            &mut config.video.internal_resolution,
+                            InternalResolutionModeConfig::Skin,
+                            tr!(text, "settings-video-internal-resolution-skin"),
+                        );
+                    });
+                setting_help(ui, text, &label, "settings-video-internal-resolution-help");
             });
             let available_monitors = describe_monitors(window.available_monitors())
                 .into_iter()

@@ -92,7 +92,7 @@ impl EguiLayer {
     /// ポップアップはキーボードフォーカスを持たず egui-winit が未消費と報告するため、
     /// その ESC は [`MenuEscape::KeptForPopup`] として画面側へ渡さない。
     pub fn close_on_escape(&mut self, egui_consumed: bool) -> MenuEscape {
-        let action = menu_escape_action(self.visible, egui_consumed, self.ctx.any_popup_open());
+        let action = menu_escape_action(&self.ctx, self.visible, egui_consumed);
         if action == MenuEscape::ClosedMenu {
             self.toggle();
         }
@@ -335,6 +335,8 @@ impl EguiLayer {
             profile_root,
             app_paths,
             difficulty_tables,
+            song_scan_status,
+            table_fetch_status,
             update_dialog,
             obs_connection_status,
             connected_gamepads,
@@ -542,6 +544,8 @@ impl EguiLayer {
                                 replay_import_status: &self.replay_import_status,
                                 replay_import_error: &self.replay_import_error,
                                 replay_import_progress: self.replay_import_progress,
+                                song_scan_status,
+                                table_fetch_status,
                                 audio_device_picker: &mut self.audio_device_picker,
                                 obs_scene_picker: &mut self.obs_scene_picker,
                                 obs_connection_status,
@@ -722,13 +726,15 @@ impl MenuEscape {
 }
 
 pub(super) fn menu_escape_action(
+    ctx: &egui::Context,
     menu_visible: bool,
     egui_consumed: bool,
-    popup_open: bool,
 ) -> MenuEscape {
+    // The winit event arrives between egui passes. Popup memory can already
+    // contain an open popup before the current pass has registered it.
     if !menu_visible || egui_consumed {
         MenuEscape::NotHandled
-    } else if popup_open {
+    } else if egui::Popup::is_any_open(ctx) || ctx.any_popup_open() {
         MenuEscape::KeptForPopup
     } else {
         MenuEscape::ClosedMenu

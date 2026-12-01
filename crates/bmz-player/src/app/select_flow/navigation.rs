@@ -930,7 +930,12 @@ impl WinitApp {
             );
         }
         if !roots.is_empty() {
-            self.spawn_song_scan(roots, true, "chart download registration".into());
+            self.spawn_song_scan_with_scope(
+                roots,
+                true,
+                "chart download registration".into(),
+                SongScanScope::Downloads,
+            );
         }
     }
 

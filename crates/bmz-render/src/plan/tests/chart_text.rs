@@ -256,14 +256,14 @@ fn miss_text_refs_option_and_timer_are_exposed() {
     );
 }
 
-fn overlay_texts(skin: &SkinContext, left_text: &str, chart_text: &str) -> Vec<String> {
+fn overlay_texts(skin: &SkinContext, system_message: &str, chart_text: &str) -> Vec<String> {
     plan_texts(
         skin,
         RenderSnapshot {
             chart_text: chart_text.into(),
             chart_text_overlay: true,
             overlay: crate::snapshot::OverlaySnapshot {
-                left_text: left_text.to_string(),
+                system_message: system_message.to_string(),
                 ..Default::default()
             },
             ..Default::default()
@@ -296,8 +296,7 @@ fn chart_text_overlay_is_used_only_when_the_skin_does_not_show_chart_text() {
     let fallback = SkinContext::from_manifest(SkinManifest::default());
     let last = |left: &str, chart: &str| overlay_texts(&fallback, left, chart).pop();
     assert_eq!(last("", "Hello").as_deref(), Some("Hello"));
-    assert_eq!(last("SCAN 1 / 2", "Hello").as_deref(), Some("SCAN 1 / 2 | Hello"));
-    assert_eq!(last("SCAN 1 / 2", "").as_deref(), Some("SCAN 1 / 2"));
+    assert_eq!(last("SCAN 1 / 2", "Hello").as_deref(), Some("Hello"));
     // Without the app's request the plan never adds chart text by itself.
     assert!(
         !plan_texts(&fallback, RenderSnapshot { chart_text: "Hello".into(), ..Default::default() })
@@ -316,4 +315,47 @@ fn chart_text_overlay_is_used_only_when_the_skin_does_not_show_chart_text() {
     // Static ref / value references are enough without running anything.
     assert_eq!(overlay_texts(&chart_text_skin(), "", "Hello")[..3], ["Hello"; 3]);
     assert_eq!(overlay_texts(&chart_text_skin(), "", "Hello").len(), 4);
+}
+
+#[test]
+fn play_plan_shows_play_notices_and_chart_text_without_other_system_messages() {
+    for (message, chart, notice, expected) in [
+        ("TABLE 0 / 1", "", "", ""),
+        ("TABLE 0 / 1", "Chart text", "", "Chart text"),
+        ("", "", "Screenshot saved", "Screenshot saved"),
+        ("TABLE 0 / 1", "", "Practice audio error", "Practice audio error"),
+        ("", "Chart text", "Measure 5", "Chart text\nMeasure 5"),
+    ] {
+        let plan = DrawPlan::from_scene(&AppSceneSnapshot::Play(RenderSnapshot {
+            chart_text: chart.into(),
+            chart_text_overlay: true,
+            overlay: crate::snapshot::OverlaySnapshot {
+                system_message: message.into(),
+                play_notice: notice.into(),
+                fps_text: "FPS 144".into(),
+                text: "bmz-player".into(),
+            },
+            ..Default::default()
+        }));
+        let mut messages = plan.commands.iter().filter_map(|command| match command {
+            DrawCommand::Text { origin, text, style, .. }
+                if style.layer == TextLayer::OverlayPanel =>
+            {
+                Some((origin, text, style))
+            }
+            _ => None,
+        });
+        if !expected.is_empty() {
+            let (origin, text, style) = messages.next().expect("play overlay panel");
+            assert_eq!(text, expected);
+            assert_eq!(*origin, Point { x: 0.015, y: 0.015 });
+            assert_eq!(*style, SYSTEM_MESSAGE_TEXT);
+        }
+        assert!(messages.next().is_none());
+        for label in ["FPS 144", "bmz-player"] {
+            assert!(plan.commands.iter().any(|command| matches!(command,
+                DrawCommand::Text { text, style, .. }
+                    if text == label && style.layer == TextLayer::Overlay)));
+        }
+    }
 }

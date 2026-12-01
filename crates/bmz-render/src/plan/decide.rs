@@ -17,6 +17,7 @@ pub(super) fn plan_decide(
                 skin.document().map_or(0, |document| document.input),
             ),
             current_fps: snapshot.current_fps,
+            system_message_visible: !snapshot.overlay.system_message.is_empty(),
             operating_time_ms: snapshot.operating_time_ms,
             ready_timer_ms: Some(play_elapsed_ms),
             key_mode: snapshot.key_mode,
@@ -82,6 +83,7 @@ pub(super) fn plan_decide(
             chart_md5: snapshot.chart_md5.as_ref(),
             chart_sha256: snapshot.chart_sha256.as_ref(),
             player_name: &snapshot.player_name,
+            system_message: &snapshot.overlay.system_message,
             title: &snapshot.title,
             subtitle: &snapshot.subtitle,
             artist: &snapshot.artist,
@@ -100,6 +102,5 @@ pub(super) fn plan_decide(
         crate::skin::append_skin_render_items(&mut commands, &items);
     }
 
-    push_scene_overlays(&mut commands, &snapshot.overlay);
     DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands }
 }

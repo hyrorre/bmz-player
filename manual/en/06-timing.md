@@ -74,5 +74,14 @@ The visual offset alone is usually enough. If you change both by a lot, it becom
 ## FAST / SLOW display
 
 FAST is shown when you hit too early, and SLOW when you hit too late.
-Set **FAST/SLOW display mode** in Settings → **Gameplay** to **Threshold (ms)** to show FAST / SLOW on PGREAT as well.
-**FAST/SLOW display threshold** sets how far off a PGREAT must be to show it. Set it to 0 to show it for every judgement.
+Choose which judgements show it with **FAST/SLOW display mode** in the **Timing** section of Settings → **Gameplay**.
+
+| Mode | Judgements that show FAST / SLOW |
+| --- | --- |
+| Auto | Every judgement except PGREAT. This matches beatoraja |
+| Threshold (ms) | Every judgement except PGREAT, plus a PGREAT that is off by at least the threshold |
+
+In **Threshold (ms)** mode, **FAST/SLOW display threshold (ms)** sets how far off a PGREAT must be to show it. Set it to 0 to show it for every judgement.
+A PGREAT below the threshold also hides the timing in ms that the skin shows.
+
+You can change the same settings with **FAST/SLOW MODE** and **FAST/SLOW LIMIT** in **Settings → Timing** on the song select screen.

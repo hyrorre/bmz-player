@@ -219,10 +219,10 @@ fn escape_closes_the_menu_only_after_text_input_and_popups_are_done() {
         frame(Vec::new());
     }
     assert_eq!(
-        menu_escape_action(true, ctx.egui_wants_keyboard_input(), ctx.any_popup_open()),
+        menu_escape_action(&ctx, true, ctx.egui_wants_keyboard_input()),
         MenuEscape::ClosedMenu
     );
-    assert_eq!(menu_escape_action(false, false, false), MenuEscape::NotHandled);
+    assert_eq!(menu_escape_action(&ctx, false, false), MenuEscape::NotHandled);
 
     // 文字入力中の ESC は egui が消費して入力欄を抜けるだけにする。
     focus_text.set(true);
@@ -230,7 +230,7 @@ fn escape_closes_the_menu_only_after_text_input_and_popups_are_done() {
     frame(Vec::new());
     assert!(ctx.egui_wants_keyboard_input());
     assert_eq!(
-        menu_escape_action(true, ctx.egui_wants_keyboard_input(), ctx.any_popup_open()),
+        menu_escape_action(&ctx, true, ctx.egui_wants_keyboard_input()),
         MenuEscape::NotHandled
     );
     ctx.memory_mut(|memory| memory.stop_text_input());
@@ -251,7 +251,7 @@ fn escape_closes_the_menu_only_after_text_input_and_popups_are_done() {
     // ComboBox はキーボードフォーカスを取らないため、egui-winit は ESC を未消費と
     // 報告する。それでもメニュー側で止め、選曲のフォルダ移動へ伝播させない。
     assert!(!ctx.egui_wants_keyboard_input());
-    let action = menu_escape_action(true, ctx.egui_wants_keyboard_input(), ctx.any_popup_open());
+    let action = menu_escape_action(&ctx, true, ctx.egui_wants_keyboard_input());
     assert_eq!(action, MenuEscape::KeptForPopup);
     assert!(action.handled());
 }

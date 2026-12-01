@@ -254,6 +254,7 @@ pub struct SkinDrawState {
     pub bpm_change_preview_lead_ms: Option<i32>,
     /// Select ESC hold-to-exit state (BMZ `19070..=19074`)。
     pub exit_hold: crate::snapshot::ExitHoldSnapshot,
+    pub system_message_visible: bool,
     /// BMS `#TEXT` の表示文字列が空でないか (BMZ option 20101)。
     pub chart_text_visible: bool,
     /// 直近のチャネル #99 イベントからの経過 ms (BMZ timer 20102)。
@@ -690,6 +691,7 @@ impl Default for SkinDrawState {
             bpm_change_preview: Default::default(),
             bpm_change_preview_lead_ms: None,
             exit_hold: Default::default(),
+            system_message_visible: false,
             chart_text_visible: false,
             chart_text_event_ms: None,
             chart_miss_text_ms: None,

@@ -202,7 +202,7 @@ impl WinitApp {
 
     /// egui の 1 フレームを構築し、renderer へ描画データを渡す。
     /// `render_current_scene` の前に呼ぶこと。
-    pub(super) fn run_egui_frame(&mut self) {
+    pub(super) fn run_egui_frame(&mut self, song_scan_status: Option<&str>) {
         let profile_change_available = self.profile_change_allowed();
         if let Some(egui) = self.ui.egui.as_mut() {
             egui.set_profile_change_available(profile_change_available);
@@ -269,6 +269,13 @@ impl WinitApp {
         let practice_input_enabled = self.play.play_ending.is_none();
         let practice_default_position = self.renderer.play_skin_practice_position();
         let update_allowed = self.select_maintenance_allowed();
+        let system_progress_visible = scene_kind != AppSceneKind::Play;
+        let table_fetch_status = if system_progress_visible {
+            let text = Localizer::new(self.boot.profile_config.ui.locale());
+            self.jobs.table_fetch.status_text(text, update_allowed)
+        } else {
+            None
+        };
         let mut practice_panel_ctx = practice_panel_context(
             self.play.practice_session.as_mut(),
             practice_media_ready,
@@ -331,6 +338,8 @@ impl WinitApp {
                 profile_root: &self.boot.profile_paths.root_dir,
                 app_paths: &self.boot.app_paths,
                 difficulty_tables: &self.select.difficulty_tables,
+                song_scan_status: song_scan_status.filter(|_| system_progress_visible),
+                table_fetch_status: table_fetch_status.as_deref(),
                 log_buffer: &self.ui.log_buffer,
                 update_dialog,
                 obs_connection_status: &obs_connection_status,
@@ -1048,8 +1057,33 @@ impl WinitApp {
     }
 
     pub(super) fn show_left_overlay_toast(&mut self, message: impl Into<String>) {
-        self.smoke.left_overlay_toast =
-            Some(LeftOverlayToast { message: message.into(), shown_at: Instant::now() });
+        self.show_left_overlay_toast_for(message, LEFT_OVERLAY_TOAST_DURATION);
+    }
+
+    pub(super) fn show_left_overlay_toast_for(
+        &mut self,
+        message: impl Into<String>,
+        duration: std::time::Duration,
+    ) {
+        self.set_left_overlay_toast(message.into(), duration, false);
+    }
+
+    pub(super) fn show_play_toast(&mut self, message: impl Into<String>) {
+        self.set_left_overlay_toast(message.into(), LEFT_OVERLAY_TOAST_DURATION, true);
+    }
+
+    fn set_left_overlay_toast(
+        &mut self,
+        message: String,
+        duration: Duration,
+        visible_during_play: bool,
+    ) {
+        self.smoke.left_overlay_toast = Some(LeftOverlayToast {
+            message,
+            shown_at: Instant::now(),
+            duration,
+            visible_during_play,
+        });
         if let Some(window) = &self.window {
             window.request_redraw();
         }

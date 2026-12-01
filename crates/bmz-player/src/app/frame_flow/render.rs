@@ -1,7 +1,10 @@
 use super::*;
 
 impl WinitApp {
-    pub(in crate::app) fn render_current_scene(&mut self) -> Option<SceneFrameProfileSample> {
+    pub(in crate::app) fn render_current_scene(
+        &mut self,
+        song_scan_status: Option<&str>,
+    ) -> Option<SceneFrameProfileSample> {
         if self.scene_skin_entry_loading() {
             self.sync_select_maintenance_gate();
             // Keep the last scene image and draw egui's animated loading indicator.
@@ -42,6 +45,8 @@ impl WinitApp {
         self.start_scene_timers_before_snapshot(select_view, result_view);
         let snapshot_start = Instant::now();
         let mut scene = self.scene_snapshot();
+        let overlay = self.build_overlay_snapshot(song_scan_status);
+        self.apply_overlay_to_scene(&mut scene, overlay);
         if let Some(play) = &self.play.active_play {
             let spectrum = play.running.audio.engine.spectrum();
             let enabled = play_view

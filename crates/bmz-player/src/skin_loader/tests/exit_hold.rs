@@ -1,15 +1,22 @@
-//! ESC hold-to-exit overrides through the real JSON / Lua select skin loaders.
+//! System overlay overrides through the real JSON / Lua select skin loaders.
 use super::*;
 use bmz_render::scene::SelectSnapshot;
-use bmz_render::snapshot::ExitHoldSnapshot;
+use bmz_render::snapshot::{ExitHoldSnapshot, OverlaySnapshot};
 
 const BUILTIN_LABEL: &str = "HOLD ESC TO EXIT";
 
 fn plan_texts(renderer: &mut Renderer, elapsed_ms: Option<i32>) -> Vec<String> {
-    renderer.prepare_scene(AppSceneSnapshot::Select(SelectSnapshot {
-        exit_hold: ExitHoldSnapshot { elapsed_ms, duration_ms: 1_200 },
-        ..Default::default()
-    }));
+    select_texts(
+        renderer,
+        SelectSnapshot {
+            exit_hold: ExitHoldSnapshot { elapsed_ms, duration_ms: 1_200 },
+            ..Default::default()
+        },
+    )
+}
+
+fn select_texts(renderer: &mut Renderer, snapshot: SelectSnapshot) -> Vec<String> {
+    renderer.prepare_scene(AppSceneSnapshot::Select(snapshot));
     renderer
         .last_plan()
         .unwrap()
@@ -83,4 +90,55 @@ fn json_select_skin_without_declaration_keeps_the_builtin_indicator() {
     let mut renderer = install(&path);
     assert!(plan_texts(&mut renderer, None).is_empty());
     assert_eq!(plan_texts(&mut renderer, Some(600)), [BUILTIN_LABEL]);
+}
+
+#[test]
+fn lua_select_skin_can_replace_system_messages_without_duplicate_output() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("select.lua");
+    fs::write(
+        &path,
+        r#"
+            local main_state = require('main_state')
+            return {type=5,w=320,h=180,
+                bmzSystemMessage={builtin=false},
+                text={{id='message',size=12,value=function()
+                    return 'Custom: ' .. main_state.text('bmz_system_message')
+                end}},
+                destination={{id='message',draw=function()
+                    return main_state.option('bmz_system_message_visible')
+                end,dst={{x=0,y=0,w=300,h=20}}}},
+            }
+        "#,
+    )
+    .unwrap();
+    let mut renderer = install(&path);
+    assert!(select_texts(&mut renderer, SelectSnapshot::default()).is_empty());
+    assert_eq!(
+        select_texts(
+            &mut renderer,
+            SelectSnapshot {
+                overlay: OverlaySnapshot {
+                    system_message: "Scanning".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        ),
+        ["Custom: Scanning"]
+    );
+    assert_eq!(
+        select_texts(
+            &mut renderer,
+            SelectSnapshot {
+                overlay: OverlaySnapshot {
+                    system_message: "Complete".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        ),
+        ["Custom: Complete"]
+    );
+    assert!(select_texts(&mut renderer, SelectSnapshot::default()).is_empty());
 }

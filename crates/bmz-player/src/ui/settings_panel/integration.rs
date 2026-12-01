@@ -55,7 +55,10 @@ pub(super) fn build_integration_settings_sections(
     SettingsSection::new(SettingsPage::Integration, "Discord")
         .scope(tr!(text, "settings-scope-app"))
         .show(ui, |ui| {
-            ui.checkbox(&mut config.discord.enabled, "Rich Presence");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut config.discord.enabled, "Rich Presence");
+                setting_help(ui, text, "Rich Presence", "settings-discord-rich-presence-help");
+            });
             ui.checkbox(
                 &mut config.discord.show_song_details,
                 tr!(text, "settings-discord-song-details"),
@@ -66,10 +69,11 @@ pub(super) fn build_integration_settings_sections(
     SettingsSection::new(SettingsPage::Integration, "oraja_helper")
         .scope(tr!(text, "settings-scope-app"))
         .show(ui, |ui| {
-            ui.checkbox(
-                &mut config.oraja_helper_enabled,
-                tr!(text, "settings-oraja-helper-enabled"),
-            );
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "settings-oraja-helper-enabled");
+                ui.checkbox(&mut config.oraja_helper_enabled, &label);
+                setting_help(ui, text, &label, "settings-oraja-helper-enabled-help");
+            });
         });
 
     *obs_enabled_changed |= build_obs_settings_section(
@@ -202,14 +206,18 @@ pub(super) fn build_integration_settings_sections(
                     ui.label(tr!(text, "settings-input-macos-retry"));
                 }
             }
-            egui::ComboBox::new("gamepad_backend", tr!(text, "settings-input-gamepad-backend"))
-                .selected_text(gamepad_backend_label(&config.input.gamepad_backend, text))
-                .show_ui(ui, |ui| {
-                    for backend in available.gamepads() {
-                        let label = gamepad_backend_label(&backend, text);
-                        ui.selectable_value(&mut config.input.gamepad_backend, backend, label);
-                    }
-                });
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "settings-input-gamepad-backend");
+                egui::ComboBox::new("gamepad_backend", &label)
+                    .selected_text(gamepad_backend_label(&config.input.gamepad_backend, text))
+                    .show_ui(ui, |ui| {
+                        for backend in available.gamepads() {
+                            let label = gamepad_backend_label(&backend, text);
+                            ui.selectable_value(&mut config.input.gamepad_backend, backend, label);
+                        }
+                    });
+                setting_help(ui, text, &label, "settings-input-gamepad-backend-help");
+            });
             let backend = match state.active_gamepad_backend {
                 Some(name) if name != crate::input::capture::InputCapture::KEYBOARD_ONLY => {
                     name.to_owned()
@@ -225,7 +233,6 @@ pub(super) fn build_integration_settings_sections(
                     4 => "settings-input-gc-failed",
                     _ => "settings-input-gc-unavailable",
                 }));
-                ui.label(tr!(text, "settings-input-gc-pad-help"));
             }
             ui.checkbox(&mut config.input.keyboard_enabled, tr!(text, "settings-input-keyboard"));
             ui.checkbox(&mut config.input.gamepad_enabled, tr!(text, "settings-input-gamepad"));

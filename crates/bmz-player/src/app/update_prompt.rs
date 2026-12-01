@@ -46,6 +46,10 @@ impl UpdatePrompt {
 pub(super) struct LeftOverlayToast {
     pub(super) message: String,
     pub(super) shown_at: Instant,
+    pub(super) duration: Duration,
+    pub(super) visible_during_play: bool,
 }
 
 pub(super) const LEFT_OVERLAY_TOAST_DURATION: Duration = Duration::from_secs(2);
+/// 取得できなかった項目名など、読み終えるのに時間がかかる通知の表示時間。
+pub(super) const LEFT_OVERLAY_DETAIL_TOAST_DURATION: Duration = Duration::from_secs(5);

@@ -177,6 +177,12 @@ pub(super) fn build_library_settings_sections(
                     *full_rescan_clicked = true;
                 }
             });
+            if let Some(status) = state.song_scan_status {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label(status);
+                });
+            }
             ui.label(tr!(text, "settings-song-scan-help"));
             ui.small(tr!(text, "settings-library-reparse-all-help"));
         });
@@ -207,11 +213,11 @@ pub(super) fn build_library_settings_sections(
         .scope(tr!(text, "settings-scope-app"))
         .id_salt("settings_select")
         .show(ui, |ui| {
-            ui.checkbox(
-                &mut config.select.experimental_detail_options,
-                tr!(text, "settings-select-experimental-detail-options"),
-            );
-            ui.small(tr!(text, "settings-select-experimental-detail-options-help"));
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "settings-select-experimental-detail-options");
+                ui.checkbox(&mut config.select.experimental_detail_options, &label);
+                setting_help(ui, text, &label, "settings-select-experimental-detail-options-help");
+            });
             ui.add(
                 egui::Slider::new(&mut config.select.scroll_duration_low_ms, 2..=1000)
                     .text(tr!(text, "settings-select-scroll-initial")),
@@ -230,6 +236,12 @@ pub(super) fn build_library_settings_sections(
                 &mut config.tables.auto_fetch_on_startup,
                 tr!(text, "settings-tables-fetch-on-startup"),
             );
+            if let Some(status) = state.table_fetch_status {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label(status);
+                });
+            }
             let mut table_action = None;
             let table_len = config.tables.sources.len();
             for (index, source) in config.tables.sources.iter_mut().enumerate() {

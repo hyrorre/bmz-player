@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -172,7 +172,7 @@ use crate::storage::replay_import::{
     ImportBeatorajaReplaysRequest, ReplayImportProgress, ReplayImportReport,
     import_beatoraja_replays_with_progress, write_replay_import_details,
 };
-use crate::storage::scan::{ScanProgress, ScanReport, SongScanScope};
+use crate::storage::scan::{ScanPhase, ScanProgress, ScanReport, SongScanScope};
 use crate::storage::score_db::{DailyPlayerStats, PlayerStats, ScoreDatabase, ScoreKey};
 use crate::storage::score_import::{ScoreImportRequest, import_scores};
 use crate::table_cmd::{TableFetchOutcome, TableFetchReport};
@@ -419,7 +419,7 @@ use skin_workers::*;
 use table_fetch_runtime::{
     PendingTableStore, RianTableFetchOutcome, RianTableFetchWorkerResult, TableFetchProgress,
     TableFetchRuntime, TableFetchWorkerEvent, TableStoreCompletion,
-    startup_difficulty_table_fetch_urls_for_boot,
+    startup_difficulty_table_fetch_urls_for_boot, table_fetch_result_message,
 };
 
 #[cfg(test)]

@@ -654,7 +654,7 @@ impl WinitApp {
             Ok(preloaded) => preloaded,
             Err(error) => {
                 tracing::error!(chart_id, %error, "failed to prepare practice audio");
-                self.show_left_overlay_toast(format!("Practice audio: {error:#}"));
+                self.show_play_toast(format!("Practice audio: {error:#}"));
                 return;
             }
         };
@@ -678,7 +678,7 @@ impl WinitApp {
             }
             Err(error) => {
                 tracing::error!(%error, chart_id, "failed to open practice play session");
-                self.show_left_overlay_toast(format!("Practice audio: {error:#}"));
+                self.show_play_toast(format!("Practice audio: {error:#}"));
                 self.play.practice_chart_zero_time = None;
                 if let Some(practice) = &mut self.play.practice_session {
                     practice.phase = PracticePhase::Config;
