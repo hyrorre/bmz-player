@@ -255,6 +255,8 @@ pub enum CourseStageMarker {
 pub struct OverlaySnapshot {
     /// 左上に表示する通知またはバックグラウンド処理の進捗。
     pub system_message: String,
+    /// プレイ中に本体が表示する通知。
+    pub play_notice: String,
     /// 右下に常時表示する文字列。
     pub text: String,
     /// 右上に常時表示する FPS 文字列。

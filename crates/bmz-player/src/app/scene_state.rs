@@ -386,26 +386,32 @@ impl WinitApp {
     }
 
     pub(super) fn build_overlay_snapshot(&self, song_scan_status: Option<&str>) -> OverlaySnapshot {
+        let view = self.view_state();
+        let toast = self.visible_overlay_toast();
         OverlaySnapshot {
             system_message: left_overlay_text(
-                &self.view_state(),
-                self.visible_overlay_toast(),
+                &view,
+                toast.map(|toast| toast.message.as_str()),
                 song_scan_status,
                 || self.background_task_overlay_text(),
             ),
+            play_notice: toast
+                .filter(|toast| view == AppViewState::Play && toast.visible_during_play)
+                .map(|toast| toast.message.as_str())
+                .unwrap_or_default()
+                .into(),
             text: self.always_overlay_text(),
             fps_text: self.skin_fps_overlay_text(),
         }
     }
 
-    fn visible_overlay_toast(&self) -> Option<&str> {
+    fn visible_overlay_toast(&self) -> Option<&LeftOverlayToast> {
+        let toast = self.smoke.left_overlay_toast.as_ref()?;
         visible_left_overlay_toast(
             self.screenshots.pending.is_some() || self.renderer.has_pending_screenshot(),
-            self.smoke
-                .left_overlay_toast
-                .as_ref()
-                .map(|toast| (toast.message.as_str(), toast.shown_at.elapsed(), toast.duration)),
+            Some((toast.message.as_str(), toast.shown_at.elapsed(), toast.duration)),
         )
+        .map(|_| toast)
     }
 
     fn background_task_overlay_text(&self) -> String {

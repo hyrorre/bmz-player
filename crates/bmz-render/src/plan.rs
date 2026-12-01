@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use bmz_chart::model::LongNoteMode;
@@ -292,13 +293,19 @@ impl DrawPlan {
         let message = match scene {
             AppSceneSnapshot::Play(snapshot) => {
                 // A Lua callback that read #TEXT this frame counts as handling it.
-                if snapshot.chart_text_overlay
+                let chart_text = if snapshot.chart_text_overlay
                     && !snapshot.chart_text.is_empty()
                     && !skin.shows_chart_text()
                 {
                     snapshot.chart_text.as_ref()
                 } else {
                     ""
+                };
+                let notice = snapshot.overlay.play_notice.as_str();
+                match (chart_text.is_empty(), notice.is_empty()) {
+                    (true, _) => Cow::Borrowed(notice),
+                    (false, true) => Cow::Borrowed(chart_text),
+                    (false, false) => Cow::Owned(format!("{chart_text}\n{notice}")),
                 }
             }
             _ if document
@@ -306,9 +313,9 @@ impl DrawPlan {
                 .and_then(|document| document.bmz_system_message)
                 .is_none_or(|def| def.builtin) =>
             {
-                overlay.system_message.as_str()
+                Cow::Borrowed(overlay.system_message.as_str())
             }
-            _ => "",
+            _ => Cow::Borrowed(""),
         };
         push_scene_overlays(&mut plan.commands, overlay, message_top, message);
         plan
@@ -348,7 +355,7 @@ fn push_scene_overlays(
     commands: &mut Vec<DrawCommand>,
     overlay: &OverlaySnapshot,
     message_top: f32,
-    message: &str,
+    message: Cow<'_, str>,
 ) {
     const RIGHT_TEXT: TextStyle = TextStyle {
         size: 14.0 / 1080.0,
@@ -374,11 +381,17 @@ fn push_scene_overlays(
     push_output_text(commands, overlay.text.as_str(), Point { x: -0.015, y: 0.975 }, RIGHT_TEXT);
 }
 
-fn push_output_text(commands: &mut Vec<DrawCommand>, text: &str, origin: Point, style: TextStyle) {
+fn push_output_text(
+    commands: &mut Vec<DrawCommand>,
+    text: impl Into<String>,
+    origin: Point,
+    style: TextStyle,
+) {
+    let text = text.into();
     if !text.is_empty() {
         commands.push(DrawCommand::Text {
             origin,
-            text: text.into(),
+            text,
             caret: None,
             post_scale: Point { x: 1.0, y: 1.0 },
             style,

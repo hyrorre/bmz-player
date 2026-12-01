@@ -201,14 +201,14 @@ impl WinitApp {
                 self.apply_pending_viewer_seek(true);
                 if let Err(error) = self.toggle_viewer_pause() {
                     tracing::warn!(%error, "viewer pause toggle failed");
-                    self.show_left_overlay_toast(format!("Viewer pause failed: {error:#}"));
+                    self.show_play_toast(format!("Viewer pause failed: {error:#}"));
                 }
                 true
             }
             PhysicalKey::Code(KeyCode::F5) => {
                 if let Err(error) = self.reload_active_viewer(shift) {
                     tracing::warn!(%error, reroll = shift, "viewer reload failed");
-                    self.show_left_overlay_toast(format!("Viewer reload failed: {error:#}"));
+                    self.show_play_toast(format!("Viewer reload failed: {error:#}"));
                 }
                 true
             }
@@ -255,7 +255,7 @@ impl WinitApp {
             PhysicalKey::Code(KeyCode::F5) => {
                 if let Err(error) = self.reload_active_viewer(shift) {
                     tracing::warn!(%error, reroll = shift, "viewer waiting reload failed");
-                    self.show_left_overlay_toast(format!("Viewer reload failed: {error:#}"));
+                    self.show_play_toast(format!("Viewer reload failed: {error:#}"));
                 }
                 true
             }
@@ -379,7 +379,7 @@ impl WinitApp {
         let result = self.seek_active_viewer(&batch);
         if let Err(error) = &result {
             tracing::warn!(%error, target_time_us = batch.target.0, "viewer seek failed");
-            self.show_left_overlay_toast(format!("Viewer seek failed: {error:#}"));
+            self.show_play_toast(format!("Viewer seek failed: {error:#}"));
         }
         self.request_redraw();
         result.is_ok()
@@ -521,7 +521,7 @@ impl WinitApp {
             resume_us = batch.input_at.elapsed().as_micros() as u64,
             "viewer seek applied"
         );
-        self.show_left_overlay_toast(feedback);
+        self.show_play_toast(feedback);
         Ok(())
     }
 
@@ -570,7 +570,7 @@ impl WinitApp {
         let paused_play_elapsed = self.viewer_paused.then_some(self.play_elapsed_time());
         let battle = self.select.session_mode == SessionMode::AutoplayBattle;
         self.load_viewer_chart(&path, measure, seed, battle, options, paused_play_elapsed)?;
-        self.show_left_overlay_toast(if reroll {
+        self.show_play_toast(if reroll {
             format!("Reloaded measure {measure} with a new RANDOM")
         } else {
             format!("Reloaded measure {measure}")
@@ -593,7 +593,7 @@ impl WinitApp {
             self.viewer_paused = false;
             self.viewer_paused_play_elapsed = None;
             self.play.play_scene_started_at = instant_for_elapsed(frozen_play_elapsed);
-            self.show_left_overlay_toast(viewer_resume_feedback(chart_time));
+            self.show_play_toast(viewer_resume_feedback(chart_time));
         } else {
             let frozen_play_elapsed = self.play_elapsed_time();
             let chart_time = {
@@ -608,7 +608,7 @@ impl WinitApp {
                 snapshot.time = chart_time;
                 snapshot.play_elapsed_time = frozen_play_elapsed;
             }
-            self.show_left_overlay_toast(viewer_pause_feedback(chart_time));
+            self.show_play_toast(viewer_pause_feedback(chart_time));
         }
         Ok(())
     }

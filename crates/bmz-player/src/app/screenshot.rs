@@ -56,7 +56,7 @@ impl WinitApp {
         });
         // Both the app-side request and renderer request suppress this toast
         // while the frame to be captured is being built.
-        self.show_left_overlay_toast(message);
+        self.show_play_toast(message);
         self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnScreenshot);
     }
 

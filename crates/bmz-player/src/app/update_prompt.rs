@@ -47,6 +47,7 @@ pub(super) struct LeftOverlayToast {
     pub(super) message: String,
     pub(super) shown_at: Instant,
     pub(super) duration: Duration,
+    pub(super) visible_during_play: bool,
 }
 
 pub(super) const LEFT_OVERLAY_TOAST_DURATION: Duration = Duration::from_secs(2);

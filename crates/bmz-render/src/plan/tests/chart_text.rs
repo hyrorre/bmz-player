@@ -318,18 +318,20 @@ fn chart_text_overlay_is_used_only_when_the_skin_does_not_show_chart_text() {
 }
 
 #[test]
-fn play_plan_hides_system_messages_and_keeps_chart_text_and_right_overlays() {
-    for (message, chart) in [
-        ("Screenshot saved", ""),
-        ("TABLE 0 / 1", ""),
-        ("", "Chart text"),
-        ("TABLE 0 / 1", "Chart text"),
+fn play_plan_shows_play_notices_and_chart_text_without_other_system_messages() {
+    for (message, chart, notice, expected) in [
+        ("TABLE 0 / 1", "", "", ""),
+        ("TABLE 0 / 1", "Chart text", "", "Chart text"),
+        ("", "", "Screenshot saved", "Screenshot saved"),
+        ("TABLE 0 / 1", "", "Practice audio error", "Practice audio error"),
+        ("", "Chart text", "Measure 5", "Chart text\nMeasure 5"),
     ] {
         let plan = DrawPlan::from_scene(&AppSceneSnapshot::Play(RenderSnapshot {
             chart_text: chart.into(),
             chart_text_overlay: true,
             overlay: crate::snapshot::OverlaySnapshot {
                 system_message: message.into(),
+                play_notice: notice.into(),
                 fps_text: "FPS 144".into(),
                 text: "bmz-player".into(),
             },
@@ -343,9 +345,9 @@ fn play_plan_hides_system_messages_and_keeps_chart_text_and_right_overlays() {
             }
             _ => None,
         });
-        if !chart.is_empty() {
-            let (origin, text, style) = messages.next().expect("chart text panel");
-            assert_eq!(text, chart);
+        if !expected.is_empty() {
+            let (origin, text, style) = messages.next().expect("play overlay panel");
+            assert_eq!(text, expected);
             assert_eq!(*origin, Point { x: 0.015, y: 0.015 });
             assert_eq!(*style, SYSTEM_MESSAGE_TEXT);
         }

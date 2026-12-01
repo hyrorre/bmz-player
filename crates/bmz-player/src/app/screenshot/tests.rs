@@ -182,7 +182,7 @@ fn screenshot_timestamp_has_local_calendar_fields_and_milliseconds() {
 #[cfg(target_os = "windows")]
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
-fn screenshot_capture_binds_name_to_rendered_frame_after_transition() {
+fn screenshot_capture_hides_the_notice_and_uses_the_rendered_scene_for_the_name() {
     use winit::platform::windows::EventLoopBuilderExtWindows;
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
@@ -208,6 +208,45 @@ fn screenshot_capture_binds_name_to_rendered_frame_after_transition() {
     app.renderer.attach_offscreen(SurfaceSize { width: 32, height: 32 }).unwrap();
     app.clear_pending_play_start();
     app.play.pending_decide = None;
+    app.viewer_mode = true;
+    app.viewer_waiting = true;
+    app.play.last_play_snapshot =
+        Some(RenderSnapshot { title: "Active Song".into(), ..Default::default() });
+    assert_eq!(app.view_state(), AppViewState::Play);
+    app.show_left_overlay_toast("Background task");
+    let overlay = app.build_overlay_snapshot(Some("Library scan"));
+    assert!(overlay.system_message.is_empty());
+    assert!(overlay.play_notice.is_empty());
+
+    app.request_manual_screenshot();
+    app.screenshots.pending.as_mut().unwrap().stamp = STAMP.into();
+    let message = app.smoke.left_overlay_toast.as_ref().unwrap().message.clone();
+    assert!(app.build_overlay_snapshot(None).play_notice.is_empty());
+    app.render_current_scene(None);
+    let Some(AppSceneSnapshot::Play(rendered)) = app.renderer.last_scene() else {
+        panic!("the captured frame must be Play");
+    };
+    assert!(rendered.overlay.play_notice.is_empty());
+    app.flush_pending_screenshots("play screenshot regression test");
+    let path = dir.join(format!("{STAMP}_Play_Active Song.png"));
+    assert!(path.is_file());
+
+    app.smoke.left_overlay_toast.as_mut().unwrap().shown_at = Instant::now();
+    assert_eq!(app.build_overlay_snapshot(None).play_notice, message);
+    app.render_current_scene(None);
+    assert!(app.renderer.last_plan().unwrap().commands.iter().any(|command| {
+        matches!(command, bmz_render::plan::DrawCommand::Text { text, .. } if text == &message)
+    }));
+    let repeat_path = dir.join("play-repeat.png");
+    app.renderer.request_screenshot(&repeat_path);
+    assert!(app.build_overlay_snapshot(None).play_notice.is_empty());
+    app.show_play_toast("Viewer paused");
+    assert!(app.build_overlay_snapshot(None).play_notice.is_empty());
+    app.render_current_scene(None);
+    app.flush_pending_screenshots("repeated play screenshot regression test");
+    assert!(repeat_path.is_file());
+    assert_eq!(app.build_overlay_snapshot(None).play_notice, "Viewer paused");
+
     app.viewer_mode = false;
     app.viewer_waiting = false;
     assert_eq!(app.view_state(), AppViewState::Select);

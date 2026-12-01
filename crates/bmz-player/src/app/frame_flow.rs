@@ -1065,8 +1065,25 @@ impl WinitApp {
         message: impl Into<String>,
         duration: std::time::Duration,
     ) {
-        self.smoke.left_overlay_toast =
-            Some(LeftOverlayToast { message: message.into(), shown_at: Instant::now(), duration });
+        self.set_left_overlay_toast(message.into(), duration, false);
+    }
+
+    pub(super) fn show_play_toast(&mut self, message: impl Into<String>) {
+        self.set_left_overlay_toast(message.into(), LEFT_OVERLAY_TOAST_DURATION, true);
+    }
+
+    fn set_left_overlay_toast(
+        &mut self,
+        message: String,
+        duration: Duration,
+        visible_during_play: bool,
+    ) {
+        self.smoke.left_overlay_toast = Some(LeftOverlayToast {
+            message,
+            shown_at: Instant::now(),
+            duration,
+            visible_during_play,
+        });
         if let Some(window) = &self.window {
             window.request_redraw();
         }

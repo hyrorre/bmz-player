@@ -94,6 +94,7 @@ fn select_overlay_plan() -> DrawPlan {
             system_message: "Screenshot saved".into(),
             fps_text: "FPS 144".into(),
             text: "bmz-player".into(),
+            ..Default::default()
         },
         ..Default::default()
     }))
