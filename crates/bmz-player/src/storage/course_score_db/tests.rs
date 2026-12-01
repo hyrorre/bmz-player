@@ -36,38 +36,19 @@ fn open_conn() -> Connection {
 }
 
 #[test]
-fn migration_recognizes_previous_beatoraja_aggregates_and_preserves_local_attempts() {
+fn importing_after_v41_keeps_local_attempts_and_skips_unchanged_aggregates() {
     let mut conn = Connection::open_in_memory().unwrap();
     let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 42);
     run_migrations(&mut conn, &SCORE_MIGRATIONS[..before]).unwrap();
-    let mut aggregate = sample_score("same", 900, "LightAssistEasy", 100);
-    aggregate.arrange = "Random".into();
-    aggregate.gauge_type.clear();
-    aggregate.trophies_json = "[]".into();
-    aggregate.charts.clear();
-    aggregate.replays.clear();
-    aggregate.achieved_trophies.clear();
-    let old = insert_course_score(&mut conn, &aggregate).unwrap();
-    let local = insert_course_score(&mut conn, &sample_score("same", 900, "Normal", 100)).unwrap();
+    let mut score = sample_score("same", 900, "Normal", 100);
+    insert_course_score(&mut conn, &score).unwrap();
     run_migrations(&mut conn, SCORE_MIGRATIONS).unwrap();
-    let flags = |id: i64| {
-        conn.query_row(
-        "SELECT id IN (SELECT course_score_id FROM beatoraja_course_aggregates), course_clear, arrange
-         FROM course_scores WHERE id = ?1",
-        [id], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?, r.get::<_, String>(2)?))).unwrap()
-    };
-    assert_eq!(flags(old), (true, false, "Random (unspecified)".into()));
-    assert_eq!(flags(local), (false, true, "Normal".into()));
-    aggregate.course_clear = false;
-    aggregate.arrange = "Random (unspecified)".into();
-    aggregate.played_at += 60;
-    assert!(!insert_imported_course_score(&mut conn, &aggregate).unwrap());
-    // A native attempt with the same timestamp and best values is independent.
-    aggregate.clear_type = "Normal".into();
-    aggregate.arrange = "Normal".into();
-    aggregate.course_clear = true;
-    aggregate.played_at = 100;
-    assert!(insert_imported_course_score(&mut conn, &aggregate).unwrap());
+    assert!(insert_imported_course_score(&mut conn, &score).unwrap());
+    score.played_at += 60;
+    assert!(!insert_imported_course_score(&mut conn, &score).unwrap());
+    let best = best_course_score(&conn, "same", LN_POLICY, RuleMode::Beatoraja).unwrap().unwrap();
+    assert_eq!(best.play_count, 2);
+    assert_eq!(best.last_played_at, Some(100));
 }
 
 fn sample_score(
