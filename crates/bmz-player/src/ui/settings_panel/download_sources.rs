@@ -36,7 +36,9 @@ pub(super) fn build_download_source_settings(
     ui.horizontal(|ui| {
         ui.label(text.text("merge-preferred-root"));
         let id = ui.make_persistent_id("merge-preferred-roots-draft");
-        let mut draft = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_else(|| {
+        let buffered = ui.data(|data| data.get_temp::<String>(id));
+        let had_draft = buffered.is_some();
+        let mut draft = buffered.unwrap_or_else(|| {
             config
                 .merge_prefer_roots
                 .iter()
@@ -45,19 +47,22 @@ pub(super) fn build_download_source_settings(
                 .join("\n")
         });
         let response = ui.add(egui::TextEdit::multiline(&mut draft).desired_rows(3));
-        if response.changed() || response.has_focus() || response.lost_focus() {
+        if response.changed() || had_draft {
             let roots = draft
                 .lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
                 .map(std::path::PathBuf::from)
                 .collect::<Vec<_>>();
-            if roots.iter().all(|path| path.is_absolute()) {
-                config.merge_prefer_roots = roots;
+            let valid = roots.iter().all(|path| path.is_absolute());
+            if valid {
+                if response.changed() {
+                    config.merge_prefer_roots = roots;
+                }
             } else {
                 ui.colored_label(egui::Color32::YELLOW, text.text("merge-absolute-roots"));
             }
-            if response.has_focus() {
+            if !valid || response.has_focus() {
                 ui.data_mut(|data| data.insert_temp(id, draft));
             } else {
                 ui.data_mut(|data| data.remove::<String>(id));
@@ -65,4 +70,75 @@ pub(super) fn build_download_source_settings(
         }
     });
     super::super::downloads::build_archive_setting(ui, &mut config.http_keep_archive, text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::app_config::ChartDownloadsConfig;
+    use crate::i18n::AppLocale;
+
+    #[test]
+    fn invalid_preferred_root_stays_visible_after_blur_until_corrected() {
+        let ctx = egui::Context::default();
+        let text = Localizer::new(AppLocale::En);
+        let warning = text.text("merge-absolute-roots");
+        let initial = std::env::temp_dir().join("bms-original");
+        let corrected = initial.with_file_name("bms-corrected");
+        let mut config = ChartDownloadsConfig {
+            merge_prefer_roots: vec![initial.clone()],
+            ..Default::default()
+        };
+        let draw = |events, config: &mut ChartDownloadsConfig| {
+            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                build_download_source_settings(ui, config, text);
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|shape| match shape.shape {
+                egui::Shape::Text(label) => Some((label.galley.job.text.clone(), label.pos)),
+                _ => None,
+            })
+            .collect::<std::collections::HashMap<_, _>>()
+        };
+        let replace = |content: &str| {
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                },
+                egui::Event::Paste(content.to_owned()),
+            ]
+        };
+        let pos = draw(vec![], &mut config)[initial.to_str().unwrap()] + egui::vec2(2., 3.);
+        for pressed in [true, false] {
+            draw(
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                &mut config,
+            );
+        }
+        let editor = ctx.memory(|m| m.focused()).unwrap();
+        draw(replace("relative"), &mut config);
+        ctx.memory_mut(|m| m.surrender_focus(editor));
+        for _ in 0..2 {
+            let labels = draw(vec![], &mut config);
+            assert!(labels.contains_key("relative") && labels.contains_key(&warning));
+            assert_eq!(config.merge_prefer_roots.as_slice(), std::slice::from_ref(&initial));
+        }
+        ctx.memory_mut(|m| m.request_focus(editor));
+        let labels = draw(replace(corrected.to_str().unwrap()), &mut config);
+        assert!(!labels.contains_key(&warning));
+        assert_eq!(config.merge_prefer_roots, [corrected]);
+    }
 }

@@ -173,7 +173,6 @@ fn configured_merge_preferences_are_ordered_absolute_paths() {
     let table = value.parse::<toml::Table>().unwrap();
     assert_eq!(table["merge_prefer_roots"].as_array().unwrap().len(), 2);
     assert!(!table.contains_key("merge_prefer_root"));
-    assert!(toml::from_str::<ChartDownloadsConfig>("merge_prefer_roots = ['relative']").is_err());
     assert!(plan_existing(&f.src, &f.dst, &f.db, &f.roots, &[PathBuf::from("relative")]).is_err());
     let plan = plan_existing(&f.src, &f.dst, &f.db, &f.roots, &config.merge_prefer_roots).unwrap();
     let json = serde_json::to_value(&plan).unwrap();

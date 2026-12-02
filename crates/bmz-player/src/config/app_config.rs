@@ -699,9 +699,24 @@ pub(crate) fn validate_preferred_root(path: &std::path::Path) -> anyhow::Result<
 fn deserialize_preferred_roots<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<std::path::PathBuf>, D::Error> {
-    let roots = Vec::<std::path::PathBuf>::deserialize(deserializer)?;
-    for root in &roots {
-        validate_preferred_root(root).map_err(serde::de::Error::custom)?;
+    let value = toml::Value::deserialize(deserializer)?;
+    let Some(entries) = value.as_array() else {
+        tracing::warn!(
+            "ignoring downloads.merge_prefer_roots: expected an array of absolute paths"
+        );
+        return Ok(Vec::new());
+    };
+    let mut roots = Vec::new();
+    for entry in entries {
+        let Some(path) = entry.as_str().map(std::path::Path::new) else {
+            tracing::warn!("ignoring non-string entry in downloads.merge_prefer_roots");
+            continue;
+        };
+        if let Err(error) = validate_preferred_root(path) {
+            tracing::warn!(%error, "ignoring invalid downloads.merge_prefer_roots entry");
+        } else {
+            roots.push(path.to_owned());
+        }
     }
     Ok(roots)
 }
