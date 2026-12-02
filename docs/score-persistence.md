@@ -290,6 +290,9 @@ beatorajaの7K→9K `ModeModifier`はLight Assistであり、数値・replay・I
 
 BMZのscore identityはchart SHA-256、LN policy、DOUBLE bucket、RuleModeの組です。
 複数ルールで採点した単曲は、主ルールだけを保存します。履歴・ベスト・プレイ回数・リプレイと各IRへの送信は従来の主ルールの保存条件に従います。比較表示を切り替えても再保存・再送信は行いません。主ルールが送信先の対象外なら、そのIRへのジョブは作成しません。
+
+比較表示の MYBEST と差分は、その比較ルールで過去に保存したベストを読み取って表示します。比較成績の初プレイ・記録更新・同記録の各 option はオフです。ターゲットとリプレイスロットは主ルールと共通です。
+
 通常保存では全プレイを`score_history`に追加し、次の規則で`score_best`を更新します。
 
 - clear lampは数値スコアと独立して、より高い`ClearType`だけを採用します。

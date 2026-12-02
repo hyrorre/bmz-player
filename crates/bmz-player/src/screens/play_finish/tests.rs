@@ -2744,6 +2744,44 @@ fn compared_rules_only_store_and_submit_the_primary_attempt() {
             serde_json::from_str(&job.payload_json).unwrap();
         assert_eq!(payload.rule.rule_mode, "Dx");
     }
+    let prior = assist_easy_session(assist_easy_gauge());
+    let baseline =
+        finish_with_all_providers(&mut score, &mut network, &paths, &prior, 1_700_000_201);
+    let mut next = finish_session_result(
+        &mut score,
+        &mut network,
+        FinishSessionResultRequest {
+            profile_paths: &paths,
+            replay_config: &ReplayConfig {
+                auto_save: true,
+                slot_rules: [crate::config::profile_config::ReplaySlotRule::Always; 4],
+            },
+            ir_config: &all_ir_providers(),
+            session: &primary,
+            source_ln_profile: ChartLnProfile::from_chart(&primary.chart),
+            chart_length_ms: None,
+            play_duration_ms: None,
+            played_at: 1_700_000_202,
+            applied_arrange: &AppliedArrange::default(),
+            target_ex_score: Some(12),
+            score_key: score_key(&primary),
+            practice_mode: false,
+            finish_mode: FinishResultMode::Normal,
+        },
+    )
+    .unwrap();
+    next.set_result_target(Default::default(), "Rival");
+    let other = &next.comparisons[0].summary;
+    assert_eq!(other.previous_best_ex_score, Some(baseline.summary.ex_score));
+    assert_eq!(other.previous_best_max_combo, Some(baseline.summary.max_combo));
+    assert_eq!(other.previous_best_bp, Some(baseline.summary.bp));
+    assert_eq!(other.previous_best_clear_type, Some(baseline.summary.clear_type));
+    assert_eq!(other.target_name, "Rival");
+    assert_eq!(other.target_ex_score, Some(12));
+    assert_eq!(other.saved_replay_slots, [true; 4]);
+    assert_eq!(other.replay_slots, next.summary.replay_slots);
+    assert_eq!(other.saved_replay_slots, next.summary.saved_replay_slots);
+    assert_eq!(score.player_stats().unwrap().play_count, 3);
     std::fs::remove_dir_all(paths.root_dir).unwrap();
 }
 

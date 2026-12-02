@@ -119,7 +119,7 @@ pub(super) fn load_initial_skin_textures(
                         active_select_files.clone(),
                         lua_runtime_state_with_mode(
                             lua_runtime_state_with_skin_offsets(
-                                frontend.lua_runtime_state(None),
+                                frontend.select_lua_runtime_state(None),
                                 &skin.select_offsets,
                             ),
                             lua_runtime_mode,
@@ -355,11 +355,11 @@ pub(super) fn frontend_skin_load(
         return None;
     }
     let skin_options = if trimmed.is_empty() { BTreeMap::new() } else { options.clone() };
-    let mut runtime_state = frontend.lua_runtime_state(if kind == SkinKind::Select {
-        select_last_played_at
+    let mut runtime_state = if kind == SkinKind::Select {
+        frontend.select_lua_runtime_state(select_last_played_at)
     } else {
-        None
-    });
+        frontend.lua_runtime_state(None)
+    };
     if kind == SkinKind::Select {
         apply_chart_hashes_lua_load_state(
             &mut runtime_state,
@@ -412,12 +412,22 @@ pub(super) fn spawn_frontend_skin_decode(
 /// Profile values that Select / Decide skins read while loading.
 #[derive(Clone, Copy)]
 pub(super) struct FrontendLuaLoadInputs<'a> {
+    pub(super) rule_mode: bmz_gameplay::rule::RuleMode,
     pub(super) player_name: &'a str,
     pub(super) ir_name: Option<&'a str>,
     pub(super) player_stats: &'a PlayerStatsSnapshot,
 }
 
 impl FrontendLuaLoadInputs<'_> {
+    pub(super) fn select_lua_runtime_state(
+        self,
+        last_played_at: Option<i64>,
+    ) -> bmz_skin::LuaLoadRuntimeState {
+        let mut state = self.lua_runtime_state(last_played_at);
+        apply_scoring_rule_texts(&mut state, self.rule_mode, None, None);
+        state
+    }
+
     pub(super) fn lua_runtime_state(
         self,
         last_played_at: Option<i64>,

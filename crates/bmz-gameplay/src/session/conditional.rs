@@ -289,20 +289,35 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
     if session.result_wait_end_time.is_some() {
         session.result_wait_end_time = Some(chart.last_placement_time(true));
     }
-    session.chart = Arc::new(chart);
+    let previous_chart = std::mem::replace(&mut session.chart, Arc::new(chart));
     for comparison in &mut session.comparisons {
         let other = &mut comparison.session;
         if other.scoring_closed_at.is_some() {
             continue;
         }
         let cursors = other.judge.lanes.each_ref().map(|lane| lane.next_mine_index);
-        other.judge.rebind_chart(&other.chart, &session.chart);
+        // The branch choice is shared. A wider FAST window may already have
+        // consumed a different head or captured a long note with another tail.
+        let chart = if !Arc::ptr_eq(&other.chart, &previous_chart)
+            || started_notes_changed(&other.chart, &other.judge, &session.chart, at)
+        {
+            let mut chart = (*session.chart).clone();
+            preserve_history(&other.chart, &other.judge, &mut chart, at);
+            other.scored_total_notes = crate::score::scored_note_count_excluding_lanes(
+                &chart,
+                &other.display_only_lane_mask,
+            );
+            Arc::new(chart)
+        } else {
+            other.scored_total_notes = session.scored_total_notes;
+            session.chart.clone()
+        };
+        other.judge.rebind_chart(&other.chart, &chart);
         for lane in Lane::ALL {
             other.judge.lanes[lane.index()].next_mine_index = cursors[lane.index()]
-                .min(session.chart.notes_for_lane(lane).partition_point(|n| n.time < at));
+                .min(chart.notes_for_lane(lane).partition_point(|n| n.time < at));
         }
-        other.chart = session.chart.clone();
-        other.scored_total_notes = session.scored_total_notes;
+        other.chart = chart;
         other.timing_map = session.timing_map.clone();
     }
 }
@@ -332,11 +347,51 @@ fn retain_preloaded_sounds(old: &PlayableChart, new: &mut PlayableChart) {
     new.sounds = sounds.into_values().collect();
 }
 
+fn started_notes_changed(
+    old: &PlayableChart,
+    judge: &JudgeEngine,
+    new: &PlayableChart,
+    at: TimeUs,
+) -> bool {
+    for lane in Lane::ALL {
+        let old_notes = old.notes_for_lane(lane);
+        let new_notes = new.notes_for_lane(lane);
+        for note in &old_notes[old_notes.partition_point(|n| n.time < at)..] {
+            if !judge.is_note_started(note.id) {
+                continue;
+            }
+            let start = new_notes.partition_point(|n| n.time < note.time);
+            if !new_notes[start..]
+                .iter()
+                .take_while(|n| n.time == note.time)
+                .any(|n| n.id == note.id && n.kind == note.kind)
+            {
+                return true;
+            }
+        }
+    }
+    old.long_notes.iter().any(|p| {
+        p.end_time >= at
+            && judge.is_note_started(p.start_note_id)
+            && !new.long_notes.iter().any(|n| {
+                n.start_note_id == p.start_note_id
+                    && n.end_note_id == p.end_note_id
+                    && n.end_time == p.end_time
+                    && n.mode == p.mode
+                    && n.style == p.style
+            })
+    })
+}
+
 fn preserve_history(old: &PlayableChart, judge: &JudgeEngine, new: &mut PlayableChart, at: TimeUs) {
     let mut protected = std::collections::HashSet::new();
+    let mut early_heads = std::collections::HashSet::new();
     for note in old.lane_notes.iter().flatten() {
         if note.time < at || judge.is_note_started(note.id) {
             protected.insert(note.id);
+            if note.time >= at && note.kind.is_scored_head() {
+                early_heads.insert((note.lane, note.time));
+            }
         }
     }
     for zone in &old.metadata.free_zones {
@@ -387,7 +442,8 @@ fn preserve_history(old: &PlayableChart, judge: &JudgeEngine, new: &mut Playable
     let mut removed = std::collections::HashSet::new();
     new.long_notes.retain(|p| {
         let replaces_tap = (protected.contains(&p.start_note_id)
-            || protected.contains(&p.end_note_id))
+            || protected.contains(&p.end_note_id)
+            || early_heads.contains(&(p.lane, p.start_time)))
             && !old.long_notes.iter().any(|old| {
                 old.start_note_id == p.start_note_id && old.end_note_id == p.end_note_id
             });
@@ -399,7 +455,12 @@ fn preserve_history(old: &PlayableChart, judge: &JudgeEngine, new: &mut Playable
     });
     for lane in Lane::ALL {
         let notes = &mut new.lane_notes[lane.index()];
-        notes.retain(|n| !protected.contains(&n.id) && !removed.contains(&n.id) && n.time >= at);
+        notes.retain(|n| {
+            !protected.contains(&n.id)
+                && !removed.contains(&n.id)
+                && n.time >= at
+                && !(n.kind.is_scored_head() && early_heads.contains(&(lane, n.time)))
+        });
         notes.extend(
             old.lane_notes[lane.index()].iter().filter(|n| protected.contains(&n.id)).cloned(),
         );

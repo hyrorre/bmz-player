@@ -373,14 +373,13 @@ impl WinitApp {
                 ResultSkinSlot::Normal => self.result.finished_play.as_ref().map(|p| p.rule_mode),
             };
             if let Some(primary) = primary {
-                let displayed = self
-                    .result
-                    .finished_play
-                    .as_ref()
-                    .and_then(|p| p.comparison())
-                    .map_or(primary, |c| c.rule);
-                runtime_state.text_values.insert(1011, primary.as_str().to_ascii_uppercase());
-                runtime_state.text_values.insert(1012, displayed.as_str().to_ascii_uppercase());
+                apply_scoring_rule_texts(
+                    &mut runtime_state,
+                    primary,
+                    summary.skin_attempt.display_rule_index,
+                    matches!(slot, ResultSkinSlot::Normal)
+                        .then_some(self.result.result_gauge_graph_type),
+                );
             }
             runtime_state.freq_semitones = self.freq_for_scene(AppSceneKind::Result);
             let raw_clear_type = self

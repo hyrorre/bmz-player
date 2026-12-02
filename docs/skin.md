@@ -2313,9 +2313,25 @@ gauge typeで、`0=ASSIST EASY`, `1=EASY`, `2=NORMAL`, `3=HARD`, `4=EX HARD`,
 `5=HAZARD`, `6=CLASS`, `7=EX CLASS`, `8=EX HARD CLASS`です。JSON `gauge.type`の
 ゲージアニメーション種別とも別の値です。
 
+### beatoraja 採点ルールの文字列
+
+beatoraja 開発版の次の text ref は、ID と名前の両方で参照できます。[upstream の StringPropertyFactory](https://github.com/exch-bms2/beatoraja/blob/cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a/src/bms/player/beatoraja/skin/property/StringPropertyFactory.java)
+
+| ID | 名前 | BMZ で返す値 |
+| ---: | --- | --- |
+| 1011 | `primary_scoring_rule` | 主ルール名 |
+| 1012 | `display_scoring_rule` | 表示中のルール名。比較表示時だけ主ルール名と異なる |
+| 1013 | `configured_primary_scoring_rule` | 設定した主ルール名 |
+| 1014 | `scoring_rule` | 単曲リザルトの表示ルールとゲージ。例 `Secondary: DX / HARD` |
+| 1015 | `primary_scoring_details` | 単曲リザルトの設定ルールと適用ルール。例 `beatoraja → beatoraja` |
+
+1011〜1013 は選曲・プレイ・リザルトで有効です。1014・1015 はコース総合など単曲リザルト以外では空文字列です。
+BMZ のルール名は `beatoraja`、`LR2ORAJA`、`DX` です。コースではコース開始時の主ルール名を使います。
+BMZ では設定したルールをそのまま適用し、1014 にルール固有の別スコアは追記しません。
+
 ### BMZ Rule Mode / LN Policy Refs
 
-単曲リザルトの text 1011 は主ルール、1012 は表示中の採点ルール名を返します（`BEATORAJA` / `LR2ORAJA` / `DX`）。比較表示中も1987と対応optionは主ルールを保持します。判定内訳、レーン別成績、グラフは表示中のルールに従います。
+比較表示中も 1987 と対応 option は主ルールを保持します。判定内訳、レーン別成績、グラフは表示中のルールに従います。
 
 スコア互換ルール、選曲設定のLN方針、ScoreKeyへ正規化されたLN方針を別の状態として公開します。
 JSON skinではnumber/value・imagesetの`ref`、textの`ref`、destinationの`op`から参照できます。

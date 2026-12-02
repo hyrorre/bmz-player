@@ -206,6 +206,9 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         session.scoring_closed_at = Some(times.audio_now);
     }
     for comparison in &mut session.comparisons {
+        if session.state == PlayState::Finished && comparison.session.scoring_closed_at.is_none() {
+            settle_comparison_after_finish(comparison, times.audio_now);
+        }
         let other = &mut comparison.session;
         for event in comparison.frame_judgements.iter().filter(|e| e.affects_score) {
             other.hit_error_ring.push_judgement(event.judge, event.delta.0);
@@ -215,7 +218,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         }
         if other.state == PlayState::Failed || natural_result_settled(other, times.audio_now) {
             other.scoring_closed_at = Some(times.audio_now);
-        } else if matches!(session.state, PlayState::Failed | PlayState::Finished) {
+        } else if session.state == PlayState::Failed {
             comparison.interrupted = true;
             other.state = PlayState::Failed;
             other.scoring_closed_at = Some(session.scoring_closed_at.unwrap_or(times.audio_now));
@@ -395,6 +398,37 @@ fn score_comparison_at(comparison: &mut RuleComparison, now: TimeUs) {
     comparison.frame_judgements.extend(events);
     score_passage(other, now, false, &mut |events| comparison.frame_judgements.extend(events));
     clear_silent_effects(other);
+}
+
+fn settle_comparison_after_finish(comparison: &mut RuleComparison, audio_now: TimeUs) {
+    let other = &mut comparison.session;
+    if other.state == PlayState::Failed || natural_result_settled(other, audio_now) {
+        return;
+    }
+    // No further input can arrive. Resolve remaining misses and held tails on
+    // the chosen branch, using this rule's windows at the end of the chart.
+    super::conditional::finalize_defaults(&other.chart, &mut other.conditional, audio_now);
+    let mut until = other
+        .conditional
+        .processed_time
+        .unwrap_or_default()
+        .max(other.judge.result_end_time(&other.chart));
+    loop {
+        sync_judge_windows(other, until);
+        let deadline = TimeUs(result_scoring_deadline(other).saturating_add(1));
+        if until >= deadline {
+            break;
+        }
+        until = deadline;
+    }
+    score_comparison_at(comparison, until);
+    let other = &mut comparison.session;
+    if other.state != PlayState::Failed {
+        other.state = PlayState::Finished;
+    }
+    other.scoring_closed_at.get_or_insert(
+        audio_now.max(TimeUs(until.0.saturating_add(other.input_scoring_delay_us()))),
+    );
 }
 
 fn score_passage(
@@ -1246,11 +1280,7 @@ pub fn natural_result_settled(session: &GameSession, audio_now: TimeUs) -> bool 
     {
         return false;
     }
-    let deadline = session
-        .judge
-        .result_end_time(&session.chart)
-        .0
-        .saturating_add(session.judge.window_set.result_settle_margin_us());
+    let deadline = result_scoring_deadline(session);
     let primary_settled = if session.replay_player.is_some() && session.replay_lane_mask.is_none() {
         let scored = if super::input::uses_ordered_inputs(session) {
             session.conditional.processed_time
@@ -1269,6 +1299,14 @@ pub fn natural_result_settled(session: &GameSession, audio_now: TimeUs) -> bool 
             .independent
             .as_ref()
             .is_none_or(|opponent| battle_opponent_result_settled(opponent, audio_now))
+}
+
+fn result_scoring_deadline(session: &GameSession) -> i64 {
+    session
+        .judge
+        .result_end_time(&session.chart)
+        .0
+        .saturating_add(session.judge.window_set.result_settle_margin_us())
 }
 
 impl GameSession {

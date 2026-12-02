@@ -97,6 +97,55 @@ fn comparison_uses_the_primary_branch_and_shares_its_rebound_chart() {
 }
 
 #[test]
+fn comparison_keeps_an_early_long_head_when_the_primary_branch_replaces_it() {
+    let chart = Arc::new(imported(
+        "#LNOBJ ZZ\n#CONDITIONAL 1\n#WHEN SCORE==0\n#00111:02\n#DEFAULT\n#00111:01\n#00211:ZZ\n#ENDCONDITIONAL",
+    ));
+    let mut primary = session_with_autoplay_chart(chart.clone());
+    primary.autoplay = None;
+    let mut other = session_with_autoplay_chart(chart);
+    other.autoplay = None;
+    primary.comparisons.push(RuleComparison::new(other));
+    let other = &mut primary.comparisons[0].session;
+    process_session_input(other, human_press(TimeUs(1_990_000)));
+    assert!(other.judge.lanes[Lane::Key1.index()].active_long.is_some());
+    let mut audio = ScheduledSoundQueue::new();
+    advance(&mut primary, 2_000_000, &mut audio);
+    assert!(primary.chart.long_notes.is_empty());
+    let other = &primary.comparisons[0].session;
+    assert_eq!(other.chart.long_notes.len(), 1);
+    assert!(other.judge.lanes[Lane::Key1.index()].active_long.is_some());
+    advance(&mut primary, 6_000_000, &mut audio);
+    let other = &primary.comparisons[0].session;
+    assert_eq!(other.score.past_notes, other.scored_total_notes);
+    assert_eq!(other.score.bp(), 0);
+}
+
+#[test]
+fn comparison_counts_an_early_tap_once_when_the_branch_changes_its_id() {
+    let mut chart =
+        imported("#CONDITIONAL 1\n#WHEN SCORE==0\n#00111:02\n#DEFAULT\n#00111:01\n#ENDCONDITIONAL");
+    let old_id = bmz_core::ids::NoteId(9001);
+    chart.lane_notes[Lane::Key1.index()][0].id = old_id;
+    let chart = Arc::new(chart);
+    let mut primary = session_with_autoplay_chart(chart.clone());
+    primary.autoplay = None;
+    let mut other = session_with_autoplay_chart(chart);
+    other.autoplay = None;
+    process_session_input(&mut other, human_press(TimeUs(1_990_000)));
+    assert_eq!(other.score.past_notes, 1);
+    primary.comparisons.push(RuleComparison::new(other));
+    let mut audio = ScheduledSoundQueue::new();
+    advance(&mut primary, 2_000_000, &mut audio);
+    assert_ne!(primary.chart.notes_for_lane(Lane::Key1)[0].id, old_id);
+    advance(&mut primary, 3_000_000, &mut audio);
+    let other = &primary.comparisons[0].session;
+    assert_eq!(other.scored_total_notes, 1);
+    assert_eq!(other.score.past_notes, 1);
+    assert_eq!(other.score.bp(), 0);
+}
+
+#[test]
 fn recorded_choice_overrides_current_score_and_lamp() {
     let body = "#CONDITIONAL 1\n#WHEN LAMP>=5\n#00211:0101\n#DEFAULT\n#00211:01\n#ENDCONDITIONAL";
     let mut s = session_with_autoplay(imported(body));

@@ -84,15 +84,16 @@ impl WinitApp {
             select_entry,
         );
         self.set_select_play_options(next);
-        if select_entry.is_some_and(SettingsEntryId::is_play_setting) {
+        if select_entry
+            .is_some_and(|entry| entry.is_play_setting() && entry != SettingsEntryId::RuleMode)
+        {
             self.invalidate_play_preload();
             self.play.play_media_cache = None;
         }
         self.sync_changed_select_score_context(SelectScoreContext::from_play(&before.play));
         if select_entry.is_none()
-            && (before.play.additional_rules != self.boot.profile_config.play.additional_rules
-                || before.play.key_mode_conversion
-                    != self.boot.profile_config.play.key_mode_conversion
+            && (before.play.key_mode_conversion
+                != self.boot.profile_config.play.key_mode_conversion
                 || before.play.seven_to_nine_pattern
                     != self.boot.profile_config.play.seven_to_nine_pattern
                 || before.play.seven_to_nine_type
@@ -106,6 +107,11 @@ impl WinitApp {
         {
             self.invalidate_play_preload();
             self.play.play_media_cache = None;
+        } else if select_entry.is_none()
+            && before.play.rule_mode == self.boot.profile_config.play.rule_mode
+            && before.play.additional_rules != self.boot.profile_config.play.additional_rules
+        {
+            self.invalidate_play_preload();
         }
         self.sync_changed_gamepad_analog_config_from_profile(&before.input);
         self.sync_changed_select_input_mode_from_profile(&before.input);

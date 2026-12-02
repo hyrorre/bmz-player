@@ -14,6 +14,34 @@ fn summary(s: &GameSession) -> ResultSummary {
 }
 
 #[test]
+fn finish_after_last_note_settles_comparisons_instead_of_interrupting_them() {
+    use super::result_settlement::{key, single_note_chart};
+    let mut profile = crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+    profile.play.additional_rules = vec![RuleMode::Lr2Oraja, RuleMode::Dx];
+    let input = SharedInputBackend::default();
+    let mut session = prepared_for_rules(input.clone(), single_note_chart(), &profile);
+    // Leave one comparison with its final note still pending at the stop.
+    let pending = session.comparisons.pop().unwrap();
+    let mut audio = AudioEngine::new(1_000_000);
+    session.audio_clock.current_frame.store(1_000_000, Ordering::Relaxed);
+    input.push_shared_event(key(InputKind::Press, 1000));
+    advance_session_frame(&mut session, &mut audio);
+    assert_eq!(session.score.ex_score(), 2);
+    session.comparisons.push(pending);
+    assert!(session.request_finish());
+    session.audio_clock.current_frame.store(1_100_000, Ordering::Relaxed);
+    advance_session_frame(&mut session, &mut audio);
+    let comparison = &session.comparisons[0];
+    assert!(!comparison.interrupted);
+    assert_eq!(summary(&comparison.session).clear_type, bmz_core::clear::ClearType::Max);
+    assert!(comparison.session.scoring_closed_at.is_some());
+    let pending = &session.comparisons[1];
+    assert!(!pending.interrupted);
+    assert_eq!(pending.session.score.past_notes, 1);
+    assert_eq!(pending.session.score.bp(), 1);
+}
+
+#[test]
 fn independent_settlement_and_interruption_use_the_primary_stop_boundary() {
     let input = SharedInputBackend::default();
     let mut profile = crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);

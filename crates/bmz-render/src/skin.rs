@@ -101,7 +101,7 @@ use state_value_text::*;
 use state_value_text_state::*;
 pub use state_value_text_state::{
     format_rm_skin_course_table_text, lua_main_state_event_index, lua_main_state_float,
-    lua_main_state_number, lua_main_state_option, lua_main_state_timer,
+    lua_main_state_number, lua_main_state_option, lua_main_state_timer, scoring_rule_text,
 };
 pub use state_value_timer::skin_start_input_elapsed_ms;
 use state_value_timer::*;

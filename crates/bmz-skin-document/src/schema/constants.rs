@@ -1,5 +1,12 @@
 use super::*;
 
+/// StringPropertyFactory scoring properties in beatoraja's development version.
+pub const STRING_PRIMARY_SCORING_RULE: i32 = 1011;
+pub const STRING_DISPLAY_SCORING_RULE: i32 = 1012;
+pub const STRING_CONFIGURED_PRIMARY_SCORING_RULE: i32 = 1013;
+pub const STRING_SCORING_RULE: i32 = 1014;
+pub const STRING_PRIMARY_SCORING_DETAILS: i32 = 1015;
+
 /// 譜面を選択した後に選曲画面へ供給するスキン素材の ID。
 pub const SKIN_SOURCE_STAGEFILE: &str = "100";
 pub const SKIN_SOURCE_BACKBMP: &str = "101";

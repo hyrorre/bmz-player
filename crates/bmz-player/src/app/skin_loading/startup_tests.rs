@@ -16,6 +16,7 @@ fn initial_select_is_queued_before_surface_and_not_installed_synchronously() {
         &mut pipeline,
         0,
         FrontendLuaLoadInputs {
+            rule_mode: Default::default(),
             player_name: "test",
             ir_name: None,
             player_stats: &PlayerStatsSnapshot::default(),
@@ -68,6 +69,7 @@ fn frontend_reload_reuses_installed_fonts_after_cache_eviction_and_reloads_chang
             &mut pipeline,
             SkinReloadRequest { decide: true, ..Default::default() },
             FrontendLuaLoadInputs {
+                rule_mode: Default::default(),
                 player_name: "test",
                 ir_name: None,
                 player_stats: &PlayerStatsSnapshot::default(),
@@ -126,7 +128,12 @@ return skin
             &data.paths,
             &mut pipeline,
             SkinReloadRequest { select: true, ..Default::default() },
-            FrontendLuaLoadInputs { player_name: "test", ir_name: None, player_stats: stats },
+            FrontendLuaLoadInputs {
+                rule_mode: Default::default(),
+                player_name: "test",
+                ir_name: None,
+                player_stats: stats,
+            },
             &skin,
             bmz_skin::LuaSkinRuntimeMode::default(),
             false,
@@ -184,7 +191,12 @@ fn mz_select_player_rank_panel_uses_profile_player_stats() {
         &data.paths,
         &mut pipeline,
         SkinReloadRequest { select: true, ..Default::default() },
-        FrontendLuaLoadInputs { player_name: "test", ir_name: None, player_stats: &stats },
+        FrontendLuaLoadInputs {
+            rule_mode: Default::default(),
+            player_name: "test",
+            ir_name: None,
+            player_stats: &stats,
+        },
         &skin,
         bmz_skin::LuaSkinRuntimeMode::default(),
         false,
@@ -255,6 +267,7 @@ fn frontend_skin_loads_read_back_files_written_by_earlier_loads() {
             &mut pipeline,
             SkinReloadRequest { decide: true, ..Default::default() },
             FrontendLuaLoadInputs {
+                rule_mode: Default::default(),
                 player_name: "test",
                 ir_name: None,
                 player_stats: &PlayerStatsSnapshot::default(),

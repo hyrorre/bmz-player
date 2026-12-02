@@ -49,25 +49,21 @@ impl WinitApp {
         let pressed = input.pressed();
         let repeat = input.repeat();
         let control = *input.scene();
-        if matches!(kind, ResultControlKind::Chart)
+        if (control.standard() == Some(StandardKey::ResultRule)
+            || control.ui_lane() == Some(Lane::Key4))
+            && matches!(kind, ResultControlKind::Chart)
             && self.result.finished_play.as_ref().is_some_and(|p| !p.comparisons.is_empty())
         {
-            // A digit bound to a lane still saves its numbered replay slot.
             if digit_to_replay_slot(&control).is_some() {
                 return false;
             }
-            if control.standard() == Some(StandardKey::ResultRule)
-                || control.ui_lane() == Some(Lane::Key4)
-            {
-                if pressed && !repeat && self.result_input_ready() {
-                    let play = self.result.finished_play.as_mut().unwrap();
-                    play.display_index = (play.display_index + 1) % (1 + play.comparisons.len());
-                    self.result.result_gauge_graph_type =
-                        play.displayed_summary().gauge_type as i32;
-                    self.refresh_result_skin_load_numbers();
-                }
-                return true;
+            if pressed && !repeat && self.result_input_ready() {
+                let play = self.result.finished_play.as_mut().unwrap();
+                play.display_index = (play.display_index + 1) % (1 + play.comparisons.len());
+                self.result.result_gauge_graph_type = play.displayed_summary().gauge_type as i32;
+                self.refresh_result_skin_load_numbers();
             }
+            return true;
         }
         if self.handle_result_favorite_control(input) {
             return true;
@@ -276,8 +272,10 @@ impl WinitApp {
         ) {
             Ok(Some(path)) => {
                 finished.stored.slot_paths[slot as usize] = Some(path);
-                finished.summary.saved_replay_slots[slot as usize] = true;
-                finished.summary.replay_slots[slot as usize] = true;
+                for summary in finished.summaries_mut() {
+                    summary.saved_replay_slots[slot as usize] = true;
+                    summary.replay_slots[slot as usize] = true;
+                }
                 true
             }
             Ok(None) => false,
@@ -523,6 +521,7 @@ impl WinitApp {
     pub(super) fn cycle_result_gauge_graph_type(&mut self) {
         self.result.result_gauge_graph_type =
             cycle_result_gauge_graph_type(self.result.result_gauge_graph_type);
+        self.refresh_result_skin_load_numbers();
         tracing::info!(
             gauge_type = self.result.result_gauge_graph_type,
             "result gauge graph type changed"

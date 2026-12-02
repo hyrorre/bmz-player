@@ -172,6 +172,7 @@ impl WinitApp {
             &mut skin_pipeline,
             0,
             FrontendLuaLoadInputs {
+                rule_mode: boot.profile_config.play.rule_mode,
                 player_name: &boot.profile_config.display_name,
                 ir_name: result_ir_skin_name(&boot.profile_config.ir),
                 player_stats: &player_stats,

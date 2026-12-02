@@ -70,6 +70,18 @@ pub struct FinishedPlaySession {
 }
 
 impl FinishedPlaySession {
+    pub(crate) fn summaries_mut(&mut self) -> impl Iterator<Item = &mut ResultSummary> {
+        std::iter::once(&mut self.summary)
+            .chain(self.comparisons.iter_mut().map(|c| &mut c.summary))
+    }
+
+    fn set_result_target(&mut self, target: crate::select_options::TargetOption, name: &str) {
+        for summary in self.summaries_mut() {
+            summary.target = target;
+            name.clone_into(&mut summary.target_name);
+        }
+    }
+
     pub fn comparison(&self) -> Option<&ComparisonResult> {
         self.display_index.checked_sub(1).and_then(|i| self.comparisons.get(i))
     }
@@ -79,7 +91,7 @@ impl FinishedPlaySession {
     pub fn displayed_skin_attempt(&self) -> bmz_render::snapshot::SkinAttemptState {
         let mut attempt = self.summary.skin_attempt;
         if let Some(comparison) = self.comparison() {
-            attempt.best_score_options = None;
+            attempt.best_score_options = comparison.summary.skin_attempt.best_score_options;
             attempt.display_rule_index =
                 Some(crate::skin_extension::rule_mode_index(comparison.rule));
         }
@@ -665,6 +677,16 @@ fn finish_session_snapshot_result(
         .then(|| score_db.best_scores_for_charts(&[score_key]).ok())
         .flatten()
         .and_then(|mut bests| bests.pop());
+    let comparison_keys: Vec<_> =
+        snapshot.comparisons.iter().map(|c| score_key.with_rule_mode(c.rule)).collect();
+    let comparison_bests = if conversion_persistence_disabled || comparison_keys.is_empty() {
+        HashMap::new()
+    } else {
+        score_db.best_score_map_for_charts(&comparison_keys).unwrap_or_else(|error| {
+            tracing::warn!(%error, "failed to load comparison rule bests");
+            HashMap::new()
+        })
+    };
     // オートプレイ / リプレイ再生 / プラクティス時はスコア・リプレイをDBに保存しない
     // （リザルト画面の表示のみ行う）。
     let full_autoplay = result.autoplay;
@@ -809,8 +831,33 @@ fn finish_session_snapshot_result(
         snapshot.result_lane_key_mode,
         &snapshot.auto_scratch_lanes,
     );
+    let mut comparisons = snapshot.comparisons.clone();
+    for (comparison, key) in comparisons.iter_mut().zip(comparison_keys) {
+        let other = &mut comparison.summary;
+        other.skin_attempt.display_rule_index =
+            Some(crate::skin_extension::rule_mode_index(comparison.rule));
+        other.target_ex_score = summary.target_ex_score;
+        other.target_bp = summary.target_bp;
+        other.target_max_combo = summary.target_max_combo;
+        other.target_clear_type = summary.target_clear_type;
+        other.replay_slots = summary.replay_slots;
+        other.saved_replay_slots = summary.saved_replay_slots;
+        if let Some(best) = comparison_bests.get(&key) {
+            other.best_clear_type = clear_type_from_name(&best.clear_type);
+            other.previous_best_clear_type = other.best_clear_type;
+            other.skin_attempt.best_score_options = best.play_options;
+            if best.numeric_score_available {
+                other.best_ex_score = Some(best.ex_score);
+                other.best_max_combo = Some(best.max_combo);
+                other.best_bp = Some(best.bp);
+                other.previous_best_ex_score = other.best_ex_score;
+                other.previous_best_max_combo = other.best_max_combo;
+                other.previous_best_bp = other.best_bp;
+            }
+        }
+    }
     Ok(FinishedPlaySession {
-        comparisons: snapshot.comparisons.clone(),
+        comparisons,
         display_index: 0,
         conditional_reference_total: snapshot.reference_total,
         kaleid: snapshot.kaleid.provenance.clone(),
@@ -1228,8 +1275,7 @@ fn finish_session_result_once_when(
         },
         readiness,
     )?;
-    finished.summary.target_name = request.target_name.to_string();
-    finished.summary.target = request.target;
+    finished.set_result_target(request.target, request.target_name);
     *cached = Some(finished.clone());
     Ok(finished)
 }
@@ -1369,8 +1415,7 @@ fn finish_session_result_job(job: FinishSessionResultJob) -> Result<FinishedPlay
         &job.snapshot.result_judgements,
         job.snapshot.failed_gauge.as_ref(),
     ));
-    finished.summary.target_name = job.target_name;
-    finished.summary.target = job.target;
+    finished.set_result_target(job.target, &job.target_name);
     Ok(finished)
 }
 
