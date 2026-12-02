@@ -146,6 +146,33 @@ fn comparison_counts_an_early_tap_once_when_the_branch_changes_its_id() {
 }
 
 #[test]
+fn early_primary_press_suppresses_the_selected_head_at_its_lane_and_time() {
+    // A press 10 ms before T consumes the DEFAULT tap. The selected branch puts a
+    // tap or an LN start with another ID at the same lane and time.
+    for body in [
+        "#CONDITIONAL 1\n#WHEN SCORE>=1\n#00111:02\n#DEFAULT\n#00111:01\n#ENDCONDITIONAL",
+        "#LNOBJ ZZ\n#CONDITIONAL 1\n#WHEN SCORE>=1\n#00111:02\n#00211:ZZ\n#DEFAULT\n#00111:01\n#ENDCONDITIONAL",
+    ] {
+        let mut chart = imported(body);
+        let old_id = bmz_core::ids::NoteId(9001);
+        chart.lane_notes[Lane::Key1.index()][0].id = old_id;
+        let mut session = session_with_autoplay_chart(Arc::new(chart));
+        session.autoplay = None;
+        process_session_input(&mut session, human_press(TimeUs(1_990_000)));
+        let mut audio = ScheduledSoundQueue::new();
+        advance(&mut session, 2_000_000, &mut audio);
+        assert_eq!(session.conditional.decisions[0].branch, 0, "{body}");
+        let lane: Vec<_> = session.chart.notes_for_lane(Lane::Key1).iter().map(|n| n.id).collect();
+        assert_eq!(lane, [old_id], "{body}");
+        assert!(session.chart.long_notes.is_empty(), "{body}");
+        advance(&mut session, 6_000_000, &mut audio);
+        assert_eq!(session.scored_total_notes, 1, "{body}");
+        assert_eq!(session.score.past_notes, 1, "{body}");
+        assert_eq!(session.score.bp(), 0, "{body}");
+    }
+}
+
+#[test]
 fn recorded_choice_overrides_current_score_and_lamp() {
     let body = "#CONDITIONAL 1\n#WHEN LAMP>=5\n#00211:0101\n#DEFAULT\n#00211:01\n#ENDCONDITIONAL";
     let mut s = session_with_autoplay(imported(body));
