@@ -2731,7 +2731,7 @@ TARGET設定を使います。Selectのref 1は、譜面のスコア有無にか
 | ref | 内容 |
 | --- | --- |
 | 1 (`STRING_RIVAL`) | Selectでは選択中のライバル名です。Decideでは準備済みの比較対象名、Play / Resultではスコアグラフが比較に使うEX SCOREの対象名です |
-| 3 (`STRING_TARGET`) | 選択中のターゲット設定名 (`RANK AAA`, `IR TOP`, `IR NEXT`等)です。未選択は`NO TARGET` |
+| 3 (`STRING_TARGET`) | Select / Play / Resultでは通常のTARGET設定名（`RANK AAA`、`IR TOP`、`IR NEXT`等）を返します。未選択は`NO TARGET`です。Decideでは空文字を返します |
 
 beatorajaのPlay / Resultで`ref 1`と`ref 3`が返す比較対象名は、BMZでは`ref 1`に相当します。
 

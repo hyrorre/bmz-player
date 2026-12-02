@@ -13,14 +13,16 @@ pub(super) fn load_initial_skin_textures(
     app_paths: &crate::paths::AppPaths,
     pipeline: &mut SkinPipelineRuntime,
     generation: u64,
-    frontend: FrontendLuaLoadInputs<'_>,
-    skin: &SkinConfig,
+    profile: &ProfileConfig,
+    player_stats: &PlayerStatsSnapshot,
     load_frontend_skins: bool,
     lua_runtime_mode: bmz_skin::LuaSkinRuntimeMode,
     experimental_detail_options: bool,
     startup_started_at: Instant,
 ) -> (Option<SkinManifest>, HashMap<SkinKind, Vec<ActiveSkinVideoSource>>, bool, bool, bool) {
     tracing::info!("startup initial skin texture load begin");
+    let skin = &profile.skin;
+    let frontend = FrontendLuaLoadInputs::from_profile(profile, player_stats);
     // Queue Select before loading the default assets. Its decode overlaps
     // window/surface initialization and ensure_window installs it before presenting.
     let mut pending_select = false;
@@ -418,7 +420,19 @@ pub(super) struct FrontendLuaLoadInputs<'a> {
     pub(super) player_stats: &'a PlayerStatsSnapshot,
 }
 
-impl FrontendLuaLoadInputs<'_> {
+impl<'a> FrontendLuaLoadInputs<'a> {
+    pub(super) fn from_profile(
+        profile: &'a ProfileConfig,
+        player_stats: &'a PlayerStatsSnapshot,
+    ) -> Self {
+        Self {
+            player_name: &profile.display_name,
+            ir_name: result_ir_skin_name(&profile.ir),
+            select_rival_name: crate::screens::select_ir::configured_rival_name(profile),
+            player_stats,
+        }
+    }
+
     pub(super) fn lua_runtime_state(
         self,
         last_played_at: Option<i64>,

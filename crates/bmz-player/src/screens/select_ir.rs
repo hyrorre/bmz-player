@@ -114,11 +114,7 @@ impl SelectRivalFetchTarget {
     pub fn from_profile(profile: &ProfileConfig) -> Option<Self> {
         let provider = select_rival_provider(profile)?;
         let provider_key = crate::ir::provider_key::configured_provider_key(provider)?;
-        let active = profile.rival.active_rival.trim();
-        if active.is_empty() {
-            return None;
-        }
-        let rival = selectable_rivals(profile, provider_key).find(|entry| entry.id == active)?;
+        let rival = selected_ir_rival(profile, provider_key)?;
         let rule_mode = profile.play.rule_mode;
         let bmz_account_id = crate::ir::bmz_official::is_bmz_rival_provider(provider)
             .then(|| provider.account_id.trim().to_string());
@@ -151,15 +147,37 @@ fn select_rival_provider(profile: &ProfileConfig) -> Option<&IrProviderConfig> {
     supported.then_some(provider)
 }
 
-fn selectable_rivals<'a>(
-    profile: &'a ProfileConfig,
-    provider_key: &'a str,
-) -> impl Iterator<Item = &'a RivalEntry> {
-    profile.rival.entries.iter().filter(move |entry| {
-        matches!(entry.source, RivalSourceConfig::Ir)
+fn selected_ir_rival<'a>(profile: &'a ProfileConfig, provider_key: &str) -> Option<&'a RivalEntry> {
+    let id = profile.rival.active_rival.trim();
+    if id.is_empty() {
+        return None;
+    }
+    profile.rival.entries.iter().find(|entry| {
+        entry.id == id
+            && matches!(entry.source, RivalSourceConfig::Ir)
             && entry.ir_service == provider_key
             && !entry.ir_user_id.is_empty()
     })
+}
+
+fn selected_local_rival(profile: &ProfileConfig) -> Option<&RivalEntry> {
+    profile.rival.entries.iter().find(|entry| {
+        entry.id == profile.rival.active_rival
+            && !entry.id.is_empty()
+            && matches!(entry.source, RivalSourceConfig::LocalProfile)
+            && entry.profile_id != profile.id
+            && crate::paths::validate_profile_id(&entry.profile_id).is_ok()
+    })
+}
+
+/// Select can read the selected name before the profile's score caches are loaded.
+pub(crate) fn configured_rival_name(profile: &ProfileConfig) -> Option<&str> {
+    selected_local_rival(profile)
+        .or_else(|| {
+            let provider = select_rival_provider(profile)?;
+            selected_ir_rival(profile, crate::ir::provider_key::configured_provider_key(provider)?)
+        })
+        .map(|entry| entry.display_name.as_str())
 }
 
 /// The empty ID represents NONE. No ID is returned if there is nothing to cycle.
@@ -985,6 +1003,7 @@ mod tests {
             profile.rival.active_rival = next_select_rival_id(profile, true).unwrap();
             let target = SelectRivalFetchTarget::from_profile(profile);
             select_ir.update_rival(target.clone(), &root);
+            assert_eq!(configured_rival_name(profile), select_ir.active_rival_display_name());
             target
         };
         let first = cycle_forward(&mut profile, &mut select_ir).unwrap();

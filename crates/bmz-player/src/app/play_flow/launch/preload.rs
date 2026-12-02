@@ -31,9 +31,7 @@ impl WinitApp {
         chart_id: i64,
         mut options: PlayStartOptions,
     ) {
-        self.normalize_key_mode_conversion_options(chart_id, &mut options);
-        self.resolve_play_target_from_cache(chart_id, &mut options);
-        self.apply_rival_play_overrides(chart_id, &mut options);
+        self.prepare_chart_play_options(chart_id, &mut options);
         let snapshot = self.decide_snapshot_for_chart(chart_id);
         self.begin_decide_for_chart_with_snapshot(
             chart_id,
@@ -45,7 +43,13 @@ impl WinitApp {
         );
     }
 
-    pub(super) fn apply_rival_play_overrides(&self, chart_id: i64, options: &mut PlayStartOptions) {
+    pub(super) fn prepare_chart_play_options(&self, chart_id: i64, options: &mut PlayStartOptions) {
+        self.normalize_key_mode_conversion_options(chart_id, options);
+        self.resolve_play_target_from_cache(chart_id, options);
+        self.apply_rival_play_overrides(chart_id, options);
+    }
+
+    fn apply_rival_play_overrides(&self, chart_id: i64, options: &mut PlayStartOptions) {
         if self.boot.profile_config.cli_play.as_ref().is_some_and(|state| {
             state.0.seed.is_some()
                 || ["arrange", "arrange-2p", "double-option"]

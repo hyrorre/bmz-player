@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::profile_config::RivalEntry;
 use crate::paths::{AppPaths, resolve_profile_paths};
 use crate::storage::migration::SCORE_DB_VERSION;
 use crate::storage::score_db::{BestScoreSummary, ScoreDatabase, ScoreKey};
@@ -136,12 +135,7 @@ impl SelectIrRanking {
         profile: &ProfileConfig,
         paths: &AppPaths,
     ) -> Option<LocalRivalLoadError> {
-        let entry = profile.rival.entries.iter().find(|entry| {
-            entry.id == profile.rival.active_rival
-                && matches!(entry.source, RivalSourceConfig::LocalProfile)
-                && entry.profile_id != profile.id
-        });
-        let target = entry.and_then(|entry: &RivalEntry| {
+        let target = selected_local_rival(profile).and_then(|entry| {
             resolve_profile_paths(paths, &entry.profile_id).ok().map(|paths| LocalRivalTarget {
                 path: paths.score_db,
                 name: entry.display_name.clone(),
