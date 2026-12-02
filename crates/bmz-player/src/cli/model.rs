@@ -81,15 +81,43 @@ pub enum TableCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SongsCommand {
-    DownloadPlan { package: String, hash: String, parents: Vec<String> },
-    Duplicates { root: Option<String> },
-    Merge { source: String, destination: String, apply: bool },
-    RestoreMerge { backup: String, apply: bool },
-    Add { path: String, recursive: bool, enabled: bool },
+    DownloadPlan {
+        package: String,
+        hash: String,
+        parents: Vec<String>,
+        prefer_root: Option<String>,
+    },
+    Duplicates {
+        root: Option<String>,
+    },
+    Merge {
+        source: String,
+        destination: String,
+        apply: bool,
+        prefer_root: Option<String>,
+    },
+    RestoreMerge {
+        backup: String,
+        apply: bool,
+    },
+    Add {
+        path: String,
+        recursive: bool,
+        enabled: bool,
+    },
     List,
-    Load { target: Option<String>, use_everything: Option<bool> },
-    Reload { target: Option<String>, use_everything: Option<bool> },
-    Encoding { chart: String, label: Option<String> },
+    Load {
+        target: Option<String>,
+        use_everything: Option<bool>,
+    },
+    Reload {
+        target: Option<String>,
+        use_everything: Option<bool>,
+    },
+    Encoding {
+        chart: String,
+        label: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

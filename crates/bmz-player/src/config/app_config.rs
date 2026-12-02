@@ -644,6 +644,8 @@ pub struct ChartDownloadsConfig {
     #[serde(default)]
     pub merge_existing: bool,
     #[serde(default)]
+    pub merge_prefer_root: String,
+    #[serde(default)]
     pub ipfs_enabled: bool,
     #[serde(default)]
     pub ipfs_api_url: String,
@@ -673,6 +675,7 @@ impl Default for ChartDownloadsConfig {
             http_parallelism: 3,
             http_keep_archive: false,
             merge_existing: false,
+            merge_prefer_root: String::new(),
             ipfs_enabled: false,
             ipfs_api_url: String::new(),
             http_enabled: false,
@@ -685,6 +688,11 @@ impl Default for ChartDownloadsConfig {
 }
 
 impl ChartDownloadsConfig {
+    pub fn preferred_merge_root(&self) -> Option<&std::path::Path> {
+        let value = self.merge_prefer_root.trim();
+        (!value.is_empty()).then(|| std::path::Path::new(value))
+    }
+
     /// IPFSで取得した譜面の保存先フォルダを返す。
     pub fn ipfs_save_path(&self, data_dir: &std::path::Path) -> std::path::PathBuf {
         resolve_save_dir(&self.ipfs_save_dir, data_dir, DEFAULT_IPFS_SAVE_DIR)

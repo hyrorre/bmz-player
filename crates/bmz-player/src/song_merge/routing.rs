@@ -73,6 +73,7 @@ struct Folder {
     referenced_stems: HashSet<String>,
     unknown: bool,
     implicit: bool,
+    fallback_preview: Option<PathBuf>,
     song_family: Option<String>,
     recordings: BTreeSet<Option<String>>,
 }
@@ -88,6 +89,8 @@ impl Folder {
                 path.display()
             );
         }
+        let fallback_preview = crate::chart_asset::find_preview_prefix_audio_file(&root, "preview")
+            .and_then(|p| p.strip_prefix(&root).ok().map(Path::to_owned));
         let mut this = Self {
             root,
             files,
@@ -98,6 +101,7 @@ impl Folder {
             referenced_stems: HashSet::new(),
             unknown: false,
             implicit: false,
+            fallback_preview,
             song_family: None,
             recordings: BTreeSet::new(),
         };
@@ -278,6 +282,57 @@ struct Match {
     rank: u8,
     files: BTreeSet<PathBuf>,
     reason: &'static str,
+    missing_visuals: BTreeSet<PathBuf>,
+}
+
+// Only retire an existing copy. This path must never publish a chart or asset in a mixed folder.
+fn existing_copy(c: &ChartUse, src: &Folder, dst: &mut Folder) -> Option<Match> {
+    if c.conditional || c.notes == 0 {
+        return None;
+    }
+    if c.implicit_preview
+        && src.fallback_preview.as_ref().and_then(|p| src.files.files.get(p))
+            != dst.fallback_preview.as_ref().and_then(|p| dst.files.files.get(p))
+    {
+        return None;
+    }
+    let mut files = BTreeSet::new();
+    let mut missing_visuals = BTreeSet::new();
+    for r in &c.assets {
+        let a = src.resolved.get(r)?.as_ref();
+        match (a, dst.resolve(r)) {
+            (Some(a), Some(b))
+                if a == &b && !is_chart(a) && src.files.files[a] == dst.files.files[&b] =>
+            {
+                files.insert(a.clone());
+            }
+            (None, None) if matches!(r.0, Resource::Image | Resource::Bga) => {
+                missing_visuals.insert(r.1.clone());
+            }
+            _ => return None,
+        }
+    }
+    // An already mixed target is a last resort, behind any verified single-song base.
+    let coherent = !dst.unknown && dst.song_family.is_some() && dst.recordings.len() == 1;
+    Some(Match {
+        rank: if coherent { 2 } else { 0 },
+        files,
+        reason: "existing chart and equivalent resources",
+        missing_visuals,
+    })
+}
+
+fn planned_preview(c: &ChartUse, src: &Folder, dst: &Folder) -> Option<PathBuf> {
+    c.assets
+        .iter()
+        .find(|r| r.0 == Resource::Preview)
+        .and_then(|r| {
+            dst.resolved
+                .get(r)
+                .and_then(Clone::clone)
+                .or_else(|| src.resolved.get(r).and_then(Clone::clone))
+        })
+        .or_else(|| dst.fallback_preview.clone())
 }
 
 fn compare(
@@ -367,6 +422,7 @@ fn compare(
             1
         },
         files: resources,
+        missing_visuals: BTreeSet::new(),
         reason: if parent {
             "org_md5"
         } else if exact {
@@ -393,6 +449,7 @@ pub(crate) fn plan_routes(
     parents: &[String],
     db: &LibraryDatabase,
     roots: &[PathEntry],
+    prefer_root: Option<&Path>,
 ) -> Result<MergePlan> {
     let source = directory(source)?;
     if let Some(p) = preferred {
@@ -414,6 +471,9 @@ pub(crate) fn plan_routes(
         source: source.clone(),
         destination: preferred.unwrap_or(&source).to_owned(),
         routes: vec![],
+        prefer_root: prefer_root.map(std::path::absolute).transpose()?,
+        tied_candidates: BTreeMap::new(),
+        preexisting_missing_visuals: BTreeMap::new(),
         left_in_source: BTreeMap::new(),
         undefined_references: BTreeMap::new(),
         duplicate_bytes: 0,
@@ -462,7 +522,13 @@ pub(crate) fn plan_routes(
                 }
                 let parent =
                     requested == Some(path.as_path()) && parent_dirs.contains(&dst.folder.root);
-                match compare(c, &src, dst, exact, parent) {
+                let matched = compare(c, &src, dst, exact, parent).or_else(|error| {
+                    if exact && let Some(m) = existing_copy(c, &src, &mut dst.folder) {
+                        return Ok(m);
+                    }
+                    Err(error)
+                });
+                match matched {
                     Ok(m) => choices.push((index, m)),
                     Err(e) => {
                         let reason = e.to_string();
@@ -474,12 +540,6 @@ pub(crate) fn plan_routes(
             }
             let top = choices.iter().map(|(_, m)| m.rank).max().unwrap_or(0);
             choices.retain(|(_, m)| m.rank == top);
-            if choices.len() > 1
-                && let Some(p) = preferred
-                && choices.iter().any(|(i, _)| targets[*i].folder.root == p)
-            {
-                choices.retain(|(i, _)| targets[*i].folder.root == p);
-            }
             ensure!(
                 !choices.is_empty(),
                 "{}",
@@ -489,10 +549,69 @@ pub(crate) fn plan_routes(
                     failures.join(" / ")
                 }
             );
+            if choices.len() > 1 {
+                let candidates = choices
+                    .iter()
+                    .map(|(i, m)| {
+                        let dst = &targets[*i].folder;
+                        RouteCandidate {
+                            destination: dst.root.clone(),
+                            reason: m.reason,
+                            preview: planned_preview(c, &src, dst),
+                        }
+                    })
+                    .collect();
+                plan.tied_candidates.insert(path.clone(), candidates);
+                if let Some(p) = preferred
+                    && choices.iter().any(|(i, _)| targets[*i].folder.root == p)
+                {
+                    choices.retain(|(i, _)| targets[*i].folder.root == p);
+                } else if let Some(root) = &plan.prefer_root {
+                    let title = family(&c.title);
+                    // A parent hash can identify several different songs. A preference only
+                    // breaks a tie between copies of this chart or independently matched songs.
+                    let same_song = choices.iter().all(|(i, m)| {
+                        m.rank == 2
+                            || m.rank == 0
+                            || targets[*i]
+                                .folder
+                                .song_family
+                                .as_ref()
+                                .is_some_and(|base| related(base, &title))
+                    });
+                    // An append-only package can omit assets supplied by its parent. Check
+                    // those bytes across the tied copies before applying an automatic preference.
+                    let same_assets = c.assets.iter().all(|r| {
+                        if src.resolved.get(r).is_some_and(Option::is_some) {
+                            return true;
+                        }
+                        let mut values = choices.iter().map(|(i, _)| {
+                            let folder = &targets[*i].folder;
+                            folder.resolved.get(r)?.as_ref().and_then(|p| folder.files.files.get(p))
+                        });
+                        let first = values.next().flatten();
+                        values.all(|v| v == first)
+                    });
+                    let root = candidates::key(root);
+                    let mut preferred = choices.iter().filter(|(i, _)| {
+                        candidates::key(&targets[*i].folder.root).starts_with(&root)
+                    });
+                    if same_song
+                        && same_assets
+                        && let Some(&(index, _)) = preferred.next()
+                        && preferred.next().is_none()
+                    {
+                        choices.retain(|(i, _)| *i == index);
+                    }
+                }
+            }
             ensure!(choices.len() == 1, "{} matching base folders", choices.len());
             let (index, m) = choices.pop().unwrap();
             let dst = &mut targets[index];
             dst.assign(path, info, &src.files, &m.files, m.reason)?;
+            if !m.missing_visuals.is_empty() {
+                plan.preexisting_missing_visuals.insert(path.clone(), m.missing_visuals);
+            }
             owned.extend(m.files);
             owned.insert(path.clone());
             if requested == Some(path.as_path()) {

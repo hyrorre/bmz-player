@@ -761,6 +761,7 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
         "mixed-http",
         "held-http",
         "append",
+        "preferred-append",
         "raw-append",
         "invalid-append",
         "full-http",
@@ -779,6 +780,12 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("base.bms"), BASE).unwrap();
         std::fs::write(base.join("kit.wav"), b"base").unwrap();
+        let sibling = songs.join("second-copy");
+        if scenario == "preferred-append" {
+            std::fs::create_dir(&sibling).unwrap();
+            std::fs::write(sibling.join("base.bms"), BASE).unwrap();
+            std::fs::write(sibling.join("kit.wav"), b"base").unwrap();
+        }
         let mixed = matches!(scenario, "mixed-http" | "held-http");
         let moon = songs.join("moon");
         if mixed {
@@ -849,6 +856,9 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
         if scenario != "disabled" {
             req.merge.database = Some(db_path);
         }
+        if scenario == "preferred-append" {
+            req.merge.prefer_root = Some(base.clone());
+        }
         if scenario.ends_with("append") {
             req.merge.mode = Some("9K".into());
             req.merge.org_md5 =
@@ -893,14 +903,20 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
         }
         let paths = calls.lock().unwrap();
         match scenario {
-            "append" | "raw-append" => assert_eq!(paths.as_slice(), [format!("/{APPEND_CID}")]),
+            "append" | "raw-append" | "preferred-append" => {
+                assert_eq!(paths.as_slice(), [format!("/{APPEND_CID}")])
+            }
             "invalid-append" => assert_eq!(
                 paths.as_slice(),
                 [format!("/{APPEND_CID}"), format!("/{BASE_CID}"), format!("/{APPEND_CID}")]
             ),
             _ => assert_eq!(paths.len(), 1),
         }
-        let merged = matches!(scenario, "append" | "raw-append" | "invalid-append" | "full-http");
+        let merged = matches!(
+            scenario,
+            "append" | "raw-append" | "invalid-append" | "full-http" | "preferred-append"
+        );
+        assert!(!sibling.join("new.bms").exists());
         assert_eq!(result.scan_path.canonicalize().unwrap() == base, merged, "{scenario}");
         if scenario == "raw-append" {
             let name = format!(

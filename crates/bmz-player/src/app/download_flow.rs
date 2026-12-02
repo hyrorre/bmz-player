@@ -72,13 +72,11 @@ impl WinitApp {
                     }
                     self.jobs.download_request_id += 1;
                     request.request_id = self.jobs.download_request_id;
-                    request.merge.database = self
-                        .boot
-                        .app_config
-                        .downloads
-                        .merge_existing
-                        .then(|| self.boot.app_paths.library_db.clone());
+                    request.merge.database =
+                        settings.merge_existing.then(|| self.boot.app_paths.library_db.clone());
                     request.keep_archive = self.boot.app_config.downloads.http_keep_archive;
+                    request.merge.prefer_root =
+                        settings.preferred_merge_root().map(ToOwned::to_owned);
                     // キューへ追加する時点の保存先を使う。
                     request.save_dir = crate::song_download::save_dir_for_action(
                         &self.boot.app_config.downloads,

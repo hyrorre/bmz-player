@@ -52,7 +52,7 @@ impl Folders {
         Self { _temp: temp, paths, roots, db, src, dst }
     }
     fn preview(&self) -> MergePlan {
-        plan_existing(&self.src, &self.dst, &self.db, &self.roots).unwrap()
+        plan_existing(&self.src, &self.dst, &self.db, &self.roots, None).unwrap()
     }
 }
 
@@ -245,7 +245,7 @@ fn missing_resources_conditional_charts_nested_and_unregistered_folders_are_bloc
     .unwrap();
     assert!(f.preview().left_in_source.values().any(|v| v.contains("conditional")));
     assert!(
-        plan_existing(&f.src, &f.dst, &f.db, &[])
+        plan_existing(&f.src, &f.dst, &f.db, &[], None)
             .unwrap()
             .conflicts
             .iter()
@@ -254,12 +254,12 @@ fn missing_resources_conditional_charts_nested_and_unregistered_folders_are_bloc
     fs::create_dir(f.src.join("nested")).unwrap();
     fs::write(f.src.join("nested/chart.bmc"), BASE).unwrap();
     assert!(
-        plan_existing(&f.src, &f.dst, &f.db, &f.roots)
+        plan_existing(&f.src, &f.dst, &f.db, &f.roots, None)
             .unwrap_err()
             .to_string()
             .contains("nested song")
     );
-    assert!(plan_existing(&f.src, &f.src, &f.db, &f.roots).is_err());
+    assert!(plan_existing(&f.src, &f.src, &f.db, &f.roots, None).is_err());
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn package_requires_verified_identity_and_one_physical_base() {
         &bmz_chart::hash::compute_chart_identity(BASE).file_md5,
     );
     assert!(
-        plan_package(&f.db, &f.roots, &requested, std::slice::from_ref(&base), &append)
+        plan_package(&f.db, &f.roots, &requested, std::slice::from_ref(&base), &append, None)
             .unwrap()
             .ready()
             .unwrap_err()
@@ -287,21 +287,23 @@ fn package_requires_verified_identity_and_one_physical_base() {
     fs::write(f.src.join("alias.bms"), b"#TITLE changed").unwrap();
     fs::write(f.src.join("normal.bms"), b"#TITLE changed too").unwrap();
     let plan =
-        plan_package(&f.db, &f.roots, &requested, std::slice::from_ref(&base), &append).unwrap();
+        plan_package(&f.db, &f.roots, &requested, std::slice::from_ref(&base), &append, None)
+            .unwrap();
     plan.ready().unwrap();
     assert_eq!(plan.destination, f.dst);
     assert!(!f.dst.join("new.bms").exists());
     fs::write(append.join("wrapper/empty.bms"), b"").unwrap();
     let empty = ChartDownloadIdentity { sha256: Some(Sha256::digest(b"").into()), md5: None };
     assert!(
-        plan_package(&f.db, &f.roots, &empty, &[base], &append)
+        plan_package(&f.db, &f.roots, &empty, &[base], &append, None)
             .unwrap()
             .conflicts
             .iter()
             .any(|reason| reason.contains("no playable notes"))
     );
     assert!(
-        plan_package(&f.db, &f.roots, &ChartDownloadIdentity::default(), &[], &append).is_err()
+        plan_package(&f.db, &f.roots, &ChartDownloadIdentity::default(), &[], &append, None)
+            .is_err()
     );
 }
 
@@ -368,9 +370,86 @@ fn mixed_destination_with_common_chart_and_identical_keys_is_not_a_song_anchor()
     let f = Folders::new();
     fs::write(f.dst.join("other.bms"), b"#TITLE Other tune\n#WAV01 kit.wav\n#00111:01\n").unwrap();
     let plan = f.preview();
-    assert!(plan.ready().is_err());
-    assert!(plan.routes.is_empty());
-    assert!(plan.left_in_source[Path::new("alias.bms")].contains("unverified song families"));
+    plan.ready().unwrap();
+    assert!(plan.routes[0].charts.contains_key(Path::new("alias.bms")));
+    assert!(plan.routes[0].additions.is_empty());
+    assert!(plan.left_in_source[Path::new("normal.bms")].contains("unverified song families"));
+    fs::write(f.src.join("preview.ogg"), b"source preview").unwrap();
+    assert!(f.preview().ready().is_err());
+    fs::write(f.dst.join("preview.ogg"), b"other preview").unwrap();
+    assert!(f.preview().ready().is_err());
+    fs::write(f.dst.join("preview.ogg"), b"source preview").unwrap();
+    fs::write(f.dst.join("unrelated.bmson"), b"invalid JSON").unwrap();
+    let plan = f.preview();
+    plan.ready().unwrap();
+    let backup = operations::apply(&f.paths, &f.roots, &plan).unwrap();
+    assert!(f.src.join("preview.ogg").is_file());
+    assert!(f.src.join("normal.bms").is_file() && !f.src.join("alias.bms").exists());
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(fs::read(f.src.join("alias.bms")).unwrap(), BASE);
+}
+
+#[test]
+fn matching_chart_can_keep_existing_visual_gaps_but_not_missing_audio_or_new_gaps() {
+    let f = Folders::new();
+    let chart = b"#TITLE Base\n#STAGEFILE absent.png\n#BMP01 clip.mpg\n#WAV01 kit.wav\n#00111:01\n#00104:01\n";
+    for dir in [&f.src, &f.dst] {
+        fs::write(dir.join("shared.bms"), chart).unwrap();
+    }
+    let path = Path::new("shared.bms");
+    let plan = f.preview();
+    assert_eq!(
+        plan.preexisting_missing_visuals[path],
+        [PathBuf::from("absent.png"), PathBuf::from("clip.mpg")].into()
+    );
+    assert!(plan.routes[0].retained.contains_key(path));
+    fs::write(f.src.join("preview.ogg"), b"another song").unwrap();
+    assert!(f.preview().left_in_source.contains_key(path));
+    fs::remove_file(f.src.join("preview.ogg")).unwrap();
+    fs::write(f.src.join("unique.bms"), [chart.as_slice(), b"\n#COMMENT unique"].concat()).unwrap();
+    assert!(f.preview().left_in_source.contains_key(Path::new("unique.bms")));
+    for dir in [&f.src, &f.dst] {
+        fs::remove_file(dir.join("kit.wav")).unwrap();
+    }
+    assert!(f.preview().left_in_source.contains_key(path));
+}
+
+#[test]
+fn preferred_directory_breaks_only_an_equivalent_tie_and_lists_the_selected_previews() {
+    use crate::song_download::{ChartDownloadIdentity, plan_package};
+    let f = Folders::new();
+    for (dir, preview) in [(&f.src, "preview-a.ogg"), (&f.dst, "preview-b.ogg")] {
+        fs::write(dir.join(preview), b"preview").unwrap();
+    }
+    let package = f.paths.cache_dir.join("package");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("base.bms"), BASE).unwrap();
+    fs::write(package.join("kit.wav"), b"identical").unwrap();
+    let identity = ChartDownloadIdentity {
+        sha256: Some(bmz_chart::hash::compute_chart_identity(BASE).file_sha256),
+        md5: None,
+    };
+    let run = |root: Option<&Path>| {
+        plan_package(&f.db, &f.roots, &identity, &[], &package, root).unwrap()
+    };
+    let ambiguous = run(None);
+    let options = &ambiguous.tied_candidates[Path::new("base.bms")];
+    assert_eq!(options.len(), 2);
+    assert!(options.iter().any(|o| o.destination == f.dst
+        && o.reason == "chart SHA-256"
+        && o.preview.as_deref() == Some(Path::new("preview-b.ogg"))));
+    assert!(ambiguous.ready().is_err());
+    assert!(run(f.dst.parent()).ready().is_err());
+    assert!(run(Some(&package)).ready().is_err());
+    let selected = run(Some(&f.dst));
+    selected.ready().unwrap();
+    assert_eq!(selected.destination, f.dst);
+    assert_eq!(selected.tied_candidates, ambiguous.tied_candidates);
+    fs::remove_file(package.join("kit.wav")).unwrap();
+    fs::write(f.dst.join("kit.wav"), b"different recording").unwrap();
+    let conflicting = run(Some(&f.dst));
+    assert!(conflicting.ready().is_err());
+    assert_eq!(conflicting.tied_candidates[Path::new("base.bms")].len(), 2);
 }
 
 #[test]

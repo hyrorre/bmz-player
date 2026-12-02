@@ -1,3 +1,12 @@
+fn set_preferred_merge_root(root: &mut Option<String>, value: Option<&String>) -> Result<()> {
+    let value = value
+        .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+        .context("missing --prefer-root path")?;
+    anyhow::ensure!(root.is_none(), "duplicate --prefer-root");
+    *root = Some(value.clone());
+    Ok(())
+}
+
 pub fn parse_command<I, S>(args: I) -> Result<Command>
 where
     I: IntoIterator<Item = S>,
@@ -71,9 +80,13 @@ where
                     };
                     let mut flags = flags.iter();
                     let mut parents = Vec::new();
+                    let mut prefer_root = None;
                     while let Some(flag) = flags.next() {
                         match flag.as_str() {
                             "--dry-run" => {}
+                            "--prefer-root" => {
+                                set_preferred_merge_root(&mut prefer_root, flags.next())?
+                            }
                             "--org-md5" => {
                                 let s = flags.next().context("missing parent MD5")?;
                                 parents.push(crate::storage::common::hash_to_hex(
@@ -87,6 +100,7 @@ where
                         package: package.clone(),
                         hash: hash.clone(),
                         parents,
+                        prefer_root,
                     }))
                 }
                 Some("duplicates") => {
@@ -97,26 +111,43 @@ where
                     };
                     Ok(Command::Songs(SongsCommand::Duplicates { root }))
                 }
-                Some("merge" | "restore-merge") => {
+                Some("merge") => {
+                    let [source, destination, flags @ ..] = &rest[1..] else {
+                        bail!(
+                            "Use: songs merge SOURCE DEST [--prefer-root PATH] [--dry-run|--apply]"
+                        )
+                    };
+                    let mut flags = flags.iter();
+                    let mut apply = None;
+                    let mut prefer_root = None;
+                    while let Some(flag) = flags.next() {
+                        match flag.as_str() {
+                            "--dry-run" | "--apply" if apply.is_none() => {
+                                apply = Some(flag == "--apply")
+                            }
+                            "--prefer-root" => {
+                                set_preferred_merge_root(&mut prefer_root, flags.next())?
+                            }
+                            _ => bail!("unexpected merge option: {flag}"),
+                        }
+                    }
+                    Ok(Command::Songs(SongsCommand::Merge {
+                        source: source.clone(),
+                        destination: destination.clone(),
+                        apply: apply.unwrap_or(false),
+                        prefer_root,
+                    }))
+                }
+                Some("restore-merge") => {
                     let (args, apply) = match rest.last().map(String::as_str) {
                         Some("--apply") => (&rest[1..rest.len() - 1], true),
                         Some("--dry-run") => (&rest[1..rest.len() - 1], false),
                         _ => (&rest[1..], false),
                     };
-                    let cmd = match (rest[0].as_str(), args) {
-                        ("merge", [source, destination]) => SongsCommand::Merge {
-                            source: source.clone(),
-                            destination: destination.clone(),
-                            apply,
-                        },
-                        ("restore-merge", [backup]) => {
-                            SongsCommand::RestoreMerge { backup: backup.clone(), apply }
-                        }
-                        _ => bail!(
-                            "Use: songs merge SOURCE DESTINATION | songs restore-merge BACKUP [--dry-run|--apply]"
-                        ),
+                    let [backup] = args else {
+                        bail!("Use: songs restore-merge BACKUP [--dry-run|--apply]");
                     };
-                    Ok(Command::Songs(cmd))
+                    Ok(Command::Songs(SongsCommand::RestoreMerge { backup: backup.clone(), apply }))
                 }
                 Some("encoding") => {
                     let chart = rest.get(1).filter(|_| rest.len() <= 3).ok_or_else(|| {

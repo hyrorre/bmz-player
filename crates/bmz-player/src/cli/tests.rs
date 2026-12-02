@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn song_routing_cli_validates_preferred_root_and_apply_flags() {
+    assert!(
+        matches!(parse_command(["songs","merge","a","b","--apply","--prefer-root","base"]).unwrap(), Command::Songs(SongsCommand::Merge {apply: true, prefer_root: Some(s), ..}) if s == "base")
+    );
+    assert!(
+        matches!(parse_command(["songs","download-plan","a","hash","--prefer-root","base","--dry-run"]).unwrap(), Command::Songs(SongsCommand::DownloadPlan {prefer_root: Some(s), ..}) if s == "base")
+    );
+    for flags in [
+        &["--prefer-root"][..],
+        &["--prefer-root", "--apply"],
+        &["--apply", "--dry-run"],
+        &["--prefer-root", "a", "--prefer-root", "b"],
+    ] {
+        assert!(
+            parse_command(["songs", "merge", "a", "b"].into_iter().chain(flags.iter().copied()))
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn export_ffmpeg_args_keep_quoted_values_and_assign_each_stage() {
     let Command::Export(options) = parse_command([
         "export",

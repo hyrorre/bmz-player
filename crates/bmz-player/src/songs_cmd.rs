@@ -22,7 +22,7 @@ pub fn run_songs_command(cmd: SongsCommand) -> Result<()> {
 
 pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> Result<()> {
     match cmd {
-        SongsCommand::DownloadPlan { package, hash, parents } => {
+        SongsCommand::DownloadPlan { package, hash, parents, prefer_root } => {
             use crate::storage::common::hex_to_hash;
             let identity = match hash.len() {
                 32 => crate::song_download::ChartDownloadIdentity {
@@ -43,6 +43,10 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
                 &identity,
                 &parents,
                 Path::new(&package),
+                prefer_root
+                    .as_deref()
+                    .map(Path::new)
+                    .or_else(|| config.downloads.preferred_merge_root()),
             )?;
             println!("{}", serde_json::to_string_pretty(&plan)?);
             plan.ready()
@@ -58,7 +62,7 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             println!("{}", serde_json::to_string_pretty(&pairs)?);
             Ok(())
         }
-        SongsCommand::Merge { source, destination, apply } => {
+        SongsCommand::Merge { source, destination, apply, prefer_root } => {
             let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
             let config = load_app_config(&app_paths.config_toml)?;
             let plan = crate::song_merge::plan_existing(
@@ -66,6 +70,10 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
                 Path::new(&destination),
                 &db,
                 &config.songs.roots,
+                prefer_root
+                    .as_deref()
+                    .map(Path::new)
+                    .or_else(|| config.downloads.preferred_merge_root()),
             )?;
             println!("{}", serde_json::to_string_pretty(&plan)?);
             if apply {

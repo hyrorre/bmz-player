@@ -6,6 +6,7 @@ use crate::storage::library_db::LibraryDatabase;
 pub struct MergeDownload {
     pub mode: Option<String>,
     pub database: Option<PathBuf>,
+    pub prefer_root: Option<PathBuf>,
     pub org_md5: Vec<String>,
     pub append_url: String,
     pub append_ipfs: String,
@@ -16,6 +17,7 @@ impl MergeDownload {
         Self {
             mode: m.mode.clone(),
             database: None,
+            prefer_root: None,
             org_md5: m.org_md5.clone(),
             append_url: m.append_url.clone(),
             append_ipfs: m.append_ipfs.clone(),
@@ -56,10 +58,11 @@ pub(crate) fn plan_package(
     identity: &ChartDownloadIdentity,
     org_md5: &[String],
     staging: &Path,
+    prefer_root: Option<&Path>,
 ) -> Result<song_merge::MergePlan> {
     let src = package_root(staging)?.context("cannot identify a single song folder in package")?;
     let requested = requested_name(&src, identity)?;
-    song_merge::plan_routes(&src, None, Some(&requested), org_md5, db, roots)
+    song_merge::plan_routes(&src, None, Some(&requested), org_md5, db, roots, prefer_root)
 }
 
 fn requested_name(src: &Path, identity: &ChartDownloadIdentity) -> Result<PathBuf> {
@@ -108,13 +111,20 @@ pub(super) fn install(
             return Ok(None);
         }
     };
-    let planned = plan_package(&db, &roots, &request.identity, &request.merge.org_md5, staging)
-        .and_then(|plan| {
-            plan.ready().with_context(|| {
-                format!("cannot install difference in {}", plan.destination.display())
-            })?;
-            Ok(plan)
-        });
+    let planned = plan_package(
+        &db,
+        &roots,
+        &request.identity,
+        &request.merge.org_md5,
+        staging,
+        request.merge.prefer_root.as_deref(),
+    )
+    .and_then(|plan| {
+        plan.ready().with_context(|| {
+            format!("cannot install difference in {}", plan.destination.display())
+        })?;
+        Ok(plan)
+    });
     let plan = match planned {
         Ok(plan) => plan,
         Err(error) if request.only_difference() => return Err(error),
@@ -201,8 +211,15 @@ pub(super) async fn try_difference(
         .and_then(|(db, roots)| candidates::destinations(&db, &roots, &request.merge.org_md5, &[]));
     if matches!(request.action, MissingChartAction::HttpDifference { .. }) {
         let dirs = parents?;
-        anyhow::ensure!(dirs.len() == 1, "{} matching base folders: {:?}", dirs.len(), dirs);
-    } else if !parents.is_ok_and(|dirs| dirs.len() == 1) {
+        anyhow::ensure!(
+            dirs.len() == 1 || (!dirs.is_empty() && request.merge.prefer_root.is_some()),
+            "{} matching base folders: {:?}",
+            dirs.len(),
+            dirs
+        );
+    } else if !parents.is_ok_and(|dirs| {
+        dirs.len() == 1 || (!dirs.is_empty() && request.merge.prefer_root.is_some())
+    }) {
         return Ok(None);
     }
     let mut http_sources = Vec::new();

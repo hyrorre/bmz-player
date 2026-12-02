@@ -80,6 +80,7 @@ impl MergeUi {
         ui: &mut egui::Ui,
         paths: &AppPaths,
         roots: &[PathEntry],
+        prefer_root: Option<&std::path::Path>,
         enabled: bool,
         text: Localizer,
     ) {
@@ -87,6 +88,11 @@ impl MergeUi {
             ui.spinner();
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             return;
+        }
+        if self.preview.as_ref().is_some_and(|plan| {
+            plan.prefer_root != prefer_root.and_then(|root| std::path::absolute(root).ok())
+        }) {
+            self.preview = None;
         }
         if let Some(err) = &self.error {
             ui.colored_label(egui::Color32::LIGHT_RED, err);
@@ -150,6 +156,7 @@ impl MergeUi {
                     if ui.button(dst.display().to_string()).clicked() {
                         let db = paths.library_db.clone();
                         let roots = roots.to_vec();
+                        let prefer_root = prefer_root.map(ToOwned::to_owned);
                         self.preview = None;
                         self.run(move || {
                             Ok(ResultView::Preview(Arc::new(plan_existing(
@@ -157,6 +164,7 @@ impl MergeUi {
                                 &dst,
                                 &LibraryDatabase::open_read_only(&db)?,
                                 &roots,
+                                prefer_root.as_deref(),
                             )?)))
                         });
                     }
@@ -219,6 +227,39 @@ impl MergeUi {
                             ui.collapsing(text.text("merge-undefined-refs"), |ui| {
                                 for (path, count) in &p.undefined_references {
                                     ui.monospace(format!("{} · {}", path.display(), count));
+                                }
+                            });
+                        }
+                        if !p.preexisting_missing_visuals.is_empty() {
+                            ui.collapsing(text.text("merge-missing-visuals"), |ui| {
+                                for (chart, files) in &p.preexisting_missing_visuals {
+                                    for file in files {
+                                        ui.monospace(format!(
+                                            "{} · {}",
+                                            chart.display(),
+                                            file.display()
+                                        ));
+                                    }
+                                }
+                            });
+                        }
+                        if !p.tied_candidates.is_empty() {
+                            ui.collapsing(text.text("merge-tied-destinations"), |ui| {
+                                for (chart, options) in &p.tied_candidates {
+                                    ui.strong(chart.display().to_string());
+                                    for option in options {
+                                        let preview = option
+                                            .preview
+                                            .as_deref()
+                                            .map(|p| p.display().to_string())
+                                            .unwrap_or_else(|| "—".into());
+                                        ui.monospace(format!(
+                                            "{} · {} · {}",
+                                            option.destination.display(),
+                                            option.reason,
+                                            preview
+                                        ));
+                                    }
                                 }
                             });
                         }

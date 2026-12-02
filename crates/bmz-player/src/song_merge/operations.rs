@@ -104,7 +104,13 @@ pub(crate) fn publish_routes(plan: &MergePlan, db: &mut LibraryDatabase) -> Resu
                 &plan.source_files.files[from],
             )?;
         }
-        register_folder(db, &route.destination)?;
+        if route.additions.is_empty() {
+            // An unrelated chart in a mixed folder can fail its import. Verify the
+            // selected charts individually below before retiring any source file.
+            scan_folder(db, &route.destination)?;
+        } else {
+            register_folder(db, &route.destination)?;
+        }
         let folder = normalize_library_path(&route.destination.to_string_lossy());
         let charts = db
             .list_charts_in_folders(&[&folder])?
@@ -178,7 +184,13 @@ pub(crate) fn apply(paths: &AppPaths, roots: &[PathEntry], preview: &MergePlan) 
     migrate_library_db(&paths.library_db)?;
     let mut db = LibraryDatabase::open(&paths.library_db)?;
     ensure!(
-        plan_existing(&preview.source, &preview.destination, &db, roots)? == *preview,
+        plan_existing(
+            &preview.source,
+            &preview.destination,
+            &db,
+            roots,
+            preview.prefer_root.as_deref()
+        )? == *preview,
         "preview is stale"
     );
     publish_routes(preview, &mut db)?;

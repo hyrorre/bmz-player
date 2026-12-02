@@ -110,11 +110,21 @@ pub(crate) struct FolderRoute {
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct RouteCandidate {
+    pub destination: PathBuf,
+    pub reason: &'static str,
+    pub preview: Option<PathBuf>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct MergePlan {
     pub source: PathBuf,
     /// Selected folder, or the folder receiving the requested download.
     pub destination: PathBuf,
     pub routes: Vec<FolderRoute>,
+    pub prefer_root: Option<PathBuf>,
+    pub tied_candidates: BTreeMap<PathBuf, Vec<RouteCandidate>>,
+    pub preexisting_missing_visuals: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     pub left_in_source: BTreeMap<PathBuf, String>,
     pub undefined_references: BTreeMap<PathBuf, usize>,
     pub duplicate_bytes: u64,
@@ -137,9 +147,10 @@ pub(crate) fn plan_existing(
     destination: &Path,
     db: &LibraryDatabase,
     roots: &[crate::config::app_config::PathEntry],
+    prefer_root: Option<&Path>,
 ) -> Result<MergePlan> {
     let preferred = directory(destination)?;
-    plan_routes(source, Some(&preferred), None, &[], db, roots)
+    plan_routes(source, Some(&preferred), None, &[], db, roots, prefer_root)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
