@@ -69,6 +69,7 @@ fn json_ref_one_follows_the_score_comparison_and_ref_three_keeps_the_setting() {
         (TargetOption::RankAa, None, Some(140), vec!["RANK AA"; 3]),
         (TargetOption::RankAa, Some(0), Some(0), vec!["Alice", "RANK AA", "Alice"]),
         (TargetOption::RankAa, Some(140), Some(140), vec!["Alice", "RANK AA", "Alice"]),
+        (TargetOption::RankNext, None, None, vec!["NEXT RANK"; 3]),
         (TargetOption::None, None, None, vec!["NO TARGET"]),
     ] {
         let mut snapshot = RenderSnapshot {
@@ -91,6 +92,7 @@ fn json_ref_one_follows_the_score_comparison_and_ref_three_keeps_the_setting() {
 #[test]
 fn lua_effective_target_ref_reads_the_current_frame_after_unresolved_load() {
     let dir = unique_test_dir("effective-target-lua");
+    let profile = crate::config::profile_config::ProfileConfig::new_default("default", "Player", 1);
     for mode in [bmz_skin::LuaSkinRuntimeMode::Auto, bmz_skin::LuaSkinRuntimeMode::Compat] {
         let mut renderer = load_skin(
             &dir.join("play.lua"),
@@ -125,6 +127,26 @@ fn lua_effective_target_ref_reads_the_current_frame_after_unresolved_load() {
             };
             assert_eq!(draw_texts(&mut renderer, snapshot), expected, "{mode:?}");
         }
+
+        let options = PlaySessionOptions { target: TargetOption::RankNext, ..Default::default() };
+        let expected = ["Load=", "ID=NEXT RANK", "Name=NEXT RANK"];
+        let mut loading = RenderSnapshot::default();
+        apply_placeholder_session_visuals(&mut loading, &profile, KeyMode::K7, &options);
+        assert_eq!(loading.target_ex_score, None);
+        assert_eq!(draw_texts(&mut renderer, loading.clone()), expected, "{mode:?}");
+
+        // Publishing the prepared chart replaces the placeholder's note count.
+        loading.total_notes = 90;
+        ResolvedTarget::apply_to_loading_snapshot(None, options.target, &mut loading);
+        assert_eq!(loading.target_ex_score, None);
+        assert_eq!(draw_texts(&mut renderer, loading.clone()), expected, "{mode:?}");
+
+        let target = options.target.resolve_local_target(loading.total_notes, Some(100));
+        ResolvedTarget::apply_to_snapshot(target.as_ref(), &mut loading);
+        loading.resources_loaded = true;
+        loading.ready_elapsed_time = Some(TimeUs(0));
+        assert_eq!(loading.target_ex_score, Some(120));
+        assert_eq!(draw_texts(&mut renderer, loading), expected, "{mode:?}");
     }
 }
 

@@ -265,13 +265,11 @@ impl WinitApp {
         );
         snapshot.skin_attempt.merge_known(prepared.skin_attempt);
         apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
-        snapshot.target = options.target.as_string();
-        let effective_target = ResolvedTarget::for_prepared_chart(
+        ResolvedTarget::apply_to_loading_snapshot(
             options.resolved_target.as_ref(),
             options.target,
-            snapshot.total_notes,
+            snapshot,
         );
-        ResolvedTarget::apply_to_snapshot(effective_target.as_ref(), snapshot);
 
         if let Some(pending) =
             self.play.pending_play_start.as_mut().filter(|pending| pending.chart_id == chart_id)

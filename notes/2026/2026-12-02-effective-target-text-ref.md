@@ -3,7 +3,7 @@
 [Issue #190](https://github.com/hyrorre/bmz-player/issues/190)に対応。開始時の`main`は`10b44c257`。
 
 - BMZ text ref `20278` / `bmz_effective_target_name`を追加。G-BATTLE一覧の`20200..20229`、レーン成績の`20230..20277`、LR2の内部text変換領域`95000..95999`と重ならない。LR2の`#SRC_TEXT`では値を変換せず共通のtext評価に渡す。
-- `ResolvedTarget`の名前とEX SCOREをPlayの比較に使う。未プレイの選択ライバル名はref 1に保持し、採用スコアがなければ通常TARGETの解決結果を使う。ref 3はTARGET設定名を返す。
+- `ResolvedTarget`の名前とEX SCOREをPlayの比較に使う。試作時は未プレイの選択ライバル名をref 1に保持した（後述の統合で廃止）。採用スコアがなければ通常TARGETの解決結果を使う。ref 3はTARGET設定名を返す。
 - Playの終了演出中にIRターゲットが採用されることがある。スコアを先行保存した場合も、Resultの比較表示にはPlayを離れる時点のスコアと名前を引き継ぐ。コース総合Resultの比較値は各ステージの合算で、対象名が混在する場合は`COURSE TARGET`と表示する。
 - 利用例と返値は[スキン仕様](../../docs/skin.md#ターゲット名のtext-ref-bmz仕様)に記載。
 
@@ -21,3 +21,10 @@
 - DecideとPlayのLuaロードで、スコアの計算前でも`NEXT RANK`の名前を返す。
 - Play終了時の比較対象反映とResultスキン事前ロードの無効化、コース最終ステージの比較対象反映を通常の単体テストに追加した。
 - Windowsでfmt、workspace check、全ターゲットの厳格なClippy、workspaceテスト6,319件、遅延IRの単独テストが成功。実サービスのランキング取得、実ウィンドウでの目視、macOS / Linuxは未確認。
+
+## Playロード中の表示とリリース時の扱い
+
+- Play入場時と変換済み譜面の反映時に、EX SCOREの確定前でも`NEXT RANK`の名前を表示する。
+- Selectのライバル未選択時と練習モードでref 1が空文字になる変更を[リリースノート](../../CHANGELOG.md#未リリース)に記載した。
+- マージ時はsquash mergeで、未公開のref `20278`を追加・削除した途中の状態を`main`の履歴に含めず、ref `1`への統合結果を取り込む。
+- Windowsでfmt、workspace check、全ターゲットの厳格なClippy、workspaceテスト6,319件が成功。JSONとLua（Auto / Compat）で、ロード中のref 1、譜面反映後も未確定の比較スコア、READY時のスコア確定を確認した。

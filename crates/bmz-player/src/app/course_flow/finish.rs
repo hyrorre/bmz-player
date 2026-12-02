@@ -19,7 +19,7 @@ fn prepared_course_finish_matches(
 }
 
 impl PreparedCourseFinish {
-    // The last stage can adopt an IR target after the course score is saved.
+    /// Copies the final stage's adopted comparison target into the prepared course result.
     pub(in crate::app) fn apply_final_stage_target(&mut self, final_stage: &ResultSummary) {
         if let Some(last) = &mut self.last_finished
             && let Some(stage) = self.course_result.entry_summaries.last_mut()

@@ -190,13 +190,11 @@ pub fn apply_placeholder_session_visuals(
     snapshot.bga_enabled =
         bga_enabled_from_profile(profile, snapshot.autoplay, snapshot.replay_playback);
     snapshot.bga_stretch = bga_stretch_from_profile(profile);
-    let effective_target = ResolvedTarget::for_prepared_chart(
+    ResolvedTarget::apply_to_loading_snapshot(
         options.resolved_target.as_ref(),
         options.target,
-        snapshot.total_notes,
+        snapshot,
     );
-    ResolvedTarget::apply_to_snapshot(effective_target.as_ref(), snapshot);
-    snapshot.target = options.target.as_string();
 
     snapshot.note_display_duration_ms =
         crate::screens::play_snapshot::display_duration_ms_for_bpm_hispeed(

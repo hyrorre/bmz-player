@@ -229,7 +229,7 @@ fn skin_state_text_maps_string_refs() {
     assert_eq!(skin_state_text(&make_text(15), &state), "Feat. X");
     // STRING_FULLARTIST (16) = artist + " " + subartist
     assert_eq!(skin_state_text(&make_text(16), &state), "Artist Name Feat. X");
-    // STRING_RIVAL (1) is also target score player name during play in beatoraja.
+    // STRING_RIVAL (1) is empty until the scene supplies a name.
     assert_eq!(skin_state_text(&make_text(1), &state), "");
     assert_eq!(
         skin_state_text(

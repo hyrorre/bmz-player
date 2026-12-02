@@ -48,6 +48,20 @@ impl ResolvedTarget {
         snapshot.target_ex_score = target.map(|target| target.ex_score);
         snapshot.effective_target_name = target.map(|target| target.display_name().to_string());
     }
+
+    /// Playのロード中は、EX SCOREの確定を待つ間も既知のターゲット名を表示する。
+    pub(crate) fn apply_to_loading_snapshot(
+        resolved: Option<&Self>,
+        option: TargetOption,
+        snapshot: &mut bmz_render::snapshot::RenderSnapshot,
+    ) {
+        let target = Self::for_prepared_chart(resolved, option, snapshot.total_notes);
+        Self::apply_to_snapshot(target.as_ref(), snapshot);
+        if target.is_none() {
+            snapshot.effective_target_name = Self::prepared_chart_name(resolved, option);
+        }
+        snapshot.target = option.as_string();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
