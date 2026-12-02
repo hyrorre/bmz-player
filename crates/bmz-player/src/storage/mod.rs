@@ -5,6 +5,7 @@ pub mod course_db;
 pub mod course_score_db;
 pub mod difficulty_table_db;
 pub mod import;
+mod import_counts;
 pub mod library_db;
 pub mod migration;
 pub mod network_db;

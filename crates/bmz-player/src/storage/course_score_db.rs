@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::ln_policy::LnScorePolicy;
 
 use super::common::{hash_to_hex, hex_to_hash};
+use super::import_counts::{CourseDetails, CourseImportOutcome, ImportCounts};
 use super::score_db::ScoreSourceKind;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -142,38 +143,67 @@ pub(super) fn insert_imported_course_score(
     conn: &mut Connection,
     record: &CourseScoreInsert,
     source: ScoreSourceKind,
-) -> Result<bool> {
+    counts: Option<ImportCounts<'_>>,
+    details: Option<CourseDetails<'_>>,
+) -> Result<CourseImportOutcome> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let exists: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM course_scores
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM course_scores
          WHERE course_hash = ?1 AND ln_policy = ?2 AND rule_mode = ?3
            AND arrange = ?4 AND clear_type = ?5 AND ex_score = ?6 AND max_ex_score = ?7
            AND max_combo = ?8 AND bp = ?9
            AND EXISTS (SELECT 1 FROM imported_course_aggregates
-                       WHERE course_score_id = course_scores.id AND source_kind = ?10))",
-        params![
-            record.course_hash,
-            record.ln_policy.as_str(),
-            record.rule_mode.as_str(),
-            record.arrange,
-            record.clear_type,
-            record.ex_score,
-            record.max_ex_score,
-            record.max_combo,
-            record.bp,
-            source.as_str()
-        ],
-        |row| row.get(0),
-    )?;
-    if !exists {
+                       WHERE course_score_id = course_scores.id AND source_kind = ?10)
+         ORDER BY id LIMIT 1",
+            params![
+                record.course_hash,
+                record.ln_policy.as_str(),
+                record.rule_mode.as_str(),
+                record.arrange,
+                record.clear_type,
+                record.ex_score,
+                record.max_ex_score,
+                record.max_combo,
+                record.bp,
+                source.as_str()
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let id = if let Some(id) = existing {
+        id
+    } else {
         let id = insert_course_score_rows(&tx, record, false, "Local", "", "")?;
         tx.execute(
             "INSERT INTO imported_course_aggregates(course_score_id, source_kind) VALUES (?1, ?2)",
             params![id, source.as_str()],
         )?;
+        id
+    };
+    let mut changed = match counts {
+        Some(counts) => counts.store_course(&tx, record, source, id)?,
+        None => false,
+    };
+    if let Some(details) = details {
+        let d = details.options;
+        changed |= tx.execute("INSERT INTO imported_course_details VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+            ON CONFLICT(course_score_id) DO UPDATE SET (judges,split,avg_us,trophy,op_history,best_gauge,clear_db,clear_sd,clear_ex)=
+            (?2,?3,coalesce(?4,avg_us),coalesce(?5,trophy),coalesce(?6,op_history),coalesce(?7,best_gauge),
+             coalesce(?8,clear_db),coalesce(?9,clear_sd),coalesce(?10,clear_ex))
+            WHERE judges<>?2 OR split<>?3 OR (?4 IS NOT NULL AND avg_us IS NOT ?4) OR (?5 IS NOT NULL AND trophy IS NOT ?5)
+            OR (?6 IS NOT NULL AND op_history IS NOT ?6) OR (?7 IS NOT NULL AND best_gauge IS NOT ?7)
+            OR (?8 IS NOT NULL AND clear_db IS NOT ?8) OR (?9 IS NOT NULL AND clear_sd IS NOT ?9) OR (?10 IS NOT NULL AND clear_ex IS NOT ?10)",
+            params![id, serde_json::to_string(&details.judges)?, details.split,d.avg_us,d.trophy,d.op_history,d.best_gauge,d.lamps[0],d.lamps[1],d.lamps[2]])? > 0;
     }
     tx.commit()?;
-    Ok(!exists)
+    Ok(if existing.is_none() {
+        CourseImportOutcome::Inserted
+    } else if changed {
+        CourseImportOutcome::Corrected
+    } else {
+        CourseImportOutcome::Unchanged
+    })
 }
 
 fn insert_course_score_rows(
@@ -383,17 +413,6 @@ pub(super) fn best_course_score(
         "SELECT cs.id, cs.course_hash, cs.ln_policy, cs.rule_mode, cs.ex_score, cs.max_ex_score, cs.clear_type, cs.gauge_type,
                 cs.gauge_value, cs.max_combo, cs.bp,
                 cs.course_failed, cs.course_clear,
-                (SELECT COUNT(*) FROM course_scores count_cs
-                    WHERE count_cs.course_hash = cs.course_hash
-                      AND count_cs.ln_policy = cs.ln_policy
-                      AND count_cs.rule_mode = cs.rule_mode
-                      AND count_cs.replay_only = 0),
-                (SELECT COUNT(*) FROM course_scores clear_cs
-                    WHERE clear_cs.course_hash = cs.course_hash
-                      AND clear_cs.ln_policy = cs.ln_policy
-                      AND clear_cs.rule_mode = cs.rule_mode
-                      AND clear_cs.replay_only = 0
-                      AND clear_cs.clear_type NOT IN ('', 'NoPlay', 'Failed')),
                 cs.played_at,
                 (SELECT MAX(last_cs.played_at) FROM course_scores last_cs
                  WHERE last_cs.course_hash = cs.course_hash AND last_cs.ln_policy = cs.ln_policy
@@ -426,7 +445,7 @@ pub(super) fn best_course_score(
         course_best_score_from_row,
     )
         .optional()?;
-    hydrate_course_best_judges(conn, &mut best)?;
+    hydrate_course_best(conn, &mut best)?;
     Ok(best)
 }
 
@@ -545,17 +564,6 @@ pub(super) fn best_course_score_for_trophy(
         "SELECT cs.id, cs.course_hash, cs.ln_policy, cs.rule_mode, cs.ex_score, cs.max_ex_score, cs.clear_type,
                 cs.gauge_type, cs.gauge_value, cs.max_combo, cs.bp,
                 cs.course_failed, cs.course_clear,
-                (SELECT COUNT(*) FROM course_scores count_cs
-                    WHERE count_cs.course_hash = cs.course_hash
-                      AND count_cs.ln_policy = cs.ln_policy
-                      AND count_cs.rule_mode = cs.rule_mode
-                      AND count_cs.replay_only = 0),
-                (SELECT COUNT(*) FROM course_scores clear_cs
-                    WHERE clear_cs.course_hash = cs.course_hash
-                      AND clear_cs.ln_policy = cs.ln_policy
-                      AND clear_cs.rule_mode = cs.rule_mode
-                      AND clear_cs.replay_only = 0
-                      AND clear_cs.clear_type NOT IN ('', 'NoPlay', 'Failed')),
                 cs.played_at,
                 (SELECT MAX(last_cs.played_at) FROM course_scores last_cs
                  WHERE last_cs.course_hash = cs.course_hash AND last_cs.ln_policy = cs.ln_policy
@@ -591,12 +599,33 @@ pub(super) fn best_course_score_for_trophy(
         course_best_score_from_row,
     )
         .optional()?;
-    hydrate_course_best_judges(conn, &mut best)?;
+    hydrate_course_best(conn, &mut best)?;
     Ok(best)
 }
 
-fn hydrate_course_best_judges(conn: &Connection, best: &mut Option<CourseBestScore>) -> Result<()> {
+fn hydrate_course_best(conn: &Connection, best: &mut Option<CourseBestScore>) -> Result<()> {
     let Some(best) = best else { return Ok(()) };
+    let totals = if super::import_counts::has_counts(conn, "course")? {
+        "SELECT MIN(SUM(plays),4294967295), MIN(SUM(clears),4294967295) FROM (
+           SELECT COUNT(*) AS plays, COUNT(CASE WHEN clear_type NOT IN ('','NoPlay','Failed') THEN 1 END) AS clears
+           FROM course_scores cs LEFT JOIN imported_course_aggregates a ON a.course_score_id = cs.id
+           WHERE cs.course_hash = ?1 AND cs.ln_policy = ?2 AND cs.rule_mode = ?3 AND cs.replay_only = 0
+             AND NOT EXISTS (SELECT 1 FROM imported_play_counts i
+               WHERE i.target_kind = 'course' AND i.target_hash = ?1 AND i.ln_policy = ?2 AND i.rule_mode = ?3
+                 AND i.source_kind = a.source_kind AND (i.source_kind = 'Lr2' OR
+                     i.source_mode / 10 % 10 = CASE cs.arrange WHEN 'Mirror' THEN 1
+                         WHEN 'Random (unspecified)' THEN 2 ELSE 0 END))
+           UNION ALL SELECT play_count, clear_count FROM imported_play_counts
+           WHERE target_kind = 'course' AND target_hash = ?1 AND ln_policy = ?2 AND rule_mode = ?3)"
+    } else {
+        "SELECT COUNT(*), COUNT(CASE WHEN clear_type NOT IN ('','NoPlay','Failed') THEN 1 END)
+         FROM course_scores WHERE course_hash = ?1 AND ln_policy = ?2 AND rule_mode = ?3 AND replay_only = 0"
+    };
+    (best.play_count, best.clear_count) = conn.query_row(
+        totals,
+        params![best.course_hash, best.ln_policy.as_str(), best.rule_mode.as_str()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     let (counts, cb) = conn.query_row(
         "SELECT
             COALESCE(SUM(fast_pgreat), 0), COALESCE(SUM(slow_pgreat), 0),
@@ -636,6 +665,47 @@ fn hydrate_course_best_judges(conn: &Connection, best: &mut Option<CourseBestSco
             ))
         },
     )?;
+    let mut counts = counts;
+    let mut split = true;
+    if super::migration::table_exists(conn, "imported_course_details")?
+        && let Some((json, has_split)) = conn
+            .query_row(
+                "SELECT judges,split FROM imported_course_details WHERE course_score_id=?1",
+                [best.course_score_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?
+    {
+        let [
+            fast_pgreat,
+            slow_pgreat,
+            fast_great,
+            slow_great,
+            fast_good,
+            slow_good,
+            fast_bad,
+            slow_bad,
+            fast_poor,
+            slow_poor,
+            fast_empty_poor,
+            slow_empty_poor,
+        ]: [u32; 12] = serde_json::from_str(&json)?;
+        counts = FastSlowJudgeCounts {
+            fast_pgreat,
+            slow_pgreat,
+            fast_great,
+            slow_great,
+            fast_good,
+            slow_good,
+            fast_bad,
+            slow_bad,
+            fast_poor,
+            slow_poor,
+            fast_empty_poor,
+            slow_empty_poor,
+        };
+        split = has_split;
+    }
     best.judge_counts = DisplayJudgeCounts {
         pgreat: counts.fast_pgreat.saturating_add(counts.slow_pgreat),
         great: counts.fast_great.saturating_add(counts.slow_great),
@@ -644,7 +714,9 @@ fn hydrate_course_best_judges(conn: &Connection, best: &mut Option<CourseBestSco
         poor: counts.fast_poor.saturating_add(counts.slow_poor),
         empty_poor: counts.fast_empty_poor.saturating_add(counts.slow_empty_poor),
     };
-    best.fast_slow_counts = counts;
+    if split {
+        best.fast_slow_counts = counts;
+    }
     best.cb = cb;
     Ok(())
 }
@@ -957,7 +1029,7 @@ fn course_replay_slot_from_row(
 
 fn course_best_score_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CourseBestScore> {
     Ok(CourseBestScore {
-        last_played_at: row.get(16)?,
+        last_played_at: row.get(14)?,
         course_score_id: row.get(0)?,
         course_hash: row.get(1)?,
         ln_policy: ln_score_policy_from_row(row, 2)?,
@@ -974,9 +1046,9 @@ fn course_best_score_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Cours
         fast_slow_counts: FastSlowJudgeCounts::default(),
         course_failed: row.get(11)?,
         course_clear: row.get(12)?,
-        play_count: row.get(13)?,
-        clear_count: row.get(14)?,
-        played_at: row.get(15)?,
+        play_count: 0,
+        clear_count: 0,
+        played_at: row.get(13)?,
     })
 }
 

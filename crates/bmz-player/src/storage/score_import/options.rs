@@ -116,9 +116,8 @@ pub(super) enum Lr2ImportOptionError {
 
 /// Decodes LR2's decimal-packed `score.op_best` setting.
 ///
-/// The units digit is the gauge and intentionally ignored: LR2 keeps aggregate
-/// best values, so it need not identify the play that supplied every stored
-/// field.  Tens/hundreds are the 1P/2P arrangements and the thousands digit
+/// The units digit is the best EX gauge, stored separately in the imported details.
+/// Tens/hundreds are the 1P/2P arrangements and the thousands digit
 /// records DP FLIP.
 pub(super) fn lr2_import_options(op_best: i64) -> Result<Lr2ImportOptions, Lr2ImportOptionError> {
     if op_best < 0 {

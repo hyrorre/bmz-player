@@ -32,17 +32,32 @@ pub(super) fn import_lr2_course(
         return Ok(());
     };
     let mut imported = 0;
+    let mut corrected = 0;
+    let counts = row.import_counts();
     for target in targets {
         let insert = lr2_course_score_insert(row, min_bp, target, rule_mode, imported_at);
-        if score_db.insert_imported_course_score(&insert, ScoreSourceKind::Lr2)? {
-            imported += 1;
+        let details = CourseDetails {
+            judges: [row.perfect, 0, row.great, 0, row.good, 0, row.bad, 0, row.poor, 0, 0, 0],
+            split: false,
+            options: row.details(),
+        };
+        match score_db.insert_imported_course_score(
+            &insert,
+            ScoreSourceKind::Lr2,
+            counts,
+            details,
+        )? {
+            CourseImportOutcome::Inserted => imported += 1,
+            CourseImportOutcome::Corrected => corrected += 1,
+            CourseImportOutcome::Unchanged => {}
         }
     }
-    if imported == 0 {
+    if imported == 0 && corrected == 0 {
         report.skipped += 1;
         report.issue(ScoreImportIssueKind::Duplicate, &row.md5);
     }
     report.imported += imported;
+    report.corrected += corrected;
     report.matched += 1;
     Ok(())
 }

@@ -42,7 +42,10 @@ fn issue_105_all_formats_count_unprocessed_notes_and_reimport_once() {
         );
         assert_eq!(history_metrics(&db), (2005, 2005, Some(2005)));
         let saved = best(&db, sha, kind);
-        assert_eq!((saved.bp, saved.cb, saved.play_count), (2005, 2005, 1));
+        assert_eq!(
+            (saved.bp, saved.cb, saved.play_count),
+            (2005, 2005, if kind.uses_lr2_schema() { 2 } else { 1 })
+        );
         assert_eq!(
             import(&source, kind, &mut library, &mut db, InputDeviceKind::Keyboard).skipped,
             1
@@ -194,7 +197,7 @@ fn migration_repairs_old_imports_without_duplicates_or_metadata_changes() {
             import(&source, kind, &mut library, &mut db, InputDeviceKind::Keyboard).skipped,
             1
         );
-        assert_eq!(best(&db, sha, kind).play_count, 1);
+        assert_eq!(best(&db, sha, kind).play_count, if kind.uses_lr2_schema() { 2 } else { 1 });
     }
 }
 

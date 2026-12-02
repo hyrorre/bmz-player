@@ -21,20 +21,19 @@ impl BeatorajaCourseIndex {
         Ok(Self { courses })
     }
 
-    pub(super) fn import(
-        &self,
-        row: &BeatorajaScoreRow,
-        kind: ScoreImportKind,
+    pub(super) fn resolve<'a>(
+        &'a self,
+        sha: &str,
+        mode: i64,
         library: &LibraryDatabase,
         chart_cache: &mut HashMap<[u8; 32], ChartSource>,
-        scores: &mut ScoreDatabase,
         report: &mut ScoreImportReport,
-    ) -> Result<()> {
-        let key = row.sha256.to_ascii_lowercase();
+    ) -> Result<Option<(&'a StoredCourse, &'a IrCourseIdentity, LnScorePolicy, u64)>> {
+        let key = sha.to_ascii_lowercase();
         let Some(candidates) = self.courses.get(&key) else {
             report.skipped += 1;
             report.issue(ScoreImportIssueKind::MissingChart, "no course with this chart sequence");
-            return Ok(());
+            return Ok(None);
         };
         // All candidates have the same stages, including their LN declarations.
         let mut stages = Vec::with_capacity(candidates[0].1.chart_sha256s.len());
@@ -44,22 +43,22 @@ impl BeatorajaCourseIndex {
                 Err(error) => {
                     report.failed += 1;
                     report.issue(ScoreImportIssueKind::Metadata, format!("{key}: {error:#}"));
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
         let profile =
             stages.iter().fold(ChartLnProfile::default(), |p, chart| p.merge(chart.ln_profile));
         let mut matching = candidates.iter().filter(|(course, _)| {
-            matches_mode(&course.definition.constraints, row.mode, profile.has_undefined_ln)
+            matches_mode(&course.definition.constraints, mode, profile.has_undefined_ln)
         });
         let Some((course, identity)) = matching.next() else {
             report.skipped += 1;
             report.issue(
                 ScoreImportIssueKind::MissingChart,
-                format!("no course matches mode {}", row.mode),
+                format!("no course matches mode {}", mode),
             );
-            return Ok(());
+            return Ok(None);
         };
         if let Some((other, _)) =
             matching.find(|(_, other)| other.course_hash != identity.course_hash)
@@ -69,15 +68,32 @@ impl BeatorajaCourseIndex {
                 ScoreImportIssueKind::Unsupported,
                 format!(
                     "ambiguous course (mode {}): {} / {}",
-                    row.mode, course.definition.title, other.definition.title
+                    mode, course.definition.title, other.definition.title
                 ),
             );
-            return Ok(());
+            return Ok(None);
         }
-        report.matched += 1;
-        let ln_policy = score_ln_policy(beatoraja_mode_to_ln_setting(row.mode % 10), profile);
+        let ln_policy = score_ln_policy(beatoraja_mode_to_ln_setting(mode % 10), profile);
         let expected: u64 =
             stages.iter().map(|chart| u64::from(chart.scored_total_notes(ln_policy))).sum();
+        Ok(Some((course, identity, ln_policy, expected)))
+    }
+
+    pub(super) fn import(
+        &self,
+        row: &BeatorajaScoreRow,
+        kind: ScoreImportKind,
+        library: &LibraryDatabase,
+        chart_cache: &mut HashMap<[u8; 32], ChartSource>,
+        scores: &mut ScoreDatabase,
+        report: &mut ScoreImportReport,
+    ) -> Result<()> {
+        let Some((course, identity, ln_policy, expected)) =
+            self.resolve(&row.sha256, row.mode, library, chart_cache, report)?
+        else {
+            return Ok(());
+        };
+        report.matched += 1;
         if expected != u64::from(row.total_notes) {
             report.failed += 1;
             report.issue(
@@ -143,11 +159,22 @@ impl BeatorajaCourseIndex {
             replays: Vec::new(),
             achieved_trophies: Vec::new(),
         };
-        if scores.insert_imported_course_score(&record, kind.source_kind())? {
-            report.imported += 1;
-        } else {
-            report.skipped += 1;
-            report.issue(ScoreImportIssueKind::Duplicate, record.title);
+        let counts = row.import_counts();
+        let details = CourseDetails {
+            judges: [
+                row.epg, row.lpg, row.egr, row.lgr, row.egd, row.lgd, row.ebd, row.lbd, row.epr,
+                row.lpr, row.ems, row.lms,
+            ],
+            split: true,
+            options: row.details(),
+        };
+        match scores.insert_imported_course_score(&record, kind.source_kind(), counts, details)? {
+            CourseImportOutcome::Inserted => report.imported += 1,
+            CourseImportOutcome::Corrected => report.corrected += 1,
+            CourseImportOutcome::Unchanged => {
+                report.skipped += 1;
+                report.issue(ScoreImportIssueKind::Duplicate, record.title);
+            }
         }
         Ok(())
     }

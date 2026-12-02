@@ -202,7 +202,9 @@ fn lr2_course_import_resolves_canonical_and_fans_out_ln_variants() {
             .best_course_score(&hash, LnScorePolicy::ForceLn, RuleMode::Lr2Oraja)
             .unwrap()
             .unwrap();
-        assert_eq!((best.play_count, best.clear_count, best.played_at), (1, 1, 1_700_000_000));
+        assert_eq!((best.play_count, best.clear_count, best.played_at), (2, 1, 1_700_000_000));
+        assert_eq!((best.judge_counts.pgreat, best.judge_counts.poor), (100, 10));
+        assert_eq!(best.fast_slow_counts, Default::default());
         // EX 222/256 and BP 3/128 would pass both thresholds as an individual play.
         let trophy = bmz_core::course::CourseTrophy {
             name: "gold".into(),
@@ -238,7 +240,8 @@ fn lr2_course_import_resolves_canonical_and_fans_out_ln_variants() {
     let count_after_skip: i64 =
         score_db.conn().query_row("SELECT COUNT(*) FROM course_scores", [], |r| r.get(0)).unwrap();
     assert_eq!(count_after_skip, 2);
-    source.execute("UPDATE score SET op_best = 0, minbp = 2", []).unwrap();
+    // Corrupt counters must not discard a better BP or replace the last valid totals.
+    source.execute("UPDATE score SET op_best = 0, minbp = 2, clearcount = 3", []).unwrap();
     let improved = import_lr2_scores(
         &source,
         ScoreImportKind::Lr2,
@@ -293,11 +296,12 @@ fn lr2_score_state_decodes_ghost() {
         total_notes: 4,
         max_combo: 64,
         min_bp: Some(3),
-        play_count: 2,
-        clear_count: 1,
+        counts: Some((2, 1)),
         ghost: "BAED".to_string(),
         random_seed: Some(123),
         op_best: 0,
+        op_history: None,
+        lamps: [None; 3],
     };
     let state = score_state_from_lr2(&row, 4);
     assert_eq!(state.ghost, vec![3, 4, 0, 1]);
