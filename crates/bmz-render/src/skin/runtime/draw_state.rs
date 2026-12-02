@@ -324,6 +324,7 @@ pub struct SkinDrawState {
     pub play_level: i64,
     /// beatoraja OPTION_TABLE_SONG (1008).
     pub table_song: bool,
+    pub difficulty_tables: crate::snapshot::DifficultyTableMemberships,
     /// 現在の曲の #DIFFICULTY code。0=OTHER, 1=BEGINNER, 2=NORMAL, 3=HYPER, 4=ANOTHER, 5=INSANE。
     pub difficulty: i64,
     /// 現在の曲の #RANK / 判定ランク。0..4 は VERYHARD..VERYEASY、10 以上は直接倍率。
@@ -726,6 +727,7 @@ impl Default for SkinDrawState {
             select_songlist_level_override: None,
             play_level: 0,
             table_song: false,
+            difficulty_tables: Default::default(),
             difficulty: 0,
             judge_rank: None,
             note_judge_window: None,

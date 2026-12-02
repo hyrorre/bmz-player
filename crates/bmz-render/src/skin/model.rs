@@ -112,6 +112,7 @@ pub struct SkinTextState<'a> {
     pub table_text_primary: &'a str,
     pub table_text_secondary: &'a str,
     pub table_text_fallback: &'a str,
+    pub difficulty_tables: &'a crate::snapshot::DifficultyTableMemberships,
     pub course_stage: Option<CourseStageMarker>,
     pub course_titles: [&'a str; 10],
     /// BMS `#TEXT` / チャネル #99 の表示文字列 (BMZ text 20100)。
@@ -170,6 +171,7 @@ impl<'a> Default for SkinTextState<'a> {
             table_text_primary: "",
             table_text_secondary: "",
             table_text_fallback: "",
+            difficulty_tables: &crate::snapshot::DifficultyTableMemberships::EMPTY,
             course_stage: None,
             course_titles: [""; 10],
             chart_text: "",

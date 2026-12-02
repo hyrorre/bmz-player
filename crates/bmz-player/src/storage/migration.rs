@@ -303,6 +303,7 @@ mod score;
 
 pub use collection::COLLECTION_MIGRATIONS;
 pub use library::LIBRARY_MIGRATIONS;
+pub(super) use library::{NORMALIZED_TABLE_HASH_VERSION, TABLE_HASH_WHITESPACE};
 pub use network::NETWORK_MIGRATIONS;
 pub use score::SCORE_MIGRATIONS;
 
@@ -552,7 +553,9 @@ mod tests {
             CREATE TABLE chart_file_links (chart_id INTEGER, chart_file_id INTEGER);
             CREATE TABLE chart_import_warnings (chart_file_id INTEGER);
             CREATE TABLE course_entries (chart_id INTEGER);
-            CREATE TABLE difficulty_table_entries (id INTEGER PRIMARY KEY);
+            CREATE TABLE difficulty_table_entries (
+                id INTEGER PRIMARY KEY, md5 TEXT NOT NULL, sha256 TEXT NOT NULL
+            );
             INSERT INTO chart_analysis (
                 loudness_lufs, normalization_gain, loudness_analysis_version
             ) VALUES (-10.5, 0.75, 1);
@@ -689,7 +692,9 @@ mod tests {
              );
              CREATE TABLE difficulty_table_entries (
                 table_id INTEGER NOT NULL,
-                level TEXT NOT NULL
+                level TEXT NOT NULL,
+                md5 TEXT NOT NULL,
+                sha256 TEXT NOT NULL
              );
              CREATE TABLE difficulty_tables (
                 source_url TEXT NOT NULL
@@ -747,7 +752,9 @@ mod tests {
              );
              CREATE TABLE difficulty_table_entries (
                 table_id INTEGER NOT NULL,
-                level TEXT NOT NULL
+                level TEXT NOT NULL,
+                md5 TEXT NOT NULL,
+                sha256 TEXT NOT NULL
              );
              CREATE TABLE difficulty_tables (
                 source_url TEXT NOT NULL

@@ -57,6 +57,8 @@ pub(super) struct SelectRuntimeState {
     pub(super) lr2_skin_settings: Box<super::select_lr2_skin_settings::Lr2SkinSettingsRuntime>,
     pub(super) select_distributions: RefCell<select_distribution::SelectDistributionRuntime>,
     pub(super) difficulty_tables: Vec<DifficultyTableRecord>,
+    pub(super) difficulty_table_memberships:
+        RefCell<Option<super::difficulty_table_memberships::SelectedChartDifficultyTables>>,
     pub(super) table_breadcrumb_cache: RefCell<HashMap<String, TableBreadcrumb>>,
     pub(super) select_folder_summaries: SelectFolderSummaryRuntime,
     pub(super) folder_stack: Vec<String>,
@@ -157,6 +159,8 @@ pub(super) struct PlayRuntimeState {
     pub(super) play_table_text_primary: String,
     pub(super) play_table_text_secondary: String,
     pub(super) play_table_text_fallback: String,
+    pub(super) difficulty_table_memberships:
+        super::difficulty_table_memberships::PlayDifficultyTables,
     /// 現在のプレイ譜面の KEY MODE と device-aware lane binding。
     /// 選曲用 binding と分離し、10K/14K の同名 gamepad control も側別に解決する。
     pub(super) play_option_input: Option<PlayOptionInput>,

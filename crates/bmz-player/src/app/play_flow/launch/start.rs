@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::difficulty_table_memberships::ChartTableHashes;
 
 impl WinitApp {
     pub(super) fn prepare_play_skin_for_scene(
@@ -416,6 +417,7 @@ impl WinitApp {
             session_options.gamepad_slots,
         ));
         self.capture_play_table_text_for_chart(chart_id);
+        self.capture_play_difficulty_tables(ChartTableHashes::from_snapshot(&snapshot));
         self.apply_course_skin_context(&mut snapshot);
         self.apply_play_table_text(&mut snapshot);
         self.play.last_play_snapshot = Some(snapshot.clone());
@@ -558,6 +560,10 @@ impl WinitApp {
         snapshot.play_elapsed_time = play_elapsed_time;
         snapshot.ready_elapsed_time = self.play_ready_animation_elapsed_time();
         snapshot.seamless_play_entry = self.play.play_entry_presentation.is_seamless();
+        let hashes = ChartTableHashes::from_snapshot(&snapshot);
+        if hashes != self.play.difficulty_table_memberships.hashes {
+            self.capture_play_difficulty_tables(hashes);
+        }
         self.apply_course_skin_context(&mut snapshot);
         self.apply_play_table_text(&mut snapshot);
         crate::screens::play_snapshot::refresh_play_skin_visuals_with_input_elapsed(
