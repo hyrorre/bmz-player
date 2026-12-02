@@ -1,0 +1,350 @@
+use super::*;
+use crate::song_merge::{self, candidates, operations};
+use crate::storage::library_db::LibraryDatabase;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct MergeDownload {
+    pub mode: Option<String>,
+    pub database: Option<PathBuf>,
+    pub org_md5: Vec<String>,
+    pub append_url: String,
+    pub append_ipfs: String,
+}
+
+impl MergeDownload {
+    pub fn from_metadata(m: &ChartDownloadMetadata) -> Self {
+        Self {
+            mode: m.mode.clone(),
+            database: None,
+            org_md5: m.org_md5.clone(),
+            append_url: m.append_url.clone(),
+            append_ipfs: m.append_ipfs.clone(),
+        }
+    }
+    pub(super) fn enabled(&self, r: &ChartDownloadRequest) -> bool {
+        self.database.is_some() && !r.keeps_archive()
+    }
+}
+
+fn context(
+    request: &ChartDownloadRequest,
+) -> Result<(LibraryDatabase, Vec<crate::config::app_config::PathEntry>)> {
+    let db = LibraryDatabase::open_read_only(
+        request.merge.database.as_deref().context("missing library database")?,
+    )?;
+    let roots = db.configured_song_roots()?.unwrap_or_default();
+    Ok((db, roots))
+}
+
+fn package_root(staging: &Path) -> Result<Option<PathBuf>> {
+    let mut root = staging.to_owned();
+    loop {
+        let entries = std::fs::read_dir(&root)?.collect::<std::io::Result<Vec<_>>>()?;
+        if entries.iter().any(|e| song_merge::is_chart(&e.path())) {
+            return Ok(Some(root));
+        }
+        if entries.len() != 1 || !entries[0].file_type()?.is_dir() {
+            return Ok(None);
+        }
+        root = entries[0].path();
+    }
+}
+
+pub(crate) fn plan_package(
+    db: &LibraryDatabase,
+    roots: &[crate::config::app_config::PathEntry],
+    identity: &ChartDownloadIdentity,
+    org_md5: &[String],
+    staging: &Path,
+) -> Result<song_merge::MergePlan> {
+    let src = package_root(staging)?.context("cannot identify a single song folder in package")?;
+    let (hashes, requested) = package_charts(&src, identity)?;
+    let dirs = candidates::destinations(db, roots, org_md5, &hashes)?;
+    anyhow::ensure!(
+        dirs.len() == 1,
+        "{} matching base folders (one required): {}",
+        dirs.len(),
+        dirs.iter().take(8).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
+    );
+    let dst = dirs.into_iter().next().unwrap();
+    candidates::eligible(&dst, roots)?;
+    let mut plan = song_merge::plan(&src, &dst, db, Some(&requested))?;
+    if plan.shared_playable_charts == 0
+        && !candidates::destinations(db, roots, org_md5, &[])?.contains(&dst)
+    {
+        plan.conflicts.push("no verified parent or shared chart with playable notes".into());
+    }
+    Ok(plan)
+}
+
+fn package_charts(
+    root: &Path,
+    identity: &ChartDownloadIdentity,
+) -> Result<(Vec<[u8; 32]>, PathBuf)> {
+    let mut hashes = Vec::new();
+    let mut requested = None;
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() || !song_merge::is_chart(&entry.path()) {
+            continue;
+        }
+        let file = bmz_chart::hash::compute_chart_identity(&std::fs::read(entry.path())?);
+        hashes.push(file.file_sha256);
+        if identity.overlaps(&ChartDownloadIdentity {
+            md5: Some(file.file_md5),
+            sha256: Some(file.file_sha256),
+        }) {
+            requested = Some(PathBuf::from(entry.file_name()));
+        }
+    }
+    Ok((hashes, requested.context("requested chart hash absent from package")?))
+}
+
+/// A service may return only an append chart even at its full-package URL.
+pub(super) fn validate_separate(request: &ChartDownloadRequest, staging: &Path) -> Result<()> {
+    let Some(root) = package_root(staging)? else { return Ok(()) };
+    let Ok((db, _)) = context(request) else { return Ok(()) };
+    let (_, name) = package_charts(&root, &request.identity)?;
+    let hash = sha2::Sha256::digest(std::fs::read(root.join(&name))?).into();
+    let notes = song_merge::check_chart(&root, &root, &name, &hash, &db)
+        .context("incomplete standalone chart")?;
+    anyhow::ensure!(notes > 0, "requested chart has no playable notes");
+    Ok(())
+}
+pub(super) fn install(
+    request: &ChartDownloadRequest,
+    staging: &Path,
+    control: &DownloadControl,
+) -> Result<Option<ChartDownloadResult>> {
+    let Some(database) = request.merge.database.as_deref() else { return Ok(None) };
+    let (db, roots, _lock) = match context(request)
+        .and_then(|(db, roots)| Ok((db, roots, operations::lock(database)?)))
+    {
+        Ok(context) => context,
+        Err(error) if request.only_difference() => {
+            return Err(error.context("cannot verify base folder"));
+        }
+        Err(error) => {
+            tracing::info!(%error, "song merge library unavailable");
+            return Ok(None);
+        }
+    };
+    let planned = plan_package(&db, &roots, &request.identity, &request.merge.org_md5, staging)
+        .and_then(|plan| {
+            plan.ready().with_context(|| {
+                format!("cannot install difference in {}", plan.destination.display())
+            })?;
+            Ok(plan)
+        });
+    let plan = match planned {
+        Ok(plan) => plan,
+        Err(error) if request.only_difference() => return Err(error),
+        Err(error) => {
+            tracing::info!(reason = %format!("{error:#}"), "song merge skipped");
+            return Ok(None);
+        }
+    };
+    let dst = &plan.destination;
+    control.check()?;
+    operations::copy_additions(&plan)?;
+    let scan_path = PathBuf::from(crate::paths::normalize_library_path(&dst.to_string_lossy()));
+    let root_dir = roots
+        .iter()
+        .find(|r| candidates::within(dst, std::slice::from_ref(r)))
+        .context("destination root disappeared")?
+        .path
+        .clone()
+        .into();
+    Ok(Some(ChartDownloadResult {
+        archive_cache_key: None,
+        archive_sha256: None,
+        request_id: request.request_id,
+        identity: request.identity.clone(),
+        source: match request.action {
+            MissingChartAction::Ipfs { .. } => ChartDownloadSource::Ipfs,
+            _ => ChartDownloadSource::Http,
+        },
+        root_dir,
+        scan_path,
+    }))
+}
+
+pub(super) async fn try_difference(
+    request: &ChartDownloadRequest,
+    network: &network::DownloadResolver,
+    client: &reqwest::Client,
+    services: &DownloadServices,
+    control: &DownloadControl,
+    work: &Path,
+) -> Result<Option<ChartDownloadResult>> {
+    if request.merge.org_md5.is_empty() {
+        return Ok(None);
+    }
+    let parents = context(request)
+        .and_then(|(db, roots)| candidates::destinations(&db, &roots, &request.merge.org_md5, &[]));
+    if matches!(request.action, MissingChartAction::HttpDifference { .. }) {
+        let dirs = parents?;
+        anyhow::ensure!(dirs.len() == 1, "{} matching base folders: {:?}", dirs.len(), dirs);
+    } else if !parents.is_ok_and(|dirs| dirs.len() == 1) {
+        return Ok(None);
+    }
+    let mut http_sources = Vec::new();
+    match &request.action {
+        MissingChartAction::Ipfs { .. } if !request.merge.append_ipfs.is_empty() => {
+            http_sources.push(None)
+        }
+        MissingChartAction::HttpDifference { url } => http_sources.push(Some((url.clone(), false))),
+        MissingChartAction::Http { api_url, md5, .. } => {
+            if !request.merge.append_url.is_empty() {
+                http_sources.push(Some((request.merge.append_url.clone(), false)));
+            }
+            if api_url == crate::config::download_sources::HttpDownloadPreset::Konmai.api_url()
+                && !md5.is_empty()
+            {
+                http_sources
+                    .push(Some((format!("https://bms.alvorna.com/api/preview?md5={md5}"), true)));
+            }
+        }
+        _ => {}
+    }
+    for source in http_sources {
+        let temp = tempfile::Builder::new().prefix("diff-").tempdir_in(work)?;
+        let fetch = async {
+            let (response, hint) = if let Some((url, konmai)) = source {
+                let url = Url::parse(&url)?;
+                validate_http_scheme(&url)?;
+                let public = network::DownloadResolver::public(&url, services).await?;
+                let http = download_client(&public, services)?;
+                let mut hint = extension(url.path());
+                if konmai && let MissingChartAction::Http { api_url, md5, sha256 } = &request.action
+                {
+                    let metadata = network
+                        .request(
+                            client,
+                            reqwest::Method::GET,
+                            expand_http_api_url(api_url, md5, sha256)?,
+                        )
+                        .await?
+                        .error_for_status()?;
+                    let json = http_response::read_metadata(metadata).await?;
+                    hint = json
+                        .pointer("/data/chart_name")
+                        .and_then(Value::as_str)
+                        .and_then(extension);
+                }
+                let response =
+                    public.request(&http, reqwest::Method::GET, url).await?.error_for_status()?;
+                let hint = hint.or_else(|| extension(response.url().path()));
+                (response, hint)
+            } else if let MissingChartAction::Ipfs { api_url, .. } = &request.action {
+                (
+                    request_ipfs_archive(client, network, api_url, &request.merge.append_ipfs)
+                        .await?,
+                    extension(&request.merge.append_ipfs),
+                )
+            } else {
+                return Ok(None);
+            };
+            unpack_difference(request, response, hint.as_deref(), services, control, temp.path())
+                .await
+        }
+        .await;
+        control.check()?;
+        match fetch {
+            Ok(Some(folder)) => {
+                if let Some(result) = install(request, &folder, control)? {
+                    return Ok(Some(result));
+                }
+            }
+            Ok(None) if matches!(request.action, MissingChartAction::HttpDifference { .. }) => {
+                bail!("difference did not contain the requested chart in a recognized format")
+            }
+            Ok(None) => {}
+            Err(error) if matches!(request.action, MissingChartAction::HttpDifference { .. }) => {
+                return Err(error);
+            }
+            Err(error) => {
+                tracing::info!(reason=%manager::sanitized_download_error(&error), "differential fetch unavailable")
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn extension(path: &str) -> Option<String> {
+    Path::new(path).extension()?.to_str().map(str::to_ascii_lowercase)
+}
+
+async fn unpack_difference(
+    request: &ChartDownloadRequest,
+    mut response: Response,
+    extension: Option<&str>,
+    services: &DownloadServices,
+    control: &DownloadControl,
+    work: &Path,
+) -> Result<Option<PathBuf>> {
+    let length = response.content_length();
+    anyhow::ensure!(
+        length.is_none_or(|n| n <= MAX_DOWNLOAD_BYTES),
+        "difference exceeds download limit"
+    );
+    control.set_state(DownloadState::Downloading);
+    let payload = work.join("payload");
+    let mut file = File::create(&payload)?;
+    let mut count = 0;
+    while let Some(chunk) = response.chunk().await? {
+        control.check()?;
+        count += chunk.len() as u64;
+        anyhow::ensure!(count <= MAX_DOWNLOAD_BYTES, "difference exceeds download limit");
+        file.write_all(&chunk)?;
+        control.progress(count, length);
+    }
+    drop(file);
+    let dir = work.join("files");
+    std::fs::create_dir(&dir)?;
+    if crate::song_archive::detect_format(&payload).is_ok() {
+        let _permit = services.extraction.acquire().await?;
+        control.set_state(DownloadState::Extracting);
+        extract_archive_controlled(&payload, &dir, control)?;
+        // IPFS /get wraps individual loose files using their CID as the name.
+        if let Some(root) = package_root(&dir)? {
+            return Ok(Some(root));
+        }
+        let mut entries = std::fs::read_dir(&dir)?;
+        if let Some(entry) = entries.next().transpose()?
+            && entries.next().is_none()
+            && entry.file_type()?.is_file()
+        {
+            return raw_chart(request, &entry.path(), &dir, extension);
+        }
+        return Ok(None);
+    }
+    raw_chart(request, &payload, &dir, extension)
+}
+
+fn raw_chart(
+    request: &ChartDownloadRequest,
+    payload: &Path,
+    dir: &Path,
+    extension: Option<&str>,
+) -> Result<Option<PathBuf>> {
+    anyhow::ensure!(payload.metadata()?.len() <= 64 * 1024 * 1024, "loose chart exceeds limit");
+    let bytes = std::fs::read(payload)?;
+    let id = bmz_chart::hash::compute_chart_identity(&bytes);
+    if !request
+        .identity
+        .overlaps(&ChartDownloadIdentity { sha256: Some(id.file_sha256), md5: Some(id.file_md5) })
+    {
+        return Ok(None);
+    }
+    let ext = match extension {
+        Some(s @ ("bms" | "bme" | "bml" | "bmc" | "bmson" | "pms")) => s,
+        _ if serde_json::from_slice::<Value>(&bytes).is_ok() => "bmson",
+        _ if request.merge.mode.as_deref() == Some("9K") => "pms",
+        _ if matches!(request.merge.mode.as_deref(), Some("5K" | "7K" | "10K" | "14K")) => "bms",
+        _ => return Ok(None),
+    };
+    let name = format!("{}.{}", crate::storage::common::hash_to_hex(&id.file_sha256), ext);
+    std::fs::rename(payload, dir.join(name))?;
+    Ok(Some(dir.to_owned()))
+}

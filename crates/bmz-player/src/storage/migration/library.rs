@@ -1008,4 +1008,10 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
                  scratch_notes, long_scratch_notes, main_bpm);",
         ],
     },
+    Migration {
+        version: 43,
+        statements: &[
+            "ALTER TABLE difficulty_table_entries ADD COLUMN org_md5 TEXT NOT NULL DEFAULT '[]';",
+        ],
+    },
 ];

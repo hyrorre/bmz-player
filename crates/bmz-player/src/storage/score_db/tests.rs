@@ -28,7 +28,7 @@ fn score_with_ex_score(ex_score: u32) -> ScoreState {
     score
 }
 
-fn record(ex_score: u32, clear_type: ClearType) -> ScoreRecord {
+pub(crate) fn record(ex_score: u32, clear_type: ClearType) -> ScoreRecord {
     ScoreRecord {
         source_min_bp: None,
         chart_sha256: [7; 32],
@@ -241,7 +241,7 @@ fn insert_test_course_score(db: &mut ScoreDatabase, course_hash: &str) -> i64 {
     db.conn().last_insert_rowid()
 }
 
-fn sample_slot(slot: u8, ex_score: u32) -> ReplaySlotRecord {
+pub(crate) fn sample_slot(slot: u8, ex_score: u32) -> ReplaySlotRecord {
     ReplaySlotRecord {
         chart_sha256: [1; 32],
         ln_policy: LnScorePolicy::ForceLn,

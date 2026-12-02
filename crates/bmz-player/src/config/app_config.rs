@@ -642,6 +642,8 @@ pub struct ChartDownloadsConfig {
     #[serde(default)]
     pub http_keep_archive: bool,
     #[serde(default)]
+    pub merge_existing: bool,
+    #[serde(default)]
     pub ipfs_enabled: bool,
     #[serde(default)]
     pub ipfs_api_url: String,
@@ -670,6 +672,7 @@ impl Default for ChartDownloadsConfig {
             http_source: Default::default(),
             http_parallelism: 3,
             http_keep_archive: false,
+            merge_existing: false,
             ipfs_enabled: false,
             ipfs_api_url: String::new(),
             http_enabled: false,

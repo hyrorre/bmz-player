@@ -262,6 +262,7 @@ mod tests {
         let request_id = manager.tasks().len() as u64;
         let (id, merged) = manager.submit(ChartDownloadRequest {
             keep_archive: true,
+            merge: Default::default(),
             request_id,
             identity: ChartDownloadIdentity::default(),
             title: format!("Chart {request_id}"),
@@ -413,6 +414,7 @@ mod tests {
         for id in 0..1000 {
             manager.submit(ChartDownloadRequest {
                 keep_archive: false,
+                merge: Default::default(),
                 request_id: id,
                 identity: ChartDownloadIdentity::default(),
                 title: format!("Chart {id}"),

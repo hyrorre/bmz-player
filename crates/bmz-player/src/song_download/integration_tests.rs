@@ -26,6 +26,7 @@ pub(super) fn identified_request(
     let identity = chart_identity(bytes);
     ChartDownloadRequest {
         keep_archive: false,
+        merge: Default::default(),
         request_id: id,
         title: "Same title".into(),
         save_dir: root.join("songs/http"),
@@ -624,6 +625,7 @@ fn custom_save_dir_saves_http_and_ipfs_charts_and_registers_their_folders() {
     let ipfs_identity = chart_identity(ipfs_chart);
     let ipfs = ChartDownloadRequest {
         keep_archive: false,
+        merge: Default::default(),
         request_id: 2,
         identity: ipfs_identity.clone(),
         action: MissingChartAction::Ipfs {
@@ -727,4 +729,136 @@ fn changed_save_dir_keeps_earlier_tasks_and_their_retries_on_the_original_root()
     assert_eq!(result(same_hash).root_dir, after);
     assert!(result(same_hash).scan_path.starts_with(&after));
     assert!(!root.path().join("songs").exists());
+}
+
+#[test]
+fn transfer_sharing_keeps_merge_plans_separate_from_full_downloads() {
+    let root = tempfile::tempdir().unwrap();
+    let mut manager = ChartDownloadManager::default();
+    let ordinary = request(root.path(), "https://example.org/{md5}", 1);
+    let mut append = ordinary.clone();
+    append.merge.database = Some(root.path().join("library.db"));
+    let (full, _) = manager.submit(ordinary.clone());
+    let (diff, _) = manager.submit(append.clone());
+    assert_ne!(full, diff);
+    assert_eq!(manager.submit(ordinary), (full, true));
+    assert_eq!(manager.submit(append.clone()), (diff, true));
+    manager.task(diff).unwrap().control.set_state(DownloadState::Completed);
+    assert_ne!(manager.submit(append).0, diff);
+}
+
+#[test]
+fn differential_download_preserves_existing_files_and_falls_back_to_full_packages() {
+    use crate::storage::{migration::migrate_library_db, scan::scan_song_roots};
+    const BASE: &[u8] = b"#TITLE Base\n#BPM 120\n#WAV01 kit.wav\n#00111:01\n";
+    const DIFF: &[u8] = b"#TITLE Extra\n#BPM 120\n#WAV01 kit.wav\n#00212:01\n";
+    const BASE_CID: &str = "bafybase00000000000000000000";
+    const APPEND_CID: &str = "bafyappend00000000000000000000";
+    for scenario in [
+        "append",
+        "raw-append",
+        "invalid-append",
+        "full-http",
+        "conflicting-http",
+        "incomplete-http",
+        "keep-archive",
+        "disabled",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let db_path = root.join("library.db");
+        migrate_library_db(&db_path).unwrap();
+        let mut db = LibraryDatabase::open(&db_path).unwrap();
+        let songs = root.join("library");
+        let base = songs.join("original");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("base.bms"), BASE).unwrap();
+        std::fs::write(base.join("kit.wav"), b"base").unwrap();
+        let roots = [PathEntry {
+            path: crate::paths::normalize_library_path(&songs.to_string_lossy()),
+            enabled: true,
+            recursive: true,
+        }];
+        db.set_configured_song_roots(&roots).unwrap();
+        let mut scan = AppConfig::default().scan;
+        scan.use_everything = false;
+        scan_song_roots(&mut db, &roots, &scan, 5, true).unwrap();
+        let full = archive(&[
+            ("song/base.bms", BASE),
+            ("song/kit.wav", if scenario == "conflicting-http" { b"other" } else { b"base" }),
+            ("song/new.bms", DIFF),
+        ]);
+        let append = archive(&[("cid/new.bms", DIFF)]);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = calls.clone();
+        let server = HttpFixture::with_handler(
+            move |path| {
+                let mut calls = captured.lock().unwrap();
+                calls.push(path.to_string());
+                let data = if path.ends_with(APPEND_CID) {
+                    if scenario == "invalid-append" && calls.len() == 1 {
+                        archive(&[("bad.bms", BASE)])
+                    } else if scenario == "raw-append" {
+                        archive(&[(APPEND_CID, DIFF)])
+                    } else {
+                        append.clone()
+                    }
+                } else if scenario == "incomplete-http" {
+                    append.clone()
+                } else {
+                    full.clone()
+                };
+                (200, "application/octet-stream".into(), data)
+            },
+            Duration::ZERO,
+        );
+        let mut req = identified_request(&root, &format!("{}/{{md5}}", server.url), DIFF, 1);
+        req.keep_archive = scenario == "keep-archive";
+        if scenario != "disabled" {
+            req.merge.database = Some(db_path);
+        }
+        if scenario.ends_with("append") {
+            req.merge.mode = Some("9K".into());
+            req.merge.org_md5 =
+                vec![crate::storage::common::hash_to_hex(&chart_identity(BASE).md5.unwrap())];
+            req.merge.append_ipfs = APPEND_CID.into();
+            req.action = MissingChartAction::Ipfs {
+                api_url: format!("{}/{{cid}}", server.url),
+                cids: vec![BASE_CID.into(), APPEND_CID.into()],
+            };
+        }
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(download_chart(req));
+        if scenario == "incomplete-http" {
+            assert!(format!("{:#}", result.unwrap_err()).contains("missing resource"));
+            assert_eq!(std::fs::read_dir(root.join("songs/http")).unwrap().count(), 0);
+            continue;
+        }
+        let result = result.unwrap();
+        let paths = calls.lock().unwrap();
+        match scenario {
+            "append" | "raw-append" => assert_eq!(paths.as_slice(), [format!("/{APPEND_CID}")]),
+            "invalid-append" => assert_eq!(
+                paths.as_slice(),
+                [format!("/{APPEND_CID}"), format!("/{BASE_CID}"), format!("/{APPEND_CID}")]
+            ),
+            _ => assert_eq!(paths.len(), 1),
+        }
+        let merged = matches!(scenario, "append" | "raw-append" | "invalid-append" | "full-http");
+        assert_eq!(result.scan_path.canonicalize().unwrap() == base, merged, "{scenario}");
+        if scenario == "raw-append" {
+            let name = format!(
+                "{}.pms",
+                crate::storage::common::hash_to_hex(&chart_identity(DIFF).sha256.unwrap())
+            );
+            assert_eq!(std::fs::read(base.join(name)).unwrap(), DIFF);
+        } else {
+            assert_eq!(base.join("new.bms").is_file(), merged, "{scenario}");
+        }
+        assert_eq!(std::fs::read(base.join("kit.wav")).unwrap(), b"base");
+        assert_eq!(result.scan_path.is_file(), scenario == "keep-archive");
+    }
 }

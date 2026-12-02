@@ -65,6 +65,59 @@ where
                     let (target, use_everything) = parse_songs_scan_args(&rest[1..])?;
                     Ok(Command::Songs(SongsCommand::Reload { target, use_everything }))
                 }
+                Some("download-plan") => {
+                    let [package, hash, flags @ ..] = &rest[1..] else {
+                        bail!("Use: songs download-plan PACKAGE HASH [--org-md5 MD5] [--dry-run]")
+                    };
+                    let mut flags = flags.iter();
+                    let mut parents = Vec::new();
+                    while let Some(flag) = flags.next() {
+                        match flag.as_str() {
+                            "--dry-run" => {}
+                            "--org-md5" => {
+                                let s = flags.next().context("missing parent MD5")?;
+                                parents.push(crate::storage::common::hash_to_hex(
+                                    &crate::storage::common::hex_to_hash::<16>(s)?,
+                                ));
+                            }
+                            _ => bail!("unknown download-plan option: {flag}"),
+                        }
+                    }
+                    Ok(Command::Songs(SongsCommand::DownloadPlan {
+                        package: package.clone(),
+                        hash: hash.clone(),
+                        parents,
+                    }))
+                }
+                Some("duplicates") => {
+                    let root = match &rest[1..] {
+                        [] => None,
+                        [flag, root] if flag == "--root" => Some(root.clone()),
+                        _ => bail!("Use: songs duplicates [--root PATH]"),
+                    };
+                    Ok(Command::Songs(SongsCommand::Duplicates { root }))
+                }
+                Some("merge" | "restore-merge") => {
+                    let (args, apply) = match rest.last().map(String::as_str) {
+                        Some("--apply") => (&rest[1..rest.len() - 1], true),
+                        Some("--dry-run") => (&rest[1..rest.len() - 1], false),
+                        _ => (&rest[1..], false),
+                    };
+                    let cmd = match (rest[0].as_str(), args) {
+                        ("merge", [source, destination]) => SongsCommand::Merge {
+                            source: source.clone(),
+                            destination: destination.clone(),
+                            apply,
+                        },
+                        ("restore-merge", [backup]) => {
+                            SongsCommand::RestoreMerge { backup: backup.clone(), apply }
+                        }
+                        _ => bail!(
+                            "Use: songs merge SOURCE DESTINATION | songs restore-merge BACKUP [--dry-run|--apply]"
+                        ),
+                    };
+                    Ok(Command::Songs(cmd))
+                }
                 Some("encoding") => {
                     let chart = rest.get(1).filter(|_| rest.len() <= 3).ok_or_else(|| {
                         anyhow::anyhow!("Use: songs encoding <CHART|SHA256> [ENCODING|auto]")
@@ -75,9 +128,13 @@ where
                     }))
                 }
                 Some(sub) => {
-                    bail!("unknown songs subcommand: {sub}. Use: add, list, load, reload, encoding")
+                    bail!(
+                        "unknown songs subcommand: {sub}. Use: add, list, load, reload, encoding, duplicates, merge, restore-merge, download-plan"
+                    )
                 }
-                None => bail!("songs requires a subcommand: add, list, load, reload, encoding"),
+                None => bail!(
+                    "songs requires a subcommand: add, list, load, reload, encoding, duplicates, merge, restore-merge, download-plan"
+                ),
             }
         }
         Some("course") => {

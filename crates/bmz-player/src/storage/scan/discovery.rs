@@ -713,6 +713,8 @@ pub(crate) fn is_excluded_name(name: &std::ffi::OsStr) -> bool {
     let name = name.to_string_lossy();
     name.starts_with("._")
         || name == "__MACOSX"
+        || name == crate::song_merge::BACKUPS
+        || (name.starts_with(".bmz-") && name.ends_with(".work"))
         || name.eq_ignore_ascii_case("$RECYCLE.BIN")
         || name.eq_ignore_ascii_case("System Volume Information")
         || name == ".Trashes"

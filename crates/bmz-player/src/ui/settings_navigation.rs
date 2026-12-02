@@ -1,6 +1,6 @@
 use super::*;
 
-const PAGE_COUNT: usize = 20;
+const PAGE_COUNT: usize = 21;
 const MENU_WINDOW_ID: &str = "settings_workspace";
 
 fn menu_collapse_id() -> egui::Id {
@@ -37,6 +37,7 @@ pub(super) enum SettingsPage {
     Ir,
     Licenses,
     Downloads,
+    SongMerge,
     CourseEditor,
     RandomTrainer,
     VideoExport,
@@ -61,6 +62,7 @@ impl SettingsPage {
         matches!(
             self,
             Self::Downloads
+                | Self::SongMerge
                 | Self::CourseEditor
                 | Self::RandomTrainer
                 | Self::VideoExport
@@ -90,6 +92,7 @@ impl SettingsPage {
         Self::Import,
         Self::Licenses,
         Self::Downloads,
+        Self::SongMerge,
         Self::CourseEditor,
         Self::RandomTrainer,
         Self::VideoExport,
@@ -114,6 +117,7 @@ impl SettingsPage {
             Self::Ir => "profile-ir-title",
             Self::Licenses => "menu-licenses",
             Self::Downloads => "downloads-title",
+            Self::SongMerge => "merge-title",
             Self::CourseEditor => "menu-course-editor",
             Self::RandomTrainer => "menu-random-trainer",
             Self::VideoExport => "chart-tools-export",
@@ -965,6 +969,7 @@ mod tests {
             SettingsPage::Library,
             SettingsPage::KeyConfig,
             SettingsPage::Downloads,
+            SettingsPage::SongMerge,
             SettingsPage::CourseEditor,
             SettingsPage::RandomTrainer,
             SettingsPage::Debug,

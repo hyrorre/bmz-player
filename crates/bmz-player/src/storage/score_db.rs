@@ -571,3 +571,5 @@ pub struct ScoreHistoryEntry {
 #[cfg(test)]
 #[path = "score_db/tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{record as fixture_score_record, sample_slot as fixture_replay_slot};

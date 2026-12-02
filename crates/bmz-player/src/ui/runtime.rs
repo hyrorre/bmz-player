@@ -39,6 +39,7 @@ impl EguiLayer {
             font_search_paths,
             visible: false,
             result_panel: ResultPanelState::default(),
+            merge_folders: Default::default(),
             download_list: Default::default(),
             debug_log_filter: DebugLogFilter::default(),
             debug_log_autoscroll: true,
@@ -369,6 +370,17 @@ impl EguiLayer {
         let mut trigger_song_rescan = false;
         let mut trigger_full_song_rescan = false;
         let mut song_scan_requests = Vec::new();
+        if let Some(path) = self.merge_folders.poll() {
+            song_scan_requests.push(SongScanRequest {
+                roots: vec![PathEntry {
+                    path: crate::paths::normalize_library_path(&path.to_string_lossy()),
+                    enabled: true,
+                    recursive: true,
+                }],
+                force: false,
+                label: text.text("merge-title"),
+            });
+        }
         let mut table_fetch_urls = Vec::new();
         let mut score_import_request = None;
         let mut replay_import_request = None;
@@ -444,8 +456,21 @@ impl EguiLayer {
                             text,
                         );
                     }
+                    SettingsPage::SongMerge => self.merge_folders.show(
+                        ui,
+                        app_paths,
+                        &app_config.songs.roots,
+                        info.scene == "Select" && song_scan_status.is_none(),
+                        text,
+                    ),
                     SettingsPage::Downloads => {
                         ui.add_enabled_ui(settings_editable, |ui| {
+                            save_app_config |= ui
+                                .checkbox(
+                                    &mut app_config.downloads.merge_existing,
+                                    text.text("merge-download-setting"),
+                                )
+                                .changed();
                             save_app_config |= downloads::build_archive_setting(
                                 ui,
                                 &mut app_config.downloads.http_keep_archive,

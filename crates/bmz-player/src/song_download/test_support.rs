@@ -147,6 +147,7 @@ pub fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
 pub fn request(root: &Path, api: &str, number: u8) -> ChartDownloadRequest {
     ChartDownloadRequest {
         keep_archive: false,
+        merge: Default::default(),
         request_id: number as u64,
         identity: ChartDownloadIdentity { sha256: Some([number; 32]), md5: Some([number; 16]) },
         action: MissingChartAction::Http {

@@ -125,6 +125,7 @@ mod menu;
 mod model;
 mod profile_runtime;
 mod runtime;
+mod song_merge;
 
 use ir_manual_ui::*;
 use ir_state::*;

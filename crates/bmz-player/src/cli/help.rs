@@ -107,6 +107,10 @@ Commands:
                                                  Scan song roots (incremental)
   songs reload [PATH|NAME] [--everything|--no-everything]
                                                  Force rescan song roots
+  songs download-plan PACKAGE HASH [--org-md5 MD5] [--dry-run]  Preview a downloaded package offline
+  songs duplicates [--root PATH]         List duplicate song folder pairs as JSON
+  songs merge SOURCE DEST [--dry-run|--apply]  Preview or merge into DEST
+  songs restore-merge BACKUP [--dry-run|--apply]  Preview or restore a retired folder
   songs encoding <CHART|SHA256> [ENCODING|auto]  Show, set or clear a BMS text encoding override
 
   course import <PATH>                           Import beatoraja course JSON (file or directory)

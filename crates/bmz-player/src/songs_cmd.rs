@@ -22,6 +22,70 @@ pub fn run_songs_command(cmd: SongsCommand) -> Result<()> {
 
 pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> Result<()> {
     match cmd {
+        SongsCommand::DownloadPlan { package, hash, parents } => {
+            use crate::storage::common::hex_to_hash;
+            let identity = match hash.len() {
+                32 => crate::song_download::ChartDownloadIdentity {
+                    md5: Some(hex_to_hash(&hash)?),
+                    sha256: None,
+                },
+                64 => crate::song_download::ChartDownloadIdentity {
+                    md5: None,
+                    sha256: Some(hex_to_hash(&hash)?),
+                },
+                _ => bail!("expected MD5 or SHA-256"),
+            };
+            let config = load_app_config(&app_paths.config_toml)?;
+            let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
+            let plan = crate::song_download::plan_package(
+                &db,
+                &config.songs.roots,
+                &identity,
+                &parents,
+                Path::new(&package),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+            plan.ready()
+        }
+        SongsCommand::Duplicates { root } => {
+            let config = load_app_config(&app_paths.config_toml)?;
+            let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
+            let pairs = crate::song_merge::candidates::list(
+                &db,
+                &config.songs.roots,
+                root.as_deref().map(Path::new),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&pairs)?);
+            Ok(())
+        }
+        SongsCommand::Merge { source, destination, apply } => {
+            let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
+            let config = load_app_config(&app_paths.config_toml)?;
+            let plan = crate::song_merge::plan_existing(
+                Path::new(&source),
+                Path::new(&destination),
+                &db,
+                &config.songs.roots,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+            if apply {
+                let backup =
+                    crate::song_merge::operations::apply(app_paths, &config.songs.roots, &plan)?;
+                println!("Backup: {}", backup.display());
+            }
+            plan.ready()
+        }
+        SongsCommand::RestoreMerge { backup, apply } => {
+            let config = load_app_config(&app_paths.config_toml)?;
+            let dest = crate::song_merge::operations::restore(
+                app_paths,
+                &config.songs.roots,
+                Path::new(&backup),
+                apply,
+            )?;
+            println!("{}", dest.display());
+            Ok(())
+        }
         SongsCommand::Add { path, recursive, enabled } => {
             add_song_root(app_paths, &path, recursive, enabled)
         }

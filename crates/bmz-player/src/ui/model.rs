@@ -486,6 +486,7 @@ pub struct EguiLayer {
     /// BMZ メニュー（設定・ツールを統合したウィンドウ）の表示状態。F1 でトグルする。
     pub(super) visible: bool,
     pub(super) result_panel: ResultPanelState,
+    pub(super) merge_folders: super::song_merge::MergeUi,
     pub(super) download_list: super::download_task_list::DownloadListUi,
     /// デバッグ表示内のログ最低表示レベル。
     pub(super) debug_log_filter: DebugLogFilter,
