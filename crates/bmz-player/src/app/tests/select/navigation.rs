@@ -183,7 +183,7 @@ fn folder_navigation_does_not_dim_the_select_screen() {
     // Use the same skin draw plan so the comparison only sees changes in the egui frame.
     app.renderer.prepare_scene(AppSceneSnapshot::Select(SelectSnapshot::default()));
     let render = |app: &mut WinitApp| {
-        app.run_egui_frame();
+        app.run_egui_frame(None);
         assert_eq!(app.renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Rendered);
         app.renderer.read_offscreen_rgba().unwrap()
     };
