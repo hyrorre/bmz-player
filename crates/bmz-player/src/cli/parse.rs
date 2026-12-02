@@ -1,9 +1,11 @@
-fn set_preferred_merge_root(root: &mut Option<String>, value: Option<&String>) -> Result<()> {
+fn push_preferred_merge_root(
+    roots: &mut Vec<std::path::PathBuf>,
+    value: Option<&String>,
+) -> Result<()> {
     let value = value
         .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
         .context("missing --prefer-root path")?;
-    anyhow::ensure!(root.is_none(), "duplicate --prefer-root");
-    *root = Some(value.clone());
+    roots.push(value.into());
     Ok(())
 }
 
@@ -80,12 +82,12 @@ where
                     };
                     let mut flags = flags.iter();
                     let mut parents = Vec::new();
-                    let mut prefer_root = None;
+                    let mut prefer_roots = Vec::new();
                     while let Some(flag) = flags.next() {
                         match flag.as_str() {
                             "--dry-run" => {}
                             "--prefer-root" => {
-                                set_preferred_merge_root(&mut prefer_root, flags.next())?
+                                push_preferred_merge_root(&mut prefer_roots, flags.next())?
                             }
                             "--org-md5" => {
                                 let s = flags.next().context("missing parent MD5")?;
@@ -100,7 +102,7 @@ where
                         package: package.clone(),
                         hash: hash.clone(),
                         parents,
-                        prefer_root,
+                        prefer_roots,
                     }))
                 }
                 Some("duplicates") => {
@@ -119,23 +121,30 @@ where
                     };
                     let mut flags = flags.iter();
                     let mut apply = None;
-                    let mut prefer_root = None;
+                    let mut both_directions = false;
+                    let mut prefer_roots = Vec::new();
                     while let Some(flag) = flags.next() {
                         match flag.as_str() {
+                            "--both-directions" if !both_directions => both_directions = true,
                             "--dry-run" | "--apply" if apply.is_none() => {
                                 apply = Some(flag == "--apply")
                             }
                             "--prefer-root" => {
-                                set_preferred_merge_root(&mut prefer_root, flags.next())?
+                                push_preferred_merge_root(&mut prefer_roots, flags.next())?
                             }
                             _ => bail!("unexpected merge option: {flag}"),
                         }
                     }
+                    anyhow::ensure!(
+                        !(both_directions && apply == Some(true)),
+                        "--both-directions requires dry-run"
+                    );
                     Ok(Command::Songs(SongsCommand::Merge {
+                        both_directions,
                         source: source.clone(),
                         destination: destination.clone(),
                         apply: apply.unwrap_or(false),
-                        prefer_root,
+                        prefer_roots,
                     }))
                 }
                 Some("restore-merge") => {

@@ -460,7 +460,7 @@ impl EguiLayer {
                         ui,
                         app_paths,
                         &app_config.songs.roots,
-                        app_config.downloads.preferred_merge_root(),
+                        &app_config.downloads.preferred_merge_roots(),
                         info.scene == "Select" && song_scan_status.is_none(),
                         text,
                     ),

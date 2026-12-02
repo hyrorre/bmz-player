@@ -6,7 +6,7 @@ use crate::storage::library_db::LibraryDatabase;
 pub struct MergeDownload {
     pub mode: Option<String>,
     pub database: Option<PathBuf>,
-    pub prefer_root: Option<PathBuf>,
+    pub prefer_roots: Vec<PathBuf>,
     pub org_md5: Vec<String>,
     pub append_url: String,
     pub append_ipfs: String,
@@ -17,7 +17,7 @@ impl MergeDownload {
         Self {
             mode: m.mode.clone(),
             database: None,
-            prefer_root: None,
+            prefer_roots: Vec::new(),
             org_md5: m.org_md5.clone(),
             append_url: m.append_url.clone(),
             append_ipfs: m.append_ipfs.clone(),
@@ -58,11 +58,11 @@ pub(crate) fn plan_package(
     identity: &ChartDownloadIdentity,
     org_md5: &[String],
     staging: &Path,
-    prefer_root: Option<&Path>,
+    prefer_roots: &[PathBuf],
 ) -> Result<song_merge::MergePlan> {
     let src = package_root(staging)?.context("cannot identify a single song folder in package")?;
     let requested = requested_name(&src, identity)?;
-    song_merge::plan_routes(&src, None, Some(&requested), org_md5, db, roots, prefer_root)
+    song_merge::plan_routes(&src, None, Some(&requested), org_md5, db, roots, prefer_roots)
 }
 
 fn requested_name(src: &Path, identity: &ChartDownloadIdentity) -> Result<PathBuf> {
@@ -117,7 +117,7 @@ pub(super) fn install(
         &request.identity,
         &request.merge.org_md5,
         staging,
-        request.merge.prefer_root.as_deref(),
+        &request.merge.prefer_roots,
     )
     .and_then(|plan| {
         plan.ready().with_context(|| {
@@ -212,13 +212,13 @@ pub(super) async fn try_difference(
     if matches!(request.action, MissingChartAction::HttpDifference { .. }) {
         let dirs = parents?;
         anyhow::ensure!(
-            dirs.len() == 1 || (!dirs.is_empty() && request.merge.prefer_root.is_some()),
+            dirs.len() == 1 || (!dirs.is_empty() && !request.merge.prefer_roots.is_empty()),
             "{} matching base folders: {:?}",
             dirs.len(),
             dirs
         );
     } else if !parents.is_ok_and(|dirs| {
-        dirs.len() == 1 || (!dirs.is_empty() && request.merge.prefer_root.is_some())
+        dirs.len() == 1 || (!dirs.is_empty() && !request.merge.prefer_roots.is_empty())
     }) {
         return Ok(None);
     }

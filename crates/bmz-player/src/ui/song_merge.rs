@@ -2,7 +2,7 @@ use super::*;
 use crate::song_merge::{
     MergePlan,
     candidates::{self, Candidate},
-    operations, plan_existing,
+    operations, plan_both_directions,
 };
 use crate::storage::library_db::LibraryDatabase;
 use std::{
@@ -12,7 +12,7 @@ use std::{
 
 enum ResultView {
     Candidates(Vec<Candidate>),
-    Preview(Arc<MergePlan>),
+    Preview(Vec<Result<Arc<MergePlan>, String>>, Vec<PathBuf>),
     Applied(PathBuf, PathBuf),
     Restored(PathBuf),
 }
@@ -24,6 +24,8 @@ pub(super) struct MergeUi {
     searched: bool,
     selected: Option<usize>,
     preview: Option<Arc<MergePlan>>,
+    directions: Vec<Result<Arc<MergePlan>, String>>,
+    prefer_roots: Vec<PathBuf>,
     backup: Option<PathBuf>,
     error: Option<String>,
     pending: Option<mpsc::Receiver<anyhow::Result<ResultView>>>,
@@ -53,8 +55,12 @@ impl MergeUi {
                 self.candidates = v;
                 self.selected = None;
                 self.preview = None;
+                self.directions.clear();
             }
-            Ok(ResultView::Preview(p)) => self.preview = Some(p),
+            Ok(ResultView::Preview(plans, roots)) => {
+                self.directions = plans;
+                self.prefer_roots = roots;
+            }
             Ok(ResultView::Applied(backup, dest)) => {
                 self.backup = Some(backup);
                 self.clear_candidates();
@@ -72,6 +78,7 @@ impl MergeUi {
     fn clear_candidates(&mut self) {
         self.selected = None;
         self.preview = None;
+        self.directions.clear();
         self.candidates.clear();
         self.searched = false;
     }
@@ -80,7 +87,7 @@ impl MergeUi {
         ui: &mut egui::Ui,
         paths: &AppPaths,
         roots: &[PathEntry],
-        prefer_root: Option<&std::path::Path>,
+        prefer_roots: &[PathBuf],
         enabled: bool,
         text: Localizer,
     ) {
@@ -89,10 +96,9 @@ impl MergeUi {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
-        if self.preview.as_ref().is_some_and(|plan| {
-            plan.prefer_root != prefer_root.and_then(|root| std::path::absolute(root).ok())
-        }) {
+        if self.prefer_roots != prefer_roots {
             self.preview = None;
+            self.directions.clear();
         }
         if let Some(err) = &self.error {
             ui.colored_label(egui::Color32::LIGHT_RED, err);
@@ -145,28 +151,53 @@ impl MergeUi {
                             if ui.selectable_label(self.selected == Some(i), label).clicked() {
                                 self.selected = Some(i);
                                 self.preview = None;
+                                self.directions.clear();
                             }
                         }
                     },
                 );
             }
             if let Some(c) = self.selected.and_then(|i| self.candidates.get(i)).cloned() {
-                ui.label(text.text("merge-choose-destination"));
-                for (src, dst) in [(c.first.clone(), c.second.clone()), (c.second, c.first)] {
-                    if ui.button(dst.display().to_string()).clicked() {
-                        let db = paths.library_db.clone();
-                        let roots = roots.to_vec();
-                        let prefer_root = prefer_root.map(ToOwned::to_owned);
-                        self.preview = None;
-                        self.run(move || {
-                            Ok(ResultView::Preview(Arc::new(plan_existing(
-                                &src,
-                                &dst,
-                                &LibraryDatabase::open_read_only(&db)?,
-                                &roots,
-                                prefer_root.as_deref(),
-                            )?)))
-                        });
+                if ui.button(text.text("merge-compare-directions")).clicked() {
+                    let db = paths.library_db.clone();
+                    let roots = roots.to_vec();
+                    let preferences = prefer_roots.to_vec();
+                    self.preview = None;
+                    self.directions.clear();
+                    self.run(move || {
+                        let db = LibraryDatabase::open_read_only(&db)?;
+                        let plans = plan_both_directions(&c.first, &c.second, &db, &roots, &preferences)
+                            .map(|r| r.map(Arc::new).map_err(|e| format!("{e:#}")));
+                        Ok(ResultView::Preview(plans.into(), preferences))
+                    });
+                } else {
+                    let paths = [(&c.first, &c.second), (&c.second, &c.first)];
+                    for (direction, (src, dst)) in self.directions.iter().zip(paths) {
+                        ui.strong(format!("{} → {}", src.display(), dst.display()));
+                        match direction {
+                            Err(error) => {
+                                ui.colored_label(egui::Color32::YELLOW, error);
+                            }
+                            Ok(plan) => {
+                                if let Some(reason) = plan.conflicts.first() {
+                                    ui.colored_label(egui::Color32::YELLOW, text.text("merge-direction-blocked"));
+                                    ui.label(reason);
+                                } else {
+                                    let held = plan.left_in_source.keys()
+                                        .filter(|path| crate::song_merge::is_chart(path)).count();
+                                    let routed: usize = plan.routes.iter().map(|r| r.charts.len()).sum();
+                                    ui.label(tr!(text, "merge-direction-summary",
+                                        "routed" => routed, "held" => held, "bytes" => plan.duplicate_bytes));
+                                    for route in &plan.routes {
+                                        ui.label(route.destination.display().to_string());
+                                    }
+                                }
+                                let active = self.preview.as_ref().is_some_and(|p| Arc::ptr_eq(p, plan));
+                                if ui.selectable_label(active, text.text("merge-choose-destination")).clicked() {
+                                    self.preview = Some(plan.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -239,6 +270,15 @@ impl MergeUi {
                                             chart.display(),
                                             file.display()
                                         ));
+                                    }
+                                }
+                            });
+                        }
+                        if !p.preexisting_missing_resources.is_empty() {
+                            ui.collapsing(text.text("merge-clone-missing"), |ui| {
+                                for (chart, files) in &p.preexisting_missing_resources {
+                                    for file in files {
+                                        ui.monospace(format!("{} · {}", chart.display(), file.display()));
                                     }
                                 }
                             });

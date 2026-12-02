@@ -824,8 +824,7 @@ impl WinitApp {
         for (action, title, metadata) in downloads {
             let identity = crate::song_download::ChartDownloadIdentity::from_metadata(&metadata);
             let mut merge = crate::song_download::MergeDownload::from_metadata(&metadata);
-            merge.prefer_root =
-                self.boot.app_config.downloads.preferred_merge_root().map(ToOwned::to_owned);
+            merge.prefer_roots = self.boot.app_config.downloads.preferred_merge_roots();
             merge.database = self
                 .boot
                 .app_config

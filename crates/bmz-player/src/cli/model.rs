@@ -85,7 +85,7 @@ pub enum SongsCommand {
         package: String,
         hash: String,
         parents: Vec<String>,
-        prefer_root: Option<String>,
+        prefer_roots: Vec<std::path::PathBuf>,
     },
     Duplicates {
         root: Option<String>,
@@ -94,7 +94,8 @@ pub enum SongsCommand {
         source: String,
         destination: String,
         apply: bool,
-        prefer_root: Option<String>,
+        both_directions: bool,
+        prefer_roots: Vec<std::path::PathBuf>,
     },
     RestoreMerge {
         backup: String,

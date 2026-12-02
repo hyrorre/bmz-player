@@ -2,17 +2,51 @@ use super::*;
 
 #[test]
 fn song_routing_cli_validates_preferred_root_and_apply_flags() {
-    assert!(
-        matches!(parse_command(["songs","merge","a","b","--apply","--prefer-root","base"]).unwrap(), Command::Songs(SongsCommand::Merge {apply: true, prefer_root: Some(s), ..}) if s == "base")
-    );
-    assert!(
-        matches!(parse_command(["songs","download-plan","a","hash","--prefer-root","base","--dry-run"]).unwrap(), Command::Songs(SongsCommand::DownloadPlan {prefer_root: Some(s), ..}) if s == "base")
-    );
+    use std::path::PathBuf;
+
+    let merge = parse_command(["songs", "merge", "a", "b", "--apply", "--prefer-root", "base"]);
+    assert!(matches!(
+        merge.unwrap(),
+        Command::Songs(SongsCommand::Merge { apply: true, prefer_roots, .. })
+            if prefer_roots == [PathBuf::from("base")]
+    ));
+
+    let download = parse_command([
+        "songs",
+        "download-plan",
+        "a",
+        "hash",
+        "--prefer-root",
+        "base",
+        "--dry-run",
+    ]);
+    assert!(matches!(
+        download.unwrap(),
+        Command::Songs(SongsCommand::DownloadPlan { prefer_roots, .. })
+            if prefer_roots == [PathBuf::from("base")]
+    ));
+
+    let both = parse_command([
+        "songs",
+        "merge",
+        "a",
+        "b",
+        "--both-directions",
+        "--prefer-root",
+        "a",
+        "--prefer-root",
+        "b",
+    ]);
+    assert!(matches!(
+        both.unwrap(),
+        Command::Songs(SongsCommand::Merge { both_directions: true, prefer_roots, .. })
+            if prefer_roots == [PathBuf::from("a"), PathBuf::from("b")]
+    ));
     for flags in [
         &["--prefer-root"][..],
         &["--prefer-root", "--apply"],
         &["--apply", "--dry-run"],
-        &["--prefer-root", "a", "--prefer-root", "b"],
+        &["--both-directions", "--apply"],
     ] {
         assert!(
             parse_command(["songs", "merge", "a", "b"].into_iter().chain(flags.iter().copied()))

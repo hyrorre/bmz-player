@@ -62,7 +62,7 @@ pub(crate) fn save_residual(plan: &MergePlan, parent: &Path) -> Result<PathBuf> 
     }
     let dest = parent.join(format!("bmz-unassigned-{:x}", digest.finalize()));
     if dest.try_exists()? {
-        let existing = Inventory::read_tree(&directory(&dest)?)?;
+        let existing = Inventory::read_tree(&directory(&dest)?, false)?;
         ensure!(
             existing.files.len() == plan.left_in_source.len()
                 && plan
@@ -91,9 +91,13 @@ pub(crate) fn publish_routes(plan: &MergePlan, db: &mut LibraryDatabase) -> Resu
     plan.ready()?;
     for route in &plan.routes {
         ensure!(
-            Inventory::read(&route.destination)? == route.before,
+            Inventory::read_song(&route.destination, true)? == route.before,
             "destination changed: {}",
             route.destination.display()
+        );
+        ensure!(
+            !route.before.has_nested_charts() || route.additions.is_empty(),
+            "nested destination only accepts existing copies"
         );
         let mut additions = route.additions.iter().collect::<Vec<_>>();
         additions.sort_by_key(|(_, to)| is_chart(to));
@@ -107,24 +111,31 @@ pub(crate) fn publish_routes(plan: &MergePlan, db: &mut LibraryDatabase) -> Resu
         if route.additions.is_empty() {
             // An unrelated chart in a mixed folder can fail its import. Verify the
             // selected charts individually below before retiring any source file.
-            scan_folder(db, &route.destination)?;
+            scan_folder_with_depth(db, &route.destination, !route.before.has_nested_charts())?;
         } else {
             register_folder(db, &route.destination)?;
         }
-        let folder = normalize_library_path(&route.destination.to_string_lossy());
-        let charts = db
-            .list_charts_in_folders(&[&folder])?
-            .into_iter()
-            .map(|c| c.sha256)
-            .collect::<HashSet<_>>();
-        ensure!(
-            route.charts.keys().all(|p| charts.contains(&plan.source_files.files[p].sha256)),
-            "destination registration is incomplete"
-        );
+        for from in route.charts.keys() {
+            let to = route
+                .retained
+                .get(from)
+                .or_else(|| route.additions.get(from))
+                .context("missing destination chart path")?;
+            let dest = route.destination.join(to);
+            let chart_id = db.chart_id_by_chart_file_path(&dest)?.with_context(|| {
+                format!("destination chart is unregistered: {}", dest.display())
+            })?;
+            ensure!(
+                db.chart_sha256_by_chart_id(chart_id)?
+                    == Some(plan.source_files.files[from].sha256),
+                "destination registration differs: {}",
+                dest.display()
+            );
+        }
     }
     // Recheck every selected target before retiring even one source file.
     for route in &plan.routes {
-        let current = Inventory::read(&route.destination)?;
+        let current = Inventory::read_song(&route.destination, true)?;
         ensure!(
             route.before.files.iter().all(|(p, info)| current.files.get(p) == Some(info))
                 && route
@@ -147,10 +158,18 @@ pub(crate) fn scan_folder(
     db: &mut LibraryDatabase,
     dir: &Path,
 ) -> Result<crate::storage::scan::ScanSummary> {
+    scan_folder_with_depth(db, dir, true)
+}
+
+fn scan_folder_with_depth(
+    db: &mut LibraryDatabase,
+    dir: &Path,
+    recursive: bool,
+) -> Result<crate::storage::scan::ScanSummary> {
     let roots = [PathEntry {
         path: normalize_library_path(&dir.to_string_lossy()),
         enabled: true,
-        recursive: true,
+        recursive,
     }];
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
     let scan = ScanConfig {
@@ -184,13 +203,8 @@ pub(crate) fn apply(paths: &AppPaths, roots: &[PathEntry], preview: &MergePlan) 
     migrate_library_db(&paths.library_db)?;
     let mut db = LibraryDatabase::open(&paths.library_db)?;
     ensure!(
-        plan_existing(
-            &preview.source,
-            &preview.destination,
-            &db,
-            roots,
-            preview.prefer_root.as_deref()
-        )? == *preview,
+        plan_existing(&preview.source, &preview.destination, &db, roots, &preview.prefer_roots)?
+            == *preview,
         "preview is stale"
     );
     publish_routes(preview, &mut db)?;
@@ -277,7 +291,7 @@ pub(crate) fn restore(
         plain(&marker)?;
         directory(&dest)?;
         let _lock = if apply { Some(lock(&paths.library_db)?) } else { None };
-        let files = Inventory::read_tree(&backup)?;
+        let files = Inventory::read_tree(&backup, false)?;
         for (p, info) in &files.files {
             let to = dest.join(p);
             if to.try_exists()? {

@@ -15,6 +15,165 @@ struct Folders {
     dst: PathBuf,
 }
 
+#[test]
+fn identical_folders_can_retire_a_chart_with_the_same_missing_sound_and_preview() {
+    let f = Folders::new();
+    let chart = b"#TITLE Base\n#WAV01 absent.wav\n#PREVIEW absent-preview.ogg\n#00111:01\n";
+    for dir in [&f.src, &f.dst] {
+        fs::write(dir.join("alias.bms"), BASE).unwrap();
+        fs::write(dir.join("normal.bms"), HARD).unwrap();
+        fs::write(dir.join("gap.bms"), chart).unwrap();
+        fs::write(dir.join("readme.txt"), b"credits").unwrap();
+        fs::write(dir.join("preview.ogg"), b"fallback").unwrap();
+    }
+    let path = Path::new("gap.bms");
+    let plan = f.preview();
+    assert_eq!(
+        plan.preexisting_missing_resources[path],
+        [PathBuf::from("absent.wav"), PathBuf::from("absent-preview.ogg")].into()
+    );
+    assert!(plan.routes.iter().all(|r| r.additions.is_empty()));
+    fs::write(f.dst.join("readme.txt"), b"edition").unwrap();
+    assert!(operations::apply(&f.paths, &f.roots, &plan).is_err());
+    assert!(f.preview().left_in_source.contains_key(path));
+    fs::write(f.dst.join("readme.txt"), b"credits").unwrap();
+    fs::write(f.dst.join("preview.ogg"), b"not the same").unwrap();
+    assert!(f.preview().left_in_source.contains_key(path));
+    fs::write(f.dst.join("preview.ogg"), b"fallback").unwrap();
+    let backup = operations::apply(&f.paths, &f.roots, &plan).unwrap();
+    assert!(!f.src.join(path).exists());
+    assert!(f.src.join("readme.txt").is_file() && f.src.join("preview.ogg").is_file());
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(fs::read(f.src.join(path)).unwrap(), chart);
+}
+
+#[test]
+fn matching_lossless_previews_keep_both_originals_and_require_every_sample() {
+    // Mono PCM16 at 8 kHz: one impulse followed by 1023 silent samples.
+    let flac = crate::storage::common::hex_to_hash::<148>(concat!(
+        "664c6143800000220200020000000b00005f01f400f0000004001d4c8af0b148381cf0e5f4a5ea0b2b75f",
+        "ff8940800204f00110000000e7900020004000800100020004000800001",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffecd7cfff8940801270000009123"
+    ))
+    .unwrap();
+    let mut wav = Vec::from(*b"RIFF");
+    wav.extend(2084u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(8000u32.to_le_bytes());
+    wav.extend(16000u32.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(2048u32.to_le_bytes());
+    wav.extend(4096i16.to_le_bytes());
+    wav.resize(2092, 0);
+    let f = Folders::new();
+    let chart = b"#TITLE Base\n#PREVIEW preview.wav\n#WAV01 kit.wav\n#00111:01\n";
+    for dir in [&f.src, &f.dst] {
+        fs::write(dir.join("same.bms"), chart).unwrap();
+    }
+    let source_preview = f.src.join("preview.flac");
+    let target_preview = f.dst.join("preview.wav");
+    fs::write(&source_preview, flac).unwrap();
+    fs::write(&target_preview, &wav).unwrap();
+    let plan = f.preview();
+    let path = Path::new("same.bms");
+    assert!(plan.routes.iter().any(|r| r.retained.contains_key(path)));
+    assert_eq!(plan.left_in_source[Path::new("preview.flac")], "original preview encoding");
+    let backup = operations::apply(&f.paths, &f.roots, &plan).unwrap();
+    assert_eq!(fs::read(&source_preview).unwrap(), flac);
+    assert_eq!(fs::read(&target_preview).unwrap(), wav);
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    wav[46] = 1;
+    fs::write(&target_preview, wav).unwrap();
+    assert!(f.preview().left_in_source.contains_key(path));
+    fs::write(target_preview, b"broken wav").unwrap();
+    assert!(f.preview().left_in_source.contains_key(path));
+}
+
+#[test]
+fn an_unresolved_explicit_preview_keeps_the_implicit_fallback_in_source() {
+    let f = Folders::new();
+    let kept = b"#TITLE Foreign\n#PREVIEW not-installed.wav\n#WAV01 foreign.wav\n#00111:01\n";
+    let shared = b"#TITLE Base\n#PREVIEW preview.ogg\n#WAV01 kit.wav\n#00111:01\n";
+    for dir in [&f.src, &f.dst] {
+        fs::write(dir.join("normal.bms"), shared).unwrap();
+        fs::write(dir.join("preview.ogg"), b"same").unwrap();
+    }
+    fs::write(f.src.join("alias.bms"), shared).unwrap();
+    fs::write(f.src.join("foreign.bms"), kept).unwrap();
+    fs::write(f.src.join("foreign.wav"), b"foreign").unwrap();
+    let p = f.preview();
+    p.ready().unwrap();
+    assert!(p.left_in_source.contains_key(Path::new("foreign.bms")));
+    assert!(p.left_in_source.contains_key(Path::new("preview.ogg")));
+    assert!(p.routes.iter().all(|r| r.additions.is_empty()));
+}
+
+#[test]
+fn both_directions_preview_each_source_independently() {
+    let f = Folders::new();
+    fs::write(f.dst.join("other.bms"), b"#TITLE Other song\n#WAV01 kit.wav\n#00111:01\n").unwrap();
+    fs::write(f.dst.join("preview.ogg"), b"unattributed").unwrap();
+    let [forward, reverse] = plan_both_directions(&f.src, &f.dst, &f.db, &f.roots, &[]);
+    assert!(forward.unwrap().ready().is_err());
+    let reverse = reverse.unwrap();
+    reverse.ready().unwrap();
+    assert_eq!(reverse.source, f.dst);
+    assert_eq!(reverse.destination, f.src);
+    assert!(reverse.left_in_source.contains_key(Path::new("other.bms")));
+    assert!(reverse.left_in_source.contains_key(Path::new("preview.ogg")));
+    assert!(reverse.routes.iter().all(|r| r.additions.is_empty()));
+    let nested = f.dst.join("missing");
+    let [a, b] = plan_both_directions(&nested, &f.dst, &f.db, &f.roots, &[]);
+    assert!(a.is_err() && b.is_err());
+}
+
+#[test]
+fn nested_destination_can_only_keep_a_top_level_existing_copy() {
+    let f = Folders::new();
+    let child = f.dst.join("other song");
+    fs::create_dir(&child).unwrap();
+    fs::write(child.join("only-in-child.bms"), HARD).unwrap();
+    let mut db = LibraryDatabase::open(&f.paths.library_db).unwrap();
+    // A prior direct scan of the child can leave it registered independently of its parent.
+    operations::scan_folder(&mut db, &child).unwrap();
+    let child_path = child.join("only-in-child.bms");
+    let child_id = db.chart_id_by_chart_file_path(&child_path).unwrap().unwrap();
+    let before = Inventory::read_song(&f.dst, true).unwrap();
+    let [forward, reverse] = plan_both_directions(&f.src, &f.dst, &f.db, &f.roots, &[]);
+    assert!(reverse.is_err());
+    let plan = forward.unwrap();
+    plan.ready().unwrap();
+    assert_eq!(plan.routes[0].charts.len(), 1);
+    assert!(plan.routes[0].additions.is_empty());
+    assert!(plan.left_in_source.contains_key(Path::new("normal.bms")));
+    let backup = operations::apply(&f.paths, &f.roots, &plan).unwrap();
+    assert_eq!(Inventory::read_song(&f.dst, true).unwrap(), before);
+    assert_eq!(db.chart_id_by_chart_file_path(&child_path).unwrap(), Some(child_id));
+    assert!(f.src.join("normal.bms").is_file());
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(fs::read(f.src.join("alias.bms")).unwrap(), BASE);
+}
+
+#[test]
+fn configured_merge_preferences_read_single_and_ordered_paths() {
+    use crate::config::app_config::ChartDownloadsConfig;
+    let mut config = ChartDownloadsConfig::default();
+    assert!(config.preferred_merge_roots().is_empty());
+    config.merge_prefer_root = "legacy root".into();
+    assert_eq!(config.preferred_merge_roots(), [PathBuf::from("legacy root")]);
+    config.merge_prefer_root = "first root\r\n\n  second root  ".into();
+    assert_eq!(
+        config.preferred_merge_roots(),
+        [PathBuf::from("first root"), PathBuf::from("second root")]
+    );
+}
+
 impl Folders {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
@@ -52,7 +211,7 @@ impl Folders {
         Self { _temp: temp, paths, roots, db, src, dst }
     }
     fn preview(&self) -> MergePlan {
-        plan_existing(&self.src, &self.dst, &self.db, &self.roots, None).unwrap()
+        plan_existing(&self.src, &self.dst, &self.db, &self.roots, &[]).unwrap()
     }
 }
 
@@ -245,7 +404,7 @@ fn missing_resources_conditional_charts_nested_and_unregistered_folders_are_bloc
     .unwrap();
     assert!(f.preview().left_in_source.values().any(|v| v.contains("conditional")));
     assert!(
-        plan_existing(&f.src, &f.dst, &f.db, &[], None)
+        plan_existing(&f.src, &f.dst, &f.db, &[], &[])
             .unwrap()
             .conflicts
             .iter()
@@ -254,12 +413,12 @@ fn missing_resources_conditional_charts_nested_and_unregistered_folders_are_bloc
     fs::create_dir(f.src.join("nested")).unwrap();
     fs::write(f.src.join("nested/chart.bmc"), BASE).unwrap();
     assert!(
-        plan_existing(&f.src, &f.dst, &f.db, &f.roots, None)
+        plan_existing(&f.src, &f.dst, &f.db, &f.roots, &[])
             .unwrap_err()
             .to_string()
             .contains("nested song")
     );
-    assert!(plan_existing(&f.src, &f.src, &f.db, &f.roots, None).is_err());
+    assert!(plan_existing(&f.src, &f.src, &f.db, &f.roots, &[]).is_err());
 }
 
 #[test]
@@ -276,7 +435,7 @@ fn package_requires_verified_identity_and_one_physical_base() {
         &bmz_chart::hash::compute_chart_identity(BASE).file_md5,
     );
     assert!(
-        plan_package(&f.db, &f.roots, &requested, std::slice::from_ref(&base), &append, None)
+        plan_package(&f.db, &f.roots, &requested, std::slice::from_ref(&base), &append, &[])
             .unwrap()
             .ready()
             .unwrap_err()
@@ -286,23 +445,22 @@ fn package_requires_verified_identity_and_one_physical_base() {
     // The registration still points to the copy, but the bytes on disk no longer match.
     fs::write(f.src.join("alias.bms"), b"#TITLE changed").unwrap();
     fs::write(f.src.join("normal.bms"), b"#TITLE changed too").unwrap();
-    let plan =
-        plan_package(&f.db, &f.roots, &requested, std::slice::from_ref(&base), &append, None)
-            .unwrap();
+    let plan = plan_package(&f.db, &f.roots, &requested, std::slice::from_ref(&base), &append, &[])
+        .unwrap();
     plan.ready().unwrap();
     assert_eq!(plan.destination, f.dst);
     assert!(!f.dst.join("new.bms").exists());
     fs::write(append.join("wrapper/empty.bms"), b"").unwrap();
     let empty = ChartDownloadIdentity { sha256: Some(Sha256::digest(b"").into()), md5: None };
     assert!(
-        plan_package(&f.db, &f.roots, &empty, &[base], &append, None)
+        plan_package(&f.db, &f.roots, &empty, &[base], &append, &[])
             .unwrap()
             .conflicts
             .iter()
             .any(|reason| reason.contains("no playable notes"))
     );
     assert!(
-        plan_package(&f.db, &f.roots, &ChartDownloadIdentity::default(), &[], &append, None)
+        plan_package(&f.db, &f.roots, &ChartDownloadIdentity::default(), &[], &append, &[])
             .is_err()
     );
 }
@@ -429,25 +587,25 @@ fn preferred_directory_breaks_only_an_equivalent_tie_and_lists_the_selected_prev
         sha256: Some(bmz_chart::hash::compute_chart_identity(BASE).file_sha256),
         md5: None,
     };
-    let run = |root: Option<&Path>| {
-        plan_package(&f.db, &f.roots, &identity, &[], &package, root).unwrap()
-    };
-    let ambiguous = run(None);
+    let run =
+        |roots: &[PathBuf]| plan_package(&f.db, &f.roots, &identity, &[], &package, roots).unwrap();
+    let ambiguous = run(&[]);
     let options = &ambiguous.tied_candidates[Path::new("base.bms")];
     assert_eq!(options.len(), 2);
     assert!(options.iter().any(|o| o.destination == f.dst
         && o.reason == "chart SHA-256"
         && o.preview.as_deref() == Some(Path::new("preview-b.ogg"))));
     assert!(ambiguous.ready().is_err());
-    assert!(run(f.dst.parent()).ready().is_err());
-    assert!(run(Some(&package)).ready().is_err());
-    let selected = run(Some(&f.dst));
+    assert!(run(&[f.dst.parent().unwrap().to_owned(), f.dst.clone()]).ready().is_err());
+    assert!(run(std::slice::from_ref(&package)).ready().is_err());
+    assert_eq!(run(&[f.src.clone(), f.dst.clone()]).destination, f.src);
+    let selected = run(&[package.clone(), f.dst.clone(), f.src.clone()]);
     selected.ready().unwrap();
     assert_eq!(selected.destination, f.dst);
     assert_eq!(selected.tied_candidates, ambiguous.tied_candidates);
     fs::remove_file(package.join("kit.wav")).unwrap();
     fs::write(f.dst.join("kit.wav"), b"different recording").unwrap();
-    let conflicting = run(Some(&f.dst));
+    let conflicting = run(&[package.clone(), f.dst.clone(), f.src.clone()]);
     assert!(conflicting.ready().is_err());
     assert_eq!(conflicting.tied_candidates[Path::new("base.bms")].len(), 2);
 }

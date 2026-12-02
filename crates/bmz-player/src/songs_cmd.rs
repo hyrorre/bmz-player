@@ -22,7 +22,7 @@ pub fn run_songs_command(cmd: SongsCommand) -> Result<()> {
 
 pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> Result<()> {
     match cmd {
-        SongsCommand::DownloadPlan { package, hash, parents, prefer_root } => {
+        SongsCommand::DownloadPlan { package, hash, parents, prefer_roots } => {
             use crate::storage::common::hex_to_hash;
             let identity = match hash.len() {
                 32 => crate::song_download::ChartDownloadIdentity {
@@ -37,16 +37,18 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             };
             let config = load_app_config(&app_paths.config_toml)?;
             let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
+            let prefer_roots = if prefer_roots.is_empty() {
+                config.downloads.preferred_merge_roots()
+            } else {
+                prefer_roots
+            };
             let plan = crate::song_download::plan_package(
                 &db,
                 &config.songs.roots,
                 &identity,
                 &parents,
                 Path::new(&package),
-                prefer_root
-                    .as_deref()
-                    .map(Path::new)
-                    .or_else(|| config.downloads.preferred_merge_root()),
+                &prefer_roots,
             )?;
             println!("{}", serde_json::to_string_pretty(&plan)?);
             plan.ready()
@@ -62,18 +64,45 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             println!("{}", serde_json::to_string_pretty(&pairs)?);
             Ok(())
         }
-        SongsCommand::Merge { source, destination, apply, prefer_root } => {
+        SongsCommand::Merge { source, destination, apply, both_directions, prefer_roots } => {
             let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
             let config = load_app_config(&app_paths.config_toml)?;
+            let prefer_roots = if prefer_roots.is_empty() {
+                config.downloads.preferred_merge_roots()
+            } else {
+                prefer_roots
+            };
+            if both_directions {
+                anyhow::ensure!(!apply, "both directions can only be previewed");
+                let plans = crate::song_merge::plan_both_directions(
+                    Path::new(&source),
+                    Path::new(&destination),
+                    &db,
+                    &config.songs.roots,
+                    &prefer_roots,
+                );
+                let ready = plans.iter().any(|r| r.as_ref().is_ok_and(|p| p.ready().is_ok()));
+                let paths = [(&source, &destination), (&destination, &source)];
+                let output = plans
+                    .into_iter()
+                    .zip(paths)
+                    .map(|(result, (src, dst))| match result {
+                        Ok(plan) => serde_json::to_value(plan),
+                        Err(error) => Ok(serde_json::json!({
+                            "source": src, "destination": dst, "error": format!("{error:#}"),
+                        })),
+                    })
+                    .collect::<serde_json::Result<Vec<_>>>()?;
+                println!("{}", serde_json::to_string_pretty(&output)?);
+                anyhow::ensure!(ready, "both directions blocked");
+                return Ok(());
+            }
             let plan = crate::song_merge::plan_existing(
                 Path::new(&source),
                 Path::new(&destination),
                 &db,
                 &config.songs.roots,
-                prefer_root
-                    .as_deref()
-                    .map(Path::new)
-                    .or_else(|| config.downloads.preferred_merge_root()),
+                &prefer_roots,
             )?;
             println!("{}", serde_json::to_string_pretty(&plan)?);
             if apply {

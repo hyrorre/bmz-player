@@ -79,8 +79,9 @@ struct Folder {
 }
 
 impl Folder {
-    fn read(root: PathBuf, db: &LibraryDatabase) -> Result<Self> {
-        let files = Inventory::read(&root)?;
+    fn read(root: PathBuf, db: &LibraryDatabase, allow_nested: bool) -> Result<Self> {
+        let files = Inventory::read_song(&root, allow_nested)?;
+        let nested = allow_nested && files.has_nested_charts();
         let mut names = HashMap::new();
         for path in files.files.keys().chain(&files.dirs) {
             ensure!(
@@ -99,17 +100,27 @@ impl Folder {
             resolved: BTreeMap::new(),
             sounds: BTreeMap::new(),
             referenced_stems: HashSet::new(),
-            unknown: false,
+            unknown: nested,
             implicit: false,
             fallback_preview,
             song_family: None,
             recordings: BTreeSet::new(),
         };
-        let paths: Vec<_> = this.files.files.keys().filter(|p| is_chart(p)).cloned().collect();
+        let paths: Vec<_> = this
+            .files
+            .files
+            .keys()
+            .filter(|p| is_chart(p) && p.components().count() == 1)
+            .cloned()
+            .collect();
         for path in paths {
-            let chart = chart_use(&this.root, &path, &this.files.files[&path], db)
+            let mut chart = chart_use(&this.root, &path, &this.files.files[&path], db)
                 .map_err(|e| format!("{e:#}"));
-            if let Ok(c) = &chart {
+            if let Ok(c) = &mut chart {
+                // A missing declared preview also activates the player's prefix fallback.
+                if let Some(r) = c.assets.iter().find(|r| r.0 == Resource::Preview) {
+                    c.implicit_preview = this.resolve(r).is_none();
+                }
                 this.implicit |= c.implicit_preview;
                 this.unknown |= c.conditional;
                 let family = family(&c.title);
@@ -278,47 +289,118 @@ impl Target {
     }
 }
 
+// Select decodes the explicit preview to interleaved f32 before playback. Use exactly that
+// representation and keep the original file on each side when only the encoding differs.
+fn preview_pcm(path: &Path) -> Option<[u8; 32]> {
+    use bmz_audio::{ffmpeg_loader::FfmpegSampleLoader, loader::SampleLoader};
+    use std::io::Read;
+    let mut header = [0; 12];
+    fs::File::open(path).ok()?.read_exact(&mut header).ok()?;
+    let ext = path.extension()?.to_str()?;
+    if !(ext.eq_ignore_ascii_case("flac") && &header[..4] == b"fLaC"
+        || ext.eq_ignore_ascii_case("wav") && &header[..4] == b"RIFF" && &header[8..] == b"WAVE")
+    {
+        return None;
+    }
+    let sample = FfmpegSampleLoader::default().load(path).ok()?;
+    if sample.frames.is_empty() || !sample.frames.iter().any(|v| *v != 0.0) {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(sample.channels.to_le_bytes());
+    hash.update(sample.sample_rate.to_le_bytes());
+    let mut bytes = [[0; 4]; 1024];
+    for chunk in sample.frames.chunks(bytes.len()) {
+        for (dest, frame) in bytes.iter_mut().zip(chunk) {
+            *dest = frame.to_le_bytes();
+        }
+        hash.update(bytes[..chunk.len()].as_flattened());
+    }
+    Some(hash.finalize().into())
+}
+
 struct Match {
     rank: u8,
     files: BTreeSet<PathBuf>,
     reason: &'static str,
     missing_visuals: BTreeSet<PathBuf>,
+    missing_resources: BTreeSet<PathBuf>,
+    keep_preview: Option<PathBuf>,
 }
 
 // Only retire an existing copy. This path must never publish a chart or asset in a mixed folder.
-fn existing_copy(c: &ChartUse, src: &Folder, dst: &mut Folder) -> Option<Match> {
-    if c.conditional || c.notes == 0 {
-        return None;
-    }
+fn existing_copy(
+    c: &ChartUse,
+    src: &Folder,
+    dst: &mut Folder,
+    identical_tree: bool,
+    preview_cache: &mut HashMap<PathBuf, Option<[u8; 32]>>,
+) -> Result<Match> {
+    ensure!(!c.conditional, "conditional chart");
+    ensure!(c.notes > 0, "no playable notes");
     if c.implicit_preview
         && src.fallback_preview.as_ref().and_then(|p| src.files.files.get(p))
             != dst.fallback_preview.as_ref().and_then(|p| dst.files.files.get(p))
     {
-        return None;
+        bail!("different effective preview");
     }
+    let mut preview_pair = None;
+    let mut missing_resources = BTreeSet::new();
     let mut files = BTreeSet::new();
     let mut missing_visuals = BTreeSet::new();
     for r in &c.assets {
-        let a = src.resolved.get(r)?.as_ref();
+        let a = src.resolved.get(r).context("unresolved source inventory")?.as_ref();
         match (a, dst.resolve(r)) {
             (Some(a), Some(b))
                 if a == &b && !is_chart(a) && src.files.files[a] == dst.files.files[&b] =>
             {
                 files.insert(a.clone());
             }
+            (Some(a), Some(b))
+                if r.0 == Resource::Preview
+                    && a.with_extension("") == b.with_extension("")
+                    && matches!(
+                        (key(a).rsplit('.').next(), key(&b).rsplit('.').next()),
+                        (Some("wav"), Some("flac")) | (Some("flac"), Some("wav"))
+                    ) =>
+            {
+                preview_pair = Some((a.clone(), b));
+            }
             (None, None) if matches!(r.0, Resource::Image | Resource::Bga) => {
                 missing_visuals.insert(r.1.clone());
             }
-            _ => return None,
+            (None, None) if identical_tree => {
+                missing_resources.insert(r.1.clone());
+            }
+            (None, None) => bail!("missing resource: {}", r.1.display()),
+            (Some(_), None) | (None, Some(_)) => {
+                bail!("resource available on one side only: {}", r.1.display())
+            }
+            _ => bail!("different resolved resource: {}", r.1.display()),
         }
+    }
+    let mut keep_preview = None;
+    if let Some((a, b)) = preview_pair {
+        let mut digest = |path: PathBuf| {
+            *preview_cache.entry(path.clone()).or_insert_with(|| preview_pcm(&path))
+        };
+        let pcm = digest(src.root.join(&a));
+        ensure!(
+            pcm.is_some() && pcm == digest(dst.root.join(b)),
+            "different resolved preview: {}",
+            a.display()
+        );
+        keep_preview = Some(a);
     }
     // An already mixed target is a last resort, behind any verified single-song base.
     let coherent = !dst.unknown && dst.song_family.is_some() && dst.recordings.len() == 1;
-    Some(Match {
+    Ok(Match {
         rank: if coherent { 2 } else { 0 },
         files,
         reason: "existing chart and equivalent resources",
         missing_visuals,
+        missing_resources,
+        keep_preview,
     })
 }
 
@@ -423,6 +505,8 @@ fn compare(
         },
         files: resources,
         missing_visuals: BTreeSet::new(),
+        missing_resources: BTreeSet::new(),
+        keep_preview: None,
         reason: if parent {
             "org_md5"
         } else if exact {
@@ -449,7 +533,7 @@ pub(crate) fn plan_routes(
     parents: &[String],
     db: &LibraryDatabase,
     roots: &[PathEntry],
-    prefer_root: Option<&Path>,
+    prefer_roots: &[PathBuf],
 ) -> Result<MergePlan> {
     let source = directory(source)?;
     if let Some(p) = preferred {
@@ -458,7 +542,7 @@ pub(crate) fn plan_routes(
             "same or nested song directories"
         );
     }
-    let src = Folder::read(source.clone(), db)?;
+    let src = Folder::read(source.clone(), db, false)?;
     let hashes = src.charts.keys().map(|p| src.files.files[p].sha256).collect::<Vec<_>>();
     let parent_dirs = candidates::destinations(db, roots, parents, &[])?;
     let mut dirs = candidates::destinations(db, roots, &[], &hashes)?;
@@ -467,11 +551,15 @@ pub(crate) fn plan_routes(
         dirs.insert(p.to_owned());
     }
     dirs.retain(|p| !p.starts_with(&source) && !source.starts_with(p));
+    let prefer_roots =
+        prefer_roots.iter().map(std::path::absolute).collect::<std::io::Result<Vec<_>>>()?;
     let mut plan = MergePlan {
         source: source.clone(),
         destination: preferred.unwrap_or(&source).to_owned(),
         routes: vec![],
-        prefer_root: prefer_root.map(std::path::absolute).transpose()?,
+        prefer_root: prefer_roots.first().cloned(),
+        prefer_roots,
+        preexisting_missing_resources: BTreeMap::new(),
         tied_candidates: BTreeMap::new(),
         preexisting_missing_visuals: BTreeMap::new(),
         left_in_source: BTreeMap::new(),
@@ -489,15 +577,17 @@ pub(crate) fn plan_routes(
     }
     let mut targets = Vec::new();
     for dir in dirs {
-        match candidates::eligible(&dir, roots).and_then(|_| Folder::read(dir.clone(), db)) {
+        match candidates::eligible(&dir, roots).and_then(|_| Folder::read(dir.clone(), db, true)) {
             Ok(f) => targets.push(Target::new(f)),
             Err(e) => {
                 plan.conflicts.push(format!("{}: {e:#}", dir.display()));
             }
         }
     }
+    let identical_trees: Vec<_> = targets.iter().map(|t| t.folder.files == src.files).collect();
     let mut owned = BTreeSet::new();
     let mut protected = BTreeSet::new();
+    let mut preview_cache = HashMap::new();
     let mut protect_all = false;
     let mut requested_dst = None;
     let mut shared = BTreeSet::new();
@@ -523,10 +613,22 @@ pub(crate) fn plan_routes(
                 let parent =
                     requested == Some(path.as_path()) && parent_dirs.contains(&dst.folder.root);
                 let matched = compare(c, &src, dst, exact, parent).or_else(|error| {
-                    if exact && let Some(m) = existing_copy(c, &src, &mut dst.folder) {
-                        return Ok(m);
+                    if !exact {
+                        return Err(error);
                     }
-                    Err(error)
+                    existing_copy(
+                        c,
+                        &src,
+                        &mut dst.folder,
+                        identical_trees[index],
+                        &mut preview_cache,
+                    )
+                    .map_err(|detail| {
+                        anyhow::anyhow!(
+                            "{error} (existing copy in {}: {detail})",
+                            dst.folder.root.display()
+                        )
+                    })
                 });
                 match matched {
                     Ok(m) => choices.push((index, m)),
@@ -566,7 +668,7 @@ pub(crate) fn plan_routes(
                     && choices.iter().any(|(i, _)| targets[*i].folder.root == p)
                 {
                     choices.retain(|(i, _)| targets[*i].folder.root == p);
-                } else if let Some(root) = &plan.prefer_root {
+                } else if !plan.prefer_roots.is_empty() {
                     let title = family(&c.title);
                     // A parent hash can identify several different songs. A preference only
                     // breaks a tie between copies of this chart or independently matched songs.
@@ -592,16 +694,19 @@ pub(crate) fn plan_routes(
                         let first = values.next().flatten();
                         values.all(|v| v == first)
                     });
-                    let root = candidates::key(root);
-                    let mut preferred = choices.iter().filter(|(i, _)| {
-                        candidates::key(&targets[*i].folder.root).starts_with(&root)
-                    });
-                    if same_song
-                        && same_assets
-                        && let Some(&(index, _)) = preferred.next()
-                        && preferred.next().is_none()
-                    {
-                        choices.retain(|(i, _)| *i == index);
+                    if same_song && same_assets {
+                        for root in &plan.prefer_roots {
+                            let root = candidates::key(root);
+                            let mut inside = choices.iter().filter(|(i, _)| {
+                                candidates::key(&targets[*i].folder.root).starts_with(&root)
+                            });
+                            if let Some(&(index, _)) = inside.next() {
+                                if inside.next().is_none() {
+                                    choices.retain(|(i, _)| *i == index);
+                                }
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -611,6 +716,13 @@ pub(crate) fn plan_routes(
             dst.assign(path, info, &src.files, &m.files, m.reason)?;
             if !m.missing_visuals.is_empty() {
                 plan.preexisting_missing_visuals.insert(path.clone(), m.missing_visuals);
+            }
+            if !m.missing_resources.is_empty() {
+                plan.preexisting_missing_resources.insert(path.clone(), m.missing_resources);
+            }
+            if let Some(preview) = m.keep_preview {
+                plan.left_in_source.insert(preview.clone(), "original preview encoding".into());
+                protected.insert(preview);
             }
             owned.extend(m.files);
             owned.insert(path.clone());

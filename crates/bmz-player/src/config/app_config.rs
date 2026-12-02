@@ -688,9 +688,13 @@ impl Default for ChartDownloadsConfig {
 }
 
 impl ChartDownloadsConfig {
-    pub fn preferred_merge_root(&self) -> Option<&std::path::Path> {
-        let value = self.merge_prefer_root.trim();
-        (!value.is_empty()).then(|| std::path::Path::new(value))
+    pub fn preferred_merge_roots(&self) -> Vec<std::path::PathBuf> {
+        self.merge_prefer_root
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Into::into)
+            .collect()
     }
 
     /// IPFSで取得した譜面の保存先フォルダを返す。

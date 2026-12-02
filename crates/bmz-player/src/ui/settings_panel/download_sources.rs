@@ -35,7 +35,7 @@ pub(super) fn build_download_source_settings(
     ui.checkbox(&mut config.merge_existing, text.text("merge-download-setting"));
     ui.horizontal(|ui| {
         ui.label(text.text("merge-preferred-root"));
-        ui.text_edit_singleline(&mut config.merge_prefer_root);
+        ui.add(egui::TextEdit::multiline(&mut config.merge_prefer_root).desired_rows(3));
     });
     super::super::downloads::build_archive_setting(ui, &mut config.http_keep_archive, text);
 }

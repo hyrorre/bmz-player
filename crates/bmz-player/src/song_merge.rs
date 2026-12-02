@@ -66,11 +66,21 @@ struct Inventory {
 
 impl Inventory {
     fn read(root: &Path) -> Result<Self> {
-        let result = Self::read_tree(root)?;
-        ensure!(result.files.keys().any(|p| is_chart(p)), "no loose charts in {}", root.display());
+        Self::read_song(root, false)
+    }
+    fn read_song(root: &Path, allow_nested: bool) -> Result<Self> {
+        let result = Self::read_tree(root, allow_nested)?;
+        ensure!(
+            result.files.keys().any(|p| is_chart(p) && p.components().count() == 1),
+            "no loose charts in {}",
+            root.display()
+        );
         Ok(result)
     }
-    fn read_tree(root: &Path) -> Result<Self> {
+    fn has_nested_charts(&self) -> bool {
+        self.files.keys().any(|p| is_chart(p) && p.components().count() > 1)
+    }
+    fn read_tree(root: &Path, allow_nested: bool) -> Result<Self> {
         let mut result = Self::default();
         let mut pending = vec![PathBuf::new()];
         while let Some(parent) = pending.pop() {
@@ -84,7 +94,7 @@ impl Inventory {
                     pending.push(rel);
                 } else {
                     ensure!(
-                        !(is_chart(&rel) && !parent.as_os_str().is_empty()),
+                        allow_nested || !is_chart(&rel) || parent.as_os_str().is_empty(),
                         "nested song: {}",
                         rel.display()
                     );
@@ -122,8 +132,11 @@ pub(crate) struct MergePlan {
     /// Selected folder, or the folder receiving the requested download.
     pub destination: PathBuf,
     pub routes: Vec<FolderRoute>,
+    // Keep the first preference in the original CLI JSON field.
     pub prefer_root: Option<PathBuf>,
+    pub prefer_roots: Vec<PathBuf>,
     pub tied_candidates: BTreeMap<PathBuf, Vec<RouteCandidate>>,
+    pub preexisting_missing_resources: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     pub preexisting_missing_visuals: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     pub left_in_source: BTreeMap<PathBuf, String>,
     pub undefined_references: BTreeMap<PathBuf, usize>,
@@ -147,10 +160,21 @@ pub(crate) fn plan_existing(
     destination: &Path,
     db: &LibraryDatabase,
     roots: &[crate::config::app_config::PathEntry],
-    prefer_root: Option<&Path>,
+    prefer_roots: &[PathBuf],
 ) -> Result<MergePlan> {
     let preferred = directory(destination)?;
-    plan_routes(source, Some(&preferred), None, &[], db, roots, prefer_root)
+    plan_routes(source, Some(&preferred), None, &[], db, roots, prefer_roots)
+}
+
+pub(crate) fn plan_both_directions(
+    first: &Path,
+    second: &Path,
+    db: &LibraryDatabase,
+    roots: &[crate::config::app_config::PathEntry],
+    prefer_roots: &[PathBuf],
+) -> [Result<MergePlan>; 2] {
+    [(first, second), (second, first)]
+        .map(|(src, dst)| plan_existing(src, dst, db, roots, prefer_roots))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

@@ -857,7 +857,7 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
             req.merge.database = Some(db_path);
         }
         if scenario == "preferred-append" {
-            req.merge.prefer_root = Some(base.clone());
+            req.merge.prefer_roots = vec![root.join("unused"), base.clone()];
         }
         if scenario.ends_with("append") {
             req.merge.mode = Some("9K".into());

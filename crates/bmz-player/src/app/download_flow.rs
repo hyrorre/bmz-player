@@ -75,8 +75,7 @@ impl WinitApp {
                     request.merge.database =
                         settings.merge_existing.then(|| self.boot.app_paths.library_db.clone());
                     request.keep_archive = self.boot.app_config.downloads.http_keep_archive;
-                    request.merge.prefer_root =
-                        settings.preferred_merge_root().map(ToOwned::to_owned);
+                    request.merge.prefer_roots = settings.preferred_merge_roots();
                     // キューへ追加する時点の保存先を使う。
                     request.save_dir = crate::song_download::save_dir_for_action(
                         &self.boot.app_config.downloads,
