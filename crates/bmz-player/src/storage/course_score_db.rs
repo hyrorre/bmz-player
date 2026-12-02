@@ -8,7 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::ln_policy::LnScorePolicy;
 
 use super::common::{hash_to_hex, hex_to_hash};
-use super::import_counts::{CourseImportOutcome, ImportCounts};
+use super::import_counts::{CourseDetails, CourseImportOutcome, ImportCounts};
 use super::score_db::ScoreSourceKind;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -144,6 +144,7 @@ pub(super) fn insert_imported_course_score(
     record: &CourseScoreInsert,
     source: ScoreSourceKind,
     counts: Option<ImportCounts<'_>>,
+    details: Option<CourseDetails<'_>>,
 ) -> Result<CourseImportOutcome> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let existing: Option<i64> = tx
@@ -180,10 +181,21 @@ pub(super) fn insert_imported_course_score(
         )?;
         id
     };
-    let changed = match counts {
+    let mut changed = match counts {
         Some(counts) => counts.store_course(&tx, record, source, id)?,
         None => false,
     };
+    if let Some(details) = details {
+        let d = details.options;
+        changed |= tx.execute("INSERT INTO imported_course_details VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+            ON CONFLICT(course_score_id) DO UPDATE SET (judges,split,avg_us,trophy,op_history,best_gauge,clear_db,clear_sd,clear_ex)=
+            (?2,?3,coalesce(?4,avg_us),coalesce(?5,trophy),coalesce(?6,op_history),coalesce(?7,best_gauge),
+             coalesce(?8,clear_db),coalesce(?9,clear_sd),coalesce(?10,clear_ex))
+            WHERE judges<>?2 OR split<>?3 OR (?4 IS NOT NULL AND avg_us IS NOT ?4) OR (?5 IS NOT NULL AND trophy IS NOT ?5)
+            OR (?6 IS NOT NULL AND op_history IS NOT ?6) OR (?7 IS NOT NULL AND best_gauge IS NOT ?7)
+            OR (?8 IS NOT NULL AND clear_db IS NOT ?8) OR (?9 IS NOT NULL AND clear_sd IS NOT ?9) OR (?10 IS NOT NULL AND clear_ex IS NOT ?10)",
+            params![id, serde_json::to_string(&details.judges)?, details.split,d.avg_us,d.trophy,d.op_history,d.best_gauge,d.lamps[0],d.lamps[1],d.lamps[2]])? > 0;
+    }
     tx.commit()?;
     Ok(if existing.is_none() {
         CourseImportOutcome::Inserted
@@ -653,6 +665,47 @@ fn hydrate_course_best(conn: &Connection, best: &mut Option<CourseBestScore>) ->
             ))
         },
     )?;
+    let mut counts = counts;
+    let mut split = true;
+    if super::migration::table_exists(conn, "imported_course_details")?
+        && let Some((json, has_split)) = conn
+            .query_row(
+                "SELECT judges,split FROM imported_course_details WHERE course_score_id=?1",
+                [best.course_score_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()?
+    {
+        let [
+            fast_pgreat,
+            slow_pgreat,
+            fast_great,
+            slow_great,
+            fast_good,
+            slow_good,
+            fast_bad,
+            slow_bad,
+            fast_poor,
+            slow_poor,
+            fast_empty_poor,
+            slow_empty_poor,
+        ]: [u32; 12] = serde_json::from_str(&json)?;
+        counts = FastSlowJudgeCounts {
+            fast_pgreat,
+            slow_pgreat,
+            fast_great,
+            slow_great,
+            fast_good,
+            slow_good,
+            fast_bad,
+            slow_bad,
+            fast_poor,
+            slow_poor,
+            fast_empty_poor,
+            slow_empty_poor,
+        };
+        split = has_split;
+    }
     best.judge_counts = DisplayJudgeCounts {
         pgreat: counts.fast_pgreat.saturating_add(counts.slow_pgreat),
         great: counts.fast_great.saturating_add(counts.slow_great),
@@ -661,7 +714,9 @@ fn hydrate_course_best(conn: &Connection, best: &mut Option<CourseBestScore>) ->
         poor: counts.fast_poor.saturating_add(counts.slow_poor),
         empty_poor: counts.fast_empty_poor.saturating_add(counts.slow_empty_poor),
     };
-    best.fast_slow_counts = counts;
+    if split {
+        best.fast_slow_counts = counts;
+    }
     best.cb = cb;
     Ok(())
 }

@@ -1,7 +1,7 @@
 use super::*;
 use bmz_core::course::{CourseConstraints, CourseDefinition, CourseEntry, CourseKind};
 
-fn register(
+pub(super) fn register(
     library: &mut LibraryDatabase,
     name: &str,
     entries: &[CourseEntry],
@@ -157,6 +157,8 @@ fn imports_unique_ordered_stages_and_mode_and_skips_ambiguous_rows() {
         .unwrap()
         .unwrap();
     assert_eq!((best.ex_score, best.max_ex_score, best.bp, best.max_combo), (228, 256, 2, 80));
+    assert_eq!((best.judge_counts.pgreat, best.judge_counts.empty_poor), (110, 4));
+    assert_eq!((best.fast_slow_counts.fast_pgreat, best.fast_slow_counts.slow_pgreat), (100, 10));
     assert_eq!(best.last_played_at, Some(1_700_000_001));
     assert_eq!(
         scores.best_course_clear(&hash, LnScorePolicy::ForceLn, RuleMode::Beatoraja).unwrap(),

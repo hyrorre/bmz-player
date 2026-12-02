@@ -203,6 +203,8 @@ fn lr2_course_import_resolves_canonical_and_fans_out_ln_variants() {
             .unwrap()
             .unwrap();
         assert_eq!((best.play_count, best.clear_count, best.played_at), (2, 1, 1_700_000_000));
+        assert_eq!((best.judge_counts.pgreat, best.judge_counts.poor), (100, 10));
+        assert_eq!(best.fast_slow_counts, Default::default());
         // EX 222/256 and BP 3/128 would pass both thresholds as an individual play.
         let trophy = bmz_core::course::CourseTrophy {
             name: "gold".into(),
@@ -298,6 +300,8 @@ fn lr2_score_state_decodes_ghost() {
         ghost: "BAED".to_string(),
         random_seed: Some(123),
         op_best: 0,
+        op_history: None,
+        lamps: [None; 3],
     };
     let state = score_state_from_lr2(&row, 4);
     assert_eq!(state.ghost, vec![3, 4, 0, 1]);

@@ -66,11 +66,23 @@ impl ScoreDatabase {
         Ok(hashes)
     }
 
-    pub(crate) fn local_history_hashes_between(&self, start: i64, end: i64) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare_cached(
+    pub(crate) fn update_candidate_hashes_between(
+        &self,
+        start: i64,
+        end: i64,
+    ) -> Result<Vec<String>> {
+        let imported = if crate::storage::migration::table_exists(
+            &self.conn,
+            "imported_best_updates",
+        )? {
+            "UNION SELECT target_hash FROM imported_best_updates WHERE target_kind='chart' AND played_at>=?1 AND played_at<?2"
+        } else {
+            ""
+        };
+        let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT DISTINCT lower(chart_sha256) FROM score_history
-             WHERE source_kind = 'Local' AND autoplay = 0 AND played_at >= ?1 AND played_at < ?2",
-        )?;
+             WHERE source_kind = 'Local' AND autoplay = 0 AND played_at >= ?1 AND played_at < ?2 {imported}"
+        ))?;
         let rows = stmt.query_map(params![start, end], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

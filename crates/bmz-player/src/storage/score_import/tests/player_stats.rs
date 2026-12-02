@@ -1,6 +1,6 @@
 use super::*;
 
-fn add_player_table(conn: &Connection) {
+pub(super) fn add_player_table(conn: &Connection) {
     conn.execute_batch(
         "CREATE TABLE player (
             date INTEGER PRIMARY KEY, playcount INTEGER, clear INTEGER,

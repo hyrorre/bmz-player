@@ -470,7 +470,7 @@ score DB v44 は単曲の表示回数を取り込み・プレイ・履歴削除�
 選曲時は保存済みの回数を参照します。v43 の集計は DB 更新時に反映されます。
 実データの照合結果は[回数の移行検証](../notes/2026/2026-12-03-import-play-clear-counts.md)を参照してください。
 
-### beatoraja系の累計プレイ統計
+### LR2・beatoraja 系のプレイ統計
 
 スコアインポートでは、beatoraja / LR2oraja EDの `score.db` にある
 `player` の最新日付の1行を累計として読み取ります。累計プレイ・クリア回数、秒単位の
@@ -487,10 +487,46 @@ score DB migration v39は、プロファイルごとに1件の累計を保存す
 スコア行のプレイ回数・クリア回数・判定内訳を差し引いて、元DBの累計を足します。
 履歴を持たないBMZのclear-only分も保持します。プレイ時間は保存済みの時間と
 元DBの時間を足し、最大コンボは大きい方を採用します。出所が `Local` の旧移行行は
-通常プレイと同様に扱います。日別統計はBMZでのプレイ履歴から算出します。
+通常プレイと同様に扱います。LR2 の `player` も同じ方法で独立に合算します。
+LR2 の失敗回数と各判定の合計は `imported_lr2_player` に保存します。元 DB に FAST/SLOW の区別はありません。
+
+beatoraja 系は `player` の各日付の累計も保存します。`imported_daily_deltas` は直前との差を返し、
+日別統計に該当日のプレイ数・クリア数・判定数を加算します。最初の行は基準値です。
+日中にリセットした場合など、対象期間がその暦日の一部だけなら、その日の外部日計は加えません。
+再インポートすると最新の累計と日ごとの系列をまとめて置き換えます。
 
 既存プロファイルへのDB移行では空の表を追加します。以前に取り込んだプロファイルは
 元の `score.db` を再インポートすると、累計を補完できます。
+
+### 更新履歴・判定詳細・お気に入り
+
+データ移行で beatoraja 系の `score.db` を選ぶと、同じフォルダの `scoredatalog.db`（各プレイ）、
+`scorelog.db`（ベスト更新差分）、`songreview.db`（お気に入り）も読みます。これらのファイルは個別にも指定できます。
+`scoredatalog` だけを取り込んだ場合は、譜面・元モードごとに日時が最新の有効な回数を採用します。
+同じ区分の `score` の回数があればそちらを優先し、その日付より新しいプレイ履歴を足します。
+
+score DB v45 の `imported_best_updates` は譜面・コースごとに、更新日時とランプ・EX・コンボ・BP・
+平均判定誤差の更新前後の値を保存します。ベスト更新自体はプレイ数に加算しません。
+単曲のランプ・EX 更新は選曲の更新日フィルターにも反映します。元ログの DP オプションは不明です。
+`imported_chart_details` は履歴 ID に集計・個別プレイの区別と元モードを添えて、平均判定誤差（µs）と
+元のトロフィー文字列を保存します。LR2 では `op_history`、最高 EX 時のゲージ番号、`clear_db/sd/ex` を保存します。
+`imported_course_details` はコース集計の判定内訳と同じ追加情報を保持します。LR2 の POOR は空 POOR 込みです。
+コースのベスト画面はこの判定内訳を使います。外部トロフィーと特殊ランプは元の形式のまま保存し、BMZ のコーストロフィーを授与する根拠には使いません。
+
+お気に入りは beatoraja 0.8.8 以前のルートにある `songdata.db` の `song.favorite` と、
+0.8.9 のプレイヤー別 `songreview.db` の `review.favorite` に対応します。標準の `player/<名前>/score.db` から両方を探し、
+同じ SHA-256 では新形式の非ゼロ値を優先します。旧形式で曲に付いた印は同じフォルダの代表譜面にまとめ、
+譜面に付いた印は SHA-256 単位で取り込みます。非表示だけの印は除外します。登録先は現在のプロファイルのコレクションです。
+検証件数は[外部プレイ記録の移行検証](../notes/2026/2026-12-03-external-profile-import.md)を参照してください。
+
+例えば、コースが初めて通常クリア以上になった日時は、プロファイルの `score.db` で確認できます。
+
+```sql
+SELECT target_hash, rule_mode, ln_policy, datetime(MIN(played_at), 'unixepoch', 'localtime') AS first_clear
+FROM imported_best_updates
+WHERE target_kind = 'course' AND old_clear < 5 AND new_clear >= 5
+GROUP BY target_hash, rule_mode, ln_policy;
+```
 
 ## 最終プレイ日時
 

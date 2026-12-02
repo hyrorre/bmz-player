@@ -37,6 +37,24 @@ pub(super) enum CourseImportOutcome {
 pub(super) struct ChartImportCounts<'a> {
     pub source_mode: Option<i64>,
     pub snapshot: Option<ImportCounts<'a>>,
+    /// None for aggregates, source timestamp (zero if unknown) for scoredatalog.
+    pub log_date: Option<i64>,
+    pub details: ExternalDetails<'a>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct ExternalDetails<'a> {
+    pub avg_us: Option<i64>,
+    pub trophy: Option<&'a str>,
+    pub op_history: Option<i64>,
+    pub best_gauge: Option<i64>,
+    pub lamps: [Option<i64>; 3],
+}
+
+pub(super) struct CourseDetails<'a> {
+    pub judges: [u32; 12],
+    pub split: bool,
+    pub options: ExternalDetails<'a>,
 }
 
 impl ChartImportCounts<'_> {
@@ -50,10 +68,26 @@ impl ChartImportCounts<'_> {
             conn.execute("INSERT OR IGNORE INTO imported_chart_modes(history_id, source_mode) VALUES (?1, ?2)",
                 params![history_id, mode])?;
         }
-        match self.snapshot {
-            Some(counts) => counts.store_chart(conn, record, history_id),
-            None => Ok(false),
+        let mut changed = false;
+        let d = self.details;
+        if d != ExternalDetails::default() {
+            changed = conn.execute(
+                "INSERT INTO imported_chart_details VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                 ON CONFLICT(history_id,mode,aggregate_row,date) DO UPDATE SET
+                 (avg_us,trophy,op_history,best_gauge,clear_db,clear_sd,clear_ex)=
+                 (coalesce(?5,avg_us),coalesce(?6,trophy),coalesce(?7,op_history),coalesce(?8,best_gauge),
+                  coalesce(?9,clear_db),coalesce(?10,clear_sd),coalesce(?11,clear_ex))
+                 WHERE (?5 IS NOT NULL AND ?5 IS NOT avg_us) OR (?6 IS NOT NULL AND ?6 IS NOT trophy)
+                 OR (?7 IS NOT NULL AND ?7 IS NOT op_history) OR (?8 IS NOT NULL AND ?8 IS NOT best_gauge)
+                 OR (?9 IS NOT NULL AND ?9 IS NOT clear_db) OR (?10 IS NOT NULL AND ?10 IS NOT clear_sd)
+                 OR (?11 IS NOT NULL AND ?11 IS NOT clear_ex)",
+                params![history_id,self.source_mode.unwrap_or(0),self.log_date.is_none(),self.log_date.unwrap_or(0),
+                    d.avg_us,d.trophy,d.op_history,d.best_gauge,d.lamps[0],d.lamps[1],d.lamps[2]])? > 0;
         }
+        if let Some(counts) = self.snapshot {
+            changed |= counts.store_chart(conn, record, history_id, self.log_date.is_some())?;
+        }
+        Ok(changed)
     }
 }
 
@@ -73,14 +107,37 @@ impl ImportCounts<'_> {
         conn: &Connection,
         record: &ScoreRecord,
         history_id: i64,
+        log: bool,
     ) -> Result<bool> {
-        self.store(
+        let hash = hash_to_hex(&record.chart_sha256);
+        let key = params![hash, record.source_kind.as_str(), self.key, self.mode];
+        if log {
+            // A real score.db takes precedence. Log-only imports use the latest valid counters,
+            // independently of row order or repeated imports of an older log.
+            let superseded: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM imported_play_counts i
+                WHERE target_kind='chart' AND target_hash=?1 AND source_kind=?2 AND source_key=lower(?3) AND source_mode=?4
+                AND (NOT EXISTS (SELECT 1 FROM imported_log_count_origins l WHERE
+                  (l.target_kind,l.target_hash,l.source_kind,l.source_key,l.source_mode)=
+                  (i.target_kind,i.target_hash,i.source_kind,i.source_key,i.source_mode))
+                  OR (played_at,play_count,clear_count)>=(?5,?6,?7)))",
+                  params![hash,record.source_kind.as_str(),self.key,self.mode,self.date,self.plays,self.clears],|r|r.get(0))?;
+            if superseded || self.date == 0 {
+                return Ok(false);
+            }
+        }
+        let changed = self.store(
             conn,
             ("chart", history_id),
-            &hash_to_hex(&record.chart_sha256),
+            &hash,
             record.source_kind,
             [record.ln_policy.as_str(), &record.rule_mode, record.double_option.as_str()],
-        )
+        )?;
+        let marker = if log {
+            "INSERT OR IGNORE INTO imported_log_count_origins VALUES('chart',?1,?2,lower(?3),?4)"
+        } else {
+            "DELETE FROM imported_log_count_origins WHERE target_kind='chart' AND target_hash=?1 AND source_kind=?2 AND source_key=lower(?3) AND source_mode=?4"
+        };
+        Ok(conn.execute(marker, key)? > 0 || changed)
     }
 
     pub(super) fn store_course(

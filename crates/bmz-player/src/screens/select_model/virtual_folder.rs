@@ -582,7 +582,7 @@ impl QueryDef {
         } else if let Some((Field::LampUpdatedAt | Field::ScoreUpdatedAt, (start, end))) =
             date_filter
         {
-            let hashes = score_db.local_history_hashes_between(start, end)?;
+            let hashes = score_db.update_candidate_hashes_between(start, end)?;
             rank(library_db.list_charts_by_hashes_in_song_roots(&hashes, active_song_roots)?)?
         } else if let Some((Field::AddedAt, (start, end))) = date_filter
             && !(start..end).contains(&0)

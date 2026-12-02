@@ -1414,4 +1414,5 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
                     include_str!("refresh_chart_counts.sql")),
         ],
     },
+    Migration { version: 45, statements: &[include_str!("external_score_details.sql")] },
 ];

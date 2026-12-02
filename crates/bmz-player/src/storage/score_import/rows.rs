@@ -16,6 +16,8 @@ pub(super) struct Lr2ScoreRow {
     pub(super) ghost: String,
     pub(super) random_seed: Option<i64>,
     pub(super) op_best: i64,
+    pub(super) op_history: Option<i64>,
+    pub(super) lamps: [Option<i64>; 3],
 }
 
 fn valid_counts(row: &Row<'_>, plays: usize, clears: usize) -> Option<(u32, u32)> {
@@ -40,10 +42,20 @@ pub(super) fn lr2_row(row: &Row<'_>) -> rusqlite::Result<Lr2ScoreRow> {
         ghost: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
         random_seed: row.get(13)?,
         op_best: row.get(14)?,
+        op_history: row.get(15)?,
+        lamps: [row.get(16)?, row.get(17)?, row.get(18)?],
     })
 }
 
 impl Lr2ScoreRow {
+    pub(super) fn details(&self) -> ExternalDetails<'_> {
+        ExternalDetails {
+            op_history: self.op_history,
+            lamps: self.lamps,
+            best_gauge: Some(self.op_best % 10),
+            ..Default::default()
+        }
+    }
     pub(super) fn import_counts(&self) -> Option<ImportCounts<'_>> {
         self.counts.map(|(plays, clears)| ImportCounts {
             key: &self.md5,
@@ -80,6 +92,8 @@ pub(super) struct BeatorajaScoreRow {
     pub(super) random_seed: Option<i64>,
     pub(super) date: i64,
     pub(super) option: i64,
+    pub(super) avg_us: Option<i64>,
+    pub(super) trophy: Option<String>,
 }
 
 pub(super) fn beatoraja_row(row: &Row<'_>) -> rusqlite::Result<BeatorajaScoreRow> {
@@ -107,10 +121,19 @@ pub(super) fn beatoraja_row(row: &Row<'_>) -> rusqlite::Result<BeatorajaScoreRow
         random_seed: row.get(19)?,
         date: row.get(20)?,
         option: row.get(21)?,
+        avg_us: valid_avg(row.get(24)?),
+        trophy: row.get(25)?,
     })
 }
 
 impl BeatorajaScoreRow {
+    pub(super) fn details(&self) -> ExternalDetails<'_> {
+        ExternalDetails {
+            avg_us: self.avg_us,
+            trophy: self.trophy.as_deref().filter(|s| !s.is_empty()),
+            ..Default::default()
+        }
+    }
     pub(super) fn import_counts(&self) -> Option<ImportCounts<'_>> {
         self.counts.map(|(plays, clears)| ImportCounts {
             key: &self.sha256,
