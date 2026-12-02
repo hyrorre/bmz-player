@@ -188,7 +188,7 @@ pub(super) fn apply_session_mode_start_policy(options: &mut PlayStartOptions) {
     }
     if let Some(target) = options.battle_target.as_ref() {
         options.resolved_target =
-            Some(ResolvedTarget { name: target.player_name.clone(), ex_score: target.ex_score });
+            Some(ResolvedTarget::from_ranking(&target.player_name, target.ex_score));
     }
 }
 

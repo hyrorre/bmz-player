@@ -337,7 +337,7 @@ fn runtime_publishes_target_id_and_resolved_name_from_the_first_frame() {
     let mut render_config = config(&session, Arc::new(RuntimeProbe::default()));
     render_config.target = "RANK_AAA".to_string();
     render_config.effective_target =
-        Some(crate::select_options::ResolvedTarget { name: "RANK AAA".to_string(), ex_score: 160 });
+        Some(crate::select_options::ResolvedTarget::new("RANK AAA", 160));
     let mut client = GameplayClient::new(session);
     client.start(audio, render_config).unwrap();
 

@@ -181,9 +181,8 @@ impl SelectIrRanking {
 
     pub fn local_rival_target_for(&self, key: ScoreKey) -> Option<ResolvedTarget> {
         let score = self.local_rival.score(key)?;
-        score.numeric_score_available.then(|| ResolvedTarget {
-            name: self.local_rival.name().unwrap_or_default().to_string(),
-            ex_score: score.ex_score,
+        score.numeric_score_available.then(|| {
+            ResolvedTarget::new(self.local_rival.name().unwrap_or_default(), score.ex_score)
         })
     }
 

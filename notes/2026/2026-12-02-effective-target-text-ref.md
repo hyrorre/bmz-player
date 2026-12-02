@@ -28,3 +28,10 @@
 - Selectのライバル未選択時と練習モードでref 1が空文字になる変更を[リリースノート](../../CHANGELOG.md#未リリース)に記載した。
 - マージ時はsquash mergeで、未公開のref `20278`を追加・削除した途中の状態を`main`の履歴に含めず、ref `1`への統合結果を取り込む。
 - Windowsでfmt、workspace check、全ターゲットの厳格なClippy、workspaceテスト6,319件が成功。JSONとLua（Auto / Compat）で、ロード中のref 1、譜面反映後も未確定の比較スコア、READY時のスコア確定を確認した。
+
+## beatorajaのIR・ライバル目標の表示
+
+- 参照ソースはbeatorajaの`83574048`。IR・ライバル目標を解決できない場合は、比較EX SCORE 0と`NO DATA`または`NO RIVAL`を対にした。遅延取得で採用した記録が実際に0点の場合も、取得前の0点と区別して表示名を更新する。
+- IRランキング行の空名は`YOU`。既に対応していた選曲・リザルト由来のランキングと、明示的に指定するランキング対戦相手で同じ表示を使う。
+- Selectのref 1は選択ライバル名専用とする。beatorajaは練習でターゲットスコアを設定しない。BMZの練習も比較スコアを持たないため、ref 1は空文字のままとした。
+- Windowsでfmt、`bmz-player`のcheck、全ターゲットの厳格なClippy、crateテスト3,609件が成功。Windows限定の遅延IRテストを単独で実行し、`NO DATA`から`YOU`への更新とResultへの引き継ぎを確認した。

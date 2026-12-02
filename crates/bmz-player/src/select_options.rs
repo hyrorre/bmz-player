@@ -5,9 +5,39 @@ use bmz_core::lane::KeyMode;
 pub struct ResolvedTarget {
     pub name: String,
     pub ex_score: u32,
+    ranking_fallback: bool,
 }
 
 impl ResolvedTarget {
+    /// 比較対象のスコアと表示名から解決結果を作る。
+    pub fn new(name: impl Into<String>, ex_score: u32) -> Self {
+        Self { name: name.into(), ex_score, ranking_fallback: false }
+    }
+
+    pub(crate) fn from_ranking(name: &str, ex_score: u32) -> Self {
+        Self::new(if name.is_empty() { "YOU" } else { name }, ex_score)
+    }
+
+    /// 未取得のランキングが後から届くまで使う 0 点の比較対象。
+    pub(crate) fn ranking_fallback(option: TargetOption, rival_count: usize) -> Option<Self> {
+        let name = match option {
+            TargetOption::IrTop | TargetOption::IrNext => "NO DATA",
+            TargetOption::RivalTop | TargetOption::RivalNext if rival_count > 0 => "NO DATA",
+            TargetOption::RivalIndex(index) if usize::from(index.max(1)) <= rival_count => {
+                "NO DATA"
+            }
+            TargetOption::RivalTop | TargetOption::RivalNext | TargetOption::RivalIndex(_) => {
+                "NO RIVAL"
+            }
+            _ => return None,
+        };
+        Some(Self { name: name.to_string(), ex_score: 0, ranking_fallback: true })
+    }
+
+    pub(crate) fn has_adopted_score(&self) -> bool {
+        !self.ranking_fallback
+    }
+
     pub(crate) fn display_name(&self) -> &str {
         if self.name.is_empty() { "TARGET" } else { &self.name }
     }
@@ -18,9 +48,12 @@ impl ResolvedTarget {
         option: TargetOption,
         total_notes: u32,
     ) -> Option<Self> {
-        resolved.cloned().or_else(|| {
-            option.target_ex_score(total_notes).map(|score| Self::from_setting(option, score))
-        })
+        resolved
+            .cloned()
+            .or_else(|| {
+                option.target_ex_score(total_notes).map(|score| Self::from_setting(option, score))
+            })
+            .or_else(|| Self::ranking_fallback(option, 0))
     }
 
     /// 固定目標と NEXT RANK は EX SCORE の計算前に名前が決まる。
@@ -33,12 +66,12 @@ impl ResolvedTarget {
         } else if option == TargetOption::RankNext || option.fixed_rank_eighteenths().is_some() {
             Some(bmz_render::skin::target_setting_name(&option.as_string()))
         } else {
-            None
+            Self::ranking_fallback(option, 0).map(|target| target.name)
         }
     }
 
     fn from_setting(option: TargetOption, ex_score: u32) -> Self {
-        Self { name: bmz_render::skin::target_setting_name(&option.as_string()), ex_score }
+        Self::new(bmz_render::skin::target_setting_name(&option.as_string()), ex_score)
     }
 
     pub(crate) fn apply_to_snapshot(

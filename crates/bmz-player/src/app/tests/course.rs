@@ -320,8 +320,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     assert_eq!(missing.effective_target_name, None);
 
     let mut final_stage = course.entry_summaries[1].clone();
-    final_stage
-        .apply_effective_target(Some(&ResolvedTarget { name: "Alice".into(), ex_score: 210 }));
+    final_stage.apply_effective_target(Some(&ResolvedTarget::new("Alice", 210)));
     prepared.apply_final_stage_target(&final_stage);
     let last = &prepared.last_finished.as_ref().unwrap().summary;
     let stages = &prepared.course_result.entry_summaries;

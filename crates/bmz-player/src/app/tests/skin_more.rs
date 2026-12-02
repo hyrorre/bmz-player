@@ -177,15 +177,15 @@ fn play_lua_skin_load_reads_the_adopted_target_name_and_setting() {
         (TargetOption::RankAaa, Some(""), "TARGET"),
         (TargetOption::RankAaa, None, "RANK AAA"),
         (TargetOption::RankNext, None, "NEXT RANK"),
-        (TargetOption::IrTop, None, ""),
+        (TargetOption::IrTop, None, "NO DATA"),
+        (TargetOption::RivalTop, None, "NO RIVAL"),
         (TargetOption::None, None, ""),
     ];
     for runtime_mode in [bmz_skin::LuaSkinRuntimeMode::Auto, bmz_skin::LuaSkinRuntimeMode::Compat] {
         for (target, name, expected) in cases {
             let options = PlayStartOptions {
                 target,
-                resolved_target: name
-                    .map(|name| ResolvedTarget { name: name.to_string(), ex_score: 100 }),
+                resolved_target: name.map(|name| ResolvedTarget::new(name, 100)),
                 ..PlayStartOptions::default()
             };
             let mut runtime_state = lua_runtime_state_for_play(

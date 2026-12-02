@@ -504,11 +504,13 @@ mod tests {
         let mut raw = raw_global_ranking(sha, 1, 1800, 3);
         raw.ranking.entries[0].player.display_name = "TOP_名前".to_string();
         let top = ranking_targets(&raw).pop().unwrap();
-        assert_eq!(top, ResolvedTarget { name: "TOP_名前".to_string(), ex_score: 1800 });
+        assert_eq!(top, ResolvedTarget::new("TOP_名前", 1800));
+        raw.ranking.entries[0].player.display_name.clear();
+        assert_eq!(ranking_targets(&raw), [ResolvedTarget::new("YOU", 1800)]);
         let rows = vec![
             top.clone(),
-            ResolvedTarget { name: "NEXT_名前".to_string(), ex_score: 1600 },
-            ResolvedTarget { name: "Self".to_string(), ex_score: 1400 },
+            ResolvedTarget::new("NEXT_名前", 1600),
+            ResolvedTarget::new("Self", 1400),
         ];
         assert_eq!(next_target_above(&rows, 1500), Some(rows[1].clone()));
         assert_eq!(next_target_above(&rows, 2000), Some(top));
@@ -525,20 +527,30 @@ mod tests {
         select_ir.cache_result_global_ranking(&hash_to_hex(&sha), &ranking);
         assert_eq!(
             select_ir.resolved_target_for(&ir_config(true), Some(sha), TargetOption::IrTop, None),
-            Some(ResolvedTarget { name: "RANK_AAA".to_string(), ex_score: 1800 })
+            Some(ResolvedTarget::new("RANK_AAA", 1800))
         );
         assert!(
             select_ir
                 .resolved_target_for(&ir_config(false), Some(sha), TargetOption::IrTop, None)
                 .is_none()
         );
+        ranking.entries[0].player_name.clear();
+        ranking.entries[0].ex_score = 0;
+        select_ir.cache_result_global_ranking(&hash_to_hex(&sha), &ranking);
+        let target = select_ir
+            .resolved_target_for(&ir_config(true), Some(sha), TargetOption::IrTop, None)
+            .expect("the zero EX SCORE is an actual ranking record");
+        assert_eq!(target, ResolvedTarget::new("YOU", 0));
+        assert!(target.has_adopted_score());
         ranking.entries.clear();
         select_ir.cache_result_global_ranking(&hash_to_hex(&sha), &ranking);
-        assert!(
-            select_ir
-                .resolved_target_for(&ir_config(true), Some(sha), TargetOption::IrTop, None)
-                .is_none()
-        );
+        let resolved =
+            select_ir.resolved_target_for(&ir_config(true), Some(sha), TargetOption::IrTop, None);
+        let fallback =
+            ResolvedTarget::for_prepared_chart(resolved.as_ref(), TargetOption::IrTop, 90)
+                .expect("an empty ranking has a zero-score comparison");
+        assert_eq!((fallback.display_name(), fallback.ex_score), ("NO DATA", 0));
+        assert!(!fallback.has_adopted_score());
     }
 
     #[test]
@@ -601,11 +613,11 @@ mod tests {
                 battle_entries_loaded: true,
                 global_targets: vec![1800, 1600, 1400]
                     .into_iter()
-                    .map(|ex_score| ResolvedTarget { name: format!("Player {ex_score}"), ex_score })
+                    .map(|ex_score| ResolvedTarget::new(format!("Player {ex_score}"), ex_score))
                     .collect(),
                 rival_targets: vec![1500, 1200]
                     .into_iter()
-                    .map(|ex_score| ResolvedTarget { name: format!("Player {ex_score}"), ex_score })
+                    .map(|ex_score| ResolvedTarget::new(format!("Player {ex_score}"), ex_score))
                     .collect(),
                 completed_at: Instant::now(),
             },
@@ -842,11 +854,11 @@ mod tests {
                 battle_entries_loaded: true,
                 global_targets: vec![1200]
                     .into_iter()
-                    .map(|ex_score| ResolvedTarget { name: format!("Player {ex_score}"), ex_score })
+                    .map(|ex_score| ResolvedTarget::new(format!("Player {ex_score}"), ex_score))
                     .collect(),
                 rival_targets: vec![1500]
                     .into_iter()
-                    .map(|ex_score| ResolvedTarget { name: format!("Player {ex_score}"), ex_score })
+                    .map(|ex_score| ResolvedTarget::new(format!("Player {ex_score}"), ex_score))
                     .collect(),
                 completed_at: Instant::now(),
             },

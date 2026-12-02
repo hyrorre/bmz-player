@@ -2023,6 +2023,7 @@ fn requested_fade_starts_while_the_score_database_is_locked() {
 #[tokio::test]
 #[ignore = "requires Windows audio output and an isolated Winit event loop"]
 async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement() {
+    use crate::config::profile_config::{RivalEntry, RivalSourceConfig};
     use crate::screens::result_ir::{ResultIrRanking, ResultIrRankingEntry};
     use winit::platform::windows::EventLoopBuilderExtWindows;
 
@@ -2053,6 +2054,25 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
         None,
     )
     .unwrap();
+    let mut options =
+        PlayStartOptions { target: TargetOption::RivalIndex(1), ..Default::default() };
+    app.resolve_play_target_from_cache(chart_id, &mut options);
+    let missing_rival = options.resolved_target.as_ref().unwrap();
+    assert_eq!((missing_rival.display_name(), missing_rival.ex_score), ("NO RIVAL", 0));
+
+    app.boot.profile_config.rival.entries.push(RivalEntry {
+        id: "alice".into(),
+        display_name: "Alice".into(),
+        source: RivalSourceConfig::LocalProfile,
+        profile_id: "alice".into(),
+        path: String::new(),
+        ir_service: String::new(),
+        ir_user_id: String::new(),
+    });
+    app.resolve_play_target_from_cache(chart_id, &mut options);
+    let unplayed_rival = options.resolved_target.as_ref().unwrap();
+    assert_eq!((unplayed_rival.display_name(), unplayed_rival.ex_score), ("NO DATA", 0));
+
     let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
         &app.boot.library_db,
         &app.boot.app_config,
@@ -2066,8 +2086,8 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
     app.install_active_play(chart_id, started);
     app.refresh_play_target_from_source();
     let play = app.play.last_play_snapshot.as_ref().unwrap();
-    assert_eq!(play.target_ex_score, None);
-    assert_eq!(play.effective_target_name, None);
+    assert_eq!(play.target_ex_score, Some(0));
+    assert_eq!(play.effective_target_name.as_deref(), Some("NO DATA"));
 
     let mut settled = debug_boot_finished_play_session();
     settled.summary.apply_effective_target(None);
@@ -2080,7 +2100,7 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
         scope: crate::ir::types::IrRankingScope::Global,
         entries: vec![ResultIrRankingEntry {
             rank: 1,
-            player_name: "IR_TOP".into(),
+            player_name: String::new(),
             ex_score: 2,
             clear: "Normal".into(),
             bp: 0,
@@ -2097,14 +2117,14 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
     app.update_play_ending_snapshot();
     let play = app.play.last_play_snapshot.as_ref().unwrap();
     assert_eq!(play.target_ex_score, Some(2));
-    assert_eq!(play.effective_target_name.as_deref(), Some("IR_TOP"));
+    assert_eq!(play.effective_target_name.as_deref(), Some("YOU"));
 
     ranking.entries[0].player_name = "Another player".into();
     app.select.select_ir.cache_result_global_ranking(&sha, &ranking);
     app.refresh_play_target_from_source();
     assert_eq!(
         app.play.last_play_snapshot.as_ref().unwrap().effective_target_name.as_deref(),
-        Some("IR_TOP")
+        Some("YOU")
     );
 
     app.finish_play_ending();
@@ -2112,10 +2132,10 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
         panic!("expected Result after the Play ending");
     };
     assert_eq!(result.target_ex_score, Some(2));
-    assert_eq!(result.effective_target_name.as_deref(), Some("IR_TOP"));
+    assert_eq!(result.effective_target_name.as_deref(), Some("YOU"));
     let state = app.result_lua_runtime_state(ResultSkinSlot::Normal, false, None);
     assert_eq!(state.text_values[&3], "IR TOP");
-    assert_eq!(state.text_values[&1], "IR_TOP");
+    assert_eq!(state.text_values[&1], "YOU");
 }
 
 #[cfg(target_os = "windows")]

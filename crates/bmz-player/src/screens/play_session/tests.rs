@@ -102,13 +102,12 @@ fn play_target_display_name_survives_placeholder_and_session_preparation() {
         (TargetOption::RankAaa, Some("NONE"), "NONE"),
         (TargetOption::RankAaa, Some("RANK_AAA"), "RANK_AAA"),
         (TargetOption::RankAaa, None, "RANK AAA"),
-        (TargetOption::IrTop, None, ""),
+        (TargetOption::IrTop, None, "NO DATA"),
         (TargetOption::None, None, ""),
     ] {
         let options = PlaySessionOptions {
             target,
-            resolved_target: name
-                .map(|name| ResolvedTarget { name: name.to_string(), ex_score: 123 }),
+            resolved_target: name.map(|name| ResolvedTarget::new(name, 123)),
             ..Default::default()
         };
         let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
@@ -136,7 +135,7 @@ fn missing_rival_score_leaves_the_comparison_to_the_configured_target() {
     for (target, expected) in [
         (TargetOption::None, None),
         (TargetOption::RankAaa, Some("RANK AAA")),
-        (TargetOption::IrTop, None),
+        (TargetOption::IrTop, Some("NO DATA")),
     ] {
         let options = PlaySessionOptions { target, ..Default::default() };
         let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();

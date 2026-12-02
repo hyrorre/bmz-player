@@ -448,12 +448,19 @@ impl WinitApp {
             .play
             .active_play
             .as_ref()
-            .map(|active| active.running.effective_target.is_some())
+            .map(|active| {
+                active
+                    .running
+                    .effective_target
+                    .as_ref()
+                    .is_some_and(ResolvedTarget::has_adopted_score)
+            })
             .unwrap_or_else(|| {
                 self.play
                     .preloaded_play_session
                     .as_ref()
-                    .is_some_and(|preloaded| preloaded.session_options.resolved_target.is_some())
+                    .and_then(|preloaded| preloaded.session_options.resolved_target.as_ref())
+                    .is_some_and(ResolvedTarget::has_adopted_score)
             })
         {
             return;

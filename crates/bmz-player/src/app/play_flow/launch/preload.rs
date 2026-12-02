@@ -112,8 +112,7 @@ impl WinitApp {
             return;
         };
         if let Some(name) = self.select.select_ir.active_rival_display_name() {
-            options.resolved_target =
-                Some(ResolvedTarget { name: name.to_string(), ex_score: score.ex_score });
+            options.resolved_target = Some(ResolvedTarget::new(name, score.ex_score));
         }
 
         apply_rival_score_replication(options, &score, replication, key_mode);
@@ -590,9 +589,18 @@ impl WinitApp {
         chart_id: i64,
         options: &mut PlayStartOptions,
     ) {
-        if options.resolved_target.is_some() || !options.target.uses_ir_ranking() {
+        if options.resolved_target.as_ref().is_some_and(ResolvedTarget::has_adopted_score)
+            || !options.target.uses_ir_ranking()
+        {
             return;
         }
+        let rival_count = match options.target {
+            TargetOption::RivalTop | TargetOption::RivalNext | TargetOption::RivalIndex(_) => {
+                crate::screens::select_ir::selectable_rival_ids(&self.boot.profile_config).len()
+            }
+            _ => 0,
+        };
+        options.resolved_target = ResolvedTarget::ranking_fallback(options.target, rival_count);
         let Some(chart) = self
             .boot
             .library_db
@@ -611,12 +619,14 @@ impl WinitApp {
         {
             return;
         }
-        options.resolved_target = self.select.select_ir.resolved_target_for(
+        if let Some(target) = self.select.select_ir.resolved_target_for(
             &self.boot.profile_config.ir,
             Some(chart.sha256),
             options.target,
             self.play_skin_previous_best_ex_score_for_chart(&chart, options),
-        );
+        ) {
+            options.resolved_target = Some(target);
+        }
     }
 
     pub(super) fn normalize_key_mode_conversion_options(

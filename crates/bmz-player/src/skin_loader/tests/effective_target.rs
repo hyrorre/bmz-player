@@ -70,6 +70,8 @@ fn json_ref_one_follows_the_score_comparison_and_ref_three_keeps_the_setting() {
         (TargetOption::RankAa, Some(0), Some(0), vec!["Alice", "RANK AA", "Alice"]),
         (TargetOption::RankAa, Some(140), Some(140), vec!["Alice", "RANK AA", "Alice"]),
         (TargetOption::RankNext, None, None, vec!["NEXT RANK"; 3]),
+        (TargetOption::IrTop, None, Some(0), vec!["NO DATA", "IR TOP", "NO DATA"]),
+        (TargetOption::RivalTop, None, Some(0), vec!["NO RIVAL", "RIVAL TOP", "NO RIVAL"]),
         (TargetOption::None, None, None, vec!["NO TARGET"]),
     ] {
         let mut snapshot = RenderSnapshot {
@@ -79,14 +81,22 @@ fn json_ref_one_follows_the_score_comparison_and_ref_three_keeps_the_setting() {
         };
         let options = PlaySessionOptions {
             target,
-            resolved_target: rival_score
-                .map(|ex_score| ResolvedTarget { name: "Alice".into(), ex_score }),
+            resolved_target: rival_score.map(|ex_score| ResolvedTarget::new("Alice", ex_score)),
             ..Default::default()
         };
         apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
         assert_eq!(snapshot.target_ex_score, effective_score);
         assert_eq!(draw_texts(&mut renderer, snapshot), expected);
     }
+    let options = PlaySessionOptions {
+        target: TargetOption::RivalIndex(1),
+        resolved_target: ResolvedTarget::ranking_fallback(TargetOption::RivalIndex(1), 1),
+        ..Default::default()
+    };
+    let mut snapshot = RenderSnapshot { ready_elapsed_time: Some(TimeUs(0)), ..Default::default() };
+    apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
+    assert_eq!(snapshot.target_ex_score, Some(0));
+    assert_eq!(draw_texts(&mut renderer, snapshot), ["NO DATA", "RIVAL 1", "NO DATA"]);
 }
 
 #[test]
@@ -160,7 +170,13 @@ fn lr2_csv_effective_target_ref_reaches_the_common_text_evaluator() {
          #DST_TEXT,0,0,10,20,80,30,0,255,255,255,255,0,0,0,0,0,0,0,0,0,0\n",
         bmz_skin::LuaSkinRuntimeMode::Auto,
     );
-    for (name, expected) in [(Some("Alice"), vec!["Alice"]), (None, vec![])] {
+    for (name, expected) in [
+        (Some("Alice"), vec!["Alice"]),
+        (Some("NO DATA"), vec!["NO DATA"]),
+        (Some("NO RIVAL"), vec!["NO RIVAL"]),
+        (Some("YOU"), vec!["YOU"]),
+        (None, vec![]),
+    ] {
         let snapshot = RenderSnapshot {
             effective_target_name: name.map(str::to_string),
             ready_elapsed_time: Some(TimeUs(0)),

@@ -1530,8 +1530,7 @@ fn spawned_settled_session_result_persists_on_background_worker() {
     let settled_at = TimeUs(i64::MAX);
 
     let frozen_window = session.judge.window_set.note;
-    let effective_target =
-        crate::select_options::ResolvedTarget { name: "IR_TOP".to_string(), ex_score: 1 };
+    let effective_target = crate::select_options::ResolvedTarget::new("IR_TOP", 1);
     let pending = spawn_settled_session_result(
         FinishSessionResultOnceRequest {
             profile_paths: &paths,

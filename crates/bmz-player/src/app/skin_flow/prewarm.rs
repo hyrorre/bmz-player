@@ -317,14 +317,17 @@ mod tests {
         pipeline.set_pending(kind, true);
         let mut prewarm = Some(PrewarmedSceneSkin::new(generation, None));
         let mut summary = debug_boot_result_summary();
-        summary.apply_effective_target(None);
+        let fallback = ResolvedTarget::ranking_fallback(TargetOption::IrTop, 0).unwrap();
+        summary.apply_effective_target(Some(&fallback));
+        assert_eq!(summary.target_ex_score, Some(0));
+        assert_eq!(summary.effective_target_name.as_deref(), Some("NO DATA"));
 
-        apply_final_play_target(&mut summary, None, &mut prewarm, &mut pipeline);
+        apply_final_play_target(&mut summary, Some(&fallback), &mut prewarm, &mut pipeline);
         assert!(prewarm.is_some());
         assert!(pipeline.is_pending(kind));
         assert_eq!(pipeline.generation(kind), generation);
 
-        let target = ResolvedTarget { name: "IR_TOP".into(), ex_score: 0 };
+        let target = ResolvedTarget::new("IR_TOP", 0);
         apply_final_play_target(&mut summary, Some(&target), &mut prewarm, &mut pipeline);
         assert_eq!(summary.target_ex_score, Some(0));
         assert_eq!(summary.effective_target_name.as_deref(), Some("IR_TOP"));
@@ -335,7 +338,7 @@ mod tests {
         let generation = pipeline.generation(kind);
         pipeline.set_pending(kind, true);
         prewarm = Some(PrewarmedSceneSkin::new(generation, None));
-        let updated = ResolvedTarget { ex_score: 2, ..target };
+        let updated = ResolvedTarget::new("IR_TOP", 2);
         apply_final_play_target(&mut summary, Some(&updated), &mut prewarm, &mut pipeline);
         assert_eq!(summary.target_ex_score, Some(2));
         assert_eq!(summary.effective_target_name.as_deref(), Some("IR_TOP"));
