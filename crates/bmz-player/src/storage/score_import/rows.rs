@@ -12,11 +12,18 @@ pub(super) struct Lr2ScoreRow {
     pub(super) total_notes: u32,
     pub(super) max_combo: u32,
     pub(super) min_bp: Option<i64>,
-    pub(super) play_count: u32,
-    pub(super) clear_count: u32,
+    pub(super) counts: Option<(u32, u32)>,
     pub(super) ghost: String,
     pub(super) random_seed: Option<i64>,
     pub(super) op_best: i64,
+    pub(super) op_history: Option<i64>,
+    pub(super) lamps: [Option<i64>; 3],
+}
+
+fn valid_counts(row: &Row<'_>, plays: usize, clears: usize) -> Option<(u32, u32)> {
+    let plays = row.get::<_, u32>(plays).ok()?;
+    let clears = row.get::<_, u32>(clears).ok()?;
+    (clears <= plays).then_some((plays, clears))
 }
 
 pub(super) fn lr2_row(row: &Row<'_>) -> rusqlite::Result<Lr2ScoreRow> {
@@ -31,16 +38,38 @@ pub(super) fn lr2_row(row: &Row<'_>) -> rusqlite::Result<Lr2ScoreRow> {
         total_notes: row.get(7)?,
         max_combo: row.get(8)?,
         min_bp: row.get(9)?,
-        play_count: row.get(10)?,
-        clear_count: row.get(11)?,
+        counts: valid_counts(row, 10, 11),
         ghost: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
         random_seed: row.get(13)?,
         op_best: row.get(14)?,
+        op_history: row.get(15)?,
+        lamps: [row.get(16)?, row.get(17)?, row.get(18)?],
     })
+}
+
+impl Lr2ScoreRow {
+    pub(super) fn details(&self) -> ExternalDetails<'_> {
+        ExternalDetails {
+            op_history: self.op_history,
+            lamps: self.lamps,
+            best_gauge: Some(self.op_best % 10),
+            ..Default::default()
+        }
+    }
+    pub(super) fn import_counts(&self) -> Option<ImportCounts<'_>> {
+        self.counts.map(|(plays, clears)| ImportCounts {
+            key: &self.md5,
+            mode: 0,
+            plays,
+            clears,
+            date: 0,
+        })
+    }
 }
 
 #[derive(Debug)]
 pub(super) struct BeatorajaScoreRow {
+    pub(super) counts: Option<(u32, u32)>,
     pub(super) sha256: String,
     pub(super) mode: i64,
     pub(super) clear: i64,
@@ -63,10 +92,13 @@ pub(super) struct BeatorajaScoreRow {
     pub(super) random_seed: Option<i64>,
     pub(super) date: i64,
     pub(super) option: i64,
+    pub(super) avg_us: Option<i64>,
+    pub(super) trophy: Option<String>,
 }
 
 pub(super) fn beatoraja_row(row: &Row<'_>) -> rusqlite::Result<BeatorajaScoreRow> {
     Ok(BeatorajaScoreRow {
+        counts: valid_counts(row, 22, 23),
         sha256: row.get(0)?,
         mode: row.get(1)?,
         clear: row.get(2)?,
@@ -89,12 +121,32 @@ pub(super) fn beatoraja_row(row: &Row<'_>) -> rusqlite::Result<BeatorajaScoreRow
         random_seed: row.get(19)?,
         date: row.get(20)?,
         option: row.get(21)?,
+        avg_us: valid_avg(row.get(24)?),
+        trophy: row.get(25)?,
     })
+}
+
+impl BeatorajaScoreRow {
+    pub(super) fn details(&self) -> ExternalDetails<'_> {
+        ExternalDetails {
+            avg_us: self.avg_us,
+            trophy: self.trophy.as_deref().filter(|s| !s.is_empty()),
+            ..Default::default()
+        }
+    }
+    pub(super) fn import_counts(&self) -> Option<ImportCounts<'_>> {
+        self.counts.map(|(plays, clears)| ImportCounts {
+            key: &self.sha256,
+            mode: self.mode,
+            plays,
+            clears,
+            date: normalize_imported_played_at(self.date).unwrap_or(0),
+        })
+    }
 }
 
 pub(super) fn score_state_from_lr2(row: &Lr2ScoreRow, expected_notes: u32) -> ScoreState {
     let ghost = decode_lr2_ghost(&row.ghost, expected_notes);
-    let _ = (row.play_count, row.clear_count, row.total_notes);
     let non_poor =
         [row.perfect, row.great, row.good, row.bad].into_iter().fold(0_u32, u32::saturating_add);
     // Only Poor beyond the remaining scoreable notes is provably Empty Poor.

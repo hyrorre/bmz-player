@@ -1279,6 +1279,53 @@ fn lua_runtime_draw_reads_updated_main_state_offset_each_call() {
 }
 
 #[test]
+fn lua_difficulty_tables_are_empty_on_load_and_current_in_callbacks() {
+    let mut loaded = load_runtime_draw_fixture(
+        "bmz-skin-difficulty-tables",
+        r#"
+            local difficulty_tables = main_state.difficulty_tables
+            local at_load = difficulty_tables()
+            assert(type(at_load) == "table" and next(at_load) == nil)
+            local draw = function()
+                local tables = difficulty_tables()
+                if #tables ~= 2 then return false end
+                local entry = tables[1]
+                tables[1] = nil
+                return next(at_load) == nil
+                    and entry.symbol == "★"
+                    and entry.level == "11"
+                    and entry.name == "通常難易度表"
+                    and entry.source_url == "https://example.com/normal"
+                    and tables[2].level == "EX"
+                    and difficulty_tables()[1].level == "11"
+            end
+        "#,
+    );
+    assert_eq!(only_destination_draw(&loaded), "bmz:lua_draw_callback:0");
+    let runtime = loaded.lua_runtime.as_mut().expect("runtime fallback");
+    let mut state = TestLuaMainState::default();
+    assert!(!runtime.evaluate_draw(0, &state));
+    state.difficulty_tables.extend([
+        crate::LuaDifficultyTableEntry {
+            symbol: "★",
+            level: "11",
+            name: "通常難易度表",
+            source_url: "https://example.com/normal",
+        },
+        crate::LuaDifficultyTableEntry {
+            symbol: "sl",
+            level: "EX",
+            name: "Satellite",
+            source_url: "https://example.com/satellite",
+        },
+    ]);
+    assert!(runtime.evaluate_draw(0, &state));
+    state.difficulty_tables.clear();
+    assert!(!runtime.evaluate_draw(0, &state));
+    assert_eq!(runtime.failure_log_count(), 0);
+}
+
+#[test]
 fn lua_runtime_draw_errors_and_invalid_values_are_log_once_false() {
     for (name, source) in [
         ("bmz-skin-runtime-error", "local draw = function() error('expected test error') end"),

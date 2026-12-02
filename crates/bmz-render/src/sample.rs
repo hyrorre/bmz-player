@@ -37,6 +37,7 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
 
     AppSceneSnapshot::Select(SelectSnapshot {
         screen_size: [0, 0],
+        difficulty_tables: Default::default(),
         time: TimeUs(12_345_000),
         player_name: "Sample Player".to_string(),
         current_fps: 60,
@@ -77,7 +78,6 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
         arrange_2p: "NORMAL".to_string(),
         lane_shuffle_pattern: Vec::new(),
         target: "NONE".to_string(),
-        resolved_target_name: None,
         rival_selected: false,
         rival_name: String::new(),
         chart_replication_mode: "RIVALCHART".to_string(),
@@ -223,6 +223,7 @@ pub fn sample_play_scene() -> AppSceneSnapshot {
 
 pub fn sample_result_scene() -> AppSceneSnapshot {
     AppSceneSnapshot::Result(ResultSnapshot {
+        difficulty_tables: Default::default(),
         chart_md5: None,
         chart_sha256: None,
         screen_size: [0, 0],
@@ -230,7 +231,7 @@ pub fn sample_result_scene() -> AppSceneSnapshot {
         lr2_progress: Default::default(),
         operating_time_ms: 12_345,
         player_name: "Sample Player".to_string(),
-        target_name: "RANK AAA".to_string(),
+        effective_target_name: Some("RANK AAA".to_string()),
         target: "RANK_AAA".to_string(),
         current_fps: 60,
         skin_input: Default::default(),

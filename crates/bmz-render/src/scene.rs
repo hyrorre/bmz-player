@@ -10,8 +10,8 @@ use crate::chart_graph::BpmGraphSegment;
 use crate::skin::SkinImageSize;
 use crate::skin_offset::SkinOffsetValues;
 use crate::snapshot::{
-    DisplayJudgeCounts, ExitHoldSnapshot, FastSlowJudgeCounts, OverlaySnapshot, RenderSnapshot,
-    SkinAttemptState, SkinLogicalInputSnapshot,
+    DifficultyTableMemberships, DisplayJudgeCounts, ExitHoldSnapshot, FastSlowJudgeCounts,
+    OverlaySnapshot, RenderSnapshot, SkinAttemptState, SkinLogicalInputSnapshot,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +106,7 @@ mod tests {
             lr2_progress: Default::default(),
             operating_time_ms: 0,
             player_name: String::new(),
-            target_name: String::new(),
+            effective_target_name: None,
             target: Default::default(),
             current_fps: 0,
             skin_input: SkinLogicalInputSnapshot::default(),
@@ -185,6 +185,7 @@ mod tests {
             table_text_primary: String::new(),
             table_text_secondary: String::new(),
             table_text_fallback: String::new(),
+            difficulty_tables: Default::default(),
             stagefile_background: false,
             stagefile_image_size: None,
             course_titles: Default::default(),
@@ -210,7 +211,7 @@ mod tests {
             lr2_progress: Default::default(),
             operating_time_ms: 0,
             player_name: String::new(),
-            target_name: String::new(),
+            effective_target_name: None,
             target: Default::default(),
             current_fps: 0,
             skin_input: SkinLogicalInputSnapshot::default(),
@@ -289,6 +290,7 @@ mod tests {
             table_text_primary: String::new(),
             table_text_secondary: String::new(),
             table_text_fallback: String::new(),
+            difficulty_tables: Default::default(),
             stagefile_background: false,
             stagefile_image_size: None,
             course_titles: Default::default(),

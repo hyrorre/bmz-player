@@ -80,8 +80,6 @@ pub struct SkinTextState<'a> {
     pub title: &'a str,
     /// 現在プロフィール名 (STRING_PLAYER=2)。
     pub player_name: &'a str,
-    /// IR ライバル名 (STRING_RIVAL=1)。未取得なら空。
-    pub rival: &'a str,
     pub subtitle: &'a str,
     pub artist: &'a str,
     pub subartist: &'a str,
@@ -90,8 +88,8 @@ pub struct SkinTextState<'a> {
     pub play_level: &'a str,
     pub grade_diff: &'a str,
     pub target: &'a str,
-    /// ref 1用の解決済みターゲット名。Some("")も表示名として優先する。
-    pub resolved_target_name: Option<&'a str>,
+    /// Text ref 1. Select supplies the selected rival, and Play and Result supply the adopted comparison target.
+    pub rival_or_target_name: Option<&'a str>,
     pub select_arrange: &'a str,
     pub select_arrange_2p: &'a str,
     pub select_gauge: &'a str,
@@ -112,6 +110,7 @@ pub struct SkinTextState<'a> {
     pub table_text_primary: &'a str,
     pub table_text_secondary: &'a str,
     pub table_text_fallback: &'a str,
+    pub difficulty_tables: &'a crate::snapshot::DifficultyTableMemberships,
     pub course_stage: Option<CourseStageMarker>,
     pub course_titles: [&'a str; 10],
     /// BMS `#TEXT` / チャネル #99 の表示文字列 (BMZ text 20100)。
@@ -149,7 +148,7 @@ impl<'a> Default for SkinTextState<'a> {
             play_level: "",
             grade_diff: "",
             target: "",
-            resolved_target_name: None,
+            rival_or_target_name: None,
             select_arrange: "",
             select_arrange_2p: "",
             select_gauge: "",
@@ -170,13 +169,13 @@ impl<'a> Default for SkinTextState<'a> {
             table_text_primary: "",
             table_text_secondary: "",
             table_text_fallback: "",
+            difficulty_tables: &crate::snapshot::DifficultyTableMemberships::EMPTY,
             course_stage: None,
             course_titles: [""; 10],
             chart_text: "",
             chart_miss_text: "",
             system_message: "",
             search_word: "",
-            rival: "",
             search_word_alpha: 1.0,
             search_caret_byte_index: None,
             ir_ranking: &DEFAULT_RESULT_IR_SNAPSHOT,

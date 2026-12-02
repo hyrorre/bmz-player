@@ -2,6 +2,12 @@ use super::*;
 
 pub(super) const DOCUMENT_INDEX_VERSION: i32 = 40;
 pub(super) const VIRTUAL_FOLDER_INDEX_VERSION: i32 = 42;
+pub(crate) const NORMALIZED_TABLE_HASH_VERSION: i32 = 43;
+
+// SQLite's default trim handles ASCII spaces only. Match Rust's str::trim.
+pub(crate) const TABLE_HASH_WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\
+    \u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}\
+    \u{2028}\u{2029}\u{202f}\u{205f}\u{3000}";
 
 pub const LIBRARY_MIGRATIONS: &[Migration] = &[
     Migration {
@@ -1009,7 +1015,18 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
         ],
     },
     Migration {
-        version: 43,
+        version: NORMALIZED_TABLE_HASH_VERSION,
+        statements: &["WITH whitespace(chars) AS (
+                SELECT char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,
+                            8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)
+             )
+             UPDATE difficulty_table_entries
+             SET md5 = lower(trim(md5, chars)), sha256 = lower(trim(sha256, chars))
+             FROM whitespace
+             WHERE md5 <> lower(trim(md5, chars)) OR sha256 <> lower(trim(sha256, chars));"],
+    },
+    Migration {
+        version: 44,
         statements: &[
             "ALTER TABLE difficulty_table_entries ADD COLUMN org_md5 TEXT NOT NULL DEFAULT '[]';",
         ],

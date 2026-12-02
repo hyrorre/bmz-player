@@ -197,6 +197,7 @@ impl ResultLaneScore {
 pub struct ResultSnapshot {
     pub chart_md5: Option<[u8; 16]>,
     pub chart_sha256: Option<[u8; 32]>,
+    pub difficulty_tables: DifficultyTableMemberships,
     /// Physical output dimensions injected by Renderer before skin evaluation.
     pub screen_size: [u32; 2],
     pub last_played_at: Option<i64>,
@@ -205,8 +206,8 @@ pub struct ResultSnapshot {
     pub operating_time_ms: i32,
     /// beatoraja STRING_PLAYER (2) に渡す現在プロフィール名。
     pub player_name: String,
-    /// beatoraja STRING_RIVAL/STRING_TARGET (1/3)。
-    pub target_name: String,
+    /// 最後に採用された比較対象の表示名 (text ref 1)。
+    pub effective_target_name: Option<String>,
     /// プレイ開始時のターゲット設定ID (text ref 3)。
     pub target: String,
     /// beatoraja NUMBER_CURRENT_FPS (20)。

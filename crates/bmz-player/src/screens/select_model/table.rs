@@ -708,10 +708,11 @@ pub(super) fn entry_score_sha256(entry: &TableEntryListItem) -> Option<[u8; 32]>
     if let Some(chart) = &entry.chart {
         return Some(chart.sha256);
     }
-    if entry.sha256.len() >= 48 {
-        return hex_to_hash::<32>(&entry.sha256).ok();
+    let hash = entry.sha256.trim();
+    if hash.len() != 64 {
+        return None;
     }
-    None
+    hex_to_hash::<32>(hash).ok()
 }
 
 pub(super) fn entry_score_key(

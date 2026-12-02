@@ -1402,4 +1402,17 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
                AND NOT EXISTS (SELECT 1 FROM course_score_charts WHERE course_score_id = course_scores.id);",
         ],
     },
+    Migration {
+        version: 43,
+        statements: &[include_str!("imported_play_counts.sql")],
+    },
+    Migration {
+        version: 44,
+        statements: &[
+            include_str!("chart_select_counts.sql"),
+            concat!("WITH targets(hash) AS (SELECT DISTINCT target_hash FROM imported_play_counts WHERE target_kind='chart'), ",
+                    include_str!("refresh_chart_counts.sql")),
+        ],
+    },
+    Migration { version: 45, statements: &[include_str!("external_score_details.sql")] },
 ];

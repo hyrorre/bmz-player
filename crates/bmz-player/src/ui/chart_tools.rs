@@ -2,12 +2,13 @@ use crate::{
     cli::{self, Command},
     config::profile_config::ProfileConfig,
     i18n::Localizer,
+    ir::table::RianTableIdentity,
     paths::AppPaths,
     screens::select_model::SelectChartRow,
     storage::library_db::LibraryDatabase,
     video_export::{
         ExportPublication, ensure_output_available,
-        queued::{QueuedExport, STAGED_OUTPUT, WORKER_ARG},
+        queued::{QueuedExport, QueuedExportProfile, STAGED_OUTPUT, WORKER_ARG},
     },
 };
 use anyhow::{Context, Result, ensure};
@@ -117,7 +118,7 @@ struct ExportRequest {
     output: PathBuf,
     use_default_directory: bool,
     args: Vec<String>,
-    profile_toml: String,
+    profile: QueuedExportProfile,
 }
 
 #[derive(Default)]
@@ -521,7 +522,7 @@ impl VideoExportPanel {
         }
         let output = output_path(paths, &self.output);
         let args = self.args(&profile.id, &output, inspect);
-        let profile_toml = self.profile_toml(paths, profile)?;
+        let profile = self.export_profile(paths, profile)?;
         let request = ExportRequest {
             chart: ActiveExport { sha256: chart.sha256, title: chart.title.clone(), inspect },
             paths: paths.clone(),
@@ -529,13 +530,17 @@ impl VideoExportPanel {
             output,
             use_default_directory: !Path::new(self.output.trim()).is_absolute(),
             args,
-            profile_toml,
+            profile,
         };
         self.enqueue(request);
         Ok(())
     }
 
-    fn profile_toml(&self, paths: &AppPaths, current: &ProfileConfig) -> Result<String> {
+    fn export_profile(
+        &self,
+        paths: &AppPaths,
+        current: &ProfileConfig,
+    ) -> Result<QueuedExportProfile> {
         let mut profile = if let Some(id) = self.profile.as_deref().filter(|id| *id != current.id) {
             let root = crate::paths::resolve_profile_paths(paths, id)?;
             crate::config::load::load_profile_config(&root.profile_toml)
@@ -545,8 +550,10 @@ impl VideoExportPanel {
         };
         // The editable mirror is deserialized as K7. Keep the mode map and mirror in sync.
         profile.activate_play_mode(bmz_core::lane::KeyMode::K7);
+        let ir_table_source_prefix = RianTableIdentity::from_ir_config(&profile.ir)
+            .map(|identity| identity.source_prefix().to_owned());
         profile.ir = Default::default();
-        Ok(toml::to_string(&profile)?)
+        Ok(QueuedExportProfile { profile_toml: toml::to_string(&profile)?, ir_table_source_prefix })
     }
 
     fn enqueue(&mut self, request: ExportRequest) {
@@ -635,7 +642,7 @@ fn run_export(
     status: &Mutex<ExportStatus>,
     control: &Mutex<ExportControl>,
 ) -> Result<ExportStatus> {
-    let ExportRequest { chart, paths, args, profile_toml, use_default_directory, .. } = request;
+    let ExportRequest { chart, paths, args, profile, use_default_directory, .. } = request;
     let inspect = chart.inspect;
     let output_path = &options.output;
     ensure!(!control.lock().unwrap().cancelled, "video export cancelled");
@@ -653,7 +660,7 @@ fn run_export(
         Some(tempfile::Builder::new().prefix(".bmz-export-").tempdir_in(parent)?)
     };
     let mut payload = serde_json::to_vec(&QueuedExport {
-        profile_toml,
+        profile,
         workspace: workspace.as_ref().map(|dir| dir.path().to_owned()),
     })?;
     payload.push(b'\n');
@@ -882,6 +889,101 @@ mod tests {
     }
 
     #[test]
+    fn video_export_queue_preserves_the_selected_profiles_ir_table_memberships() {
+        use crate::config::{profile_config::IrProviderConfig, save::save_profile_config};
+        use crate::difficulty_table::{FetchedDifficultyTable, FetchedTableEntry};
+        use crate::screens::select_model::{SelectItem, load_select_items_in_table_level};
+        use crate::storage::{common::hash_to_hex, import::import_chart_file};
+
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let chart_path = data.paths.data_dir.join("chart.bms");
+        std::fs::write(&chart_path, "#TITLE Queued export\n#BPM 120\n#00111:01\n").unwrap();
+        let imported = import_chart_file(&mut boot.library_db, &chart_path, None, None, 0).unwrap();
+        let sha256 = imported.chart.identity.file_sha256;
+        let mut current = boot.profile_config.clone();
+        let mut provider = IrProviderConfig::rian_ir();
+        provider.enabled = true;
+        provider.provider_key = provider.provider.clone();
+        provider.account_id = "current".into();
+        current.ir.primary_provider = provider.provider.clone();
+        current.ir.providers = vec![provider];
+        let mut other = current.clone();
+        other.id = "other".into();
+        other.ir.providers[0].account_id = "other".into();
+        let other_paths = crate::paths::resolve_profile_paths(&data.paths, &other.id).unwrap();
+        save_profile_config(&other_paths.profile_toml, &other).unwrap();
+
+        let store_table = |db: &mut LibraryDatabase, profile: &ProfileConfig, level: &str| {
+            let account = RianTableIdentity::from_ir_config(&profile.ir).unwrap();
+            let source_url = format!("{}table", account.source_prefix());
+            db.upsert_difficulty_table(&FetchedDifficultyTable {
+                source_url: source_url.clone(),
+                head_url: source_url.clone(),
+                name: "IR table".into(),
+                symbol: "sl".into(),
+                level_order: Vec::new(),
+                entries: vec![FetchedTableEntry {
+                    level: level.into(),
+                    sha256: hash_to_hex(&sha256),
+                    ..Default::default()
+                }],
+                courses: Vec::new(),
+                fetched_at: 1,
+            })
+            .unwrap();
+            source_url
+        };
+        let source = store_table(&mut boot.library_db, &current, "07");
+        let other_source = store_table(&mut boot.library_db, &other, "08");
+        let rows = load_select_items_in_table_level(
+            &boot.library_db,
+            &boot.score_db,
+            &source,
+            "07",
+            crate::ln_policy::LnPolicySetting::AutoLn,
+        )
+        .unwrap();
+        let [SelectItem::Chart(row)] = rows.as_slice() else { panic!("expected chart row") };
+        assert!(row.in_library());
+
+        let mut panel = VideoExportPanel {
+            active: Some(ActiveExport { sha256, title: "Busy".into(), inspect: false }),
+            ..Default::default()
+        };
+        panel.start(row, &data.paths, &current, false).unwrap();
+        panel.profile = Some(other.id.clone());
+        panel.start(row, &data.paths, &current, false).unwrap();
+        // The worker uses the queued profile rather than rereading a changed account.
+        other.ir.providers.clear();
+        save_profile_config(&other_paths.profile_toml, &other).unwrap();
+
+        for (source_url, label) in [(&source, "sl07"), (&other_source, "sl08")] {
+            let mut request = panel.pending.pop_front().unwrap();
+            request.args.push(chart_path.to_str().unwrap().into());
+            let invocation = cli::parse_cli_command(request.args).unwrap();
+            let Command::Export(mut options) = invocation.command else {
+                panic!("expected export")
+            };
+            let payload =
+                serde_json::to_vec(&QueuedExport { profile: request.profile, workspace: None })
+                    .unwrap();
+            let queued: QueuedExport = serde_json::from_slice(&payload).unwrap();
+            let profile: ProfileConfig = toml::from_str(&queued.profile.profile_toml).unwrap();
+            assert!(RianTableIdentity::from_ir_config(&profile.ir).is_none());
+            let memberships = crate::video_export::queued_difficulty_tables_for_test(
+                &mut options,
+                &data.paths,
+                invocation.profile_id.as_deref(),
+                queued.profile,
+            )
+            .unwrap();
+            assert_eq!(memberships.joined(), label);
+            assert_eq!(&memberships.entries()[0].source_url, source_url);
+        }
+    }
+
+    #[test]
     fn video_export_runs_in_queue_order_after_success_and_failure() {
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -899,7 +1001,10 @@ mod tests {
                 args: form.args(profile, &output, false),
                 output,
                 use_default_directory: true,
-                profile_toml: String::new(),
+                profile: QueuedExportProfile {
+                    profile_toml: String::new(),
+                    ir_table_source_prefix: None,
+                },
             });
         }
         assert_eq!(
@@ -1032,7 +1137,7 @@ mod tests {
                 output: output.clone(),
                 use_default_directory: false,
                 args: panel.args("default", output, false),
-                profile_toml: panel.profile_toml(&paths, &profile).unwrap(),
+                profile: panel.export_profile(&paths, &profile).unwrap(),
             });
         }
         assert_eq!(panel.pending.len(), 1);
@@ -1156,7 +1261,7 @@ mod tests {
                     output: output.clone(),
                     use_default_directory,
                     args: panel.args("default", output, false),
-                    profile_toml: panel.profile_toml(&paths, &snapshot).unwrap(),
+                    profile: panel.export_profile(&paths, &snapshot).unwrap(),
                 });
             }
             assert_eq!(panel.pending.len(), 1);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::difficulty_table_memberships::ChartTableHashes;
 
 fn failed_preload_targets_launch(
     chart_id: i64,
@@ -253,6 +254,9 @@ impl WinitApp {
         );
         let app_config = self.play_session_app_config();
         let speed_locked = active_course_speed_locked(self.play.active_course.as_ref());
+        let hashes = ChartTableHashes::from(&prepared.chart.identity);
+        self.refresh_play_difficulty_tables(hashes);
+        let difficulty_tables = self.play.difficulty_table_memberships.memberships.clone();
         let Some(snapshot) = &mut self.play.last_play_snapshot else {
             return;
         };
@@ -263,18 +267,14 @@ impl WinitApp {
             prepared.score_key.rule_mode,
             battle_presentation,
         );
+        snapshot.difficulty_tables = difficulty_tables;
         snapshot.skin_attempt.merge_known(prepared.skin_attempt);
         apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
-        snapshot.target = options.target.as_string();
-        snapshot.resolved_target_name = options
-            .rival_name
-            .clone()
-            .or_else(|| options.resolved_target.as_ref().map(|target| target.name.clone()));
-        snapshot.target_ex_score = options
-            .resolved_target
-            .as_ref()
-            .map(|target| target.ex_score)
-            .or_else(|| options.target.target_ex_score(snapshot.total_notes));
+        ResolvedTarget::apply_to_loading_snapshot(
+            options.resolved_target.as_ref(),
+            options.target,
+            snapshot,
+        );
 
         if let Some(pending) =
             self.play.pending_play_start.as_mut().filter(|pending| pending.chart_id == chart_id)
@@ -420,7 +420,6 @@ impl WinitApp {
             double_option: self.select.double_option,
             hs_fix: self.select.hs_fix_option,
             target: self.select.target_option,
-            rival_name: self.select.select_ir.active_rival_display_name().map(str::to_string),
             arrange_seed: Some(
                 seed.map_or(i64::from(option_seeds.p1.value()), |s| (s & 0xff_ffff) as i64),
             ),
@@ -454,12 +453,19 @@ impl WinitApp {
             .play
             .active_play
             .as_ref()
-            .map(|active| active.running.resolved_target.is_some())
+            .map(|active| {
+                active
+                    .running
+                    .effective_target
+                    .as_ref()
+                    .is_some_and(ResolvedTarget::has_adopted_score)
+            })
             .unwrap_or_else(|| {
                 self.play
                     .preloaded_play_session
                     .as_ref()
-                    .is_some_and(|preloaded| preloaded.session_options.resolved_target.is_some())
+                    .and_then(|preloaded| preloaded.session_options.resolved_target.as_ref())
+                    .is_some_and(ResolvedTarget::has_adopted_score)
             })
         {
             return;
@@ -551,6 +557,11 @@ impl WinitApp {
             && preloaded.session_options.target == target
         {
             preloaded.session_options.resolved_target = Some(resolved.clone());
+            if let Some(decide) = &mut self.play.pending_decide
+                && decide.chart_id == preloaded.chart_id
+            {
+                decide.snapshot.effective_target_name = Some(resolved.display_name().to_string());
+            }
         }
         if let Some(pending) = &mut self.play.pending_play_start
             && pending.options.target == target
@@ -558,29 +569,13 @@ impl WinitApp {
             pending.options.resolved_target = Some(resolved.clone());
         }
         if let Some(snapshot) = &mut self.play.last_play_snapshot {
-            snapshot.target_ex_score = Some(resolved.ex_score);
-            // 選択ライバル名はIRターゲットより優先する。
-            let rival_name = self
-                .play
-                .active_play
-                .as_ref()
-                .and_then(|active| active.running.rival_name.clone())
-                .or_else(|| {
-                    self.play
-                        .pending_play_start
-                        .as_ref()
-                        .and_then(|pending| pending.options.rival_name.clone())
-                });
-            snapshot.resolved_target_name = rival_name.or_else(|| Some(resolved.name.clone()));
+            ResolvedTarget::apply_to_snapshot(Some(&resolved), snapshot);
         }
         if let Some(active) = &mut self.play.active_play
             && active.running.score_key == score_key
             && active.running.target_option == target
         {
-            active.running.target_ex_score = Some(resolved.ex_score);
-            active.running.target_name =
-                active.running.rival_name.clone().unwrap_or_else(|| resolved.name.clone());
-            active.running.resolved_target = Some(resolved);
+            active.running.effective_target = Some(resolved);
         }
     }
 }

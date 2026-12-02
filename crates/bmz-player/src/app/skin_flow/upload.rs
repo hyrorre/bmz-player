@@ -187,7 +187,7 @@ impl WinitApp {
             return None;
         }
         let summary = match slot {
-            ResultSkinSlot::Course => self.result.finished_course_skin_summary.as_ref(),
+            ResultSkinSlot::Course => self.result.finished_course_skin_summary.as_deref(),
             ResultSkinSlot::Normal => {
                 self.result.finished_play.as_ref().map(|finished| &finished.summary)
             }
@@ -349,7 +349,7 @@ impl WinitApp {
         ir_name: Option<&str>,
     ) -> bmz_skin::LuaLoadRuntimeState {
         let summary = match slot {
-            ResultSkinSlot::Course => self.result.finished_course_skin_summary.as_ref(),
+            ResultSkinSlot::Course => self.result.finished_course_skin_summary.as_deref(),
             ResultSkinSlot::Normal => {
                 self.result.finished_play.as_ref().map(|finished| &finished.summary)
             }

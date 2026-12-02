@@ -143,6 +143,14 @@ pub struct LuaSkinOffsetValue {
     pub a: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaDifficultyTableEntry<'a> {
+    pub symbol: &'a str,
+    pub level: &'a str,
+    pub name: &'a str,
+    pub source_url: &'a str,
+}
+
 /// Lua function fields の評価方法。
 ///
 /// `Auto` は推論できる function を宣言的な skin document へ変換し、推論できない
@@ -246,6 +254,9 @@ pub trait LuaMainState {
     }
     fn float(&self, id: i32) -> f64;
     fn text(&self, id: i32) -> String;
+    fn difficulty_tables(&self) -> Vec<LuaDifficultyTableEntry<'_>> {
+        Vec::new()
+    }
     fn timer(&self, id: i32) -> Option<i32>;
     fn event_index(&self, id: i32) -> i32;
     fn gauge_type(&self) -> i32;

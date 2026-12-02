@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::difficulty_table_memberships::ChartTableHashes;
 
 impl WinitApp {
     pub(super) fn view_state(&self) -> AppViewState {
@@ -48,7 +49,7 @@ impl WinitApp {
     pub(super) fn current_result_summary(&self) -> Option<&ResultSummary> {
         self.result
             .finished_course_skin_summary
-            .as_ref()
+            .as_deref()
             .or_else(|| self.result.finished_play.as_ref().map(|finished| &finished.summary))
     }
 
@@ -75,7 +76,8 @@ impl WinitApp {
         rian_course_hash_v1: Option<String>,
         bms_ir_course_key: Option<String>,
     ) {
-        self.result.finished_course_skin_summary = Some(course_result_summary_for_skin(&course));
+        self.result.finished_course_skin_summary =
+            Some(Box::new(course_result_summary_for_skin(&course)));
         self.result.finished_course = Some(course);
         self.result.finished_course_hash = course_hash;
         self.result.finished_course_rian_hash_v1 = rian_course_hash_v1;
@@ -152,6 +154,10 @@ impl WinitApp {
                 AppSceneSnapshot::Result(ResultSnapshot {
                     chart_md5: summary.chart_md5,
                     chart_sha256: summary.chart_sha256,
+                    difficulty_tables: self.play.difficulty_table_memberships.for_result(
+                        ChartTableHashes { sha256: summary.chart_sha256, md5: summary.chart_md5 },
+                        self.play.active_course.is_some() || self.result.finished_course.is_some(),
+                    ),
                     screen_size: [0, 0],
                     last_played_at: summary.last_played_at,
                     lr2_progress: if self.result.lr2_result_epoch
@@ -163,7 +169,7 @@ impl WinitApp {
                     },
                     operating_time_ms: 0,
                     player_name: String::new(),
-                    target_name: summary.target_name.clone(),
+                    effective_target_name: summary.effective_target_name.clone(),
                     target: summary.target.as_string(),
                     current_fps: 0,
                     skin_input: Default::default(),
@@ -627,6 +633,7 @@ impl WinitApp {
     }
 
     pub(super) fn apply_play_table_text(&self, snapshot: &mut RenderSnapshot) {
+        snapshot.difficulty_tables = self.play.difficulty_table_memberships.memberships.clone();
         snapshot.table_text_primary = self.play.play_table_text_primary.clone();
         snapshot.table_text_secondary = self.play.play_table_text_secondary.clone();
         snapshot.table_text_fallback = self.play.play_table_text_fallback.clone();

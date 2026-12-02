@@ -75,12 +75,23 @@ fn v42_recognizes_existing_lr2_imports_and_keeps_native_plays_separate() {
         .unwrap();
     assert_eq!(marked, [old_lr2]);
     score.played_at += 60;
-    assert!(!insert_imported_course_score(&mut conn, &score, ScoreSourceKind::Lr2).unwrap());
+    assert_eq!(
+        insert_imported_course_score(&mut conn, &score, ScoreSourceKind::Lr2, None, None).unwrap(),
+        CourseImportOutcome::Unchanged
+    );
     let best = best_course_score(&conn, "same", LN_POLICY, RuleMode::Lr2Oraja).unwrap().unwrap();
     assert_eq!(best.play_count, 2);
     assert_eq!(best.last_played_at, Some(100));
-    assert!(insert_imported_course_score(&mut conn, &score, ScoreSourceKind::Lr2Oraja).unwrap());
-    assert!(!insert_imported_course_score(&mut conn, &score, ScoreSourceKind::Lr2Oraja).unwrap());
+    assert_eq!(
+        insert_imported_course_score(&mut conn, &score, ScoreSourceKind::Lr2Oraja, None, None)
+            .unwrap(),
+        CourseImportOutcome::Inserted
+    );
+    assert_eq!(
+        insert_imported_course_score(&mut conn, &score, ScoreSourceKind::Lr2Oraja, None, None)
+            .unwrap(),
+        CourseImportOutcome::Unchanged
+    );
 }
 
 fn sample_score(

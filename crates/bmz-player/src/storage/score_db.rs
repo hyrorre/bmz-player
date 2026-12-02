@@ -164,7 +164,7 @@ pub struct DailyPlayerStats {
     pub miss_count_update_count: u64,
 }
 
-/// Local play timestamps where a chart improved its lamp or EX score.
+/// Local and imported timestamps where a chart improved its lamp or EX score.
 ///
 /// The map returned by [`ScoreDatabase::chart_update_times_since`] is keyed by
 /// the same score aggregation dimensions as `score_best`, so LN policy and

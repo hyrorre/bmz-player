@@ -1,6 +1,10 @@
+use std::collections::HashSet;
+
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::common::{hash_to_hex, hex_to_hash};
+use super::migration::{NORMALIZED_TABLE_HASH_VERSION, TABLE_HASH_WHITESPACE};
 use crate::difficulty_table::FetchedDifficultyTable;
 
 // Stored in the existing download_metadata_version column.
@@ -101,8 +105,8 @@ pub(super) fn upsert_difficulty_table_in_transaction(
         insert.execute(params![
             table_id,
             entry.level,
-            entry.md5,
-            entry.sha256,
+            entry.md5.trim().to_ascii_lowercase(),
+            entry.sha256.trim().to_ascii_lowercase(),
             entry.title,
             entry.artist,
             entry.comment,
@@ -299,6 +303,87 @@ pub(super) fn list_entries_by_sha256s(
     list_entries_by_hash_column(conn, "sha256", sha256s)
 }
 
+pub(super) fn list_chart_memberships(
+    conn: &Connection,
+    sha256: Option<[u8; 32]>,
+    md5: Option<[u8; 16]>,
+    enabled_sources: &[String],
+    account_source_prefix: Option<&str>,
+) -> Result<Vec<DifficultyTableEntryRecord>> {
+    if (sha256.is_none() && md5.is_none())
+        || (enabled_sources.is_empty() && account_source_prefix.is_none())
+    {
+        return Ok(Vec::new());
+    }
+    // Offline export also supports opening a library created before the hash migration.
+    let legacy = conn.is_readonly(rusqlite::MAIN_DB)?
+        && conn.pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0))?
+            < NORMALIZED_TABLE_HASH_VERSION;
+    let mut stmt = conn.prepare_cached(&chart_memberships_sql(legacy))?;
+    let mut parameters = vec![
+        sha256.map(|hash| hash_to_hex(&hash)),
+        md5.map(|hash| hash_to_hex(&hash)),
+        Some(serde_json::to_string(enabled_sources)?),
+        account_source_prefix.map(str::to_owned),
+    ];
+    if legacy {
+        parameters.push(Some(TABLE_HASH_WHITESPACE.to_owned()));
+    }
+    let rows =
+        stmt.query_map(rusqlite::params_from_iter(parameters), difficulty_table_entry_from_row)?;
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    for row in rows {
+        let row = row?;
+        let sha256_matches = sha256
+            .zip(hex_to_hash::<32>(row.sha256.trim()).ok())
+            .map(|(expected, actual)| expected == actual);
+        let md5_matches = md5
+            .zip(hex_to_hash::<16>(row.md5.trim()).ok())
+            .map(|(expected, actual)| expected == actual);
+        if sha256_matches.or(md5_matches) == Some(true)
+            && md5_matches != Some(false)
+            && seen.insert((row.source_url.clone(), row.level.clone()))
+        {
+            result.push(row);
+        }
+    }
+    Ok(result)
+}
+
+fn chart_memberships_sql(legacy: bool) -> String {
+    let hash_filter = if legacy {
+        "lower(trim(dte.sha256, ?5)) = ?1 OR lower(trim(dte.md5, ?5)) = ?2"
+    } else {
+        "dte.rowid IN (
+             SELECT rowid FROM difficulty_table_entries WHERE sha256 = ?1
+             UNION SELECT rowid FROM difficulty_table_entries WHERE md5 = ?2
+         )"
+    };
+    format!(
+        "SELECT dt.source_url, dt.name, dt.symbol, dte.level, dte.md5, dte.sha256
+         FROM difficulty_table_entries dte
+         JOIN difficulty_tables dt ON dt.id = dte.table_id
+         WHERE ({hash_filter})
+           AND (dt.source_url IN (SELECT value FROM json_each(?3))
+             OR substr(dt.source_url, 1, length(?4)) = ?4)
+         ORDER BY dte.rowid"
+    )
+}
+
+fn difficulty_table_entry_from_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<DifficultyTableEntryRecord> {
+    Ok(DifficultyTableEntryRecord {
+        source_url: row.get(0)?,
+        table_name: row.get(1)?,
+        table_symbol: row.get(2)?,
+        level: row.get(3)?,
+        md5: row.get(4)?,
+        sha256: row.get(5)?,
+    })
+}
+
 /// Above this many hashes, reading every entry once beats one index probe per hash
 /// (48k entries: 30-50 ms to read, against ~300 ms of probes for a 68k-chart folder).
 const FULL_SCAN_HASH_COUNT: usize = 4096;
@@ -318,16 +403,6 @@ fn list_entries_by_hash_column(
     if hashes.is_empty() {
         return Ok(Vec::new());
     }
-    let entry = |row: &rusqlite::Row<'_>| {
-        Ok(DifficultyTableEntryRecord {
-            source_url: row.get(0)?,
-            table_name: row.get(1)?,
-            table_symbol: row.get(2)?,
-            level: row.get(3)?,
-            md5: row.get(4)?,
-            sha256: row.get(5)?,
-        })
-    };
     let mut result = Vec::new();
     if hashes.len() >= FULL_SCAN_HASH_COUNT {
         let wanted: std::collections::HashSet<&str> = hashes.iter().copied().collect();
@@ -337,7 +412,7 @@ fn list_entries_by_hash_column(
              JOIN difficulty_tables dt ON dt.id = dte.table_id
              ORDER BY dte.rowid",
         )?;
-        for row in stmt.query_map([], entry)? {
+        for row in stmt.query_map([], difficulty_table_entry_from_row)? {
             let row = row?;
             let hash = if column == "md5" { &row.md5 } else { &row.sha256 };
             if wanted.contains(hash.as_str()) {
@@ -355,7 +430,7 @@ fn list_entries_by_hash_column(
     );
     let mut stmt = conn.prepare(&sql)?;
     for hash in hashes {
-        for row in stmt.query_map(params![hash], entry)? {
+        for row in stmt.query_map(params![hash], difficulty_table_entry_from_row)? {
             result.push(row?);
         }
     }
@@ -413,6 +488,141 @@ mod tests {
             courses: Vec::new(),
             fetched_at: 1_700_000_000,
         }
+    }
+
+    #[test]
+    fn chart_memberships_follow_row_order_and_ignore_duplicates_conflicts_and_inactive_sources() {
+        let mut conn = open_db();
+        let sha256 = hash_to_hex(&[0xab; 32]);
+        let md5 = hash_to_hex(&[0xcd; 16]);
+        let wrong_sha256 = hash_to_hex(&[0x12; 32]);
+        let wrong_md5 = hash_to_hex(&[0x34; 16]);
+        let entry = |level: &str, sha256: &str, md5: &str| FetchedTableEntry {
+            level: level.to_string(),
+            sha256: sha256.to_string(),
+            md5: md5.to_string(),
+            ..Default::default()
+        };
+        let mut store = |source, entries| {
+            let mut table = sample_table(source);
+            table.entries = entries;
+            upsert_difficulty_table(&mut conn, &table).unwrap();
+        };
+        store(
+            "https://example.com/z",
+            vec![
+                entry("EX", "", &format!("\u{3000}{}\t", md5.to_uppercase())),
+                entry("EX", &sha256, &md5),
+                entry("sha conflict", &wrong_sha256, &md5),
+                entry("md5 conflict", &sha256, &wrong_md5),
+                entry("11", &sha256, "invalid"),
+            ],
+        );
+        store("bmz-rian-table:old:1", vec![entry("old", &sha256, "")]);
+        store("https://example.com/a", vec![entry("11", &sha256, "")]);
+        store("https://example.com/disabled", vec![entry("disabled", &sha256, "")]);
+        store("bmz-rian-table:current:1", vec![entry("07", "", &md5)]);
+        let sources = ["https://example.com/a".to_string(), "https://example.com/z".to_string()];
+        let entries = list_chart_memberships(
+            &conn,
+            Some([0xab; 32]),
+            Some([0xcd; 16]),
+            &sources,
+            Some("bmz-rian-table:current:"),
+        )
+        .unwrap();
+        let actual: Vec<_> =
+            entries.iter().map(|entry| (entry.source_url.as_str(), entry.level.as_str())).collect();
+        assert_eq!(
+            actual,
+            [
+                ("https://example.com/z", "EX"),
+                ("https://example.com/z", "11"),
+                ("https://example.com/a", "11"),
+                ("bmz-rian-table:current:1", "07"),
+            ],
+        );
+        assert!(entries[0].sha256.is_empty());
+        assert_eq!(entries[0].md5, md5);
+        assert_eq!(
+            list_chart_memberships(&conn, None, Some([0xcd; 16]), &sources, None)
+                .unwrap()
+                .iter()
+                .map(|entry| entry.level.as_str())
+                .collect::<Vec<_>>(),
+            ["EX", "sha conflict"],
+        );
+        assert!(list_chart_memberships(&conn, None, None, &sources, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn chart_memberships_use_hash_indexes_after_normalizing_legacy_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let previous =
+            LIBRARY_MIGRATIONS.partition_point(|m| m.version < NORMALIZED_TABLE_HASH_VERSION);
+        run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..previous]).unwrap();
+        let source = "https://example.com/legacy";
+        conn.execute(
+            "INSERT INTO difficulty_tables (id, source_url, head_url, name, symbol, level_order, fetched_at)
+             VALUES (1, ?1, ?1, 'Legacy table', '★', '[]', 1)",
+            [source],
+        )
+        .unwrap();
+        let sha256 = hash_to_hex(&[0xab; 32]);
+        let md5 = hash_to_hex(&[0xcd; 16]);
+        conn.execute(
+            "INSERT INTO difficulty_table_entries (table_id, level, sha256, md5, title, artist, comment)
+             VALUES (1, '1', ?1, ?2, 'Old chart', '', ''), (1, '2', ?1, ?2, 'Other chart', '', '')",
+            params![
+                format!("\u{3000}{}\t", sha256.to_uppercase()),
+                format!("\n{}\u{a0}", md5.to_uppercase()),
+            ],
+        )
+        .unwrap();
+        let sources = [source.to_owned()];
+        let readonly =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let lookup = |conn| {
+            list_chart_memberships(conn, Some([0xab; 32]), Some([0xcd; 16]), &sources, None)
+                .unwrap()
+        };
+        let before = lookup(&readonly);
+        assert_eq!(before.iter().map(|entry| entry.level.as_str()).collect::<Vec<_>>(), ["1", "2"]);
+        assert_ne!(before[0].sha256, sha256);
+
+        // First stop at main's v43, then reopen through the normal Select startup path.
+        run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..=previous]).unwrap();
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0)).unwrap(),
+            43
+        );
+        assert!(!conn.column_exists(None, "difficulty_table_entries", "org_md5").unwrap());
+        crate::storage::migration::migrate_library_db_for_select(&path).unwrap();
+        let rows = list_table_entries(&readonly, source).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|entry| entry.org_md5.is_empty()));
+        let upgraded = lookup(&conn);
+        assert_eq!(upgraded.len(), 2);
+        assert_eq!(lookup(&readonly).len(), 2);
+        assert!(upgraded.iter().all(|entry| entry.md5 == md5 && entry.sha256 == sha256));
+        let plan = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", chart_memberships_sql(false)))
+            .unwrap()
+            .query_map(params![sha256, md5, "[]", sources[0]], |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert!(plan.iter().any(|step| step.contains("idx_dte_sha256")), "{plan:?}");
+        assert!(plan.iter().any(|step| step.contains("idx_dte_md5")), "{plan:?}");
+        assert!(plan.iter().all(|step| !step.starts_with("SCAN dte")), "{plan:?}");
+        upsert_difficulty_table(&mut conn, &sample_table(source)).unwrap();
+        crate::storage::migration::migrate_library_db(&path).unwrap();
+        assert_eq!(
+            list_table_entries_at_level(&readonly, source, "1").unwrap()[0].org_md5,
+            ["a1".repeat(16)]
+        );
     }
 
     #[test]

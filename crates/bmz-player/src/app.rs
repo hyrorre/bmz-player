@@ -174,7 +174,7 @@ use crate::storage::replay_import::{
 };
 use crate::storage::scan::{ScanPhase, ScanProgress, ScanReport, SongScanScope};
 use crate::storage::score_db::{DailyPlayerStats, PlayerStats, ScoreDatabase, ScoreKey};
-use crate::storage::score_import::{ScoreImportRequest, import_scores};
+use crate::storage::score_import::{ScoreImportRequest, import_profile_data};
 use crate::table_cmd::{TableFetchOutcome, TableFetchReport};
 use crate::ui::{
     CourseEditorAction, CourseEditorChart, CourseEditorData, DebugInfo, EguiKeyConfigAction,
@@ -216,6 +216,10 @@ mod course_flow_metrics;
 mod course_flow_start;
 #[path = "app/course_metrics_state.rs"]
 mod course_metrics_state;
+mod difficulty_table_memberships;
+pub(crate) use difficulty_table_memberships::{
+    ChartTableHashes, load_memberships as load_difficulty_table_memberships,
+};
 mod download_flow;
 mod event_loop_probe;
 mod frame_flow;
@@ -991,6 +995,7 @@ pub(crate) fn offline_skin_load_state(
         freq_semitones: play.applied_arrange.freq_semitones,
         score_save_disabled: true,
         target: play.target_option,
+        resolved_target: play.resolved_target.clone(),
         ..Default::default()
     };
     let mut runtime = lua_runtime_state_for_play(

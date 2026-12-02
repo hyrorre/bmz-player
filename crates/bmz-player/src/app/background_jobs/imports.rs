@@ -4,10 +4,11 @@ impl WinitApp {
     pub(in crate::app) fn import_external_scores(&mut self, request: ScoreImportRequest) {
         let label = request.kind.label();
         let path = request.path.display().to_string();
-        match import_scores(
+        match import_profile_data(
             &request,
             &mut self.boot.library_db,
             &mut self.boot.score_db,
+            &self.boot.collection_db,
             now_unix_seconds(),
         ) {
             Ok(report) => {

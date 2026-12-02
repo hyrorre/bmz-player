@@ -1,6 +1,19 @@
 use super::*;
 use rusqlite::Connection;
 
+pub(crate) fn local_rival(id: &str, name: &str) -> crate::config::profile_config::RivalEntry {
+    use crate::config::profile_config::{RivalEntry, RivalSourceConfig};
+    RivalEntry {
+        id: id.into(),
+        display_name: name.into(),
+        source: RivalSourceConfig::LocalProfile,
+        profile_id: id.into(),
+        path: String::new(),
+        ir_service: String::new(),
+        ir_user_id: String::new(),
+    }
+}
+
 pub(crate) struct ProfileTestDir {
     pub paths: AppPaths,
     root: PathBuf,

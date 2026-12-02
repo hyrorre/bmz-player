@@ -26,6 +26,7 @@ pub struct SelectSnapshot {
     pub operating_time_ms: i32,
     pub skin_input: SkinLogicalInputSnapshot,
     pub skin_attempt: SkinAttemptState,
+    pub difficulty_tables: DifficultyTableMemberships,
     /// 現在の選曲スキンスロットに設定された destination offset。
     pub skin_offsets: SkinOffsetValues,
     pub selection_time: TimeUs,
@@ -74,7 +75,6 @@ pub struct SelectSnapshot {
     /// 選曲中に配置が確定している場合だけ `pattern[表示先レーン] = 元レーン` を格納する。
     pub lane_shuffle_pattern: Vec<u8>,
     pub target: String,
-    pub resolved_target_name: Option<String>,
     /// beatoraja STRING_CHARTREPLICATION (86)。
     pub chart_replication_mode: String,
     pub gauge: String,
@@ -173,7 +173,7 @@ pub struct SelectSnapshot {
     /// beatoraja の `MusicSelector.getRival() != null` に相当する選択状態。
     /// 対象譜面にライバルスコアがなくても true のままにする。
     pub rival_selected: bool,
-    /// 選択ライバル名。未プレイ譜面でも STRING_RIVAL (1) へ表示する。
+    /// 選択中のライバル名 (text ref 1)。未選択なら空文字。
     pub rival_name: String,
     /// beatoraja IndexType autosave_replay1..4 (321..324) image row indices.
     pub replay_slot_rule_indices: [i64; 4],
@@ -294,6 +294,7 @@ impl Default for SelectSnapshot {
             operating_time_ms: 0,
             skin_input: SkinLogicalInputSnapshot::default(),
             skin_attempt: SkinAttemptState::default(),
+            difficulty_tables: Default::default(),
             skin_offsets: SkinOffsetValues::default(),
             selection_time: TimeUs::default(),
             option_panel_time: TimeUs::default(),
@@ -323,7 +324,6 @@ impl Default for SelectSnapshot {
             arrange_2p: String::new(),
             lane_shuffle_pattern: Vec::new(),
             target: String::new(),
-            resolved_target_name: None,
             chart_replication_mode: String::new(),
             gauge: String::new(),
             gauge_auto_shift: String::new(),

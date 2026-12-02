@@ -29,6 +29,9 @@ BMZ メニューは、本体・プロファイル・スキンの設定とツー�
 | 連携・録画 | Discord・oraja_helper・OBS WebSocket・スクリーンショットを縦に並べて表示 |
 | データ移行 | 上部のプルダウンで内容を切り替え |
 
+「データ移行」のスコアインポートでは、元の場所にある beatoraja の `score.db` を選ぶと、履歴とお気に入りも読み込みます。
+旧版の `songdata.db` と新版の `songreview.db` は個別にも選べます。操作手順は[移行マニュアル](../manual/ja/03-migration.md)を参照してください。
+
 ## 保存と反映
 
 OBSの接続手順・コマンド登録・設定例は[OBS WebSocket連携](obs.md)を参照してください。

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::difficulty_table_memberships::ChartTableHashes;
 
 impl WinitApp {
     pub(super) fn prepare_play_skin_for_scene(
@@ -416,6 +417,7 @@ impl WinitApp {
             session_options.gamepad_slots,
         ));
         self.capture_play_table_text_for_chart(chart_id);
+        self.capture_play_difficulty_tables(ChartTableHashes::from_snapshot(&snapshot));
         self.apply_course_skin_context(&mut snapshot);
         self.apply_play_table_text(&mut snapshot);
         self.play.last_play_snapshot = Some(snapshot.clone());
@@ -539,7 +541,7 @@ impl WinitApp {
             &active_play.running.session.recent_judgements,
             active_play.running.best_ex_score,
             active_play.running.best_ghost.as_deref(),
-            active_play.running.target_ex_score,
+            active_play.running.effective_target.as_ref().map(|target| target.ex_score),
             &active_play.running.bga_frames,
             &active_play.running.render_snapshot_cache,
         );
@@ -547,10 +549,10 @@ impl WinitApp {
         // READY前から実際の配置をスキンへ渡す。arrange名だけでは
         // RANDOM lane ref (450..469) を解決できないため、確定patternも必要。
         apply_play_arrange_to_snapshot(&mut snapshot, &active_play.running.applied_arrange);
-        snapshot.target = active_play.running.target_option.as_string();
-        snapshot.resolved_target_name = active_play.running.rival_name.clone().or_else(|| {
-            active_play.running.resolved_target.as_ref().map(|target| target.name.clone())
-        });
+        crate::screens::play_loop::apply_running_play_target_to_snapshot(
+            &mut snapshot,
+            &active_play.running,
+        );
         snapshot.stagefile_background = self.play.play_stagefile_loaded;
         snapshot.stagefile_image_size = self.play.play_stagefile_size;
         snapshot.backbmp_background = self.play.play_backbmp_loaded;
@@ -558,6 +560,8 @@ impl WinitApp {
         snapshot.play_elapsed_time = play_elapsed_time;
         snapshot.ready_elapsed_time = self.play_ready_animation_elapsed_time();
         snapshot.seamless_play_entry = self.play.play_entry_presentation.is_seamless();
+        let hashes = ChartTableHashes::from_snapshot(&snapshot);
+        self.refresh_play_difficulty_tables(hashes);
         self.apply_course_skin_context(&mut snapshot);
         self.apply_play_table_text(&mut snapshot);
         crate::screens::play_snapshot::refresh_play_skin_visuals_with_input_elapsed(

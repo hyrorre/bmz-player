@@ -209,6 +209,46 @@ fn export_uses_library_chart_encoding_without_writing_to_library() {
     assert_ne!(automatic.play.session.chart.metadata.title, "한글음악");
 }
 
+#[test]
+fn export_play_snapshot_includes_difficulty_table_memberships() {
+    use crate::config::app_config::{AppConfig, DifficultyTableSource};
+    use crate::difficulty_table::{FetchedDifficultyTable, FetchedTableEntry};
+    use crate::storage::{
+        common::hash_to_hex, library_db::LibraryDatabase, migration::migrate_library_db,
+    };
+
+    let fixture = Fixture::new();
+    let source_url = "https://example.com/table";
+    let mut config = AppConfig::default();
+    config.tables.sources = vec![DifficultyTableSource { url: source_url.into(), enabled: true }];
+    crate::config::save::save_app_config(&fixture.paths.config_toml, &config).unwrap();
+    migrate_library_db(&fixture.paths.library_db).unwrap();
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let identity =
+        bmz_chart::hash::compute_chart_identity(&fs::read(&fixture.options.chart).unwrap());
+    db.upsert_difficulty_table(&FetchedDifficultyTable {
+        source_url: source_url.into(),
+        head_url: source_url.into(),
+        name: "Test table".into(),
+        symbol: "sl".into(),
+        level_order: Vec::new(),
+        entries: vec![FetchedTableEntry {
+            level: "07".into(),
+            sha256: hash_to_hex(&identity.file_sha256),
+            ..Default::default()
+        }],
+        courses: Vec::new(),
+        fetched_at: 1,
+    })
+    .unwrap();
+
+    let simulation = fixture.simulation();
+    assert!(db.delete_difficulty_table(source_url).unwrap());
+    let snapshot = simulation.snapshot(0, &Default::default());
+    assert_eq!(snapshot.difficulty_tables.joined(), "sl07");
+    assert_eq!(snapshot.difficulty_tables.entries()[0].source_url, source_url);
+}
+
 struct Fixture {
     root: PathBuf,
     paths: AppPaths,
@@ -534,6 +574,51 @@ fn video_export_graphs_follow_the_selected_branch() {
         assert_eq!(after.notes[second].values[5], 1);
         assert_eq!(after.judge[second].values, [0, 1, 0, 0, 0, 0]);
         assert_eq!(after.early_late[second].values[1], 1);
+    }
+}
+
+#[test]
+fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
+    use crate::config::profile_config::{RivalEntry, RivalSourceConfig, TargetOptionConfig};
+
+    let fixture = Fixture::new();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    for (target, has_rival, name) in [
+        (TargetOptionConfig::IrTop, false, "NO DATA"),
+        (TargetOptionConfig::RivalIndex(1), false, "NO RIVAL"),
+        (TargetOptionConfig::RivalIndex(1), true, "NO DATA"),
+    ] {
+        let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+        profile.play.target = target;
+        profile.rival.entries.clear();
+        if has_rival {
+            profile.rival.entries.push(RivalEntry {
+                id: "rival".into(),
+                display_name: "Rival".into(),
+                source: RivalSourceConfig::LocalProfile,
+                profile_id: "rival".into(),
+                path: String::new(),
+                ir_service: String::new(),
+                ir_user_id: String::new(),
+            });
+        }
+        crate::config::save::save_profile_config(&path, &profile).unwrap();
+
+        let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+        let load = crate::app::offline_skin_load_state(
+            &prepared.play,
+            &prepared.profile,
+            prepared.best,
+            prepared.play.session.chart.metadata.key_mode,
+            prepared.mode,
+        );
+        assert_eq!(load.text_values[&1], name, "{target:?}");
+
+        let mut simulation = fixture.simulation();
+        simulation.advance_to(48_000, |_| Ok(())).unwrap();
+        let snapshot = simulation.snapshot(1_000_000, &Default::default());
+        assert_eq!(snapshot.effective_target_name.as_deref(), Some(name), "{target:?}");
+        assert_eq!(snapshot.target_ex_score, Some(0), "{target:?}");
     }
 }
 

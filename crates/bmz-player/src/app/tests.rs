@@ -232,7 +232,7 @@ fn chart_row_with_mode(index: usize, mode: &str) -> SelectItem {
     SelectItem::Chart(row)
 }
 
-fn select_chart_row(index: usize) -> SelectChartRow {
+pub(super) fn select_chart_row(index: usize) -> SelectChartRow {
     SelectChartRow {
         table_mode: None,
         last_played_at: None,
@@ -294,7 +294,7 @@ fn select_chart_row(index: usize) -> SelectChartRow {
     }
 }
 
-fn select_course_row(resolved_count: usize, entry_count: usize) -> SelectCourseRow {
+pub(super) fn select_course_row(resolved_count: usize, entry_count: usize) -> SelectCourseRow {
     let entry_previews = (0..entry_count)
         .map(|index| crate::screens::select_model::CourseEntryPreview {
             title: format!("Stage {}", index + 1),

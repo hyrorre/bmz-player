@@ -199,8 +199,8 @@ cuts = [3, 5, 7, 9, 10]
 | `score_rate` | EXスコア率（0〜100） |
 | `play_count` | プレイ回数 |
 | `added_at` | ライブラリへの初回登録日時 |
-| `lamp_updated_at` | ランプを更新したローカルプレイ日時 |
-| `score_updated_at` | EXスコアを更新したローカルプレイ日時 |
+| `lamp_updated_at` | BMZ のプレイまたは取り込んだ beatoraja の更新履歴で、ランプが向上した日時 |
+| `score_updated_at` | BMZ のプレイまたは取り込んだ beatoraja の更新履歴で、EX スコアが向上した日時 |
 
 日時にはOSのローカル日付を使います。
 

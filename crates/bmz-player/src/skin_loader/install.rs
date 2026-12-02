@@ -172,6 +172,20 @@ impl LuaMainState for RenderLuaMainState<'_> {
         self.text_values.get(&id).cloned().unwrap_or_default()
     }
 
+    fn difficulty_tables(&self) -> Vec<bmz_skin::LuaDifficultyTableEntry<'_>> {
+        self.state
+            .difficulty_tables
+            .entries()
+            .iter()
+            .map(|entry| bmz_skin::LuaDifficultyTableEntry {
+                symbol: &entry.symbol,
+                level: &entry.level,
+                name: &entry.name,
+                source_url: &entry.source_url,
+            })
+            .collect()
+    }
+
     fn timer(&self, id: i32) -> Option<i32> {
         lua_main_state_timer(id, self.state)
     }

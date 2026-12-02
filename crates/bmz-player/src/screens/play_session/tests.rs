@@ -102,19 +102,18 @@ fn play_target_display_name_survives_placeholder_and_session_preparation() {
         (TargetOption::RankAaa, Some("NONE"), "NONE"),
         (TargetOption::RankAaa, Some("RANK_AAA"), "RANK_AAA"),
         (TargetOption::RankAaa, None, "RANK AAA"),
-        (TargetOption::IrTop, None, ""),
+        (TargetOption::IrTop, None, "NO DATA"),
         (TargetOption::None, None, ""),
     ] {
         let options = PlaySessionOptions {
             target,
-            resolved_target: name
-                .map(|name| ResolvedTarget { name: name.to_string(), ex_score: 123 }),
+            resolved_target: name.map(|name| ResolvedTarget::new(name, 123)),
             ..Default::default()
         };
         let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
         apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
         assert_eq!(snapshot.target, target.as_string());
-        assert_eq!(snapshot.resolved_target_name.as_deref(), name);
+        assert_eq!(snapshot.effective_target_name.as_deref().unwrap_or_default(), expected_name);
         if name.is_some() {
             assert_eq!(snapshot.target_ex_score, Some(123));
         }
@@ -126,30 +125,28 @@ fn play_target_display_name_survives_placeholder_and_session_preparation() {
             Box::new(BufferedInputBackend::default()),
         );
         assert_eq!(prepared.target_option, target);
-        assert_eq!(prepared.target_name, expected_name);
         assert_eq!(prepared.resolved_target.as_ref().map(|target| target.name.as_str()), name);
     }
 }
 
 #[test]
-fn selected_rival_without_score_survives_session_preparation() {
+fn missing_rival_score_leaves_the_comparison_to_the_configured_target() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
-    for target in [TargetOption::None, TargetOption::RankAaa, TargetOption::IrTop] {
-        let options = PlaySessionOptions {
-            target,
-            rival_name: Some("未プレイ_ライバル".to_string()),
-            ..Default::default()
-        };
+    for (target, expected) in [
+        (TargetOption::None, None),
+        (TargetOption::RankAaa, Some("RANK AAA")),
+        (TargetOption::IrTop, Some("NO DATA")),
+    ] {
+        let options = PlaySessionOptions { target, ..Default::default() };
         let mut snapshot = bmz_render::snapshot::RenderSnapshot::default();
         apply_placeholder_session_visuals(&mut snapshot, &profile, KeyMode::K7, &options);
-        assert_eq!(snapshot.resolved_target_name.as_deref(), Some("未プレイ_ライバル"));
+        assert_eq!(snapshot.effective_target_name.as_deref(), expected);
         let prepared = build_prepared_play_session_from_preloaded(
             preloaded_play_session(chart()),
             &profile,
             options,
             Box::new(BufferedInputBackend::default()),
         );
-        assert_eq!(prepared.target_name, "未プレイ_ライバル");
         assert_eq!(prepared.target_option, target);
         assert!(prepared.resolved_target.is_none());
     }
