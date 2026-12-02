@@ -36,7 +36,7 @@ pub(super) fn import_lr2_course(
     let counts = row.import_counts();
     for target in targets {
         let insert = lr2_course_score_insert(row, min_bp, target, rule_mode, imported_at);
-        match score_db.insert_imported_course_score(&insert, ScoreSourceKind::Lr2, Some(counts))? {
+        match score_db.insert_imported_course_score(&insert, ScoreSourceKind::Lr2, counts)? {
             CourseImportOutcome::Inserted => imported += 1,
             CourseImportOutcome::Corrected => corrected += 1,
             CourseImportOutcome::Unchanged => {}

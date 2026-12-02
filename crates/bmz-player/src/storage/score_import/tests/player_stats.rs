@@ -16,6 +16,97 @@ fn add_player_table(conn: &Connection) {
 }
 
 #[test]
+fn covered_dp_log_keeps_its_play_in_select_and_uses_one_play_from_the_snapshot() {
+    for logs_first in [false, true] {
+        let (library, mut db, sha, _) = open_test_databases();
+        let score = Connection::open_in_memory().unwrap();
+        create_beatoraja_source(&score, &sha, 1_700_000_010, 0);
+        score
+            .execute_batch(
+                "ALTER TABLE score ADD COLUMN playcount INTEGER DEFAULT 5;
+            ALTER TABLE score ADD COLUMN clearcount INTEGER DEFAULT 4;
+            UPDATE score SET option=200",
+            )
+            .unwrap();
+        let log = Connection::open_in_memory().unwrap();
+        create_beatoraja_source(&log, &sha, 1_700_000_000, 0);
+        log.execute_batch("UPDATE score SET option=100; ALTER TABLE score RENAME TO scoredatalog")
+            .unwrap();
+        let import = |source: &Connection, db: &mut ScoreDatabase| {
+            import_beatoraja_scores(source, ScoreImportKind::Beatoraja, &library, db, 42).unwrap()
+        };
+        for source in if logs_first { [&log, &score] } else { [&score, &log] } {
+            assert_eq!(import(source, &mut db).imported, 1);
+        }
+        let keys = [DoubleOptionScoreBucket::Off, DoubleOptionScoreBucket::Battle].map(|bucket| {
+            ScoreKey::with_options(sha, LnScorePolicy::ForceLn, bucket, RuleMode::Beatoraja)
+        });
+        let counts = |db: &ScoreDatabase| {
+            db.best_scores_for_charts(&keys)
+                .unwrap()
+                .into_iter()
+                .map(|best| (best.play_count, best.clear_count))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(counts(&db), [(1, 1), (4, 3)]);
+        assert_eq!(
+            db.top_played_chart_hashes(RuleMode::Beatoraja, 1).unwrap().0,
+            [hash_to_hex(&sha)]
+        );
+        assert_eq!(
+            db.scored_chart_hashes(RuleMode::Beatoraja, true, None::<fn(&str) -> bool>).unwrap(),
+            [hash_to_hex(&sha)]
+        );
+        // Upgrade an existing v43 profile without reading the external DB again.
+        db.conn_mut().execute_batch("DROP TRIGGER chart_counts_insert; DROP TRIGGER chart_counts_update;
+            DROP TRIGGER chart_counts_delete; DROP TABLE chart_select_counts; PRAGMA user_version=43").unwrap();
+        run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+        assert_eq!(counts(&db), [(1, 1), (4, 3)]);
+        let log_id: i64 = db
+            .conn()
+            .query_row("SELECT id FROM score_history WHERE double_option='Off'", [], |r| r.get(0))
+            .unwrap();
+        db.purge_score_history_ids_and_rebuild(&[log_id]).unwrap();
+        assert_eq!(counts(&db), [(5, 4)]);
+    }
+}
+
+#[test]
+fn invalid_chart_counts_preserve_the_score_and_last_valid_snapshot() {
+    for kind in [ScoreImportKind::Lr2, ScoreImportKind::Beatoraja] {
+        let (mut library, mut db, sha, md5) = open_test_databases();
+        let source = Connection::open_in_memory().unwrap();
+        if kind == ScoreImportKind::Lr2 {
+            create_lr2_source(&source, &md5);
+        } else {
+            create_beatoraja_source(&source, &sha, 1_700_000_000, 0);
+            source
+                .execute_batch(
+                    "ALTER TABLE score ADD COLUMN playcount INTEGER;
+                ALTER TABLE score ADD COLUMN clearcount INTEGER",
+                )
+                .unwrap();
+        }
+        for (plays, clears, expected) in [(2, 3, (1, 1)), (5, 4, (5, 4)), (1, 3, (5, 4))] {
+            source
+                .execute("UPDATE score SET playcount=?1, clearcount=?2", [plays, clears])
+                .unwrap();
+            let report = if kind == ScoreImportKind::Lr2 {
+                import_lr2_scores(&source, kind, &mut library, &mut db, 42).unwrap()
+            } else {
+                import_beatoraja_scores(&source, kind, &library, &mut db, 42).unwrap()
+            };
+            assert_eq!(report.failed, 0);
+            let key =
+                ScoreKey::new(sha, LnScorePolicy::ForceLn).with_rule_mode(kind.rule_mode_enum());
+            let best = db.best_scores_for_charts(&[key]).unwrap().remove(0);
+            assert!(best.ex_score > 0);
+            assert_eq!((best.play_count, best.clear_count), expected);
+        }
+    }
+}
+
+#[test]
 fn chart_counts_replace_covered_logs_in_either_import_order_and_keep_local_plays() {
     for logs_first in [false, true] {
         let (library, mut db, sha, _) = open_test_databases();

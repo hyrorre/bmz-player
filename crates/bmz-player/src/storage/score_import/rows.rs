@@ -12,11 +12,16 @@ pub(super) struct Lr2ScoreRow {
     pub(super) total_notes: u32,
     pub(super) max_combo: u32,
     pub(super) min_bp: Option<i64>,
-    pub(super) play_count: u32,
-    pub(super) clear_count: u32,
+    pub(super) counts: Option<(u32, u32)>,
     pub(super) ghost: String,
     pub(super) random_seed: Option<i64>,
     pub(super) op_best: i64,
+}
+
+fn valid_counts(row: &Row<'_>, plays: usize, clears: usize) -> Option<(u32, u32)> {
+    let plays = row.get::<_, u32>(plays).ok()?;
+    let clears = row.get::<_, u32>(clears).ok()?;
+    (clears <= plays).then_some((plays, clears))
 }
 
 pub(super) fn lr2_row(row: &Row<'_>) -> rusqlite::Result<Lr2ScoreRow> {
@@ -31,8 +36,7 @@ pub(super) fn lr2_row(row: &Row<'_>) -> rusqlite::Result<Lr2ScoreRow> {
         total_notes: row.get(7)?,
         max_combo: row.get(8)?,
         min_bp: row.get(9)?,
-        play_count: row.get(10)?,
-        clear_count: row.get(11)?,
+        counts: valid_counts(row, 10, 11),
         ghost: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
         random_seed: row.get(13)?,
         op_best: row.get(14)?,
@@ -40,14 +44,14 @@ pub(super) fn lr2_row(row: &Row<'_>) -> rusqlite::Result<Lr2ScoreRow> {
 }
 
 impl Lr2ScoreRow {
-    pub(super) fn import_counts(&self) -> ImportCounts<'_> {
-        ImportCounts {
+    pub(super) fn import_counts(&self) -> Option<ImportCounts<'_>> {
+        self.counts.map(|(plays, clears)| ImportCounts {
             key: &self.md5,
             mode: 0,
-            plays: self.play_count,
-            clears: self.clear_count,
+            plays,
+            clears,
             date: 0,
-        }
+        })
     }
 }
 
@@ -80,7 +84,7 @@ pub(super) struct BeatorajaScoreRow {
 
 pub(super) fn beatoraja_row(row: &Row<'_>) -> rusqlite::Result<BeatorajaScoreRow> {
     Ok(BeatorajaScoreRow {
-        counts: row.get::<_, Option<u32>>(22)?.zip(row.get(23)?),
+        counts: valid_counts(row, 22, 23),
         sha256: row.get(0)?,
         mode: row.get(1)?,
         clear: row.get(2)?,

@@ -294,11 +294,6 @@ fn import_lr2_scores_with_device_type(
                 continue;
             }
         };
-        if row.clear_count > row.play_count {
-            report.failed += 1;
-            report.issue(ScoreImportIssueKind::InvalidScore, "LR2 clearcount exceeds playcount");
-            continue;
-        }
         // `op_best` describes the arrangement that produced LR2's best EX
         // score.  LR2's SCATTER / CONVERGE layouts cannot be represented by
         // BMZ, so reject the whole aggregate row rather than recording a
@@ -432,8 +427,7 @@ fn import_lr2_scores_with_device_type(
         record.double_option = options.applied_double_option.score_bucket();
         record.device_type = device_type;
         record.source_min_bp = imported_source_min_bp(row.min_bp, kind);
-        let counts =
-            ChartImportCounts { source_mode: Some(0), snapshot: Some(row.import_counts()) };
+        let counts = ChartImportCounts { source_mode: Some(0), snapshot: row.import_counts() };
         match score_db.import_chart_score(&record, false, counts)? {
             ImportedScoreReconciliation::Missing => {}
             ImportedScoreReconciliation::Unchanged => {
@@ -520,14 +514,6 @@ fn import_beatoraja_scores_with_device_type(
                 continue;
             }
         };
-        if row.counts.is_some_and(|(plays, clears)| clears > plays) {
-            report.failed += 1;
-            report.issue(
-                ScoreImportIssueKind::InvalidScore,
-                "beatoraja clearcount exceeds playcount",
-            );
-            continue;
-        }
         if is_course_hash(&row.sha256, 64) || (row.sha256.len() == 64 && row.mode >= 10) {
             if table == "score" {
                 let index = match &course_index {

@@ -1,5 +1,12 @@
 use super::*;
-use crate::storage::import_counts::ChartImportCounts;
+use crate::storage::import_counts::{ChartImportCounts, has_counts, refresh_chart_counts};
+
+fn refresh_source_counts(conn: &Connection, record: &ScoreRecord) -> Result<()> {
+    if record.source_kind != ScoreSourceKind::Local && has_counts(conn, "chart")? {
+        refresh_chart_counts(conn, &hash_to_hex(&record.chart_sha256))?;
+    }
+    Ok(())
+}
 
 impl ScoreDatabase {
     pub fn ir_submission_idempotency_key_for_history(
@@ -91,6 +98,7 @@ impl ScoreDatabase {
     ) -> Result<i64> {
         let tx = self.conn.transaction()?;
         let id = Self::insert_score_rows(&tx, record, mode, aggregate, evidence)?;
+        refresh_source_counts(&tx, record)?;
         tx.commit()?;
         Ok(id)
     }
@@ -218,6 +226,7 @@ impl ScoreDatabase {
             let id = Self::insert_score_rows(&tx, record, ScoreInsertMode::Full, aggregate, None)?;
             counts.store(&tx, record, id)?;
         }
+        refresh_source_counts(&tx, record)?;
         tx.commit()?;
         Ok(outcome)
     }
@@ -230,6 +239,9 @@ impl ScoreDatabase {
         let tx = self.conn.transaction()?;
         let outcome =
             Self::reconcile_score_rows(&tx, record, aggregate, ChartImportCounts::default())?;
+        if aggregate && outcome == ImportedScoreReconciliation::Corrected {
+            refresh_source_counts(&tx, record)?;
+        }
         tx.commit()?;
         Ok(outcome)
     }
@@ -410,9 +422,19 @@ impl ScoreDatabase {
         }
         let tx = self.conn.transaction()?;
         preserve_cleanup_aggregates(&tx, history_ids)?;
+        let affected = if has_counts(&tx, "chart")? {
+            tx.prepare("SELECT DISTINCT chart_sha256 FROM cleanup_removed")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        } else {
+            Vec::new()
+        };
         let removed_history = delete_score_history_ids(&tx, history_ids)?;
         rebuild_score_aggregates(&tx)?;
         restore_cleanup_aggregates(&tx)?;
+        for hash in affected {
+            refresh_chart_counts(&tx, &hash)?;
+        }
         tx.commit()?;
         Ok(removed_history)
     }
@@ -448,7 +470,17 @@ impl ScoreDatabase {
         score_history_id: i64,
         source: &ScoreHistorySourceRecord,
     ) -> Result<bool> {
-        let inserted = insert_score_history_source(&self.conn, score_history_id, source, true)?;
+        let tx = self.conn.transaction()?;
+        let inserted = insert_score_history_source(&tx, score_history_id, source, true)?;
+        if inserted > 0 && has_counts(&tx, "chart")? {
+            let hash: String = tx.query_row(
+                "SELECT chart_sha256 FROM score_history WHERE id = ?1",
+                [score_history_id],
+                |r| r.get(0),
+            )?;
+            refresh_chart_counts(&tx, &hash)?;
+        }
+        tx.commit()?;
         Ok(inserted > 0)
     }
 
@@ -477,6 +509,7 @@ impl ScoreDatabase {
         upsert_score_best(&tx, record, history_id)?;
         update_player_stats(&tx, record)?;
         insert_score_history_source(&tx, history_id, source, false)?;
+        refresh_source_counts(&tx, record)?;
         tx.commit()?;
         Ok(ScoreSourceInsertOutcome::Inserted { history_id })
     }

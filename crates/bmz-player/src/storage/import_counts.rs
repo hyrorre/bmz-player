@@ -16,6 +16,15 @@ pub(super) fn has_counts(conn: &Connection, kind: &str) -> Result<bool> {
     }
 }
 
+pub(super) fn refresh_chart_counts(conn: &Connection, hash: &str) -> Result<()> {
+    conn.prepare_cached(concat!(
+        "WITH targets(hash) AS (VALUES (?1)), ",
+        include_str!("migration/refresh_chart_counts.sql")
+    ))?
+    .execute([hash])?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CourseImportOutcome {
     Inserted,

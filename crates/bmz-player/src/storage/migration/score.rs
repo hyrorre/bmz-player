@@ -1406,4 +1406,12 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
         version: 43,
         statements: &[include_str!("imported_play_counts.sql")],
     },
+    Migration {
+        version: 44,
+        statements: &[
+            include_str!("chart_select_counts.sql"),
+            concat!("WITH targets(hash) AS (SELECT DISTINCT target_hash FROM imported_play_counts WHERE target_kind='chart'), ",
+                    include_str!("refresh_chart_counts.sql")),
+        ],
+    },
 ];

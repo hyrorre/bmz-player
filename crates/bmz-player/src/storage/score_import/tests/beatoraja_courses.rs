@@ -64,6 +64,10 @@ fn course_counts_sum_arrangement_modes_and_replace_each_source_row() {
     source.execute("UPDATE score SET playcount=1,clearcount=0 WHERE mode=10000", []).unwrap();
     assert_eq!(import(&mut db).corrected, 1);
     assert_eq!(counts(&db), (9, 3));
+    source.execute("UPDATE score SET clearcount=9, combo=12 WHERE mode=10010", []).unwrap();
+    let report = import(&mut db);
+    assert_eq!((report.imported, report.failed), (1, 0));
+    assert_eq!(counts(&db), (9, 3));
 }
 
 #[test]
