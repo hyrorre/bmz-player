@@ -113,6 +113,44 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             }
             plan.ready()
         }
+        SongsCommand::MergeBatch { source, destination, duplicates_only, apply } => {
+            use crate::song_merge::batch;
+            use std::io::IsTerminal;
+            let interactive = std::io::stderr().is_terminal();
+            let progress = |phase: &'static str| {
+                move |done: usize, total: usize| {
+                    if interactive && (done.is_multiple_of(25) || done == total) {
+                        crate::stdio::stderr_line(format_args!("{phase} {done}/{total}"));
+                    }
+                }
+            };
+            let config = load_app_config(&app_paths.config_toml)?;
+            let roots = &config.songs.roots;
+            let mut result = batch::preview(
+                app_paths,
+                roots,
+                Path::new(&source),
+                Path::new(&destination),
+                duplicates_only,
+                progress("Preview"),
+            )?;
+            if apply {
+                result = batch::apply(app_paths, roots, result, progress("Apply"))?;
+            }
+            let summary = result.summary();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &serde_json::json!({"summary": summary, "batch": result})
+                )?
+            );
+            anyhow::ensure!(
+                summary.failed == 0,
+                "{} source folders failed; see report",
+                summary.failed
+            );
+            Ok(())
+        }
         SongsCommand::RestoreMerge { backup, apply } => {
             let config = load_app_config(&app_paths.config_toml)?;
             let dest = crate::song_merge::operations::restore(

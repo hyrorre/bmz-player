@@ -1,7 +1,11 @@
 use super::*;
+
+#[cfg(test)]
+mod tests;
+
 use crate::paths::display_library_path as display_path;
 use crate::song_merge::{
-    MergePlan,
+    MergePlan, batch,
     candidates::{self, Candidate},
     operations, plan_both_directions,
 };
@@ -12,14 +16,22 @@ use std::{
 };
 
 enum ResultView {
+    Batch(batch::Batch),
     Candidates(Vec<Candidate>),
     Preview(Vec<Result<Arc<MergePlan>, String>>, Vec<PathBuf>),
     Applied(PathBuf, PathBuf),
-    Restored(PathBuf),
+    Restored { source: PathBuf, backup: PathBuf },
 }
 
 #[derive(Default)]
 pub(super) struct MergeUi {
+    batch_source: String,
+    batch_destination: String,
+    duplicates_only: bool,
+    batch: Option<batch::Batch>,
+    batch_selected: Option<usize>,
+    progress: Arc<std::sync::Mutex<(usize, usize)>>,
+    pub(super) batch_changed: bool,
     root: Option<String>,
     candidates: Vec<Candidate>,
     searched: bool,
@@ -36,6 +48,7 @@ impl MergeUi {
     fn run(&mut self, job: impl FnOnce() -> anyhow::Result<ResultView> + Send + 'static) {
         let (tx, rx) = mpsc::channel();
         self.error = None;
+        *self.progress.lock().unwrap() = (0, 0);
         match std::thread::Builder::new().name("song-folder-merge".into()).spawn(move || {
             let _ = tx.send(job());
         }) {
@@ -51,6 +64,15 @@ impl MergeUi {
         };
         self.pending = None;
         match result {
+            Ok(ResultView::Batch(batch)) => {
+                self.batch_selected = None;
+                let summary = batch.summary();
+                if summary.applied + summary.failed > 0 {
+                    self.clear_candidates();
+                    self.batch_changed = true;
+                }
+                self.batch = Some(batch);
+            }
             Ok(ResultView::Candidates(v)) => {
                 self.searched = true;
                 self.candidates = v;
@@ -63,14 +85,24 @@ impl MergeUi {
                 self.prefer_roots = roots;
             }
             Ok(ResultView::Applied(backup, dest)) => {
+                self.batch = None;
                 self.backup = Some(backup);
                 self.clear_candidates();
                 return Some(dest);
             }
-            Ok(ResultView::Restored(path)) => {
+            Ok(ResultView::Restored { source, backup }) => {
+                if let Some(batch) = &mut self.batch {
+                    let backup = display_path(&backup);
+                    for entry in &mut batch.entries {
+                        if entry.backup.as_ref() == Some(&backup) {
+                            entry.backup = None;
+                            entry.status = batch::Status::Restored;
+                        }
+                    }
+                }
                 self.backup = None;
                 self.clear_candidates();
-                return Some(path);
+                return Some(source);
             }
             Err(e) => self.error = Some(format!("{e:#}")),
         }
@@ -83,6 +115,147 @@ impl MergeUi {
         self.candidates.clear();
         self.searched = false;
     }
+    fn show_batch(
+        &mut self,
+        ui: &mut egui::Ui,
+        paths: &AppPaths,
+        roots: &[PathEntry],
+        text: Localizer,
+    ) {
+        let mut changed = false;
+        for (label, field) in [
+            ("merge-batch-source", &mut self.batch_source),
+            ("merge-batch-destination", &mut self.batch_destination),
+        ] {
+            ui.horizontal(|ui| {
+                ui.label(text.text(label));
+                egui::ComboBox::from_id_salt(label)
+                    .selected_text(if field.is_empty() {
+                        text.text("common-choose-folder")
+                    } else {
+                        field.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        for root in roots.iter().filter(|r| r.enabled) {
+                            changed |=
+                                ui.selectable_value(field, root.path.clone(), &root.path).changed();
+                        }
+                    });
+                if ui.button(text.text("common-choose-folder")).clicked()
+                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                {
+                    *field = display_path(&dir);
+                    changed = true;
+                }
+            });
+        }
+        changed |= ui
+            .checkbox(&mut self.duplicates_only, text.text("merge-batch-duplicates-only"))
+            .changed();
+        if changed {
+            self.batch = None;
+        }
+        if ui
+            .add_enabled(
+                !self.batch_source.is_empty() && !self.batch_destination.is_empty(),
+                egui::Button::new(text.text("merge-batch-preview")),
+            )
+            .clicked()
+        {
+            let (src, dst) =
+                (PathBuf::from(&self.batch_source), PathBuf::from(&self.batch_destination));
+            let paths = paths.clone();
+            let roots = roots.to_vec();
+            let only = self.duplicates_only;
+            let progress = self.progress.clone();
+            self.batch = None;
+            self.run(move || {
+                Ok(ResultView::Batch(batch::preview(&paths, &roots, &src, &dst, only, |i, n| {
+                    let mut v = progress.lock().unwrap();
+                    *v = (i.max(v.0), n);
+                })?))
+            });
+            return;
+        }
+        let Some(batch) = &self.batch else {
+            return;
+        };
+        let s = batch.summary();
+        ui.label(tr!(text, "merge-batch-summary",
+            "total" => s.sources, "ready" => s.ready, "blocked" => s.blocked,
+            "applied" => s.applied, "failed" => s.failed));
+        ui.label(tr!(text, "merge-direction-summary",
+            "routed" => s.routed_charts, "held" => s.held_charts, "bytes" => s.duplicate_bytes));
+        if s.ready > 0 && ui.button(text.text("merge-batch-apply")).clicked() {
+            let batch = self.batch.take().unwrap();
+            let (paths, roots, progress) = (paths.clone(), roots.to_vec(), self.progress.clone());
+            self.run(move || {
+                Ok(ResultView::Batch(batch::apply(&paths, &roots, batch, |i, n| {
+                    *progress.lock().unwrap() = (i, n)
+                })?))
+            });
+            return;
+        }
+        let mut restore = None;
+        egui::ScrollArea::vertical().id_salt("batch-folders").max_height(160.).show_rows(
+            ui,
+            ui.spacing().interact_size.y,
+            batch.entries.len(),
+            |ui, range| {
+                for i in range {
+                    let row = &batch.entries[i];
+                    let label = match row.status {
+                        batch::Status::Ready => "merge-batch-ready",
+                        batch::Status::Blocked => "merge-batch-blocked",
+                        batch::Status::Applied => "merge-batch-applied",
+                        batch::Status::Failed => "merge-batch-failed",
+                        batch::Status::Restored => "merge-batch-restored",
+                    };
+                    if ui
+                        .selectable_label(
+                            self.batch_selected == Some(i),
+                            format!("{} · {}", text.text(label), display_path(&row.source)),
+                        )
+                        .clicked()
+                    {
+                        self.batch_selected = Some(i);
+                    }
+                }
+            },
+        );
+        if let Some(row) = self.batch_selected.and_then(|i| batch.entries.get(i)) {
+            egui::ScrollArea::vertical().id_salt("batch-details").max_height(180.).show(ui, |ui| {
+                if let Some(error) = &row.error {
+                    ui.colored_label(egui::Color32::YELLOW, error);
+                }
+                for route in &row.routes {
+                    ui.label(display_path(&route.destination));
+                    for (from, to) in &route.charts {
+                        ui.monospace(format!("{} → {}", from.display(), to.display()));
+                    }
+                }
+                for (path, why) in &row.held_charts {
+                    ui.monospace(format!("{} · {why}", path.display()));
+                }
+                if let Some(backup) = &row.backup {
+                    ui.label(backup);
+                    if ui.button(text.text("merge-restore")).clicked() {
+                        restore = Some(PathBuf::from(backup));
+                    }
+                }
+            });
+        }
+        if let Some(backup) = restore {
+            let (paths, roots) = (paths.clone(), roots.to_vec());
+            self.run(move || {
+                Ok(ResultView::Restored {
+                    source: operations::restore(&paths, &roots, &backup, true)?,
+                    backup,
+                })
+            });
+        }
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -94,6 +267,10 @@ impl MergeUi {
     ) {
         if self.pending.is_some() {
             ui.spinner();
+            let (done, total) = *self.progress.lock().unwrap();
+            if total > 0 {
+                ui.label(format!("{done} / {total}"));
+            }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
@@ -105,6 +282,7 @@ impl MergeUi {
             ui.colored_label(egui::Color32::LIGHT_RED, err);
         }
         ui.add_enabled_ui(enabled, |ui| {
+            ui.collapsing(text.text("merge-batch-title"), |ui| self.show_batch(ui, paths, roots, text));
             let before = self.root.clone();
             egui::ComboBox::from_id_salt("song-merge-root")
                 .selected_text(self.root.clone().unwrap_or_else(|| text.text("merge-all-roots")))
@@ -346,9 +524,9 @@ impl MergeUi {
                     let paths = paths.clone();
                     let roots = roots.to_vec();
                     self.run(move || {
-                        Ok(ResultView::Restored(operations::restore(
+                        Ok(ResultView::Restored { source: operations::restore(
                             &paths, &roots, &backup, true,
-                        )?))
+                        )?, backup })
                     });
                 }
             }

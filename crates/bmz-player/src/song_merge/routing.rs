@@ -526,11 +526,15 @@ fn preview_name(p: &Path) -> bool {
         })
 }
 
+pub(crate) enum Routing<'a> {
+    Existing(&'a Path),
+    Download { requested: &'a Path, parents: &'a [String] },
+    Batch { destination: &'a Path, duplicates_only: bool },
+}
+
 pub(crate) fn plan_routes(
     source: &Path,
-    preferred: Option<&Path>,
-    requested: Option<&Path>,
-    parents: &[String],
+    routing: Routing<'_>,
     db: &LibraryDatabase,
     roots: &[PathEntry],
     prefer_roots: &[PathBuf],
@@ -539,6 +543,13 @@ pub(crate) fn plan_routes(
         crate::config::app_config::validate_preferred_root(path)?;
     }
     let source = directory(source)?;
+    let (preferred, requested, parents, scope, duplicates_only) = match routing {
+        Routing::Existing(p) => (Some(p), None, &[][..], None, false),
+        Routing::Download { requested, parents } => (None, Some(requested), parents, None, false),
+        Routing::Batch { destination, duplicates_only } => {
+            (None, None, &[][..], Some(destination), duplicates_only)
+        }
+    };
     if let Some(p) = preferred {
         ensure!(
             !p.starts_with(&source) && !source.starts_with(p),
@@ -548,7 +559,7 @@ pub(crate) fn plan_routes(
     let src = Folder::read(source.clone(), db, false)?;
     let hashes = src.charts.keys().map(|p| src.files.files[p].sha256).collect::<Vec<_>>();
     let parent_dirs = candidates::destinations(db, roots, parents, &[])?;
-    let mut dirs = candidates::destinations(db, roots, &[], &hashes)?;
+    let mut dirs = candidates::scoped_destinations(db, roots, &[], &hashes, scope)?;
     dirs.extend(parent_dirs.iter().cloned());
     if let Some(p) = preferred {
         dirs.insert(p.to_owned());
@@ -556,7 +567,7 @@ pub(crate) fn plan_routes(
     dirs.retain(|p| !p.starts_with(&source) && !source.starts_with(p));
     let mut plan = MergePlan {
         source: source.clone(),
-        destination: preferred.unwrap_or(&source).to_owned(),
+        destination: preferred.or(scope).unwrap_or(&source).to_owned(),
         routes: vec![],
         prefer_roots: prefer_roots.to_owned(),
         preexisting_missing_resources: BTreeMap::new(),
@@ -570,7 +581,7 @@ pub(crate) fn plan_routes(
         conflicts: vec![],
         source_files: Inventory::default(),
     };
-    if preferred.is_some()
+    if requested.is_none()
         && let Err(e) = candidates::eligible(&source, roots)
     {
         plan.conflicts.push(e.to_string());
@@ -609,6 +620,9 @@ pub(crate) fn plan_routes(
                 });
                 if exact && preferred.is_none_or(|p| p == dst.folder.root) {
                     shared.insert(info.sha256);
+                }
+                if duplicates_only && !exact {
+                    continue;
                 }
                 let parent =
                     requested == Some(path.as_path()) && parent_dirs.contains(&dst.folder.root);
@@ -746,7 +760,7 @@ pub(crate) fn plan_routes(
         }
     }
     plan.shared_playable_charts = shared.len();
-    if preferred.is_some() && shared.is_empty() {
+    if requested.is_none() && shared.is_empty() {
         plan.conflicts.push("no verified shared chart with playable notes".into());
     }
     if let Some(name) = requested {

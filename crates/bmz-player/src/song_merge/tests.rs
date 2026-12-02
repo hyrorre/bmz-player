@@ -229,6 +229,95 @@ impl Folders {
 }
 
 #[test]
+fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
+    use batch::Status;
+    let f = Folders::new();
+    let songs = f.src.parent().unwrap();
+    let http = songs.join("http");
+    let insane = songs.join("INSANE");
+    let target = insane.join("base");
+    let first = http.join("a");
+    let second = http.join("b");
+    for dir in [&first, &second, &target] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("base.bms"), BASE).unwrap();
+        fs::write(dir.join("kit.wav"), b"identical").unwrap();
+    }
+    for dir in [&first, &second] {
+        fs::write(dir.join("extra.bms"), HARD).unwrap();
+        fs::write(dir.join("other.bms"), b"#TITLE Mars\n#WAV01 mars.wav\n#00111:01\n").unwrap();
+        fs::write(dir.join("mars.wav"), b"other song").unwrap();
+        fs::write(dir.join("preview.ogg"), b"unknown preview").unwrap();
+    }
+    let mut db = LibraryDatabase::open(&f.paths.library_db).unwrap();
+    operations::scan_folder(&mut db, songs).unwrap();
+    let original = Inventory::read(&first).unwrap();
+    let outside = Inventory::read(&f.dst).unwrap();
+    let plan = |only| batch::preview(&f.paths, &f.roots, &http, &insane, only, |_, _| {}).unwrap();
+    let exact = plan(true);
+    assert_eq!(exact.summary().routed_charts, 2);
+    assert!(exact.entries.iter().all(|e| e.held_charts.contains_key(Path::new("extra.bms"))));
+    let result = plan(false);
+    assert_eq!(result.summary().ready, 2);
+    assert_eq!(result.summary().routed_charts, 4);
+    assert_eq!(result.summary().held_charts, 2);
+    assert!(
+        result.entries.iter().all(|e| e.routes.len() == 1
+            && e.routes[0].destination == target
+            && e.backup.is_none())
+    );
+    assert_eq!(Inventory::read(&first).unwrap(), original);
+    let result = batch::apply(&f.paths, &f.roots, result, |_, _| {}).unwrap();
+    assert_eq!(result.summary().applied, 2);
+    assert_eq!(fs::read(target.join("extra.bms")).unwrap(), HARD);
+    assert_eq!(Inventory::read(&f.dst).unwrap(), outside);
+    assert_eq!(plan(false).summary().sources, 0);
+    for entry in &result.entries {
+        assert!(!entry.source.join("extra.bms").exists());
+        assert!(entry.source.join("other.bms").exists() && entry.source.join("mars.wav").exists());
+        assert_eq!(fs::read(entry.source.join("preview.ogg")).unwrap(), b"unknown preview");
+        operations::restore(&f.paths, &f.roots, Path::new(entry.backup.as_ref().unwrap()), true)
+            .unwrap();
+        assert_eq!(Inventory::read(&entry.source).unwrap(), original);
+    }
+    for (src, dst) in [(&http, &http), (&http, &first), (&first, &http)] {
+        assert!(batch::preview(&f.paths, &f.roots, src, dst, false, |_, _| {}).is_err());
+    }
+    let another = insane.join("another");
+    let stale = plan(false);
+    fs::write(first.join("new.txt"), b"not reviewed").unwrap();
+    let stale = batch::apply(&f.paths, &f.roots, stale, |_, _| {}).unwrap();
+    assert!(matches!(stale.entries[0].status, Status::Failed));
+    assert!(first.join("base.bms").exists());
+    assert_eq!(stale.summary().applied, 1);
+    operations::restore(
+        &f.paths,
+        &f.roots,
+        Path::new(stale.entries[1].backup.as_ref().unwrap()),
+        true,
+    )
+    .unwrap();
+    fs::remove_file(first.join("new.txt")).unwrap();
+    let stale_target = plan(false);
+    fs::write(target.join("new.txt"), b"outside edit").unwrap();
+    let stale_target = batch::apply(&f.paths, &f.roots, stale_target, |_, _| {}).unwrap();
+    assert_eq!(stale_target.summary().failed, 2);
+    assert_eq!(Inventory::read(&first).unwrap(), original);
+    fs::create_dir(&another).unwrap();
+    for name in ["base.bms", "extra.bms", "kit.wav"] {
+        fs::copy(target.join(name), another.join(name)).unwrap();
+    }
+    operations::scan_folder(&mut db, &another).unwrap();
+    let tied = plan(false);
+    assert_eq!(tied.summary().blocked, 2);
+    assert!(
+        tied.entries
+            .iter()
+            .all(|r| r.held_charts[Path::new("extra.bms")].contains("matching base folders"))
+    );
+}
+
+#[test]
 fn apply_registers_all_charts_preserves_credits_and_restores_original_bytes() {
     let f = Folders::new();
     let original = Inventory::read(&f.src).unwrap();

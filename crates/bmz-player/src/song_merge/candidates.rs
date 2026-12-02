@@ -96,6 +96,17 @@ pub(crate) fn destinations(
     md5s: &[String],
     sha256s: &[[u8; 32]],
 ) -> Result<BTreeSet<PathBuf>> {
+    scoped_destinations(db, roots, md5s, sha256s, None)
+}
+
+pub(super) fn scoped_destinations(
+    db: &LibraryDatabase,
+    roots: &[PathEntry],
+    md5s: &[String],
+    sha256s: &[[u8; 32]],
+    scope: Option<&Path>,
+) -> Result<BTreeSet<PathBuf>> {
+    let scope_key = scope.map(key);
     let mut folders = BTreeSet::new();
     for (column, hashes) in [
         ("md5", md5s.to_vec()),
@@ -117,7 +128,8 @@ pub(crate) fn destinations(
             if !matches!(
                 crate::chart_source::ChartLocator::parse(&path),
                 Ok(crate::chart_source::ChartLocator::File(_))
-            ) || !within(parent, roots)
+            ) || scope_key.as_ref().is_some_and(|root| !key(parent).starts_with(root))
+                || !within(parent, roots)
                 || !path.try_exists()?
             {
                 continue;
@@ -131,6 +143,9 @@ pub(crate) fn destinations(
                 continue;
             }
             let parent = directory(parent)?;
+            if scope.is_some_and(|root| !parent.starts_with(root)) {
+                continue;
+            }
             plain(&path)?;
             let bytes = fs::read(path)?;
             let hash = format!("{:x}", Sha256::digest(bytes));

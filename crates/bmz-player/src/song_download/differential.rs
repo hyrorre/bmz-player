@@ -63,7 +63,13 @@ pub(crate) fn plan_package(
     let src = package_root(staging)?.context("cannot identify a single song folder in package")?;
     let requested =
         requested_name(&src, identity)?.context("requested chart hash absent from package")?;
-    song_merge::plan_routes(&src, None, Some(&requested), org_md5, db, roots, prefer_roots)
+    song_merge::plan_routes(
+        &src,
+        song_merge::Routing::Download { requested: &requested, parents: org_md5 },
+        db,
+        roots,
+        prefer_roots,
+    )
 }
 
 fn requested_name(src: &Path, identity: &ChartDownloadIdentity) -> Result<Option<PathBuf>> {

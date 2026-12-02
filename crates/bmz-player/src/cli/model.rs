@@ -101,6 +101,12 @@ pub enum SongsCommand {
         backup: String,
         apply: bool,
     },
+    MergeBatch {
+        source: String,
+        destination: String,
+        duplicates_only: bool,
+        apply: bool,
+    },
     Add {
         path: String,
         recursive: bool,

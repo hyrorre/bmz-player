@@ -16,6 +16,7 @@ mod tests;
 pub(crate) use crate::storage::scan::is_chart_file as is_chart;
 
 pub(crate) const BACKUPS: &str = ".bmz-merge-backups";
+pub(crate) mod batch;
 
 fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&display_path(path))
@@ -70,7 +71,7 @@ fn fingerprint(path: &Path) -> Result<FileInfo> {
     Ok(FileInfo { size, sha256: hash.finalize().into() })
 }
 
-#[derive(Debug, PartialEq, Eq, Default)]
+#[derive(Debug, PartialEq, Eq, Default, Serialize)]
 struct Inventory {
     files: BTreeMap<PathBuf, FileInfo>,
     dirs: BTreeSet<PathBuf>,
@@ -119,7 +120,7 @@ impl Inventory {
 }
 
 mod routing;
-pub(crate) use routing::plan_routes;
+pub(crate) use routing::{Routing, plan_routes};
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct FolderRoute {
@@ -178,7 +179,7 @@ pub(crate) fn plan_existing(
     prefer_roots: &[PathBuf],
 ) -> Result<MergePlan> {
     let preferred = directory(destination)?;
-    plan_routes(source, Some(&preferred), None, &[], db, roots, prefer_roots)
+    plan_routes(source, Routing::Existing(&preferred), db, roots, prefer_roots)
 }
 
 pub(crate) fn plan_both_directions(

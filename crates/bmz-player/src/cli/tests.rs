@@ -51,6 +51,23 @@ fn song_routing_cli_validates_preferred_root_and_apply_flags() {
 }
 
 #[test]
+fn batch_merge_defaults_to_preview_and_includes_verified_appends() {
+    let args = ["songs", "merge-batch", "http", "INSANE"];
+    assert!(matches!(
+        parse_command(args).unwrap(),
+        Command::Songs(SongsCommand::MergeBatch { apply: false, duplicates_only: false, .. })
+    ));
+    assert!(matches!(
+        parse_command(args.into_iter().chain(["--apply", "--duplicates-only"])).unwrap(),
+        Command::Songs(SongsCommand::MergeBatch { apply: true, duplicates_only: true, .. })
+    ));
+    for flags in [&["--apply", "--dry-run"][..], &["--both-directions"], &["--unknown"]] {
+        assert!(parse_command(args.into_iter().chain(flags.iter().copied())).is_err());
+    }
+    assert!(parse_command(["songs", "merge-batch", "http", "--apply"]).is_err());
+}
+
+#[test]
 fn export_ffmpeg_args_keep_quoted_values_and_assign_each_stage() {
     let Command::Export(options) = parse_command([
         "export",

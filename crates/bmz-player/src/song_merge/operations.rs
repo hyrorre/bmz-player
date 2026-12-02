@@ -246,7 +246,16 @@ pub(crate) fn apply(paths: &AppPaths, roots: &[PathEntry], preview: &MergePlan) 
             == *preview,
         "preview is stale"
     );
-    publish_routes(preview, &mut db)?;
+    apply_verified(&mut db, roots, preview)
+}
+
+/// The caller holds the merge lock and has revalidated the plan.
+pub(super) fn apply_verified(
+    db: &mut LibraryDatabase,
+    roots: &[PathEntry],
+    preview: &MergePlan,
+) -> Result<PathBuf> {
+    publish_routes(preview, db)?;
     ensure!(
         Inventory::read(&preview.source)? == preview.source_files,
         "source changed during merge"
@@ -294,7 +303,7 @@ pub(crate) fn apply(paths: &AppPaths, roots: &[PathEntry], preview: &MergePlan) 
         })()
         .with_context(|| format!("partial backup at {}", display_path(&backup)))?;
     }
-    prune_missing_files(&mut db, &preview.source, roots).with_context(|| {
+    prune_missing_files(db, &preview.source, roots).with_context(|| {
         format!("saved backup at {}; rescan {}", display_path(&backup), display_path(parent))
     })?;
     Ok(backup)

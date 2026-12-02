@@ -149,6 +149,37 @@ where
                         prefer_roots,
                     }))
                 }
+                Some("merge-batch") => {
+                    let [source, destination, flags @ ..] = &rest[1..] else {
+                        bail!(
+                            "Use: songs merge-batch SOURCE_ROOT DEST_ROOT [--duplicates-only] [--dry-run|--apply]"
+                        );
+                    };
+                    anyhow::ensure!(
+                        !source.starts_with("--")
+                            && !destination.starts_with("--")
+                            && !source.trim().is_empty()
+                            && !destination.trim().is_empty(),
+                        "expected source and destination folders"
+                    );
+                    let mut apply = None;
+                    let mut duplicates_only = false;
+                    for flag in flags {
+                        match flag.as_str() {
+                            "--dry-run" | "--apply" if apply.is_none() => {
+                                apply = Some(flag == "--apply")
+                            }
+                            "--duplicates-only" if !duplicates_only => duplicates_only = true,
+                            _ => bail!("unexpected merge-batch option: {flag}"),
+                        }
+                    }
+                    Ok(Command::Songs(SongsCommand::MergeBatch {
+                        source: source.clone(),
+                        destination: destination.clone(),
+                        duplicates_only,
+                        apply: apply.unwrap_or(false),
+                    }))
+                }
                 Some("restore-merge") => {
                     let (args, apply) = match rest.last().map(String::as_str) {
                         Some("--apply") => (&rest[1..rest.len() - 1], true),
@@ -171,11 +202,11 @@ where
                 }
                 Some(sub) => {
                     bail!(
-                        "unknown songs subcommand: {sub}. Use: add, list, load, reload, encoding, duplicates, merge, restore-merge, download-plan"
+                        "unknown songs subcommand: {sub}. Use: add, list, load, reload, encoding, duplicates, merge, merge-batch, restore-merge, download-plan"
                     )
                 }
                 None => bail!(
-                    "songs requires a subcommand: add, list, load, reload, encoding, duplicates, merge, restore-merge, download-plan"
+                    "songs requires a subcommand: add, list, load, reload, encoding, duplicates, merge, merge-batch, restore-merge, download-plan"
                 ),
             }
         }

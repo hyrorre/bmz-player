@@ -369,6 +369,7 @@ pub struct EguiOutput {
     pub trigger_full_song_rescan: bool,
     /// 曲フォルダのスキャン要求。
     pub song_scan_requests: Vec<SongScanRequest>,
+    pub merged_songs_changed: bool,
     /// 難易度表の取得要求。空なら取得しない。
     pub table_fetch_urls: Vec<String>,
     pub score_import_request: Option<ScoreImportRequest>,

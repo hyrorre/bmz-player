@@ -679,6 +679,7 @@ impl EguiLayer {
             trigger_song_rescan,
             trigger_full_song_rescan,
             song_scan_requests,
+            merged_songs_changed: std::mem::take(&mut self.merge_folders.batch_changed),
             table_fetch_urls,
             score_import_request,
             replay_import_request,
