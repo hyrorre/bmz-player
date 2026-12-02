@@ -1384,4 +1384,22 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
             updated_at INTEGER NOT NULL
         );"],
     },
+    Migration {
+        version: 42,
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS imported_course_aggregates (
+                course_score_id INTEGER PRIMARY KEY REFERENCES course_scores(id) ON DELETE CASCADE,
+                source_kind TEXT NOT NULL
+            );",
+            // The LR2 importer stored the summary without stages. A local attempt with
+            // no stages can also fail, but cannot pass, score points or build a combo.
+            "INSERT OR IGNORE INTO imported_course_aggregates (course_score_id, source_kind)
+             SELECT id, 'Lr2' FROM course_scores
+             WHERE rule_mode = 'Lr2Oraja' AND ln_policy = 'ForceLn' AND replay_only = 0
+               AND gauge_type = 'Normal' AND arrange = 'Normal' AND trophies_json = '[]'
+               AND gauge_value = CASE WHEN course_clear = 1 THEN 100.0 ELSE 0.0 END
+               AND (course_clear = 1 OR ex_score > 0 OR max_combo > 0)
+               AND NOT EXISTS (SELECT 1 FROM course_score_charts WHERE course_score_id = course_scores.id);",
+        ],
+    },
 ];

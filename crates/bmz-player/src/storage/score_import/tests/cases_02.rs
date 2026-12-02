@@ -179,6 +179,49 @@ fn lr2_course_import_resolves_canonical_and_fans_out_ln_variants() {
     assert_eq!(clear, "Hard");
     assert_eq!(ex, 222);
 
+    let repeat = import_lr2_scores(
+        &source,
+        ScoreImportKind::Lr2,
+        &mut library_db,
+        &mut score_db,
+        1_700_000_100,
+    )
+    .unwrap();
+    assert_eq!((repeat.matched, repeat.imported, repeat.skipped, repeat.failed), (1, 0, 1, 0));
+    assert_eq!(repeat.issues[0].kind, ScoreImportIssueKind::Duplicate);
+    let hashes: Vec<String> = score_db
+        .conn()
+        .prepare("SELECT course_hash FROM course_scores")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for hash in hashes {
+        let best = score_db
+            .best_course_score(&hash, LnScorePolicy::ForceLn, RuleMode::Lr2Oraja)
+            .unwrap()
+            .unwrap();
+        assert_eq!((best.play_count, best.clear_count, best.played_at), (1, 1, 1_700_000_000));
+        // EX 222/256 and BP 3/128 would pass both thresholds as an individual play.
+        let trophy = bmz_core::course::CourseTrophy {
+            name: "gold".into(),
+            max_miss_rate: 2.5,
+            min_score_rate: 85.0,
+        };
+        assert!(
+            score_db
+                .achieved_trophy_names_for_definition(
+                    &hash,
+                    LnScorePolicy::ForceLn,
+                    RuleMode::Lr2Oraja,
+                    &[trophy],
+                )
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     // Course rows share LR2's `score` table: do not create another course
     // history entry when its best score used SCATTER.
     source.execute("UPDATE score SET op_best = 40", []).unwrap();
@@ -195,6 +238,16 @@ fn lr2_course_import_resolves_canonical_and_fans_out_ln_variants() {
     let count_after_skip: i64 =
         score_db.conn().query_row("SELECT COUNT(*) FROM course_scores", [], |r| r.get(0)).unwrap();
     assert_eq!(count_after_skip, 2);
+    source.execute("UPDATE score SET op_best = 0, minbp = 2", []).unwrap();
+    let improved = import_lr2_scores(
+        &source,
+        ScoreImportKind::Lr2,
+        &mut library_db,
+        &mut score_db,
+        1_700_000_200,
+    )
+    .unwrap();
+    assert_eq!((improved.imported, improved.skipped, improved.failed), (2, 0, 0));
 }
 
 #[test]

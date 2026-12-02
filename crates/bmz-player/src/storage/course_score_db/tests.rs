@@ -1,7 +1,9 @@
 use rusqlite::Connection;
 
 use super::*;
-use crate::storage::migration::{SCORE_MIGRATIONS, run_migrations};
+use crate::storage::migration::{
+    SCORE_DB_VERSION, SCORE_MIGRATIONS, run_migrations, run_score_migrations,
+};
 
 const LN_POLICY: LnScorePolicy = LnScorePolicy::ForceLn;
 
@@ -33,6 +35,52 @@ fn open_conn() -> Connection {
     super::super::common::configure_connection(&conn).unwrap();
     run_migrations(&mut conn, SCORE_MIGRATIONS).unwrap();
     conn
+}
+
+#[test]
+fn v42_recognizes_existing_lr2_imports_and_keeps_native_plays_separate() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 41);
+    run_migrations(&mut conn, &SCORE_MIGRATIONS[..before]).unwrap();
+    crate::storage::score_db::migrate_battle_as_bests(&conn, false).unwrap();
+    conn.pragma_update(None, "user_version", 41).unwrap();
+    let mut score = sample_score("same", 900, "Normal", 100);
+    score.rule_mode = RuleMode::Lr2Oraja;
+    score.gauge_value = 100.0;
+    score.trophies_json = "[]".into();
+    score.achieved_trophies.clear();
+    insert_course_score(&mut conn, &score).unwrap();
+    score.charts.clear();
+    score.replays.clear();
+    let old_lr2 = insert_course_score(&mut conn, &score).unwrap();
+    let mut interrupted = score.clone();
+    interrupted.clear_type = "Failed".into();
+    interrupted.course_failed = true;
+    interrupted.course_clear = false;
+    interrupted.ex_score = 0;
+    interrupted.max_combo = 0;
+    interrupted.gauge_value = 0.0;
+    interrupted.course_hash = "unplayed".into();
+    insert_course_score(&mut conn, &interrupted).unwrap();
+
+    run_score_migrations(&mut conn).unwrap();
+    let version: i32 = conn.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+    assert_eq!(version, SCORE_DB_VERSION);
+    let marked: Vec<i64> = conn
+        .prepare("SELECT course_score_id FROM imported_course_aggregates")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(marked, [old_lr2]);
+    score.played_at += 60;
+    assert!(!insert_imported_course_score(&mut conn, &score, ScoreSourceKind::Lr2).unwrap());
+    let best = best_course_score(&conn, "same", LN_POLICY, RuleMode::Lr2Oraja).unwrap().unwrap();
+    assert_eq!(best.play_count, 2);
+    assert_eq!(best.last_played_at, Some(100));
+    assert!(insert_imported_course_score(&mut conn, &score, ScoreSourceKind::Lr2Oraja).unwrap());
+    assert!(!insert_imported_course_score(&mut conn, &score, ScoreSourceKind::Lr2Oraja).unwrap());
 }
 
 fn sample_score(

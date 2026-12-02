@@ -31,11 +31,18 @@ pub(super) fn import_lr2_course(
         tracing::debug!(stages = stages.len(), "LR2 course has no matching bmz course");
         return Ok(());
     };
+    let mut imported = 0;
     for target in targets {
         let insert = lr2_course_score_insert(row, min_bp, target, rule_mode, imported_at);
-        score_db.insert_course_score(&insert)?;
-        report.imported += 1;
+        if score_db.insert_imported_course_score(&insert, ScoreSourceKind::Lr2)? {
+            imported += 1;
+        }
     }
+    if imported == 0 {
+        report.skipped += 1;
+        report.issue(ScoreImportIssueKind::Duplicate, &row.md5);
+    }
+    report.imported += imported;
     report.matched += 1;
     Ok(())
 }
@@ -161,8 +168,7 @@ pub(super) fn build_lr2_course_index(
 /// keyed by a concatenation of the constituent chart hashes (plus, for LR2, a
 /// leading marker segment).  A single chart hash has a fixed width
 /// (`single_len`: 32 for LR2 md5, 64 for beatoraja sha256), so a course key is a
-/// non-zero multiple of that width longer than a single hash.  These cannot be
-/// imported as single-chart scores, so callers skip them rather than fail.
+/// non-zero multiple of that width longer than a single hash.
 pub(super) fn is_course_hash(hash: &str, single_len: usize) -> bool {
     let len = hash.len();
     len > single_len && len.is_multiple_of(single_len)

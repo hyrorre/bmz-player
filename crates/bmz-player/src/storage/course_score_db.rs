@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use crate::ln_policy::LnScorePolicy;
 
 use super::common::{hash_to_hex, hex_to_hash};
+use super::score_db::ScoreSourceKind;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CourseScoreChartRecord {
@@ -135,6 +136,44 @@ pub(super) fn insert_course_score(
     let course_score_id = insert_course_score_rows(&tx, record, false, "Local", "", "")?;
     tx.commit()?;
     Ok(course_score_id)
+}
+
+pub(super) fn insert_imported_course_score(
+    conn: &mut Connection,
+    record: &CourseScoreInsert,
+    source: ScoreSourceKind,
+) -> Result<bool> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM course_scores
+         WHERE course_hash = ?1 AND ln_policy = ?2 AND rule_mode = ?3
+           AND arrange = ?4 AND clear_type = ?5 AND ex_score = ?6 AND max_ex_score = ?7
+           AND max_combo = ?8 AND bp = ?9
+           AND EXISTS (SELECT 1 FROM imported_course_aggregates
+                       WHERE course_score_id = course_scores.id AND source_kind = ?10))",
+        params![
+            record.course_hash,
+            record.ln_policy.as_str(),
+            record.rule_mode.as_str(),
+            record.arrange,
+            record.clear_type,
+            record.ex_score,
+            record.max_ex_score,
+            record.max_combo,
+            record.bp,
+            source.as_str()
+        ],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        let id = insert_course_score_rows(&tx, record, false, "Local", "", "")?;
+        tx.execute(
+            "INSERT INTO imported_course_aggregates(course_score_id, source_kind) VALUES (?1, ?2)",
+            params![id, source.as_str()],
+        )?;
+    }
+    tx.commit()?;
+    Ok(!exists)
 }
 
 fn insert_course_score_rows(
@@ -463,6 +502,7 @@ pub(super) fn achieved_trophy_names_for_definition(
            AND ln_policy = ?2
            AND rule_mode = ?3
            AND replay_only = 0
+           AND id NOT IN (SELECT course_score_id FROM imported_course_aggregates)
            AND course_clear = 1
            AND arrange IN ('Normal', 'Mirror', 'Random')",
     )?;
