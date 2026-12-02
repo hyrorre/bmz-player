@@ -49,3 +49,8 @@
 - 起動直後とプロフィール切替時のSelectスキンは、読み込むプロフィールから選択ライバル名を取得する。ローカルライバルとIRライバルの選択条件は、Selectの描画に使う条件を共有する。
 - Decideの描画ではref 3が空文字になることをスキン仕様に明記した。
 - Windowsでfmt、`bmz-player`のcheck・全ターゲットのClippy・テスト3,619件が成功。Windows限定の結合テストも個別に実行し、Resultリトライとクイックリトライの両方で、ロードしたLuaスキンとプレイ中の描画が`NO DATA`、比較EX SCOREが0になることを確認した。
+
+## 選択ライバルIDの空白
+
+- ローカルライバルの選択も、IRライバルと同じく`active_rival`の前後の空白を除いて照合する。両者は同じ関数で選択IDを取り出す。
+- `main`（`a048a7068`）を統合した状態で、Windowsでfmt、workspaceの全ターゲットの厳格なClippy、workspaceテスト6,341件、遅延IRの単独テストが成功。`bmz-video`の`playback_decoder_applies_canvas_size_at_open_and_after_restart`が全体実行で1回失敗したが、このブランチは同crateを変更しておらず、単独3回と同crateの全体2回の再実行では成功した。

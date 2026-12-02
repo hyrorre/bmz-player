@@ -147,11 +147,13 @@ fn select_rival_provider(profile: &ProfileConfig) -> Option<&IrProviderConfig> {
     supported.then_some(provider)
 }
 
+/// Local and IR rivals resolve the same selected ID, ignoring surrounding whitespace.
+fn active_rival_id(profile: &ProfileConfig) -> Option<&str> {
+    Some(profile.rival.active_rival.trim()).filter(|id| !id.is_empty())
+}
+
 fn selected_ir_rival<'a>(profile: &'a ProfileConfig, provider_key: &str) -> Option<&'a RivalEntry> {
-    let id = profile.rival.active_rival.trim();
-    if id.is_empty() {
-        return None;
-    }
+    let id = active_rival_id(profile)?;
     profile.rival.entries.iter().find(|entry| {
         entry.id == id
             && matches!(entry.source, RivalSourceConfig::Ir)
@@ -161,9 +163,9 @@ fn selected_ir_rival<'a>(profile: &'a ProfileConfig, provider_key: &str) -> Opti
 }
 
 fn selected_local_rival(profile: &ProfileConfig) -> Option<&RivalEntry> {
+    let id = active_rival_id(profile)?;
     profile.rival.entries.iter().find(|entry| {
-        entry.id == profile.rival.active_rival
-            && !entry.id.is_empty()
+        entry.id == id
             && matches!(entry.source, RivalSourceConfig::LocalProfile)
             && entry.profile_id != profile.id
             && crate::paths::validate_profile_id(&entry.profile_id).is_ok()

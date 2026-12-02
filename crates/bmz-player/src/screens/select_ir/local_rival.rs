@@ -422,6 +422,13 @@ mod tests {
             });
         }
         assert_eq!(selectable_rival_ids(&profile), ["local-past"]);
+        // Same whitespace handling as the IR rival lookup.
+        for (active, name) in
+            [(" local-past ", Some("past")), (" local-current ", None), (" ", None)]
+        {
+            profile.rival.active_rival = active.into();
+            assert_eq!(configured_rival_name(&profile), name, "{active:?}");
+        }
         assert!(!crate::ir_cmd::sync_ir_rivals_into_profile(&mut profile, "rian-ir", &[]));
         assert_eq!(profile.rival.entries.len(), 3);
     }
