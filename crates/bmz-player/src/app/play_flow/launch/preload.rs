@@ -402,6 +402,7 @@ impl WinitApp {
         );
         let gauge = options.gauge.unwrap_or(self.boot.profile_config.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
+            display_rule_index: None,
             best_score_options: self
                 .boot
                 .score_db

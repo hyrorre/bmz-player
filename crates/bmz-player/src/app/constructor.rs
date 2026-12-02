@@ -441,7 +441,7 @@ impl WinitApp {
                 previous_play_pcm: None,
                 practice_chart_zero_time: None,
             },
-            result: ResultRuntimeState {
+            result: Box::new(ResultRuntimeState {
                 prepared_course_finish: None,
                 finished_course: None,
                 finished_course_skin_summary: None,
@@ -465,7 +465,7 @@ impl WinitApp {
                 result_gauge_graph_type: GaugeType::Normal as i32,
                 result_panel: 0,
                 result_ir_scroll: ResultIrScrollRuntime::default(),
-            },
+            }),
             jobs: AppJobs {
                 config_saver: config_saver::ConfigSaver::new(),
                 profile_change: None,

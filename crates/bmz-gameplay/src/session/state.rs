@@ -149,6 +149,8 @@ impl AssistRuntime {
 }
 
 pub struct GameSession {
+    pub comparisons: Vec<RuleComparison>,
+    pub comparison_only: bool,
     pub conditional: super::conditional::ConditionalRuntime,
     pub play_end: Arc<PlayEndSignal>,
     /// SessionMode is owned by the app crate; keep its stable skin/API index so
@@ -337,6 +339,24 @@ pub struct GameSession {
     pub natural_result_settled_at: Option<TimeUs>,
     /// HCN ゲージ増減の前回更新時刻。
     pub last_hcn_gauge_at: Option<TimeUs>,
+}
+
+/// A silent judge of the same performed chart. Only the primary session owns
+/// the input backend, audio output, branch selection and replay recording.
+pub struct RuleComparison {
+    pub session: GameSession,
+    pub frame_judgements: Vec<JudgementEvent>,
+    pub interrupted: bool,
+    pub(super) inputs: Vec<crate::replay::TimedInput>,
+}
+
+impl RuleComparison {
+    pub fn new(mut session: GameSession) -> Self {
+        session.comparison_only = true;
+        session.state = PlayState::Playing;
+        session.input_offset_auto_adjust = None;
+        Self { session, frame_judgements: Vec::new(), inputs: Vec::new(), interrupted: false }
+    }
 }
 
 impl GameSession {

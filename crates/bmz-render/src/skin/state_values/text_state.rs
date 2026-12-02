@@ -282,7 +282,13 @@ pub(super) fn skin_main_state_text(
             .and_then(score_grade_facts)
             .map(|facts| facts.nearest_label().to_string())
             .unwrap_or_default(),
-        SKIN_REF_BMZ_RULE_MODE => draw_state
+        1012 => draw_state
+            .map(|s| {
+                rule_mode_label(s.skin_attempt.display_rule_index.unwrap_or(s.rule_mode_index))
+                    .to_owned()
+            })
+            .unwrap_or_default(),
+        1011 | SKIN_REF_BMZ_RULE_MODE => draw_state
             .map(|state| rule_mode_label(state.rule_mode_index).to_string())
             .unwrap_or_default(),
         SKIN_REF_BMZ_LN_POLICY_SETTING => draw_state
@@ -457,6 +463,8 @@ pub(super) fn lua_main_state_text_values(
         SKIN_REF_BMZ_SCORE_GRADE_NEXT,
         SKIN_REF_BMZ_SCORE_GRADE_NEAREST,
         SKIN_REF_BMZ_RULE_MODE,
+        1011,
+        1012,
         SKIN_REF_BMZ_LN_POLICY_SETTING,
         SKIN_REF_BMZ_LN_SCORE_POLICY,
         SKIN_TEXT_BMZ_CHART_TEXT,

@@ -49,6 +49,26 @@ impl WinitApp {
         let pressed = input.pressed();
         let repeat = input.repeat();
         let control = *input.scene();
+        if matches!(kind, ResultControlKind::Chart)
+            && self.result.finished_play.as_ref().is_some_and(|p| !p.comparisons.is_empty())
+        {
+            // A digit bound to a lane still saves its numbered replay slot.
+            if digit_to_replay_slot(&control).is_some() {
+                return false;
+            }
+            if control.standard() == Some(StandardKey::ResultRule)
+                || control.ui_lane() == Some(Lane::Key4)
+            {
+                if pressed && !repeat && self.result_input_ready() {
+                    let play = self.result.finished_play.as_mut().unwrap();
+                    play.display_index = (play.display_index + 1) % (1 + play.comparisons.len());
+                    self.result.result_gauge_graph_type =
+                        play.displayed_summary().gauge_type as i32;
+                    self.refresh_result_skin_load_numbers();
+                }
+                return true;
+            }
+        }
         if self.handle_result_favorite_control(input) {
             return true;
         }
@@ -172,7 +192,8 @@ impl WinitApp {
         let Some(document) = self.renderer.result_skin_document() else {
             return false;
         };
-        self.result.result_ir.is_some()
+        self.result.finished_play.as_ref().is_none_or(|p| p.comparison().is_none())
+            && self.result.result_ir.is_some()
             && result_ir_scroll_supported(document, self.result.result_panel)
     }
 

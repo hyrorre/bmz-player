@@ -90,8 +90,9 @@ impl WinitApp {
         }
         self.sync_changed_select_score_context(SelectScoreContext::from_play(&before.play));
         if select_entry.is_none()
-            && (before.play.key_mode_conversion
-                != self.boot.profile_config.play.key_mode_conversion
+            && (before.play.additional_rules != self.boot.profile_config.play.additional_rules
+                || before.play.key_mode_conversion
+                    != self.boot.profile_config.play.key_mode_conversion
                 || before.play.seven_to_nine_pattern
                     != self.boot.profile_config.play.seven_to_nine_pattern
                 || before.play.seven_to_nine_type

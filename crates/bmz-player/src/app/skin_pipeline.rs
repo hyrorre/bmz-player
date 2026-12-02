@@ -496,7 +496,8 @@ impl SkinPipelineRuntime {
         let Some(dependencies) = self.result_load_dependencies.as_ref() else {
             return false;
         };
-        if dependencies.numbers_changed(&current.number_values)
+        if previous.text_values.get(&1012) != current.text_values.get(&1012)
+            || dependencies.numbers_changed(&current.number_values)
             || dependencies.screen_size_changed(current.screen_size)
         {
             return true;

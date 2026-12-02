@@ -56,9 +56,7 @@ fn control_event(app: &mut WinitApp, control: PhysicalControl, pressed: bool) {
     app.sync_result_lane_holds_from_pressed_controls();
 }
 
-#[test]
-#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
-fn result_retry_uses_holds_at_exit_after_taps_skips_and_physical_resets() {
+fn with_result_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
     let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
@@ -84,7 +82,77 @@ fn result_retry_uses_holds_at_exit_after_taps_skips_and_physical_resets() {
         .unwrap();
     app.viewer_mode = false;
     app.viewer_waiting = false;
+    test(app, chart_id, &path);
+}
 
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
+    use crate::screens::play_finish::ComparisonResult;
+    use crate::screens::result_model::ResultLaneDetails;
+    use bmz_gameplay::rule::RuleMode;
+    with_result_app(|mut app, chart_id, path| {
+        enter_result(&mut app, chart_id);
+        let key4 = PhysicalControl::KeyboardKey("D".into());
+        assert!(app.handle_result_control(&app.test_input(&key4, true, false)));
+        assert!(app.result.result_exit.is_some());
+
+        enter_result(&mut app, chart_id);
+        let play = app.result.finished_play.as_mut().unwrap();
+        play.rule_mode = RuleMode::Beatoraja;
+        let chart = bmz_chart::import::import_chart(path, Some(1), false).unwrap().chart;
+        let lanes = ResultLaneDetails::new(
+            &chart,
+            &play.result,
+            &play.applied_arrange,
+            play.summary.key_mode,
+            &[false; bmz_core::lane::LANE_COUNT],
+        );
+        let mut summary = play.summary.clone();
+        summary.ex_score = 17;
+        play.comparisons.push(ComparisonResult {
+            rule: RuleMode::Dx,
+            summary,
+            lanes,
+            interrupted: false,
+        });
+        let f7 = PhysicalControl::KeyboardKey("F7".into());
+        assert!(app.handle_result_control(&app.test_input(&f7, true, false)));
+        assert_eq!(app.current_result_summary().unwrap().ex_score, 17);
+        let lua = app.result_lua_runtime_state(ResultSkinSlot::Normal, false, None);
+        assert_eq!(lua.text_values[&1011], "BEATORAJA");
+        assert_eq!(lua.text_values[&1012], "DX");
+        assert!(!app.current_result_score_save_enabled());
+        for digit in [KeyCode::Digit4, KeyCode::Numpad4] {
+            let control = physical_key_to_control(PhysicalKey::Code(digit)).unwrap();
+            let input = app.test_input(&control, true, false);
+            assert!(!app.handle_result_control(&input));
+            assert_eq!(digit_to_replay_slot(input.scene()), Some(3));
+        }
+        for (pressed, repeat) in [(true, true), (false, false)] {
+            assert!(app.handle_result_control(&app.test_input(&key4, pressed, repeat)));
+            assert_eq!(app.result.finished_play.as_ref().unwrap().display_index, 1);
+        }
+        let pad4 = PhysicalControl::GamepadButton("Button4".into());
+        assert!(app.handle_result_control(&app.test_input(&pad4, true, false)));
+        assert_eq!(app.result.finished_play.as_ref().unwrap().display_index, 0);
+        assert!(app.handle_result_control(&app.test_input(&key4, true, false)));
+        let graph_type = app.result.result_gauge_graph_type;
+        let pad6 = PhysicalControl::GamepadButton("Button6".into());
+        assert!(app.handle_result_control(&app.test_input(&pad6, true, false)));
+        assert_ne!(app.result.result_gauge_graph_type, graph_type);
+        assert_eq!(app.result.finished_play.as_ref().unwrap().display_index, 1);
+        assert!(app.result.result_exit.is_none());
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn result_retry_uses_holds_at_exit_after_taps_skips_and_physical_resets() {
+    with_result_app(|app, chart_id, _| check_retry_holds(app, chart_id));
+}
+
+fn check_retry_holds(mut app: Box<WinitApp>, chart_id: i64) {
     for control in [
         PhysicalControl::KeyboardKey("C".into()),
         PhysicalControl::KeyboardKey("V".into()),

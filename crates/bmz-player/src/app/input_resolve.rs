@@ -177,6 +177,7 @@ pub(super) enum StandardKey {
     Backspace,
     /// Result の再挑戦キー。
     Retry,
+    ResultRule,
     /// 数字キー (テンキーを含む)。
     Digit(u8),
     LControl,
@@ -203,6 +204,7 @@ impl StandardKey {
             "Delete" => Self::Delete,
             "Backspace" => Self::Backspace,
             "R" => Self::Retry,
+            "F7" => Self::ResultRule,
             "LControl" => Self::LControl,
             "RControl" => Self::RControl,
             "LShift" => Self::LShift,

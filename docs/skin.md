@@ -2315,6 +2315,8 @@ gauge typeで、`0=ASSIST EASY`, `1=EASY`, `2=NORMAL`, `3=HARD`, `4=EX HARD`,
 
 ### BMZ Rule Mode / LN Policy Refs
 
+単曲リザルトの text 1011 は主ルール、1012 は表示中の採点ルール名を返します（`BEATORAJA` / `LR2ORAJA` / `DX`）。比較表示中も1987と対応optionは主ルールを保持します。判定内訳、レーン別成績、グラフは表示中のルールに従います。
+
 スコア互換ルール、選曲設定のLN方針、ScoreKeyへ正規化されたLN方針を別の状態として公開します。
 JSON skinではnumber/value・imagesetの`ref`、textの`ref`、destinationの`op`から参照できます。
 Lua skinでは`main_state.number()` / `event_index()` / `text()` / `option()`から同じ値を参照できます。

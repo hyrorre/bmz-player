@@ -261,7 +261,19 @@ impl ResultGraphCollector {
         session: &GameSession,
         frame: &bmz_gameplay::session::SessionFrame,
     ) {
-        let time_ms = clamp_us_to_ms(frame.times.audio_now.0.max(0));
+        self.record_scoring_frame(session, frame.times.audio_now, &frame.judgements);
+    }
+
+    pub(crate) fn record_scoring_frame(
+        &mut self,
+        session: &GameSession,
+        now: bmz_core::time::TimeUs,
+        judgements: &[bmz_gameplay::judge::model::JudgementEvent],
+    ) {
+        if self.terminal_gauge_ms.is_some() {
+            return;
+        }
+        let time_ms = clamp_us_to_ms(now.0.max(0));
         if self.next_gauge_sample_ms <= time_ms {
             self.graph.gauge_points.extend(session.gauge.gauges.iter().map(|gauge| {
                 ResultGaugeGraphPoint {
@@ -280,7 +292,7 @@ impl ResultGraphCollector {
             values: session.hit_error_ring.values,
             index: session.hit_error_ring.index,
         };
-        for event in frame.judgements.iter().filter(|event| event.affects_score) {
+        for event in judgements.iter().filter(|event| event.affects_score) {
             let delta_us = -event.delta.0;
             self.graph.timing_points.push(ResultTimingPoint {
                 time_ms: clamp_us_to_ms(event.time.0 - event.delta.0),

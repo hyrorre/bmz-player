@@ -900,7 +900,7 @@ struct WinitApp {
     skip_result: bool,
     select: SelectRuntimeState,
     play: PlayRuntimeState,
-    result: ResultRuntimeState,
+    result: Box<ResultRuntimeState>,
     jobs: AppJobs,
     integrations: IntegrationRuntimeState,
     screenshots: screenshot::ScreenshotRuntime,

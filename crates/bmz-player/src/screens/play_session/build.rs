@@ -288,6 +288,43 @@ pub(crate) fn build_game_session_reusing_chart_index(
     input_backend: Box<dyn InputBackend>,
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
 ) -> GameSession {
+    let primary = profile.play.rule_mode;
+    let compare = options.compare_rules
+        && options.session_mode == SessionMode::Normal
+        && !options.autoplay
+        && !profile.play.auto_play
+        && options.replay_player.is_none()
+        && options.battle_opponent.is_none()
+        && !options.viewer_replay_seek;
+    if !compare || !profile.play.additional_rules.iter().any(|rule| *rule != primary) {
+        return build_rule_session(chart, profile, options, input_backend, reusable_index, primary);
+    }
+    let mut session =
+        build_rule_session(chart, profile, options.clone(), input_backend, reusable_index, primary);
+    for rule in RuleMode::ALL {
+        if rule != primary && profile.play.additional_rules.contains(&rule) {
+            let secondary = build_rule_session(
+                session.chart.clone(),
+                profile,
+                options.clone(),
+                Box::new(NullInputBackend),
+                session.judge.chart_index(),
+                rule,
+            );
+            session.comparisons.push(bmz_gameplay::session::RuleComparison::new(secondary));
+        }
+    }
+    session
+}
+
+fn build_rule_session(
+    chart: Arc<PlayableChart>,
+    profile: &ProfileConfig,
+    options: PlaySessionOptions,
+    input_backend: Box<dyn InputBackend>,
+    reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
+    rule_mode: RuleMode,
+) -> GameSession {
     let session_mode = options.session_mode;
     let battle_opponent_options = options.battle_opponent.clone();
     let battle_opponent_chart = options.opponent_chart.clone();
@@ -403,7 +440,6 @@ pub(crate) fn build_game_session_reusing_chart_index(
     } else {
         scored_note_count(&chart)
     };
-    let rule_mode = profile.play.rule_mode;
     let input_system = InputSystem {
         backend: input_backend,
         translator: Box::new(DefaultInputTranslator {
@@ -648,6 +684,8 @@ pub(crate) fn build_game_session_reusing_chart_index(
     let result_wait_end_time = (profile.play.wait_all_notes_result && !session_mode.is_practice())
         .then(|| result_wait_end_time(&chart));
     let mut session = GameSession {
+        comparisons: Vec::new(),
+        comparison_only: false,
         play_end: Arc::default(),
         conditional: bmz_gameplay::session::conditional::ConditionalRuntime::from_player(
             replay_player.as_ref(),

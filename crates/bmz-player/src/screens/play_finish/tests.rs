@@ -2262,6 +2262,8 @@ fn session() -> GameSession {
         &chart.timing_events,
     );
     GameSession {
+        comparisons: Vec::new(),
+        comparison_only: false,
         play_end: Arc::default(),
         conditional: Default::default(),
         session_mode_index: 0,
@@ -2706,6 +2708,43 @@ fn assist_easy_gauge_play_saves_numeric_score_and_enqueues_every_ir() {
         "finish-assist-easy-gauge",
         assist_easy_session(assist_easy_gauge()),
     );
+}
+
+#[test]
+fn compared_rules_only_store_and_submit_the_primary_attempt() {
+    use bmz_gameplay::rule::RuleMode;
+    use bmz_gameplay::session::RuleComparison;
+    let paths = profile_paths(&make_temp_dir("primary-only"));
+    let mut score = open_score_db();
+    let mut network = open_network_db();
+    let mut primary = assist_easy_session(assist_easy_gauge());
+    primary.rule_mode = RuleMode::Dx;
+    primary.comparisons.push(RuleComparison::new(session()));
+    let mut finished =
+        finish_with_all_providers(&mut score, &mut network, &paths, &primary, 1_700_000_200);
+    assert_eq!(finished.comparisons.len(), 1);
+    finished.display_index = 1;
+    assert_eq!(finished.comparison().unwrap().rule, RuleMode::Beatoraja);
+    assert_eq!(finished.displayed_summary().score_history_id, 0);
+    assert!(finished.displayed_summary().previous_best_ex_score.is_none());
+    let history = score.recent_history(10, 0).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(score.player_stats().unwrap().play_count, 1);
+    assert!(
+        score
+            .best_scores_for_charts(&[score_key(&primary).with_rule_mode(RuleMode::Beatoraja)])
+            .unwrap()
+            .is_empty()
+    );
+    let jobs = network.pending_ir_score_jobs(1_700_000_200, 10).unwrap();
+    assert_eq!(jobs.len(), 2);
+    for job in jobs {
+        assert_ne!(job.provider, "bms-ir");
+        let payload: crate::ir::types::IrScoreSubmission =
+            serde_json::from_str(&job.payload_json).unwrap();
+        assert_eq!(payload.rule.rule_mode, "Dx");
+    }
+    std::fs::remove_dir_all(paths.root_dir).unwrap();
 }
 
 #[test]

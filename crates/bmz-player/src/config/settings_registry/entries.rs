@@ -213,7 +213,7 @@ define_settings! {
     RuleMode(RuleMode) {
         value: [field play.rule_mode],
         adjust: |profile, delta| cycle_enum(delta, profile.play.rule_mode, cycle_rule_mode)
-            .map(|next| profile.play.rule_mode = next)
+            .map(|next| profile.play.set_primary_rule(next))
             .is_some(),
         format: |profile| format_rule_mode(profile.play.rule_mode),
     }

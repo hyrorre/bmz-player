@@ -259,7 +259,7 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         .replay_player
         .as_ref()
         .map_or(session.replay_recorder.events.len(), |p| p.next_index);
-    let Some(chart) = select_chart(
+    let chart = select_chart(
         &mut session.chart,
         &mut session.conditional,
         &mut session.judge,
@@ -269,7 +269,11 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         session.scored_total_notes,
         at,
         input_count,
-    ) else {
+    );
+    for comparison in &mut session.comparisons {
+        comparison.session.conditional.decisions.clone_from(&session.conditional.decisions);
+    }
+    let Some(chart) = chart else {
         return;
     };
     if let Some(history) = &mut session.conditional.bgm_seek_history {
@@ -286,6 +290,21 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         session.result_wait_end_time = Some(chart.last_placement_time(true));
     }
     session.chart = Arc::new(chart);
+    for comparison in &mut session.comparisons {
+        let other = &mut comparison.session;
+        if other.scoring_closed_at.is_some() {
+            continue;
+        }
+        let cursors = other.judge.lanes.each_ref().map(|lane| lane.next_mine_index);
+        other.judge.rebind_chart(&other.chart, &session.chart);
+        for lane in Lane::ALL {
+            other.judge.lanes[lane.index()].next_mine_index = cursors[lane.index()]
+                .min(session.chart.notes_for_lane(lane).partition_point(|n| n.time < at));
+        }
+        other.chart = session.chart.clone();
+        other.scored_total_notes = session.scored_total_notes;
+        other.timing_map = session.timing_map.clone();
+    }
 }
 
 pub(super) fn evaluate_opponent(opponent: &mut BattleOpponentSession, at: TimeUs) {

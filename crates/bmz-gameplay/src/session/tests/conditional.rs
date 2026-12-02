@@ -78,6 +78,25 @@ fn same_time_snapshot_and_actual_count_are_frame_rate_independent() {
 }
 
 #[test]
+fn comparison_uses_the_primary_branch_and_shares_its_rebound_chart() {
+    let chart = Arc::new(imported(
+        "#00011:01\n#CONDITIONAL 1\n#WHEN AUTO==1\n#00211:0101\n#DEFAULT\n#00211:01\n#ENDCONDITIONAL",
+    ));
+    let mut primary = session_with_autoplay_chart(chart.clone());
+    let mut other = session_with_autoplay_chart(chart);
+    other.autoplay = None;
+    primary.comparisons.push(RuleComparison::new(other));
+    advance(&mut primary, 8_000_000, &mut ScheduledSoundQueue::new());
+    let other = &primary.comparisons[0].session;
+    assert!(Arc::ptr_eq(&primary.chart, &other.chart));
+    assert_eq!(primary.conditional.decisions[0].branch, 0);
+    assert_eq!(primary.conditional.decisions, other.conditional.decisions);
+    assert_eq!(other.scored_total_notes, 3);
+    assert_eq!(other.score.past_notes, 3);
+    assert!(other.scoring_closed_at.is_some());
+}
+
+#[test]
 fn recorded_choice_overrides_current_score_and_lamp() {
     let body = "#CONDITIONAL 1\n#WHEN LAMP>=5\n#00211:0101\n#DEFAULT\n#00211:01\n#ENDCONDITIONAL";
     let mut s = session_with_autoplay(imported(body));

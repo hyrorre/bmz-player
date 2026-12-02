@@ -164,6 +164,7 @@ impl WinitApp {
             DoubleOption::Off
         };
         let skin_attempt = bmz_render::snapshot::SkinAttemptState {
+            display_rule_index: None,
             best_score_options: match selected {
                 Some(SelectItem::Chart(row)) if !self.select.ir_battle.active => {
                     row.best_score.as_ref().and_then(|best| best.play_options)

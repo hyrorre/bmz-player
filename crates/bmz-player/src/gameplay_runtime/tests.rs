@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicI64;
 
 mod failure_audio;
 mod result_settlement;
+mod rule_comparisons;
 
 #[derive(Default)]
 pub struct RuntimeProbe {
@@ -186,10 +187,18 @@ fn prepared(input: SharedInputBackend) -> GameSession {
 
 fn prepared_with_chart(input: SharedInputBackend, chart: Arc<PlayableChart>) -> GameSession {
     let profile = crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+    prepared_for_rules(input, chart, &profile)
+}
+
+fn prepared_for_rules(
+    input: SharedInputBackend,
+    chart: Arc<PlayableChart>,
+    profile: &crate::config::profile_config::ProfileConfig,
+) -> GameSession {
     let mut session = build_game_session_with_input_backend(
         chart,
-        &profile,
-        PlaySessionOptions { arrange_seed: Some(12345), ..Default::default() },
+        profile,
+        PlaySessionOptions { compare_rules: true, arrange_seed: Some(12345), ..Default::default() },
         Box::new(input),
     );
     session.audio_clock =
