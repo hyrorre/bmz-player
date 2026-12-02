@@ -36,13 +36,18 @@ pub(in crate::app) fn enabled_root_paths(
 pub(in crate::app) fn table_source_order(
     app_config: &crate::config::app_config::AppConfig,
 ) -> Vec<String> {
+    enabled_table_source_urls(app_config).map(str::to_owned).collect()
+}
+
+pub(in crate::app) fn enabled_table_source_urls(
+    app_config: &crate::config::app_config::AppConfig,
+) -> impl Iterator<Item = &str> {
     app_config
         .tables
         .sources
         .iter()
         .filter(|source| source.enabled)
-        .map(|source| source.url.clone())
-        .collect()
+        .map(|source| source.url.as_str())
 }
 
 /// 選曲リストを構築し、mode filter / sort を適用して返す。

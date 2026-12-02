@@ -1189,7 +1189,8 @@ callback内で呼ぶと現在フレームの値を取得します。`local numbe
 
 BMZ拡張の名前（`bmz_`で始まる名前）は生成表とは別の表で解決し、生成表に同名がある場合は
 beatorajaの名前を優先します。[レーン別ノーツ数](#レーン別ノーツ数)や
-[BMZ Chart Text Refs](#bmz-chart-text-refs)にBMZ拡張の名前があります。
+[BMZ Chart Text Refs](#bmz-chart-text-refs)、[BMZ Difficulty Table Refs](#bmz-difficulty-table-refs)に
+BMZ拡張の名前があります。
 
 ## 最終プレイ日時の数値ref
 
@@ -1642,6 +1643,7 @@ beatoraja（`.local/beatoraja`の最新版）とLR2oraja Endless Dream（beatora
 | API | BMZの戻り値 |
 |---|---|
 | `option` / `number` / `float_number` / `text` | 数値IDと名前を受け付けます。[名前によるプロパティ参照](#名前によるプロパティ参照)を参照します |
+| `difficulty_tables()` | 現在の譜面が所属する難易度表の配列を返すBMZ拡張です。[BMZ Difficulty Table Refs](#bmz-difficulty-table-refs)を参照します |
 | `offset` / `event_index` / `judge` | 数値IDだけを受け付けます |
 | `timer` / `time` / `timer_off_value` / `set_timer` | マイクロ秒です。OFF値はBMZでは`-2147483648`です（beatorajaは`Long.MIN_VALUE`） |
 | `exscore()` | number 71と同じ整数です |
@@ -1718,7 +1720,7 @@ LuaJ（Lua 5.2系）との差:
 LWJGL版と同じく`Plus` / `-` / `*` / `/` / `.` / `Enter`の番号になります。コントローラーのボタンは対象外です。
 キー割り当てとは無関係に、ウィンドウがフォーカスを持つ間のキーボード入力だけを反映します。
 
-BMZ独自のAPIは`bmz.option` / `bmz.get_option`、runtime VMだけの`main_state.float`
+BMZ独自のAPIは`bmz.option` / `bmz.get_option`、`main_state.difficulty_tables()`、runtime VMだけの`main_state.float`
 （`float_number`の別名）、`total_play_counts_in_session` / `total_play_notes_in_session` /
 `score_date_sec_time`、名前付きプロパティです。
 
@@ -3659,6 +3661,45 @@ BMS側の解釈:
   不正な定義やIDは無視し、読み込みを中断しません。
 - イベントは時刻順に保持し、描画側は二分探索で現在のイベントを求めます。同じ定義を参照する
   イベントは文字列を共有し、毎フレームの描画データでも複製しません。
+
+### BMZ Difficulty Table Refs
+
+現在の譜面が所属する難易度表を、Luaの配列とLua / JSONスキンのテキスト・表示条件で公開します。
+`20400..=20499`は難易度表用に予約しています。
+
+| ID | 種別 | 名前 | 値 |
+| ---: | --- | --- | --- |
+| 20400 | text | `bmz_difficulty_tables_text` | 全件の`symbol`と`level`を続け、半角スペースで連結した文字列（例 `★11 sl7`） |
+| 20401〜20410 | text | `bmz_difficulty_table_1`〜`bmz_difficulty_table_10` | 先頭10件の個別ラベル（例 `★11`）。該当する所属がない枠は空文字 |
+| 20411 | option | `bmz_difficulty_tables_visible` | 20400が空文字でなければtrue |
+
+JSONの`text[].value`とdestinationの`op`、Luaの`main_state.text()`と`main_state.option()`では、
+上表のプロパティ名または数値IDを使えます。JSONの`text[].ref`は数値IDで指定します。
+
+`main_state.difficulty_tables()`は1始まりのLua配列です。各要素は`symbol`（記号）、`level`（表のレベル）、
+`name`（表名）、`source_url`（取得元）の4つの文字列を持ちます。`level`は`07`や`EX`も原文のまま返します。
+対象は有効な取得元の表と現在のIRアカウントの表です。配列とテキストはDB登録順で、同じ取得元・レベルが
+重複する場合は最初の一致を使います。同じ表の異なるレベルはそれぞれ取得できます。
+
+- Selectではカーソル位置の譜面、単曲Decideではこれからプレイする譜面を参照します。
+  Selectの`songlist.text`でも、同じカーソル位置の所属を参照します。
+- Playでは現在のステージの譜面を参照します。単曲ResultにはPlay開始時の所属が引き継がれます。
+  動画出力のPlayスキンは出力準備時の所属を使います。選曲からキューに追加した出力では、登録時に選んだ
+  出力用プロファイルのIRアカウントで表を絞ります。
+- コースやフォルダの選択中、コースDecide、コース中のステージResult、コースResultでは空になります。
+  対象外のシーン、譜面のハッシュが不明な場合、未所属の場合も、配列は空テーブル、テキストは空文字です。
+
+現在値はruntime callback内で`main_state.difficulty_tables()`を呼んで取得します。
+ロード時はスタブが空テーブルを返します。トップレベルでその戻り値を変数に保存すると、以後も空のままです。
+
+```lua
+local state = require("main_state")
+
+local function first_table_name()
+    local first = state.difficulty_tables()[1]
+    return first and first.name or ""
+end
+```
 
 ### Modified LR2 FAST/SLOW Refs
 

@@ -419,6 +419,7 @@ impl Simulation {
             catalog,
             &play.render_snapshot_cache,
         );
+        snapshot.difficulty_tables = self.prepared.difficulty_tables.clone();
         snapshot.play_elapsed_time = TimeUs(scene_us);
         snapshot.skin_input.freq_semitones = play.applied_arrange.freq_semitones;
         snapshot.audio_spectrum = play.audio.spectrum().bands();

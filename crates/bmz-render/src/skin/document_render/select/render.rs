@@ -69,6 +69,7 @@ macro_rules! skin_document_render_select_render_methods {
         ) -> Vec<SkinRenderItem> {
             let (mut state, selected_row) = self.select_draw_state(snapshot, dynamic_timers);
             let text = SkinTextState {
+                difficulty_tables: &snapshot.difficulty_tables,
                 chart_md5: selected_row.and_then(|row| row.chart_md5.as_ref()),
                 chart_sha256: selected_row.and_then(|row| row.chart_sha256.as_ref()),
                 player_name: &snapshot.player_name,
@@ -648,6 +649,7 @@ macro_rules! skin_document_render_select_render_methods {
                 select_play_level: selected_row.map(select_row_level_number).unwrap_or(0),
                 play_level: selected_row.map(select_row_level_number).unwrap_or(0),
                 table_song: selected_row.is_some_and(|row| !row.table_text_primary.is_empty()),
+                difficulty_tables: snapshot.difficulty_tables.clone(),
                 min_bpm: selected_row.map(|row| row.min_bpm).unwrap_or(0.0),
                 max_bpm: selected_row.map(|row| row.max_bpm).unwrap_or(0.0),
                 has_bpm_stop: selected_row

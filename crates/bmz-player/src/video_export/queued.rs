@@ -7,8 +7,15 @@ pub(crate) const STAGED_OUTPUT: &str = "ready.mp4";
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct QueuedExport {
-    pub(crate) profile_toml: String,
+    #[serde(flatten)]
+    pub(crate) profile: QueuedExportProfile,
     pub(crate) workspace: Option<PathBuf>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct QueuedExportProfile {
+    pub(crate) profile_toml: String,
+    pub(crate) ir_table_source_prefix: Option<String>,
 }
 
 pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
@@ -29,7 +36,6 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
         };
         let _update_guard = crate::update::startup_guard()?;
         let paths = crate::paths::resolve_app_paths()?;
-        let profile: ProfileConfig = toml::from_str(&request.profile_toml)?;
         let profile_id = invocation.profile_id.as_deref();
         crate::archive_resources::install_fallback();
         if options.print_effective_options {
@@ -37,7 +43,7 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
                 &invocation.command,
                 &paths,
                 profile_id,
-                Some(profile),
+                Some(toml::from_str(&request.profile.profile_toml)?),
             );
         }
         let _logging = initialize_worker_logging(&paths)?;
@@ -47,7 +53,7 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
             options,
             &paths,
             profile_id,
-            Some(profile),
+            Some(request.profile),
             Some(&workspace.join(STAGED_OUTPUT)),
         )
     })();

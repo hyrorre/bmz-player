@@ -333,6 +333,12 @@ pub const SKIN_TIMER_BMZ_CHART_MISS_TEXT: i32 = 20_105;
 pub const SKIN_TEXT_BMZ_SYSTEM_MESSAGE: i32 = 20_300;
 pub const SKIN_OPTION_BMZ_SYSTEM_MESSAGE_VISIBLE: i32 = 20_301;
 
+/// `20400..=20499` is reserved for difficulty tables.
+pub const SKIN_TEXT_BMZ_DIFFICULTY_TABLES_TEXT: i32 = 20_400;
+pub const SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1: i32 = 20_401;
+pub const SKIN_TEXT_BMZ_DIFFICULTY_TABLE_10: i32 = 20_410;
+pub const SKIN_OPTION_BMZ_DIFFICULTY_TABLES_VISIBLE: i32 = 20_411;
+
 pub fn detail_options_numeric_event(id: i32) -> Option<(usize, i32)> {
     (SKIN_EVENT_DETAIL_OPTIONS_NUMERIC_BASE..=SKIN_EVENT_DETAIL_OPTIONS_NUMERIC_LAST)
         .contains(&id)

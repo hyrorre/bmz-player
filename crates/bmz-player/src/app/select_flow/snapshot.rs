@@ -349,6 +349,7 @@ impl WinitApp {
             .filter(|_| !self.select.ir_battle.active)
             .and_then(|path| self.select.select_folder_summaries.current_folder_summary(path));
         SelectSnapshot {
+            difficulty_tables: self.selected_difficulty_table_memberships(selected),
             screen_size: [0, 0],
             time: self.select_time(),
             player_name: String::new(),

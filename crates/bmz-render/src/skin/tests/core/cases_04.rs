@@ -612,3 +612,43 @@ fn loop_before_cycle_end_repeats_segment() {
     assert_eq!(resolve_loop_elapsed(0, 350, 200), 150); // 350 → 150 へループ
     assert_eq!(resolve_loop_elapsed(100, 350, 200), 150); // (350-100)%100+100
 }
+#[test]
+fn difficulty_tables_text_slots_and_visibility_share_the_same_labels() {
+    use crate::snapshot::{DifficultyTableMembership, DifficultyTableMemberships};
+
+    let entry = |symbol: &str, level: &str| DifficultyTableMembership {
+        symbol: symbol.to_string(),
+        level: level.to_string(),
+        name: "Test".to_string(),
+        source_url: "https://example.com/table".to_string(),
+    };
+    let memberships = DifficultyTableMemberships::new(vec![entry("★", "11"), entry("sl", "EX")]);
+    let state = SkinDrawState { difficulty_tables: memberships.clone(), ..Default::default() };
+    let text = SkinTextState { difficulty_tables: &memberships, ..Default::default() };
+    let texts = lua_main_state_text_values(&state, &text);
+    assert_eq!(texts[&20_400], "★11 slEX");
+    assert_eq!(texts[&20_401], "★11");
+    assert_eq!(texts[&20_402], "slEX");
+    assert!((20_403..=20_410).all(|id| texts[&id].is_empty()));
+    assert!(test_skin_ops(&[20_411], &[], &state));
+
+    let memberships = DifficultyTableMemberships::new(
+        (1..=11).map(|level| entry("★", &level.to_string())).collect(),
+    );
+    let text = SkinTextState { difficulty_tables: &memberships, ..Default::default() };
+    let texts = lua_main_state_text_values(&state, &text);
+    assert!(texts[&20_400].ends_with("★10 ★11"));
+    assert_eq!(texts[&20_410], "★10");
+    assert!(!texts.contains_key(&20_411));
+
+    for memberships in
+        [DifficultyTableMemberships::EMPTY, DifficultyTableMemberships::new(vec![entry("", "")])]
+    {
+        let state = SkinDrawState { difficulty_tables: memberships.clone(), ..Default::default() };
+        let text = SkinTextState { difficulty_tables: &memberships, ..Default::default() };
+        assert!(
+            (20_400..=20_410).all(|id| lua_main_state_text_values(&state, &text)[&id].is_empty())
+        );
+        assert!(!test_skin_ops(&[20_411], &[], &state));
+    }
+}

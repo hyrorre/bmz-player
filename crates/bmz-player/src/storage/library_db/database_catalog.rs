@@ -96,6 +96,24 @@ impl LibraryDatabase {
         super::super::difficulty_table_db::list_entries_by_sha256s(&self.conn, sha256s)
     }
 
+    /// Returns the first matching entry per source and level in DB row order.
+    /// Any two known hashes for a row and the chart must agree.
+    pub fn list_difficulty_table_memberships(
+        &self,
+        sha256: Option<[u8; 32]>,
+        md5: Option<[u8; 16]>,
+        enabled_sources: &[String],
+        account_source_prefix: Option<&str>,
+    ) -> Result<Vec<DifficultyTableEntryRecord>> {
+        super::super::difficulty_table_db::list_chart_memberships(
+            &self.conn,
+            sha256,
+            md5,
+            enabled_sources,
+            account_source_prefix,
+        )
+    }
+
     /// Returns every entry of the given difficulty table, including entries that
     /// are not present in the local library.  Matched charts use SHA-256 first,
     /// then MD5, and every hash the table row provides must match the chart.

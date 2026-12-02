@@ -10,6 +10,11 @@ BMZ固有のIDや詳細な動作契約は[skin.md](skin.md)、互換修正の方
 
 ## 対応済みの主な範囲
 
+現在の譜面が所属する難易度表を、Luaの`main_state.difficulty_tables()`とLua / JSONの
+text・option `20400..=20411`から参照できます。BMZ独自拡張です。
+[仕様](skin.md#bmz-difficulty-table-refs)、[シーンとキャッシュのテスト](../crates/bmz-player/src/app/difficulty_table_memberships/tests.rs)、
+[Luaテスト](../crates/bmz-skin/src/tests/cases_06.rs)を参照してください。
+
 Selectの `songlist.banner` で各曲バーに譜面ごとのバナーを描けます（BMZ拡張）。
 JSON / Lua、複数destination、通常の画像条件・clip・アニメーションとスクロールに対応します。
 画像は静止サムネイルとして非同期に読み、CPU/GPU各32 MiBのキャッシュを使用します。

@@ -348,6 +348,7 @@ macro_rules! skin_document_render_select_graph_methods {
                 table_text_primary: &row.table_text_primary,
                 table_text_secondary: &row.table_text_secondary,
                 table_text_fallback: &row.table_text_fallback,
+                difficulty_tables: &state.difficulty_tables,
                 ..SkinTextState::default()
             };
             let destination = if self.lr2 {
