@@ -324,6 +324,12 @@ fn play_options(
     let cli_auto_scratch = profile.cli_auto_scratch();
     play_options.assist.auto_scratch |= cli_auto_scratch;
     play_options.score_save_disabled |= cli_auto_scratch;
+    // Export fetches no ranking, so IR and rival targets keep the zero-score
+    // NO DATA / NO RIVAL comparison that live play shows before one arrives.
+    play_options.resolved_target = crate::select_options::ResolvedTarget::ranking_fallback(
+        play_options.target,
+        crate::screens::select_ir::selectable_rival_ids(profile).len(),
+    );
     Ok(play_options)
 }
 

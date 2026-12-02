@@ -406,8 +406,9 @@ impl Simulation {
         let session = &play.session;
         let chart_us =
             self.timing.chart_time(scene_us, session.audio_clock.playback_rate_percent());
-        let target =
-            play.target_option.resolve_local_target(self.target_note_count, self.prepared.best);
+        let target = play.resolved_target.clone().or_else(|| {
+            play.target_option.resolve_local_target(self.target_note_count, self.prepared.best)
+        });
         let mut snapshot = build_render_snapshot_with_target_and_bga_frames_cached(
             session,
             TimeUs(chart_us),

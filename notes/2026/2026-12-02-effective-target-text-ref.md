@@ -35,3 +35,10 @@
 - IRランキング行の空名は`YOU`。既に対応していた選曲・リザルト由来のランキングと、明示的に指定するランキング対戦相手で同じ表示を使う。
 - Selectのref 1は選択ライバル名専用とする。beatorajaは練習でターゲットスコアを設定しない。BMZの練習も比較スコアを持たないため、ref 1は空文字のままとした。
 - Windowsでfmt、`bmz-player`のcheck、全ターゲットの厳格なClippy、crateテスト3,609件が成功。Windows限定の遅延IRテストを単独で実行し、`NO DATA`から`YOU`への更新とResultへの引き継ぎを確認した。
+
+## 動画出力への適用
+
+- 動画出力はIR・ライバルの記録を取得しない。前節の変更後、Luaロード時のref 1は`NO DATA` / `NO RIVAL`を返す一方、描画中のref 1は空文字で、比較スコアもなかった。
+- 準備時にTARGET設定とプロフィールの選択可能なライバル数から、比較EX SCORE 0の仮の対象を作る。描画中のスコアグラフ・ref 1とLuaロード時のref 1は、この同じ対象を使う。ライバル登録済みの`RIVAL_1`は、通常プレイと同じく`NO DATA`になる。
+- `ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames`で、IR目標、ライバル未登録・登録済みのライバル目標について、Luaロード時と描画中の名前と比較スコア0を確認する。準備時の修正を外すと、描画中の名前が空になり失敗することを確認した。
+- Windowsでfmt、`bmz-player`のcheck、全ターゲットの厳格なClippy、crateテスト3,610件、遅延IRの単独テストが成功。実スキンでのMP4出力と目視は未確認。
