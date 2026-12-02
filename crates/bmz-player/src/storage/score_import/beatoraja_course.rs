@@ -143,11 +143,14 @@ impl BeatorajaCourseIndex {
             replays: Vec::new(),
             achieved_trophies: Vec::new(),
         };
-        if scores.insert_imported_course_score(&record, kind.source_kind())? {
-            report.imported += 1;
-        } else {
-            report.skipped += 1;
-            report.issue(ScoreImportIssueKind::Duplicate, record.title);
+        let counts = row.import_counts();
+        match scores.insert_imported_course_score(&record, kind.source_kind(), counts)? {
+            CourseImportOutcome::Inserted => report.imported += 1,
+            CourseImportOutcome::Corrected => report.corrected += 1,
+            CourseImportOutcome::Unchanged => {
+                report.skipped += 1;
+                report.issue(ScoreImportIssueKind::Duplicate, record.title);
+            }
         }
         Ok(())
     }

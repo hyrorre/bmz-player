@@ -16,6 +16,102 @@ fn add_player_table(conn: &Connection) {
 }
 
 #[test]
+fn chart_counts_replace_covered_logs_in_either_import_order_and_keep_local_plays() {
+    for logs_first in [false, true] {
+        let (library, mut db, sha, _) = open_test_databases();
+        let score = Connection::open_in_memory().unwrap();
+        create_beatoraja_source(&score, &sha, 1_700_000_010, 0);
+        score
+            .execute_batch(
+                "ALTER TABLE score ADD COLUMN playcount INTEGER DEFAULT 6;
+            ALTER TABLE score ADD COLUMN clearcount INTEGER DEFAULT 1",
+            )
+            .unwrap();
+        let logs = Connection::open_in_memory().unwrap();
+        create_beatoraja_source(&logs, &sha, 1_700_000_000, 0);
+        create_beatoraja_source(&logs, &sha, 1_700_000_020, 0);
+        create_beatoraja_source(&logs, &sha, 1_700_000_005, 1);
+        logs.execute_batch(
+            "UPDATE score SET combo=10 WHERE date=1700000000;
+            UPDATE score SET combo=20 WHERE date=1700000020;
+            UPDATE score SET combo=30 WHERE mode=1;
+            ALTER TABLE score RENAME TO scoredatalog",
+        )
+        .unwrap();
+        let kind = ScoreImportKind::Beatoraja;
+        let local = imported_score_record(
+            sha,
+            1_700_000_030,
+            ClearType::Hard,
+            128,
+            ScoreState::default(),
+            None,
+            "Beatoraja",
+            LnScorePolicy::ForceLn,
+        );
+        db.insert_score(&local).unwrap();
+        db.update_score_clear_only(&local).unwrap();
+        let sources = if logs_first { [&logs, &score] } else { [&score, &logs] };
+        for source in sources {
+            assert_eq!(
+                import_beatoraja_scores(source, kind, &library, &mut db, 42).unwrap().failed,
+                0
+            );
+        }
+        let counts = |db: &ScoreDatabase| {
+            let key =
+                ScoreKey::new(sha, LnScorePolicy::ForceLn).with_rule_mode(kind.rule_mode_enum());
+            let best = db.best_scores_for_charts(&[key]).unwrap().remove(0);
+            (best.play_count, best.clear_count)
+        };
+        // The older log for mode 1 resolves to the same BMZ key, but is not covered by mode 0.
+        assert_eq!(counts(&db), (10, 5)); // six source plays, two uncovered logs, two local plays
+        score.execute("UPDATE score SET playcount=8, clearcount=3, date=1700000025", []).unwrap();
+        let report = import_beatoraja_scores(&score, kind, &library, &mut db, 43).unwrap();
+        assert_eq!((report.imported, report.corrected), (0, 1));
+        assert_eq!(counts(&db), (11, 6));
+        let (_, top_count) = db.top_played_chart_hashes(kind.rule_mode_enum(), 0).unwrap();
+        assert_eq!(top_count, Some(11));
+        assert_eq!(
+            import_beatoraja_scores(&score, kind, &library, &mut db, 44).unwrap().skipped,
+            1
+        );
+        assert_eq!(counts(&db), (11, 6));
+        assert_eq!(
+            db.conn()
+                .query_row("SELECT COUNT(*) FROM score_history", [], |r| r.get::<_, u32>(0))
+                .unwrap(),
+            5
+        );
+        let aggregate_id = db
+            .conn()
+            .query_row("SELECT chart_history_id FROM imported_play_counts", [], |r| r.get(0))
+            .unwrap();
+        let mut remote = local;
+        remote.source_kind = ScoreSourceKind::Beatoraja;
+        remote.played_at = 1_600_000_000;
+        db.insert_score_with_source(
+            &remote,
+            &crate::storage::score_db::ScoreHistorySourceRecord {
+                key: crate::storage::score_db::ScoreHistorySourceKey {
+                    source: "bmz_ir".into(),
+                    provider: "test".into(),
+                    account_id: "1".into(),
+                    remote_score_id: "2".into(),
+                },
+                verification: String::new(),
+                server_received_at: 0,
+                imported_at: 42,
+            },
+        )
+        .unwrap();
+        assert_eq!(counts(&db), (12, 7));
+        db.purge_score_history_ids_and_rebuild(&[aggregate_id]).unwrap();
+        assert_eq!(counts(&db), (6, 6)); // three logs, two native plays and the IR import
+    }
+}
+
+#[test]
 fn profile_totals_replace_old_import_counts_and_keep_bmz_plays() {
     let (mut library, mut db, sha256, _) = open_test_databases();
     let temp = crate::test_dir::TestDir::new("external-score");

@@ -202,7 +202,7 @@ fn lr2_course_import_resolves_canonical_and_fans_out_ln_variants() {
             .best_course_score(&hash, LnScorePolicy::ForceLn, RuleMode::Lr2Oraja)
             .unwrap()
             .unwrap();
-        assert_eq!((best.play_count, best.clear_count, best.played_at), (1, 1, 1_700_000_000));
+        assert_eq!((best.play_count, best.clear_count, best.played_at), (2, 1, 1_700_000_000));
         // EX 222/256 and BP 3/128 would pass both thresholds as an individual play.
         let trophy = bmz_core::course::CourseTrophy {
             name: "gold".into(),

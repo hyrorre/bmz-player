@@ -1,5 +1,15 @@
 use super::*;
 
+fn counted_bests(conn: &Connection) -> Result<&'static str> {
+    // Keep the indexed score_best read for profiles with no chart snapshots and
+    // for read-only databases opened before their next schema migration.
+    Ok(if crate::storage::import_counts::has_counts(conn, "chart")? {
+        include_str!("counted_score_best.sql")
+    } else {
+        "WITH counted_score_best AS (SELECT *, play_count AS total_plays, clear_count AS total_clears FROM score_best)"
+    })
+}
+
 impl ScoreDatabase {
     /// Any score key omitted from this window has at most the returned play count.
     pub(crate) fn top_played_chart_hashes(
@@ -7,11 +17,12 @@ impl ScoreDatabase {
         rule_mode: RuleMode,
         window: usize,
     ) -> Result<(Vec<String>, Option<u32>)> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT chart_sha256, play_count FROM score_best
-             WHERE rule_mode = ?1 AND double_option = ?2 AND play_count > 0
-             ORDER BY play_count DESC LIMIT ?3",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{} SELECT chart_sha256, total_plays FROM counted_score_best
+             WHERE rule_mode = ?1 AND double_option = ?2 AND total_plays > 0
+             ORDER BY total_plays DESC LIMIT ?3",
+            counted_bests(&self.conn)?
+        ))?;
         let mut rows = stmt.query(params![
             rule_mode.as_str(),
             DoubleOptionScoreBucket::Off.as_str(),
@@ -34,10 +45,11 @@ impl ScoreDatabase {
         played_only: bool,
         clear_filter: Option<impl Fn(&str) -> bool>,
     ) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT chart_sha256, clear_type FROM score_best
-             WHERE rule_mode = ?1 AND double_option = ?2 AND (NOT ?3 OR play_count > 0)",
-        )?;
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "{} SELECT chart_sha256, clear_type FROM counted_score_best
+             WHERE rule_mode = ?1 AND double_option = ?2 AND (NOT ?3 OR total_plays > 0)",
+            counted_bests(&self.conn)?
+        ))?;
         let mut rows = stmt.query(params![
             rule_mode.as_str(),
             DoubleOptionScoreBucket::Off.as_str(),
@@ -217,13 +229,14 @@ impl ScoreDatabase {
         let mut seen = HashSet::with_capacity(keys.len());
         let unique_keys = keys.iter().copied().filter(|key| seen.insert(*key)).collect::<Vec<_>>();
         let mut found = HashMap::new();
+        let counts = counted_bests(&self.conn)?;
 
         for chunk in unique_keys.chunks(SCORE_KEY_LOOKUP_BATCH_SIZE) {
             let placeholders =
                 std::iter::repeat_n("(?, ?, ?, ?)", chunk.len()).collect::<Vec<_>>().join(", ");
             let eligible_prior = eligible_prior_condition(&self.conn);
             let sql = format!(
-                "SELECT
+                "{counts} SELECT
                     b.chart_sha256,
                     b.ln_policy,
                     b.double_option,
@@ -247,8 +260,8 @@ impl ScoreDatabase {
                     b.slow_poor,
                     b.fast_empty_poor,
                     b.slow_empty_poor,
-                    b.play_count,
-                    b.clear_count,
+                    b.total_plays,
+                    b.total_clears,
                     b.device_type,
                     b.played_at,
                     b.replay_path,
@@ -266,7 +279,7 @@ impl ScoreDatabase {
                               WHEN 'Dx' THEN 'Dx' ELSE 'Beatoraja' END = b.rule_mode
                           {eligible_prior}
                     ) END
-                FROM score_best b
+                FROM counted_score_best b
                 LEFT JOIN score_history h ON h.id = b.best_score_history_id
                 WHERE (b.chart_sha256, b.ln_policy, b.double_option, b.rule_mode)
                     IN ({placeholders})"

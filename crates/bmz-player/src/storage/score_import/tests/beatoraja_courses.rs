@@ -21,6 +21,52 @@ fn register(
 }
 
 #[test]
+fn course_counts_sum_arrangement_modes_and_replace_each_source_row() {
+    let (mut library, mut db, sha, _) = open_test_databases();
+    let stage = CourseEntry {
+        title_hint: String::new(),
+        sha256: Some(hash_to_hex(&sha)),
+        md5: None,
+        chart_id: None,
+    };
+    register(&mut library, "grade", &[stage], &["grade_mirror", "gauge_lr2"]);
+    let source = Connection::open_in_memory().unwrap();
+    for mode in [10000, 10010] {
+        create_beatoraja_source(&source, &sha, 42, mode);
+    }
+    source
+        .execute_batch(
+            "ALTER TABLE score ADD COLUMN playcount INTEGER DEFAULT 6;
+        ALTER TABLE score ADD COLUMN clearcount INTEGER DEFAULT 1",
+        )
+        .unwrap();
+    let import = |db: &mut ScoreDatabase| {
+        import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, db, 42).unwrap()
+    };
+    assert_eq!(import(&mut db).imported, 2);
+    let hash: String = db
+        .conn()
+        .query_row("SELECT course_hash FROM course_scores LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let counts = |db: &ScoreDatabase| {
+        let best = db
+            .best_course_score(&hash, LnScorePolicy::ForceLn, RuleMode::Beatoraja)
+            .unwrap()
+            .unwrap();
+        (best.play_count, best.clear_count)
+    };
+    assert_eq!(counts(&db), (12, 2));
+    source.execute("UPDATE score SET playcount=8, clearcount=3 WHERE mode=10010", []).unwrap();
+    let report = import(&mut db);
+    assert_eq!((report.imported, report.corrected, report.skipped), (0, 1, 1));
+    assert_eq!(counts(&db), (14, 4));
+    assert_eq!(import(&mut db).skipped, 2);
+    source.execute("UPDATE score SET playcount=1,clearcount=0 WHERE mode=10000", []).unwrap();
+    assert_eq!(import(&mut db).corrected, 1);
+    assert_eq!(counts(&db), (9, 3));
+}
+
+#[test]
 fn imports_unique_ordered_stages_and_mode_and_skips_ambiguous_rows() {
     let (mut library, mut scores, first, md5) =
         open_test_databases_with_chart(undefined_ln_chart(32, 1));

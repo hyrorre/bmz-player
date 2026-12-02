@@ -39,8 +39,21 @@ pub(super) fn lr2_row(row: &Row<'_>) -> rusqlite::Result<Lr2ScoreRow> {
     })
 }
 
+impl Lr2ScoreRow {
+    pub(super) fn import_counts(&self) -> ImportCounts<'_> {
+        ImportCounts {
+            key: &self.md5,
+            mode: 0,
+            plays: self.play_count,
+            clears: self.clear_count,
+            date: 0,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct BeatorajaScoreRow {
+    pub(super) counts: Option<(u32, u32)>,
     pub(super) sha256: String,
     pub(super) mode: i64,
     pub(super) clear: i64,
@@ -67,6 +80,7 @@ pub(super) struct BeatorajaScoreRow {
 
 pub(super) fn beatoraja_row(row: &Row<'_>) -> rusqlite::Result<BeatorajaScoreRow> {
     Ok(BeatorajaScoreRow {
+        counts: row.get::<_, Option<u32>>(22)?.zip(row.get(23)?),
         sha256: row.get(0)?,
         mode: row.get(1)?,
         clear: row.get(2)?,
@@ -92,9 +106,20 @@ pub(super) fn beatoraja_row(row: &Row<'_>) -> rusqlite::Result<BeatorajaScoreRow
     })
 }
 
+impl BeatorajaScoreRow {
+    pub(super) fn import_counts(&self) -> Option<ImportCounts<'_>> {
+        self.counts.map(|(plays, clears)| ImportCounts {
+            key: &self.sha256,
+            mode: self.mode,
+            plays,
+            clears,
+            date: normalize_imported_played_at(self.date).unwrap_or(0),
+        })
+    }
+}
+
 pub(super) fn score_state_from_lr2(row: &Lr2ScoreRow, expected_notes: u32) -> ScoreState {
     let ghost = decode_lr2_ghost(&row.ghost, expected_notes);
-    let _ = (row.play_count, row.clear_count, row.total_notes);
     let non_poor =
         [row.perfect, row.great, row.good, row.bad].into_iter().fold(0_u32, u32::saturating_add);
     // Only Poor beyond the remaining scoreable notes is provably Empty Poor.

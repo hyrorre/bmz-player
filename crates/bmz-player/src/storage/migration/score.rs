@@ -1402,4 +1402,8 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
                AND NOT EXISTS (SELECT 1 FROM course_score_charts WHERE course_score_id = course_scores.id);",
         ],
     },
+    Migration {
+        version: 43,
+        statements: &[include_str!("imported_play_counts.sql")],
+    },
 ];

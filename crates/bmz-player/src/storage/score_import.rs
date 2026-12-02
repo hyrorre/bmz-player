@@ -12,6 +12,7 @@ use bmz_gameplay::score::{JudgeCounts, ScoreState};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 
 use super::common::hex_to_hash;
+use super::import_counts::{ChartImportCounts, CourseImportOutcome, ImportCounts};
 use super::library_db::{CHART_IMPORT_VERSION, ChartListItem, ChartSource, LibraryDatabase};
 use super::score_db::{
     CourseScoreInsert, ImportedScoreReconciliation, PlayerStats, ScoreDatabase, ScoreRecord,
@@ -293,6 +294,11 @@ fn import_lr2_scores_with_device_type(
                 continue;
             }
         };
+        if row.clear_count > row.play_count {
+            report.failed += 1;
+            report.issue(ScoreImportIssueKind::InvalidScore, "LR2 clearcount exceeds playcount");
+            continue;
+        }
         // `op_best` describes the arrangement that produced LR2's best EX
         // score.  LR2's SCATTER / CONVERGE layouts cannot be represented by
         // BMZ, so reject the whole aggregate row rather than recording a
@@ -426,7 +432,9 @@ fn import_lr2_scores_with_device_type(
         record.double_option = options.applied_double_option.score_bucket();
         record.device_type = device_type;
         record.source_min_bp = imported_source_min_bp(row.min_bp, kind);
-        match score_db.reconcile_imported_score(&record)? {
+        let counts =
+            ChartImportCounts { source_mode: Some(0), snapshot: Some(row.import_counts()) };
+        match score_db.import_chart_score(&record, false, counts)? {
             ImportedScoreReconciliation::Missing => {}
             ImportedScoreReconciliation::Unchanged => {
                 report.skipped += 1;
@@ -443,7 +451,6 @@ fn import_lr2_scores_with_device_type(
                 continue;
             }
         }
-        score_db.insert_score(&record)?;
         report.imported += 1;
     }
     Ok(report)
@@ -491,9 +498,13 @@ fn import_beatoraja_scores_with_device_type(
     let mut report = ScoreImportReport::default();
     let mut chart_cache: HashMap<[u8; 32], ChartSource> = HashMap::new();
     let mut course_index = None;
+    let count_columns = if table == "score" && source.query_row(
+        "SELECT COUNT(*) = 2 FROM pragma_table_info('score') WHERE lower(name) IN ('playcount','clearcount')",
+        [], |row| row.get::<_,bool>(0),
+    )? { "playcount, clearcount" } else { "NULL, NULL" };
     let sql = format!(
         "SELECT sha256, mode, clear, epg, lpg, egr, lgr, egd, lgd, ebd, lbd,
-                epr, lpr, ems, lms, notes, combo, minbp, ghost, seed, date, option
+                epr, lpr, ems, lms, notes, combo, minbp, ghost, seed, date, option, {count_columns}
          FROM {table}"
     );
     let mut stmt = source.prepare(&sql)?;
@@ -509,6 +520,14 @@ fn import_beatoraja_scores_with_device_type(
                 continue;
             }
         };
+        if row.counts.is_some_and(|(plays, clears)| clears > plays) {
+            report.failed += 1;
+            report.issue(
+                ScoreImportIssueKind::InvalidScore,
+                "beatoraja clearcount exceeds playcount",
+            );
+            continue;
+        }
         if is_course_hash(&row.sha256, 64) || (row.sha256.len() == 64 && row.mode >= 10) {
             if table == "score" {
                 let index = match &course_index {
@@ -631,11 +650,9 @@ fn import_beatoraja_scores_with_device_type(
         }
         record.device_type = device_type;
         record.source_min_bp = imported_source_min_bp(row.min_bp, kind);
-        let reconciliation = if table == "score" {
-            score_db.reconcile_imported_aggregate_score(&record)?
-        } else {
-            score_db.reconcile_imported_score(&record)?
-        };
+        let counts =
+            ChartImportCounts { source_mode: Some(row.mode), snapshot: row.import_counts() };
+        let reconciliation = score_db.import_chart_score(&record, table == "score", counts)?;
         match reconciliation {
             ImportedScoreReconciliation::Missing => {}
             ImportedScoreReconciliation::Unchanged => {
@@ -658,11 +675,6 @@ fn import_beatoraja_scores_with_device_type(
                 );
                 continue;
             }
-        }
-        if table == "score" {
-            score_db.insert_imported_aggregate_score(&record)?;
-        } else {
-            score_db.insert_score(&record)?;
         }
         report.imported += 1;
     }

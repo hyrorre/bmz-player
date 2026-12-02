@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::import_counts::ChartImportCounts;
 
 impl ScoreDatabase {
     pub fn ir_submission_idempotency_key_for_history(
@@ -88,12 +89,24 @@ impl ScoreDatabase {
         aggregate: bool,
         evidence: Option<&bmz_chart::kaleid::KaleidPlayEvidence>,
     ) -> Result<i64> {
+        let tx = self.conn.transaction()?;
+        let id = Self::insert_score_rows(&tx, record, mode, aggregate, evidence)?;
+        tx.commit()?;
+        Ok(id)
+    }
+
+    fn insert_score_rows(
+        tx: &rusqlite::Transaction<'_>,
+        record: &ScoreRecord,
+        mode: ScoreInsertMode,
+        aggregate: bool,
+        evidence: Option<&bmz_chart::kaleid::KaleidPlayEvidence>,
+    ) -> Result<i64> {
         if aggregate {
             ensure_beatoraja_aggregate_source(record)?;
         }
-        let tx = self.conn.transaction()?;
         let previous_best = previous_best_snapshot(
-            &tx,
+            tx,
             ScoreKey::with_options(
                 record.chart_sha256,
                 record.ln_policy,
@@ -101,7 +114,7 @@ impl ScoreDatabase {
                 record_rule_mode(record),
             ),
         )?;
-        insert_score_history(&tx, record, previous_best.as_ref())?;
+        insert_score_history(tx, record, previous_best.as_ref())?;
         let history_id = tx.last_insert_rowid();
         if mode != ScoreInsertMode::Full {
             tx.execute(
@@ -109,7 +122,7 @@ impl ScoreDatabase {
                 [history_id],
             )?;
         }
-        insert_score_history_ir_identity(&tx, history_id)?;
+        insert_score_history_ir_identity(tx, history_id)?;
         if let Some(evidence) = evidence {
             tx.execute(
                 "INSERT INTO score_kaleid_plays(score_history_id, evidence_json) VALUES (?1, ?2)",
@@ -117,13 +130,12 @@ impl ScoreDatabase {
             )?;
         }
         if aggregate {
-            mark_score_history_aggregate(&tx, history_id)?;
+            mark_score_history_aggregate(tx, history_id)?;
         }
         if mode == ScoreInsertMode::Full {
-            upsert_score_best(&tx, record, history_id)?;
-            update_player_stats(&tx, record)?;
+            upsert_score_best(tx, record, history_id)?;
+            update_player_stats(tx, record)?;
         }
-        tx.commit()?;
         Ok(history_id)
     }
 
@@ -187,17 +199,52 @@ impl ScoreDatabase {
         self.reconcile_imported_score_with_origin(record, true)
     }
 
+    /// Missing denotes a newly inserted history row for the import report.
+    pub(in crate::storage) fn import_chart_score(
+        &mut self,
+        record: &ScoreRecord,
+        aggregate: bool,
+        counts: ChartImportCounts<'_>,
+    ) -> Result<ImportedScoreReconciliation> {
+        if aggregate {
+            ensure_beatoraja_aggregate_source(record)?;
+        }
+        let tx = self.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let outcome = Self::reconcile_score_rows(&tx, record, aggregate, counts)?;
+        if outcome == ImportedScoreReconciliation::Ambiguous {
+            return Ok(outcome);
+        }
+        if outcome == ImportedScoreReconciliation::Missing {
+            let id = Self::insert_score_rows(&tx, record, ScoreInsertMode::Full, aggregate, None)?;
+            counts.store(&tx, record, id)?;
+        }
+        tx.commit()?;
+        Ok(outcome)
+    }
+
     fn reconcile_imported_score_with_origin(
         &mut self,
         record: &ScoreRecord,
         aggregate: bool,
     ) -> Result<ImportedScoreReconciliation> {
+        let tx = self.conn.transaction()?;
+        let outcome =
+            Self::reconcile_score_rows(&tx, record, aggregate, ChartImportCounts::default())?;
+        tx.commit()?;
+        Ok(outcome)
+    }
+
+    fn reconcile_score_rows(
+        tx: &rusqlite::Transaction<'_>,
+        record: &ScoreRecord,
+        aggregate: bool,
+        counts: ChartImportCounts<'_>,
+    ) -> Result<ImportedScoreReconciliation> {
         if record.source_kind == ScoreSourceKind::Local {
             return Ok(ImportedScoreReconciliation::Missing);
         }
-        let tx = self.conn.transaction()?;
         let existing = if aggregate {
-            match source_aggregate_history_match(&tx, record)? {
+            match source_aggregate_history_match(tx, record)? {
                 SourceScoreHistoryLookup::Found(existing) => existing,
                 SourceScoreHistoryLookup::Missing => {
                     return Ok(ImportedScoreReconciliation::Missing);
@@ -207,12 +254,13 @@ impl ScoreDatabase {
                 }
             }
         } else {
-            let Some(existing) = source_score_history_match(&tx, record)? else {
+            let Some(existing) = source_score_history_match(tx, record)? else {
                 return Ok(ImportedScoreReconciliation::Missing);
             };
             existing
         };
-        let origin_added = aggregate && mark_score_history_aggregate(&tx, existing.history_id)?;
+        let origin_added = aggregate && mark_score_history_aggregate(tx, existing.history_id)?;
+        let counts_changed = counts.store(tx, record, existing.history_id)?;
         let device_changed = existing.device_type != record.device_type;
         let source_min_bp = score_record_source_min_bp(record)
             .filter(|&next| existing.source_min_bp.is_none_or(|current| next < current));
@@ -225,14 +273,19 @@ impl ScoreDatabase {
                 params![existing.history_id],
                 |row| row.get(0),
             )?;
-        if !device_changed && !ghost_needs_backfill && source_min_bp.is_none() && !origin_added {
+        if !device_changed
+            && !ghost_needs_backfill
+            && source_min_bp.is_none()
+            && !origin_added
+            && !counts_changed
+        {
             return Ok(ImportedScoreReconciliation::Unchanged);
         }
         let ghost = ghost_needs_backfill
             .then(|| encode_beatoraja_ghost(&record.score.ghost))
             .transpose()?;
 
-        let mut corrected = origin_added;
+        let mut corrected = origin_added || counts_changed;
         if let Some(source_min_bp) = source_min_bp {
             tx.execute(
                 "UPDATE score_history SET source_min_bp = ?1 WHERE id = ?2",
@@ -277,7 +330,7 @@ impl ScoreDatabase {
                 ],
             )?;
             update_score_best_device_type_from_history(
-                &tx,
+                tx,
                 existing.history_id,
                 record.device_type,
             )?;
@@ -291,7 +344,6 @@ impl ScoreDatabase {
                 params![ghost, existing.history_id],
             )? > 0;
         }
-        tx.commit()?;
         Ok(if corrected {
             ImportedScoreReconciliation::Corrected
         } else {
