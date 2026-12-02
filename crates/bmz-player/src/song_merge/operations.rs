@@ -45,14 +45,54 @@ fn copy_file(source: &Path, destination: &Path, expected: &FileInfo) -> Result<(
     ensure!(
         <[u8; 32]>::from(sha.finalize()) == expected.sha256,
         "source changed: {}",
-        source.display()
+        display_path(source)
     );
     tmp.as_file().sync_all()?;
     tmp.persist_noclobber(destination)?;
     Ok(())
 }
 
-pub(crate) fn save_residual(plan: &MergePlan, parent: &Path) -> Result<PathBuf> {
+pub(crate) struct PreparedResidual {
+    destination: PathBuf,
+    staged: Option<tempfile::TempDir>,
+}
+
+impl PreparedResidual {
+    pub(crate) fn publish(
+        self,
+        db: &mut LibraryDatabase,
+        roots: &[PathEntry],
+        register: impl FnOnce(&mut LibraryDatabase, &Path) -> Result<()>,
+    ) -> Result<PathBuf> {
+        let dest = self.destination;
+        if let Some(temp) = &self.staged {
+            fs::rename(temp.path(), &dest)?;
+        }
+        if let Err(error) = register(db, &dest) {
+            if let Some(temp) = &self.staged {
+                // Only roll back a folder created by this attempt. The .work path is excluded from scans.
+                fs::rename(&dest, temp.path()).with_context(|| {
+                    format!(
+                        "could not roll back retained package {} after {error:#}",
+                        display_path(&dest)
+                    )
+                })?;
+                prune_missing_files(db, &dest, roots)
+                    .with_context(|| format!("rescan required after {error:#}"))?;
+            }
+            return Err(error);
+        }
+        Ok(dest)
+    }
+}
+
+pub(crate) fn prepare_residual(
+    plan: &MergePlan,
+    parent: &Path,
+) -> Result<Option<PreparedResidual>> {
+    if plan.left_in_source.is_empty() {
+        return Ok(None);
+    }
     let mut digest = Sha256::new();
     for path in plan.left_in_source.keys() {
         let name = path.to_str().context("invalid package path")?.as_bytes();
@@ -70,9 +110,9 @@ pub(crate) fn save_residual(plan: &MergePlan, parent: &Path) -> Result<PathBuf> 
                     .keys()
                     .all(|p| existing.files.get(p) == plan.source_files.files.get(p)),
             "retained package changed: {}",
-            dest.display()
+            display_path(&dest)
         );
-        return Ok(dest);
+        return Ok(Some(PreparedResidual { destination: dest, staged: None }));
     }
     let temp =
         tempfile::Builder::new().prefix(".bmz-residual-").suffix(".work").tempdir_in(parent)?;
@@ -83,8 +123,7 @@ pub(crate) fn save_residual(plan: &MergePlan, parent: &Path) -> Result<PathBuf> 
             &plan.source_files.files[path],
         )?;
     }
-    fs::rename(temp.path(), &dest)?;
-    Ok(dest)
+    Ok(Some(PreparedResidual { destination: dest, staged: Some(temp) }))
 }
 
 pub(crate) fn publish_routes(plan: &MergePlan, db: &mut LibraryDatabase) -> Result<()> {
@@ -93,7 +132,7 @@ pub(crate) fn publish_routes(plan: &MergePlan, db: &mut LibraryDatabase) -> Resu
         ensure!(
             Inventory::read_song(&route.destination, true)? == route.before,
             "destination changed: {}",
-            route.destination.display()
+            display_path(&route.destination)
         );
         ensure!(
             !route.before.has_nested_charts() || route.additions.is_empty(),
@@ -123,13 +162,13 @@ pub(crate) fn publish_routes(plan: &MergePlan, db: &mut LibraryDatabase) -> Resu
                 .context("missing destination chart path")?;
             let dest = route.destination.join(to);
             let chart_id = db.chart_id_by_chart_file_path(&dest)?.with_context(|| {
-                format!("destination chart is unregistered: {}", dest.display())
+                format!("destination chart is unregistered: {}", display_path(&dest))
             })?;
             ensure!(
                 db.chart_sha256_by_chart_id(chart_id)?
                     == Some(plan.source_files.files[from].sha256),
                 "destination registration differs: {}",
-                dest.display()
+                display_path(&dest)
             );
         }
     }
@@ -144,7 +183,7 @@ pub(crate) fn publish_routes(plan: &MergePlan, db: &mut LibraryDatabase) -> Resu
                     .chain(&route.retained)
                     .all(|(from, to)| current.files.get(to) == plan.source_files.files.get(from)),
             "destination changed during merge: {}",
-            route.destination.display()
+            display_path(&route.destination)
         );
         ensure!(
             current.files.len() == route.before.files.len() + route.additions.len(),
@@ -182,7 +221,7 @@ fn scan_folder_with_depth(
     ensure!(
         report.summary.roots_unreadable == 0 && report.summary.discovery_skipped == 0,
         "scan incomplete: {}",
-        dir.display()
+        display_path(dir)
     );
     Ok(report.summary)
 }
@@ -192,7 +231,7 @@ fn register_folder(db: &mut LibraryDatabase, dir: &Path) -> Result<()> {
     ensure!(
         summary.failed == 0 && summary.deferred == 0,
         "chart registration failed: {}",
-        dir.display()
+        display_path(dir)
     );
     Ok(())
 }
@@ -226,9 +265,20 @@ pub(crate) fn apply(paths: &AppPaths, roots: &[PathEntry], preview: &MergePlan) 
         let _ = slot.keep();
     } else {
         fs::create_dir(&backup)?;
-        // The marker is outside the payload; never overwrite a residual file on restore.
+        // Snapshot what stays behind before moving any source files. A failed copy
+        // only discards this temporary slot and leaves the source intact.
+        for dir in &preview.source_files.dirs {
+            fs::create_dir_all(backup.join(dir))?;
+        }
+        for path in preview.left_in_source.keys() {
+            copy_file(
+                &preview.source.join(path),
+                &backup.join(path),
+                &preview.source_files.files[path],
+            )?;
+        }
         let marker = slot.path().join(partial_marker(name));
-        fs::write(marker, b"partial song merge\n")?;
+        fs::write(marker, serde_json::to_vec(&preview.left_in_source.keys().collect::<Vec<_>>())?)?;
         let _ = slot.keep();
         (|| -> Result<()> {
             for path in preview
@@ -238,27 +288,30 @@ pub(crate) fn apply(paths: &AppPaths, roots: &[PathEntry], preview: &MergePlan) 
                 .filter(|p| !preview.left_in_source.contains_key(*p))
             {
                 let dest = backup.join(path);
-                fs::create_dir_all(dest.parent().context("missing backup parent")?)?;
                 fs::rename(preview.source.join(path), dest)?;
             }
             Ok(())
         })()
-        .with_context(|| format!("partial backup at {}", backup.display()))?;
+        .with_context(|| format!("partial backup at {}", display_path(&backup)))?;
     }
-    let mut index = db.chart_paths_not_discovered(&HashSet::new(), Some(&preview.source))?;
+    prune_missing_files(&mut db, &preview.source, roots).with_context(|| {
+        format!("saved backup at {}; rescan {}", display_path(&backup), display_path(parent))
+    })?;
+    Ok(backup)
+}
+
+fn prune_missing_files(db: &mut LibraryDatabase, dir: &Path, roots: &[PathEntry]) -> Result<()> {
+    let mut index = db.chart_paths_not_discovered(&HashSet::new(), Some(dir))?;
     db.prune_missing_chart_files(
         &mut index,
         &crate::storage::library_db::PruneRequest {
-            root: &preview.source,
+            root: dir,
             recursive: true,
             omission_proves_absence: false,
             protected_roots: roots,
         },
-    )
-    .with_context(|| {
-        format!("saved backup at {}; rescan {}", backup.display(), parent.display())
-    })?;
-    Ok(backup)
+    )?;
+    Ok(())
 }
 
 fn partial_marker(name: &std::ffi::OsStr) -> std::ffi::OsString {
@@ -289,18 +342,40 @@ pub(crate) fn restore(
     let marker = slot.join(partial_marker(backup.file_name().context("missing backup name")?));
     if marker.try_exists()? {
         plain(&marker)?;
-        directory(&dest)?;
         let _lock = if apply { Some(lock(&paths.library_db)?) } else { None };
+        let marker_bytes = fs::read(&marker)?;
+        let retained: BTreeSet<PathBuf> = if marker_bytes == b"partial song merge\n" {
+            BTreeSet::new() // Earlier backups contain only the retired files.
+        } else {
+            serde_json::from_slice(&marker_bytes).context("invalid partial merge marker")?
+        };
         let files = Inventory::read_tree(&backup, false)?;
+        for path in std::iter::once(dest.clone()).chain(files.dirs.iter().map(|p| dest.join(p))) {
+            match fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    directory(&path)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
         for (p, info) in &files.files {
             let to = dest.join(p);
-            if to.try_exists()? {
-                directory(to.parent().context("missing restore parent")?)?;
-                plain(&to)?;
-                ensure!(fingerprint(&to)? == *info, "restore conflict: {}", to.display());
+            match fs::symlink_metadata(&to) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+                Ok(_) => {}
+            }
+            ensure!(plain(&to)?.is_file(), "restore conflict: {}", display_path(&to));
+            if !retained.contains(p) {
+                ensure!(fingerprint(&to)? == *info, "restore conflict: {}", display_path(&to));
             }
         }
         if apply {
+            fs::create_dir_all(&dest)?;
+            for p in &files.dirs {
+                fs::create_dir_all(dest.join(p))?;
+            }
             for (p, info) in &files.files {
                 let to = dest.join(p);
                 if !to.try_exists()? {
@@ -315,7 +390,7 @@ pub(crate) fn restore(
     ensure!(
         fs::symlink_metadata(&dest).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
         "original path is occupied: {}",
-        dest.display()
+        display_path(&dest)
     );
     if apply {
         let _lock = lock(&paths.library_db)?;
@@ -324,7 +399,7 @@ pub(crate) fn restore(
         ensure!(!dest.try_exists()?, "original path is occupied");
         fs::rename(&backup, &dest)?;
         register_folder(&mut db, &dest)
-            .with_context(|| format!("restored {}; rescan required", dest.display()))?;
+            .with_context(|| format!("restored {}; rescan required", display_path(&dest)))?;
         let _ = fs::remove_dir(slot);
     }
     Ok(dest)

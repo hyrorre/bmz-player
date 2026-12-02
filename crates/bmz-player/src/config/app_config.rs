@@ -643,8 +643,8 @@ pub struct ChartDownloadsConfig {
     pub http_keep_archive: bool,
     #[serde(default)]
     pub merge_existing: bool,
-    #[serde(default)]
-    pub merge_prefer_root: String,
+    #[serde(default, deserialize_with = "deserialize_preferred_roots")]
+    pub merge_prefer_roots: Vec<std::path::PathBuf>,
     #[serde(default)]
     pub ipfs_enabled: bool,
     #[serde(default)]
@@ -675,7 +675,7 @@ impl Default for ChartDownloadsConfig {
             http_parallelism: 3,
             http_keep_archive: false,
             merge_existing: false,
-            merge_prefer_root: String::new(),
+            merge_prefer_roots: Vec::new(),
             ipfs_enabled: false,
             ipfs_api_url: String::new(),
             http_enabled: false,
@@ -687,16 +687,26 @@ impl Default for ChartDownloadsConfig {
     }
 }
 
-impl ChartDownloadsConfig {
-    pub fn preferred_merge_roots(&self) -> Vec<std::path::PathBuf> {
-        self.merge_prefer_root
-            .lines()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(Into::into)
-            .collect()
-    }
+pub(crate) fn validate_preferred_root(path: &std::path::Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        path.is_absolute(),
+        "preferred merge root must be an absolute path: {}",
+        path.display()
+    );
+    Ok(())
+}
 
+fn deserialize_preferred_roots<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<std::path::PathBuf>, D::Error> {
+    let roots = Vec::<std::path::PathBuf>::deserialize(deserializer)?;
+    for root in &roots {
+        validate_preferred_root(root).map_err(serde::de::Error::custom)?;
+    }
+    Ok(roots)
+}
+
+impl ChartDownloadsConfig {
     /// IPFSで取得した譜面の保存先フォルダを返す。
     pub fn ipfs_save_path(&self, data_dir: &std::path::Path) -> std::path::PathBuf {
         resolve_save_dir(&self.ipfs_save_dir, data_dir, DEFAULT_IPFS_SAVE_DIR)

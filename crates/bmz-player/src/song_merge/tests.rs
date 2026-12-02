@@ -161,17 +161,31 @@ fn nested_destination_can_only_keep_a_top_level_existing_copy() {
 }
 
 #[test]
-fn configured_merge_preferences_read_single_and_ordered_paths() {
+fn configured_merge_preferences_are_ordered_absolute_paths() {
     use crate::config::app_config::ChartDownloadsConfig;
-    let mut config = ChartDownloadsConfig::default();
-    assert!(config.preferred_merge_roots().is_empty());
-    config.merge_prefer_root = "legacy root".into();
-    assert_eq!(config.preferred_merge_roots(), [PathBuf::from("legacy root")]);
-    config.merge_prefer_root = "first root\r\n\n  second root  ".into();
-    assert_eq!(
-        config.preferred_merge_roots(),
-        [PathBuf::from("first root"), PathBuf::from("second root")]
-    );
+    let f = Folders::new();
+    let config = ChartDownloadsConfig {
+        merge_prefer_roots: vec![f.dst.clone(), f.src.clone()],
+        ..Default::default()
+    };
+    let value = toml::to_string(&config).unwrap();
+    assert_eq!(toml::from_str::<ChartDownloadsConfig>(&value).unwrap(), config);
+    let table = value.parse::<toml::Table>().unwrap();
+    assert_eq!(table["merge_prefer_roots"].as_array().unwrap().len(), 2);
+    assert!(!table.contains_key("merge_prefer_root"));
+    assert!(toml::from_str::<ChartDownloadsConfig>("merge_prefer_roots = ['relative']").is_err());
+    assert!(plan_existing(&f.src, &f.dst, &f.db, &f.roots, &[PathBuf::from("relative")]).is_err());
+    let plan = plan_existing(&f.src, &f.dst, &f.db, &f.roots, &config.merge_prefer_roots).unwrap();
+    let json = serde_json::to_value(&plan).unwrap();
+    assert!(json.get("prefer_root").is_none());
+    assert_eq!(json["source"], display_path(&f.src));
+    assert_eq!(json["prefer_roots"][0], display_path(&f.dst));
+    assert_eq!(json["routes"][0]["destination"], display_path(&f.dst));
+    #[cfg(windows)]
+    {
+        assert!(!json.to_string().contains(r"\\\\?"));
+        assert_eq!(display_path(Path::new(r"\\?\UNC\server\share\song")), "//server/share/song");
+    }
 }
 
 impl Folders {
@@ -256,6 +270,60 @@ fn apply_registers_all_charts_preserves_credits_and_restores_original_bytes() {
     operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
     assert_eq!(Inventory::read(&f.src).unwrap(), original);
     assert_eq!(candidates::list(&f.db, &f.roots, None).unwrap().len(), 1);
+}
+
+#[test]
+fn partial_restore_recreates_the_source_and_preserves_edited_residuals() {
+    let f = Folders::new();
+    fs::create_dir(f.src.join("empty")).unwrap();
+    fs::write(f.src.join("preview.ogg"), b"unassigned").unwrap();
+    let original = Inventory::read(&f.src).unwrap();
+    let backup = operations::apply(&f.paths, &f.roots, &f.preview()).unwrap();
+    assert_eq!(Inventory::read(&backup).unwrap(), original);
+    fs::write(f.src.join("readme.txt"), b"edited after merge").unwrap();
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(fs::read(f.src.join("readme.txt")).unwrap(), b"edited after merge");
+    fs::remove_dir_all(&f.src).unwrap();
+    assert!(operations::restore(&f.paths, &[], &backup, true).is_err());
+    operations::restore(&f.paths, &f.roots, &backup, false).unwrap();
+    assert!(!f.src.exists());
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(Inventory::read(&f.src).unwrap(), original);
+}
+
+#[test]
+fn partial_restore_recovers_a_legacy_backup_without_its_original_folder() {
+    let f = Folders::new();
+    let plan = f.preview();
+    let backup = operations::apply(&f.paths, &f.roots, &plan).unwrap();
+    let marker = backup.parent().unwrap().join("copy.partial-merge");
+    fs::write(marker, b"partial song merge\n").unwrap();
+    for p in plan.left_in_source.keys() {
+        fs::remove_file(backup.join(p)).unwrap();
+    }
+    let retired = Inventory::read(&backup).unwrap();
+    fs::remove_dir_all(&f.src).unwrap();
+    operations::restore(&f.paths, &f.roots, &backup, false).unwrap();
+    assert!(!f.src.exists());
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(Inventory::read(&f.src).unwrap(), retired);
+}
+
+#[test]
+fn failed_retained_package_registration_rolls_back_only_a_new_publication() {
+    let mut f = Folders::new();
+    let dir = f._temp.path().join("downloads");
+    fs::create_dir(&dir).unwrap();
+    let plan = f.preview();
+    let prepare = || operations::prepare_residual(&plan, &dir).unwrap().unwrap();
+    let fail = |_: &mut LibraryDatabase, _: &Path| -> Result<()> {
+        bail!("injected retained registration failure")
+    };
+    assert!(prepare().publish(&mut f.db, &f.roots, fail).is_err());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    let existing = prepare().publish(&mut f.db, &f.roots, |_, _| Ok(())).unwrap();
+    assert!(prepare().publish(&mut f.db, &f.roots, fail).is_err());
+    assert_eq!(fs::read(existing.join("readme.txt")).unwrap(), b"append credits");
 }
 
 #[test]

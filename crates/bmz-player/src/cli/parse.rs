@@ -5,7 +5,9 @@ fn push_preferred_merge_root(
     let value = value
         .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
         .context("missing --prefer-root path")?;
-    roots.push(value.into());
+    let path = std::path::PathBuf::from(value);
+    crate::config::app_config::validate_preferred_root(&path)?;
+    roots.push(path);
     Ok(())
 }
 

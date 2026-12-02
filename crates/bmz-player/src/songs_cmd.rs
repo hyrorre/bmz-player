@@ -8,6 +8,7 @@ use crate::cli::SongsCommand;
 use crate::config::app_config::{AppConfig, PathEntry};
 use crate::config::load::load_app_config;
 use crate::config::save::save_app_config;
+use crate::paths::display_library_path as display_path;
 use crate::paths::{AppPaths, normalize_library_path, resolve_app_paths};
 use crate::storage::library_db::LibraryDatabase;
 use crate::storage::migration::migrate_library_db;
@@ -38,7 +39,7 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             let config = load_app_config(&app_paths.config_toml)?;
             let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
             let prefer_roots = if prefer_roots.is_empty() {
-                config.downloads.preferred_merge_roots()
+                config.downloads.merge_prefer_roots
             } else {
                 prefer_roots
             };
@@ -68,7 +69,7 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
             let config = load_app_config(&app_paths.config_toml)?;
             let prefer_roots = if prefer_roots.is_empty() {
-                config.downloads.preferred_merge_roots()
+                config.downloads.merge_prefer_roots
             } else {
                 prefer_roots
             };
@@ -89,7 +90,7 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
                     .map(|(result, (src, dst))| match result {
                         Ok(plan) => serde_json::to_value(plan),
                         Err(error) => Ok(serde_json::json!({
-                            "source": src, "destination": dst, "error": format!("{error:#}"),
+                            "source": display_path(Path::new(src)), "destination": display_path(Path::new(dst)), "error": format!("{error:#}"),
                         })),
                     })
                     .collect::<serde_json::Result<Vec<_>>>()?;
@@ -108,7 +109,7 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             if apply {
                 let backup =
                     crate::song_merge::operations::apply(app_paths, &config.songs.roots, &plan)?;
-                println!("Backup: {}", backup.display());
+                println!("Backup: {}", display_path(&backup));
             }
             plan.ready()
         }
@@ -120,7 +121,7 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
                 Path::new(&backup),
                 apply,
             )?;
-            println!("{}", dest.display());
+            println!("{}", display_path(&dest));
             Ok(())
         }
         SongsCommand::Add { path, recursive, enabled } => {

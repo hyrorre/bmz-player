@@ -1132,6 +1132,7 @@ merge-duplicates = 相同檔案
 merge-left-in-source = 保留於來源資料夾的檔案
 merge-apply = 合併並備份已分類的檔案
 merge-undefined-refs = 未定義的 WAV / BMP 引用
+merge-absolute-roots = 請為每個優先資料夾輸入絕對路徑。
 merge-preferred-root = 同等候選資料夾優先順序（每行一個）
 merge-compare-directions = 比較兩個方向
 merge-direction-summary = 已分配 { $routed } 張譜面 · 保留 { $held } 張譜面 · 重複 { $bytes } 位元組

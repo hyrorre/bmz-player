@@ -61,11 +61,12 @@ pub(crate) fn plan_package(
     prefer_roots: &[PathBuf],
 ) -> Result<song_merge::MergePlan> {
     let src = package_root(staging)?.context("cannot identify a single song folder in package")?;
-    let requested = requested_name(&src, identity)?;
+    let requested =
+        requested_name(&src, identity)?.context("requested chart hash absent from package")?;
     song_merge::plan_routes(&src, None, Some(&requested), org_md5, db, roots, prefer_roots)
 }
 
-fn requested_name(src: &Path, identity: &ChartDownloadIdentity) -> Result<PathBuf> {
+fn requested_name(src: &Path, identity: &ChartDownloadIdentity) -> Result<Option<PathBuf>> {
     let mut requested = None;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
@@ -80,18 +81,27 @@ fn requested_name(src: &Path, identity: &ChartDownloadIdentity) -> Result<PathBu
             }
         }
     }
-    requested.context("requested chart hash absent from package")
+    Ok(requested)
 }
 
 /// A service may return only an append chart even at its full-package URL.
 pub(super) fn validate_separate(request: &ChartDownloadRequest, staging: &Path) -> Result<()> {
-    let Some(root) = package_root(staging)? else { return Ok(()) };
+    if !request
+        .merge
+        .org_md5
+        .iter()
+        .any(|md5| crate::storage::common::hex_to_hash::<16>(md5).is_ok())
+    {
+        return Ok(());
+    }
     let Ok((db, _)) = context(request) else { return Ok(()) };
-    let name = requested_name(&root, &request.identity)?;
-    let notes =
-        song_merge::check_standalone(&root, &name, &db).context("incomplete standalone chart")?;
-    anyhow::ensure!(notes > 0, "requested chart has no playable notes");
-    Ok(())
+    let Some(root) = package_root(staging)? else { return Ok(()) };
+    // An archive may wrap the song in one directory. Deeper charts can have a different asset root.
+    if root != staging && root.parent() != Some(staging) {
+        return Ok(());
+    }
+    let Some(name) = requested_name(&root, &request.identity)? else { return Ok(()) };
+    song_merge::check_separate_append_audio(&root, &name, &db)
 }
 pub(super) fn install(
     request: &ChartDownloadRequest,
@@ -121,7 +131,10 @@ pub(super) fn install(
     )
     .and_then(|plan| {
         plan.ready().with_context(|| {
-            format!("cannot install difference in {}", plan.destination.display())
+            format!(
+                "cannot install difference in {}",
+                crate::paths::display_library_path(&plan.destination)
+            )
         })?;
         Ok(plan)
     });
@@ -140,30 +153,37 @@ pub(super) fn install(
     );
     control.check()?;
     let mut writer = LibraryDatabase::open(database)?;
-    let residual = if plan.left_in_source.is_empty() {
-        None
-    } else {
-        Some(operations::save_residual(&plan, &request.save_dir)?)
-    };
-    operations::publish_routes(&plan, &mut writer)
-        .with_context(|| format!("publishing chart routes; retained package: {residual:?}"))?;
-    if let Some(dir) = &residual
-        && plan.left_in_source.keys().any(|p| song_merge::is_chart(p))
-    {
-        // The retained package may include an unreadable, unrelated chart.
-        operations::scan_folder(&mut writer, dir)
-            .with_context(|| format!("retained package: {}", dir.display()))?;
-        if requested_held {
-            let folder = crate::paths::normalize_library_path(&dir.to_string_lossy());
-            anyhow::ensure!(
-                writer.list_charts_in_folders(&[&folder])?.into_iter().any(|c| request
-                    .identity
-                    .overlaps(&ChartDownloadIdentity { sha256: Some(c.sha256), md5: Some(c.md5) })),
-                "requested chart not registered in {}",
-                dir.display()
-            );
-        }
-    }
+    let residual = operations::prepare_residual(&plan, &request.save_dir)?;
+    operations::publish_routes(&plan, &mut writer).context("publishing chart routes")?;
+    let residual = residual
+        .map(|prepared| {
+            prepared.publish(&mut writer, &roots, |db, dir| {
+                if plan.left_in_source.keys().any(|p| song_merge::is_chart(p)) {
+                    // An unrelated retained chart may be unreadable. Verify the requested file itself.
+                    operations::scan_folder(db, dir).with_context(|| {
+                        format!("retained package: {}", crate::paths::display_library_path(dir))
+                    })?;
+                    if requested_held {
+                        let name = requested_name(dir, &request.identity)?
+                            .context("requested chart missing from retained package")?;
+                        let id = db
+                            .chart_id_by_chart_file_path(&dir.join(name))?
+                            .context("requested chart not registered")?;
+                        anyhow::ensure!(
+                            db.list_charts_by_ids(&[id])?.iter().any(|chart| request
+                                .identity
+                                .overlaps(&ChartDownloadIdentity {
+                                    md5: Some(chart.md5),
+                                    sha256: Some(chart.sha256)
+                                })),
+                            "requested chart registration differs"
+                        );
+                    }
+                }
+                Ok(())
+            })
+        })
+        .transpose()?;
     let dst = if requested_held {
         residual.as_ref().context("missing retained package")?
     } else {
@@ -213,9 +233,12 @@ pub(super) async fn try_difference(
         let dirs = parents?;
         anyhow::ensure!(
             dirs.len() == 1 || (!dirs.is_empty() && !request.merge.prefer_roots.is_empty()),
-            "{} matching base folders: {:?}",
+            "{} matching base folders: {}",
             dirs.len(),
-            dirs
+            dirs.iter()
+                .map(|p| crate::paths::display_library_path(p))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     } else if !parents.is_ok_and(|dirs| {
         dirs.len() == 1 || (!dirs.is_empty() && !request.merge.prefer_roots.is_empty())

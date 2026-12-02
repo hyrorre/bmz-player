@@ -760,6 +760,7 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
     for scenario in [
         "mixed-http",
         "held-http",
+        "publish-failure",
         "append",
         "preferred-append",
         "raw-append",
@@ -786,7 +787,7 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
             std::fs::write(sibling.join("base.bms"), BASE).unwrap();
             std::fs::write(sibling.join("kit.wav"), b"base").unwrap();
         }
-        let mixed = matches!(scenario, "mixed-http" | "held-http");
+        let mixed = matches!(scenario, "mixed-http" | "held-http" | "publish-failure");
         let moon = songs.join("moon");
         if mixed {
             std::fs::create_dir(&moon).unwrap();
@@ -856,6 +857,10 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
         if scenario != "disabled" {
             req.merge.database = Some(db_path);
         }
+        if scenario == "incomplete-http" {
+            req.merge.org_md5 =
+                vec![crate::storage::common::hash_to_hex(&chart_identity(MOON).md5.unwrap())];
+        }
         if scenario == "preferred-append" {
             req.merge.prefer_roots = vec![root.join("unused"), base.clone()];
         }
@@ -869,13 +874,24 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
                 cids: vec![BASE_CID.into(), APPEND_CID.into()],
             };
         }
-        let result = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(download_chart(req));
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        if scenario == "publish-failure" {
+            db.conn()
+                .execute_batch(
+                    "CREATE TRIGGER fail_route BEFORE INSERT ON chart_files
+                BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+                )
+                .unwrap();
+            let err = runtime.block_on(download_chart(req.clone())).unwrap_err();
+            assert!(format!("{err:#}").contains("publishing chart routes"));
+            assert_eq!(std::fs::read_dir(&req.save_dir).unwrap().count(), 0);
+            db.conn().execute_batch("DROP TRIGGER fail_route").unwrap();
+        }
+        let result = runtime.block_on(download_chart(req));
         if scenario == "incomplete-http" {
-            assert!(format!("{:#}", result.unwrap_err()).contains("missing resource"));
+            assert!(
+                format!("{:#}", result.unwrap_err()).contains("used sound resources are missing")
+            );
             assert_eq!(std::fs::read_dir(root.join("songs/http")).unwrap().count(), 0);
             continue;
         }
@@ -929,5 +945,46 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
         }
         assert_eq!(std::fs::read(base.join("kit.wav")).unwrap(), b"base");
         assert_eq!(result.scan_path.is_file(), scenario == "keep-archive");
+    }
+}
+
+#[test]
+fn full_song_download_with_merge_enabled_keeps_ordinary_packages() {
+    use crate::storage::migration::migrate_library_db;
+    const BASE: &[u8] = b"#TITLE New song\n#WAV01 kick.wav\n#WAV02 missing.wav\n#00111:0102\n#BMP01 missing.mpg\n#00104:01\n#PREVIEW missing.ogg\n#STAGEFILE missing.png\n#BANNER missing.png\n#BACKBMP missing.png\n";
+    const EXTERNAL: &[u8] =
+        b"#TITLE External\n#WAV01 ../shared/x.wav\n#WAV02 C:/shared/y.wav\n#00111:0102\n";
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    for (chart, name, marked, include_kick) in [
+        (BASE, "new.bms", false, false),
+        (BASE, "new.bms", true, true),
+        (EXTERNAL, "new.bms", true, false),
+        (BASE, "append/new.bms", true, false),
+        (BASE, "song/append/new.bms", true, false),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let db = root.join("library.db");
+        migrate_library_db(&db).unwrap();
+        let mut files = vec![(name, chart)];
+        if name == "append/new.bms" {
+            files.push(("another.bms", b"#TITLE Another\n"));
+        }
+        if include_kick {
+            files.push(("kick.ogg", b"same-stem audio"));
+        }
+        let body = archive(&files);
+        let server = HttpFixture::with_handler(
+            move |_| (200, "application/octet-stream".into(), body.clone()),
+            Duration::ZERO,
+        );
+        let mut request = identified_request(&root, &format!("{}/{{md5}}", server.url), chart, 1);
+        request.merge.database = Some(db);
+        if marked {
+            request.merge.org_md5 = vec!["ab".repeat(16)];
+        }
+        let result = runtime.block_on(download_chart(request)).unwrap();
+        assert_eq!(std::fs::read(result.scan_path.join(name)).unwrap(), chart);
+        assert!(result.residual_path.is_none());
     }
 }

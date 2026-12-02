@@ -1131,6 +1131,7 @@ merge-duplicates = 동일한 파일
 merge-left-in-source = 원본 폴더에 남는 파일
 merge-apply = 분류한 파일 백업 후 병합
 merge-undefined-refs = 정의되지 않은 WAV / BMP 참조
+merge-absolute-roots = 우선 폴더마다 절대 경로를 입력하세요.
 merge-preferred-root = 동순위 폴더 우선순위 (한 줄에 하나씩)
 merge-compare-directions = 양방향 비교
 merge-direction-summary = 분류 { $routed }개 · 보류 { $held }개 · 중복 { $bytes }바이트

@@ -225,13 +225,14 @@ pub(super) fn build_task_list(
                         .on_hover_text(error);
                     } else if let Some(result) = &task.result {
                         let response = ui.add(
-                            egui::Label::new(result.scan_path.display().to_string()).truncate(),
+                            egui::Label::new(crate::paths::display_library_path(&result.scan_path))
+                                .truncate(),
                         );
                         if let Some(held) = &result.residual_path {
                             response.on_hover_text(format!(
                                 "{}\n{}",
-                                result.scan_path.display(),
-                                held.display()
+                                crate::paths::display_library_path(&result.scan_path),
+                                crate::paths::display_library_path(held)
                             ));
                         }
                     } else {

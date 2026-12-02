@@ -7,6 +7,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 
+use crate::paths::display_library_path as display_path;
 use crate::storage::library_db::LibraryDatabase;
 pub(crate) mod candidates;
 pub(crate) mod operations;
@@ -16,17 +17,28 @@ pub(crate) use crate::storage::scan::is_chart_file as is_chart;
 
 pub(crate) const BACKUPS: &str = ".bmz-merge-backups";
 
+fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&display_path(path))
+}
+
+fn serialize_paths<S: serde::Serializer>(
+    paths: &[PathBuf],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(paths.iter().map(|p| display_path(p)))
+}
+
 pub(crate) fn plain(path: &Path) -> Result<fs::Metadata> {
-    let m = fs::symlink_metadata(path).with_context(|| path.display().to_string())?;
+    let m = fs::symlink_metadata(path).with_context(|| display_path(path))?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        ensure!(m.file_attributes() & 0x400 == 0, "reparse point: {}", path.display());
+        ensure!(m.file_attributes() & 0x400 == 0, "reparse point: {}", display_path(path));
     }
     ensure!(
         !m.is_symlink() && (m.is_file() || m.is_dir()),
         "link or special file: {}",
-        path.display()
+        display_path(path)
     );
     Ok(m)
 }
@@ -36,12 +48,12 @@ pub(crate) fn directory(path: &Path) -> Result<PathBuf> {
     ensure!(
         !path.components().any(|c| c == Component::ParentDir),
         "parent traversal: {}",
-        path.display()
+        display_path(&path)
     );
     for p in path.ancestors().filter(|p| p.parent().is_some()) {
         plain(p)?;
     }
-    ensure!(path.is_dir(), "expected directory: {}", path.display());
+    ensure!(path.is_dir(), "expected directory: {}", display_path(&path));
     Ok(fs::canonicalize(path)?)
 }
 
@@ -73,7 +85,7 @@ impl Inventory {
         ensure!(
             result.files.keys().any(|p| is_chart(p) && p.components().count() == 1),
             "no loose charts in {}",
-            root.display()
+            display_path(root)
         );
         Ok(result)
     }
@@ -111,6 +123,7 @@ pub(crate) use routing::plan_routes;
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct FolderRoute {
+    #[serde(serialize_with = "serialize_path")]
     pub destination: PathBuf,
     pub charts: BTreeMap<PathBuf, String>,
     pub additions: BTreeMap<PathBuf, PathBuf>,
@@ -121,6 +134,7 @@ pub(crate) struct FolderRoute {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct RouteCandidate {
+    #[serde(serialize_with = "serialize_path")]
     pub destination: PathBuf,
     pub reason: &'static str,
     pub preview: Option<PathBuf>,
@@ -128,12 +142,13 @@ pub(crate) struct RouteCandidate {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct MergePlan {
+    #[serde(serialize_with = "serialize_path")]
     pub source: PathBuf,
     /// Selected folder, or the folder receiving the requested download.
+    #[serde(serialize_with = "serialize_path")]
     pub destination: PathBuf,
     pub routes: Vec<FolderRoute>,
-    // Keep the first preference in the original CLI JSON field.
-    pub prefer_root: Option<PathBuf>,
+    #[serde(serialize_with = "serialize_paths")]
     pub prefer_roots: Vec<PathBuf>,
     pub tied_candidates: BTreeMap<PathBuf, Vec<RouteCandidate>>,
     pub preexisting_missing_resources: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
@@ -197,19 +212,51 @@ struct ChartUse {
     conditional: bool,
 }
 
-fn chart_use(root: &Path, name: &Path, info: &FileInfo, db: &LibraryDatabase) -> Result<ChartUse> {
-    use bmz_chart::import::{
-        AssetLookup, BmsRandomSource, error::ImportWarning, import_chart_bytes_with_encoding,
-    };
+fn import_for_merge(
+    root: &Path,
+    name: &Path,
+    info: &FileInfo,
+    db: &LibraryDatabase,
+) -> Result<bmz_chart::import::ImportResult> {
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_encoding};
     let bytes = fs::read(root.join(name))?;
     ensure!(<[u8; 32]>::from(Sha256::digest(&bytes)) == info.sha256, "chart changed while reading");
-    let imported = import_chart_bytes_with_encoding(
+    Ok(import_chart_bytes_with_encoding(
         name,
         &bytes,
         BmsRandomSource::Seed(Some(0)),
         AssetLookup::Declared,
         db.chart_encoding(&info.sha256)?.1,
-    )?;
+    )?)
+}
+
+fn used_sound_paths(c: &bmz_chart::model::PlayableChart) -> impl Iterator<Item = &Path> {
+    let used: HashSet<_> = c
+        .lane_notes
+        .iter()
+        .flatten()
+        .flat_map(|n| n.sounds())
+        .chain(c.long_notes.iter().filter_map(|n| n.sound))
+        .chain(c.bgm_events.iter().map(|e| e.sound))
+        .collect();
+    c.sounds.iter().filter(move |s| used.contains(&s.id)).map(|s| s.path.as_path())
+}
+
+fn relative_asset_path(path: &Path) -> Option<PathBuf> {
+    let portable = path.to_str()?.replace('\\', "/");
+    let rel = Path::new(&portable);
+    if portable.is_empty()
+        || portable.contains(':')
+        || !rel.components().all(|v| matches!(v, Component::Normal(_) | Component::CurDir))
+    {
+        return None;
+    }
+    Some(rel.components().filter(|v| *v != Component::CurDir).collect())
+}
+
+fn chart_use(root: &Path, name: &Path, info: &FileInfo, db: &LibraryDatabase) -> Result<ChartUse> {
+    use bmz_chart::import::error::ImportWarning;
+    let imported = import_for_merge(root, name, info, db)?;
     let undefined = imported
         .warnings
         .iter()
@@ -224,30 +271,13 @@ fn chart_use(root: &Path, name: &Path, info: &FileInfo, db: &LibraryDatabase) ->
     let c = imported.chart;
     let mut assets = BTreeSet::new();
     let mut add = |kind, path: &Path| -> Result<()> {
-        let portable = path.to_str().context("non-Unicode resource")?.replace('\\', "/");
-        let path = Path::new(&portable);
-        ensure!(
-            !portable.contains(':')
-                && !portable.is_empty()
-                && path.components().all(|v| matches!(v, Component::Normal(_) | Component::CurDir)),
-            "external resource: {portable}"
-        );
-        assets.insert(Reference(
-            kind,
-            path.components().filter(|v| *v != Component::CurDir).collect(),
-        ));
+        let rel = relative_asset_path(path)
+            .with_context(|| format!("external resource: {}", path.display()))?;
+        assets.insert(Reference(kind, rel));
         Ok(())
     };
-    let used: HashSet<_> = c
-        .lane_notes
-        .iter()
-        .flatten()
-        .flat_map(|n| n.sounds())
-        .chain(c.long_notes.iter().filter_map(|n| n.sound))
-        .chain(c.bgm_events.iter().map(|e| e.sound))
-        .collect();
-    for sound in c.sounds.iter().filter(|s| used.contains(&s.id)) {
-        add(Resource::Sound, &sound.path)?;
+    for path in used_sound_paths(&c) {
+        add(Resource::Sound, path)?;
     }
     let used_bga: HashSet<_> = c
         .bga_events
@@ -309,4 +339,37 @@ pub(crate) fn check_standalone(root: &Path, name: &Path, db: &LibraryDatabase) -
         }
     }
     Ok(c.notes)
+}
+
+pub(crate) fn check_separate_append_audio(
+    root: &Path,
+    name: &Path,
+    db: &LibraryDatabase,
+) -> Result<()> {
+    let info = fingerprint(&root.join(name))?;
+    let imported = match import_for_merge(root, name, &info, db) {
+        Ok(imported) => imported,
+        Err(error) => {
+            tracing::debug!(%error, "cannot determine standalone append audio requirements");
+            return Ok(());
+        }
+    };
+    let c = imported.chart;
+    if c.metadata.has_bms_random || c.metadata.conditional.is_some() {
+        return Ok(());
+    }
+    let mut missing = 0;
+    for sound in used_sound_paths(&c) {
+        // External references cannot establish that this download contains only an append.
+        let Some(rel) = relative_asset_path(sound) else { return Ok(()) };
+        if Reference(Resource::Sound, rel).resolve(root).is_some() {
+            return Ok(());
+        }
+        missing += 1;
+    }
+    ensure!(
+        missing == 0,
+        "incomplete standalone append: all {missing} used sound resources are missing"
+    );
+    Ok(())
 }

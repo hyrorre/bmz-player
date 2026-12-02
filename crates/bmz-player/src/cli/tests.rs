@@ -4,28 +4,19 @@ use super::*;
 fn song_routing_cli_validates_preferred_root_and_apply_flags() {
     use std::path::PathBuf;
 
-    let merge = parse_command(["songs", "merge", "a", "b", "--apply", "--prefer-root", "base"]);
+    let root = std::env::temp_dir().join("merge-base");
+    let other = root.with_file_name("other-base");
+    let base = root.to_str().unwrap();
+    let merge = parse_command(["songs", "merge", "a", "b", "--apply", "--prefer-root", base]);
     assert!(matches!(
-        merge.unwrap(),
-        Command::Songs(SongsCommand::Merge { apply: true, prefer_roots, .. })
-            if prefer_roots == [PathBuf::from("base")]
+        merge.unwrap(), Command::Songs(SongsCommand::Merge { apply: true, prefer_roots, .. })
+            if prefer_roots == [PathBuf::from(base)]
     ));
-
-    let download = parse_command([
-        "songs",
-        "download-plan",
-        "a",
-        "hash",
-        "--prefer-root",
-        "base",
-        "--dry-run",
-    ]);
+    let download = parse_command(["songs", "download-plan", "a", "hash", "--prefer-root", base]);
     assert!(matches!(
-        download.unwrap(),
-        Command::Songs(SongsCommand::DownloadPlan { prefer_roots, .. })
-            if prefer_roots == [PathBuf::from("base")]
+        download.unwrap(), Command::Songs(SongsCommand::DownloadPlan { prefer_roots, .. })
+            if prefer_roots == [PathBuf::from(base)]
     ));
-
     let both = parse_command([
         "songs",
         "merge",
@@ -33,18 +24,22 @@ fn song_routing_cli_validates_preferred_root_and_apply_flags() {
         "b",
         "--both-directions",
         "--prefer-root",
-        "a",
+        base,
         "--prefer-root",
-        "b",
+        other.to_str().unwrap(),
     ]);
     assert!(matches!(
-        both.unwrap(),
-        Command::Songs(SongsCommand::Merge { both_directions: true, prefer_roots, .. })
-            if prefer_roots == [PathBuf::from("a"), PathBuf::from("b")]
+        both.unwrap(), Command::Songs(SongsCommand::Merge { both_directions: true, prefer_roots, .. })
+            if prefer_roots == [root, other]
     ));
+    assert!(
+        parse_command(["songs", "download-plan", "a", "hash", "--prefer-root", "relative"])
+            .is_err()
+    );
     for flags in [
         &["--prefer-root"][..],
         &["--prefer-root", "--apply"],
+        &["--prefer-root", "relative"],
         &["--apply", "--dry-run"],
         &["--both-directions", "--apply"],
     ] {

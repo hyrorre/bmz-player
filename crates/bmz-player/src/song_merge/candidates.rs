@@ -4,7 +4,9 @@ use crate::paths::normalize_library_path;
 
 #[derive(Debug, Serialize, Clone)]
 pub(crate) struct Candidate {
+    #[serde(serialize_with = "serialize_path")]
     pub first: PathBuf,
+    #[serde(serialize_with = "serialize_path")]
     pub second: PathBuf,
     pub shared: usize,
     pub first_only: usize,
@@ -27,7 +29,7 @@ pub(super) fn key(p: &Path) -> PathBuf {
 }
 
 pub(crate) fn eligible(folder: &Path, roots: &[PathEntry]) -> Result<()> {
-    ensure!(within(folder, roots), "outside enabled song roots: {}", folder.display());
+    ensure!(within(folder, roots), "outside enabled song roots: {}", display_path(folder));
     ensure!(
         !roots.iter().any(|r| key(Path::new(&r.path)).starts_with(key(folder))),
         "folder is or contains a configured song root"

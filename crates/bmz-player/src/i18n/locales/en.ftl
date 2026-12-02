@@ -1137,6 +1137,7 @@ merge-duplicates = Identical files
 merge-left-in-source = Files kept in the source folder
 merge-apply = Merge and back up routed files
 merge-undefined-refs = Undefined WAV / BMP references
+merge-absolute-roots = Enter an absolute path for each preferred folder.
 merge-preferred-root = Preferred folders for ties, in order (one per line)
 merge-compare-directions = Compare both directions
 merge-direction-summary = Routed charts: { $routed } · Held charts: { $held } · Duplicate bytes: { $bytes }

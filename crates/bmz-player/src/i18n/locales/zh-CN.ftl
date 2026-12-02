@@ -1131,6 +1131,7 @@ merge-duplicates = 相同文件
 merge-left-in-source = 保留在源文件夹的文件
 merge-apply = 合并并备份已归类的文件
 merge-undefined-refs = 未定义的 WAV / BMP 引用
+merge-absolute-roots = 请为每个优先文件夹输入绝对路径。
 merge-preferred-root = 同等候选文件夹优先顺序（每行一个）
 merge-compare-directions = 比较两个方向
 merge-direction-summary = 已分配 { $routed } 张谱面 · 保留 { $held } 张谱面 · 重复 { $bytes } 字节

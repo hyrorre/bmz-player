@@ -535,6 +535,9 @@ pub(crate) fn plan_routes(
     roots: &[PathEntry],
     prefer_roots: &[PathBuf],
 ) -> Result<MergePlan> {
+    for path in prefer_roots {
+        crate::config::app_config::validate_preferred_root(path)?;
+    }
     let source = directory(source)?;
     if let Some(p) = preferred {
         ensure!(
@@ -551,14 +554,11 @@ pub(crate) fn plan_routes(
         dirs.insert(p.to_owned());
     }
     dirs.retain(|p| !p.starts_with(&source) && !source.starts_with(p));
-    let prefer_roots =
-        prefer_roots.iter().map(std::path::absolute).collect::<std::io::Result<Vec<_>>>()?;
     let mut plan = MergePlan {
         source: source.clone(),
         destination: preferred.unwrap_or(&source).to_owned(),
         routes: vec![],
-        prefer_root: prefer_roots.first().cloned(),
-        prefer_roots,
+        prefer_roots: prefer_roots.to_owned(),
         preexisting_missing_resources: BTreeMap::new(),
         tied_candidates: BTreeMap::new(),
         preexisting_missing_visuals: BTreeMap::new(),
@@ -580,7 +580,7 @@ pub(crate) fn plan_routes(
         match candidates::eligible(&dir, roots).and_then(|_| Folder::read(dir.clone(), db, true)) {
             Ok(f) => targets.push(Target::new(f)),
             Err(e) => {
-                plan.conflicts.push(format!("{}: {e:#}", dir.display()));
+                plan.conflicts.push(format!("{}: {e:#}", display_path(&dir)));
             }
         }
     }
@@ -626,7 +626,7 @@ pub(crate) fn plan_routes(
                     .map_err(|detail| {
                         anyhow::anyhow!(
                             "{error} (existing copy in {}: {detail})",
-                            dst.folder.root.display()
+                            display_path(&dst.folder.root)
                         )
                     })
                 });

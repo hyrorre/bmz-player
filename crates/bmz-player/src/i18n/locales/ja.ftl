@@ -1131,6 +1131,7 @@ merge-duplicates = 同一ファイル
 merge-left-in-source = 元フォルダに残すファイル
 merge-apply = 整理するファイルを退避して統合
 merge-undefined-refs = 未定義の WAV / BMP 参照
+merge-absolute-roots = 優先フォルダには絶対パスを指定してください。
 merge-preferred-root = 同順位で優先するフォルダ（上から順、1行に1か所）
 merge-compare-directions = 両方向を比較
 merge-direction-summary = 振り分け { $routed } 譜面・保留 { $held } 譜面・重複 { $bytes } バイト

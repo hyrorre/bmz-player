@@ -1,4 +1,5 @@
 use super::*;
+use crate::paths::display_library_path as display_path;
 use crate::song_merge::{
     MergePlan,
     candidates::{self, Candidate},
@@ -142,8 +143,8 @@ impl MergeUi {
                             let c = &self.candidates[i];
                             let label = format!(
                                 "{} ↔ {}  ({} / {} / {})",
-                                c.first.display(),
-                                c.second.display(),
+                                display_path(&c.first),
+                                display_path(&c.second),
                                 c.first_only,
                                 c.shared,
                                 c.second_only
@@ -173,7 +174,7 @@ impl MergeUi {
                 } else {
                     let paths = [(&c.first, &c.second), (&c.second, &c.first)];
                     for (direction, (src, dst)) in self.directions.iter().zip(paths) {
-                        ui.strong(format!("{} → {}", src.display(), dst.display()));
+                        ui.strong(format!("{} → {}", display_path(src), display_path(dst)));
                         match direction {
                             Err(error) => {
                                 ui.colored_label(egui::Color32::YELLOW, error);
@@ -189,7 +190,7 @@ impl MergeUi {
                                     ui.label(tr!(text, "merge-direction-summary",
                                         "routed" => routed, "held" => held, "bytes" => plan.duplicate_bytes));
                                     for route in &plan.routes {
-                                        ui.label(route.destination.display().to_string());
+                                        ui.label(display_path(&route.destination));
                                     }
                                 }
                                 let active = self.preview.as_ref().is_some_and(|p| Arc::ptr_eq(p, plan));
@@ -202,7 +203,7 @@ impl MergeUi {
                 }
             }
             if let Some(p) = self.preview.clone() {
-                ui.label(p.source.display().to_string());
+                ui.label(display_path(&p.source));
                 ui.collapsing(
                     format!(
                         "{}: {}  ({} bytes)",
@@ -216,7 +217,7 @@ impl MergeUi {
                             .max_height(120.)
                             .show(ui, |ui| {
                                 for route in &p.routes {
-                                    ui.monospace(route.destination.display().to_string());
+                                    ui.monospace(display_path(&route.destination));
                                     for (from, to) in &route.retained {
                                         ui.monospace(format!(
                                             "{} → {}",
@@ -232,7 +233,7 @@ impl MergeUi {
                     ui,
                     |ui| {
                         for route in &p.routes {
-                            ui.strong(route.destination.display().to_string());
+                            ui.strong(display_path(&route.destination));
                             for (path, reason) in &route.charts {
                                 let to =
                                     route.additions.get(path).or_else(|| route.retained.get(path));
@@ -295,7 +296,7 @@ impl MergeUi {
                                             .unwrap_or_else(|| "—".into());
                                         ui.monospace(format!(
                                             "{} · {} · {}",
-                                            option.destination.display(),
+                                            display_path(&option.destination),
                                             option.reason,
                                             preview
                                         ));
@@ -340,7 +341,7 @@ impl MergeUi {
                 }
             }
             if let Some(backup) = self.backup.clone() {
-                ui.label(backup.display().to_string());
+                ui.label(display_path(&backup));
                 if ui.button(text.text("merge-restore")).clicked() {
                     let paths = paths.clone();
                     let roots = roots.to_vec();

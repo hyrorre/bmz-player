@@ -59,7 +59,7 @@ pub fn prepare_bulk_download(
     {
         for req in &mut plan.requests {
             req.merge.database = Some(path.into());
-            req.merge.prefer_roots = config.preferred_merge_roots();
+            req.merge.prefer_roots = config.merge_prefer_roots.clone();
         }
     }
     Ok(plan)

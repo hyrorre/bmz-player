@@ -35,7 +35,34 @@ pub(super) fn build_download_source_settings(
     ui.checkbox(&mut config.merge_existing, text.text("merge-download-setting"));
     ui.horizontal(|ui| {
         ui.label(text.text("merge-preferred-root"));
-        ui.add(egui::TextEdit::multiline(&mut config.merge_prefer_root).desired_rows(3));
+        let id = ui.make_persistent_id("merge-preferred-roots-draft");
+        let mut draft = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_else(|| {
+            config
+                .merge_prefer_roots
+                .iter()
+                .map(|path| path.to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        let response = ui.add(egui::TextEdit::multiline(&mut draft).desired_rows(3));
+        if response.changed() || response.has_focus() || response.lost_focus() {
+            let roots = draft
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(std::path::PathBuf::from)
+                .collect::<Vec<_>>();
+            if roots.iter().all(|path| path.is_absolute()) {
+                config.merge_prefer_roots = roots;
+            } else {
+                ui.colored_label(egui::Color32::YELLOW, text.text("merge-absolute-roots"));
+            }
+            if response.has_focus() {
+                ui.data_mut(|data| data.insert_temp(id, draft));
+            } else {
+                ui.data_mut(|data| data.remove::<String>(id));
+            }
+        }
     });
     super::super::downloads::build_archive_setting(ui, &mut config.http_keep_archive, text);
 }
