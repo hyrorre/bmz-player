@@ -541,7 +541,7 @@ impl WinitApp {
             &active_play.running.session.recent_judgements,
             active_play.running.best_ex_score,
             active_play.running.best_ghost.as_deref(),
-            active_play.running.target_ex_score,
+            active_play.running.effective_target.as_ref().map(|target| target.ex_score),
             &active_play.running.bga_frames,
             &active_play.running.render_snapshot_cache,
         );
@@ -549,10 +549,10 @@ impl WinitApp {
         // READY前から実際の配置をスキンへ渡す。arrange名だけでは
         // RANDOM lane ref (450..469) を解決できないため、確定patternも必要。
         apply_play_arrange_to_snapshot(&mut snapshot, &active_play.running.applied_arrange);
-        snapshot.target = active_play.running.target_option.as_string();
-        snapshot.resolved_target_name = active_play.running.rival_name.clone().or_else(|| {
-            active_play.running.resolved_target.as_ref().map(|target| target.name.clone())
-        });
+        crate::screens::play_loop::apply_running_play_target_to_snapshot(
+            &mut snapshot,
+            &active_play.running,
+        );
         snapshot.stagefile_background = self.play.play_stagefile_loaded;
         snapshot.stagefile_image_size = self.play.play_stagefile_size;
         snapshot.backbmp_background = self.play.play_backbmp_loaded;

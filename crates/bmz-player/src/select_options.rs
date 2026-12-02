@@ -1,10 +1,100 @@
 use bmz_core::lane::KeyMode;
 
-/// 通常の選択肢を増やさず、プレイ開始時にだけ固定するターゲット。
+/// 比較対象として採用した表示名と EX SCORE。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedTarget {
     pub name: String,
     pub ex_score: u32,
+    ranking_fallback: bool,
+}
+
+impl ResolvedTarget {
+    /// 比較対象のスコアと表示名から解決結果を作る。
+    pub fn new(name: impl Into<String>, ex_score: u32) -> Self {
+        Self { name: name.into(), ex_score, ranking_fallback: false }
+    }
+
+    pub(crate) fn from_ranking(name: &str, ex_score: u32) -> Self {
+        Self::new(if name.is_empty() { "YOU" } else { name }, ex_score)
+    }
+
+    /// 未取得のランキングが後から届くまで使う 0 点の比較対象。
+    pub(crate) fn ranking_fallback(option: TargetOption, rival_count: usize) -> Option<Self> {
+        let name = match option {
+            TargetOption::IrTop | TargetOption::IrNext => "NO DATA",
+            TargetOption::RivalTop | TargetOption::RivalNext if rival_count > 0 => "NO DATA",
+            TargetOption::RivalIndex(index) if usize::from(index.max(1)) <= rival_count => {
+                "NO DATA"
+            }
+            TargetOption::RivalTop | TargetOption::RivalNext | TargetOption::RivalIndex(_) => {
+                "NO RIVAL"
+            }
+            _ => return None,
+        };
+        Some(Self { name: name.to_string(), ex_score: 0, ranking_fallback: true })
+    }
+
+    pub(crate) fn has_adopted_score(&self) -> bool {
+        !self.ranking_fallback
+    }
+
+    pub(crate) fn display_name(&self) -> &str {
+        if self.name.is_empty() { "TARGET" } else { &self.name }
+    }
+
+    /// 譜面の準備時点ではランキング・ライバルの解決結果を優先する。
+    pub(crate) fn for_prepared_chart(
+        resolved: Option<&Self>,
+        option: TargetOption,
+        total_notes: u32,
+    ) -> Option<Self> {
+        resolved
+            .cloned()
+            .or_else(|| {
+                option.target_ex_score(total_notes).map(|score| Self::from_setting(option, score))
+            })
+            .or_else(|| Self::ranking_fallback(option, 0))
+    }
+
+    /// 固定目標と NEXT RANK は EX SCORE の計算前に名前が決まる。
+    pub(crate) fn prepared_chart_name(
+        resolved: Option<&Self>,
+        option: TargetOption,
+    ) -> Option<String> {
+        if let Some(target) = resolved {
+            Some(target.display_name().to_string())
+        } else if option == TargetOption::RankNext || option.fixed_rank_eighteenths().is_some() {
+            Some(bmz_render::skin::target_setting_name(&option.as_string()))
+        } else {
+            Self::ranking_fallback(option, 0).map(|target| target.name)
+        }
+    }
+
+    fn from_setting(option: TargetOption, ex_score: u32) -> Self {
+        Self::new(bmz_render::skin::target_setting_name(&option.as_string()), ex_score)
+    }
+
+    pub(crate) fn apply_to_snapshot(
+        target: Option<&Self>,
+        snapshot: &mut bmz_render::snapshot::RenderSnapshot,
+    ) {
+        snapshot.target_ex_score = target.map(|target| target.ex_score);
+        snapshot.effective_target_name = target.map(|target| target.display_name().to_string());
+    }
+
+    /// Playのロード中は、EX SCOREの確定を待つ間も既知のターゲット名を表示する。
+    pub(crate) fn apply_to_loading_snapshot(
+        resolved: Option<&Self>,
+        option: TargetOption,
+        snapshot: &mut bmz_render::snapshot::RenderSnapshot,
+    ) {
+        let target = Self::for_prepared_chart(resolved, option, snapshot.total_notes);
+        Self::apply_to_snapshot(target.as_ref(), snapshot);
+        if target.is_none() {
+            snapshot.effective_target_name = Self::prepared_chart_name(resolved, option);
+        }
+        snapshot.target = option.as_string();
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -203,17 +293,16 @@ impl TargetOption {
         }
     }
 
-    pub fn target_ex_score(self, total_notes: u32) -> Option<u32> {
-        let max = total_notes.saturating_mul(2);
+    fn fixed_rank_eighteenths(self) -> Option<u32> {
         match self {
             Self::None => None,
-            Self::RankA => Some(rank_threshold(max, 12)),
-            Self::RankAaMinus => Some(rank_threshold(max, 13)),
-            Self::RankAa => Some(rank_threshold(max, 14)),
-            Self::RankAaaMinus => Some(rank_threshold(max, 15)),
-            Self::RankAaa => Some(rank_threshold(max, 16)),
-            Self::RankMaxMinus => Some(rank_threshold(max, 17)),
-            Self::Max => Some(max),
+            Self::RankA => Some(12),
+            Self::RankAaMinus => Some(13),
+            Self::RankAa => Some(14),
+            Self::RankAaaMinus => Some(15),
+            Self::RankAaa => Some(16),
+            Self::RankMaxMinus => Some(17),
+            Self::Max => Some(18),
             Self::RankNext
             | Self::IrTop
             | Self::IrNext
@@ -221,6 +310,12 @@ impl TargetOption {
             | Self::RivalNext
             | Self::RivalIndex(_) => None,
         }
+    }
+
+    pub fn target_ex_score(self, total_notes: u32) -> Option<u32> {
+        let max = total_notes.saturating_mul(2);
+        self.fixed_rank_eighteenths()
+            .map(|rank| if rank == 18 { max } else { rank_threshold(max, rank) })
     }
 
     pub const fn uses_ir_ranking(self) -> bool {
@@ -255,6 +350,15 @@ impl TargetOption {
             }
             _ => self.target_ex_score(total_notes),
         }
+    }
+
+    pub(crate) fn resolve_local_target(
+        self,
+        total_notes: u32,
+        local_best_ex_score: Option<u32>,
+    ) -> Option<ResolvedTarget> {
+        self.target_ex_score_with_best(total_notes, local_best_ex_score)
+            .map(|score| ResolvedTarget::from_setting(self, score))
     }
 }
 

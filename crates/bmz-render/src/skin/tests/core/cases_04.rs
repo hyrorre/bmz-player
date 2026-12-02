@@ -229,10 +229,13 @@ fn skin_state_text_maps_string_refs() {
     assert_eq!(skin_state_text(&make_text(15), &state), "Feat. X");
     // STRING_FULLARTIST (16) = artist + " " + subartist
     assert_eq!(skin_state_text(&make_text(16), &state), "Artist Name Feat. X");
-    // STRING_RIVAL (1) is also target score player name during play in beatoraja.
-    assert_eq!(skin_state_text(&make_text(1), &state), "RANK AAA");
+    // STRING_RIVAL (1) is empty until the scene supplies a name.
+    assert_eq!(skin_state_text(&make_text(1), &state), "");
     assert_eq!(
-        skin_state_text(&make_text(1), &SkinTextState { rival: "Rival A", ..state.clone() }),
+        skin_state_text(
+            &make_text(1),
+            &SkinTextState { rival_or_target_name: Some("Rival A"), ..state.clone() }
+        ),
         "Rival A"
     );
     // STRING_PLAYER (2)
@@ -395,7 +398,7 @@ fn lua_text_values_preserve_resolved_target_names_and_select_option_labels() {
     for name in ["ライバル_A", "AAA", "NONE", "RIVAL_2", "IR_TOP", ""] {
         let text = SkinTextState {
             target: "RANK_AAA",
-            resolved_target_name: Some(name),
+            rival_or_target_name: Some(name),
             ..Default::default()
         };
         let values = lua_main_state_text_values(&play, &text);
@@ -403,23 +406,21 @@ fn lua_text_values_preserve_resolved_target_names_and_select_option_labels() {
         assert_eq!(values[&3], "RANK AAA");
         assert_eq!(values[&209], "RANK AAA-");
         assert_eq!(values[&210], "RANK MAX-");
-        assert_eq!(play_target_name(text.target, Some(name)), name);
     }
 
-    for (target, expected) in [("IR_TOP", ""), ("RANK_AAA", "RANK AAA"), ("NONE", ""), ("", "")] {
+    for target in ["IR_TOP", "RANK_AAA", "NONE", ""] {
         let text = SkinTextState { target, ..Default::default() };
         let values = lua_main_state_text_values(&play, &text);
-        assert_eq!(values[&1], expected);
+        assert_eq!(values[&1], "");
         assert_eq!(values[&3], target_setting_name(target));
-        assert_eq!(play_target_name(target, None), expected);
     }
 
     let select = SkinDrawState { select_screen: true, ..Default::default() };
     let values = lua_main_state_text_values(
         &select,
-        &SkinTextState { target: "NONE", rival: "Selected rival", ..Default::default() },
+        &SkinTextState { target: "NONE", ..Default::default() },
     );
-    assert_eq!(values[&1], "Selected rival");
+    assert_eq!(values[&1], "");
     assert_eq!(values[&3], "NO TARGET");
 }
 

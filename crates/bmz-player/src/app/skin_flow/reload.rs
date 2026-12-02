@@ -56,6 +56,7 @@ impl WinitApp {
                 rule_mode: self.boot.profile_config.play.rule_mode,
                 player_name: &self.boot.profile_config.display_name,
                 ir_name: result_ir_skin_name(&self.boot.profile_config.ir),
+                select_rival_name: self.select.select_ir.active_rival_display_name(),
                 player_stats: &self.select.player_stats,
             },
             &skin,
@@ -156,6 +157,14 @@ impl WinitApp {
                 tracing::info!(?request, "skin reload queued from egui skin panel");
                 return;
             }
+            let mut runtime_state = runtime_state;
+            if self.current_scene_kind() == AppSceneKind::Play
+                && let Some(snapshot) = &self.play.last_play_snapshot
+            {
+                runtime_state
+                    .text_values
+                    .insert(1, snapshot.effective_target_name.clone().unwrap_or_default());
+            }
             self.skin.last_play_skin_signature = None;
             self.spawn_play_skin_decode_for(key_mode, session_mode, runtime_state);
         }
@@ -191,6 +200,7 @@ impl WinitApp {
                 rule_mode: self.boot.profile_config.play.rule_mode,
                 player_name: &self.boot.profile_config.display_name,
                 ir_name: result_ir_skin_name(&self.boot.profile_config.ir),
+                select_rival_name: self.select.select_ir.active_rival_display_name(),
                 player_stats: &self.select.player_stats,
             },
             &self.boot.profile_config.skin,
@@ -267,6 +277,7 @@ impl WinitApp {
                 rule_mode: self.boot.profile_config.play.rule_mode,
                 player_name: &self.boot.profile_config.display_name,
                 ir_name: result_ir_skin_name(&self.boot.profile_config.ir),
+                select_rival_name: self.select.select_ir.active_rival_display_name(),
                 player_stats: &self.select.player_stats,
             },
             &skin,

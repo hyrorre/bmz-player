@@ -89,6 +89,7 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
                 rule_mode: Default::default(),
                 player_name: "Player",
                 ir_name: None,
+                select_rival_name: Some("Alice"),
                 player_stats: &PlayerStatsSnapshot::default(),
             },
             &skin,
@@ -107,6 +108,7 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
     // Without a selected chart the load reads undefined difficulty (150), so the
     // color lookup that beatoraja never runs without a song does not index nil.
     let (state, result) = decide(&mut pipeline, None);
+    assert_eq!(state.text_values[&1], "");
     assert_eq!(state.option_values.get(&150), Some(&true));
     assert!((151..=155).all(|option| state.option_values.get(&option) == Some(&false)));
     assert_eq!(result.unwrap().document.name, "195,195,195|UNKNOWN0 ");

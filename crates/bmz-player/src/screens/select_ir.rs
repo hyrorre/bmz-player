@@ -114,11 +114,7 @@ impl SelectRivalFetchTarget {
     pub fn from_profile(profile: &ProfileConfig) -> Option<Self> {
         let provider = select_rival_provider(profile)?;
         let provider_key = crate::ir::provider_key::configured_provider_key(provider)?;
-        let active = profile.rival.active_rival.trim();
-        if active.is_empty() {
-            return None;
-        }
-        let rival = selectable_rivals(profile, provider_key).find(|entry| entry.id == active)?;
+        let rival = selected_ir_rival(profile, provider_key)?;
         let rule_mode = profile.play.rule_mode;
         let bmz_account_id = crate::ir::bmz_official::is_bmz_rival_provider(provider)
             .then(|| provider.account_id.trim().to_string());
@@ -151,15 +147,39 @@ fn select_rival_provider(profile: &ProfileConfig) -> Option<&IrProviderConfig> {
     supported.then_some(provider)
 }
 
-fn selectable_rivals<'a>(
-    profile: &'a ProfileConfig,
-    provider_key: &'a str,
-) -> impl Iterator<Item = &'a RivalEntry> {
-    profile.rival.entries.iter().filter(move |entry| {
-        matches!(entry.source, RivalSourceConfig::Ir)
+/// Local and IR rivals resolve the same selected ID, ignoring surrounding whitespace.
+fn active_rival_id(profile: &ProfileConfig) -> Option<&str> {
+    Some(profile.rival.active_rival.trim()).filter(|id| !id.is_empty())
+}
+
+fn selected_ir_rival<'a>(profile: &'a ProfileConfig, provider_key: &str) -> Option<&'a RivalEntry> {
+    let id = active_rival_id(profile)?;
+    profile.rival.entries.iter().find(|entry| {
+        entry.id == id
+            && matches!(entry.source, RivalSourceConfig::Ir)
             && entry.ir_service == provider_key
             && !entry.ir_user_id.is_empty()
     })
+}
+
+fn selected_local_rival(profile: &ProfileConfig) -> Option<&RivalEntry> {
+    let id = active_rival_id(profile)?;
+    profile.rival.entries.iter().find(|entry| {
+        entry.id == id
+            && matches!(entry.source, RivalSourceConfig::LocalProfile)
+            && entry.profile_id != profile.id
+            && crate::paths::validate_profile_id(&entry.profile_id).is_ok()
+    })
+}
+
+/// Select can read the selected name before the profile's score caches are loaded.
+pub(crate) fn configured_rival_name(profile: &ProfileConfig) -> Option<&str> {
+    selected_local_rival(profile)
+        .or_else(|| {
+            let provider = select_rival_provider(profile)?;
+            selected_ir_rival(profile, crate::ir::provider_key::configured_provider_key(provider)?)
+        })
+        .map(|entry| entry.display_name.as_str())
 }
 
 /// The empty ID represents NONE. No ID is returned if there is nothing to cycle.
@@ -504,11 +524,13 @@ mod tests {
         let mut raw = raw_global_ranking(sha, 1, 1800, 3);
         raw.ranking.entries[0].player.display_name = "TOP_名前".to_string();
         let top = ranking_targets(&raw).pop().unwrap();
-        assert_eq!(top, ResolvedTarget { name: "TOP_名前".to_string(), ex_score: 1800 });
+        assert_eq!(top, ResolvedTarget::new("TOP_名前", 1800));
+        raw.ranking.entries[0].player.display_name.clear();
+        assert_eq!(ranking_targets(&raw), [ResolvedTarget::new("YOU", 1800)]);
         let rows = vec![
             top.clone(),
-            ResolvedTarget { name: "NEXT_名前".to_string(), ex_score: 1600 },
-            ResolvedTarget { name: "Self".to_string(), ex_score: 1400 },
+            ResolvedTarget::new("NEXT_名前", 1600),
+            ResolvedTarget::new("Self", 1400),
         ];
         assert_eq!(next_target_above(&rows, 1500), Some(rows[1].clone()));
         assert_eq!(next_target_above(&rows, 2000), Some(top));
@@ -525,20 +547,30 @@ mod tests {
         select_ir.cache_result_global_ranking(&hash_to_hex(&sha), &ranking);
         assert_eq!(
             select_ir.resolved_target_for(&ir_config(true), Some(sha), TargetOption::IrTop, None),
-            Some(ResolvedTarget { name: "RANK_AAA".to_string(), ex_score: 1800 })
+            Some(ResolvedTarget::new("RANK_AAA", 1800))
         );
         assert!(
             select_ir
                 .resolved_target_for(&ir_config(false), Some(sha), TargetOption::IrTop, None)
                 .is_none()
         );
+        ranking.entries[0].player_name.clear();
+        ranking.entries[0].ex_score = 0;
+        select_ir.cache_result_global_ranking(&hash_to_hex(&sha), &ranking);
+        let target = select_ir
+            .resolved_target_for(&ir_config(true), Some(sha), TargetOption::IrTop, None)
+            .expect("the zero EX SCORE is an actual ranking record");
+        assert_eq!(target, ResolvedTarget::new("YOU", 0));
+        assert!(target.has_adopted_score());
         ranking.entries.clear();
         select_ir.cache_result_global_ranking(&hash_to_hex(&sha), &ranking);
-        assert!(
-            select_ir
-                .resolved_target_for(&ir_config(true), Some(sha), TargetOption::IrTop, None)
-                .is_none()
-        );
+        let resolved =
+            select_ir.resolved_target_for(&ir_config(true), Some(sha), TargetOption::IrTop, None);
+        let fallback =
+            ResolvedTarget::for_prepared_chart(resolved.as_ref(), TargetOption::IrTop, 90)
+                .expect("an empty ranking has a zero-score comparison");
+        assert_eq!((fallback.display_name(), fallback.ex_score), ("NO DATA", 0));
+        assert!(!fallback.has_adopted_score());
     }
 
     #[test]
@@ -601,11 +633,11 @@ mod tests {
                 battle_entries_loaded: true,
                 global_targets: vec![1800, 1600, 1400]
                     .into_iter()
-                    .map(|ex_score| ResolvedTarget { name: format!("Player {ex_score}"), ex_score })
+                    .map(|ex_score| ResolvedTarget::new(format!("Player {ex_score}"), ex_score))
                     .collect(),
                 rival_targets: vec![1500, 1200]
                     .into_iter()
-                    .map(|ex_score| ResolvedTarget { name: format!("Player {ex_score}"), ex_score })
+                    .map(|ex_score| ResolvedTarget::new(format!("Player {ex_score}"), ex_score))
                     .collect(),
                 completed_at: Instant::now(),
             },
@@ -842,11 +874,11 @@ mod tests {
                 battle_entries_loaded: true,
                 global_targets: vec![1200]
                     .into_iter()
-                    .map(|ex_score| ResolvedTarget { name: format!("Player {ex_score}"), ex_score })
+                    .map(|ex_score| ResolvedTarget::new(format!("Player {ex_score}"), ex_score))
                     .collect(),
                 rival_targets: vec![1500]
                     .into_iter()
-                    .map(|ex_score| ResolvedTarget { name: format!("Player {ex_score}"), ex_score })
+                    .map(|ex_score| ResolvedTarget::new(format!("Player {ex_score}"), ex_score))
                     .collect(),
                 completed_at: Instant::now(),
             },
@@ -973,6 +1005,7 @@ mod tests {
             profile.rival.active_rival = next_select_rival_id(profile, true).unwrap();
             let target = SelectRivalFetchTarget::from_profile(profile);
             select_ir.update_rival(target.clone(), &root);
+            assert_eq!(configured_rival_name(profile), select_ir.active_rival_display_name());
             target
         };
         let first = cycle_forward(&mut profile, &mut select_ir).unwrap();

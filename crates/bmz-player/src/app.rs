@@ -995,6 +995,7 @@ pub(crate) fn offline_skin_load_state(
         freq_semitones: play.applied_arrange.freq_semitones,
         score_save_disabled: true,
         target: play.target_option,
+        resolved_target: play.resolved_target.clone(),
         ..Default::default()
     };
     let mut runtime = lua_runtime_state_for_play(

@@ -145,7 +145,7 @@ fn play_chart_length_is_available_during_lua_load_and_changes_for_the_next_chart
 }
 
 #[test]
-fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs() {
+fn play_lua_skin_load_reads_the_adopted_target_name_and_setting() {
     use crate::select_options::{ResolvedTarget, TargetOption};
 
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -174,17 +174,18 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
         (TargetOption::RivalIndex(1), Some("AAA"), "AAA"),
         (TargetOption::RivalIndex(1), Some("NONE"), "NONE"),
         (TargetOption::RivalIndex(1), Some("IR_TOP"), "IR_TOP"),
-        (TargetOption::RankAaa, Some(""), ""),
+        (TargetOption::RankAaa, Some(""), "TARGET"),
         (TargetOption::RankAaa, None, "RANK AAA"),
-        (TargetOption::IrTop, None, ""),
+        (TargetOption::RankNext, None, "NEXT RANK"),
+        (TargetOption::IrTop, None, "NO DATA"),
+        (TargetOption::RivalTop, None, "NO RIVAL"),
         (TargetOption::None, None, ""),
     ];
     for runtime_mode in [bmz_skin::LuaSkinRuntimeMode::Auto, bmz_skin::LuaSkinRuntimeMode::Compat] {
         for (target, name, expected) in cases {
             let options = PlayStartOptions {
                 target,
-                resolved_target: name
-                    .map(|name| ResolvedTarget { name: name.to_string(), ex_score: 100 }),
+                resolved_target: name.map(|name| ResolvedTarget::new(name, 100)),
                 ..PlayStartOptions::default()
             };
             let mut runtime_state = lua_runtime_state_for_play(
@@ -223,28 +224,15 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
 }
 
 #[test]
-fn play_lua_state_keeps_selected_rival_separate_from_target_setting() {
-    use crate::select_options::{ResolvedTarget, TargetOption};
-
-    for resolved_target in
-        [None, Some(ResolvedTarget { name: "IR対象者".to_string(), ex_score: 100 })]
-    {
-        let state = lua_runtime_state_for_play(
-            &PlayStartOptions {
-                target: TargetOption::IrTop,
-                rival_name: Some("選択_ライバル".to_string()),
-                resolved_target,
-                ..Default::default()
-            },
-            false,
-            KeyMode::K7,
-            None,
-            "Player",
-            Default::default(),
-        );
-        assert_eq!(state.text_values.get(&1).map(String::as_str), Some("選択_ライバル"));
-        assert_eq!(state.text_values.get(&3).map(String::as_str), Some("IR TOP"));
-    }
+fn decide_lua_load_can_name_next_rank_before_the_score_is_calculated() {
+    let snapshot = RenderSnapshot {
+        effective_target_name: ResolvedTarget::prepared_chart_name(None, TargetOption::RankNext),
+        ..Default::default()
+    };
+    assert_eq!(snapshot.target_ex_score, None);
+    let mut state = bmz_skin::LuaLoadRuntimeState::default();
+    apply_decide_chart_lua_load_state(&mut state, &snapshot);
+    assert_eq!(state.text_values[&1], "NEXT RANK");
 }
 
 #[test]

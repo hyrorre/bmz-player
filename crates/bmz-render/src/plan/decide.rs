@@ -84,6 +84,7 @@ pub(super) fn plan_decide(
             chart_md5: snapshot.chart_md5.as_ref(),
             chart_sha256: snapshot.chart_sha256.as_ref(),
             player_name: &snapshot.player_name,
+            rival_or_target_name: snapshot.effective_target_name.as_deref(),
             system_message: &snapshot.overlay.system_message,
             title: &snapshot.title,
             subtitle: &snapshot.subtitle,

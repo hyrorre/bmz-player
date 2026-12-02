@@ -358,7 +358,7 @@ impl WinitApp {
             Ok(()) => {
                 mark_course_replay_slot_saved(
                     course,
-                    self.result.finished_course_skin_summary.as_mut(),
+                    self.result.finished_course_skin_summary.as_deref_mut(),
                     slot as usize,
                 );
                 self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);

@@ -267,15 +267,8 @@ pub(super) fn ranking_targets(ranking: &IrRankingResult) -> Vec<ResolvedTarget> 
         .ranking
         .entries
         .iter()
-        .map(|entry| ResolvedTarget {
-            name: target_player_name(&entry.player.display_name),
-            ex_score: entry.score.ex_score,
-        })
+        .map(|entry| ResolvedTarget::from_ranking(&entry.player.display_name, entry.score.ex_score))
         .collect()
-}
-
-fn target_player_name(name: &str) -> String {
-    if name.is_empty() { "YOU".to_string() } else { name.to_string() }
 }
 
 /// `seed_scheme` を返さないランキング行の seed 形式。
@@ -325,10 +318,7 @@ pub(super) fn result_ranking_targets(ranking: &ResultIrRanking) -> Vec<ResolvedT
     ranking
         .entries
         .iter()
-        .map(|entry| ResolvedTarget {
-            name: target_player_name(&entry.player_name),
-            ex_score: entry.ex_score,
-        })
+        .map(|entry| ResolvedTarget::from_ranking(&entry.player_name, entry.ex_score))
         .collect()
 }
 

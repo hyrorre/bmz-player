@@ -711,7 +711,7 @@ mod tests {
             chart_sha256: None,
             clear_type,
             skin_attempt: Default::default(),
-            target_name: String::new(),
+            effective_target_name: None,
             target: Default::default(),
             arrange: "NORMAL".to_string(),
             arrange_2p: "NORMAL".to_string(),

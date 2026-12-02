@@ -75,10 +75,14 @@ impl FinishedPlaySession {
             .chain(self.comparisons.iter_mut().map(|c| &mut c.summary))
     }
 
-    fn set_result_target(&mut self, target: crate::select_options::TargetOption, name: &str) {
+    fn set_result_target(
+        &mut self,
+        target: crate::select_options::TargetOption,
+        effective: Option<&crate::select_options::ResolvedTarget>,
+    ) {
         for summary in self.summaries_mut() {
             summary.target = target;
-            name.clone_into(&mut summary.target_name);
+            summary.apply_effective_target(effective);
         }
     }
 
@@ -1268,14 +1272,14 @@ fn finish_session_result_once_when(
             source_ln_profile: request.source_ln_profile,
             chart_length_ms: request.chart_length_ms,
             play_duration_ms: request.play_duration_ms,
-            target_ex_score: request.target_ex_score,
+            target_ex_score: request.effective_target.map(|target| target.ex_score),
             score_key: request.score_key,
             practice_mode: request.practice_mode,
             finish_mode: request.finish_mode,
         },
         readiness,
     )?;
-    finished.set_result_target(request.target, request.target_name);
+    finished.set_result_target(request.target, request.effective_target);
     *cached = Some(finished.clone());
     Ok(finished)
 }
@@ -1290,9 +1294,7 @@ pub struct FinishSessionResultOnceRequest<'a> {
     pub source_ln_profile: ChartLnProfile,
     pub chart_length_ms: Option<u64>,
     pub play_duration_ms: Option<u64>,
-    pub target_ex_score: Option<u32>,
-    /// 確定済みの表示名。設定 ID の変換は呼び出し側で済ませる。
-    pub target_name: &'a str,
+    pub effective_target: Option<&'a crate::select_options::ResolvedTarget>,
     pub target: crate::select_options::TargetOption,
     pub score_key: ScoreKey,
     pub practice_mode: bool,
@@ -1309,8 +1311,7 @@ struct FinishSessionResultJob {
     source_ln_profile: ChartLnProfile,
     chart_length_ms: Option<u64>,
     play_duration_ms: Option<u64>,
-    target_ex_score: Option<u32>,
-    target_name: String,
+    effective_target: Option<crate::select_options::ResolvedTarget>,
     target: crate::select_options::TargetOption,
     score_key: ScoreKey,
     practice_mode: bool,
@@ -1371,8 +1372,7 @@ pub fn spawn_settled_session_result(
         source_ln_profile: request.source_ln_profile,
         chart_length_ms: request.chart_length_ms,
         play_duration_ms: request.play_duration_ms,
-        target_ex_score: request.target_ex_score,
-        target_name: request.target_name.to_string(),
+        effective_target: request.effective_target.cloned(),
         target: request.target,
         score_key: request.score_key,
         practice_mode: request.practice_mode,
@@ -1404,7 +1404,7 @@ fn finish_session_result_job(job: FinishSessionResultJob) -> Result<FinishedPlay
             source_ln_profile: job.source_ln_profile,
             chart_length_ms: job.chart_length_ms,
             play_duration_ms: job.play_duration_ms,
-            target_ex_score: job.target_ex_score,
+            target_ex_score: job.effective_target.as_ref().map(|target| target.ex_score),
             score_key: job.score_key,
             practice_mode: job.practice_mode,
             finish_mode: job.finish_mode,
@@ -1415,7 +1415,7 @@ fn finish_session_result_job(job: FinishSessionResultJob) -> Result<FinishedPlay
         &job.snapshot.result_judgements,
         job.snapshot.failed_gauge.as_ref(),
     ));
-    finished.set_result_target(job.target, &job.target_name);
+    finished.set_result_target(job.target, job.effective_target.as_ref());
     Ok(finished)
 }
 

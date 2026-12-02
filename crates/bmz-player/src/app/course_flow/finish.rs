@@ -18,6 +18,20 @@ fn prepared_course_finish_matches(
     prepared_course_id == active_course_id && prepared_entries == active_entries
 }
 
+impl PreparedCourseFinish {
+    /// Copies the final stage's adopted comparison target into the prepared course result.
+    pub(in crate::app) fn apply_final_stage_target(&mut self, final_stage: &ResultSummary) {
+        if let Some(last) = &mut self.last_finished
+            && let Some(stage) = self.course_result.entry_summaries.last_mut()
+        {
+            for summary in [&mut last.summary, stage] {
+                summary.target_ex_score = final_stage.target_ex_score;
+                summary.effective_target_name.clone_from(&final_stage.effective_target_name);
+            }
+        }
+    }
+}
+
 fn course_result_persistence_enabled(
     any_autoplay: bool,
     any_replay_playback: bool,
@@ -111,7 +125,7 @@ impl WinitApp {
             return;
         };
         let prepared = match self.result.prepared_course_finish.take() {
-            Some(prepared)
+            Some(mut prepared)
                 if prepared_course_finish_matches(
                     prepared.course_id,
                     prepared.course_result.played_entries,
@@ -119,6 +133,9 @@ impl WinitApp {
                     course.entry_results.len(),
                 ) =>
             {
+                if let Some(entry) = course.entry_results.last() {
+                    prepared.apply_final_stage_target(&entry.finished.summary);
+                }
                 prepared
             }
             Some(stale) => {
