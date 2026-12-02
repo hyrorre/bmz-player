@@ -382,16 +382,27 @@ pub(super) fn apply_course_result_lua_load_state(
         .insert("skin/WMII_FHD/result/courseData.json".to_string(), course_data);
 }
 
-pub(super) fn apply_scoring_rule_texts(
+pub(super) fn apply_scoring_rule_lua_load_state(
     state: &mut bmz_skin::LuaLoadRuntimeState,
     primary: bmz_gameplay::rule::RuleMode,
-    comparison: Option<usize>,
+    comparison: Option<bmz_gameplay::rule::RuleMode>,
     result_gauge: Option<i32>,
 ) {
     use bmz_render::skin::{
+        SKIN_OPTION_BMZ_RULE_MODE_BASE, SKIN_OPTION_BMZ_RULE_MODE_LAST, SKIN_REF_BMZ_RULE_MODE,
         STRING_PRIMARY_SCORING_DETAILS, STRING_PRIMARY_SCORING_RULE, scoring_rule_text,
     };
+    let displayed = comparison.unwrap_or(primary);
+    let index = crate::skin_extension::rule_mode_index(displayed) as i32;
+    state.number_values.insert(SKIN_REF_BMZ_RULE_MODE, index);
+    state.event_index_values.insert(SKIN_REF_BMZ_RULE_MODE, index);
+    state.text_values.insert(SKIN_REF_BMZ_RULE_MODE, displayed.display_name().into());
+    for option in SKIN_OPTION_BMZ_RULE_MODE_BASE..=SKIN_OPTION_BMZ_RULE_MODE_LAST {
+        let matches = option - SKIN_OPTION_BMZ_RULE_MODE_BASE == index;
+        state.option_values.extend([(option, matches), (-option, !matches)]);
+    }
     let primary = crate::skin_extension::rule_mode_index(primary);
+    let comparison = comparison.map(crate::skin_extension::rule_mode_index);
     for id in STRING_PRIMARY_SCORING_RULE..=STRING_PRIMARY_SCORING_DETAILS {
         state.text_values.insert(id, scoring_rule_text(id, primary, comparison, result_gauge));
     }

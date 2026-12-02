@@ -21,10 +21,10 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
             }
             let mut selected = profile.play.rule_mode;
             egui::ComboBox::new("profile_rule", tr!(text, "profile-play-rule"))
-                .selected_text(rule_mode_label(profile.play.rule_mode))
+                .selected_text(profile.play.rule_mode.display_name())
                 .show_ui(ui, |ui| {
                     for rule in RuleMode::ALL {
-                        ui.selectable_value(&mut selected, rule, rule_mode_label(rule));
+                        ui.selectable_value(&mut selected, rule, rule.display_name());
                     }
                 });
             profile.play.set_primary_rule(selected);
@@ -37,7 +37,7 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                     if ui
                         .add_enabled(
                             primary != rule,
-                            egui::Checkbox::new(&mut checked, rule_mode_label(rule)),
+                            egui::Checkbox::new(&mut checked, rule.display_name()),
                         )
                         .changed()
                     {

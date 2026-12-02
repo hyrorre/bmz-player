@@ -107,14 +107,6 @@ pub(super) fn format_gauge(value: GaugeTypeConfig) -> String {
     }
 }
 
-pub(super) fn format_rule_mode(value: RuleMode) -> String {
-    match value {
-        RuleMode::Beatoraja => "BEATORAJA".to_string(),
-        RuleMode::Lr2Oraja => "LR2ORAJA".to_string(),
-        RuleMode::Dx => "DX".to_string(),
-    }
-}
-
 pub(super) fn format_gauge_auto_shift(value: GaugeAutoShiftConfig) -> String {
     match value {
         GaugeAutoShiftConfig::Off => "OFF".to_string(),

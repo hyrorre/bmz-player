@@ -289,7 +289,7 @@ pub(super) fn skin_main_state_text(
             })
             .unwrap_or_default(),
         SKIN_REF_BMZ_RULE_MODE => draw_state
-            .map(|state| rule_mode_label(state.rule_mode_index).to_string())
+            .map(|state| rule_mode_label(state.displayed_rule_mode_index()).to_string())
             .unwrap_or_default(),
         SKIN_REF_BMZ_LN_POLICY_SETTING => draw_state
             .and_then(|state| state.ln_policy_setting_index)
@@ -507,12 +507,7 @@ pub(super) fn lua_main_state_text_values(
 }
 
 fn rule_mode_label(index: usize) -> &'static str {
-    match index {
-        0 => "BEATORAJA",
-        1 => "LR2ORAJA",
-        2 => "DX",
-        _ => "",
-    }
+    bmz_gameplay::rule::RuleMode::ALL.get(index).map_or("", |rule| rule.display_name())
 }
 
 /// BMZ has no per-chart rule fallback or separate native scoring scale.
@@ -522,12 +517,10 @@ pub fn scoring_rule_text(
     comparison: Option<usize>,
     result_gauge: Option<i32>,
 ) -> String {
-    let name = |index| if index == 0 { "beatoraja" } else { rule_mode_label(index) };
-    let displayed = name(comparison.unwrap_or(primary));
+    let primary = rule_mode_label(primary);
+    let displayed = comparison.map(rule_mode_label).unwrap_or(primary);
     match id {
-        STRING_PRIMARY_SCORING_RULE | STRING_CONFIGURED_PRIMARY_SCORING_RULE => {
-            name(primary).to_owned()
-        }
+        STRING_PRIMARY_SCORING_RULE | STRING_CONFIGURED_PRIMARY_SCORING_RULE => primary.to_owned(),
         STRING_DISPLAY_SCORING_RULE => displayed.to_owned(),
         STRING_SCORING_RULE if let Some(gauge) = result_gauge => {
             let gauges = [
@@ -546,7 +539,7 @@ pub fn scoring_rule_text(
             format!("{kind}: {displayed} / {gauge}")
         }
         STRING_PRIMARY_SCORING_DETAILS if result_gauge.is_some() => {
-            format!("{0} → {0}", name(primary))
+            format!("{primary} → {primary}")
         }
         _ => String::new(),
     }

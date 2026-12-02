@@ -249,6 +249,7 @@ pub(super) struct ResultRuntimeState {
     /// 無い場面でも、実際の再生速度をskinへ渡すために保持する。
     pub(super) last_play_freq_semitones: i8,
     pub(super) result_scene_started_at: Instant,
+    pub(super) result_rule_switched_at: Option<Instant>,
     pub(super) lr2_result_progress: bmz_render::skin::Lr2ResultProgress,
     pub(super) lr2_result_epoch: Option<Instant>,
     /// 現在インストール済みの Result skin が宣言した BGM / SE ランタイム。

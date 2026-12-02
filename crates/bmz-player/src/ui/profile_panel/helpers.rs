@@ -82,14 +82,6 @@ pub(in crate::ui) fn fast_slow_scope_label(text: Localizer, value: FastSlowDispl
     }
 }
 
-pub(in crate::ui) fn rule_mode_label(value: RuleMode) -> &'static str {
-    match value {
-        RuleMode::Beatoraja => "BEATORAJA",
-        RuleMode::Lr2Oraja => "LR2ORAJA",
-        RuleMode::Dx => "DX",
-    }
-}
-
 pub(in crate::ui) fn gauge_label(value: GaugeTypeConfig) -> &'static str {
     match value {
         GaugeTypeConfig::AssistEasy => "ASSIST EASY",

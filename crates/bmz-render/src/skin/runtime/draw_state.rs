@@ -527,6 +527,10 @@ pub struct SkinDrawState {
 }
 
 impl SkinDrawState {
+    pub(in crate::skin) fn displayed_rule_mode_index(&self) -> usize {
+        self.skin_attempt.display_rule_index.unwrap_or(self.rule_mode_index)
+    }
+
     pub(in crate::skin) fn displayed_bpm(&self, bpm: f64) -> f64 {
         bmz_core::freq::bpm_at_playback_rate(bpm, self.playback_rate_percent)
     }

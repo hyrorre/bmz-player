@@ -215,7 +215,7 @@ define_settings! {
         adjust: |profile, delta| cycle_enum(delta, profile.play.rule_mode, cycle_rule_mode)
             .map(|next| profile.play.set_primary_rule(next))
             .is_some(),
-        format: |profile| format_rule_mode(profile.play.rule_mode),
+        format: |profile| profile.play.rule_mode.display_name().to_string(),
     }
     LnModePolicy(LnPolicySetting) {
         value: [field play.ln_mode_policy],

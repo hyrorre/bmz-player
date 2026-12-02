@@ -122,7 +122,7 @@ fn print_ranking(
 ) {
     println!("chart: {}", result.chart.sha256);
     if result.ranking.entries.is_empty() {
-        println!("no scores for ln_policy={ln_policy} rule_mode={}", rule_mode.as_str());
+        println!("no scores for ln_policy={ln_policy} rule_mode={}", rule_mode.display_name());
         return;
     }
     println!("{:>4}  {:<24} {:>7} {:<16} {:>6} {:>5}", "#", "player", "EX", "clear", "combo", "bp");

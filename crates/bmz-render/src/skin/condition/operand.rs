@@ -199,7 +199,7 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         SKIN_REF_BMZ_SOURCE_LN_PROFILE => {
             i32::from(state.skin_attempt.source_ln_profile_bits.unwrap_or_default())
         }
-        SKIN_REF_BMZ_RULE_MODE => state.rule_mode_index as i32,
+        SKIN_REF_BMZ_RULE_MODE => state.displayed_rule_mode_index() as i32,
         SKIN_REF_BMZ_LN_POLICY_SETTING => state.ln_policy_setting_index.unwrap_or_default() as i32,
         SKIN_REF_BMZ_LN_SCORE_POLICY => state.ln_score_policy_index.unwrap_or_default() as i32,
         SKIN_REF_BMZ_SCORE_GRADE_CURRENT => {

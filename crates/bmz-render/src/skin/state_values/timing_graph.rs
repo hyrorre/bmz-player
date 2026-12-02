@@ -136,7 +136,7 @@ pub(super) fn timing_judge_areas(state: &SkinDrawState) -> [TimingJudgeArea; 5] 
     }
     // Placeholder/debug scenes have no session. Preserve legacy beatoraja rank
     // interpretation, but do not display beatoraja bands for known LR2/DX rules.
-    let rule_mode = match state.rule_mode_index {
+    let rule_mode = match state.displayed_rule_mode_index() {
         1 => RuleMode::Lr2Oraja,
         2 => RuleMode::Dx,
         _ => return beatoraja_timing_judge_areas(state),

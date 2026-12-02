@@ -50,7 +50,7 @@ BMZ Player 会按规则（判定和血条的机制）分别保存成绩。
 | --- | --- |
 | beatoraja | beatoraja |
 | LR2、LR2oraja | LR2oraja |
-| LR2oraja（DX Mode） | DX MODE |
+| LR2oraja（DX Mode） | DX |
 
 选曲画面中看不到成绩时，请确认 设置 → **游玩** 的“规则”是否为导入时的规则。
 关于规则，请参阅[游玩选项](05-play-options.md)。

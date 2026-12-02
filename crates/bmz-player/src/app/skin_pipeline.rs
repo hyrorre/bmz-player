@@ -503,6 +503,9 @@ impl SkinPipelineRuntime {
             || dependencies.option_values.iter().any(|(id, value)| {
                 current.option_values.get(id).is_some_and(|current| current != value)
             })
+            || dependencies.event_index_values.iter().any(|(id, value)| {
+                current.event_index_values.get(id).copied().unwrap_or_default() != *value
+            })
             || dependencies.numbers_changed(&current.number_values)
             || dependencies.screen_size_changed(current.screen_size)
         {

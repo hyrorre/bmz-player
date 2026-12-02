@@ -469,6 +469,10 @@ fn timing_judge_areas_without_session_follow_rule_mode() {
         assert_eq!(areas[0], TimingJudgeArea { late_ms: -18.0, early_ms: 18.0 });
         assert_eq!(areas[2], TimingJudgeArea { late_ms: -100.0, early_ms: 100.0 });
     }
+    let mut comparison = SkinDrawState { rule_mode_index: 0, ..Default::default() };
+    comparison.skin_attempt.display_rule_index = Some(2);
+    let dx = SkinDrawState { rule_mode_index: 2, ..Default::default() };
+    assert_eq!(timing_judge_areas(&comparison), timing_judge_areas(&dx));
     let unknown = SkinDrawState { rule_mode_index: usize::MAX, ..Default::default() };
     assert_eq!(timing_judge_areas(&unknown), beatoraja_timing_judge_areas(&unknown));
 }

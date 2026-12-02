@@ -368,15 +368,19 @@ impl WinitApp {
             &self.boot.profile_config.display_name,
         );
         if let Some(summary) = summary {
-            let primary = match slot {
-                ResultSkinSlot::Course => self.result.finished_course.as_ref().map(|c| c.rule_mode),
-                ResultSkinSlot::Normal => self.result.finished_play.as_ref().map(|p| p.rule_mode),
+            let rules = match slot {
+                ResultSkinSlot::Course => {
+                    self.result.finished_course.as_ref().map(|c| (c.rule_mode, None))
+                }
+                ResultSkinSlot::Normal => self.result.finished_play.as_ref().map(|play| {
+                    (play.rule_mode, play.comparison().map(|comparison| comparison.rule))
+                }),
             };
-            if let Some(primary) = primary {
-                apply_scoring_rule_texts(
+            if let Some((primary, comparison)) = rules {
+                apply_scoring_rule_lua_load_state(
                     &mut runtime_state,
                     primary,
-                    summary.skin_attempt.display_rule_index,
+                    comparison,
                     matches!(slot, ResultSkinSlot::Normal)
                         .then_some(self.result.result_gauge_graph_type),
                 );

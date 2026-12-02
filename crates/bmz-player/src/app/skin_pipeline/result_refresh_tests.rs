@@ -45,6 +45,49 @@ fn rule_switch_only_refreshes_text_read_at_load_and_rejects_an_obsolete_refresh(
 }
 
 #[test]
+fn lua_result_reading_only_rule_event_index_refreshes_and_rejects_stale_loads() {
+    use bmz_gameplay::rule::RuleMode;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("rule.luaskin");
+    std::fs::write(
+        &path,
+        r#"
+        local row = require("main_state").event_index(1987)
+        return {type=7, image={{id="rule",src=1,x=0,y=row,w=1,h=1}}}
+    "#,
+    )
+    .unwrap();
+    let rule_state = |comparison| {
+        let mut state = LuaLoadRuntimeState::default();
+        crate::app::result_support::apply_scoring_rule_lua_load_state(
+            &mut state,
+            RuleMode::Dx,
+            comparison,
+            Some(2),
+        );
+        state
+    };
+    let a = rule_state(None);
+    let b = rule_state(Some(RuleMode::Lr2Oraja));
+    let mut pipeline = installed(0);
+    let mut previous = a.clone();
+    assert!(!pipeline.result_load_numbers_need_refresh(&mut previous, b.clone()));
+    let decode = |state| {
+        bmz_skin::load_lua_skin_with_runtime_state(&path, &BTreeMap::new(), &BTreeMap::new(), state)
+            .unwrap()
+    };
+    let loaded = decode(&a);
+    assert_eq!(loaded.document.image[0].y, 2);
+    assert_eq!(decode(&b).document.image[0].y, 1);
+    pipeline.install_result_load_dependencies(loaded.dependencies, false);
+    let mut previous = a.clone();
+    let generation = queue_refresh(&mut pipeline, &mut previous, b);
+    assert!(!pipeline.result_load_numbers_need_refresh(&mut previous, a));
+    assert!(!pipeline.finish_upload(SkinKind::Result, generation));
+}
+
+#[test]
 fn result_refresh_keeps_random_file_choices_until_next_result() {
     let mut pipeline = SkinPipelineRuntime::new();
     let dependencies = |paths: &[&str]| SkinLoadDependencies {

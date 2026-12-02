@@ -133,7 +133,7 @@ FLOATING のときは、**E2 を押しながら鍵盤やスクラッチ** で緑
 | --- | --- |
 | beatoraja | beatoraja と同じルールです（最初の設定） |
 | LR2oraja | LR2 に近いルールです。LR2oraja Endless Dream と同じ動作をします |
-| DX MODE | LR2oraja Endless Dream の DX MODE と同じルールです |
+| DX | LR2oraja Endless Dream の DX MODE と同じルールです |
 
 LR2 や beatoraja から取り込んだスコアを見るときは、取り込んだときのルールに合わせてください。
 
