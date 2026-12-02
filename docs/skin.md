@@ -2733,14 +2733,48 @@ Select / Play / Resultで次の意味に統一します。beatorajaのPlay / Res
 | --- | --- |
 | 1 (`STRING_RIVAL`) | 選択中ライバルの名前を優先し、なければ確定したターゲットの名前です。どちらもなければ空文字 |
 | 3 (`STRING_TARGET`) | 選択中のターゲット設定名 (`RANK AAA`, `IR TOP`, `IR NEXT`等)です。未選択は`NO TARGET` |
+| 20278 (`bmz_effective_target_name`) | スコアグラフが比較に使う EX SCORE の対象名です。比較対象がなければ空文字 |
 
-ref 1の選択ライバル名は、その譜面のスコアがなくても維持します。G-BATTLEではそのプレイで
-選択した対戦相手を優先します。固定ランク目標は設定時に名前が確定し、IR系目標は取得した
-ランキングの対象者名を使います。IR未取得・取得失敗・該当データなしの場合、選択ライバルが
-なければref 1は空文字のままにします。名前とEXスコアは同じランキング行から解決し、
-取得がプレイ開始に間に合わなかった場合も表示へ反映します。
-Resultはプレイ時の名前とターゲット設定を保持し、リザルトのランキング取得や選曲側の
-設定変更で置き換えません。JSON refとLuaの`main_state.text`は同じ規則で評価します。
+通常TARGETを`RANK AA`に設定したPlay / Resultでは、次の値を返します。
+
+| 譜面の比較対象 | ref 1 | ref 3 | ref 20278 |
+| --- | --- | --- | --- |
+| 選択ライバル`Alice`のスコアを採用 | `Alice` | `RANK AA` | `Alice` |
+| `Alice`が未プレイで固定目標を採用 | `Alice` | `RANK AA` | `RANK AA` |
+| ライバル未選択で固定目標を採用 | `RANK AA` | `RANK AA` | `RANK AA` |
+
+ref 1は未プレイの選択ライバル名も維持します。G-BATTLEではそのプレイで選択した対戦相手を
+優先します。IRターゲットが未解決で選択ライバルもいない場合、ref 1は空文字です。
+
+ref 20278は採用した比較スコアと同じ解決結果を使います。対象の表示名が空の場合は
+`TARGET`と表示します。IRの遅延取得で比較スコアが更新された場合は表示名も更新され、
+ResultにはPlay終了時点の比較スコアと表示名を引き継ぎます。
+コース総合Resultでは各ステージの比較対象名が共通ならその名前、異なる対象のスコアを
+合算した場合は`COURSE TARGET`を返します。Select / Decideではプレイ準備で確定済みの
+対象名があれば表示し、未確定時は空文字です。Luaのロード時も未確定なら空文字なので、
+プレイ中の更新を表示するには`value`の関数内で取得してください。
+
+```json
+{ "id": "comparison_target", "font": "font", "size": 24, "ref": 20278 }
+```
+
+JSONでは`"value": "bmz_effective_target_name"`でも取得できます。
+
+```lua
+local main_state = require("main_state")
+local comparison_target = {
+    id = "comparison_target", font = "font", size = 24,
+    value = function() return main_state.text(20278) end
+}
+```
+
+Luaでは`main_state.text("bmz_effective_target_name")`も使えます。
+LR2 CSVでは`#SRC_TEXT`のref欄に`20278`を指定します。
+
+```csv
+#SRC_TEXT,0,0,20278,0,0
+#DST_TEXT,0,0,10,20,180,24,0,255,255,255,255,0,0,0,0,0,0,0,0,0,0
+```
 
 譜面再現モード名はbeatoraja互換の`STRING_CHART_REPLICATION_MODE` (`ref=86`)と、
 BMZの動的text id `bmz_select_chart_replication`から`NONE` / `RIVALCHART` /

@@ -190,11 +190,12 @@ pub fn apply_placeholder_session_visuals(
     snapshot.bga_enabled =
         bga_enabled_from_profile(profile, snapshot.autoplay, snapshot.replay_playback);
     snapshot.bga_stretch = bga_stretch_from_profile(profile);
-    snapshot.target_ex_score = options
-        .resolved_target
-        .as_ref()
-        .map(|target| target.ex_score)
-        .or_else(|| options.target.target_ex_score(snapshot.total_notes));
+    let effective_target = ResolvedTarget::for_prepared_chart(
+        options.resolved_target.as_ref(),
+        options.target,
+        snapshot.total_notes,
+    );
+    ResolvedTarget::apply_to_snapshot(effective_target.as_ref(), snapshot);
     snapshot.target = options.target.as_string();
     snapshot.resolved_target_name = options
         .rival_name

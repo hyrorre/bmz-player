@@ -207,6 +207,7 @@ pub struct ResultSnapshot {
     pub player_name: String,
     /// beatoraja STRING_RIVAL/STRING_TARGET (1/3)。
     pub target_name: String,
+    pub effective_target_name: Option<String>,
     /// プレイ開始時のターゲット設定ID (text ref 3)。
     pub target: String,
     /// beatoraja NUMBER_CURRENT_FPS (20)。

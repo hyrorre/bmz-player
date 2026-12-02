@@ -120,7 +120,7 @@ impl WinitApp {
         let Some(mut started) = self.play.active_play.take() else {
             return;
         };
-        let finished = match ending.finished.take() {
+        let mut finished = match ending.finished.take() {
             Some(finished) => finished,
             None if started.running.finished.is_some() => {
                 started.running.finished.clone().expect("checked above")
@@ -142,7 +142,7 @@ impl WinitApp {
                         source_ln_profile: started.running.source_ln_profile,
                         chart_length_ms: Some(chart_length_ms),
                         play_duration_ms: Some(play_duration_ms),
-                        target_ex_score: started.running.target_ex_score,
+                        effective_target: started.running.effective_target.as_ref(),
                         target_name: &started.running.target_name,
                         target: started.running.target_option,
                         score_key: started.running.score_key,
@@ -183,6 +183,15 @@ impl WinitApp {
                 }
             }
         };
+        // IR can resolve during the ending, after the score and replay have been saved.
+        let target = started.running.effective_target.as_ref();
+        if finished.summary.effective_target_name.as_deref()
+            != target.map(ResolvedTarget::display_name)
+        {
+            self.discard_skin_prewarm(SkinKind::Result);
+        }
+        finished.summary.apply_effective_target(target);
+
         match finished_play_action(
             self.viewer_mode,
             self.skip_result,

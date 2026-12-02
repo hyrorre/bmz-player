@@ -81,6 +81,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
             clear_type: ClearType::NoPlay,
             skin_attempt: Default::default(),
             target_name: "RANK AAA".to_string(),
+            effective_target_name: Some("RANK AAA".to_string()),
             target: Default::default(),
             arrange: "NORMAL".to_string(),
             arrange_2p: "NORMAL".to_string(),
@@ -301,6 +302,16 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     assert_eq!(summary.previous_best_clear_type, Some(ClearType::Normal));
     assert_eq!(summary.previous_best_bp, Some(12));
     assert_eq!(summary.target_ex_score, Some(400));
+    assert_eq!(summary.effective_target_name.as_deref(), Some("RANK AAA"));
+    let mut mixed_course = course.clone();
+    mixed_course.entry_summaries[0].effective_target_name = Some("Alice".to_string());
+    let mixed = course_result_summary_for_skin(&mixed_course);
+    assert_eq!(mixed.target_ex_score, Some(400));
+    assert_eq!(mixed.effective_target_name.as_deref(), Some("COURSE TARGET"));
+    mixed_course.entry_summaries[0].target_ex_score = None;
+    let missing = course_result_summary_for_skin(&mixed_course);
+    assert_eq!(missing.target_ex_score, None);
+    assert_eq!(missing.effective_target_name, None);
     let number_values = result_lua_runtime_number_values_for_summary(&summary);
     assert_eq!(summary.last_played_at, None);
     assert_eq!(number_values.get(&243), Some(&i32::MIN));

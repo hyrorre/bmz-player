@@ -1,0 +1,16 @@
+# スコア比較に採用したターゲット名のtext ref
+
+[Issue #190](https://github.com/hyrorre/bmz-player/issues/190)に対応。開始時の`main`は`10b44c257`。
+
+- BMZ text ref `20278` / `bmz_effective_target_name`を追加。G-BATTLE一覧の`20200..20229`、レーン成績の`20230..20277`、LR2の内部text変換領域`95000..95999`と重ならない。LR2の`#SRC_TEXT`では値を変換せず共通のtext評価に渡す。
+- `ResolvedTarget`の名前とEX SCOREをPlayの比較に使う。未プレイの選択ライバル名はref 1に保持し、採用スコアがなければ通常TARGETの解決結果を使う。ref 3はTARGET設定名を返す。
+- Playの終了演出中にIRターゲットが採用されることがある。スコアを先行保存した場合も、Resultの比較表示にはPlayを離れる時点のスコアと名前を引き継ぐ。コース総合Resultの比較値は各ステージの合算で、対象名が混在する場合は`COURSE TARGET`と表示する。
+- 利用例と返値は[スキン仕様](../../docs/skin.md#ターゲット名のtext-ref-bmz仕様)に記載。
+
+## Windowsの検証
+
+- `cargo fmt --check`、`cargo check --workspace --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings`が成功。
+- `cargo test --workspace --locked --no-fail-fast`は6,317件成功、182件除外。JSON、LuaのAuto / Compat、LR2 CSVの実ローダーを経由し、比較スコア0、固定目標と同点、未プレイ、未選択、比較対象なしを確認した。
+- `late_ir_effective_target_reaches_play_and_result_after_score_settlement`をWindowsで単独実行して成功。先行保存済みの結果を模した状態でテスト用IR応答を投入し、PlayとResultのスコア・名前、同点の別プレイヤーの応答が採用済みの対象を置き換えないことを確認した。
+- 初回の全体テストで`WinitApp`が64 KiBに達したため、コース総合Resultのスキン用集約キャッシュをヒープに移した。既存サイズ上限の回帰テストは再実行で成功。
+- 実サービスのランキング取得、実ウィンドウでの目視、macOS / Linuxは未確認。

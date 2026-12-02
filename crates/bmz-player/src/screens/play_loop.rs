@@ -387,16 +387,17 @@ pub fn consume_running_play_snapshot(
     Ok(frame)
 }
 
-fn apply_running_play_target_to_snapshot(
+pub(crate) fn apply_running_play_target_to_snapshot(
     snapshot: &mut RenderSnapshot,
     running: &RunningPlaySession,
 ) {
     snapshot.target = running.target_option.as_string();
-    snapshot.resolved_target_name = running
-        .rival_name
-        .clone()
-        .or_else(|| running.resolved_target.as_ref().map(|target| target.name.clone()));
-    snapshot.target_ex_score = running.target_ex_score;
+    snapshot.resolved_target_name =
+        running.rival_name.clone().or_else(|| running.ranking_target_name.clone());
+    crate::select_options::ResolvedTarget::apply_to_snapshot(
+        running.effective_target.as_ref(),
+        snapshot,
+    );
 }
 
 fn apply_running_play_mode_to_snapshot(
@@ -441,7 +442,7 @@ pub fn refresh_play_ending_snapshot(
                     session,
                     running.best_ex_score,
                     running.best_ghost.as_deref(),
-                    running.target_ex_score,
+                    running.effective_target.as_ref().map(|target| target.ex_score),
                     &running.bga_frames,
                     timers,
                     &running.render_snapshot_cache,

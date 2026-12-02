@@ -112,7 +112,7 @@ fn finish(client: &GameplayClient) -> crate::screens::play_finish::FinishedPlayS
             source_ln_profile: crate::ln_policy::ChartLnProfile::from_chart(&single_note_chart()),
             chart_length_ms: None,
             play_duration_ms: None,
-            target_ex_score: None,
+            effective_target: None,
             target_name: "",
             target: Default::default(),
             score_key: crate::storage::score_db::ScoreKey::new(

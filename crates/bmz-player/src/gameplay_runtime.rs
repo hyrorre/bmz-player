@@ -42,7 +42,7 @@ pub struct RuntimeRenderConfig {
     pub hispeed_transition_ms: u32,
     pub best_ex_score: Option<u32>,
     pub best_ghost: Option<Vec<u8>>,
-    pub target_ex_score: Option<u32>,
+    pub effective_target: Option<crate::select_options::ResolvedTarget>,
     pub target: String,
     pub resolved_target_name: Option<String>,
     pub applied_arrange: AppliedArrange,
@@ -215,13 +215,15 @@ impl GameplayClient {
             },
             config.best_ex_score,
             config.best_ghost.as_deref(),
-            config.target_ex_score,
+            config.effective_target.as_ref().map(|target| target.ex_score),
             &config.bga_frames,
             &config.cache,
             false,
         );
         initial_frame.render_snapshot.target.clone_from(&config.target);
         initial_frame.render_snapshot.resolved_target_name.clone_from(&config.resolved_target_name);
+        initial_frame.render_snapshot.effective_target_name =
+            config.effective_target.as_ref().map(|target| target.display_name().to_string());
         self.latest_frame = Some(Arc::new(initial_frame));
         let latest = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
@@ -568,7 +570,7 @@ fn run(
             frame,
             config.best_ex_score,
             config.best_ghost.as_deref(),
-            config.target_ex_score,
+            config.effective_target.as_ref().map(|target| target.ex_score),
             &config.bga_frames,
             &config.cache,
             false,
@@ -582,6 +584,8 @@ fn run(
         );
         snapshot.target.clone_from(&config.target);
         snapshot.resolved_target_name.clone_from(&config.resolved_target_name);
+        snapshot.effective_target_name =
+            config.effective_target.as_ref().map(|target| target.display_name().to_string());
         snapshot.skin_attempt = config.skin_attempt;
         snapshot.rule_mode_index =
             crate::skin_extension::rule_mode_index(config.score_key.rule_mode);

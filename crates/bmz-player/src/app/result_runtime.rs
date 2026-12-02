@@ -50,6 +50,18 @@ pub(super) fn course_result_summary_for_skin(course: &CourseResultSummary) -> Re
         .entry_summaries
         .iter()
         .try_fold(0_u32, |total, summary| total.checked_add(summary.target_ex_score?));
+    let effective_target_name = target_ex_score.and(last).map(|last| {
+        if let Some(name) = &last.effective_target_name
+            && course
+                .entry_summaries
+                .iter()
+                .all(|stage| stage.effective_target_name.as_ref() == Some(name))
+        {
+            name.clone()
+        } else {
+            "COURSE TARGET".to_string()
+        }
+    });
 
     ResultSummary {
         clear_type: course.final_clear_type,
@@ -62,6 +74,7 @@ pub(super) fn course_result_summary_for_skin(course: &CourseResultSummary) -> Re
             ..last.map_or_else(Default::default, |summary| summary.skin_attempt)
         },
         target_name: last.map(|summary| summary.target_name.clone()).unwrap_or_default(),
+        effective_target_name,
         target: last.map(|summary| summary.target).unwrap_or_default(),
         arrange: "NORMAL".to_string(),
         arrange_2p: "NORMAL".to_string(),
@@ -353,6 +366,7 @@ pub(super) fn debug_boot_result_summary() -> ResultSummary {
             ..Default::default()
         },
         target_name: "RANK AAA".to_string(),
+        effective_target_name: Some("RANK AAA".to_string()),
         target: crate::select_options::TargetOption::RankAaa,
         arrange: "RANDOM".to_string(),
         arrange_2p: "NORMAL".to_string(),

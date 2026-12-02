@@ -384,6 +384,7 @@ pub struct RenderSnapshot {
     /// Selected rival or resolved target display name for skin string ref 1.
     /// None falls back to fixed target labels; unresolved IR targets stay empty.
     pub resolved_target_name: Option<String>,
+    pub effective_target_name: Option<String>,
     pub combo: u32,
     pub max_combo: u32,
     pub ex_score: u32,

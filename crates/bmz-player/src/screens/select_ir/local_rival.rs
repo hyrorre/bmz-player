@@ -308,7 +308,9 @@ mod tests {
                 assert!(ranking.local_rival_target_for(key).is_none());
                 assert!(ranking.rival_ex_score_for(key, 0).is_none());
             } else {
-                assert_eq!(ranking.local_rival_target_for(key).unwrap().ex_score, score.ex_score);
+                let target = ranking.local_rival_target_for(key).unwrap();
+                assert_eq!(target.ex_score, score.ex_score);
+                assert_eq!(target.name, "Past self");
             }
         }
         assert_eq!(db.all_best_scores().unwrap(), before);

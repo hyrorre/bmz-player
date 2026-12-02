@@ -23,7 +23,7 @@ use crate::screens::play_finish::{FinishedPlaySession, PendingFinishedPlaySessio
 use crate::screens::play_session::{AppliedArrange, PreparedPlaySession};
 use crate::screens::play_snapshot::{BgaFrameCatalog, PlayRenderSnapshotCache};
 use crate::screens::result_model::ResultGraphCollector;
-use crate::select_options::TargetOption;
+use crate::select_options::{ResolvedTarget, TargetOption};
 use crate::storage::score_db::ScoreKey;
 use crate::video_bga::ActiveVideoBgaDecoder;
 mod diagnostics;
@@ -146,13 +146,13 @@ pub struct RunningPlaySession {
     pub best_ex_score: Option<u32>,
     /// プレイ開始時に DB から取得した beatoraja 互換 ghost。
     pub best_ghost: Option<Vec<u8>>,
-    /// プレイ開始時のターゲット設定を譜面ノーツ数で解決した EX スコア。
-    pub target_ex_score: Option<u32>,
+    pub effective_target: Option<ResolvedTarget>,
     /// プレイ開始時に確定したターゲット表示名。ライバル名は変換せず保持する。
     pub target_name: String,
     /// 実譜面と実スコアキーが確定してから EX 目標値を解決するための設定値。
     pub target_option: TargetOption,
-    pub resolved_target: Option<crate::select_options::ResolvedTarget>,
+    /// text ref 1 が選択ライバル不在時に使う、ランキング由来の表示名。
+    pub ranking_target_name: Option<String>,
     pub rival_name: Option<String>,
     pub applied_arrange: AppliedArrange,
     pub practice_mode: bool,
@@ -319,12 +319,12 @@ impl RunningPlaySession {
             hispeed_transition_ms,
             best_ex_score: self.best_ex_score,
             best_ghost: self.best_ghost.clone(),
-            target_ex_score: self.target_ex_score,
+            effective_target: self.effective_target.clone(),
             target: self.target_option.as_string(),
             resolved_target_name: self
                 .rival_name
                 .clone()
-                .or_else(|| self.resolved_target.as_ref().map(|target| target.name.clone())),
+                .or_else(|| self.ranking_target_name.clone()),
             applied_arrange: self.applied_arrange.clone(),
             source_ln_profile: self.source_ln_profile,
             skin_attempt: self.skin_attempt,
@@ -567,11 +567,11 @@ pub fn open_prepared_play_audio(
     let seek_chart = Arc::clone(&session.chart);
     let seek_best_lamp = session.conditional.best_lamp;
     session.audio_clock = audio.clock();
-    let target_ex_score = prepared
-        .resolved_target
-        .as_ref()
-        .map(|target| target.ex_score)
-        .or_else(|| prepared.target_option.target_ex_score(session.scored_total_notes));
+    let effective_target = ResolvedTarget::for_prepared_chart(
+        prepared.resolved_target.as_ref(),
+        prepared.target_option,
+        session.scored_total_notes,
+    );
 
     Ok(RunningPlaySession {
         replay_seek_cache: ReplaySeekCache::default(),
@@ -597,10 +597,10 @@ pub fn open_prepared_play_audio(
         score_key,
         best_ex_score: None,
         best_ghost: None,
-        target_ex_score,
+        effective_target,
         target_name: prepared.target_name,
         target_option: prepared.target_option,
-        resolved_target: prepared.resolved_target,
+        ranking_target_name: prepared.resolved_target.map(|target| target.name),
         rival_name: prepared.rival_name,
         applied_arrange: prepared.applied_arrange,
         practice_mode: prepared.practice_mode,

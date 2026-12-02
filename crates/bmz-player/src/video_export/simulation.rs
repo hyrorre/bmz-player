@@ -406,16 +406,15 @@ impl Simulation {
         let session = &play.session;
         let chart_us =
             self.timing.chart_time(scene_us, session.audio_clock.playback_rate_percent());
-        let target = play
-            .target_option
-            .target_ex_score_with_best(self.target_note_count, self.prepared.best);
+        let target =
+            play.target_option.resolve_local_target(self.target_note_count, self.prepared.best);
         let mut snapshot = build_render_snapshot_with_target_and_bga_frames_cached(
             session,
             TimeUs(chart_us),
             &session.recent_judgements,
             self.prepared.best,
             self.prepared.ghost.as_deref(),
-            target,
+            target.as_ref().map(|target| target.ex_score),
             catalog,
             &play.render_snapshot_cache,
         );
@@ -431,6 +430,7 @@ impl Simulation {
         snapshot.resource_load_progress = 1.0;
         snapshot.player_name = self.prepared.profile.display_name.clone();
         snapshot.target = play.target_name.clone();
+        snapshot.effective_target_name = target.map(|target| target.display_name().to_string());
         snapshot.skin_attempt = play.skin_attempt;
         snapshot.skin_events = self.skin_events.clone();
         snapshot.fadeout_elapsed_ms = self

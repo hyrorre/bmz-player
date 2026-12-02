@@ -209,6 +209,8 @@ impl WinitApp {
         snapshot.note_display_duration_ms = Self::configured_note_display_duration_ms(
             &self.boot.profile_config.play_mode_config(play_skin_key_mode),
         );
+        snapshot.effective_target_name =
+            ResolvedTarget::prepared_chart_name(options.resolved_target.as_ref(), options.target);
         self.reload_decide_skin_for_chart(&snapshot);
         // Play スキンは裏で decode+upload を進めるが、Decide 入場では待たない。
         // Play 入場時も完了をフレーム間で確認し、READY の開始を待機する。

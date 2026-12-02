@@ -161,7 +161,8 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
                 type = 0,
                 text = {
                     { id = "rival", constantText = main_state.text(1) },
-                    { id = "target", constantText = main_state.text(3) }
+                    { id = "target", constantText = main_state.text(3) },
+                    { id = "effective_target", constantText = main_state.text("bmz_effective_target_name") }
                 }
             }
         "#,
@@ -203,9 +204,15 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
                 &runtime_state,
             )
             .unwrap();
-            for (index, ref_id) in [(0, 1), (1, 3)] {
+            for (index, ref_id) in
+                [(0, 1), (1, 3), (2, bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME)]
+            {
                 let setting = bmz_render::skin::target_setting_name(&target.as_string());
-                let expected = if ref_id == 3 { setting.as_str() } else { expected };
+                let expected = match (ref_id, name) {
+                    (3, _) => setting.as_str(),
+                    (bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME, Some("")) => "TARGET",
+                    _ => expected,
+                };
                 assert_eq!(
                     loaded.document.text[index].constant_text, expected,
                     "mode={runtime_mode:?}, target={target:?}, name={name:?}, ref={ref_id}"

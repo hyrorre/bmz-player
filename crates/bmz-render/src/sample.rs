@@ -231,6 +231,7 @@ pub fn sample_result_scene() -> AppSceneSnapshot {
         operating_time_ms: 12_345,
         player_name: "Sample Player".to_string(),
         target_name: "RANK AAA".to_string(),
+        effective_target_name: Some("RANK AAA".to_string()),
         target: "RANK_AAA".to_string(),
         current_fps: 60,
         skin_input: Default::default(),

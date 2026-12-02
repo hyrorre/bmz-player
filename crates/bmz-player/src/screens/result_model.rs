@@ -32,6 +32,7 @@ pub struct ResultSummary {
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
     /// text ref 1 に渡すプレイ時ライバル/ターゲット名。
     pub target_name: String,
+    pub effective_target_name: Option<String>,
     pub target: crate::select_options::TargetOption,
     pub arrange: String,
     pub arrange_2p: String,
@@ -156,6 +157,14 @@ impl ResultFastSlowJudgeCounts {
 }
 
 impl ResultSummary {
+    pub(crate) fn apply_effective_target(
+        &mut self,
+        target: Option<&crate::select_options::ResolvedTarget>,
+    ) {
+        self.target_ex_score = target.map(|target| target.ex_score);
+        self.effective_target_name = target.map(|target| target.display_name().to_string());
+    }
+
     pub fn from_play_result(
         result: &PlayResult,
         stored: &StoredPlayResult,
@@ -179,6 +188,7 @@ impl ResultSummary {
                 ..Default::default()
             },
             target_name: String::new(),
+            effective_target_name: None,
             target: Default::default(),
             arrange: "NORMAL".to_string(),
             arrange_2p: "NORMAL".to_string(),

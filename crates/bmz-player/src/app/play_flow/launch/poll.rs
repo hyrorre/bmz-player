@@ -270,11 +270,12 @@ impl WinitApp {
             .rival_name
             .clone()
             .or_else(|| options.resolved_target.as_ref().map(|target| target.name.clone()));
-        snapshot.target_ex_score = options
-            .resolved_target
-            .as_ref()
-            .map(|target| target.ex_score)
-            .or_else(|| options.target.target_ex_score(snapshot.total_notes));
+        let effective_target = ResolvedTarget::for_prepared_chart(
+            options.resolved_target.as_ref(),
+            options.target,
+            snapshot.total_notes,
+        );
+        ResolvedTarget::apply_to_snapshot(effective_target.as_ref(), snapshot);
 
         if let Some(pending) =
             self.play.pending_play_start.as_mut().filter(|pending| pending.chart_id == chart_id)
@@ -454,7 +455,7 @@ impl WinitApp {
             .play
             .active_play
             .as_ref()
-            .map(|active| active.running.resolved_target.is_some())
+            .map(|active| active.running.effective_target.is_some())
             .unwrap_or_else(|| {
                 self.play
                     .preloaded_play_session
@@ -551,6 +552,11 @@ impl WinitApp {
             && preloaded.session_options.target == target
         {
             preloaded.session_options.resolved_target = Some(resolved.clone());
+            if let Some(decide) = &mut self.play.pending_decide
+                && decide.chart_id == preloaded.chart_id
+            {
+                decide.snapshot.effective_target_name = Some(resolved.display_name().to_string());
+            }
         }
         if let Some(pending) = &mut self.play.pending_play_start
             && pending.options.target == target
@@ -558,7 +564,7 @@ impl WinitApp {
             pending.options.resolved_target = Some(resolved.clone());
         }
         if let Some(snapshot) = &mut self.play.last_play_snapshot {
-            snapshot.target_ex_score = Some(resolved.ex_score);
+            ResolvedTarget::apply_to_snapshot(Some(&resolved), snapshot);
             // 選択ライバル名はIRターゲットより優先する。
             let rival_name = self
                 .play
@@ -577,10 +583,10 @@ impl WinitApp {
             && active.running.score_key == score_key
             && active.running.target_option == target
         {
-            active.running.target_ex_score = Some(resolved.ex_score);
             active.running.target_name =
                 active.running.rival_name.clone().unwrap_or_else(|| resolved.name.clone());
-            active.running.resolved_target = Some(resolved);
+            active.running.ranking_target_name = Some(resolved.name.clone());
+            active.running.effective_target = Some(resolved);
         }
     }
 }

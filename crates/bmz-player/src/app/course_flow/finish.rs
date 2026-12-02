@@ -111,7 +111,7 @@ impl WinitApp {
             return;
         };
         let prepared = match self.result.prepared_course_finish.take() {
-            Some(prepared)
+            Some(mut prepared)
                 if prepared_course_finish_matches(
                     prepared.course_id,
                     prepared.course_result.played_entries,
@@ -119,6 +119,18 @@ impl WinitApp {
                     course.entry_results.len(),
                 ) =>
             {
+                // The last stage can adopt an IR target after the course score is saved.
+                if let Some(entry) = course.entry_results.last()
+                    && let Some(last) = &mut prepared.last_finished
+                    && let Some(stage) = prepared.course_result.entry_summaries.last_mut()
+                {
+                    for summary in [&mut last.summary, stage] {
+                        summary.target_ex_score = entry.finished.summary.target_ex_score;
+                        summary
+                            .effective_target_name
+                            .clone_from(&entry.finished.summary.effective_target_name);
+                    }
+                }
                 prepared
             }
             Some(stale) => {

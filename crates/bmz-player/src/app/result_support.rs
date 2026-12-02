@@ -418,6 +418,10 @@ pub(super) fn apply_result_summary_lua_load_state(
     }
     runtime_state.text_values.extend([
         (1, summary.target_name.clone()),
+        (
+            bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME,
+            summary.effective_target_name.clone().unwrap_or_default(),
+        ),
         (3, bmz_render::skin::target_setting_name(&summary.target.as_string())),
         (1001, table_primary.to_string()),
         (1002, table_level.to_string()),
@@ -772,6 +776,14 @@ pub(super) fn lua_runtime_state_for_play(
         number_values,
         text_values: BTreeMap::from([
             (1, target_name.clone()),
+            (
+                bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME,
+                ResolvedTarget::prepared_chart_name(
+                    options.resolved_target.as_ref(),
+                    options.target,
+                )
+                .unwrap_or_default(),
+            ),
             (2, player_name.to_string()),
             (3, bmz_render::skin::target_setting_name(&options.target.as_string())),
         ]),
@@ -915,6 +927,10 @@ pub(super) fn apply_decide_chart_lua_load_state(
     // Without these, a skin that concatenates the table text at load would
     // embed the unresolved text-ref sentinel instead of the table label.
     runtime_state.text_values.extend([
+        (
+            bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME,
+            snapshot.effective_target_name.clone().unwrap_or_default(),
+        ),
         (1001, snapshot.table_text_primary.clone()),
         (1002, snapshot.table_text_secondary.clone()),
         (1003, snapshot.table_text_fallback.clone()),

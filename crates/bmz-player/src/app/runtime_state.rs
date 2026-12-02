@@ -218,7 +218,7 @@ pub(super) struct ResultRuntimeState {
     ///
     /// コースの graph は全ステージ分を連結するため構築コストが高い。コース完了時に
     /// 一度だけ生成し、リザルト表示中はこの値を参照する。
-    pub(super) finished_course_skin_summary: Option<ResultSummary>,
+    pub(super) finished_course_skin_summary: Option<Box<ResultSummary>>,
     /// 完了したコースの canonical hash。IR ranking の起動や replay slot 保存で
     /// course 定義を DB から再走査しないため、identity 解決時に保持する。
     pub(super) finished_course_hash: Option<String>,

@@ -2020,6 +2020,112 @@ fn requested_fade_starts_while_the_score_database_is_locked() {
 }
 
 #[cfg(target_os = "windows")]
+#[tokio::test]
+#[ignore = "requires Windows audio output and an isolated Winit event loop"]
+async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement() {
+    use crate::screens::result_ir::{ResultIrRanking, ResultIrRankingEntry};
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    boot.app_config.input.gamepad_enabled = false;
+    let mut provider = crate::config::profile_config::IrProviderConfig::bmz_ir();
+    provider.provider_key = provider.provider.clone();
+    provider.enabled = true;
+    provider.base_url = "http://localhost:0".to_string();
+    boot.profile_config.ir.primary_provider = provider.provider.clone();
+    boot.profile_config.ir.providers = vec![provider];
+    let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let audio = AudioRuntime::open(&boot.app_config.audio).unwrap();
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions::default(),
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
+        &app.boot.library_db,
+        &app.boot.app_config,
+        &app.boot.profile_config,
+        chart_id,
+        PlayStartOptions {
+            target: TargetOption::IrTop,
+            rival_name: Some("Alice".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let sha = hash_to_hex(&prepared.prepared.score_key.chart_sha256);
+    let started = open_prepared_winit_play_session(&app.boot.score_db, &audio, prepared).unwrap();
+    app.install_active_play(chart_id, started);
+    app.refresh_play_target_from_source();
+    let play = app.play.last_play_snapshot.as_ref().unwrap();
+    assert_eq!(play.target_ex_score, None);
+    assert_eq!(play.effective_target_name, None);
+
+    let mut settled = debug_boot_finished_play_session();
+    settled.summary.apply_effective_target(None);
+    settled.summary.target_name = "Alice".into();
+    settled.summary.target = TargetOption::IrTop;
+    app.play.play_ending = Some(PlayEndingTransition {
+        finished: Some(settled),
+        ..result_play_ending(Instant::now(), false, false, PlayEndingCompletion::Result)
+    });
+    let mut ranking = ResultIrRanking {
+        scope: crate::ir::types::IrRankingScope::Global,
+        entries: vec![ResultIrRankingEntry {
+            rank: 1,
+            player_name: "IR_TOP".into(),
+            ex_score: 2,
+            clear: "Normal".into(),
+            bp: 0,
+            max_combo: 1,
+        }],
+        clear_rate: None,
+        clear_counts: None,
+        self_rank: None,
+        previous_rank: None,
+        total: Some(1),
+    };
+    app.select.select_ir.cache_result_global_ranking(&sha, &ranking);
+    app.refresh_play_target_from_source();
+    app.update_play_ending_snapshot();
+    let play = app.play.last_play_snapshot.as_ref().unwrap();
+    assert_eq!(play.target_ex_score, Some(2));
+    assert_eq!(play.effective_target_name.as_deref(), Some("IR_TOP"));
+    assert_eq!(play.resolved_target_name.as_deref(), Some("Alice"));
+
+    ranking.entries[0].player_name = "Another player".into();
+    app.select.select_ir.cache_result_global_ranking(&sha, &ranking);
+    app.refresh_play_target_from_source();
+    assert_eq!(
+        app.play.last_play_snapshot.as_ref().unwrap().effective_target_name.as_deref(),
+        Some("IR_TOP")
+    );
+
+    app.finish_play_ending();
+    let AppSceneSnapshot::Result(result) = app.scene_snapshot() else {
+        panic!("expected Result after the Play ending");
+    };
+    assert_eq!(result.target_ex_score, Some(2));
+    assert_eq!(result.effective_target_name.as_deref(), Some("IR_TOP"));
+    let state = app.result_lua_runtime_state(ResultSkinSlot::Normal, false, None);
+    assert_eq!(state.text_values[&1], "Alice");
+    assert_eq!(state.text_values[&3], "IR TOP");
+    assert_eq!(state.text_values[&bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME], "IR_TOP");
+}
+
+#[cfg(target_os = "windows")]
 #[test]
 #[ignore = "creates an isolated Winit event loop; run alone"]
 fn result_and_select_entries_reuse_skin_decodes_started_ahead() {

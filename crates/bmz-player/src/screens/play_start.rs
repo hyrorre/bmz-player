@@ -519,7 +519,7 @@ pub fn start_running_play_session_for_chart_with_audio_runtime_and_input_backend
         running.best_ghost =
             score_db.best_ghost(score_key, running.session.scored_total_notes).unwrap_or(None);
     }
-    resolve_local_target_ex_score(&mut running);
+    resolve_local_play_target(&mut running);
     running.start(chart_zero_time)?;
     Ok(running)
 }
@@ -592,20 +592,19 @@ pub fn open_prepared_winit_play_session(
         running.best_ghost =
             score_db.best_ghost(score_key, running.session.scored_total_notes).unwrap_or(None);
     }
-    resolve_local_target_ex_score(&mut running);
+    resolve_local_play_target(&mut running);
     Ok(StartedInputPlaySession { running, input: prepared.input })
 }
 
-fn resolve_local_target_ex_score(running: &mut RunningPlaySession) {
-    if running.resolved_target.is_some() {
+fn resolve_local_play_target(running: &mut RunningPlaySession) {
+    if running.effective_target.is_some() {
         return;
     }
     // 既存挙動どおり、保存無効プレイではMyBestターゲットの解決にDB値を使わない。
     // best_ex_score自体はskin表示とFIRST_PLAY判定のため保持する。
     let target_best = if running.score_save_disabled { None } else { running.best_ex_score };
-    running.target_ex_score = running
-        .target_option
-        .target_ex_score_with_best(running.session.scored_total_notes, target_best);
+    running.effective_target =
+        running.target_option.resolve_local_target(running.session.scored_total_notes, target_best);
 }
 
 pub fn start_running_play_session_for_chart_with_winit_input(

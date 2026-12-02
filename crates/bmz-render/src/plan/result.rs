@@ -23,6 +23,7 @@ pub(super) fn plan_result(
             player_name: snapshot.player_name.as_str(),
             system_message: &snapshot.overlay.system_message,
             resolved_target_name: Some(snapshot.target_name.as_str()),
+            effective_target_name: snapshot.effective_target_name.as_deref(),
             target: &snapshot.target,
             title: snapshot.title.as_str(),
             subtitle: snapshot.subtitle.as_str(),

@@ -220,6 +220,7 @@ fn result_plan_renders_gaugegraph_from_result_graph_data() {
         operating_time_ms: 0,
         player_name: String::new(),
         target_name: String::new(),
+        effective_target_name: None,
         target: Default::default(),
         current_fps: 0,
         skin_input: Default::default(),
@@ -393,6 +394,7 @@ fn result_plan_renders_timing_distribution_from_result_graph_data() {
         operating_time_ms: 0,
         player_name: String::new(),
         target_name: String::new(),
+        effective_target_name: None,
         target: Default::default(),
         current_fps: 0,
         skin_input: Default::default(),
@@ -554,11 +556,13 @@ fn target_text_skin(skin_type: i32) -> SkinContext {
                 "text": [
                     { "id": "rival", "size": 12, "ref": 1 },
                     { "id": "target", "size": 12, "ref": 3 },
+                    { "id": "effective", "size": 12, "ref": 20278 },
                     { "id": "sentinel", "size": 12, "constantText": "Target name test" }
                 ],
                 "destination": [
                     { "id": "rival", "dst": [{ "x": 10, "y": 40, "w": 60, "h": 12 }] },
                     { "id": "target", "dst": [{ "x": 10, "y": 20, "w": 60, "h": 12 }] },
+                    { "id": "effective", "dst": [{ "x": 10, "y": 0, "w": 60, "h": 12 }] },
                     { "id": "sentinel", "dst": [{ "x": 10, "y": 60, "w": 60, "h": 12 }] }
                 ]
             }
@@ -569,7 +573,7 @@ fn target_text_skin(skin_type: i32) -> SkinContext {
     SkinContext::from_manifest_and_document(SkinManifest::default(), document, [])
 }
 
-fn assert_target_text(plan: &DrawPlan, name: &str, setting: &str) {
+fn assert_target_text(plan: &DrawPlan, name: &str, setting: &str, effective: &str) {
     let texts: Vec<_> = plan
         .commands
         .iter()
@@ -578,8 +582,10 @@ fn assert_target_text(plan: &DrawPlan, name: &str, setting: &str) {
             _ => None,
         })
         .collect();
-    let expected: Vec<_> =
-        [name, setting, "Target name test"].into_iter().filter(|text| !text.is_empty()).collect();
+    let expected: Vec<_> = [name, setting, effective, "Target name test"]
+        .into_iter()
+        .filter(|text| !text.is_empty())
+        .collect();
     assert_eq!(texts, expected);
 }
 
@@ -607,7 +613,7 @@ fn play_skin_document_receives_target_text() {
             &skin,
             &mut crate::skin::DynamicTimerRuntime::default(),
         );
-        assert_target_text(&plan, expected, &crate::skin::target_setting_name(target));
+        assert_target_text(&plan, expected, &crate::skin::target_setting_name(target), "");
     }
 }
 
@@ -633,25 +639,50 @@ fn select_skin_document_separates_rival_name_from_target_setting() {
             &skin,
             &mut Default::default(),
         );
-        assert_target_text(&plan, expected, setting);
+        assert_target_text(&plan, expected, setting, "");
     }
 }
 
 #[test]
 fn result_skin_document_receives_resolved_target_text() {
     let skin = target_text_skin(7);
-    for name in ["ライバル_A", "AAA", "NONE", "RIVAL_2", "RANK AAA", ""] {
+    for (name, effective) in [
+        ("ライバル_A", Some("RANK AA")),
+        ("AAA", Some("IR_TOP")),
+        ("NONE", Some("NONE")),
+        ("RIVAL_2", Some("RIVAL_2")),
+        ("RANK AAA", Some("RANK AAA")),
+        ("", None),
+    ] {
         let AppSceneSnapshot::Result(mut snapshot) = crate::sample::sample_result_scene() else {
             panic!("sample result scene");
         };
         snapshot.target_name = name.to_string();
+        snapshot.effective_target_name = effective.map(str::to_string);
         snapshot.target = "IR_TOP".to_string();
         let plan = DrawPlan::from_scene_with_skin(
             &AppSceneSnapshot::Result(snapshot),
             &skin,
             &mut crate::skin::DynamicTimerRuntime::default(),
         );
-        assert_target_text(&plan, name, "IR TOP");
+        assert_target_text(&plan, name, "IR TOP", effective.unwrap_or_default());
+    }
+}
+
+#[test]
+fn decide_skin_document_displays_only_the_confirmed_effective_target() {
+    let skin = target_text_skin(6);
+    for name in [None, Some("Alice")] {
+        let snapshot = RenderSnapshot {
+            effective_target_name: name.map(str::to_string),
+            ..Default::default()
+        };
+        let plan = DrawPlan::from_scene_with_skin(
+            &AppSceneSnapshot::Decide(snapshot),
+            &skin,
+            &mut Default::default(),
+        );
+        assert_target_text(&plan, "", "", name.unwrap_or_default());
     }
 }
 

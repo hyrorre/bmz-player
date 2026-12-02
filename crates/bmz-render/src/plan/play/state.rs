@@ -304,6 +304,7 @@ pub(super) fn build_play_skin_text(snapshot: &RenderSnapshot) -> SkinTextState<'
         play_level: &snapshot.play_level,
         target: &snapshot.target,
         resolved_target_name: snapshot.resolved_target_name.as_deref(),
+        effective_target_name: snapshot.effective_target_name.as_deref(),
         table_level: &snapshot.table_text_secondary,
         table_text_primary: &snapshot.table_text_primary,
         table_text_secondary: &snapshot.table_text_secondary,

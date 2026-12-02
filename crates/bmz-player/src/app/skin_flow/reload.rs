@@ -155,6 +155,15 @@ impl WinitApp {
                 tracing::info!(?request, "skin reload queued from egui skin panel");
                 return;
             }
+            let mut runtime_state = runtime_state;
+            if self.current_scene_kind() == AppSceneKind::Play
+                && let Some(snapshot) = &self.play.last_play_snapshot
+            {
+                runtime_state.text_values.insert(
+                    bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME,
+                    snapshot.effective_target_name.clone().unwrap_or_default(),
+                );
+            }
             self.skin.last_play_skin_signature = None;
             self.spawn_play_skin_decode_for(key_mode, session_mode, runtime_state);
         }
