@@ -143,7 +143,7 @@ impl BeatorajaCourseIndex {
             replays: Vec::new(),
             achieved_trophies: Vec::new(),
         };
-        if scores.insert_imported_course_score(&record)? {
+        if scores.insert_imported_course_score(&record, kind.source_kind())? {
             report.imported += 1;
         } else {
             report.skipped += 1;

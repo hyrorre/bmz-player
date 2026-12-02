@@ -31,11 +31,18 @@ pub(super) fn import_lr2_course(
         tracing::debug!(stages = stages.len(), "LR2 course has no matching bmz course");
         return Ok(());
     };
+    let mut imported = 0;
     for target in targets {
         let insert = lr2_course_score_insert(row, min_bp, target, rule_mode, imported_at);
-        score_db.insert_course_score(&insert)?;
-        report.imported += 1;
+        if score_db.insert_imported_course_score(&insert, ScoreSourceKind::Lr2)? {
+            imported += 1;
+        }
     }
+    if imported == 0 {
+        report.skipped += 1;
+        report.issue(ScoreImportIssueKind::Duplicate, &row.md5);
+    }
+    report.imported += imported;
     report.matched += 1;
     Ok(())
 }

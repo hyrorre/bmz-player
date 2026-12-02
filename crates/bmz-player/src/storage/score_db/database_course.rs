@@ -8,8 +8,9 @@ impl ScoreDatabase {
     pub(in crate::storage) fn insert_imported_course_score(
         &mut self,
         record: &CourseScoreInsert,
+        source: ScoreSourceKind,
     ) -> Result<bool> {
-        super::super::course_score_db::insert_imported_course_score(&mut self.conn, record)
+        super::super::course_score_db::insert_imported_course_score(&mut self.conn, record, source)
     }
 
     pub fn insert_imported_course_replay(
