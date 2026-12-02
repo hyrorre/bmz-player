@@ -90,6 +90,7 @@ fn queue_profile_select_skin(
                     FrontendLuaLoadInputs {
                         player_name: &profile.display_name,
                         ir_name: result_ir_skin_name(&profile.ir),
+                        select_rival_name: None,
                         player_stats,
                     }
                     .lua_runtime_state(None),

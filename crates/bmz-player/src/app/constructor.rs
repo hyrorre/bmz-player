@@ -174,6 +174,7 @@ impl WinitApp {
             FrontendLuaLoadInputs {
                 player_name: &boot.profile_config.display_name,
                 ir_name: result_ir_skin_name(&boot.profile_config.ir),
+                select_rival_name: None,
                 player_stats: &player_stats,
             },
             &boot.profile_config.skin,

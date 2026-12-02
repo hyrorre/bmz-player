@@ -179,7 +179,6 @@ impl WinitApp {
                             chart_length_ms: Some(chart_length_ms),
                             play_duration_ms: Some(play_duration_ms),
                             effective_target: active_play.running.effective_target.as_ref(),
-                            target_name: &active_play.running.target_name,
                             target: active_play.running.target_option,
                             score_key: active_play.running.score_key,
                             practice_mode: active_play.running.practice_mode
@@ -301,7 +300,6 @@ impl WinitApp {
                 chart_length_ms: Some(chart_length_ms),
                 play_duration_ms: Some(play_duration_ms),
                 effective_target: active_play.running.effective_target.as_ref(),
-                target_name: &active_play.running.target_name,
                 target: active_play.running.target_option,
                 score_key: active_play.running.score_key,
                 practice_mode: active_play.running.practice_mode

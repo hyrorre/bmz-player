@@ -164,7 +164,6 @@ impl WinitApp {
                     },
                     operating_time_ms: 0,
                     player_name: String::new(),
-                    target_name: summary.target_name.clone(),
                     effective_target_name: summary.effective_target_name.clone(),
                     target: summary.target.as_string(),
                     current_fps: 0,

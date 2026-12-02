@@ -146,14 +146,10 @@ pub struct RunningPlaySession {
     pub best_ex_score: Option<u32>,
     /// プレイ開始時に DB から取得した beatoraja 互換 ghost。
     pub best_ghost: Option<Vec<u8>>,
+    /// スコアグラフが採用した EX SCORE と表示名。プレイ中に IR 取得で確定する場合がある。
     pub effective_target: Option<ResolvedTarget>,
-    /// プレイ開始時に確定したターゲット表示名。ライバル名は変換せず保持する。
-    pub target_name: String,
     /// 実譜面と実スコアキーが確定してから EX 目標値を解決するための設定値。
     pub target_option: TargetOption,
-    /// text ref 1 が選択ライバル不在時に使う、ランキング由来の表示名。
-    pub ranking_target_name: Option<String>,
-    pub rival_name: Option<String>,
     pub applied_arrange: AppliedArrange,
     pub practice_mode: bool,
     pub score_save_disabled: bool,
@@ -321,10 +317,6 @@ impl RunningPlaySession {
             best_ghost: self.best_ghost.clone(),
             effective_target: self.effective_target.clone(),
             target: self.target_option.as_string(),
-            resolved_target_name: self
-                .rival_name
-                .clone()
-                .or_else(|| self.ranking_target_name.clone()),
             applied_arrange: self.applied_arrange.clone(),
             source_ln_profile: self.source_ln_profile,
             skin_attempt: self.skin_attempt,
@@ -598,10 +590,7 @@ pub fn open_prepared_play_audio(
         best_ex_score: None,
         best_ghost: None,
         effective_target,
-        target_name: prepared.target_name,
         target_option: prepared.target_option,
-        ranking_target_name: prepared.resolved_target.map(|target| target.name),
-        rival_name: prepared.rival_name,
         applied_arrange: prepared.applied_arrange,
         practice_mode: prepared.practice_mode,
         score_save_disabled: prepared.score_save_disabled,

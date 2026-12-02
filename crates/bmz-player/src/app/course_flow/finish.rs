@@ -18,6 +18,20 @@ fn prepared_course_finish_matches(
     prepared_course_id == active_course_id && prepared_entries == active_entries
 }
 
+impl PreparedCourseFinish {
+    // The last stage can adopt an IR target after the course score is saved.
+    pub(in crate::app) fn apply_final_stage_target(&mut self, final_stage: &ResultSummary) {
+        if let Some(last) = &mut self.last_finished
+            && let Some(stage) = self.course_result.entry_summaries.last_mut()
+        {
+            for summary in [&mut last.summary, stage] {
+                summary.target_ex_score = final_stage.target_ex_score;
+                summary.effective_target_name.clone_from(&final_stage.effective_target_name);
+            }
+        }
+    }
+}
+
 fn course_result_persistence_enabled(
     any_autoplay: bool,
     any_replay_playback: bool,
@@ -119,17 +133,8 @@ impl WinitApp {
                     course.entry_results.len(),
                 ) =>
             {
-                // The last stage can adopt an IR target after the course score is saved.
-                if let Some(entry) = course.entry_results.last()
-                    && let Some(last) = &mut prepared.last_finished
-                    && let Some(stage) = prepared.course_result.entry_summaries.last_mut()
-                {
-                    for summary in [&mut last.summary, stage] {
-                        summary.target_ex_score = entry.finished.summary.target_ex_score;
-                        summary
-                            .effective_target_name
-                            .clone_from(&entry.finished.summary.effective_target_name);
-                    }
+                if let Some(entry) = course.entry_results.last() {
+                    prepared.apply_final_stage_target(&entry.finished.summary);
                 }
                 prepared
             }

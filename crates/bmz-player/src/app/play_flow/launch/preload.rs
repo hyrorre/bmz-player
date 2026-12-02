@@ -45,7 +45,6 @@ impl WinitApp {
     }
 
     pub(super) fn apply_rival_play_overrides(&self, chart_id: i64, options: &mut PlayStartOptions) {
-        options.rival_name = self.select.select_ir.active_rival_display_name().map(str::to_string);
         if self.boot.profile_config.cli_play.as_ref().is_some_and(|state| {
             state.0.seed.is_some()
                 || ["arrange", "arrange-2p", "double-option"]
@@ -591,11 +590,6 @@ impl WinitApp {
         chart_id: i64,
         options: &mut PlayStartOptions,
     ) {
-        options.rival_name = options
-            .battle_target
-            .as_ref()
-            .map(|target| target.player_name.clone())
-            .or_else(|| self.select.select_ir.active_rival_display_name().map(str::to_string));
         if options.resolved_target.is_some() || !options.target.uses_ir_ranking() {
             return;
         }

@@ -197,10 +197,6 @@ pub fn apply_placeholder_session_visuals(
     );
     ResolvedTarget::apply_to_snapshot(effective_target.as_ref(), snapshot);
     snapshot.target = options.target.as_string();
-    snapshot.resolved_target_name = options
-        .rival_name
-        .clone()
-        .or_else(|| options.resolved_target.as_ref().map(|target| target.name.clone()));
 
     snapshot.note_display_duration_ms =
         crate::screens::play_snapshot::display_duration_ms_for_bpm_hispeed(

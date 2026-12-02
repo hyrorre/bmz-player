@@ -40,7 +40,7 @@ fn draw_texts(renderer: &mut Renderer, snapshot: RenderSnapshot) -> Vec<String> 
 }
 
 #[test]
-fn json_effective_target_ref_follows_the_score_comparison_and_preserves_legacy_refs() {
+fn json_ref_one_follows_the_score_comparison_and_ref_three_keeps_the_setting() {
     let dir = unique_test_dir("effective-target-json");
     let mut renderer = load_skin(
         &dir.join("play.json"),
@@ -49,50 +49,27 @@ fn json_effective_target_ref_follows_the_score_comparison_and_preserves_legacy_r
             "text":[
                 {"id":"rival","ref":1,"size":12},
                 {"id":"setting","ref":3,"size":12},
-                {"id":"effective","ref":20278,"size":12},
-                {"id":"named","value":"bmz_effective_target_name","size":12}
+                {"id":"retiredRef","ref":20278,"size":12},
+                {"id":"retiredName","value":"bmz_effective_target_name","size":12},
+                {"id":"named","value":"rival","size":12}
             ],
             "destination":[
                 {"id":"rival","dst":[{"x":0,"y":0,"w":90,"h":12}]},
                 {"id":"setting","dst":[{"x":0,"y":12,"w":90,"h":12}]},
-                {"id":"effective","dst":[{"x":0,"y":24,"w":90,"h":12}]},
-                {"id":"named","dst":[{"x":0,"y":36,"w":90,"h":12}]}
+                {"id":"retiredRef","dst":[{"x":0,"y":24,"w":90,"h":12}]},
+                {"id":"retiredName","dst":[{"x":0,"y":36,"w":90,"h":12}]},
+                {"id":"named","dst":[{"x":0,"y":48,"w":90,"h":12}]}
             ]
         }"#,
         bmz_skin::LuaSkinRuntimeMode::Auto,
     );
     let profile = crate::config::profile_config::ProfileConfig::new_default("default", "Player", 1);
-    for (target, rival_name, rival_score, effective_score, expected) in [
-        (
-            TargetOption::RankAa,
-            Some("Alice"),
-            Some(120),
-            Some(120),
-            vec!["Alice", "RANK AA", "Alice", "Alice"],
-        ),
-        (
-            TargetOption::RankAa,
-            Some("Alice"),
-            None,
-            Some(140),
-            vec!["Alice", "RANK AA", "RANK AA", "RANK AA"],
-        ),
-        (TargetOption::RankAa, None, None, Some(140), vec!["RANK AA"; 4]),
-        (
-            TargetOption::RankAa,
-            Some("Alice"),
-            Some(0),
-            Some(0),
-            vec!["Alice", "RANK AA", "Alice", "Alice"],
-        ),
-        (
-            TargetOption::RankAa,
-            Some("Alice"),
-            Some(140),
-            Some(140),
-            vec!["Alice", "RANK AA", "Alice", "Alice"],
-        ),
-        (TargetOption::None, Some("Alice"), None, None, vec!["Alice", "NO TARGET"]),
+    for (target, rival_score, effective_score, expected) in [
+        (TargetOption::RankAa, Some(120), Some(120), vec!["Alice", "RANK AA", "Alice"]),
+        (TargetOption::RankAa, None, Some(140), vec!["RANK AA"; 3]),
+        (TargetOption::RankAa, Some(0), Some(0), vec!["Alice", "RANK AA", "Alice"]),
+        (TargetOption::RankAa, Some(140), Some(140), vec!["Alice", "RANK AA", "Alice"]),
+        (TargetOption::None, None, None, vec!["NO TARGET"]),
     ] {
         let mut snapshot = RenderSnapshot {
             total_notes: 90,
@@ -101,7 +78,6 @@ fn json_effective_target_ref_follows_the_score_comparison_and_preserves_legacy_r
         };
         let options = PlaySessionOptions {
             target,
-            rival_name: rival_name.map(str::to_string),
             resolved_target: rival_score
                 .map(|ex_score| ResolvedTarget { name: "Alice".into(), ex_score }),
             ..Default::default()
@@ -122,10 +98,10 @@ fn lua_effective_target_ref_reads_the_current_frame_after_unresolved_load() {
                 local state = require('main_state')
                 return {type=0,w=100,h=100,
                     text={
-                        {id='load',size=12,constantText='Load=' .. state.text(20278)},
-                        {id='id',size=12,value=function() return 'ID=' .. state.text(20278) end},
+                        {id='load',size=12,constantText='Load=' .. state.text(1)},
+                        {id='id',size=12,value=function() return 'ID=' .. state.text(1) end},
                         {id='name',size=12,value=function()
-                            return 'Name=' .. state.text('bmz_effective_target_name')
+                            return 'Name=' .. state.text('rival')
                         end},
                     },
                     destination={
@@ -158,7 +134,7 @@ fn lr2_csv_effective_target_ref_reaches_the_common_text_evaluator() {
     let mut renderer = load_skin(
         &dir.join("play.lr2skin"),
         "#INFORMATION,0,Comparison target,Author\n#RESOLUTION,100,100\n\
-         #SRC_TEXT,0,0,20278,0,0\n\
+         #SRC_TEXT,0,0,1,0,0\n\
          #DST_TEXT,0,0,10,20,80,30,0,255,255,255,255,0,0,0,0,0,0,0,0,0,0\n",
         bmz_skin::LuaSkinRuntimeMode::Auto,
     );

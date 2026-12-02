@@ -44,7 +44,6 @@ pub struct RuntimeRenderConfig {
     pub best_ghost: Option<Vec<u8>>,
     pub effective_target: Option<crate::select_options::ResolvedTarget>,
     pub target: String,
-    pub resolved_target_name: Option<String>,
     pub applied_arrange: AppliedArrange,
     pub source_ln_profile: crate::ln_policy::ChartLnProfile,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
@@ -221,7 +220,6 @@ impl GameplayClient {
             false,
         );
         initial_frame.render_snapshot.target.clone_from(&config.target);
-        initial_frame.render_snapshot.resolved_target_name.clone_from(&config.resolved_target_name);
         initial_frame.render_snapshot.effective_target_name =
             config.effective_target.as_ref().map(|target| target.display_name().to_string());
         self.latest_frame = Some(Arc::new(initial_frame));
@@ -583,7 +581,6 @@ fn run(
             &config.applied_arrange,
         );
         snapshot.target.clone_from(&config.target);
-        snapshot.resolved_target_name.clone_from(&config.resolved_target_name);
         snapshot.effective_target_name =
             config.effective_target.as_ref().map(|target| target.display_name().to_string());
         snapshot.skin_attempt = config.skin_attempt;

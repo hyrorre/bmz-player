@@ -73,7 +73,6 @@ pub(super) fn course_result_summary_for_skin(course: &CourseResultSummary) -> Re
             best_score_options: None,
             ..last.map_or_else(Default::default, |summary| summary.skin_attempt)
         },
-        target_name: last.map(|summary| summary.target_name.clone()).unwrap_or_default(),
         effective_target_name,
         target: last.map(|summary| summary.target).unwrap_or_default(),
         arrange: "NORMAL".to_string(),
@@ -365,7 +364,6 @@ pub(super) fn debug_boot_result_summary() -> ResultSummary {
             has_random_sequence: Some(false),
             ..Default::default()
         },
-        target_name: "RANK AAA".to_string(),
         effective_target_name: Some("RANK AAA".to_string()),
         target: crate::select_options::TargetOption::RankAaa,
         arrange: "RANDOM".to_string(),

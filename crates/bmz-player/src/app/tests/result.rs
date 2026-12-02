@@ -2058,11 +2058,7 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
         &app.boot.app_config,
         &app.boot.profile_config,
         chart_id,
-        PlayStartOptions {
-            target: TargetOption::IrTop,
-            rival_name: Some("Alice".into()),
-            ..Default::default()
-        },
+        PlayStartOptions { target: TargetOption::IrTop, ..Default::default() },
     )
     .unwrap();
     let sha = hash_to_hex(&prepared.prepared.score_key.chart_sha256);
@@ -2075,7 +2071,6 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
 
     let mut settled = debug_boot_finished_play_session();
     settled.summary.apply_effective_target(None);
-    settled.summary.target_name = "Alice".into();
     settled.summary.target = TargetOption::IrTop;
     app.play.play_ending = Some(PlayEndingTransition {
         finished: Some(settled),
@@ -2103,7 +2098,6 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
     let play = app.play.last_play_snapshot.as_ref().unwrap();
     assert_eq!(play.target_ex_score, Some(2));
     assert_eq!(play.effective_target_name.as_deref(), Some("IR_TOP"));
-    assert_eq!(play.resolved_target_name.as_deref(), Some("Alice"));
 
     ranking.entries[0].player_name = "Another player".into();
     app.select.select_ir.cache_result_global_ranking(&sha, &ranking);
@@ -2120,9 +2114,8 @@ async fn late_ir_effective_target_reaches_play_and_result_after_score_settlement
     assert_eq!(result.target_ex_score, Some(2));
     assert_eq!(result.effective_target_name.as_deref(), Some("IR_TOP"));
     let state = app.result_lua_runtime_state(ResultSkinSlot::Normal, false, None);
-    assert_eq!(state.text_values[&1], "Alice");
     assert_eq!(state.text_values[&3], "IR TOP");
-    assert_eq!(state.text_values[&bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME], "IR_TOP");
+    assert_eq!(state.text_values[&1], "IR_TOP");
 }
 
 #[cfg(target_os = "windows")]

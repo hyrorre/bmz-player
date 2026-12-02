@@ -392,8 +392,6 @@ pub(crate) fn apply_running_play_target_to_snapshot(
     running: &RunningPlaySession,
 ) {
     snapshot.target = running.target_option.as_string();
-    snapshot.resolved_target_name =
-        running.rival_name.clone().or_else(|| running.ranking_target_name.clone());
     crate::select_options::ResolvedTarget::apply_to_snapshot(
         running.effective_target.as_ref(),
         snapshot,

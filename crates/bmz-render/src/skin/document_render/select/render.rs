@@ -128,10 +128,9 @@ macro_rules! skin_document_render_select_render_methods {
                     .map(|row| string_array_refs(&row.course_titles))
                     .unwrap_or_default(),
                 search_word: &snapshot.search_word,
+                rival_or_target_name: Some(&snapshot.rival_name),
                 search_word_alpha: snapshot.search_word_alpha,
                 search_caret_byte_index: snapshot.search_caret_byte_index,
-                rival: &snapshot.rival_name,
-                resolved_target_name: snapshot.resolved_target_name.as_deref(),
                 ir_ranking: &snapshot.ir,
                 lr2_skin_settings: snapshot.lr2_skin_settings.as_ref(),
                 ..SkinTextState::default()

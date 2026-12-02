@@ -145,7 +145,7 @@ fn play_chart_length_is_available_during_lua_load_and_changes_for_the_next_chart
 }
 
 #[test]
-fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs() {
+fn play_lua_skin_load_reads_the_adopted_target_name_and_setting() {
     use crate::select_options::{ResolvedTarget, TargetOption};
 
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -161,8 +161,7 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
                 type = 0,
                 text = {
                     { id = "rival", constantText = main_state.text(1) },
-                    { id = "target", constantText = main_state.text(3) },
-                    { id = "effective_target", constantText = main_state.text("bmz_effective_target_name") }
+                    { id = "target", constantText = main_state.text(3) }
                 }
             }
         "#,
@@ -175,8 +174,9 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
         (TargetOption::RivalIndex(1), Some("AAA"), "AAA"),
         (TargetOption::RivalIndex(1), Some("NONE"), "NONE"),
         (TargetOption::RivalIndex(1), Some("IR_TOP"), "IR_TOP"),
-        (TargetOption::RankAaa, Some(""), ""),
+        (TargetOption::RankAaa, Some(""), "TARGET"),
         (TargetOption::RankAaa, None, "RANK AAA"),
+        (TargetOption::RankNext, None, "NEXT RANK"),
         (TargetOption::IrTop, None, ""),
         (TargetOption::None, None, ""),
     ];
@@ -204,15 +204,9 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
                 &runtime_state,
             )
             .unwrap();
-            for (index, ref_id) in
-                [(0, 1), (1, 3), (2, bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME)]
-            {
+            for (index, ref_id) in [(0, 1), (1, 3)] {
                 let setting = bmz_render::skin::target_setting_name(&target.as_string());
-                let expected = match (ref_id, name) {
-                    (3, _) => setting.as_str(),
-                    (bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME, Some("")) => "TARGET",
-                    _ => expected,
-                };
+                let expected = if ref_id == 3 { setting.as_str() } else { expected };
                 assert_eq!(
                     loaded.document.text[index].constant_text, expected,
                     "mode={runtime_mode:?}, target={target:?}, name={name:?}, ref={ref_id}"
@@ -230,28 +224,15 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
 }
 
 #[test]
-fn play_lua_state_keeps_selected_rival_separate_from_target_setting() {
-    use crate::select_options::{ResolvedTarget, TargetOption};
-
-    for resolved_target in
-        [None, Some(ResolvedTarget { name: "IR対象者".to_string(), ex_score: 100 })]
-    {
-        let state = lua_runtime_state_for_play(
-            &PlayStartOptions {
-                target: TargetOption::IrTop,
-                rival_name: Some("選択_ライバル".to_string()),
-                resolved_target,
-                ..Default::default()
-            },
-            false,
-            KeyMode::K7,
-            None,
-            "Player",
-            Default::default(),
-        );
-        assert_eq!(state.text_values.get(&1).map(String::as_str), Some("選択_ライバル"));
-        assert_eq!(state.text_values.get(&3).map(String::as_str), Some("IR TOP"));
-    }
+fn decide_lua_load_can_name_next_rank_before_the_score_is_calculated() {
+    let snapshot = RenderSnapshot {
+        effective_target_name: ResolvedTarget::prepared_chart_name(None, TargetOption::RankNext),
+        ..Default::default()
+    };
+    assert_eq!(snapshot.target_ex_score, None);
+    let mut state = bmz_skin::LuaLoadRuntimeState::default();
+    apply_decide_chart_lua_load_state(&mut state, &snapshot);
+    assert_eq!(state.text_values[&1], "NEXT RANK");
 }
 
 #[test]

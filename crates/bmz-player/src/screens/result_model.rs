@@ -30,8 +30,7 @@ pub struct ResultSummary {
     pub last_played_at: Option<i64>,
     pub clear_type: ClearType,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
-    /// text ref 1 に渡すプレイ時ライバル/ターゲット名。
-    pub target_name: String,
+    /// Play 終了時点の比較対象の表示名 (text ref 1)。
     pub effective_target_name: Option<String>,
     pub target: crate::select_options::TargetOption,
     pub arrange: String,
@@ -157,12 +156,19 @@ impl ResultFastSlowJudgeCounts {
 }
 
 impl ResultSummary {
+    /// Returns whether the values exposed to the Result skin changed.
     pub(crate) fn apply_effective_target(
         &mut self,
         target: Option<&crate::select_options::ResolvedTarget>,
-    ) {
-        self.target_ex_score = target.map(|target| target.ex_score);
-        self.effective_target_name = target.map(|target| target.display_name().to_string());
+    ) -> bool {
+        let score = target.map(|target| target.ex_score);
+        let name = target.map(crate::select_options::ResolvedTarget::display_name);
+        if self.target_ex_score == score && self.effective_target_name.as_deref() == name {
+            return false;
+        }
+        self.target_ex_score = score;
+        self.effective_target_name = name.map(str::to_string);
+        true
     }
 
     pub fn from_play_result(
@@ -187,7 +193,6 @@ impl ResultSummary {
                 has_random_sequence: Some(metadata.has_bms_random),
                 ..Default::default()
             },
-            target_name: String::new(),
             effective_target_name: None,
             target: Default::default(),
             arrange: "NORMAL".to_string(),

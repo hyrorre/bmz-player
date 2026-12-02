@@ -2713,7 +2713,7 @@ image / imageset refから現在値を取得でき、option 400はCONSTANT有効
 
 イベント79で選んだライバルに選択譜面の
 スコアがあれば、プレイ開始時のターゲットへ自動設定します。未プレイ譜面では通常の
-TARGET設定を使います。名前の表示と比較スコアの有無は独立して扱います。
+TARGET設定を使います。Selectのref 1は、譜面のスコア有無にかかわらず選択中のライバル名を返します。
 
 ### アーティスト名のtext ref
 
@@ -2726,53 +2726,50 @@ TARGET設定を使います。名前の表示と比較スコアの有無は独�
 
 ### ターゲット名のtext ref (BMZ仕様)
 
-Select / Play / Resultで次の意味に統一します。beatorajaのPlay / Resultでref 1とref 3が
-同じ名前を返す仕様とは異なります。
-
 | ref | 内容 |
 | --- | --- |
-| 1 (`STRING_RIVAL`) | 選択中ライバルの名前を優先し、なければ確定したターゲットの名前です。どちらもなければ空文字 |
+| 1 (`STRING_RIVAL`) | Selectでは選択中のライバル名です。Play / Resultではスコアグラフが比較に使う EX SCORE の対象名です |
 | 3 (`STRING_TARGET`) | 選択中のターゲット設定名 (`RANK AAA`, `IR TOP`, `IR NEXT`等)です。未選択は`NO TARGET` |
-| 20278 (`bmz_effective_target_name`) | スコアグラフが比較に使う EX SCORE の対象名です。比較対象がなければ空文字 |
+
+beatorajaのPlay / Resultで`ref 1`と`ref 3`が返す比較対象名は、BMZでは`ref 1`に相当します。
 
 通常TARGETを`RANK AA`に設定したPlay / Resultでは、次の値を返します。
 
-| 譜面の比較対象 | ref 1 | ref 3 | ref 20278 |
-| --- | --- | --- | --- |
-| 選択ライバル`Alice`のスコアを採用 | `Alice` | `RANK AA` | `Alice` |
-| `Alice`が未プレイで固定目標を採用 | `Alice` | `RANK AA` | `RANK AA` |
-| ライバル未選択で固定目標を採用 | `RANK AA` | `RANK AA` | `RANK AA` |
+| 譜面の比較対象 | ref 1 | ref 3 |
+| --- | --- | --- |
+| 選択ライバル`Alice`のスコアを採用 | `Alice` | `RANK AA` |
+| `Alice`が未プレイで固定目標を採用 | `RANK AA` | `RANK AA` |
+| ライバル未選択で固定目標を採用 | `RANK AA` | `RANK AA` |
 
-ref 1は未プレイの選択ライバル名も維持します。G-BATTLEではそのプレイで選択した対戦相手を
-優先します。IRターゲットが未解決で選択ライバルもいない場合、ref 1は空文字です。
-
-ref 20278は採用した比較スコアと同じ解決結果を使います。対象の表示名が空の場合は
+ref 1は採用した比較スコアと同じ解決結果を使います。対象の表示名が空の場合は
 `TARGET`と表示します。IRの遅延取得で比較スコアが更新された場合は表示名も更新され、
 ResultにはPlay終了時点の比較スコアと表示名を引き継ぎます。
 コース総合Resultでは各ステージの比較対象名が共通ならその名前、異なる対象のスコアを
-合算した場合は`COURSE TARGET`を返します。Select / Decideではプレイ準備で確定済みの
-対象名があれば表示し、未確定時は空文字です。Luaのロード時も未確定なら空文字なので、
-プレイ中の更新を表示するには`value`の関数内で取得してください。
+合算した場合は`COURSE TARGET`を返します。
+
+Selectのref 1はライバル未選択時に空文字です。DecideとPlayスキンのLuaロード時点では、
+プレイ準備で確定済みの対象名を返します。固定目標と`NEXT RANK`はEX SCOREの計算前から名前を取得できます。
+比較対象がない場合や未確定時は空文字です。プレイ中の更新を表示するには`value`の関数内で取得してください。
 
 ```json
-{ "id": "comparison_target", "font": "font", "size": 24, "ref": 20278 }
+{ "id": "comparison_target", "font": "font", "size": 24, "ref": 1 }
 ```
 
-JSONでは`"value": "bmz_effective_target_name"`でも取得できます。
+JSONでは`"value": "rival"`でも取得できます。
 
 ```lua
 local main_state = require("main_state")
 local comparison_target = {
     id = "comparison_target", font = "font", size = 24,
-    value = function() return main_state.text(20278) end
+    value = function() return main_state.text(1) end
 }
 ```
 
-Luaでは`main_state.text("bmz_effective_target_name")`も使えます。
-LR2 CSVでは`#SRC_TEXT`のref欄に`20278`を指定します。
+Luaでは`main_state.text("rival")`も使えます。
+LR2 CSVでは`#SRC_TEXT`のref欄に`1`を指定します。
 
 ```csv
-#SRC_TEXT,0,0,20278,0,0
+#SRC_TEXT,0,0,1,0,0
 #DST_TEXT,0,0,10,20,180,24,0,255,255,255,255,0,0,0,0,0,0,0,0,0,0
 ```
 

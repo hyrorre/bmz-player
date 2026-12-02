@@ -23,15 +23,17 @@ impl ResolvedTarget {
         })
     }
 
-    /// 固定目標はノーツ数の確定前でも採用先の名前が決まる。
+    /// 固定目標と NEXT RANK は EX SCORE の計算前に名前が決まる。
     pub(crate) fn prepared_chart_name(
         resolved: Option<&Self>,
         option: TargetOption,
     ) -> Option<String> {
         if let Some(target) = resolved {
             Some(target.display_name().to_string())
+        } else if option == TargetOption::RankNext || option.fixed_rank_eighteenths().is_some() {
+            Some(bmz_render::skin::target_setting_name(&option.as_string()))
         } else {
-            option.fixed_rank().map(|_| bmz_render::skin::target_setting_name(&option.as_string()))
+            None
         }
     }
 
@@ -244,7 +246,7 @@ impl TargetOption {
         }
     }
 
-    fn fixed_rank(self) -> Option<u32> {
+    fn fixed_rank_eighteenths(self) -> Option<u32> {
         match self {
             Self::None => None,
             Self::RankA => Some(12),
@@ -265,7 +267,8 @@ impl TargetOption {
 
     pub fn target_ex_score(self, total_notes: u32) -> Option<u32> {
         let max = total_notes.saturating_mul(2);
-        self.fixed_rank().map(|rank| if rank == 18 { max } else { rank_threshold(max, rank) })
+        self.fixed_rank_eighteenths()
+            .map(|rank| if rank == 18 { max } else { rank_threshold(max, rank) })
     }
 
     pub const fn uses_ir_ranking(self) -> bool {

@@ -14,3 +14,10 @@
 - `late_ir_effective_target_reaches_play_and_result_after_score_settlement`をWindowsで単独実行して成功。先行保存済みの結果を模した状態でテスト用IR応答を投入し、PlayとResultのスコア・名前、同点の別プレイヤーの応答が採用済みの対象を置き換えないことを確認した。
 - 初回の全体テストで`WinitApp`が64 KiBに達したため、コース総合Resultのスキン用集約キャッシュをヒープに移した。既存サイズ上限の回帰テストは再実行で成功。
 - 実サービスのランキング取得、実ウィンドウでの目視、macOS / Linuxは未確認。
+
+## ref 1への統合（2026-12-02）
+
+- Play / Resultの比較対象名の公開をtext ref `1`に統合し、試作した`20278`と`bmz_effective_target_name`を削除した。試作refではSelectに比較対象を決める処理を追加せず、Selectでの返値は空文字だった。Selectのref 1はbeatoraja同様に選択中のライバル名を返し、未選択時は空文字。ref 3は通常TARGETの設定名。
+- DecideとPlayのLuaロードで、スコアの計算前でも`NEXT RANK`の名前を返す。
+- Play終了時の比較対象反映とResultスキン事前ロードの無効化、コース最終ステージの比較対象反映を通常の単体テストに追加した。
+- Windowsでfmt、workspace check、全ターゲットの厳格なClippy、workspaceテスト6,319件、遅延IRの単独テストが成功。実サービスのランキング取得、実ウィンドウでの目視、macOS / Linuxは未確認。

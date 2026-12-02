@@ -2,6 +2,21 @@ use super::*;
 use crate::bootstrap::profile_tests::ProfileTestDir;
 
 #[test]
+fn select_lua_load_reads_only_the_selected_rival_name() {
+    let stats = PlayerStatsSnapshot::default();
+    for rival in [None, Some("Alice")] {
+        let state = FrontendLuaLoadInputs {
+            player_name: "Player",
+            ir_name: None,
+            select_rival_name: rival,
+            player_stats: &stats,
+        }
+        .lua_runtime_state(None);
+        assert_eq!(state.text_values[&1], rival.unwrap_or_default());
+    }
+}
+
+#[test]
 fn initial_select_is_queued_before_surface_and_not_installed_synchronously() {
     let data = ProfileTestDir::new();
     std::fs::create_dir_all(data.paths.data_dir.join("skins/test")).unwrap();
@@ -18,6 +33,7 @@ fn initial_select_is_queued_before_surface_and_not_installed_synchronously() {
         FrontendLuaLoadInputs {
             player_name: "test",
             ir_name: None,
+            select_rival_name: None,
             player_stats: &PlayerStatsSnapshot::default(),
         },
         &skin,
@@ -70,6 +86,7 @@ fn frontend_reload_reuses_installed_fonts_after_cache_eviction_and_reloads_chang
             FrontendLuaLoadInputs {
                 player_name: "test",
                 ir_name: None,
+                select_rival_name: None,
                 player_stats: &PlayerStatsSnapshot::default(),
             },
             &skin,
@@ -126,7 +143,12 @@ return skin
             &data.paths,
             &mut pipeline,
             SkinReloadRequest { select: true, ..Default::default() },
-            FrontendLuaLoadInputs { player_name: "test", ir_name: None, player_stats: stats },
+            FrontendLuaLoadInputs {
+                player_name: "test",
+                ir_name: None,
+                select_rival_name: None,
+                player_stats: stats,
+            },
             &skin,
             bmz_skin::LuaSkinRuntimeMode::default(),
             false,
@@ -184,7 +206,12 @@ fn mz_select_player_rank_panel_uses_profile_player_stats() {
         &data.paths,
         &mut pipeline,
         SkinReloadRequest { select: true, ..Default::default() },
-        FrontendLuaLoadInputs { player_name: "test", ir_name: None, player_stats: &stats },
+        FrontendLuaLoadInputs {
+            player_name: "test",
+            ir_name: None,
+            select_rival_name: None,
+            player_stats: &stats,
+        },
         &skin,
         bmz_skin::LuaSkinRuntimeMode::default(),
         false,
@@ -257,6 +284,7 @@ fn frontend_skin_loads_read_back_files_written_by_earlier_loads() {
             FrontendLuaLoadInputs {
                 player_name: "test",
                 ir_name: None,
+                select_rival_name: None,
                 player_stats: &PlayerStatsSnapshot::default(),
             },
             &skin,

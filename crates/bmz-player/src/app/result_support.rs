@@ -417,11 +417,7 @@ pub(super) fn apply_result_summary_lua_load_state(
         runtime_state.option_values.insert(option, true);
     }
     runtime_state.text_values.extend([
-        (1, summary.target_name.clone()),
-        (
-            bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME,
-            summary.effective_target_name.clone().unwrap_or_default(),
-        ),
+        (1, summary.effective_target_name.clone().unwrap_or_default()),
         (3, bmz_render::skin::target_setting_name(&summary.target.as_string())),
         (1001, table_primary.to_string()),
         (1002, table_level.to_string()),
@@ -765,19 +761,11 @@ pub(super) fn lua_runtime_state_for_play(
         (170, i32::try_from(previous_best_ex_score).unwrap_or(i32::MAX)),
     ]);
     extend_bmz_key_mode_lua_state(&mut number_values, &mut option_values, key_mode);
-    let target_name = bmz_render::skin::play_target_name(
-        &options.target.as_string(),
-        options
-            .rival_name
-            .as_deref()
-            .or_else(|| options.resolved_target.as_ref().map(|target| target.name.as_str())),
-    );
     let mut runtime_state = bmz_skin::LuaLoadRuntimeState {
         number_values,
         text_values: BTreeMap::from([
-            (1, target_name.clone()),
             (
-                bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME,
+                1,
                 ResolvedTarget::prepared_chart_name(
                     options.resolved_target.as_ref(),
                     options.target,
@@ -927,10 +915,7 @@ pub(super) fn apply_decide_chart_lua_load_state(
     // Without these, a skin that concatenates the table text at load would
     // embed the unresolved text-ref sentinel instead of the table label.
     runtime_state.text_values.extend([
-        (
-            bmz_render::skin::SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME,
-            snapshot.effective_target_name.clone().unwrap_or_default(),
-        ),
+        (1, snapshot.effective_target_name.clone().unwrap_or_default()),
         (1001, snapshot.table_text_primary.clone()),
         (1002, snapshot.table_text_secondary.clone()),
         (1003, snapshot.table_text_fallback.clone()),

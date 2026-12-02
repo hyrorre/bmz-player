@@ -429,7 +429,7 @@ impl Simulation {
         snapshot.resources_loaded = true;
         snapshot.resource_load_progress = 1.0;
         snapshot.player_name = self.prepared.profile.display_name.clone();
-        snapshot.target = play.target_name.clone();
+        snapshot.target = play.target_option.as_string();
         snapshot.effective_target_name = target.map(|target| target.display_name().to_string());
         snapshot.skin_attempt = play.skin_attempt;
         snapshot.skin_events = self.skin_events.clone();

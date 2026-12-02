@@ -225,7 +225,6 @@ fn config(session: &GameSession, probe: Arc<RuntimeProbe>) -> RuntimeRenderConfi
         best_ghost: None,
         effective_target: None,
         target: String::new(),
-        resolved_target_name: None,
         applied_arrange: AppliedArrange::default(),
         source_ln_profile: crate::ln_policy::ChartLnProfile::from_chart(&session.chart),
         skin_attempt: Default::default(),
@@ -337,7 +336,6 @@ fn runtime_publishes_target_id_and_resolved_name_from_the_first_frame() {
     let audio = AudioEngineHandle::new(AudioEngine::new(1_000_000));
     let mut render_config = config(&session, Arc::new(RuntimeProbe::default()));
     render_config.target = "RANK_AAA".to_string();
-    render_config.resolved_target_name = Some("ライバル_AAA".to_string());
     render_config.effective_target =
         Some(crate::select_options::ResolvedTarget { name: "RANK AAA".to_string(), ex_score: 160 });
     let mut client = GameplayClient::new(session);
@@ -345,7 +343,6 @@ fn runtime_publishes_target_id_and_resolved_name_from_the_first_frame() {
 
     let initial = &client.latest_frame.as_ref().unwrap().render_snapshot;
     assert_eq!(initial.target, "RANK_AAA");
-    assert_eq!(initial.resolved_target_name.as_deref(), Some("ライバル_AAA"));
     assert_eq!(initial.effective_target_name.as_deref(), Some("RANK AAA"));
     assert_eq!(initial.target_ex_score, Some(160));
 
@@ -353,7 +350,6 @@ fn runtime_publishes_target_id_and_resolved_name_from_the_first_frame() {
     wait_until(|| published.lock().unwrap().is_some());
     let frame = client.poll().unwrap();
     assert_eq!(frame.render_snapshot.target, "RANK_AAA");
-    assert_eq!(frame.render_snapshot.resolved_target_name.as_deref(), Some("ライバル_AAA"));
     assert_eq!(frame.render_snapshot.effective_target_name.as_deref(), Some("RANK AAA"));
     assert_eq!(frame.render_snapshot.target_ex_score, Some(160));
     client.shutdown();

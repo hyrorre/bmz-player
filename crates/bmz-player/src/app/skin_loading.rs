@@ -414,6 +414,7 @@ pub(super) fn spawn_frontend_skin_decode(
 pub(super) struct FrontendLuaLoadInputs<'a> {
     pub(super) player_name: &'a str,
     pub(super) ir_name: Option<&'a str>,
+    pub(super) select_rival_name: Option<&'a str>,
     pub(super) player_stats: &'a PlayerStatsSnapshot,
 }
 
@@ -427,6 +428,7 @@ impl FrontendLuaLoadInputs<'_> {
             self.ir_name,
             last_played_at,
         );
+        runtime_state.text_values.insert(1, self.select_rival_name.unwrap_or_default().to_string());
         apply_player_stats_lua_load_state(&mut runtime_state, self.player_stats);
         runtime_state
     }

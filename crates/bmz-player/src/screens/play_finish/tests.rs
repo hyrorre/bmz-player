@@ -1152,7 +1152,6 @@ fn finish_session_result_once_reuses_cached_result() {
             played_at: 1_700_000_103,
             applied_arrange: &AppliedArrange::default(),
             effective_target: None,
-            target_name: "RANK AAA",
             target: Default::default(),
             score_key: score_key(&session),
             practice_mode: false,
@@ -1175,7 +1174,6 @@ fn finish_session_result_once_reuses_cached_result() {
             played_at: 1_700_000_104,
             applied_arrange: &AppliedArrange::default(),
             effective_target: None,
-            target_name: "RANK AAA",
             target: Default::default(),
             score_key: score_key(&session),
             practice_mode: false,
@@ -1185,7 +1183,6 @@ fn finish_session_result_once_reuses_cached_result() {
     .unwrap();
 
     assert_eq!(first.stored.score_history_id, second.stored.score_history_id);
-    assert_eq!(first.summary.target_name, "RANK AAA");
     assert_eq!(score_db.recent_history(10, 0).unwrap().len(), 1);
 
     std::fs::remove_dir_all(root).unwrap();
@@ -1479,7 +1476,6 @@ fn finish_settled_session_result_accepts_playing_session_after_judgement() {
             played_at: 1_700_000_111,
             applied_arrange: &AppliedArrange::default(),
             effective_target: None,
-            target_name: "ライバル_AAA",
             target: crate::select_options::TargetOption::RankAaa,
             score_key: score_key(&session),
             practice_mode: true,
@@ -1491,7 +1487,6 @@ fn finish_settled_session_result_accepts_playing_session_after_judgement() {
 
     assert!(cached.is_some());
     assert_eq!(finished.summary.last_played_at, None);
-    assert_eq!(finished.summary.target_name, "ライバル_AAA");
     assert_eq!(finished.summary.target, crate::select_options::TargetOption::RankAaa);
 
     std::fs::remove_dir_all(root).unwrap();
@@ -1549,7 +1544,6 @@ fn spawned_settled_session_result_persists_on_background_worker() {
             played_at: 1_700_000_112,
             applied_arrange: &applied_arrange,
             effective_target: Some(&effective_target),
-            target_name: "RANK_AAA",
             target: crate::select_options::TargetOption::IrTop,
             score_key: score_key(&session),
             practice_mode: false,
@@ -1571,7 +1565,6 @@ fn spawned_settled_session_result_persists_on_background_worker() {
     };
 
     assert!(finished.stored.score_history_id > 0);
-    assert_eq!(finished.summary.target_name, "RANK_AAA");
     assert_eq!(finished.summary.effective_target_name.as_deref(), Some("IR_TOP"));
     assert_eq!(finished.summary.target_ex_score, Some(1));
     assert_eq!(finished.summary.note_judge_window, Some(frozen_window));
@@ -1654,7 +1647,6 @@ fn directly_owned_session_saves_its_settled_gauge_end_points() {
             played_at: 1_700_000_113,
             applied_arrange: &AppliedArrange::default(),
             effective_target: None,
-            target_name: "",
             target: Default::default(),
             score_key: score_key(&session),
             practice_mode: false,
@@ -2087,7 +2079,6 @@ fn assert_recorded_stop_round_trip(
             played_at: 1_700_000_114,
             applied_arrange: &AppliedArrange::default(),
             effective_target: None,
-            target_name: "",
             target: Default::default(),
             score_key: score_key(live),
             practice_mode: false,

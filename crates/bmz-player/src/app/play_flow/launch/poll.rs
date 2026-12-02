@@ -266,10 +266,6 @@ impl WinitApp {
         snapshot.skin_attempt.merge_known(prepared.skin_attempt);
         apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
         snapshot.target = options.target.as_string();
-        snapshot.resolved_target_name = options
-            .rival_name
-            .clone()
-            .or_else(|| options.resolved_target.as_ref().map(|target| target.name.clone()));
         let effective_target = ResolvedTarget::for_prepared_chart(
             options.resolved_target.as_ref(),
             options.target,
@@ -421,7 +417,6 @@ impl WinitApp {
             double_option: self.select.double_option,
             hs_fix: self.select.hs_fix_option,
             target: self.select.target_option,
-            rival_name: self.select.select_ir.active_rival_display_name().map(str::to_string),
             arrange_seed: Some(
                 seed.map_or(i64::from(option_seeds.p1.value()), |s| (s & 0xff_ffff) as i64),
             ),
@@ -565,27 +560,11 @@ impl WinitApp {
         }
         if let Some(snapshot) = &mut self.play.last_play_snapshot {
             ResolvedTarget::apply_to_snapshot(Some(&resolved), snapshot);
-            // 選択ライバル名はIRターゲットより優先する。
-            let rival_name = self
-                .play
-                .active_play
-                .as_ref()
-                .and_then(|active| active.running.rival_name.clone())
-                .or_else(|| {
-                    self.play
-                        .pending_play_start
-                        .as_ref()
-                        .and_then(|pending| pending.options.rival_name.clone())
-                });
-            snapshot.resolved_target_name = rival_name.or_else(|| Some(resolved.name.clone()));
         }
         if let Some(active) = &mut self.play.active_play
             && active.running.score_key == score_key
             && active.running.target_option == target
         {
-            active.running.target_name =
-                active.running.rival_name.clone().unwrap_or_else(|| resolved.name.clone());
-            active.running.ranking_target_name = Some(resolved.name.clone());
             active.running.effective_target = Some(resolved);
         }
     }

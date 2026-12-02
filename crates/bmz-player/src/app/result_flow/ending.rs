@@ -143,7 +143,6 @@ impl WinitApp {
                         chart_length_ms: Some(chart_length_ms),
                         play_duration_ms: Some(play_duration_ms),
                         effective_target: started.running.effective_target.as_ref(),
-                        target_name: &started.running.target_name,
                         target: started.running.target_option,
                         score_key: started.running.score_key,
                         practice_mode: started.running.practice_mode
@@ -183,14 +182,12 @@ impl WinitApp {
                 }
             }
         };
-        // IR can resolve during the ending, after the score and replay have been saved.
-        let target = started.running.effective_target.as_ref();
-        if finished.summary.effective_target_name.as_deref()
-            != target.map(ResolvedTarget::display_name)
-        {
-            self.discard_skin_prewarm(SkinKind::Result);
-        }
-        finished.summary.apply_effective_target(target);
+        crate::app::skin_flow_prewarm::apply_final_play_target(
+            &mut finished.summary,
+            started.running.effective_target.as_ref(),
+            &mut self.skin.result_skin_prewarm,
+            &mut self.skin.skin_pipeline,
+        );
 
         match finished_play_action(
             self.viewer_mode,

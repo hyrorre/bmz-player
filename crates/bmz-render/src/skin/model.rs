@@ -80,8 +80,6 @@ pub struct SkinTextState<'a> {
     pub title: &'a str,
     /// 現在プロフィール名 (STRING_PLAYER=2)。
     pub player_name: &'a str,
-    /// IR ライバル名 (STRING_RIVAL=1)。未取得なら空。
-    pub rival: &'a str,
     pub subtitle: &'a str,
     pub artist: &'a str,
     pub subartist: &'a str,
@@ -90,9 +88,8 @@ pub struct SkinTextState<'a> {
     pub play_level: &'a str,
     pub grade_diff: &'a str,
     pub target: &'a str,
-    /// ref 1用の解決済みターゲット名。Some("")も表示名として優先する。
-    pub resolved_target_name: Option<&'a str>,
-    pub effective_target_name: Option<&'a str>,
+    /// Text ref 1. Select supplies the selected rival, and Play and Result supply the adopted comparison target.
+    pub rival_or_target_name: Option<&'a str>,
     pub select_arrange: &'a str,
     pub select_arrange_2p: &'a str,
     pub select_gauge: &'a str,
@@ -150,8 +147,7 @@ impl<'a> Default for SkinTextState<'a> {
             play_level: "",
             grade_diff: "",
             target: "",
-            resolved_target_name: None,
-            effective_target_name: None,
+            rival_or_target_name: None,
             select_arrange: "",
             select_arrange_2p: "",
             select_gauge: "",
@@ -178,7 +174,6 @@ impl<'a> Default for SkinTextState<'a> {
             chart_miss_text: "",
             system_message: "",
             search_word: "",
-            rival: "",
             search_word_alpha: 1.0,
             search_caret_byte_index: None,
             ir_ranking: &DEFAULT_RESULT_IR_SNAPSHOT,

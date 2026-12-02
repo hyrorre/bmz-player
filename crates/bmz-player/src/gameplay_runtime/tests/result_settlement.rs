@@ -113,7 +113,6 @@ fn finish(client: &GameplayClient) -> crate::screens::play_finish::FinishedPlayS
             chart_length_ms: None,
             play_duration_ms: None,
             effective_target: None,
-            target_name: "",
             target: Default::default(),
             score_key: crate::storage::score_db::ScoreKey::new(
                 [0; 32],

@@ -289,8 +289,6 @@ pub const SKIN_TEXT_BMZ_LANE_EX_RATE_LAST: i32 =
     SKIN_TEXT_BMZ_LANE_EX_RATE_BASE + bmz_core::lane::LANE_COUNT as i32 - 1;
 /// Single-song Result lane BP (number).
 pub const SKIN_REF_BMZ_LANE_BP_BASE: i32 = 20_262;
-/// Display name of the target used for the score comparison.
-pub const SKIN_TEXT_BMZ_EFFECTIVE_TARGET_NAME: i32 = 20_278;
 pub const SKIN_REF_BMZ_LANE_BP_LAST: i32 =
     SKIN_REF_BMZ_LANE_BP_BASE + bmz_core::lane::LANE_COUNT as i32 - 1;
 
