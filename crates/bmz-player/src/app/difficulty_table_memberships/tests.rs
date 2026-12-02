@@ -162,15 +162,66 @@ fn decide_and_result_exclude_courses_and_play_freezes_each_stages_memberships() 
     assert!(decide_memberships(&boot, first, true).entries().is_empty());
     assert!(decide_memberships(&boot, ChartTableHashes::default(), false).entries().is_empty());
 
-    let stage = PlayDifficultyTables::capture(&boot, first);
+    let stage = PlayDifficultyTables::capture(&boot, first, 0);
     store_table(&mut boot, &[(1, "12"), (2, "EX")]);
     assert_eq!(stage.memberships.joined(), "★11");
     assert_eq!(stage.for_result(first, false).joined(), "★11");
     assert!(stage.for_result(first, true).entries().is_empty());
     assert!(stage.for_result(second, false).entries().is_empty());
 
-    let stage = PlayDifficultyTables::capture(&boot, second);
+    let stage = PlayDifficultyTables::capture(&boot, second, 0);
     assert_eq!(stage.memberships.joined(), "★EX");
     assert!(stage.for_result(second, true).entries().is_empty());
     assert_eq!(decide_memberships(&boot, first, false).joined(), "★12");
+}
+
+#[test]
+fn play_memberships_reload_after_a_table_refetch_or_account_and_source_changes() {
+    let data = ProfileTestDir::new();
+    let mut boot = boot_with_source(&data);
+    store_table(&mut boot, &[(1, "11")]);
+    let chart = ChartTableHashes { sha256: Some([1; 32]), md5: Some([0; 16]) };
+    let other = ChartTableHashes { sha256: Some([2; 32]), md5: Some([0; 16]) };
+    let stage = PlayDifficultyTables::capture(&boot, chart, 0);
+    assert_eq!(stage.memberships.joined(), "★11");
+    assert!(stage.is_current(&boot, chart, 0));
+    assert!(!stage.is_current(&boot, other, 0));
+
+    // Replaying the same chart after the table was fetched again must not reuse the old level.
+    store_table(&mut boot, &[(1, "12")]);
+    assert!(!stage.is_current(&boot, chart, 1));
+    let stage = PlayDifficultyTables::capture(&boot, chart, 1);
+    assert_eq!(stage.memberships.joined(), "★12");
+    assert!(stage.is_current(&boot, chart, 1));
+
+    boot.app_config.tables.sources[0].enabled = false;
+    assert!(!stage.is_current(&boot, chart, 1));
+    assert!(PlayDifficultyTables::capture(&boot, chart, 1).memberships.entries().is_empty());
+    boot.app_config.tables.sources[0].enabled = true;
+    assert!(stage.is_current(&boot, chart, 1));
+
+    // Switching the IR account changes which account tables the lookup may return.
+    use crate::config::profile_config::{IrConfig, IrProviderConfig, IrProviderRoleConfig};
+    let ir = |account: &str| IrConfig {
+        primary_provider: "rian-ir".into(),
+        providers: vec![IrProviderConfig {
+            provider: "rian-ir".into(),
+            provider_key: "rian-ir".into(),
+            base_url: "https://example.invalid/ir/".into(),
+            enabled: true,
+            account_display_name: account.into(),
+            account_id: account.into(),
+            send_policy: Default::default(),
+            role: IrProviderRoleConfig::Primary,
+            last_login_at: Some(1),
+            last_success_at: None,
+        }],
+        ..Default::default()
+    };
+    boot.profile_config.ir = ir("first");
+    let stage = PlayDifficultyTables::capture(&boot, chart, 1);
+    assert!(stage.is_current(&boot, chart, 1));
+    boot.profile_config.ir = ir("second");
+    assert!(RianTableIdentity::from_ir_config(&boot.profile_config.ir).is_some());
+    assert!(!stage.is_current(&boot, chart, 1));
 }

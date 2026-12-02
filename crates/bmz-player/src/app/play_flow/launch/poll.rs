@@ -255,9 +255,7 @@ impl WinitApp {
         let app_config = self.play_session_app_config();
         let speed_locked = active_course_speed_locked(self.play.active_course.as_ref());
         let hashes = ChartTableHashes::from(&prepared.chart.identity);
-        if hashes != self.play.difficulty_table_memberships.hashes {
-            self.capture_play_difficulty_tables(hashes);
-        }
+        self.refresh_play_difficulty_tables(hashes);
         let difficulty_tables = self.play.difficulty_table_memberships.memberships.clone();
         let Some(snapshot) = &mut self.play.last_play_snapshot else {
             return;

@@ -31,15 +31,64 @@ enum SelectedMemberships {
     RetryAt(Instant),
 }
 
+/// Inputs other than the chart that decide which memberships a lookup returns.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct MembershipSources {
+    enabled_sources: Vec<String>,
+    account: Option<RianTableIdentity>,
+    /// Bumped whenever stored tables change, including a refetch of the same source.
+    revision: u64,
+}
+
+impl MembershipSources {
+    fn current(boot: &BootstrappedApp, revision: u64) -> Self {
+        Self {
+            enabled_sources: table_source_order(&boot.app_config),
+            account: RianTableIdentity::from_ir_config(&boot.profile_config.ir),
+            revision,
+        }
+    }
+
+    fn is_current(&self, boot: &BootstrappedApp, revision: u64) -> bool {
+        self.revision == revision
+            && self.account == RianTableIdentity::from_ir_config(&boot.profile_config.ir)
+            && self
+                .enabled_sources
+                .iter()
+                .map(String::as_str)
+                .eq(super::select_support::enabled_table_source_urls(&boot.app_config))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PlayDifficultyTables {
-    pub(super) hashes: ChartTableHashes,
+    hashes: ChartTableHashes,
+    /// Boxed to keep `WinitApp` within its stack size budget.
+    sources: Box<MembershipSources>,
     pub(super) memberships: DifficultyTableMemberships,
 }
 
 impl PlayDifficultyTables {
-    fn capture(boot: &BootstrappedApp, hashes: ChartTableHashes) -> Self {
-        Self { hashes, memberships: chart_memberships(boot, hashes) }
+    fn capture(boot: &BootstrappedApp, hashes: ChartTableHashes, revision: u64) -> Self {
+        let sources = MembershipSources::current(boot, revision);
+        let memberships = if hashes == ChartTableHashes::default() {
+            DifficultyTableMemberships::EMPTY
+        } else {
+            load_memberships(
+                &boot.library_db,
+                hashes,
+                &sources.enabled_sources,
+                sources.account.as_ref().map(RianTableIdentity::source_prefix),
+            )
+            .unwrap_or_default()
+        };
+        Self { hashes, sources: Box::new(sources), memberships }
+    }
+
+    /// Whether this capture still answers a lookup for `hashes` with the current tables,
+    /// enabled sources and IR account.
+    fn is_current(&self, boot: &BootstrappedApp, hashes: ChartTableHashes, revision: u64) -> bool {
+        self.hashes == hashes && self.sources.is_current(boot, revision)
     }
 
     pub(super) fn for_result(
@@ -63,8 +112,32 @@ impl WinitApp {
         select_memberships(&self.boot, &mut cached, selected)
     }
 
+    /// Loads the memberships for a new Play stage.
     pub(super) fn capture_play_difficulty_tables(&mut self, hashes: ChartTableHashes) {
-        self.play.difficulty_table_memberships = PlayDifficultyTables::capture(&self.boot, hashes);
+        self.play.difficulty_table_memberships = PlayDifficultyTables::capture(
+            &self.boot,
+            hashes,
+            self.select.difficulty_table_revision,
+        );
+    }
+
+    /// Reloads the Play memberships only when the chart, the stored tables, the enabled
+    /// sources or the IR account changed since the last capture.
+    pub(super) fn refresh_play_difficulty_tables(&mut self, hashes: ChartTableHashes) {
+        if !self.play.difficulty_table_memberships.is_current(
+            &self.boot,
+            hashes,
+            self.select.difficulty_table_revision,
+        ) {
+            self.capture_play_difficulty_tables(hashes);
+        }
+    }
+
+    /// Drops every cached membership after the stored difficulty tables change.
+    pub(super) fn invalidate_difficulty_table_memberships(&mut self) {
+        *self.select.difficulty_table_memberships.get_mut() = None;
+        self.select.difficulty_table_revision =
+            self.select.difficulty_table_revision.wrapping_add(1);
     }
 }
 

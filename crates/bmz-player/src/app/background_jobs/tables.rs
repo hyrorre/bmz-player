@@ -315,7 +315,7 @@ impl WinitApp {
             Err(error) => tracing::warn!(%error, "failed to refresh difficulty table metadata"),
         }
         self.select.table_breadcrumb_cache.borrow_mut().clear();
-        *self.select.difficulty_table_memberships.get_mut() = None;
+        self.invalidate_difficulty_table_memberships();
         self.invalidate_select_folder_summaries();
         self.reload_select_items();
     }
@@ -480,7 +480,7 @@ impl WinitApp {
         match completed {
             TableStoreCompletion::Ordinary(outcome) => {
                 if matches!(outcome, TableFetchOutcome::Succeeded(_)) {
-                    *self.select.difficulty_table_memberships.get_mut() = None;
+                    self.invalidate_difficulty_table_memberships();
                 }
                 self.record_table_fetch_outcome(outcome);
             }

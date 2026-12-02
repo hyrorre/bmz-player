@@ -53,3 +53,8 @@
 - `cargo test --workspace --locked --no-fail-fast -j 1`ではbmz-playerが3496 passed、112 failed、77 ignoredで、他のクレートとdoc-testは通過した。修正前の同一サンドボックスのbmz-playerバイナリは3492 passed、112 failed、77 ignored。失敗した112件のテスト名はすべて一致し、VMベースラインの30件とも照合した。一致した4件以外も、ソケット・D-Busの権限拒否を含め修正前に再現した。詳細ログはローカルの`.local/issue187-verification/brief4/`に保存した。
 - 最終の`cargo test -p bmz-skin-document -p bmz-skin -p bmz-render -p bmz-player --locked --no-fail-fast -j 1`でもbmz-playerは3496 passed、112 failed、77 ignored。失敗したテスト名はworkspace実行と修正前の実行の両方に全件一致した。bmz-renderは1092件、bmz-skinは446件、bmz-skin-documentは42件が通過した。
 - 最終差分について`git diff --check`と、ベース`66885264`の展開コピーに対する`git apply --check`が通過した。実機でのスキン表示と動画エンコードは未実施。
+
+## 2026-12-02 Play所属キャッシュの鮮度
+
+- Opusレビューの任意指摘（同じ譜面を続けてプレイすると前回の所属を使い、間の表再取得やIRアカウント切り替えが反映されない場合がある）に対応した。Playの所属は譜面ハッシュだけでなく、有効な取得元、IRアカウント、表の更新回数（`difficulty_table_revision`）を合わせて照合する。表の取得完了・削除・アカウント表の更新では、Selectのキャッシュを捨てると同時に更新回数を進める。[所属キャッシュ](../../crates/bmz-player/src/app/difficulty_table_memberships.rs)・[表の更新処理](../../crates/bmz-player/src/app/background_jobs/tables.rs)
+- 通常のPlay入場（Decide・リトライ）はもともと入場時に所属を取り直していた。照合をハッシュだけで行っていたのは、準備済み譜面の反映時とプレイセッション開始時の再確認で、練習モードの各ラウンドはこの経路だけを通る。これらで古い所属を使い続けることがなくなる。

@@ -345,6 +345,7 @@ impl WinitApp {
                 difficulty_tables: Vec::new(),
                 table_breadcrumb_cache: RefCell::new(HashMap::new()),
                 difficulty_table_memberships: Default::default(),
+                difficulty_table_revision: 0,
                 select_folder_summaries,
                 selected_index_stack: vec![0; folder_stack.len()],
                 folder_stack,

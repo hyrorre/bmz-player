@@ -561,9 +561,7 @@ impl WinitApp {
         snapshot.ready_elapsed_time = self.play_ready_animation_elapsed_time();
         snapshot.seamless_play_entry = self.play.play_entry_presentation.is_seamless();
         let hashes = ChartTableHashes::from_snapshot(&snapshot);
-        if hashes != self.play.difficulty_table_memberships.hashes {
-            self.capture_play_difficulty_tables(hashes);
-        }
+        self.refresh_play_difficulty_tables(hashes);
         self.apply_course_skin_context(&mut snapshot);
         self.apply_play_table_text(&mut snapshot);
         crate::screens::play_snapshot::refresh_play_skin_visuals_with_input_elapsed(

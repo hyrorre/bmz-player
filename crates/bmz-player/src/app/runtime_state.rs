@@ -59,6 +59,8 @@ pub(super) struct SelectRuntimeState {
     pub(super) difficulty_tables: Vec<DifficultyTableRecord>,
     pub(super) difficulty_table_memberships:
         RefCell<Option<super::difficulty_table_memberships::SelectedChartDifficultyTables>>,
+    /// Revision of the stored difficulty tables, shared by the Play membership cache.
+    pub(super) difficulty_table_revision: u64,
     pub(super) table_breadcrumb_cache: RefCell<HashMap<String, TableBreadcrumb>>,
     pub(super) select_folder_summaries: SelectFolderSummaryRuntime,
     pub(super) folder_stack: Vec<String>,
