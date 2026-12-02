@@ -315,6 +315,7 @@ impl WinitApp {
             Err(error) => tracing::warn!(%error, "failed to refresh difficulty table metadata"),
         }
         self.select.table_breadcrumb_cache.borrow_mut().clear();
+        self.invalidate_difficulty_table_memberships();
         self.invalidate_select_folder_summaries();
         self.reload_select_items();
     }
@@ -477,7 +478,12 @@ impl WinitApp {
             return;
         };
         match completed {
-            TableStoreCompletion::Ordinary(outcome) => self.record_table_fetch_outcome(outcome),
+            TableStoreCompletion::Ordinary(outcome) => {
+                if matches!(outcome, TableFetchOutcome::Succeeded(_)) {
+                    self.invalidate_difficulty_table_memberships();
+                }
+                self.record_table_fetch_outcome(outcome);
+            }
             TableStoreCompletion::Account { generation, identity, result } => {
                 if generation != self.jobs.table_fetch.rian_generation
                     || RianTableIdentity::from_ir_config(&self.boot.profile_config.ir).as_ref()
@@ -544,15 +550,7 @@ impl WinitApp {
         let failed = report.failed_count();
         tracing::info!(requested = report.requested, succeeded, failed, "table fetch complete");
         if succeeded > 0 {
-            match self.boot.library_db.list_difficulty_tables() {
-                Ok(tables) => self.select.difficulty_tables = tables,
-                Err(error) => {
-                    tracing::warn!(%error, "failed to refresh difficulty table metadata")
-                }
-            }
-            self.select.table_breadcrumb_cache.borrow_mut().clear();
-            self.invalidate_select_folder_summaries();
-            self.reload_select_items();
+            self.refresh_difficulty_tables_and_select();
         }
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         if let Some(message) =

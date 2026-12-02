@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::difficulty_table_memberships::{ChartTableHashes, decide_memberships};
 use crate::config::profile_config::SevenToNineRuleMode;
 
 impl WinitApp {
@@ -209,6 +210,12 @@ impl WinitApp {
         );
         snapshot.effective_target_name =
             ResolvedTarget::prepared_chart_name(options.resolved_target.as_ref(), options.target);
+        let hashes = match &chart_metadata {
+            Some(chart) => ChartTableHashes { sha256: Some(chart.sha256), md5: Some(chart.md5) },
+            None => ChartTableHashes::from_snapshot(&snapshot),
+        };
+        snapshot.difficulty_tables =
+            decide_memberships(&self.boot, hashes, self.play.active_course.is_some());
         self.reload_decide_skin_for_chart(&snapshot);
         // Play スキンは裏で decode+upload を進めるが、Decide 入場では待たない。
         // Play 入場時も完了をフレーム間で確認し、READY の開始を待機する。

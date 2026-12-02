@@ -17,6 +17,51 @@ pub use bmz_skin_document::{
     ResultNoteGraphBucket, ResultTimingDistribution, ResultTimingPoint,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DifficultyTableMembership {
+    pub symbol: String,
+    pub level: String,
+    pub name: String,
+    pub source_url: String,
+}
+
+/// The entries and their display text share the lifetime of the chart snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DifficultyTableMemberships(Option<Arc<DifficultyTableMembershipData>>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct DifficultyTableMembershipData {
+    entries: Vec<DifficultyTableMembership>,
+    labels: Vec<String>,
+    joined: String,
+}
+
+impl DifficultyTableMemberships {
+    pub const EMPTY: Self = Self(None);
+
+    pub fn new(entries: Vec<DifficultyTableMembership>) -> Self {
+        if entries.is_empty() {
+            return Self::EMPTY;
+        }
+        let labels: Vec<_> =
+            entries.iter().map(|entry| format!("{}{}", entry.symbol, entry.level)).collect();
+        let joined = labels.join(" ");
+        Self(Some(Arc::new(DifficultyTableMembershipData { entries, labels, joined })))
+    }
+
+    pub fn entries(&self) -> &[DifficultyTableMembership] {
+        self.0.as_deref().map_or(&[], |data| data.entries.as_slice())
+    }
+
+    pub fn label(&self, index: usize) -> &str {
+        self.0.as_deref().and_then(|data| data.labels.get(index)).map_or("", String::as_str)
+    }
+
+    pub fn joined(&self) -> &str {
+        self.0.as_deref().map_or("", |data| data.joined.as_str())
+    }
+}
+
 pub const SKIN_SOURCE_LN_UNDEFINED_BIT: u8 = 1 << 0;
 pub const SKIN_SOURCE_LN_DEFINED_LN_BIT: u8 = 1 << 1;
 pub const SKIN_SOURCE_LN_DEFINED_CN_BIT: u8 = 1 << 2;
@@ -362,6 +407,7 @@ pub struct RenderSnapshot {
     /// Original chart-file hashes for skin text 1030 / 1031.
     pub chart_md5: Option<[u8; 16]>,
     pub chart_sha256: Option<[u8; 32]>,
+    pub difficulty_tables: DifficultyTableMemberships,
     pub title: String,
     pub subtitle: String,
     pub artist: String,

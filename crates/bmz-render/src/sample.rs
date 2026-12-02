@@ -37,6 +37,7 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
 
     AppSceneSnapshot::Select(SelectSnapshot {
         screen_size: [0, 0],
+        difficulty_tables: Default::default(),
         time: TimeUs(12_345_000),
         player_name: "Sample Player".to_string(),
         current_fps: 60,
@@ -222,6 +223,7 @@ pub fn sample_play_scene() -> AppSceneSnapshot {
 
 pub fn sample_result_scene() -> AppSceneSnapshot {
     AppSceneSnapshot::Result(ResultSnapshot {
+        difficulty_tables: Default::default(),
         chart_md5: None,
         chart_sha256: None,
         screen_size: [0, 0],

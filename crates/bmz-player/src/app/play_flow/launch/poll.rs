@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::difficulty_table_memberships::ChartTableHashes;
 
 fn failed_preload_targets_launch(
     chart_id: i64,
@@ -253,6 +254,9 @@ impl WinitApp {
         );
         let app_config = self.play_session_app_config();
         let speed_locked = active_course_speed_locked(self.play.active_course.as_ref());
+        let hashes = ChartTableHashes::from(&prepared.chart.identity);
+        self.refresh_play_difficulty_tables(hashes);
+        let difficulty_tables = self.play.difficulty_table_memberships.memberships.clone();
         let Some(snapshot) = &mut self.play.last_play_snapshot else {
             return;
         };
@@ -263,6 +267,7 @@ impl WinitApp {
             prepared.score_key.rule_mode,
             battle_presentation,
         );
+        snapshot.difficulty_tables = difficulty_tables;
         snapshot.skin_attempt.merge_known(prepared.skin_attempt);
         apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
         ResolvedTarget::apply_to_loading_snapshot(

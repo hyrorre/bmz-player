@@ -209,6 +209,46 @@ fn export_uses_library_chart_encoding_without_writing_to_library() {
     assert_ne!(automatic.play.session.chart.metadata.title, "한글음악");
 }
 
+#[test]
+fn export_play_snapshot_includes_difficulty_table_memberships() {
+    use crate::config::app_config::{AppConfig, DifficultyTableSource};
+    use crate::difficulty_table::{FetchedDifficultyTable, FetchedTableEntry};
+    use crate::storage::{
+        common::hash_to_hex, library_db::LibraryDatabase, migration::migrate_library_db,
+    };
+
+    let fixture = Fixture::new();
+    let source_url = "https://example.com/table";
+    let mut config = AppConfig::default();
+    config.tables.sources = vec![DifficultyTableSource { url: source_url.into(), enabled: true }];
+    crate::config::save::save_app_config(&fixture.paths.config_toml, &config).unwrap();
+    migrate_library_db(&fixture.paths.library_db).unwrap();
+    let mut db = LibraryDatabase::open(&fixture.paths.library_db).unwrap();
+    let identity =
+        bmz_chart::hash::compute_chart_identity(&fs::read(&fixture.options.chart).unwrap());
+    db.upsert_difficulty_table(&FetchedDifficultyTable {
+        source_url: source_url.into(),
+        head_url: source_url.into(),
+        name: "Test table".into(),
+        symbol: "sl".into(),
+        level_order: Vec::new(),
+        entries: vec![FetchedTableEntry {
+            level: "07".into(),
+            sha256: hash_to_hex(&identity.file_sha256),
+            ..Default::default()
+        }],
+        courses: Vec::new(),
+        fetched_at: 1,
+    })
+    .unwrap();
+
+    let simulation = fixture.simulation();
+    assert!(db.delete_difficulty_table(source_url).unwrap());
+    let snapshot = simulation.snapshot(0, &Default::default());
+    assert_eq!(snapshot.difficulty_tables.joined(), "sl07");
+    assert_eq!(snapshot.difficulty_tables.entries()[0].source_url, source_url);
+}
+
 struct Fixture {
     root: PathBuf,
     paths: AppPaths,

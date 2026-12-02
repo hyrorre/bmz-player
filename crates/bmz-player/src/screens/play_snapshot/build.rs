@@ -458,6 +458,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         table_text_primary: String::new(),
         table_text_secondary: String::new(),
         table_text_fallback: String::new(),
+        difficulty_tables: Default::default(),
         key_mode: session.chart.metadata.key_mode,
         visible_notes: std::array::from_fn(|_| Vec::new()),
         visible_mines: std::array::from_fn(|_| Vec::new()),

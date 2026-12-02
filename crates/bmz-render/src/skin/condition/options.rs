@@ -211,6 +211,7 @@ pub(in crate::skin) fn test_skin_op(
         SKIN_OPTION_BMZ_EXIT_HOLD_ACTIVE => state.exit_hold.elapsed_ms.is_some(),
         SKIN_OPTION_BMZ_SYSTEM_MESSAGE_VISIBLE => state.system_message_visible,
         SKIN_OPTION_BMZ_CHART_TEXT_VISIBLE => state.chart_text_visible,
+        SKIN_OPTION_BMZ_DIFFICULTY_TABLES_VISIBLE => !state.difficulty_tables.joined().is_empty(),
         SKIN_OPTION_BMZ_CHART_MISS_TEXT_ACTIVE => state.chart_miss_text_ms.is_some(),
         SKIN_OPTION_BMZ_JUDGE_LANE_PGREAT_BASE..=SKIN_OPTION_BMZ_JUDGE_LANE_PGREAT_LAST => {
             state.judge_lane_index[(op - SKIN_OPTION_BMZ_JUDGE_LANE_PGREAT_BASE) as usize]

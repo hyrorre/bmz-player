@@ -20,9 +20,11 @@ use crate::{
 };
 use bmz_chart::model::PlayableChart;
 use bmz_gameplay::input::backend::NullInputBackend;
+use bmz_render::snapshot::DifficultyTableMemberships;
 
 pub struct Prepared {
     pub play: PreparedPlaySession,
+    pub difficulty_tables: DifficultyTableMemberships,
     pub profile: ProfileConfig,
     pub best: Option<u32>,
     pub ghost: Option<Vec<u8>>,
@@ -34,6 +36,7 @@ pub struct Prepared {
 pub(super) struct ExportInputs {
     pub chart_path: PathBuf,
     pub table_level: String,
+    difficulty_tables: DifficultyTableMemberships,
     pub prepared_chart: PreparedPlayChart,
     library: LibraryDatabase,
     chart_id: i64,
@@ -97,6 +100,7 @@ impl ExportInputs {
         play.session.input_offset_auto_adjust = None;
         Ok(Prepared {
             play,
+            difficulty_tables: self.difficulty_tables,
             profile: self.profile,
             best: self.best,
             ghost: self.ghost,
@@ -120,7 +124,7 @@ pub(super) fn load_inputs_with_profile(
     options: &VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
-    profile: Option<ProfileConfig>,
+    profile: Option<queued::QueuedExportProfile>,
 ) -> Result<ExportInputs> {
     let seed = match options.seed {
         Some(seed) => seed,
@@ -133,10 +137,15 @@ pub(super) fn load_inputs_with_profile(
     };
     let profile_id = profile_id.unwrap_or(&app.active_profile);
     let profile_paths: ProfilePaths = crate::paths::resolve_profile_paths(paths, profile_id)?;
-    let mut profile = match profile {
-        Some(profile) => profile,
-        None => load_profile_config(&profile_paths.profile_toml)
-            .with_context(|| format!("cannot read profile {profile_id}"))?,
+    let (mut profile, ir_table_source_prefix) = match profile {
+        Some(profile) => (toml::from_str(&profile.profile_toml)?, profile.ir_table_source_prefix),
+        None => {
+            let profile = load_profile_config(&profile_paths.profile_toml)
+                .with_context(|| format!("cannot read profile {profile_id}"))?;
+            let prefix = crate::ir::table::RianTableIdentity::from_ir_config(&profile.ir)
+                .map(|identity| identity.source_prefix().to_owned());
+            (profile, prefix)
+        }
     };
     // Parse/cache writes are isolated in an ephemeral library; the user's DBs never migrate.
     let mut library = export_library()?;
@@ -155,31 +164,35 @@ pub(super) fn load_inputs_with_profile(
         .1
         .map(|encoding| encoding.name().to_owned());
     let mut table_level = String::new();
-    if options.output.file_name().is_some_and(|name| name.to_string_lossy().contains("{table}")) {
-        let sources: Vec<_> = app
-            .tables
-            .sources
-            .iter()
-            .filter(|source| source.enabled)
-            .map(|source| source.url.clone())
-            .collect();
-        if !sources.is_empty()
-            && paths.library_db.is_file()
-            && let Some(chart) = library.list_charts_by_ids(&[imported.chart_id])?.pop()
-        {
-            let result = LibraryDatabase::open_read_only(&paths.library_db).and_then(|db| {
-                crate::screens::select_model::difficulty_table_text_for_chart_with_active_sources(
+    let mut difficulty_tables = DifficultyTableMemberships::EMPTY;
+    let sources: Vec<_> =
+        app.tables.sources.iter().filter(|s| s.enabled).map(|s| s.url.clone()).collect();
+    if (!sources.is_empty() || ir_table_source_prefix.is_some()) && paths.library_db.is_file() {
+        match LibraryDatabase::open_read_only(&paths.library_db) {
+            Ok(db) => {
+                difficulty_tables = crate::app::load_difficulty_table_memberships(
                     &db,
-                    &chart,
+                    crate::app::ChartTableHashes::from(&imported.chart.identity),
                     &sources,
-                    None,
-                    Some(&sources),
+                    ir_table_source_prefix.as_deref(),
                 )
-            });
-            match result {
-                Ok(table) => table_level = table.table_level,
-                Err(error) => tracing::warn!(%error, "could not read export chart table level"),
+                .unwrap_or_default();
+                if !sources.is_empty()
+                    && options
+                        .output
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().contains("{table}"))
+                    && let Some(chart) = library.list_charts_by_ids(&[imported.chart_id])?.pop()
+                {
+                    match crate::screens::select_model::difficulty_table_text_for_chart_with_active_sources(
+                        &db, &chart, &sources, None, Some(&sources),
+                    ) {
+                        Ok(table) => table_level = table.table_level,
+                        Err(error) => tracing::warn!(%error, "could not read export chart table level"),
+                    }
+                }
             }
+            Err(error) => tracing::warn!(%error, "could not read export chart difficulty tables"),
         }
     }
     profile.activate_play_mode(imported.chart.metadata.key_mode);
@@ -240,6 +253,7 @@ pub(super) fn load_inputs_with_profile(
     Ok(ExportInputs {
         chart_path,
         table_level,
+        difficulty_tables,
         prepared_chart,
         library,
         chart_id: imported.chart_id,
@@ -423,6 +437,7 @@ fn validate_sound_files(
 pub(super) struct DirectInputs {
     chart_path: PathBuf,
     chart_sha256: [u8; 32],
+    difficulty_tables: Vec<bmz_render::snapshot::DifficultyTableMembership>,
     archive_generation: Option<String>,
     encoding: Option<String>,
     sound_files: Vec<(PathBuf, SoundFileStamp)>,
@@ -442,6 +457,7 @@ impl ExportInputs {
         Ok(DirectInputs {
             chart_path: self.chart_path.clone(),
             chart_sha256: self.prepared_chart.chart.identity.file_sha256,
+            difficulty_tables: self.difficulty_tables.entries().to_vec(),
             archive_generation: self
                 .prepared_chart
                 .archive_resources
@@ -465,6 +481,7 @@ impl DirectInputs {
         let Self {
             chart_path,
             chart_sha256,
+            difficulty_tables,
             archive_generation,
             encoding,
             sound_files,
@@ -505,6 +522,7 @@ impl DirectInputs {
         Ok(ExportInputs {
             chart_path,
             table_level: String::new(),
+            difficulty_tables: DifficultyTableMemberships::new(difficulty_tables),
             prepared_chart,
             library,
             chart_id: imported.chart_id,

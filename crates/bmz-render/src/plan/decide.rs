@@ -44,6 +44,7 @@ pub(super) fn plan_decide(
             gauge_border: snapshot.gauge_border,
             play_level: skin_level_number(&snapshot.play_level),
             table_song: !snapshot.table_text_primary.is_empty(),
+            difficulty_tables: snapshot.difficulty_tables.clone(),
             difficulty: skin_difficulty_code(&snapshot.difficulty_name),
             judge_rank: snapshot.judge_rank,
             has_stagefile: snapshot.stagefile_background,
@@ -96,6 +97,7 @@ pub(super) fn plan_decide(
             table_text_primary: &snapshot.table_text_primary,
             table_text_secondary: &snapshot.table_text_secondary,
             table_text_fallback: &snapshot.table_text_fallback,
+            difficulty_tables: &snapshot.difficulty_tables,
             course_titles: string_array_refs(&snapshot.course_titles),
             ..SkinTextState::default()
         };

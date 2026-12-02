@@ -5,10 +5,11 @@ use bmz_core::lane::LANE_COUNT;
 use super::PropertyFamily;
 use crate::{
     SKIN_OPTION_BMZ_CHART_MISS_TEXT_ACTIVE, SKIN_OPTION_BMZ_CHART_TEXT_VISIBLE,
-    SKIN_OPTION_BMZ_SYSTEM_MESSAGE_VISIBLE, SKIN_REF_BMZ_LANE_BP_BASE,
-    SKIN_REF_BMZ_LANE_NOTES_BASE, SKIN_REF_BMZ_LANE_RANK_BASE, SKIN_REF_BMZ_SELECT_MODE_INDEX,
-    SKIN_TEXT_BMZ_CHART_MISS_TEXT, SKIN_TEXT_BMZ_CHART_TEXT, SKIN_TEXT_BMZ_LANE_EX_RATE_BASE,
-    SKIN_TEXT_BMZ_SYSTEM_MESSAGE,
+    SKIN_OPTION_BMZ_DIFFICULTY_TABLES_VISIBLE, SKIN_OPTION_BMZ_SYSTEM_MESSAGE_VISIBLE,
+    SKIN_REF_BMZ_LANE_BP_BASE, SKIN_REF_BMZ_LANE_NOTES_BASE, SKIN_REF_BMZ_LANE_RANK_BASE,
+    SKIN_REF_BMZ_SELECT_MODE_INDEX, SKIN_TEXT_BMZ_CHART_MISS_TEXT, SKIN_TEXT_BMZ_CHART_TEXT,
+    SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1, SKIN_TEXT_BMZ_DIFFICULTY_TABLES_TEXT,
+    SKIN_TEXT_BMZ_LANE_EX_RATE_BASE, SKIN_TEXT_BMZ_SYSTEM_MESSAGE,
 };
 
 const INTEGER_NAMES: &[(&str, i32)] = &[("bmz_select_mode_index", SKIN_REF_BMZ_SELECT_MODE_INDEX)];
@@ -22,12 +23,24 @@ const STRING_NAMES: &[(&str, i32)] = &[
     ("bmz_chart_miss_text", SKIN_TEXT_BMZ_CHART_MISS_TEXT),
     ("bmz_chart_text", SKIN_TEXT_BMZ_CHART_TEXT),
     ("bmz_system_message", SKIN_TEXT_BMZ_SYSTEM_MESSAGE),
+    ("bmz_difficulty_tables_text", SKIN_TEXT_BMZ_DIFFICULTY_TABLES_TEXT),
+    ("bmz_difficulty_table_1", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1),
+    ("bmz_difficulty_table_2", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1 + 1),
+    ("bmz_difficulty_table_3", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1 + 2),
+    ("bmz_difficulty_table_4", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1 + 3),
+    ("bmz_difficulty_table_5", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1 + 4),
+    ("bmz_difficulty_table_6", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1 + 5),
+    ("bmz_difficulty_table_7", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1 + 6),
+    ("bmz_difficulty_table_8", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1 + 7),
+    ("bmz_difficulty_table_9", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1 + 8),
+    ("bmz_difficulty_table_10", SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1 + 9),
 ];
 
 const BOOLEAN_NAMES: &[(&str, i32)] = &[
     ("bmz_chart_miss_text_active", SKIN_OPTION_BMZ_CHART_MISS_TEXT_ACTIVE),
     ("bmz_chart_text_visible", SKIN_OPTION_BMZ_CHART_TEXT_VISIBLE),
     ("bmz_system_message_visible", SKIN_OPTION_BMZ_SYSTEM_MESSAGE_VISIBLE),
+    ("bmz_difficulty_tables_visible", SKIN_OPTION_BMZ_DIFFICULTY_TABLES_VISIBLE),
 ];
 
 pub(super) fn resolve(family: PropertyFamily, name: &str) -> Option<i32> {
@@ -60,6 +73,27 @@ pub(super) fn resolve(family: PropertyFamily, name: &str) -> Option<i32> {
 mod tests {
     use super::super::*;
     use super::{BOOLEAN_NAMES, INTEGER_NAMES, STRING_NAMES};
+
+    #[test]
+    fn resolves_difficulty_table_property_names() {
+        assert_eq!(
+            resolve_property_name(PropertyFamily::String, "bmz_difficulty_tables_text"),
+            Some(20_400)
+        );
+        for slot in 1..=10 {
+            assert_eq!(
+                resolve_property_name(
+                    PropertyFamily::String,
+                    &format!("bmz_difficulty_table_{slot}")
+                ),
+                Some(20_400 + slot)
+            );
+        }
+        assert_eq!(
+            resolve_property_name(PropertyFamily::Boolean, "bmz_difficulty_tables_visible"),
+            Some(20_411)
+        );
+    }
 
     #[test]
     fn bmz_names_are_family_scoped_and_do_not_shadow_beatoraja_names() {

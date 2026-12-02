@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::difficulty_table_memberships::ChartTableHashes;
 
 impl WinitApp {
     pub(super) fn view_state(&self) -> AppViewState {
@@ -153,6 +154,10 @@ impl WinitApp {
                 AppSceneSnapshot::Result(ResultSnapshot {
                     chart_md5: summary.chart_md5,
                     chart_sha256: summary.chart_sha256,
+                    difficulty_tables: self.play.difficulty_table_memberships.for_result(
+                        ChartTableHashes { sha256: summary.chart_sha256, md5: summary.chart_md5 },
+                        self.play.active_course.is_some() || self.result.finished_course.is_some(),
+                    ),
                     screen_size: [0, 0],
                     last_played_at: summary.last_played_at,
                     lr2_progress: if self.result.lr2_result_epoch
@@ -628,6 +633,7 @@ impl WinitApp {
     }
 
     pub(super) fn apply_play_table_text(&self, snapshot: &mut RenderSnapshot) {
+        snapshot.difficulty_tables = self.play.difficulty_table_memberships.memberships.clone();
         snapshot.table_text_primary = self.play.play_table_text_primary.clone();
         snapshot.table_text_secondary = self.play.play_table_text_secondary.clone();
         snapshot.table_text_fallback = self.play.play_table_text_fallback.clone();

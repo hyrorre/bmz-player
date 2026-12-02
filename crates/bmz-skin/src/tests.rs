@@ -73,6 +73,7 @@ struct TestLuaMainState {
     numbers: BTreeMap<i32, i64>,
     floats: BTreeMap<i32, f64>,
     texts: BTreeMap<i32, String>,
+    difficulty_tables: Vec<crate::LuaDifficultyTableEntry<'static>>,
     timers: BTreeMap<i32, i32>,
     offsets: BTreeMap<i32, LuaSkinOffsetValue>,
     session_counts: (i64, i64),
@@ -106,6 +107,10 @@ impl LuaMainState for TestLuaMainState {
 
     fn text(&self, id: i32) -> String {
         self.texts.get(&id).cloned().unwrap_or_default()
+    }
+
+    fn difficulty_tables(&self) -> Vec<crate::LuaDifficultyTableEntry<'_>> {
+        self.difficulty_tables.clone()
     }
 
     fn timer(&self, id: i32) -> Option<i32> {

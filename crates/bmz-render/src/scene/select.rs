@@ -26,6 +26,7 @@ pub struct SelectSnapshot {
     pub operating_time_ms: i32,
     pub skin_input: SkinLogicalInputSnapshot,
     pub skin_attempt: SkinAttemptState,
+    pub difficulty_tables: DifficultyTableMemberships,
     /// 現在の選曲スキンスロットに設定された destination offset。
     pub skin_offsets: SkinOffsetValues,
     pub selection_time: TimeUs,
@@ -293,6 +294,7 @@ impl Default for SelectSnapshot {
             operating_time_ms: 0,
             skin_input: SkinLogicalInputSnapshot::default(),
             skin_attempt: SkinAttemptState::default(),
+            difficulty_tables: Default::default(),
             skin_offsets: SkinOffsetValues::default(),
             selection_time: TimeUs::default(),
             option_panel_time: TimeUs::default(),

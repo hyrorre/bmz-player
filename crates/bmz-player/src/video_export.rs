@@ -1,7 +1,6 @@
 //! Deterministic, device-independent Play scene video generation.
 #[cfg(windows)]
 use crate::cli::{VideoCodec, VideoEncoder};
-use crate::config::profile_config::ProfileConfig;
 use crate::{cli::VideoExportOptions, paths::AppPaths};
 use anyhow::{Context, Result, ensure};
 use bmz_core::time::TimeUs;
@@ -59,7 +58,7 @@ fn run_with_snapshot(
     mut options: VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
-    profile: Option<ProfileConfig>,
+    profile: Option<queued::QueuedExportProfile>,
     staged_output: Option<&Path>,
 ) -> Result<()> {
     let inputs = prepare_export(&mut options, paths, profile_id, profile)?;
@@ -94,7 +93,7 @@ fn prepare_export(
     options: &mut VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
-    profile: Option<ProfileConfig>,
+    profile: Option<queued::QueuedExportProfile>,
 ) -> Result<prepare::ExportInputs> {
     crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
     let started = Instant::now();
@@ -111,6 +110,16 @@ fn prepare_export(
         &chart.subtitle,
     )?;
     Ok(inputs)
+}
+
+#[cfg(test)]
+pub(crate) fn queued_difficulty_tables_for_test(
+    options: &mut VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+    profile: queued::QueuedExportProfile,
+) -> Result<bmz_render::snapshot::DifficultyTableMemberships> {
+    Ok(prepare_export(options, paths, profile_id, Some(profile))?.start()?.difficulty_tables)
 }
 
 #[cfg(all(test, windows))]
