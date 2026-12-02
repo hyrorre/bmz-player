@@ -198,6 +198,8 @@ pub const fn default_select_exit_hold_ms() -> u32 {
 pub struct PlayDefaultsConfig {
     #[serde(default)]
     pub rule_mode: RuleMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_rules: Vec<RuleMode>,
     #[serde(default)]
     pub ln_mode_policy: LnPolicySetting,
     /// Key-mode conversion applied before play. Unsupported source modes leave
@@ -293,6 +295,14 @@ pub struct PlayDefaultsConfig {
 }
 
 impl PlayDefaultsConfig {
+    pub(crate) fn set_primary_rule(&mut self, next: RuleMode) {
+        if self.rule_mode != next && self.additional_rules.contains(&next) {
+            self.additional_rules.retain(|rule| *rule != next && *rule != self.rule_mode);
+            self.additional_rules.push(self.rule_mode);
+        }
+        self.rule_mode = next;
+    }
+
     /// AUTO SCRATCH を切り替える。DP OPTION の BATTLE は AUTO SCRATCH 併用時に
     /// BATTLE AS として扱うため、LR2 の D-BATTLE と同じく両者を連動させる。
     pub fn set_auto_scratch(&mut self, enabled: bool) {

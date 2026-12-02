@@ -6,13 +6,15 @@ fn select_lua_load_reads_only_the_selected_rival_name() {
     let stats = PlayerStatsSnapshot::default();
     for rival in [None, Some("Alice")] {
         let state = FrontendLuaLoadInputs {
+            rule_mode: bmz_gameplay::rule::RuleMode::Dx,
             player_name: "Player",
             ir_name: None,
             select_rival_name: rival,
             player_stats: &stats,
         }
-        .lua_runtime_state(None);
+        .select_lua_runtime_state(None);
         assert_eq!(state.text_values[&1], rival.unwrap_or_default());
+        assert_eq!(state.text_values[&bmz_render::skin::STRING_PRIMARY_SCORING_RULE], "DX");
     }
 }
 
@@ -82,6 +84,7 @@ fn frontend_reload_reuses_installed_fonts_after_cache_eviction_and_reloads_chang
             &mut pipeline,
             SkinReloadRequest { decide: true, ..Default::default() },
             FrontendLuaLoadInputs {
+                rule_mode: Default::default(),
                 player_name: "test",
                 ir_name: None,
                 select_rival_name: None,
@@ -142,6 +145,7 @@ return skin
             &mut pipeline,
             SkinReloadRequest { select: true, ..Default::default() },
             FrontendLuaLoadInputs {
+                rule_mode: Default::default(),
                 player_name: "test",
                 ir_name: None,
                 select_rival_name: None,
@@ -205,6 +209,7 @@ fn mz_select_player_rank_panel_uses_profile_player_stats() {
         &mut pipeline,
         SkinReloadRequest { select: true, ..Default::default() },
         FrontendLuaLoadInputs {
+            rule_mode: Default::default(),
             player_name: "test",
             ir_name: None,
             select_rival_name: None,
@@ -280,6 +285,7 @@ fn frontend_skin_loads_read_back_files_written_by_earlier_loads() {
             &mut pipeline,
             SkinReloadRequest { decide: true, ..Default::default() },
             FrontendLuaLoadInputs {
+                rule_mode: Default::default(),
                 player_name: "test",
                 ir_name: None,
                 select_rival_name: None,

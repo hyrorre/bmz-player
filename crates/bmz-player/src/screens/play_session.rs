@@ -119,6 +119,7 @@ impl SRandomScheme {
 
 #[derive(Debug, Clone)]
 pub struct PlaySessionOptions {
+    pub compare_rules: bool,
     /// Preload workers read archive chart assets into memory. Other callers import only the
     /// chart, so the window thread never decodes an archive.
     pub read_archive_assets: bool,
@@ -441,6 +442,7 @@ impl PreloadedPlaySession {
 impl Default for PlaySessionOptions {
     fn default() -> Self {
         Self {
+            compare_rules: false,
             read_archive_assets: false,
             play_config_key_mode: None,
             session_mode: SessionMode::Normal,

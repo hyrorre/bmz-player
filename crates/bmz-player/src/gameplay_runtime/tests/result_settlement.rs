@@ -13,7 +13,7 @@ use bmz_core::clear::GaugeType;
 
 const END_US: i64 = 1_000_000;
 
-fn single_note_chart() -> Arc<PlayableChart> {
+pub(super) fn single_note_chart() -> Arc<PlayableChart> {
     let mut chart = (*chart()).clone();
     chart.lane_notes = std::array::from_fn(|_| Vec::new());
     chart.long_notes.clear();
@@ -39,7 +39,7 @@ fn single_note_session(input: SharedInputBackend) -> GameSession {
     session
 }
 
-fn key(kind: InputKind, at_ms: i64) -> DeviceInputEvent {
+pub(super) fn key(kind: InputKind, at_ms: i64) -> DeviceInputEvent {
     DeviceInputEvent {
         device: DeviceId(0),
         control: keyboard_control("Z"),

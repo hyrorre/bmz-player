@@ -584,6 +584,7 @@ impl ProfileConfig {
             updated_at: now,
             play: PlayDefaultsConfig {
                 rule_mode: RuleMode::Beatoraja,
+                additional_rules: Vec::new(),
                 ln_mode_policy: LnPolicySetting::AutoLn,
                 key_mode_conversion: KeyModeConversionConfig::Off,
                 seven_to_nine_pattern: SevenToNinePattern::default(),

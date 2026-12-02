@@ -53,6 +53,7 @@ impl WinitApp {
             &mut self.skin.skin_pipeline,
             texture_request,
             FrontendLuaLoadInputs {
+                rule_mode: self.boot.profile_config.play.rule_mode,
                 player_name: &self.boot.profile_config.display_name,
                 ir_name: result_ir_skin_name(&self.boot.profile_config.ir),
                 select_rival_name: self.select.select_ir.active_rival_display_name(),
@@ -196,6 +197,7 @@ impl WinitApp {
             &self.boot.app_paths,
             SkinKind::Select,
             FrontendLuaLoadInputs {
+                rule_mode: self.boot.profile_config.play.rule_mode,
                 player_name: &self.boot.profile_config.display_name,
                 ir_name: result_ir_skin_name(&self.boot.profile_config.ir),
                 select_rival_name: self.select.select_ir.active_rival_display_name(),
@@ -272,6 +274,7 @@ impl WinitApp {
             &mut self.skin.skin_pipeline,
             request,
             FrontendLuaLoadInputs {
+                rule_mode: self.boot.profile_config.play.rule_mode,
                 player_name: &self.boot.profile_config.display_name,
                 ir_name: result_ir_skin_name(&self.boot.profile_config.ir),
                 select_rival_name: self.select.select_ir.active_rival_display_name(),

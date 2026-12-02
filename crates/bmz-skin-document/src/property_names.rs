@@ -46,7 +46,17 @@ fn resolve_beatoraja_property_name(family: PropertyFamily, name: &str) -> Option
             .or_else(|| lookup(FLOAT_NAMES, name))
             .or_else(|| lookup(RATE_NAMES, name)),
         PropertyFamily::String => {
-            lookup_numbered(STRING_PATTERNS, name).or_else(|| lookup(STRING_NAMES, name))
+            // Scoring names introduced after the pinned factory tables.
+            match name {
+                "primary_scoring_rule" => Some(crate::STRING_PRIMARY_SCORING_RULE),
+                "display_scoring_rule" => Some(crate::STRING_DISPLAY_SCORING_RULE),
+                "configured_primary_scoring_rule" => {
+                    Some(crate::STRING_CONFIGURED_PRIMARY_SCORING_RULE)
+                }
+                "scoring_rule" => Some(crate::STRING_SCORING_RULE),
+                "primary_scoring_details" => Some(crate::STRING_PRIMARY_SCORING_DETAILS),
+                _ => lookup_numbered(STRING_PATTERNS, name).or_else(|| lookup(STRING_NAMES, name)),
+            }
         }
         PropertyFamily::Boolean => {
             lookup_numbered(BOOLEAN_PATTERNS, name).or_else(|| lookup(BOOLEAN_NAMES, name))
@@ -223,6 +233,11 @@ mod tests {
         }
         for (name, id) in [
             ("key1", 40),
+            ("primary_scoring_rule", 1011),
+            ("display_scoring_rule", 1012),
+            ("configured_primary_scoring_rule", 1013),
+            ("scoring_rule", 1014),
+            ("primary_scoring_details", 1015),
             ("key10", 49),
             ("key11", 240),
             ("key54", 283),

@@ -251,6 +251,13 @@ fn take_due_player_inputs(session: &mut GameSession, now: TimeUs) -> Vec<InputEv
         .into_iter()
         .map(|edge| edge.input)
         .collect();
+    // After primary settlement each remaining rule owns its delivery boundary.
+    for comparison in &mut session.comparisons {
+        if comparison.session.scoring_closed_at.is_none() {
+            let processed = comparison.session.conditional.processed_time;
+            comparison.inputs.extend(inputs.iter().map(|&input| TimedInput::new(input, processed)));
+        }
+    }
     update_recent_inputs(session, &inputs, now);
     update_lane_key_states(session, &inputs);
     inputs
@@ -693,8 +700,12 @@ impl InputScoring for GameSession {
     }
 
     fn judge_edge(&mut self, timed: TimedInput, now: TimeUs) -> (InputEvent, JudgeOutcome) {
+        queue_comparison_input(self, timed);
         let mut input = timed.input;
-        if input.source == InputSource::Human && !self.display_only_lane_mask[input.lane.index()] {
+        if !self.comparison_only
+            && input.source == InputSource::Human
+            && !self.display_only_lane_mask[input.lane.index()]
+        {
             let lane = self
                 .replay_lane_projection
                 .as_ref()
@@ -707,7 +718,9 @@ impl InputScoring for GameSession {
         if input.source == InputSource::Replay {
             input = project_replay_input(self, input);
         }
-        update_recent_inputs(self, &[input], now);
+        if !self.comparison_only {
+            update_recent_inputs(self, &[input], now);
+        }
         update_lane_key_states(self, &[input]);
         (input, evaluate_session_input(self, input))
     }
@@ -734,6 +747,13 @@ impl InputScoring for GameSession {
         }
     }
 }
+fn queue_comparison_input(session: &mut GameSession, timed: TimedInput) {
+    for comparison in &mut session.comparisons {
+        if comparison.session.scoring_closed_at.is_none() {
+            comparison.inputs.push(TimedInput { collected_at: None, ..timed });
+        }
+    }
+}
 pub(super) fn process_session_input(
     session: &mut GameSession,
     input: InputEvent,
@@ -743,14 +763,17 @@ pub(super) fn process_session_input(
 }
 
 fn evaluate_session_input(session: &mut GameSession, input: InputEvent) -> JudgeOutcome {
-    push_skin_runtime_event(session, SkinRuntimeEventKind::Input(input));
+    if !session.comparison_only {
+        push_skin_runtime_event(session, SkinRuntimeEventKind::Input(input));
+    }
     let judge_time = if input.source == InputSource::Auto {
         input.time
     } else {
         session.timing_map.reflected_judge_time(input.time)
     };
     let mut outcome = session.judge.process_input_at(&session.chart, input, judge_time);
-    if input.kind == InputKind::Press
+    if !session.comparison_only
+        && input.kind == InputKind::Press
         && outcome.events.is_empty()
         && outcome.keysounds.is_empty()
         && !outcome.consumed_input

@@ -19,25 +19,35 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
             if !unrestricted {
                 ui.disable();
             }
+            let mut selected = profile.play.rule_mode;
             egui::ComboBox::new("profile_rule", tr!(text, "profile-play-rule"))
                 .selected_text(rule_mode_label(profile.play.rule_mode))
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut profile.play.rule_mode,
-                        RuleMode::Beatoraja,
-                        rule_mode_label(RuleMode::Beatoraja),
-                    );
-                    ui.selectable_value(
-                        &mut profile.play.rule_mode,
-                        RuleMode::Lr2Oraja,
-                        rule_mode_label(RuleMode::Lr2Oraja),
-                    );
-                    ui.selectable_value(
-                        &mut profile.play.rule_mode,
-                        RuleMode::Dx,
-                        rule_mode_label(RuleMode::Dx),
-                    );
+                    for rule in RuleMode::ALL {
+                        ui.selectable_value(&mut selected, rule, rule_mode_label(rule));
+                    }
                 });
+            profile.play.set_primary_rule(selected);
+            let primary = profile.play.rule_mode;
+            let rules = &mut profile.play.additional_rules;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr!(text, "profile-play-score-rules"));
+                for rule in RuleMode::ALL {
+                    let mut checked = primary == rule || rules.contains(&rule);
+                    if ui
+                        .add_enabled(
+                            primary != rule,
+                            egui::Checkbox::new(&mut checked, rule_mode_label(rule)),
+                        )
+                        .changed()
+                    {
+                        rules.retain(|r| *r != rule);
+                        if checked {
+                            rules.push(rule);
+                        }
+                    }
+                }
+            });
             egui::ComboBox::new("profile_ln_mode", tr!(text, "profile-play-ln-mode"))
                 .selected_text(profile.play.ln_mode_policy.display_label())
                 .show_ui(ui, |ui| {

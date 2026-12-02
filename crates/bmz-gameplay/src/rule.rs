@@ -10,6 +10,8 @@ pub enum RuleMode {
 }
 
 impl RuleMode {
+    pub const ALL: [Self; 3] = [Self::Beatoraja, Self::Lr2Oraja, Self::Dx];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Beatoraja => "Beatoraja",

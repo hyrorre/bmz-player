@@ -182,12 +182,14 @@ impl WinitApp {
                 }
             }
         };
-        crate::app::skin_flow_prewarm::apply_final_play_target(
-            &mut finished.summary,
-            started.running.effective_target.as_ref(),
-            &mut self.skin.result_skin_prewarm,
-            &mut self.skin.skin_pipeline,
-        );
+        for summary in finished.summaries_mut() {
+            crate::app::skin_flow_prewarm::apply_final_play_target(
+                summary,
+                started.running.effective_target.as_ref(),
+                &mut self.skin.result_skin_prewarm,
+                &mut self.skin.skin_pipeline,
+            );
+        }
 
         match finished_play_action(
             self.viewer_mode,

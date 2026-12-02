@@ -382,6 +382,21 @@ pub(super) fn apply_course_result_lua_load_state(
         .insert("skin/WMII_FHD/result/courseData.json".to_string(), course_data);
 }
 
+pub(super) fn apply_scoring_rule_texts(
+    state: &mut bmz_skin::LuaLoadRuntimeState,
+    primary: bmz_gameplay::rule::RuleMode,
+    comparison: Option<usize>,
+    result_gauge: Option<i32>,
+) {
+    use bmz_render::skin::{
+        STRING_PRIMARY_SCORING_DETAILS, STRING_PRIMARY_SCORING_RULE, scoring_rule_text,
+    };
+    let primary = crate::skin_extension::rule_mode_index(primary);
+    for id in STRING_PRIMARY_SCORING_RULE..=STRING_PRIMARY_SCORING_DETAILS {
+        state.text_values.insert(id, scoring_rule_text(id, primary, comparison, result_gauge));
+    }
+}
+
 pub(super) fn apply_result_summary_lua_load_state(
     runtime_state: &mut bmz_skin::LuaLoadRuntimeState,
     summary: &ResultSummary,
@@ -396,18 +411,30 @@ pub(super) fn apply_result_summary_lua_load_state(
         difficulty: bmz_render::plan::skin_difficulty_code(&summary.difficulty_name),
         ex_score: summary.ex_score,
         total_notes: summary.total_notes,
+        skin_attempt: summary.skin_attempt,
+        previous_best_ex_score: summary.previous_best_ex_score,
+        previous_best_max_combo: summary.previous_best_max_combo,
+        previous_best_bp: summary.previous_best_bp,
+        max_combo: summary.max_combo,
+        result_bp: Some(summary.bp),
         result_failed: Some(false),
         ..Default::default()
     };
-    for option in (150..=155).chain(300..=308) {
+    for option in (150..=155).chain(300..=308).chain([
+        bmz_render::skin::SKIN_OPTION_BMZ_FIRST_PLAY,
+        330,
+        331,
+        332,
+        335,
+        1330,
+        1331,
+        1332,
+        1335,
+    ]) {
         runtime_state
             .option_values
             .insert(option, bmz_render::skin::lua_main_state_option(option, &[], &result_state));
     }
-    runtime_state.option_values.insert(
-        bmz_render::skin::SKIN_OPTION_BMZ_FIRST_PLAY,
-        summary.previous_best_ex_score.is_none(),
-    );
     for option in 320..=327 {
         runtime_state.option_values.insert(option, false);
     }

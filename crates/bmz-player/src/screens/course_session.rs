@@ -478,6 +478,8 @@ mod tests {
                 CourseEntryResult {
                     chart_id: i as i64 + 1,
                     finished: FinishedPlaySession {
+                        comparisons: Vec::new(),
+                        display_index: 0,
                         conditional_reference_total: None,
                         lane_details: None,
                         kaleid: Default::default(),
@@ -746,6 +748,8 @@ mod tests {
                 CourseEntryResult {
                     chart_id: i as i64 + 1,
                     finished: FinishedPlaySession {
+                        comparisons: Vec::new(),
+                        display_index: 0,
                         conditional_reference_total: None,
                         lane_details: None,
                         kaleid: Default::default(),

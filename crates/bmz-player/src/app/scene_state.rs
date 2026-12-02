@@ -47,10 +47,9 @@ impl WinitApp {
     }
 
     pub(super) fn current_result_summary(&self) -> Option<&ResultSummary> {
-        self.result
-            .finished_course_skin_summary
-            .as_deref()
-            .or_else(|| self.result.finished_play.as_ref().map(|finished| &finished.summary))
+        self.result.finished_course_skin_summary.as_deref().or_else(|| {
+            self.result.finished_play.as_ref().map(|finished| finished.displayed_summary())
+        })
     }
 
     pub(super) fn result_lane_scores_for_slot(
@@ -62,7 +61,7 @@ impl WinitApp {
                 .result
                 .finished_play
                 .as_ref()
-                .and_then(|play| play.lane_details.as_deref())
+                .and_then(|play| play.displayed_lanes())
                 .map(|details| details.skin_scores())
                 .unwrap_or_default(),
             ResultSkinSlot::Course => Default::default(),
@@ -173,7 +172,14 @@ impl WinitApp {
                     target: summary.target.as_string(),
                     current_fps: 0,
                     skin_input: Default::default(),
-                    skin_attempt: summary.skin_attempt,
+                    skin_attempt: match self.current_result_skin_slot() {
+                        ResultSkinSlot::Normal => self
+                            .result
+                            .finished_play
+                            .as_ref()
+                            .map_or(summary.skin_attempt, |p| p.displayed_skin_attempt()),
+                        ResultSkinSlot::Course => summary.skin_attempt,
+                    },
                     skin_offsets: skin_offset_values_from_config(
                         match self.current_result_skin_slot() {
                             ResultSkinSlot::Normal => &self.boot.profile_config.skin.result_offsets,
@@ -322,6 +328,12 @@ impl WinitApp {
                         .result
                         .result_ir
                         .as_ref()
+                        .filter(|_| {
+                            self.result
+                                .finished_play
+                                .as_ref()
+                                .is_none_or(|p| p.comparison().is_none())
+                        })
                         .map(|state| state.skin_snapshot_for_binding(result_ir_scope_binding))
                         .unwrap_or_default(),
                     player_stats: self.select.player_stats.clone(),
@@ -423,6 +435,17 @@ impl WinitApp {
     fn background_task_overlay_text(&self) -> String {
         let mut tasks = Vec::new();
         let text = Localizer::new(self.boot.profile_config.ui.locale());
+        if self.view_state() == AppViewState::Result
+            && let Some(play) = &self.result.finished_play
+            && !play.comparisons.is_empty()
+        {
+            let (rule, status) = match play.comparison() {
+                Some(c) if c.interrupted => (c.rule, "result-rule-interrupted"),
+                Some(c) => (c.rule, "result-rule-comparison"),
+                None => (play.rule_mode, "profile-play-rule"),
+            };
+            tasks.push(format!("{} · {}  [F7 / KEY4]", rule.as_str(), text.text(status)));
+        }
         if let Some(pending) = &self.jobs.pending_replay_import {
             tasks.push(format!(
                 "REPLAY {} / {}",
