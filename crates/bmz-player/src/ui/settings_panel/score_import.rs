@@ -16,11 +16,9 @@ pub(in crate::ui) fn build_score_import_section(
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("DB");
-                ui.add(
-                    egui::TextEdit::singleline(path)
-                        .desired_width(260.0)
-                        .hint_text("score.db / scoredatalog.db / LR2 score db"),
-                );
+                ui.add(egui::TextEdit::singleline(path).desired_width(260.0).hint_text(
+                    "score.db / scoredatalog.db / scorelog.db / songreview.db / songdata.db / LR2",
+                ));
             });
             ui.horizontal(|ui| {
                 if ui.button(tr!(text, "common-choose-file")).clicked()

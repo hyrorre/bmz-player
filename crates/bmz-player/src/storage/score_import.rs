@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use bmz_core::clear::{ClearType, GaugeType};
@@ -12,6 +12,9 @@ use bmz_gameplay::score::{JudgeCounts, ScoreState};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row};
 
 use super::common::hex_to_hash;
+use super::import_counts::{
+    ChartImportCounts, CourseDetails, CourseImportOutcome, ExternalDetails, ImportCounts,
+};
 use super::library_db::{CHART_IMPORT_VERSION, ChartListItem, ChartSource, LibraryDatabase};
 use super::score_db::{
     CourseScoreInsert, ImportedScoreReconciliation, PlayerStats, ScoreDatabase, ScoreRecord,
@@ -135,6 +138,25 @@ pub struct ScoreImportIssue {
 }
 
 impl ScoreImportReport {
+    fn merge(&mut self, other: Self) {
+        self.scanned += other.scanned;
+        self.matched += other.matched;
+        self.imported += other.imported;
+        self.corrected += other.corrected;
+        self.skipped += other.skipped;
+        self.failed += other.failed;
+        self.player_stats_imported |= other.player_stats_imported;
+        if other.player_stats_error.is_some() {
+            self.player_stats_error = other.player_stats_error;
+        }
+        for issue in other.issues {
+            if let Some(current) = self.issues.iter_mut().find(|i| i.kind == issue.kind) {
+                current.count += issue.count;
+            } else {
+                self.issues.push(issue);
+            }
+        }
+    }
     pub fn has_errors(&self) -> bool {
         self.failed > 0 || self.player_stats_error.is_some()
     }
@@ -212,15 +234,39 @@ pub fn import_scores(
     score_db: &mut ScoreDatabase,
     imported_at: i64,
 ) -> Result<ScoreImportReport> {
+    import_files(request, library_db, score_db, None, imported_at)
+}
+
+pub fn import_profile_data(
+    request: &ScoreImportRequest,
+    library: &mut LibraryDatabase,
+    scores: &mut ScoreDatabase,
+    collection: &super::collection_db::CollectionDatabase,
+    now: i64,
+) -> Result<ScoreImportReport> {
+    import_files(request, library, scores, Some(collection), now)
+}
+
+fn open_source(path: &Path) -> Result<Connection> {
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("failed to open source database: {}", path.display()))
+}
+
+fn import_files(
+    request: &ScoreImportRequest,
+    library_db: &mut LibraryDatabase,
+    score_db: &mut ScoreDatabase,
+    collection: Option<&super::collection_db::CollectionDatabase>,
+    imported_at: i64,
+) -> Result<ScoreImportReport> {
     if !request.path.is_file() {
         bail!("score database file does not exist: {}", request.path.display());
     }
 
-    let source = Connection::open_with_flags(
-        &request.path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("failed to open score database: {}", request.path.display()))?;
+    let source = open_source(&request.path)?;
 
     if request.kind.uses_lr2_schema() {
         import_lr2_scores_with_device_type(
@@ -231,15 +277,99 @@ pub fn import_scores(
             imported_at,
             request.device_type,
         )
+    } else if table_exists(&source, "scorelog")? {
+        updates::import(&source, request.kind, library_db, score_db)
+    } else if table_exists(&source, "review")? || table_exists(&source, "song")? {
+        let table = if table_exists(&source, "review")? { "review" } else { "song" };
+        favorites::import(
+            &source,
+            table,
+            library_db,
+            collection.context("favorites require a collection database")?,
+            imported_at,
+            &Default::default(),
+        )
     } else {
-        import_beatoraja_scores_with_device_type(
+        let mut report = import_beatoraja_scores_with_device_type(
             &source,
             request.kind,
             library_db,
             score_db,
             imported_at,
             request.device_type,
-        )
+        )?;
+        if request
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("score.db"))
+        {
+            let parent = request.path.parent().context("score.db parent")?;
+            let mut files = vec![
+                (parent.join("scoredatalog.db"), "scoredatalog"),
+                (parent.join("scorelog.db"), "scorelog"),
+            ];
+            let mut reviewed = std::collections::HashSet::new();
+            if collection.is_some() {
+                let review = parent.join("songreview.db");
+                let root = parent
+                    .parent()
+                    .filter(|p| p.file_name().is_some_and(|s| s.eq_ignore_ascii_case("player")))
+                    .and_then(Path::parent);
+                if review.is_file() {
+                    files.push((review, "review"));
+                } else if let Some(root) = root {
+                    files.push((root.join("songreview.db"), "review"));
+                }
+                if let Some(root) = root {
+                    files.push((root.join("songdata.db"), "song"));
+                }
+            }
+            for (path, table) in files.into_iter().filter(|(p, _)| p.is_file()) {
+                let result = (|| {
+                    let source = open_source(&path)?;
+                    match table {
+                        "scoredatalog" => import_beatoraja_scores_with_device_type(
+                            &source,
+                            request.kind,
+                            library_db,
+                            score_db,
+                            imported_at,
+                            request.device_type,
+                        ),
+                        "scorelog" => updates::import(&source, request.kind, library_db, score_db),
+                        _ => {
+                            let report = favorites::import(
+                                &source,
+                                table,
+                                library_db,
+                                collection.context("missing collection")?,
+                                imported_at,
+                                &reviewed,
+                            )?;
+                            if table == "review" {
+                                // Like beatoraja's own migration, only fill zero/missing reviews from songdata.
+                                reviewed = source.prepare(
+                                    "SELECT lower(sha256) FROM review WHERE favorite<>0 AND sha256 IS NOT NULL",
+                                )?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+                            }
+                            Ok(report)
+                        }
+                    }
+                })();
+                match result {
+                    Ok(other) => report.merge(other),
+                    Err(e) => {
+                        report.failed += 1;
+                        report.issue(
+                            ScoreImportIssueKind::ReadFailure,
+                            format!("{}: {e:#}", path.display()),
+                        );
+                    }
+                }
+            }
+        }
+        Ok(report)
     }
 }
 
@@ -276,11 +406,13 @@ fn import_lr2_scores_with_device_type(
     let course_index = build_lr2_course_index(library_db)?;
     let mut report = ScoreImportReport::default();
     let mut chart_cache: HashMap<[u8; 32], ChartSource> = HashMap::new();
-    let mut stmt = source.prepare(
+    let extra =
+        optional_columns(source, "score", &["op_history", "clear_db", "clear_sd", "clear_ex"])?;
+    let mut stmt = source.prepare(&format!(
         "SELECT hash, clear, perfect, great, good, bad, poor,
                 totalnotes, maxcombo, minbp, playcount, clearcount, ghost, rseed, op_best
-         FROM score",
-    )?;
+                , {extra} FROM score"
+    ))?;
     let rows = stmt.query_map([], lr2_row)?;
     for row in rows {
         report.scanned += 1;
@@ -426,7 +558,13 @@ fn import_lr2_scores_with_device_type(
         record.double_option = options.applied_double_option.score_bucket();
         record.device_type = device_type;
         record.source_min_bp = imported_source_min_bp(row.min_bp, kind);
-        match score_db.reconcile_imported_score(&record)? {
+        let counts = ChartImportCounts {
+            source_mode: Some(0),
+            snapshot: row.import_counts(),
+            details: row.details(),
+            log_date: None,
+        };
+        match score_db.import_chart_score(&record, false, counts)? {
             ImportedScoreReconciliation::Missing => {}
             ImportedScoreReconciliation::Unchanged => {
                 report.skipped += 1;
@@ -443,8 +581,13 @@ fn import_lr2_scores_with_device_type(
                 continue;
             }
         }
-        score_db.insert_score(&record)?;
         report.imported += 1;
+    }
+    if table_exists(source, "player")? {
+        match profiles::lr2_player(source, score_db) {
+            Ok(saved) => report.player_stats_imported = saved,
+            Err(error) => report.player_stats_error = Some(error.to_string()),
+        }
     }
     Ok(report)
 }
@@ -491,9 +634,11 @@ fn import_beatoraja_scores_with_device_type(
     let mut report = ScoreImportReport::default();
     let mut chart_cache: HashMap<[u8; 32], ChartSource> = HashMap::new();
     let mut course_index = None;
+    let count_columns =
+        optional_columns(&source, table, &["playcount", "clearcount", "avgjudge", "trophy"])?;
     let sql = format!(
         "SELECT sha256, mode, clear, epg, lpg, egr, lgr, egd, lgd, ebd, lbd,
-                epr, lpr, ems, lms, notes, combo, minbp, ghost, seed, date, option
+                epr, lpr, ems, lms, notes, combo, minbp, ghost, seed, date, option, {count_columns}
          FROM {table}"
     );
     let mut stmt = source.prepare(&sql)?;
@@ -631,11 +776,14 @@ fn import_beatoraja_scores_with_device_type(
         }
         record.device_type = device_type;
         record.source_min_bp = imported_source_min_bp(row.min_bp, kind);
-        let reconciliation = if table == "score" {
-            score_db.reconcile_imported_aggregate_score(&record)?
-        } else {
-            score_db.reconcile_imported_score(&record)?
+        let counts = ChartImportCounts {
+            source_mode: Some(row.mode),
+            snapshot: row.import_counts(),
+            details: row.details(),
+            log_date: (table == "scoredatalog")
+                .then(|| normalize_imported_played_at(row.date).unwrap_or(0)),
         };
+        let reconciliation = score_db.import_chart_score(&record, table == "score", counts)?;
         match reconciliation {
             ImportedScoreReconciliation::Missing => {}
             ImportedScoreReconciliation::Unchanged => {
@@ -659,16 +807,14 @@ fn import_beatoraja_scores_with_device_type(
                 continue;
             }
         }
-        if table == "score" {
-            score_db.insert_imported_aggregate_score(&record)?;
-        } else {
-            score_db.insert_score(&record)?;
-        }
         report.imported += 1;
     }
     let stats_result = player_stats.and_then(|stats| {
         if let Some(stats) = stats {
-            score_db.store_imported_player_stats(&stats)?;
+            let tx = score_db.conn_mut().transaction()?;
+            profiles::daily_snapshots(&source, &tx)?;
+            ScoreDatabase::store_imported_player_stats(&tx, &stats)?;
+            tx.commit()?;
             report.player_stats_imported = true;
         }
         Ok(())
@@ -707,9 +853,28 @@ fn read_beatoraja_player_stats(source: &Connection) -> Result<Option<PlayerStats
 
 mod beatoraja_course;
 mod course;
+mod favorites;
 mod ghost;
 mod options;
+mod profiles;
 mod rows;
+mod updates;
+
+fn optional_columns(source: &Connection, table: &str, names: &[&str]) -> Result<String> {
+    let columns = source
+        .prepare("SELECT lower(name) FROM pragma_table_info(?1)")?
+        .query_map([table], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::HashSet<_>>>()?;
+    Ok(names
+        .iter()
+        .map(|name| if columns.contains(*name) { *name } else { "NULL" })
+        .collect::<Vec<_>>()
+        .join(","))
+}
+
+fn valid_avg(value: Option<i64>) -> Option<i64> {
+    value.filter(|v| (0..i64::from(i32::MAX)).contains(v))
+}
 
 use beatoraja_course::BeatorajaCourseIndex;
 use course::*;

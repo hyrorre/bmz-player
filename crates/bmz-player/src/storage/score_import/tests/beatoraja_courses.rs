@@ -1,7 +1,7 @@
 use super::*;
 use bmz_core::course::{CourseConstraints, CourseDefinition, CourseEntry, CourseKind};
 
-fn register(
+pub(super) fn register(
     library: &mut LibraryDatabase,
     name: &str,
     entries: &[CourseEntry],
@@ -18,6 +18,56 @@ fn register(
         release: true,
     };
     library.upsert_course("table:test", &course, 0, 1).unwrap();
+}
+
+#[test]
+fn course_counts_sum_arrangement_modes_and_replace_each_source_row() {
+    let (mut library, mut db, sha, _) = open_test_databases();
+    let stage = CourseEntry {
+        title_hint: String::new(),
+        sha256: Some(hash_to_hex(&sha)),
+        md5: None,
+        chart_id: None,
+    };
+    register(&mut library, "grade", &[stage], &["grade_mirror", "gauge_lr2"]);
+    let source = Connection::open_in_memory().unwrap();
+    for mode in [10000, 10010] {
+        create_beatoraja_source(&source, &sha, 42, mode);
+    }
+    source
+        .execute_batch(
+            "ALTER TABLE score ADD COLUMN playcount INTEGER DEFAULT 6;
+        ALTER TABLE score ADD COLUMN clearcount INTEGER DEFAULT 1",
+        )
+        .unwrap();
+    let import = |db: &mut ScoreDatabase| {
+        import_beatoraja_scores(&source, ScoreImportKind::Beatoraja, &library, db, 42).unwrap()
+    };
+    assert_eq!(import(&mut db).imported, 2);
+    let hash: String = db
+        .conn()
+        .query_row("SELECT course_hash FROM course_scores LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let counts = |db: &ScoreDatabase| {
+        let best = db
+            .best_course_score(&hash, LnScorePolicy::ForceLn, RuleMode::Beatoraja)
+            .unwrap()
+            .unwrap();
+        (best.play_count, best.clear_count)
+    };
+    assert_eq!(counts(&db), (12, 2));
+    source.execute("UPDATE score SET playcount=8, clearcount=3 WHERE mode=10010", []).unwrap();
+    let report = import(&mut db);
+    assert_eq!((report.imported, report.corrected, report.skipped), (0, 1, 1));
+    assert_eq!(counts(&db), (14, 4));
+    assert_eq!(import(&mut db).skipped, 2);
+    source.execute("UPDATE score SET playcount=1,clearcount=0 WHERE mode=10000", []).unwrap();
+    assert_eq!(import(&mut db).corrected, 1);
+    assert_eq!(counts(&db), (9, 3));
+    source.execute("UPDATE score SET clearcount=9, combo=12 WHERE mode=10010", []).unwrap();
+    let report = import(&mut db);
+    assert_eq!((report.imported, report.failed), (1, 0));
+    assert_eq!(counts(&db), (9, 3));
 }
 
 #[test]
@@ -107,6 +157,8 @@ fn imports_unique_ordered_stages_and_mode_and_skips_ambiguous_rows() {
         .unwrap()
         .unwrap();
     assert_eq!((best.ex_score, best.max_ex_score, best.bp, best.max_combo), (228, 256, 2, 80));
+    assert_eq!((best.judge_counts.pgreat, best.judge_counts.empty_poor), (110, 4));
+    assert_eq!((best.fast_slow_counts.fast_pgreat, best.fast_slow_counts.slow_pgreat), (100, 10));
     assert_eq!(best.last_played_at, Some(1_700_000_001));
     assert_eq!(
         scores.best_course_clear(&hash, LnScorePolicy::ForceLn, RuleMode::Beatoraja).unwrap(),

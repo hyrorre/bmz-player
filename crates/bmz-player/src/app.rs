@@ -174,7 +174,7 @@ use crate::storage::replay_import::{
 };
 use crate::storage::scan::{ScanPhase, ScanProgress, ScanReport, SongScanScope};
 use crate::storage::score_db::{DailyPlayerStats, PlayerStats, ScoreDatabase, ScoreKey};
-use crate::storage::score_import::{ScoreImportRequest, import_scores};
+use crate::storage::score_import::{ScoreImportRequest, import_profile_data};
 use crate::table_cmd::{TableFetchOutcome, TableFetchReport};
 use crate::ui::{
     CourseEditorAction, CourseEditorChart, CourseEditorData, DebugInfo, EguiKeyConfigAction,
