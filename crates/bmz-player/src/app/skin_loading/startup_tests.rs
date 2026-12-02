@@ -2,25 +2,39 @@ use super::*;
 use crate::bootstrap::profile_tests::ProfileTestDir;
 
 #[test]
+fn select_lua_load_reads_only_the_selected_rival_name() {
+    let stats = PlayerStatsSnapshot::default();
+    for rival in [None, Some("Alice")] {
+        let state = FrontendLuaLoadInputs {
+            player_name: "Player",
+            ir_name: None,
+            select_rival_name: rival,
+            player_stats: &stats,
+        }
+        .lua_runtime_state(None);
+        assert_eq!(state.text_values[&1], rival.unwrap_or_default());
+    }
+}
+
+#[test]
 fn initial_select_is_queued_before_surface_and_not_installed_synchronously() {
     let data = ProfileTestDir::new();
     std::fs::create_dir_all(data.paths.data_dir.join("skins/test")).unwrap();
-    let path = data.paths.data_dir.join("skins/test/initial-select.json");
-    std::fs::write(&path, r#"{"type":5,"name":"initial asynchronous select"}"#).unwrap();
+    let path = data.paths.data_dir.join("skins/test/initial-select.luaskin");
+    std::fs::write(&path, r#"return {type=5, name=require("main_state").text(1)}"#).unwrap();
     let mut renderer = Renderer::default();
     let mut pipeline = SkinPipelineRuntime::new();
-    let skin = SkinConfig { select: path.to_string_lossy().into_owned(), ..Default::default() };
+    let mut profile = ProfileConfig::new_default("test", "Player", 0);
+    profile.skin.select = path.to_string_lossy().into_owned();
+    profile.rival.entries.push(crate::bootstrap::profile_tests::local_rival("alice", "Alice"));
+    profile.rival.active_rival = "alice".into();
     let (_, _, pending_select, pending_decide, pending_result) = load_initial_skin_textures(
         &mut renderer,
         &data.paths,
         &mut pipeline,
         0,
-        FrontendLuaLoadInputs {
-            player_name: "test",
-            ir_name: None,
-            player_stats: &PlayerStatsSnapshot::default(),
-        },
-        &skin,
+        &profile,
+        &PlayerStatsSnapshot::default(),
         true,
         bmz_skin::LuaSkinRuntimeMode::default(),
         false,
@@ -36,7 +50,7 @@ fn initial_select_is_queued_before_surface_and_not_installed_synchronously() {
         let result =
             pipeline.decode_rx.as_ref().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
         if result.kind == SkinKind::Select {
-            assert_eq!(result.result.unwrap().document.name, "initial asynchronous select");
+            assert_eq!(result.result.unwrap().document.name, "Alice");
             break;
         }
     }
@@ -70,6 +84,7 @@ fn frontend_reload_reuses_installed_fonts_after_cache_eviction_and_reloads_chang
             FrontendLuaLoadInputs {
                 player_name: "test",
                 ir_name: None,
+                select_rival_name: None,
                 player_stats: &PlayerStatsSnapshot::default(),
             },
             &skin,
@@ -126,7 +141,12 @@ return skin
             &data.paths,
             &mut pipeline,
             SkinReloadRequest { select: true, ..Default::default() },
-            FrontendLuaLoadInputs { player_name: "test", ir_name: None, player_stats: stats },
+            FrontendLuaLoadInputs {
+                player_name: "test",
+                ir_name: None,
+                select_rival_name: None,
+                player_stats: stats,
+            },
             &skin,
             bmz_skin::LuaSkinRuntimeMode::default(),
             false,
@@ -184,7 +204,12 @@ fn mz_select_player_rank_panel_uses_profile_player_stats() {
         &data.paths,
         &mut pipeline,
         SkinReloadRequest { select: true, ..Default::default() },
-        FrontendLuaLoadInputs { player_name: "test", ir_name: None, player_stats: &stats },
+        FrontendLuaLoadInputs {
+            player_name: "test",
+            ir_name: None,
+            select_rival_name: None,
+            player_stats: &stats,
+        },
         &skin,
         bmz_skin::LuaSkinRuntimeMode::default(),
         false,
@@ -257,6 +282,7 @@ fn frontend_skin_loads_read_back_files_written_by_earlier_loads() {
             FrontendLuaLoadInputs {
                 player_name: "test",
                 ir_name: None,
+                select_rival_name: None,
                 player_stats: &PlayerStatsSnapshot::default(),
             },
             &skin,

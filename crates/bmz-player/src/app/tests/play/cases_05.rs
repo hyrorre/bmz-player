@@ -103,10 +103,7 @@ fn battle_target_start_policy_preserves_every_session_mode() {
 
         assert_eq!(options.session_mode, session_mode);
         assert_eq!(options.autoplay, session_mode == SessionMode::AutoplayBattle);
-        assert_eq!(
-            options.resolved_target,
-            Some(ResolvedTarget { name: "RIVAL".to_string(), ex_score: 1234 })
-        );
+        assert_eq!(options.resolved_target, Some(ResolvedTarget::new("RIVAL", 1234)));
     }
 }
 

@@ -578,6 +578,51 @@ fn video_export_graphs_follow_the_selected_branch() {
 }
 
 #[test]
+fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
+    use crate::config::profile_config::{RivalEntry, RivalSourceConfig, TargetOptionConfig};
+
+    let fixture = Fixture::new();
+    let path = fixture.root.join("profiles/default/profile.toml");
+    for (target, has_rival, name) in [
+        (TargetOptionConfig::IrTop, false, "NO DATA"),
+        (TargetOptionConfig::RivalIndex(1), false, "NO RIVAL"),
+        (TargetOptionConfig::RivalIndex(1), true, "NO DATA"),
+    ] {
+        let mut profile = crate::config::load::load_profile_config(&path).unwrap();
+        profile.play.target = target;
+        profile.rival.entries.clear();
+        if has_rival {
+            profile.rival.entries.push(RivalEntry {
+                id: "rival".into(),
+                display_name: "Rival".into(),
+                source: RivalSourceConfig::LocalProfile,
+                profile_id: "rival".into(),
+                path: String::new(),
+                ir_service: String::new(),
+                ir_user_id: String::new(),
+            });
+        }
+        crate::config::save::save_profile_config(&path, &profile).unwrap();
+
+        let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+        let load = crate::app::offline_skin_load_state(
+            &prepared.play,
+            &prepared.profile,
+            prepared.best,
+            prepared.play.session.chart.metadata.key_mode,
+            prepared.mode,
+        );
+        assert_eq!(load.text_values[&1], name, "{target:?}");
+
+        let mut simulation = fixture.simulation();
+        simulation.advance_to(48_000, |_| Ok(())).unwrap();
+        let snapshot = simulation.snapshot(1_000_000, &Default::default());
+        assert_eq!(snapshot.effective_target_name.as_deref(), Some(name), "{target:?}");
+        assert_eq!(snapshot.target_ex_score, Some(0), "{target:?}");
+    }
+}
+
+#[test]
 fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
     let simulate = |fps: u64| {
         let fixture = Fixture::new();

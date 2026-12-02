@@ -49,7 +49,7 @@ impl WinitApp {
     pub(super) fn current_result_summary(&self) -> Option<&ResultSummary> {
         self.result
             .finished_course_skin_summary
-            .as_ref()
+            .as_deref()
             .or_else(|| self.result.finished_play.as_ref().map(|finished| &finished.summary))
     }
 
@@ -76,7 +76,8 @@ impl WinitApp {
         rian_course_hash_v1: Option<String>,
         bms_ir_course_key: Option<String>,
     ) {
-        self.result.finished_course_skin_summary = Some(course_result_summary_for_skin(&course));
+        self.result.finished_course_skin_summary =
+            Some(Box::new(course_result_summary_for_skin(&course)));
         self.result.finished_course = Some(course);
         self.result.finished_course_hash = course_hash;
         self.result.finished_course_rian_hash_v1 = rian_course_hash_v1;
@@ -168,7 +169,7 @@ impl WinitApp {
                     },
                     operating_time_ms: 0,
                     player_name: String::new(),
-                    target_name: summary.target_name.clone(),
+                    effective_target_name: summary.effective_target_name.clone(),
                     target: summary.target.as_string(),
                     current_fps: 0,
                     skin_input: Default::default(),

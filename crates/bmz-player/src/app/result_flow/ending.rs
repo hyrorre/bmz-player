@@ -120,7 +120,7 @@ impl WinitApp {
         let Some(mut started) = self.play.active_play.take() else {
             return;
         };
-        let finished = match ending.finished.take() {
+        let mut finished = match ending.finished.take() {
             Some(finished) => finished,
             None if started.running.finished.is_some() => {
                 started.running.finished.clone().expect("checked above")
@@ -142,8 +142,7 @@ impl WinitApp {
                         source_ln_profile: started.running.source_ln_profile,
                         chart_length_ms: Some(chart_length_ms),
                         play_duration_ms: Some(play_duration_ms),
-                        target_ex_score: started.running.target_ex_score,
-                        target_name: &started.running.target_name,
+                        effective_target: started.running.effective_target.as_ref(),
                         target: started.running.target_option,
                         score_key: started.running.score_key,
                         practice_mode: started.running.practice_mode
@@ -183,6 +182,13 @@ impl WinitApp {
                 }
             }
         };
+        crate::app::skin_flow_prewarm::apply_final_play_target(
+            &mut finished.summary,
+            started.running.effective_target.as_ref(),
+            &mut self.skin.result_skin_prewarm,
+            &mut self.skin.skin_pipeline,
+        );
+
         match finished_play_action(
             self.viewer_mode,
             self.skip_result,

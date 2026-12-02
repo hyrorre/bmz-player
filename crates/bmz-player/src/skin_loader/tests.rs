@@ -111,6 +111,8 @@ mod ecfn_battle_info;
 mod ecfn_detail_options;
 #[path = "tests/ecfn_extensions.rs"]
 mod ecfn_extensions;
+#[path = "tests/effective_target.rs"]
+mod effective_target;
 #[path = "tests/exit_hold.rs"]
 mod exit_hold;
 #[path = "tests/lr2.rs"]

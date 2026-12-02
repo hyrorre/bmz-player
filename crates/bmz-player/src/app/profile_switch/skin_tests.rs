@@ -103,6 +103,7 @@ local skin = {
 if skin_config == nil then return skin end
 skin.name = state.text(2) .. ":" .. skin_config.option.Theme .. ":" .. skin_config.offset.Panel.x
 skin.text = {{ id = "file", constantText = skin_config.get_path("parts/*.txt") }}
+skin.name = skin.name .. ":" .. state.text(1)
 local count = 0
 skin.text[2] = { id = "count", value = function() count = count + 1; return tostring(count) end }
 skin.destination = {{ id = "count", dst = {{ x = 0, y = 0, w = 100, h = 12 }} }}
@@ -112,6 +113,10 @@ return skin
     let mut renderer = Renderer::default();
     for (index, player, theme, file) in [(0, "First", "One", "one"), (1, "Second", "Two", "two")] {
         let mut profile = ProfileConfig::new_default("test", player, 0);
+        profile.rival.entries.push(crate::bootstrap::profile_tests::local_rival("alice", "Alice"));
+        if index == 0 {
+            profile.rival.active_rival = "alice".into();
+        }
         profile.skin.select = "resource:skins/test/select.luaskin".into();
         profile.skin.select_options.insert("Theme".into(), theme.into());
         profile.skin.select_files.insert("Parts".into(), format!("parts/{file}.txt"));
@@ -134,7 +139,11 @@ return skin
             pipeline.decode_rx.as_ref().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(result.generation, generation);
         let decoded = result.result.unwrap();
-        assert_eq!(decoded.document.name, format!("{player}:{}:{}", 900 + index, index * 10));
+        let rival = if index == 0 { "Alice" } else { "" };
+        assert_eq!(
+            decoded.document.name,
+            format!("{player}:{}:{}:{rival}", 900 + index, index * 10)
+        );
         assert!(decoded.document.text[0].constant_text.ends_with(&format!("{file}.txt")));
         assert!(decoded.lua_runtime.is_some());
         install_decoded_skin(&mut renderer, decoded, default_skin_manifest()).unwrap();

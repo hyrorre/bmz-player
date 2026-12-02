@@ -219,13 +219,7 @@ pub(super) fn skin_main_state_text(
                 _ => battle.double_option.clone().unwrap_or_default(),
             })
             .unwrap_or_default(),
-        1 => {
-            if state.rival.is_empty() {
-                play_target_name(state.target, state.resolved_target_name)
-            } else {
-                state.rival.to_string()
-            }
-        }
+        1 => state.rival_or_target_name.unwrap_or_default().to_string(),
         2 => state.player_name.to_string(),
         3 => target_setting_name(state.target),
         10 | 12 => {

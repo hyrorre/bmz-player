@@ -2715,7 +2715,7 @@ image / imageset refから現在値を取得でき、option 400はCONSTANT有効
 
 イベント79で選んだライバルに選択譜面の
 スコアがあれば、プレイ開始時のターゲットへ自動設定します。未プレイ譜面では通常の
-TARGET設定を使います。名前の表示と比較スコアの有無は独立して扱います。
+TARGET設定を使います。Selectのref 1は、譜面のスコア有無にかかわらず選択中のライバル名を返します。
 
 ### アーティスト名のtext ref
 
@@ -2728,21 +2728,63 @@ TARGET設定を使います。名前の表示と比較スコアの有無は独�
 
 ### ターゲット名のtext ref (BMZ仕様)
 
-Select / Play / Resultで次の意味に統一します。beatorajaのPlay / Resultでref 1とref 3が
-同じ名前を返す仕様とは異なります。
-
 | ref | 内容 |
 | --- | --- |
-| 1 (`STRING_RIVAL`) | 選択中ライバルの名前を優先し、なければ確定したターゲットの名前です。どちらもなければ空文字 |
-| 3 (`STRING_TARGET`) | 選択中のターゲット設定名 (`RANK AAA`, `IR TOP`, `IR NEXT`等)です。未選択は`NO TARGET` |
+| 1 (`STRING_RIVAL`) | Selectでは選択中のライバル名です。Decideでは準備済みの比較対象名、Play / Resultではスコアグラフが比較に使うEX SCOREの対象名です |
+| 3 (`STRING_TARGET`) | Select / Play / Resultでは通常のTARGET設定名（`RANK AAA`、`IR TOP`、`IR NEXT`等）を返します。未選択は`NO TARGET`です。Decideでは空文字を返します |
 
-ref 1の選択ライバル名は、その譜面のスコアがなくても維持します。G-BATTLEではそのプレイで
-選択した対戦相手を優先します。固定ランク目標は設定時に名前が確定し、IR系目標は取得した
-ランキングの対象者名を使います。IR未取得・取得失敗・該当データなしの場合、選択ライバルが
-なければref 1は空文字のままにします。名前とEXスコアは同じランキング行から解決し、
-取得がプレイ開始に間に合わなかった場合も表示へ反映します。
-Resultはプレイ時の名前とターゲット設定を保持し、リザルトのランキング取得や選曲側の
-設定変更で置き換えません。JSON refとLuaの`main_state.text`は同じ規則で評価します。
+beatorajaのPlay / Resultで`ref 1`と`ref 3`が返す比較対象名は、BMZでは`ref 1`に相当します。
+
+通常TARGETを`RANK AA`に設定したPlay / Resultでは、次の値を返します。
+
+| 譜面の比較対象 | ref 1 | ref 3 |
+| --- | --- | --- |
+| 選択ライバル`Alice`のスコアを採用 | `Alice` | `RANK AA` |
+| `Alice`が未プレイで固定目標を採用 | `RANK AA` | `RANK AA` |
+| ライバル未選択で固定目標を採用 | `RANK AA` | `RANK AA` |
+
+ref 1は採用した比較スコアと同じ解決結果を使います。IR・ライバルの目標では、次の表示を使います。
+
+| 設定と解決結果 | ref 1 | 比較EX SCORE |
+| --- | --- | --- |
+| IR目標でランキングが未取得、取得できない、または0人 | `NO DATA` | 0 |
+| 採用したIRランキング行の表示名が空 | `YOU` | その行のEX SCORE |
+| ライバル目標に該当するライバルが未登録 | `NO RIVAL` | 0 |
+| ライバルは登録済みで、目標に使えるスコアがない | `NO DATA` | 0 |
+
+選択ライバルが未プレイの場合は、通常のTARGETの解決結果を使います。上の表はその解決先自体が
+IR・ライバル目標の場合に適用します。IRの遅延取得でランキング行が採用されると、その行のスコアと
+表示名を反映します。ResultにはPlay終了時点の比較スコアと表示名を引き継ぎます。
+コース総合Resultでは各ステージの比較対象名が共通ならその名前、異なる対象のスコアを
+合算した場合は`COURSE TARGET`を返します。
+
+Selectのref 1はbeatorajaと同じくライバル未選択時に空文字です。Decide、Playのロード中、
+PlayスキンのLuaロード時点では、プレイ準備で確定済みの対象名を返します。固定目標と
+`NEXT RANK`はEX SCOREの計算前から名前を取得できます。練習モードや、`NO TARGET`設定で
+ライバルのスコアも採用されない場合など、比較対象がないときは空文字です。プレイ中の更新を
+表示するには`value`の関数内で取得してください。
+
+```json
+{ "id": "comparison_target", "font": "font", "size": 24, "ref": 1 }
+```
+
+JSONでは`"value": "rival"`でも取得できます。
+
+```lua
+local main_state = require("main_state")
+local comparison_target = {
+    id = "comparison_target", font = "font", size = 24,
+    value = function() return main_state.text(1) end
+}
+```
+
+Luaでは`main_state.text("rival")`も使えます。
+LR2 CSVでは`#SRC_TEXT`のref欄に`1`を指定します。
+
+```csv
+#SRC_TEXT,0,0,1,0,0
+#DST_TEXT,0,0,10,20,180,24,0,255,255,255,255,0,0,0,0,0,0,0,0,0,0
+```
 
 譜面再現モード名はbeatoraja互換の`STRING_CHART_REPLICATION_MODE` (`ref=86`)と、
 BMZの動的text id `bmz_select_chart_replication`から`NONE` / `RIVALCHART` /
