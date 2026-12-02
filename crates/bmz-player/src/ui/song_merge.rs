@@ -163,7 +163,7 @@ impl MergeUi {
                 }
             }
             if let Some(p) = self.preview.clone() {
-                ui.label(format!("{} → {}", p.source.display(), p.destination.display()));
+                ui.label(p.source.display().to_string());
                 ui.collapsing(
                     format!(
                         "{}: {}  ({} bytes)",
@@ -176,8 +176,15 @@ impl MergeUi {
                             .id_salt("merge-retained")
                             .max_height(120.)
                             .show(ui, |ui| {
-                                for (from, to) in &p.retained {
-                                    ui.monospace(format!("{} → {}", from.display(), to.display()));
+                                for route in &p.routes {
+                                    ui.monospace(route.destination.display().to_string());
+                                    for (from, to) in &route.retained {
+                                        ui.monospace(format!(
+                                            "{} → {}",
+                                            from.display(),
+                                            to.display()
+                                        ));
+                                    }
                                 }
                             });
                     },
@@ -185,8 +192,49 @@ impl MergeUi {
                 egui::ScrollArea::vertical().id_salt("merge-plan").max_height(200.).show(
                     ui,
                     |ui| {
-                        for (from, to) in &p.additions {
-                            ui.monospace(format!("+ {} → {}", from.display(), to.display()));
+                        for route in &p.routes {
+                            ui.strong(route.destination.display().to_string());
+                            for (path, reason) in &route.charts {
+                                let to =
+                                    route.additions.get(path).or_else(|| route.retained.get(path));
+                                if let Some(to) = to.filter(|to| *to != path) {
+                                    ui.monospace(format!(
+                                        "{} → {} · {}",
+                                        path.display(),
+                                        to.display(),
+                                        reason
+                                    ));
+                                } else {
+                                    ui.monospace(format!("{} · {}", path.display(), reason));
+                                }
+                            }
+                            for (from, to) in &route.additions {
+                                if route.charts.contains_key(from) {
+                                    continue;
+                                }
+                                ui.monospace(format!("+ {} → {}", from.display(), to.display()));
+                            }
+                        }
+                        if !p.undefined_references.is_empty() {
+                            ui.collapsing(text.text("merge-undefined-refs"), |ui| {
+                                for (path, count) in &p.undefined_references {
+                                    ui.monospace(format!("{} · {}", path.display(), count));
+                                }
+                            });
+                        }
+                        if !p.left_in_source.is_empty() {
+                            ui.collapsing(
+                                format!(
+                                    "{} ({})",
+                                    text.text("merge-left-in-source"),
+                                    p.left_in_source.len()
+                                ),
+                                |ui| {
+                                    for (path, reason) in &p.left_in_source {
+                                        ui.monospace(format!("{} · {}", path.display(), reason));
+                                    }
+                                },
+                            );
                         }
                         for reason in &p.conflicts {
                             ui.colored_label(egui::Color32::YELLOW, reason);

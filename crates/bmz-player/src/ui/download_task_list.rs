@@ -224,7 +224,16 @@ pub(super) fn build_task_list(
                         )
                         .on_hover_text(error);
                     } else if let Some(result) = &task.result {
-                        ui.add(egui::Label::new(result.scan_path.display().to_string()).truncate());
+                        let response = ui.add(
+                            egui::Label::new(result.scan_path.display().to_string()).truncate(),
+                        );
+                        if let Some(held) = &result.residual_path {
+                            response.on_hover_text(format!(
+                                "{}\n{}",
+                                result.scan_path.display(),
+                                held.display()
+                            ));
+                        }
                     } else {
                         ui.label("");
                     }

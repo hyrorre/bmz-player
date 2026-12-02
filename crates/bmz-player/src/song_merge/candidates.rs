@@ -120,6 +120,14 @@ pub(crate) fn destinations(
             {
                 continue;
             }
+            if parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix("bmz-unassigned-"))
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                continue;
+            }
             let parent = directory(parent)?;
             plain(&path)?;
             let bytes = fs::read(path)?;

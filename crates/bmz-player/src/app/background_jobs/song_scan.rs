@@ -656,6 +656,7 @@ mod tests {
         (
             id,
             ChartDownloadResult {
+                residual_path: None,
                 archive_cache_key: None,
                 archive_sha256: None,
                 request_id: id,

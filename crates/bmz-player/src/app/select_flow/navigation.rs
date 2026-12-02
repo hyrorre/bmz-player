@@ -912,6 +912,12 @@ impl WinitApp {
         let mut roots = Vec::new();
         let mut changed = false;
         for (id, result) in scans {
+            if let Some(parent) = result.residual_path.as_ref().and_then(|p| p.parent()) {
+                changed |= crate::songs_cmd::ensure_download_song_root(
+                    &mut self.boot.app_config.songs.roots,
+                    &parent.to_string_lossy(),
+                );
+            }
             changed |= crate::songs_cmd::ensure_download_song_root(
                 &mut self.boot.app_config.songs.roots,
                 &result.root_dir.to_string_lossy(),

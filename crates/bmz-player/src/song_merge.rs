@@ -16,14 +16,6 @@ pub(crate) use crate::storage::scan::is_chart_file as is_chart;
 
 pub(crate) const BACKUPS: &str = ".bmz-merge-backups";
 
-fn can_rename(path: &Path) -> bool {
-    is_chart(path)
-        || path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("readme"))
-        || path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("md"))
-}
-
 pub(crate) fn plain(path: &Path) -> Result<fs::Metadata> {
     let m = fs::symlink_metadata(path).with_context(|| path.display().to_string())?;
     #[cfg(windows)]
@@ -74,6 +66,11 @@ struct Inventory {
 
 impl Inventory {
     fn read(root: &Path) -> Result<Self> {
+        let result = Self::read_tree(root)?;
+        ensure!(result.files.keys().any(|p| is_chart(p)), "no loose charts in {}", root.display());
+        Ok(result)
+    }
+    fn read_tree(root: &Path) -> Result<Self> {
         let mut result = Self::default();
         let mut pending = vec![PathBuf::new()];
         while let Some(parent) = pending.pop() {
@@ -95,40 +92,43 @@ impl Inventory {
                 }
             }
         }
-        ensure!(result.files.keys().any(|p| is_chart(p)), "no loose charts in {}", root.display());
         Ok(result)
     }
+}
+
+mod routing;
+pub(crate) use routing::plan_routes;
+
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct FolderRoute {
+    pub destination: PathBuf,
+    pub charts: BTreeMap<PathBuf, String>,
+    pub additions: BTreeMap<PathBuf, PathBuf>,
+    pub retained: BTreeMap<PathBuf, PathBuf>,
+    #[serde(skip)]
+    before: Inventory,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct MergePlan {
     pub source: PathBuf,
+    /// Selected folder, or the folder receiving the requested download.
     pub destination: PathBuf,
-    pub additions: BTreeMap<PathBuf, PathBuf>,
-    pub retained: BTreeMap<PathBuf, PathBuf>,
+    pub routes: Vec<FolderRoute>,
+    pub left_in_source: BTreeMap<PathBuf, String>,
+    pub undefined_references: BTreeMap<PathBuf, usize>,
     pub duplicate_bytes: u64,
     pub duplicates: usize,
     pub shared_playable_charts: usize,
     pub conflicts: Vec<String>,
     #[serde(skip)]
     source_files: Inventory,
-    #[serde(skip)]
-    destination_files: Inventory,
 }
 
 impl MergePlan {
     pub fn ready(&self) -> Result<()> {
         ensure!(self.conflicts.is_empty(), "{}", self.conflicts.join("\n"));
         Ok(())
-    }
-    pub fn chart_hashes(&self) -> BTreeSet<[u8; 32]> {
-        self.source_files
-            .files
-            .iter()
-            .chain(&self.destination_files.files)
-            .filter(|(p, _)| is_chart(p))
-            .map(|(_, f)| f.sha256)
-            .collect()
     }
 }
 
@@ -138,222 +138,11 @@ pub(crate) fn plan_existing(
     db: &LibraryDatabase,
     roots: &[crate::config::app_config::PathEntry],
 ) -> Result<MergePlan> {
-    let mut p = plan(source, destination, db, None)?;
-    for folder in [&p.source, &p.destination] {
-        if let Err(e) = candidates::eligible(folder, roots) {
-            p.conflicts.push(e.to_string());
-        }
-    }
-    if p.shared_playable_charts == 0 {
-        p.conflicts.push("no verified shared chart with playable notes".to_owned());
-    }
-    Ok(p)
+    let preferred = directory(destination)?;
+    plan_routes(source, Some(&preferred), None, &[], db, roots)
 }
 
-pub(crate) fn plan(
-    source: &Path,
-    destination: &Path,
-    db: &LibraryDatabase,
-    requested_chart: Option<&Path>,
-) -> Result<MergePlan> {
-    let source = directory(source)?;
-    let destination = directory(destination)?;
-    let src_key = candidates::key(&source);
-    let dst_key = candidates::key(&destination);
-    ensure!(
-        !src_key.starts_with(&dst_key) && !dst_key.starts_with(&src_key),
-        "same or nested song directories"
-    );
-    let src = Inventory::read(&source)?;
-    let dst = Inventory::read(&destination)?;
-    let mut plan = MergePlan {
-        source,
-        destination,
-        additions: BTreeMap::new(),
-        retained: BTreeMap::new(),
-        duplicate_bytes: 0,
-        duplicates: 0,
-        shared_playable_charts: 0,
-        conflicts: vec![],
-        source_files: src,
-        destination_files: dst,
-    };
-    let mut names = BTreeMap::new();
-    let mut chart_copies = HashMap::new();
-    for (p, f) in &plan.destination_files.files {
-        if is_chart(p) {
-            chart_copies
-                .entry((f.sha256, bmz_chart::import::chart_source_format(p)))
-                .or_insert_with(|| p.clone());
-        }
-    }
-    for path in plan
-        .destination_files
-        .files
-        .keys()
-        .chain(&plan.destination_files.dirs)
-        .chain(plan.source_files.files.keys())
-        .chain(&plan.source_files.dirs)
-    {
-        let name =
-            path.to_str().context("non-Unicode path")?.nfc().collect::<String>().to_lowercase();
-        if let Some(previous) = names.insert(name, path.clone())
-            && previous != *path
-        {
-            plan.conflicts.push(format!("case collision: {}", path.display()));
-        }
-    }
-    for dir in &plan.source_files.dirs {
-        if plan.destination_files.files.contains_key(dir) {
-            plan.conflicts.push(format!("file/directory: {}", dir.display()));
-        }
-    }
-    for (relative, file) in &plan.source_files.files {
-        let mut target = relative.clone();
-        if plan.destination_files.dirs.contains(relative) {
-            plan.conflicts.push(format!("directory/file: {}", relative.display()));
-            continue;
-        }
-        let chart_key = is_chart(relative)
-            .then(|| (file.sha256, bmz_chart::import::chart_source_format(relative)));
-        if let Some(retained) = chart_key.and_then(|key| chart_copies.get(&key)) {
-            plan.retained.insert(relative.clone(), retained.clone());
-            continue;
-        }
-        if let Some(existing) = plan.destination_files.files.get(relative) {
-            if existing == file {
-                plan.retained.insert(relative.clone(), relative.clone());
-                continue;
-            }
-            if can_rename(relative) {
-                let stem = relative.file_stem().context("missing file stem")?.to_string_lossy();
-                let hash = crate::storage::common::hash_to_hex(&file.sha256);
-                let mut name = format!("{stem}-{}", &hash[..12]);
-                if let Some(ext) = relative.extension() {
-                    name.push('.');
-                    name.push_str(&ext.to_string_lossy());
-                }
-                target.set_file_name(name);
-                // Deterministic names allow retrying an interrupted copy.
-                if plan.destination_files.files.get(&target) == Some(file)
-                    && !plan.source_files.files.contains_key(&target)
-                {
-                    plan.retained.insert(relative.clone(), target);
-                    continue;
-                }
-                let key = target.to_string_lossy().nfc().collect::<String>().to_lowercase();
-                if names.insert(key, target.clone()).is_some() {
-                    plan.conflicts.push(format!("rename collision: {}", target.display()));
-                    continue;
-                }
-            } else {
-                plan.conflicts.push(format!("different contents: {}", relative.display()));
-                continue;
-            }
-        }
-        if let Some(key) = chart_key {
-            chart_copies.insert(key, target.clone());
-        }
-        plan.additions.insert(relative.clone(), target);
-    }
-    plan.duplicates = plan.retained.len();
-    plan.duplicate_bytes =
-        plan.retained.keys().map(|path| plan.source_files.files[path].size).sum();
-    let mut playable = HashSet::new();
-    for (base, other, files) in [
-        (&plan.source, &plan.destination, &plan.source_files),
-        (&plan.destination, &plan.source, &plan.destination_files),
-    ] {
-        for (path, info) in &files.files {
-            if !is_chart(path) {
-                continue;
-            }
-            match check_chart(base, other, path, &info.sha256, db) {
-                Ok(notes) if notes > 0 => {
-                    let key = (info.sha256, bmz_chart::import::chart_source_format(path));
-                    if base == &plan.source {
-                        playable.insert(key);
-                    } else if playable.remove(&key) {
-                        plan.shared_playable_charts += 1;
-                    }
-                }
-                Ok(_) if base == &plan.source && requested_chart == Some(path.as_path()) => {
-                    plan.conflicts
-                        .push(format!("requested chart has no playable notes: {}", path.display()));
-                }
-                Ok(_) => {}
-                Err(e) => plan.conflicts.push(format!("{}: {e:#}", base.join(path).display())),
-            }
-        }
-    }
-    Ok(plan)
-}
-
-pub(crate) fn check_chart(
-    base: &Path,
-    other: &Path,
-    name: &Path,
-    hash: &[u8; 32],
-    db: &LibraryDatabase,
-) -> Result<u32> {
-    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_encoding};
-    let path = base.join(name);
-    let bytes = fs::read(&path)?;
-    let imported = import_chart_bytes_with_encoding(
-        name,
-        &bytes,
-        BmsRandomSource::Seed(Some(0)),
-        AssetLookup::Declared,
-        db.chart_encoding(hash)?.1,
-    )?;
-    let chart = imported.chart;
-    if chart.metadata.has_bms_random || chart.metadata.conditional.is_some() {
-        // A complete distribution can retain its original conditional layout.
-        ensure!(base == other, "conditional chart");
-        return Ok(chart.total_notes);
-    }
-    ensure!(
-        imported.warnings.iter().all(|w| !matches!(
-            w,
-            bmz_chart::import::error::ImportWarning::MissingWavDefinition { .. }
-                | bmz_chart::import::error::ImportWarning::MissingBmpDefinition { .. }
-        )),
-        "undefined asset reference"
-    );
-    let used_sounds: HashSet<_> = chart
-        .lane_notes
-        .iter()
-        .flatten()
-        .flat_map(|n| n.sounds())
-        .chain(chart.long_notes.iter().filter_map(|n| n.sound))
-        .chain(chart.bgm_events.iter().map(|e| e.sound))
-        .collect();
-    for sound in chart.sounds.iter().filter(|a| used_sounds.contains(&a.id)) {
-        check_reference(base, other, &sound.path, Resource::Sound)?;
-    }
-    for asset in &chart.bga_assets {
-        check_reference(base, other, &asset.path, Resource::Bga)?;
-    }
-    for value in
-        [&chart.metadata.stage_file, &chart.metadata.banner_file, &chart.metadata.backbmp_file]
-    {
-        if !value.trim().is_empty() {
-            check_reference(base, other, Path::new(value), Resource::Image)?;
-        }
-    }
-    let preview = &chart.metadata.preview_file;
-    if !preview.is_empty() {
-        check_reference(base, other, Path::new(preview), Resource::Preview)?;
-    } else if let (Some(a), Some(b)) = (
-        crate::chart_asset::resolve_preview_file(base, ""),
-        crate::chart_asset::resolve_preview_file(other, ""),
-    ) && a.file_name() != b.file_name()
-    {
-        bail!("competing implicit preview files");
-    }
-    Ok(chart.total_notes)
-}
-
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Resource {
     Sound,
     Bga,
@@ -361,39 +150,128 @@ enum Resource {
     Preview,
 }
 
-fn check_reference(base: &Path, other: &Path, rel: &Path, kind: Resource) -> Result<()> {
-    let portable = rel.to_string_lossy().replace('\\', "/");
-    let rel = Path::new(&portable);
-    ensure!(
-        !portable.contains(':')
-            && rel.components().all(|c| matches!(c, Component::CurDir | Component::Normal(_))),
-        "external resource: {}",
-        rel.display()
-    );
-    let resolve = |root: &Path| {
-        let p = root.join(rel);
-        match kind {
-            Resource::Sound => bmz_chart::sound_asset::first_sound_asset_candidate(&p),
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Reference(Resource, PathBuf);
+
+struct ChartUse {
+    title: String,
+    assets: BTreeSet<Reference>,
+    implicit_preview: bool,
+    undefined: usize,
+    notes: u32,
+    conditional: bool,
+}
+
+fn chart_use(root: &Path, name: &Path, info: &FileInfo, db: &LibraryDatabase) -> Result<ChartUse> {
+    use bmz_chart::import::{
+        AssetLookup, BmsRandomSource, error::ImportWarning, import_chart_bytes_with_encoding,
+    };
+    let bytes = fs::read(root.join(name))?;
+    ensure!(<[u8; 32]>::from(Sha256::digest(&bytes)) == info.sha256, "chart changed while reading");
+    let imported = import_chart_bytes_with_encoding(
+        name,
+        &bytes,
+        BmsRandomSource::Seed(Some(0)),
+        AssetLookup::Declared,
+        db.chart_encoding(&info.sha256)?.1,
+    )?;
+    let undefined = imported
+        .warnings
+        .iter()
+        .filter(|w| {
+            matches!(
+                w,
+                ImportWarning::MissingWavDefinition { .. }
+                    | ImportWarning::MissingBmpDefinition { .. }
+            )
+        })
+        .count();
+    let c = imported.chart;
+    let mut assets = BTreeSet::new();
+    let mut add = |kind, path: &Path| -> Result<()> {
+        let portable = path.to_str().context("non-Unicode resource")?.replace('\\', "/");
+        let path = Path::new(&portable);
+        ensure!(
+            !portable.contains(':')
+                && !portable.is_empty()
+                && path.components().all(|v| matches!(v, Component::Normal(_) | Component::CurDir)),
+            "external resource: {portable}"
+        );
+        assets.insert(Reference(
+            kind,
+            path.components().filter(|v| *v != Component::CurDir).collect(),
+        ));
+        Ok(())
+    };
+    let used: HashSet<_> = c
+        .lane_notes
+        .iter()
+        .flatten()
+        .flat_map(|n| n.sounds())
+        .chain(c.long_notes.iter().filter_map(|n| n.sound))
+        .chain(c.bgm_events.iter().map(|e| e.sound))
+        .collect();
+    for sound in c.sounds.iter().filter(|s| used.contains(&s.id)) {
+        add(Resource::Sound, &sound.path)?;
+    }
+    let used_bga: HashSet<_> = c
+        .bga_events
+        .iter()
+        .filter_map(|e| e.asset)
+        .chain(
+            c.bga_keybound_events
+                .iter()
+                .filter_map(|e| c.swbga_definitions.iter().find(|d| d.id == e.swbga_id))
+                .flat_map(|d| &d.pattern_bmp_keys)
+                .filter_map(|key| c.bga_asset_by_bmp_key.get(key).copied()),
+        )
+        .collect();
+    for asset in c.bga_assets.iter().filter(|a| used_bga.contains(&a.id)) {
+        add(Resource::Bga, &asset.path)?;
+    }
+    for file in [&c.metadata.stage_file, &c.metadata.banner_file, &c.metadata.backbmp_file] {
+        if !file.trim().is_empty() {
+            add(Resource::Image, Path::new(file.trim()))?;
+        }
+    }
+    let implicit_preview = c.metadata.preview_file.trim().is_empty();
+    if !implicit_preview {
+        add(Resource::Preview, Path::new(c.metadata.preview_file.trim()))?;
+    }
+    Ok(ChartUse {
+        title: c.metadata.title,
+        notes: c.total_notes,
+        assets,
+        implicit_preview,
+        undefined,
+        conditional: c.metadata.has_bms_random || c.metadata.conditional.is_some(),
+    })
+}
+
+impl Reference {
+    fn resolve(&self, root: &Path) -> Option<PathBuf> {
+        let Self(kind, rel) = self;
+        let path = match kind {
+            Resource::Sound => bmz_chart::sound_asset::first_sound_asset_candidate(&root.join(rel)),
             Resource::Bga => bmz_chart::bga_asset::resolve_bga_asset_path(root, rel),
             Resource::Image => crate::chart_asset::resolve_chart_asset_path(
                 &root.to_string_lossy(),
                 &rel.to_string_lossy(),
             ),
             Resource::Preview => {
-                crate::chart_asset::resolve_preview_file(root, &rel.to_string_lossy())
+                crate::chart_asset::resolve_declared_preview_file(root, &rel.to_string_lossy())
             }
-        }
-    };
-    let a = resolve(base);
-    let b = resolve(other);
-    for path in a.iter().chain(&b) {
-        ensure!(!can_rename(path), "chart or document used as a resource: {}", rel.display());
+        }?;
+        Some(path.strip_prefix(root).ok()?.to_owned())
     }
-    match (a, b) {
-        (None, None) => bail!("missing resource: {}", rel.display()),
-        (Some(a), Some(b)) if a.strip_prefix(base)? != b.strip_prefix(other)? => {
-            bail!("alternate resource would compete: {}", rel.display())
+}
+
+pub(crate) fn check_standalone(root: &Path, name: &Path, db: &LibraryDatabase) -> Result<u32> {
+    let c = chart_use(root, name, &fingerprint(&root.join(name))?, db)?;
+    if !c.conditional {
+        for r in c.assets {
+            ensure!(r.resolve(root).is_some(), "missing resource: {}", r.1.display());
         }
-        _ => Ok(()),
     }
+    Ok(c.notes)
 }

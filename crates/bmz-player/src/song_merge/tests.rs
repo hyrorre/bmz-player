@@ -67,18 +67,19 @@ fn apply_registers_all_charts_preserves_credits_and_restores_original_bytes() {
     let plan = f.preview();
     plan.ready().unwrap();
     assert_eq!(plan.duplicates, 2);
-    assert_eq!(plan.retained[Path::new("alias.bms")], Path::new("normal.bms"));
-    assert_eq!(plan.additions.len(), 2);
+    assert_eq!(plan.routes[0].retained[Path::new("alias.bms")], Path::new("normal.bms"));
+    assert_eq!(plan.routes[0].additions.len(), 1);
+    assert!(plan.left_in_source.contains_key(Path::new("readme.txt")));
     assert!(!f.paths.library_db.with_extension("merge.lock").exists());
     let backup = operations::apply(&f.paths, &f.roots, &plan).unwrap();
-    assert!(!f.src.exists());
-    assert_eq!(Inventory::read(&backup).unwrap(), original);
+    assert!(f.src.is_dir());
+    assert!(backup.join("normal.bms").is_file());
     assert_eq!(fs::read(f.dst.join("normal.bms")).unwrap(), BASE);
-    assert_eq!(fs::read(f.dst.join(&plan.additions[Path::new("normal.bms")])).unwrap(), HARD);
     assert_eq!(
-        fs::read(f.dst.join(&plan.additions[Path::new("readme.txt")])).unwrap(),
-        b"append credits"
+        fs::read(f.dst.join(&plan.routes[0].additions[Path::new("normal.bms")])).unwrap(),
+        HARD
     );
+    assert_eq!(fs::read(f.src.join("readme.txt")).unwrap(), b"append credits");
     assert!(candidates::list(&f.db, &f.roots, None).unwrap().is_empty());
     let ages: Vec<i64> =
         f.db.conn()
@@ -90,10 +91,9 @@ fn apply_registers_all_charts_preserves_credits_and_restores_original_bytes() {
             .unwrap();
     assert_eq!(ages, [17, 17]);
     assert_eq!(operations::restore(&f.paths, &f.roots, &backup, false).unwrap(), f.src);
-    assert!(!f.src.exists());
-    fs::create_dir(&f.src).unwrap();
+    fs::write(f.src.join("alias.bms"), b"occupied").unwrap();
     assert!(operations::restore(&f.paths, &f.roots, &backup, true).is_err());
-    fs::remove_dir(&f.src).unwrap();
+    fs::remove_file(f.src.join("alias.bms")).unwrap();
     operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
     assert_eq!(Inventory::read(&f.src).unwrap(), original);
     assert_eq!(candidates::list(&f.db, &f.roots, None).unwrap().len(), 1);
@@ -117,10 +117,11 @@ fn registration_failure_keeps_source_and_retry_reuses_copied_files() {
     f.db.conn().execute_batch("DROP TRIGGER merge_fixture_failure").unwrap();
     let retry = f.preview();
     retry.ready().unwrap();
-    assert!(retry.additions.is_empty());
+    assert!(retry.routes[0].additions.is_empty());
     let before = Inventory::read(&f.dst).unwrap();
     let backup = operations::apply(&f.paths, &f.roots, &retry).unwrap();
-    assert_eq!(Inventory::read(&backup).unwrap(), original);
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(Inventory::read(&f.src).unwrap(), original);
     assert_eq!(Inventory::read(&f.dst).unwrap(), before);
 }
 
@@ -152,9 +153,11 @@ fn merged_chart_still_resolves_profile_score_favorites_and_replay() {
     let preview = f.preview();
     operations::apply(&f.paths, &f.roots, &preview).unwrap();
     let chart_id =
-        f.db.chart_id_by_chart_file_path(&f.dst.join(&preview.additions[Path::new("normal.bms")]))
-            .unwrap()
-            .unwrap();
+        f.db.chart_id_by_chart_file_path(
+            &f.dst.join(&preview.routes[0].additions[Path::new("normal.bms")]),
+        )
+        .unwrap()
+        .unwrap();
     let moved = f.db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
     let key = ScoreKey::new(moved, record.ln_policy);
     assert_eq!(scores.best_scores_for_charts(&[key]).unwrap().len(), 1);
@@ -227,20 +230,20 @@ fn stale_previews_and_different_resources_never_retire_a_folder() {
     assert!(f.src.exists());
     assert_eq!(fs::read(f.dst.join("kit.wav")).unwrap(), b"identical");
     fs::rename(f.src.join("kit.wav"), f.src.join("kit.ogg")).unwrap();
-    assert!(f.preview().conflicts.iter().any(|v| v.contains("alternate resource")));
+    assert!(f.preview().left_in_source.values().any(|v| v.contains("alternate resource")));
 }
 
 #[test]
 fn missing_resources_conditional_charts_nested_and_unregistered_folders_are_blocked() {
     let f = Folders::new();
     fs::write(f.src.join("append.bms"), b"#TITLE diff\n#WAV01 missing.wav\n#00111:01\n").unwrap();
-    assert!(f.preview().conflicts.iter().any(|v| v.contains("missing resource")));
+    assert!(f.preview().left_in_source.values().any(|v| v.contains("missing resource")));
     fs::write(
         f.src.join("append.bms"),
         b"#TITLE diff\n#RANDOM 2\n#IF 1\n#BPM 140\n#ENDIF\n#ENDRANDOM\n",
     )
     .unwrap();
-    assert!(f.preview().conflicts.iter().any(|v| v.contains("conditional")));
+    assert!(f.preview().left_in_source.values().any(|v| v.contains("conditional")));
     assert!(
         plan_existing(&f.src, &f.dst, &f.db, &[])
             .unwrap()
@@ -250,8 +253,13 @@ fn missing_resources_conditional_charts_nested_and_unregistered_folders_are_bloc
     );
     fs::create_dir(f.src.join("nested")).unwrap();
     fs::write(f.src.join("nested/chart.bmc"), BASE).unwrap();
-    assert!(plan(&f.src, &f.dst, &f.db, None).unwrap_err().to_string().contains("nested song"));
-    assert!(plan(&f.src, &f.src, &f.db, None).is_err());
+    assert!(
+        plan_existing(&f.src, &f.dst, &f.db, &f.roots)
+            .unwrap_err()
+            .to_string()
+            .contains("nested song")
+    );
+    assert!(plan_existing(&f.src, &f.src, &f.db, &f.roots).is_err());
 }
 
 #[test]
@@ -269,6 +277,8 @@ fn package_requires_verified_identity_and_one_physical_base() {
     );
     assert!(
         plan_package(&f.db, &f.roots, &requested, std::slice::from_ref(&base), &append)
+            .unwrap()
+            .ready()
             .unwrap_err()
             .to_string()
             .contains("2 matching")
@@ -293,4 +303,109 @@ fn package_requires_verified_identity_and_one_physical_base() {
     assert!(
         plan_package(&f.db, &f.roots, &ChartDownloadIdentity::default(), &[], &append).is_err()
     );
+}
+
+#[test]
+fn routes_two_songs_independently_and_restores_only_retired_files() {
+    let mut f = Folders::new();
+    let moon = f.dst.with_file_name("moon");
+    fs::create_dir(&moon).unwrap();
+    let base = b"#TITLE Moon\n#BPM 130\n#WAV01 bell.wav\n#00111:01\n";
+    for folder in [&f.src, &moon] {
+        fs::write(folder.join("moon.bms"), base).unwrap();
+        fs::write(folder.join("bell.wav"), b"other song").unwrap();
+    }
+    fs::write(
+        f.src.join("moon-hard.bms"),
+        b"#TITLE Moon [HARD]\n#BPM 130\n#WAV01 bell.wav\n#00213:0102\n",
+    )
+    .unwrap();
+    fs::write(f.src.join("lost.bms"), b"#TITLE Different recording\n#WAV01 kit.wav\n#00111:01\n")
+        .unwrap();
+    fs::write(f.src.join("preview.ogg"), b"unknown song").unwrap();
+    fs::write(f.src.join("unclaimed.ogg"), b"unused").unwrap();
+    let scan = AppConfig::default().scan;
+    scan_song_roots(&mut f.db, &f.roots, &scan, 19, true).unwrap();
+    let plan = f.preview();
+    plan.ready().unwrap();
+    assert_eq!(plan.routes.len(), 2);
+    let moon_route = plan.routes.iter().find(|r| r.destination == moon).unwrap();
+    assert_eq!(moon_route.charts.len(), 2);
+    assert!(plan.undefined_references[Path::new("moon-hard.bms")] > 0);
+    for name in ["lost.bms", "kit.wav", "preview.ogg", "unclaimed.ogg", "readme.txt"] {
+        assert!(plan.left_in_source.contains_key(Path::new(name)), "{name}");
+    }
+    let before = Inventory::read(&f.src).unwrap();
+    let backup = operations::apply(&f.paths, &f.roots, &plan).unwrap();
+    assert!(moon.join("moon-hard.bms").is_file());
+    assert!(!f.dst.join("moon-hard.bms").exists());
+    for path in plan.left_in_source.keys() {
+        assert!(f.src.join(path).is_file());
+    }
+    assert!(!f.src.join("moon.bms").exists());
+    for dst in [&f.dst, &moon] {
+        assert!(!dst.join("preview.ogg").exists() && !dst.join("unclaimed.ogg").exists());
+    }
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(Inventory::read(&f.src).unwrap(), before);
+}
+
+#[test]
+fn remix_needs_its_own_recording_even_when_all_samples_match() {
+    let f = Folders::new();
+    for title in ["Base -Dream remix- (7H)", "Base [31mix]", "Base (P.S.Edit)"] {
+        let chart = format!("#TITLE {title}\n#WAV01 kit.wav\n#00213:01\n");
+        fs::write(f.src.join("normal.bms"), chart).unwrap();
+        let plan = f.preview();
+        plan.ready().unwrap();
+        assert!(plan.left_in_source[Path::new("normal.bms")].contains("unverified recording"));
+        assert!(plan.left_in_source.contains_key(Path::new("kit.wav")));
+    }
+}
+
+#[test]
+fn mixed_destination_with_common_chart_and_identical_keys_is_not_a_song_anchor() {
+    let f = Folders::new();
+    fs::write(f.dst.join("other.bms"), b"#TITLE Other tune\n#WAV01 kit.wav\n#00111:01\n").unwrap();
+    let plan = f.preview();
+    assert!(plan.ready().is_err());
+    assert!(plan.routes.is_empty());
+    assert!(plan.left_in_source[Path::new("alias.bms")].contains("unverified song families"));
+}
+
+#[test]
+fn explicitly_referenced_preview_accompanies_its_chart() {
+    let f = Folders::new();
+    fs::write(
+        f.src.join("normal.bms"),
+        b"#TITLE Base [Hard]\n#PREVIEW trailer.ogg\n#WAV01 kit.wav\n#00213:01\n",
+    )
+    .unwrap();
+    fs::write(f.src.join("trailer.ogg"), b"declared preview").unwrap();
+    fs::write(f.src.join("preview.ogg"), b"unattributed preview").unwrap();
+    let plan = f.preview();
+    plan.ready().unwrap();
+    assert!(plan.routes[0].additions.contains_key(Path::new("trailer.ogg")));
+    assert!(plan.left_in_source.contains_key(Path::new("preview.ogg")));
+    operations::apply(&f.paths, &f.roots, &plan).unwrap();
+    assert!(f.dst.join("trailer.ogg").is_file() && !f.dst.join("preview.ogg").exists());
+    assert!(f.src.join("preview.ogg").is_file() && !f.src.join("trailer.ogg").exists());
+}
+
+#[test]
+fn absent_wav_and_bmp_definitions_do_not_change_an_identical_chart() {
+    let f = Folders::new();
+    fs::remove_file(f.src.join("readme.txt")).unwrap();
+    let same = b"#TITLE Base\n#WAV01 kit.wav\n#00111:0102\n#00204:07\n";
+    for d in [&f.src, &f.dst] {
+        fs::write(d.join("shared.bms"), same).unwrap();
+    }
+    let plan = f.preview();
+    plan.ready().unwrap();
+    assert!(plan.undefined_references[Path::new("shared.bms")] >= 2);
+    assert!(plan.left_in_source.is_empty());
+    let backup = operations::apply(&f.paths, &f.roots, &plan).unwrap();
+    assert!(!f.src.exists());
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(fs::read(f.src.join("shared.bms")).unwrap(), same);
 }

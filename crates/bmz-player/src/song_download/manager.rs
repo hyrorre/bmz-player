@@ -786,6 +786,7 @@ mod tests {
 
     fn finished_result(task: &DownloadTask, scan_path: &Path) -> ChartDownloadResult {
         ChartDownloadResult {
+            residual_path: None,
             archive_cache_key: None,
             archive_sha256: None,
             request_id: task.requests[0].request_id,

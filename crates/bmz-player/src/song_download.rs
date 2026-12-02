@@ -124,6 +124,7 @@ impl ChartDownloadRequest {
 
 #[derive(Debug, Clone)]
 pub struct ChartDownloadResult {
+    pub residual_path: Option<PathBuf>,
     pub(crate) archive_cache_key: Option<[u8; 32]>,
     /// SHA-256 of the downloaded archive bytes, in download order for IPFS.
     pub archive_sha256: Option<[u8; 32]>,
@@ -577,6 +578,7 @@ async fn download_chart_inner(
     std::fs::remove_file(&archive_path).ok();
 
     let result = ChartDownloadResult {
+        residual_path: None,
         archive_cache_key: cache_owner.as_ref().map(|owner| owner.key),
         archive_sha256: Some(archive_hasher.finalize().into()),
         request_id: request.request_id,

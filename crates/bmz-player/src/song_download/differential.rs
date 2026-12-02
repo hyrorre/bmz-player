@@ -58,56 +58,35 @@ pub(crate) fn plan_package(
     staging: &Path,
 ) -> Result<song_merge::MergePlan> {
     let src = package_root(staging)?.context("cannot identify a single song folder in package")?;
-    let (hashes, requested) = package_charts(&src, identity)?;
-    let dirs = candidates::destinations(db, roots, org_md5, &hashes)?;
-    anyhow::ensure!(
-        dirs.len() == 1,
-        "{} matching base folders (one required): {}",
-        dirs.len(),
-        dirs.iter().take(8).map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
-    );
-    let dst = dirs.into_iter().next().unwrap();
-    candidates::eligible(&dst, roots)?;
-    let mut plan = song_merge::plan(&src, &dst, db, Some(&requested))?;
-    if plan.shared_playable_charts == 0
-        && !candidates::destinations(db, roots, org_md5, &[])?.contains(&dst)
-    {
-        plan.conflicts.push("no verified parent or shared chart with playable notes".into());
-    }
-    Ok(plan)
+    let requested = requested_name(&src, identity)?;
+    song_merge::plan_routes(&src, None, Some(&requested), org_md5, db, roots)
 }
 
-fn package_charts(
-    root: &Path,
-    identity: &ChartDownloadIdentity,
-) -> Result<(Vec<[u8; 32]>, PathBuf)> {
-    let mut hashes = Vec::new();
+fn requested_name(src: &Path, identity: &ChartDownloadIdentity) -> Result<PathBuf> {
     let mut requested = None;
-    for entry in std::fs::read_dir(root)? {
+    for entry in std::fs::read_dir(src)? {
         let entry = entry?;
-        if !entry.file_type()?.is_file() || !song_merge::is_chart(&entry.path()) {
-            continue;
-        }
-        let file = bmz_chart::hash::compute_chart_identity(&std::fs::read(entry.path())?);
-        hashes.push(file.file_sha256);
-        if identity.overlaps(&ChartDownloadIdentity {
-            md5: Some(file.file_md5),
-            sha256: Some(file.file_sha256),
-        }) {
-            requested = Some(PathBuf::from(entry.file_name()));
+        if entry.file_type()?.is_file() && song_merge::is_chart(&entry.path()) {
+            let id = bmz_chart::hash::compute_chart_identity(&std::fs::read(entry.path())?);
+            if identity.overlaps(&ChartDownloadIdentity {
+                md5: Some(id.file_md5),
+                sha256: Some(id.file_sha256),
+            }) {
+                requested = Some(PathBuf::from(entry.file_name()));
+                break;
+            }
         }
     }
-    Ok((hashes, requested.context("requested chart hash absent from package")?))
+    requested.context("requested chart hash absent from package")
 }
 
 /// A service may return only an append chart even at its full-package URL.
 pub(super) fn validate_separate(request: &ChartDownloadRequest, staging: &Path) -> Result<()> {
     let Some(root) = package_root(staging)? else { return Ok(()) };
     let Ok((db, _)) = context(request) else { return Ok(()) };
-    let (_, name) = package_charts(&root, &request.identity)?;
-    let hash = sha2::Sha256::digest(std::fs::read(root.join(&name))?).into();
-    let notes = song_merge::check_chart(&root, &root, &name, &hash, &db)
-        .context("incomplete standalone chart")?;
+    let name = requested_name(&root, &request.identity)?;
+    let notes =
+        song_merge::check_standalone(&root, &name, &db).context("incomplete standalone chart")?;
     anyhow::ensure!(notes > 0, "requested chart has no playable notes");
     Ok(())
 }
@@ -144,18 +123,56 @@ pub(super) fn install(
             return Ok(None);
         }
     };
-    let dst = &plan.destination;
+    let requested_held = plan.destination == plan.source;
+    anyhow::ensure!(
+        !requested_held || !request.only_difference(),
+        "requested difference has no verified destination"
+    );
     control.check()?;
-    operations::copy_additions(&plan)?;
+    let mut writer = LibraryDatabase::open(database)?;
+    let residual = if plan.left_in_source.is_empty() {
+        None
+    } else {
+        Some(operations::save_residual(&plan, &request.save_dir)?)
+    };
+    operations::publish_routes(&plan, &mut writer)
+        .with_context(|| format!("publishing chart routes; retained package: {residual:?}"))?;
+    if let Some(dir) = &residual
+        && plan.left_in_source.keys().any(|p| song_merge::is_chart(p))
+    {
+        // The retained package may include an unreadable, unrelated chart.
+        operations::scan_folder(&mut writer, dir)
+            .with_context(|| format!("retained package: {}", dir.display()))?;
+        if requested_held {
+            let folder = crate::paths::normalize_library_path(&dir.to_string_lossy());
+            anyhow::ensure!(
+                writer.list_charts_in_folders(&[&folder])?.into_iter().any(|c| request
+                    .identity
+                    .overlaps(&ChartDownloadIdentity { sha256: Some(c.sha256), md5: Some(c.md5) })),
+                "requested chart not registered in {}",
+                dir.display()
+            );
+        }
+    }
+    let dst = if requested_held {
+        residual.as_ref().context("missing retained package")?
+    } else {
+        &plan.destination
+    };
     let scan_path = PathBuf::from(crate::paths::normalize_library_path(&dst.to_string_lossy()));
-    let root_dir = roots
-        .iter()
-        .find(|r| candidates::within(dst, std::slice::from_ref(r)))
-        .context("destination root disappeared")?
-        .path
-        .clone()
-        .into();
+    let root_dir = if requested_held {
+        request.save_dir.clone()
+    } else {
+        roots
+            .iter()
+            .find(|r| candidates::within(dst, std::slice::from_ref(r)))
+            .context("destination root disappeared")?
+            .path
+            .clone()
+            .into()
+    };
     Ok(Some(ChartDownloadResult {
+        residual_path: residual,
         archive_cache_key: None,
         archive_sha256: None,
         request_id: request.request_id,

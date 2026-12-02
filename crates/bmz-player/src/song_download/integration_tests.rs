@@ -389,6 +389,7 @@ fn manager_shutdown_waits_for_private_temporary_files_to_be_cleaned() {
 #[test]
 fn late_download_completions_attach_without_consuming_other_scan_requests() {
     let result = |id: u64, directory: &str| ChartDownloadResult {
+        residual_path: None,
         archive_cache_key: None,
         archive_sha256: None,
         request_id: id,
@@ -751,10 +752,14 @@ fn transfer_sharing_keeps_merge_plans_separate_from_full_downloads() {
 fn differential_download_preserves_existing_files_and_falls_back_to_full_packages() {
     use crate::storage::{migration::migrate_library_db, scan::scan_song_roots};
     const BASE: &[u8] = b"#TITLE Base\n#BPM 120\n#WAV01 kit.wav\n#00111:01\n";
-    const DIFF: &[u8] = b"#TITLE Extra\n#BPM 120\n#WAV01 kit.wav\n#00212:01\n";
+    const DIFF: &[u8] = b"#TITLE Base [Extra]\n#BPM 120\n#WAV01 kit.wav\n#00212:01\n";
     const BASE_CID: &str = "bafybase00000000000000000000";
     const APPEND_CID: &str = "bafyappend00000000000000000000";
+    const MOON: &[u8] = b"#TITLE Moon\n#BPM 130\n#WAV01 bell.wav\n#00111:01\n";
+    const LOST: &[u8] = b"#TITLE Lost\n#BPM 140\n#WAV01 lost.wav\n#00111:01\n";
     for scenario in [
+        "mixed-http",
+        "held-http",
         "append",
         "raw-append",
         "invalid-append",
@@ -774,6 +779,13 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("base.bms"), BASE).unwrap();
         std::fs::write(base.join("kit.wav"), b"base").unwrap();
+        let mixed = matches!(scenario, "mixed-http" | "held-http");
+        let moon = songs.join("moon");
+        if mixed {
+            std::fs::create_dir(&moon).unwrap();
+            std::fs::write(moon.join("moon.bms"), MOON).unwrap();
+            std::fs::write(moon.join("bell.wav"), b"moon").unwrap();
+        }
         let roots = [PathEntry {
             path: crate::paths::normalize_library_path(&songs.to_string_lossy()),
             enabled: true,
@@ -783,11 +795,26 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
         let mut scan = AppConfig::default().scan;
         scan.use_everything = false;
         scan_song_roots(&mut db, &roots, &scan, 5, true).unwrap();
-        let full = archive(&[
+        let mut members = vec![
             ("song/base.bms", BASE),
             ("song/kit.wav", if scenario == "conflicting-http" { b"other" } else { b"base" }),
             ("song/new.bms", DIFF),
-        ]);
+        ];
+        if mixed {
+            members.extend([
+                ("song/moon.bms", MOON),
+                ("song/bell.wav", b"moon"),
+                ("song/moon_h.bms", b"#TITLE Moon [H]\n#WAV01 bell.wav\n#00214:01\n"),
+                ("song/lost.bms", LOST),
+                ("song/lost.wav", b"lost"),
+                ("song/preview.ogg", b"unknown"),
+                ("song/readme.txt", b"credits"),
+            ]);
+            if scenario == "held-http" {
+                members.push(("song/unreadable.bmson", b"invalid JSON"));
+            }
+        }
+        let full = archive(&members);
         let append = archive(&[("cid/new.bms", DIFF)]);
         let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
         let captured = calls.clone();
@@ -812,7 +839,12 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
             },
             Duration::ZERO,
         );
-        let mut req = identified_request(&root, &format!("{}/{{md5}}", server.url), DIFF, 1);
+        let mut req = identified_request(
+            &root,
+            &format!("{}/{{md5}}", server.url),
+            if scenario == "held-http" { LOST } else { DIFF },
+            1,
+        );
         req.keep_archive = scenario == "keep-archive";
         if scenario != "disabled" {
             req.merge.database = Some(db_path);
@@ -838,6 +870,27 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
             continue;
         }
         let result = result.unwrap();
+        if mixed {
+            let kept = result.residual_path.as_ref().unwrap();
+            for name in ["lost.bms", "lost.wav", "readme.txt", "preview.ogg"] {
+                assert!(kept.join(name).is_file());
+                assert!(!base.join(name).exists() && !moon.join(name).exists());
+            }
+            if scenario == "held-http" {
+                // Unreadable charts can reference any of the original assets.
+                for name in ["unreadable.bmson", "kit.wav", "bell.wav"] {
+                    assert!(kept.join(name).is_file());
+                }
+            } else {
+                assert_eq!(std::fs::read_dir(kept).unwrap().count(), 4);
+            }
+            assert!(base.join("new.bms").is_file() && moon.join("moon_h.bms").is_file());
+            assert_eq!(
+                result.scan_path.canonicalize().unwrap(),
+                if scenario == "held-http" { kept.canonicalize().unwrap() } else { base.clone() }
+            );
+            continue;
+        }
         let paths = calls.lock().unwrap();
         match scenario {
             "append" | "raw-append" => assert_eq!(paths.as_slice(), [format!("/{APPEND_CID}")]),
