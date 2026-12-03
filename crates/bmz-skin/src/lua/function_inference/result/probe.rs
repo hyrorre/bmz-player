@@ -326,6 +326,14 @@ pub(in crate::lua) fn collect_number_refs_with_option_value(
     Some(calls)
 }
 
+/// Samples a draw that is expected to depend on numbers only.
+///
+/// Returns `None` when the draw reads `main_state.option`, because a number-only
+/// predicate cannot represent a branch selected by a runtime option. This applies
+/// to every caller (draw, result, IR, ranking and repair inference): that inference
+/// fails, and the draw falls through to later inference or stays a runtime Lua
+/// callback. Use `call_draw_with_numbers_and_options` when the inferred expression
+/// includes options.
 pub(in crate::lua) fn call_draw_with_numbers(
     function: &Function,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
@@ -336,7 +344,6 @@ pub(in crate::lua) fn call_draw_with_numbers(
     }
     let result = function.call::<Value>(()).ok();
     let mut probe = main_state_probe.lock().ok()?;
-    // A number-only predicate cannot represent a branch selected by a runtime option.
     let read_option = !probe.option_calls.is_empty();
     probe.end_recording();
     if read_option {

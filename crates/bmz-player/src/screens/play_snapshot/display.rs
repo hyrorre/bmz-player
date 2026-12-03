@@ -115,7 +115,7 @@ pub fn apply_fast_slow_display_filter(
             // Auto は beatoraja 準拠のため 525 は隠さない (beatoraja は常に供給する)。
             judgement.timing_ms_suppressed = scope == FastSlowDisplayScope::ThresholdMs;
         }
-        if judgement.judge == Judge::PGreat && judgement.judge_detail_timing_sign().is_none() {
+        if judgement.judge == Judge::PGreat && judgement.display_timing_sign().is_none() {
             let base = judgement
                 .text
                 .strip_suffix(" FAST")

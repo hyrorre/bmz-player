@@ -393,7 +393,7 @@ impl JudgeLaneRuntime {
                 self.region_judge_index[region] =
                     Some(judge_image_index_for_judge(judgement.judge));
                 self.region_combo[region] = judgement.combo;
-                self.region_timing_sign[region] = judgement.judge_detail_timing_sign();
+                self.region_timing_sign[region] = judgement.display_timing_sign();
                 self.region_timing_ms[region] = (!judgement.timing_ms_suppressed).then_some(
                     (judgement.delta_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
                 );
@@ -405,7 +405,7 @@ impl JudgeLaneRuntime {
             }
             self.started_us[slot] = Some(judgement.time.0);
             self.judge_index[slot] = Some(judge_image_index_for_judge(judgement.judge));
-            self.timing_sign[slot] = judgement.judge_detail_timing_sign();
+            self.timing_sign[slot] = judgement.display_timing_sign();
             self.timing_ms[slot] = (!judgement.timing_ms_suppressed).then_some(
                 (judgement.delta_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
             );

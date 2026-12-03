@@ -424,7 +424,7 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
             .judge_lane_timing_ms[(ref_id - SKIN_REF_BMZ_JUDGE_LANE_DURATION_BASE) as usize]
             .map(|ms| -(ms as i64)),
         // Auto hides PGREAT. Threshold mode uses the filtered, microsecond-accurate direction.
-        SKIN_REF_BMZ_LR2_FAST_SLOW_1P => {
+        SKIN_REF_BMZ_FAST_SLOW_1P => {
             if state.judge_index[0] == Some(0) && !state.fast_slow_threshold_enabled {
                 Some(0)
             } else {

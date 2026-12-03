@@ -503,7 +503,7 @@ fn lr2_play_number_refs_map_modified_lr2_fast_slow_extension() {
             .unwrap();
     }
 
-    assert_eq!(builder.values[0]["ref"], json!(SKIN_REF_BMZ_LR2_FAST_SLOW_1P));
+    assert_eq!(builder.values[0]["ref"], json!(SKIN_REF_BMZ_FAST_SLOW_1P));
     assert_eq!(builder.values[1]["ref"], json!(423));
     assert_eq!(builder.values[2]["ref"], json!(424));
     let skin = builder.finish();

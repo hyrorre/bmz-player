@@ -289,9 +289,9 @@ fn lr2_fast_slow_number_bridge_respects_pgreat_display_mode() {
         ..SkinDrawState::default()
     };
 
-    assert_eq!(skin_state_number(SKIN_REF_BMZ_LR2_FAST_SLOW_1P, &fast), Some(1));
-    assert_eq!(skin_state_number(SKIN_REF_BMZ_LR2_FAST_SLOW_1P, &slow), Some(2));
-    assert_eq!(skin_state_number(SKIN_REF_BMZ_LR2_FAST_SLOW_1P, &pgreat), Some(0));
+    assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &fast), Some(1));
+    assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &slow), Some(2));
+    assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &pgreat), Some(0));
     let mut threshold = SkinDrawState { fast_slow_threshold_enabled: true, ..pgreat };
     let great: SkinDestinationDef = serde_json::from_value(serde_json::json!({
         "lr2FastSlow": true, "op": [242, 32]
@@ -303,16 +303,13 @@ fn lr2_fast_slow_number_bridge_respects_pgreat_display_mode() {
     .unwrap();
     for (sign, expected) in [(Some(1), 1), (None, 0), (Some(-1), 2)] {
         threshold.judge_timing_sign[0] = sign;
-        assert_eq!(skin_state_number(SKIN_REF_BMZ_LR2_FAST_SLOW_1P, &threshold), Some(expected));
+        assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &threshold), Some(expected));
         assert!(!test_skin_op(242, &[], &threshold));
         assert!(!test_skin_op(1242, &[], &threshold));
         assert_eq!(destination_ops_match(&great, &[], &threshold), sign.is_some());
         assert_eq!(destination_ops_match(&otherwise, &[], &threshold), sign.is_none());
     }
-    assert_eq!(
-        skin_state_number(SKIN_REF_BMZ_LR2_FAST_SLOW_1P, &SkinDrawState::default()),
-        Some(0)
-    );
+    assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &SkinDrawState::default()), Some(0));
 }
 
 #[test]

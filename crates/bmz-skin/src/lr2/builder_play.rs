@@ -5,7 +5,7 @@ impl<'a> CsvBuilder<'a> {
         let labels: BTreeSet<_> = self
             .values
             .iter()
-            .filter(|value| value["ref"] == SKIN_REF_BMZ_LR2_FAST_SLOW_1P)
+            .filter(|value| value["ref"] == SKIN_REF_BMZ_FAST_SLOW_1P)
             .filter_map(|value| value["id"].as_str())
             .collect();
         if labels.is_empty() {

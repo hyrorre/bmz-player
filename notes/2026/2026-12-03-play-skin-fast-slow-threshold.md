@@ -44,10 +44,16 @@ Windowsで `cargo fmt --all --check`、workspaceのcheck・all-targets Clippy（
 
 ## 2026-12-04　RmzのDefをスキン側へ移行
 
-BMZの `bf3ba584b` とRmzの `cb08901` を基準に再比較した。更新版RmzはDefaultのPGREATで公開数値ref `19170` を読み、文字は方向、数値は方向と整数msで表示を決める。BMZのRmz専用の書き換えを削除した。Luaの数値だけを使う描画条件の推論では、評価中にoptionを読んだサンプルを採用しない。これにより、PGREATの分岐を持つ数値表示でAutoの非表示条件が残る。submoduleを使わない回帰テストでこの分岐を検証した。
+BMZの `0a8a4e8a8` とRmzの `cb08901` を基準に再比較した。更新版RmzはDefaultのPGREATで公開数値ref `19170` を読み、文字は方向、数値は方向と整数msで表示を決める。BMZのRmz専用の書き換えを削除した。Luaの数値だけを使う描画条件の推論では、評価中にoptionを読んだサンプルを採用しない。これにより、PGREATの分岐を持つ数値表示でAutoの非表示条件が残る。submoduleを使わない回帰テストでこの分岐を検証した。
 
 - 導入済み40フォルダの287入口を走査した。267入口・488設定・5,519ケースでCPU描画命令の内容と順序が全件一致した。FAST/SLOW文字とms数値も比較に含めた。20入口は前後とも同じロードエラーだった。
 - Rmzは4～9鍵の6入口で、中央・左右の文字とms表示、DefaultとCustom、LuaのAutoとCompatの全組み合わせ、および各入口の初期設定を比較した。計102設定・1,428ケースで一致した。誤差0、±1 µs、17 msの閾値直前と一致、PGREATのAuto、GREAT、POOR、AUTOPLAYを含む。生ログは `.local/fast-slow-threshold-20261203/migration-{before,final}.tsv`。
 - Rmz側の `tests/fast_slow.lua` はLua 5.4で実行し、未定義refが0を返す場合を含めて4表示形式の実際のdraw関数を検証した。参照beatorajaのLuaJ単体では移行前後とも `play.lua:1976` でローカル変数上限に達し、スキン全体をロードできなかった。beatorajaの実画面とBMZの実ウィンドウでの目視は未実施。
 
 Rmzは `4f3fe2b` に固定した。Windowsでfmt、workspace全体のcheck・all-targets Clippy・テストが通った。テストは6,418件成功、失敗0件、186件skip。
+
+### レビュー後の整理
+
+公開refになった19170の定数名を `SKIN_REF_BMZ_FAST_SLOW_1P` に、Scratch／鍵盤別やref 19170でも使う方向の関数を `DisplayJudgement::display_timing_sign` に改名した。数値だけの推論でoptionを読んだサンプルを採用しない規則は、描画条件だけでなくresult・IR・ranking・repairの推論にも適用されるため、`call_draw_with_numbers` にその旨を書いた。PR前に `bf3ba584b` のscopeを書き直し、`0a8a4e8a8` になった。Rmzの変更は hyrorre/Rmz-skin#1 でmainへマージした（`4f3fe2b` はmainから辿れる）。
+
+Windowsでfmt、workspace全体のcheck・all-targets Clippy・テストが通った。テストは6,418件成功、失敗0件、186件skip。

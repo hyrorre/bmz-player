@@ -794,8 +794,9 @@ pub struct DisplayJudgement {
 }
 
 impl DisplayJudgement {
-    /// 判定詳細の表示方向。ゲームの採点上はジャストにも side が割り当てられる。
-    pub fn judge_detail_timing_sign(&self) -> Option<i8> {
+    /// FAST/SLOW表示に使う方向。判定詳細、Scratch／鍵盤別、ref 19170で共有する。
+    /// 採点上はジャストにも side が割り当てられるが、誤差0 µsのPGREATは方向なしとする。
+    pub fn display_timing_sign(&self) -> Option<i8> {
         if self.judge == Judge::PGreat && self.delta_us == 0 {
             return None;
         }

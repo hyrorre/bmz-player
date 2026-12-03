@@ -231,7 +231,7 @@ pub const SKIN_OPTION_BMZ_LN_POLICY_SETTING_AUTO: i32 = 19_167;
 pub const SKIN_OPTION_BMZ_LN_POLICY_SETTING_FORCE: i32 = 19_168;
 /// Public Play number ref for the filtered 1P timing direction (0=hidden, 1=FAST, 2=SLOW).
 /// Modified-LR2 play ref 210 maps to the same value.
-pub const SKIN_REF_BMZ_LR2_FAST_SLOW_1P: i32 = 19_170;
+pub const SKIN_REF_BMZ_FAST_SLOW_1P: i32 = 19_170;
 /// LR2 play conversion bridges; kept separate from beatoraja image/value IDs.
 pub const SKIN_REF_BMZ_LR2_HISPEED: i32 = 19_171;
 pub const SKIN_REF_BMZ_LR2_GAUGE_TYPE_1P: i32 = 19_172;
