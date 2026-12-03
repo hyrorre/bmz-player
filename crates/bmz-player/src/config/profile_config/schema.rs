@@ -1097,8 +1097,8 @@ pub enum FastSlowDisplayScope {
     /// fast_slow_display_threshold_ms は無視される。
     #[default]
     Auto,
-    /// PGREAT は |delta| >= fast_slow_display_threshold_ms のときのみ表示。
-    /// GREAT 以下は常時表示し、threshold_ms = 0 なら PGREAT も常時表示。
+    /// PGREAT は早い・遅い方向があり、誤差の絶対値が閾値以上のときに表示。
+    /// 閾値0でも誤差0のPGREATは方向なし。GREAT以下は閾値の対象外。
     ThresholdMs,
 }
 

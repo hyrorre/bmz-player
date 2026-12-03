@@ -186,6 +186,7 @@ pub(super) fn execute_lua_skin(
 
     if let JsonValue::Object(ref mut root) = json {
         postprocess_lua_skin_json(root, &mut warnings);
+        apply_rmz_default_judge_detail(root, &skin_options);
 
         if let Some(panel) = result_panel_default {
             root.insert(

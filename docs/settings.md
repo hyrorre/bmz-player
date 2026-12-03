@@ -279,6 +279,7 @@ EXTRA NOTE DEPTHは、BGMから配置できるノーツのうち曲全体で何�
 - 「選曲画面の 設定 → 表示」では、`CONSTANT FADE`の下に`HS ANIMATION`（HS変更時のアニメーション時間、10ms刻み）と`E2+KEY GREEN INVERT`があり、末尾に`SHOW HIDDEN NOTES`（不可視ノーツ表示）があります。
 - 「FAST/SLOW MODE」の `THRESHOLD` は、WMIIやECFNなどの判定詳細のFAST/SLOW文字にも適用します。PGREATは誤差の絶対値が `FAST/SLOW LIMIT` 以上で早い・遅いの方向がある場合に表示し、`AUTO` では表示しません。GREAT以下は方向があるときに表示します。
   閾値が0の場合、打鍵がノーツの時刻に一致したPGREATではFAST/SLOWの文字が消え、数値は0 msになります。
+  Rmz-skinの「Fast/Slow Threshold」が「Default」の場合と、改造LR2のFAST/SLOW表示（ref 210）にも適用します。Rmz-skinのms表示は、整数で0 msになる打鍵を隠します。
 - `RULE MODE` / `LN MODE`を変更すると、選曲一覧のスコア・リプレイ・フォルダの集計を新しいスコアの区分ですぐ読み込み直します。変更前のプリロードとリトライ用のキャッシュは破棄します。
 - 「BMZ メニュー → プレイ」の「主ルール」では選曲・プレイ・保存に使うルールを beatoraja / LR2oraja / DX から選びます。「採点するルール」で追加のルールにチェックすると、通常の単曲プレイで比較用の成績も計算します。主ルールは常に採点します。追加ルールはプロファイルの `play.additional_rules` に保存し、既定は空です。
 

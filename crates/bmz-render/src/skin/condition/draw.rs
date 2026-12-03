@@ -5,19 +5,6 @@ pub(in crate::skin) fn eval_skin_draw_condition(condition: &str, state: &SkinDra
     if condition.is_empty() {
         return true;
     }
-    if let Some(callback_id) =
-        condition.strip_prefix(LUA_DRAW_CALLBACK_PREFIX).and_then(|id| id.parse::<usize>().ok())
-    {
-        let Some(runtime) = state.lua_runtime.as_ref() else {
-            return false;
-        };
-        return runtime.runtime.evaluate_draw(
-            callback_id,
-            state,
-            &runtime.enabled_options,
-            &runtime.text_values,
-        );
-    }
     if let Some(property) = resolve_boolean_property_name(condition) {
         return test_skin_op(property.id, &[], state) ^ property.negated;
     }
@@ -31,6 +18,15 @@ pub(in crate::skin) fn eval_skin_draw_condition(condition: &str, state: &SkinDra
 }
 
 pub(in crate::skin) fn eval_skin_draw_term(term: &str, state: &SkinDrawState) -> Option<bool> {
+    if let Some(callback_id) = term.strip_prefix(LUA_DRAW_CALLBACK_PREFIX) {
+        let runtime = state.lua_runtime.as_ref()?;
+        return Some(runtime.runtime.evaluate_draw(
+            callback_id.parse().ok()?,
+            state,
+            &runtime.enabled_options,
+            &runtime.text_values,
+        ));
+    }
     if let Some(flag_id) = parse_runtime_flag_operand(term) {
         return Some(*state.runtime_flags.get(&flag_id).unwrap_or(&false));
     }

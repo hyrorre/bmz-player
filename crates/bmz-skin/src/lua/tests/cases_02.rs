@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn rmz_default_extends_only_its_judge_detail_draws() {
+    let original = serde_json::json!({
+        "name": "Rm-skin ver test",
+        "property": [{"name":"Fast/Slow Threshold","item":[{"name":"Default","op":910},{"name":"Custom","op":911}]}],
+        "destination": [
+            {"id":"fsms-num","timer":46,"draw":"!option(241) && number(525) != 0"},
+            {"id":"fast","timer":46,"draw":"bmz:lua_draw_callback:0"},
+            {"id":"bomb","timer":46,"draw":"bmz:lua_draw_callback:1"},
+            {"id":"slow","timer":46,"draw":"option(1243) && option(32)"}
+        ]
+    });
+    for selected in [910, 911] {
+        let mut skin = original.clone();
+        apply_rmz_default_judge_detail(
+            skin.as_object_mut().unwrap(),
+            &BTreeMap::from([("Fast/Slow Threshold".into(), selected)]),
+        );
+        for (i, (before, after)) in original["destination"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(skin["destination"].as_array().unwrap())
+            .enumerate()
+        {
+            assert_eq!(before != after, selected == 910 && i < 2);
+        }
+    }
+}
+
+#[test]
 fn infers_event_index_and_dp_side_options_draw_condition() {
     let lua = Lua::new();
     let probe = Arc::new(Mutex::new(MainStateProbe::default()));

@@ -1,3 +1,48 @@
+/// Rm-skin's Default mode owns its timing labels; Custom supplies its own threshold.
+pub(super) fn apply_rmz_default_judge_detail(
+    root: &mut JsonMap<String, JsonValue>,
+    skin_options: &BTreeMap<String, i64>,
+) {
+    const PROPERTY: &str = "Fast/Slow Threshold";
+    if !root.get("name").and_then(JsonValue::as_str).is_some_and(|s| s.starts_with("Rm-skin "))
+        || !skin_options.get(PROPERTY).is_some_and(|selected| {
+            root.get("property")
+                .and_then(JsonValue::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|p| p["name"] == PROPERTY)
+                .filter_map(|p| p["item"].as_array())
+                .any(|items| option_name_to_op(items, "Default") == Some(*selected))
+        })
+    {
+        return;
+    }
+    let Some(destinations) = root.get_mut("destination").and_then(JsonValue::as_array_mut) else {
+        return;
+    };
+    let direction = bmz_skin_document::SKIN_REF_BMZ_LR2_FAST_SLOW_1P;
+    for dst in destinations {
+        if dst["timer"].as_i64() != Some(46) {
+            continue;
+        }
+        let (original, predicate) = match dst["id"].as_str() {
+            Some("fast") => ("option(1242) && number(525) != 0", "== 1"),
+            Some("slow") => ("option(1243) && number(525) != 0", "== 2"),
+            Some("fsms-num" | "fast-ms-num" | "slow-ms-num") => {
+                ("!option(241) && number(525) != 0", "!= 0 && number(525) != 0")
+            }
+            _ => continue,
+        };
+        if let Some(draw) = dst["draw"].as_str()
+            && (draw == original || draw.starts_with(LUA_DRAW_CALLBACK_PREFIX))
+        {
+            dst["draw"] = JsonValue::String(format!(
+                "{draw} || option(241) && number({direction}) {predicate}"
+            ));
+        }
+    }
+}
+
 pub(super) fn normalize_lua_skin_audio_paths(
     path_context: &SkinPathContext,
     root: &mut JsonMap<String, JsonValue>,

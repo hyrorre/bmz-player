@@ -108,11 +108,17 @@ fn rmz_skin_play6_decodes_when_available() {
         })
         .collect::<Vec<_>>();
     assert!(
-        fast_slow_draws.contains(&("fast", "option(1242) && number(525) != 0")),
+        fast_slow_draws.contains(&(
+            "fast",
+            "option(1242) && number(525) != 0 || option(241) && number(19170) == 1"
+        )),
         "Rmz play6 FAST draw should remain runtime-gated: {fast_slow_draws:?}"
     );
     assert!(
-        fast_slow_draws.contains(&("slow", "option(1243) && number(525) != 0")),
+        fast_slow_draws.contains(&(
+            "slow",
+            "option(1243) && number(525) != 0 || option(241) && number(19170) == 2"
+        )),
         "Rmz play6 SLOW draw should remain runtime-gated: {fast_slow_draws:?}"
     );
     for (id, label, draw) in [

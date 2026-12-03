@@ -253,6 +253,9 @@ pub struct SkinDestinationDef {
     /// LR2 CSV decoder marker: retain LR2 start/end and loop boundary semantics.
     #[serde(default, rename = "lr2Timing")]
     pub lr2_timing: bool,
+    /// LR2 ref 210 labels use the GREAT placement for threshold-eligible PGREAT.
+    #[serde(default, rename = "lr2FastSlow")]
+    pub lr2_fast_slow: bool,
     #[serde(default)]
     pub center: i32,
     #[serde(default)]

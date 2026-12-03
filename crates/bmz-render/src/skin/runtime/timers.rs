@@ -405,10 +405,7 @@ impl JudgeLaneRuntime {
             }
             self.started_us[slot] = Some(judgement.time.0);
             self.judge_index[slot] = Some(judge_image_index_for_judge(judgement.judge));
-            self.timing_sign[slot] = judgement.side.map(|side| match side {
-                TimingSide::Fast => 1,
-                TimingSide::Slow => -1,
-            });
+            self.timing_sign[slot] = judgement.judge_detail_timing_sign();
             self.timing_ms[slot] = (!judgement.timing_ms_suppressed).then_some(
                 (judgement.delta_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
             );

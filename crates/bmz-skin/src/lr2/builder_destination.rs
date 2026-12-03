@@ -484,6 +484,7 @@ impl<'a> CsvBuilder<'a> {
         let songlist = self.finish_songlist();
         let result = self.finish_lr2_result();
         self.complete_lr2_note_adjustment_effects();
+        self.mark_fast_slow_destinations();
         self.complete_play_lines();
         let category = json!([{ "name": "LR2", "item": ["property", "filepath", "offset"] }]);
         let property = self

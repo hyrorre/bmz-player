@@ -114,6 +114,27 @@ fn bmz_split_judge_runtime_preserves_fast_slow_filter_and_resets_on_rewind() {
 }
 
 #[test]
+fn split_judge_threshold_zero_clears_exact_pgreat_direction() {
+    let document: SkinDocument = serde_json::from_str("{}").unwrap();
+    let mut runtime = DynamicTimerRuntime::default();
+    let mut state = SkinDrawState { fast_slow_threshold_enabled: true, ..Default::default() };
+    for (time, delta, side) in
+        [(1, 1, TimingSide::Slow), (2, 0, TimingSide::Slow), (3, -1, TimingSide::Fast)]
+    {
+        let hits = [Lane::Scratch, Lane::Key1]
+            .map(|lane| split_judgement(lane, Judge::PGreat, Some(side), delta, time, false));
+        runtime.ingest_judge_lane_state(&hits, KeyMode::K7, 1, time);
+        runtime.advance(&document, &mut state, 0);
+        for slot in 0..2 {
+            assert!(test_skin_op(19_020 + slot, &[], &state));
+            assert_eq!(test_skin_op(19_030 + slot, &[], &state), delta < 0);
+            assert_eq!(test_skin_op(19_040 + slot, &[], &state), delta > 0);
+            assert_eq!(skin_state_number(19_050 + slot, &state), Some(0));
+        }
+    }
+}
+
+#[test]
 fn bmz_split_judge_ids_cover_all_six_channels() {
     let state = SkinDrawState {
         judge_lane_ms: std::array::from_fn(|slot| Some(slot as i32)),

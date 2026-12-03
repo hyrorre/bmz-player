@@ -27,3 +27,17 @@ Windowsで `cargo fmt --check`、workspaceの `check` とall-targets Clippy（`-
 - 残る20入口は両版で同じロードエラーになり、ソースを確認した。内訳はHub関連14件、Decide 2件、Key Config 1件、Result 3件。実ウィンドウでのプレイおよび全カスタマイズの組み合わせは未確認。
 
 Windowsでfmt、workspaceのcheck・all-targets Clippy・テストを実行し、テストは6,415件成功、失敗0件、186件skip。翻訳テスト7件とマニュアルテスト9件も成功した。比較用の生ログは同じ検証ディレクトリに保存した。
+
+## Rmz・改造LR2・Scratch／鍵盤別表示の追加検証
+
+修正前の `88cba94bf` と同じ合成入力で比較した。導入済み40フォルダ・3,393ファイルを再走査し、全287入口のうち267入口をロードした。428設定・4,679ケースで、対象のFAST/SLOW文字・ms数値を除くCPU描画命令は内容・順序ともに一致した。残る20入口は両版で同じロードエラーだった。PlayはAuto・閾値0/17 ms・±1 µs・閾値直前/一致・誤差0のAUTOPLAYを含む14ケース、他の画面は初期状態の静止画像を比較した。
+
+| 導入済みスキン | 描画が変わったケース | 確認した差分 |
+| --- | ---: | --- |
+| Rmz-skin | 108 | Defaultで閾値以上のPGREATに文字・msが出る。中央・左右とLua互換モードで確認。文字は±1 µsでも表示し、数値はスキン指定で整数0 msを隠す。Customは全描画命令が一致した |
+| WMII_FHD_LR2 / WMIX_HD / REMI-S | 44 / 64 / 16 | ref 210の文字がGREATと同じ位置に出る。WMII WIDEのON-A・ON-Bでは該当するPGREATにつき文字画像1枚が増えた。Auto、閾値未満、文字OFFは従来どおり |
+| mz-select antique | 2 | Scratch／鍵盤別表示で、閾値0・誤差0の通常プレイとAUTOPLAYから、それぞれScratchと鍵盤のSLOW画像が1枚ずつ消えた |
+
+Rmzの左右ms用画像は、FAST用とSLOW用で反対符号の数字の行が透明になっている。導入済みの3種類のPNGで透明部分を確認した。比較には仮テクスチャを使い、乱数・時計は固定した。実ウィンドウでの目視と全カスタマイズの組み合わせは未確認。生ログは同じ検証ディレクトリの `follow-before-*` と `follow-final-*` に保存した。
+
+Windowsで `cargo fmt --all --check`、workspaceのcheck・all-targets Clippy（`-D warnings`）が通った。workspaceテストは6,418件成功、失敗0件、186件skip。
