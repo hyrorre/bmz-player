@@ -1,5 +1,49 @@
 use super::*;
 
+fn click_merge_button(
+    state: &mut MergeUi,
+    ctx: &egui::Context,
+    paths: &AppPaths,
+    roots: &[PathEntry],
+    text: Localizer,
+    label: &str,
+) {
+    let mut frame = |events| {
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |panel| {
+            state.show(panel, paths, roots, &[], true, text)
+        })
+    };
+    // A new modal is laid out invisibly on its first frame.
+    let pos = (0..3)
+        .find_map(|_| {
+            frame(vec![]).shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(s) if s.galley.job.text == label => {
+                    Some(s.pos + egui::vec2(2., 2.))
+                }
+                _ => None,
+            })
+        })
+        .unwrap_or_else(|| panic!("visible label: {label}"));
+    for pressed in [true, false] {
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    let start = std::time::Instant::now();
+    while state.pending.is_some() {
+        let _ = state.poll();
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(state.error.is_none(), "{:?}", state.error);
+}
+
 #[test]
 fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch() {
     let dir = tempfile::tempdir().unwrap();
@@ -30,42 +74,8 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
         batch_destination: display_path(&insane),
         ..Default::default()
     };
-    // Click the visible text `key` (or a literal label) and wait for any started job.
     let click = |state: &mut MergeUi, label: &str| {
-        let mut frame = |events| {
-            ctx.run_ui(egui::RawInput { events, ..Default::default() }, |panel| {
-                state.show(panel, &paths, &roots, &[], true, text)
-            })
-        };
-        // A new modal is laid out invisibly on its first frame.
-        let pos = (0..3)
-            .find_map(|_| {
-                frame(vec![]).shapes.iter().find_map(|shape| match &shape.shape {
-                    egui::Shape::Text(s) if s.galley.job.text == label => {
-                        Some(s.pos + egui::vec2(2., 2.))
-                    }
-                    _ => None,
-                })
-            })
-            .unwrap_or_else(|| panic!("visible label: {label}"));
-        for pressed in [true, false] {
-            frame(vec![
-                egui::Event::PointerMoved(pos),
-                egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ]);
-        }
-        let start = std::time::Instant::now();
-        while state.pending.is_some() {
-            let _ = state.poll();
-            assert!(start.elapsed() < std::time::Duration::from_secs(30));
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(state.error.is_none(), "{:?}", state.error);
+        click_merge_button(state, &ctx, &paths, &roots, text, label)
     };
     click(&mut ui, &text.text("merge-batch-preview"));
     assert_eq!(ui.batch.as_ref().unwrap().summary().ready, 2);
@@ -154,6 +164,62 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
     let recorded = batch::load_manifest(&record).unwrap();
     assert!(recorded.entries[0].dismissed && !recorded.entries[0].restored);
     assert_eq!(recorded.pending(), 0);
+}
+
+#[test]
+fn library_backup_button_confirms_backups_from_enabled_and_disabled_roots() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path();
+    let paths =
+        AppPaths::from_dirs(base.into(), base.join("data"), base.join("cache"), base.join("logs"));
+    paths.ensure_dirs().unwrap();
+    let roots: Vec<_> = [
+        ("active", true, true),
+        ("disabled", false, true),
+        ("shallow", true, false),
+        ("offline", false, true),
+    ]
+    .into_iter()
+    .map(|(name, enabled, recursive)| PathEntry {
+        path: display_path(&base.join(name)),
+        enabled,
+        recursive,
+    })
+    .collect();
+    let backup = |root: &str| {
+        base.join(root)
+            .join("old")
+            .join(crate::song_merge::BACKUPS)
+            .join("merge-test/song/keys.wav")
+    };
+    for root in ["active", "disabled", "shallow", "unregistered"] {
+        let file = backup(root);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, root.as_bytes()).unwrap();
+    }
+    let ctx = egui::Context::default();
+    let text = Localizer::new(crate::i18n::AppLocale::Ja);
+    let mut ui = MergeUi::default();
+    let click =
+        |ui: &mut MergeUi, key| click_merge_button(ui, &ctx, &paths, &roots, text, &text.text(key));
+    assert_eq!(text.text("merge-backups-delete"), "バックアップを削除");
+    click(&mut ui, "merge-backups-delete");
+    let preview = ui.found_backups.as_ref().unwrap();
+    assert!(matches!(preview.scope, backups::Scope::Library));
+    assert_eq!((preview.slots.len(), preview.locations().len(), preview.bytes()), (2, 2, 14));
+    assert_eq!(preview.unreadable.len(), 1);
+    click(&mut ui, "common-cancel");
+    assert!(backup("active").is_file() && backup("disabled").is_file());
+    click(&mut ui, "merge-backups-delete");
+    click(&mut ui, "merge-backups-confirm");
+    let report = ui.backup_report.as_ref().unwrap();
+    assert_eq!((report.deleted.len(), report.bytes, report.failed.len()), (2, 14, 0));
+    assert!(!backup("active").exists() && !backup("disabled").exists());
+    for root in ["shallow", "unregistered"] {
+        assert_eq!(std::fs::read(backup(root)).unwrap(), root.as_bytes());
+    }
+    click(&mut ui, "merge-backups-delete");
+    assert!(ui.found_backups.as_ref().unwrap().slots.is_empty());
 }
 
 #[test]

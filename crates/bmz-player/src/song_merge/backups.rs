@@ -6,6 +6,7 @@ use crate::config::app_config::PathEntry;
 use crate::paths::AppPaths;
 use crate::storage::scan::is_excluded_name;
 use serde::Serialize;
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One `merge-*` folder: the backup of one merged source folder.
@@ -67,7 +68,29 @@ pub(crate) struct DeleteFailure {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) enum Scope {
     Batch(PathBuf),
-    Folder(PathBuf),
+    Library,
+}
+
+impl Scope {
+    fn cleanup_roots<'a>(&self, registered: &'a [PathEntry]) -> Cow<'a, [PathEntry]> {
+        match self {
+            Self::Batch(_) => Cow::Borrowed(registered),
+            // Disabling a root pauses song scanning. Its backups still belong to the library.
+            Self::Library => Cow::Owned(
+                registered
+                    .iter()
+                    .map(|root| PathEntry {
+                        path: directory(Path::new(&root.path))
+                            .ok()
+                            .and_then(|dir| dir.into_os_string().into_string().ok())
+                            .unwrap_or_else(|| root.path.clone()),
+                        enabled: true,
+                        recursive: root.recursive,
+                    })
+                    .collect(),
+            ),
+        }
+    }
 }
 
 // This sibling survives a partial remove_dir_all, even if the entire slot is already gone.
@@ -252,48 +275,21 @@ fn recorded_slots(record: &Path, roots: &[PathEntry], found: &mut Found) -> Resu
     Ok(paths)
 }
 
-fn folder_slots(
-    selected: &Path,
+fn library_slots(
     roots: &[PathEntry],
     unreadable: &mut Vec<String>,
     progress: &impl Fn(usize, usize),
     cancel: &AtomicBool,
 ) -> Result<SlotPaths> {
     let mut paths = SlotPaths::new();
-    let scope = directory(selected)?;
-    ensure!(within_physical_root(&scope, roots), "outside enabled song roots");
-    if scope.parent().and_then(Path::file_name).is_some_and(|n| n == BACKUPS) {
-        if scope.file_name().is_some_and(|n| n.to_string_lossy().starts_with("merge-")) {
-            paths.insert((scope, None));
-        }
-        return Ok(paths);
-    }
-    let key = candidates::key(&scope);
-    let mut stack = Vec::new();
-    for root in roots.iter().filter(|r| r.enabled && r.recursive) {
-        let root_path = Path::new(&root.path);
-        let root_key = candidates::key(root_path);
-        if !key.starts_with(&root_key) && !root_key.starts_with(&key) {
-            continue;
-        }
-        let Ok(root_dir) = directory(root_path) else {
-            unreadable.push(display_path(root_path));
-            continue;
-        };
-        if scope.starts_with(&root_dir) {
-            stack.push(scope.clone());
-            break;
-        }
-        if root_dir.starts_with(&scope) {
-            stack.push(root_dir);
-        }
-    }
+    let mut stack: Vec<_> =
+        roots.iter().filter(|root| root.recursive).map(|root| PathBuf::from(&root.path)).collect();
     let mut visited = BTreeSet::new();
     while let Some(dir) = stack.pop() {
         if cancel.load(Ordering::Relaxed) {
             return Err(batch::Cancelled.into());
         }
-        if !visited.insert(candidates::key(&dir)) {
+        if !visited.insert(dir.clone()) {
             continue;
         }
         if visited.len().is_multiple_of(64) {
@@ -371,16 +367,17 @@ pub(crate) fn find(
 ) -> Result<Found> {
     let mut found =
         Found { scope: scope.clone(), slots: vec![], missing: BTreeSet::new(), unreadable: vec![] };
+    let roots = scope.cleanup_roots(roots);
     let paths = match scope {
-        Scope::Batch(record) => recorded_slots(record, roots, &mut found)?,
-        Scope::Folder(dir) => folder_slots(dir, roots, &mut found.unreadable, &progress, cancel)?,
+        Scope::Batch(record) => recorded_slots(record, &roots, &mut found)?,
+        Scope::Library => library_slots(&roots, &mut found.unreadable, &progress, cancel)?,
     };
     let total = paths.len();
     for (i, (path, expected)) in paths.into_iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(batch::Cancelled.into());
         }
-        match measure(&path, expected.as_deref(), roots, cancel) {
+        match measure(&path, expected.as_deref(), &roots, cancel) {
             Ok(slot) => found.slots.push(slot),
             Err(e) if e.is::<batch::Cancelled>() => return Err(e),
             Err(e) => found.unreadable.push(format!("{}: {e:#}", display_path(&path))),
@@ -414,11 +411,13 @@ pub(super) fn begin_delete(slot: &Slot, roots: &[PathEntry]) -> Result<PathBuf> 
 pub(crate) fn delete(
     paths: &AppPaths,
     roots: &[PathEntry],
-    slots: &[Slot],
+    found: &Found,
     progress: impl Fn(usize, usize),
     cancel: &AtomicBool,
 ) -> Result<DeleteReport> {
     let _lock = operations::lock(&paths.library_db)?;
+    let roots = found.scope.cleanup_roots(roots);
+    let slots = &found.slots;
     let mut report = DeleteReport::default();
     let mut deleted = vec![];
     progress(0, slots.len());
@@ -426,7 +425,7 @@ pub(crate) fn delete(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let result = begin_delete(slot, roots).and_then(|path| {
+        let result = begin_delete(slot, &roots).and_then(|path| {
             if path.try_exists()? {
                 fs::remove_dir_all(directory(&path)?)?;
             }

@@ -29,7 +29,7 @@ impl MergeUi {
             let report = backups::delete(
                 &paths,
                 &roots,
-                &found.slots,
+                &found,
                 |done, total| *progress.lock().unwrap() = (done, total),
                 &stop,
             )?;
@@ -133,12 +133,15 @@ pub(super) fn show_confirm_body(
     text: Localizer,
 ) -> bool {
     let Some(found) = found else { return false };
-    let (label, target) = match &found.scope {
-        backups::Scope::Batch(path) => ("merge-backups-batch-scope", path),
-        backups::Scope::Folder(path) => ("merge-backups-scope", path),
-    };
-    ui.label(text.text(label));
-    ui.weak(display_path(target));
+    match &found.scope {
+        backups::Scope::Batch(path) => {
+            ui.label(text.text("merge-backups-batch-scope"));
+            ui.weak(display_path(path));
+        }
+        backups::Scope::Library => {
+            ui.label(text.text("merge-backups-library-scope"));
+        }
+    }
     if found.slots.is_empty() {
         ui.heading(text.text("merge-backups-none"));
         show_unreadable(ui, found, text);

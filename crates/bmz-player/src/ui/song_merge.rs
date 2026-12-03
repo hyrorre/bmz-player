@@ -236,10 +236,8 @@ impl MergeUi {
                 ui.selectable_value(&mut self.mode, Mode::Pairs, text.text("merge-mode-pairs"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let delete = egui::Button::new(text.text("merge-backups-delete"));
-                    if ui.add_enabled(enabled, delete).clicked()
-                        && let Some(dir) = rfd::FileDialog::new().pick_folder()
-                    {
-                        self.start_find_backups(roots, backups::Scope::Folder(dir));
+                    if ui.add_enabled(enabled, delete).clicked() {
+                        self.start_find_backups(roots, backups::Scope::Library);
                     }
                 });
             });

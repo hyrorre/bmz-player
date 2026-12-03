@@ -387,8 +387,7 @@ fn merge_backups_are_counted_then_deleted_and_records_stop_offering_them() {
     fs::create_dir_all(http.join(BACKUPS).join("keep-me")).unwrap();
     fs::create_dir_all(songs.join("merge-not-a-backup")).unwrap();
 
-    let found =
-        backups::find(&f.roots, &backups::Scope::Folder(http.clone()), |_, _| {}, &stop).unwrap();
+    let found = backups::find(&f.roots, &backups::Scope::Library, |_, _| {}, &stop).unwrap();
     let per_folder = (BASE.len() + HARD.len() + b"identical".len()) as u64;
     assert_eq!(found.slots.len(), 2);
     assert!(found.slots.iter().all(|slot| slot.files == 3 && slot.bytes == per_folder));
@@ -404,7 +403,15 @@ fn merge_backups_are_counted_then_deleted_and_records_stop_offering_them() {
     assert_eq!(display_path(&locations[0].0), display_path(&http.join(BACKUPS)));
     assert_eq!((locations[0].1, locations[0].2), (2, 2 * per_folder));
 
-    let report = backups::delete(&f.paths, &f.roots, &found.slots, |_, _| {}, &stop).unwrap();
+    let batch_only =
+        backups::find(&f.roots, &backups::Scope::Batch(record.clone()), |_, _| {}, &stop).unwrap();
+    let mut disabled = f.roots.clone();
+    disabled[0].enabled = false;
+    let denied = backups::delete(&f.paths, &disabled, &batch_only, |_, _| {}, &stop).unwrap();
+    assert_eq!((denied.deleted.len(), denied.failed.len()), (0, 2));
+    assert_eq!(batch::load_manifest(&record).unwrap().pending(), 2);
+
+    let report = backups::delete(&f.paths, &disabled, &found, |_, _| {}, &stop).unwrap();
     assert_eq!((report.deleted.len(), report.bytes, report.failed.len()), (2, 2 * per_folder, 0));
     assert!(report.record_error.is_none());
     assert!(found.slots.iter().all(|slot| !slot.path.exists()));
@@ -415,23 +422,23 @@ fn merge_backups_are_counted_then_deleted_and_records_stop_offering_them() {
     let restore = batch::restore(&f.paths, &f.roots, &record, None, true, |_, _| {}, &stop);
     assert!(restore.unwrap().restored.is_empty());
     assert!(
-        backups::find(&f.roots, &backups::Scope::Folder(http.clone()), |_, _| {}, &stop)
+        backups::find(&f.roots, &backups::Scope::Library, |_, _| {}, &stop)
             .unwrap()
             .slots
             .is_empty()
     );
 
-    // Only `merge-*` folders inside a backup directory under an enabled root are deleted.
+    // Only `merge-*` folders inside a backup directory under a registered root are deleted.
     let fake = backups::Slot {
         path: songs.join("merge-not-a-backup"),
         source: songs.join("unrelated"),
         files: 0,
         bytes: 0,
     };
-    let report =
-        backups::delete(&f.paths, &f.roots, std::slice::from_ref(&fake), |_, _| {}, &stop).unwrap();
+    let invalid = backups::Found { slots: vec![fake], ..found };
+    let report = backups::delete(&f.paths, &f.roots, &invalid, |_, _| {}, &stop).unwrap();
     assert_eq!((report.deleted.len(), report.failed.len()), (0, 1));
-    assert!(fake.path.exists());
+    assert!(invalid.slots[0].path.exists());
 }
 
 fn apply_partial_batch(f: &Folders, names: &[&str]) -> PathBuf {
@@ -457,45 +464,35 @@ fn apply_partial_batch(f: &Folders, names: &[&str]) -> PathBuf {
 }
 
 #[test]
-fn corrupt_history_does_not_block_restore_or_scoped_backup_deletion() {
+fn corrupt_history_does_not_block_restore_or_library_backup_deletion() {
     let f = Folders::new();
     let record = apply_partial_batch(&f, &["a", "b"]);
     let dir = record.parent().unwrap();
     fs::write(dir.join("batch-empty.json"), b"").unwrap();
     fs::write(dir.join("batch-broken.json"), b"{").unwrap();
-    let find = |path: &Path| {
-        backups::find(
-            &f.roots,
-            &backups::Scope::Folder(path.into()),
-            |_, _| {},
-            &AtomicBool::default(),
-        )
-        .unwrap()
-    };
-    let collection = f.src.parent().unwrap().join("http").join(BACKUPS);
-    let all = find(&collection);
+    let stop = AtomicBool::default();
+    let all = backups::find(&f.roots, &backups::Scope::Library, |_, _| {}, &stop).unwrap();
     assert_eq!(all.slots.len(), 2);
     let keep = &all.slots[0];
     let backup = keep.path.join(keep.source.file_name().unwrap());
     operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
     assert_eq!(fs::read(keep.source.join("base.bms")).unwrap(), BASE);
-    let only = find(&all.slots[1].path);
-    assert_eq!(only.slots.len(), 1);
-    assert_eq!(only.slots[0].path, all.slots[1].path);
-    let deleted =
-        backups::delete(&f.paths, &f.roots, &only.slots, |_, _| {}, &AtomicBool::default())
-            .unwrap();
+    let deleted = backups::delete(&f.paths, &f.roots, &all, |_, _| {}, &stop).unwrap();
     assert_eq!(
         (deleted.deleted.len(), deleted.failed.len(), deleted.marker_errors.len()),
-        (1, 0, 0)
+        (2, 0, 0)
     );
     assert!(deleted.record_error.is_none());
-    assert!(!backups::is_deleting(&only.slots[0].path).unwrap());
-    assert!(keep.path.exists());
+    assert!(
+        all.slots
+            .iter()
+            .all(|slot| !backups::is_deleting(&slot.path).unwrap() && !slot.path.exists())
+    );
+    assert_eq!(fs::read(keep.source.join("base.bms")).unwrap(), BASE);
     let manifest = batch::load_manifest(&record).unwrap();
     assert_eq!(manifest.pending(), 0);
     assert_eq!(manifest.entries.iter().filter(|e| e.restored).count(), 1);
-    assert_eq!(manifest.entries.iter().filter(|e| e.deleted).count(), 1);
+    assert_eq!(manifest.entries.iter().filter(|e| e.deleted).count(), 2);
     assert!(batch::history(&f.paths).unwrap().is_empty());
     assert_eq!(fs::read(dir.join("batch-broken.json")).unwrap(), b"{");
 }
@@ -543,13 +540,13 @@ fn deleting_a_backup_counts_it_once_when_its_marker_is_locked() {
     let scope = backups::Scope::Batch(record.clone());
     let stop = AtomicBool::default();
     let find = || backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
-    let slots = find().slots;
-    let marker = slots[0].path.with_extension("bmz-deleting");
+    let found = find();
+    let marker = found.slots[0].path.with_extension("bmz-deleting");
     let handle = RefCell::new(None);
     let report = backups::delete(
         &f.paths,
         &f.roots,
-        &slots,
+        &found,
         |done, _| {
             if done == 1 {
                 handle.replace(Some(
@@ -562,10 +559,10 @@ fn deleting_a_backup_counts_it_once_when_its_marker_is_locked() {
     .unwrap();
     assert_eq!((report.deleted.len(), report.failed.len(), report.marker_errors.len()), (1, 0, 1));
     assert!(report.record_error.is_none() && marker.exists());
-    assert_eq!(report.bytes, slots[0].bytes);
+    assert_eq!(report.bytes, found.slots[0].bytes);
     assert!(batch::load_manifest(&record).unwrap().entries[0].deleted);
     drop(handle);
-    let retry = backups::delete(&f.paths, &f.roots, &find().slots, |_, _| {}, &stop).unwrap();
+    let retry = backups::delete(&f.paths, &f.roots, &find(), |_, _| {}, &stop).unwrap();
     assert!(retry.marker_errors.is_empty() && !marker.exists());
     assert_eq!(retry.bytes, 0);
 }
@@ -581,7 +578,7 @@ fn stopping_backup_cleanup_after_one_slot_preserves_the_other_for_restore() {
     let deleted = backups::delete(
         &f.paths,
         &f.roots,
-        &found.slots,
+        &found,
         |done, _| {
             if done == 1 {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -637,9 +634,9 @@ fn interrupted_cleanup_never_restores_a_missing_chart_and_can_be_retried() {
     );
     // Also cover process exit after unlinking the slot but before updating the manifest.
     fs::remove_dir_all(&slot.path).unwrap();
-    let retry = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
-    let marked = retry.slots.into_iter().find(|s| s.path == slot.path).unwrap();
-    let report = backups::delete(&f.paths, &f.roots, &[marked], check_locked, &stop).unwrap();
+    let mut retry = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
+    retry.slots.retain(|s| s.path == slot.path);
+    let report = backups::delete(&f.paths, &f.roots, &retry, check_locked, &stop).unwrap();
     assert_eq!((report.deleted.len(), report.failed.len()), (1, 0));
     assert!(report.record_error.is_none() && !backups::is_deleting(&slot.path).unwrap());
     fs::rename(&aside, &legacy.path).unwrap();
@@ -660,12 +657,12 @@ fn a_windows_sharing_violation_keeps_the_interrupted_slot_out_of_restore() {
     let record = apply_partial_batch(&f, &["a"]);
     let scope = backups::Scope::Batch(record.clone());
     let stop = AtomicBool::default();
-    let slots = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap().slots;
-    let [slot] = slots.as_slice() else { panic!("expected one backup") };
+    let found = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
+    let [slot] = found.slots.as_slice() else { panic!("expected one backup") };
     let backup = slot.path.join("a");
     let handle =
         fs::OpenOptions::new().read(true).share_mode(0).open(backup.join("kit.wav")).unwrap();
-    let interrupted = backups::delete(&f.paths, &f.roots, &slots, |_, _| {}, &stop).unwrap();
+    let interrupted = backups::delete(&f.paths, &f.roots, &found, |_, _| {}, &stop).unwrap();
     assert_eq!((interrupted.deleted.len(), interrupted.failed.len()), (0, 1));
     assert!(backups::is_deleting(&slot.path).unwrap());
     drop(handle);
@@ -674,7 +671,7 @@ fn a_windows_sharing_violation_keeps_the_interrupted_slot_out_of_restore() {
         batch::restore(&f.paths, &f.roots, &record, None, true, |_, _| {}, &stop).unwrap();
     assert_eq!((restore.restored.len(), restore.failed.len(), restore.remaining), (0, 1, 1));
     let remaining = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
-    let retry = backups::delete(&f.paths, &f.roots, &remaining.slots, |_, _| {}, &stop).unwrap();
+    let retry = backups::delete(&f.paths, &f.roots, &remaining, |_, _| {}, &stop).unwrap();
     assert_eq!((retry.deleted.len(), retry.failed.len()), (1, 0));
     assert!(retry.record_error.is_none());
     assert_eq!(batch::load_manifest(&record).unwrap().pending(), 0);
@@ -682,7 +679,7 @@ fn a_windows_sharing_violation_keeps_the_interrupted_slot_out_of_restore() {
 }
 
 #[test]
-fn backup_cleanup_respects_the_selected_folder_and_nonrecursive_roots_at_delete_time() {
+fn library_cleanup_respects_nonrecursive_and_removed_roots_at_delete_time() {
     let f = Folders::new();
     let songs = f.src.parent().unwrap();
     let http = songs.join("http");
@@ -693,19 +690,22 @@ fn backup_cleanup_respects_the_selected_folder_and_nonrecursive_roots_at_delete_
         fs::write(copy.join("base.bms"), BASE).unwrap();
     }
     let stop = AtomicBool::default();
-    let selected = backups::Scope::Folder(http.clone());
-    let found = backups::find(&f.roots, &selected, |_, _| {}, &stop).unwrap();
-    assert_eq!(found.slots.len(), 1);
+    let all = backups::Scope::Library;
     let mut roots = f.roots.clone();
+    roots.push(PathEntry { path: display_path(&http), enabled: false, recursive: true });
+    let found = backups::find(&roots, &all, |_, _| {}, &stop).unwrap();
+    assert_eq!(found.slots.len(), 2, "overlapping roots count each backup once");
     roots[0].recursive = false;
-    let all = backups::Scope::Folder(songs.to_owned());
-    assert!(backups::find(&roots, &all, |_, _| {}, &stop).unwrap().slots.is_empty());
-    let denied = backups::delete(&f.paths, &roots, &found.slots, |_, _| {}, &stop).unwrap();
-    assert_eq!((denied.deleted.len(), denied.failed.len()), (0, 1));
-    roots.push(PathEntry { path: display_path(&http), enabled: true, recursive: true });
-    assert_eq!(backups::find(&roots, &all, |_, _| {}, &stop).unwrap().slots.len(), 1);
-    let done = backups::delete(&f.paths, &roots, &found.slots, |_, _| {}, &stop).unwrap();
-    assert_eq!((done.deleted.len(), done.failed.len()), (1, 0));
+    let nested = backups::find(&roots, &all, |_, _| {}, &stop).unwrap();
+    assert_eq!(
+        nested.slots.len(),
+        1,
+        "the explicitly registered disabled subtree remains in scope"
+    );
+    let denied = backups::delete(&f.paths, &roots[..1], &nested, |_, _| {}, &stop).unwrap();
+    assert_eq!((denied.deleted.len(), denied.failed.len()), (0, 1), "nested registration removed");
+    let done = backups::delete(&f.paths, &roots, &found, |_, _| {}, &stop).unwrap();
+    assert_eq!((done.deleted.len(), done.failed.len()), (1, 1));
     assert_eq!(fs::read(other.join(BACKUPS).join("merge-test/song/base.bms")).unwrap(), BASE);
 }
 
@@ -716,7 +716,7 @@ fn cleanup_rechecks_ancestor_links_after_preview() {
     let dir = f.src.join("archives");
     fs::create_dir_all(dir.join(BACKUPS).join("merge-old/song")).unwrap();
     let stop = AtomicBool::default();
-    let scope = backups::Scope::Folder(dir.clone());
+    let scope = backups::Scope::Library;
     let found = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
     assert_eq!(found.slots.len(), 1);
     let moved = f.paths.cache_dir.join("original");
@@ -733,8 +733,8 @@ fn cleanup_rechecks_ancestor_links_after_preview() {
             .unwrap()
             .success()
     );
-    assert!(backups::find(&f.roots, &scope, |_, _| {}, &stop).is_err());
-    let result = backups::delete(&f.paths, &f.roots, &found.slots, |_, _| {}, &stop).unwrap();
+    assert!(backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap().slots.is_empty());
+    let result = backups::delete(&f.paths, &f.roots, &found, |_, _| {}, &stop).unwrap();
     assert_eq!((result.deleted.len(), result.failed.len()), (0, 1));
     assert!(moved.join(BACKUPS).join("merge-old/song").is_dir());
 }
