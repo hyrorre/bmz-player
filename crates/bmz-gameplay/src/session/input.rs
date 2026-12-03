@@ -584,6 +584,9 @@ pub(super) fn process_timed_inputs(
     let replay_now = match legacy_last_tick(session, now) {
         _ if !uses_legacy_frame_clock(session) => now,
         tick if tick < 0 => TimeUs(i64::MIN),
+        // At the recorded end the replay holds every edge of the last
+        // millisecond, its repolls included.
+        tick if legacy_replay_end_reached(session, now) => TimeUs(tick + 999),
         tick => TimeUs(tick + 999).min(now),
     };
     append_replay_inputs(session, replay_now, input_limit, &mut inputs);
@@ -625,11 +628,27 @@ fn process_legacy_timed_inputs(
     let ms_of = |time: TimeUs| time.0.div_euclid(1000) * 1000;
     if let Some(at) = previous {
         // The update's time if it is still in that millisecond, else its end.
-        let boundary = TimeUs(if ms_of(now) == at.0 { now.0 } else { at.0 + 999 });
+        // The scoring time can stay at a millisecond over several updates
+        // (a negative input offset holds it at the last processed time), so
+        // each update takes a boundary after the last one recorded.
+        let candidate = if ms_of(now) == at.0 { now.0 } else { at.0 + 999 };
+        let boundary = TimeUs(
+            session
+                .conditional
+                .legacy_last_boundary
+                .filter(|last| ms_of(*last) == at.0)
+                .map_or(candidate, |last| candidate.max(last.0 + 1))
+                .min(at.0 + 999),
+        );
+        let mut recorded = false;
         for timed in &mut inputs {
             if timed.input.source != InputSource::Replay && ms_of(timed.input.time) <= at.0 {
                 timed.applied_after = Some(boundary);
+                recorded = true;
             }
+        }
+        if recorded {
+            session.conditional.legacy_last_boundary = Some(boundary);
         }
     }
     inputs.sort_by_key(TimedInput::order);
@@ -672,13 +691,26 @@ fn process_legacy_timed_inputs(
 }
 
 /// The last millisecond a LEGACY update polls. A full replay polls a
-/// millisecond only once every edge recorded in it is due.
+/// millisecond only once every edge recorded in it is due, or once it reaches
+/// the recorded end, where every edge of that millisecond was recorded.
 fn legacy_last_tick(session: &GameSession, now: TimeUs) -> i64 {
     if session.replay_player.is_some() && session.replay_lane_mask.is_none() {
-        (now.0 - 999).div_euclid(1000) * 1000
+        if legacy_replay_end_reached(session, now) {
+            now.0.div_euclid(1000) * 1000
+        } else {
+            (now.0 - 999).div_euclid(1000) * 1000
+        }
     } else {
         now.0
     }
+}
+
+/// Whether a stopped or explicitly finished replay has reached the time it
+/// was scored through.
+fn legacy_replay_end_reached(session: &GameSession, now: TimeUs) -> bool {
+    session
+        .recorded_replay_end()
+        .is_some_and(|end| now >= end.scored_through.unwrap_or(end.ended_at))
 }
 
 /// Removes the edges of one poll from `pending`, in order.

@@ -99,7 +99,7 @@ pub fn dump_chart(chart_path: &str, md5: &str, seed: u32, out_path: &str) -> Res
         }
     }
     // Playback events by the LR2 op of their objects: BGM 1, BGA 4 / 6 / 7,
-    // BPM 3 (or 8), STOP 9.
+    // BPM 3 (or 8, with the BPM), STOP 9.
     for event in &chart.bgm_events {
         writeln!(out, "E,1,{}", event.time.0)?;
     }
@@ -114,7 +114,7 @@ pub fn dump_chart(chart_path: &str, md5: &str, seed: u32, out_path: &str) -> Res
     }
     for event in &chart.timing_events {
         match event.kind {
-            TimingEventKind::BpmChange { .. } => writeln!(out, "E,3,{}", event.time.0)?,
+            TimingEventKind::BpmChange { bpm } => writeln!(out, "E,3,{},{bpm}", event.time.0)?,
             TimingEventKind::Stop { .. } => writeln!(out, "E,9,{}", event.time.0)?,
             TimingEventKind::BpmReflection => {}
         }

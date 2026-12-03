@@ -280,6 +280,9 @@ fn rebuild_events(
     let mut bga = Vec::new();
     let mut timing = Vec::new();
     // LR2's real-time order; stable sorts below keep it for equal times.
+    // Timing events take the real-time loop's order instead: LR2 builds its
+    // BPM timeline there, before the real-time sort can swap two objects at
+    // one time (a #xxx03 and a #xxx08 BPM at one position).
     for o in objects {
         let Some(tick) = o.tick.map(|tick| ChartTick(tick.saturating_add(shift_ticks))) else {
             continue;
@@ -297,16 +300,20 @@ fn rebuild_events(
                     bgm.push(SoundEvent { tick, time, sound });
                 }
             }
-            3 | 8 if o.bpm > 0.0 => timing.push(TimingEvent {
-                tick,
-                time,
-                kind: TimingEventKind::BpmChange { bpm: o.bpm },
-            }),
-            9 => timing.push(TimingEvent {
-                tick,
-                time,
-                kind: TimingEventKind::Stop { duration_us: (o.stop_ms * 1000.0).floor() as i64 },
-            }),
+            3 | 8 if o.bpm > 0.0 => timing.push((
+                o.clock_order,
+                TimingEvent { tick, time, kind: TimingEventKind::BpmChange { bpm: o.bpm } },
+            )),
+            9 => timing.push((
+                o.clock_order,
+                TimingEvent {
+                    tick,
+                    time,
+                    kind: TimingEventKind::Stop {
+                        duration_us: (o.stop_ms * 1000.0).floor() as i64,
+                    },
+                },
+            )),
             _ => {}
         }
         if let Some(kind) = bga_kind {
@@ -319,8 +326,9 @@ fn rebuild_events(
     {
         bga.insert(0, BgaEvent { tick: ChartTick(0), time: TimeUs(0), ..poor });
     }
-    timing.extend(reflections);
-    timing.sort_by_key(|e| e.time);
+    timing.extend(reflections.map(|e| (usize::MAX, e)));
+    timing.sort_by_key(|&(order, e)| (e.time, order));
+    let timing = timing.into_iter().map(|(_, e)| e).collect();
     bgm.sort_by_key(|e| e.time);
     bga.sort_by_key(|e| e.time);
     chart.bgm_events = bgm;
@@ -561,6 +569,53 @@ mod tests {
             chart.lane_notes.iter().flatten().map(|n| (n.lane, n.time)).collect::<Vec<_>>()
         };
         assert_eq!(notes(&legacy), notes(&imported));
+    }
+
+    #[test]
+    fn bpm_changes_at_one_position_keep_the_lr2_clock_order() {
+        // Measure 1's middle has a #xxx03 BPM of 240 (F0) and a #xxx08 BPM of
+        // 180. LR2's clock applies 240 then 180, so 180 BPM follows. The
+        // real-time sort swaps the two objects; the timeline must not.
+        let chart = load(
+            "#BPM 120
+#BPM01 180
+#WAV01 key.wav
+#00103:00F0
+#00108:0001
+#00211:01
+",
+        );
+        let bpms: Vec<_> = chart
+            .timing_events
+            .iter()
+            .filter_map(|e| match e.kind {
+                crate::model::TimingEventKind::BpmChange { bpm } => Some((e.time.0 / 1000, bpm)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bpms, [(3_000, 240.0), (3_000, 180.0)]);
+        let note = &chart.lane_notes[Lane::Key1.index()][0];
+        assert_eq!(note.time.0 / 1000, 3_666);
+        let map = crate::timing::TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
+        assert_eq!(map.bpm_at_time(note.time), 180.0);
+    }
+
+    #[test]
+    fn potion_and_dummy_notes_of_a_plain_bms_survive_the_rebuild() {
+        let chart = load(
+            "#BPM 120
+#WAV01 key.wav
+#001F1:0A
+#001H2:01
+#00211:01
+",
+        );
+        assert_eq!(
+            lane(&chart, Lane::Key1),
+            [(crate::model::NoteKind::Potion, 2_000), (Tap, 4_000)]
+        );
+        assert_eq!(lane(&chart, Lane::Key2), [(crate::model::NoteKind::DummyTap, 2_000)]);
+        assert_eq!(chart.total_notes, 1);
     }
 
     #[test]

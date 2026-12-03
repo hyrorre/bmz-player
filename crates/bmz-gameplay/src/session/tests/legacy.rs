@@ -664,3 +664,134 @@ fn legacy_replay_keeps_each_repoll_of_a_millisecond_apart() {
         );
     }
 }
+
+/// A manually stopped replay records the last millisecond it scored. The
+/// replay polls that millisecond at the recorded end, though its end is not due.
+#[test]
+fn legacy_stopped_replay_polls_the_last_scored_millisecond() {
+    let chart = two_tap_chart(TimeUs(1_000_000), TimeUs(3_000_000));
+    let (mut human, keys) = legacy_human_session(chart.clone());
+    let mut audio = TestAudio::default();
+    advance_at(&mut human, &mut audio, 999_000);
+    keys.press();
+    advance_at(&mut human, &mut audio, 1_000_000);
+    advance_at(&mut human, &mut audio, 1_000_500);
+    assert!(human.request_manual_stop());
+    advance_at(&mut human, &mut audio, 1_000_500);
+    assert_eq!(judge_counts(&human), [1, 0, 0, 0, 0, 0]);
+    let scored_through = human.replay_stop_scored_through();
+    assert_eq!(scored_through, Some(TimeUs(1_000_000)));
+
+    for updates in [&[5_000_000][..], &[1_000_000, 1_000_500, 5_000_000]] {
+        let mut replay = legacy_replay_session(chart.clone(), human.replay_recorder.events.clone());
+        if let Some(player) = &mut replay.replay_player {
+            player.kaleid = Some(bmz_chart::kaleid::KaleidPlayEvidence {
+                reference_total: 2,
+                actual_total: 2,
+                scored_through,
+                ended_at: TimeUs(1_000_500),
+                manually_stopped: true,
+                ..Default::default()
+            });
+        }
+        let mut audio = TestAudio::default();
+        for &now in updates {
+            advance_at(&mut replay, &mut audio, now);
+        }
+        assert_eq!(judge_counts(&replay), judge_counts(&human), "{updates:?}");
+        assert_eq!(replay.state, PlayState::Failed, "{updates:?}");
+    }
+}
+
+/// A negative input offset holds the scoring time at the last processed
+/// millisecond over several updates. Each of them is still a poll of its own.
+#[test]
+fn legacy_repolls_at_a_held_scoring_time_keep_their_own_boundaries() {
+    let mut chart = legacy_ln_chart(Lane::Scratch);
+    let mut tap = two_tap_chart(TimeUs(1_500_000), TimeUs(9_000_000)).lane_notes
+        [Lane::Key1.index()]
+    .remove(0);
+    tap.id = NoteId(100);
+    chart.lane_notes[Lane::Key1.index()].push(tap);
+    chart.total_notes = 2;
+    let (mut human, keys) = legacy_human_session_with(
+        chart.clone(),
+        &[
+            ("Z", Lane::Key1, None),
+            ("A", Lane::Scratch, Some(ScratchDirection::Up)),
+            ("S", Lane::Scratch, Some(ScratchDirection::Down)),
+        ],
+    );
+    human.offsets.input_offset_us = -50_000;
+    let mut audio = TestAudio::default();
+    advance_at(&mut human, &mut audio, 1_049_000);
+    keys.push_key("A", InputKind::Press);
+    advance_at(&mut human, &mut audio, 1_050_000);
+    advance_at(&mut human, &mut audio, 1_549_000);
+    keys.push_key("Z", InputKind::Press);
+    advance_at(&mut human, &mut audio, 1_550_000);
+    // The next two updates score at the held 1500 ms.
+    keys.push_key("A", InputKind::Release);
+    advance_at(&mut human, &mut audio, 1_550_000);
+    keys.push_key("S", InputKind::Press);
+    advance_at(&mut human, &mut audio, 1_550_000);
+    keys.push_key("S", InputKind::Release);
+    keys.push_key("Z", InputKind::Release);
+    advance_at(&mut human, &mut audio, 2_300_000);
+    // Key1 PGREAT; the release is an early release, BAD.
+    assert_eq!(judge_counts(&human), [1, 0, 0, 1, 0, 0]);
+    let recorded = human.replay_recorder.events.clone();
+    let after = |lane, kind, direction| {
+        recorded
+            .iter()
+            .find(|e| e.lane == lane && e.kind == kind && e.scratch_direction == direction)
+            .and_then(|e| e.applied_after)
+    };
+    let release = after(Lane::Scratch, InputKind::Release, Some(ScratchDirection::Up));
+    let press = after(Lane::Scratch, InputKind::Press, Some(ScratchDirection::Down));
+    assert!(release.is_some() && press.is_some(), "{recorded:?}");
+    assert_ne!(release, press, "{recorded:?}");
+
+    for updates in [&[2_300_000][..], &[1_500_000, 1_500_999, 1_501_000, 2_300_000]] {
+        assert_eq!(
+            replay_counts_with_updates(chart.clone(), recorded.clone(), updates),
+            judge_counts(&human),
+            "{updates:?}"
+        );
+    }
+}
+
+/// A POTION of a plain BMS survives the LEGACY rebuild and recovers the gauge
+/// when the key is held across it.
+#[test]
+fn legacy_potion_of_a_plain_bms_recovers_the_gauge() {
+    use bmz_chart::import::BmsRandomSource;
+    let body = "#001F1:0A\n#00211:01";
+    let mut chart = super::conditional::imported(body);
+    let bytes = format!("#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n{body}\n");
+    bmz_chart::import::openlr2::apply_from_bytes(
+        &mut chart,
+        std::path::Path::new("legacy.bms"),
+        bytes.as_bytes(),
+        &BmsRandomSource::Lr2Seed(1),
+        None,
+    )
+    .unwrap();
+    let kinds: Vec<_> = chart.lane_notes[Lane::Key1.index()].iter().map(|n| n.kind).collect();
+    assert_eq!(kinds, [NoteKind::Potion, NoteKind::Tap]);
+    let mut session = legacy_session(chart);
+    session.gauge.set_initial_value(20.0);
+    session
+        .conditional
+        .pending_inputs
+        .extend([human_press(TimeUs(1_900_000)), human_release(TimeUs(2_100_000))]);
+    let mut audio = TestAudio::default();
+    for ms in (0..=3_000).step_by(50) {
+        advance_at(&mut session, &mut audio, ms * 1_000);
+    }
+    assert!(
+        (session.gauge.current().value - 30.0).abs() < 1e-6,
+        "{}",
+        session.gauge.current().value
+    );
+}

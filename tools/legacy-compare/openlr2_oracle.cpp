@@ -25,6 +25,8 @@
 // Output (stdout, CSV):
 //   H,<key>,<value>                      header (totals, judge widths, ...)
 //   N,<lane>,<index>,<realTiming>,<realTiming_ln>,<mine>,<bmsTiming>,<wav>
+//   O,<index>,<op>,<realTiming>,<val>    with `objects 1`: loaded objects
+//   T,<index>,<BPM>,<realtime>           with `objects 1`: BPM timeline
 //   J,<ms>,<lane>,<judge 0..5>           in ApplyJudgeNote order
 //   M,<ms>,<lane>,<damage>               in ApplyJudgeMine order
 //   S,<ms>,<hp0..hp5>,<ex>,<combo>,<maxcombo>,<jc0..jc5>,<note_current>
@@ -208,6 +210,11 @@ int main() {
         for (int i = 0; i < g->gameplay.bmsobj.count; ++i) {
             const auto& n = g->gameplay.bmsobj.notes[i];
             std::printf("O,%d,%d,%.17g,%.17g\n", i, n.op, n.realTiming, n.val);
+        }
+        // The BPM timeline, in the order the loader's clock built it.
+        for (int i = 0; i < g->gameplay.bpmt_count; ++i) {
+            const auto& t = g->gameplay.bpmt_data[i];
+            std::printf("T,%d,%.17g,%.17g\n", i, t.BPM, t.realtime);
         }
     }
 

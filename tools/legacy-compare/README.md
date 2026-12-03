@@ -120,13 +120,15 @@ BMZ側は`bmz_gameplay::lr2_score::Lr2ScoreRecorder`が、判定イベント（L
 
 あわせて、BGM・BGA（基本・POOR・レイヤ）・BPM・STOPの各イベントの時刻が、同じ種類のOpenLR2のオブジェクトの時刻のどれかと一致するかを比べます。BMZが鳴らさずに捨てたオブジェクト（`#WAV`の無いBGMなど）は数えません。BMZが`#BMP00`から0ミリ秒に置くPOOR画像は、OpenLR2にオブジェクトがないので比べません。
 
+BPMは値も比べます。BMZの各BPM変更の時刻で、BMZが最後に適用するBPMと、その時刻までのOpenLR2のBPMの推移の最後の値が一致するかを確かめます。同じ時刻に複数のBPM変更があるときは、適用順の差もここで分かります。
+
 ```powershell
 python tools/legacy-compare/loader_vs_oracle.py --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target\debug\examples\legacy_compare.exe --output .local/loader-all --jobs 10
 ```
 
 - `--sample N`で無作為にN譜面、`--only <ファイル>`でファイルに書いたMD5の譜面だけを比べます。
 - 結果は`results.jsonl`（譜面ごと）と`summary.json`（集計）です。
-- オラクルへ`objects 1`を与えると、OpenLR2が読み込んだ全オブジェクトを、最終的な並び順で`O,番号,チャンネル,時刻,値`として出力します。イベント時刻の比較に使います。
+- オラクルへ`objects 1`を与えると、OpenLR2が読み込んだ全オブジェクトを、最終的な並び順で`O,番号,チャンネル,時刻,値`として出力します。イベント時刻の比較に使います。あわせて、時刻計算の中で作るBPMの推移を、作った順に`T,番号,BPM,時刻`として出力します。
 
 ## 合成入力での差分テスト
 

@@ -46,7 +46,7 @@ The submission fields are built from the judgement events by `bmz_gameplay::lr2_
 |---|---|
 | New real play | An instrumented OpenLR2 recorded the time and input actually passed to `ProcNoteOnTiming`; the same calls were given to BMZ and every judgement compared |
 | Saved replays | The inputs of 234 saved replays were given to both the oracle and BMZ |
-| Chart loading | For every SP/DP chart in song.db: note count, judge windows, gauge tables, the time (in µs) of every note, LN end and mine, and the time of every BGM, BGA, BPM and STOP event |
+| Chart loading | For every SP/DP chart in song.db: note count, judge windows, gauge tables, the time (in µs) of every note, LN end and mine, the time of every BGM, BGA, BPM and STOP event, and the BPM after each BPM change |
 | Generated charts and plays | Random charts and key inputs given to both; 6,500 charts over four seeds |
 
 For saved replays and generated plays, the following are compared at zero tolerance:

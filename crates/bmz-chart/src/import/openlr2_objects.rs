@@ -69,6 +69,9 @@ pub(super) struct LrObject {
     pub stop_ms: f64,
     /// The BPM a `#xxx03` / `#xxx08` object sets.
     pub bpm: f64,
+    /// The object's place in the real-time loop. LR2 builds its BPM timeline
+    /// in this order, before the real-time sort can swap objects at one time.
+    pub clock_order: usize,
 }
 
 /// `bmsobj` after the real-time loop and the second sort.
@@ -382,6 +385,7 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                     lnobj_end: false,
                     stop_ms: 0.0,
                     bpm: 0.0,
+                    clock_order: 0,
                 });
             }
         } else if upper.starts_with(b"#BPM ") {
@@ -420,6 +424,7 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
             lnobj_end: false,
             stop_ms: 0.0,
             bpm: 0.0,
+            clock_order: 0,
         });
     }
     for measure in 0..MEASURE_OBJECTS {
@@ -440,6 +445,7 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
             lnobj_end: false,
             stop_ms: 0.0,
             bpm: 0.0,
+            clock_order: 0,
         });
     }
 
@@ -534,6 +540,9 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
         }
     }
 
+    for (order, object) in objects.iter_mut().enumerate() {
+        object.clock_order = order;
+    }
     // Step 4.
     ucrt_qsort(&mut objects, cmp_real_timing);
     Loaded { objects, origin_shift }
@@ -574,9 +583,17 @@ fn song_runtime(objects: &[LrObject]) -> f64 {
     endtime
 }
 
+/// Notes the rebuild keeps from BMZ: invisible notes, and the POTION and
+/// dummy notes of BMZ's extension, which LR2 does not read and LEGACY plays
+/// as without LEGACY.
+fn kept_from_bmz(kind: NoteKind) -> bool {
+    matches!(kind, NoteKind::Invisible | NoteKind::Potion) || kind.is_dummy()
+}
+
 /// Step 5: rebuilds `lane_notes` / `long_notes` / `total_notes` from the
 /// loaded objects. `shift_ticks` is the origin measure BMZ inserts for the
-/// origin shift. Invisible notes are kept as imported.
+/// origin shift. Notes LR2 has no channel for are kept as imported (see
+/// [`kept_from_bmz`]).
 pub(super) fn rebuild(
     chart: &mut PlayableChart,
     source: &IntermediateChart,
@@ -633,8 +650,8 @@ pub(super) fn rebuild(
         next_id += 1;
         current
     };
-    let invisible: [Vec<NoteEvent>; bmz_core::lane::LANE_COUNT] = std::array::from_fn(|index| {
-        chart.lane_notes[index].iter().filter(|n| n.kind == NoteKind::Invisible).cloned().collect()
+    let kept: [Vec<NoteEvent>; bmz_core::lane::LANE_COUNT] = std::array::from_fn(|index| {
+        chart.lane_notes[index].iter().filter(|n| kept_from_bmz(n.kind)).cloned().collect()
     });
     let mut lane_notes: [Vec<NoteEvent>; bmz_core::lane::LANE_COUNT] =
         std::array::from_fn(|_| Vec::new());
@@ -719,9 +736,10 @@ pub(super) fn rebuild(
     }
     // Keep OpenLR2's lane order: the lane cursor judges objects in this order,
     // which after the truncating real-time sort can be up to a few ms out of
-    // time order. Invisible notes are not judged; they go in by time.
-    for (notes, invisible) in lane_notes.iter_mut().zip(invisible) {
-        for note in invisible {
+    // time order. The notes kept from BMZ are not judged by the cursor; they
+    // go in by time.
+    for (notes, kept) in lane_notes.iter_mut().zip(kept) {
+        for note in kept {
             let at = notes.partition_point(|n| (n.time, n.tick) <= (note.time, note.tick));
             notes.insert(at, note);
         }

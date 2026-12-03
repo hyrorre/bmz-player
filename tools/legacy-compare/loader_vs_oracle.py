@@ -9,9 +9,13 @@ the NORMAL arrangement and the same LR2 random seed. Compared:
 - the time of every BGM, BGA, BPM and STOP event: each must be the time of an
   OpenLR2 object of the same kind (BMZ may drop an object, e.g. one without a
   #WAV, but must not move one). BMZ's #BMP00 POOR layer at 0 has no object.
+- the BPM after each BMZ BPM change: the last entry at or before that time of
+  LR2's BPM timeline, which LR2 builds in the loader's clock order. Two BPM
+  objects at one time must leave the BPM LR2 ends with.
 """
 
 import argparse
+import bisect
 import json
 import math
 import random
@@ -48,11 +52,13 @@ EVENT_OPS = {1: 1, 3: 3, 4: 4, 6: 6, 106: 6, 7: 7, 8: 3, 9: 9}
 
 
 def oracle_view(lines: list[str]) -> dict:
-    header, notes, events = {}, {}, {}
+    header, notes, events, bpm_timeline = {}, {}, {}, []
     for line in lines:
         f = line.split(",")
         if f[0] == "H":
             header[f[1]] = f[2]
+        elif f[0] == "T":
+            bpm_timeline.append((math.floor(float(f[3]) * 1000), float(f[2])))
         elif f[0] == "O":
             kind = EVENT_OPS.get(int(f[2]))
             if kind is not None:
@@ -64,11 +70,12 @@ def oracle_view(lines: list[str]) -> dict:
             # even a mine (one before -1 ms), so its damage is never used.
             mine = mine if mine > 0 and end == -1 else -1
             notes.setdefault(lane, []).append((math.floor(rt * 1000), end, mine))
-    return {"header": header, "notes": {k: sorted(v) for k, v in notes.items()}, "events": events}
+    return {"header": header, "notes": {k: sorted(v) for k, v in notes.items()}, "events": events,
+            "bpm_timeline": bpm_timeline}
 
 
 def bmz_view(path: Path) -> dict:
-    header, notes, events = {}, {}, {}
+    header, notes, events, bpms = {}, {}, {}, []
     for line in path.read_text(encoding="utf-8").splitlines():
         f = line.split(",")
         if f[0] == "H":
@@ -77,7 +84,10 @@ def bmz_view(path: Path) -> dict:
             notes.setdefault(int(f[1]), []).append((int(f[2]), int(f[3]), int(f[4])))
         elif f[0] == "E":
             events.setdefault(int(f[1]), []).append(int(f[2]))
-    return {"header": header, "notes": {k: sorted(v) for k, v in notes.items()}, "events": events}
+            if int(f[1]) == 3:
+                bpms.append((int(f[2]), float(f[3])))
+    return {"header": header, "notes": {k: sorted(v) for k, v in notes.items()}, "events": events,
+            "bpms": bpms}
 
 
 EVENT_NAMES = {1: "bgm", 3: "bpm", 4: "bga_base", 6: "bga_poor", 7: "bga_layer", 9: "stop"}
@@ -101,6 +111,25 @@ def compare_events(o: dict, b: dict) -> list[str]:
             diffs.append(f"events {EVENT_NAMES[kind]}: {len(moved)} of {len(times)} at no OpenLR2 time, "
                          f"first {moved[0]}")
     return diffs
+
+
+def compare_bpms(o: dict, b: dict) -> list[str]:
+    """After each BMZ BPM change, BMZ plays the BPM LR2's timeline has then."""
+    timeline = o.get("bpm_timeline", [])
+    times = [t for t, _ in timeline]
+    # BMZ's BPM after the last of its changes at each time, in event order.
+    after: dict = {}
+    for t, bpm in b.get("bpms", []):
+        after[t] = bpm
+    wrong = []
+    for t, bpm in sorted(after.items()):
+        index = bisect.bisect_right(times, t)
+        if index and timeline[index - 1][1] != bpm:
+            wrong.append((t, bpm, timeline[index - 1][1]))
+    if not wrong:
+        return []
+    t, bpm, lr2 = wrong[0]
+    return [f"bpm: {len(wrong)} of {len(after)} changes leave another BPM, first at {t}: {bpm} != {lr2}"]
 
 
 def compare(o: dict, b: dict) -> list[str]:
@@ -183,7 +212,7 @@ def main() -> int:
         if c.get("bmz_status") != "dumped":
             return {**row, "status": "bmz_error", "reason": c.get("bmz_reason")}
         b = bmz_view(Path(c["dump"]))
-        diffs = compare(o, b) + compare_events(o, b)
+        diffs = compare(o, b) + compare_events(o, b) + compare_bpms(o, b)
         # The key mode LR2 stored in song.db, which LEGACY must reproduce.
         expected = {5: "K5", 7: "K7", 10: "K10", 14: "K14"}[c["keymode"]]
         if b["header"].get("keymode") != expected:

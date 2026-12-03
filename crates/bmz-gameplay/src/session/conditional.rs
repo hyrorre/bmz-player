@@ -14,6 +14,8 @@ pub struct ConditionalRuntime {
     pub pending_inputs: PendingInputs,
     pub error: Option<String>,
     pub(super) processed_time: Option<TimeUs>,
+    /// The last LEGACY repoll boundary recorded, so each update's is unique.
+    pub(super) legacy_last_boundary: Option<TimeUs>,
 }
 
 impl ConditionalRuntime {
