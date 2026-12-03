@@ -21,6 +21,7 @@ pub(super) struct SelectListRequest {
 pub(super) struct LoadedSelectList {
     pub prepared: Option<PreparedSelectList>,
     pub virtual_folders: Result<VirtualFolderCatalog, String>,
+    pub lr2_select_cache: super::select_same_folder::Lr2SelectCache,
 }
 
 type Completion = (SelectListAction, Result<LoadedSelectList>);
@@ -285,7 +286,8 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
             )
         },
     )?;
-    if let (Some(prepared), Some((library_db, _, _))) = (&mut prepared, databases) {
+    let mut lr2_select_cache = super::select_same_folder::Lr2SelectCache::default();
+    if let (Some(prepared), Some((library_db, score_db, _))) = (&mut prepared, databases) {
         // Table levels already resolved copies before enrichment. For other lists
         // only a replacement needs new metadata and analysis.
         let table_level = matches!(
@@ -317,8 +319,22 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
                 row.chart = Some(source.chart.clone());
             }
         }
+        // A refresh replaces the old cache. Prime the selected song's physical folder
+        // here so a large set of alternate charts does not block the first fresh frame.
+        if matches!(request.action, SelectListAction::Refresh)
+            && let Some(SelectItem::Chart(row)) = prepared.items.get(prepared.selected_index)
+            && let Some(chart) = &row.chart
+        {
+            lr2_select_cache.folder_difficulties(
+                &library_db,
+                &score_db,
+                &chart.folder_path,
+                request.profile_config.play.ln_mode_policy,
+                request.profile_config.play.rule_mode,
+            );
+        }
     }
-    Ok(LoadedSelectList { prepared, virtual_folders })
+    Ok(LoadedSelectList { prepared, virtual_folders, lr2_select_cache })
 }
 
 #[cfg(test)]

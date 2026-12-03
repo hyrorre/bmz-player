@@ -22,29 +22,28 @@ impl WinitApp {
         let rule_mode = self.boot.profile_config.play.rule_mode;
         // Apply the committed best to the retained rows before the background rebuild sorts them.
         for item in &mut self.select.select_items {
-            match item {
-                SelectItem::Chart(row)
-                    if row.score_sha256() == Some(key.chart_sha256)
-                        && row.score_key(ln_policy, rule_mode) == Some(key) =>
-                {
-                    if let Some(best) = best {
-                        row.best_score = Some(best.clone());
-                    }
-                    row.last_played_at = row.last_played_at.max(finished.summary.last_played_at);
-                    for (available, saved) in
-                        row.replay_slots.iter_mut().zip(finished.summary.saved_replay_slots)
-                    {
-                        *available |= saved;
-                    }
+            if let SelectItem::Chart(row) = item
+                && row.score_sha256() == Some(key.chart_sha256)
+                && row.score_key(ln_policy, rule_mode) == Some(key)
+            {
+                if let Some(chart) = &row.chart {
+                    self.select.lr2_select_cache.get_mut().score_saved(chart, best);
                 }
-                SelectItem::Folder { summary, .. } => *summary = None,
-                _ => {}
+                if let Some(best) = best {
+                    row.best_score = Some(best.clone());
+                }
+                row.last_played_at = row.last_played_at.max(finished.summary.last_played_at);
+                for (available, saved) in
+                    row.replay_slots.iter_mut().zip(finished.summary.saved_replay_slots)
+                {
+                    *available |= saved;
+                }
             }
         }
-        *self.select.lr2_select_cache.borrow_mut() = Default::default();
         self.select.replay_slot_cache.replace(None);
-        self.invalidate_select_folder_summaries();
-        self.refresh_select_folder_summaries(&[]);
+        self.select.select_folder_summaries.scores_changed();
+        self.invalidate_select_distributions();
+        self.refresh_visible_select_folder_summaries();
     }
 
     pub(in crate::app) fn reload_select_items_for_difficulty_filter(&mut self) {
@@ -239,7 +238,7 @@ impl WinitApp {
         self.boot.profile_config.select.mode_filter = prepared.mode_filter.as_str().to_string();
         let old_items = std::mem::replace(&mut self.select.select_items, prepared.items);
         self.select.list_loader.retire(old_items);
-        *self.select.lr2_select_cache.borrow_mut() = Default::default();
+        *self.select.lr2_select_cache.get_mut() = loaded.lr2_select_cache;
         if self.select.folder_stack.last().and_then(|path| parse_search_query(path)).is_some() {
             let count = self
                 .select
@@ -317,10 +316,6 @@ impl WinitApp {
             self.select.selected_index,
             SELECT_VISIBLE_ROWS,
         );
-        self.refresh_select_folder_summaries(&visible_indices);
-    }
-
-    fn refresh_select_folder_summaries(&mut self, visible_indices: &[usize]) {
         let ln_policy = self.boot.profile_config.play.ln_mode_policy;
         let rule_mode = self.boot.profile_config.play.rule_mode;
         let active_song_roots = enabled_root_paths(&self.boot.app_config);
@@ -332,7 +327,7 @@ impl WinitApp {
         });
         self.select.select_folder_summaries.refresh(
             &mut self.select.select_items,
-            visible_indices,
+            &visible_indices,
             ln_policy,
             rule_mode,
             &active_song_roots,

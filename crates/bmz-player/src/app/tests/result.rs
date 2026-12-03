@@ -607,7 +607,7 @@ fn practice_endings_match_beatoraja_timer_routes() {
 
 #[cfg(target_os = "windows")]
 #[test]
-#[ignore = "creates an isolated Winit event loop; run alone"]
+#[ignore = "requires a Windows audio output and its own Winit event loop"]
 fn saved_result_updates_select_lamps_before_the_list_worker_finishes() {
     use crate::bootstrap::profile_tests::ProfileTestDir;
     use crate::storage::score_db::{ScoreRecord, ScoreRecordMetadata};
@@ -617,8 +617,11 @@ fn saved_result_updates_select_lamps_before_the_list_worker_finishes() {
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
     let data = ProfileTestDir::new();
-    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    let (mut boot, path, copy) = super::boot_chart::registered_charts(&data);
     boot.app_config.input.gamepad_enabled = false;
+    for chart in [&path, &copy] {
+        std::fs::write(chart, "#TITLE Original\n#DIFFICULTY 3\n#BPM 120\n#00011:01\n").unwrap();
+    }
     std::fs::write(path.with_file_name("other.bms"), "#TITLE Z Other\n#BPM 120\n#00012:01\n")
         .unwrap();
     crate::storage::scan::scan_song_roots(
@@ -713,6 +716,8 @@ fn saved_result_updates_select_lamps_before_the_list_worker_finishes() {
     app.refresh_visible_select_folder_summaries();
     // The list contains both copies, and the folder distribution counts their score key once.
     wait_for_lamps(&mut app, ClearType::NoPlay, 2);
+    let before = app.selected_same_folder_difficulties().unwrap();
+    assert_eq!(before[2].clear_index, 0);
 
     let mut finished = debug_boot_finished_play_session();
     finished.result.chart_sha256 = sha;
@@ -745,17 +750,34 @@ fn saved_result_updates_select_lamps_before_the_list_worker_finishes() {
     finished.score_data_changed = true;
     let mut other_rule = finished.clone();
     other_rule.rule_mode = bmz_gameplay::rule::RuleMode::Dx;
-    app.apply_saved_score_to_select(&other_rule);
-    assert!(app.selected_chart_row().unwrap().best_score.is_none());
+    Arc::make_mut(other_rule.saved_best_score.as_mut().unwrap()).clear_type = "Hard".into();
 
-    app.apply_saved_score_to_select(&finished);
-    app.result.finished_play = Some(finished);
+    let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
+        &app.boot.library_db,
+        &app.boot.app_config,
+        &app.boot.profile_config,
+        chart_id,
+        Default::default(),
+    )
+    .unwrap();
+    let audio = AudioRuntime::open(&app.boot.app_config.audio).unwrap();
+    let started = open_prepared_winit_play_session(&app.boot.score_db, &audio, prepared).unwrap();
+    app.play.active_play = Some(started);
+    app.play.last_started_chart_id = Some(chart_id);
+    app.play.play_ending = Some(PlayEndingTransition {
+        finished: Some(finished),
+        ..result_play_ending(Instant::now(), false, false, PlayEndingCompletion::Result)
+    });
+    app.finish_play_ending();
     assert_eq!(app.view_state(), AppViewState::Result);
     wait_for_lamps(&mut app, ClearType::LightAssistEasy, 1);
     app.leave_result();
     assert_eq!(app.view_state(), AppViewState::Select);
     assert!(app.select.list_loader.loading());
     let first = app.select_snapshot();
+    let after = app.selected_same_folder_difficulties().unwrap();
+    assert_eq!(after[2].clear_index, ClearType::LightAssistEasy as i64);
+    assert_eq!(after[2].charts, before[2].charts);
     assert_eq!(first.selected_index as usize, initial_index);
     // A short list wraps through the visible bars several times.
     let updated_rows: std::collections::HashSet<_> = first
@@ -779,6 +801,11 @@ fn saved_result_updates_select_lamps_before_the_list_worker_finishes() {
     assert_eq!(selected.score_sha256(), Some(sha));
     assert_eq!(selected.best_score.as_ref().unwrap().clear_type, "LightAssistEasy");
     assert_eq!(app.select_snapshot().current_folder_lamp_counts, first.current_folder_lamp_counts);
+    app.apply_saved_score_to_select(&other_rule);
+    assert_eq!(
+        app.selected_chart_row().unwrap().best_score.as_ref().unwrap().clear_type,
+        "LightAssistEasy"
+    );
 }
 
 #[test]
