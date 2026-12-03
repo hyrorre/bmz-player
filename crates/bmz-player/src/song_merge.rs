@@ -17,6 +17,7 @@ pub(crate) use crate::storage::scan::is_chart_file as is_chart;
 
 pub(crate) const BACKUPS: &str = ".bmz-merge-backups";
 pub(crate) mod batch;
+pub(crate) mod reason;
 
 fn serialize_path<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&display_path(path))

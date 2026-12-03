@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn preview_and_apply_all_ready_folders_from_the_batch_panel() {
+fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch() {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::from_dirs(
         dir.path().into(),
@@ -30,23 +30,24 @@ fn preview_and_apply_all_ready_folders_from_the_batch_panel() {
         batch_destination: display_path(&insane),
         ..Default::default()
     };
-    let click = |state: &mut MergeUi, key: &str| {
+    // Click the visible text `key` (or a literal label) and wait for any started job.
+    let click = |state: &mut MergeUi, label: &str| {
         let mut frame = |events| {
             ctx.run_ui(egui::RawInput { events, ..Default::default() }, |panel| {
-                state.show_batch(panel, &paths, &roots, text)
+                state.show(panel, &paths, &roots, &[], true, text)
             })
         };
-        let label = text.text(key);
-        let pos = frame(vec![])
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(s) if s.galley.job.text == label => {
-                    Some(s.pos + egui::vec2(2., 2.))
-                }
-                _ => None,
+        // A new modal is laid out invisibly on its first frame.
+        let pos = (0..3)
+            .find_map(|_| {
+                frame(vec![]).shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(s) if s.galley.job.text == label => {
+                        Some(s.pos + egui::vec2(2., 2.))
+                    }
+                    _ => None,
+                })
             })
-            .expect("visible batch action");
+            .unwrap_or_else(|| panic!("visible label: {label}"));
         for pressed in [true, false] {
             frame(vec![
                 egui::Event::PointerMoved(pos),
@@ -58,7 +59,6 @@ fn preview_and_apply_all_ready_folders_from_the_batch_panel() {
                 },
             ]);
         }
-        assert!(state.pending.is_some());
         let start = std::time::Instant::now();
         while state.pending.is_some() {
             let _ = state.poll();
@@ -67,11 +67,24 @@ fn preview_and_apply_all_ready_folders_from_the_batch_panel() {
         }
         assert!(state.error.is_none(), "{:?}", state.error);
     };
-    click(&mut ui, "merge-batch-preview");
+    click(&mut ui, &text.text("merge-batch-preview"));
     assert_eq!(ui.batch.as_ref().unwrap().summary().ready, 2);
     assert!(http.join("a/normal.bms").exists());
-    click(&mut ui, "merge-batch-apply");
+    click(&mut ui, "a");
+    assert!(ui.batch_selected.is_some(), "a table row opens its details");
+    click(&mut ui, &text.text("merge-batch-apply"));
+    assert!(ui.confirm.is_some() && ui.batch.as_ref().unwrap().summary().applied == 0);
+    click(&mut ui, &text.text("merge-batch-confirm-apply"));
     assert!(ui.batch_changed);
-    assert_eq!(ui.batch.as_ref().unwrap().summary().applied, 2);
+    let batch = ui.batch.as_ref().unwrap();
+    assert_eq!(batch.summary().applied, 2);
+    assert!(batch.manifest.is_some());
     assert!(!http.join("a").exists() && !http.join("b").exists());
+    click(&mut ui, &text.text("merge-batch-restore-all"));
+    assert!(matches!(ui.confirm, Some(Confirm::Restore { count: 2, .. })));
+    click(&mut ui, &text.text("merge-batch-confirm-restore"));
+    let report = ui.restore_report.as_ref().unwrap();
+    assert_eq!((report.restored.len(), report.failed.len()), (2, 0));
+    assert_eq!(ui.batch.as_ref().unwrap().summary().restored, 2);
+    assert!(http.join("a/normal.bms").exists() && http.join("b/normal.bms").exists());
 }

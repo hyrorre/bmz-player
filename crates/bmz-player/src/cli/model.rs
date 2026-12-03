@@ -107,6 +107,10 @@ pub enum SongsCommand {
         duplicates_only: bool,
         apply: bool,
     },
+    RestoreMergeBatch {
+        record: String,
+        apply: bool,
+    },
     Add {
         path: String,
         recursive: bool,

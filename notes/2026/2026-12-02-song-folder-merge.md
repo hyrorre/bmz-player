@@ -1,6 +1,6 @@
 # 楽曲フォルダの統合と差分取得の検証
 
-2026-12-02 に Windows の登録済みライブラリと隔離したテスト用フォルダで [Issue #110](https://github.com/hyrorre/bmz-player/issues/110) を検証した。操作手順は[曲フォルダの統合](../../docs/song-sources.md#重複している楽曲フォルダを統合する)と[差分ダウンロード](../../docs/chart-downloads.md#所持している曲本体に差分を追加する)を参照。
+2026-12-02 に Windows の登録済みライブラリと隔離したテスト用フォルダで [Issue #110](https://github.com/hyrorre/bmz-player/issues/110) を検証した。操作手順は[曲フォルダの統合](../../docs/song-sources.md#重複している楽曲フォルダを統合する)と[差分ダウンロード](../../docs/chart-downloads.md#曲本体を所持済みなら差分のみ追加する)を参照。
 
 ## 実ライブラリの dry-run
 

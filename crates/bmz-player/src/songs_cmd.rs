@@ -126,6 +126,7 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             };
             let config = load_app_config(&app_paths.config_toml)?;
             let roots = &config.songs.roots;
+            let stop = std::sync::atomic::AtomicBool::new(false);
             let mut result = batch::preview(
                 app_paths,
                 roots,
@@ -133,9 +134,10 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
                 Path::new(&destination),
                 duplicates_only,
                 progress("Preview"),
+                &stop,
             )?;
             if apply {
-                result = batch::apply(app_paths, roots, result, progress("Apply"))?;
+                batch::apply(app_paths, roots, &mut result, progress("Apply"), &stop)?;
             }
             let summary = result.summary();
             println!(
@@ -148,6 +150,28 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
                 summary.failed == 0,
                 "{} source folders failed; see report",
                 summary.failed
+            );
+            if let Some(error) = result.manifest_error {
+                bail!("stopped because the merge record could not be saved: {error}");
+            }
+            Ok(())
+        }
+        SongsCommand::RestoreMergeBatch { record, apply } => {
+            let config = load_app_config(&app_paths.config_toml)?;
+            let report = crate::song_merge::batch::restore(
+                app_paths,
+                &config.songs.roots,
+                Path::new(&record),
+                None,
+                apply,
+                |_, _| {},
+                &std::sync::atomic::AtomicBool::new(false),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            anyhow::ensure!(
+                report.failed.is_empty(),
+                "{} backups could not be restored; see report",
+                report.failed.len()
             );
             Ok(())
         }

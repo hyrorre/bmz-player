@@ -246,7 +246,16 @@ pub(crate) fn apply(paths: &AppPaths, roots: &[PathEntry], preview: &MergePlan) 
             == *preview,
         "preview is stale"
     );
-    apply_verified(&mut db, roots, preview)
+    apply_verified(&mut db, roots, preview).map_err(|failure| failure.error)
+}
+
+/// A merge that stopped after it had already changed files.
+pub(super) struct ApplyFailure {
+    /// Destinations already received the planned files.
+    pub published: bool,
+    /// The kept backup slot, when the source was already partly or fully retired.
+    pub backup: Option<PathBuf>,
+    pub error: anyhow::Error,
 }
 
 /// The caller holds the merge lock and has revalidated the plan.
@@ -254,8 +263,25 @@ pub(super) fn apply_verified(
     db: &mut LibraryDatabase,
     roots: &[PathEntry],
     preview: &MergePlan,
+) -> Result<PathBuf, ApplyFailure> {
+    let mut published = false;
+    let mut kept = None;
+    retire_source(db, roots, preview, &mut published, &mut kept).map_err(|error| ApplyFailure {
+        published,
+        backup: kept,
+        error,
+    })
+}
+
+fn retire_source(
+    db: &mut LibraryDatabase,
+    roots: &[PathEntry],
+    preview: &MergePlan,
+    published: &mut bool,
+    kept: &mut Option<PathBuf>,
 ) -> Result<PathBuf> {
     publish_routes(preview, db)?;
+    *published = true;
     ensure!(
         Inventory::read(&preview.source)? == preview.source_files,
         "source changed during merge"
@@ -272,6 +298,7 @@ pub(super) fn apply_verified(
     if preview.left_in_source.is_empty() {
         fs::rename(&preview.source, &backup)?;
         let _ = slot.keep();
+        *kept = Some(backup.clone());
     } else {
         fs::create_dir(&backup)?;
         // Snapshot what stays behind before moving any source files. A failed copy
@@ -289,6 +316,7 @@ pub(super) fn apply_verified(
         let marker = slot.path().join(partial_marker(name));
         fs::write(marker, serde_json::to_vec(&preview.left_in_source.keys().collect::<Vec<_>>())?)?;
         let _ = slot.keep();
+        *kept = Some(backup.clone());
         (|| -> Result<()> {
             for path in preview
                 .source_files

@@ -2,6 +2,7 @@ use super::*;
 use crate::config::app_config::{AppConfig, PathEntry};
 use crate::paths::{AppPaths, normalize_library_path};
 use crate::storage::{migration::migrate_library_db, scan::scan_song_roots};
+use std::sync::atomic::AtomicBool;
 
 const BASE: &[u8] = b"#TITLE Base\n#BPM 120\n#WAV01 kit.wav\n#00111:01\n";
 const HARD: &[u8] = b"#TITLE Base HARD\n#BPM 120\n#WAV01 kit.wav\n#00213:01\n";
@@ -253,7 +254,9 @@ fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
     operations::scan_folder(&mut db, songs).unwrap();
     let original = Inventory::read(&first).unwrap();
     let outside = Inventory::read(&f.dst).unwrap();
-    let plan = |only| batch::preview(&f.paths, &f.roots, &http, &insane, only, |_, _| {}).unwrap();
+    let stop = AtomicBool::new(false);
+    let plan =
+        |only| batch::preview(&f.paths, &f.roots, &http, &insane, only, |_, _| {}, &stop).unwrap();
     let exact = plan(true);
     assert_eq!(exact.summary().routed_charts, 2);
     assert!(exact.entries.iter().all(|e| e.held_charts.contains_key(Path::new("extra.bms"))));
@@ -267,7 +270,8 @@ fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
             && e.backup.is_none())
     );
     assert_eq!(Inventory::read(&first).unwrap(), original);
-    let result = batch::apply(&f.paths, &f.roots, result, |_, _| {}).unwrap();
+    let mut result = result;
+    batch::apply(&f.paths, &f.roots, &mut result, |_, _| {}, &stop).unwrap();
     assert_eq!(result.summary().applied, 2);
     assert_eq!(fs::read(target.join("extra.bms")).unwrap(), HARD);
     assert_eq!(Inventory::read(&f.dst).unwrap(), outside);
@@ -276,32 +280,45 @@ fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
         assert!(!entry.source.join("extra.bms").exists());
         assert!(entry.source.join("other.bms").exists() && entry.source.join("mars.wav").exists());
         assert_eq!(fs::read(entry.source.join("preview.ogg")).unwrap(), b"unknown preview");
-        operations::restore(&f.paths, &f.roots, Path::new(entry.backup.as_ref().unwrap()), true)
-            .unwrap();
+    }
+    // The batch record lists both backups and restores them together.
+    let record = result.manifest.clone().unwrap();
+    assert_eq!(batch::load_manifest(&record).unwrap().pending(), 2);
+    assert_eq!(batch::history(&f.paths).unwrap().len(), 1);
+    let restore = |only: Option<&str>| {
+        batch::restore(&f.paths, &f.roots, &record, only, true, |_, _| {}, &stop).unwrap()
+    };
+    let report = restore(None);
+    assert_eq!((report.restored.len(), report.failed.len(), report.remaining), (2, 0, 0));
+    for entry in &result.entries {
         assert_eq!(Inventory::read(&entry.source).unwrap(), original);
     }
+    assert!(restore(None).restored.is_empty());
+    assert!(batch::history(&f.paths).unwrap().is_empty());
     for (src, dst) in [(&http, &http), (&http, &first), (&first, &http)] {
-        assert!(batch::preview(&f.paths, &f.roots, src, dst, false, |_, _| {}).is_err());
+        assert!(batch::preview(&f.paths, &f.roots, src, dst, false, |_, _| {}, &stop).is_err());
     }
     let another = insane.join("another");
-    let stale = plan(false);
+    let mut stale = plan(false);
     fs::write(first.join("new.txt"), b"not reviewed").unwrap();
-    let stale = batch::apply(&f.paths, &f.roots, stale, |_, _| {}).unwrap();
+    batch::apply(&f.paths, &f.roots, &mut stale, |_, _| {}, &stop).unwrap();
     assert!(matches!(stale.entries[0].status, Status::Failed));
+    assert!(stale.entries[0].backup.is_none());
     assert!(first.join("base.bms").exists());
     assert_eq!(stale.summary().applied, 1);
-    operations::restore(
-        &f.paths,
-        &f.roots,
-        Path::new(stale.entries[1].backup.as_ref().unwrap()),
-        true,
-    )
-    .unwrap();
+    // A backup restored on its own still counts as restored in the batch record.
+    let backup = stale.entries[1].backup.clone().unwrap();
+    operations::restore(&f.paths, &f.roots, Path::new(&backup), true).unwrap();
+    let record = stale.manifest.clone().unwrap();
+    let report =
+        batch::restore(&f.paths, &f.roots, &record, Some(&backup), true, |_, _| {}, &stop).unwrap();
+    assert_eq!((report.restored, report.remaining), (vec![backup], 0));
     fs::remove_file(first.join("new.txt")).unwrap();
-    let stale_target = plan(false);
+    let mut stale_target = plan(false);
     fs::write(target.join("new.txt"), b"outside edit").unwrap();
-    let stale_target = batch::apply(&f.paths, &f.roots, stale_target, |_, _| {}).unwrap();
+    batch::apply(&f.paths, &f.roots, &mut stale_target, |_, _| {}, &stop).unwrap();
     assert_eq!(stale_target.summary().failed, 2);
+    assert!(stale_target.manifest.is_none(), "a batch without backups keeps no record");
     assert_eq!(Inventory::read(&first).unwrap(), original);
     fs::create_dir(&another).unwrap();
     for name in ["base.bms", "extra.bms", "kit.wav"] {
@@ -315,6 +332,68 @@ fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
             .iter()
             .all(|r| r.held_charts[Path::new("extra.bms")].contains("matching base folders"))
     );
+}
+
+#[test]
+fn a_batch_merge_that_stops_while_moving_files_keeps_its_backup_restorable() {
+    let f = Folders::new();
+    let songs = f.src.parent().unwrap();
+    let (http, insane) = (songs.join("http"), songs.join("INSANE"));
+    let (source, target) = (http.join("a"), insane.join("base"));
+    for dir in [&source, &target] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("base.bms"), BASE).unwrap();
+        fs::write(dir.join("kit.wav"), b"identical").unwrap();
+    }
+    fs::write(source.join("extra.bms"), HARD).unwrap();
+    fs::write(source.join("other.bms"), b"#TITLE Mars\n#WAV01 mars.wav\n#00111:01\n").unwrap();
+    fs::write(source.join("mars.wav"), b"other song").unwrap();
+    let mut db = LibraryDatabase::open(&f.paths.library_db).unwrap();
+    operations::scan_folder(&mut db, songs).unwrap();
+    let original = Inventory::read(&source).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut result =
+        batch::preview(&f.paths, &f.roots, &http, &insane, false, |_, _| {}, &stop).unwrap();
+    assert_eq!(result.summary().ready, 1);
+    // Keep `kit.wav`, the last file to move, from leaving the source folder.
+    #[cfg(windows)]
+    let lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        fs::File::options().read(true).share_mode(FILE_SHARE_READ).open(source.join("kit.wav"))
+    }
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(source.join(".probe"), b"").is_ok() {
+            fs::remove_file(source.join(".probe")).unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+            eprintln!("skipped: folder permissions do not apply to this user");
+            return;
+        }
+    }
+    batch::apply(&f.paths, &f.roots, &mut result, |_, _| {}, &stop).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    #[cfg(windows)]
+    drop(lock);
+    let entry = &result.entries[0];
+    assert!(matches!(entry.status, batch::Status::Failed));
+    assert!(entry.error.as_deref().unwrap().contains("partial backup"), "{:?}", entry.error);
+    let backup = entry.backup.clone().expect("the kept backup is listed on the failed row");
+    let record = result.manifest.clone().unwrap();
+    let manifest = batch::load_manifest(&record).unwrap();
+    assert_eq!(manifest.entries.len(), 1);
+    assert!(manifest.entries[0].failed && manifest.entries[0].backup == backup);
+    assert_eq!(fs::read(target.join("extra.bms")).unwrap(), HARD);
+    let report = batch::restore(&f.paths, &f.roots, &record, None, true, |_, _| {}, &stop).unwrap();
+    assert_eq!((report.restored.len(), report.failed.len()), (1, 0));
+    assert_eq!(Inventory::read(&source).unwrap(), original);
 }
 
 #[test]

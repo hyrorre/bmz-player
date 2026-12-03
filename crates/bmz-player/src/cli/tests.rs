@@ -65,6 +65,19 @@ fn batch_merge_defaults_to_preview_and_includes_verified_appends() {
         assert!(parse_command(args.into_iter().chain(flags.iter().copied())).is_err());
     }
     assert!(parse_command(["songs", "merge-batch", "http", "--apply"]).is_err());
+    assert!(matches!(
+        parse_command(["songs", "restore-merge-batch", "batch.json"]).unwrap(),
+        Command::Songs(SongsCommand::RestoreMergeBatch { apply: false, .. })
+    ));
+    assert!(matches!(
+        parse_command(["songs", "restore-merge-batch", "batch.json", "--apply"]).unwrap(),
+        Command::Songs(SongsCommand::RestoreMergeBatch { apply: true, .. })
+    ));
+    for args in
+        [&["songs", "restore-merge-batch"][..], &["songs", "restore-merge-batch", "--apply"]]
+    {
+        assert!(parse_command(args.iter().copied()).is_err());
+    }
 }
 
 #[test]

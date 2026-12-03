@@ -191,6 +191,21 @@ where
                     };
                     Ok(Command::Songs(SongsCommand::RestoreMerge { backup: backup.clone(), apply }))
                 }
+                Some("restore-merge-batch") => {
+                    let (args, apply) = match rest.last().map(String::as_str) {
+                        Some("--apply") => (&rest[1..rest.len() - 1], true),
+                        Some("--dry-run") => (&rest[1..rest.len() - 1], false),
+                        _ => (&rest[1..], false),
+                    };
+                    let [record] = args else {
+                        bail!("Use: songs restore-merge-batch RECORD [--dry-run|--apply]");
+                    };
+                    anyhow::ensure!(!record.starts_with("--"), "expected a merge record file");
+                    Ok(Command::Songs(SongsCommand::RestoreMergeBatch {
+                        record: record.clone(),
+                        apply,
+                    }))
+                }
                 Some("encoding") => {
                     let chart = rest.get(1).filter(|_| rest.len() <= 3).ok_or_else(|| {
                         anyhow::anyhow!("Use: songs encoding <CHART|SHA256> [ENCODING|auto]")
@@ -202,11 +217,11 @@ where
                 }
                 Some(sub) => {
                     bail!(
-                        "unknown songs subcommand: {sub}. Use: add, list, load, reload, encoding, duplicates, merge, merge-batch, restore-merge, download-plan"
+                        "unknown songs subcommand: {sub}. Use: add, list, load, reload, encoding, duplicates, merge, merge-batch, restore-merge, restore-merge-batch, download-plan"
                     )
                 }
                 None => bail!(
-                    "songs requires a subcommand: add, list, load, reload, encoding, duplicates, merge, merge-batch, restore-merge, download-plan"
+                    "songs requires a subcommand: add, list, load, reload, encoding, duplicates, merge, merge-batch, restore-merge, restore-merge-batch, download-plan"
                 ),
             }
         }

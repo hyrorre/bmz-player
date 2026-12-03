@@ -3,7 +3,30 @@ use crate::config::app_config::PathEntry;
 use crate::paths::AppPaths;
 use crate::storage::migration::migrate_library_db;
 use rayon::prelude::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use serde::Deserialize;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// Returned when the caller stops a preview between source folders.
+#[derive(Debug)]
+pub(crate) struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+fn serialize_optional_path<S: serde::Serializer>(
+    path: &Option<PathBuf>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match path {
+        Some(path) => serializer.serialize_some(&display_path(path)),
+        None => serializer.serialize_none(),
+    }
+}
 
 #[derive(Serialize)]
 pub(crate) struct Batch {
@@ -12,7 +35,15 @@ pub(crate) struct Batch {
     #[serde(serialize_with = "serialize_path")]
     pub destination_root: PathBuf,
     pub duplicates_only: bool,
+    /// The record of every backup `apply` made, for restoring the whole batch later.
+    #[serde(serialize_with = "serialize_optional_path")]
+    pub manifest: Option<PathBuf>,
+    /// Applying stopped because the record could not be updated.
+    pub manifest_error: Option<String>,
     pub entries: Vec<Entry>,
+    /// Destination inventories changed by this batch: (previewed, current).
+    #[serde(skip)]
+    targets: BTreeMap<PathBuf, (Fingerprint, Fingerprint)>,
 }
 
 #[derive(Serialize)]
@@ -35,6 +66,8 @@ pub(crate) struct Route {
     #[serde(serialize_with = "serialize_path")]
     pub destination: PathBuf,
     pub charts: BTreeMap<PathBuf, PathBuf>,
+    /// Source charts copied as new files. The others already exist with the same bytes.
+    pub added: BTreeSet<PathBuf>,
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
@@ -54,6 +87,7 @@ pub(crate) struct Summary {
     pub blocked: usize,
     pub applied: usize,
     pub failed: usize,
+    pub restored: usize,
     pub routed_charts: usize,
     pub held_charts: usize,
     pub duplicate_bytes: u64,
@@ -68,7 +102,7 @@ impl Batch {
                 Status::Blocked => result.blocked += 1,
                 Status::Applied => result.applied += 1,
                 Status::Failed => result.failed += 1,
-                Status::Restored => {}
+                Status::Restored => result.restored += 1,
             }
             result.held_charts += row.held_charts.len();
             if matches!(row.status, Status::Ready | Status::Applied) {
@@ -240,6 +274,12 @@ impl Entry {
             let approval = Approval::from_plan(&plan)?;
             row.duplicate_bytes = plan.duplicate_bytes;
             for route in plan.routes {
+                let added = route
+                    .charts
+                    .keys()
+                    .filter(|p| !route.retained.contains_key(*p))
+                    .cloned()
+                    .collect();
                 let charts = route
                     .charts
                     .into_keys()
@@ -252,7 +292,7 @@ impl Entry {
                         Ok((p, to.clone()))
                     })
                     .collect::<Result<_>>()?;
-                row.routes.push(Route { destination: route.destination, charts });
+                row.routes.push(Route { destination: route.destination, charts, added });
             }
             row.approval = Some(approval);
             Ok(())
@@ -272,11 +312,20 @@ pub(crate) fn preview(
     dst: &Path,
     duplicates_only: bool,
     progress: impl Fn(usize, usize) + Sync,
+    cancel: &AtomicBool,
 ) -> Result<Batch> {
     let (source_root, destination_root) = scope(src, dst, roots)?;
     let db = LibraryDatabase::open_read_only(&paths.library_db)?;
     let sources = sources(&db, &source_root, &destination_root)?;
-    let mut batch = Batch { source_root, destination_root, duplicates_only, entries: vec![] };
+    let mut batch = Batch {
+        source_root,
+        destination_root,
+        duplicates_only,
+        manifest: None,
+        manifest_error: None,
+        entries: vec![],
+        targets: BTreeMap::new(),
+    };
     let count = sources.len();
     progress(0, count);
     if count == 0 {
@@ -290,6 +339,9 @@ pub(crate) fn preview(
             .map_init(
                 || LibraryDatabase::open_read_only(&paths.library_db),
                 |db, source| {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(Cancelled.into());
+                    }
                     let db = db.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
                     let plan = plan_source(&source, &batch, db, roots);
                     let entry = Entry::preview(source, plan);
@@ -302,85 +354,291 @@ pub(crate) fn preview(
     Ok(batch)
 }
 
-// Each source has its own recoverable backup. Only accept target inventory changes
-// made and verified earlier in this run; outside edits need a new preview.
+// Revalidate one approved source against the current files. Only accept target inventory
+// changes made and verified earlier by this batch; outside edits need a new preview.
+fn verify(
+    db: &LibraryDatabase,
+    roots: &[PathEntry],
+    batch: &Batch,
+    source: &Path,
+    approved: &Approval,
+) -> Result<(MergePlan, Vec<(PathBuf, Fingerprint)>)> {
+    let plan = plan_source(source, batch, db, roots)?;
+    plan.ready()?;
+    let fresh = Approval::from_plan(&plan)?;
+    ensure!(fresh.actions == approved.actions, "source or routing changed since preview");
+    for (target, baseline) in &approved.destinations {
+        let expected = batch
+            .targets
+            .get(target)
+            .filter(|(original, _)| original == baseline)
+            .map_or(baseline, |(_, current)| current);
+        ensure!(
+            fresh.destinations.get(target) == Some(expected),
+            "destination changed since preview: {}",
+            display_path(target)
+        );
+    }
+    let mut changes = Vec::new();
+    for route in &plan.routes {
+        if route.additions.is_empty() {
+            continue;
+        }
+        let mut after =
+            Inventory { files: route.before.files.clone(), dirs: route.before.dirs.clone() };
+        for (from, to) in &route.additions {
+            after.files.insert(to.clone(), plan.source_files.files[from].clone());
+            after.dirs.extend(
+                to.ancestors().skip(1).filter(|p| !p.as_os_str().is_empty()).map(Path::to_owned),
+            );
+        }
+        changes.push((route.destination.clone(), digest(&after)?));
+    }
+    Ok((plan, changes))
+}
+
+// Each source has its own recoverable backup, listed in the batch record as soon as it
+// exists. Stopping leaves the remaining approvals, so applying again resumes the batch.
 pub(crate) fn apply(
     paths: &AppPaths,
     roots: &[PathEntry],
-    mut batch: Batch,
+    batch: &mut Batch,
     progress: impl Fn(usize, usize),
-) -> Result<Batch> {
+    cancel: &AtomicBool,
+) -> Result<()> {
     scope(&batch.source_root, &batch.destination_root, roots)?;
     if batch.entries.iter().all(|entry| entry.approval.is_none()) {
-        return Ok(batch);
+        return Ok(());
     }
     let _lock = operations::lock(&paths.library_db)?;
     migrate_library_db(&paths.library_db)?;
     let mut db = LibraryDatabase::open(&paths.library_db)?;
-    let mut updated = BTreeMap::<PathBuf, (Fingerprint, Fingerprint)>::new();
+    let (record, mut manifest) = match &batch.manifest {
+        Some(path) => (path.clone(), load_manifest(path)?),
+        None => create_manifest(paths, batch)?,
+    };
+    batch.manifest = Some(record.clone());
+    batch.manifest_error = None;
     let count = batch.entries.len();
     for i in 0..count {
-        if let Some(approved) = batch.entries[i].approval.take() {
-            let result = (|| -> Result<(PathBuf, u64)> {
-                let plan = plan_source(&batch.entries[i].source, &batch, &db, roots)?;
-                plan.ready()?;
-                let fresh = Approval::from_plan(&plan)?;
-                ensure!(
-                    fresh.actions == approved.actions,
-                    "source or routing changed since preview"
-                );
-                for (target, baseline) in &approved.destinations {
-                    let expected = updated
-                        .get(target)
-                        .filter(|(original, _)| original == baseline)
-                        .map_or(baseline, |(_, current)| current);
-                    ensure!(
-                        fresh.destinations.get(target) == Some(expected),
-                        "destination changed since preview: {}",
-                        display_path(target)
-                    );
-                }
-                let mut changes = Vec::new();
-                for route in &plan.routes {
-                    if route.additions.is_empty() {
-                        continue;
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Some(approved) = batch.entries[i].approval.take() else {
+            progress(i + 1, count);
+            continue;
+        };
+        let source = batch.entries[i].source.clone();
+        let result = match verify(&db, roots, batch, &source, &approved) {
+            Err(error) => Err((None, error)),
+            Ok((plan, changes)) => {
+                let outcome = operations::apply_verified(&mut db, roots, &plan);
+                if outcome.as_ref().map_or_else(|failure| failure.published, |_| true) {
+                    for (dir, after) in changes {
+                        batch.targets.insert(dir.clone(), (approved.destinations[&dir], after));
                     }
-                    let mut after = Inventory {
-                        files: route.before.files.clone(),
-                        dirs: route.before.dirs.clone(),
-                    };
-                    for (from, to) in &route.additions {
-                        after.files.insert(to.clone(), plan.source_files.files[from].clone());
-                        after.dirs.extend(
-                            to.ancestors()
-                                .skip(1)
-                                .filter(|p| !p.as_os_str().is_empty())
-                                .map(Path::to_owned),
-                        );
-                    }
-                    changes.push((route.destination.clone(), digest(&after)?));
                 }
-                let backup = operations::apply_verified(&mut db, roots, &plan)?;
-                for (dir, after) in changes {
-                    let baseline = approved.destinations[&dir];
-                    updated.insert(dir, (baseline, after));
-                }
-                Ok((backup, plan.duplicate_bytes))
-            })();
-            let entry = &mut batch.entries[i];
-            match result {
-                Ok((backup, bytes)) => {
-                    entry.status = Status::Applied;
-                    entry.backup = Some(display_path(&backup));
-                    entry.duplicate_bytes = bytes;
-                }
-                Err(error) => {
-                    entry.status = Status::Failed;
-                    entry.error = Some(format!("{error:#}"));
-                }
+                outcome
+                    .map(|backup| (backup, plan.duplicate_bytes))
+                    .map_err(|failure| (failure.backup, failure.error))
+            }
+        };
+        let entry = &mut batch.entries[i];
+        let kept = match result {
+            Ok((backup, bytes)) => {
+                entry.status = Status::Applied;
+                entry.duplicate_bytes = bytes;
+                Some((backup, false))
+            }
+            Err((backup, error)) => {
+                entry.status = Status::Failed;
+                entry.error = Some(format!("{error:#}"));
+                backup.map(|backup| (backup, true))
+            }
+        };
+        if let Some((backup, failed)) = kept {
+            entry.backup = Some(display_path(&backup));
+            manifest.entries.push(ManifestEntry {
+                source: display_path(&entry.source),
+                backup: display_path(&backup),
+                failed,
+                restored: false,
+            });
+            if let Err(error) = write_manifest(&record, &manifest) {
+                batch.manifest_error = Some(format!("{error:#}"));
+                progress(i + 1, count);
+                break;
             }
         }
         progress(i + 1, count);
     }
-    Ok(batch)
+    if manifest.entries.is_empty() {
+        let _ = fs::remove_file(&record);
+        batch.manifest = None;
+    }
+    Ok(())
+}
+
+/// The backups of one applied batch, kept under the app data folder.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Manifest {
+    /// Unix seconds when applying started.
+    pub created: i64,
+    pub source_root: String,
+    pub destination_root: String,
+    pub entries: Vec<ManifestEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ManifestEntry {
+    pub source: String,
+    pub backup: String,
+    /// The merge stopped after the source was partly or fully retired.
+    #[serde(default)]
+    pub failed: bool,
+    #[serde(default)]
+    pub restored: bool,
+}
+
+impl Manifest {
+    pub fn pending(&self) -> usize {
+        self.entries.iter().filter(|entry| !entry.restored).count()
+    }
+}
+
+fn manifest_dir(paths: &AppPaths) -> PathBuf {
+    paths.data_dir.join("merge-batches")
+}
+
+fn create_manifest(paths: &AppPaths, batch: &Batch) -> Result<(PathBuf, Manifest)> {
+    let dir = manifest_dir(paths);
+    fs::create_dir_all(&dir)?;
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let (_, path) = tempfile::Builder::new()
+        .prefix(&format!("batch-{created}-"))
+        .suffix(".json")
+        .tempfile_in(&dir)?
+        .keep()?;
+    let manifest = Manifest {
+        created,
+        source_root: display_path(&batch.source_root),
+        destination_root: display_path(&batch.destination_root),
+        entries: vec![],
+    };
+    write_manifest(&path, &manifest)?;
+    Ok((path, manifest))
+}
+
+fn write_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
+    let dir = path.parent().context("missing merge record folder")?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(&mut file, manifest)?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
+}
+
+pub(crate) fn load_manifest(path: &Path) -> Result<Manifest> {
+    serde_json::from_slice(&fs::read(path)?)
+        .with_context(|| format!("invalid merge record: {}", display_path(path)))
+}
+
+/// Batch records that still have backups to restore, newest first.
+pub(crate) fn history(paths: &AppPaths) -> Result<Vec<(PathBuf, Manifest)>> {
+    let entries = match fs::read_dir(manifest_dir(paths)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+    let mut result = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        match load_manifest(&path) {
+            Ok(manifest) if manifest.pending() > 0 => result.push((path, manifest)),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "ignoring unreadable song merge record"),
+        }
+    }
+    result.sort_by(|a, b| b.1.created.cmp(&a.1.created).then_with(|| b.0.cmp(&a.0)));
+    Ok(result)
+}
+
+#[derive(Serialize)]
+pub(crate) struct RestoreReport {
+    #[serde(serialize_with = "serialize_path")]
+    pub manifest: PathBuf,
+    /// Backups restored (or, without `apply`, ready to restore).
+    pub restored: Vec<String>,
+    pub failed: Vec<RestoreFailure>,
+    /// Backups still listed as not restored.
+    pub remaining: usize,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RestoreFailure {
+    pub source: String,
+    pub backup: String,
+    pub error: String,
+}
+
+/// Restore the batch's backups in reverse order, or only `only`. Restored entries are
+/// marked in the record one by one, so stopping or a failure keeps the rest restorable.
+pub(crate) fn restore(
+    paths: &AppPaths,
+    roots: &[PathEntry],
+    record: &Path,
+    only: Option<&str>,
+    apply: bool,
+    progress: impl Fn(usize, usize),
+    cancel: &AtomicBool,
+) -> Result<RestoreReport> {
+    let mut manifest = load_manifest(record)?;
+    let order: Vec<usize> = (0..manifest.entries.len())
+        .rev()
+        .filter(|&i| {
+            let entry = &manifest.entries[i];
+            !entry.restored && only.is_none_or(|backup| entry.backup == backup)
+        })
+        .collect();
+    ensure!(only.is_none() || !order.is_empty(), "backup is not pending in this merge record");
+    let mut report = RestoreReport {
+        manifest: record.to_owned(),
+        restored: vec![],
+        failed: vec![],
+        remaining: 0,
+    };
+    progress(0, order.len());
+    for (done, &i) in order.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let (source, backup) =
+            (manifest.entries[i].source.clone(), manifest.entries[i].backup.clone());
+        // A whole-folder backup restored by `songs restore-merge` leaves no slot behind.
+        let result = if !Path::new(&backup).exists() && Path::new(&source).exists() {
+            Ok(())
+        } else {
+            operations::restore(paths, roots, Path::new(&backup), apply).map(drop)
+        };
+        match result {
+            Ok(()) => {
+                if apply {
+                    manifest.entries[i].restored = true;
+                    write_manifest(record, &manifest)?;
+                }
+                report.restored.push(backup);
+            }
+            Err(error) => {
+                report.failed.push(RestoreFailure { source, backup, error: format!("{error:#}") })
+            }
+        }
+        progress(done + 1, order.len());
+    }
+    report.remaining = manifest.pending();
+    Ok(report)
 }
