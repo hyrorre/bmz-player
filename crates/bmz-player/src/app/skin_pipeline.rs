@@ -496,7 +496,14 @@ impl SkinPipelineRuntime {
         let Some(dependencies) = self.result_load_dependencies.as_ref() else {
             return false;
         };
-        if dependencies.numbers_changed(&current.number_values)
+        if dependencies
+            .text_values
+            .iter()
+            .any(|(id, value)| current.text_values.get(id).map_or("", String::as_str) != value)
+            || dependencies.option_values.iter().any(|(id, value)| {
+                current.option_values.get(id).is_some_and(|current| current != value)
+            })
+            || dependencies.numbers_changed(&current.number_values)
             || dependencies.screen_size_changed(current.screen_size)
         {
             return true;

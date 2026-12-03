@@ -422,6 +422,12 @@ fn run(
         effects.bind_play(stop.clone());
     }
     let mut graph = ResultGraphCollector::for_runtime(&runtime.session.chart);
+    let mut comparison_graphs: Vec<_> = runtime
+        .session
+        .comparisons
+        .iter()
+        .map(|rule| ResultGraphCollector::for_runtime(&rule.session.chart))
+        .collect();
     let judge_graph_started = Instant::now();
     let mut note_graphs = config.cache.play_note_graphs.clone();
     let mut judge_graph = PlayJudgeGraphTracker::new(
@@ -495,6 +501,19 @@ fn run(
         );
         last_time = frame.times.audio_now;
         graph.record_runtime_frame(&runtime.session, &frame);
+        if let Some(at) = runtime.session.scoring_closed_at {
+            graph.record_terminal_gauges(&runtime.session.gauge, at);
+        }
+        for (rule, collector) in runtime.session.comparisons.iter().zip(&mut comparison_graphs) {
+            collector.record_scoring_frame(
+                &rule.session,
+                frame.times.audio_now,
+                &rule.frame_judgements,
+            );
+            if let Some(end) = rule.session.scoring_closed_at {
+                collector.record_terminal_gauges(&rule.session.gauge, end);
+            }
+        }
         #[cfg(test)]
         if let Some(probe) = &config.probe {
             probe.record(&runtime.session, &audio);
@@ -503,6 +522,11 @@ fn run(
         let play_duration_ms =
             (runtime.session.audio_clock.elapsed_since(TimeUs(0)).0.max(0) / 1000) as u64;
         if result.is_none()
+            && runtime
+                .session
+                .comparisons
+                .iter()
+                .all(|rule| rule.session.scoring_closed_at.is_some())
             && let Some(settled_at) = runtime.session.result_settled_at()
         {
             // The session closed scoring after this update's last input batch.
@@ -512,11 +536,12 @@ fn run(
             let mut result_graph = graph.clone();
             result_graph.record_terminal_gauges(&runtime.session.gauge, settled_at);
             result = Some(Arc::new(RuntimeResult {
-                snapshot: FinishSessionSnapshot::from_session(
+                snapshot: FinishSessionSnapshot::from_session_with_graphs(
                     &runtime.session,
                     config.source_ln_profile,
                     &config.applied_arrange,
                     Some(last_time),
+                    &comparison_graphs,
                 ),
                 graph: result_graph,
                 settled_at,

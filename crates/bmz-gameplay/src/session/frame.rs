@@ -70,6 +70,11 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         super::latency::begin_advance();
     }
     let times = compute_frame_times(session);
+    for comparison in &mut session.comparisons {
+        comparison.frame_judgements.clear();
+        comparison.session.audio_clock.clone_from(&session.audio_clock);
+        comparison.session.offsets = session.offsets;
+    }
     if DEVICE_INPUT {
         sync_input_timestamp_anchor(session);
     }
@@ -84,6 +89,11 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
             update_recent_inputs(session, &[], times.audio_now);
         }
     } else if session.state == PlayState::Ready {
+        // Mines at song start see keys already held during READY.
+        for comparison in &mut session.comparisons {
+            comparison.session.lane_keyon_started_at = session.lane_keyon_started_at;
+            comparison.session.lane_key_hold = session.lane_key_hold;
+        }
         session.state = PlayState::Playing;
     }
 
@@ -111,6 +121,15 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         if session.scoring_closed_at.is_some() {
             // 採点確定後も、キー表示・キー音・skin入力イベントは従来どおり進める。
             present_inputs_after_scoring_closed(session, times.audio_now);
+            for comparison in &mut session.comparisons {
+                let until = comparison
+                    .inputs
+                    .iter()
+                    .map(|edge| edge.delivery_time())
+                    .chain(comparison.session.conditional.processed_time)
+                    .fold(score_now, TimeUs::max);
+                score_comparison_at(comparison, until);
+            }
         } else {
             advance_scoring(
                 session,
@@ -185,6 +204,25 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
     {
         // 途中落ち・手動中断・明示的な退出は、その停止境界で確定する。
         session.scoring_closed_at = Some(times.audio_now);
+    }
+    for comparison in &mut session.comparisons {
+        if session.state == PlayState::Finished && comparison.session.scoring_closed_at.is_none() {
+            settle_comparison_after_finish(comparison, times.audio_now);
+        }
+        let other = &mut comparison.session;
+        for event in comparison.frame_judgements.iter().filter(|e| e.affects_score) {
+            other.hit_error_ring.push_judgement(event.judge, event.delta.0);
+        }
+        if other.scoring_closed_at.is_some() {
+            continue;
+        }
+        if other.state == PlayState::Failed || natural_result_settled(other, times.audio_now) {
+            other.scoring_closed_at = Some(times.audio_now);
+        } else if session.state == PlayState::Failed {
+            comparison.interrupted = true;
+            other.state = PlayState::Failed;
+            other.scoring_closed_at = Some(session.scoring_closed_at.unwrap_or(times.audio_now));
+        }
     }
     update_gauge_max_timer(session, times.audio_now);
     if matches!(session.state, PlayState::Failed | PlayState::Finished) {
@@ -340,6 +378,65 @@ fn score_primary_at(
         }
     };
     collect(super::input::process_timed_inputs(session, now, input_limit));
+    score_passage(session, now, full_replay, &mut collect);
+    let cutoff = session.scoring_closed_at.unwrap_or(now).min(now);
+    for comparison in &mut session.comparisons {
+        score_comparison_at(comparison, cutoff);
+    }
+    if judgements.is_none() {
+        clear_silent_effects(session);
+    }
+}
+
+fn score_comparison_at(comparison: &mut RuleComparison, now: TimeUs) {
+    let other = &mut comparison.session;
+    if other.scoring_closed_at.is_some() || other.state == PlayState::Failed {
+        return;
+    }
+    let inputs = std::mem::take(&mut comparison.inputs);
+    let events = super::input::apply_timed_inputs(other, inputs, now);
+    comparison.frame_judgements.extend(events);
+    score_passage(other, now, false, &mut |events| comparison.frame_judgements.extend(events));
+    clear_silent_effects(other);
+}
+
+fn settle_comparison_after_finish(comparison: &mut RuleComparison, audio_now: TimeUs) {
+    let other = &mut comparison.session;
+    if other.state == PlayState::Failed || natural_result_settled(other, audio_now) {
+        return;
+    }
+    // No further input can arrive. Resolve remaining misses and held tails on
+    // the chosen branch, using this rule's windows at the end of the chart.
+    super::conditional::finalize_defaults(&other.chart, &mut other.conditional, audio_now);
+    let mut until = other
+        .conditional
+        .processed_time
+        .unwrap_or_default()
+        .max(other.judge.result_end_time(&other.chart));
+    loop {
+        sync_judge_windows(other, until);
+        let deadline = TimeUs(result_scoring_deadline(other).saturating_add(1));
+        if until >= deadline {
+            break;
+        }
+        until = deadline;
+    }
+    score_comparison_at(comparison, until);
+    let other = &mut comparison.session;
+    if other.state != PlayState::Failed {
+        other.state = PlayState::Finished;
+    }
+    other.scoring_closed_at.get_or_insert(
+        audio_now.max(TimeUs(until.0.saturating_add(other.input_scoring_delay_us()))),
+    );
+}
+
+fn score_passage(
+    session: &mut GameSession,
+    now: TimeUs,
+    full_replay: bool,
+    collect: &mut impl FnMut(Vec<JudgementEvent>),
+) {
     if super::input::uses_ordered_inputs(session) || session.judge.has_hcn(&session.chart) {
         collect(super::conditional::advance_time(session, now));
     } else {
@@ -357,14 +454,15 @@ fn score_primary_at(
         update_failed_state_from_gauge(session);
         session.conditional.processed_time = Some(now);
     }
-    if judgements.is_none() {
-        // HCN sees the fresh miss only in this tick. The silent seek consumes it
-        // here, just as audible playback does when it schedules its keysounds.
-        session.pending_keysounds.clear();
-        session.pending_mine_hits.clear();
-        session.pending_skin_events.clear();
-        session.pending_keysound_volumes.clear();
-    }
+}
+
+fn clear_silent_effects(session: &mut GameSession) {
+    // HCN sees the fresh miss only in this tick. The silent seek consumes it
+    // here, just as audible playback does when it schedules its keysounds.
+    session.pending_keysounds.clear();
+    session.pending_mine_hits.clear();
+    session.pending_skin_events.clear();
+    session.pending_keysound_volumes.clear();
 }
 
 /// Viewer の途中再生開始前に、過去の入力・判定 cursor を無音で進める。
@@ -1182,11 +1280,7 @@ pub fn natural_result_settled(session: &GameSession, audio_now: TimeUs) -> bool 
     {
         return false;
     }
-    let deadline = session
-        .judge
-        .result_end_time(&session.chart)
-        .0
-        .saturating_add(session.judge.window_set.result_settle_margin_us());
+    let deadline = result_scoring_deadline(session);
     let primary_settled = if session.replay_player.is_some() && session.replay_lane_mask.is_none() {
         let scored = if super::input::uses_ordered_inputs(session) {
             session.conditional.processed_time
@@ -1205,6 +1299,14 @@ pub fn natural_result_settled(session: &GameSession, audio_now: TimeUs) -> bool 
             .independent
             .as_ref()
             .is_none_or(|opponent| battle_opponent_result_settled(opponent, audio_now))
+}
+
+fn result_scoring_deadline(session: &GameSession) -> i64 {
+    session
+        .judge
+        .result_end_time(&session.chart)
+        .0
+        .saturating_add(session.judge.window_set.result_settle_margin_us())
 }
 
 impl GameSession {

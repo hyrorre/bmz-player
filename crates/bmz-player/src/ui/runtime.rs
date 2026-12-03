@@ -632,13 +632,15 @@ impl EguiLayer {
                     build_contents,
                 );
                 let result_details = course_result.map(ResultPanelDetails::Course).or_else(|| {
-                    play_result.map(|play| ResultPanelDetails::Play(play.lane_details.as_deref()))
+                    play_result.map(|play| ResultPanelDetails::Play(play.displayed_lanes()))
                 });
                 if let Some(details) = result_details.filter(|_| *visible_flag) {
                     self.result_panel.show(
                         ctx,
                         details,
-                        result_ir.as_deref_mut(),
+                        result_ir
+                            .as_deref_mut()
+                            .filter(|_| play_result.is_none_or(|play| play.comparison().is_none())),
                         result_started_at,
                         text,
                     );

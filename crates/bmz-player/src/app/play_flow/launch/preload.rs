@@ -406,6 +406,7 @@ impl WinitApp {
         );
         let gauge = options.gauge.unwrap_or(self.boot.profile_config.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
+            display_rule_index: None,
             best_score_options: self
                 .boot
                 .score_db
@@ -537,6 +538,12 @@ impl WinitApp {
         // The worker supplies the selected, transformed chart's facts before Lua runs.
         // Keep the signature independent of whether on_chart has arrived yet.
         apply_chart_length_lua_load_state(state, None);
+        let rule = self
+            .play
+            .active_course
+            .as_ref()
+            .map_or(self.boot.profile_config.play.rule_mode, |course| course.rule_mode);
+        apply_scoring_rule_texts(state, rule, None, None);
         let (primary, secondary, fallback) =
             self.table_text_context_for_chart_with_metadata(chart_id, chart.as_ref()).as_tuple();
         state.text_values.extend([(1001, primary), (1002, secondary), (1003, fallback)]);

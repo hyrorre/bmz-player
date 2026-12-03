@@ -566,8 +566,12 @@ impl WinitApp {
         );
         self.reload_select_items();
         self.invalidate_play_preload();
-        // Result画面からのリトライ用cacheも古いscore key / LN変換済みchartを持つ。
-        self.play.play_media_cache = None;
+        if before.ln_mode_policy != after.ln_mode_policy {
+            self.play.play_media_cache = None;
+        } else if let Some(cache) = &mut self.play.play_media_cache {
+            // The prepared chart carries the old ScoreKey. Its media can be reused.
+            cache.prepared_chart = None;
+        }
         tracing::info!(
             rule_mode = after.rule_mode.as_str(),
             ln_mode = after.ln_mode_policy.display_label(),

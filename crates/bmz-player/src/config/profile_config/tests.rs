@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn additional_rules_default_off_and_follow_the_selected_primary() {
+    use bmz_gameplay::rule::RuleMode;
+    let profile = ProfileConfig::new_default("default", "Player", 0);
+    let legacy = toml::Value::try_from(&profile).unwrap();
+    assert!(legacy["play"].get("additional_rules").is_none());
+    let mut decoded: ProfileConfig = legacy.try_into().unwrap();
+    assert!(decoded.play.additional_rules.is_empty());
+    decoded.play.additional_rules = vec![RuleMode::Dx];
+    decoded.play.set_primary_rule(RuleMode::Dx);
+    let restored: ProfileConfig = toml::from_str(&toml::to_string(&decoded).unwrap()).unwrap();
+    assert_eq!(restored.play.rule_mode, RuleMode::Dx);
+    assert_eq!(restored.play.additional_rules, [RuleMode::Beatoraja]);
+}
+
+#[test]
 fn freq_audio_mode_defaults_for_old_profiles_and_roundtrips() {
     use bmz_core::freq::FreqAudioMode;
 

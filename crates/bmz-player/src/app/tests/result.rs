@@ -817,6 +817,32 @@ fn first_play_result_lua_values_match_beatoraja_missing_score_sentinels() {
 }
 
 #[test]
+fn comparison_lua_options_never_report_a_record_or_first_play() {
+    let mut summary = debug_boot_result_summary();
+    summary.skin_attempt.display_rule_index = Some(1);
+    for previous in [None, Some(0), Some(summary.ex_score)] {
+        summary.previous_best_ex_score = previous;
+        summary.previous_best_max_combo = previous;
+        summary.previous_best_bp = previous;
+        let mut state = bmz_skin::LuaLoadRuntimeState::default();
+        apply_result_summary_lua_load_state(&mut state, &summary, "", "", "");
+        for id in [
+            330,
+            331,
+            332,
+            335,
+            1330,
+            1331,
+            1332,
+            1335,
+            bmz_render::skin::SKIN_OPTION_BMZ_FIRST_PLAY,
+        ] {
+            assert_eq!(state.option_values.get(&id), Some(&false), "{previous:?}, option {id}");
+        }
+    }
+}
+
+#[test]
 fn result_load_rank_conditions_follow_finished_score_boundaries() {
     let mut summary = debug_boot_result_summary();
     summary.total_notes = 450;

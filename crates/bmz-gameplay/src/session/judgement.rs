@@ -149,7 +149,7 @@ fn apply_untimed_judge_outcome(
     mut outcome: JudgeOutcome,
     display_time: Option<TimeUs>,
 ) -> Vec<JudgementEvent> {
-    if !session.audio_mix.auto_keysound {
+    if !session.comparison_only && !session.audio_mix.auto_keysound {
         for gate in outcome.hold_sounds {
             let Some(note) = session.chart.note_by_id(gate.note_id) else {
                 continue;
@@ -271,20 +271,27 @@ fn apply_untimed_judge_outcome(
         } else {
             session.display_combo()
         };
-        if event.affects_score || session.display_only_lane_mask[event.lane.index()] {
+        if !session.comparison_only
+            && (event.affects_score || session.display_only_lane_mask[event.lane.index()])
+        {
             session.recent_display_judgements.push(DisplayJudgementEvent {
                 judgement: event.clone(),
                 combo,
                 display_time: display_time.unwrap_or(event.time),
             });
         }
-        push_skin_runtime_event(session, SkinRuntimeEventKind::Judgement(event.clone()));
+        if !session.comparison_only {
+            push_skin_runtime_event(session, SkinRuntimeEventKind::Judgement(event.clone()));
+        }
         events.push(event);
     }
     for hit in outcome.mine_hits {
         // Mine はスコア/コンボに影響を与えず、ゲージのみ削る。譜面指定音は通常の
         // keysound scheduler へ渡し、未指定時の既定SE判定はフレーム終端へ運ぶ。
         session.gauge.apply_mine(hit.damage);
+        if session.comparison_only {
+            continue;
+        }
         if hit.sound.is_some() {
             session.pending_keysounds.push(KeySoundEvent {
                 note_id: hit.note_id,
@@ -294,8 +301,10 @@ fn apply_untimed_judge_outcome(
         }
         session.pending_mine_hits.push(hit);
     }
-    session.pending_keysounds.extend(outcome.keysounds);
-    session.pending_keysound_volumes.extend(outcome.keysound_volumes);
+    if !session.comparison_only {
+        session.pending_keysounds.extend(outcome.keysounds);
+        session.pending_keysound_volumes.extend(outcome.keysound_volumes);
+    }
     update_failed_state_from_gauge(session);
     events
 }

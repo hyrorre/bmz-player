@@ -276,6 +276,18 @@ pub(super) fn skin_main_state_text(
             .and_then(score_grade_facts)
             .map(|facts| facts.nearest_label().to_string())
             .unwrap_or_default(),
+        STRING_PRIMARY_SCORING_RULE..=STRING_PRIMARY_SCORING_DETAILS => draw_state
+            .filter(|s| s.select_screen || s.play_screen || s.result_failed.is_some())
+            .map(|s| {
+                scoring_rule_text(
+                    ref_id,
+                    s.rule_mode_index,
+                    s.skin_attempt.display_rule_index,
+                    (s.result_failed.is_some() && s.course_result.stage_count == 0)
+                        .then_some(s.result_gauge_graph_type.unwrap_or(s.gauge_type)),
+                )
+            })
+            .unwrap_or_default(),
         SKIN_REF_BMZ_RULE_MODE => draw_state
             .map(|state| rule_mode_label(state.rule_mode_index).to_string())
             .unwrap_or_default(),
@@ -451,6 +463,11 @@ pub(super) fn lua_main_state_text_values(
         SKIN_REF_BMZ_SCORE_GRADE_NEXT,
         SKIN_REF_BMZ_SCORE_GRADE_NEAREST,
         SKIN_REF_BMZ_RULE_MODE,
+        STRING_PRIMARY_SCORING_RULE,
+        STRING_DISPLAY_SCORING_RULE,
+        STRING_CONFIGURED_PRIMARY_SCORING_RULE,
+        STRING_SCORING_RULE,
+        STRING_PRIMARY_SCORING_DETAILS,
         SKIN_REF_BMZ_LN_POLICY_SETTING,
         SKIN_REF_BMZ_LN_SCORE_POLICY,
         SKIN_TEXT_BMZ_CHART_TEXT,
@@ -495,6 +512,43 @@ fn rule_mode_label(index: usize) -> &'static str {
         1 => "LR2ORAJA",
         2 => "DX",
         _ => "",
+    }
+}
+
+/// BMZ has no per-chart rule fallback or separate native scoring scale.
+pub fn scoring_rule_text(
+    id: i32,
+    primary: usize,
+    comparison: Option<usize>,
+    result_gauge: Option<i32>,
+) -> String {
+    let name = |index| if index == 0 { "beatoraja" } else { rule_mode_label(index) };
+    let displayed = name(comparison.unwrap_or(primary));
+    match id {
+        STRING_PRIMARY_SCORING_RULE | STRING_CONFIGURED_PRIMARY_SCORING_RULE => {
+            name(primary).to_owned()
+        }
+        STRING_DISPLAY_SCORING_RULE => displayed.to_owned(),
+        STRING_SCORING_RULE if let Some(gauge) = result_gauge => {
+            let gauges = [
+                "ASSIST EASY",
+                "EASY",
+                "NORMAL",
+                "HARD",
+                "EX-HARD",
+                "HAZARD",
+                "CLASS",
+                "EX-CLASS",
+                "EX-HARD CLASS",
+            ];
+            let gauge = gauges.get(gauge as usize).copied().unwrap_or("GAUGE");
+            let kind = if comparison.is_some() { "Secondary" } else { "Primary" };
+            format!("{kind}: {displayed} / {gauge}")
+        }
+        STRING_PRIMARY_SCORING_DETAILS if result_gauge.is_some() => {
+            format!("{0} → {0}", name(primary))
+        }
+        _ => String::new(),
     }
 }
 

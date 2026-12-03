@@ -86,6 +86,7 @@ fn decide_scene_entry_reload_passes_the_selected_chart_to_lua_skins() {
             pipeline,
             SkinReloadRequest { decide: true, ..Default::default() },
             FrontendLuaLoadInputs {
+                rule_mode: Default::default(),
                 player_name: "Player",
                 ir_name: None,
                 select_rival_name: Some("Alice"),

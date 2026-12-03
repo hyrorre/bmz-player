@@ -16,7 +16,7 @@ use super::score_db::{
     ReplaySlotRecord, ScoreDatabase, ScoreInsertMode, ScoreRecord, ScoreRecordMetadata,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct StoredPlayResult {
     pub score_history_id: i64,
     pub played_at: i64,

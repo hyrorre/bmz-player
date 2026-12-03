@@ -115,6 +115,8 @@ impl SkinBestScoreOptions {
 /// Selectでは開始予定、Decide/Play/Resultでは試行に紐づくskin公開状態。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SkinAttemptState {
+    /// Result text 1012. Other scenes and the primary result use the attempt rule.
+    pub display_rule_index: Option<usize>,
     /// Select: selected saved best; Decide/Play: entry best; Result: pre-save best.
     /// None means no linked history, independently of score provenance.
     pub best_score_options: Option<SkinBestScoreOptions>,

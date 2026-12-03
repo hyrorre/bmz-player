@@ -35,7 +35,17 @@ use crate::storage::play_result::{
 use crate::storage::score_db::{ScoreDatabase, ScoreKey};
 
 #[derive(Debug, Clone)]
+pub struct ComparisonResult {
+    pub rule: bmz_gameplay::rule::RuleMode,
+    pub summary: ResultSummary,
+    pub lanes: ResultLaneDetails,
+    pub interrupted: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct FinishedPlaySession {
+    pub comparisons: Vec<ComparisonResult>,
+    pub display_index: usize,
     /// Initial DEFAULT count, for replacing this stage's course-wide estimate.
     pub conditional_reference_total: Option<u32>,
     pub bokutachi_dan_stage: Option<crate::ir::bokutachi::dan::StageEvidence>,
@@ -57,6 +67,43 @@ pub struct FinishedPlaySession {
     pub assist: AssistRuntime,
     /// score_best、履歴、またはclear-only集計のいずれかを永続化した。
     pub score_data_changed: bool,
+}
+
+impl FinishedPlaySession {
+    pub(crate) fn summaries_mut(&mut self) -> impl Iterator<Item = &mut ResultSummary> {
+        std::iter::once(&mut self.summary)
+            .chain(self.comparisons.iter_mut().map(|c| &mut c.summary))
+    }
+
+    fn set_result_target(
+        &mut self,
+        target: crate::select_options::TargetOption,
+        effective: Option<&crate::select_options::ResolvedTarget>,
+    ) {
+        for summary in self.summaries_mut() {
+            summary.target = target;
+            summary.apply_effective_target(effective);
+        }
+    }
+
+    pub fn comparison(&self) -> Option<&ComparisonResult> {
+        self.display_index.checked_sub(1).and_then(|i| self.comparisons.get(i))
+    }
+    pub fn displayed_summary(&self) -> &ResultSummary {
+        self.comparison().map_or(&self.summary, |c| &c.summary)
+    }
+    pub fn displayed_skin_attempt(&self) -> bmz_render::snapshot::SkinAttemptState {
+        let mut attempt = self.summary.skin_attempt;
+        if let Some(comparison) = self.comparison() {
+            attempt.best_score_options = comparison.summary.skin_attempt.best_score_options;
+            attempt.display_rule_index =
+                Some(crate::skin_extension::rule_mode_index(comparison.rule));
+        }
+        attempt
+    }
+    pub fn displayed_lanes(&self) -> Option<&ResultLaneDetails> {
+        self.comparison().map(|c| &c.lanes).or(self.lane_details.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,6 +297,7 @@ pub struct FinishSessionResultRequest<'a> {
 
 #[derive(Debug, Clone)]
 pub struct FinishSessionSnapshot {
+    comparisons: Vec<ComparisonResult>,
     completed: bool,
     chart: Arc<PlayableChart>,
     playtime_seconds: u32,
@@ -290,6 +338,16 @@ impl FinishSessionSnapshot {
         source_ln_profile: ChartLnProfile,
         applied_arrange: &AppliedArrange,
         settled_at: Option<TimeUs>,
+    ) -> Self {
+        Self::from_session_with_graphs(session, source_ln_profile, applied_arrange, settled_at, &[])
+    }
+
+    pub(crate) fn from_session_with_graphs(
+        session: &GameSession,
+        source_ln_profile: ChartLnProfile,
+        applied_arrange: &AppliedArrange,
+        settled_at: Option<TimeUs>,
+        graphs: &[ResultGraphCollector],
     ) -> Self {
         let source_key_mode = match applied_arrange.key_mode_conversion {
             KeyModeConversionConfig::SpToDp => match session.chart.metadata.key_mode {
@@ -348,9 +406,55 @@ impl FinishSessionSnapshot {
                         && settled_at.is_some_and(|at| {
                             bmz_gameplay::session::result_is_settled(session, at)
                         }))),
+            comparisons: session
+                .comparisons
+                .iter()
+                .enumerate()
+                .map(|(i, comparison)| {
+                    let other = &comparison.session;
+                    let result = play_result_from_session(other);
+                    let mut summary = ResultSummary::from_play_result(
+                        &result,
+                        &StoredPlayResult::default(),
+                        &other.chart,
+                    );
+                    summary.note_judge_window = Some(other.judge.window_set.note);
+                    summary.key_mode = other.primary_key_mode;
+                    summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
+                        &other.chart.metadata,
+                        session.conditional.reference_total.unwrap_or(result.total_notes),
+                        other.rule_mode,
+                    ) as f32;
+                    summary.arrange = applied_arrange.arrange.as_str().to_owned();
+                    summary.arrange_2p = applied_arrange.arrange_2p.as_str().to_owned();
+                    summary.lane_shuffle_pattern =
+                        applied_arrange.pattern.clone().unwrap_or_default();
+                    let fallback;
+                    let graph = if let Some(graph) = graphs.get(i) {
+                        graph
+                    } else {
+                        fallback = ResultGraphCollector::for_runtime(&other.chart);
+                        &fallback
+                    };
+                    summary.graph = Arc::new(graph.snapshot_for_session(other));
+                    ComparisonResult {
+                        rule: other.rule_mode,
+                        summary,
+                        lanes: ResultLaneDetails::new(
+                            &other.chart,
+                            &result,
+                            applied_arrange,
+                            other.chart.metadata.key_mode,
+                            &other.auto_scratch_lanes,
+                        ),
+                        interrupted: comparison.interrupted,
+                    }
+                })
+                .collect(),
             chart,
             playtime_seconds: playtime_seconds.min(i64::from(u32::MAX)) as u32,
             skin_attempt: bmz_render::snapshot::SkinAttemptState {
+                display_rule_index: None,
                 best_score_options: None,
                 source_key_mode: Some(source_key_mode),
                 effective_key_mode: Some(session.primary_key_mode),
@@ -577,6 +681,16 @@ fn finish_session_snapshot_result(
         .then(|| score_db.best_scores_for_charts(&[score_key]).ok())
         .flatten()
         .and_then(|mut bests| bests.pop());
+    let comparison_keys: Vec<_> =
+        snapshot.comparisons.iter().map(|c| score_key.with_rule_mode(c.rule)).collect();
+    let comparison_bests = if conversion_persistence_disabled || comparison_keys.is_empty() {
+        HashMap::new()
+    } else {
+        score_db.best_score_map_for_charts(&comparison_keys).unwrap_or_else(|error| {
+            tracing::warn!(%error, "failed to load comparison rule bests");
+            HashMap::new()
+        })
+    };
     // オートプレイ / リプレイ再生 / プラクティス時はスコア・リプレイをDBに保存しない
     // （リザルト画面の表示のみ行う）。
     let full_autoplay = result.autoplay;
@@ -721,7 +835,34 @@ fn finish_session_snapshot_result(
         snapshot.result_lane_key_mode,
         &snapshot.auto_scratch_lanes,
     );
+    let mut comparisons = snapshot.comparisons.clone();
+    for (comparison, key) in comparisons.iter_mut().zip(comparison_keys) {
+        let other = &mut comparison.summary;
+        other.skin_attempt.display_rule_index =
+            Some(crate::skin_extension::rule_mode_index(comparison.rule));
+        other.target_ex_score = summary.target_ex_score;
+        other.target_bp = summary.target_bp;
+        other.target_max_combo = summary.target_max_combo;
+        other.target_clear_type = summary.target_clear_type;
+        other.replay_slots = summary.replay_slots;
+        other.saved_replay_slots = summary.saved_replay_slots;
+        if let Some(best) = comparison_bests.get(&key) {
+            other.best_clear_type = clear_type_from_name(&best.clear_type);
+            other.previous_best_clear_type = other.best_clear_type;
+            other.skin_attempt.best_score_options = best.play_options;
+            if best.numeric_score_available {
+                other.best_ex_score = Some(best.ex_score);
+                other.best_max_combo = Some(best.max_combo);
+                other.best_bp = Some(best.bp);
+                other.previous_best_ex_score = other.best_ex_score;
+                other.previous_best_max_combo = other.best_max_combo;
+                other.previous_best_bp = other.best_bp;
+            }
+        }
+    }
     Ok(FinishedPlaySession {
+        comparisons,
+        display_index: 0,
         conditional_reference_total: snapshot.reference_total,
         kaleid: snapshot.kaleid.provenance.clone(),
         bokutachi_dan_stage: (finish_mode == FinishResultMode::CourseStage).then(|| {
@@ -1138,9 +1279,7 @@ fn finish_session_result_once_when(
         },
         readiness,
     )?;
-    finished.summary.effective_target_name =
-        request.effective_target.map(|target| target.display_name().to_string());
-    finished.summary.target = request.target;
+    finished.set_result_target(request.target, request.effective_target);
     *cached = Some(finished.clone());
     Ok(finished)
 }
@@ -1276,9 +1415,7 @@ fn finish_session_result_job(job: FinishSessionResultJob) -> Result<FinishedPlay
         &job.snapshot.result_judgements,
         job.snapshot.failed_gauge.as_ref(),
     ));
-    finished.summary.effective_target_name =
-        job.effective_target.map(|target| target.display_name().to_string());
-    finished.summary.target = job.target;
+    finished.set_result_target(job.target, job.effective_target.as_ref());
     Ok(finished)
 }
 

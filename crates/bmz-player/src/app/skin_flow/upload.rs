@@ -351,7 +351,7 @@ impl WinitApp {
         let summary = match slot {
             ResultSkinSlot::Course => self.result.finished_course_skin_summary.as_deref(),
             ResultSkinSlot::Normal => {
-                self.result.finished_play.as_ref().map(|finished| &finished.summary)
+                self.result.finished_play.as_ref().map(|finished| finished.displayed_summary())
             }
         };
         let key_mode = summary.map(|summary| summary.key_mode).unwrap_or_default();
@@ -368,6 +368,19 @@ impl WinitApp {
             &self.boot.profile_config.display_name,
         );
         if let Some(summary) = summary {
+            let primary = match slot {
+                ResultSkinSlot::Course => self.result.finished_course.as_ref().map(|c| c.rule_mode),
+                ResultSkinSlot::Normal => self.result.finished_play.as_ref().map(|p| p.rule_mode),
+            };
+            if let Some(primary) = primary {
+                apply_scoring_rule_texts(
+                    &mut runtime_state,
+                    primary,
+                    summary.skin_attempt.display_rule_index,
+                    matches!(slot, ResultSkinSlot::Normal)
+                        .then_some(self.result.result_gauge_graph_type),
+                );
+            }
             runtime_state.freq_semitones = self.freq_for_scene(AppSceneKind::Result);
             let raw_clear_type = self
                 .is_course_intermediate_result()
@@ -375,7 +388,15 @@ impl WinitApp {
                 .flatten();
             let failed = result_failed_for_skin_ops(summary.clear_type, raw_clear_type);
             runtime_state.option_values.extend([(90, !failed), (91, failed)]);
-            apply_skin_attempt_lua_load_state(&mut runtime_state, summary.skin_attempt);
+            let attempt = match slot {
+                ResultSkinSlot::Normal => self
+                    .result
+                    .finished_play
+                    .as_ref()
+                    .map_or(summary.skin_attempt, |p| p.displayed_skin_attempt()),
+                ResultSkinSlot::Course => summary.skin_attempt,
+            };
+            apply_skin_attempt_lua_load_state(&mut runtime_state, attempt);
             apply_result_summary_lua_load_state(
                 &mut runtime_state,
                 summary,
@@ -413,6 +434,7 @@ impl WinitApp {
             .result
             .result_ir
             .as_ref()
+            .filter(|_| self.result.finished_play.as_ref().is_none_or(|p| p.comparison().is_none()))
             .map(|state| state.skin_snapshot_for_binding(binding))
             .unwrap_or_default();
         apply_result_ir_lua_load_numbers(&mut runtime_state, ir);
@@ -473,11 +495,9 @@ impl WinitApp {
                 .finished_course
                 .as_ref()
                 .is_some_and(|course| course.course_score_id.is_some()),
-            ResultSkinSlot::Normal => self
-                .result
-                .finished_play
-                .as_ref()
-                .is_some_and(|finished| finished.stored.score_history_id > 0),
+            ResultSkinSlot::Normal => self.result.finished_play.as_ref().is_some_and(|finished| {
+                finished.comparison().is_none() && finished.stored.score_history_id > 0
+            }),
         }
     }
 

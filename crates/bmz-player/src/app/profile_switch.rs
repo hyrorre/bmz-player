@@ -88,7 +88,7 @@ fn queue_profile_select_skin(
             lua_runtime_state_with_mode(
                 lua_runtime_state_with_skin_offsets(
                     FrontendLuaLoadInputs::from_profile(profile, player_stats)
-                        .lua_runtime_state(None),
+                        .select_lua_runtime_state(None),
                     &skin.select_offsets,
                 ),
                 runtime_mode,

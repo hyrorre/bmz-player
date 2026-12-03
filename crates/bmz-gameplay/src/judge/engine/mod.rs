@@ -79,12 +79,12 @@ impl JudgeEngine {
             let state = &mut self.lanes[lane.index()];
             state.next_note_index = 0;
             state.next_mine_index = 0;
-            if let Some(active) = &mut state.active_long
-                && let Some(index) =
-                    new.long_notes.iter().position(|p| p.start_note_id == active.start_note_id)
-            {
+            state.active_long = state.active_long.and_then(|mut active| {
+                let index =
+                    new.long_notes.iter().position(|p| p.start_note_id == active.start_note_id)?;
                 active.pair_index = index;
-            }
+                Some(active)
+            });
         }
         self.hln.rebind(old, new);
     }
