@@ -142,3 +142,105 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
     click(&mut ui, &text.text("common-close"));
     assert!(ui.confirm.is_none());
 }
+
+#[test]
+fn individual_merge_compares_on_selection_confirms_and_moves_on_to_the_next_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::from_dirs(
+        dir.path().into(),
+        dir.path().join("data"),
+        dir.path().join("cache"),
+        dir.path().join("logs"),
+    );
+    paths.ensure_dirs().unwrap();
+    let songs = dir.path().join("songs");
+    let (http, insane) = (songs.join("http"), songs.join("INSANE"));
+    for (folder, chart) in [
+        (insane.join("base"), "#TITLE Base\n#WAV01 kit.wav\n#00111:01\n"),
+        (http.join("a"), "#TITLE Base\n#WAV01 kit.wav\n#00111:01\n"),
+        (insane.join("other"), "#TITLE Other\n#WAV01 kit.wav\n#00111:01\n#00211:01\n"),
+        (http.join("c"), "#TITLE Other\n#WAV01 kit.wav\n#00111:01\n#00211:01\n"),
+    ] {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("normal.bms"), chart).unwrap();
+        std::fs::write(folder.join("kit.wav"), b"kit").unwrap();
+    }
+    let roots = [PathEntry { path: display_path(&songs), enabled: true, recursive: true }];
+    crate::storage::migration::migrate_library_db(&paths.library_db).unwrap();
+    let mut db = LibraryDatabase::open(&paths.library_db).unwrap();
+    operations::scan_folder(&mut db, &songs).unwrap();
+    let ctx = egui::Context::default();
+    let text = Localizer::new(crate::i18n::AppLocale::En);
+    let frame = |state: &mut MergeUi, events: Vec<egui::Event>| {
+        ctx.run_ui(egui::RawInput { events, ..Default::default() }, |panel| {
+            state.show(panel, &paths, &roots, &[], true, text)
+        })
+    };
+    let wait = |state: &mut MergeUi| {
+        let start = std::time::Instant::now();
+        while state.pending.is_some() {
+            let _ = state.poll();
+            assert!(start.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(state.error.is_none(), "{:?}", state.error);
+    };
+    let click = |state: &mut MergeUi, label: &str| {
+        let pos = (0..3)
+            .find_map(|_| {
+                frame(state, vec![]).shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(s) if s.galley.job.text == label => {
+                        Some(s.pos + egui::vec2(2., 2.))
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| panic!("visible label: {label}"));
+        for pressed in [true, false] {
+            frame(
+                state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        wait(state);
+    };
+    let mut ui = MergeUi { mode: Mode::Pairs, ..Default::default() };
+    click(&mut ui, &text.text("merge-search"));
+    assert_eq!(ui.pairs.candidates.len(), 2);
+    let first = ui.pairs.rows[0].first.clone();
+    assert!(first.ends_with("base") && first.contains("INSANE"), "{first}");
+    // Selecting a pair compares both directions and picks the recommended one.
+    click(&mut ui, &first);
+    assert_eq!((ui.pairs.selected, ui.pairs.compared), (Some(0), Some(0)));
+    assert_eq!(ui.pairs.directions.len(), 2);
+    assert_eq!(ui.pairs.chosen, Some(0), "{:?}", ui.pairs.directions);
+    let plan = ui.pairs.plan().unwrap();
+    let (source, destination) = (plan.source.clone(), plan.destination.clone());
+    click(&mut ui, &text.text("merge-batch-apply"));
+    assert!(matches!(ui.confirm, Some(Confirm::PairApply)));
+    assert!(source.join("normal.bms").exists(), "nothing changes before confirming");
+    click(&mut ui, &text.text("merge-batch-confirm-apply"));
+    assert!(ui.pairs.applied.is_some());
+    assert!(!source.exists() && destination.join("normal.bms").exists());
+    // The merged pair leaves the list, and the next pair is selected and compared.
+    assert_eq!(ui.pairs.candidates.len(), 1);
+    assert_eq!(ui.pairs.selected, Some(0));
+    for _ in 0..3 {
+        frame(&mut ui, vec![]);
+        wait(&mut ui);
+    }
+    assert_eq!(ui.pairs.compared, Some(0));
+    assert_eq!(ui.pairs.directions.len(), 2);
+    click(&mut ui, &text.text("merge-restore"));
+    assert!(source.join("normal.bms").exists());
+    assert!(ui.pairs.applied.is_none() && ui.pairs.restored.is_some());
+    assert!(ui.pairs.candidates.is_empty());
+}

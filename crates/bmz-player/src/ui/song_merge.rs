@@ -33,9 +33,11 @@ enum ResultView {
     BatchRestored(batch::RestoreReport),
     BackupsFound(backups::Found),
     BackupsDeleted(backups::DeleteReport),
-    Candidates(Vec<Candidate>),
-    Preview(Vec<Result<Arc<MergePlan>, String>>, Vec<PathBuf>),
-    Applied(PathBuf, PathBuf),
+    Candidates(Vec<Candidate>, Vec<pair_view::PairRow>),
+    /// Both directions of the selected pair.
+    Preview(Vec<Result<Arc<MergePlan>, String>>),
+    /// A pair merged with its plan, and the backup of the source folder.
+    Applied(Arc<MergePlan>, PathBuf),
     Restored {
         source: PathBuf,
         backup: PathBuf,
@@ -65,6 +67,7 @@ enum Confirm {
     Apply,
     Restore { record: PathBuf, count: usize },
     DeleteBackups,
+    PairApply,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -114,15 +117,8 @@ pub(super) struct MergeUi {
     history: Option<Result<Vec<HistoryRow>, String>>,
     confirm: Option<Confirm>,
     pub(super) batch_changed: bool,
-    // Two-folder comparison
-    root: Option<String>,
-    candidates: Vec<Candidate>,
-    searched: bool,
-    selected: Option<usize>,
-    preview: Option<Arc<MergePlan>>,
-    directions: Vec<Result<Arc<MergePlan>, String>>,
-    prefer_roots: Vec<PathBuf>,
-    backup: Option<PathBuf>,
+    // Individual merge
+    pairs: pair_view::PairState,
     // Backup cleanup
     found_backups: Option<backups::Found>,
     backup_report: Option<backups::DeleteReport>,
@@ -191,26 +187,15 @@ impl MergeUi {
                 self.forget_deleted_backups(&report.deleted);
                 self.backup_report = Some(report);
             }
-            Ok(ResultView::Candidates(v)) => {
-                self.searched = true;
-                self.candidates = v;
-                self.selected = None;
-                self.preview = None;
-                self.directions.clear();
-            }
-            Ok(ResultView::Preview(plans, roots)) => {
-                self.directions = plans;
-                self.prefer_roots = roots;
-            }
-            Ok(ResultView::Applied(backup, dest)) => {
-                self.backup = Some(backup);
-                self.clear_candidates();
-                return Some(dest);
+            Ok(ResultView::Candidates(pairs, rows)) => self.pairs.set_candidates(pairs, rows),
+            Ok(ResultView::Preview(plans)) => self.pairs.set_directions(plans),
+            Ok(ResultView::Applied(plan, backup)) => {
+                self.pairs.finish_apply(&plan, backup);
+                return Some(plan.destination.clone());
             }
             Ok(ResultView::Restored { source, backup }) => {
                 self.mark_restored(&[display_path(&backup)]);
-                self.backup = None;
-                self.clear_candidates();
+                self.pairs.finish_restore(source.clone(), &backup);
                 return Some(source);
             }
             Err(e) if e.is::<batch::Cancelled>() => {}
@@ -220,11 +205,7 @@ impl MergeUi {
     }
 
     fn clear_candidates(&mut self) {
-        self.selected = None;
-        self.preview = None;
-        self.directions.clear();
-        self.candidates.clear();
-        self.searched = false;
+        self.pairs.clear();
     }
 
     pub(super) fn show(
@@ -240,10 +221,7 @@ impl MergeUi {
         if busy {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
-        if self.prefer_roots != prefer_roots {
-            self.preview = None;
-            self.directions.clear();
-        }
+        self.pairs.check_prefer_roots(prefer_roots);
         ui.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.mode, Mode::Batch, text.text("merge-mode-batch"));
@@ -354,6 +332,13 @@ impl MergeUi {
                     possible =
                         backups_view::show_confirm_body(ui, self.found_backups.as_ref(), text);
                 }
+                Confirm::PairApply => {
+                    let Some(plan) = self.pairs.plan() else {
+                        close = true;
+                        return;
+                    };
+                    pair_view::show_confirm_body(ui, &plan, text);
+                }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -370,6 +355,7 @@ impl MergeUi {
                         egui::RichText::new(text.text("merge-backups-confirm"))
                             .color(ui.visuals().error_fg_color),
                     ),
+                    Confirm::PairApply => egui::Button::new(text.text("merge-batch-confirm-apply")),
                 };
                 start = ui.add(button).clicked();
                 close |= ui.button(text.text("common-cancel")).clicked();
@@ -381,6 +367,7 @@ impl MergeUi {
                 Confirm::Apply => self.start_batch_apply(paths, roots),
                 Confirm::Restore { record, .. } => self.start_restore(paths, roots, record, None),
                 Confirm::DeleteBackups => self.start_delete_backups(paths, roots),
+                Confirm::PairApply => self.start_pair_apply(paths, roots),
             }
         } else if close || response.should_close() {
             self.confirm = None;

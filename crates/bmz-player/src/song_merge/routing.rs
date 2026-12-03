@@ -397,7 +397,7 @@ fn existing_copy(
     Ok(Match {
         rank: if coherent { 2 } else { 0 },
         files,
-        reason: "existing chart and equivalent resources",
+        reason: reason::ROUTE_EXISTING_COPY,
         missing_visuals,
         missing_resources,
         keep_preview,
@@ -510,9 +510,9 @@ fn compare(
         reason: if parent {
             "org_md5"
         } else if exact {
-            "chart SHA-256"
+            reason::ROUTE_SAME_CHART
         } else {
-            "title and matching used sound"
+            reason::ROUTE_SAME_SONG
         },
     })
 }

@@ -41,8 +41,10 @@ impl MergeUi {
     pub(super) fn forget_deleted_backups(&mut self, slots: &[String]) {
         let gone =
             |backup: &Path| backup.parent().is_some_and(|slot| slots.contains(&display_path(slot)));
-        if self.backup.as_deref().is_some_and(gone) {
-            self.backup = None;
+        if let Some(applied) = &mut self.pairs.applied
+            && applied.backup.as_deref().is_some_and(gone)
+        {
+            applied.backup = None;
         }
         if let Some(batch) = &mut self.batch {
             for entry in &mut batch.entries {

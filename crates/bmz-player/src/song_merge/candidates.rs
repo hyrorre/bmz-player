@@ -21,7 +21,7 @@ pub(crate) fn within(folder: &Path, roots: &[PathEntry]) -> bool {
                 || (r.recursive && folder.starts_with(key(Path::new(&r.path)))))
     })
 }
-pub(super) fn key(p: &Path) -> PathBuf {
+pub(crate) fn key(p: &Path) -> PathBuf {
     let s = normalize_library_path(&p.to_string_lossy());
     #[cfg(windows)]
     let s = s.to_lowercase();

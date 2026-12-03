@@ -1,6 +1,20 @@
 use serde::Serialize;
 use std::collections::BTreeSet;
 
+/// Why the planner routed a chart. The values are the English text kept in logs and JSON.
+pub(crate) const ROUTE_SAME_CHART: &str = "chart SHA-256";
+pub(crate) const ROUTE_EXISTING_COPY: &str = "existing chart and equivalent resources";
+pub(crate) const ROUTE_SAME_SONG: &str = "title and matching used sound";
+
+/// Translation key for a routed chart's reason, or `None` to show the planner's text.
+pub(crate) fn route_key(reason: &str) -> Option<&'static str> {
+    match reason {
+        ROUTE_SAME_CHART | ROUTE_EXISTING_COPY => Some("merge-route-same-chart"),
+        ROUTE_SAME_SONG => Some("merge-route-same-song"),
+        _ => None,
+    }
+}
+
 /// Display group for a planner hold or stop reason. The planner keeps its detailed English
 /// text for logs and JSON; the UI shows the localized group and the detail beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -139,5 +153,13 @@ mod tests {
             kinds("different effective preview\nmissing resource: kit.wav\n"),
             BTreeSet::from([HoldKind::Preview, HoldKind::Missing])
         );
+    }
+
+    #[test]
+    fn routed_chart_reasons_have_labels() {
+        assert_eq!(route_key(ROUTE_SAME_CHART), Some("merge-route-same-chart"));
+        assert_eq!(route_key(ROUTE_EXISTING_COPY), Some("merge-route-same-chart"));
+        assert_eq!(route_key(ROUTE_SAME_SONG), Some("merge-route-same-song"));
+        assert_eq!(route_key("org_md5"), None);
     }
 }

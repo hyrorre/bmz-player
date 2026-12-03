@@ -97,22 +97,27 @@ pub(super) fn pill(ui: &mut egui::Ui, label: &str, color: egui::Color32) {
         .show(ui, |ui| ui.label(egui::RichText::new(label).small().color(color)));
 }
 
-/// Cells of a folder table row: status, source, destination, charts, duplicate bytes.
-pub(super) fn columns(rect: egui::Rect) -> [egui::Rect; 5] {
-    const GAP: f32 = 8.0;
-    const PADDING: f32 = 6.0;
-    let fixed = 96.0 + 76.0 + 80.0;
-    let flexible = (rect.width() - fixed - GAP * 4.0 - PADDING * 2.0).max(120.0);
-    let widths = [96.0, flexible * 0.55, flexible * 0.45, 76.0, 80.0];
-    let mut x = rect.left() + PADDING;
+pub(super) const CELL_GAP: f32 = 8.0;
+pub(super) const CELL_PADDING: f32 = 6.0;
+
+/// Cells of the given widths, left to right, inside a table row.
+pub(super) fn cells<const N: usize>(rect: egui::Rect, widths: [f32; N]) -> [egui::Rect; N] {
+    let mut x = rect.left() + CELL_PADDING;
     widths.map(|width| {
         let cell = egui::Rect::from_min_max(
             egui::pos2(x, rect.top()),
             egui::pos2(x + width, rect.bottom()),
         );
-        x += width + GAP;
+        x += width + CELL_GAP;
         cell
     })
+}
+
+/// Cells of a folder table row: status, source, destination, charts, duplicate bytes.
+pub(super) fn columns(rect: egui::Rect) -> [egui::Rect; 5] {
+    let fixed = 96.0 + 76.0 + 80.0;
+    let flexible = (rect.width() - fixed - CELL_GAP * 4.0 - CELL_PADDING * 2.0).max(120.0);
+    cells(rect, [96.0, flexible * 0.55, flexible * 0.45, 76.0, 80.0])
 }
 
 pub(super) fn row_background(ui: &egui::Ui, rect: egui::Rect, selected: bool, hovered: bool) {
