@@ -33,6 +33,7 @@ enum ResultView {
     BatchRestored(batch::RestoreReport),
     BackupsFound(backups::Found),
     BackupsDeleted(backups::DeleteReport),
+    MissingDismissed(Vec<String>),
     Candidates(Vec<Candidate>, Vec<pair_view::PairRow>),
     /// Both directions of the selected pair.
     Preview(Vec<Result<Arc<MergePlan>, String>>),
@@ -184,8 +185,15 @@ impl MergeUi {
                 self.confirm = Some(Confirm::DeleteBackups);
             }
             Ok(ResultView::BackupsDeleted(report)) => {
-                self.forget_deleted_backups(&report.deleted);
+                self.forget_backup_slots(&report.deleted);
                 self.backup_report = Some(report);
+            }
+            Ok(ResultView::MissingDismissed(slots)) => {
+                self.forget_backup_slots(&slots);
+                if let Some(found) = &mut self.found_backups {
+                    found.missing.clear();
+                    self.confirm = Some(Confirm::DeleteBackups);
+                }
             }
             Ok(ResultView::Candidates(pairs, rows)) => self.pairs.set_candidates(pairs, rows),
             Ok(ResultView::Preview(plans)) => self.pairs.set_directions(plans),
@@ -331,6 +339,7 @@ impl MergeUi {
                 Confirm::DeleteBackups => {
                     possible =
                         backups_view::show_confirm_body(ui, self.found_backups.as_ref(), text);
+                    self.show_dismiss_missing(ui, paths, roots, text);
                 }
                 Confirm::PairApply => {
                     let Some(plan) = self.pairs.plan() else {

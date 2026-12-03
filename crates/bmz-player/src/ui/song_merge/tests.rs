@@ -141,6 +141,19 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
     assert!(ui.found_backups.as_ref().unwrap().slots.is_empty());
     click(&mut ui, &text.text("common-close"));
     assert!(ui.confirm.is_none());
+
+    // Older builds did not mark a backup individually restored outside the batch.
+    let record = ui.batch.as_ref().unwrap().manifest.clone().unwrap();
+    let mut legacy: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    legacy["entries"][0].as_object_mut().unwrap().remove("deleted");
+    std::fs::write(&record, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    click(&mut ui, &text.text("merge-backups-batch-delete"));
+    assert_eq!(ui.found_backups.as_ref().unwrap().missing.len(), 1);
+    click(&mut ui, &tr!(text, "merge-backups-dismiss-missing", "count" => group(1)));
+    let recorded = batch::load_manifest(&record).unwrap();
+    assert!(recorded.entries[0].dismissed && !recorded.entries[0].restored);
+    assert_eq!(recorded.pending(), 0);
 }
 
 #[test]
@@ -176,10 +189,13 @@ fn individual_merge_compares_on_selection_confirms_and_moves_on_to_the_next_pair
             state.show(panel, &paths, &roots, &[], true, text)
         })
     };
+    let refreshes = std::cell::RefCell::new(Vec::new());
     let wait = |state: &mut MergeUi| {
         let start = std::time::Instant::now();
         while state.pending.is_some() {
-            let _ = state.poll();
+            if let Some(folder) = state.poll() {
+                refreshes.borrow_mut().push(folder);
+            }
             assert!(start.elapsed() < std::time::Duration::from_secs(30));
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -239,8 +255,12 @@ fn individual_merge_compares_on_selection_confirms_and_moves_on_to_the_next_pair
     }
     assert_eq!(ui.pairs.compared, Some(0));
     assert_eq!(ui.pairs.directions.len(), 2);
+    let records = paths.data_dir.join("merge-batches");
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::write(records.join("batch-corrupt.json"), b"").unwrap();
     click(&mut ui, &text.text("merge-restore"));
     assert!(source.join("normal.bms").exists());
+    assert_eq!(refreshes.borrow().last(), Some(&source));
     assert!(ui.pairs.applied.is_none() && ui.pairs.restored.is_some());
     assert!(ui.pairs.candidates.is_empty());
 }

@@ -472,6 +472,7 @@ pub(crate) fn apply(
                 failed,
                 restored: false,
                 deleted: false,
+                dismissed: false,
             });
             if let Err(error) = write_manifest(&record, &manifest) {
                 batch.manifest_error = Some(format!("{error:#}"));
@@ -510,11 +511,14 @@ pub(crate) struct ManifestEntry {
     /// The backup was deleted on purpose, so it can no longer be restored.
     #[serde(default)]
     pub deleted: bool,
+    /// The user dismissed a missing backup whose restore status could not be established.
+    #[serde(default)]
+    pub dismissed: bool,
 }
 
 impl ManifestEntry {
-    fn pending(&self) -> bool {
-        !self.restored && !self.deleted
+    pub(super) fn pending(&self) -> bool {
+        !self.restored && !self.deleted && !self.dismissed
     }
 }
 
@@ -534,33 +538,48 @@ fn create_manifest(paths: &AppPaths, batch: &Batch) -> Result<(PathBuf, Manifest
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    let (_, path) = tempfile::Builder::new()
-        .prefix(&format!("batch-{created}-"))
-        .suffix(".json")
-        .tempfile_in(&dir)?
-        .keep()?;
     let manifest = Manifest {
         created,
         source_root: display_path(&batch.source_root),
         destination_root: display_path(&batch.destination_root),
         entries: vec![],
     };
-    write_manifest(&path, &manifest)?;
-    Ok((path, manifest))
+    loop {
+        let file = stage_manifest(&dir, &manifest)?;
+        let path = file.path().with_extension("json");
+        match file.persist_noclobber(&path) {
+            Ok(_) => return Ok((path, manifest)),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
-fn write_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
-    let dir = path.parent().context("missing merge record folder")?;
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+fn stage_manifest(dir: &Path, manifest: &Manifest) -> Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!("batch-{}-", manifest.created))
+        .suffix(".tmp")
+        .tempfile_in(dir)?;
     serde_json::to_writer_pretty(&mut file, manifest)?;
     file.as_file().sync_all()?;
-    file.persist(path)?;
+    Ok(file)
+}
+
+pub(super) fn write_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
+    let dir = path.parent().context("missing merge record folder")?;
+    stage_manifest(dir, manifest)?.persist(path)?;
     Ok(())
 }
 
 pub(crate) fn load_manifest(path: &Path) -> Result<Manifest> {
     serde_json::from_slice(&fs::read(path)?)
         .with_context(|| format!("invalid merge record: {}", display_path(path)))
+}
+
+fn readable_manifest(path: &Path) -> Option<Manifest> {
+    load_manifest(path)
+        .inspect_err(|error| tracing::warn!(path = %display_path(path), %error, "ignoring unreadable song merge record"))
+        .ok()
 }
 
 #[derive(Clone, Copy)]
@@ -586,7 +605,7 @@ pub(super) fn record_backup_outcome(
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let mut manifest = load_manifest(&path)?;
+        let Some(mut manifest) = readable_manifest(&path) else { continue };
         let mut changed = false;
         for entry in &mut manifest.entries {
             let needs_update = match outcome {
@@ -625,10 +644,10 @@ pub(crate) fn history(paths: &AppPaths) -> Result<Vec<(PathBuf, Manifest)>> {
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        match load_manifest(&path) {
-            Ok(manifest) if manifest.pending() > 0 => result.push((path, manifest)),
-            Ok(_) => {}
-            Err(error) => tracing::warn!(%error, "ignoring unreadable song merge record"),
+        if let Some(manifest) = readable_manifest(&path)
+            && manifest.pending() > 0
+        {
+            result.push((path, manifest));
         }
     }
     result.sort_by(|a, b| b.1.created.cmp(&a.1.created).then_with(|| b.0.cmp(&a.0)));

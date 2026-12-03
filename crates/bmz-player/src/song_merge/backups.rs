@@ -23,6 +23,8 @@ pub(crate) struct Slot {
 pub(crate) struct Found {
     pub scope: Scope,
     pub slots: Vec<Slot>,
+    /// Missing backups in the selected record. Only explicit dismissal changes their status.
+    pub missing: BTreeSet<String>,
     /// Folders that could not be read while searching, so backups below them were not counted.
     pub unreadable: Vec<String>,
 }
@@ -51,6 +53,7 @@ pub(crate) struct DeleteReport {
     pub deleted: Vec<String>,
     pub bytes: u64,
     pub failed: Vec<DeleteFailure>,
+    pub marker_errors: Vec<DeleteFailure>,
     /// A persistent deletion marker remains until the history update succeeds.
     pub record_error: Option<String>,
 }
@@ -153,7 +156,65 @@ fn within_physical_root(path: &Path, roots: &[PathEntry]) -> bool {
 
 type SlotPaths = BTreeSet<(PathBuf, Option<PathBuf>)>;
 
-fn recorded_slots(record: &Path) -> Result<SlotPaths> {
+/// Only an accessible source parent can establish that an old backup is actually gone.
+fn missing_backup(backup: &Path, roots: &[PathEntry]) -> Result<bool> {
+    if backup.try_exists()? {
+        return Ok(false);
+    }
+    let slot = backup.parent().context("missing recorded slot")?;
+    let backups = slot.parent().context("missing backup directory")?;
+    ensure!(
+        backups.file_name().is_some_and(|n| n == BACKUPS)
+            && slot.file_name().is_some_and(|n| n.to_string_lossy().starts_with("merge-")),
+        "not a song merge backup"
+    );
+    let parent = directory(backups.parent().context("missing original parent")?)?;
+    let source = parent.join(backup.file_name().context("missing source name")?);
+    candidates::eligible(&source, roots)?;
+    ensure!(within_physical_root(&source, roots), "outside enabled song roots");
+    for dir in [backups, slot, backup] {
+        match fs::symlink_metadata(dir) {
+            Ok(_) => {
+                directory(dir)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e.into()),
+        }
+        if dir == backups && is_deleting(slot)? {
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn dismiss_missing(
+    paths: &AppPaths,
+    roots: &[PathEntry],
+    record: &Path,
+    selected: &BTreeSet<String>,
+) -> Result<Vec<String>> {
+    let _lock = operations::lock(&paths.library_db)?;
+    let mut manifest = batch::load_manifest(record)?;
+    let mut dismissed = vec![];
+    for entry in &mut manifest.entries {
+        if entry.pending() && selected.contains(&entry.backup) {
+            let backup = Path::new(&entry.backup);
+            ensure!(
+                missing_backup(backup, roots)?,
+                "backup changed since preview: {}",
+                entry.backup
+            );
+            entry.dismissed = true;
+            dismissed.push(display_path(backup.parent().context("missing recorded slot")?));
+        }
+    }
+    if !dismissed.is_empty() {
+        batch::write_manifest(record, &manifest)?;
+    }
+    Ok(dismissed)
+}
+
+fn recorded_slots(record: &Path, roots: &[PathEntry], found: &mut Found) -> Result<SlotPaths> {
     let mut paths = SlotPaths::new();
     let manifest = batch::load_manifest(record)?;
     for entry in manifest.entries {
@@ -171,7 +232,20 @@ fn recorded_slots(record: &Path) -> Result<SlotPaths> {
                     .starts_with(candidates::key(Path::new(&manifest.source_root))),
             "recorded backup does not belong to the source folder"
         );
-        if is_deleting(slot)? || (!entry.deleted && slot.try_exists()?) {
+        if entry.pending() {
+            match missing_backup(backup, roots) {
+                Ok(true) => {
+                    found.missing.insert(entry.backup);
+                    continue;
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    found.unreadable.push(format!("{}: {error:#}", display_path(backup)));
+                    continue;
+                }
+            }
+        }
+        if is_deleting(slot)? || (!entry.deleted && !entry.dismissed && slot.try_exists()?) {
             paths.insert((slot.to_owned(), Some(source)));
         }
     }
@@ -188,6 +262,12 @@ fn folder_slots(
     let mut paths = SlotPaths::new();
     let scope = directory(selected)?;
     ensure!(within_physical_root(&scope, roots), "outside enabled song roots");
+    if scope.parent().and_then(Path::file_name).is_some_and(|n| n == BACKUPS) {
+        if scope.file_name().is_some_and(|n| n.to_string_lossy().starts_with("merge-")) {
+            paths.insert((scope, None));
+        }
+        return Ok(paths);
+    }
     let key = candidates::key(&scope);
     let mut stack = Vec::new();
     for root in roots.iter().filter(|r| r.enabled && r.recursive) {
@@ -229,34 +309,18 @@ fn folder_slots(
                 unreadable.push(display_path(&dir));
                 continue;
             };
-            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                continue;
-            }
             let name = entry.file_name();
-            if name == BACKUPS {
-                let backups = entry.path();
-                let slots = directory(&backups).and_then(|p| Ok(fs::read_dir(p)?));
-                let Ok(slots) = slots else {
-                    unreadable.push(display_path(&backups));
-                    continue;
-                };
-                for child in slots {
-                    let Ok(child) = child else {
-                        unreadable.push(display_path(&backups));
-                        continue;
-                    };
-                    let name = child.file_name();
-                    let name = name.to_string_lossy();
-                    if !name.starts_with("merge-") {
-                        continue;
-                    }
-                    if child.file_type().is_ok_and(|kind| kind.is_dir()) {
-                        paths.insert((child.path(), None));
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if dir.file_name().is_some_and(|n| n == BACKUPS) {
+                let name = name.to_string_lossy();
+                if name.starts_with("merge-") {
+                    if is_dir {
+                        paths.insert((entry.path(), None));
                     } else if let Some(slot) = name.strip_suffix(DELETING) {
-                        paths.insert((backups.join(slot), None));
+                        paths.insert((dir.join(slot), None));
                     }
                 }
-            } else if !is_excluded_name(&name) {
+            } else if is_dir && (name == BACKUPS || !is_excluded_name(&name)) {
                 stack.push(entry.path());
             }
         }
@@ -305,9 +369,10 @@ pub(crate) fn find(
     progress: impl Fn(usize, usize),
     cancel: &AtomicBool,
 ) -> Result<Found> {
-    let mut found = Found { scope: scope.clone(), slots: vec![], unreadable: vec![] };
+    let mut found =
+        Found { scope: scope.clone(), slots: vec![], missing: BTreeSet::new(), unreadable: vec![] };
     let paths = match scope {
-        Scope::Batch(record) => recorded_slots(record)?,
+        Scope::Batch(record) => recorded_slots(record, roots, &mut found)?,
         Scope::Folder(dir) => folder_slots(dir, roots, &mut found.unreadable, &progress, cancel)?,
     };
     let total = paths.len();
@@ -391,7 +456,7 @@ pub(crate) fn delete(
             let cleanup = checked_slot(&path).and_then(|slot| Ok(fs::remove_file(marker(&slot))?));
             if let Err(error) = cleanup {
                 report
-                    .failed
+                    .marker_errors
                     .push(DeleteFailure { slot: display_path(&path), error: format!("{error:#}") });
             } else if let Some(parent) = path.parent() {
                 let _ = fs::remove_dir(parent);

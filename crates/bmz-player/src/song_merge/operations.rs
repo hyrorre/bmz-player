@@ -364,17 +364,11 @@ pub(crate) fn restore(
     apply: bool,
 ) -> Result<PathBuf> {
     let _lock = apply.then(|| lock(&paths.library_db)).transpose()?;
-    let backup = std::path::absolute(backup)?;
-    let dest = restore_locked(paths, roots, &backup, apply)?;
+    let (dest, slot) = restore_locked(paths, roots, backup, apply)?;
     if apply {
-        batch::record_backup_outcome(
-            paths,
-            &[backup.parent().context("missing backup slot")?.to_owned()],
-            batch::BackupOutcome::Restored,
-        )
-        .with_context(|| {
-            format!("restored {}; could not update batch history", display_path(&dest))
-        })?;
+        batch::record_backup_outcome(paths, &[slot], batch::BackupOutcome::Restored).with_context(
+            || format!("restored {}; could not update batch history", display_path(&dest)),
+        )?;
     }
     Ok(dest)
 }
@@ -385,11 +379,10 @@ pub(super) fn restore_locked(
     roots: &[PathEntry],
     backup: &Path,
     apply: bool,
-) -> Result<PathBuf> {
-    let slot = backup.parent().context("missing backup slot")?;
-    ensure!(!backups::is_deleting(slot)?, "backup deletion was started: {}", display_path(slot));
+) -> Result<(PathBuf, PathBuf)> {
     let backup = directory(backup)?;
     let slot = backup.parent().context("missing backup slot")?;
+    ensure!(!backups::is_deleting(slot)?, "backup deletion was started: {}", display_path(slot));
     let backups = slot.parent().context("missing backup directory")?;
     ensure!(
         backups.file_name().is_some_and(|n| n == BACKUPS)
@@ -446,7 +439,7 @@ pub(super) fn restore_locked(
             migrate_library_db(&paths.library_db)?;
             scan_folder(&mut LibraryDatabase::open(&paths.library_db)?, &dest)?;
         }
-        return Ok(dest);
+        return Ok((dest, slot.to_owned()));
     }
     ensure!(
         fs::symlink_metadata(&dest).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
@@ -462,5 +455,5 @@ pub(super) fn restore_locked(
             .with_context(|| format!("restored {}; rescan required", display_path(&dest)))?;
         let _ = fs::remove_dir(slot);
     }
-    Ok(dest)
+    Ok((dest, slot.to_owned()))
 }

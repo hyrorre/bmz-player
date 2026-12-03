@@ -37,8 +37,39 @@ impl MergeUi {
         });
     }
 
-    /// Drop restore buttons whose backup was just deleted.
-    pub(super) fn forget_deleted_backups(&mut self, slots: &[String]) {
+    pub(super) fn show_dismiss_missing(
+        &mut self,
+        ui: &mut egui::Ui,
+        paths: &AppPaths,
+        roots: &[PathEntry],
+        text: Localizer,
+    ) {
+        let Some(found) = self.found_backups.as_ref().filter(|f| !f.missing.is_empty()) else {
+            return;
+        };
+        let backups::Scope::Batch(record) = &found.scope else { return };
+        let label =
+            tr!(text, "merge-backups-dismiss-missing", "count" => group(found.missing.len()));
+        if ui
+            .button(label)
+            .on_hover_ui(|ui| {
+                for path in &found.missing {
+                    ui.label(path);
+                }
+            })
+            .clicked()
+        {
+            let (paths, roots, record, selected) =
+                (paths.clone(), roots.to_vec(), record.clone(), found.missing.clone());
+            self.confirm = None;
+            self.run(Job::Other, move || {
+                backups::dismiss_missing(&paths, &roots, &record, &selected)
+                    .map(ResultView::MissingDismissed)
+            });
+        }
+    }
+
+    pub(super) fn forget_backup_slots(&mut self, slots: &[String]) {
         let gone =
             |backup: &Path| backup.parent().is_some_and(|slot| slots.contains(&display_path(slot)));
         if let Some(applied) = &mut self.pairs.applied
@@ -81,6 +112,14 @@ impl MergeUi {
                     error,
                     tr!(text, "merge-backups-record-error", "error" => message.clone()),
                 );
+            }
+            if !report.marker_errors.is_empty() {
+                ui.collapsing(text.text("merge-backups-marker-error"), |ui| {
+                    for failure in &report.marker_errors {
+                        ui.label(&failure.slot);
+                        ui.weak(&failure.error);
+                    }
+                });
             }
         });
         ui.add_space(6.0);

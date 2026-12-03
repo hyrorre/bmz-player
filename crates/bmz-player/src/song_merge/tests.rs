@@ -457,6 +457,120 @@ fn apply_partial_batch(f: &Folders, names: &[&str]) -> PathBuf {
 }
 
 #[test]
+fn corrupt_history_does_not_block_restore_or_scoped_backup_deletion() {
+    let f = Folders::new();
+    let record = apply_partial_batch(&f, &["a", "b"]);
+    let dir = record.parent().unwrap();
+    fs::write(dir.join("batch-empty.json"), b"").unwrap();
+    fs::write(dir.join("batch-broken.json"), b"{").unwrap();
+    let find = |path: &Path| {
+        backups::find(
+            &f.roots,
+            &backups::Scope::Folder(path.into()),
+            |_, _| {},
+            &AtomicBool::default(),
+        )
+        .unwrap()
+    };
+    let collection = f.src.parent().unwrap().join("http").join(BACKUPS);
+    let all = find(&collection);
+    assert_eq!(all.slots.len(), 2);
+    let keep = &all.slots[0];
+    let backup = keep.path.join(keep.source.file_name().unwrap());
+    operations::restore(&f.paths, &f.roots, &backup, true).unwrap();
+    assert_eq!(fs::read(keep.source.join("base.bms")).unwrap(), BASE);
+    let only = find(&all.slots[1].path);
+    assert_eq!(only.slots.len(), 1);
+    assert_eq!(only.slots[0].path, all.slots[1].path);
+    let deleted =
+        backups::delete(&f.paths, &f.roots, &only.slots, |_, _| {}, &AtomicBool::default())
+            .unwrap();
+    assert_eq!(
+        (deleted.deleted.len(), deleted.failed.len(), deleted.marker_errors.len()),
+        (1, 0, 0)
+    );
+    assert!(deleted.record_error.is_none());
+    assert!(!backups::is_deleting(&only.slots[0].path).unwrap());
+    assert!(keep.path.exists());
+    let manifest = batch::load_manifest(&record).unwrap();
+    assert_eq!(manifest.pending(), 0);
+    assert_eq!(manifest.entries.iter().filter(|e| e.restored).count(), 1);
+    assert_eq!(manifest.entries.iter().filter(|e| e.deleted).count(), 1);
+    assert!(batch::history(&f.paths).unwrap().is_empty());
+    assert_eq!(fs::read(dir.join("batch-broken.json")).unwrap(), b"{");
+}
+
+#[test]
+fn dismissing_missing_history_rechecks_the_backup_and_its_root_without_deleting_files() {
+    let f = Folders::new();
+    let record = apply_partial_batch(&f, &["a", "b"]);
+    let scope = backups::Scope::Batch(record.clone());
+    let stop = AtomicBool::default();
+    let find = || backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
+    let slots = find().slots;
+    let slot = &slots[0];
+    let saved = f.paths.cache_dir.join("offline");
+    fs::rename(&slot.path, &saved).unwrap();
+    let missing = find().missing;
+    assert_eq!(missing.len(), 1);
+    assert_eq!(batch::load_manifest(&record).unwrap().pending(), 2);
+    let dismiss = || backups::dismiss_missing(&f.paths, &f.roots, &record, &missing);
+    fs::rename(&saved, &slot.path).unwrap();
+    assert!(dismiss().is_err());
+    fs::rename(&slot.path, &saved).unwrap();
+    let http = slot.source.parent().unwrap();
+    let offline = http.with_file_name("offline-http");
+    fs::rename(http, &offline).unwrap();
+    assert!(find().missing.is_empty());
+    assert!(dismiss().is_err());
+    fs::rename(&offline, http).unwrap();
+    assert_eq!(dismiss().unwrap(), [display_path(&slot.path)]);
+    assert!(find().missing.is_empty());
+    let manifest = batch::load_manifest(&record).unwrap();
+    assert_eq!(manifest.pending(), 1);
+    assert!(manifest.entries.iter().any(|e| e.dismissed && !e.restored && !e.deleted));
+    assert_eq!(fs::read(slot.source.join("credits.txt")).unwrap(), b"keep");
+    assert!(slots[1].path.is_dir());
+}
+
+#[cfg(windows)]
+#[test]
+fn deleting_a_backup_counts_it_once_when_its_marker_is_locked() {
+    use std::cell::RefCell;
+    use std::os::windows::fs::OpenOptionsExt;
+    let f = Folders::new();
+    let record = apply_partial_batch(&f, &["a"]);
+    let scope = backups::Scope::Batch(record.clone());
+    let stop = AtomicBool::default();
+    let find = || backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
+    let slots = find().slots;
+    let marker = slots[0].path.with_extension("bmz-deleting");
+    let handle = RefCell::new(None);
+    let report = backups::delete(
+        &f.paths,
+        &f.roots,
+        &slots,
+        |done, _| {
+            if done == 1 {
+                handle.replace(Some(
+                    fs::OpenOptions::new().read(true).share_mode(1).open(&marker).unwrap(),
+                ));
+            }
+        },
+        &stop,
+    )
+    .unwrap();
+    assert_eq!((report.deleted.len(), report.failed.len(), report.marker_errors.len()), (1, 0, 1));
+    assert!(report.record_error.is_none() && marker.exists());
+    assert_eq!(report.bytes, slots[0].bytes);
+    assert!(batch::load_manifest(&record).unwrap().entries[0].deleted);
+    drop(handle);
+    let retry = backups::delete(&f.paths, &f.roots, &find().slots, |_, _| {}, &stop).unwrap();
+    assert!(retry.marker_errors.is_empty() && !marker.exists());
+    assert_eq!(retry.bytes, 0);
+}
+
+#[test]
 fn stopping_backup_cleanup_after_one_slot_preserves_the_other_for_restore() {
     let f = Folders::new();
     let record = apply_partial_batch(&f, &["a", "b"]);
