@@ -1081,7 +1081,7 @@ pub struct JudgeConfig {
     #[serde(default)]
     pub visual_offset_auto_adjust: bool,
     pub judge_algorithm: JudgeAlgorithmConfig,
-    /// FAST/SLOW を表示する最小タイミング差(ms)。|delta| がこれ未満なら FAST/SLOW 表示なし。0=常時表示。
+    /// PGREATのFAST/SLOWを表示する最小誤差(ms)。0なら早い・遅い打鍵をすべて表示。
     #[serde(default)]
     pub fast_slow_display_threshold_ms: u32,
     /// FAST/SLOW を表示する判定範囲。PGREAT を除外するなど。

@@ -322,6 +322,14 @@ fn fast_slow_filter_applies_threshold_only_to_pgreat() {
     apply_fast_slow_display_filter(&mut replay_all_snapshot, 0, FastSlowDisplayScope::ThresholdMs);
     assert_eq!(replay_all_snapshot.recent_judgements[0].side, Some(TimingSide::Fast));
     assert!(!replay_all_snapshot.recent_judgements[0].timing_ms_suppressed);
+
+    let mut exact = RenderSnapshot {
+        recent_judgements: vec![judgement(Judge::PGreat, TimingSide::Slow, 0)],
+        ..Default::default()
+    };
+    apply_fast_slow_display_filter(&mut exact, 0, FastSlowDisplayScope::ThresholdMs);
+    assert_eq!(exact.recent_judgements[0].text, "PGREAT");
+    assert!(!exact.recent_judgements[0].timing_ms_suppressed);
 }
 
 #[test]

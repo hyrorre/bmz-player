@@ -507,7 +507,7 @@ fn fast_slow_threshold_applies_only_to_matching_judge_detail_destinations() {
             ));
 
             detail.op = vec![-early, -late];
-            assert!(destination_ops_match(&detail, &[], &state));
+            assert!(!destination_ops_match(&detail, &[], &state));
             detail.op = vec![op];
             state.judge_timing_sign[region] = Some(-sign);
             assert!(!destination_ops_match(&detail, &[], &state));
@@ -519,6 +519,62 @@ fn fast_slow_threshold_applies_only_to_matching_judge_detail_destinations() {
             assert!(destination_ops_match(&detail, &[], &state));
             assert!(destination_ops_match(&combo, &[], &state));
             assert!(destination_ops_match(&bomb, &[], &state));
+        }
+    }
+}
+
+#[test]
+fn fast_slow_detail_negation_draw_and_lr2_else_follow_the_same_hit() {
+    use serde_json::json;
+
+    let sources = mock_source("0", 1.0, 1.0);
+    for (condition, expected) in [
+        (json!({"op": [1242, -1242]}), [false; 3]),
+        (json!({"op": ["judge_1p_early", "!judge_1p_early"]}), [false; 3]),
+        (json!({"draw": 1242}), [true, false, false]),
+        (json!({"draw": -1242}), [false, true, true]),
+        (json!({"draw": "judge_1p_late"}), [false, false, true]),
+        (json!({"draw": "!judge_1p_early"}), [false, true, true]),
+        (json!({"op_expr": ["!judge_1p_early"]}), [false, true, true]),
+        (json!({"lr2Not": [{"op": [1242, 241]}]}), [false, true, true]),
+        (json!({"lr2Not": [{"lr2Not": [{"op": [1242]}]}]}), [true, false, false]),
+        // Compiled Lua main_state.option calls keep the generic condition.
+        (json!({"draw": "option(1242)"}), [false; 3]),
+    ] {
+        let mut dst = json!({"id":"label", "timer":46, "offset":33, "dst":[{"w":1,"h":1}]});
+        dst.as_object_mut().unwrap().extend(condition.as_object().unwrap().clone());
+        let doc = SkinDocument::from_json_value(&json!({
+            "type":0, "w":1, "h":1, "image":[{"id":"label","src":"0","w":1,"h":1}],
+            "destination":[dst]
+        }))
+        .unwrap();
+        let mut runtime = DynamicTimerRuntime::default();
+        for (i, (delta_us, visible)) in [-1, 0, 1].into_iter().zip(expected).enumerate() {
+            let now = 1_000 + i as i64;
+            let hit = crate::snapshot::DisplayJudgement {
+                lane: Lane::Key1,
+                judge: Judge::PGreat,
+                side: Some(if delta_us < 0 { TimingSide::Fast } else { TimingSide::Slow }),
+                delta_us,
+                time: TimeUs(now),
+                combo: 1,
+                text: "PGREAT".into(),
+                is_miss: false,
+                timing_ms_suppressed: false,
+            };
+            let hits = std::slice::from_ref(&hit);
+            let region = build_judge_region_state(hits, now, KeyMode::K7, 1);
+            runtime.ingest_judge_lane_state(hits, KeyMode::K7, 1, now);
+            let mut state =
+                SkinDrawState { fast_slow_threshold_enabled: true, ..Default::default() };
+            runtime.advance(&doc, &mut state, 1);
+            assert_eq!(state.judge_timing_sign, region.judge_timing_sign);
+            assert_eq!(skin_state_number(525, &state), Some(0));
+            assert_eq!(
+                doc.static_image_render_items(&sources, &state).len(),
+                usize::from(visible),
+                "{condition} at {delta_us} us"
+            );
         }
     }
 }

@@ -13,11 +13,8 @@ pub(in crate::skin) fn destination_ops_match(
     if !destination_property_conditions_match(destination, enabled_options, state) {
         return false;
     }
-    if destination
-        .lr2_not
-        .iter()
-        .any(|condition| lr2_condition_matches(condition, enabled_options, state))
-    {
+    let test_op = |op| test_judge_detail_or_skin_op(destination, op, enabled_options, state);
+    if destination.lr2_not.iter().any(|condition| lr2_condition_matches(condition, &test_op)) {
         return false;
     }
     if is_grade_diff_rank_destination(destination, state) {
@@ -26,19 +23,15 @@ pub(in crate::skin) fn destination_ops_match(
             .iter()
             .all(|&op| test_grade_diff_rank_op(destination, op, enabled_options, state));
     }
-    destination.op.iter().all(|&op| {
-        threshold_judge_detail_op(destination, op, state)
-            .unwrap_or_else(|| test_skin_op(op, enabled_options, state))
-    })
+    destination.op.iter().copied().all(test_op)
 }
 
 fn lr2_condition_matches(
     condition: &bmz_skin_document::SkinLr2ConditionDef,
-    enabled_options: &[i32],
-    state: &SkinDrawState,
+    test_op: &impl Fn(i32) -> bool,
 ) -> bool {
-    test_skin_ops(&condition.op, enabled_options, state)
-        && condition.not.iter().all(|child| !lr2_condition_matches(child, enabled_options, state))
+    condition.op.iter().copied().all(test_op)
+        && condition.not.iter().all(|child| !lr2_condition_matches(child, test_op))
 }
 
 pub(in crate::skin) fn destination_property_conditions_match(
@@ -50,11 +43,8 @@ pub(in crate::skin) fn destination_property_conditions_match(
         if let Some(property) = resolve_boolean_property_name(expression) {
             let enabled = if is_grade_diff_rank_destination(destination, state) {
                 test_grade_diff_rank_op(destination, property.id, enabled_options, state)
-            } else if property.negated {
-                test_skin_op(property.id, enabled_options, state)
             } else {
-                threshold_judge_detail_op(destination, property.id, state)
-                    .unwrap_or_else(|| test_skin_op(property.id, enabled_options, state))
+                test_judge_detail_or_skin_op(destination, property.id, enabled_options, state)
             };
             enabled ^ property.negated
         } else {
@@ -63,29 +53,19 @@ pub(in crate::skin) fn destination_property_conditions_match(
     })
 }
 
-fn threshold_judge_detail_op(
+fn test_judge_detail_or_skin_op(
     destination: &SkinDestinationDef,
     op: i32,
+    enabled_options: &[i32],
     state: &SkinDrawState,
-) -> Option<bool> {
-    if !state.fast_slow_threshold_enabled {
-        return None;
+) -> bool {
+    if state.fast_slow_threshold_enabled
+        && let Some((region, sign)) = destination.judge_detail_direction(op)
+        && state.judge_index[region] == Some(0)
+    {
+        return (state.judge_timing_sign[region] == Some(sign)) ^ (op < 0);
     }
-    let (region, sign) = match (op, destination.timer) {
-        (1242, Some(46)) => (0, 1),
-        (1243, Some(46)) => (0, -1),
-        (1262, Some(47)) => (1, 1),
-        (1263, Some(47)) => (1, -1),
-        (1362, Some(247)) => (2, 1),
-        (1363, Some(247)) => (2, -1),
-        _ => return None,
-    };
-    // EARLY/LATE also controls bombs and combo variants. Only extend judge-detail destinations.
-    const OFFSET_JUDGE_DETAIL: i32 = 33;
-    (state.judge_index[region] == Some(0)
-        && (destination.offset == OFFSET_JUDGE_DETAIL
-            || destination.offsets.contains(&OFFSET_JUDGE_DETAIL)))
-    .then_some(state.judge_timing_sign[region] == Some(sign))
+    test_skin_op(op, enabled_options, state)
 }
 
 fn test_grade_diff_rank_op(

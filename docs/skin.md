@@ -3478,8 +3478,11 @@ FAST/SLOW optionとタイミング差refには、既存の判定表示設定と�
 ### 標準のFAST/SLOW文字表示
 
 標準のFAST/SLOW文字表示にも `ThresholdMs` を適用します。判定詳細オフセット `33` と同じ領域の
-判定タイマー（`46/47/247`）を持つdestinationでは、正のFAST/SLOW条件
+判定タイマー（`46/47/247`）を持つdestinationでは、FAST/SLOW条件
 `1242/1243/1262/1263/1362/1363` が、閾値以上で方向のあるPGREATでも成立します。
+数値・プロパティ名を直接指定した `op` と `draw` は同じ条件です。負のID、名前の `!`、
+LR2の `#ELSE` は対応する条件の結果を反転します。閾値0で誤差がちょうど0 µsのPGREATは
+EARLY・LATEともに偽になり、タイミング差refは0を返します。
 `Auto` と、ボムやコンボ等の条件やLuaの `main_state.option` にはbeatoraja互換のPGREAT除外を適用します。
 
 ### BMZ BPM Change Preview Refs

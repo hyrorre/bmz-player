@@ -793,6 +793,19 @@ pub struct DisplayJudgement {
     pub timing_ms_suppressed: bool,
 }
 
+impl DisplayJudgement {
+    /// 判定詳細の表示方向。ゲームの採点上はジャストにも side が割り当てられる。
+    pub fn judge_detail_timing_sign(&self) -> Option<i8> {
+        if self.judge == Judge::PGreat && self.delta_us == 0 {
+            return None;
+        }
+        self.side.map(|side| match side {
+            TimingSide::Fast => 1,
+            TimingSide::Slow => -1,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DisplayInput {
     pub lane: Lane,
