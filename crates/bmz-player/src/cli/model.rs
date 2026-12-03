@@ -81,11 +81,55 @@ pub enum TableCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SongsCommand {
-    Add { path: String, recursive: bool, enabled: bool },
+    DownloadPlan {
+        package: String,
+        hash: String,
+        parents: Vec<String>,
+        prefer_roots: Vec<std::path::PathBuf>,
+    },
+    Duplicates {
+        root: Option<String>,
+    },
+    Merge {
+        source: String,
+        destination: String,
+        apply: bool,
+        both_directions: bool,
+        prefer_roots: Vec<std::path::PathBuf>,
+    },
+    RestoreMerge {
+        backup: String,
+        apply: bool,
+    },
+    MergeBatch {
+        source: String,
+        destination: String,
+        duplicates_only: bool,
+        apply: bool,
+        prefer_roots: Vec<std::path::PathBuf>,
+    },
+    RestoreMergeBatch {
+        record: String,
+        apply: bool,
+    },
+    Add {
+        path: String,
+        recursive: bool,
+        enabled: bool,
+    },
     List,
-    Load { target: Option<String>, use_everything: Option<bool> },
-    Reload { target: Option<String>, use_everything: Option<bool> },
-    Encoding { chart: String, label: Option<String> },
+    Load {
+        target: Option<String>,
+        use_everything: Option<bool>,
+    },
+    Reload {
+        target: Option<String>,
+        use_everything: Option<bool>,
+    },
+    Encoding {
+        chart: String,
+        label: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

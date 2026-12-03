@@ -1,6 +1,95 @@
 use super::*;
 
 #[test]
+fn song_routing_cli_validates_preferred_root_and_apply_flags() {
+    use std::path::PathBuf;
+
+    let root = std::env::temp_dir().join("merge-base");
+    let other = root.with_file_name("other-base");
+    let base = root.to_str().unwrap();
+    let merge = parse_command(["songs", "merge", "a", "b", "--apply", "--prefer-root", base]);
+    assert!(matches!(
+        merge.unwrap(), Command::Songs(SongsCommand::Merge { apply: true, prefer_roots, .. })
+            if prefer_roots == [PathBuf::from(base)]
+    ));
+    let download = parse_command(["songs", "download-plan", "a", "hash", "--prefer-root", base]);
+    assert!(matches!(
+        download.unwrap(), Command::Songs(SongsCommand::DownloadPlan { prefer_roots, .. })
+            if prefer_roots == [PathBuf::from(base)]
+    ));
+    let both = parse_command([
+        "songs",
+        "merge",
+        "a",
+        "b",
+        "--both-directions",
+        "--prefer-root",
+        base,
+        "--prefer-root",
+        other.to_str().unwrap(),
+    ]);
+    assert!(matches!(
+        both.unwrap(), Command::Songs(SongsCommand::Merge { both_directions: true, prefer_roots, .. })
+            if prefer_roots == [root.clone(), other.clone()]
+    ));
+    let batch = parse_command(["songs", "merge-batch", "a", "b", "--prefer-root", base, "--apply"]);
+    assert!(matches!(
+        batch.unwrap(), Command::Songs(SongsCommand::MergeBatch { apply: true, prefer_roots, .. })
+            if prefer_roots == [root]
+    ));
+    assert!(
+        parse_command(["songs", "merge-batch", "a", "b", "--prefer-root", "relative"]).is_err()
+    );
+    assert!(parse_command(["songs", "merge-batch", "a", "b", "--prefer-root"]).is_err());
+    assert!(
+        parse_command(["songs", "download-plan", "a", "hash", "--prefer-root", "relative"])
+            .is_err()
+    );
+    for flags in [
+        &["--prefer-root"][..],
+        &["--prefer-root", "--apply"],
+        &["--prefer-root", "relative"],
+        &["--apply", "--dry-run"],
+        &["--both-directions", "--apply"],
+    ] {
+        assert!(
+            parse_command(["songs", "merge", "a", "b"].into_iter().chain(flags.iter().copied()))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn batch_merge_defaults_to_preview_and_includes_verified_appends() {
+    let args = ["songs", "merge-batch", "http", "INSANE"];
+    assert!(matches!(
+        parse_command(args).unwrap(),
+        Command::Songs(SongsCommand::MergeBatch { apply: false, duplicates_only: false, .. })
+    ));
+    assert!(matches!(
+        parse_command(args.into_iter().chain(["--apply", "--duplicates-only"])).unwrap(),
+        Command::Songs(SongsCommand::MergeBatch { apply: true, duplicates_only: true, .. })
+    ));
+    for flags in [&["--apply", "--dry-run"][..], &["--both-directions"], &["--unknown"]] {
+        assert!(parse_command(args.into_iter().chain(flags.iter().copied())).is_err());
+    }
+    assert!(parse_command(["songs", "merge-batch", "http", "--apply"]).is_err());
+    assert!(matches!(
+        parse_command(["songs", "restore-merge-batch", "batch.json"]).unwrap(),
+        Command::Songs(SongsCommand::RestoreMergeBatch { apply: false, .. })
+    ));
+    assert!(matches!(
+        parse_command(["songs", "restore-merge-batch", "batch.json", "--apply"]).unwrap(),
+        Command::Songs(SongsCommand::RestoreMergeBatch { apply: true, .. })
+    ));
+    for args in
+        [&["songs", "restore-merge-batch"][..], &["songs", "restore-merge-batch", "--apply"]]
+    {
+        assert!(parse_command(args.iter().copied()).is_err());
+    }
+}
+
+#[test]
 fn export_ffmpeg_args_keep_quoted_values_and_assign_each_stage() {
     let Command::Export(options) = parse_command([
         "export",

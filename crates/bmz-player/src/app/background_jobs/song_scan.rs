@@ -588,6 +588,7 @@ mod tests {
             title: format!("Chart {request_id}"),
             save_dir: PathBuf::new(),
             keep_archive: true,
+            merge: Default::default(),
             action: MissingChartAction::Http {
                 api_url: format!("https://download.test/{request_id}.zip"),
                 md5: String::new(),
@@ -655,6 +656,7 @@ mod tests {
         (
             id,
             ChartDownloadResult {
+                residual_path: None,
                 archive_cache_key: None,
                 archive_sha256: None,
                 request_id: id,

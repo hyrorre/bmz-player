@@ -53,7 +53,16 @@ pub fn prepare_bulk_download(
     data_dir: &Path,
 ) -> Result<BulkDownloadPlan> {
     let rows = db.registered_table_entries_at_level(&scope.source_url, scope.level.as_deref())?;
-    Ok(plan_rows(rows, config, scope, data_dir))
+    let mut plan = plan_rows(rows, config, scope, data_dir);
+    if config.merge_existing
+        && let Some(path) = db.conn().path()
+    {
+        for req in &mut plan.requests {
+            req.merge.database = Some(path.into());
+            req.merge.prefer_roots = config.merge_prefer_roots.clone();
+        }
+    }
+    Ok(plan)
 }
 
 fn plan_rows(
@@ -72,12 +81,14 @@ fn plan_rows(
             continue;
         }
         let metadata = ChartDownloadMetadata {
+            mode: row.mode,
             md5: row.md5,
             sha256: row.sha256,
             url: row.url,
             append_url: row.append_url,
             ipfs: row.ipfs,
             append_ipfs: row.append_ipfs,
+            org_md5: row.org_md5,
         };
         let identity = ChartDownloadIdentity::from_metadata(&metadata);
         if identity.sha256.is_none() && identity.md5.is_none() {
@@ -85,7 +96,12 @@ fn plan_rows(
             continue;
         }
         let action = choose_missing_chart_action(config, &metadata);
-        if !matches!(action, MissingChartAction::Http { .. } | MissingChartAction::Ipfs { .. }) {
+        if !matches!(
+            action,
+            MissingChartAction::Http { .. }
+                | MissingChartAction::HttpDifference { .. }
+                | MissingChartAction::Ipfs { .. }
+        ) {
             counts.unavailable += 1;
             continue;
         }
@@ -107,6 +123,7 @@ fn plan_rows(
         }
         let save_dir = super::save_dir_for_action(config, &action, data_dir);
         requests.push(ChartDownloadRequest {
+            merge: super::MergeDownload::from_metadata(&metadata),
             keep_archive: config.http_keep_archive,
             request_id: 0,
             identity,

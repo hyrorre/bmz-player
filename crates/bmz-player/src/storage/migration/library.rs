@@ -1025,4 +1025,10 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
              FROM whitespace
              WHERE md5 <> lower(trim(md5, chars)) OR sha256 <> lower(trim(sha256, chars));"],
     },
+    Migration {
+        version: 44,
+        statements: &[
+            "ALTER TABLE difficulty_table_entries ADD COLUMN org_md5 TEXT NOT NULL DEFAULT '[]';",
+        ],
+    },
 ];

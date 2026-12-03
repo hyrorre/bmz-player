@@ -236,6 +236,7 @@ pub struct TableEntryListItem {
     pub append_url: String,
     pub ipfs: String,
     pub append_ipfs: String,
+    pub org_md5: Vec<String>,
     pub chart: Option<ChartListItem>,
 }
 

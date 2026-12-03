@@ -30,6 +30,7 @@ pub struct FetchedTableEntry {
     pub append_url: String,
     pub ipfs: String,
     pub append_ipfs: String,
+    pub org_md5: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +56,25 @@ struct HeaderJson {
     /// grade_mirror and gauge_lr2 constraints.
     #[serde(default)]
     grade: Option<serde_json::Value>,
+}
+
+fn deserialize_parent_hashes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let items = match &value {
+        serde_json::Value::Array(items) => items.as_slice(),
+        _ => std::slice::from_ref(&value),
+    };
+    let mut hashes: Vec<_> = items
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter_map(|s| crate::storage::common::hex_to_hash::<16>(s.trim()).ok())
+        .map(|h| crate::storage::common::hash_to_hex(&h))
+        .collect();
+    hashes.sort_unstable();
+    hashes.dedup();
+    Ok(hashes)
 }
 
 fn deserialize_table_mode<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -150,6 +170,8 @@ struct DataEntry {
         alias = "ipfs_diff"
     )]
     appendipfs: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_parent_hashes")]
+    org_md5: Vec<String>,
 }
 
 /// Fetches and parses a BMS difficulty table.
@@ -238,6 +260,7 @@ pub(crate) async fn fetch_difficulty_table_with_client(
                 append_url: trimmed_or_default(entry.appendurl),
                 ipfs: trimmed_or_default(entry.ipfs),
                 append_ipfs: trimmed_or_default(entry.appendipfs),
+                org_md5: entry.org_md5,
             });
         }
     }
@@ -604,6 +627,20 @@ mod tests {
         assert_eq!(map_merged_level("1".to_string(), Some(&rule)), Some("10".to_string()));
         assert_eq!(map_merged_level("2".to_string(), Some(&rule)), None);
         assert_eq!(map_merged_level("3".to_string(), Some(&rule)), Some("3".to_string()));
+    }
+
+    #[test]
+    fn parent_hashes_accept_single_values_arrays_and_legacy_rows() {
+        let hash = "a1".repeat(16);
+        for value in
+            [serde_json::json!(hash), serde_json::json!([hash.to_uppercase(), hash, 7, "bad"])]
+        {
+            let entry: DataEntry =
+                serde_json::from_value(serde_json::json!({"org_md5":value})).unwrap();
+            assert_eq!(entry.org_md5, std::slice::from_ref(&hash));
+        }
+        let entry: DataEntry = serde_json::from_str("{}").unwrap();
+        assert!(entry.org_md5.is_empty());
     }
 
     #[test]

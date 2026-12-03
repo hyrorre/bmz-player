@@ -8,7 +8,7 @@ use super::migration::{NORMALIZED_TABLE_HASH_VERSION, TABLE_HASH_WHITESPACE};
 use crate::difficulty_table::FetchedDifficultyTable;
 
 // Stored in the existing download_metadata_version column.
-const TABLE_METADATA_VERSION: i64 = 2;
+const TABLE_METADATA_VERSION: i64 = 3;
 
 #[derive(Debug, Clone)]
 pub struct DifficultyTableRecord {
@@ -44,6 +44,7 @@ pub struct TableEntryRow {
     pub append_url: String,
     pub ipfs: String,
     pub append_ipfs: String,
+    pub org_md5: Vec<String>,
 }
 
 pub(super) fn upsert_difficulty_table(
@@ -97,8 +98,8 @@ pub(super) fn upsert_difficulty_table_in_transaction(
     let mut insert = conn.prepare(
         "INSERT INTO difficulty_table_entries
              (table_id, level, md5, sha256, title, artist, comment,
-              url, append_url, ipfs, append_ipfs, mode)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+              url, append_url, ipfs, append_ipfs, mode, org_md5)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )?;
     for entry in &table.entries {
         insert.execute(params![
@@ -114,6 +115,7 @@ pub(super) fn upsert_difficulty_table_in_transaction(
             entry.ipfs,
             entry.append_ipfs,
             entry.mode,
+            serde_json::to_string(&entry.org_md5)?,
         ])?;
     }
 
@@ -197,7 +199,7 @@ pub(super) fn list_table_entries(
 ) -> Result<Vec<TableEntryRow>> {
     let sql = "
         SELECT dte.level, dte.md5, dte.sha256, dte.title, dte.artist, dte.comment,
-               dte.url, dte.append_url, dte.ipfs, dte.append_ipfs, dte.mode
+               dte.url, dte.append_url, dte.ipfs, dte.append_ipfs, dte.mode, dte.org_md5
         FROM difficulty_table_entries dte
         JOIN difficulty_tables dt ON dt.id = dte.table_id
         WHERE dt.source_url = ?1";
@@ -212,7 +214,7 @@ pub(super) fn list_table_entries_at_level(
 ) -> Result<Vec<TableEntryRow>> {
     let sql = "
         SELECT dte.level, dte.md5, dte.sha256, dte.title, dte.artist, dte.comment,
-               dte.url, dte.append_url, dte.ipfs, dte.append_ipfs, dte.mode
+               dte.url, dte.append_url, dte.ipfs, dte.append_ipfs, dte.mode, dte.org_md5
         FROM difficulty_table_entries dte
         JOIN difficulty_tables dt ON dt.id = dte.table_id
         WHERE dt.source_url = ?1 AND dte.level = ?2";
@@ -245,7 +247,7 @@ pub(super) fn find_table_entry_by_hash(
     }
     let sql = "
         SELECT dte.level, dte.md5, dte.sha256, dte.title, dte.artist, dte.comment,
-               dte.url, dte.append_url, dte.ipfs, dte.append_ipfs, dte.mode
+               dte.url, dte.append_url, dte.ipfs, dte.append_ipfs, dte.mode, dte.org_md5
         FROM difficulty_table_entries dte
         JOIN difficulty_tables dt ON dt.id = dte.table_id
         WHERE dt.source_url = ?1
@@ -281,6 +283,9 @@ fn table_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TableEntryR
         ipfs: row.get(8)?,
         append_ipfs: row.get(9)?,
         mode: row.get(10)?,
+        org_md5: serde_json::from_str(&row.get::<_, String>(11)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(11, rusqlite::types::Type::Text, Box::new(e))
+        })?,
     })
 }
 
@@ -468,6 +473,7 @@ mod tests {
                     append_url: "https://example.com/song-a-diff".to_string(),
                     ipfs: "/ipfs/bafy-song-a".to_string(),
                     append_ipfs: "/ipfs/bafy-song-a-diff".to_string(),
+                    org_md5: vec!["a1".repeat(16)],
                 },
                 FetchedTableEntry {
                     level: "2".to_string(),
@@ -557,20 +563,25 @@ mod tests {
         let previous =
             LIBRARY_MIGRATIONS.partition_point(|m| m.version < NORMALIZED_TABLE_HASH_VERSION);
         run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..previous]).unwrap();
-        let table = sample_table("https://example.com/legacy");
-        let id = upsert_difficulty_table(&mut conn, &table).unwrap();
+        let source = "https://example.com/legacy";
+        conn.execute(
+            "INSERT INTO difficulty_tables (id, source_url, head_url, name, symbol, level_order, fetched_at)
+             VALUES (1, ?1, ?1, 'Legacy table', '★', '[]', 1)",
+            [source],
+        )
+        .unwrap();
         let sha256 = hash_to_hex(&[0xab; 32]);
         let md5 = hash_to_hex(&[0xcd; 16]);
         conn.execute(
-            "UPDATE difficulty_table_entries SET sha256 = ?1, md5 = ?2 WHERE table_id = ?3",
+            "INSERT INTO difficulty_table_entries (table_id, level, sha256, md5, title, artist, comment)
+             VALUES (1, '1', ?1, ?2, 'Old chart', '', ''), (1, '2', ?1, ?2, 'Other chart', '', '')",
             params![
                 format!("\u{3000}{}\t", sha256.to_uppercase()),
                 format!("\n{}\u{a0}", md5.to_uppercase()),
-                id
             ],
         )
         .unwrap();
-        let sources = [table.source_url];
+        let sources = [source.to_owned()];
         let readonly =
             Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let lookup = |conn| {
@@ -581,7 +592,17 @@ mod tests {
         assert_eq!(before.iter().map(|entry| entry.level.as_str()).collect::<Vec<_>>(), ["1", "2"]);
         assert_ne!(before[0].sha256, sha256);
 
-        run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
+        // First stop at main's v43, then reopen through the normal Select startup path.
+        run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..=previous]).unwrap();
+        assert_eq!(
+            conn.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0)).unwrap(),
+            43
+        );
+        assert!(!conn.column_exists(None, "difficulty_table_entries", "org_md5").unwrap());
+        crate::storage::migration::migrate_library_db_for_select(&path).unwrap();
+        let rows = list_table_entries(&readonly, source).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|entry| entry.org_md5.is_empty()));
         let upgraded = lookup(&conn);
         assert_eq!(upgraded.len(), 2);
         assert_eq!(lookup(&readonly).len(), 2);
@@ -596,6 +617,12 @@ mod tests {
         assert!(plan.iter().any(|step| step.contains("idx_dte_sha256")), "{plan:?}");
         assert!(plan.iter().any(|step| step.contains("idx_dte_md5")), "{plan:?}");
         assert!(plan.iter().all(|step| !step.starts_with("SCAN dte")), "{plan:?}");
+        upsert_difficulty_table(&mut conn, &sample_table(source)).unwrap();
+        crate::storage::migration::migrate_library_db(&path).unwrap();
+        assert_eq!(
+            list_table_entries_at_level(&readonly, source, "1").unwrap()[0].org_md5,
+            ["a1".repeat(16)]
+        );
     }
 
     #[test]
@@ -627,6 +654,7 @@ mod tests {
         assert_eq!(rows[0].append_url, "https://example.com/song-a-diff");
         assert_eq!(rows[0].ipfs, "/ipfs/bafy-song-a");
         assert_eq!(rows[0].append_ipfs, "/ipfs/bafy-song-a-diff");
+        assert_eq!(rows[0].org_md5, ["a1".repeat(16)]);
     }
 
     #[test]
@@ -653,6 +681,7 @@ mod tests {
         let rows = list_table_entries(&conn, source).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "Old chart");
+        assert!(rows[0].org_md5.is_empty());
         assert_eq!(rows[0].url, "https://example.com/download");
         assert_eq!(rows[0].mode, None);
         assert!(list_difficulty_table_sources_with_current_metadata(&conn).unwrap().is_empty());

@@ -80,6 +80,39 @@ mod tests {
     };
 
     #[test]
+    fn invalid_preferred_roots_do_not_prevent_loading_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let first = dir.path().join("first");
+        let second = dir.path().join("second");
+        let config = AppConfig::default();
+        let mut saved = toml::Value::try_from(&config).unwrap();
+        let downloads = saved["downloads"].as_table_mut().unwrap();
+        downloads.insert("merge_existing".into(), true.into());
+        let foreign = if cfg!(windows) { r"\BMS" } else { r"C:\BMS" };
+        downloads.insert(
+            "merge_prefer_roots".into(),
+            toml::Value::Array(vec![
+                first.to_str().unwrap().into(),
+                "relative".into(),
+                7.into(),
+                foreign.into(),
+                second.to_str().unwrap().into(),
+            ]),
+        );
+        std::fs::write(&path, toml::to_string(&saved).unwrap()).unwrap();
+        let loaded = load_app_config(&path).unwrap();
+        assert!(loaded.downloads.merge_existing);
+        assert_eq!(loaded.downloads.merge_prefer_roots, [first, second]);
+
+        saved["downloads"]["merge_prefer_roots"] = "relative".into();
+        std::fs::write(&path, toml::to_string(&saved).unwrap()).unwrap();
+        let loaded = load_app_config(&path).unwrap();
+        assert!(loaded.downloads.merge_existing);
+        assert!(loaded.downloads.merge_prefer_roots.is_empty());
+    }
+
+    #[test]
     fn missing_tables_section_uses_current_defaults() {
         let defaults = AppConfig::default();
         let mut legacy = toml::Value::try_from(&defaults).unwrap();

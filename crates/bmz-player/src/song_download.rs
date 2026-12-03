@@ -14,6 +14,9 @@ use std::sync::{
 };
 
 mod bulk;
+mod differential;
+pub use differential::MergeDownload;
+pub(crate) use differential::plan_package;
 mod http_response;
 mod manager;
 mod network;
@@ -47,12 +50,14 @@ const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChartDownloadMetadata {
+    pub mode: Option<String>,
     pub md5: String,
     pub sha256: String,
     pub url: String,
     pub append_url: String,
     pub ipfs: String,
     pub append_ipfs: String,
+    pub org_md5: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +79,7 @@ impl ChartDownloadSource {
 pub enum MissingChartAction {
     Ipfs { api_url: String, cids: Vec<String> },
     Http { api_url: String, md5: String, sha256: String },
+    HttpDifference { url: String },
     Browser(Vec<String>),
     Unavailable,
 }
@@ -93,6 +99,7 @@ pub fn save_dir_for_action(
 #[derive(Debug, Clone)]
 pub struct ChartDownloadRequest {
     pub keep_archive: bool,
+    pub merge: MergeDownload,
     pub request_id: u64,
     pub identity: ChartDownloadIdentity,
     pub action: MissingChartAction,
@@ -101,6 +108,15 @@ pub struct ChartDownloadRequest {
 }
 
 impl ChartDownloadRequest {
+    fn only_difference(&self) -> bool {
+        match &self.action {
+            MissingChartAction::HttpDifference { .. } => true,
+            MissingChartAction::Ipfs { cids, .. } => {
+                cids.as_slice() == std::slice::from_ref(&self.merge.append_ipfs)
+            }
+            _ => false,
+        }
+    }
     fn keeps_archive(&self) -> bool {
         self.keep_archive && matches!(self.action, MissingChartAction::Http { .. })
     }
@@ -108,6 +124,7 @@ impl ChartDownloadRequest {
 
 #[derive(Debug, Clone)]
 pub struct ChartDownloadResult {
+    pub residual_path: Option<PathBuf>,
     pub(crate) archive_cache_key: Option<[u8; 32]>,
     /// SHA-256 of the downloaded archive bytes, in download order for IPFS.
     pub archive_sha256: Option<[u8; 32]>,
@@ -236,6 +253,18 @@ pub fn choose_missing_chart_action(
         };
     }
 
+    if config.merge_existing
+        && config.http_enabled
+        && !config.http_keep_archive
+        && (identity.md5.is_some() || identity.sha256.is_some())
+        && !metadata.org_md5.is_empty()
+        && let Ok(url) = Url::parse(metadata.append_url.trim())
+        && validate_http_scheme(&url).is_ok()
+        && (crate::song_merge::is_chart(Path::new(url.path()))
+            || bmz_song_resource::archive_extension(url.path()).is_some())
+    {
+        return MissingChartAction::HttpDifference { url: url.into() };
+    }
     let urls = validated_browser_urls([&metadata.url, &metadata.append_url]);
     if urls.is_empty() {
         MissingChartAction::Unavailable
@@ -320,7 +349,9 @@ async fn download_chart_inner(
     control.set_state(DownloadState::Resolving);
     let source = match &request.action {
         MissingChartAction::Ipfs { .. } => ChartDownloadSource::Ipfs,
-        MissingChartAction::Http { .. } => ChartDownloadSource::Http,
+        MissingChartAction::Http { .. } | MissingChartAction::HttpDifference { .. } => {
+            ChartDownloadSource::Http
+        }
         MissingChartAction::Browser(_) | MissingChartAction::Unavailable => {
             bail!("ダウンロード以外の取得方法が指定されました")
         }
@@ -341,6 +372,7 @@ async fn download_chart_inner(
     })?;
 
     let initial_url = match &request.action {
+        MissingChartAction::HttpDifference { url } => Url::parse(url)?,
         MissingChartAction::Http { api_url, md5, sha256 } => {
             expand_http_api_url(api_url, md5, sha256)?
         }
@@ -350,24 +382,25 @@ async fn download_chart_inner(
         )?,
         _ => unreachable!("download action was checked above"),
     };
-    let network =
+    let network = if matches!(request.action, MissingChartAction::HttpDifference { .. }) {
+        network::DownloadResolver::public(&initial_url, services).await?
+    } else {
         network::DownloadResolver::new(&initial_url, services.resolver(), services.timeout())
-            .await?;
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("bmz-player/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(network::CONNECT_TIMEOUT)
-        .timeout(services.timeout())
-        .dns_resolver(Arc::clone(&network))
-        .redirect(reqwest::redirect::Policy::none());
-    #[cfg(test)]
-    let client = if services.use_system_proxy { client } else { client.no_proxy() };
-    #[cfg(test)]
-    let client = services
-        .address_overrides
-        .iter()
-        .fold(client, |client, (host, addresses)| client.resolve_to_addrs(host, addresses));
-    let client = client.build()?;
+            .await?
+    };
+    let client = download_client(&network, services)?;
+    if request.merge.enabled(&request)
+        && let Some(result) =
+            differential::try_difference(&request, &network, &client, services, control, &work_dir)
+                .await?
+    {
+        return Ok(result);
+    }
 
+    anyhow::ensure!(
+        !matches!(request.action, MissingChartAction::HttpDifference { .. }),
+        "difference not installed: verify the base folder, resources and distribution page"
+    );
     let mut cache_owner = None;
     let mut archive_hasher = sha2::Sha256::new();
     let ensure_changed = |hasher: &sha2::Sha256| -> Result<()> {
@@ -433,7 +466,7 @@ async fn download_chart_inner(
             // The first owner publishes a saved directory or archive. Followers keep
             // their own hashes and verify each one after the shared partial scan.
             let mut direct_response = direct_response;
-            loop {
+            while !request.merge.enabled(&request) {
                 control.check()?;
                 let (shared, owner) = {
                     let mut cache = services.archives.lock().unwrap_or_else(|e| e.into_inner());
@@ -518,10 +551,18 @@ async fn download_chart_inner(
             }
             if md5.is_empty() { sha256.clone() } else { md5.clone() }
         }
-        MissingChartAction::Browser(_) | MissingChartAction::Unavailable => unreachable!(),
+        MissingChartAction::Browser(_)
+        | MissingChartAction::HttpDifference { .. }
+        | MissingChartAction::Unavailable => unreachable!(),
     };
 
     control.check()?;
+    if request.merge.enabled(&request) {
+        if let Some(result) = differential::install(&request, &staging_dir, control)? {
+            return Ok(result);
+        }
+        differential::validate_separate(&request, &staging_dir)?;
+    }
     let mut final_path = unique_final_dir(&root_dir, &request.title, &hash_hint);
     let staged = if request.keeps_archive() {
         let extension = crate::song_archive::detect_format(&archive_path)?.extension();
@@ -537,6 +578,7 @@ async fn download_chart_inner(
     std::fs::remove_file(&archive_path).ok();
 
     let result = ChartDownloadResult {
+        residual_path: None,
         archive_cache_key: cache_owner.as_ref().map(|owner| owner.key),
         archive_sha256: Some(archive_hasher.finalize().into()),
         request_id: request.request_id,
@@ -584,6 +626,26 @@ pub async fn download_charts(requests: Vec<ChartDownloadRequest>) -> ChartDownlo
         }
     }
     result
+}
+
+fn download_client(
+    network: &Arc<network::DownloadResolver>,
+    services: &DownloadServices,
+) -> Result<reqwest::Client> {
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("bmz-player/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(network::CONNECT_TIMEOUT)
+        .timeout(services.timeout())
+        .dns_resolver(Arc::clone(network))
+        .redirect(reqwest::redirect::Policy::none());
+    #[cfg(test)]
+    let client = if services.use_system_proxy { client } else { client.no_proxy() };
+    #[cfg(test)]
+    let client = services
+        .address_overrides
+        .iter()
+        .fold(client, |client, (host, addresses)| client.resolve_to_addrs(host, addresses));
+    Ok(client.build()?)
 }
 
 async fn request_ipfs_archive(
@@ -903,12 +965,14 @@ mod tests {
 
     fn metadata() -> ChartDownloadMetadata {
         ChartDownloadMetadata {
+            mode: None,
             md5: "00112233445566778899aabbccddeeff".to_string(),
             sha256: "11".repeat(32),
             url: "https://example.com/song".to_string(),
             append_url: "https://example.com/diff".to_string(),
             ipfs: "/ipfs/bafybeigdyrzt5sfp7udm7hu76uh7y26nf3ktekzrxql4i5f3u".to_string(),
             append_ipfs: String::new(),
+            org_md5: Vec::new(),
         }
     }
 
@@ -954,6 +1018,7 @@ mod tests {
     fn ipfs_has_priority_over_http_and_browser() {
         let config = ChartDownloadsConfig {
             http_keep_archive: false,
+            merge_existing: false,
             http_source: Default::default(),
             http_parallelism: 3,
             ipfs_enabled: true,
@@ -973,6 +1038,7 @@ mod tests {
     fn http_is_used_when_ipfs_has_no_cid() {
         let config = ChartDownloadsConfig {
             http_keep_archive: false,
+            merge_existing: false,
             http_source: Default::default(),
             http_parallelism: 3,
             ipfs_enabled: true,
@@ -1150,6 +1216,7 @@ mod tests {
             .into_iter()
             .map(|title| ChartDownloadRequest {
                 keep_archive: false,
+                merge: Default::default(),
                 request_id: 0,
                 identity: ChartDownloadIdentity::default(),
                 action: MissingChartAction::Unavailable,

@@ -720,13 +720,11 @@ impl WinitApp {
                     "missing chart has no available acquisition source"
                 );
             }
-            action @ (MissingChartAction::Ipfs { .. } | MissingChartAction::Http { .. }) => {
+            action @ (MissingChartAction::Ipfs { .. }
+            | MissingChartAction::HttpDifference { .. }
+            | MissingChartAction::Http { .. }) => {
                 self.spawn_chart_download_batch(
-                    vec![(
-                        action,
-                        row.display_title().to_string(),
-                        crate::song_download::ChartDownloadIdentity::from_metadata(&metadata),
-                    )],
+                    vec![(action, row.display_title().to_string(), metadata)],
                     true,
                 );
             }
@@ -763,12 +761,10 @@ impl WinitApp {
         }) {
             let metadata = chart.acquisition_metadata();
             match choose_missing_chart_action(&self.boot.app_config.downloads, &metadata) {
-                action @ (MissingChartAction::Ipfs { .. } | MissingChartAction::Http { .. }) => {
-                    downloads.push((
-                        action,
-                        chart.display_title().to_string(),
-                        crate::song_download::ChartDownloadIdentity::from_metadata(&metadata),
-                    ));
+                action @ (MissingChartAction::Ipfs { .. }
+                | MissingChartAction::HttpDifference { .. }
+                | MissingChartAction::Http { .. }) => {
+                    downloads.push((action, chart.display_title().to_string(), metadata));
                 }
                 MissingChartAction::Browser(urls) => browser_urls.extend(urls),
                 MissingChartAction::Unavailable => unavailable += 1,
@@ -813,7 +809,7 @@ impl WinitApp {
 
     pub(super) fn spawn_chart_download_batch(
         &mut self,
-        downloads: Vec<(MissingChartAction, String, crate::song_download::ChartDownloadIdentity)>,
+        downloads: Vec<(MissingChartAction, String, crate::song_download::ChartDownloadMetadata)>,
         restore_selection: bool,
     ) {
         let request_count = downloads.len();
@@ -825,7 +821,16 @@ impl WinitApp {
                     if matches!(action, MissingChartAction::Ipfs { .. }) { "IPFS" } else { "HTTP" }
                 })
                 .unwrap_or("HTTP");
-        for (action, title, identity) in downloads {
+        for (action, title, metadata) in downloads {
+            let identity = crate::song_download::ChartDownloadIdentity::from_metadata(&metadata);
+            let mut merge = crate::song_download::MergeDownload::from_metadata(&metadata);
+            merge.prefer_roots = self.boot.app_config.downloads.merge_prefer_roots.clone();
+            merge.database = self
+                .boot
+                .app_config
+                .downloads
+                .merge_existing
+                .then(|| self.boot.app_paths.library_db.clone());
             self.jobs.download_request_id += 1;
             let request_id = self.jobs.download_request_id;
             let save_dir = crate::song_download::save_dir_for_action(
@@ -835,6 +840,7 @@ impl WinitApp {
             );
             let request = ChartDownloadRequest {
                 keep_archive: self.boot.app_config.downloads.http_keep_archive,
+                merge,
                 request_id,
                 identity: identity.clone(),
                 action,
@@ -907,6 +913,12 @@ impl WinitApp {
         let mut roots = Vec::new();
         let mut changed = false;
         for (id, result) in scans {
+            if let Some(parent) = result.residual_path.as_ref().and_then(|p| p.parent()) {
+                changed |= crate::songs_cmd::ensure_download_song_root(
+                    &mut self.boot.app_config.songs.roots,
+                    &parent.to_string_lossy(),
+                );
+            }
             changed |= crate::songs_cmd::ensure_download_song_root(
                 &mut self.boot.app_config.songs.roots,
                 &result.root_dir.to_string_lossy(),

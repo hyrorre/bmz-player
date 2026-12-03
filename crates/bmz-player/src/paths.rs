@@ -48,6 +48,18 @@ pub(crate) fn normalize_library_path(path: &str) -> String {
     }
 }
 
+/// Display a library path without changing the native path used for filesystem access.
+pub(crate) fn display_library_path(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        normalize_library_path(&path.to_string_lossy())
+    }
+    #[cfg(not(windows))]
+    {
+        path.display().to_string()
+    }
+}
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 const APP_DIR_NAME: &str = "BMZ Player";
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]

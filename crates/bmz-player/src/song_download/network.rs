@@ -69,6 +69,13 @@ impl DownloadResolver {
         }))
     }
 
+    /// A URL from a table never inherits the private-address exception of a configured local API.
+    pub(super) async fn public(initial: &Url, services: &DownloadServices) -> Result<Arc<Self>> {
+        let resolver = Self::new(initial, services.resolver(), services.timeout()).await?;
+        anyhow::ensure!(!resolver.allow_local, "table download URL resolves to a local address");
+        Ok(resolver)
+    }
+
     pub(super) async fn check_url(&self, url: &Url) -> Result<()> {
         validate_http_scheme(url)?;
         let host = url.host_str().context("download URL has no host")?;

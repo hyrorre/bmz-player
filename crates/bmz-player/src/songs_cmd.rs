@@ -8,6 +8,7 @@ use crate::cli::SongsCommand;
 use crate::config::app_config::{AppConfig, PathEntry};
 use crate::config::load::load_app_config;
 use crate::config::save::save_app_config;
+use crate::paths::display_library_path as display_path;
 use crate::paths::{AppPaths, normalize_library_path, resolve_app_paths};
 use crate::storage::library_db::LibraryDatabase;
 use crate::storage::migration::migrate_library_db;
@@ -22,6 +23,175 @@ pub fn run_songs_command(cmd: SongsCommand) -> Result<()> {
 
 pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> Result<()> {
     match cmd {
+        SongsCommand::DownloadPlan { package, hash, parents, prefer_roots } => {
+            use crate::storage::common::hex_to_hash;
+            let identity = match hash.len() {
+                32 => crate::song_download::ChartDownloadIdentity {
+                    md5: Some(hex_to_hash(&hash)?),
+                    sha256: None,
+                },
+                64 => crate::song_download::ChartDownloadIdentity {
+                    md5: None,
+                    sha256: Some(hex_to_hash(&hash)?),
+                },
+                _ => bail!("expected MD5 or SHA-256"),
+            };
+            let config = load_app_config(&app_paths.config_toml)?;
+            let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
+            let prefer_roots = if prefer_roots.is_empty() {
+                config.downloads.merge_prefer_roots
+            } else {
+                prefer_roots
+            };
+            let plan = crate::song_download::plan_package(
+                &db,
+                &config.songs.roots,
+                &identity,
+                &parents,
+                Path::new(&package),
+                &prefer_roots,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+            plan.ready()
+        }
+        SongsCommand::Duplicates { root } => {
+            let config = load_app_config(&app_paths.config_toml)?;
+            let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
+            let pairs = crate::song_merge::candidates::list(
+                &db,
+                &config.songs.roots,
+                root.as_deref().map(Path::new),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&pairs)?);
+            Ok(())
+        }
+        SongsCommand::Merge { source, destination, apply, both_directions, prefer_roots } => {
+            let db = LibraryDatabase::open_read_only(&app_paths.library_db)?;
+            let config = load_app_config(&app_paths.config_toml)?;
+            let prefer_roots = if prefer_roots.is_empty() {
+                config.downloads.merge_prefer_roots
+            } else {
+                prefer_roots
+            };
+            if both_directions {
+                anyhow::ensure!(!apply, "both directions can only be previewed");
+                let plans = crate::song_merge::plan_both_directions(
+                    Path::new(&source),
+                    Path::new(&destination),
+                    &db,
+                    &config.songs.roots,
+                    &prefer_roots,
+                );
+                let ready = plans.iter().any(|r| r.as_ref().is_ok_and(|p| p.ready().is_ok()));
+                let paths = [(&source, &destination), (&destination, &source)];
+                let output = plans
+                    .into_iter()
+                    .zip(paths)
+                    .map(|(result, (src, dst))| match result {
+                        Ok(plan) => serde_json::to_value(plan),
+                        Err(error) => Ok(serde_json::json!({
+                            "source": display_path(Path::new(src)), "destination": display_path(Path::new(dst)), "error": format!("{error:#}"),
+                        })),
+                    })
+                    .collect::<serde_json::Result<Vec<_>>>()?;
+                println!("{}", serde_json::to_string_pretty(&output)?);
+                anyhow::ensure!(ready, "both directions blocked");
+                return Ok(());
+            }
+            let plan = crate::song_merge::plan_existing(
+                Path::new(&source),
+                Path::new(&destination),
+                &db,
+                &config.songs.roots,
+                &prefer_roots,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&plan)?);
+            if apply {
+                let backup =
+                    crate::song_merge::operations::apply(app_paths, &config.songs.roots, &plan)?;
+                println!("Backup: {}", display_path(&backup));
+            }
+            plan.ready()
+        }
+        SongsCommand::MergeBatch { source, destination, duplicates_only, apply, prefer_roots } => {
+            use crate::song_merge::batch;
+            use std::io::IsTerminal;
+            let interactive = std::io::stderr().is_terminal();
+            let progress = |phase: &'static str| {
+                move |done: usize, total: usize| {
+                    if interactive && (done.is_multiple_of(25) || done == total) {
+                        crate::stdio::stderr_line(format_args!("{phase} {done}/{total}"));
+                    }
+                }
+            };
+            let config = load_app_config(&app_paths.config_toml)?;
+            let roots = &config.songs.roots;
+            let prefer_roots = if prefer_roots.is_empty() {
+                &config.downloads.merge_prefer_roots
+            } else {
+                &prefer_roots
+            };
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let mut result = batch::preview(
+                app_paths,
+                roots,
+                Path::new(&source),
+                Path::new(&destination),
+                duplicates_only,
+                prefer_roots,
+                progress("Preview"),
+                &stop,
+            )?;
+            if apply {
+                batch::apply(app_paths, roots, &mut result, progress("Apply"), &stop)?;
+            }
+            let summary = result.summary();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &serde_json::json!({"summary": summary, "batch": result})
+                )?
+            );
+            anyhow::ensure!(
+                summary.failed == 0,
+                "{} source folders failed; see report",
+                summary.failed
+            );
+            if let Some(error) = result.manifest_error {
+                bail!("stopped because the merge record could not be saved: {error}");
+            }
+            Ok(())
+        }
+        SongsCommand::RestoreMergeBatch { record, apply } => {
+            let config = load_app_config(&app_paths.config_toml)?;
+            let report = crate::song_merge::batch::restore(
+                app_paths,
+                &config.songs.roots,
+                Path::new(&record),
+                None,
+                apply,
+                |_, _| {},
+                &std::sync::atomic::AtomicBool::new(false),
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            anyhow::ensure!(
+                report.failed.is_empty(),
+                "{} backups could not be restored; see report",
+                report.failed.len()
+            );
+            Ok(())
+        }
+        SongsCommand::RestoreMerge { backup, apply } => {
+            let config = load_app_config(&app_paths.config_toml)?;
+            let dest = crate::song_merge::operations::restore(
+                app_paths,
+                &config.songs.roots,
+                Path::new(&backup),
+                apply,
+            )?;
+            println!("{}", display_path(&dest));
+            Ok(())
+        }
         SongsCommand::Add { path, recursive, enabled } => {
             add_song_root(app_paths, &path, recursive, enabled)
         }

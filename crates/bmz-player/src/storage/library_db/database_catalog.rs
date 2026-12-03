@@ -185,6 +185,7 @@ impl LibraryDatabase {
                     append_url: row.append_url,
                     ipfs: row.ipfs,
                     append_ipfs: row.append_ipfs,
+                    org_md5: row.org_md5,
                     chart,
                 }
             })

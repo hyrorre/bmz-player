@@ -294,6 +294,8 @@ impl ChartDownloadManager {
                 let task = &self.tasks[*index];
                 // A cancel takes effect at the next poll; never merge into it.
                 !matches!(task.state(), DownloadState::Failed | DownloadState::Cancelled)
+                    // The user may have moved the base since this task completed.
+                    && !(request.merge.enabled(&request) && task.state() == DownloadState::Completed)
                     && !task.control.is_cancelled()
                     && task.requests.iter().any(|other| requests_share_transfer(other, &request))
             });
@@ -577,7 +579,7 @@ impl ChartDownloadManager {
     }
 }
 
-fn sanitized_download_error(error: &anyhow::Error) -> String {
+pub(super) fn sanitized_download_error(error: &anyhow::Error) -> String {
     let mut message = format!("{error:#}");
     for cause in error.chain() {
         if let Some(request_error) = cause.downcast_ref::<reqwest::Error>()
@@ -613,6 +615,14 @@ impl Drop for ChartDownloadManager {
 fn requests_share_transfer(a: &ChartDownloadRequest, b: &ChartDownloadRequest) -> bool {
     if a.save_dir != b.save_dir || a.keeps_archive() != b.keeps_archive() {
         return false;
+    }
+    if (a.merge.enabled(a) || b.merge.enabled(b))
+        && (a.merge != b.merge || a.identity != b.identity || a.action != b.action)
+    {
+        return false;
+    }
+    if matches!(a.action, MissingChartAction::HttpDifference { .. }) {
+        return a.action == b.action && a.identity == b.identity;
     }
     let same_hash = a.identity.overlaps(&b.identity);
     match (&a.action, &b.action) {
@@ -656,6 +666,7 @@ mod tests {
             sha[..8].copy_from_slice(&id.to_le_bytes());
             let request = ChartDownloadRequest {
                 keep_archive: false,
+                merge: Default::default(),
                 request_id: id,
                 identity: ChartDownloadIdentity { sha256: Some(sha), md5: None },
                 action: MissingChartAction::Http {
@@ -775,6 +786,7 @@ mod tests {
 
     fn finished_result(task: &DownloadTask, scan_path: &Path) -> ChartDownloadResult {
         ChartDownloadResult {
+            residual_path: None,
             archive_cache_key: None,
             archive_sha256: None,
             request_id: task.requests[0].request_id,

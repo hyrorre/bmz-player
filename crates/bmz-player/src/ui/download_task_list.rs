@@ -224,7 +224,17 @@ pub(super) fn build_task_list(
                         )
                         .on_hover_text(error);
                     } else if let Some(result) = &task.result {
-                        ui.add(egui::Label::new(result.scan_path.display().to_string()).truncate());
+                        let response = ui.add(
+                            egui::Label::new(crate::paths::display_library_path(&result.scan_path))
+                                .truncate(),
+                        );
+                        if let Some(held) = &result.residual_path {
+                            response.on_hover_text(format!(
+                                "{}\n{}",
+                                crate::paths::display_library_path(&result.scan_path),
+                                crate::paths::display_library_path(held)
+                            ));
+                        }
                     } else {
                         ui.label("");
                     }
@@ -262,6 +272,7 @@ mod tests {
         let request_id = manager.tasks().len() as u64;
         let (id, merged) = manager.submit(ChartDownloadRequest {
             keep_archive: true,
+            merge: Default::default(),
             request_id,
             identity: ChartDownloadIdentity::default(),
             title: format!("Chart {request_id}"),
@@ -413,6 +424,7 @@ mod tests {
         for id in 0..1000 {
             manager.submit(ChartDownloadRequest {
                 keep_archive: false,
+                merge: Default::default(),
                 request_id: id,
                 identity: ChartDownloadIdentity::default(),
                 title: format!("Chart {id}"),

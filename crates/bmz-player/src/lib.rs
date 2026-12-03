@@ -65,6 +65,7 @@ pub(crate) mod skin_extension;
 pub mod skin_loader;
 pub mod song_archive;
 pub mod song_download;
+pub(crate) mod song_merge;
 pub mod songs_cmd;
 pub mod storage;
 pub mod system_sound;

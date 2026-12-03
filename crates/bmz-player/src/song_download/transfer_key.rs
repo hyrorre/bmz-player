@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct TransferKey {
     save_dir: PathBuf,
     keep_archive: bool,
+    merge: Option<(MergeDownload, ChartDownloadIdentity)>,
     api_url: String,
     target: TransferTarget,
 }
@@ -35,6 +36,9 @@ pub(super) fn transfer_keys(request: &ChartDownloadRequest) -> Vec<TransferKey> 
         MissingChartAction::Ipfs { api_url, cids } => {
             (api_url, vec![TransferTarget::Ipfs(cids.clone())])
         }
+        MissingChartAction::HttpDifference { url } => {
+            (url, vec![TransferTarget::HttpUrl(url.clone())])
+        }
         _ => return Vec::new(),
     };
     targets
@@ -42,6 +46,10 @@ pub(super) fn transfer_keys(request: &ChartDownloadRequest) -> Vec<TransferKey> 
         .map(|target| TransferKey {
             save_dir: request.save_dir.clone(),
             keep_archive: request.keeps_archive(),
+            merge: request
+                .merge
+                .enabled(request)
+                .then(|| (request.merge.clone(), request.identity.clone())),
             api_url: api_url.clone(),
             target,
         })

@@ -940,6 +940,9 @@ impl WinitApp {
         for command in output.download_commands {
             self.apply_download_command(command);
         }
+        if output.merged_songs_changed {
+            self.reload_select_items();
+        }
         for request in output.song_scan_requests {
             self.spawn_song_scan_request(request);
         }
