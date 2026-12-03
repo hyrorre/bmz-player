@@ -23,68 +23,7 @@ use std::{
     time::Duration,
 };
 
-const ARRANGE: &[&str] = &[
-    "off",
-    "mirror",
-    "random",
-    "r-random",
-    "s-random",
-    "spiral",
-    "h-random",
-    "all-scratch",
-    "random-ex",
-    "s-random-ex",
-    "f-random",
-    "mf-random",
-];
-const ON_OFF: &[&str] = &["on", "off"];
-type Field = (&'static str, &'static str, &'static [&'static str]);
-
-const EXPORT_FIELDS: &[Field] = &[
-    ("--resolution", "chart-tools-resolution", &[]),
-    ("--fps", "chart-tools-fps", &[]),
-    ("--codec", "chart-tools-codec", &["h264", "h265", "av1"]),
-    (
-        "--encoder",
-        "chart-tools-encoder",
-        &["software", "nvenc", "qsv", "amf", "videotoolbox", "vaapi"],
-    ),
-    ("--bitrate", "chart-tools-bitrate", &[]),
-    ("--replay-slot", "chart-tools-replay", &["1", "2", "3", "4"]),
-    ("--ffmpeg", "chart-tools-ffmpeg", &[]),
-];
-const FFMPEG_FIELDS: &[Field] = &[
-    ("--ffmpeg-video-args", "chart-tools-ffmpeg-video-args", &[]),
-    ("--ffmpeg-audio-args", "chart-tools-ffmpeg-audio-args", &[]),
-    ("--ffmpeg-mux-args", "chart-tools-ffmpeg-mux-args", &[]),
-];
-const PLAY_FIELDS: &[Field] = &[
-    ("--arrange", "chart-tools-arrange", ARRANGE),
-    ("--arrange-2p", "chart-tools-arrange-2p", ARRANGE),
-    ("--double-option", "chart-tools-double", &["off", "flip", "battle", "battle-auto-scratch"]),
-    (
-        "--gauge",
-        "chart-tools-gauge",
-        &["assist-easy", "easy", "normal", "hard", "ex-hard", "hazard"],
-    ),
-    (
-        "--gas",
-        "chart-tools-gas",
-        &["off", "continue", "hard-to-groove", "best-clear", "select-to-under"],
-    ),
-    ("--gas-bottom", "chart-tools-gas-bottom", &["assist-easy", "easy", "normal"]),
-    ("--hispeed", "chart-tools-hispeed", &[]),
-    ("--green-number", "chart-tools-green-number", &[]),
-    ("--hs-fix", "chart-tools-hs-fix", &["off", "start-bpm", "min-bpm", "max-bpm", "main-bpm"]),
-    ("--auto-scratch", "chart-tools-auto-scratch", ON_OFF),
-    ("--bga", "chart-tools-bga", &["on", "auto", "off"]),
-    ("--guide-se", "chart-tools-guide-se", ON_OFF),
-    ("--show-invisible-notes", "chart-tools-invisible", ON_OFF),
-    ("--mark-note", "chart-tools-mark-note", ON_OFF),
-    ("--judge-area", "chart-tools-judge-area", ON_OFF),
-    ("--show-ln-tail-cap", "chart-tools-ln-tail", ON_OFF),
-    ("--seed", "chart-tools-seed", &[]),
-];
+mod page;
 
 #[derive(Default)]
 pub(crate) struct VideoExportPanel {
@@ -94,7 +33,8 @@ pub(crate) struct VideoExportPanel {
     metadata: bool,
     battle: bool,
     output: String,
-    submission_error: Option<String>,
+    /// The summary key and the full text of the last page action that failed.
+    action_error: Option<(&'static str, String)>,
     active: Option<ActiveExport>,
     owner: Option<ExportOwner>,
     pending: VecDeque<ExportRequest>,
@@ -239,7 +179,7 @@ impl VideoExportPanel {
             .interactable(false)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    self.show_status(ui, text);
+                    self.show_progress(ui, text);
                     if !self.pending.is_empty() {
                         ui.small(self.pending_text(text));
                     }
@@ -247,246 +187,29 @@ impl VideoExportPanel {
             });
     }
 
-    pub(super) fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        chart: Option<&SelectChartRow>,
-        paths: &AppPaths,
-        profile: &ProfileConfig,
-        snapshot: &dyn Fn(&ProfileConfig) -> ProfileConfig,
-        text: Localizer,
-    ) {
-        if let Some(row) = chart {
-            ui.label(tr!(text, "chart-tools-chart", "title" => row.display_title()));
+    fn show_progress(&self, ui: &mut egui::Ui, text: Localizer) {
+        let Some((percent, detail)) = self.running() else { return };
+        if let Some(chart) = &self.active {
+            ui.label(format!("{} · {}", tr!(text, "chart-tools-export"), chart.title));
+        }
+        ui.add(
+            egui::ProgressBar::new(f32::from(percent) / 100.0)
+                .desired_width(255.0)
+                .show_percentage(),
+        );
+        if detail.is_empty() {
+            ui.small(tr!(text, "chart-tools-running"));
         } else {
-            ui.label(tr!(text, "chart-tools-select-chart"));
+            ui.small(detail);
         }
-        ui.label(tr!(text, "chart-tools-export-help"));
-        self.show_fields(ui, paths, chart, &profile.id, text);
-        ui.separator();
-        ui.add_enabled_ui(chart.is_some(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let busy = self.is_running();
-                let action =
-                    if busy { "chart-tools-queue-export" } else { "chart-tools-start-export" };
-                let run = ui.button(text.text(action)).clicked();
-                let inspect = ui
-                    .add_enabled(!busy, egui::Button::new(tr!(text, "chart-tools-inspect")))
-                    .clicked();
-                if (run || inspect)
-                    && let Some(row) = chart
-                {
-                    self.submission_error = self
-                        .start(row, paths, &snapshot(profile), inspect)
-                        .err()
-                        .map(|error| format!("{error:#}"));
-                }
-            });
-            ui.small(tr!(text, "chart-tools-inspect-help"));
-        });
-        if let Some(error) = &self.submission_error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
-        }
-        self.show_status(ui, text);
-        if let Some(owner) = &self.owner {
-            let (stopping, publishing) = {
-                let control = owner.0.lock().unwrap();
-                (control.cancelled, control.publishing)
-            };
-            let label =
-                if stopping { "chart-tools-cancelling" } else { "chart-tools-cancel-export" };
-            if ui
-                .add_enabled(!stopping && !publishing, egui::Button::new(text.text(label)))
-                .clicked()
-            {
-                owner.cancel();
-            }
-        }
-        if !self.pending.is_empty() {
-            ui.collapsing(self.pending_text(text), |ui| {
-                let mut remove = None;
-                for (index, request) in self.pending.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(&request.chart.title);
-                        if ui.button(text.text("chart-tools-cancel-pending")).clicked() {
-                            remove = Some(index);
-                        }
-                    });
-                }
-                if let Some(index) = remove {
-                    self.pending.remove(index);
-                }
-            });
-        }
-    }
-
-    fn show_status(&self, ui: &mut egui::Ui, text: Localizer) {
-        match &*self.status.lock().unwrap() {
-            ExportStatus::Idle => {}
-            ExportStatus::Running { percent, detail } => {
-                if let Some(chart) = &self.active {
-                    ui.label(format!("{} · {}", tr!(text, "chart-tools-export"), chart.title));
-                }
-                ui.add(
-                    egui::ProgressBar::new(f32::from(*percent) / 100.0)
-                        .desired_width(255.0)
-                        .show_percentage(),
-                );
-                if detail.is_empty() {
-                    ui.small(tr!(text, "chart-tools-running"));
-                } else {
-                    ui.small(detail);
-                }
-                ui.ctx().request_repaint_after(Duration::from_millis(250));
-            }
-            ExportStatus::Exported(path) => {
-                ui.label(tr!(text, "chart-tools-exported", "path" => path.as_str()));
-            }
-            ExportStatus::Inspected(json) => {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(json).monospace()).wrap().selectable(true),
-                );
-            }
-            ExportStatus::Error(error) => {
-                ui.colored_label(egui::Color32::LIGHT_RED, error);
-            }
-            ExportStatus::Cancelled => {
-                ui.label(tr!(text, "chart-tools-cancelled"));
-            }
-        }
-    }
-
-    fn show_fields(
-        &mut self,
-        ui: &mut egui::Ui,
-        paths: &AppPaths,
-        chart: Option<&SelectChartRow>,
-        profile_id: &str,
-        text: Localizer,
-    ) {
-        ui.label("--output");
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.output).hint_text(cli::DEFAULT_VIDEO_OUTPUT),
-            );
-            if ui.button(tr!(text, "chart-tools-browse")).clicked() {
-                let raw = output_path(paths, &self.output);
-                let suggested = chart
-                    .and_then(|row| {
-                        cli::resolve_video_output(
-                            &raw,
-                            &row.table_text.table_level,
-                            row.display_title(),
-                            row.chart.as_ref()?.subtitle.as_str(),
-                        )
-                        .ok()
-                    })
-                    .unwrap_or(raw);
-                let mut dialog = rfd::FileDialog::new().add_filter("MP4", &["mp4"]);
-                if let Some(parent) = suggested.parent().filter(|parent| parent.is_dir()) {
-                    dialog = dialog.set_directory(parent);
-                }
-                if let Some(name) = suggested.file_name().and_then(|n| n.to_str()) {
-                    dialog = dialog.set_file_name(name);
-                }
-                if let Some(mut path) = dialog.save_file() {
-                    if path.extension().is_none() {
-                        path.set_extension("mp4");
-                    }
-                    self.output = path.to_string_lossy().into_owned();
-                }
-            }
-        });
-        ui.small(tr!(text, "chart-tools-output"));
-        if let Some(row) = chart
-            && let Some(chart) = row.chart.as_ref()
-            && let Ok(path) = cli::resolve_video_output(
-                &output_path(paths, &self.output),
-                &row.table_text.table_level,
-                &chart.title,
-                &chart.subtitle,
-            )
-        {
-            ui.small(path.display().to_string());
-        }
-        ui.checkbox(&mut self.overwrite, "--overwrite");
-        ui.small(tr!(text, "chart-tools-overwrite"));
-        ui.checkbox(&mut self.metadata, "--metadata");
-        ui.small(tr!(text, "chart-tools-metadata"));
-        ui.checkbox(&mut self.battle, "--battle");
-        ui.small(tr!(text, "chart-tools-battle"));
-
-        let current = tr!(text, "chart-tools-profile", "id" => profile_id);
-        egui::ComboBox::new("video_export_profile", "--profile")
-            .selected_text(self.profile.as_deref().unwrap_or(&current))
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.profile, None, current);
-                match crate::profile_cmd::profile_summaries(paths) {
-                    Ok(profiles) => {
-                        for profile in profiles {
-                            let label = format!("{} ({})", profile.display_name, profile.id);
-                            ui.selectable_value(&mut self.profile, Some(profile.id), label);
-                        }
-                    }
-                    Err(error) => {
-                        ui.colored_label(egui::Color32::LIGHT_RED, error.to_string());
-                    }
-                }
-            });
-        for field in EXPORT_FIELDS {
-            self.show_field(ui, *field, text);
-        }
-        ui.collapsing(tr!(text, "chart-tools-ffmpeg-options"), |ui| {
-            for field in FFMPEG_FIELDS {
-                self.show_field(ui, *field, text);
-            }
-        });
-        ui.collapsing(tr!(text, "chart-tools-play-options"), |ui| {
-            for field in PLAY_FIELDS {
-                self.show_field(ui, *field, text);
-            }
-        });
-    }
-
-    fn show_field(
-        &mut self,
-        ui: &mut egui::Ui,
-        (flag, description, choices): Field,
-        text: Localizer,
-    ) {
-        let value = self.values.entry(flag).or_default();
-        ui.horizontal_wrapped(|ui| {
-            let ffmpeg_options = cli::ffmpeg_option_names(flag);
-            let label = ui.label(flag);
-            if let Some(options) = ffmpeg_options {
-                label.on_hover_text(options.join(" "));
-            }
-            if choices.is_empty() {
-                let width = if ffmpeg_options.is_some() { 360.0 } else { 180.0 };
-                ui.add(egui::TextEdit::singleline(value).id_salt(flag).desired_width(width));
-            } else {
-                let default = if flag == "--encoder" {
-                    "auto".to_owned()
-                } else {
-                    tr!(text, "chart-tools-default")
-                };
-                egui::ComboBox::from_id_salt(flag)
-                    .selected_text(if value.is_empty() { default.as_str() } else { value.as_str() })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(value, String::new(), default);
-                        for choice in choices {
-                            ui.selectable_value(value, (*choice).to_owned(), *choice);
-                        }
-                    });
-            }
-        });
-        ui.small(text.text(description));
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
 
     fn args(&self, profile_id: &str, output: &Path, inspect: bool) -> Vec<String> {
         let mut args = vec!["export".into(), "video".into()];
         args.push(format!("--profile={}", self.profile.as_deref().unwrap_or(profile_id)));
-        for &(flag, _, _) in EXPORT_FIELDS.iter().chain(FFMPEG_FIELDS).chain(PLAY_FIELDS) {
+        for field in page::all_fields() {
+            let flag = field.flag;
             if let Some(value) = self.values.get(flag).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 args.push(format!("{flag}={value}"));
             }
@@ -515,9 +238,9 @@ impl VideoExportPanel {
         inspect: bool,
     ) -> Result<()> {
         let chart = row.chart.as_ref().context("select a chart to export")?;
-        for &(flag, _, _) in FFMPEG_FIELDS {
-            if let Some(value) = self.values.get(flag) {
-                cli::parse_ffmpeg_args(flag, value)?;
+        for field in &page::FFMPEG_FIELDS {
+            if let Some(value) = self.values.get(field.flag) {
+                cli::parse_ffmpeg_args(field.flag, value)?;
             }
         }
         let output = output_path(paths, &self.output);

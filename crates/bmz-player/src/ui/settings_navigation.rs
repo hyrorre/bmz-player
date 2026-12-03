@@ -72,7 +72,13 @@ impl SettingsPage {
 
     /// 本文が自前のスクロール領域を持ち、ウィンドウ側の ScrollArea で包まないページ。
     fn owns_scroll(self) -> bool {
-        matches!(self, Self::CourseEditor | Self::Debug)
+        matches!(self, Self::CourseEditor | Self::VideoExport | Self::Debug)
+    }
+
+    /// 入力をその場で保存するページ。コース作成は「保存」で保存し、
+    /// 動画出力の入力は BMZ Player の終了まで保持するだけなので、自動保存の案内を出さない。
+    fn saves_automatically(self) -> bool {
+        !matches!(self, Self::CourseEditor | Self::VideoExport)
     }
 
     const ALL: [Self; PAGE_COUNT] = [
@@ -453,8 +459,7 @@ pub(super) fn build_menu_window(
             if let Some(error) = &feedback.error {
                 ui.colored_label(egui::Color32::LIGHT_RED, tr!(text, "settings-save-failed"))
                     .on_hover_text(error);
-            } else if navigation.page != SettingsPage::CourseEditor {
-                // コース作成は「保存」で保存する。ページ内の操作バーが状態を示す。
+            } else if navigation.page.saves_automatically() {
                 ui.small(tr!(text, "settings-autosave-help"));
             }
         });
@@ -492,6 +497,18 @@ pub(super) fn setting_help(
     setting_label: &str,
     description_key: &str,
 ) {
+    setting_help_with(ui, text, setting_label, |ui| {
+        ui.add(egui::Label::new(text.text(description_key)).wrap());
+    });
+}
+
+/// The ⓘ button of [`setting_help`] with a description drawn by the caller.
+pub(super) fn setting_help_with(
+    ui: &mut egui::Ui,
+    text: Localizer,
+    setting_label: &str,
+    description: impl Fn(&mut egui::Ui),
+) {
     let font = egui::FontSelection::Default
         .resolve_with_fallback(ui.style(), egui::TextStyle::Button.into());
     let icon = if ui.fonts_mut(|fonts| fonts.has_glyph(&font, 'ⓘ')) { "ⓘ" } else { "[i]" };
@@ -504,7 +521,7 @@ pub(super) fn setting_help(
     });
     let show_description = |ui: &mut egui::Ui| {
         ui.set_max_width(320.0);
-        ui.add(egui::Label::new(text.text(description_key)).wrap());
+        description(ui);
     };
     let popup = egui::Popup::from_toggle_button_response(&button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)

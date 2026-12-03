@@ -921,7 +921,7 @@ mod key_config_flow;
 #[path = "app/lifecycle.rs"]
 mod lifecycle;
 #[path = "app/platform.rs"]
-mod platform;
+pub(crate) mod platform;
 mod profile_settings;
 #[path = "app/runtime_config.rs"]
 mod runtime_config;

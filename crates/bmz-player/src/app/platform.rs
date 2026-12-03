@@ -317,7 +317,7 @@ pub(super) fn open_external_url(url: &str) -> Result<()> {
 }
 
 /// Reveal a file without opening it in its associated application.
-pub(super) fn reveal_file_in_browser(path: &Path) -> Result<()> {
+pub(crate) fn reveal_file_in_browser(path: &Path) -> Result<()> {
     let path = std::path::absolute(path).context("failed to resolve file browser path")?;
     #[cfg(target_os = "windows")]
     {
