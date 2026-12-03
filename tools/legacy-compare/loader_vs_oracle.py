@@ -57,7 +57,10 @@ def oracle_view(lines: list[str]) -> dict:
         f = line.split(",")
         if f[0] == "H":
             header[f[1]] = f[2]
-        elif f[0] == "T":
+        elif f[0] == "T" and float(f[2]) != 0 and math.isfinite(float(f[3])):
+            # A STOP adds a BPM 0 entry at its start and one with the BPM at its
+            # end; STOPs are compared as events, so only BPMs are kept here. A
+            # chart without #BPM has entries at an infinite time.
             bpm_timeline.append((math.floor(float(f[3]) * 1000), float(f[2])))
         elif f[0] == "O":
             kind = EVENT_OPS.get(int(f[2]))

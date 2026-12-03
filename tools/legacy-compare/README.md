@@ -120,7 +120,7 @@ BMZ側は`bmz_gameplay::lr2_score::Lr2ScoreRecorder`が、判定イベント（L
 
 あわせて、BGM・BGA（基本・POOR・レイヤ）・BPM・STOPの各イベントの時刻が、同じ種類のOpenLR2のオブジェクトの時刻のどれかと一致するかを比べます。BMZが鳴らさずに捨てたオブジェクト（`#WAV`の無いBGMなど）は数えません。BMZが`#BMP00`から0ミリ秒に置くPOOR画像は、OpenLR2にオブジェクトがないので比べません。
 
-BPMは値も比べます。BMZの各BPM変更の時刻で、BMZが最後に適用するBPMと、その時刻までのOpenLR2のBPMの推移の最後の値が一致するかを確かめます。同じ時刻に複数のBPM変更があるときは、適用順の差もここで分かります。
+BPMは値も比べます。BMZの各BPM変更の時刻で、BMZが最後に適用するBPMと、その時刻までのOpenLR2のBPMの推移の最後の値が一致するかを確かめます。同じ時刻に複数のBPM変更があるときは、適用順の差もここで分かります。OpenLR2はSTOPを、BPMの推移にBPM 0の区間として書き込みます。STOPはイベントとして比べるので、BPMの値の比較ではBPM 0のエントリを除きます。
 
 ```powershell
 python tools/legacy-compare/loader_vs_oracle.py --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target\debug\examples\legacy_compare.exe --output .local/loader-all --jobs 10
