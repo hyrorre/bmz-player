@@ -761,6 +761,89 @@ fn legacy_repolls_at_a_held_scoring_time_keep_their_own_boundaries() {
     }
 }
 
+/// An update that records its boundary at the end of the millisecond is still
+/// apart from the next update that repolls it, which gets a boundary of its own.
+#[test]
+fn legacy_repoll_after_a_boundary_at_the_millisecond_end_keeps_its_own_boundary() {
+    let mut chart = legacy_ln_chart(Lane::Scratch);
+    let mut tap = two_tap_chart(TimeUs(1_500_000), TimeUs(9_000_000)).lane_notes
+        [Lane::Key1.index()]
+    .remove(0);
+    tap.id = NoteId(100);
+    chart.lane_notes[Lane::Key1.index()].push(tap);
+    chart.total_notes = 2;
+    let (mut human, _keys) = legacy_human_session_with(chart.clone(), &[]);
+    human.offsets.input_offset_us = -50_000;
+    let scratch = |kind, time, direction| InputEvent {
+        lane: Lane::Scratch,
+        scratch_direction: Some(direction),
+        ..InputEvent { kind, ..human_press(TimeUs(time)) }
+    };
+    let mut audio = TestAudio::default();
+    human.conditional.pending_inputs.extend([
+        scratch(InputKind::Press, 1_000_000, ScratchDirection::Up),
+        human_press(TimeUs(1_500_000)),
+    ]);
+    advance_at(&mut human, &mut audio, 1_550_000);
+    assert_eq!(human.conditional.processed_time, Some(TimeUs(1_500_000)));
+    // Update A scores at 1500.999 ms; update B is held in that millisecond.
+    human.conditional.pending_inputs.extend([
+        scratch(InputKind::Release, 1_499_000, ScratchDirection::Up),
+        human_release(TimeUs(1_500_999)),
+    ]);
+    advance_at(&mut human, &mut audio, 1_550_999);
+    human.conditional.pending_inputs.extend([scratch(
+        InputKind::Press,
+        1_499_500,
+        ScratchDirection::Down,
+    )]);
+    advance_at(&mut human, &mut audio, 1_551_500);
+    human.conditional.pending_inputs.extend([scratch(
+        InputKind::Release,
+        2_100_000,
+        ScratchDirection::Down,
+    )]);
+    advance_at(&mut human, &mut audio, 2_300_000);
+    // Key1 PGREAT; the release in update A is an early release, BAD.
+    assert_eq!(judge_counts(&human), [1, 0, 0, 1, 0, 0]);
+    let recorded = human.replay_recorder.events.clone();
+    let after = |kind, direction| {
+        recorded
+            .iter()
+            .find(|e| e.lane == Lane::Scratch && e.kind == kind && e.scratch_direction == direction)
+            .and_then(|e| e.applied_after)
+    };
+    let release = after(InputKind::Release, Some(ScratchDirection::Up));
+    let press = after(InputKind::Press, Some(ScratchDirection::Down));
+    assert!(release.is_some() && press.is_some(), "{recorded:?}");
+    assert_ne!(release, press, "{recorded:?}");
+
+    for updates in [&[2_300_000][..], &[1_500_000, 1_500_999, 1_501_000, 2_300_000]] {
+        assert_eq!(
+            replay_counts_with_updates(chart.clone(), recorded.clone(), updates),
+            judge_counts(&human),
+            "{updates:?}"
+        );
+    }
+}
+
+/// A viewer seek leaves the processed time just before the seek position.
+/// The polls stay on integer milliseconds, so an AUTO input taken up to the
+/// update's time is polled in that update and the later note is not missed.
+#[test]
+fn legacy_auto_after_a_viewer_seek_polls_on_integer_milliseconds() {
+    let chart = two_tap_chart(TimeUs(1_000_000), TimeUs(2_000_000));
+    let mut session = legacy_session(chart);
+    session.autoplay = Some(AutoplayController::default());
+    prepare_viewer_seek(&mut session, TimeUs(1_000_000));
+    let mut audio = TestAudio::default();
+    advance_at(&mut session, &mut audio, 1_001_000);
+    assert_eq!(session.conditional.processed_time, Some(TimeUs(1_001_000)));
+    advance_at(&mut session, &mut audio, 2_000_500);
+    advance_at(&mut session, &mut audio, 2_500_000);
+    assert_eq!(judge_counts(&session), [2, 0, 0, 0, 0, 0]);
+}
+
 /// A POTION of a plain BMS survives the LEGACY rebuild and recovers the gauge
 /// when the key is held across it.
 #[test]

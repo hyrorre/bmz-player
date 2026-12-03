@@ -666,6 +666,15 @@ pub(super) fn rebuild(
     let kept: [Vec<NoteEvent>; bmz_core::lane::LANE_COUNT] = std::array::from_fn(|index| {
         chart.lane_notes[index].iter().filter(|n| kept_from_bmz(n.kind)).cloned().collect()
     });
+    // The pairs of kept long notes (dummy LNs), already in OpenLR2's time.
+    // Their note IDs stay, and the rebuilt notes take IDs after all of them.
+    let kept_ids: std::collections::HashSet<NoteId> = kept.iter().flatten().map(|n| n.id).collect();
+    let kept_pairs: Vec<_> = chart
+        .long_notes
+        .iter()
+        .filter(|p| kept_ids.contains(&p.start_note_id) && kept_ids.contains(&p.end_note_id))
+        .cloned()
+        .collect();
     let mut lane_notes: [Vec<NoteEvent>; bmz_core::lane::LANE_COUNT] =
         std::array::from_fn(|_| Vec::new());
     let mut long_notes = Vec::new();
@@ -764,6 +773,7 @@ pub(super) fn rebuild(
             notes.insert(at, note);
         }
     }
+    long_notes.extend(kept_pairs);
     long_notes.sort_by_key(|p| (p.start_time, p.lane.index()));
     chart.lane_notes = lane_notes;
     chart.long_notes = long_notes;

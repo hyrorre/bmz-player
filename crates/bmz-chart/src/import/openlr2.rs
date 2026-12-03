@@ -626,6 +626,32 @@ mod tests {
     }
 
     #[test]
+    fn dummy_long_notes_of_a_plain_bms_keep_their_pairs() {
+        // A STOP of half a measure moves the LN by 1000 ms in both clocks.
+        let chart = load(
+            "#BPM 120
+#WAV01 key.wav
+#STOP01 96
+#00009:01
+#001J1:01
+#002J1:01
+#00312:01
+",
+        );
+        use crate::model::NoteKind::{DummyLongEnd, DummyLongStart};
+        assert_eq!(lane(&chart, Lane::Key1), [(DummyLongStart, 3_000), (DummyLongEnd, 5_000)]);
+        assert_eq!(lane(&chart, Lane::Key2), [(Tap, 7_000)]);
+        let notes = &chart.lane_notes[Lane::Key1.index()];
+        let [pair] = &chart.long_notes[..] else {
+            panic!("{:?}", chart.long_notes);
+        };
+        assert_eq!(pair.lane, Lane::Key1);
+        assert_eq!((pair.start_note_id, pair.end_note_id), (notes[0].id, notes[1].id));
+        assert_eq!((pair.start_time, pair.end_time), (notes[0].time, notes[1].time));
+        assert_eq!(chart.total_notes, 1);
+    }
+
+    #[test]
     fn rank_ignores_defexrank_and_keeps_the_original_rank() {
         let chart = load("#BPM 120\n#RANK 3\n#DEFEXRANK 120\n#00111:01\n");
         assert_eq!(chart.metadata.judge_rank, Some(3));

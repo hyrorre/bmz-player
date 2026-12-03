@@ -637,7 +637,8 @@ pub(super) fn process_timed_inputs(
 /// millisecond was already polled is polled again at the last processed
 /// millisecond, as OpenLR2 does on its next loop. Each update that does this
 /// is a poll of its own, and `applied_after` records its boundary: a time in
-/// that millisecond, the same for every edge of the update. A replay keeps
+/// that millisecond that counts its repolls, the same for every edge of the
+/// update. A replay keeps
 /// the recorded boundaries and polls a millisecond only once all its edges
 /// are due, so it judges the same way however its updates are split.
 fn process_legacy_timed_inputs(
@@ -645,21 +646,24 @@ fn process_legacy_timed_inputs(
     mut inputs: Vec<TimedInput>,
     now: TimeUs,
 ) -> Vec<JudgementEvent> {
-    let previous = session.conditional.processed_time.filter(|at| at.0 >= 0);
     let ms_of = |time: TimeUs| time.0.div_euclid(1000) * 1000;
+    // The last polled millisecond. A viewer seek leaves the processed time
+    // just before the seek position (999.999 ms for 1000 ms); the polls stay
+    // on integer milliseconds, so it counts as the millisecond it is in.
+    let previous =
+        session.conditional.processed_time.filter(|at| at.0 >= 0).map(|at| TimeUs(ms_of(at)));
     if let Some(at) = previous {
-        // The update's time if it is still in that millisecond, else its end.
-        // The scoring time can stay at a millisecond over several updates
-        // (a negative input offset holds it at the last processed time), so
-        // each update takes a boundary after the last one recorded.
-        let candidate = if ms_of(now) == at.0 { now.0 } else { at.0 + 999 };
+        // The boundaries of a millisecond count its repolls: the first update
+        // that repolls it records the millisecond itself, each later one the
+        // next microsecond. The update's own time is not used, since the
+        // scoring time can stay at or reach the end of the millisecond over
+        // several updates (a negative input offset holds it there).
         let boundary = TimeUs(
             session
                 .conditional
                 .legacy_last_boundary
                 .filter(|last| ms_of(*last) == at.0)
-                .map_or(candidate, |last| candidate.max(last.0 + 1))
-                .min(at.0 + 999),
+                .map_or(at.0, |last| (last.0 + 1).min(at.0 + 999)),
         );
         let mut recorded = false;
         for timed in &mut inputs {
