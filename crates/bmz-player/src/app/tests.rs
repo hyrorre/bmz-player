@@ -344,7 +344,7 @@ fn finish_select_list_load(app: &mut WinitApp) {
     }
 }
 
-fn best_score_with_replay(ex_score: u32, replay_path: &str) -> BestScoreSummary {
+pub(super) fn best_score_with_replay(ex_score: u32, replay_path: &str) -> BestScoreSummary {
     BestScoreSummary {
         numeric_score_available: true,
         play_options: None,

@@ -7,8 +7,8 @@ use bmz_render::scene::SelectSameFolderDifficulty;
 
 use super::*;
 
-/// Cleared whenever the select list is reloaded, which also happens after a play
-/// updates the scores.
+/// A list reload installs the loader's cache. Until then, saving a score updates
+/// the cached difficulty lamp and invalidates that chart's clear-option history.
 #[derive(Debug, Default)]
 pub(super) struct Lr2SelectCache {
     same_folder: HashMap<String, CachedQuery<[SelectSameFolderDifficulty; 5]>>,
@@ -113,6 +113,41 @@ impl WinitApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::tests::{best_score_with_replay, select_chart_row};
+
+    #[test]
+    fn score_saved_updates_only_the_cached_difficulty_and_played_chart_history() {
+        let mut chart = select_chart_row(1).chart.unwrap();
+        chart.folder_path = "song".into();
+        chart.difficulty_name = "HYPER".into();
+        let now = Instant::now();
+        let mut cache = Lr2SelectCache::default();
+        let mut slots = [SelectSameFolderDifficulty::default(); 5];
+        slots[2] = SelectSameFolderDifficulty { charts: 3, level: Some(10), clear_index: 1 };
+        for folder in ["song", "other"] {
+            cache
+                .same_folder
+                .insert(folder.into(), CachedQuery { value: Some(slots), queried_at: now });
+        }
+        for id in [chart.chart_id, 2] {
+            cache.option_history.insert(id, CachedQuery { value: Some(1), queried_at: now });
+        }
+        let mut best = best_score_with_replay(180, "");
+        best.clear_type = "Hard".into();
+        cache.score_saved(&chart, Some(&best));
+        assert!(!cache.option_history.contains_key(&chart.chart_id));
+        assert_eq!(cache.option_history[&2].value, Some(1));
+        assert_eq!(cache.same_folder["other"].value, Some(slots));
+        slots[2].clear_index = ClearType::Hard as i64;
+        assert_eq!(cache.same_folder["song"].value, Some(slots));
+        best.clear_type = "Easy".into();
+        cache.score_saved(&chart, Some(&best));
+        assert_eq!(cache.same_folder["song"].value, Some(slots));
+        chart.chart_id = 2;
+        cache.score_saved(&chart, None);
+        assert!(!cache.option_history.contains_key(&chart.chart_id));
+        assert_eq!(cache.same_folder["song"].value, Some(slots));
+    }
 
     #[test]
     fn failed_select_queries_retry_after_a_second_without_expiring_successes() {

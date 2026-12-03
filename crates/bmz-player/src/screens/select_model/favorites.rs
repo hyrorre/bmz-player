@@ -232,7 +232,7 @@ pub(super) fn score_and_replays_for_missing_favorite(
     sha256: [u8; 32],
     rule_mode: RuleMode,
 ) -> Result<(Option<BestScoreSummary>, [bool; 4], Option<i64>)> {
-    let key = ScoreKey::new(sha256, LnScorePolicy::ForceLn).with_rule_mode(rule_mode);
+    let key = score_key_for_missing_chart(sha256, rule_mode);
     let best_score = score_db.best_scores_for_charts(&[key])?.into_iter().next();
     let mut replay_slots_map = replay_slot_map(score_db, &[key])?;
     let replay_slots = replay_slots_map.remove(&key).unwrap_or([false; 4]);
