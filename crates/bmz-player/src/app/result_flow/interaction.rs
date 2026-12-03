@@ -286,6 +286,7 @@ impl WinitApp {
             }
         };
         if saved {
+            self.select.replay_slot_cache.replace(None);
             self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);
             self.play_system_sound(crate::system_sound::SoundType::OptionChange);
             tracing::info!(slot, "saved result replay slot");

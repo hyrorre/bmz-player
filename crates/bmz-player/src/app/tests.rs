@@ -334,7 +334,17 @@ pub(super) fn select_course_row(resolved_count: usize, entry_count: usize) -> Se
     }
 }
 
-fn best_score_with_replay(ex_score: u32, replay_path: &str) -> BestScoreSummary {
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn finish_select_list_load(app: &mut WinitApp) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.select.list_loader.loading() {
+        app.poll_select_list();
+        assert!(Instant::now() < deadline, "select list load timed out");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+pub(super) fn best_score_with_replay(ex_score: u32, replay_path: &str) -> BestScoreSummary {
     BestScoreSummary {
         numeric_score_available: true,
         play_options: None,

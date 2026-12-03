@@ -19,10 +19,9 @@ use crate::screens::settings_model::CONFIG_ROOT_PATH;
 use crate::storage::library_db::LibraryDatabase;
 use crate::storage::score_db::ScoreDatabase;
 
-enum SelectFolderSummaryCacheEntry {
-    Loading { view_generation: u64 },
-    Ready(Option<SelectFolderSummary>),
-    Missing { view_generation: u64 },
+enum SummaryRequestState {
+    Requested { view_generation: u64 },
+    Ready,
 }
 
 enum SelectFolderSummaryWorkerCommand {
@@ -50,7 +49,10 @@ struct SelectFolderSummaryResult {
 
 /// 選曲フォルダのlamp集計を非同期で読み込み、表示文脈ごとの世代を管理する。
 pub(super) struct SelectFolderSummaryRuntime {
-    cache: HashMap<String, SelectFolderSummaryCacheEntry>,
+    requests: HashMap<String, SummaryRequestState>,
+    summaries: HashMap<String, SelectFolderSummary>,
+    requested_visible_indices: Vec<usize>,
+    local_day: (i64, u32, u32),
     rows_need_cached_summaries: bool,
     request_tx: mpsc::Sender<SelectFolderSummaryWorkerCommand>,
     result_rx: Receiver<SelectFolderSummaryResult>,
@@ -74,7 +76,10 @@ impl SelectFolderSummaryRuntime {
         let (result_tx, result_rx) = mpsc::channel();
         drop(result_tx);
         Self {
-            cache: HashMap::new(),
+            requests: HashMap::new(),
+            summaries: HashMap::new(),
+            requested_visible_indices: Vec::new(),
+            local_day: local_day(super::now_unix_seconds()),
             rows_need_cached_summaries: true,
             request_tx,
             result_rx,
@@ -98,7 +103,10 @@ impl SelectFolderSummaryRuntime {
         let (result_tx, result_rx) = mpsc::channel();
         spawn_worker(library_db_path, score_db_path, request_rx, result_tx)?;
         Ok(Self {
-            cache: HashMap::new(),
+            requests: HashMap::new(),
+            summaries: HashMap::new(),
+            requested_visible_indices: Vec::new(),
+            local_day: local_day(super::now_unix_seconds()),
             rows_need_cached_summaries: true,
             request_tx,
             result_rx,
@@ -112,6 +120,8 @@ impl SelectFolderSummaryRuntime {
     }
 
     pub(super) fn list_replaced(&mut self, folder_stack: &[String]) {
+        self.sync_calendar_day(super::now_unix_seconds());
+        self.requested_visible_indices.clear();
         // A refresh of the same folder also installs fresh rows.
         self.rows_need_cached_summaries = true;
         let next_view_key = view_key(folder_stack);
@@ -124,8 +134,27 @@ impl SelectFolderSummaryRuntime {
     }
 
     pub(super) fn invalidate_data(&mut self) {
+        self.summaries.clear();
+        self.rows_need_cached_summaries = true;
+        self.scores_changed();
+    }
+
+    pub(super) fn sync_calendar_day(&mut self, now: i64) {
+        let day = local_day(now);
+        if self.local_day != day {
+            self.local_day = day;
+            // Only virtual queries can use local_day/local_days. Keep ordinary folder lamps.
+            self.summaries.retain(|key, _| !key.starts_with(VIRTUAL_FOLDER_PATH_PREFIX));
+            self.rows_need_cached_summaries = true;
+            self.scores_changed();
+        }
+    }
+
+    /// Keep displayed values while the worker refreshes the current and visible folders.
+    pub(super) fn scores_changed(&mut self) {
         self.data_generation = self.data_generation.wrapping_add(1);
-        self.cache.clear();
+        self.requests.clear();
+        self.requested_visible_indices.clear();
         self.send_worker_context();
     }
 
@@ -141,19 +170,19 @@ impl SelectFolderSummaryRuntime {
         if self.active_song_roots != active_song_roots {
             self.active_song_roots = active_song_roots.to_vec();
             self.invalidate_data();
-            for item in &mut *items {
-                if let SelectItem::Folder { summary, .. } = item {
-                    *summary = None;
-                }
-            }
         }
         self.sync_score_context(items, ln_policy, rule_mode);
         self.poll(items);
         if let Some((path, kind)) = current_folder.and_then(current_folder_summary_target) {
             self.request(path, kind);
         }
+        if self.requested_visible_indices == visible_indices {
+            return;
+        }
+        self.requested_visible_indices.clear();
+        self.requested_visible_indices.extend_from_slice(visible_indices);
         for &index in visible_indices {
-            if let Some(SelectItem::Folder { path, kind, summary: None, .. }) = items.get(index) {
+            if let Some(SelectItem::Folder { path, kind, .. }) = items.get(index) {
                 self.request(path, *kind);
             }
         }
@@ -162,10 +191,7 @@ impl SelectFolderSummaryRuntime {
     pub(super) fn current_folder_summary(&self, path: &str) -> Option<&SelectFolderSummary> {
         let (path, kind) = current_folder_summary_target(path)?;
         let key = cache_key(path, kind, self.ln_policy, self.rule_mode);
-        match self.cache.get(&key)? {
-            SelectFolderSummaryCacheEntry::Ready(Some(summary)) => Some(summary),
-            _ => None,
-        }
+        self.summaries.get(&key)
     }
 
     pub(super) fn sync_score_context(
@@ -180,6 +206,7 @@ impl SelectFolderSummaryRuntime {
 
         self.ln_policy = ln_policy;
         self.rule_mode = rule_mode;
+        self.requested_visible_indices.clear();
         self.rows_need_cached_summaries = true;
         self.view_generation = self.view_generation.wrapping_add(1);
         for item in items {
@@ -197,8 +224,14 @@ impl SelectFolderSummaryRuntime {
             }
             let entry = match result.result {
                 Ok(summary) => {
-                    self.rows_need_cached_summaries |= summary.is_some();
-                    SelectFolderSummaryCacheEntry::Ready(summary)
+                    if let Some(summary) = summary {
+                        self.summaries.insert(result.key.clone(), summary);
+                        self.rows_need_cached_summaries = true;
+                    } else {
+                        self.rows_need_cached_summaries |=
+                            self.summaries.remove(&result.key).is_some();
+                    }
+                    SummaryRequestState::Ready
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -206,12 +239,10 @@ impl SelectFolderSummaryRuntime {
                         %error,
                         "select folder lamp summary worker failed"
                     );
-                    SelectFolderSummaryCacheEntry::Missing {
-                        view_generation: result.view_generation,
-                    }
+                    SummaryRequestState::Requested { view_generation: result.view_generation }
                 }
             };
-            self.cache.insert(result.key, entry);
+            self.requests.insert(result.key, entry);
         }
 
         if !std::mem::take(&mut self.rows_need_cached_summaries) {
@@ -221,29 +252,25 @@ impl SelectFolderSummaryRuntime {
             let SelectItem::Folder { path, kind, summary, .. } = item else {
                 continue;
             };
-            if summary.is_some() {
-                continue;
-            }
             let key = cache_key(path, *kind, self.ln_policy, self.rule_mode);
-            if let Some(SelectFolderSummaryCacheEntry::Ready(Some(ready))) = self.cache.get(&key) {
-                *summary = Some(ready.clone());
-            }
+            *summary = self.summaries.get(&key).cloned();
         }
     }
 
     fn request(&mut self, path: &str, kind: SelectRowKind) {
         let key = cache_key(path, kind, self.ln_policy, self.rule_mode);
-        match self.cache.get(&key) {
-            Some(SelectFolderSummaryCacheEntry::Ready(_)) => return,
-            Some(
-                SelectFolderSummaryCacheEntry::Loading { view_generation }
-                | SelectFolderSummaryCacheEntry::Missing { view_generation },
-            ) if *view_generation == self.view_generation => return,
+        match self.requests.get(&key) {
+            Some(SummaryRequestState::Ready) => return,
+            Some(SummaryRequestState::Requested { view_generation })
+                if *view_generation == self.view_generation =>
+            {
+                return;
+            }
             _ => {}
         }
-        self.cache.insert(
+        self.requests.insert(
             key.clone(),
-            SelectFolderSummaryCacheEntry::Loading { view_generation: self.view_generation },
+            SummaryRequestState::Requested { view_generation: self.view_generation },
         );
         let _ = self.request_tx.send(SelectFolderSummaryWorkerCommand::Load(
             SelectFolderSummaryRequest {
@@ -409,7 +436,7 @@ fn cache_key(
 ) -> String {
     // NEW and the other virtual folders share the same summary query.
     let kind = if kind == SelectRowKind::NewSongFolder { SelectRowKind::Command } else { kind };
-    format!("{kind:?}\n{}\n{}\n{path}", ln_policy_setting.as_ir_str(), rule_mode.as_str())
+    format!("{path}\n{kind:?}\n{}\n{}", ln_policy_setting.as_ir_str(), rule_mode.as_str())
 }
 
 fn current_folder_summary_target(path: &str) -> Option<(&str, SelectRowKind)> {
@@ -439,6 +466,11 @@ fn current_folder_summary_target(path: &str) -> Option<(&str, SelectRowKind)> {
         return None;
     }
     Some((path, SelectRowKind::Folder))
+}
+
+fn local_day(seconds: i64) -> (i64, u32, u32) {
+    let date = crate::datetime::local_datetime(seconds);
+    (date.year, date.month, date.day)
 }
 
 fn view_key(folder_stack: &[String]) -> String {
@@ -548,6 +580,74 @@ mod tests {
         runtime.invalidate_data();
         runtime.sync_score_context(&mut [], ln, rule);
         assert_eq!(runtime.current_folder_summary(path), None);
+    }
+
+    #[test]
+    fn saved_score_keeps_visible_lamps_until_the_new_generation_finishes() {
+        let path = "bmz-filter:new/this-week";
+        let ln = LnPolicySetting::AutoLn;
+        let rule = RuleMode::Beatoraja;
+        let mut runtime = SelectFolderSummaryRuntime::disabled(&[], ln, rule);
+        let (requests_tx, requests) = mpsc::channel();
+        let (results, results_rx) = mpsc::channel();
+        runtime.request_tx = requests_tx;
+        runtime.result_rx = results_rx;
+        let row = || SelectItem::Folder {
+            path: path.into(),
+            name: "THIS WEEK".into(),
+            kind: SelectRowKind::NewSongFolder,
+            summary: None,
+        };
+        let mut rows = [row()];
+        let next_request = || {
+            requests
+                .try_iter()
+                .find_map(|cmd| match cmd {
+                    SelectFolderSummaryWorkerCommand::Load(request) => Some(request),
+                    _ => None,
+                })
+                .expect("visible row should be queued")
+        };
+        let complete = |r: &SelectFolderSummaryRequest, count| {
+            let summary = SelectFolderSummary { lamp_counts: [count; 11], ..Default::default() };
+            results
+                .send(SelectFolderSummaryResult {
+                    key: r.key.clone(),
+                    view_generation: r.view_generation,
+                    data_generation: r.data_generation,
+                    result: Ok(Some(summary)),
+                })
+                .unwrap();
+        };
+        let count = |rows: &[SelectItem]| match &rows[0] {
+            SelectItem::Folder { summary, .. } => summary.as_ref().map(|s| s.lamp_counts[0]),
+            _ => unreachable!(),
+        };
+        runtime.refresh(&mut rows, &[0], ln, rule, &[], None);
+        let first = next_request();
+        complete(&first, 1);
+        runtime.refresh(&mut rows, &[0], ln, rule, &[], None);
+        runtime.scores_changed();
+        runtime.refresh(&mut rows, &[0], ln, rule, &[], None);
+        let second = next_request();
+        assert_eq!(count(&rows), Some(1));
+        rows = [row()];
+        runtime.list_replaced(&[]);
+        runtime.refresh(&mut rows, &[0], ln, rule, &[], None);
+        assert_eq!(count(&rows), Some(1));
+        complete(&second, 2);
+        runtime.refresh(&mut rows, &[0], ln, rule, &[], None);
+        assert_eq!(count(&rows), Some(2));
+
+        runtime.sync_calendar_day(super::super::now_unix_seconds() + 2 * 86_400);
+        complete(&second, 9);
+        runtime.refresh(&mut rows, &[], ln, rule, &[], Some(path));
+        assert!(runtime.current_folder_summary(path).is_none());
+        let next_day = next_request();
+        assert_ne!(next_day.data_generation, second.data_generation);
+        complete(&next_day, 3);
+        runtime.refresh(&mut rows, &[0], ln, rule, &[], Some(path));
+        assert_eq!(count(&rows), Some(3));
     }
 
     #[test]

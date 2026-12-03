@@ -2,9 +2,6 @@ use super::*;
 
 impl WinitApp {
     pub(super) fn leave_result(&mut self) {
-        if let Some(finished) = &self.result.finished_play {
-            self.select.score_refresh.mark_score_data_changed(finished.score_data_changed);
-        }
         if let Some(audio) = &self.result.result_skin_audio {
             audio.stop_all();
         }
@@ -23,6 +20,7 @@ impl WinitApp {
         self.play.play_media_cache = None;
         self.play.last_play_snapshot = None;
         self.discard_cli_play_on_select();
+        self.select.select_folder_summaries.sync_calendar_day(now_unix_seconds());
         self.reload_select_items();
         // Keep the current physical holds, but defer the panel transition until
         // Select's scene-entry reset has finished so OptionOpen is only played once.

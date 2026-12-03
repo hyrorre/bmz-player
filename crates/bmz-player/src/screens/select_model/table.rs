@@ -723,8 +723,7 @@ pub(super) fn entry_score_key(
     if let Some(chart) = &entry.chart {
         return Some(score_key_for_chart(chart, ln_policy_setting, rule_mode));
     }
-    entry_score_sha256(entry)
-        .map(|sha256| ScoreKey::new(sha256, LnScorePolicy::ForceLn).with_rule_mode(rule_mode))
+    entry_score_sha256(entry).map(|sha256| score_key_for_missing_chart(sha256, rule_mode))
 }
 
 pub(super) fn select_chart_row_from_table_entry(

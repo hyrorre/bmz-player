@@ -517,6 +517,7 @@ mod tests {
                         rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
                         assist: Default::default(),
                         score_data_changed: false,
+                        saved_best_score: None,
                         bokutachi_dan_stage: None,
                     },
                 }
@@ -767,6 +768,7 @@ mod tests {
                         rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
                         assist: Default::default(),
                         score_data_changed: false,
+                        saved_best_score: None,
                         bokutachi_dan_stage: None,
                     },
                 }

@@ -240,6 +240,17 @@ impl SelectChartRow {
         self.chart.as_ref().map(|chart| chart.sha256).or(self.entry_sha256)
     }
 
+    pub(crate) fn score_key(
+        &self,
+        ln_policy: LnPolicySetting,
+        rule_mode: RuleMode,
+    ) -> Option<ScoreKey> {
+        if let Some(chart) = &self.chart {
+            return Some(score_key_for_chart(chart, ln_policy, rule_mode));
+        }
+        self.entry_sha256.map(|sha256| score_key_for_missing_chart(sha256, rule_mode))
+    }
+
     pub fn score_md5(&self) -> Option<[u8; 16]> {
         self.chart.as_ref().map(|chart| chart.md5).or_else(|| {
             let md5 = self.download_metadata.md5.trim();

@@ -220,7 +220,7 @@ impl WinitApp {
             let text = Localizer::new(self.boot.profile_config.ui.locale());
             self.show_left_overlay_toast(text.text("toast-result-replay-save-failed"));
         }
-        self.select.score_refresh.mark_score_data_changed(finished.score_data_changed);
+        self.apply_saved_score_to_select(&finished);
         record_skin_session_play(
             &mut self.select.player_stats,
             &finished.result,

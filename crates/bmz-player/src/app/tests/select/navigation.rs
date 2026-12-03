@@ -13,16 +13,6 @@ fn folder(path: &str) -> SelectItem {
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn finish_list(app: &mut WinitApp) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while app.select.list_loader.loading() {
-        app.poll_select_list();
-        assert!(Instant::now() < deadline, "select list load timed out");
-        thread::sleep(Duration::from_millis(1));
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[test]
 #[ignore = "creates an isolated Winit event loop; run alone (Linux requires X11)"]
 fn folder_navigation_locks_input_and_reissues_refresh_after_cancel() {
@@ -114,7 +104,7 @@ fn folder_navigation_locks_input_and_reissues_refresh_after_cancel() {
     app.poll_select_list();
     assert!(app.select.list_loader.loading(), "the next poll restarts the deferred refresh");
     assert!(!app.select_navigation_pending(), "a background refresh does not lock input");
-    finish_list(&mut app);
+    finish_select_list_load(&mut app);
     assert!(
         app.select
             .select_items
@@ -123,16 +113,16 @@ fn folder_navigation_locks_input_and_reissues_refresh_after_cancel() {
     );
 
     app.change_select_list(SelectListAction::Enter(level.into()));
-    finish_list(&mut app);
+    finish_select_list_load(&mut app);
     let level_7k = "bmz-filter:level/7k";
     app.change_select_list(SelectListAction::Enter(level_7k.into()));
-    finish_list(&mut app);
+    finish_select_list_load(&mut app);
     assert_eq!(app.select.folder_stack, [level, level_7k]);
     app.apply_select_action(SelectAction::ExitFolder, None);
     assert!(app.select_navigation_pending());
     assert!(app.route_select_navigation_control(&escape(ElementState::Pressed), true));
     assert!(app.select_navigation_pending(), "Escape does not cancel a return to the parent");
-    finish_list(&mut app);
+    finish_select_list_load(&mut app);
     assert_eq!(app.select.folder_stack, [level]);
 }
 
@@ -194,7 +184,7 @@ fn folder_navigation_does_not_dim_the_select_screen() {
     assert!(app.change_select_list(SelectListAction::Enter(level.into())));
     assert!(app.select_navigation_pending());
     let pending = render(&mut app);
-    finish_list(&mut app);
+    finish_select_list_load(&mut app);
     let completed = render(&mut app);
     assert_eq!(app.select.folder_stack, [level]);
     assert!(pending == before, "the frame dimmed while the folder was loading");

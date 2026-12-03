@@ -329,7 +329,6 @@ impl WinitApp {
                 select_ir: crate::screens::select_ir::SelectIrRanking::default(),
                 ir_battle: crate::app::select_ir_battle::SelectIrBattleRuntime::default(),
                 player_stats,
-                score_refresh: SelectScoreRefreshState::default(),
                 course_builder: None,
                 select_items,
                 replay_slot_cache: RefCell::new(None),
