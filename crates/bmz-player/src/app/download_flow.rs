@@ -60,9 +60,22 @@ impl WinitApp {
                     targets: Vec::new(),
                 };
                 for mut request in plan.requests {
+                    let settings = &self.boot.app_config.downloads;
+                    if matches!(request.action, MissingChartAction::HttpDifference { .. })
+                        && (!settings.merge_existing
+                            || settings.http_keep_archive
+                            || !settings.http_enabled)
+                    {
+                        batch.counts.unavailable += 1;
+                        batch.counts.downloadable -= 1;
+                        continue;
+                    }
                     self.jobs.download_request_id += 1;
                     request.request_id = self.jobs.download_request_id;
+                    request.merge.database =
+                        settings.merge_existing.then(|| self.boot.app_paths.library_db.clone());
                     request.keep_archive = self.boot.app_config.downloads.http_keep_archive;
+                    request.merge.prefer_roots = settings.merge_prefer_roots.clone();
                     // キューへ追加する時点の保存先を使う。
                     request.save_dir = crate::song_download::save_dir_for_action(
                         &self.boot.app_config.downloads,

@@ -28,6 +28,30 @@ impl std::fmt::Display for NoIndexedFiles {
 
 impl std::error::Error for NoIndexedFiles {}
 
+pub(crate) fn indexed_merge_backup_dirs() -> Result<Vec<PathBuf>> {
+    // These optional hints need only a bounded query. The separate IPC call used
+    // to check readiness is synchronous and could stall the native traversal.
+    let client = EverythingClient::new().context("Everything is not running")?;
+    let query = format!("folder: wfn:{}", crate::song_merge::BACKUPS);
+    let results = client
+        .query_wait(&query)
+        .request_flags(RequestFlags::Path | RequestFlags::FileName)
+        .timeout(Duration::from_millis(500))
+        .call()
+        .context("Everything backup directory query failed")?;
+    if results.len() != results.total_len() {
+        bail!("Everything returned a partial backup directory list");
+    }
+    results
+        .iter()
+        .map(|item| {
+            let parent = item.get_str(RequestFlags::Path).context("missing directory path")?;
+            let name = item.get_str(RequestFlags::FileName).context("missing directory name")?;
+            Ok(PathBuf::from(parent.to_os_string()).join(name.to_os_string()))
+        })
+        .collect()
+}
+
 pub(super) fn discover_chart_files_everything(
     root: &Path,
     recursive: bool,

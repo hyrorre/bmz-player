@@ -677,11 +677,11 @@ mod tests {
     #[test]
     fn cycle_rule_mode_and_format_value() {
         let mut profile = ProfileConfig::new_default("default", "Default", 0);
-        assert_eq!(format_settings_value(&profile, SettingsEntryId::RuleMode), "BEATORAJA");
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::RuleMode), "beatoraja");
 
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::RuleMode, 1));
         assert_eq!(profile.play.rule_mode, RuleMode::Lr2Oraja);
-        assert_eq!(format_settings_value(&profile, SettingsEntryId::RuleMode), "LR2ORAJA");
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::RuleMode), "LR2oraja");
 
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::RuleMode, 1));
         assert_eq!(profile.play.rule_mode, RuleMode::Dx);

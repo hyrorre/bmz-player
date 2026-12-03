@@ -315,6 +315,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_migration_versions_are_strictly_increasing() {
+        let versions: Vec<_> =
+            LIBRARY_MIGRATIONS.iter().map(|migration| migration.version).collect();
+        assert!(versions.windows(2).all(|pair| pair[0] < pair[1]), "{versions:?}");
+    }
+
+    #[test]
     fn pre_merge_kaleid_databases_keep_data_and_gain_main_columns() {
         for (migrations, before, old_version, kaleid_version, table, column) in [
             (LIBRARY_MIGRATIONS, 36, 37, 38, "chart_files", "failed_import_version"),

@@ -4,12 +4,7 @@ BMZの`RuleMode`は、判定窓、判定ランク、ゲージ、コンボ、scor
 の保存キーを切り替えるための設定です。profileの`[play].rule_mode`に保存し、
 score DB / replay slotでも別条件として扱います。
 
-現在の値:
-
-- `Beatoraja`
-- `Lr2Oraja`
-- `Dx`
-- `Legacy` (画面では LEGACY)
+画面上のルール名は beatoraja / LR2oraja / DX / LEGACY です。設定や保存データの値はそれぞれ `Beatoraja` / `Lr2Oraja` / `Dx` / `Legacy` です。
 
 互換確認の基準は次のコミットです。
 
@@ -23,7 +18,7 @@ score DB / replay slotでも別条件として扱います。
 
 コース・Practice・Autoplay・リプレイ視聴・Viewer・対戦相手を持つプレイは単一ルールです。比較成績はそのリザルトでだけ参照できます。
 
-| item | Beatoraja | Lr2Oraja | Dx |
+| item | beatoraja | LR2oraja | DX |
 | --- | --- | --- | --- |
 | 主な参照 | beatoraja | LR2oraja | LR2oraja Endless Dream DX MODE |
 | 判定property | key mode別`JudgeProperty` | `JudgeProperty.LR2` | 9K（PMS 5K含む）は`JudgeProperty.POP`、それ以外は`IIDX` |
@@ -38,7 +33,7 @@ score DB / replay slotでも別条件として扱います。
 | CN/HCN早離し猶予 | 9Kは200ms、それ以外は0 | 0 | 9Kは116,667μs、それ以外は0 |
 | score / replay保存 | `rule_mode=Beatoraja` | `rule_mode=Lr2Oraja` | `rule_mode=Dx` |
 
-DX MODE固有のIR抑制はBMZ公式IR / rianIRには適用しません。
+DX固有のIR抑制はBMZ公式IR / rianIRには適用しません。
 BMS-IRは対応rule modeの制約によりDXを送信対象にしません。
 
 ## LEGACY
@@ -147,7 +142,7 @@ Resultは終了時点の最終判定窓を保持し、終了後のプロフィ�
 rule modeとkey mode・判定ランクから補完し、不明なrule modeはbeatoraja相当とします。
 この表示情報は実行時だけ保持し、スコア・replayの保存データや採点処理には使いません。
 
-### Beatoraja
+### beatoraja
 
 key modeからbeatorajaのplayer ruleに対応する`JudgeProperty`を選びます。
 
@@ -204,7 +199,7 @@ CN/HCN始端を見逃すと始端・終端の2判定を集計するが、発音�
 追加の発音は行いません。通常の自動キー音ON時は重複発音を抑えます。
 
 `#EXRANKxx` / chA0はimport結果として`judge_rank_events`に残すが、
-Beatoraja modeのruntime判定窓には反映しません。互換上、ヘッダ側の判定ランクだけを使います。
+beatorajaのruntime判定窓には反映しません。互換上、ヘッダ側の判定ランクだけを使います。
 
 ### LR2oraja
 
@@ -248,7 +243,7 @@ LR2orajaのjbms-parser経路ではchA0がruntimeの判定ランク変更とし�
 
 ### DX
 
-DX MODEは9K以外で`JudgeProperty.IIDX`、9Kで`JudgeProperty.POP`を使います。
+DXは9K以外で`JudgeProperty.IIDX`、9Kで`JudgeProperty.POP`を使います。
 EXPAND JUDGEの任意倍率と再押下猶予倍率は設定に保持され、DXの実効窓には使いません。
 上流の`BMSPlayer`に従い、設定中の倍率が100%を超える場合のAssist・スコア保存・IR送信の制限は
 他ルールと同じです。コースのNO_GOOD／NO_GREATはDXにも適用します。
@@ -295,7 +290,7 @@ MultiBadで付いたBADも同じく非消費とします。EMPTY POORはコン�
 release margin中だけ終端判定を保留します。その間に押し直せば早離しを取り消し、
 押し直さなければ保留した判定を確定します。long scratchのmarginは0です。
 
-v0.5.2以前に記録した9K DX MODEのリプレイは、記録時の判定で再現するため旧POP窓で再生します
+v0.5.2以前に記録した9K DXのリプレイは、記録時の判定で再現するため旧POP窓で再生します
 （通常ノートGOOD `±87500us`・BAD `±100000us`・EMPTY POOR FAST / SLOW `500000us` / `112500us`、
 LN end PGREAT / GREAT / GOOD / BAD `±120000` / `150000` / `217000` / `283000us`、release margin `200000us`）。
 リプレイファイルの`judge_revision`がないものを旧判定として扱い、新しく記録するリプレイには`judge_revision = 1`を書きます。
@@ -339,7 +334,7 @@ DURATIONは未消費のBADと空POORを同じ走査で比較し、同じ距離�
 LR2oraja / DX modeでは、押下時に選ばれたノーツ周辺のBAD範囲ノーツへ追加BADを出します。
 これはLR2oraja Endless Dreamの`MultiBadCollector`相当です。
 
-Beatoraja modeではMultiBadを出しません。
+beatorajaではMultiBadを出しません。
 9KのDX POPでは、非消費BADの履歴があるノーツにも、上流と同じくMultiBadのBADを再度付けます。
 主判定が空POORでも、先行ノーツが追加BADの条件を満たせば両方を記録します。
 HLNの始点がMultiBadの対象になった場合は、押下が終端時刻以降のときだけBADにします。
@@ -350,9 +345,9 @@ late BAD幅より過ぎた時点でPOORにします。
 
 ## HCN中の空POOR
 
-BMZはbeatoraja／LR2oraja／DX MODEの全3ルールで、同一レーンの実効HCN本体を通過中に
+BMZはbeatoraja／LR2oraja／DXの全3ルールで、同一レーンの実効HCN本体を通過中に
 発生する空POORを抑止します。保持復帰の押し直しに追加ペナルティを与えないための仕様です。
-DX MODEはLR2oraja Endless Dreamの`state.passing != null && judge >= 4`の分岐と同じ扱いで、
+DXはLR2oraja Endless Dreamの`state.passing != null && judge >= 4`の分岐と同じ扱いで、
 beatoraja／LR2orajaについては上流と異なる意図的な互換例外です。通常プレイ・リプレイ・コースで共通です。
 対象区間と維持する判定は[LNの仕様](ln.md#実行時の判定)を参照してください。
 
@@ -367,7 +362,7 @@ BSSの同方向Release後に吸収した逆方向Pressは、そのPressと同時
 
 ## ゲージ
 
-### Beatoraja
+### beatoraja
 
 `GaugeProperty`はkey modeから選びます。
 
@@ -397,7 +392,7 @@ BMSONの正のTOTALは、実効LN種別を反映した採点ノーツ数でル�
 その値にかける百分率です。BMSONの未指定・0以下は既定の100%相当です。
 正のBMS `#TOTAL` は絶対値です。
 
-Beatorajaの `GAUGE_LR2` ではHARD／CLASS／EXCLASSの減少量が30%未満で0.6倍になります。
+beatorajaの `GAUGE_LR2` ではHARD／CLASS／EXCLASSの減少量が30%未満で0.6倍になります。
 `ModifyDamage` はbeatorajaとLR2orajaでそれぞれの `GrooveGauge` の式を使います。
 
 LR2orajaのLR2 propertyではEXHARDCLASSを含む閉店ゲージが2%未満で閉店し、2%ちょうどなら継続します。
@@ -406,7 +401,7 @@ HARD / CLASS系のgutsやdeath borderは`crates/bmz-gameplay/src/gauge.rs`の
 
 ### DX
 
-DX MODEはcourse gauge propertyに関係なく、9KではPOP用gauge定義、
+DXはcourse gauge propertyに関係なく、9KではPOP用gauge定義、
 それ以外ではIIDX用gauge定義を使います。
 
 9K以外の主な値:
@@ -484,7 +479,7 @@ Practiceのゲージカテゴリ・判定ランク・TOTALの保存値はDX採�
 ## スコアとリプレイの区別
 
 `RuleMode`はscore DBとreplay slotのキーに含めます。
-同じ譜面でもBeatoraja / LR2oraja / DXは別スコアとして保存します。
+同じ譜面でもbeatoraja / LR2oraja / DXは別スコアとして保存します。
 
 保存箇所:
 
@@ -497,7 +492,7 @@ Practiceのゲージカテゴリ・判定ランク・TOTALの保存値はDX採�
 
 `RuleMode::Beatoraja`は後方互換のためreplay slot filename suffixを省略します。
 `RuleMode::Lr2Oraja` / `RuleMode::Dx`はsuffixを付けます。
-コースリザルトも同じcourse hashでBeatoraja / LR2oraja / DXを別スコアとして保存します。
+コースリザルトも同じcourse hashでbeatoraja / LR2oraja / DXを別スコアとして保存します。
 コースの集計キーは`(course_hash, ln_policy, rule_mode)`とし、`ln_policy`には
 全譜面の`ChartLnProfile`とコースLN constraintから正規化した`LnScorePolicy`を保存します。
 
@@ -517,8 +512,8 @@ replay再生結果はローカルスコアを更新せず、IRにも送信しま
 
 ## 既知の注意点
 
-- DX MODE固有のIR抑制はBMZ公式IR / rianIRには適用しません。BMS-IRはDX非対応です。
-- Beatoraja modeの`#DEFEXRANK`実機挙動は、必要になった時点で改めて
+- DX固有のIR抑制はBMZ公式IR / rianIRには適用しません。BMS-IRはDX非対応です。
+- beatorajaの`#DEFEXRANK`実機挙動は、必要になった時点で改めて
   beatoraja実行結果と突き合わせます。LR2oraja modeは元種別を保持して実装済みです。
 - LR2 csvskinは未対応です。現在のrule modeはgameplay / score / gaugeの切替だけを対象にします。
 

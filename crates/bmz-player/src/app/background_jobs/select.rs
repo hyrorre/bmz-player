@@ -1,9 +1,66 @@
 use super::*;
+use crate::app::select_same_folder::Lr2SelectCache;
 use crate::system_sound::SoundType;
+
+/// Returns true for a saved score so the caller refreshes folder summaries even if no row matched.
+fn apply_saved_score_to_rows(
+    items: &mut [SelectItem],
+    lr2_cache: &mut Lr2SelectCache,
+    finished: &FinishedPlaySession,
+    ln_policy: LnPolicySetting,
+    rule_mode: RuleMode,
+) -> bool {
+    if !finished.score_data_changed {
+        return false;
+    }
+    let key = ScoreKey::with_options(
+        finished.result.chart_sha256,
+        finished.ln_policy,
+        finished.double_option,
+        finished.rule_mode,
+    );
+    let best = finished.saved_best_score.as_deref();
+    for item in items {
+        if let SelectItem::Chart(row) = item
+            && row.score_sha256() == Some(key.chart_sha256)
+            && row.score_key(ln_policy, rule_mode) == Some(key)
+        {
+            if let Some(chart) = &row.chart {
+                lr2_cache.score_saved(chart, best);
+            }
+            if let Some(best) = best {
+                row.best_score = Some(best.clone());
+            }
+            row.last_played_at = row.last_played_at.max(finished.summary.last_played_at);
+            for (available, saved) in
+                row.replay_slots.iter_mut().zip(finished.summary.saved_replay_slots)
+            {
+                *available |= saved;
+            }
+        }
+    }
+    true
+}
 
 impl WinitApp {
     pub(in crate::app) fn reload_select_items(&mut self) {
         self.change_select_list(SelectListAction::Refresh);
+    }
+
+    pub(in crate::app) fn apply_saved_score_to_select(&mut self, finished: &FinishedPlaySession) {
+        if !apply_saved_score_to_rows(
+            &mut self.select.select_items,
+            self.select.lr2_select_cache.get_mut(),
+            finished,
+            self.boot.profile_config.play.ln_mode_policy,
+            self.boot.profile_config.play.rule_mode,
+        ) {
+            return;
+        }
+        self.select.replay_slot_cache.replace(None);
+        self.select.select_folder_summaries.scores_changed();
+        self.invalidate_select_distributions();
+        self.refresh_visible_select_folder_summaries();
     }
 
     pub(in crate::app) fn reload_select_items_for_difficulty_filter(&mut self) {
@@ -191,9 +248,6 @@ impl WinitApp {
         // Song scans and table/course updates all converge here. Keep the editor
         // cache until an actual library refresh instead of querying it per frame.
         self.course_editor_cache.invalidate();
-        if self.select.score_refresh.take_dirty() {
-            self.invalidate_select_folder_summaries();
-        }
         self.select.select_folder_summaries.list_replaced(&self.select.folder_stack);
         // beatoraja 準拠の自動送りで mode filter が変わることがあるので、
         // 表示状態と永続化用 profile config を実際に適用したモードへ揃える。
@@ -201,7 +255,7 @@ impl WinitApp {
         self.boot.profile_config.select.mode_filter = prepared.mode_filter.as_str().to_string();
         let old_items = std::mem::replace(&mut self.select.select_items, prepared.items);
         self.select.list_loader.retire(old_items);
-        *self.select.lr2_select_cache.borrow_mut() = Default::default();
+        *self.select.lr2_select_cache.get_mut() = loaded.lr2_select_cache;
         if self.select.folder_stack.last().and_then(|path| parse_search_query(path)).is_some() {
             let count = self
                 .select
@@ -296,5 +350,103 @@ impl WinitApp {
             &active_song_roots,
             current_folder.map(String::as_str),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tests::{best_score_with_replay, select_chart_row};
+    use crate::ln_policy::LnScorePolicy;
+    use crate::select_options::DoubleOptionScoreBucket;
+
+    fn saved_result(key: ScoreKey) -> FinishedPlaySession {
+        let mut finished = debug_boot_finished_play_session();
+        let mut best = best_score_with_replay(180, "");
+        best.chart_sha256 = key.chart_sha256;
+        best.rule_mode = key.rule_mode;
+        best.ln_policy = key.ln_policy;
+        best.double_option = key.double_option;
+        finished.result.chart_sha256 = best.chart_sha256;
+        finished.rule_mode = best.rule_mode;
+        finished.ln_policy = best.ln_policy;
+        finished.double_option = best.double_option;
+        finished.score_data_changed = true;
+        finished.summary.last_played_at = Some(20);
+        finished.summary.saved_replay_slots = [false, true, false, false];
+        finished.saved_best_score = Some(Arc::new(best));
+        finished
+    }
+
+    #[test]
+    fn retained_rows_ignore_unsaved_results_and_other_score_keys() {
+        use DoubleOptionScoreBucket::{Battle, BattleAutoScratch, Off};
+        let mut row = select_chart_row(1);
+        row.chart.as_mut().unwrap().mode = "14K".into();
+        let original = [SelectItem::Chart(row)];
+        for (saved, rule, bucket, ln) in [
+            (false, RuleMode::Dx, Off, LnScorePolicy::ForceLn),
+            (true, RuleMode::Beatoraja, Off, LnScorePolicy::ForceLn),
+            (true, RuleMode::Dx, Battle, LnScorePolicy::ForceLn),
+            (true, RuleMode::Dx, BattleAutoScratch, LnScorePolicy::ForceLn),
+            (true, RuleMode::Dx, Off, LnScorePolicy::ForceCn),
+        ] {
+            let mut result = saved_result(ScoreKey::with_options([1; 32], ln, bucket, rule));
+            result.score_data_changed = saved;
+            let mut items = original.clone();
+            let refresh_folders = apply_saved_score_to_rows(
+                &mut items,
+                &mut Lr2SelectCache::default(),
+                &result,
+                LnPolicySetting::AutoLn,
+                RuleMode::Dx,
+            );
+            assert_eq!(refresh_folders, saved);
+            assert_eq!(
+                items, original,
+                "saved={saved}, rule={rule:?}, bucket={bucket:?}, ln={ln:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn retained_rows_merge_the_saved_best_date_and_slots_for_each_copy() {
+        let key = ScoreKey::new([1; 32], LnScorePolicy::ForceLn).with_rule_mode(RuleMode::Dx);
+        let result = saved_result(key);
+        let mut first = select_chart_row(1);
+        first.last_played_at = Some(10);
+        first.replay_slots[0] = true;
+        let mut copy = select_chart_row(2);
+        copy.chart.as_mut().unwrap().sha256 = result.result.chart_sha256;
+        copy.last_played_at = Some(30);
+        copy.replay_slots[2] = true;
+        let unrelated = SelectItem::Chart(select_chart_row(3));
+        let mut missing = select_chart_row(4);
+        missing.chart = None;
+        missing.entry_sha256 = Some(key.chart_sha256);
+        let mut items = [
+            SelectItem::Chart(first),
+            unrelated.clone(),
+            SelectItem::Chart(copy),
+            SelectItem::Chart(missing),
+        ];
+        assert!(apply_saved_score_to_rows(
+            &mut items,
+            &mut Lr2SelectCache::default(),
+            &result,
+            LnPolicySetting::AutoLn,
+            RuleMode::Dx,
+        ));
+        for (index, date, slots) in [
+            (0, 20, [true, true, false, false]),
+            (2, 30, [false, true, true, false]),
+            (3, 20, [false, true, false, false]),
+        ] {
+            let SelectItem::Chart(row) = &items[index] else { unreachable!() };
+            assert_eq!(row.best_score.as_ref(), result.saved_best_score.as_deref());
+            assert_eq!(row.last_played_at, Some(date));
+            assert_eq!(row.replay_slots, slots);
+        }
+        assert_eq!(items[1], unrelated);
     }
 }

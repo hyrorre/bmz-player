@@ -175,7 +175,7 @@ function signedDelta(value: number): string {
 }
 
 function ruleLabel(result: IrDailyRuleResult): string {
-  return `${result.rule.ln_policy} / ${result.rule.double_option} / ${result.rule.rule_mode}`
+  return `${result.rule.ln_policy} / ${result.rule.double_option} / ${ruleModeLabel(result.rule.rule_mode)}`
 }
 
 const errorDescription = computed(() =>

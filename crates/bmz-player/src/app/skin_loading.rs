@@ -440,7 +440,7 @@ impl<'a> FrontendLuaLoadInputs<'a> {
         last_played_at: Option<i64>,
     ) -> bmz_skin::LuaLoadRuntimeState {
         let mut state = self.lua_runtime_state(last_played_at);
-        apply_scoring_rule_texts(&mut state, self.rule_mode, None, None);
+        apply_scoring_rule_lua_load_state(&mut state, self.rule_mode, None, None);
         state
     }
 

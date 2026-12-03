@@ -239,7 +239,7 @@ pub fn resolve_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf
         .or_else(|| find_preview_prefix_audio_file(folder, "preview"))
 }
 
-fn resolve_declared_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf> {
+pub(crate) fn resolve_declared_preview_file(folder: &Path, preview_file: &str) -> Option<PathBuf> {
     let preview_file = preview_file.trim();
     if !preview_file.is_empty() {
         let path = Path::new(preview_file);

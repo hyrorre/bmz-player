@@ -133,7 +133,7 @@ S-RANDOM 等逐个分配音符的排列，可能使谱面与原本形状差异�
 | --- | --- |
 | beatoraja | 与 beatoraja 相同的规则（初始设置） |
 | LR2oraja | 接近 LR2 的规则。与 LR2oraja Endless Dream 的行为相同 |
-| DX MODE | 与 LR2oraja Endless Dream 的 DX MODE 相同的规则 |
+| DX | 与 LR2oraja Endless Dream 的 DX MODE 相同的规则 |
 
 查看从 LR2 或 beatoraja 导入的成绩时，请切换为导入时的规则。
 

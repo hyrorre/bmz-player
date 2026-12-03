@@ -189,6 +189,7 @@ pub fn load_select_items_for_course_contents(
             fallback_artist,
             entry_sha256: if sha256.len() >= 48 { hex_to_hash::<32>(&sha256).ok() } else { None },
             download_metadata: ChartDownloadMetadata {
+                mode: table_entry.as_ref().and_then(|row| row.mode.clone()),
                 md5,
                 sha256,
                 url: table_entry.as_ref().map(|row| row.url.clone()).unwrap_or_default(),
@@ -197,6 +198,7 @@ pub fn load_select_items_for_course_contents(
                     .map(|row| row.append_url.clone())
                     .unwrap_or_default(),
                 ipfs: table_entry.as_ref().map(|row| row.ipfs.clone()).unwrap_or_default(),
+                org_md5: table_entry.as_ref().map(|row| row.org_md5.clone()).unwrap_or_default(),
                 append_ipfs: table_entry
                     .as_ref()
                     .map(|row| row.append_ipfs.clone())
@@ -721,8 +723,7 @@ pub(super) fn entry_score_key(
     if let Some(chart) = &entry.chart {
         return Some(score_key_for_chart(chart, ln_policy_setting, rule_mode));
     }
-    entry_score_sha256(entry)
-        .map(|sha256| ScoreKey::new(sha256, LnScorePolicy::ForceLn).with_rule_mode(rule_mode))
+    entry_score_sha256(entry).map(|sha256| score_key_for_missing_chart(sha256, rule_mode))
 }
 
 pub(super) fn select_chart_row_from_table_entry(
@@ -737,19 +738,21 @@ pub(super) fn select_chart_row_from_table_entry(
     let table_level = table_text.table_level.clone();
     SelectChartRow {
         chart: entry.chart,
-        table_mode: entry.mode,
+        table_mode: entry.mode.clone(),
         chart_analysis,
         has_document,
         fallback_title: entry.title,
         fallback_artist: entry.artist,
         entry_sha256,
         download_metadata: ChartDownloadMetadata {
+            mode: entry.mode,
             md5: entry.md5,
             sha256: entry.sha256,
             url: entry.url,
             append_url: entry.append_url,
             ipfs: entry.ipfs,
             append_ipfs: entry.append_ipfs,
+            org_md5: entry.org_md5,
         },
         best_score,
         last_played_at: None,

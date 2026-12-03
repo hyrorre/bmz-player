@@ -253,7 +253,7 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
                 0
             })
         }
-        SKIN_REF_BMZ_RULE_MODE => Some(state.rule_mode_index as i64),
+        SKIN_REF_BMZ_RULE_MODE => Some(state.displayed_rule_mode_index() as i64),
         SKIN_REF_BMZ_LN_POLICY_SETTING => state.ln_policy_setting_index.map(|index| index as i64),
         SKIN_REF_BMZ_LN_SCORE_POLICY => state.ln_score_policy_index.map(|index| index as i64),
         // Deprecated grade-difference mode: old BMZ skins fall back to NEXT.

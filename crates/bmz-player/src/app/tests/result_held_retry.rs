@@ -118,10 +118,21 @@ fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
             lanes,
             interrupted: false,
         });
+        assert!(app.build_overlay_snapshot(None).system_message.is_empty());
+        let primary_lua = app.result_lua_runtime_state(ResultSkinSlot::Normal, false, None);
+        assert_eq!(primary_lua.text_values[&1987], "beatoraja");
         let f7 = PhysicalControl::KeyboardKey("F7".into());
         assert!(app.handle_result_control(&app.test_input(&f7, true, false)));
         assert_eq!(app.current_result_summary().unwrap().ex_score, 17);
+        assert!(app.build_overlay_snapshot(None).system_message.starts_with("DX · "));
         let lua = app.result_lua_runtime_state(ResultSkinSlot::Normal, false, None);
+        assert_eq!(lua.number_values[&1987], 2);
+        assert_eq!(lua.event_index_values[&1987], 2);
+        assert_eq!(lua.text_values[&1987], "DX");
+        for option in 1988..=1990 {
+            assert_eq!(lua.option_values[&option], option == 1990);
+            assert_eq!(lua.option_values[&-option], option != 1990);
+        }
         assert_eq!(lua.text_values[&bmz_render::skin::STRING_PRIMARY_SCORING_RULE], "beatoraja");
         assert_eq!(lua.text_values[&bmz_render::skin::STRING_DISPLAY_SCORING_RULE], "DX");
         assert_eq!(
@@ -146,9 +157,15 @@ fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
             assert!(app.handle_result_control(&app.test_input(&key4, pressed, repeat)));
             assert_eq!(app.result.finished_play.as_ref().unwrap().display_index, 1);
         }
+        // Expire the notice while this Result is still active.
+        app.result.result_scene_started_at = Instant::now() - Duration::from_secs(10);
+        app.result.result_rule_switched_at = Some(Instant::now() - LEFT_OVERLAY_TOAST_DURATION);
+        assert!(app.build_overlay_snapshot(None).system_message.is_empty());
+        assert_eq!(app.current_result_summary().unwrap().ex_score, 17);
         let pad4 = PhysicalControl::GamepadButton("Button4".into());
         assert!(app.handle_result_control(&app.test_input(&pad4, true, false)));
         assert_eq!(app.result.finished_play.as_ref().unwrap().display_index, 0);
+        assert!(app.build_overlay_snapshot(None).system_message.starts_with("beatoraja · "));
         assert!(app.handle_result_control(&app.test_input(&key4, true, false)));
         let graph_type = app.result.result_gauge_graph_type;
         let pad6 = PhysicalControl::GamepadButton("Button6".into());

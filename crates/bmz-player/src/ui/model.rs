@@ -369,6 +369,7 @@ pub struct EguiOutput {
     pub trigger_full_song_rescan: bool,
     /// 曲フォルダのスキャン要求。
     pub song_scan_requests: Vec<SongScanRequest>,
+    pub merged_songs_changed: bool,
     /// 難易度表の取得要求。空なら取得しない。
     pub table_fetch_urls: Vec<String>,
     pub score_import_request: Option<ScoreImportRequest>,
@@ -486,6 +487,7 @@ pub struct EguiLayer {
     /// BMZ メニュー（設定・ツールを統合したウィンドウ）の表示状態。F1 でトグルする。
     pub(super) visible: bool,
     pub(super) result_panel: ResultPanelState,
+    pub(super) merge_folders: Box<super::song_merge::MergeUi>,
     pub(super) download_list: super::download_task_list::DownloadListUi,
     /// デバッグ表示内のログ最低表示レベル。
     pub(super) debug_log_filter: DebugLogFilter,

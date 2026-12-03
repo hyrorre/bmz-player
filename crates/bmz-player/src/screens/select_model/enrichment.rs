@@ -415,3 +415,7 @@ pub(super) fn score_key_for_chart(
     ScoreKey::new(chart.sha256, score_ln_policy(ln_policy_setting, chart.ln_profile))
         .with_rule_mode(rule_mode)
 }
+
+pub(super) fn score_key_for_missing_chart(sha256: [u8; 32], rule_mode: RuleMode) -> ScoreKey {
+    ScoreKey::new(sha256, LnScorePolicy::ForceLn).with_rule_mode(rule_mode)
+}

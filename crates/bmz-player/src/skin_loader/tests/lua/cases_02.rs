@@ -1,6 +1,70 @@
 use super::*;
 
 #[test]
+fn result_rule_switch_updates_json_and_live_lua_without_reloading() {
+    let directory = tempfile::tempdir().unwrap();
+    let skins = [
+        (
+            "result.json",
+            r#"{"type":7,"w":100,"h":100,
+            "text":[{"id":"rule","size":12,"ref":1987}],
+            "destination":[{"id":"rule","op":[-1988],"dst":[{"x":0,"y":0,"w":100,"h":12}]}]}"#,
+        ),
+        (
+            "result.luaskin",
+            r#"
+            local ms = require("main_state")
+            return {type=7,w=100,h=100,text={{id="rule",size=12,value=function()
+                local n = ms.number(1987)
+                if n == ms.event_index(1987) and ms.option(1988+n) then return ms.text(1987) end
+                return "mismatch"
+            end}},destination={{id="rule",op={-1988},dst={{x=0,y=0,w=100,h=12}}}}}
+        "#,
+        ),
+    ];
+    for (file, source) in skins {
+        let path = directory.path().join(file);
+        std::fs::write(&path, source).unwrap();
+        let loaded = load_skin_document_uncached(
+            &path,
+            SkinKind::Result,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &Default::default(),
+        )
+        .unwrap();
+        let mut skin = SkinContext::from_manifest_and_document(
+            bmz_render::skin::default_skin_manifest(),
+            loaded.document,
+            [],
+        );
+        skin.set_lua_draw_runtime(loaded.lua_runtime.map(|runtime| {
+            Arc::new(LuaSkinDrawRuntimeAdapter::new(runtime))
+                as Arc<dyn bmz_render::skin::SkinLuaDrawRuntime>
+        }));
+        let mut scene = bmz_render::sample::sample_result_scene();
+        for (comparison, expected) in
+            [(None, Some("DX")), (Some(0), None), (Some(1), Some("LR2oraja")), (None, Some("DX"))]
+        {
+            let AppSceneSnapshot::Result(result) = &mut scene else { unreachable!() };
+            result.rule_mode_index = 2;
+            result.skin_attempt.display_rule_index = comparison;
+            let plan =
+                DrawPlan::from_scene_with_skin(&scene, &skin, &mut DynamicTimerRuntime::default());
+            let rule = plan.commands.iter().find_map(|command| match command {
+                DrawCommand::Text { text, .. }
+                    if ["DX", "beatoraja", "LR2oraja", "mismatch"].contains(&text.as_str()) =>
+                {
+                    Some(text.as_str())
+                }
+                _ => None,
+            });
+            assert_eq!(rule, expected, "{file}, comparison={comparison:?}");
+        }
+    }
+}
+
+#[test]
 fn mz_select_result_uses_runtime_decisions_and_draws_note_graphs() {
     let skin_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../data/skins/mz-select/result/result.luaskin");

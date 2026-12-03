@@ -157,6 +157,8 @@ mod discovery;
 mod discovery_bench;
 #[cfg(windows)]
 mod everything;
+#[cfg(windows)]
+pub(crate) use everything::indexed_merge_backup_dirs;
 mod import;
 #[cfg(test)]
 mod link_tests;
@@ -165,7 +167,9 @@ mod partial_scan_tests;
 mod pause;
 
 pub use discovery::{ChartFileEntry, discover_chart_files};
-pub(crate) use discovery::{enclosing_song_folders, folder_has_document, folder_has_loose_chart};
+pub(crate) use discovery::{
+    enclosing_song_folders, folder_has_document, folder_has_loose_chart, is_excluded_name,
+};
 pub use import::{scan_song_roots, scan_song_roots_with_pause, scan_song_roots_with_progress};
 pub use pause::ScanPause;
 

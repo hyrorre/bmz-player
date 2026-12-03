@@ -153,7 +153,7 @@ fn course_history(
             entry.course_score_id,
             played_at,
             entry.ln_policy.as_str(),
-            entry.rule_mode.as_str(),
+            entry.rule_mode.display_name(),
             entry.ex_score,
             entry.max_ex_score,
             entry.clear_type,
@@ -178,7 +178,7 @@ fn course_attempt(app_paths: &AppPaths, profile_id: Option<&str>, score_id: i64)
     };
     println!("[{}] {} — attempt {}", entry.kind, entry.title, entry.course_score_id,);
     println!("  LN policy:  {}", entry.ln_policy.as_str());
-    println!("  Rule mode:  {}", entry.rule_mode.as_str());
+    println!("  Rule mode:  {}", entry.rule_mode.display_name());
     println!("  Played:     {}", format_unix_utc(entry.played_at));
     println!(
         "  EX score:   {}/{}  (clear={}, max combo={}, miss={})",

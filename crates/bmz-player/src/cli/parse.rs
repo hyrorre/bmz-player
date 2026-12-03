@@ -1,3 +1,16 @@
+fn push_preferred_merge_root(
+    roots: &mut Vec<std::path::PathBuf>,
+    value: Option<&String>,
+) -> Result<()> {
+    let value = value
+        .filter(|s| !s.trim().is_empty() && !s.starts_with("--"))
+        .context("missing --prefer-root path")?;
+    let path = std::path::PathBuf::from(value);
+    crate::config::app_config::validate_preferred_root(&path)?;
+    roots.push(path);
+    Ok(())
+}
+
 pub fn parse_command<I, S>(args: I) -> Result<Command>
 where
     I: IntoIterator<Item = S>,
@@ -65,6 +78,140 @@ where
                     let (target, use_everything) = parse_songs_scan_args(&rest[1..])?;
                     Ok(Command::Songs(SongsCommand::Reload { target, use_everything }))
                 }
+                Some("download-plan") => {
+                    let [package, hash, flags @ ..] = &rest[1..] else {
+                        bail!("Use: songs download-plan PACKAGE HASH [--org-md5 MD5] [--dry-run]")
+                    };
+                    let mut flags = flags.iter();
+                    let mut parents = Vec::new();
+                    let mut prefer_roots = Vec::new();
+                    while let Some(flag) = flags.next() {
+                        match flag.as_str() {
+                            "--dry-run" => {}
+                            "--prefer-root" => {
+                                push_preferred_merge_root(&mut prefer_roots, flags.next())?
+                            }
+                            "--org-md5" => {
+                                let s = flags.next().context("missing parent MD5")?;
+                                parents.push(crate::storage::common::hash_to_hex(
+                                    &crate::storage::common::hex_to_hash::<16>(s)?,
+                                ));
+                            }
+                            _ => bail!("unknown download-plan option: {flag}"),
+                        }
+                    }
+                    Ok(Command::Songs(SongsCommand::DownloadPlan {
+                        package: package.clone(),
+                        hash: hash.clone(),
+                        parents,
+                        prefer_roots,
+                    }))
+                }
+                Some("duplicates") => {
+                    let root = match &rest[1..] {
+                        [] => None,
+                        [flag, root] if flag == "--root" => Some(root.clone()),
+                        _ => bail!("Use: songs duplicates [--root PATH]"),
+                    };
+                    Ok(Command::Songs(SongsCommand::Duplicates { root }))
+                }
+                Some("merge") => {
+                    let [source, destination, flags @ ..] = &rest[1..] else {
+                        bail!(
+                            "Use: songs merge SOURCE DEST [--prefer-root PATH] [--dry-run|--apply]"
+                        )
+                    };
+                    let mut flags = flags.iter();
+                    let mut apply = None;
+                    let mut both_directions = false;
+                    let mut prefer_roots = Vec::new();
+                    while let Some(flag) = flags.next() {
+                        match flag.as_str() {
+                            "--both-directions" if !both_directions => both_directions = true,
+                            "--dry-run" | "--apply" if apply.is_none() => {
+                                apply = Some(flag == "--apply")
+                            }
+                            "--prefer-root" => {
+                                push_preferred_merge_root(&mut prefer_roots, flags.next())?
+                            }
+                            _ => bail!("unexpected merge option: {flag}"),
+                        }
+                    }
+                    anyhow::ensure!(
+                        !(both_directions && apply == Some(true)),
+                        "--both-directions requires dry-run"
+                    );
+                    Ok(Command::Songs(SongsCommand::Merge {
+                        both_directions,
+                        source: source.clone(),
+                        destination: destination.clone(),
+                        apply: apply.unwrap_or(false),
+                        prefer_roots,
+                    }))
+                }
+                Some("merge-batch") => {
+                    let [source, destination, flags @ ..] = &rest[1..] else {
+                        bail!(
+                            "Use: songs merge-batch SOURCE_ROOT DEST_ROOT [--duplicates-only] [--prefer-root PATH] [--dry-run|--apply]"
+                        );
+                    };
+                    anyhow::ensure!(
+                        !source.starts_with("--")
+                            && !destination.starts_with("--")
+                            && !source.trim().is_empty()
+                            && !destination.trim().is_empty(),
+                        "expected source and destination folders"
+                    );
+                    let mut apply = None;
+                    let mut duplicates_only = false;
+                    let mut prefer_roots = Vec::new();
+                    let mut flags = flags.iter();
+                    while let Some(flag) = flags.next() {
+                        match flag.as_str() {
+                            "--dry-run" | "--apply" if apply.is_none() => {
+                                apply = Some(flag == "--apply")
+                            }
+                            "--duplicates-only" if !duplicates_only => duplicates_only = true,
+                            "--prefer-root" => {
+                                push_preferred_merge_root(&mut prefer_roots, flags.next())?
+                            }
+                            _ => bail!("unexpected merge-batch option: {flag}"),
+                        }
+                    }
+                    Ok(Command::Songs(SongsCommand::MergeBatch {
+                        source: source.clone(),
+                        destination: destination.clone(),
+                        duplicates_only,
+                        apply: apply.unwrap_or(false),
+                        prefer_roots,
+                    }))
+                }
+                Some("restore-merge") => {
+                    let (args, apply) = match rest.last().map(String::as_str) {
+                        Some("--apply") => (&rest[1..rest.len() - 1], true),
+                        Some("--dry-run") => (&rest[1..rest.len() - 1], false),
+                        _ => (&rest[1..], false),
+                    };
+                    let [backup] = args else {
+                        bail!("Use: songs restore-merge BACKUP [--dry-run|--apply]");
+                    };
+                    Ok(Command::Songs(SongsCommand::RestoreMerge { backup: backup.clone(), apply }))
+                }
+                Some("restore-merge-batch") => {
+                    let (args, apply) = match rest.last().map(String::as_str) {
+                        Some("--apply") => (&rest[1..rest.len() - 1], true),
+                        Some("--dry-run") => (&rest[1..rest.len() - 1], false),
+                        _ => (&rest[1..], false),
+                    };
+                    let [record] = args else {
+                        bail!("Use: songs restore-merge-batch RECORD [--dry-run|--apply]");
+                    };
+                    anyhow::ensure!(!record.starts_with("--"), "expected a merge record file");
+                    Ok(Command::Songs(SongsCommand::RestoreMergeBatch {
+                        record: record.clone(),
+                        apply,
+                    }))
+                }
                 Some("encoding") => {
                     let chart = rest.get(1).filter(|_| rest.len() <= 3).ok_or_else(|| {
                         anyhow::anyhow!("Use: songs encoding <CHART|SHA256> [ENCODING|auto]")
@@ -75,9 +222,13 @@ where
                     }))
                 }
                 Some(sub) => {
-                    bail!("unknown songs subcommand: {sub}. Use: add, list, load, reload, encoding")
+                    bail!(
+                        "unknown songs subcommand: {sub}. Use: add, list, load, reload, encoding, duplicates, merge, merge-batch, restore-merge, restore-merge-batch, download-plan"
+                    )
                 }
-                None => bail!("songs requires a subcommand: add, list, load, reload, encoding"),
+                None => bail!(
+                    "songs requires a subcommand: add, list, load, reload, encoding, duplicates, merge, merge-batch, restore-merge, restore-merge-batch, download-plan"
+                ),
             }
         }
         Some("course") => {

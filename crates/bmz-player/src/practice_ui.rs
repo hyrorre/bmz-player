@@ -160,7 +160,7 @@ pub fn build_practice_panel(
         });
         practice_field_label(ui, practice.cursor, 6, text.text("practice-total"));
         if practice.rules.field_is_fixed(6) {
-            ui.label(RichText::new("AUTO (DX MODE)").weak());
+            ui.label(RichText::new("AUTO (DX)").weak());
         } else if let Some(total) = practice.property.total.as_mut() {
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(total).range(10.0..=5000.0).speed(1.0));
@@ -282,7 +282,7 @@ fn format_time_ms(ms: u32) -> String {
 }
 
 fn dx_rule_label(rules: PracticeRuleContext) -> &'static str {
-    if rules.key_mode == bmz_core::lane::KeyMode::K9 { "POP (DX MODE)" } else { "IIDX (DX MODE)" }
+    if rules.key_mode == bmz_core::lane::KeyMode::K9 { "POP (DX)" } else { "IIDX (DX)" }
 }
 
 fn practice_gauges() -> [PracticeGaugeType; 9] {
@@ -645,8 +645,8 @@ mod tests {
                             _ => None,
                         })
                         .collect();
-                    assert!(labels.contains(&"POP (DX MODE)"));
-                    assert!(labels.contains(&"AUTO (DX MODE)"));
+                    assert!(labels.contains(&"POP (DX)"));
+                    assert!(labels.contains(&"AUTO (DX)"));
                 }
                 assert_eq!(*panel.property, before);
             }

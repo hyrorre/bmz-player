@@ -308,7 +308,7 @@ useSeoMeta({ title: () => t('rivals.title') })
                       </td>
                       <td class="px-4 py-3 align-top text-muted">
                         {{ row.rule.ln_policy }} / {{ row.rule.double_option }} /
-                        {{ row.rule.rule_mode }} / {{ row.rule.scoring }}
+                        {{ ruleModeLabel(row.rule.rule_mode) }} / {{ row.rule.scoring }}
                       </td>
                       <td class="px-4 py-3 text-right font-medium">
                         {{ row.self.ex_score }}

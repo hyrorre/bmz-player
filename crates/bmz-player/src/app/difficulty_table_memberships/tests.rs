@@ -142,12 +142,8 @@ fn select_memberships_use_the_sha256_of_an_unowned_table_folder_row() {
         matches!(row, SelectItem::Chart(chart) if !chart.in_library() && chart.score_md5().is_none())
     );
 
-    // Upgrade the stored hash before the indexed membership lookup, keeping the row already
-    // built from the legacy data.
-    let conn = boot.library_db.conn_mut();
-    conn.pragma_update(None, "user_version", 42).unwrap();
-    crate::storage::migration::run_migrations(conn, crate::storage::migration::LIBRARY_MIGRATIONS)
-        .unwrap();
+    // A table refresh normalizes the stored hash. Select still holds the row built before it.
+    store_table(&mut boot, &[(0xab, "11"), (0xcd, "11")]);
     assert_eq!(select_memberships(&boot, &mut None, Some(row)).joined(), "★11");
 }
 

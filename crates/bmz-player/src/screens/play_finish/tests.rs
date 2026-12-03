@@ -2545,6 +2545,7 @@ fn double_battle_saves_separate_bests_and_enqueues_only_supported_ir_providers()
             assert_eq!(finished.summary.ir_queued_jobs, 2);
             let best = scores.best_scores_for_charts(&[key]).unwrap();
             assert_eq!(best.len(), 1);
+            assert_eq!(finished.saved_best_score.as_deref(), best.first());
             assert_eq!(best[0].ex_score, 3);
             assert_eq!(best[0].double_option, double.score_bucket());
             assert_ne!(best[0].clear_type, "AssistEasy");

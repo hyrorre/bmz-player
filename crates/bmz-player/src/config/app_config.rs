@@ -642,6 +642,10 @@ pub struct ChartDownloadsConfig {
     #[serde(default)]
     pub http_keep_archive: bool,
     #[serde(default)]
+    pub merge_existing: bool,
+    #[serde(default, deserialize_with = "deserialize_preferred_roots")]
+    pub merge_prefer_roots: Vec<std::path::PathBuf>,
+    #[serde(default)]
     pub ipfs_enabled: bool,
     #[serde(default)]
     pub ipfs_api_url: String,
@@ -670,6 +674,8 @@ impl Default for ChartDownloadsConfig {
             http_source: Default::default(),
             http_parallelism: 3,
             http_keep_archive: false,
+            merge_existing: false,
+            merge_prefer_roots: Vec::new(),
             ipfs_enabled: false,
             ipfs_api_url: String::new(),
             http_enabled: false,
@@ -679,6 +685,40 @@ impl Default for ChartDownloadsConfig {
             legacy_save_dir: String::new(),
         }
     }
+}
+
+pub(crate) fn validate_preferred_root(path: &std::path::Path) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        path.is_absolute(),
+        "preferred merge root must be an absolute path: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn deserialize_preferred_roots<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<std::path::PathBuf>, D::Error> {
+    let value = toml::Value::deserialize(deserializer)?;
+    let Some(entries) = value.as_array() else {
+        tracing::warn!(
+            "ignoring downloads.merge_prefer_roots: expected an array of absolute paths"
+        );
+        return Ok(Vec::new());
+    };
+    let mut roots = Vec::new();
+    for entry in entries {
+        let Some(path) = entry.as_str().map(std::path::Path::new) else {
+            tracing::warn!("ignoring non-string entry in downloads.merge_prefer_roots");
+            continue;
+        };
+        if let Err(error) = validate_preferred_root(path) {
+            tracing::warn!(%error, "ignoring invalid downloads.merge_prefer_roots entry");
+        } else {
+            roots.push(path.to_owned());
+        }
+    }
+    Ok(roots)
 }
 
 impl ChartDownloadsConfig {

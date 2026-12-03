@@ -414,6 +414,36 @@ fn bmz_rule_and_ln_policy_refs_keep_setting_score_key_and_effective_mode_separat
 }
 
 #[test]
+fn result_rule_refs_follow_the_displayed_rule_and_keep_primary_details() {
+    let mut state = SkinDrawState {
+        rule_mode_index: 2,
+        result_failed: Some(false),
+        ..SkinDrawState::default()
+    };
+    let text_state = SkinTextState::default();
+    for (comparison, index, name) in
+        [(None, 2, "DX"), (Some(0), 0, "beatoraja"), (Some(1), 1, "LR2oraja"), (None, 2, "DX")]
+    {
+        state.skin_attempt.display_rule_index = comparison;
+        let id = SKIN_REF_BMZ_RULE_MODE;
+        assert_eq!(skin_state_number(id, &state), Some(index as i64));
+        assert_eq!(skin_state_event_index(id, &state), index as i32);
+        assert_eq!(skin_state_imageset_index(id, &state), Some(index));
+        for offset in 0..3 {
+            let op = SKIN_OPTION_BMZ_RULE_MODE_BASE + offset;
+            assert_eq!(test_skin_op(op, &[], &state), offset == index as i32);
+            assert_eq!(test_skin_op(-op, &[], &state), offset != index as i32);
+        }
+        let text = |id| skin_main_state_text(id, Some(&state), &text_state);
+        assert_eq!(text(id), name);
+        assert_eq!(text(STRING_DISPLAY_SCORING_RULE), name);
+        assert_eq!(text(STRING_PRIMARY_SCORING_RULE), "DX");
+        assert_eq!(text(STRING_CONFIGURED_PRIMARY_SCORING_RULE), "DX");
+        assert_eq!(text(STRING_PRIMARY_SCORING_DETAILS), "DX → DX");
+    }
+}
+
+#[test]
 fn bmz_ln_policy_refs_are_unavailable_without_a_selected_or_running_score_key() {
     let state = SkinDrawState::default();
 

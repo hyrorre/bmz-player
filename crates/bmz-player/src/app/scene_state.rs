@@ -437,14 +437,17 @@ impl WinitApp {
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         if self.view_state() == AppViewState::Result
             && let Some(play) = &self.result.finished_play
-            && !play.comparisons.is_empty()
+            && self.result.result_rule_switched_at.is_some_and(|at| {
+                at >= self.result.result_scene_started_at
+                    && at.elapsed() < LEFT_OVERLAY_TOAST_DURATION
+            })
         {
             let (rule, status) = match play.comparison() {
                 Some(c) if c.interrupted => (c.rule, "result-rule-interrupted"),
                 Some(c) => (c.rule, "result-rule-comparison"),
                 None => (play.rule_mode, "profile-play-rule"),
             };
-            tasks.push(format!("{} · {}  [F7 / KEY4]", rule.as_str(), text.text(status)));
+            tasks.push(format!("{} · {}", rule.display_name(), text.text(status)));
         }
         if let Some(pending) = &self.jobs.pending_replay_import {
             tasks.push(format!(

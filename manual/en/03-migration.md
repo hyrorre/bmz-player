@@ -50,7 +50,7 @@ Imported scores are saved under the rule that matches the original software:
 | --- | --- |
 | beatoraja | beatoraja |
 | LR2, LR2oraja | LR2oraja |
-| LR2oraja (DX Mode) | DX MODE |
+| LR2oraja (DX Mode) | DX |
 
 If the scores do not appear on the song select screen, check that **Rule** in Settings → **Gameplay** matches the rule you imported into.
 See [Play options](05-play-options.md) for details about rules.

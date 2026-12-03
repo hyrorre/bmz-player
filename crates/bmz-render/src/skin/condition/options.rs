@@ -149,7 +149,7 @@ pub(in crate::skin) fn test_skin_op(
             }
         }
         SKIN_OPTION_BMZ_RULE_MODE_BASE..=SKIN_OPTION_BMZ_RULE_MODE_LAST => {
-            state.rule_mode_index == (op - SKIN_OPTION_BMZ_RULE_MODE_BASE) as usize
+            state.displayed_rule_mode_index() == (op - SKIN_OPTION_BMZ_RULE_MODE_BASE) as usize
         }
         SKIN_OPTION_BMZ_LN_POLICY_SETTING_BASE..=SKIN_OPTION_BMZ_LN_POLICY_SETTING_LAST => state
             .ln_policy_setting_index

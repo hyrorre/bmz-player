@@ -61,6 +61,7 @@ impl WinitApp {
                 let play = self.result.finished_play.as_mut().unwrap();
                 play.display_index = (play.display_index + 1) % (1 + play.comparisons.len());
                 self.result.result_gauge_graph_type = play.displayed_summary().gauge_type as i32;
+                self.result.result_rule_switched_at = Some(Instant::now());
                 self.refresh_result_skin_load_numbers();
             }
             return true;
@@ -285,6 +286,7 @@ impl WinitApp {
             }
         };
         if saved {
+            self.select.replay_slot_cache.replace(None);
             self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);
             self.play_system_sound(crate::system_sound::SoundType::OptionChange);
             tracing::info!(slot, "saved result replay slot");
