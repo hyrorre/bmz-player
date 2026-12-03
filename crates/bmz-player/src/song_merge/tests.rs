@@ -387,13 +387,18 @@ fn merge_backups_are_counted_then_deleted_and_records_stop_offering_them() {
     fs::create_dir_all(http.join(BACKUPS).join("keep-me")).unwrap();
     fs::create_dir_all(songs.join("merge-not-a-backup")).unwrap();
 
-    let found = backups::find(&f.roots, |_, _| {}, &stop).unwrap();
+    let found =
+        backups::find(&f.roots, &backups::Scope::Folder(http.clone()), |_, _| {}, &stop).unwrap();
     let per_folder = (BASE.len() + HARD.len() + b"identical".len()) as u64;
     assert_eq!(found.slots.len(), 2);
     assert!(found.slots.iter().all(|slot| slot.files == 3 && slot.bytes == per_folder));
-    let mut names = found.slots.iter().map(|slot| slot.folders.clone()).collect::<Vec<_>>();
+    let mut names = found
+        .slots
+        .iter()
+        .map(|slot| slot.source.file_name().unwrap().to_str().unwrap())
+        .collect::<Vec<_>>();
     names.sort();
-    assert_eq!(names, [["a"], ["b"]].map(|n| n.map(String::from).to_vec()));
+    assert_eq!(names, ["a", "b"]);
     let locations = found.locations();
     assert_eq!(locations.len(), 1);
     assert_eq!(display_path(&locations[0].0), display_path(&http.join(BACKUPS)));
@@ -409,12 +414,17 @@ fn merge_backups_are_counted_then_deleted_and_records_stop_offering_them() {
     assert!(batch::history(&f.paths).unwrap().is_empty());
     let restore = batch::restore(&f.paths, &f.roots, &record, None, true, |_, _| {}, &stop);
     assert!(restore.unwrap().restored.is_empty());
-    assert!(backups::find(&f.roots, |_, _| {}, &stop).unwrap().slots.is_empty());
+    assert!(
+        backups::find(&f.roots, &backups::Scope::Folder(http.clone()), |_, _| {}, &stop)
+            .unwrap()
+            .slots
+            .is_empty()
+    );
 
     // Only `merge-*` folders inside a backup directory under an enabled root are deleted.
     let fake = backups::Slot {
         path: songs.join("merge-not-a-backup"),
-        folders: vec![],
+        source: songs.join("unrelated"),
         files: 0,
         bytes: 0,
     };
@@ -422,6 +432,197 @@ fn merge_backups_are_counted_then_deleted_and_records_stop_offering_them() {
         backups::delete(&f.paths, &f.roots, std::slice::from_ref(&fake), |_, _| {}, &stop).unwrap();
     assert_eq!((report.deleted.len(), report.failed.len()), (0, 1));
     assert!(fake.path.exists());
+}
+
+fn apply_partial_batch(f: &Folders, names: &[&str]) -> PathBuf {
+    let songs = f.src.parent().unwrap();
+    let http = songs.join("http");
+    let installed = songs.join("installed");
+    for dir in names.iter().map(|name| http.join(name)).chain([installed.join("base")]) {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("base.bms"), BASE).unwrap();
+        fs::write(dir.join("kit.wav"), b"identical").unwrap();
+        if dir.starts_with(&http) {
+            fs::write(dir.join("credits.txt"), b"keep").unwrap();
+        }
+    }
+    let mut db = LibraryDatabase::open(&f.paths.library_db).unwrap();
+    operations::scan_folder(&mut db, songs).unwrap();
+    let stop = AtomicBool::default();
+    let mut plan =
+        batch::preview(&f.paths, &f.roots, &http, &installed, false, &[], |_, _| {}, &stop)
+            .unwrap();
+    batch::apply(&f.paths, &f.roots, &mut plan, |_, _| {}, &stop).unwrap();
+    plan.manifest.unwrap()
+}
+
+#[test]
+fn stopping_backup_cleanup_after_one_slot_preserves_the_other_for_restore() {
+    let f = Folders::new();
+    let record = apply_partial_batch(&f, &["a", "b"]);
+    let scope = backups::Scope::Batch(record.clone());
+    let stop = AtomicBool::default();
+    let found = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
+    assert_eq!(found.slots.len(), 2);
+    let deleted = backups::delete(
+        &f.paths,
+        &f.roots,
+        &found.slots,
+        |done, _| {
+            if done == 1 {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+        &stop,
+    )
+    .unwrap();
+    assert_eq!((deleted.deleted.len(), deleted.failed.len()), (1, 0));
+    assert!(deleted.record_error.is_none());
+    let manifest = batch::load_manifest(&record).unwrap();
+    assert_eq!(manifest.entries.iter().filter(|e| e.deleted).count(), 1);
+    let resume = AtomicBool::default();
+    let restored =
+        batch::restore(&f.paths, &f.roots, &record, None, true, |_, _| {}, &resume).unwrap();
+    assert_eq!((restored.restored.len(), restored.failed.len(), restored.remaining), (1, 0, 0));
+    assert!(!found.slots[0].source.join("base.bms").exists());
+    assert_eq!(fs::read(found.slots[0].source.join("credits.txt")).unwrap(), b"keep");
+    assert_eq!(fs::read(found.slots[1].source.join("base.bms")).unwrap(), BASE);
+}
+
+#[test]
+fn interrupted_cleanup_never_restores_a_missing_chart_and_can_be_retried() {
+    let f = Folders::new();
+    let record = apply_partial_batch(&f, &["a", "b", "c"]);
+    let stop = AtomicBool::default();
+    let scope = backups::Scope::Batch(record.clone());
+    let found = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
+    assert_eq!(found.slots.len(), 3);
+    let slot = &found.slots[0];
+    let backup = slot.path.join(slot.source.file_name().unwrap());
+    // Simulate process exit after persisting intent and removing just one file.
+    backups::begin_delete(slot, &f.roots).unwrap();
+    fs::remove_file(backup.join("base.bms")).unwrap();
+    assert!(operations::restore(&f.paths, &f.roots, &backup, true).is_err());
+    let legacy = &found.slots[1];
+    let aside = f.paths.cache_dir.join("intact-backup");
+    fs::rename(&legacy.path, &aside).unwrap(); // An older interrupted delete had no marker.
+    let observer = fs::File::open(f.paths.library_db.with_extension("merge.lock")).unwrap();
+    let check_locked =
+        |_, _| assert!(matches!(observer.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    let restore =
+        batch::restore(&f.paths, &f.roots, &record, None, true, check_locked, &stop).unwrap();
+    assert_eq!((restore.restored.len(), restore.failed.len(), restore.remaining), (1, 2, 2));
+    for missing in [slot, legacy] {
+        assert!(!missing.source.join("base.bms").exists());
+        assert_eq!(fs::read(missing.source.join("credits.txt")).unwrap(), b"keep");
+    }
+    assert_eq!(fs::read(found.slots[2].source.join("base.bms")).unwrap(), BASE);
+    assert_eq!(
+        batch::load_manifest(&record).unwrap().entries.iter().filter(|e| e.restored).count(),
+        1
+    );
+    // Also cover process exit after unlinking the slot but before updating the manifest.
+    fs::remove_dir_all(&slot.path).unwrap();
+    let retry = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
+    let marked = retry.slots.into_iter().find(|s| s.path == slot.path).unwrap();
+    let report = backups::delete(&f.paths, &f.roots, &[marked], check_locked, &stop).unwrap();
+    assert_eq!((report.deleted.len(), report.failed.len()), (1, 0));
+    assert!(report.record_error.is_none() && !backups::is_deleting(&slot.path).unwrap());
+    fs::rename(&aside, &legacy.path).unwrap();
+    let restored =
+        batch::restore(&f.paths, &f.roots, &record, None, true, check_locked, &stop).unwrap();
+    assert_eq!((restored.restored.len(), restored.failed.len(), restored.remaining), (1, 0, 0));
+    assert_eq!(fs::read(legacy.source.join("base.bms")).unwrap(), BASE);
+    let manifest = batch::load_manifest(&record).unwrap();
+    assert!(manifest.entries.iter().any(|entry| entry.deleted && !entry.restored));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_sharing_violation_keeps_the_interrupted_slot_out_of_restore() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let f = Folders::new();
+    let record = apply_partial_batch(&f, &["a"]);
+    let scope = backups::Scope::Batch(record.clone());
+    let stop = AtomicBool::default();
+    let slots = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap().slots;
+    let [slot] = slots.as_slice() else { panic!("expected one backup") };
+    let backup = slot.path.join("a");
+    let handle =
+        fs::OpenOptions::new().read(true).share_mode(0).open(backup.join("kit.wav")).unwrap();
+    let interrupted = backups::delete(&f.paths, &f.roots, &slots, |_, _| {}, &stop).unwrap();
+    assert_eq!((interrupted.deleted.len(), interrupted.failed.len()), (0, 1));
+    assert!(backups::is_deleting(&slot.path).unwrap());
+    drop(handle);
+    assert!(operations::restore(&f.paths, &f.roots, &backup, true).is_err());
+    let restore =
+        batch::restore(&f.paths, &f.roots, &record, None, true, |_, _| {}, &stop).unwrap();
+    assert_eq!((restore.restored.len(), restore.failed.len(), restore.remaining), (0, 1, 1));
+    let remaining = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
+    let retry = backups::delete(&f.paths, &f.roots, &remaining.slots, |_, _| {}, &stop).unwrap();
+    assert_eq!((retry.deleted.len(), retry.failed.len()), (1, 0));
+    assert!(retry.record_error.is_none());
+    assert_eq!(batch::load_manifest(&record).unwrap().pending(), 0);
+    assert_eq!(fs::read(slot.source.join("credits.txt")).unwrap(), b"keep");
+}
+
+#[test]
+fn backup_cleanup_respects_the_selected_folder_and_nonrecursive_roots_at_delete_time() {
+    let f = Folders::new();
+    let songs = f.src.parent().unwrap();
+    let http = songs.join("http");
+    let other = songs.join("other");
+    for parent in [&http, &other] {
+        let copy = parent.join(BACKUPS).join("merge-test").join("song");
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join("base.bms"), BASE).unwrap();
+    }
+    let stop = AtomicBool::default();
+    let selected = backups::Scope::Folder(http.clone());
+    let found = backups::find(&f.roots, &selected, |_, _| {}, &stop).unwrap();
+    assert_eq!(found.slots.len(), 1);
+    let mut roots = f.roots.clone();
+    roots[0].recursive = false;
+    let all = backups::Scope::Folder(songs.to_owned());
+    assert!(backups::find(&roots, &all, |_, _| {}, &stop).unwrap().slots.is_empty());
+    let denied = backups::delete(&f.paths, &roots, &found.slots, |_, _| {}, &stop).unwrap();
+    assert_eq!((denied.deleted.len(), denied.failed.len()), (0, 1));
+    roots.push(PathEntry { path: display_path(&http), enabled: true, recursive: true });
+    assert_eq!(backups::find(&roots, &all, |_, _| {}, &stop).unwrap().slots.len(), 1);
+    let done = backups::delete(&f.paths, &roots, &found.slots, |_, _| {}, &stop).unwrap();
+    assert_eq!((done.deleted.len(), done.failed.len()), (1, 0));
+    assert_eq!(fs::read(other.join(BACKUPS).join("merge-test/song/base.bms")).unwrap(), BASE);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn cleanup_rechecks_ancestor_links_after_preview() {
+    let f = Folders::new();
+    let dir = f.src.join("archives");
+    fs::create_dir_all(dir.join(BACKUPS).join("merge-old/song")).unwrap();
+    let stop = AtomicBool::default();
+    let scope = backups::Scope::Folder(dir.clone());
+    let found = backups::find(&f.roots, &scope, |_, _| {}, &stop).unwrap();
+    assert_eq!(found.slots.len(), 1);
+    let moved = f.paths.cache_dir.join("original");
+    fs::rename(&dir, &moved).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&moved, &dir).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&dir)
+            .arg(&moved)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(backups::find(&f.roots, &scope, |_, _| {}, &stop).is_err());
+    let result = backups::delete(&f.paths, &f.roots, &found.slots, |_, _| {}, &stop).unwrap();
+    assert_eq!((result.deleted.len(), result.failed.len()), (0, 1));
+    assert!(moved.join(BACKUPS).join("merge-old/song").is_dir());
 }
 
 #[test]

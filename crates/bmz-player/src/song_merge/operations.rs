@@ -351,7 +351,7 @@ fn prune_missing_files(db: &mut LibraryDatabase, dir: &Path, roots: &[PathEntry]
     Ok(())
 }
 
-fn partial_marker(name: &std::ffi::OsStr) -> std::ffi::OsString {
+pub(super) fn partial_marker(name: &std::ffi::OsStr) -> std::ffi::OsString {
     let mut s = name.to_owned();
     s.push(".partial-merge");
     s
@@ -363,6 +363,31 @@ pub(crate) fn restore(
     backup: &Path,
     apply: bool,
 ) -> Result<PathBuf> {
+    let _lock = apply.then(|| lock(&paths.library_db)).transpose()?;
+    let backup = std::path::absolute(backup)?;
+    let dest = restore_locked(paths, roots, &backup, apply)?;
+    if apply {
+        batch::record_backup_outcome(
+            paths,
+            &[backup.parent().context("missing backup slot")?.to_owned()],
+            batch::BackupOutcome::Restored,
+        )
+        .with_context(|| {
+            format!("restored {}; could not update batch history", display_path(&dest))
+        })?;
+    }
+    Ok(dest)
+}
+
+/// The caller serializes mutations with the library's merge lock.
+pub(super) fn restore_locked(
+    paths: &AppPaths,
+    roots: &[PathEntry],
+    backup: &Path,
+    apply: bool,
+) -> Result<PathBuf> {
+    let slot = backup.parent().context("missing backup slot")?;
+    ensure!(!backups::is_deleting(slot)?, "backup deletion was started: {}", display_path(slot));
     let backup = directory(backup)?;
     let slot = backup.parent().context("missing backup slot")?;
     let backups = slot.parent().context("missing backup directory")?;
@@ -379,7 +404,6 @@ pub(crate) fn restore(
     let marker = slot.join(partial_marker(backup.file_name().context("missing backup name")?));
     if marker.try_exists()? {
         plain(&marker)?;
-        let _lock = if apply { Some(lock(&paths.library_db)?) } else { None };
         let marker_bytes = fs::read(&marker)?;
         let retained: BTreeSet<PathBuf> = if marker_bytes == b"partial song merge\n" {
             BTreeSet::new() // Earlier backups contain only the retired files.
@@ -430,7 +454,6 @@ pub(crate) fn restore(
         display_path(&dest)
     );
     if apply {
-        let _lock = lock(&paths.library_db)?;
         migrate_library_db(&paths.library_db)?;
         let mut db = LibraryDatabase::open(&paths.library_db)?;
         ensure!(!dest.try_exists()?, "original path is occupied");

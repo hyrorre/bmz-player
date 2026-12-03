@@ -3,13 +3,18 @@ use super::*;
 use crate::song_merge::backups;
 
 impl MergeUi {
-    pub(super) fn start_find_backups(&mut self, roots: &[PathEntry]) {
+    pub(super) fn start_find_backups(&mut self, roots: &[PathEntry], scope: backups::Scope) {
         let roots = roots.to_vec();
         let (progress, stop) = (self.progress.clone(), self.stop.clone());
         self.found_backups = None;
         self.backup_report = None;
         self.run(Job::FindBackups, move || {
-            let found = backups::find(&roots, |done, _| progress.lock().unwrap().0 = done, &stop)?;
+            let found = backups::find(
+                &roots,
+                &scope,
+                |done, total| *progress.lock().unwrap() = (done, total),
+                &stop,
+            )?;
             Ok(ResultView::BackupsFound(found))
         });
     }
@@ -86,14 +91,18 @@ pub(super) fn show_confirm_body(
     found: Option<&backups::Found>,
     text: Localizer,
 ) -> bool {
-    let Some(found) = found.filter(|found| !found.slots.is_empty()) else {
-        ui.heading(text.text("merge-backups-none"));
-        ui.weak(text.text("merge-backups-scope"));
-        if let Some(found) = found {
-            show_unreadable(ui, found, text);
-        }
-        return false;
+    let Some(found) = found else { return false };
+    let (label, target) = match &found.scope {
+        backups::Scope::Batch(path) => ("merge-backups-batch-scope", path),
+        backups::Scope::Folder(path) => ("merge-backups-scope", path),
     };
+    ui.label(text.text(label));
+    ui.weak(display_path(target));
+    if found.slots.is_empty() {
+        ui.heading(text.text("merge-backups-none"));
+        show_unreadable(ui, found, text);
+        return false;
+    }
     let locations = found.locations();
     ui.heading(tr!(text, "merge-backups-confirm-title", "count" => group(found.slots.len())));
     egui::Grid::new("merge-backups-confirm-grid").num_columns(2).show(ui, |ui| {
@@ -131,7 +140,6 @@ pub(super) fn show_confirm_body(
     show_unreadable(ui, found, text);
     ui.add_space(6.0);
     ui.label(text.text("merge-backups-confirm-body"));
-    ui.weak(text.text("merge-backups-scope"));
     true
 }
 

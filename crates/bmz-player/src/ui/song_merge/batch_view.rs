@@ -149,10 +149,10 @@ impl MergeUi {
                 card(ui, |ui| self.show_batch_details(ui, index, paths, roots, text));
             }
             ui.add_space(6.0);
-            self.show_batch_actions(ui, text);
+            self.show_batch_actions(ui, roots, text);
         }
         ui.add_space(6.0);
-        self.show_batch_history(ui, paths, text);
+        self.show_batch_history(ui, paths, roots, text);
     }
 
     fn show_batch_target(
@@ -594,7 +594,7 @@ impl MergeUi {
         }
     }
 
-    fn show_batch_actions(&mut self, ui: &mut egui::Ui, text: Localizer) {
+    fn show_batch_actions(&mut self, ui: &mut egui::Ui, roots: &[PathEntry], text: Localizer) {
         let Some(batch) = &self.batch else {
             return;
         };
@@ -626,11 +626,18 @@ impl MergeUi {
                         self.reason_filter = None;
                         self.visible_dirty = true;
                     }
-                    if let Some(record) = record
-                        && restorable > 0
-                        && ui.button(text.text("merge-batch-restore-all")).clicked()
-                    {
-                        self.confirm = Some(Confirm::Restore { record, count: restorable });
+                    if let Some(record) = record {
+                        if restorable > 0
+                            && ui.button(text.text("merge-batch-restore-all")).clicked()
+                        {
+                            self.confirm = Some(Confirm::Restore {
+                                record: record.clone(),
+                                count: restorable,
+                            });
+                        }
+                        if ui.button(text.text("merge-backups-batch-delete")).clicked() {
+                            self.start_find_backups(roots, backups::Scope::Batch(record));
+                        }
                     }
                 });
             });
@@ -660,7 +667,13 @@ impl MergeUi {
             });
     }
 
-    fn show_batch_history(&mut self, ui: &mut egui::Ui, paths: &AppPaths, text: Localizer) {
+    fn show_batch_history(
+        &mut self,
+        ui: &mut egui::Ui,
+        paths: &AppPaths,
+        roots: &[PathEntry],
+        text: Localizer,
+    ) {
         let header = egui::CollapsingHeader::new(text.text("merge-batch-history"))
             .id_salt("merge-batch-history");
         header.show(ui, |ui| {
@@ -682,6 +695,7 @@ impl MergeUi {
                     .map_err(|e| format!("{e:#}"))
             });
             let mut restore = None;
+            let mut delete = None;
             match history {
                 Err(error) => {
                     ui.colored_label(ui.visuals().error_fg_color, error.as_str());
@@ -708,9 +722,15 @@ impl MergeUi {
                                     count: row.pending,
                                 });
                             }
+                            if ui.button(text.text("merge-backups-batch-delete")).clicked() {
+                                delete = Some(row.record.clone());
+                            }
                         });
                     }
                 }
+            }
+            if let Some(record) = delete {
+                self.start_find_backups(roots, backups::Scope::Batch(record));
             }
             if restore.is_some() {
                 self.confirm = restore;

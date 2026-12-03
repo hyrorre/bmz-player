@@ -563,8 +563,18 @@ pub(crate) fn load_manifest(path: &Path) -> Result<Manifest> {
         .with_context(|| format!("invalid merge record: {}", display_path(path)))
 }
 
-/// Mark the backups kept in the deleted `merge-*` slots as gone in every batch record.
-pub(crate) fn forget_backups(paths: &AppPaths, slots: &[PathBuf]) -> Result<()> {
+#[derive(Clone, Copy)]
+pub(super) enum BackupOutcome {
+    Restored,
+    Deleted,
+}
+
+/// Update batch history under the same library lock as the filesystem operation.
+pub(super) fn record_backup_outcome(
+    paths: &AppPaths,
+    slots: &[PathBuf],
+    outcome: BackupOutcome,
+) -> Result<()> {
     let slots: BTreeSet<PathBuf> = slots.iter().map(|slot| candidates::key(slot)).collect();
     let entries = match fs::read_dir(manifest_dir(paths)) {
         Ok(entries) => entries,
@@ -576,20 +586,22 @@ pub(crate) fn forget_backups(paths: &AppPaths, slots: &[PathBuf]) -> Result<()> 
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let mut manifest = match load_manifest(&path) {
-            Ok(manifest) => manifest,
-            Err(error) => {
-                tracing::warn!(%error, "ignoring unreadable song merge record");
-                continue;
-            }
-        };
+        let mut manifest = load_manifest(&path)?;
         let mut changed = false;
-        for entry in manifest.entries.iter_mut().filter(|entry| entry.pending()) {
-            if Path::new(&entry.backup)
-                .parent()
-                .is_some_and(|slot| slots.contains(&candidates::key(slot)))
+        for entry in &mut manifest.entries {
+            let needs_update = match outcome {
+                BackupOutcome::Deleted => !entry.deleted,
+                BackupOutcome::Restored => entry.pending(),
+            };
+            if needs_update
+                && Path::new(&entry.backup)
+                    .parent()
+                    .is_some_and(|slot| slots.contains(&candidates::key(slot)))
             {
-                entry.deleted = true;
+                match outcome {
+                    BackupOutcome::Deleted => entry.deleted = true,
+                    BackupOutcome::Restored => entry.restored = true,
+                }
                 changed = true;
             }
         }
@@ -652,6 +664,7 @@ pub(crate) fn restore(
     progress: impl Fn(usize, usize),
     cancel: &AtomicBool,
 ) -> Result<RestoreReport> {
+    let _lock = apply.then(|| operations::lock(&paths.library_db)).transpose()?;
     let mut manifest = load_manifest(record)?;
     let order: Vec<usize> = (0..manifest.entries.len())
         .rev()
@@ -660,10 +673,17 @@ pub(crate) fn restore(
             entry.pending() && only.is_none_or(|backup| entry.backup == backup)
         })
         .collect();
-    ensure!(only.is_none() || !order.is_empty(), "backup is not pending in this merge record");
+    // A completed single restore is recorded under the same lock.
+    let already_restored = only.filter(|backup| {
+        manifest.entries.iter().any(|entry| entry.backup == *backup && entry.restored)
+    });
+    ensure!(
+        only.is_none() || !order.is_empty() || already_restored.is_some(),
+        "backup is not pending in this merge record"
+    );
     let mut report = RestoreReport {
         manifest: record.to_owned(),
-        restored: vec![],
+        restored: already_restored.map(str::to_owned).into_iter().collect(),
         failed: vec![],
         remaining: 0,
     };
@@ -674,13 +694,8 @@ pub(crate) fn restore(
         }
         let (source, backup) =
             (manifest.entries[i].source.clone(), manifest.entries[i].backup.clone());
-        // A whole-folder backup restored by `songs restore-merge` leaves no slot behind.
-        let result = if !Path::new(&backup).exists() && Path::new(&source).exists() {
-            Ok(())
-        } else {
-            operations::restore(paths, roots, Path::new(&backup), apply).map(drop)
-        };
-        match result {
+        let result = operations::restore_locked(paths, roots, Path::new(&backup), apply);
+        match result.map(drop) {
             Ok(()) => {
                 if apply {
                     manifest.entries[i].restored = true;

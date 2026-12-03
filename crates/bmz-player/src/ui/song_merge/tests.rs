@@ -101,16 +101,43 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
     click(&mut ui, &text.text("merge-batch-apply"));
     click(&mut ui, &text.text("merge-batch-confirm-apply"));
     assert_eq!(ui.batch.as_ref().unwrap().summary().applied, 2);
-    click(&mut ui, &text.text("merge-backups-delete"));
+    let previous = ui.batch.as_ref().unwrap().manifest.clone().unwrap();
+    let previous_entries = batch::load_manifest(&previous).unwrap().entries;
+    // The next run has the same source and destination roots as the previous run.
+    let newest = http.join("c");
+    std::fs::create_dir(&newest).unwrap();
+    for name in ["normal.bms", "kit.wav"] {
+        std::fs::copy(insane.join("base").join(name), newest.join(name)).unwrap();
+    }
+    operations::scan_folder(&mut db, &newest).unwrap();
+    click(&mut ui, &text.text("merge-batch-preview"));
+    click(&mut ui, &text.text("merge-batch-apply"));
+    click(&mut ui, &text.text("merge-batch-confirm-apply"));
+    assert_eq!(ui.batch.as_ref().unwrap().summary().applied, 1);
+    click(&mut ui, &text.text("merge-backups-batch-delete"));
     assert!(matches!(ui.confirm, Some(Confirm::DeleteBackups)));
-    assert_eq!(ui.found_backups.as_ref().unwrap().slots.len(), 2);
+    assert_eq!(ui.found_backups.as_ref().unwrap().slots.len(), 1);
     click(&mut ui, &text.text("merge-backups-confirm"));
     let report = ui.backup_report.as_ref().unwrap();
-    assert_eq!((report.deleted.len(), report.failed.len()), (2, 0));
+    assert_eq!((report.deleted.len(), report.failed.len()), (1, 0));
     assert!(ui.batch.as_ref().unwrap().entries.iter().all(|entry| entry.backup.is_none()));
+    assert_eq!(batch::load_manifest(&previous).unwrap().pending(), 2);
+    for entry in previous_entries {
+        assert_eq!(std::fs::read(Path::new(&entry.backup).join("kit.wav")).unwrap(), b"kit");
+    }
+    let restored =
+        batch::restore(&paths, &roots, &previous, None, true, |_, _| {}, &AtomicBool::default())
+            .unwrap();
+    assert_eq!((restored.restored.len(), restored.failed.len()), (2, 0));
+    for dir in ["a", "b"] {
+        assert_eq!(
+            std::fs::read(http.join(dir).join("normal.bms")).unwrap(),
+            std::fs::read(insane.join("base/normal.bms")).unwrap()
+        );
+    }
     let left = std::fs::read_dir(http.join(crate::song_merge::BACKUPS)).map_or(0, |d| d.count());
     assert_eq!(left, 0);
-    click(&mut ui, &text.text("merge-backups-delete"));
+    click(&mut ui, &text.text("merge-backups-batch-delete"));
     assert!(ui.found_backups.as_ref().unwrap().slots.is_empty());
     click(&mut ui, &text.text("common-close"));
     assert!(ui.confirm.is_none());
