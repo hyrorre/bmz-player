@@ -220,11 +220,12 @@ impl MergeUi {
         &mut self,
         ui: &mut egui::Ui,
         paths: &AppPaths,
-        roots: &[PathEntry],
-        prefer_roots: &[PathBuf],
+        config: &AppConfig,
         enabled: bool,
         text: Localizer,
     ) {
+        let roots = &config.songs.roots;
+        let prefer_roots = &config.downloads.merge_prefer_roots;
         let busy = self.pending.is_some();
         if busy {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
@@ -237,7 +238,11 @@ impl MergeUi {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let delete = egui::Button::new(text.text("merge-backups-delete"));
                     if ui.add_enabled(enabled, delete).clicked() {
-                        self.start_find_backups(roots, backups::Scope::Library);
+                        self.start_find_backups(
+                            roots,
+                            backups::Scope::Library,
+                            config.scan.use_everything,
+                        );
                     }
                 });
             });

@@ -33,6 +33,10 @@ fn serialize_paths<S: serde::Serializer>(
 
 pub(crate) fn plain(path: &Path) -> Result<fs::Metadata> {
     let m = fs::symlink_metadata(path).with_context(|| display_path(path))?;
+    plain_metadata(path, m)
+}
+
+fn plain_metadata(path: &Path, m: fs::Metadata) -> Result<fs::Metadata> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

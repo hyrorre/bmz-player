@@ -459,8 +459,7 @@ impl EguiLayer {
                     SettingsPage::SongMerge => self.merge_folders.show(
                         ui,
                         app_paths,
-                        &app_config.songs.roots,
-                        &app_config.downloads.merge_prefer_roots,
+                        app_config,
                         info.scene == "Select" && song_scan_status.is_none(),
                         text,
                     ),

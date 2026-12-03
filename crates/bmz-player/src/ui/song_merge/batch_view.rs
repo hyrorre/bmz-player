@@ -636,7 +636,7 @@ impl MergeUi {
                             });
                         }
                         if ui.button(text.text("merge-backups-batch-delete")).clicked() {
-                            self.start_find_backups(roots, backups::Scope::Batch(record));
+                            self.start_find_backups(roots, backups::Scope::Batch(record), false);
                         }
                     }
                 });
@@ -730,7 +730,7 @@ impl MergeUi {
                 }
             }
             if let Some(record) = delete {
-                self.start_find_backups(roots, backups::Scope::Batch(record));
+                self.start_find_backups(roots, backups::Scope::Batch(record), false);
             }
             if restore.is_some() {
                 self.confirm = restore;

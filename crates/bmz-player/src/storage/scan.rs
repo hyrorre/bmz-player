@@ -157,6 +157,8 @@ mod discovery;
 mod discovery_bench;
 #[cfg(windows)]
 mod everything;
+#[cfg(windows)]
+pub(crate) use everything::indexed_merge_backup_dirs;
 mod import;
 #[cfg(test)]
 mod link_tests;

@@ -1,5 +1,12 @@
 use super::*;
 
+fn merge_config(roots: &[PathEntry], prefer: &[PathBuf]) -> AppConfig {
+    let mut config = AppConfig::default();
+    config.songs.roots = roots.to_vec();
+    config.downloads.merge_prefer_roots = prefer.to_vec();
+    config
+}
+
 fn click_merge_button(
     state: &mut MergeUi,
     ctx: &egui::Context,
@@ -10,7 +17,7 @@ fn click_merge_button(
 ) {
     let mut frame = |events| {
         ctx.run_ui(egui::RawInput { events, ..Default::default() }, |panel| {
-            state.show(panel, paths, roots, &[], true, text)
+            state.show(panel, paths, &merge_config(roots, &[]), true, text)
         })
     };
     // A new modal is laid out invisibly on its first frame.
@@ -82,7 +89,7 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
     // Changing the tie-break folders drops a preview that was not applied.
     let prefer = [insane.clone()];
     let _ = ctx.run_ui(egui::RawInput::default(), |panel| {
-        ui.show(panel, &paths, &roots, &prefer, true, text)
+        ui.show(panel, &paths, &merge_config(&roots, &prefer), true, text)
     });
     assert!(ui.batch.is_none());
     click(&mut ui, &text.text("merge-batch-preview"));
@@ -252,7 +259,7 @@ fn individual_merge_compares_on_selection_confirms_and_moves_on_to_the_next_pair
     let text = Localizer::new(crate::i18n::AppLocale::En);
     let frame = |state: &mut MergeUi, events: Vec<egui::Event>| {
         ctx.run_ui(egui::RawInput { events, ..Default::default() }, |panel| {
-            state.show(panel, &paths, &roots, &[], true, text)
+            state.show(panel, &paths, &merge_config(&roots, &[]), true, text)
         })
     };
     let refreshes = std::cell::RefCell::new(Vec::new());

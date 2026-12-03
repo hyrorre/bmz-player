@@ -7,7 +7,9 @@ use crate::paths::AppPaths;
 use crate::storage::scan::is_excluded_name;
 use serde::Serialize;
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 
 /// One `merge-*` folder: the backup of one merged source folder.
 #[derive(Clone, Debug, Serialize)]
@@ -31,6 +33,24 @@ pub(crate) struct Found {
 }
 
 impl Found {
+    fn measure_slot(
+        &mut self,
+        path: &Path,
+        expected: Option<&Path>,
+        roots: &[PathEntry],
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(batch::Cancelled.into());
+        }
+        match measure(path, expected, roots, cancel) {
+            Ok(slot) => self.slots.push(slot),
+            Err(e) if e.is::<batch::Cancelled>() => return Err(e),
+            Err(e) => self.unreadable.push(format!("{}: {e:#}", display_path(path))),
+        }
+        Ok(())
+    }
+
     pub fn bytes(&self) -> u64 {
         self.slots.iter().map(|slot| slot.bytes).sum()
     }
@@ -275,17 +295,34 @@ fn recorded_slots(record: &Path, roots: &[PathEntry], found: &mut Found) -> Resu
     Ok(paths)
 }
 
-fn library_slots(
+fn visit_library_slots(
     roots: &[PathEntry],
+    priority: &HashSet<PathBuf>,
     unreadable: &mut Vec<String>,
     progress: &impl Fn(usize, usize),
     cancel: &AtomicBool,
-) -> Result<SlotPaths> {
-    let mut paths = SlotPaths::new();
-    let mut stack: Vec<_> =
-        roots.iter().filter(|root| root.recursive).map(|root| PathBuf::from(&root.path)).collect();
+    mut on_slot: impl FnMut(PathBuf),
+) -> Result<()> {
+    let mut stack = Vec::new();
+    let mut first = Vec::new();
+    let enqueue = |dir: PathBuf, first: &mut Vec<PathBuf>, stack: &mut Vec<PathBuf>| {
+        if dir.file_name().is_some_and(|name| name == BACKUPS)
+            || (!priority.is_empty() && priority.contains(&candidates::key(&dir)))
+        {
+            first.push(dir);
+        } else {
+            stack.push(dir);
+        }
+    };
+    for root in roots.iter().filter(|root| root.recursive) {
+        let path = Path::new(&root.path);
+        match directory(path) {
+            Ok(dir) => enqueue(dir, &mut first, &mut stack),
+            Err(_) => unreadable.push(display_path(path)),
+        }
+    }
     let mut visited = BTreeSet::new();
-    while let Some(dir) = stack.pop() {
+    while let Some(dir) = first.pop().or_else(|| stack.pop()) {
         if cancel.load(Ordering::Relaxed) {
             return Err(batch::Cancelled.into());
         }
@@ -295,33 +332,49 @@ fn library_slots(
         if visited.len().is_multiple_of(64) {
             progress(visited.len(), 0);
         }
-        let entries = directory(&dir).and_then(|dir| Ok(fs::read_dir(dir)?));
+        // Roots and backup containers get the full ancestor check. During discovery
+        // only descend into ordinary directories, checking each again as we enter it.
+        let is_container = dir.file_name().is_some_and(|n| n == BACKUPS);
+        let entries = if is_container {
+            directory(&dir).and_then(|dir| Ok(fs::read_dir(dir)?))
+        } else {
+            plain(&dir).and_then(|_| Ok(fs::read_dir(&dir)?))
+        };
         let Ok(entries) = entries else {
             unreadable.push(display_path(&dir));
             continue;
         };
         for entry in entries {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(batch::Cancelled.into());
+            }
             let Ok(entry) = entry else {
                 unreadable.push(display_path(&dir));
                 continue;
             };
-            let name = entry.file_name();
-            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            if dir.file_name().is_some_and(|n| n == BACKUPS) {
+            let Ok(kind) = entry.file_type() else {
+                unreadable.push(display_path(&entry.path()));
+                continue;
+            };
+            if is_container {
+                let name = entry.file_name();
                 let name = name.to_string_lossy();
                 if name.starts_with("merge-") {
-                    if is_dir {
-                        paths.insert((entry.path(), None));
+                    if kind.is_dir() {
+                        on_slot(entry.path());
                     } else if let Some(slot) = name.strip_suffix(DELETING) {
-                        paths.insert((dir.join(slot), None));
+                        on_slot(dir.join(slot));
                     }
                 }
-            } else if is_dir && (name == BACKUPS || !is_excluded_name(&name)) {
-                stack.push(entry.path());
+            } else if kind.is_dir() {
+                let name = entry.file_name();
+                if name == BACKUPS || !is_excluded_name(&name) {
+                    enqueue(entry.path(), &mut first, &mut stack);
+                }
             }
         }
     }
-    Ok(paths)
+    Ok(())
 }
 
 fn measure(
@@ -346,8 +399,10 @@ fn measure(
             if cancel.load(Ordering::Relaxed) {
                 return Err(batch::Cancelled.into());
             }
-            let path = entry?.path();
-            let meta = plain(&path)?;
+            let entry = entry?;
+            let path = entry.path();
+            let meta =
+                plain_metadata(&path, entry.metadata().with_context(|| display_path(&path))?)?;
             if meta.is_dir() {
                 stack.push(path);
             } else {
@@ -359,29 +414,90 @@ fn measure(
     Ok(slot)
 }
 
+fn measure_library_slots(
+    roots: &[PathEntry],
+    priority: &HashSet<PathBuf>,
+    found: &mut Found,
+    progress: &(impl Fn(usize, usize) + Sync),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let (send, receive) = mpsc::channel();
+    let total = AtomicUsize::new(0);
+    std::thread::scope(|scope| -> Result<()> {
+        // Enumerate all roots while a second worker counts files in confirmed slots.
+        let search = scope.spawn(|| {
+            let mut seen = BTreeSet::new();
+            let mut unreadable = Vec::new();
+            let result =
+                visit_library_slots(roots, priority, &mut unreadable, progress, cancel, |path| {
+                    if seen.insert(path.clone()) {
+                        let _ = send.send(path);
+                    }
+                });
+            total.store(seen.len(), Ordering::Relaxed);
+            drop(send);
+            result.map(|()| unreadable)
+        });
+        for (i, path) in receive.into_iter().enumerate() {
+            found.measure_slot(&path, None, roots, cancel)?;
+            let count = total.load(Ordering::Relaxed);
+            if count > 0 {
+                progress(i + 1, count);
+            }
+        }
+        found.unreadable.extend(search.join().expect("backup discovery worker panicked")?);
+        found.slots.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        found.unreadable.sort_unstable();
+        Ok(())
+    })
+}
+
+// Index hits only determine the order of the native traversal. Even an empty,
+// stale or incomplete index cannot change which paths are opened or returned.
+fn backup_search_priority(use_everything: bool) -> HashSet<PathBuf> {
+    #[cfg(windows)]
+    if use_everything {
+        match crate::storage::scan::indexed_merge_backup_dirs() {
+            Ok(dirs) => {
+                let mut first = HashSet::new();
+                for dir in dirs {
+                    first.extend(candidates::key(&dir).ancestors().map(Path::to_owned));
+                }
+                return first;
+            }
+            Err(e) => tracing::debug!("Everything backup lookup unavailable: {e:#}"),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = use_everything;
+    HashSet::new()
+}
+
 pub(crate) fn find(
     roots: &[PathEntry],
     scope: &Scope,
-    progress: impl Fn(usize, usize),
+    use_everything: bool,
+    progress: impl Fn(usize, usize) + Sync,
     cancel: &AtomicBool,
 ) -> Result<Found> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(batch::Cancelled.into());
+    }
     let mut found =
         Found { scope: scope.clone(), slots: vec![], missing: BTreeSet::new(), unreadable: vec![] };
     let roots = scope.cleanup_roots(roots);
     let paths = match scope {
         Scope::Batch(record) => recorded_slots(record, &roots, &mut found)?,
-        Scope::Library => library_slots(&roots, &mut found.unreadable, &progress, cancel)?,
+        Scope::Library => {
+            let priority =
+                backup_search_priority(use_everything && roots.iter().any(|r| r.recursive));
+            measure_library_slots(&roots, &priority, &mut found, &progress, cancel)?;
+            return Ok(found);
+        }
     };
     let total = paths.len();
     for (i, (path, expected)) in paths.into_iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(batch::Cancelled.into());
-        }
-        match measure(&path, expected.as_deref(), &roots, cancel) {
-            Ok(slot) => found.slots.push(slot),
-            Err(e) if e.is::<batch::Cancelled>() => return Err(e),
-            Err(e) => found.unreadable.push(format!("{}: {e:#}", display_path(&path))),
-        }
+        found.measure_slot(&path, expected.as_deref(), &roots, cancel)?;
         progress(i + 1, total);
     }
     Ok(found)
@@ -463,4 +579,102 @@ pub(crate) fn delete(
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn stale_and_incomplete_priority_hints_only_reorder_native_discovery() {
+        let temp = tempfile::tempdir().unwrap();
+        let songs = temp.path().join("songs");
+        let roots = [PathEntry { path: display_path(&songs), recursive: true, enabled: false }];
+        let indexed = songs.join("indexed");
+        let unindexed = songs.join("unindexed");
+        let excluded = songs.join("__MACOSX");
+        let outside = temp.path().join("songs-old");
+        for parent in [&indexed, &unindexed, &excluded, &outside] {
+            let source = parent.join(BACKUPS).join("merge-test").join("song");
+            fs::create_dir_all(&source).unwrap();
+            fs::write(source.join("chart.bms"), b"chart").unwrap();
+        }
+        let stale = songs.join("gone");
+        let priority = [&indexed, &excluded, &outside, &stale]
+            .into_iter()
+            .flat_map(|dir| dir.ancestors().map(candidates::key))
+            .collect();
+        let stop = AtomicBool::new(false);
+        let scope = Scope::Library;
+        let native = find(&roots, &scope, false, |_, _| {}, &stop).unwrap();
+        let mut hinted = native.clone();
+        hinted.slots.clear();
+        let roots = scope.cleanup_roots(&roots);
+        measure_library_slots(&roots, &priority, &mut hinted, &|_, _| {}, &stop).unwrap();
+        assert_eq!(native.slots.len(), 2);
+        assert_eq!(native.bytes(), 10);
+        assert!(native.unreadable.is_empty());
+        assert_eq!(serde_json::to_value(hinted).unwrap(), serde_json::to_value(native).unwrap());
+
+        let mut started = Vec::new();
+        let result =
+            visit_library_slots(&roots, &priority, &mut vec![], &|_, _| {}, &stop, |slot| {
+                started.push(slot);
+                stop.store(true, Ordering::Relaxed);
+            });
+        assert!(result.unwrap_err().is::<batch::Cancelled>());
+        assert_eq!(started, [directory(&indexed.join(BACKUPS).join("merge-test")).unwrap()]);
+    }
+
+    #[test]
+    #[ignore = "read-only timing; set BMZ_BACKUP_BENCH_ROOT or BMZ_BACKUP_BENCH_CONFIG"]
+    fn backup_search_timing() {
+        let registered = match std::env::var_os("BMZ_BACKUP_BENCH_ROOT") {
+            Some(root) => vec![PathEntry {
+                path: root.into_string().unwrap(),
+                recursive: true,
+                enabled: true,
+            }],
+            None => {
+                crate::config::load::load_app_config(Path::new(
+                    &std::env::var_os("BMZ_BACKUP_BENCH_CONFIG").unwrap(),
+                ))
+                .unwrap()
+                .songs
+                .roots
+            }
+        };
+        let repeats: usize =
+            std::env::var("BMZ_BACKUP_BENCH_RUNS").unwrap_or_else(|_| "3".into()).parse().unwrap();
+        let stop = AtomicBool::default();
+        let mode = std::env::var("BMZ_BACKUP_BENCH_MODE").unwrap_or_else(|_| "native".into());
+        #[cfg(windows)]
+        if mode == "indexed" {
+            let start = Instant::now();
+            let indexed = crate::storage::scan::indexed_merge_backup_dirs().unwrap();
+            eprintln!(
+                "Everything IPC: {} directories, {:.1}ms",
+                indexed.len(),
+                start.elapsed().as_secs_f64() * 1000.
+            );
+        }
+        for _ in 0..repeats {
+            let start = Instant::now();
+            let found =
+                find(&registered, &Scope::Library, mode == "indexed", |_, _| {}, &stop).unwrap();
+            let elapsed = start.elapsed();
+            let slots = found.slots;
+            let digest = Sha256::digest(serde_json::to_vec(&slots).unwrap());
+            eprintln!(
+                "mode={mode} total={:.1}ms roots={} slots={} files={} bytes={} issues={} digest={digest:x}",
+                elapsed.as_secs_f64() * 1000.,
+                registered.len(),
+                slots.len(),
+                slots.iter().map(|s| s.files).sum::<u64>(),
+                slots.iter().map(|s| s.bytes).sum::<u64>(),
+                found.unreadable.len()
+            );
+        }
+    }
 }

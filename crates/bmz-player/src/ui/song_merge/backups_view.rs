@@ -3,7 +3,12 @@ use super::*;
 use crate::song_merge::backups;
 
 impl MergeUi {
-    pub(super) fn start_find_backups(&mut self, roots: &[PathEntry], scope: backups::Scope) {
+    pub(super) fn start_find_backups(
+        &mut self,
+        roots: &[PathEntry],
+        scope: backups::Scope,
+        use_everything: bool,
+    ) {
         let roots = roots.to_vec();
         let (progress, stop) = (self.progress.clone(), self.stop.clone());
         self.found_backups = None;
@@ -12,6 +17,7 @@ impl MergeUi {
             let found = backups::find(
                 &roots,
                 &scope,
+                use_everything,
                 |done, total| *progress.lock().unwrap() = (done, total),
                 &stop,
             )?;
