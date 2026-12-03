@@ -572,6 +572,8 @@ pub struct RenderSnapshot {
     pub visible_long_notes: Vec<VisibleLongNote>,
     pub recent_inputs: Vec<DisplayInput>,
     pub recent_judgements: Vec<DisplayJudgement>,
+    /// 判定詳細のFAST/SLOW文字表示で、閾値フィルタ後のPGREATを表示する。
+    pub fast_slow_threshold_enabled: bool,
     /// このフレームで発生した key logger 等の skin runtime 向けイベント。
     pub skin_events: Vec<SkinRuntimeEvent>,
     /// HitErrorVisualizer 用の直近判定タイミング (ms)。
@@ -789,6 +791,20 @@ pub struct DisplayJudgement {
     /// PGREAT の閾値 ms フィルタ（bmz 独自拡張）で ±ms 表示 (ref 525) も非表示にする。
     /// Auto (beatoraja 準拠) では常に false（beatoraja は 525 を常に供給する）。
     pub timing_ms_suppressed: bool,
+}
+
+impl DisplayJudgement {
+    /// FAST/SLOW表示に使う方向。判定詳細、Scratch／鍵盤別、ref 19170で共有する。
+    /// 採点上はジャストにも side が割り当てられるが、誤差0 µsのPGREATは方向なしとする。
+    pub fn display_timing_sign(&self) -> Option<i8> {
+        if self.judge == Judge::PGreat && self.delta_us == 0 {
+            return None;
+        }
+        self.side.map(|side| match side {
+            TimingSide::Fast => 1,
+            TimingSide::Slow => -1,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

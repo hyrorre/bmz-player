@@ -1,6 +1,23 @@
 use super::*;
 
 impl<'a> CsvBuilder<'a> {
+    pub(super) fn mark_fast_slow_destinations(&mut self) {
+        let labels: BTreeSet<_> = self
+            .values
+            .iter()
+            .filter(|value| value["ref"] == SKIN_REF_BMZ_FAST_SLOW_1P)
+            .filter_map(|value| value["id"].as_str())
+            .collect();
+        if labels.is_empty() {
+            return;
+        }
+        for dst in &mut self.destinations {
+            if dst["id"].as_str().is_some_and(|id| labels.contains(id)) {
+                dst["lr2FastSlow"] = json!(true);
+            }
+        }
+    }
+
     pub(super) fn complete_lr2_note_adjustment_effects(&mut self) {
         if !self.header.explicit_resolution_dimensions {
             return;

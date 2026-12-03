@@ -491,6 +491,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
                 .map(|event| display_judgement(&event.judgement, event.combo, event.display_time))
                 .collect()
         },
+        fast_slow_threshold_enabled: false,
         skin_events: Vec::new(),
         hit_error_ring: bmz_render::snapshot::HitErrorRingSnapshot {
             values: session.hit_error_ring.values,

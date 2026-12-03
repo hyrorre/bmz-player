@@ -127,6 +127,7 @@ pub(in crate::plan) fn build_play_skin_state(
         judge_index: judge_region_state.judge_index,
         judge_combo: judge_region_state.judge_combo,
         judge_timing_sign: judge_region_state.judge_timing_sign,
+        fast_slow_threshold_enabled: snapshot.fast_slow_threshold_enabled,
         offset_lift_px: skin_lift_offset_px(snapshot.lift, skin_lane_h),
         offset_lanecover_px: skin_lanecover_offset_px(
             snapshot.lane_cover,

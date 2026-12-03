@@ -493,11 +493,27 @@ fn lr2_play_number_refs_map_modified_lr2_fast_slow_extension() {
                     .expect("valid SRC_NUMBER"),
             )
             .unwrap();
+        builder
+            .execute(
+                &parse_csv_line(
+                    "#DST_NUMBER,0,0,10,20,30,40,0,255,255,255,255,1,1,0,0,-1,46,35,32,242",
+                )
+                .unwrap(),
+            )
+            .unwrap();
     }
 
-    assert_eq!(builder.values[0]["ref"], json!(SKIN_REF_BMZ_LR2_FAST_SLOW_1P));
+    assert_eq!(builder.values[0]["ref"], json!(SKIN_REF_BMZ_FAST_SLOW_1P));
     assert_eq!(builder.values[1]["ref"], json!(423));
     assert_eq!(builder.values[2]["ref"], json!(424));
+    let skin = builder.finish();
+    let dests = skin["destination"].as_array().unwrap();
+    assert_eq!(dests[0]["op"], json!([35, 32, 242]));
+    assert_eq!(dests[0]["lr2FastSlow"], true);
+    for counter in &dests[1..3] {
+        assert_eq!(counter["op"], json!([35, 32, 242]));
+        assert!(counter.get("lr2FastSlow").is_none());
+    }
 }
 
 #[test]

@@ -13,11 +13,8 @@ pub(in crate::skin) fn destination_ops_match(
     if !destination_property_conditions_match(destination, enabled_options, state) {
         return false;
     }
-    if destination
-        .lr2_not
-        .iter()
-        .any(|condition| lr2_condition_matches(condition, enabled_options, state))
-    {
+    let test_op = |op| test_judge_detail_or_skin_op(destination, op, enabled_options, state);
+    if destination.lr2_not.iter().any(|condition| lr2_condition_matches(condition, &test_op)) {
         return false;
     }
     if is_grade_diff_rank_destination(destination, state) {
@@ -26,16 +23,15 @@ pub(in crate::skin) fn destination_ops_match(
             .iter()
             .all(|&op| test_grade_diff_rank_op(destination, op, enabled_options, state));
     }
-    test_skin_ops(&destination.op, enabled_options, state)
+    destination.op.iter().copied().all(test_op)
 }
 
 fn lr2_condition_matches(
     condition: &bmz_skin_document::SkinLr2ConditionDef,
-    enabled_options: &[i32],
-    state: &SkinDrawState,
+    test_op: &impl Fn(i32) -> bool,
 ) -> bool {
-    test_skin_ops(&condition.op, enabled_options, state)
-        && condition.not.iter().all(|child| !lr2_condition_matches(child, enabled_options, state))
+    condition.op.iter().copied().all(test_op)
+        && condition.not.iter().all(|child| !lr2_condition_matches(child, test_op))
 }
 
 pub(in crate::skin) fn destination_property_conditions_match(
@@ -48,13 +44,33 @@ pub(in crate::skin) fn destination_property_conditions_match(
             let enabled = if is_grade_diff_rank_destination(destination, state) {
                 test_grade_diff_rank_op(destination, property.id, enabled_options, state)
             } else {
-                test_skin_op(property.id, enabled_options, state)
+                test_judge_detail_or_skin_op(destination, property.id, enabled_options, state)
             };
             enabled ^ property.negated
         } else {
             eval_skin_draw_condition(expression, state)
         }
     })
+}
+
+fn test_judge_detail_or_skin_op(
+    destination: &SkinDestinationDef,
+    op: i32,
+    enabled_options: &[i32],
+    state: &SkinDrawState,
+) -> bool {
+    if state.fast_slow_threshold_enabled {
+        if destination.lr2_fast_slow && op.unsigned_abs() == 242 && state.judge_index[0] == Some(0)
+        {
+            return state.judge_timing_sign[0].is_some() ^ (op < 0);
+        }
+        if let Some((region, sign)) = destination.judge_detail_direction(op)
+            && state.judge_index[region] == Some(0)
+        {
+            return (state.judge_timing_sign[region] == Some(sign)) ^ (op < 0);
+        }
+    }
+    test_skin_op(op, enabled_options, state)
 }
 
 fn test_grade_diff_rank_op(
@@ -457,8 +473,7 @@ pub(in crate::skin) fn test_skin_op(
         1080 => state.play_screen && state.practice_mode,
         // LR2 OPTION_1P/2P/3P_PERFECT..MISS and EARLY/LATE judge-detail conditions.
         // beatoraja maps FAST/EARLY to positive recent judge timing, LATE/SLOW to negative.
-        // beatoraja の EARLY/LATE は `getNowJudge(player) > 1` も要求するため、
-        // ThresholdMs=0 で timing sign が残る場合でも PGREAT とは同時成立しない。
+        // beatoraja の EARLY/LATE は `getNowJudge(player) > 1` も要求する。
         241..=246 => state.judge_index[0] == Some((op - 241) as usize),
         1242 => {
             state.judge_index[0].is_some_and(|index| index > 0)

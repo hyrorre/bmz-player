@@ -272,7 +272,7 @@ fn autoplay_pgreat_fast_slow_refs_are_neutral() {
 }
 
 #[test]
-fn lr2_fast_slow_number_bridge_maps_latest_non_pgreat_side() {
+fn lr2_fast_slow_number_bridge_respects_pgreat_display_mode() {
     let fast = SkinDrawState {
         judge_index: [Some(1), None, None],
         judge_timing_sign: [Some(1), None, None],
@@ -289,13 +289,49 @@ fn lr2_fast_slow_number_bridge_maps_latest_non_pgreat_side() {
         ..SkinDrawState::default()
     };
 
-    assert_eq!(skin_state_number(SKIN_REF_BMZ_LR2_FAST_SLOW_1P, &fast), Some(1));
-    assert_eq!(skin_state_number(SKIN_REF_BMZ_LR2_FAST_SLOW_1P, &slow), Some(2));
-    assert_eq!(skin_state_number(SKIN_REF_BMZ_LR2_FAST_SLOW_1P, &pgreat), Some(0));
-    assert_eq!(
-        skin_state_number(SKIN_REF_BMZ_LR2_FAST_SLOW_1P, &SkinDrawState::default()),
-        Some(0)
-    );
+    assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &fast), Some(1));
+    assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &slow), Some(2));
+    assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &pgreat), Some(0));
+    let mut threshold = SkinDrawState { fast_slow_threshold_enabled: true, ..pgreat };
+    let great: SkinDestinationDef = serde_json::from_value(serde_json::json!({
+        "lr2FastSlow": true, "op": [242, 32]
+    }))
+    .unwrap();
+    let otherwise: SkinDestinationDef = serde_json::from_value(serde_json::json!({
+        "lr2FastSlow": true, "lr2Not": [{"op": [242]}]
+    }))
+    .unwrap();
+    for (sign, expected) in [(Some(1), 1), (None, 0), (Some(-1), 2)] {
+        threshold.judge_timing_sign[0] = sign;
+        assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &threshold), Some(expected));
+        assert!(!test_skin_op(242, &[], &threshold));
+        assert!(!test_skin_op(1242, &[], &threshold));
+        assert_eq!(destination_ops_match(&great, &[], &threshold), sign.is_some());
+        assert_eq!(destination_ops_match(&otherwise, &[], &threshold), sign.is_none());
+    }
+    assert_eq!(skin_state_number(SKIN_REF_BMZ_FAST_SLOW_1P, &SkinDrawState::default()), Some(0));
+}
+
+#[test]
+fn lua_draw_runs_before_the_right_hand_side_of_or() {
+    let runtime = Arc::new(AlternatingLuaDrawRuntime::default());
+    let mut state = SkinDrawState {
+        lua_runtime: Some(SkinLuaRuntimeContext {
+            runtime: runtime.clone(),
+            enabled_options: Arc::from([]),
+            text_values: Arc::new(BTreeMap::new()),
+        }),
+        judge_index: [Some(0), None, None],
+        judge_timing_sign: [Some(1), None, None],
+        fast_slow_threshold_enabled: true,
+        ..Default::default()
+    };
+    let draw = "bmz:lua_draw_callback:0 || option(241) && number(19170) == 1";
+    assert!(eval_skin_draw_condition(draw, &state)); // Callback false, PGREAT FAST.
+    state.fast_slow_threshold_enabled = false;
+    assert!(eval_skin_draw_condition(draw, &state)); // Callback true.
+    assert!(!eval_skin_draw_condition(draw, &state));
+    assert_eq!(runtime.calls.load(Ordering::Relaxed), 3);
 }
 
 #[test]

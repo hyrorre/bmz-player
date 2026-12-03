@@ -81,7 +81,7 @@ Choose which judgements show it with **FAST/SLOW display mode** in the **Timing*
 | Auto | Every judgement except PGREAT. This matches beatoraja |
 | Threshold (ms) | Every judgement except PGREAT, plus a PGREAT that is off by at least the threshold |
 
-In **Threshold (ms)** mode, **FAST/SLOW display threshold (ms)** sets how far off a PGREAT must be to show it. Set it to 0 to show it for every judgement.
+In **Threshold (ms)** mode, **FAST/SLOW display threshold (ms)** sets how far off a PGREAT must be to show it. Set it to 0 to show FAST/SLOW for any early or late hit.
 A PGREAT below the threshold also hides the timing in ms that the skin shows.
 
 You can change the same settings with **FAST/SLOW MODE** and **FAST/SLOW LIMIT** in **Settings → Timing** on the song select screen.

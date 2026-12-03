@@ -231,10 +231,7 @@ pub fn build_judge_region_state(
         );
         judge_index[region] = Some(judge_image_index_for_judge(judgement.judge));
         judge_combo[region] = judgement.combo;
-        judge_timing_sign[region] = judgement.side.map(|side| match side {
-            TimingSide::Fast => 1,
-            TimingSide::Slow => -1,
-        });
+        judge_timing_sign[region] = judgement.display_timing_sign();
         if !judgement.timing_ms_suppressed {
             judge_timing_ms[region] =
                 Some((judgement.delta_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32);

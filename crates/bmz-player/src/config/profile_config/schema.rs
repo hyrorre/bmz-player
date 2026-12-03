@@ -1081,7 +1081,7 @@ pub struct JudgeConfig {
     #[serde(default)]
     pub visual_offset_auto_adjust: bool,
     pub judge_algorithm: JudgeAlgorithmConfig,
-    /// FAST/SLOW を表示する最小タイミング差(ms)。|delta| がこれ未満なら FAST/SLOW 表示なし。0=常時表示。
+    /// PGREATのFAST/SLOWを表示する最小誤差(ms)。0なら早い・遅い打鍵をすべて表示。
     #[serde(default)]
     pub fast_slow_display_threshold_ms: u32,
     /// FAST/SLOW を表示する判定範囲。PGREAT を除外するなど。
@@ -1097,8 +1097,8 @@ pub enum FastSlowDisplayScope {
     /// fast_slow_display_threshold_ms は無視される。
     #[default]
     Auto,
-    /// PGREAT は |delta| >= fast_slow_display_threshold_ms のときのみ表示。
-    /// GREAT 以下は常時表示し、threshold_ms = 0 なら PGREAT も常時表示。
+    /// PGREAT は早い・遅い方向があり、誤差の絶対値が閾値以上のときに表示。
+    /// 閾値0でも誤差0のPGREATは方向なし。GREAT以下は閾値の対象外。
     ThresholdMs,
 }
 

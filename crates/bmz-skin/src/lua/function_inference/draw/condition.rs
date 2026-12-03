@@ -18,7 +18,9 @@ pub(in crate::lua) fn infer_main_state_draw_condition(
     let samples = [-8, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 99];
     let observed = samples
         .iter()
-        .map(|sample| call_draw_with_number(function, main_state_probe, ref_id, *sample))
+        .map(|sample| {
+            call_draw_with_numbers(function, main_state_probe, BTreeMap::from([(ref_id, *sample)]))
+        })
         .collect::<Option<Vec<_>>>()?;
 
     let candidates = [
@@ -57,23 +59,6 @@ pub(in crate::lua) fn single_number_call(calls: &[i32]) -> Option<i32> {
 
 pub(in crate::lua) const ARRANGE_EVENT_INDEX_SAMPLES: [i32; 12] =
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-
-pub(in crate::lua) fn call_draw_with_number(
-    function: &Function,
-    main_state_probe: &Arc<Mutex<MainStateProbe>>,
-    ref_id: i32,
-    value: i32,
-) -> Option<bool> {
-    {
-        main_state_probe.lock().ok()?.begin_number_recording_with_value(ref_id, value);
-    }
-    let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
-    match result? {
-        Value::Boolean(value) => Some(value),
-        _ => None,
-    }
-}
 
 pub(in crate::lua) fn infer_main_state_event_index_draw_condition(
     function: &Function,

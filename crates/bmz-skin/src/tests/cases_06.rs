@@ -83,6 +83,29 @@ fn lua_runtime_shared_scope_keeps_frame_and_call_instruction_limits() {
 }
 
 #[test]
+fn numeric_draw_keeps_the_option_branch_that_reads_a_second_ref() {
+    let mut loaded = load_runtime_draw_fixture(
+        "bmz-draw-option-and-two-numbers",
+        "local function draw()
+            return (not main_state.option(241) or main_state.number(19170) ~= 0)
+                and main_state.number(525) ~= 0
+        end",
+    );
+    let draw = only_destination_draw(&loaded);
+    let callback = draw.strip_prefix("bmz:lua_draw_callback:").unwrap().parse().unwrap();
+    for (pgreat, direction, ms, visible) in
+        [(false, 0, 17, true), (true, 0, 17, false), (true, 1, 17, true), (true, 2, 0, false)]
+    {
+        let state = TestLuaMainState {
+            options: BTreeMap::from([(241, pgreat)]),
+            numbers: BTreeMap::from([(19170, direction), (525, ms)]),
+            ..Default::default()
+        };
+        assert_eq!(loaded.lua_runtime.as_mut().unwrap().evaluate_draw(callback, &state), visible);
+    }
+}
+
+#[test]
 fn rmz_skin_play6_decodes_when_available() {
     let skin_path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins/Rmz-skin/play6main.luaskin");
@@ -94,27 +117,6 @@ fn rmz_skin_play6_decodes_when_available() {
         .expect("Rmz-skin play6 should decode");
     assert_eq!(loaded.document.skin_type, 23);
     assert!(!loaded.document.destination.is_empty());
-    let fast_slow_draws = loaded
-        .document
-        .destination
-        .iter()
-        .filter_map(|entry| match entry {
-            bmz_skin_document::DestinationListEntry::Single(destination)
-                if destination.id == "fast" || destination.id == "slow" =>
-            {
-                Some((destination.id.as_str(), destination.draw.as_str()))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        fast_slow_draws.contains(&("fast", "option(1242) && number(525) != 0")),
-        "Rmz play6 FAST draw should remain runtime-gated: {fast_slow_draws:?}"
-    );
-    assert!(
-        fast_slow_draws.contains(&("slow", "option(1243) && number(525) != 0")),
-        "Rmz play6 SLOW draw should remain runtime-gated: {fast_slow_draws:?}"
-    );
     for (id, label, draw) in [
         ("lane-op-fran-tx", "F-RANDOM", "event_index(344) == 10"),
         ("lane-op-mfran-tx", "MF-RANDOM", "event_index(344) == 11"),

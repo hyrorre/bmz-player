@@ -288,21 +288,6 @@ impl MainStateProbe {
         self.option_values.insert(option_id, option_value);
     }
 
-    pub(super) fn begin_number_recording_with_value(&mut self, ref_id: i32, value: i32) {
-        self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
-        self.number_calls.clear();
-        self.number_values.clear();
-        self.option_calls.clear();
-        self.option_values.clear();
-        self.timer_calls.clear();
-        self.timer_values.clear();
-        self.event_index_calls.clear();
-        self.event_index_values.clear();
-        self.gauge_type_calls = 0;
-        self.gauge_type_value = 0;
-        self.number_values.insert(ref_id, value);
-    }
-
     pub(super) fn begin_number_recording_with_values(&mut self, values: BTreeMap<i32, i32>) {
         self.mode = MainStateProbeMode::RecordNumbers { default_value: 0 };
         self.number_calls.clear();

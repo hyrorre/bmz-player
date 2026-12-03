@@ -177,6 +177,8 @@ pub struct SkinDrawState {
     pub judge_combo: [u32; MAX_JUDGE_REGIONS],
     /// 領域別の判定タイミング符号。1=EARLY/FAST, -1=LATE/SLOW。
     pub judge_timing_sign: [Option<i8>; MAX_JUDGE_REGIONS],
+    /// 判定詳細のFAST/SLOW文字表示で、閾値フィルタ後のPGREATを表示する。
+    pub fast_slow_threshold_enabled: bool,
     /// BMZ拡張: 判定領域×Scratch/鍵盤別の判定タイマー経過ms。
     /// index は region 0 Scratch/Keys, region 1 Scratch/Keys, region 2 Scratch/Keys。
     pub judge_lane_ms: [Option<i32>; SKIN_BMZ_JUDGE_LANE_COUNT],
@@ -660,6 +662,7 @@ impl Default for SkinDrawState {
             judge_index: [None; MAX_JUDGE_REGIONS],
             judge_combo: [0; MAX_JUDGE_REGIONS],
             judge_timing_sign: [None; MAX_JUDGE_REGIONS],
+            fast_slow_threshold_enabled: false,
             judge_lane_ms: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
             judge_lane_index: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
             judge_lane_timing_sign: [None; SKIN_BMZ_JUDGE_LANE_COUNT],

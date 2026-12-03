@@ -253,6 +253,9 @@ pub struct SkinDestinationDef {
     /// LR2 CSV decoder marker: retain LR2 start/end and loop boundary semantics.
     #[serde(default, rename = "lr2Timing")]
     pub lr2_timing: bool,
+    /// LR2 ref 210 labels use the GREAT placement for threshold-eligible PGREAT.
+    #[serde(default, rename = "lr2FastSlow")]
+    pub lr2_fast_slow: bool,
     #[serde(default)]
     pub center: i32,
     #[serde(default)]
@@ -332,12 +335,38 @@ pub struct SkinLr2ConditionDef {
     pub not: Vec<SkinLr2ConditionDef>,
 }
 
+impl SkinDestinationDef {
+    /// Region and positive condition's timing sign for a standard EARLY/LATE label.
+    pub fn judge_detail_direction(&self, op: i32) -> Option<(usize, i8)> {
+        let direction = match (op.unsigned_abs(), self.timer) {
+            (1242, Some(46)) => (0, 1),
+            (1243, Some(46)) => (0, -1),
+            (1262, Some(47)) => (1, 1),
+            (1263, Some(47)) => (1, -1),
+            (1362, Some(247)) => (2, 1),
+            (1363, Some(247)) => (2, -1),
+            _ => return None,
+        };
+        const OFFSET_JUDGE_DETAIL: i32 = 33;
+        (self.offset == OFFSET_JUDGE_DETAIL || self.offsets.contains(&OFFSET_JUDGE_DETAIL))
+            .then_some(direction)
+    }
+}
+
 impl<'de> Deserialize<'de> for SkinDestinationDef {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
     {
         let mut value = JsonValue::deserialize(deserializer)?;
+        let direct_draw_op = value.get("draw").and_then(|draw| match draw {
+            JsonValue::Number(n) => i32::try_from(n.as_i64()?).ok(),
+            JsonValue::String(name) => {
+                let property = resolve_boolean_property_name(name.trim())?;
+                Some(if property.negated { -property.id } else { property.id })
+            }
+            _ => None,
+        });
         if let Some(object) = value.as_object_mut() {
             if let Some(op) = object.remove("op") {
                 let values = match op {
@@ -377,7 +406,16 @@ impl<'de> Deserialize<'de> for SkinDestinationDef {
                 object.insert("draw".to_string(), JsonValue::String(format!("option({id})")));
             }
         }
-        Self::deserialize(value).map_err(D::Error::custom)
+        let mut destination = Self::deserialize(value).map_err(D::Error::custom)?;
+        // Only a directly specified property is interchangeable with op. A compiled
+        // Lua callback can also read option(id), with the generic beatoraja semantics.
+        if let Some(op) = direct_draw_op
+            && destination.judge_detail_direction(op).is_some()
+        {
+            destination.op.push(op);
+            destination.draw.clear();
+        }
+        Ok(destination)
     }
 }
 

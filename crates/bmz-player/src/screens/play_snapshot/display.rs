@@ -88,17 +88,18 @@ pub(super) fn display_judgement(
     }
 }
 
-/// FAST/SLOW 表示フィルタを適用し、非表示対象の判定の side と text を除去する。
+/// PGREATのFAST/SLOW表示を設定に合わせる。方向を表示しないときはテキストの接尾辞も消す。
 ///
 /// - `Auto`: PGREAT は常に非表示。GREAT 以下は常時表示（beatoraja 準拠）。threshold_ms 無視。
 /// - `ThresholdMs`: PGREAT かつ |delta| < threshold_ms なら非表示。GREAT 以下は常時表示。
-///   bmz 独自拡張なので ±ms 数値表示 (ref 525) も合わせて非表示にする。
+///   閾値未満では数値ref 525も隠す。閾値0・誤差0 µsでは方向なしで数値0 msを返す。
 pub fn apply_fast_slow_display_filter(
     snapshot: &mut RenderSnapshot,
     threshold_ms: u32,
     scope: crate::config::profile_config::FastSlowDisplayScope,
 ) {
     use crate::config::profile_config::FastSlowDisplayScope;
+    snapshot.fast_slow_threshold_enabled = scope == FastSlowDisplayScope::ThresholdMs;
     for judgement in &mut snapshot.recent_judgements {
         let suppress = match scope {
             FastSlowDisplayScope::Auto => judgement.judge == Judge::PGreat,
@@ -113,6 +114,8 @@ pub fn apply_fast_slow_display_filter(
             // ThresholdMs は bmz 独自拡張なので ±ms 数値表示 (ref 525) も隠す。
             // Auto は beatoraja 準拠のため 525 は隠さない (beatoraja は常に供給する)。
             judgement.timing_ms_suppressed = scope == FastSlowDisplayScope::ThresholdMs;
+        }
+        if judgement.judge == Judge::PGreat && judgement.display_timing_sign().is_none() {
             let base = judgement
                 .text
                 .strip_suffix(" FAST")

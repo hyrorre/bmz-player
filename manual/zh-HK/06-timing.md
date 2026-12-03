@@ -81,7 +81,7 @@ SLOW 較多時往負方向調整，FAST 較多時往正方向調整。
 | 自動 | PGREAT 以外的判定。與 beatoraja 的顯示相同 |
 | 臨界值 (ms) | PGREAT 以外的判定，以及偏差達到臨界值的 PGREAT |
 
-選擇「臨界值 (ms)」時，在「FAST/SLOW 顯示臨界值 (ms)」中指定 PGREAT 偏差多少時顯示。設為 0 時所有判定都會顯示。
+選擇「臨界值 (ms)」時，在「FAST/SLOW 顯示臨界值 (ms)」中指定 PGREAT 偏差多少時顯示。設為 0 時，只要按鍵稍早或稍遲就會顯示。
 偏差小於臨界值的 PGREAT 亦不會顯示介面中的毫秒偏差。
 
 在選曲畫面的 **設定 → 判定** 中，亦可以用「FAST/SLOW MODE」和「FAST/SLOW LIMIT」更改相同的設定。
