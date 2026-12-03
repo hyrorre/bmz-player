@@ -10,18 +10,49 @@ impl MergeUi {
         use_everything: bool,
     ) {
         let roots = roots.to_vec();
-        let (progress, stop) = (self.progress.clone(), self.stop.clone());
+        self.backup_search = Arc::default();
+        let (progress, stop) = (self.backup_search.clone(), self.stop.clone());
         self.found_backups = None;
         self.backup_report = None;
         self.run(Job::FindBackups, move || {
-            let found = backups::find(
-                &roots,
-                &scope,
-                use_everything,
-                |done, total| *progress.lock().unwrap() = (done, total),
-                &stop,
-            )?;
+            let found = backups::find(&roots, &scope, use_everything, &progress, &stop)?;
             Ok(ResultView::BackupsFound(found))
+        });
+    }
+
+    pub(super) fn show_backup_progress(&self, ui: &mut egui::Ui, text: Localizer) {
+        let progress = &self.backup_search;
+        let files = group(progress.files.load(Ordering::Relaxed));
+        ui.vertical(|ui| {
+            ui.set_width(320.0_f32.min(ui.available_width()));
+            if let Some(&total) = progress.total.get() {
+                let done = progress.measured.load(Ordering::Relaxed);
+                let caption = tr!(text, "merge-backups-measuring", "done" => group(done),
+                    "total" => group(total), "files" => files);
+                let label = ui.label(caption);
+                let fraction = if total == 0 { 1.0 } else { done as f32 / total as f32 };
+                ui.add(egui::ProgressBar::new(fraction).desired_height(6.0)).labelled_by(label.id);
+            } else {
+                let caption = tr!(text, "merge-backups-finding",
+                    "folders" => group(progress.folders.load(Ordering::Relaxed)), "files" => files);
+                let label = ui.label(caption);
+                let (track, response) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 6.0),
+                    egui::Sense::hover(),
+                );
+                response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::ProgressIndicator));
+                response.labelled_by(label.id);
+                let segment_width = track.width() * 0.25;
+                let phase =
+                    ui.input(|i| (1.0 - (i.time * std::f64::consts::PI).cos()) as f32 * 0.5);
+                let segment = egui::Rect::from_min_size(
+                    track.min + egui::vec2((track.width() - segment_width) * phase, 0.0),
+                    egui::vec2(segment_width, track.height()),
+                );
+                ui.painter().rect_filled(track, 3.0, ui.visuals().extreme_bg_color);
+                ui.painter().rect_filled(segment, 3.0, ui.visuals().selection.bg_fill);
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            }
         });
     }
 

@@ -1,5 +1,51 @@
 use super::*;
 
+#[test]
+fn backup_progress_moves_during_discovery_then_fills_by_checked_backups() {
+    let ctx = egui::Context::default();
+    let text = Localizer::new(crate::i18n::AppLocale::Ja);
+    let mut state = MergeUi { job: Some(Job::FindBackups), ..Default::default() };
+    let frame = |state: &mut MergeUi, time, caption: String| {
+        let output = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+            state.show_progress(ui, text);
+        });
+        assert!(
+            output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == caption)
+            }),
+            "{caption}"
+        );
+        let color = ctx.global_style().visuals.selection.bg_fill;
+        output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.fill == color && r.rect.height() == 6.0 => Some(r.rect),
+                _ => None,
+            })
+            .expect("visible progress fill")
+    };
+    state.backup_search.folders.store(12, Ordering::Relaxed);
+    state.backup_search.files.store(30, Ordering::Relaxed);
+    let searching =
+        tr!(text, "merge-backups-finding", "folders" => group(12), "files" => group(30));
+    let left = frame(&mut state, 0.0, searching.clone());
+    let right = frame(&mut state, 1.0, searching);
+    assert_eq!(left.width(), right.width());
+    assert!(right.left() > left.right());
+    state.backup_search.total.set(4).unwrap();
+    let measuring = |done| {
+        tr!(text, "merge-backups-measuring", "done" => group(done),
+        "total" => group(4), "files" => group(30))
+    };
+    state.backup_search.measured.store(1, Ordering::Relaxed);
+    let quarter = frame(&mut state, 2.0, measuring(1));
+    state.backup_search.measured.store(3, Ordering::Relaxed);
+    let three_quarters = frame(&mut state, 3.0, measuring(3));
+    assert_eq!(quarter.left(), three_quarters.left());
+    assert_eq!(three_quarters.width(), 3.0 * quarter.width());
+}
+
 fn merge_config(roots: &[PathEntry], prefer: &[PathBuf]) -> AppConfig {
     let mut config = AppConfig::default();
     config.songs.roots = roots.to_vec();

@@ -9,7 +9,16 @@ use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
+
+/// Discovery and sizing update independent counters while the UI reads them.
+#[derive(Default)]
+pub(crate) struct SearchProgress {
+    pub folders: AtomicUsize,
+    pub files: AtomicUsize,
+    pub measured: AtomicUsize,
+    pub total: OnceLock<usize>,
+}
 
 /// One `merge-*` folder: the backup of one merged source folder.
 #[derive(Clone, Debug, Serialize)]
@@ -38,16 +47,18 @@ impl Found {
         path: &Path,
         expected: Option<&Path>,
         roots: &[PathEntry],
+        progress: &SearchProgress,
         cancel: &AtomicBool,
     ) -> Result<()> {
         if cancel.load(Ordering::Relaxed) {
             return Err(batch::Cancelled.into());
         }
-        match measure(path, expected, roots, cancel) {
+        match measure(path, expected, roots, progress, cancel) {
             Ok(slot) => self.slots.push(slot),
             Err(e) if e.is::<batch::Cancelled>() => return Err(e),
             Err(e) => self.unreadable.push(format!("{}: {e:#}", display_path(path))),
         }
+        progress.measured.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -257,10 +268,20 @@ pub(crate) fn dismiss_missing(
     Ok(dismissed)
 }
 
-fn recorded_slots(record: &Path, roots: &[PathEntry], found: &mut Found) -> Result<SlotPaths> {
+fn recorded_slots(
+    record: &Path,
+    roots: &[PathEntry],
+    found: &mut Found,
+    progress: &SearchProgress,
+    cancel: &AtomicBool,
+) -> Result<SlotPaths> {
     let mut paths = SlotPaths::new();
     let manifest = batch::load_manifest(record)?;
     for entry in manifest.entries {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(batch::Cancelled.into());
+        }
+        progress.folders.fetch_add(1, Ordering::Relaxed);
         let backup = Path::new(&entry.backup);
         let slot = backup.parent().context("missing recorded slot")?;
         let source = slot
@@ -299,7 +320,7 @@ fn visit_library_slots(
     roots: &[PathEntry],
     priority: &HashSet<PathBuf>,
     unreadable: &mut Vec<String>,
-    progress: &impl Fn(usize, usize),
+    progress: &SearchProgress,
     cancel: &AtomicBool,
     mut on_slot: impl FnMut(PathBuf),
 ) -> Result<()> {
@@ -329,9 +350,7 @@ fn visit_library_slots(
         if !visited.insert(dir.clone()) {
             continue;
         }
-        if visited.len().is_multiple_of(64) {
-            progress(visited.len(), 0);
-        }
+        progress.folders.store(visited.len(), Ordering::Relaxed);
         // Roots and backup containers get the full ancestor check. During discovery
         // only descend into ordinary directories, checking each again as we enter it.
         let is_container = dir.file_name().is_some_and(|n| n == BACKUPS);
@@ -381,6 +400,7 @@ fn measure(
     path: &Path,
     expected: Option<&Path>,
     roots: &[PathEntry],
+    progress: &SearchProgress,
     cancel: &AtomicBool,
 ) -> Result<Slot> {
     let path = checked_slot(path)?;
@@ -408,6 +428,7 @@ fn measure(
             } else {
                 slot.files += 1;
                 slot.bytes += meta.len();
+                progress.files.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -418,11 +439,10 @@ fn measure_library_slots(
     roots: &[PathEntry],
     priority: &HashSet<PathBuf>,
     found: &mut Found,
-    progress: &(impl Fn(usize, usize) + Sync),
+    progress: &SearchProgress,
     cancel: &AtomicBool,
 ) -> Result<()> {
     let (send, receive) = mpsc::channel();
-    let total = AtomicUsize::new(0);
     std::thread::scope(|scope| -> Result<()> {
         // Enumerate all roots while a second worker counts files in confirmed slots.
         let search = scope.spawn(|| {
@@ -434,16 +454,14 @@ fn measure_library_slots(
                         let _ = send.send(path);
                     }
                 });
-            total.store(seen.len(), Ordering::Relaxed);
+            if result.is_ok() {
+                let _ = progress.total.set(seen.len());
+            }
             drop(send);
             result.map(|()| unreadable)
         });
-        for (i, path) in receive.into_iter().enumerate() {
-            found.measure_slot(&path, None, roots, cancel)?;
-            let count = total.load(Ordering::Relaxed);
-            if count > 0 {
-                progress(i + 1, count);
-            }
+        for path in receive {
+            found.measure_slot(&path, None, roots, progress, cancel)?;
         }
         found.unreadable.extend(search.join().expect("backup discovery worker panicked")?);
         found.slots.sort_unstable_by(|a, b| a.path.cmp(&b.path));
@@ -477,7 +495,7 @@ pub(crate) fn find(
     roots: &[PathEntry],
     scope: &Scope,
     use_everything: bool,
-    progress: impl Fn(usize, usize) + Sync,
+    progress: &SearchProgress,
     cancel: &AtomicBool,
 ) -> Result<Found> {
     if cancel.load(Ordering::Relaxed) {
@@ -487,18 +505,17 @@ pub(crate) fn find(
         Found { scope: scope.clone(), slots: vec![], missing: BTreeSet::new(), unreadable: vec![] };
     let roots = scope.cleanup_roots(roots);
     let paths = match scope {
-        Scope::Batch(record) => recorded_slots(record, &roots, &mut found)?,
+        Scope::Batch(record) => recorded_slots(record, &roots, &mut found, progress, cancel)?,
         Scope::Library => {
             let priority =
                 backup_search_priority(use_everything && roots.iter().any(|r| r.recursive));
-            measure_library_slots(&roots, &priority, &mut found, &progress, cancel)?;
+            measure_library_slots(&roots, &priority, &mut found, progress, cancel)?;
             return Ok(found);
         }
     };
-    let total = paths.len();
-    for (i, (path, expected)) in paths.into_iter().enumerate() {
-        found.measure_slot(&path, expected.as_deref(), &roots, cancel)?;
-        progress(i + 1, total);
+    let _ = progress.total.set(paths.len());
+    for (path, expected) in paths {
+        found.measure_slot(&path, expected.as_deref(), &roots, progress, cancel)?;
     }
     Ok(found)
 }
@@ -607,22 +624,33 @@ mod tests {
             .collect();
         let stop = AtomicBool::new(false);
         let scope = Scope::Library;
-        let native = find(&roots, &scope, false, |_, _| {}, &stop).unwrap();
+        let progress = SearchProgress::default();
+        let native = find(&roots, &scope, false, &progress, &stop).unwrap();
+        assert!(progress.folders.load(Ordering::Relaxed) > 0);
+        assert_eq!(progress.total.get(), Some(&2));
+        assert_eq!(progress.measured.load(Ordering::Relaxed), 2);
+        assert_eq!(progress.files.load(Ordering::Relaxed), 2);
         let mut hinted = native.clone();
         hinted.slots.clear();
         let roots = scope.cleanup_roots(&roots);
-        measure_library_slots(&roots, &priority, &mut hinted, &|_, _| {}, &stop).unwrap();
+        measure_library_slots(&roots, &priority, &mut hinted, &Default::default(), &stop).unwrap();
         assert_eq!(native.slots.len(), 2);
         assert_eq!(native.bytes(), 10);
         assert!(native.unreadable.is_empty());
         assert_eq!(serde_json::to_value(hinted).unwrap(), serde_json::to_value(native).unwrap());
 
         let mut started = Vec::new();
-        let result =
-            visit_library_slots(&roots, &priority, &mut vec![], &|_, _| {}, &stop, |slot| {
+        let result = visit_library_slots(
+            &roots,
+            &priority,
+            &mut vec![],
+            &Default::default(),
+            &stop,
+            |slot| {
                 started.push(slot);
                 stop.store(true, Ordering::Relaxed);
-            });
+            },
+        );
         assert!(result.unwrap_err().is::<batch::Cancelled>());
         assert_eq!(started, [directory(&indexed.join(BACKUPS).join("merge-test")).unwrap()]);
     }
@@ -662,7 +690,8 @@ mod tests {
         for _ in 0..repeats {
             let start = Instant::now();
             let found =
-                find(&registered, &Scope::Library, mode == "indexed", |_, _| {}, &stop).unwrap();
+                find(&registered, &Scope::Library, mode == "indexed", &Default::default(), &stop)
+                    .unwrap();
             let elapsed = start.elapsed();
             let slots = found.slots;
             let digest = Sha256::digest(serde_json::to_vec(&slots).unwrap());

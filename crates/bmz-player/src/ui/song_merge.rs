@@ -121,6 +121,7 @@ pub(super) struct MergeUi {
     // Individual merge
     pairs: pair_view::PairState,
     // Backup cleanup
+    backup_search: Arc<backups::SearchProgress>,
     found_backups: Option<backups::Found>,
     backup_report: Option<backups::DeleteReport>,
     // Background work
@@ -268,24 +269,25 @@ impl MergeUi {
             Some(Job::BatchPreview) => Some("merge-batch-previewing"),
             Some(Job::BatchApply) => Some("merge-batch-applying"),
             Some(Job::BatchRestore) => Some("merge-batch-restoring"),
-            Some(Job::FindBackups) => Some("merge-backups-finding"),
             Some(Job::DeleteBackups) => Some("merge-backups-deleting"),
             _ => None,
         };
         ui.horizontal(|ui| {
-            ui.spinner();
-            let Some(key) = label else {
-                return;
-            };
-            let fraction = if total == 0 { 0.0 } else { done as f32 / total as f32 };
-            let caption = text.format(key, &{
-                let mut args = FluentArgs::new();
-                args.set("done", group(done));
-                args.set("total", group(total));
-                args
-            });
-            let bar = egui::ProgressBar::new(fraction).desired_width(320.0).text(caption);
-            ui.add(bar.animate(total == 0));
+            if self.job == Some(Job::FindBackups) {
+                self.show_backup_progress(ui, text);
+            } else {
+                ui.spinner();
+                let Some(key) = label else { return };
+                let fraction = if total == 0 { 0.0 } else { done as f32 / total as f32 };
+                let caption = text.format(key, &{
+                    let mut args = FluentArgs::new();
+                    args.set("done", group(done));
+                    args.set("total", group(total));
+                    args
+                });
+                let bar = egui::ProgressBar::new(fraction).desired_width(320.0).text(caption);
+                ui.add(bar.animate(total == 0));
+            }
             let stopping = self.stop.load(Ordering::Relaxed);
             let caption = text.text(if stopping { "merge-stopping" } else { "merge-stop" });
             if ui.add_enabled(!stopping, egui::Button::new(caption)).clicked() {
