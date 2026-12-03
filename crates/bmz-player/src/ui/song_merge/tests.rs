@@ -255,7 +255,7 @@ fn library_backup_button_confirms_backups_from_enabled_and_disabled_roots() {
     let mut ui = MergeUi::default();
     let click =
         |ui: &mut MergeUi, key| click_merge_button(ui, &ctx, &paths, &roots, text, &text.text(key));
-    assert_eq!(text.text("merge-backups-delete"), "バックアップを削除");
+    assert_eq!(text.text("merge-backups-delete"), "バックアップを削除…");
     click(&mut ui, "merge-backups-delete");
     let preview = ui.found_backups.as_ref().unwrap();
     assert!(matches!(preview.scope, backups::Scope::Library));
