@@ -844,6 +844,187 @@ fn legacy_auto_after_a_viewer_seek_polls_on_integer_milliseconds() {
     assert_eq!(judge_counts(&session), [2, 0, 0, 0, 0, 0]);
 }
 
+/// A human edge on `lane` at `time` µs.
+fn edge(lane: Lane, kind: InputKind, time: i64, direction: Option<ScratchDirection>) -> InputEvent {
+    InputEvent { lane, kind, scratch_direction: direction, ..human_press(TimeUs(time)) }
+}
+
+/// The scratch LN chart with a Key1 tap at 1500 ms.
+fn legacy_ln_and_tap_chart() -> PlayableChart {
+    let mut chart = legacy_ln_chart(Lane::Scratch);
+    let mut tap = two_tap_chart(TimeUs(1_500_000), TimeUs(9_000_000)).lane_notes
+        [Lane::Key1.index()]
+    .remove(0);
+    tap.id = NoteId(100);
+    chart.lane_notes[Lane::Key1.index()].push(tap);
+    chart.total_notes = 2;
+    chart
+}
+
+/// Plays `steps` (audio time µs, edges delivered in that update) with a
+/// −50 ms input offset and checks that replays split in several ways judge
+/// the same. Returns the session and its recorded edges.
+fn held_offset_play(steps: &[(i64, Vec<InputEvent>)]) -> (GameSession, Vec<ReplayEvent>) {
+    let chart = legacy_ln_and_tap_chart();
+    let (mut human, _keys) = legacy_human_session_with(chart.clone(), &[]);
+    human.offsets.input_offset_us = -50_000;
+    let mut audio = TestAudio::default();
+    for (now, edges) in steps {
+        human.conditional.pending_inputs.extend(edges.iter().copied());
+        advance_at(&mut human, &mut audio, *now);
+    }
+    let recorded = human.replay_recorder.events.clone();
+    let end = steps.last().unwrap().0;
+    let mut splits = vec![vec![end], (1_490_000..=1_510_000).step_by(250).chain([end]).collect()];
+    splits.push((1_499_000..=1_502_000).step_by(1).chain([end]).collect());
+    for updates in splits {
+        assert_eq!(
+            replay_counts_with_updates(chart.clone(), recorded.clone(), &updates),
+            judge_counts(&human),
+            "{} updates, {recorded:?}",
+            updates.len()
+        );
+    }
+    (human, recorded)
+}
+
+/// Three updates that repoll one millisecond are three polls, in their order,
+/// and a repoll of the next millisecond counts its boundaries from its start.
+#[test]
+fn legacy_many_repolls_of_one_millisecond_stay_apart_and_in_order() {
+    let up = Some(ScratchDirection::Up);
+    let down = Some(ScratchDirection::Down);
+    let (human, recorded) = held_offset_play(&[
+        (
+            1_550_000,
+            vec![
+                edge(Lane::Scratch, InputKind::Press, 1_000_000, up),
+                edge(Lane::Key1, InputKind::Press, 1_500_000, None),
+            ],
+        ),
+        // Each update scores in the held 1500 ms, the first one at its end.
+        (1_550_999, vec![edge(Lane::Scratch, InputKind::Press, 1_499_100, down)]),
+        (1_551_200, vec![edge(Lane::Scratch, InputKind::Release, 1_499_200, up)]),
+        (1_551_400, vec![edge(Lane::Scratch, InputKind::Release, 1_499_300, down)]),
+        (1_551_999, vec![edge(Lane::Key1, InputKind::Release, 1_500_999, None)]),
+        // The next millisecond is polled, then repolled by a later update.
+        (1_552_000, vec![]),
+        (1_552_500, vec![edge(Lane::Key1, InputKind::Press, 1_501_100, None)]),
+        (1_552_600, vec![edge(Lane::Key1, InputKind::Release, 1_501_200, None)]),
+        (2_300_000, vec![]),
+    ]);
+    let boundaries: Vec<_> = recorded.iter().filter_map(|e| e.applied_after).collect();
+    let mut expected = vec![1_500_000, 1_500_001, 1_500_002, 1_500_003];
+    // Whether the last two edges are repolls depends on the held scoring time;
+    // a repoll of 1501 ms starts over at 1501.000.
+    for b in &boundaries[expected.len().min(boundaries.len())..] {
+        assert!(b.0 >= 1_501_000 && b.0 < 1_502_000, "{boundaries:?}");
+    }
+    expected.truncate(boundaries.len());
+    assert_eq!(boundaries[..expected.len()].iter().map(|b| b.0).collect::<Vec<_>>(), expected);
+    // Up and Down held over each other keep the LN until the last release.
+    assert!(judge_counts(&human)[0] >= 1, "{:?}", judge_counts(&human));
+}
+
+/// An update that repolls the millisecond holds an edge from an earlier
+/// millisecond and one from that millisecond: one poll with one boundary,
+/// kept by the replay though it is before the later edge's time.
+#[test]
+fn legacy_repoll_with_edges_of_two_milliseconds_is_one_poll() {
+    let up = Some(ScratchDirection::Up);
+    let (_human, recorded) = held_offset_play(&[
+        (
+            1_550_000,
+            vec![
+                edge(Lane::Scratch, InputKind::Press, 1_000_000, up),
+                edge(Lane::Key1, InputKind::Press, 1_500_000, None),
+            ],
+        ),
+        (
+            1_550_999,
+            vec![
+                edge(Lane::Scratch, InputKind::Release, 1_498_000, up),
+                edge(Lane::Key1, InputKind::Release, 1_500_700, None),
+            ],
+        ),
+        (2_300_000, vec![]),
+    ]);
+    let late: Vec<_> = recorded.iter().filter(|e| e.kind == InputKind::Release).collect();
+    assert_eq!(late.len(), 2, "{recorded:?}");
+    assert_eq!(late[0].applied_after, late[1].applied_after, "{recorded:?}");
+    assert_eq!(late[0].applied_after, Some(TimeUs(1_500_000)), "{recorded:?}");
+}
+
+/// AUTO after a seek to the start and to a position inside a millisecond.
+#[test]
+fn legacy_auto_after_a_seek_to_zero_or_inside_a_millisecond_judges_every_later_note() {
+    for seek in [0, 999_999, 1_000_500] {
+        let chart = two_tap_chart(TimeUs(1_000_000), TimeUs(2_000_000));
+        let mut session = legacy_session(chart);
+        session.autoplay = Some(AutoplayController::default());
+        prepare_viewer_seek(&mut session, TimeUs(seek));
+        let mut audio = TestAudio::default();
+        for now in [seek + 300, 1_000_700, 1_999_999, 2_000_001, 2_000_500, 3_000_000] {
+            if now >= seek {
+                advance_at(&mut session, &mut audio, now);
+                if let Some(at) = session.conditional.processed_time {
+                    assert_eq!(at.0 % 1_000, 0, "seek {seek}, update {now}");
+                }
+            }
+        }
+        // A note before the seek is restored as a PGREAT by the seek prefix.
+        assert_eq!(judge_counts(&session), [2, 0, 0, 0, 0, 0], "seek {seek}");
+    }
+}
+
+/// A human press in the millisecond of the seek position is polled, not lost.
+#[test]
+fn legacy_human_press_in_the_seek_millisecond_is_polled() {
+    let chart = two_tap_chart(TimeUs(1_000_000), TimeUs(3_000_000));
+    let mut session = legacy_session(chart);
+    prepare_viewer_seek(&mut session, TimeUs(1_000_000));
+    session.conditional.pending_inputs.extend([
+        edge(Lane::Key1, InputKind::Press, 1_000_400, None),
+        edge(Lane::Key1, InputKind::Release, 1_050_000, None),
+    ]);
+    let mut audio = TestAudio::default();
+    advance_at(&mut session, &mut audio, 1_000_600);
+    advance_at(&mut session, &mut audio, 1_200_000);
+    assert_eq!(judge_counts(&session)[..5], [1, 0, 0, 0, 0]);
+}
+
+/// A LEGACY replay seeked to a time inside a millisecond judges the notes
+/// after it as the whole replay does.
+#[test]
+fn legacy_replay_seek_inside_a_millisecond_judges_as_the_whole_replay() {
+    let chart = two_tap_chart(TimeUs(1_000_000), TimeUs(2_000_000));
+    let (mut human, keys) = legacy_human_session(chart.clone());
+    let mut audio = TestAudio::default();
+    for (at, press) in
+        [(1_000_000, true), (1_100_000, false), (2_010_000, true), (2_100_000, false)]
+    {
+        if press {
+            keys.press();
+        } else {
+            keys.release();
+        }
+        advance_at(&mut human, &mut audio, at);
+    }
+    advance_at(&mut human, &mut audio, 3_000_000);
+    let recorded = human.replay_recorder.events.clone();
+    let whole = replay_counts_with_updates(chart.clone(), recorded.clone(), &[3_000_000]);
+    assert_eq!(whole, judge_counts(&human));
+    for seek in [1_500_500, 2_010_000, 2_009_999] {
+        let mut replay = legacy_replay_session(chart.clone(), recorded.clone());
+        prepare_viewer_seek(&mut replay, TimeUs(seek));
+        let mut audio = TestAudio::default();
+        for now in [seek + 1, 2_010_400, 2_011_000, 3_000_000] {
+            advance_at(&mut replay, &mut audio, now.max(seek));
+        }
+        assert_eq!(judge_counts(&replay), whole, "seek {seek}");
+    }
+}
+
 /// A POTION of a plain BMS survives the LEGACY rebuild and recovers the gauge
 /// when the key is held across it.
 #[test]

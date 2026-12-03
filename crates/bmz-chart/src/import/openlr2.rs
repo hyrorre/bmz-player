@@ -651,6 +651,98 @@ mod tests {
         assert_eq!(chart.total_notes, 1);
     }
 
+    /// Every pair names two notes of its lane at its times, and note IDs are unique.
+    fn assert_pairs_consistent(chart: &PlayableChart) {
+        let notes: Vec<_> = chart.lane_notes.iter().flatten().collect();
+        let mut ids: Vec<_> = notes.iter().map(|n| n.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), notes.len(), "duplicate note IDs");
+        for pair in &chart.long_notes {
+            let find = |id| notes.iter().find(|n| n.id == id).copied();
+            let (start, end) = (find(pair.start_note_id).unwrap(), find(pair.end_note_id).unwrap());
+            assert_eq!((start.lane, end.lane), (pair.lane, pair.lane), "{pair:?}");
+            assert_eq!((start.time, end.time), (pair.start_time, pair.end_time), "{pair:?}");
+            assert_eq!(start.kind.is_dummy(), end.kind.is_dummy(), "{pair:?}");
+        }
+    }
+
+    /// The plain BMZ import of `text`, without the LEGACY rebuild.
+    fn plain(text: &str) -> PlayableChart {
+        import_chart_bytes_with_assets(
+            Path::new("legacy.bms"),
+            text.as_bytes(),
+            BmsRandomSource::Lr2Seed(1),
+            AssetLookup::Declared,
+        )
+        .unwrap()
+        .chart
+    }
+
+    /// The dummy notes of a chart and the pairs between them: (kind, ms).
+    fn dummy_view(chart: &PlayableChart) -> (Vec<(crate::model::NoteKind, i64)>, usize) {
+        let dummies: Vec<_> =
+            chart.lane_notes.iter().flatten().filter(|n| n.kind.is_dummy()).collect();
+        let pairs = chart
+            .long_notes
+            .iter()
+            .filter(|p| dummies.iter().any(|n| n.id == p.start_note_id))
+            .count();
+        (dummies.iter().map(|n| (n.kind, n.time.0 / 1000)).collect(), pairs)
+    }
+
+    #[test]
+    fn dummy_long_note_over_a_real_long_note_is_kept_as_the_import_keeps_it() {
+        // A real LN at 2–6 s on Key1 and a dummy LN at 3–4 s over it.
+        let text = "#BPM 120
+#WAV01 key.wav
+#00151:01
+#00351:01
+#001J1:0001
+#002J1:01
+";
+        let chart = load(text);
+        assert_pairs_consistent(&chart);
+        assert_eq!(dummy_view(&chart), dummy_view(&plain(text)));
+        assert_eq!(chart.total_notes, 1);
+    }
+
+    #[test]
+    fn dummy_long_note_without_an_end_keeps_what_the_import_made() {
+        let text = "#BPM 120\n#WAV01 key.wav\n#001J1:01\n#00211:01\n";
+        let chart = load(text);
+        assert_pairs_consistent(&chart);
+        assert_eq!(dummy_view(&chart), dummy_view(&plain(text)));
+        assert_eq!(chart.total_notes, 1);
+    }
+
+    #[test]
+    fn dummy_long_notes_under_random_and_on_every_lane_keep_consistent_pairs() {
+        let chart = load(
+            "#BPM 120
+#WAV01 key.wav
+#RANDOM 2
+#IF 1
+#001J1:01
+#002J1:01
+#ENDIF
+#IF 2
+#001J2:01
+#002J2:01
+#ENDIF
+#ENDRANDOM
+#001J6:01
+#002J6:01
+#001K1:01
+#002K1:01
+#00311:01
+",
+        );
+        assert_pairs_consistent(&chart);
+        assert!(chart.long_notes.len() >= 3, "{:?}", chart.long_notes);
+        assert_eq!(chart.total_notes, 1);
+    }
+
     #[test]
     fn rank_ignores_defexrank_and_keeps_the_original_rank() {
         let chart = load("#BPM 120\n#RANK 3\n#DEFEXRANK 120\n#00111:01\n");

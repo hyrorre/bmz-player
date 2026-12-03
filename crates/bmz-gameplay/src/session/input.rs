@@ -648,10 +648,14 @@ fn process_legacy_timed_inputs(
 ) -> Vec<JudgementEvent> {
     let ms_of = |time: TimeUs| time.0.div_euclid(1000) * 1000;
     // The last polled millisecond. A viewer seek leaves the processed time
-    // just before the seek position (999.999 ms for 1000 ms); the polls stay
-    // on integer milliseconds, so it counts as the millisecond it is in.
-    let previous =
-        session.conditional.processed_time.filter(|at| at.0 >= 0).map(|at| TimeUs(ms_of(at)));
+    // just before the seek position (999.999 ms for 1000 ms, 1000.499 ms for
+    // 1000.5 ms). The polls stay on integer milliseconds and start at the
+    // millisecond of the seek position, so the one before it counts as polled.
+    let previous = session
+        .conditional
+        .processed_time
+        .filter(|at| at.0 >= 0)
+        .map(|at| if at.0 % 1000 == 0 { at } else { TimeUs(ms_of(TimeUs(at.0 + 1)) - 1000) });
     if let Some(at) = previous {
         // The boundaries of a millisecond count its repolls: the first update
         // that repolls it records the millisecond itself, each later one the
