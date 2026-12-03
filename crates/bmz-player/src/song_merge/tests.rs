@@ -365,6 +365,66 @@ fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
 }
 
 #[test]
+fn merge_backups_are_counted_then_deleted_and_records_stop_offering_them() {
+    let f = Folders::new();
+    let songs = f.src.parent().unwrap();
+    let (http, insane) = (songs.join("http"), songs.join("INSANE"));
+    for dir in [http.join("a"), http.join("b"), insane.join("base")] {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("base.bms"), BASE).unwrap();
+        fs::write(dir.join("kit.wav"), b"identical").unwrap();
+        fs::write(dir.join("extra.bms"), HARD).unwrap();
+    }
+    let mut db = LibraryDatabase::open(&f.paths.library_db).unwrap();
+    operations::scan_folder(&mut db, songs).unwrap();
+    let stop = AtomicBool::new(false);
+    let mut result =
+        batch::preview(&f.paths, &f.roots, &http, &insane, false, &[], |_, _| {}, &stop).unwrap();
+    batch::apply(&f.paths, &f.roots, &mut result, |_, _| {}, &stop).unwrap();
+    assert_eq!(result.summary().applied, 2);
+    let record = result.manifest.clone().unwrap();
+    // Neither a stray folder in the backup directory nor a look-alike name elsewhere counts.
+    fs::create_dir_all(http.join(BACKUPS).join("keep-me")).unwrap();
+    fs::create_dir_all(songs.join("merge-not-a-backup")).unwrap();
+
+    let found = backups::find(&f.roots, |_, _| {}, &stop).unwrap();
+    let per_folder = (BASE.len() + HARD.len() + b"identical".len()) as u64;
+    assert_eq!(found.slots.len(), 2);
+    assert!(found.slots.iter().all(|slot| slot.files == 3 && slot.bytes == per_folder));
+    let mut names = found.slots.iter().map(|slot| slot.folders.clone()).collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, [["a"], ["b"]].map(|n| n.map(String::from).to_vec()));
+    let locations = found.locations();
+    assert_eq!(locations.len(), 1);
+    assert_eq!(display_path(&locations[0].0), display_path(&http.join(BACKUPS)));
+    assert_eq!((locations[0].1, locations[0].2), (2, 2 * per_folder));
+
+    let report = backups::delete(&f.paths, &f.roots, &found.slots, |_, _| {}, &stop).unwrap();
+    assert_eq!((report.deleted.len(), report.bytes, report.failed.len()), (2, 2 * per_folder, 0));
+    assert!(report.record_error.is_none());
+    assert!(found.slots.iter().all(|slot| !slot.path.exists()));
+    assert!(http.join(BACKUPS).join("keep-me").exists());
+    assert_eq!(fs::read(insane.join("base/extra.bms")).unwrap(), HARD);
+    assert!(batch::load_manifest(&record).unwrap().entries.iter().all(|e| e.deleted));
+    assert!(batch::history(&f.paths).unwrap().is_empty());
+    let restore = batch::restore(&f.paths, &f.roots, &record, None, true, |_, _| {}, &stop);
+    assert!(restore.unwrap().restored.is_empty());
+    assert!(backups::find(&f.roots, |_, _| {}, &stop).unwrap().slots.is_empty());
+
+    // Only `merge-*` folders inside a backup directory under an enabled root are deleted.
+    let fake = backups::Slot {
+        path: songs.join("merge-not-a-backup"),
+        folders: vec![],
+        files: 0,
+        bytes: 0,
+    };
+    let report =
+        backups::delete(&f.paths, &f.roots, std::slice::from_ref(&fake), |_, _| {}, &stop).unwrap();
+    assert_eq!((report.deleted.len(), report.failed.len()), (0, 1));
+    assert!(fake.path.exists());
+}
+
+#[test]
 fn a_batch_merge_that_stops_while_moving_files_keeps_its_backup_restorable() {
     let f = Folders::new();
     let songs = f.src.parent().unwrap();

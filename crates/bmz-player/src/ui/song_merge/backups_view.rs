@@ -1,0 +1,145 @@
+use super::widgets::card;
+use super::*;
+use crate::song_merge::backups;
+
+impl MergeUi {
+    pub(super) fn start_find_backups(&mut self, roots: &[PathEntry]) {
+        let roots = roots.to_vec();
+        let (progress, stop) = (self.progress.clone(), self.stop.clone());
+        self.found_backups = None;
+        self.backup_report = None;
+        self.run(Job::FindBackups, move || {
+            let found = backups::find(&roots, |done, _| progress.lock().unwrap().0 = done, &stop)?;
+            Ok(ResultView::BackupsFound(found))
+        });
+    }
+
+    pub(super) fn start_delete_backups(&mut self, paths: &AppPaths, roots: &[PathEntry]) {
+        let Some(found) = self.found_backups.take() else {
+            return;
+        };
+        let (paths, roots) = (paths.clone(), roots.to_vec());
+        let (progress, stop) = (self.progress.clone(), self.stop.clone());
+        self.run(Job::DeleteBackups, move || {
+            let report = backups::delete(
+                &paths,
+                &roots,
+                &found.slots,
+                |done, total| *progress.lock().unwrap() = (done, total),
+                &stop,
+            )?;
+            Ok(ResultView::BackupsDeleted(report))
+        });
+    }
+
+    /// Drop restore buttons whose backup was just deleted.
+    pub(super) fn forget_deleted_backups(&mut self, slots: &[String]) {
+        let gone =
+            |backup: &Path| backup.parent().is_some_and(|slot| slots.contains(&display_path(slot)));
+        if self.backup.as_deref().is_some_and(gone) {
+            self.backup = None;
+        }
+        if let Some(batch) = &mut self.batch {
+            for entry in &mut batch.entries {
+                if entry.backup.as_deref().is_some_and(|backup| gone(Path::new(backup))) {
+                    entry.backup = None;
+                }
+            }
+        }
+        self.history = None;
+    }
+
+    pub(super) fn show_backup_report(&self, ui: &mut egui::Ui, text: Localizer) {
+        let Some(report) = &self.backup_report else {
+            return;
+        };
+        card(ui, |ui| {
+            ui.strong(tr!(text, "merge-backups-result",
+                "count" => group(report.deleted.len()), "bytes" => format_bytes(report.bytes)));
+            let error = ui.visuals().error_fg_color;
+            if !report.failed.is_empty() {
+                let title =
+                    tr!(text, "merge-backups-failed", "count" => group(report.failed.len()));
+                egui::CollapsingHeader::new(egui::RichText::new(title).color(error))
+                    .id_salt("merge-backups-failed")
+                    .show(ui, |ui| {
+                        for failure in &report.failed {
+                            ui.label(&failure.slot);
+                            ui.weak(&failure.error);
+                        }
+                    });
+            }
+            if let Some(message) = &report.record_error {
+                ui.colored_label(
+                    error,
+                    tr!(text, "merge-backups-record-error", "error" => message.clone()),
+                );
+            }
+        });
+        ui.add_space(6.0);
+    }
+}
+
+/// Contents of the delete confirmation. Returns whether there is anything to delete.
+pub(super) fn show_confirm_body(
+    ui: &mut egui::Ui,
+    found: Option<&backups::Found>,
+    text: Localizer,
+) -> bool {
+    let Some(found) = found.filter(|found| !found.slots.is_empty()) else {
+        ui.heading(text.text("merge-backups-none"));
+        ui.weak(text.text("merge-backups-scope"));
+        if let Some(found) = found {
+            show_unreadable(ui, found, text);
+        }
+        return false;
+    };
+    let locations = found.locations();
+    ui.heading(tr!(text, "merge-backups-confirm-title", "count" => group(found.slots.len())));
+    egui::Grid::new("merge-backups-confirm-grid").num_columns(2).show(ui, |ui| {
+        for (label, value) in [
+            ("merge-backups-count", group(found.slots.len())),
+            ("merge-backups-bytes", format_bytes(found.bytes())),
+        ] {
+            ui.weak(text.text(label));
+            ui.strong(value);
+            ui.end_row();
+        }
+    });
+    let header = format!(
+        "{} {}",
+        text.text("merge-backups-locations"),
+        tr!(text, "merge-backups-locations-value", "count" => group(locations.len()))
+    );
+    egui::CollapsingHeader::new(header).id_salt("merge-backups-locations").show(ui, |ui| {
+        let width = ui.available_width();
+        egui::ScrollArea::both().max_height(180.0).max_width(width).show(ui, |ui| {
+            egui::Grid::new("merge-backups-location-grid").num_columns(3).striped(true).show(
+                ui,
+                |ui| {
+                    for (dir, count, bytes) in &locations {
+                        let parent = dir.parent().unwrap_or(dir);
+                        ui.label(display_path(parent)).on_hover_text(display_path(dir));
+                        ui.label(group(*count));
+                        ui.label(format_bytes(*bytes));
+                        ui.end_row();
+                    }
+                },
+            );
+        });
+    });
+    show_unreadable(ui, found, text);
+    ui.add_space(6.0);
+    ui.label(text.text("merge-backups-confirm-body"));
+    ui.weak(text.text("merge-backups-scope"));
+    true
+}
+
+fn show_unreadable(ui: &mut egui::Ui, found: &backups::Found, text: Localizer) {
+    if found.unreadable.is_empty() {
+        return;
+    }
+    let message = tr!(text, "merge-backups-unreadable", "count" => group(found.unreadable.len()));
+    ui.colored_label(ui.visuals().warn_fg_color, message)
+        .on_hover_text(found.unreadable.join("\n"));
+}

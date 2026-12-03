@@ -471,6 +471,7 @@ pub(crate) fn apply(
                 backup: display_path(&backup),
                 failed,
                 restored: false,
+                deleted: false,
             });
             if let Err(error) = write_manifest(&record, &manifest) {
                 batch.manifest_error = Some(format!("{error:#}"));
@@ -506,11 +507,20 @@ pub(crate) struct ManifestEntry {
     pub failed: bool,
     #[serde(default)]
     pub restored: bool,
+    /// The backup was deleted on purpose, so it can no longer be restored.
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+impl ManifestEntry {
+    fn pending(&self) -> bool {
+        !self.restored && !self.deleted
+    }
 }
 
 impl Manifest {
     pub fn pending(&self) -> usize {
-        self.entries.iter().filter(|entry| !entry.restored).count()
+        self.entries.iter().filter(|entry| entry.pending()).count()
     }
 }
 
@@ -551,6 +561,43 @@ fn write_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
 pub(crate) fn load_manifest(path: &Path) -> Result<Manifest> {
     serde_json::from_slice(&fs::read(path)?)
         .with_context(|| format!("invalid merge record: {}", display_path(path)))
+}
+
+/// Mark the backups kept in the deleted `merge-*` slots as gone in every batch record.
+pub(crate) fn forget_backups(paths: &AppPaths, slots: &[PathBuf]) -> Result<()> {
+    let slots: BTreeSet<PathBuf> = slots.iter().map(|slot| candidates::key(slot)).collect();
+    let entries = match fs::read_dir(manifest_dir(paths)) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let mut manifest = match load_manifest(&path) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                tracing::warn!(%error, "ignoring unreadable song merge record");
+                continue;
+            }
+        };
+        let mut changed = false;
+        for entry in manifest.entries.iter_mut().filter(|entry| entry.pending()) {
+            if Path::new(&entry.backup)
+                .parent()
+                .is_some_and(|slot| slots.contains(&candidates::key(slot)))
+            {
+                entry.deleted = true;
+                changed = true;
+            }
+        }
+        if changed {
+            write_manifest(&path, &manifest)?;
+        }
+    }
+    Ok(())
 }
 
 /// Batch records that still have backups to restore, newest first.
@@ -610,7 +657,7 @@ pub(crate) fn restore(
         .rev()
         .filter(|&i| {
             let entry = &manifest.entries[i];
-            !entry.restored && only.is_none_or(|backup| entry.backup == backup)
+            entry.pending() && only.is_none_or(|backup| entry.backup == backup)
         })
         .collect();
     ensure!(only.is_none() || !order.is_empty(), "backup is not pending in this merge record");

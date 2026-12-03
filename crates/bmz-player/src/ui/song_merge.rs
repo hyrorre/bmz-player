@@ -3,13 +3,14 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+mod backups_view;
 mod batch_view;
 mod pair_view;
 mod widgets;
 
 use crate::paths::display_library_path as display_path;
 use crate::song_merge::{
-    MergePlan, batch,
+    MergePlan, backups, batch,
     candidates::{self, Candidate},
     operations, plan_both_directions,
     reason::HoldKind,
@@ -30,6 +31,8 @@ enum ResultView {
     /// A previewed or applied batch, with the error that stopped applying it.
     Batch(batch::Batch, Option<anyhow::Error>),
     BatchRestored(batch::RestoreReport),
+    BackupsFound(backups::Found),
+    BackupsDeleted(backups::DeleteReport),
     Candidates(Vec<Candidate>),
     Preview(Vec<Result<Arc<MergePlan>, String>>, Vec<PathBuf>),
     Applied(PathBuf, PathBuf),
@@ -53,12 +56,15 @@ enum Job {
     BatchPreview,
     BatchApply,
     BatchRestore,
+    FindBackups,
+    DeleteBackups,
 }
 
 #[derive(Clone)]
 enum Confirm {
     Apply,
     Restore { record: PathBuf, count: usize },
+    DeleteBackups,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -117,6 +123,9 @@ pub(super) struct MergeUi {
     directions: Vec<Result<Arc<MergePlan>, String>>,
     prefer_roots: Vec<PathBuf>,
     backup: Option<PathBuf>,
+    // Backup cleanup
+    found_backups: Option<backups::Found>,
+    backup_report: Option<backups::DeleteReport>,
     // Background work
     progress: Arc<Mutex<(usize, usize)>>,
     stop: Arc<AtomicBool>,
@@ -173,6 +182,14 @@ impl MergeUi {
                 self.mark_restored(&report.restored);
                 self.history = None;
                 self.restore_report = Some(report);
+            }
+            Ok(ResultView::BackupsFound(found)) => {
+                self.found_backups = Some(found);
+                self.confirm = Some(Confirm::DeleteBackups);
+            }
+            Ok(ResultView::BackupsDeleted(report)) => {
+                self.forget_deleted_backups(&report.deleted);
+                self.backup_report = Some(report);
             }
             Ok(ResultView::Candidates(v)) => {
                 self.searched = true;
@@ -231,6 +248,12 @@ impl MergeUi {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.mode, Mode::Batch, text.text("merge-mode-batch"));
                 ui.selectable_value(&mut self.mode, Mode::Pairs, text.text("merge-mode-pairs"));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let delete = egui::Button::new(text.text("merge-backups-delete"));
+                    if ui.add_enabled(enabled, delete).clicked() {
+                        self.start_find_backups(roots);
+                    }
+                });
             });
         });
         ui.separator();
@@ -240,6 +263,7 @@ impl MergeUi {
         if let Some(err) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
+        self.show_backup_report(ui, text);
         ui.add_enabled_ui(enabled && !busy, |ui| match self.mode {
             Mode::Batch => self.show_batch(ui, paths, roots, prefer_roots, text),
             Mode::Pairs => self.show_pairs(ui, paths, roots, prefer_roots, text),
@@ -253,6 +277,8 @@ impl MergeUi {
             Some(Job::BatchPreview) => Some("merge-batch-previewing"),
             Some(Job::BatchApply) => Some("merge-batch-applying"),
             Some(Job::BatchRestore) => Some("merge-batch-restoring"),
+            Some(Job::FindBackups) => Some("merge-backups-finding"),
+            Some(Job::DeleteBackups) => Some("merge-backups-deleting"),
             _ => None,
         };
         ui.horizontal(|ui| {
@@ -267,7 +293,8 @@ impl MergeUi {
                 args.set("total", group(total));
                 args
             });
-            ui.add(egui::ProgressBar::new(fraction).desired_width(320.0).text(caption));
+            let bar = egui::ProgressBar::new(fraction).desired_width(320.0).text(caption);
+            ui.add(bar.animate(total == 0));
             let stopping = self.stop.load(Ordering::Relaxed);
             let caption = text.text(if stopping { "merge-stopping" } else { "merge-stop" });
             if ui.add_enabled(!stopping, egui::Button::new(caption)).clicked() {
@@ -289,6 +316,7 @@ impl MergeUi {
         };
         let mut start = false;
         let mut close = false;
+        let mut possible = true;
         let response = egui::Modal::new(egui::Id::new("song-merge-confirm")).show(ctx, |ui| {
             ui.set_width(460.0);
             match &confirm {
@@ -320,14 +348,28 @@ impl MergeUi {
                     );
                     ui.label(text.text("merge-batch-confirm-restore-body"));
                 }
+                Confirm::DeleteBackups => {
+                    possible =
+                        backups_view::show_confirm_body(ui, self.found_backups.as_ref(), text);
+                }
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let key = match confirm {
-                    Confirm::Apply => "merge-batch-confirm-apply",
-                    Confirm::Restore { .. } => "merge-batch-confirm-restore",
+                if !possible {
+                    close |= ui.button(text.text("common-close")).clicked();
+                    return;
+                }
+                let button = match confirm {
+                    Confirm::Apply => egui::Button::new(text.text("merge-batch-confirm-apply")),
+                    Confirm::Restore { .. } => {
+                        egui::Button::new(text.text("merge-batch-confirm-restore"))
+                    }
+                    Confirm::DeleteBackups => egui::Button::new(
+                        egui::RichText::new(text.text("merge-backups-confirm"))
+                            .color(ui.visuals().error_fg_color),
+                    ),
                 };
-                start = ui.button(text.text(key)).clicked();
+                start = ui.add(button).clicked();
                 close |= ui.button(text.text("common-cancel")).clicked();
             });
         });
@@ -336,9 +378,11 @@ impl MergeUi {
             match confirm {
                 Confirm::Apply => self.start_batch_apply(paths, roots),
                 Confirm::Restore { record, .. } => self.start_restore(paths, roots, record, None),
+                Confirm::DeleteBackups => self.start_delete_backups(paths, roots),
             }
         } else if close || response.should_close() {
             self.confirm = None;
+            self.found_backups = None;
         }
     }
 }

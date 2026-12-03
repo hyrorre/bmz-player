@@ -165,7 +165,9 @@ mod partial_scan_tests;
 mod pause;
 
 pub use discovery::{ChartFileEntry, discover_chart_files};
-pub(crate) use discovery::{enclosing_song_folders, folder_has_document, folder_has_loose_chart};
+pub(crate) use discovery::{
+    enclosing_song_folders, folder_has_document, folder_has_loose_chart, is_excluded_name,
+};
 pub use import::{scan_song_roots, scan_song_roots_with_pause, scan_song_roots_with_progress};
 pub use pause::ScanPause;
 

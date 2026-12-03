@@ -95,4 +95,23 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
     assert_eq!((report.restored.len(), report.failed.len()), (2, 0));
     assert_eq!(ui.batch.as_ref().unwrap().summary().restored, 2);
     assert!(http.join("a/normal.bms").exists() && http.join("b/normal.bms").exists());
+    // Merge again, then delete the backups after reviewing their count and size.
+    operations::scan_folder(&mut db, &songs).unwrap();
+    click(&mut ui, &text.text("merge-batch-preview"));
+    click(&mut ui, &text.text("merge-batch-apply"));
+    click(&mut ui, &text.text("merge-batch-confirm-apply"));
+    assert_eq!(ui.batch.as_ref().unwrap().summary().applied, 2);
+    click(&mut ui, &text.text("merge-backups-delete"));
+    assert!(matches!(ui.confirm, Some(Confirm::DeleteBackups)));
+    assert_eq!(ui.found_backups.as_ref().unwrap().slots.len(), 2);
+    click(&mut ui, &text.text("merge-backups-confirm"));
+    let report = ui.backup_report.as_ref().unwrap();
+    assert_eq!((report.deleted.len(), report.failed.len()), (2, 0));
+    assert!(ui.batch.as_ref().unwrap().entries.iter().all(|entry| entry.backup.is_none()));
+    let left = std::fs::read_dir(http.join(crate::song_merge::BACKUPS)).map_or(0, |d| d.count());
+    assert_eq!(left, 0);
+    click(&mut ui, &text.text("merge-backups-delete"));
+    assert!(ui.found_backups.as_ref().unwrap().slots.is_empty());
+    click(&mut ui, &text.text("common-close"));
+    assert!(ui.confirm.is_none());
 }
