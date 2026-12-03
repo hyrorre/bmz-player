@@ -3487,9 +3487,15 @@ LR2の `#ELSE` は対応する条件の結果を反転します。閾値0で誤�
 EARLY・LATEともに偽になり、タイミング差refは0を返します。
 `Auto` と、ボムやコンボ等の条件やLuaの `main_state.option` にはbeatoraja互換のPGREAT除外を適用します。
 
-Rmz-skinの `Fast/Slow Threshold = Default` では中央・左右の文字とms表示にもBMZの閾値を適用します。
-文字はµs単位の方向に従い、ms表示はスキンの指定どおり整数値0を隠します。
+Playの数値ref `19170` は、BMZの表示設定を適用した直近の1P判定の方向を返します。
+値は `0=非表示`、`1=FAST`、`2=SLOW` です。Luaでは `main_state.number(19170)` で読めます。
+PGREATはAuto、閾値未満、誤差ちょうど0 µsで非表示です。閾値以上で誤差があれば、
+整数msで0になる打鍵も方向を返します。判定前は0です。
+
+同梱のRmz-skinは `Fast/Slow Threshold = Default` でPGREATにこのrefを使います。
+中央・左右の文字はµs単位の方向に従い、ms表示は整数値0を隠します。
 `Custom` はスキン自身がタイミング差refで閾値を判定します。
+このrefを使わない旧版Rmzと本家Rm-skinの同じLua条件では、DefaultのPGREATは非表示です。
 
 ### BMZ BPM Change Preview Refs
 
@@ -3785,7 +3791,7 @@ JSON / Lua skinの同名refは変換せず、beatorajaの意味を維持しま�
 | 214 | 424 | SLOW合計です。GREAT / GOOD / BAD / POOR / EMPTY POORを集計 |
 
 WMIIなどが `210` の描画先をGREAT（`242`）/ GOOD / BAD / POORに分けている場合、対象のPGREATはGREATと同じ位置に表示します。
-表示ON/OFFやAUTOPLAYなどの併用条件は引き続き適用します。`19170`はタイミング表示の互換処理に使う内部refです。
+表示ON/OFFやAUTOPLAYなどの併用条件は引き続き適用します。
 `212/214`は既存のBMZ `423/424`へaliasするため、
 改造LR2の原仕様と異なりPOOR / EMPTY POORも合計へ含みます。
 

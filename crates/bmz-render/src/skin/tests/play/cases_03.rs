@@ -316,7 +316,7 @@ fn lr2_fast_slow_number_bridge_respects_pgreat_display_mode() {
 }
 
 #[test]
-fn rmz_threshold_fallback_still_runs_the_original_lua_draw() {
+fn lua_draw_runs_before_the_right_hand_side_of_or() {
     let runtime = Arc::new(AlternatingLuaDrawRuntime::default());
     let mut state = SkinDrawState {
         lua_runtime: Some(SkinLuaRuntimeContext {

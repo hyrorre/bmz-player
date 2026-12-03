@@ -335,7 +335,13 @@ pub(in crate::lua) fn call_draw_with_numbers(
         main_state_probe.lock().ok()?.begin_number_recording_with_values(values);
     }
     let result = function.call::<Value>(()).ok();
-    main_state_probe.lock().ok()?.end_recording();
+    let mut probe = main_state_probe.lock().ok()?;
+    // A number-only predicate cannot represent a branch selected by a runtime option.
+    let read_option = !probe.option_calls.is_empty();
+    probe.end_recording();
+    if read_option {
+        return None;
+    }
     match result? {
         Value::Boolean(value) => Some(value),
         _ => None,
