@@ -884,17 +884,65 @@ toast-select-course-builder-save-failed = Failed to save course: { $error }
 course-editor-title = Course / Grade editor
 course-editor-select-only = Editing is available on the song select screen
 course-editor-new = New
+course-editor-no-courses = No saved courses
+course-editor-source-local = Local
+course-editor-source-imported = Imported
+course-editor-source-new = New
+course-editor-chart-count = { $count ->
+    [one] 1 chart
+   *[other] { $count } charts
+  }
+course-editor-import = Import JSON…
+course-editor-export = Export JSON…
+course-editor-imported-notice = This course was imported. Saving it creates a local copy.
+course-editor-details = Details
 course-editor-name = Name
+course-editor-kind = Type
+course-editor-kind-help = Set by the CLASS constraint
 course-editor-ir-submit = Submit to IR
+course-editor-charts = Charts
+course-editor-charts-empty = Add charts from the list below.
+course-editor-missing = Missing
+course-editor-missing-help = This chart is not in your library. Remove it from the course to save the course.
+course-editor-remove-chart = Remove from course
+course-editor-add-charts = Add charts
+course-editor-chart-search = Search by title or artist
+course-editor-clear-search = Clear search
+course-editor-chart-limit = Only the first { $limit } charts are listed. Search to narrow them down.
+course-editor-column-title = Title
+course-editor-column-artist = Artist
+course-editor-column-mode = Mode
+course-editor-no-charts = No matching charts
+course-editor-add-chart = Add to course
+course-editor-added = Already in the course
+course-editor-full = A course can contain at most { $max } charts
 course-editor-constraints = Constraints
-course-editor-entries = Charts ({ $count } / { $max })
-course-editor-chart-search = Search charts
-course-editor-trophies = Trophies
+course-editor-trophies = Trophies ({ $count })
 course-editor-add-trophy = Add trophy
+course-editor-remove-trophy = Remove trophy
+course-editor-need-chart = Add at least one chart to save the course
+course-editor-remove-missing = Remove missing charts to save the course
+course-editor-unsaved = Unsaved changes
+course-editor-no-changes = No changes
+course-editor-revert = Revert
+course-editor-delete = Delete…
 course-editor-save = Save
-course-editor-delete = Delete
-course-editor-export = Export JSON
-course-editor-import = Import JSON
+course-editor-saved = Course saved
+course-editor-deleted = Deleted { $title }
+course-editor-exported = Exported JSON: { $path }
+course-editor-imported = { $count ->
+    [one] Imported 1 course
+   *[other] Imported { $count } courses
+  }
+course-editor-failed = Course action failed: { $error }
+course-editor-delete-missing = The course to delete was not found
+course-editor-delete-imported = Imported courses cannot be deleted. Edit the local copy instead
+course-editor-delete-title = Delete this course?
+course-editor-delete-body = { $title } will be deleted. This cannot be undone.
+course-editor-delete-confirm = Delete
+course-editor-discard-title = Discard unsaved changes?
+course-editor-discard-body = Changes to { $title } have not been saved. Discarded changes cannot be restored.
+course-editor-discard-confirm = Discard
 
 ## Settings navigation
 settings-nav-general = General

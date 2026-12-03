@@ -45,35 +45,40 @@ impl CourseEditorDataCache {
 
 impl WinitApp {
     pub(super) fn apply_course_editor_action(&mut self, action: CourseEditorAction) {
-        let result: Result<(String, bool)> = match action {
-            CourseEditorAction::Save(definition) => self
-                .save_local_course(&definition)
-                .map(|id| (format!("コースを保存しました (ID {id})"), true)),
+        let (result, refresh_select) = match action {
+            CourseEditorAction::Save(definition) => {
+                (self.save_local_course(&definition).map(CourseEditorResult::Saved), true)
+            }
             CourseEditorAction::Delete(course_id) => {
-                self.delete_local_course(course_id).map(|message| (message, true))
+                (self.delete_local_course(course_id).map(CourseEditorResult::Deleted), true)
             }
-            CourseEditorAction::Export { path, definition } => {
-                self.export_local_course(path, &definition).map(|message| (message, false))
-            }
+            CourseEditorAction::Export { path, definition } => (
+                self.export_local_course(path, &definition).map(CourseEditorResult::Exported),
+                false,
+            ),
             CourseEditorAction::Import { path } => {
-                self.import_local_courses(path).map(|message| (message, true))
+                (self.import_local_courses(path).map(CourseEditorResult::Imported), true)
             }
         };
-        let (message, error) = match result {
-            Ok((message, refresh_select)) => {
+        let result = match result {
+            Ok(result) => {
                 if refresh_select {
                     self.reload_select_items();
                 }
-                (message, false)
+                result
             }
             Err(error) => {
                 tracing::error!(%error, "course editor action failed");
-                (format!("コース操作に失敗しました: {error}"), true)
+                CourseEditorResult::Failed(format!("{error:#}"))
             }
         };
         if let Some(egui) = self.ui.egui.as_mut() {
-            egui.set_course_editor_status(message, error);
+            egui.finish_course_editor_action(result);
         }
+    }
+
+    fn course_editor_text(&self) -> Localizer {
+        Localizer::new(self.boot.profile_config.ui.locale())
     }
 
     pub(super) fn save_local_course(
@@ -82,7 +87,7 @@ impl WinitApp {
     ) -> Result<i64> {
         let mut definition = definition.clone();
         crate::course::normalize_course_definition(&mut definition);
-        validate_local_course_definition(&definition)?;
+        validate_local_course_definition(&definition, self.course_editor_text())?;
         let position =
             self.boot.library_db.list_courses_by_source(LOCAL_COURSE_SOURCE)?.len() as i64;
         self.boot.library_db.upsert_course(
@@ -93,26 +98,27 @@ impl WinitApp {
         )
     }
 
+    /// Deletes a local course and returns its title.
     fn delete_local_course(&mut self, course_id: i64) -> Result<String> {
+        let text = self.course_editor_text();
         let course = self
             .boot
             .library_db
             .course_by_id(course_id)?
-            .context("削除対象のコースが見つかりません")?;
+            .with_context(|| text.text("course-editor-delete-missing"))?;
         if course.source != LOCAL_COURSE_SOURCE {
-            anyhow::bail!(
-                "インポート元のコースは削除できません。ローカルへ保存したコピーを編集してください"
-            );
+            anyhow::bail!(text.text("course-editor-delete-imported"));
         }
         self.boot.library_db.delete_course(course_id)?;
-        Ok(format!("{} を削除しました", course.definition.title))
+        Ok(course.definition.title)
     }
 
+    /// Writes the course as beatoraja course JSON and returns the written path.
     fn export_local_course(
         &self,
         path: PathBuf,
         definition: &bmz_core::course::CourseDefinition,
-    ) -> Result<String> {
+    ) -> Result<PathBuf> {
         let path = self.course_editor_path(path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -121,10 +127,11 @@ impl WinitApp {
             crate::course::serialize_beatoraja_course_json(std::slice::from_ref(definition))?;
         std::fs::write(&path, json)
             .with_context(|| format!("write course JSON: {}", path.display()))?;
-        Ok(format!("JSON を書き出しました: {}", path.display()))
+        Ok(path)
     }
 
-    fn import_local_courses(&mut self, path: PathBuf) -> Result<String> {
+    /// Imports beatoraja course JSON as local courses and returns how many were imported.
+    fn import_local_courses(&mut self, path: PathBuf) -> Result<usize> {
         let path = self.course_editor_path(path);
         let json = std::fs::read_to_string(&path)
             .with_context(|| format!("read course JSON: {}", path.display()))?;
@@ -138,7 +145,7 @@ impl WinitApp {
                 course_editor_unix_now(),
             )?;
         }
-        Ok(format!("{} 件のコースを取り込みました", courses.len()))
+        Ok(courses.len())
     }
 
     fn course_editor_path(&self, path: PathBuf) -> PathBuf {
@@ -146,17 +153,14 @@ impl WinitApp {
     }
 }
 
-fn validate_local_course_definition(definition: &bmz_core::course::CourseDefinition) -> Result<()> {
-    if definition.entries.is_empty() {
-        anyhow::bail!("コースには1曲以上必要です");
+fn validate_local_course_definition(
+    definition: &bmz_core::course::CourseDefinition,
+    text: Localizer,
+) -> Result<()> {
+    match crate::course::LocalCourseProblem::of(definition) {
+        Some(problem) => anyhow::bail!(problem.message(text)),
+        None => Ok(()),
     }
-    if definition.entries.len() > crate::course::LOCAL_COURSE_MAX_ENTRIES {
-        anyhow::bail!("コースは最大{}曲です", crate::course::LOCAL_COURSE_MAX_ENTRIES);
-    }
-    if definition.entries.iter().any(|entry| entry.chart_id.is_none()) {
-        anyhow::bail!("未解決の譜面が含まれています");
-    }
-    Ok(())
 }
 
 fn course_editor_unix_now() -> i64 {
@@ -191,11 +195,18 @@ mod tests {
     }
 
     #[test]
-    fn local_course_validation_accepts_ten_entries_and_rejects_eleven() {
-        assert!(validate_local_course_definition(&course_definition_with_entries(10)).is_ok());
-        let error =
-            validate_local_course_definition(&course_definition_with_entries(11)).unwrap_err();
-        assert!(error.to_string().contains("最大10曲"));
+    fn local_course_validation_accepts_ten_entries_and_rejects_eleven_in_the_ui_language() {
+        let text = Localizer::new(crate::i18n::AppLocale::Ja);
+        assert!(
+            validate_local_course_definition(&course_definition_with_entries(10), text).is_ok()
+        );
+        let error = validate_local_course_definition(&course_definition_with_entries(11), text)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "課題曲は最大10譜面です");
+        let english = Localizer::new(crate::i18n::AppLocale::En);
+        let error = validate_local_course_definition(&course_definition_with_entries(0), english)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Add at least one chart to save the course");
     }
 
     #[test]

@@ -453,7 +453,8 @@ pub(super) fn build_menu_window(
             if let Some(error) = &feedback.error {
                 ui.colored_label(egui::Color32::LIGHT_RED, tr!(text, "settings-save-failed"))
                     .on_hover_text(error);
-            } else {
+            } else if navigation.page != SettingsPage::CourseEditor {
+                // コース作成は「保存」で保存する。ページ内の操作バーが状態を示す。
                 ui.small(tr!(text, "settings-autosave-help"));
             }
         });

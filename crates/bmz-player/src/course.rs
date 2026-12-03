@@ -11,6 +11,42 @@ enum BeatorajaCourseFile {
 
 pub(crate) const LOCAL_COURSE_MAX_ENTRIES: usize = 10;
 
+/// Why a local course cannot be saved. The course editor shows it next to the
+/// disabled Save button, and saving checks it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalCourseProblem {
+    NoEntries,
+    TooManyEntries,
+    /// An entry has no chart in the library, as in a table course whose chart is not owned.
+    MissingChart,
+}
+
+impl LocalCourseProblem {
+    pub(crate) fn of(definition: &CourseDefinition) -> Option<Self> {
+        if definition.entries.is_empty() {
+            Some(Self::NoEntries)
+        } else if definition.entries.len() > LOCAL_COURSE_MAX_ENTRIES {
+            Some(Self::TooManyEntries)
+        } else if definition.entries.iter().any(|entry| entry.chart_id.is_none()) {
+            Some(Self::MissingChart)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn message(self, text: crate::i18n::Localizer) -> String {
+        match self {
+            Self::NoEntries => text.text("course-editor-need-chart"),
+            Self::TooManyEntries => {
+                let mut args = crate::i18n::FluentArgs::new();
+                args.set("max", LOCAL_COURSE_MAX_ENTRIES as i64);
+                text.format("course-editor-full", &args)
+            }
+            Self::MissingChart => text.text("course-editor-remove-missing"),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct BeatorajaCourse {
     #[serde(default)]
@@ -272,6 +308,41 @@ mod tests {
     #[test]
     fn local_course_key_uses_first_available_sequence_number() {
         assert_eq!(next_local_course_key(["local-course-1", "local-course-3"]), "local-course-2");
+    }
+
+    #[test]
+    fn local_course_problem_reports_why_a_course_cannot_be_saved() {
+        let entry = |chart_id| CourseEntry {
+            title_hint: "Chart".to_string(),
+            md5: None,
+            sha256: None,
+            chart_id,
+        };
+        let course = |entries: Vec<CourseEntry>| CourseDefinition {
+            key: "local-course-1".to_string(),
+            title: "Course".to_string(),
+            kind: CourseKind::Course,
+            entries,
+            constraints: CourseConstraints::default(),
+            trophies: Vec::new(),
+            release: false,
+        };
+
+        assert_eq!(
+            LocalCourseProblem::of(&course(Vec::new())),
+            Some(LocalCourseProblem::NoEntries)
+        );
+        assert_eq!(LocalCourseProblem::of(&course(vec![entry(Some(1)); 10])), None);
+        assert_eq!(
+            LocalCourseProblem::of(&course(vec![entry(Some(1)); 11])),
+            Some(LocalCourseProblem::TooManyEntries)
+        );
+        assert_eq!(
+            LocalCourseProblem::of(&course(vec![entry(Some(1)), entry(None)])),
+            Some(LocalCourseProblem::MissingChart)
+        );
+        let text = crate::i18n::Localizer::new(crate::i18n::AppLocale::En);
+        assert!(LocalCourseProblem::TooManyEntries.message(text).contains("10"));
     }
 
     #[test]

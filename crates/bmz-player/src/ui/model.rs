@@ -432,6 +432,9 @@ pub struct CourseEditorChart {
     pub sha256: String,
 }
 
+/// The course editor lists at most this many charts for one search.
+pub const COURSE_EDITOR_CHART_LIMIT: usize = 200;
+
 #[derive(Debug, Clone)]
 pub enum CourseEditorAction {
     Save(bmz_core::course::CourseDefinition),
@@ -440,13 +443,49 @@ pub enum CourseEditorAction {
     Import { path: PathBuf },
 }
 
+/// What the app reports back after running a [`CourseEditorAction`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum CourseEditorResult {
+    /// The course was saved locally under this id.
+    Saved(i64),
+    /// The local course with this title was deleted.
+    Deleted(String),
+    Exported(PathBuf),
+    /// This many courses were imported from a JSON file.
+    Imported(usize),
+    Failed(String),
+}
+
+/// The stored course being edited. [`CourseEditorUiState::selected`] is `None` for a new course.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CourseEditorSelection {
+    pub(super) id: i64,
+    pub(super) local: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CourseEditorTarget {
+    Course(i64),
+    New,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CourseEditorConfirm {
+    /// Unsaved changes would be lost by opening the target.
+    Discard(CourseEditorTarget),
+    Delete(i64),
+}
+
 #[derive(Default)]
 pub(super) struct CourseEditorUiState {
-    pub(super) selected_course_id: Option<i64>,
+    pub(super) selected: Option<CourseEditorSelection>,
     pub(super) draft: Option<bmz_core::course::CourseDefinition>,
+    /// The draft as last opened or saved. The draft has unsaved changes while it differs.
+    pub(super) baseline: Option<bmz_core::course::CourseDefinition>,
     pub(super) search_query: String,
-    pub(super) status: String,
-    pub(super) error: bool,
+    /// The result of the last action, shown until the draft changes.
+    pub(super) status: Option<CourseEditorResult>,
+    pub(super) confirm: Option<CourseEditorConfirm>,
 }
 
 #[derive(Debug, Clone, Copy)]

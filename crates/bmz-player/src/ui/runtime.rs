@@ -179,9 +179,8 @@ impl EguiLayer {
         &self.course_editor.search_query
     }
 
-    pub fn set_course_editor_status(&mut self, status: String, error: bool) {
-        self.course_editor.status = status;
-        self.course_editor.error = error;
+    pub fn finish_course_editor_action(&mut self, result: CourseEditorResult) {
+        self.course_editor.finish(result);
     }
 
     /// winit イベントを egui へ供給する。
