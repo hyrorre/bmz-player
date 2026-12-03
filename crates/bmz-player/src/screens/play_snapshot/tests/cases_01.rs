@@ -253,6 +253,7 @@ fn fast_slow_filter_applies_threshold_only_to_pgreat() {
         ..RenderSnapshot::default()
     };
     apply_fast_slow_display_filter(&mut snapshot, 5, FastSlowDisplayScope::ThresholdMs);
+    assert!(snapshot.fast_slow_threshold_enabled);
     assert_eq!(snapshot.recent_judgements[0].side, None);
     assert_eq!(snapshot.recent_judgements[0].text, "PGREAT");
     assert!(snapshot.recent_judgements[0].timing_ms_suppressed);
@@ -298,6 +299,7 @@ fn fast_slow_filter_applies_threshold_only_to_pgreat() {
         ..RenderSnapshot::default()
     };
     apply_fast_slow_display_filter(&mut snapshot, 5, FastSlowDisplayScope::Auto);
+    assert!(!snapshot.fast_slow_threshold_enabled);
     assert_eq!(snapshot.recent_judgements[0].side, None);
     assert!(!snapshot.recent_judgements[0].timing_ms_suppressed);
 

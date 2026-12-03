@@ -99,6 +99,7 @@ pub fn apply_fast_slow_display_filter(
     scope: crate::config::profile_config::FastSlowDisplayScope,
 ) {
     use crate::config::profile_config::FastSlowDisplayScope;
+    snapshot.fast_slow_threshold_enabled = scope == FastSlowDisplayScope::ThresholdMs;
     for judgement in &mut snapshot.recent_judgements {
         let suppress = match scope {
             FastSlowDisplayScope::Auto => judgement.judge == Judge::PGreat,

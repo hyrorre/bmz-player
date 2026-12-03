@@ -26,7 +26,10 @@ pub(in crate::skin) fn destination_ops_match(
             .iter()
             .all(|&op| test_grade_diff_rank_op(destination, op, enabled_options, state));
     }
-    test_skin_ops(&destination.op, enabled_options, state)
+    destination.op.iter().all(|&op| {
+        threshold_judge_detail_op(destination, op, state)
+            .unwrap_or_else(|| test_skin_op(op, enabled_options, state))
+    })
 }
 
 fn lr2_condition_matches(
@@ -47,14 +50,42 @@ pub(in crate::skin) fn destination_property_conditions_match(
         if let Some(property) = resolve_boolean_property_name(expression) {
             let enabled = if is_grade_diff_rank_destination(destination, state) {
                 test_grade_diff_rank_op(destination, property.id, enabled_options, state)
-            } else {
+            } else if property.negated {
                 test_skin_op(property.id, enabled_options, state)
+            } else {
+                threshold_judge_detail_op(destination, property.id, state)
+                    .unwrap_or_else(|| test_skin_op(property.id, enabled_options, state))
             };
             enabled ^ property.negated
         } else {
             eval_skin_draw_condition(expression, state)
         }
     })
+}
+
+fn threshold_judge_detail_op(
+    destination: &SkinDestinationDef,
+    op: i32,
+    state: &SkinDrawState,
+) -> Option<bool> {
+    if !state.fast_slow_threshold_enabled {
+        return None;
+    }
+    let (region, sign) = match (op, destination.timer) {
+        (1242, Some(46)) => (0, 1),
+        (1243, Some(46)) => (0, -1),
+        (1262, Some(47)) => (1, 1),
+        (1263, Some(47)) => (1, -1),
+        (1362, Some(247)) => (2, 1),
+        (1363, Some(247)) => (2, -1),
+        _ => return None,
+    };
+    // EARLY/LATE also controls bombs and combo variants. Only extend judge-detail destinations.
+    const OFFSET_JUDGE_DETAIL: i32 = 33;
+    (state.judge_index[region] == Some(0)
+        && (destination.offset == OFFSET_JUDGE_DETAIL
+            || destination.offsets.contains(&OFFSET_JUDGE_DETAIL)))
+    .then_some(state.judge_timing_sign[region] == Some(sign))
 }
 
 fn test_grade_diff_rank_op(
@@ -457,8 +488,7 @@ pub(in crate::skin) fn test_skin_op(
         1080 => state.play_screen && state.practice_mode,
         // LR2 OPTION_1P/2P/3P_PERFECT..MISS and EARLY/LATE judge-detail conditions.
         // beatoraja maps FAST/EARLY to positive recent judge timing, LATE/SLOW to negative.
-        // beatoraja の EARLY/LATE は `getNowJudge(player) > 1` も要求するため、
-        // ThresholdMs=0 で timing sign が残る場合でも PGREAT とは同時成立しない。
+        // beatoraja の EARLY/LATE は `getNowJudge(player) > 1` も要求する。
         241..=246 => state.judge_index[0] == Some((op - 241) as usize),
         1242 => {
             state.judge_index[0].is_some_and(|index| index > 0)

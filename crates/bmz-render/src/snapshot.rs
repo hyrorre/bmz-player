@@ -572,6 +572,8 @@ pub struct RenderSnapshot {
     pub visible_long_notes: Vec<VisibleLongNote>,
     pub recent_inputs: Vec<DisplayInput>,
     pub recent_judgements: Vec<DisplayJudgement>,
+    /// 判定詳細のFAST/SLOW文字表示で、閾値フィルタ後のPGREATを表示する。
+    pub fast_slow_threshold_enabled: bool,
     /// このフレームで発生した key logger 等の skin runtime 向けイベント。
     pub skin_events: Vec<SkinRuntimeEvent>,
     /// HitErrorVisualizer 用の直近判定タイミング (ms)。

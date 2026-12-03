@@ -438,11 +438,11 @@ fn skin_draw_options_match_judge_fast_slow_regions() {
         judge_timing_sign: [None, None, None],
         ..SkinDrawState::default()
     };
-    // ThresholdMs モード(threshold=0)で PGREAT の side が残っても、beatoraja と
-    // 同じく PERFECT と EARLY/LATE は同時成立しない。
+    // 判定詳細以外では、ThresholdMs で PGREAT の side が残っても EARLY/LATE は false。
     let perfect_threshold = SkinDrawState {
         judge_index: [Some(0), None, None],
         judge_timing_sign: [Some(1), None, None],
+        fast_slow_threshold_enabled: true,
         ..SkinDrawState::default()
     };
 
@@ -471,6 +471,54 @@ fn skin_draw_options_match_judge_fast_slow_regions() {
             let state = SkinDrawState { judge_index: judge_indices, ..SkinDrawState::default() };
             let op = base_op + judge_index as i32;
             assert!(test_skin_op(op, &[], &state), "region {region}, op {op}");
+        }
+    }
+}
+
+#[test]
+fn fast_slow_threshold_applies_only_to_matching_judge_detail_destinations() {
+    for (region, (timer, early, late)) in
+        [(46, 1242, 1243), (47, 1262, 1263), (247, 1362, 1363)].into_iter().enumerate()
+    {
+        for (op, sign) in [(early, 1), (late, -1)] {
+            let mut state = SkinDrawState::default();
+            state.judge_index[region] = Some(0);
+            state.judge_timing_sign[region] = Some(sign);
+            let mut detail: SkinDestinationDef = serde_json::from_value(serde_json::json!({
+                "timer": timer,
+                "offsets": [3, 33],
+                "op": [op],
+            }))
+            .unwrap();
+            assert!(!destination_ops_match(&detail, &[], &state));
+
+            state.fast_slow_threshold_enabled = true;
+            assert!(destination_ops_match(&detail, &[], &state));
+            assert!(!test_skin_op(op, &[], &state));
+
+            let combo = SkinDestinationDef { offsets: vec![3, 32], ..detail.clone() };
+            let bomb = SkinDestinationDef { timer: Some(50), ..combo.clone() };
+            assert!(!destination_ops_match(&combo, &[], &state));
+            assert!(!destination_ops_match(&bomb, &[], &state));
+            assert!(!destination_ops_match(
+                &SkinDestinationDef { timer: Some(50), ..detail.clone() },
+                &[],
+                &state,
+            ));
+
+            detail.op = vec![-early, -late];
+            assert!(destination_ops_match(&detail, &[], &state));
+            detail.op = vec![op];
+            state.judge_timing_sign[region] = Some(-sign);
+            assert!(!destination_ops_match(&detail, &[], &state));
+            state.judge_timing_sign[region] = None;
+            assert!(!destination_ops_match(&detail, &[], &state));
+
+            state.judge_index[region] = Some(1);
+            state.judge_timing_sign[region] = Some(sign);
+            assert!(destination_ops_match(&detail, &[], &state));
+            assert!(destination_ops_match(&combo, &[], &state));
+            assert!(destination_ops_match(&bomb, &[], &state));
         }
     }
 }
