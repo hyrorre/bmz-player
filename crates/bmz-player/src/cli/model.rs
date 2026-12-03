@@ -106,6 +106,7 @@ pub enum SongsCommand {
         destination: String,
         duplicates_only: bool,
         apply: bool,
+        prefer_roots: Vec<std::path::PathBuf>,
     },
     RestoreMergeBatch {
         record: String,

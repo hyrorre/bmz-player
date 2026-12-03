@@ -152,7 +152,7 @@ where
                 Some("merge-batch") => {
                     let [source, destination, flags @ ..] = &rest[1..] else {
                         bail!(
-                            "Use: songs merge-batch SOURCE_ROOT DEST_ROOT [--duplicates-only] [--dry-run|--apply]"
+                            "Use: songs merge-batch SOURCE_ROOT DEST_ROOT [--duplicates-only] [--prefer-root PATH] [--dry-run|--apply]"
                         );
                     };
                     anyhow::ensure!(
@@ -164,12 +164,17 @@ where
                     );
                     let mut apply = None;
                     let mut duplicates_only = false;
-                    for flag in flags {
+                    let mut prefer_roots = Vec::new();
+                    let mut flags = flags.iter();
+                    while let Some(flag) = flags.next() {
                         match flag.as_str() {
                             "--dry-run" | "--apply" if apply.is_none() => {
                                 apply = Some(flag == "--apply")
                             }
                             "--duplicates-only" if !duplicates_only => duplicates_only = true,
+                            "--prefer-root" => {
+                                push_preferred_merge_root(&mut prefer_roots, flags.next())?
+                            }
                             _ => bail!("unexpected merge-batch option: {flag}"),
                         }
                     }
@@ -178,6 +183,7 @@ where
                         destination: destination.clone(),
                         duplicates_only,
                         apply: apply.unwrap_or(false),
+                        prefer_roots,
                     }))
                 }
                 Some("restore-merge") => {

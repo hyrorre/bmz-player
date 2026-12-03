@@ -35,6 +35,9 @@ pub(crate) struct Batch {
     #[serde(serialize_with = "serialize_path")]
     pub destination_root: PathBuf,
     pub duplicates_only: bool,
+    /// Tie-break folders, in order. Applying re-plans with the same list that was previewed.
+    #[serde(serialize_with = "serialize_paths")]
+    pub prefer_roots: Vec<PathBuf>,
     /// The record of every backup `apply` made, for restoring the whole batch later.
     #[serde(serialize_with = "serialize_optional_path")]
     pub manifest: Option<PathBuf>,
@@ -237,7 +240,7 @@ fn plan_source(
         },
         db,
         roots,
-        &[],
+        &batch.prefer_roots,
     )
 }
 
@@ -311,9 +314,13 @@ pub(crate) fn preview(
     src: &Path,
     dst: &Path,
     duplicates_only: bool,
+    prefer_roots: &[PathBuf],
     progress: impl Fn(usize, usize) + Sync,
     cancel: &AtomicBool,
 ) -> Result<Batch> {
+    for path in prefer_roots {
+        crate::config::app_config::validate_preferred_root(path)?;
+    }
     let (source_root, destination_root) = scope(src, dst, roots)?;
     let db = LibraryDatabase::open_read_only(&paths.library_db)?;
     let sources = sources(&db, &source_root, &destination_root)?;
@@ -321,6 +328,7 @@ pub(crate) fn preview(
         source_root,
         destination_root,
         duplicates_only,
+        prefer_roots: prefer_roots.to_owned(),
         manifest: None,
         manifest_error: None,
         entries: vec![],

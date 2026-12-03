@@ -255,8 +255,10 @@ fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
     let original = Inventory::read(&first).unwrap();
     let outside = Inventory::read(&f.dst).unwrap();
     let stop = AtomicBool::new(false);
-    let plan =
-        |only| batch::preview(&f.paths, &f.roots, &http, &insane, only, |_, _| {}, &stop).unwrap();
+    let preview = |only, prefer: &[PathBuf]| {
+        batch::preview(&f.paths, &f.roots, &http, &insane, only, prefer, |_, _| {}, &stop).unwrap()
+    };
+    let plan = |only| preview(only, &[]);
     let exact = plan(true);
     assert_eq!(exact.summary().routed_charts, 2);
     assert!(exact.entries.iter().all(|e| e.held_charts.contains_key(Path::new("extra.bms"))));
@@ -296,7 +298,9 @@ fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
     assert!(restore(None).restored.is_empty());
     assert!(batch::history(&f.paths).unwrap().is_empty());
     for (src, dst) in [(&http, &http), (&http, &first), (&first, &http)] {
-        assert!(batch::preview(&f.paths, &f.roots, src, dst, false, |_, _| {}, &stop).is_err());
+        assert!(
+            batch::preview(&f.paths, &f.roots, src, dst, false, &[], |_, _| {}, &stop).is_err()
+        );
     }
     let another = insane.join("another");
     let mut stale = plan(false);
@@ -332,6 +336,32 @@ fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
             .iter()
             .all(|r| r.held_charts[Path::new("extra.bms")].contains("matching base folders"))
     );
+    // A preferred folder breaks the tie, and applying re-plans with the same preference.
+    // A preferred folder holding both candidates still leaves the tie held.
+    assert_eq!(preview(false, std::slice::from_ref(&insane)).summary().blocked, 2);
+    let mut preferred = preview(false, &[f.dst.clone(), another.clone(), target.clone()]);
+    assert_eq!(preferred.summary().ready, 2);
+    assert!(preferred.entries.iter().all(|e| e.routes.iter().all(|r| r.destination == another)));
+    assert!(
+        batch::preview(
+            &f.paths,
+            &f.roots,
+            &http,
+            &insane,
+            false,
+            &["relative".into()],
+            |_, _| {},
+            &stop
+        )
+        .is_err()
+    );
+    batch::apply(&f.paths, &f.roots, &mut preferred, |_, _| {}, &stop).unwrap();
+    assert_eq!(preferred.summary().applied, 2);
+    assert!(preferred.entries.iter().all(|e| !e.source.join("extra.bms").exists()));
+    assert_eq!(
+        serde_json::to_value(&preferred).unwrap()["prefer_roots"][1],
+        display_path(&another)
+    );
 }
 
 #[test]
@@ -353,7 +383,7 @@ fn a_batch_merge_that_stops_while_moving_files_keeps_its_backup_restorable() {
     let original = Inventory::read(&source).unwrap();
     let stop = AtomicBool::new(false);
     let mut result =
-        batch::preview(&f.paths, &f.roots, &http, &insane, false, |_, _| {}, &stop).unwrap();
+        batch::preview(&f.paths, &f.roots, &http, &insane, false, &[], |_, _| {}, &stop).unwrap();
     assert_eq!(result.summary().ready, 1);
     // Keep `kit.wav`, the last file to move, from leaving the source folder.
     #[cfg(windows)]

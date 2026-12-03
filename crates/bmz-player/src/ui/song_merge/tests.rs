@@ -69,6 +69,14 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
     };
     click(&mut ui, &text.text("merge-batch-preview"));
     assert_eq!(ui.batch.as_ref().unwrap().summary().ready, 2);
+    // Changing the tie-break folders drops a preview that was not applied.
+    let prefer = [insane.clone()];
+    let _ = ctx.run_ui(egui::RawInput::default(), |panel| {
+        ui.show(panel, &paths, &roots, &prefer, true, text)
+    });
+    assert!(ui.batch.is_none());
+    click(&mut ui, &text.text("merge-batch-preview"));
+    assert_eq!(ui.batch.as_ref().unwrap().summary().ready, 2);
     assert!(http.join("a/normal.bms").exists());
     click(&mut ui, "a");
     assert!(ui.batch_selected.is_some(), "a table row opens its details");

@@ -30,8 +30,17 @@ fn song_routing_cli_validates_preferred_root_and_apply_flags() {
     ]);
     assert!(matches!(
         both.unwrap(), Command::Songs(SongsCommand::Merge { both_directions: true, prefer_roots, .. })
-            if prefer_roots == [root, other]
+            if prefer_roots == [root.clone(), other.clone()]
     ));
+    let batch = parse_command(["songs", "merge-batch", "a", "b", "--prefer-root", base, "--apply"]);
+    assert!(matches!(
+        batch.unwrap(), Command::Songs(SongsCommand::MergeBatch { apply: true, prefer_roots, .. })
+            if prefer_roots == [root]
+    ));
+    assert!(
+        parse_command(["songs", "merge-batch", "a", "b", "--prefer-root", "relative"]).is_err()
+    );
+    assert!(parse_command(["songs", "merge-batch", "a", "b", "--prefer-root"]).is_err());
     assert!(
         parse_command(["songs", "download-plan", "a", "hash", "--prefer-root", "relative"])
             .is_err()

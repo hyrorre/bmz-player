@@ -126,9 +126,17 @@ impl MergeUi {
         ui: &mut egui::Ui,
         paths: &AppPaths,
         roots: &[PathEntry],
+        prefer_roots: &[PathBuf],
         text: Localizer,
     ) {
-        card(ui, |ui| self.show_batch_target(ui, paths, roots, text));
+        // A preview made with other tie-break folders no longer shows what applying would do.
+        if self.batch.as_ref().is_some_and(|batch| {
+            let s = batch.summary();
+            batch.prefer_roots != prefer_roots && s.applied + s.failed + s.restored == 0
+        }) {
+            self.clear_batch();
+        }
+        card(ui, |ui| self.show_batch_target(ui, paths, roots, prefer_roots, text));
         if let Some(report) = &self.restore_report {
             ui.add_space(6.0);
             card(ui, |ui| show_restore_report(ui, report, text));
@@ -152,6 +160,7 @@ impl MergeUi {
         ui: &mut egui::Ui,
         paths: &AppPaths,
         roots: &[PathEntry],
+        prefer_roots: &[PathBuf],
         text: Localizer,
     ) {
         ui.strong(text.text("merge-batch-step-target"));
@@ -195,6 +204,23 @@ impl MergeUi {
                 }
             });
             ui.end_row();
+            ui.label(text.text("merge-batch-prefer"));
+            if prefer_roots.is_empty() {
+                ui.weak(text.text("merge-batch-prefer-none"));
+            } else {
+                let order = prefer_roots
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| format!("{}. {}", i + 1, display_path(path)))
+                    .collect::<Vec<_>>()
+                    .join(
+                        "
+",
+                    );
+                ui.weak(tr!(text, "merge-batch-prefer-set", "count" => group(prefer_roots.len())))
+                    .on_hover_text(order);
+            }
+            ui.end_row();
         });
         if changed {
             self.clear_batch();
@@ -204,16 +230,22 @@ impl MergeUi {
             let ready = !self.batch_source.is_empty() && !self.batch_destination.is_empty();
             if ui.add_enabled(ready, egui::Button::new(text.text("merge-batch-preview"))).clicked()
             {
-                self.start_batch_preview(paths, roots);
+                self.start_batch_preview(paths, roots, prefer_roots);
             }
             ui.weak(text.text("merge-batch-preview-hint"));
         });
     }
 
-    fn start_batch_preview(&mut self, paths: &AppPaths, roots: &[PathEntry]) {
+    fn start_batch_preview(
+        &mut self,
+        paths: &AppPaths,
+        roots: &[PathEntry],
+        prefer_roots: &[PathBuf],
+    ) {
         let source = PathBuf::from(&self.batch_source);
         let destination = PathBuf::from(&self.batch_destination);
         let (paths, roots, only) = (paths.clone(), roots.to_vec(), self.duplicates_only);
+        let prefer_roots = prefer_roots.to_vec();
         let (progress, stop) = (self.progress.clone(), self.stop.clone());
         self.clear_batch();
         self.run(Job::BatchPreview, move || {
@@ -223,6 +255,7 @@ impl MergeUi {
                 &source,
                 &destination,
                 only,
+                &prefer_roots,
                 |done, total| {
                     let mut value = progress.lock().unwrap();
                     *value = (done.max(value.0), total);

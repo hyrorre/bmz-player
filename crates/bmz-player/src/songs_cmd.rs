@@ -113,7 +113,7 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             }
             plan.ready()
         }
-        SongsCommand::MergeBatch { source, destination, duplicates_only, apply } => {
+        SongsCommand::MergeBatch { source, destination, duplicates_only, apply, prefer_roots } => {
             use crate::song_merge::batch;
             use std::io::IsTerminal;
             let interactive = std::io::stderr().is_terminal();
@@ -126,6 +126,11 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
             };
             let config = load_app_config(&app_paths.config_toml)?;
             let roots = &config.songs.roots;
+            let prefer_roots = if prefer_roots.is_empty() {
+                &config.downloads.merge_prefer_roots
+            } else {
+                &prefer_roots
+            };
             let stop = std::sync::atomic::AtomicBool::new(false);
             let mut result = batch::preview(
                 app_paths,
@@ -133,6 +138,7 @@ pub fn run_songs_command_with_paths(cmd: SongsCommand, app_paths: &AppPaths) -> 
                 Path::new(&source),
                 Path::new(&destination),
                 duplicates_only,
+                prefer_roots,
                 progress("Preview"),
                 &stop,
             )?;

@@ -241,7 +241,7 @@ impl MergeUi {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
         ui.add_enabled_ui(enabled && !busy, |ui| match self.mode {
-            Mode::Batch => self.show_batch(ui, paths, roots, text),
+            Mode::Batch => self.show_batch(ui, paths, roots, prefer_roots, text),
             Mode::Pairs => self.show_pairs(ui, paths, roots, prefer_roots, text),
         });
         self.show_confirm(ui.ctx(), paths, roots, text);
