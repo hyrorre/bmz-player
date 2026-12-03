@@ -253,6 +253,7 @@ fn mixed_chart() -> PlayableChart {
                 lane,
                 kind: NoteKind::LongStart,
                 tick: ChartTick(960),
+                sub_tick: 0,
                 time: TimeUs(500_000),
                 ..template.clone()
             },
@@ -261,6 +262,7 @@ fn mixed_chart() -> PlayableChart {
                 lane,
                 kind: NoteKind::LongEnd,
                 tick: ChartTick(3456),
+                sub_tick: 0,
                 time: TimeUs(1_800_000),
                 ..template.clone()
             },
@@ -272,13 +274,20 @@ fn mixed_chart() -> PlayableChart {
             start_note_id: NoteId(id),
             end_note_id: NoteId(id + 1),
             start_tick: ChartTick(960),
+            start_sub_tick: 0,
             end_tick: ChartTick(3456),
+            end_sub_tick: 0,
             start_time: TimeUs(500_000),
             end_time: TimeUs(1_800_000),
             sound: None,
         });
     }
-    chart.bar_lines.push(BarLine { measure: 1, tick: ChartTick(1920), time: TimeUs(1_000_000) });
+    chart.bar_lines.push(BarLine {
+        measure: 1,
+        tick: ChartTick(1920),
+        sub_tick: 0,
+        time: TimeUs(1_000_000),
+    });
     chart.end_time = TimeUs(3_000_000);
     chart
 }
@@ -448,11 +457,13 @@ fn projection_matches_existing_playfield_rules_and_published_judgements() {
                 chart.timing_events = vec![
                     TimingEvent {
                         tick: ChartTick(1152),
+                        sub_tick: 0,
                         time: TimeUs(600_000),
                         kind: TimingEventKind::BpmChange { bpm: 180.0 },
                     },
                     TimingEvent {
                         tick: ChartTick(2016),
+                        sub_tick: 0,
                         time: TimeUs(900_000),
                         kind: TimingEventKind::Stop { duration_us: 200_000 },
                     },
@@ -584,6 +595,7 @@ fn stop_freezes_positions_and_ready_time_remains_hidden() {
     let mut chart = chart();
     chart.timing_events.push(TimingEvent {
         tick: ChartTick(960),
+        sub_tick: 0,
         time: TimeUs(500_000),
         kind: TimingEventKind::Stop { duration_us: 200_000 },
     });

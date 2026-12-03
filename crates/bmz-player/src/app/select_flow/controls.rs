@@ -144,6 +144,7 @@ impl WinitApp {
 
     pub(super) fn update_select_option_panel(&mut self) {
         let unavailable = !matches!(self.view_state(), AppViewState::Select)
+            || self.select_navigation_pending()
             || in_settings_stack(&self.select.folder_stack)
             || !self.ui.focused
             || self.select.search.is_active()
@@ -565,8 +566,12 @@ impl WinitApp {
         );
         self.reload_select_items();
         self.invalidate_play_preload();
-        // Result画面からのリトライ用cacheも古いscore key / LN変換済みchartを持つ。
-        self.play.play_media_cache = None;
+        if before.ln_mode_policy != after.ln_mode_policy {
+            self.play.play_media_cache = None;
+        } else if let Some(cache) = &mut self.play.play_media_cache {
+            // The prepared chart carries the old ScoreKey. Its media can be reused.
+            cache.prepared_chart = None;
+        }
         tracing::info!(
             rule_mode = after.rule_mode.as_str(),
             ln_mode = after.ln_mode_policy.display_label(),
@@ -643,7 +648,7 @@ impl WinitApp {
         if let Some(select_move) = settings_browse_move_control(control) {
             self.move_selection(select_move);
             if let Some(source) = input.source() {
-                self.start_select_hold_move(select_move, source.clone());
+                self.start_select_hold_move(SelectHoldMove::List(select_move), source.clone());
             }
             return true;
         }
@@ -897,7 +902,7 @@ impl WinitApp {
         action: SelectAction,
         hold_control: Option<&InputSource>,
     ) {
-        if self.jobs.profile_change.is_some() {
+        if self.jobs.profile_change.is_some() || self.select_navigation_pending() {
             return;
         }
         if self.select.ir_battle.active {
@@ -909,6 +914,7 @@ impl WinitApp {
                 SelectAction::OpenFolder => self.handle_select_open_folder_action(),
                 SelectAction::Reload => self.reload_from_select_context(),
                 SelectAction::AutoplayFolder => self.start_autoplay_folder_selected(),
+                SelectAction::ExportVideo => {}
                 SelectAction::OpenPrimaryIr => self.open_primary_ir_for_selected(),
                 SelectAction::OpenKeyConfig => self.execute_select_skin_event(13, 0),
                 SelectAction::CycleRival => self.cycle_active_rival(1),
@@ -925,7 +931,10 @@ impl WinitApp {
                             | SelectMove::JumpNext
                     ) && let Some(control) = hold_control
                     {
-                        self.start_select_hold_move(select_move, control.clone());
+                        self.start_select_hold_move(
+                            SelectHoldMove::List(select_move),
+                            control.clone(),
+                        );
                     }
                 }
                 SelectAction::FavoriteSong
@@ -946,6 +955,28 @@ impl WinitApp {
             SelectAction::OpenFolder => self.handle_select_open_folder_action(),
             SelectAction::Reload => self.reload_from_select_context(),
             SelectAction::AutoplayFolder => self.start_autoplay_folder_selected(),
+            SelectAction::ExportVideo => {
+                match self.select.select_items.get(self.select.selected_index) {
+                    Some(SelectItem::Chart(row)) if row.chart.is_some() => {
+                        let profile = select_video_export_profile(
+                            &self.boot.profile_config,
+                            self.selected_source_key_mode(),
+                            self.selected_play_config_key_mode(),
+                            self.current_select_play_options(),
+                        );
+                        if let Err(error) =
+                            self.ui.video_export.start(row, &self.boot.app_paths, &profile, false)
+                        {
+                            self.show_left_overlay_toast(format!("{error:#}"));
+                        }
+                    }
+                    _ => self.show_left_overlay_toast(
+                        Localizer::new(self.boot.profile_config.ui.locale())
+                            .text("chart-tools-select-chart"),
+                    ),
+                }
+                self.select.select_exit_hold_started_at = None;
+            }
             SelectAction::OpenPrimaryIr => self.open_primary_ir_for_selected(),
             SelectAction::OpenKeyConfig => self.execute_select_skin_event(13, 0),
             SelectAction::CycleRival => self.cycle_active_rival(1),
@@ -975,7 +1006,7 @@ impl WinitApp {
                         | SelectMove::JumpNext
                 ) && let Some(control) = hold_control
                 {
-                    self.start_select_hold_move(select_move, control.clone());
+                    self.start_select_hold_move(SelectHoldMove::List(select_move), control.clone());
                 }
             }
         }

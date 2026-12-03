@@ -16,6 +16,7 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
     let reflection = session.timing_map.bpm_reflection_at(scroll_time);
     let scroll = ScrollContext {
         timing_map: session.timing_map,
+        render_time: scroll_time,
         hispeed: session.hispeed,
         visible_lane_fraction: crate::config::play::visible_lane_fraction(0.0, session.lift),
         lookahead_ticks: TICKS_PER_MEASURE as f64,
@@ -104,7 +105,8 @@ fn populate_visible_notes(
                 if snapshot.show_hidden_notes
                     && note.time >= lane_render_now
                     && session.practice_source_hidden_notes.is_none_or(|ids| ids.contains(&note.id))
-                    && let Some(y) = scroll.note_y(note.time, cursor_tick)
+                    && let Some(y) =
+                        scroll.visible_y_at_tick(note.scroll_tick(), note.time, cursor_tick)
                     && let Some(alpha) = constant_object_alpha(session, lane_render_now, note.time)
                 {
                     snapshot.visible_notes[output_lane.index()].push(VisibleNote {
@@ -155,7 +157,9 @@ fn populate_visible_notes(
                 | NoteKind::DummyLongEnd
                 | NoteKind::FreeZoneEnd => {}
                 NoteKind::Mine | NoteKind::DummyMine | NoteKind::Potion | NoteKind::DummyPotion => {
-                    if let Some(y) = scroll.note_y(note.time, cursor_tick) {
+                    if let Some(y) =
+                        scroll.visible_y_at_tick(note.scroll_tick(), note.time, cursor_tick)
+                    {
                         let visible =
                             if matches!(note.kind, NoteKind::Potion | NoteKind::DummyPotion) {
                                 &mut snapshot.visible_potions[output_lane.index()]
@@ -185,7 +189,9 @@ fn populate_visible_notes(
                     let y = match pms_miss_fall {
                         Some(fall) => Some(-fall),
                         None if retained_at_judge_line => Some(0.0),
-                        None => scroll.note_y(note.time, cursor_tick),
+                        None => {
+                            scroll.visible_y_at_tick(note.scroll_tick(), note.time, cursor_tick)
+                        }
                     };
                     if let Some(y) = y {
                         snapshot.visible_notes[output_lane.index()].push(VisibleNote {
@@ -224,11 +230,11 @@ fn populate_visible_guide_lines(
 ) {
     let visible_from = scroll.visibility_start(scroll_time);
     let tick_range = tick_upper_bound.map(|upper| (cursor_tick, upper));
-    for bar in visible_bar_lines(&session.chart.bar_lines, visible_from, tick_range) {
+    for bar in visible_bar_lines(&session.chart.bar_lines, visible_from, tick_upper_bound) {
         let Some(alpha) = constant_object_alpha(session, scroll_time, bar.time) else {
             continue;
         };
-        if let Some(y) = scroll.note_y(bar.time, cursor_tick) {
+        if let Some(y) = scroll.visible_y_at_tick(bar.scroll_tick(), bar.time, cursor_tick) {
             snapshot.bar_lines.push(VisibleBarLine {
                 time: bar.time,
                 y,
@@ -241,11 +247,19 @@ fn populate_visible_guide_lines(
         let Some(alpha) = constant_object_alpha(session, scroll_time, event.time) else {
             continue;
         };
-        let Some(y) = scroll.note_y(event.time, cursor_tick) else {
+        let Some(y) = scroll.visible_y_at_tick(
+            bmz_chart::timing::fractional_tick(event.tick, event.sub_tick),
+            event.time,
+            cursor_tick,
+        ) else {
             continue;
         };
         let (label, lines) = match event.kind {
             TimingEventKind::BpmChange { bpm } => {
+                let bpm = bmz_core::freq::bpm_at_playback_rate(
+                    bpm,
+                    snapshot.playback_rate_percent.unwrap_or(100),
+                );
                 (format!("BPM{}", bpm as i32), &mut snapshot.bpm_lines)
             }
             TimingEventKind::Stop { duration_us } => {
@@ -264,7 +278,7 @@ fn populate_visible_guide_lines(
         let Some(alpha) = constant_object_alpha(session, scroll_time, time) else {
             continue;
         };
-        if let Some(y) = scroll.note_y(time, cursor_tick) {
+        if let Some(y) = scroll.visible_y_at_time(time, cursor_tick) {
             snapshot.time_lines.push(VisibleBarLine {
                 time,
                 y,
@@ -285,7 +299,7 @@ fn judge_area_edges(
     [pgreat, great, good, window.bad_fast_us, window.empty_poor_fast_us.max(window.bad_fast_us)]
         .map(|offset| {
             scroll
-                .note_y(TimeUs(now.0.saturating_add(offset)), cursor_tick)
+                .visible_y_at_time(TimeUs(now.0.saturating_add(offset)), cursor_tick)
                 .unwrap_or_default()
                 .clamp(0.0, 1.0)
         })
@@ -306,8 +320,14 @@ fn populate_visible_long_notes(
         if zone.end_time < visible_from || scratch_notes_hidden(snapshot, session, zone.lane) {
             continue;
         }
-        let head = scroll.note_progress(zone.start_time, cursor_tick);
-        let tail = scroll.note_progress(zone.end_time, cursor_tick);
+        let head = scroll.endpoint_progress(
+            zone.start_tick,
+            zone.start_sub_tick,
+            zone.start_time,
+            cursor_tick,
+        );
+        let tail =
+            scroll.endpoint_progress(zone.end_tick, zone.end_sub_tick, zone.end_time, cursor_tick);
         if tail < 0.0 || head > 1.0 {
             continue;
         }
@@ -327,14 +347,20 @@ fn populate_visible_long_notes(
         visible_from,
         tick_upper_bound,
     ) {
-        if scratch_notes_hidden(snapshot, session, long.lane) {
+        if long.end_time < visible_from || scratch_notes_hidden(snapshot, session, long.lane) {
             continue;
         }
         let Some(alpha) = constant_object_alpha(session, scroll_time, long.start_time) else {
             continue;
         };
-        let head = scroll.note_progress(long.start_time, cursor_tick);
-        let tail = scroll.note_progress(long.end_time, cursor_tick);
+        let head = scroll.endpoint_progress(
+            long.start_tick,
+            long.start_sub_tick,
+            long.start_time,
+            cursor_tick,
+        );
+        let tail =
+            scroll.endpoint_progress(long.end_tick, long.end_sub_tick, long.end_time, cursor_tick);
         if tail < 0.0 || head > 1.0 {
             continue;
         }

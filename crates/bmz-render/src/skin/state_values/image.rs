@@ -346,7 +346,7 @@ pub(super) fn select_chart_normal_notes(state: &SkinDrawState) -> u32 {
     }
 }
 
-pub(super) fn select_chart_main_bpm(state: &SkinDrawState) -> Option<f32> {
+pub(super) fn select_chart_main_bpm(state: &SkinDrawState) -> Option<f64> {
     (state.select_chart_main_bpm > 0.0).then_some(state.select_chart_main_bpm)
 }
 

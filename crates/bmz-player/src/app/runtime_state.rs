@@ -25,6 +25,12 @@ impl SelectScoreRefreshState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SelectHoldMove {
+    List(SelectMove),
+    DetailOption(i32),
+}
+
 pub(super) struct SelectRuntimeState {
     /// 選曲画面の F10 で開始したフォルダ内 Autoplay。
     pub(super) autoplay_folder: Option<AutoplayFolderSession>,
@@ -51,6 +57,10 @@ pub(super) struct SelectRuntimeState {
     pub(super) lr2_skin_settings: Box<super::select_lr2_skin_settings::Lr2SkinSettingsRuntime>,
     pub(super) select_distributions: RefCell<select_distribution::SelectDistributionRuntime>,
     pub(super) difficulty_tables: Vec<DifficultyTableRecord>,
+    pub(super) difficulty_table_memberships:
+        RefCell<Option<super::difficulty_table_memberships::SelectedChartDifficultyTables>>,
+    /// Revision of the stored difficulty tables, shared by the Play membership cache.
+    pub(super) difficulty_table_revision: u64,
     pub(super) table_breadcrumb_cache: RefCell<HashMap<String, TableBreadcrumb>>,
     pub(super) select_folder_summaries: SelectFolderSummaryRuntime,
     pub(super) folder_stack: Vec<String>,
@@ -77,7 +87,7 @@ pub(super) struct SelectRuntimeState {
     pub(super) select_sort: SelectSort,
     pub(super) select_keys: SceneInputResolver,
     pub(super) select_bar_scroll: SelectBarScroll,
-    pub(super) select_hold_move: Option<SelectMove>,
+    pub(super) select_hold_move: Option<SelectHoldMove>,
     pub(super) select_hold_started_at: Option<Instant>,
     pub(super) select_hold_last_trigger_at: Option<Instant>,
     pub(super) select_hold_control: Option<InputSource>,
@@ -126,6 +136,9 @@ pub(super) struct PlayRuntimeState {
     pub(super) pending_decide: Option<Box<DecideTransition>>,
     pub(super) pending_play_start: Option<PendingPlayStart>,
     pub(super) pending_play_preload: Option<PendingPlayPreload>,
+    pub(super) pending_practice_audio: Option<Box<super::play_flow_practice::PendingPracticeAudio>>,
+    /// May outlive the draining source handle while the output reaper owns the PCM.
+    pub(super) previous_play_pcm: Option<bmz_audio::sample::StretchPcmRelease>,
     /// 中間リザルト表示中に開始した次コース譜面の先読み要求。
     pub(super) pending_course_stage_launch: Option<PendingCourseStageLaunch>,
     /// Decide中に先頭譜面の変換結果を再利用して計算する、厳密なコース全体metrics。
@@ -135,6 +148,8 @@ pub(super) struct PlayRuntimeState {
     /// 既に裏で完了している譜面/音源ロードを main で再度同期実行するのを避ける。
     pub(super) preloaded_play_session: Option<PreloadedInputPlaySession>,
     pub(super) play_preload_generation: u64,
+    /// Serializes chart audio preparation through result publication, including Practice.
+    pub(super) play_audio_preparation: Arc<std::sync::Mutex<()>>,
     pub(super) course_metrics_generation: u64,
     /// 同曲リトライ用に残すキー音 / 静止画 BGA / 動画デコーダ。
     pub(super) play_media_cache: Option<PlayMediaCache>,
@@ -146,6 +161,8 @@ pub(super) struct PlayRuntimeState {
     pub(super) play_table_text_primary: String,
     pub(super) play_table_text_secondary: String,
     pub(super) play_table_text_fallback: String,
+    pub(super) difficulty_table_memberships:
+        super::difficulty_table_memberships::PlayDifficultyTables,
     /// 現在のプレイ譜面の KEY MODE と device-aware lane binding。
     /// 選曲用 binding と分離し、10K/14K の同名 gamepad control も側別に解決する。
     pub(super) play_option_input: Option<PlayOptionInput>,
@@ -207,7 +224,7 @@ pub(super) struct ResultRuntimeState {
     ///
     /// コースの graph は全ステージ分を連結するため構築コストが高い。コース完了時に
     /// 一度だけ生成し、リザルト表示中はこの値を参照する。
-    pub(super) finished_course_skin_summary: Option<ResultSummary>,
+    pub(super) finished_course_skin_summary: Option<Box<ResultSummary>>,
     /// 完了したコースの canonical hash。IR ranking の起動や replay slot 保存で
     /// course 定義を DB から再走査しないため、identity 解決時に保持する。
     pub(super) finished_course_hash: Option<String>,
@@ -351,7 +368,7 @@ pub(super) struct SkinRuntimeState {
     pub(super) last_play_skin_signature: Option<PlaySkinSignature>,
     /// 直近 install をリクエストした Result context の用途と設定 fingerprint。
     /// Renderer の Result context は 1 本だけなので、通常/コース最終結果で差し替える。
-    pub(super) last_result_skin_signature: Option<ResultSkinSignature>,
+    pub(super) last_result_skin_signature: Option<Box<ResultSkinSignature>>,
     /// Result skin decoded once the play's score was final.
     pub(super) result_skin_prewarm: Option<Box<PrewarmedSceneSkin>>,
     /// Select skin decoded while Result is shown.
@@ -395,6 +412,7 @@ pub(super) struct UiRuntimeState {
     /// 本体設定 / スキン設定 / デバッグ表示用の egui レイヤ。
     /// ウィンドウ生成時に初期化される。
     pub(super) egui: Option<EguiLayer>,
+    pub(super) video_export: Box<crate::ui::chart_tools::VideoExportPanel>,
     #[cfg(target_os = "linux")]
     pub(super) wayland_clipboard: Option<Arc<crate::wayland_clipboard::WaylandClipboard>>,
     #[cfg(target_os = "linux")]
@@ -435,7 +453,6 @@ pub(super) struct SongScanRuntime {
     pub(super) pending: Option<PendingSongScan>,
     /// Select外の要求とworker起動待ちをFIFOで保持する。
     pub(super) queued: VecDeque<QueuedSongScan>,
-    pub(super) progress: Option<ScanProgress>,
     /// Survives a request reaching its attempt limit; cleared only after a worker starts.
     pub(super) retry_at: Option<Instant>,
     /// Holds the running startup rescan outside Select. Other scans get an inert handle.
@@ -443,6 +460,11 @@ pub(super) struct SongScanRuntime {
 }
 
 impl SongScanRuntime {
+    pub(super) fn active_progress(&self) -> Option<ScanProgress> {
+        let progress = self.pending.as_ref()?.progress.upgrade()?;
+        Some(*progress.lock().unwrap())
+    }
+
     pub(super) fn take_ready(&mut self, now: Instant) -> Option<QueuedSongScan> {
         if self.pending.is_some() || self.retry_at.is_some_and(|at| now < at) {
             return None;

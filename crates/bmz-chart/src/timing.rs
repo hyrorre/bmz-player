@@ -10,6 +10,10 @@ pub const TICKS_PER_MEASURE: u32 = TICKS_PER_BEAT * BEATS_PER_MEASURE;
 /// 整数tickへ丸める前に、十分な精度で時間を計算するために使う。
 pub const IMPORT_TICK_SCALE: u64 = 1_000_000;
 
+pub fn fractional_tick(tick: ChartTick, sub_tick: u32) -> f64 {
+    tick.0 as f64 + f64::from(sub_tick) / IMPORT_TICK_SCALE as f64
+}
+
 #[derive(Debug, Clone)]
 pub struct TimingMap {
     pub initial_bpm: f64,
@@ -21,6 +25,8 @@ pub struct TimingMap {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimingSegment {
     pub start_tick: ChartTick,
+    /// Fraction retained when a chart's import ticks are compressed.
+    pub start_sub_tick: u32,
     pub end_tick: ChartTick,
     pub start_time: TimeUs,
     pub end_time: TimeUs,
@@ -133,6 +139,7 @@ pub fn build_timing_map_with_tick_scale(
 
             segments.push(TimingSegment {
                 start_tick: current_tick,
+                start_sub_tick: 0,
                 end_tick: event.tick,
                 start_time: current_time,
                 end_time,
@@ -147,6 +154,7 @@ pub fn build_timing_map_with_tick_scale(
             TickTimingEventKind::StopRaw { value } => {
                 segments.push(TimingSegment {
                     start_tick: current_tick,
+                    start_sub_tick: 0,
                     end_tick: current_tick,
                     start_time: current_time,
                     end_time: current_time,
@@ -157,6 +165,7 @@ pub fn build_timing_map_with_tick_scale(
             TickTimingEventKind::BmsonStop { duration_pulses, resolution } => {
                 segments.push(TimingSegment {
                     start_tick: current_tick,
+                    start_sub_tick: 0,
                     end_tick: current_tick,
                     start_time: current_time,
                     end_time: current_time,
@@ -175,6 +184,7 @@ pub fn build_timing_map_with_tick_scale(
 
     segments.push(TimingSegment {
         start_tick: current_tick,
+        start_sub_tick: 0,
         end_tick: ChartTick(u64::MAX),
         start_time: current_time,
         end_time: TimeUs(i64::MAX),
@@ -267,7 +277,7 @@ impl TimingMap {
         let delta_ticks =
             delta_us as f64 * seg.bpm * TICKS_PER_BEAT as f64 * self.tick_scale as f64
                 / 60_000_000.0;
-        seg.start_tick.0 as f64 + delta_ticks
+        fractional_tick(seg.start_tick, seg.start_sub_tick) + delta_ticks
     }
 
     /// 譜面の `TimingEvent` から TimingMap を再構築する。STOP の duration_us は
@@ -282,16 +292,20 @@ impl TimingMap {
         // Imported charts record the precise event time before their temporary high-resolution
         // ticks are compressed back to the public ChartTick unit. Hand-built legacy charts often
         // leave this field at zero, so retain the old tick-derived path for those charts.
-        let use_recorded_times = events.iter().any(|event| event.time.0 != 0);
+        let use_recorded_times =
+            events.iter().any(|event| event.time.0 != 0 || event.sub_tick != 0);
         let mut sorted: Vec<_> = events.to_vec();
         if use_recorded_times {
-            sorted.sort_by_key(|e| (e.time, timing_event_priority_from_chart_kind(e.kind)));
+            sorted.sort_by_key(|e| {
+                (e.time, e.tick, e.sub_tick, timing_event_priority_from_chart_kind(e.kind))
+            });
         } else {
             sorted.sort_by_key(|e| (e.tick, timing_event_priority_from_chart_kind(e.kind)));
         }
 
         let mut segments = Vec::new();
         let mut current_tick = ChartTick(0);
+        let mut current_sub_tick = 0;
         let mut current_time = TimeUs(0);
         let mut current_bpm = initial_bpm;
         let mut bpm_reflections = Vec::new();
@@ -306,9 +320,10 @@ impl TimingMap {
                     ticks_to_us(event.tick.0.saturating_sub(current_tick.0), current_bpm),
                 )
             };
-            if event.tick > current_tick {
+            if (event.tick, event.sub_tick) > (current_tick, current_sub_tick) {
                 segments.push(TimingSegment {
                     start_tick: current_tick,
+                    start_sub_tick: current_sub_tick,
                     end_tick: event.tick,
                     start_time: current_time,
                     end_time: event_time,
@@ -316,11 +331,13 @@ impl TimingMap {
                 });
                 current_time = event_time;
                 current_tick = event.tick;
+                current_sub_tick = event.sub_tick;
             } else if use_recorded_times && event_time > current_time {
                 // Different BMS positions can intentionally share one public ChartTick after
                 // compression. Preserve their elapsed time for time-based queries.
                 segments.push(TimingSegment {
                     start_tick: current_tick,
+                    start_sub_tick: current_sub_tick,
                     end_tick: current_tick,
                     start_time: current_time,
                     end_time: event_time,
@@ -333,6 +350,7 @@ impl TimingMap {
                 Kind::Stop { duration_us } => {
                     segments.push(TimingSegment {
                         start_tick: current_tick,
+                        start_sub_tick: current_sub_tick,
                         end_tick: current_tick,
                         start_time: current_time,
                         end_time: current_time,
@@ -358,6 +376,7 @@ impl TimingMap {
 
         segments.push(TimingSegment {
             start_tick: current_tick,
+            start_sub_tick: current_sub_tick,
             end_tick: ChartTick(u64::MAX),
             start_time: current_time,
             end_time: TimeUs(i64::MAX),
@@ -404,6 +423,7 @@ mod tests {
         let ticks = TICKS_PER_BEAT as u64 * 4;
         let events = vec![TimingEvent {
             tick: ChartTick(ticks),
+            sub_tick: 0,
             time: TimeUs(0), // unused by builder
             kind: TimingEventKind::BpmChange { bpm: 240.0 },
         }];
@@ -424,11 +444,13 @@ mod tests {
         let events = vec![
             TimingEvent {
                 tick: ChartTick(tick),
+                sub_tick: 0,
                 time: TimeUs(2_000_000),
                 kind: TimingEventKind::BpmChange { bpm: 1.0 },
             },
             TimingEvent {
                 tick: ChartTick(tick),
+                sub_tick: 0,
                 time: TimeUs(2_000_225),
                 kind: TimingEventKind::Stop { duration_us: 1_250_000 },
             },
@@ -485,6 +507,7 @@ mod tests {
         let stop_us = 1_000_000;
         let events = vec![TimingEvent {
             tick: ChartTick(stop_tick),
+            sub_tick: 0,
             time: TimeUs(0),
             kind: TimingEventKind::Stop { duration_us: stop_us },
         }];
@@ -511,6 +534,7 @@ mod tests {
         let stop_us = 1_000_000;
         let events = vec![TimingEvent {
             tick: ChartTick(stop_tick),
+            sub_tick: 0,
             time: TimeUs(0),
             kind: TimingEventKind::Stop { duration_us: stop_us },
         }];
@@ -529,6 +553,7 @@ mod tests {
         let change_tick = TICKS_PER_BEAT as u64 * 4;
         let events = vec![TimingEvent {
             tick: ChartTick(change_tick),
+            sub_tick: 0,
             time: TimeUs(0),
             kind: TimingEventKind::BpmChange { bpm: 0.0 },
         }];

@@ -15,7 +15,7 @@ use super::model::{
 use crate::rule::RuleMode;
 
 mod chart_index;
-use chart_index::ChartIndex;
+pub use chart_index::ChartIndex;
 
 const BSS_REVERSE_PRESS_SUPPRESSION_US: i64 = 30_000;
 
@@ -85,6 +85,19 @@ pub struct JudgeEngine {
     /// (computed on use).
     legacy_lane_buffers: [Option<(u32, bool)>; LANE_COUNT],
     legacy_read_past_lane_buffer: bool,
+    /// Inputs and result of the last ranked window calculation. Replay and seek
+    /// apply the same windows on every 1 ms tick, so most calls reuse it.
+    ranked_windows: Option<(RankedWindowInputs, JudgeWindows)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RankedWindowInputs {
+    base: JudgeWindows,
+    rates: super::window::JudgeWindowRates,
+    percent: i32,
+    rule_mode: RuleMode,
+    key_mode: KeyMode,
+    playback_rate_percent: u16,
 }
 
 impl JudgeEngine {
@@ -93,12 +106,12 @@ impl JudgeEngine {
             let state = &mut self.lanes[lane.index()];
             state.next_note_index = 0;
             state.next_mine_index = 0;
-            if let Some(active) = &mut state.active_long
-                && let Some(index) =
-                    new.long_notes.iter().position(|p| p.start_note_id == active.start_note_id)
-            {
+            state.active_long = state.active_long.and_then(|mut active| {
+                let index =
+                    new.long_notes.iter().position(|p| p.start_note_id == active.start_note_id)?;
                 active.pair_index = index;
-            }
+                Some(active)
+            });
         }
         self.hln.rebind(old, new);
         self.legacy_lane_buffers = [None; LANE_COUNT];
@@ -166,7 +179,40 @@ impl JudgeEngine {
             legacy_note_current: 0,
             legacy_lane_buffers: [None; LANE_COUNT],
             legacy_read_past_lane_buffer: false,
+            ranked_windows: None,
         }
+    }
+
+    /// Applies `base` ranked by `percent` and scaled for the playback rate.
+    pub fn set_ranked_window_set(
+        &mut self,
+        base: JudgeWindows,
+        percent: i32,
+        rule_mode: RuleMode,
+        key_mode: KeyMode,
+        playback_rate_percent: u16,
+    ) {
+        let inputs = RankedWindowInputs {
+            base,
+            rates: self.window_rates,
+            percent,
+            rule_mode,
+            key_mode,
+            playback_rate_percent,
+        };
+        let windows = match self.ranked_windows {
+            Some((cached, windows)) if cached == inputs => windows,
+            _ => {
+                let ranked = self.window_rates.for_rank(base, percent, rule_mode, key_mode);
+                let windows = super::window::scale_judge_windows_for_playback_rate(
+                    ranked,
+                    playback_rate_percent,
+                );
+                self.ranked_windows = Some((inputs, windows));
+                windows
+            }
+        };
+        self.set_window_set(windows);
     }
 
     pub fn set_window_set(&mut self, window_set: JudgeWindows) {
@@ -601,6 +647,61 @@ impl JudgeEngine {
         outcome
     }
 
+    /// The earliest judgement time at which [`Self::process_misses_at`] misses a press
+    /// note or an orphaned charge end with the current windows. Holds, HLN and free
+    /// zones have their own deadlines, so callers check those separately.
+    pub(crate) fn next_miss_due(&self, chart: &PlayableChart) -> Option<TimeUs> {
+        let mut due = None;
+        for lane in Lane::ALL {
+            let late = press_window(self.window_set, self.scratch_lane_mask[lane.index()])
+                .bad_slow_us
+                .saturating_add(1);
+            let state = &self.lanes[lane.index()];
+            let note = next_unjudged_press_reference_note(
+                chart,
+                lane,
+                state.next_note_index,
+                &self.judged_notes,
+            )
+            .map(|(_, note)| note.time);
+            let orphan = self.orphan_charge_ends[lane.index()].first().map(|&(time, _)| time);
+            for time in note.into_iter().chain(orphan) {
+                let at = TimeUs(time.0.saturating_add(late));
+                due = Some(due.map_or(at, |due: TimeUs| due.min(at)));
+            }
+        }
+        due
+    }
+
+    /// The earliest time at which [`Self::process_mine_passes_at`] passes a Mine or
+    /// Potion on a held lane. Other passes only advance the lane's cursor.
+    pub(crate) fn next_held_mine_due(
+        &self,
+        chart: &PlayableChart,
+        lane_keyon_started_at: &[Option<TimeUs>; LANE_COUNT],
+    ) -> Option<TimeUs> {
+        // Bound the scan. Without a Mine or Potion nearby, stop at the last note scanned.
+        const SCAN: usize = 64;
+        let mut due = None;
+        for lane in Lane::ALL {
+            if lane_keyon_started_at[lane.index()].is_none() {
+                continue;
+            }
+            let ahead = chart.notes_for_lane(lane).get(self.lanes[lane.index()].next_mine_index..);
+            let ahead = ahead.unwrap_or_default();
+            let at = ahead
+                .iter()
+                .take(SCAN)
+                .find(|note| matches!(note.kind, NoteKind::Mine | NoteKind::Potion))
+                .or_else(|| ahead.get(SCAN - 1))
+                .map(|note| note.time);
+            if let Some(at) = at {
+                due = Some(due.map_or(at, |due: TimeUs| due.min(at)));
+            }
+        }
+        due
+    }
+
     pub fn process_mine_passes(
         &mut self,
         chart: &PlayableChart,
@@ -950,7 +1051,7 @@ impl JudgeEngine {
         let side = side_from_delta(candidate.delta.0);
         // A regrab can restore the HCN body after its tail has already failed.
         if candidate.judge == Judge::EmptyPoor
-            && self.hcn_pairs_at(chart, input.time).any(|pair| {
+            && self.hcn_pairs_at(chart, input.time).any(|(_, pair)| {
                 pair.lane == input.lane
                     && pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hcn
                     && pair.start_time <= input.time

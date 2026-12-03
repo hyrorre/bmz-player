@@ -200,7 +200,7 @@ fn reimport_improves_bp_without_duplicate_history_or_metadata_changes() {
         let saved = best(&db, sha, kind);
         assert_eq!(
             (saved.bp, saved.device_type, saved.play_count, saved.clear_count),
-            (0, InputDeviceKind::Controller, 1, 1)
+            (0, InputDeviceKind::Controller, if kind.uses_lr2_schema() { 2 } else { 1 }, 1)
         );
     }
 }

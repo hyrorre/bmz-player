@@ -1,6 +1,63 @@
 use super::*;
 
 #[test]
+fn play_and_result_lua_load_preserve_a_lone_subtitle_and_subartist() {
+    let facts = crate::screens::play_snapshot::PlaySkinChartFacts {
+        subtitle: "Sub".to_string(),
+        subartist: "GuestArtist".to_string(),
+        ..Default::default()
+    };
+    let mut play = bmz_skin::LuaLoadRuntimeState::default();
+    apply_play_chart_facts_lua_load_state(&mut play, &facts);
+
+    let mut summary = debug_boot_result_summary();
+    summary.title.clear();
+    summary.subtitle.clone_from(&facts.subtitle);
+    summary.artist.clear();
+    summary.subartist.clone_from(&facts.subartist);
+    let mut result = bmz_skin::LuaLoadRuntimeState::default();
+    apply_result_summary_lua_load_state(&mut result, &summary, "", "", "");
+
+    for state in [play, result] {
+        assert_eq!(state.text_values[&10], "");
+        assert_eq!(state.text_values[&11], "Sub");
+        assert_eq!(state.text_values[&12], "Sub");
+        assert_eq!(state.text_values[&14], "");
+        assert_eq!(state.text_values[&15], "GuestArtist");
+        assert_eq!(state.text_values[&16], "GuestArtist");
+    }
+}
+
+#[test]
+fn play_and_result_lua_load_use_the_rounded_freq_rate_for_song_metadata() {
+    let facts = crate::screens::play_snapshot::PlaySkinChartFacts {
+        title: "曲名".into(),
+        subtitle: "Sub".into(),
+        main_bpm: 120.0,
+        min_bpm: 80.0,
+        max_bpm: 1000.0,
+        ..Default::default()
+    };
+    let mut summary = debug_boot_result_summary();
+    summary.graph = Default::default();
+    summary.title.clone_from(&facts.title);
+    summary.subtitle.clone_from(&facts.subtitle);
+    summary.min_bpm = facts.min_bpm;
+    summary.max_bpm = facts.max_bpm;
+    summary.initial_bpm = facts.main_bpm;
+    summary.main_bpm = facts.main_bpm;
+    let mut play = bmz_skin::LuaLoadRuntimeState { freq_semitones: 3, ..Default::default() };
+    let mut result = play.clone();
+    apply_play_chart_facts_lua_load_state(&mut play, &facts);
+    apply_result_summary_lua_load_state(&mut result, &summary, "", "", "");
+    for state in [play, result] {
+        assert_eq!(state.text_values[&10], "[1.19x] 曲名");
+        assert_eq!(state.text_values[&12], "[1.19x] 曲名 Sub");
+        assert_eq!([90, 91, 92, 160].map(|id| state.number_values[&id]), [1190, 95, 142, 142]);
+    }
+}
+
+#[test]
 fn chart_hashes_are_available_during_lua_load_and_cleared_without_a_chart() {
     let root = std::env::temp_dir().join(format!(
         "bmz-chart-hashes-{}-{}",
@@ -88,7 +145,7 @@ fn play_chart_length_is_available_during_lua_load_and_changes_for_the_next_chart
 }
 
 #[test]
-fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs() {
+fn play_lua_skin_load_reads_the_adopted_target_name_and_setting() {
     use crate::select_options::{ResolvedTarget, TargetOption};
 
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -117,17 +174,18 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
         (TargetOption::RivalIndex(1), Some("AAA"), "AAA"),
         (TargetOption::RivalIndex(1), Some("NONE"), "NONE"),
         (TargetOption::RivalIndex(1), Some("IR_TOP"), "IR_TOP"),
-        (TargetOption::RankAaa, Some(""), ""),
+        (TargetOption::RankAaa, Some(""), "TARGET"),
         (TargetOption::RankAaa, None, "RANK AAA"),
-        (TargetOption::IrTop, None, ""),
+        (TargetOption::RankNext, None, "NEXT RANK"),
+        (TargetOption::IrTop, None, "NO DATA"),
+        (TargetOption::RivalTop, None, "NO RIVAL"),
         (TargetOption::None, None, ""),
     ];
     for runtime_mode in [bmz_skin::LuaSkinRuntimeMode::Auto, bmz_skin::LuaSkinRuntimeMode::Compat] {
         for (target, name, expected) in cases {
             let options = PlayStartOptions {
                 target,
-                resolved_target: name
-                    .map(|name| ResolvedTarget { name: name.to_string(), ex_score: 100 }),
+                resolved_target: name.map(|name| ResolvedTarget::new(name, 100)),
                 ..PlayStartOptions::default()
             };
             let mut runtime_state = lua_runtime_state_for_play(
@@ -166,28 +224,15 @@ fn play_lua_skin_load_preserves_resolved_target_names_for_rival_and_target_refs(
 }
 
 #[test]
-fn play_lua_state_keeps_selected_rival_separate_from_target_setting() {
-    use crate::select_options::{ResolvedTarget, TargetOption};
-
-    for resolved_target in
-        [None, Some(ResolvedTarget { name: "IR対象者".to_string(), ex_score: 100 })]
-    {
-        let state = lua_runtime_state_for_play(
-            &PlayStartOptions {
-                target: TargetOption::IrTop,
-                rival_name: Some("選択_ライバル".to_string()),
-                resolved_target,
-                ..Default::default()
-            },
-            false,
-            KeyMode::K7,
-            None,
-            "Player",
-            Default::default(),
-        );
-        assert_eq!(state.text_values.get(&1).map(String::as_str), Some("選択_ライバル"));
-        assert_eq!(state.text_values.get(&3).map(String::as_str), Some("IR TOP"));
-    }
+fn decide_lua_load_can_name_next_rank_before_the_score_is_calculated() {
+    let snapshot = RenderSnapshot {
+        effective_target_name: ResolvedTarget::prepared_chart_name(None, TargetOption::RankNext),
+        ..Default::default()
+    };
+    assert_eq!(snapshot.target_ex_score, None);
+    let mut state = bmz_skin::LuaLoadRuntimeState::default();
+    apply_decide_chart_lua_load_state(&mut state, &snapshot);
+    assert_eq!(state.text_values[&1], "NEXT RANK");
 }
 
 #[test]

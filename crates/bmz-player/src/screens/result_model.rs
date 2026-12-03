@@ -30,8 +30,8 @@ pub struct ResultSummary {
     pub last_played_at: Option<i64>,
     pub clear_type: ClearType,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
-    /// text ref 1 に渡すプレイ時ライバル/ターゲット名。
-    pub target_name: String,
+    /// Play 終了時点の比較対象の表示名 (text ref 1)。
+    pub effective_target_name: Option<String>,
     pub target: crate::select_options::TargetOption,
     pub arrange: String,
     pub arrange_2p: String,
@@ -44,10 +44,10 @@ pub struct ResultSummary {
     pub gauge_type: GaugeType,
     pub total_notes: u32,
     pub duration_ms: i32,
-    pub initial_bpm: f32,
-    pub min_bpm: f32,
-    pub max_bpm: f32,
-    pub main_bpm: f32,
+    pub initial_bpm: f64,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
+    pub main_bpm: f64,
     pub total_gauge: f32,
     pub judge_rank: Option<i32>,
     /// Final effective note judge window in chart time, frozen at session finish.
@@ -156,6 +156,21 @@ impl ResultFastSlowJudgeCounts {
 }
 
 impl ResultSummary {
+    /// Returns whether the values exposed to the Result skin changed.
+    pub(crate) fn apply_effective_target(
+        &mut self,
+        target: Option<&crate::select_options::ResolvedTarget>,
+    ) -> bool {
+        let score = target.map(|target| target.ex_score);
+        let name = target.map(crate::select_options::ResolvedTarget::display_name);
+        if self.target_ex_score == score && self.effective_target_name.as_deref() == name {
+            return false;
+        }
+        self.target_ex_score = score;
+        self.effective_target_name = name.map(str::to_string);
+        true
+    }
+
     pub fn from_play_result(
         result: &PlayResult,
         stored: &StoredPlayResult,
@@ -163,7 +178,7 @@ impl ResultSummary {
     ) -> Self {
         let metadata = &chart.metadata;
         let duration_ms = (chart.end_time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-        let initial_bpm = metadata.initial_bpm as f32;
+        let initial_bpm = metadata.initial_bpm;
         Self {
             clear_type: result.clear_type,
             chart_md5: Some(chart.identity.file_md5),
@@ -178,7 +193,7 @@ impl ResultSummary {
                 has_random_sequence: Some(metadata.has_bms_random),
                 ..Default::default()
             },
-            target_name: String::new(),
+            effective_target_name: None,
             target: Default::default(),
             arrange: "NORMAL".to_string(),
             arrange_2p: "NORMAL".to_string(),
@@ -261,7 +276,19 @@ impl ResultGraphCollector {
         session: &GameSession,
         frame: &bmz_gameplay::session::SessionFrame,
     ) {
-        let time_ms = clamp_us_to_ms(frame.times.audio_now.0.max(0));
+        self.record_scoring_frame(session, frame.times.audio_now, &frame.judgements);
+    }
+
+    pub(crate) fn record_scoring_frame(
+        &mut self,
+        session: &GameSession,
+        now: bmz_core::time::TimeUs,
+        judgements: &[bmz_gameplay::judge::model::JudgementEvent],
+    ) {
+        if self.terminal_gauge_ms.is_some() {
+            return;
+        }
+        let time_ms = clamp_us_to_ms(now.0.max(0));
         if self.next_gauge_sample_ms <= time_ms {
             self.graph.gauge_points.extend(session.gauge.gauges.iter().map(|gauge| {
                 ResultGaugeGraphPoint {
@@ -280,7 +307,7 @@ impl ResultGraphCollector {
             values: session.hit_error_ring.values,
             index: session.hit_error_ring.index,
         };
-        for event in frame.judgements.iter().filter(|event| event.affects_score) {
+        for event in judgements.iter().filter(|event| event.affects_score) {
             let delta_us = -event.delta.0;
             self.graph.timing_points.push(ResultTimingPoint {
                 time_ms: clamp_us_to_ms(event.time.0 - event.delta.0),

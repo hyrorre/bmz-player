@@ -13,6 +13,8 @@ You do not need to copy the song files.
 LR2 scores are matched against the charts BMZ Player has loaded,
 so scores for charts that are not loaded yet are not imported.
 
+To import beatoraja grade or course scores, register the corresponding courses in BMZ Player first. For grades from a difficulty table, add the table in Settings and wait for it to load. If you already imported your scores, import the same `score.db` again after the table has loaded.
+
 ## 2. Import scores
 
 Open Settings → **Data import** → **Import Scores**.
@@ -31,7 +33,11 @@ Open Settings → **Data import** → **Import Scores**.
 
 The number of imported scores and the number that could not be imported are shown.
 
-If your beatoraja or LR2oraja ED `score.db` contains cumulative statistics, BMZ Player imports totals such as play count and time. Your BMZ Player totals are added to the most recently imported totals. Import the original `score.db` again to refresh them.
+BMZ Player adds the play and clear counts for each chart and course in your LR2 or beatoraja score database to your BMZ plays. Import the same database again to refresh those counts without counting them twice.
+
+LR2 and beatoraja player totals also include play time, judgement counts, and maximum combo. For beatoraja, BMZ Player imports daily totals and the dates of lamp and EX score improvements.
+
+Select beatoraja’s `score.db` in its original location to include the player’s history and favorites. Versions up to 0.8.8 store favorites in `songdata.db` in the installation folder. Version 0.8.9 uses `songreview.db` in the player folder. If you moved a backup, you can select the history or favorites database separately. Imported songs and charts appear in Favorites on the song selection screen.
 
 To put imported scores on IR as well, log in as described in [Join the internet ranking (IR)](02-setup.md), then use "Upload all local scores" in Settings → **IR**.
 

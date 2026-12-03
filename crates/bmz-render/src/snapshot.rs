@@ -17,6 +17,51 @@ pub use bmz_skin_document::{
     ResultNoteGraphBucket, ResultTimingDistribution, ResultTimingPoint,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DifficultyTableMembership {
+    pub symbol: String,
+    pub level: String,
+    pub name: String,
+    pub source_url: String,
+}
+
+/// The entries and their display text share the lifetime of the chart snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DifficultyTableMemberships(Option<Arc<DifficultyTableMembershipData>>);
+
+#[derive(Debug, PartialEq, Eq)]
+struct DifficultyTableMembershipData {
+    entries: Vec<DifficultyTableMembership>,
+    labels: Vec<String>,
+    joined: String,
+}
+
+impl DifficultyTableMemberships {
+    pub const EMPTY: Self = Self(None);
+
+    pub fn new(entries: Vec<DifficultyTableMembership>) -> Self {
+        if entries.is_empty() {
+            return Self::EMPTY;
+        }
+        let labels: Vec<_> =
+            entries.iter().map(|entry| format!("{}{}", entry.symbol, entry.level)).collect();
+        let joined = labels.join(" ");
+        Self(Some(Arc::new(DifficultyTableMembershipData { entries, labels, joined })))
+    }
+
+    pub fn entries(&self) -> &[DifficultyTableMembership] {
+        self.0.as_deref().map_or(&[], |data| data.entries.as_slice())
+    }
+
+    pub fn label(&self, index: usize) -> &str {
+        self.0.as_deref().and_then(|data| data.labels.get(index)).map_or("", String::as_str)
+    }
+
+    pub fn joined(&self) -> &str {
+        self.0.as_deref().map_or("", |data| data.joined.as_str())
+    }
+}
+
 pub const SKIN_SOURCE_LN_UNDEFINED_BIT: u8 = 1 << 0;
 pub const SKIN_SOURCE_LN_DEFINED_LN_BIT: u8 = 1 << 1;
 pub const SKIN_SOURCE_LN_DEFINED_CN_BIT: u8 = 1 << 2;
@@ -70,6 +115,8 @@ impl SkinBestScoreOptions {
 /// Selectでは開始予定、Decide/Play/Resultでは試行に紐づくskin公開状態。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SkinAttemptState {
+    /// Result text 1012. Other scenes and the primary result use the attempt rule.
+    pub display_rule_index: Option<usize>,
     /// Select: selected saved best; Decide/Play: entry best; Result: pre-save best.
     /// None means no linked history, independently of score provenance.
     pub best_score_options: Option<SkinBestScoreOptions>,
@@ -131,9 +178,9 @@ pub struct UpcomingBpmChange {
     /// Real-time milliseconds until the change (playback rate applied).
     pub remaining_ms: i32,
     /// Signed effective BPM immediately before the change (SPEED excluded).
-    pub from_bpm: f32,
+    pub from_bpm: f64,
     /// Signed effective BPM immediately after the change (SPEED excluded).
-    pub to_bpm: f32,
+    pub to_bpm: f64,
 }
 
 /// Skin-independent BPM change facts. Skins choose the preview lead time.
@@ -253,8 +300,10 @@ pub enum CourseStageMarker {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlaySnapshot {
-    /// 左上に常時表示する文字列。
-    pub left_text: String,
+    /// 左上に表示する通知またはバックグラウンド処理の進捗。
+    pub system_message: String,
+    /// プレイ中に本体が表示する通知。
+    pub play_notice: String,
     /// 右下に常時表示する文字列。
     pub text: String,
     /// 右上に常時表示する FPS 文字列。
@@ -360,6 +409,7 @@ pub struct RenderSnapshot {
     /// Original chart-file hashes for skin text 1030 / 1031.
     pub chart_md5: Option<[u8; 16]>,
     pub chart_sha256: Option<[u8; 32]>,
+    pub difficulty_tables: DifficultyTableMemberships,
     pub title: String,
     pub subtitle: String,
     pub artist: String,
@@ -379,9 +429,8 @@ pub struct RenderSnapshot {
     pub lane_shuffle_pattern: Vec<u8>,
     /// Play target option id for skin string refs 1 / 3 / 200..=219.
     pub target: String,
-    /// Selected rival or resolved target display name for skin string ref 1.
-    /// None falls back to fixed target labels; unresolved IR targets stay empty.
-    pub resolved_target_name: Option<String>,
+    /// Display name of the adopted comparison target for text ref 1.
+    pub effective_target_name: Option<String>,
     pub combo: u32,
     pub max_combo: u32,
     pub ex_score: u32,
@@ -429,9 +478,11 @@ pub struct RenderSnapshot {
     pub note_display_duration_ms: i32,
     pub hidden_cover: f32,
     pub skin_offsets: SkinOffsetValues,
-    pub now_bpm: f32,
-    pub min_bpm: f32,
-    pub max_bpm: f32,
+    pub now_bpm: f64,
+    /// Current chart-clock rate when a Play session supplies the snapshot.
+    pub playback_rate_percent: Option<u16>,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
     pub has_bga: bool,
     /// beatoraja OPTION_NO_LN / OPTION_LN (172/173) 用。
     /// None は開始譜面をまだ特定できない placeholder。
@@ -451,7 +502,7 @@ pub struct RenderSnapshot {
     pub judge_timing_offset_ms: i32,
     pub judge_timing_auto_adjust: bool,
     /// beatoraja `NUMBER_MAINBPM` (92) 用の代表 BPM。
-    pub main_bpm: f32,
+    pub main_bpm: f64,
     /// beatoraja `event_index(BUTTON_HSFIX=55)`。
     pub hsfix_index: i32,
     /// Rm-skin F/S threshold 表示 (ms)。

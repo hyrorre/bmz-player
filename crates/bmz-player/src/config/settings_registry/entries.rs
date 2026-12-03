@@ -213,7 +213,7 @@ define_settings! {
     RuleMode(RuleMode) {
         value: [field play.rule_mode],
         adjust: |profile, delta| cycle_enum(delta, profile.play.rule_mode, cycle_rule_mode)
-            .map(|next| profile.play.rule_mode = next)
+            .map(|next| profile.play.set_primary_rule(next))
             .is_some(),
         format: |profile| format_rule_mode(profile.play.rule_mode),
     }
@@ -371,6 +371,15 @@ define_settings! {
             profile.play.freq_semitones != before
         },
         format: |profile| format_freq(profile.play.freq_semitones),
+    }
+    FreqAudio(FreqAudioMode) {
+        value: [field play.freq_audio_mode],
+        adjust: |profile, delta| {
+            profile.play.freq_audio_mode =
+                cycle_in_slice(&FreqAudioMode::ALL, profile.play.freq_audio_mode, delta > 0);
+            true
+        },
+        format: |profile| profile.play.freq_audio_mode.label().to_string(),
     }
     SevenToNinePattern(SevenToNinePattern) {
         value: [field play.seven_to_nine_pattern],

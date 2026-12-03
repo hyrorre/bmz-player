@@ -364,6 +364,27 @@ pub(in crate::app) fn apply_current_play_options_to_profile(
     profile.updated_at = updated_at;
 }
 
+pub(in crate::app) fn select_video_export_profile(
+    profile: &ProfileConfig,
+    source_mode: Option<KeyMode>,
+    play_mode: Option<KeyMode>,
+    options: CurrentPlayOptions,
+) -> ProfileConfig {
+    let mut snapshot = profile.clone();
+    snapshot.activate_play_mode(play_mode.unwrap_or(snapshot.active_play_mode));
+    apply_current_play_options_to_profile(&mut snapshot, None, None, options, profile.updated_at);
+    snapshot.sync_active_play_mode();
+    if let Some(source_mode) = source_mode
+        && source_mode != snapshot.active_play_mode
+    {
+        // Export builds play options from the source slot and reads HS from the played slot.
+        snapshot.activate_play_mode(source_mode);
+        snapshot.play.hs_fix = hs_fix_config_from_option(options.hs_fix);
+        snapshot.sync_active_play_mode();
+    }
+    snapshot
+}
+
 pub(in crate::app) fn apply_lane_state_to_profile(
     profile: &mut ProfileConfig,
     hispeed: Option<f32>,

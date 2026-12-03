@@ -10,21 +10,6 @@ pub(super) fn select_target_name(target: &str) -> String {
     String::new()
 }
 
-/// Play/Resultの解決済み表示名は、ターゲット設定IDとして再解釈しない。
-pub fn play_target_name(target: &str, resolved_name: Option<&str>) -> String {
-    if let Some(name) = resolved_name {
-        name.to_string()
-    } else if target.is_empty()
-        || target == "NONE"
-        || target.starts_with("IR_")
-        || target.starts_with("RIVAL")
-    {
-        String::new()
-    } else {
-        select_target_name(target)
-    }
-}
-
 /// Select/Play/Resultに共通のターゲット設定名 (text ref 3)。
 pub fn target_setting_name(target: &str) -> String {
     select_target_name(target)
@@ -54,7 +39,8 @@ pub(super) fn select_rival_index(target: &str) -> Option<u8> {
     target.strip_prefix("RIVAL_")?.parse::<u8>().ok().filter(|&index| index > 0)
 }
 
-pub(super) fn full_label(primary: &str, secondary: &str) -> String {
+/// Join two skin metadata fields with a space when both are present.
+pub fn full_label(primary: &str, secondary: &str) -> String {
     match (primary.is_empty(), secondary.is_empty()) {
         (true, true) => String::new(),
         (false, true) => primary.to_string(),
@@ -78,7 +64,11 @@ pub(super) fn select_row_level_number(row: &SelectRowSnapshot) -> i64 {
     {
         return level;
     }
-    row.play_level.chars().filter(|ch| ch.is_ascii_digit()).collect::<String>().parse().unwrap_or(0)
+    row.play_level
+        .bytes()
+        .filter(u8::is_ascii_digit)
+        .try_fold(0i64, |level, digit| level.checked_mul(10)?.checked_add(i64::from(digit - b'0')))
+        .unwrap_or(0)
 }
 
 pub(super) fn select_row_difficulty_code(row: &SelectRowSnapshot) -> i64 {
@@ -425,6 +415,19 @@ pub(super) fn select_detail_artist<'a>(
     selected_row
         .filter(|row| row.kind == SelectRowKind::Config)
         .map(|row| row.artist.as_str())
+        .unwrap_or_default()
+}
+
+pub(super) fn select_detail_subartist<'a>(
+    snapshot: &SelectSnapshot,
+    selected_row: Option<&'a SelectRowSnapshot>,
+) -> &'a str {
+    if snapshot.in_settings {
+        return "";
+    }
+    selected_row
+        .filter(|row| row.kind == SelectRowKind::Song)
+        .map(|row| row.subartist.as_str())
         .unwrap_or_default()
 }
 

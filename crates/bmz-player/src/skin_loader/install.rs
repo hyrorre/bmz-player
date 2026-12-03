@@ -45,6 +45,7 @@ pub struct UploadedSkin {
     pub load_dependencies: SkinLoadDependencies,
     pub kind: SkinKind,
     pub document: SkinDocument,
+    pub detail_menu_warning: Option<String>,
     pub lua_runtime: Option<LuaSkinRuntime>,
     pub fonts: Vec<DecodedFont>,
     pub prepared: Vec<PreparedSource>,
@@ -169,6 +170,20 @@ impl LuaMainState for RenderLuaMainState<'_> {
             self.chart_text_read.store(true, Ordering::Relaxed);
         }
         self.text_values.get(&id).cloned().unwrap_or_default()
+    }
+
+    fn difficulty_tables(&self) -> Vec<bmz_skin::LuaDifficultyTableEntry<'_>> {
+        self.state
+            .difficulty_tables
+            .entries()
+            .iter()
+            .map(|entry| bmz_skin::LuaDifficultyTableEntry {
+                symbol: &entry.symbol,
+                level: &entry.level,
+                name: &entry.name,
+                source_url: &entry.source_url,
+            })
+            .collect()
     }
 
     fn timer(&self, id: i32) -> Option<i32> {
@@ -511,6 +526,7 @@ pub fn upload_decoded_skin_with_texture_cache(
         load_dependencies,
         kind,
         document,
+        detail_menu_warning,
         lua_runtime,
         fonts,
         sources,
@@ -679,6 +695,7 @@ pub fn upload_decoded_skin_with_texture_cache(
         load_dependencies,
         kind,
         document,
+        detail_menu_warning,
         lua_runtime,
         fonts,
         prepared,
@@ -700,6 +717,7 @@ pub fn install_decoded_skin(
     let DecodedSkin {
         kind,
         document,
+        detail_menu_warning: _,
         lua_runtime,
         fonts,
         sources,

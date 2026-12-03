@@ -2,20 +2,15 @@ use super::*;
 use std::io::{Cursor, Write};
 
 pub(crate) struct ArchiveFixture {
-    pub root: PathBuf,
+    root: tempfile::TempDir,
     pub archive: PathBuf,
     pub locator: PathBuf,
 }
 
 impl ArchiveFixture {
     pub(crate) fn new() -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "bmz-archive-app-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let archive = root.join("songs.zip");
+        let root = tempfile::Builder::new().prefix("bmz-archive-app-").tempdir().unwrap();
+        let archive = root.path().join("songs.zip");
         let locator = PathBuf::from(format!("{}!/song/chart.bms", archive.display()));
         let fixture = Self { root, archive, locator };
         fixture.write(3_000, 12_000);
@@ -68,12 +63,6 @@ impl ArchiveFixture {
     }
 }
 
-impl Drop for ArchiveFixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 #[test]
 fn archive_cli_canonicalizes_container_and_guides_bare_archive() {
     let fixture = ArchiveFixture::new();
@@ -94,13 +83,13 @@ fn archive_cli_canonicalizes_container_and_guides_bare_archive() {
         )))
         .is_err()
     );
-    assert!(!fixture.root.join("cache").exists());
+    assert!(!fixture.root.path().join("cache").exists());
 }
 
 #[test]
 fn archive_asset_workers_resolve_fallbacks_and_confine_shared_resources() {
     let fixture = ArchiveFixture::new();
-    let cache = fixture.root.join("cache");
+    let cache = fixture.root.path().join("cache");
     let key = asset_cache_key(&fixture.folder(), "stage.bmp");
     let image = resolve_cached_asset(&key, &cache, false).unwrap().unwrap();
     assert_eq!(image.extension().unwrap(), "png");
@@ -137,7 +126,7 @@ fn archive_asset_workers_resolve_fallbacks_and_confine_shared_resources() {
         resolve_cached_asset(
             &asset_cache_key(
                 &fixture.folder(),
-                &fixture.root.join("outside.png").to_string_lossy()
+                &fixture.root.path().join("outside.png").to_string_lossy()
             ),
             &cache,
             false
@@ -149,7 +138,7 @@ fn archive_asset_workers_resolve_fallbacks_and_confine_shared_resources() {
 #[test]
 fn archive_root_chart_resolves_images_and_explicit_preview() {
     let fixture = ArchiveFixture::new();
-    let archive = fixture.root.join("root.zip");
+    let archive = fixture.root.path().join("root.zip");
     let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -171,7 +160,7 @@ fn archive_root_chart_resolves_images_and_explicit_preview() {
         zip.write_all(bytes).unwrap();
     }
     zip.finish().unwrap();
-    let cache = fixture.root.join("cache");
+    let cache = fixture.root.path().join("cache");
     // Both the chart entry and the bare container stand for the archive root.
     for folder in [format!("{}!/chart.bms", archive.display()), format!("{}!", archive.display())] {
         let resolve = |file: &str, preview| {
@@ -192,7 +181,7 @@ fn archive_root_chart_resolves_images_and_explicit_preview() {
 #[test]
 fn archive_asset_only_update_invalidates_images_and_both_preview_keys() {
     let fixture = ArchiveFixture::new();
-    let cache = fixture.root.join("cache");
+    let cache = fixture.root.path().join("cache");
     let image_key = asset_cache_key(&fixture.folder(), "stage.bmp");
     let preview_key = asset_cache_key(&fixture.folder(), "preview.wav");
     let generated =
@@ -241,7 +230,7 @@ fn archive_preload_preserves_identity_and_copy_assets_for_practice_replay_and_co
         crate::storage::import::import_chart_file(&mut db, &second.locator, None, None, 0).unwrap();
     assert_eq!(a.chart.identity, b.chart.identity);
     assert_ne!(a.chart_id, b.chart_id);
-    let cache = first.root.join("cache");
+    let cache = first.root.path().join("cache");
     assert!(!cache.exists());
     assert!(
         scored_chart_metrics_for_chart(&db, a.chart_id, &PlaySessionOptions::default())
@@ -348,7 +337,7 @@ fn archive_generated_preview_decodes_current_resource_generation() {
         migration::{LIBRARY_MIGRATIONS, run_migrations},
     };
     let fixture = ArchiveFixture::new();
-    let db_path = fixture.root.join("library.db");
+    let db_path = fixture.root.path().join("library.db");
     let mut db = LibraryDatabase::open(&db_path).unwrap();
     run_migrations(db.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
     let imported =

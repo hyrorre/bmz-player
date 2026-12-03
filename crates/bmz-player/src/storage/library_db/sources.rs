@@ -47,6 +47,13 @@ fn file_readable(path: &Path) -> bool {
 /// A file linked to a listed chart: (path, root id, chart import version).
 type OwnChartFile = (PathBuf, Option<i64>, i64);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceLookup {
+    VerifyFiles,
+    Registered,
+    RegisteredReplacements,
+}
+
 pub(crate) fn prime_archive_generations(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("SELECT path, stamp, generation FROM song_archive_fingerprints")?;
     let rows = stmt.query_map([], |row| {
@@ -104,7 +111,7 @@ impl LibraryDatabase {
         &self,
         charts: &[&ChartListItem],
     ) -> Result<HashMap<i64, ChartSource>> {
-        self.chart_sources_for_list(charts, true)
+        self.chart_sources_for_list(charts, SourceLookup::VerifyFiles)
     }
 
     /// Use the last successful scan's file registrations, without touching song disks.
@@ -146,17 +153,26 @@ impl LibraryDatabase {
         &self,
         charts: &[&ChartListItem],
     ) -> Result<HashMap<i64, ChartSource>> {
-        self.chart_sources_for_list(charts, false)
+        self.chart_sources_for_list(charts, SourceLookup::Registered)
+    }
+
+    /// The Select list already owns the metadata for each original copy.
+    pub(crate) fn registered_chart_replacements(
+        &self,
+        charts: &[&ChartListItem],
+    ) -> Result<HashMap<i64, ChartSource>> {
+        self.chart_sources_for_list(charts, SourceLookup::RegisteredReplacements)
     }
 
     fn chart_sources_for_list(
         &self,
         charts: &[&ChartListItem],
-        verify_files: bool,
+        lookup: SourceLookup,
     ) -> Result<HashMap<i64, ChartSource>> {
         if charts.is_empty() {
             return Ok(HashMap::new());
         }
+        let verify_files = lookup == SourceLookup::VerifyFiles;
         let roots = scope::SongRootScope::load(&self.conn)?;
         let mut readable = HashMap::new();
         let mut resolved = HashMap::new();
@@ -173,6 +189,7 @@ impl LibraryDatabase {
                             || *readable.entry(path.clone()).or_insert_with(|| file_readable(path)))
                 });
             match own {
+                Some(_) if lookup == SourceLookup::RegisteredReplacements => {}
                 Some((path, root_id, import_version)) => {
                     resolved.insert(
                         chart.chart_id,
@@ -228,7 +245,9 @@ impl LibraryDatabase {
                 if let Some(source) = preferred.chain(fallback).find(|source| {
                     !verify_files
                         || *readable.entry(source.path.clone()).or_insert_with(|| source.readable())
-                }) {
+                }) && (lookup != SourceLookup::RegisteredReplacements
+                    || chart.chart_id != source.chart.chart_id)
+                {
                     resolved.insert(chart.chart_id, source.clone());
                 }
             }
@@ -300,12 +319,12 @@ impl LibraryDatabase {
         let Ok(ChartLocator::Archive { container, entry }) = source.locator() else {
             return false;
         };
-        let Some(generation) = self
+        let Some((generation, version)) = self
             .conn
             .query_row(
-                "SELECT generation FROM song_archive_scans WHERE path = ?1 AND import_version = ?2",
-                rusqlite::params![library_path_key(&container), source.import_version],
-                |row| row.get::<_, String>(0),
+                "SELECT generation, import_version FROM song_archive_scans WHERE path = ?1",
+                [library_path_key(&container)],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
             )
             .optional()
             .ok()
@@ -313,6 +332,9 @@ impl LibraryDatabase {
         else {
             return false;
         };
+        if metadata_version(version) != metadata_version(source.import_version) {
+            return false;
+        }
         // inspect() only re-hashes when the archive's metadata stamp changed.
         crate::song_archive::inspect(&container, &Default::default()).is_ok_and(|index| {
             index.generation.fingerprint == generation
@@ -402,13 +424,24 @@ impl LibraryDatabase {
         chart_id: i64,
         random: BmsRandomSource,
     ) -> Result<(ChartSource, ResolvedChartSource, ImportResult)> {
+        self.resolve_chart_source_for_play(chart_id, random, true)
+    }
+
+    pub(crate) fn resolve_chart_source_for_play(
+        &self,
+        chart_id: i64,
+        random: BmsRandomSource,
+        prefetch_assets: bool,
+    ) -> Result<(ChartSource, ResolvedChartSource, ImportResult)> {
         let (source, (resolved, import)) = self.load_source_using(chart_id, |source| {
-            let resolved = source.locator()?.resolve()?;
+            let resolved = source.locator()?.resolve_with_archive_prefetch(prefetch_assets)?;
             let bytes = bmz_song_resource::read_file(&resolved.path)?;
             let import =
                 self.import_chart_source(source, &resolved.path, &bytes, random.clone(), true)?;
             resolved.validate_chart_assets(&import.chart)?;
-            resolved.load_chart_assets(&import.chart)?;
+            if prefetch_assets {
+                resolved.load_chart_assets(&import.chart)?;
+            }
             Ok((resolved, import))
         })?;
         Ok((source, resolved, import))
@@ -464,7 +497,7 @@ impl LibraryDatabase {
         source_url: &str,
         level: Option<&str>,
     ) -> Result<Vec<TableEntryListItem>> {
-        self.table_entries_with_sources(source_url, level, true)
+        self.table_entries_with_sources(source_url, level, SourceLookup::VerifyFiles)
     }
 
     pub fn registered_table_entries_at_level(
@@ -472,18 +505,18 @@ impl LibraryDatabase {
         source_url: &str,
         level: Option<&str>,
     ) -> Result<Vec<TableEntryListItem>> {
-        self.table_entries_with_sources(source_url, level, false)
+        self.table_entries_with_sources(source_url, level, SourceLookup::Registered)
     }
 
     fn table_entries_with_sources(
         &self,
         source_url: &str,
         level: Option<&str>,
-        verify_files: bool,
+        lookup: SourceLookup,
     ) -> Result<Vec<TableEntryListItem>> {
         let rows = self.list_table_entries_with_chart_at_level(source_url, level)?;
         let charts: Vec<_> = rows.iter().filter_map(|entry| entry.chart.as_ref()).collect();
-        let sources = self.chart_sources_for_list(&charts, verify_files)?;
+        let sources = self.chart_sources_for_list(&charts, lookup)?;
         rows.into_iter()
             .map(|mut entry| {
                 entry.chart = entry.chart.and_then(|chart| {

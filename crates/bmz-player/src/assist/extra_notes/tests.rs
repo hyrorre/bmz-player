@@ -30,6 +30,7 @@ fn note(
         kind,
         time: TimeUs(at),
         tick: ChartTick(at.max(0) as u64),
+        sub_tick: 0,
         sound: sound.map(SoundId),
         layered_sounds: Vec::new(),
         damage: (kind == NoteKind::Mine).then_some(10.0),
@@ -45,6 +46,7 @@ fn bgm(chart: &mut PlayableChart, at: i64, sound: u32) {
     chart.bgm_events.push(SoundEvent {
         time: TimeUs(at),
         tick: ChartTick(at.max(0) as u64),
+        sub_tick: 0,
         sound: SoundId(sound),
     });
 }
@@ -82,7 +84,9 @@ fn free_zone_reserves_its_interval_and_counts_only_the_zone_onset() {
         note_id: end,
         lane: Lane::Scratch,
         start_tick: ChartTick(1_000_000),
+        start_sub_tick: 0,
         end_tick: ChartTick(2_000_000),
+        end_sub_tick: 0,
         start_time: TimeUs(1_000_000),
         end_time: TimeUs(2_000_000),
         inner_notes: vec![inner],
@@ -115,6 +119,9 @@ fn extra_notes_preserve_all_original_objects_sounds_and_timing() {
         for i in -1..=161 {
             bgm(&mut chart, i * 50_000, 1);
         }
+        for event in &mut chart.bgm_events {
+            event.sub_tick = 375_000;
+        }
         let before = chart.clone();
         let first = super::super::next_note_id(&chart);
         assert!(add_extra_notes(&mut chart, 16, true, false), "{mode:?}");
@@ -129,6 +136,7 @@ fn extra_notes_preserve_all_original_objects_sounds_and_timing() {
             );
             for added in chart.lane_notes[lane.index()].iter().filter(|note| note.id >= first) {
                 assert!((0..=8_000_000).contains(&added.time.0));
+                assert_eq!(added.sub_tick, 375_000);
                 let gap = if is_scratch(lane) { 250_000 } else { 200_000 };
                 for original in &before.lane_notes[lane.index()] {
                     assert!(added.time.0.abs_diff(original.time.0) >= gap);
@@ -278,11 +286,13 @@ fn extra_notes_check_distant_slow_bpm_notes_and_invalid_tempo() {
         TimingEvent {
             time: TimeUs(400_000),
             tick: ChartTick(0),
+            sub_tick: 0,
             kind: TimingEventKind::BpmChange { bpm: 300.0 },
         },
         TimingEvent {
             time: TimeUs(600_000),
             tick: ChartTick(0),
+            sub_tick: 0,
             kind: TimingEventKind::BpmChange { bpm: f64::NAN },
         },
     ];

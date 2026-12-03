@@ -188,8 +188,8 @@ macro_rules! skin_document_render_graph_select_methods {
             let max_log: f32 = 8.0_f32.log10();
             let log_range = max_log - min_log;
             // bpm=0 (stop) は min 側にクランプされグラフ上部に描画される。
-            let bpm_to_ratio = |bpm: f32| -> f32 {
-                let r = (bpm / main_bpm).clamp(1.0 / 8.0, 8.0);
+            let bpm_to_ratio = |bpm: f64| -> f32 {
+                let r = (bpm / main_bpm).clamp(1.0 / 8.0, 8.0) as f32;
                 ((r.log10() - min_log) / log_range).clamp(0.0, 1.0)
             };
             // ratio=0 → top (rect.y + rect.height)、ratio=1 → bottom (rect.y)

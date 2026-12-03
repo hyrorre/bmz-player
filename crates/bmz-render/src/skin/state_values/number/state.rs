@@ -113,9 +113,9 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
             if !select_chart_metadata_available(state) {
                 return None;
             }
-            Some(select_chart_main_bpm(state).unwrap_or(state.select_bpm).round() as i64)
+            Some(i64::from(select_chart_main_bpm(state).unwrap_or(state.select_bpm) as i32))
         }
-        92 => Some(state.main_bpm.round() as i64),
+        92 => Some(i64::from(state.displayed_bpm(state.main_bpm) as i32)),
         100 => Some(skin_point_score(state) as i64),
         71 | 101 | 171 => Some(state.ex_score as i64),
         72 => Some(state.total_notes as i64 * 2),
@@ -197,7 +197,7 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
         107 => Some(state.gauge.floor() as i64),
         SKIN_REF_BMZ_PLAYBACK_INTEGER | SKIN_REF_BMZ_PLAYBACK_FRACTION => {
             let hundredths =
-                (2_f64.powf(f64::from(state.freq_semitones) / 12.0) * 100.0).round() as i64;
+                i64::from(bmz_core::freq::freq_playback_rate_percent(state.freq_semitones));
             Some(if ref_id == SKIN_REF_BMZ_PLAYBACK_INTEGER {
                 hundredths / 100
             } else {
@@ -369,21 +369,22 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
             if !select_chart_metadata_available(state) {
                 return None;
             }
-            Some(if state.max_bpm > 0.0 { state.max_bpm } else { state.select_max_bpm }.round()
-                as i64)
+            let bpm = if state.max_bpm > 0.0 { state.max_bpm } else { state.select_max_bpm };
+            Some(i64::from(state.displayed_bpm(bpm) as i32))
         }
         91 => {
             if !select_chart_metadata_available(state) {
                 return None;
             }
-            Some(if state.min_bpm > 0.0 { state.min_bpm } else { state.select_min_bpm }.round()
-                as i64)
+            let bpm = if state.min_bpm > 0.0 { state.min_bpm } else { state.select_min_bpm };
+            Some(i64::from(state.displayed_bpm(bpm) as i32))
         }
         160 => {
             if !select_chart_metadata_available(state) {
                 return None;
             }
-            Some(if state.now_bpm > 0.0 { state.now_bpm } else { state.select_bpm }.round() as i64)
+            let bpm = if state.now_bpm > 0.0 { state.now_bpm } else { state.select_bpm };
+            Some(i64::from(state.displayed_bpm(bpm) as i32))
         }
         // レーンカバー: NUMBER_LANECOVER1=14 (0-1000)
         14 => Some((bmz_lane_cover_for_lift(state.lane_cover, state.lift) * 1000.0).round() as i64),
@@ -402,6 +403,20 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
         SKIN_REF_BMZ_BPM_CHANGE_REMAINING_MS..=SKIN_REF_BMZ_BPM_CHANGE_RATIO_PERCENT => {
             bpm_change_number(ref_id, state)
         }
+        SKIN_REF_BMZ_LANE_NOTES_BASE..=SKIN_REF_BMZ_LANE_NOTES_LAST => {
+            let lane = (ref_id - SKIN_REF_BMZ_LANE_NOTES_BASE) as usize;
+            state.lane_note_counts[lane]
+                .or_else(|| state.result_lane_scores[lane].map(|score| score.notes))
+                .map(i64::from)
+        }
+        SKIN_REF_BMZ_LANE_RANK_BASE..=SKIN_REF_BMZ_LANE_RANK_LAST => state.result_lane_scores
+            [(ref_id - SKIN_REF_BMZ_LANE_RANK_BASE) as usize]?
+            .rank_index()
+            .map(|rank| rank as i64),
+        SKIN_REF_BMZ_LANE_BP_BASE..=SKIN_REF_BMZ_LANE_BP_LAST => state.result_lane_scores
+            [(ref_id - SKIN_REF_BMZ_LANE_BP_BASE) as usize]?
+            .displayed_bp()
+            .map(i64::from),
         SKIN_REF_BMZ_EXIT_HOLD_PERCENT => Some((state.exit_hold.progress() * 100.0).floor() as i64),
         SKIN_REF_BMZ_EXIT_HOLD_REMAINING_MS => Some(i64::from(state.exit_hold.remaining_ms())),
         SKIN_REF_BMZ_EXIT_HOLD_DURATION_MS => Some(i64::from(state.exit_hold.duration_ms)),

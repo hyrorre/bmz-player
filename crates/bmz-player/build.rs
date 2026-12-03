@@ -73,6 +73,8 @@ fn main() {
         let mut resources = winres::WindowsResource::new();
         resources.set_icon("../../assets/app-icon/bmz-player.ico");
         resources.compile().expect("failed to embed the Windows executable icon");
+        println!("cargo:rerun-if-changed=native/nvenc");
+        cc::Build::new().cpp(true).file("native/nvenc/dx12.cpp").compile("bmz_dx12_nvenc");
     }
 
     println!("cargo:rerun-if-changed=native/sparkle.m");

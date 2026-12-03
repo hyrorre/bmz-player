@@ -254,7 +254,9 @@ pub struct FreeZone {
     pub note_id: NoteId,
     pub lane: Lane,
     pub start_tick: ChartTick,
+    pub start_sub_tick: u32,
     pub end_tick: ChartTick,
+    pub end_sub_tick: u32,
     pub start_time: TimeUs,
     pub end_time: TimeUs,
     /// Both ends of a touching LN are included, even when one end lies outside.
@@ -267,6 +269,8 @@ pub struct NoteEvent {
     pub lane: Lane,
     pub kind: NoteKind,
     pub tick: ChartTick,
+    /// Fraction of a tick in IMPORT_TICK_SCALE units, shared with bar lines.
+    pub sub_tick: u32,
     pub time: TimeUs,
     pub sound: Option<SoundId>,
     /// 同じノート位置へ重ねられた追加キー音。BMSONの複数sound_channelで使用する。
@@ -276,6 +280,10 @@ pub struct NoteEvent {
 }
 
 impl NoteEvent {
+    pub fn scroll_tick(&self) -> f64 {
+        crate::timing::fractional_tick(self.tick, self.sub_tick)
+    }
+
     pub fn sounds(&self) -> impl Iterator<Item = SoundId> + '_ {
         self.sound.into_iter().chain(self.layered_sounds.iter().copied())
     }
@@ -295,7 +303,9 @@ pub struct LongNotePair {
     pub start_note_id: NoteId,
     pub end_note_id: NoteId,
     pub start_tick: ChartTick,
+    pub start_sub_tick: u32,
     pub end_tick: ChartTick,
+    pub end_sub_tick: u32,
     pub start_time: TimeUs,
     pub end_time: TimeUs,
     pub sound: Option<SoundId>,
@@ -352,6 +362,8 @@ impl LongNoteStarts {
 #[derive(Debug, Clone)]
 pub struct SoundEvent {
     pub tick: ChartTick,
+    /// Retained when a BGM sound becomes a playable note.
+    pub sub_tick: u32,
     pub time: TimeUs,
     pub sound: SoundId,
 }
@@ -378,6 +390,8 @@ impl TimingEventKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimingEvent {
     pub tick: ChartTick,
+    /// Fraction of a tick at the BPM/STOP boundary, in IMPORT_TICK_SCALE units.
+    pub sub_tick: u32,
     pub time: TimeUs,
     pub kind: TimingEventKind,
 }
@@ -477,7 +491,15 @@ pub struct BgaKeyboundEvent {
 pub struct BarLine {
     pub measure: u32,
     pub tick: ChartTick,
+    /// Fraction of a public tick in IMPORT_TICK_SCALE units.
+    pub sub_tick: u32,
     pub time: TimeUs,
+}
+
+impl BarLine {
+    pub fn scroll_tick(&self) -> f64 {
+        crate::timing::fractional_tick(self.tick, self.sub_tick)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -487,7 +509,7 @@ pub struct SoundAssetRef {
     pub slice: Option<SoundSlice>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SoundSlice {
     pub start_us: u64,
     /// `None` はファイル終端まで再生する。
@@ -581,6 +603,7 @@ mod tests {
             id: NoteId(id),
             kind,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: None,
             layered_sounds: Vec::new(),
@@ -593,7 +616,9 @@ mod tests {
             start_note_id: NoteId(id),
             end_note_id: NoteId(id + 1),
             start_tick: ChartTick(0),
+            start_sub_tick: 0,
             end_tick: ChartTick(1),
+            end_sub_tick: 0,
             start_time: TimeUs(0),
             end_time: TimeUs(1),
             sound: None,

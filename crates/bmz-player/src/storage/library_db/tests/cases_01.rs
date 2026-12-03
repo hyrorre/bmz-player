@@ -16,7 +16,9 @@ fn hln_library_metadata_round_trips_insert_and_update() {
         start_note_id: NoteId(1),
         end_note_id: NoteId(2),
         start_tick: ChartTick(0),
+        start_sub_tick: 0,
         end_tick: ChartTick(192),
+        end_sub_tick: 0,
         start_time: TimeUs(0),
         end_time: TimeUs(1_000_000),
         sound: None,
@@ -400,7 +402,9 @@ fn upsert_chart_import_persists_ln_profile_and_pair_counts() {
             start_note_id: NoteId((index * 2 + 1) as u32),
             end_note_id: NoteId((index * 2 + 2) as u32),
             start_tick: ChartTick(0),
+            start_sub_tick: 0,
             end_tick: ChartTick(192),
+            end_sub_tick: 0,
             start_time: TimeUs(1_000_000),
             end_time: TimeUs(2_000_000),
             sound: None,
@@ -503,7 +507,9 @@ fn upsert_chart_import_persists_chart_analysis_distribution() {
         start_note_id: NoteId(2),
         end_note_id: NoteId(3),
         start_tick: ChartTick(0),
+        start_sub_tick: 0,
         end_tick: ChartTick(192),
+        end_sub_tick: 0,
         start_time: TimeUs(1_000_000),
         end_time: TimeUs(2_000_000),
         sound: None,
@@ -547,6 +553,7 @@ fn upsert_chart_import_persists_chart_analysis_distribution() {
     assert_eq!(lane_storage, "blob");
     let graphs = db.chart_graphs_by_chart_ids(&[chart_id]).unwrap();
     assert_eq!(graphs[&chart_id].distribution, analysis.distribution);
+    assert_eq!(graphs[&chart_id].lane_notes, analysis.lane_notes);
 }
 
 #[test]
@@ -646,7 +653,9 @@ fn chart_analysis_counts_defined_cn_long_end_independently_of_chart_default() {
         start_note_id: NoteId(1),
         end_note_id: NoteId(2),
         start_tick: ChartTick(0),
+        start_sub_tick: 0,
         end_tick: ChartTick(192),
+        end_sub_tick: 0,
         start_time: TimeUs(1_000_000),
         end_time: TimeUs(2_000_000),
         sound: None,
@@ -673,7 +682,9 @@ fn chart_analysis_caps_extreme_distribution_length() {
         start_note_id: NoteId(1),
         end_note_id: NoteId(2),
         start_tick: ChartTick(0),
+        start_sub_tick: 0,
         end_tick: ChartTick(0),
+        end_sub_tick: 0,
         start_time: TimeUs(0),
         end_time: TimeUs(i64::MAX),
         sound: None,

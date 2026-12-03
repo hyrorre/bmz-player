@@ -245,6 +245,19 @@ pub(super) fn create_main_state_stub(
                 .text(ref_id))
         })?,
     )?;
+    let probe_for_difficulty_tables = probe.clone();
+    table.set(
+        "difficulty_tables",
+        lua.create_function(move |lua, ()| {
+            let probe = probe_for_difficulty_tables
+                .lock()
+                .map_err(|_| mlua::Error::runtime("main_state probe lock poisoned"))?;
+            if probe.inferring {
+                return Err(mlua::Error::runtime("difficulty tables require runtime evaluation"));
+            }
+            lua.create_table()
+        })?,
+    )?;
     let probe_for_offset = probe.clone();
     table.set(
         "offset",

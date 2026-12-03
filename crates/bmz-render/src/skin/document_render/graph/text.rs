@@ -29,25 +29,10 @@ macro_rules! skin_document_render_graph_text_methods {
             state: &SkinTextState<'_>,
             content: String,
         ) -> Option<SkinRenderItem> {
-            let rect = normalize_skin_frame_rect(frame, self.w, self.h);
             if text.lr2_system_font.is_some() && (frame.w == 0 || frame.h == 0) {
                 return None;
             }
-            // LR2 limits width at the declared font size, then scales both axes
-            // by DST height / FONT size. Alignment uses the scaled width.
-            let lr2_scale = text
-                .lr2_system_font
-                .map_or(1.0, |font| frame.h.abs() as f32 / font.size.max(1) as f32);
-            let max_width = rect.width * lr2_scale;
-            // beatoraja は dst.x を align 基準点として扱う（align=1=center なら
-            // dst.x がテキストの中央, align=2=right なら dst.x がテキストの右端）。
-            // bmz の renderer は origin を「テキストボックスの左端」として扱うので、
-            // align に応じて origin.x を平行移動してから渡す。
-            let origin_x = match text.align {
-                1 => rect.x - max_width / 2.0,
-                2 => rect.x - max_width,
-                _ => rect.x,
-            };
+            let (rect, lr2_scale) = skin_text_destination_rect(text, frame, self.w, self.h);
             // beatoraja `STRING_SEARCHWORD` (ref=30) は placeholder 状態で
             // messageFontColor=GRAY (半透明) になる。bmz では state から渡される
             // multiplier を skin 由来の alpha に掛け合わせて同様の見た目を再現する。
@@ -88,7 +73,7 @@ macro_rules! skin_document_render_graph_text_methods {
                 None => (color, None),
             };
             Some(SkinRenderItem::Text {
-                origin: Point { x: origin_x, y: rect.y },
+                origin: Point { x: rect.x, y: rect.y },
                 text: content,
                 style: TextStyle {
                     gradient,
@@ -98,7 +83,7 @@ macro_rules! skin_document_render_graph_text_methods {
                     color: body_color,
                     layer: TextLayer::Ui,
                     align: skin_text_align(text.align),
-                    max_width,
+                    max_width: rect.width,
                     overflow: skin_text_overflow(text.overflow, text.shrink_mode),
                     wrapping: text.wrapping,
                     // The resolved destination opacity also fades decorations, while

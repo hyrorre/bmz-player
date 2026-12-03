@@ -134,19 +134,14 @@ pub(crate) fn response_error_summary(
 ) -> String {
     const MAX_MESSAGE_CHARS: usize = 200;
 
-    #[derive(serde::Deserialize)]
-    struct ErrorBody {
-        #[serde(rename = "statusMessage")]
-        status_message: Option<String>,
-        message: Option<String>,
-        error: Option<String>,
-    }
-
-    let message = serde_json::from_str::<ErrorBody>(body)
-        .ok()
-        .and_then(|body| body.status_message.or(body.message).or(body.error))
-        .map(|message| message.trim().to_string())
-        .filter(|message| !message.is_empty());
+    // Nitro の標準エラー本文は `"error": true` を含む。型の合わない項目で本文全体を
+    // 捨てないよう、文字列の項目だけを優先順に読む。
+    let json = serde_json::from_str::<serde_json::Value>(body).ok();
+    let message = json.as_ref().and_then(|json| {
+        ["statusMessage", "message", "error"].into_iter().find_map(|key| {
+            Some(json.get(key)?.as_str()?.trim()).filter(|message| !message.is_empty())
+        })
+    });
     let mut summary = match message {
         Some(message) => {
             let truncated: String = message.chars().take(MAX_MESSAGE_CHARS).collect();

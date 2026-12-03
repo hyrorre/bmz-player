@@ -81,7 +81,7 @@ pub(super) fn skin_state_text_with_draw_state(
             "{} {} {}",
             state.table_level,
             state.table_text_primary,
-            full_label(state.title, state.subtitle)
+            skin_main_state_text(12, draw_state, state)
         );
     }
     if text.value_expr.trim() == SKIN_EXPR_DIFFICULTY_NAME {
@@ -194,6 +194,19 @@ pub(super) fn skin_main_state_text(
         return value.to_string();
     }
     match ref_id {
+        SKIN_REF_BMZ_LANE_RANK_BASE..=SKIN_REF_BMZ_LANE_RANK_LAST => draw_state
+            .and_then(|state| {
+                state.result_lane_scores[(ref_id - SKIN_REF_BMZ_LANE_RANK_BASE) as usize]
+            })
+            .and_then(|score| score.rank_label())
+            .unwrap_or_default()
+            .to_string(),
+        SKIN_TEXT_BMZ_LANE_EX_RATE_BASE..=SKIN_TEXT_BMZ_LANE_EX_RATE_LAST => draw_state
+            .and_then(|state| {
+                state.result_lane_scores[(ref_id - SKIN_TEXT_BMZ_LANE_EX_RATE_BASE) as usize]
+            })
+            .and_then(|score| score.ex_rate_label())
+            .unwrap_or_default(),
         SKIN_TEXT_BMZ_SELECT_BATTLE_NAME..=SKIN_TEXT_BMZ_SELECT_BATTLE_DOUBLE => draw_state
             .filter(|state| state.select_screen)
             .and_then(|state| state.select_battle.as_ref())
@@ -206,18 +219,21 @@ pub(super) fn skin_main_state_text(
                 _ => battle.double_option.clone().unwrap_or_default(),
             })
             .unwrap_or_default(),
-        1 => {
-            if state.rival.is_empty() {
-                play_target_name(state.target, state.resolved_target_name)
-            } else {
-                state.rival.to_string()
-            }
-        }
+        1 => state.rival_or_target_name.unwrap_or_default().to_string(),
         2 => state.player_name.to_string(),
         3 => target_setting_name(state.target),
-        10 => state.title.to_string(),
+        10 | 12 => {
+            let title = if ref_id == 10 {
+                state.title.to_string()
+            } else {
+                full_label(state.title, state.subtitle)
+            };
+            let freq = draw_state
+                .filter(|draw| draw.play_screen || draw.result_failed.is_some())
+                .map_or(0, |draw| draw.freq_semitones);
+            bmz_core::freq::freq_title(title, freq)
+        }
         11 => state.subtitle.to_string(),
-        12 => full_label(state.title, state.subtitle),
         13 => state.genre.to_string(),
         14 => state.artist.to_string(),
         15 => state.subartist.to_string(),
@@ -230,7 +246,13 @@ pub(super) fn skin_main_state_text(
             .unwrap_or_default(),
         150..=159 => state.course_titles[(ref_id - 150) as usize].to_string(),
         SKIN_TEXT_BMZ_CHART_TEXT => state.chart_text.to_string(),
+        SKIN_TEXT_BMZ_DIFFICULTY_TABLES_TEXT => state.difficulty_tables.joined().to_string(),
+        SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1..=SKIN_TEXT_BMZ_DIFFICULTY_TABLE_10 => state
+            .difficulty_tables
+            .label((ref_id - SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1) as usize)
+            .to_string(),
         SKIN_TEXT_BMZ_CHART_MISS_TEXT => state.chart_miss_text.to_string(),
+        SKIN_TEXT_BMZ_SYSTEM_MESSAGE => state.system_message.to_string(),
         LR2_TEXT_BASE..=LR2_TEXT_LAST => lr2_text(ref_id - LR2_TEXT_BASE, draw_state, state),
         190..=196 => {
             draw_state.map(|state| random_mix_option_text(ref_id, state)).unwrap_or_default()
@@ -253,6 +275,18 @@ pub(super) fn skin_main_state_text(
         SKIN_REF_BMZ_SCORE_GRADE_NEAREST => draw_state
             .and_then(score_grade_facts)
             .map(|facts| facts.nearest_label().to_string())
+            .unwrap_or_default(),
+        STRING_PRIMARY_SCORING_RULE..=STRING_PRIMARY_SCORING_DETAILS => draw_state
+            .filter(|s| s.select_screen || s.play_screen || s.result_failed.is_some())
+            .map(|s| {
+                scoring_rule_text(
+                    ref_id,
+                    s.rule_mode_index,
+                    s.skin_attempt.display_rule_index,
+                    (s.result_failed.is_some() && s.course_result.stage_count == 0)
+                        .then_some(s.result_gauge_graph_type.unwrap_or(s.gauge_type)),
+                )
+            })
             .unwrap_or_default(),
         SKIN_REF_BMZ_RULE_MODE => draw_state
             .map(|state| rule_mode_label(state.rule_mode_index).to_string())
@@ -429,18 +463,31 @@ pub(super) fn lua_main_state_text_values(
         SKIN_REF_BMZ_SCORE_GRADE_NEXT,
         SKIN_REF_BMZ_SCORE_GRADE_NEAREST,
         SKIN_REF_BMZ_RULE_MODE,
+        STRING_PRIMARY_SCORING_RULE,
+        STRING_DISPLAY_SCORING_RULE,
+        STRING_CONFIGURED_PRIMARY_SCORING_RULE,
+        STRING_SCORING_RULE,
+        STRING_PRIMARY_SCORING_DETAILS,
         SKIN_REF_BMZ_LN_POLICY_SETTING,
         SKIN_REF_BMZ_LN_SCORE_POLICY,
         SKIN_TEXT_BMZ_CHART_TEXT,
         SKIN_TEXT_BMZ_CHART_MISS_TEXT,
+        SKIN_TEXT_BMZ_SYSTEM_MESSAGE,
     ];
     refs.extend(120..=129);
+    refs.extend(SKIN_TEXT_BMZ_DIFFICULTY_TABLES_TEXT..=SKIN_TEXT_BMZ_DIFFICULTY_TABLE_10);
     refs.extend(SKIN_TEXT_BMZ_SELECT_BATTLE_NAME..=SKIN_TEXT_BMZ_SELECT_BATTLE_DOUBLE);
     refs.extend(SKIN_REF_BMZ_BEST_SCORE_ARRANGE_1P..=SKIN_REF_BMZ_BEST_SCORE_DOUBLE_OPTION);
     refs.extend(150..=159);
     refs.extend(190..=196);
     refs.extend(200..=219);
     refs.extend(SKIN_TEXT_BMZ_DAILY_RECENT_BASE..=SKIN_TEXT_BMZ_DAILY_RECENT_LAST);
+    for (index, score) in draw_state.result_lane_scores.iter().enumerate() {
+        if score.is_some() {
+            refs.push(SKIN_REF_BMZ_LANE_RANK_BASE + index as i32);
+            refs.push(SKIN_TEXT_BMZ_LANE_EX_RATE_BASE + index as i32);
+        }
+    }
     if draw_state.detail_options.is_some() {
         refs.extend(SKIN_TEXT_DETAIL_OPTIONS_BASE..=SKIN_TEXT_DETAIL_OPTIONS_LAST);
         for slot in 0..crate::scene::detail_options::DETAIL_OPTION_DRAW_SLOTS as i32 {
@@ -466,6 +513,43 @@ fn rule_mode_label(index: usize) -> &'static str {
         2 => "DX",
         3 => "LEGACY",
         _ => "",
+    }
+}
+
+/// BMZ has no per-chart rule fallback or separate native scoring scale.
+pub fn scoring_rule_text(
+    id: i32,
+    primary: usize,
+    comparison: Option<usize>,
+    result_gauge: Option<i32>,
+) -> String {
+    let name = |index| if index == 0 { "beatoraja" } else { rule_mode_label(index) };
+    let displayed = name(comparison.unwrap_or(primary));
+    match id {
+        STRING_PRIMARY_SCORING_RULE | STRING_CONFIGURED_PRIMARY_SCORING_RULE => {
+            name(primary).to_owned()
+        }
+        STRING_DISPLAY_SCORING_RULE => displayed.to_owned(),
+        STRING_SCORING_RULE if let Some(gauge) = result_gauge => {
+            let gauges = [
+                "ASSIST EASY",
+                "EASY",
+                "NORMAL",
+                "HARD",
+                "EX-HARD",
+                "HAZARD",
+                "CLASS",
+                "EX-CLASS",
+                "EX-HARD CLASS",
+            ];
+            let gauge = gauges.get(gauge as usize).copied().unwrap_or("GAUGE");
+            let kind = if comparison.is_some() { "Secondary" } else { "Primary" };
+            format!("{kind}: {displayed} / {gauge}")
+        }
+        STRING_PRIMARY_SCORING_DETAILS if result_gauge.is_some() => {
+            format!("{0} → {0}", name(primary))
+        }
+        _ => String::new(),
     }
 }
 
@@ -548,8 +632,13 @@ pub(in crate::skin) fn lua_missing_number(ref_id: i32, state: &SkinDrawState) ->
         // beatorajaでは難易度表の未所持譜面にも譜面情報があり、譜面長の初期値は0。
         return Some(0);
     }
-    (matches!(ref_id, 243..=249 | 380..=399 | 1163 | 1164)
-        || (state.result_failed.is_some() && matches!(ref_id, 176 | 178)))
+    (matches!(
+        ref_id,
+        243..=249 | 380..=399 | 1163 | 1164
+            | SKIN_REF_BMZ_LANE_NOTES_BASE..=SKIN_REF_BMZ_LANE_NOTES_LAST
+            | SKIN_REF_BMZ_LANE_RANK_BASE..=SKIN_REF_BMZ_LANE_RANK_LAST
+            | SKIN_REF_BMZ_LANE_BP_BASE..=SKIN_REF_BMZ_LANE_BP_LAST
+    ) || (state.result_failed.is_some() && matches!(ref_id, 176 | 178)))
     .then_some(i64::from(i32::MIN))
 }
 

@@ -108,6 +108,8 @@ pub struct SkinDrawState {
     pub max_combo: u32,
     pub ex_score: u32,
     pub total_notes: u32,
+    pub lane_note_counts: [Option<u32>; LANE_COUNT],
+    pub result_lane_scores: [Option<crate::scene::ResultLaneScore>; LANE_COUNT],
     pub past_notes: u32,
     pub judge_counts: DisplayJudgeCounts,
     pub player_stats: PlayerStatsSnapshot,
@@ -237,11 +239,11 @@ pub struct SkinDrawState {
     /// beatoraja image/index ref 342。
     pub hispeed_auto_adjust: bool,
     /// 現在 BPM (NUMBER_NOWBPM=160 に使用)。
-    pub now_bpm: f32,
+    pub now_bpm: f64,
     /// 最小 BPM (NUMBER_MINBPM=91 に使用)。
-    pub min_bpm: f32,
+    pub min_bpm: f64,
     /// 最大 BPM (NUMBER_MAXBPM=90 に使用)。
-    pub max_bpm: f32,
+    pub max_bpm: f64,
     /// 現在の曲にBGAイベントが含まれるかどうか (OPTION_NO_BGA=170 / OPTION_BGA=171)。
     pub has_bga: bool,
     /// 現在の曲に STOP イベントが含まれるかどうか (OPTION_BPMSTOP=1177)。
@@ -252,6 +254,7 @@ pub struct SkinDrawState {
     pub bpm_change_preview_lead_ms: Option<i32>,
     /// Select ESC hold-to-exit state (BMZ `19070..=19074`)。
     pub exit_hold: crate::snapshot::ExitHoldSnapshot,
+    pub system_message_visible: bool,
     /// BMS `#TEXT` の表示文字列が空でないか (BMZ option 20101)。
     pub chart_text_visible: bool,
     /// 直近のチャネル #99 イベントからの経過 ms (BMZ timer 20102)。
@@ -307,6 +310,8 @@ pub struct SkinDrawState {
     pub select_bgm_volume: f32,
     /// profile の FREQ（半音、-12..=12）。LR2 number 66 / slider 26 が読む。
     pub freq_semitones: i8,
+    /// Rate applied to displayed BPM numbers. Graphs retain chart-space BPM.
+    pub playback_rate_percent: u16,
     /// 選択中バーにバナー画像があるか (OPTION_NO_BANNER=192 / OPTION_BANNER=193)。
     pub select_has_banner: bool,
     /// 選択中 SongData と同じフォルダに `.txt` があるか (OPTION_NO_TEXT/TEXT=174/175)。
@@ -319,6 +324,7 @@ pub struct SkinDrawState {
     pub play_level: i64,
     /// beatoraja OPTION_TABLE_SONG (1008).
     pub table_song: bool,
+    pub difficulty_tables: crate::snapshot::DifficultyTableMemberships,
     /// 現在の曲の #DIFFICULTY code。0=OTHER, 1=BEGINNER, 2=NORMAL, 3=HYPER, 4=ANOTHER, 5=INSANE。
     pub difficulty: i64,
     /// 現在の曲の #RANK / 判定ランク。0..4 は VERYHARD..VERYEASY、10 以上は直接倍率。
@@ -369,13 +375,13 @@ pub struct SkinDrawState {
     pub select_chart_peak_density: f32,
     pub select_chart_end_density: f32,
     pub select_chart_total_gauge: f32,
-    pub select_chart_main_bpm: f32,
+    pub select_chart_main_bpm: f64,
     /// 選択中曲の代表BPM。
-    pub select_bpm: f32,
+    pub select_bpm: f64,
     /// 選択中曲の最小BPM。
-    pub select_min_bpm: f32,
+    pub select_min_bpm: f64,
     /// 選択中曲の最大BPM。
-    pub select_max_bpm: f32,
+    pub select_max_bpm: f64,
     /// 選択中曲の長さ ms。
     pub select_length_ms: i64,
     /// 選択中曲のプレイ回数 / クリア回数 / ミスカウント。
@@ -489,7 +495,7 @@ pub struct SkinDrawState {
     /// beatoraja `event_index(SKIN_EVENT_HSFIX)`。0=OFF, 1=START, 2=MAX, 3=MAIN, 4=MIN。
     pub hsfix_index: i32,
     /// beatoraja `NUMBER_MAINBPM` (92) 用の代表 BPM (プレイ中)。
-    pub main_bpm: f32,
+    pub main_bpm: f64,
     /// Rm-skin F/S threshold 表示 (ms)。
     pub fs_threshold_ms: i32,
     /// HSFIX 連動の adjusted hidden cover (0..1)。
@@ -518,6 +524,12 @@ pub struct SkinDrawState {
     pub settings_editing: bool,
     /// 選曲中の曲行キーモード。beatoraja OPTION_MODE_* (160..164) 用。
     pub select_chart_key_mode: Option<KeyMode>,
+}
+
+impl SkinDrawState {
+    pub(in crate::skin) fn displayed_bpm(&self, bpm: f64) -> f64 {
+        bmz_core::freq::bpm_at_playback_rate(bpm, self.playback_rate_percent)
+    }
 }
 
 impl Default for SkinDrawState {
@@ -598,6 +610,8 @@ impl Default for SkinDrawState {
             max_combo: 0,
             ex_score: 0,
             total_notes: 0,
+            lane_note_counts: [None; LANE_COUNT],
+            result_lane_scores: [None; LANE_COUNT],
             past_notes: 0,
             judge_counts: DisplayJudgeCounts::default(),
             player_stats: PlayerStatsSnapshot::default(),
@@ -678,6 +692,7 @@ impl Default for SkinDrawState {
             bpm_change_preview: Default::default(),
             bpm_change_preview_lead_ms: None,
             exit_hold: Default::default(),
+            system_message_visible: false,
             chart_text_visible: false,
             chart_text_event_ms: None,
             chart_miss_text_ms: None,
@@ -705,12 +720,14 @@ impl Default for SkinDrawState {
             select_key_volume: 1.0,
             select_bgm_volume: 1.0,
             freq_semitones: 0,
+            playback_rate_percent: 100,
             select_has_banner: false,
             select_has_document: false,
             select_play_level: 0,
             select_songlist_level_override: None,
             play_level: 0,
             table_song: false,
+            difficulty_tables: Default::default(),
             difficulty: 0,
             judge_rank: None,
             note_judge_window: None,

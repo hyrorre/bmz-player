@@ -119,51 +119,6 @@ impl WinitApp {
         self.start_next_course_chart();
     }
 
-    pub(super) fn autoplay_folder_has_next(&self) -> bool {
-        self.select
-            .autoplay_folder
-            .as_ref()
-            .is_some_and(|session| session.next_index < session.chart_ids.len())
-    }
-
-    pub(super) fn advance_autoplay_folder(&mut self) {
-        let Some(session) = self.select.autoplay_folder.as_mut() else {
-            self.leave_result();
-            return;
-        };
-        // 削除・移動などで開けない譜面は飛ばす。開けないまま始めると、リザルトを
-        // 抜ける処理を通らずに選曲画面へ戻ってしまう。
-        let mut next = None;
-        while let Some(&chart_id) = session.chart_ids.get(session.next_index) {
-            session.next_index += 1;
-            match self.boot.library_db.verified_chart_source(chart_id) {
-                Ok(_) => {
-                    next = Some(chart_id);
-                    break;
-                }
-                Err(error) => tracing::warn!(
-                    chart_id,
-                    error = %format_error_chain(&error),
-                    "skipping unavailable chart in folder autoplay"
-                ),
-            }
-        }
-        let Some(chart_id) = next else {
-            self.select.autoplay_folder = None;
-            self.leave_result();
-            return;
-        };
-        self.result.finished_play = None;
-        self.result.result_exit = None;
-        self.result.result_key5_held = false;
-        self.result.result_key7_held = false;
-        let mut options = self.play_start_options();
-        options.session_mode = SessionMode::Autoplay;
-        options.autoplay = true;
-        self.start_chart_with_options(chart_id, options);
-        tracing::info!(chart_id, "advanced folder autoplay");
-    }
-
     pub(super) fn finish_course_after_intermediate_result(&mut self) {
         self.result.finished_play = None;
         self.result.result_exit = None;

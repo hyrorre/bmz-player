@@ -269,6 +269,7 @@ pub(super) fn jack_relevant(note: &NoteEvent) -> bool {
 pub(super) fn push_note_sounds_as_bgm(bgm_events: &mut Vec<SoundEvent>, note: &NoteEvent) {
     bgm_events.extend(note.sounds().map(|sound| SoundEvent {
         tick: note.tick,
+        sub_tick: note.sub_tick,
         time: note.time,
         sound,
     }));
@@ -320,6 +321,7 @@ mod tests {
             lane,
             kind,
             tick: ChartTick(time_us.max(0) as u64),
+            sub_tick: 0,
             time: TimeUs(time_us),
             sound: None,
             layered_sounds: Vec::new(),

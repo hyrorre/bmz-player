@@ -104,3 +104,7 @@ pub struct PreparedTexture {
     pub(super) yuv: Option<Box<super::video_texture::VideoPlanes>>,
 }
 use super::*;
+pub(super) enum RenderTarget<W> {
+    Window(W, Box<dyn wgpu::wgt::WgpuHasDisplayHandle>),
+    Offscreen { prefer_bgra_on_dx12: bool },
+}

@@ -249,6 +249,22 @@ fn notes_offset_keeps_long_note_caps_joined_to_body() {
 }
 
 #[test]
+fn bpm_numbers_keep_low_digits_and_use_beatoraja_integer_conversion() {
+    let state = SkinDrawState {
+        now_bpm: 158_000_158.75,
+        max_bpm: 158_000_158.75,
+        min_bpm: 158.75,
+        main_bpm: 158.75,
+        ..SkinDrawState::default()
+    };
+    for (id, expected) in [(160, 158_000_158), (90, 158_000_158), (91, 158), (92, 158)] {
+        assert_eq!(skin_state_number(id, &state), Some(expected));
+    }
+    let overflow = SkinDrawState { now_bpm: 3_000_000_000.0, ..state };
+    assert_eq!(skin_state_number(160, &overflow), Some(i64::from(i32::MAX)));
+}
+
+#[test]
 fn skin_state_number_bpm_lanecover_duration_timing() {
     let state = SkinDrawState {
         now_bpm: 148.7,
@@ -260,11 +276,9 @@ fn skin_state_number_bpm_lanecover_duration_timing() {
         judge_timing_ms: [Some(-3), Some(7), None],
         ..SkinDrawState::default()
     };
-    // NUMBER_NOWBPM (160) = round(148.7) = 149
-    assert_eq!(skin_state_number(160, &state), Some(149));
-    // NUMBER_MINBPM (91) = round(80.0) = 80
+    // beatoraja casts the lane BPM directly from double to int.
+    assert_eq!(skin_state_number(160, &state), Some(148));
     assert_eq!(skin_state_number(91, &state), Some(80));
-    // NUMBER_MAXBPM (90) = round(200.3) = 200
     assert_eq!(skin_state_number(90, &state), Some(200));
     // NUMBER_LANECOVER1 (14) = round(0.25 * 1000) = 250
     assert_eq!(skin_state_number(14, &state), Some(250));

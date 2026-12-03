@@ -1,4 +1,5 @@
 use super::*;
+use crate::system_sound::SoundType;
 
 impl WinitApp {
     pub(in crate::app) fn reload_select_items(&mut self) {
@@ -24,8 +25,12 @@ impl WinitApp {
     }
 
     pub(in crate::app) fn change_select_list(&mut self, action: SelectListAction) -> bool {
+        let navigation = action.is_navigation();
+        if navigation && self.select_navigation_pending() {
+            return false;
+        }
         self.cancel_select_ir_battle_hold();
-        if matches!(action, SelectListAction::Enter(_) | SelectListAction::Exit) {
+        if navigation {
             self.close_select_ir_battle();
         }
         if !self.select_list_load_allowed() {
@@ -51,7 +56,63 @@ impl WinitApp {
             difficulty: self.select.select_difficulty_filter,
             sort: self.select.select_sort,
         });
+        if navigation {
+            let last_analog_tick = self.select.select_analog_last_tick_at;
+            self.input.suppress_select_navigation_holds();
+            self.cancel_select_option_session();
+            self.sync_select_holds_from_pressed_controls();
+            self.select.select_exit_requested = false;
+            self.select.select_exit_hold_started_at = None;
+            if last_analog_tick.is_some() {
+                self.select.select_analog_last_tick_at = last_analog_tick;
+                self.select.select_analog_suppress_until_idle = true;
+            }
+            if let Some(egui) = &mut self.ui.egui {
+                egui.cancel_select_navigation_input();
+            }
+        }
         true // Accepted; navigation feedback is emitted only after successful installation.
+    }
+
+    pub(in crate::app) fn select_navigation_pending(&self) -> bool {
+        self.select.list_loader.navigation_pending() && self.select_list_load_allowed()
+    }
+
+    pub(in crate::app) fn route_select_navigation_control(
+        &mut self,
+        event: &ControlInputEvent,
+        blocked: bool,
+    ) -> bool {
+        let bounce = input_bounce_config_from_profile(&self.boot.profile_config.input);
+        let Some(fresh_press) = self.input.track_select_navigation_control(event, blocked, bounce)
+        else {
+            return false;
+        };
+        if blocked && fresh_press && !event.synthesized_analog_axis {
+            let input = self.resolve_control_event(event.clone());
+            if input.scene().standard() == Some(StandardKey::Escape) {
+                if self.select.list_loader.cancel_folder_entry() {
+                    self.play_select_folder_feedback(SoundType::FolderOpen);
+                    self.request_redraw();
+                }
+            } else if input.scene().has_shortcut(InputActionConfig::Screenshot) {
+                self.request_manual_screenshot();
+            }
+        }
+        true
+    }
+
+    pub(in crate::app) fn select_navigation_blocks_gamepad_input(
+        &self,
+        timestamp: DeviceTimestamp,
+    ) -> bool {
+        self.select_navigation_pending()
+            || self.select.list_loader.input_buffered_before_navigation_ended(timestamp)
+    }
+
+    fn play_select_folder_feedback(&mut self, sound: SoundType) {
+        self.restart_select_bar_timer_without_scroll(Instant::now());
+        self.play_system_sound(sound);
     }
 
     fn select_list_load_allowed(&self) -> bool {
@@ -90,11 +151,12 @@ impl WinitApp {
             Some(prepared) => prepared,
             None => {
                 if let SelectListAction::Enter(path) = &action {
-                    let text = Localizer::new(self.boot.profile_config.ui.locale());
+                    self.play_select_folder_feedback(SoundType::FolderOpen);
                     if parse_search_query(path).is_some() && self.select.search.is_active() {
-                        self.select.search.set_no_results(text.text("select-search-no-results"));
-                    } else {
-                        self.show_left_overlay_toast(text.text("toast-select-folder-empty"));
+                        self.select.search.set_no_results(
+                            Localizer::new(self.boot.profile_config.ui.locale())
+                                .text("select-search-no-results"),
+                        );
                     }
                 }
                 return;
@@ -132,7 +194,7 @@ impl WinitApp {
         if self.select.score_refresh.take_dirty() {
             self.invalidate_select_folder_summaries();
         }
-        self.select.select_folder_summaries.sync_view(&self.select.folder_stack);
+        self.select.select_folder_summaries.list_replaced(&self.select.folder_stack);
         // beatoraja 準拠の自動送りで mode filter が変わることがあるので、
         // 表示状態と永続化用 profile config を実際に適用したモードへ揃える。
         self.select.select_mode_filter = prepared.mode_filter;
@@ -167,7 +229,9 @@ impl WinitApp {
         if folder_changed {
             self.clear_select_hold();
             self.reset_selected_replay_slot();
-            self.restart_select_bar_timer_without_scroll(Instant::now());
+            if !action.is_navigation() {
+                self.restart_select_bar_timer_without_scroll(Instant::now());
+            }
         }
         if prepared.left_empty_folder {
             self.show_left_overlay_toast(
@@ -176,12 +240,8 @@ impl WinitApp {
             );
         }
         match action {
-            SelectListAction::Enter(_) => {
-                self.play_system_sound(crate::system_sound::SoundType::FolderOpen)
-            }
-            SelectListAction::Exit => {
-                self.play_system_sound(crate::system_sound::SoundType::FolderClose)
-            }
+            SelectListAction::Enter(_) => self.play_select_folder_feedback(SoundType::FolderOpen),
+            SelectListAction::Exit => self.play_select_folder_feedback(SoundType::FolderClose),
             _ => {}
         }
         tracing::debug!(target: "bmz_player::select_profile",

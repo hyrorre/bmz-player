@@ -55,6 +55,7 @@ pub const CONFIGURABLE_SHORTCUT_MIGRATIONS: &[(u32, &[InputActionConfig])] = &[
 
 pub const CONFIGURABLE_SHORTCUT_ACTIONS: &[InputActionConfig] = &[
     InputActionConfig::OpenRandomTrainer,
+    InputActionConfig::SelectExportVideo,
     InputActionConfig::PlayHispeedDown,
     InputActionConfig::PlayHispeedUp,
     InputActionConfig::PlayLaneCoverUp,

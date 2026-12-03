@@ -79,6 +79,7 @@ fn absorbed_bss_press_skips_only_the_mine_on_its_edge() {
             lane,
             kind: NoteKind::Mine,
             tick: Default::default(),
+            sub_tick: 0,
             time: TimeUs(time),
             sound: None,
             layered_sounds: Vec::new(),

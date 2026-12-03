@@ -64,6 +64,7 @@ fn lane_details_count_missed_cn_end_but_ignore_auto_scratch() {
         lane: Lane::Key2,
         kind: NoteKind::LongStart,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(0),
         sound: None,
         layered_sounds: Vec::new(),
@@ -81,7 +82,9 @@ fn lane_details_count_missed_cn_end_but_ignore_auto_scratch() {
         start_note_id: NoteId(1),
         end_note_id: NoteId(2),
         start_tick: ChartTick(0),
+        start_sub_tick: 0,
         end_tick: ChartTick(192),
+        end_sub_tick: 0,
         start_time: TimeUs(0),
         end_time: note.time,
         sound: None,
@@ -115,13 +118,17 @@ fn lane_details_count_missed_cn_end_but_ignore_auto_scratch() {
         KeyMode::K7,
         &Lane::ALL.map(|lane| lane == Lane::Scratch),
     );
-    let key = details.lanes[Lane::Key2.index()];
-    let scratch = details.lanes[Lane::Scratch.index()];
+    let key = details.lanes[Lane::Key2.index()].score;
+    let scratch = details.lanes[Lane::Scratch.index()].score;
     assert_eq!((key.notes, key.ex_score, key.bp), (result.total_notes, 2, result.record_bp()));
     assert_eq!(
         (scratch.notes, scratch.ex_score, scratch.bp, scratch.auto_scratch),
         (0, 0, 0, true)
     );
+    let scores = details.skin_scores();
+    assert_eq!(scores[Lane::Key2.index()], Some(key));
+    assert_eq!(scores[Lane::Scratch.index()], Some(scratch));
+    assert_eq!(scores[Lane::Key8.index()], None);
 }
 
 #[test]
@@ -137,7 +144,9 @@ fn result_summary_keeps_effective_long_note_state() {
         start_note_id: bmz_core::ids::NoteId(1),
         end_note_id: bmz_core::ids::NoteId(2),
         start_tick: bmz_core::time::ChartTick(0),
+        start_sub_tick: 0,
         end_tick: bmz_core::time::ChartTick(1),
+        end_sub_tick: 0,
         start_time: TimeUs(0),
         end_time: TimeUs(1_000_000),
         sound: None,
@@ -490,6 +499,7 @@ fn result_graph_collector_builds_beatoraja_result_buckets_from_session_judgement
         lane: Lane::Scratch,
         kind: NoteKind::Tap,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -540,6 +550,7 @@ fn note(id: u32, time_us: i64) -> bmz_chart::model::NoteEvent {
         lane: Lane::Key1,
         kind: bmz_chart::model::NoteKind::Tap,
         tick: bmz_core::time::ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(time_us),
         sound: None,
         layered_sounds: Vec::new(),

@@ -448,6 +448,7 @@ fn build_game_session_initializes_floating_hispeed_for_hsfix_base_bpm() {
     bpm_chart.metadata.initial_bpm = 120.0;
     bpm_chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmChange { bpm: 240.0 },
     });
@@ -526,6 +527,7 @@ fn build_practice_session_preserves_preloaded_hsfix_and_rule_mode() {
     bpm_chart.metadata.initial_bpm = 120.0;
     bpm_chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmChange { bpm: 240.0 },
     });
@@ -785,6 +787,7 @@ fn main_bpm_uses_bpm_with_most_notes() {
     let mut bpm_chart = chart();
     bpm_chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmChange { bpm: 180.0 },
     });
@@ -807,6 +810,7 @@ fn main_bpm_counts_only_taps_and_long_starts_with_positive_scroll() {
     let mut bpm_chart = chart();
     bpm_chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(1_000),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmChange { bpm: 180.0 },
     });
@@ -893,6 +897,7 @@ fn main_bpm_ignores_invisible_notes() {
     let mut bpm_chart = chart();
     bpm_chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmChange { bpm: 180.0 },
     });
@@ -921,6 +926,7 @@ fn min_bpm_preserves_positive_values_below_one() {
     bpm_chart.metadata.initial_bpm = 189.0;
     bpm_chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmChange { bpm: 0.96 },
     });
@@ -2088,6 +2094,7 @@ fn bpm_120_to_300_chart() -> PlayableChart {
     bpm_chart.metadata.initial_bpm = 120.0;
     bpm_chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmChange { bpm: 300.0 },
     });

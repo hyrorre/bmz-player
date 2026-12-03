@@ -166,7 +166,7 @@ fn milliondollar_result_song_info_uses_runtime_judge_rank_and_ln_mode_when_avail
         return;
     }
 
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
+    let decoded = load_skin_document_uncached(
         &skin_path,
         SkinKind::Result,
         &BTreeMap::new(),
@@ -229,7 +229,7 @@ fn milliondollar_result_uses_integer_only_gauge_layout_at_one_hundred_percent_wh
         return;
     }
 
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
+    let decoded = load_skin_document_uncached(
         &skin_path,
         SkinKind::Result,
         &BTreeMap::new(),
@@ -264,7 +264,7 @@ fn milliondollar_result_rank_diff_uses_load_time_result_scores_when_available() 
         return;
     }
 
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
+    let decoded = load_skin_document_uncached(
         &skin_path,
         SkinKind::Result,
         &BTreeMap::new(),
@@ -336,6 +336,7 @@ fn starseeker_result_rank_diff_uses_library_scope_and_runtime_values_when_availa
         ("フォント".to_string(), "_font/starseeker".to_string()),
         ("シャッター".to_string(), "Shutter/TYPE-M".to_string()),
     ]);
+    let context = SkinPathContext::new(&skin_path, library_roots).unwrap();
     for (mode, score, expected_diff, expected_y) in [
         ("NEXT RANK", 2969, 135, 292),
         ("NEXT RANK", 3104, 0, 165),
@@ -350,28 +351,22 @@ fn starseeker_result_rank_diff_uses_library_scope_and_runtime_values_when_availa
             ..Default::default()
         };
         let options = BTreeMap::from([("ランク差分表示".to_string(), mode.to_string())]);
-        let decoded = decode_beatoraja_skin_request(BeatorajaSkinDecodeRequest {
-            skin_path: &skin_path,
-            kind: SkinKind::Result,
-            options: &options,
-            files: &files,
-            runtime_state: &runtime_state,
-            document_cache: None,
-            source_cache: None,
-            texture_cache: None,
-            font_cache: None,
-            installed_fonts: None,
-            // Match app loading: rank_diff.lua lives above the Result entry directory.
-            library_roots: &library_roots,
-            pinned_sources: None,
-        })
-        .expect("decode Starseeker Result within the skin library");
-        let has_rank_modes = decoded.document.property.iter().any(|p| p.name == "ランク差分表示");
+        let loaded = load_skin_document_with_path_context(
+            &skin_path,
+            SkinKind::Result,
+            &options,
+            &files,
+            &runtime_state,
+            None,
+            Some(&context),
+        )
+        .expect("load Starseeker Result within the skin library");
+        let has_rank_modes = loaded.document.property.iter().any(|p| p.name == "ランク差分表示");
         if !has_rank_modes && mode == "NEAREST RANK" {
             // Older installations only support NEXT RANK through ref 154.
             continue;
         }
-        let value = decoded
+        let value = loaded
             .document
             .value
             .iter()
@@ -389,7 +384,7 @@ fn starseeker_result_rank_diff_uses_library_scope_and_runtime_values_when_availa
             .expect("rank-difference number should retain a Lua callback")
             .parse::<usize>()
             .expect("valid Lua callback ID");
-        let mut lua_runtime = decoded.lua_runtime.expect("Starseeker value callback runtime");
+        let mut lua_runtime = loaded.lua_runtime.expect("Starseeker value callback runtime");
         let text_values = BTreeMap::new();
         let provider = RenderLuaMainState {
             state: &state,
@@ -440,14 +435,9 @@ fn starseeker_result_misscount_diff_uses_runtime_number_color_block() {
         option_values: BTreeMap::new(),
         ..LuaLoadRuntimeState::default()
     };
-    let decoded = decode_beatoraja_skin_with_options_and_runtime_state(
-        &skin_path,
-        SkinKind::Result,
-        &options,
-        &files,
-        &runtime_state,
-    )
-    .expect("decode starseeker result skin with misscount diff");
+    let decoded =
+        load_skin_document_uncached(&skin_path, SkinKind::Result, &options, &files, &runtime_state)
+            .expect("decode starseeker result skin with misscount diff");
 
     let diff_misscount = decoded
         .document
@@ -649,7 +639,14 @@ fn rmz_play7_keeps_runtime_stagefile_loading_destinations_when_available() {
         return;
     }
 
-    let decoded = decode_beatoraja_skin(&skin_path, SkinKind::Play).unwrap();
+    let decoded = load_skin_document_uncached(
+        &skin_path,
+        SkinKind::Play,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &LuaLoadRuntimeState::default(),
+    )
+    .unwrap();
     let destinations = decoded.document.all_destinations(&decoded.document.enabled_options());
     let stagefile_destinations =
         destinations.iter().filter(|destination| destination.id == "-100").collect::<Vec<_>>();

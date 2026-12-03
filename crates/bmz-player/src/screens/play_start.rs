@@ -218,6 +218,7 @@ pub struct PlayStartOptions {
     /// LR2 FREQ semitones that produced `playback_rate_percent`. Set both
     /// together through [`apply_freq_option`].
     pub freq_semitones: i8,
+    pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     pub assist: AssistOptionConfig,
     pub replay_player: Option<ReplayPlayer>,
     /// Target required by `SessionMode::GBattle`.
@@ -235,8 +236,6 @@ pub struct PlayStartOptions {
     pub hs_fix: HsFixOption,
     pub target: TargetOption,
     pub resolved_target: Option<ResolvedTarget>,
-    /// 選択ライバルの表示名。譜面のスコア有無とは独立。
-    pub rival_name: Option<String>,
     pub arrange_seed: Option<i64>,
     pub arrange_seed_2p: Option<i64>,
     /// Fresh play 用 Random Trainer seed。7K の通常 RANDOM かつ記録済み pattern が
@@ -283,6 +282,13 @@ pub struct PlayStartOptions {
     /// `CourseGaugeConstraint::Lr2/Keys5/Keys7/Keys9/Keys24` を解釈して設定。
     /// `None` なら `PlaySessionOptions` 側でチャート由来の値が使われる。
     pub course_gauge_property_override: Option<GaugeProperty>,
+}
+
+impl PlayStartOptions {
+    pub fn base_playback_rate_percent(&self) -> u16 {
+        let rate = if self.playback_rate_percent == 0 { 100 } else { self.playback_rate_percent };
+        bmz_audio::clock::clamp_playback_rate_percent(rate)
+    }
 }
 
 pub struct StartedInputPlaySession {
@@ -370,6 +376,11 @@ pub fn play_session_options_from_start(
 
     PlaySessionOptions {
         read_archive_assets: start_options.read_archive_assets,
+        compare_rules: start_options.course_gauge_override.is_none()
+            && start_options.session_mode == SessionMode::Normal
+            && !start_options.autoplay
+            && start_options.battle_target.is_none()
+            && start_options.replay_player.is_none(),
         play_config_key_mode: None,
         session_mode: start_options.session_mode,
         autoplay: start_options.autoplay,
@@ -378,17 +389,13 @@ pub fn play_session_options_from_start(
         seven_to_nine_type: start_options.seven_to_nine_type,
         seven_to_nine_rule_mode: start_options.seven_to_nine_rule_mode,
         score_save_disabled: start_options.score_save_disabled,
-        playback_rate_percent: bmz_audio::clock::clamp_playback_rate_percent(
-            if start_options.playback_rate_percent == 0 {
-                100
-            } else {
-                start_options.playback_rate_percent
-            },
-        ),
+        playback_rate_percent: start_options.base_playback_rate_percent(),
         freq_semitones: start_options.freq_semitones,
+        freq_audio_mode: start_options.freq_audio_mode,
         assist: start_options.assist,
         assist_runtime: Default::default(),
         replay_player: start_options.replay_player,
+        viewer_replay_seek: false,
         battle_opponent,
         opponent_chart: None,
         sample_rate: app_config.audio.sample_rate,
@@ -407,7 +414,6 @@ pub fn play_session_options_from_start(
         hs_fix: start_options.hs_fix,
         target: start_options.target,
         resolved_target: start_options.resolved_target,
-        rival_name: start_options.rival_name,
         arrange_seed: start_options.arrange_seed,
         arrange_seed_2p: start_options.arrange_seed_2p,
         random_trainer_seed: start_options.random_trainer_seed,
@@ -501,7 +507,7 @@ pub fn start_running_play_session_for_chart_with_audio_runtime_and_input_backend
         input_backend,
     )?;
     let score_key = prepared.score_key;
-    let mut running = open_prepared_play_audio(runtime, prepared, score_key);
+    let mut running = open_prepared_play_audio(runtime, prepared, score_key)?;
     // 表示値とFIRST_PLAY判定にはscore保存可否にかかわらず既存履歴が必要。
     let best = score_db.best_scores_for_charts(&[score_key]).ok().and_then(|mut rows| rows.pop());
     running.best_ex_score = best.as_ref().map(|best| best.ex_score);
@@ -509,17 +515,13 @@ pub fn start_running_play_session_for_chart_with_audio_runtime_and_input_backend
         .as_ref()
         .map(|best| bmz_core::clear::ClearType::rank_from_label(&best.clear_type))
         .unwrap_or(0);
-    running.gameplay.configure_prepared(|session| {
-        if session.replay_player.as_ref().is_none_or(|replay| replay.kaleid.is_none()) {
-            session.conditional.best_lamp = lamp;
-        }
-    });
+    running.set_preplay_lamp_from_score(lamp);
     running.skin_attempt.best_score_options = best.and_then(|best| best.play_options);
     if !running.score_save_disabled {
         running.best_ghost =
             score_db.best_ghost(score_key, running.session.scored_total_notes).unwrap_or(None);
     }
-    resolve_local_target_ex_score(&mut running);
+    resolve_local_play_target(&mut running);
     running.start(chart_zero_time)?;
     Ok(running)
 }
@@ -578,7 +580,7 @@ pub fn open_prepared_winit_play_session(
     prepared: PreparedInputPlaySession,
 ) -> Result<StartedInputPlaySession> {
     let score_key = prepared.prepared.score_key;
-    let mut running = open_prepared_play_audio(runtime, prepared.prepared, score_key);
+    let mut running = open_prepared_play_audio(runtime, prepared.prepared, score_key)?;
     // 表示値とFIRST_PLAY判定にはscore保存可否にかかわらず既存履歴が必要。
     let best = score_db.best_scores_for_charts(&[score_key]).ok().and_then(|mut rows| rows.pop());
     running.best_ex_score = best.as_ref().map(|best| best.ex_score);
@@ -586,30 +588,25 @@ pub fn open_prepared_winit_play_session(
         .as_ref()
         .map(|best| bmz_core::clear::ClearType::rank_from_label(&best.clear_type))
         .unwrap_or(0);
-    running.gameplay.configure_prepared(|session| {
-        if session.replay_player.as_ref().is_none_or(|replay| replay.kaleid.is_none()) {
-            session.conditional.best_lamp = lamp;
-        }
-    });
+    running.set_preplay_lamp_from_score(lamp);
     running.skin_attempt.best_score_options = best.and_then(|best| best.play_options);
     if !running.score_save_disabled {
         running.best_ghost =
             score_db.best_ghost(score_key, running.session.scored_total_notes).unwrap_or(None);
     }
-    resolve_local_target_ex_score(&mut running);
+    resolve_local_play_target(&mut running);
     Ok(StartedInputPlaySession { running, input: prepared.input })
 }
 
-fn resolve_local_target_ex_score(running: &mut RunningPlaySession) {
-    if running.resolved_target.is_some() {
+fn resolve_local_play_target(running: &mut RunningPlaySession) {
+    if running.effective_target.is_some() {
         return;
     }
     // 既存挙動どおり、保存無効プレイではMyBestターゲットの解決にDB値を使わない。
     // best_ex_score自体はskin表示とFIRST_PLAY判定のため保持する。
     let target_best = if running.score_save_disabled { None } else { running.best_ex_score };
-    running.target_ex_score = running
-        .target_option
-        .target_ex_score_with_best(running.session.scored_total_notes, target_best);
+    running.effective_target =
+        running.target_option.resolve_local_target(running.session.scored_total_notes, target_best);
 }
 
 pub fn start_running_play_session_for_chart_with_winit_input(
@@ -803,6 +800,7 @@ pub fn apply_queued_replay(
     options.arrange_pattern = replay.replay.lane_shuffle_pattern.clone();
     // Play back at the recorded rate, not the player's current FREQ.
     options.freq_semitones = replay.replay.recorded_freq_semitones();
+    options.freq_audio_mode = replay.replay.freq_audio_mode;
     options.playback_rate_percent = freq_playback_rate_percent(options.freq_semitones);
     // Replays of past plays were recorded by a human; never autoplay them.
     options.autoplay = false;
@@ -845,6 +843,7 @@ mod tests {
             seven_to_nine_type: SevenToNineType::default(),
             seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
             freq_semitones: 0,
+            freq_audio_mode: Default::default(),
         };
         apply_arrange_override(&mut options, &arrange);
 
@@ -1153,9 +1152,12 @@ mod tests {
 
     #[test]
     fn queued_course_replay_plays_at_its_recorded_freq() {
-        let replay =
+        use bmz_core::freq::FreqAudioMode;
+
+        let mut replay =
             ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new())
                 .with_freq_semitones(4);
+        replay.freq_audio_mode = FreqAudioMode::Speed;
         let queued = crate::storage::replay::QueuedCourseReplay {
             position: 0,
             chart_id: 1,
@@ -1165,11 +1167,13 @@ mod tests {
         // The current profile FREQ must not leak into the replay.
         let mut options = PlayStartOptions::default();
         apply_freq_option(&mut options, -2);
+        options.freq_audio_mode = FreqAudioMode::Unprocessed;
 
         apply_queued_replay(&mut options, &queued).unwrap();
 
         assert_eq!(options.freq_semitones, 4);
         assert_eq!(options.playback_rate_percent, 126);
+        assert_eq!(options.freq_audio_mode, FreqAudioMode::Speed);
     }
 
     #[test]
@@ -1191,6 +1195,39 @@ mod tests {
                 "selected {selected:?} should map to {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn comparison_scoring_is_enabled_only_for_live_normal_chart_starts() {
+        let app = AppConfig::default();
+        let options = |start| play_session_options_from_start(&app, start);
+        assert!(options(PlayStartOptions::default()).compare_rules);
+        for mode in [
+            SessionMode::Practice,
+            SessionMode::Autoplay,
+            SessionMode::AutoplayBattle,
+            SessionMode::GBattle,
+        ] {
+            assert!(
+                !options(PlayStartOptions { session_mode: mode, ..Default::default() })
+                    .compare_rules
+            );
+        }
+        assert!(!options(PlayStartOptions { autoplay: true, ..Default::default() }).compare_rules);
+        assert!(
+            !options(PlayStartOptions {
+                course_gauge_override: Some(GaugeType::Class),
+                ..Default::default()
+            })
+            .compare_rules
+        );
+        assert!(
+            !options(PlayStartOptions {
+                replay_player: Some(Default::default()),
+                ..Default::default()
+            })
+            .compare_rules
+        );
     }
 
     #[test]

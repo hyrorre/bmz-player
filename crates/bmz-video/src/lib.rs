@@ -74,7 +74,7 @@ pub fn video_duration_us(path: &Path) -> Result<i64> {
 pub struct VideoBgaDecoder {
     path: PathBuf,
     follow_playback_time: bool,
-    receiver: Option<Receiver<QueuedDecodedFrame>>,
+    receiver: Option<Receiver<ChannelMessage>>,
     clocked_frames: Option<Arc<Mutex<ClockedFrameState>>>,
     pending: VecDeque<DecodedFrame>,
     current: Option<DecodedFrame>,
@@ -87,9 +87,10 @@ pub struct VideoBgaDecoder {
     retirement: Option<retirement::Retirement>,
 }
 
-struct QueuedDecodedFrame {
+struct ChannelMessage {
     generation: u64,
-    frame: DecodedFrame,
+    // EOF travels after the last picture in the same bounded channel.
+    frame: Option<DecodedFrame>,
 }
 
 struct SelectedVideoStream {
@@ -178,6 +179,11 @@ enum ClockedFrameWait {
 impl VideoBgaDecoder {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_inner(path, false, ChannelDecodeState::default())
+    }
+
+    /// Use a fresh input and decoder on restart for deterministic offline frame timing.
+    pub fn open_for_export(path: &Path) -> Result<Self> {
+        Self::open_inner(path, false, ChannelDecodeState::for_export())
     }
 
     /// Open a chart video for live playback at the given canvas size.
@@ -325,7 +331,7 @@ impl VideoBgaDecoder {
 
         if let Some(receiver) = self.receiver.as_ref() {
             while let Ok(queued) = receiver.try_recv() {
-                self.channel_decode.recycle(Some(queued.frame));
+                self.channel_decode.recycle(queued.frame);
             }
         }
         // A blocked sender can still publish an old frame after the drain.
@@ -353,30 +359,43 @@ impl VideoBgaDecoder {
     /// Offline selection waits for the first future PTS or EOF, so decode speed
     /// cannot affect the selected picture. Use `open`, not the live clock mode.
     pub fn frame_at_blocking(&mut self, video_offset_us: i64) -> Result<Option<&DecodedFrame>> {
+        self.frame_at_blocking_with_change(video_offset_us).map(|(frame, _)| frame)
+    }
+
+    /// Also reports whether offline selection advanced to a new picture on this call,
+    /// so a caller keeping the previous picture can avoid a redundant upload.
+    pub fn frame_at_blocking_with_change(
+        &mut self,
+        video_offset_us: i64,
+    ) -> Result<(Option<&DecodedFrame>, bool)> {
         anyhow::ensure!(!self.follow_playback_time, "offline selection requires channel mode");
+        let mut changed = false;
         while self.pending.front().is_some_and(|f| f.pts_us <= video_offset_us) {
+            self.channel_decode.recycle(self.current.take());
             self.current = self.pending.pop_front();
+            changed = true;
         }
         while self.pending.is_empty() && !self.finished {
             self.wake_decoder();
             let receiver = self.receiver.as_ref().expect("channel decoder");
-            match receiver.recv_timeout(Duration::from_millis(20)) {
-                Ok(queued) if queued.generation != self.channel_decode.generation() => {}
-                Ok(queued) if queued.frame.pts_us <= video_offset_us => {
-                    self.current = Some(queued.frame)
+            match receiver.recv() {
+                Ok(queued) if queued.generation != self.channel_decode.generation() => {
+                    self.channel_decode.recycle(queued.frame);
                 }
-                Ok(queued) => self.pending.push_back(queued.frame),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    if self.channel_decode.finished() {
-                        self.finished = true;
-                    }
+                Ok(ChannelMessage { frame: Some(frame), .. })
+                    if frame.pts_us <= video_offset_us =>
+                {
+                    self.channel_decode.recycle(self.current.replace(frame));
+                    changed = true;
                 }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                Ok(ChannelMessage { frame: Some(frame), .. }) => self.pending.push_back(frame),
+                Ok(ChannelMessage { frame: None, .. }) => self.finished = true,
+                Err(_) => {
                     anyhow::bail!("video decoder failed: {}", self.path.display());
                 }
             }
         }
-        Ok(self.current.as_ref())
+        Ok((self.current.as_ref(), changed))
     }
 
     /// チャンネルをdrainして `video_offset_us` 以下の最新フレームを返す。
@@ -410,17 +429,20 @@ impl VideoBgaDecoder {
             loop {
                 match receiver.try_recv() {
                     Ok(queued) if queued.generation != decode_generation => {
-                        self.channel_decode.recycle(Some(queued.frame));
+                        self.channel_decode.recycle(queued.frame);
                     }
-                    Ok(QueuedDecodedFrame { frame, .. }) if frame.pts_us <= video_offset_us => {
+                    Ok(ChannelMessage { frame: Some(frame), .. })
+                        if frame.pts_us <= video_offset_us =>
+                    {
                         self.channel_decode.recycle(latest_due.replace(frame));
                     }
-                    Ok(QueuedDecodedFrame { frame, .. }) => {
+                    Ok(ChannelMessage { frame: Some(frame), .. }) => {
                         self.pending.push_back(frame);
                         break;
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Ok(ChannelMessage { frame: None, .. })
+                    | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         self.finished = true;
                         break;
                     }
@@ -434,10 +456,6 @@ impl VideoBgaDecoder {
 
         // Publish returned buffers before waking a decoder parked on a full channel.
         self.wake_decoder();
-
-        if self.channel_decode.finished() && self.pending.is_empty() {
-            self.finished = true;
-        }
 
         self.current.as_ref()
     }

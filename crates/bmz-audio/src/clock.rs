@@ -141,15 +141,17 @@ impl AudioClock {
     }
 
     pub fn now(&self) -> TimeUs {
-        self.now_at(Instant::now())
+        if self.running && self.started_at.is_some() {
+            self.now_at(Instant::now())
+        } else {
+            self.sample_time()
+        }
     }
 
     pub fn now_at(&self, frame_at: Instant) -> TimeUs {
-        if !self.running {
-            return TimeUs(self.chart_zero_time_us);
-        }
-
-        if let Some(started_at) = self.started_at {
+        if self.running
+            && let Some(started_at) = self.started_at
+        {
             let wall_elapsed_us =
                 frame_at.saturating_duration_since(started_at).as_micros().min(i64::MAX as u128)
                     as i64;
@@ -157,6 +159,13 @@ impl AudioClock {
             return TimeUs(self.chart_zero_time_us.saturating_add(elapsed_us));
         }
 
+        self.sample_time()
+    }
+
+    fn sample_time(&self) -> TimeUs {
+        if !self.running {
+            return TimeUs(self.chart_zero_time_us);
+        }
         // Tests and clocks restored from an explicit output position do not have a monotonic
         // anchor. Preserve the old hardware-frame calculation for those snapshots.
         let frame = self.current_frame.load(Ordering::Relaxed);

@@ -2,6 +2,21 @@ use super::*;
 
 impl WinitApp {
     pub(super) fn advance_play_ending(&mut self) {
+        let Some(completion) = self.play.play_ending.as_ref().map(|ending| ending.completion)
+        else {
+            return;
+        };
+        // フォルダ内Autoplayでは、終了演出中に成立した E1+E2 長押しでキューを止める。
+        if completion == PlayEndingCompletion::AdvanceAutoplayFolder
+            && self.stop_play_if_exit_hold_elapsed()
+        {
+            self.clear_play_control_holds();
+            return;
+        }
+        let waits_for_exit_hold = play_ending_waits_for_exit_hold(
+            completion,
+            self.play.play_exit_hold_started_at.is_some(),
+        );
         let Some(ending) = &self.play.play_ending else {
             return;
         };
@@ -10,7 +25,7 @@ impl WinitApp {
             return;
         }
         if ending.failed {
-            if ending.started_at.elapsed() >= self.play_close_duration() {
+            if ending.started_at.elapsed() >= self.play_close_duration() && !waits_for_exit_hold {
                 self.finish_play_ending();
             }
             return;
@@ -30,7 +45,9 @@ impl WinitApp {
         else {
             return;
         };
-        if fadeout_started_at.elapsed() >= self.play_fadeout_duration(ending.completion) {
+        if fadeout_started_at.elapsed() >= self.play_fadeout_duration(ending.completion)
+            && !waits_for_exit_hold
+        {
             self.finish_play_ending();
         }
     }
@@ -44,6 +61,15 @@ impl WinitApp {
             .is_some_and(|active| active.running.pending_finished.is_some())
         {
             return;
+        }
+        if self
+            .play
+            .play_ending
+            .as_ref()
+            .is_some_and(|ending| ending.completion == PlayEndingCompletion::ViewerWait)
+        {
+            // Entering viewer wait clears the queue. Apply the seek first, even during cooldown.
+            self.apply_pending_viewer_seek(true);
         }
         let Some(mut ending) = self.play.play_ending.take() else {
             return;
@@ -61,8 +87,14 @@ impl WinitApp {
                 return;
             }
             PlayEndingCompletion::Select => {
-                tracing::info!("play fadeout before chart start completed; returning to select");
+                tracing::info!("play cancel fadeout completed; returning to select");
                 self.abort_pending_play_start();
+                return;
+            }
+            PlayEndingCompletion::AdvanceAutoplayFolder => {
+                self.publish_helper_play_end(false);
+                self.play.active_play = None;
+                self.advance_autoplay_folder();
                 return;
             }
             PlayEndingCompletion::RetiredCourse => {
@@ -88,7 +120,7 @@ impl WinitApp {
         let Some(mut started) = self.play.active_play.take() else {
             return;
         };
-        let finished = match ending.finished.take() {
+        let mut finished = match ending.finished.take() {
             Some(finished) => finished,
             None if started.running.finished.is_some() => {
                 started.running.finished.clone().expect("checked above")
@@ -110,8 +142,7 @@ impl WinitApp {
                         source_ln_profile: started.running.source_ln_profile,
                         chart_length_ms: Some(chart_length_ms),
                         play_duration_ms: Some(play_duration_ms),
-                        target_ex_score: started.running.target_ex_score,
-                        target_name: &started.running.target_name,
+                        effective_target: started.running.effective_target.as_ref(),
                         target: started.running.target_option,
                         score_key: started.running.score_key,
                         practice_mode: started.running.practice_mode
@@ -151,6 +182,15 @@ impl WinitApp {
                 }
             }
         };
+        for summary in finished.summaries_mut() {
+            crate::app::skin_flow_prewarm::apply_final_play_target(
+                summary,
+                started.running.effective_target.as_ref(),
+                &mut self.skin.result_skin_prewarm,
+                &mut self.skin.skin_pipeline,
+            );
+        }
+
         match finished_play_action(
             self.viewer_mode,
             self.skip_result,
@@ -234,8 +274,6 @@ impl WinitApp {
             // 中間リザルトは scene 時間経過で次の曲へ、それ以外は選曲へ戻る。
             let action = if self.is_course_intermediate_result() {
                 self.course_intermediate_exit_action()
-            } else if self.autoplay_folder_has_next() {
-                ResultExitAction::AdvanceAutoplayFolder
             } else {
                 ResultExitAction::Leave
             };
@@ -320,7 +358,6 @@ impl WinitApp {
             }
             ResultExitAction::AdvanceCourse => self.advance_to_next_course_chart(),
             ResultExitAction::FinishCourse => self.finish_course_after_intermediate_result(),
-            ResultExitAction::AdvanceAutoplayFolder => self.advance_autoplay_folder(),
         }
     }
 
@@ -422,10 +459,22 @@ pub(super) const fn finished_play_action(
 pub(super) const fn play_ending_completion(
     viewer_mode: bool,
     skip_result: bool,
+    autoplay_folder_active: bool,
 ) -> PlayEndingCompletion {
     if viewer_mode && !skip_result {
         PlayEndingCompletion::ViewerWait
+    } else if autoplay_folder_active {
+        PlayEndingCompletion::AdvanceAutoplayFolder
     } else {
         PlayEndingCompletion::Result
     }
+}
+
+/// フォルダ内Autoplayでは、E1+E2 長押しの途中に次の曲へ進まない。
+/// 長押しが成立すれば選曲へ戻り、途中で離せば次の曲へ進む。
+pub(super) const fn play_ending_waits_for_exit_hold(
+    completion: PlayEndingCompletion,
+    exit_hold_started: bool,
+) -> bool {
+    matches!(completion, PlayEndingCompletion::AdvanceAutoplayFolder) && exit_hold_started
 }

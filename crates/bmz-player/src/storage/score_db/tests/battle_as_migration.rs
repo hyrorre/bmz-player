@@ -22,7 +22,8 @@ fn battle_as_record(ex_score: u32, clear_type: ClearType, played_at: i64) -> Sco
 fn database_before_battle_as_migration() -> ScoreDatabase {
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();
-    run_migrations(&mut conn, SCORE_MIGRATIONS).unwrap();
+    let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 41);
+    run_migrations(&mut conn, &SCORE_MIGRATIONS[..before]).unwrap();
     ScoreDatabase { conn }
 }
 

@@ -2,7 +2,7 @@ use super::*;
 use bmz_chart::model::{ScrollEvent, SpeedEvent, TimingEvent, TimingEventKind};
 
 fn timing_event(tick: u64, time_ms: i64, kind: TimingEventKind) -> TimingEvent {
-    TimingEvent { tick: ChartTick(tick), time: TimeUs(time_ms * 1_000), kind }
+    TimingEvent { tick: ChartTick(tick), sub_tick: 0, time: TimeUs(time_ms * 1_000), kind }
 }
 
 /// 120 BPM -> 150 at 1000ms, STOP + repeated 150 at 1800ms, 100 at 3100ms,

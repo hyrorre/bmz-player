@@ -150,9 +150,10 @@ fn ensure_leading_bar_line(chart: &mut PlayableChart) {
     if has_origin {
         return;
     }
-    chart
-        .bar_lines
-        .insert(0, crate::model::BarLine { measure: 0, tick: ChartTick(0), time: TimeUs(0) });
+    chart.bar_lines.insert(
+        0,
+        crate::model::BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) },
+    );
 }
 
 /// beatoraja の `marginSection = marginTime * BPM / 240000` を tick 換算した値。
@@ -196,7 +197,12 @@ mod tests {
             swbga_definitions: Vec::new(),
             bga_keybound_events: Vec::new(),
             bga_asset_by_bmp_key: Default::default(),
-            bar_lines: vec![BarLine { measure: 0, tick: ChartTick(0), time: TimeUs(0) }],
+            bar_lines: vec![BarLine {
+                measure: 0,
+                tick: ChartTick(0),
+                sub_tick: 0,
+                time: TimeUs(0),
+            }],
             sounds: Vec::new(),
             bga_assets: Vec::new(),
             total_notes: 0,
@@ -210,6 +216,7 @@ mod tests {
             lane,
             kind: NoteKind::Tap,
             tick: ChartTick(tick),
+            sub_tick: 0,
             time: TimeUs(time_us),
             sound: None,
             layered_sounds: Vec::new(),
@@ -240,6 +247,7 @@ mod tests {
         chart.lane_notes[Lane::Scratch.index()].push(tap(1, Lane::Scratch, 0, 0));
         chart.bgm_events.push(SoundEvent {
             tick: ChartTick(7680),
+            sub_tick: 0,
             time: TimeUs(3_200_000),
             sound: SoundId(1),
         });
@@ -280,6 +288,7 @@ mod tests {
             lane: Lane::Key1,
             kind: NoteKind::Invisible,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: None,
             layered_sounds: Vec::new(),
@@ -299,6 +308,7 @@ mod tests {
             lane: Lane::Key1,
             kind: NoteKind::Mine,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: None,
             layered_sounds: Vec::new(),
@@ -315,6 +325,7 @@ mod tests {
         chart.lane_notes[Lane::Key1.index()].push(tap(1, Lane::Key1, 0, 0));
         chart.timing_events.push(TimingEvent {
             tick: ChartTick(3840),
+            sub_tick: 0,
             time: TimeUs(1_600_000),
             kind: TimingEventKind::BpmChange { bpm: 180.0 },
         });

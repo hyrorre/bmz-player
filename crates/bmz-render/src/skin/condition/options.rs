@@ -142,7 +142,8 @@ pub(in crate::skin) fn test_skin_op(
         SKIN_OPTION_BMZ_SCORE_GRADE_AVAILABLE => score_grade_facts(state).is_some(),
         SKIN_OPTION_BMZ_FIRST_PLAY => {
             if state.result_failed.is_some() {
-                state.previous_best_ex_score.is_none()
+                state.skin_attempt.display_rule_index.is_none()
+                    && state.previous_best_ex_score.is_none()
             } else {
                 state.play_screen && state.best_ex_score.is_none()
             }
@@ -209,7 +210,9 @@ pub(in crate::skin) fn test_skin_op(
             bpm_change_option(op, state)
         }
         SKIN_OPTION_BMZ_EXIT_HOLD_ACTIVE => state.exit_hold.elapsed_ms.is_some(),
+        SKIN_OPTION_BMZ_SYSTEM_MESSAGE_VISIBLE => state.system_message_visible,
         SKIN_OPTION_BMZ_CHART_TEXT_VISIBLE => state.chart_text_visible,
+        SKIN_OPTION_BMZ_DIFFICULTY_TABLES_VISIBLE => !state.difficulty_tables.joined().is_empty(),
         SKIN_OPTION_BMZ_CHART_MISS_TEXT_ACTIVE => state.chart_miss_text_ms.is_some(),
         SKIN_OPTION_BMZ_JUDGE_LANE_PGREAT_BASE..=SKIN_OPTION_BMZ_JUDGE_LANE_PGREAT_LAST => {
             state.judge_lane_index[(op - SKIN_OPTION_BMZ_JUDGE_LANE_PGREAT_BASE) as usize]
@@ -511,6 +514,9 @@ fn play_rank_option_matches(op: i32, state: &SkinDrawState) -> bool {
 /// The pre-save best value an update option compares with. Result without a
 /// previous record uses beatoraja's empty ScoreData value; other scenes keep none.
 fn result_previous_best(state: &SkinDrawState, previous: Option<u32>, empty: u32) -> Option<u32> {
+    if state.skin_attempt.display_rule_index.is_some() {
+        return None;
+    }
     previous.or_else(|| state.result_failed.is_some().then_some(empty))
 }
 

@@ -54,25 +54,32 @@ fn installed_social_play_document_decodes_when_available() {
 }
 
 #[test]
-fn installed_social_documents_decode_when_available() {
+fn installed_social_documents_select_and_play() {
+    assert_social_documents(&["select", "play_7"]);
+}
+
+#[test]
+fn installed_social_documents_decide() {
+    assert_social_documents(&["decide", "decide2"]);
+}
+
+#[test]
+fn installed_social_documents_result() {
+    assert_social_documents(&["result", "result_course", "result_simple", "result_course_simple"]);
+}
+
+#[test]
+fn installed_social_documents_alternate_results() {
+    assert_social_documents(&["result2", "result2_course", "result3"]);
+}
+
+fn assert_social_documents(names: &[&str]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins");
     let state = LuaLoadRuntimeState {
         number_values: BTreeMap::from([(74, 1000), (71, 1500), (150, 1400), (121, 1450)]),
         ..Default::default()
     };
-    for name in [
-        "select",
-        "play_7",
-        "decide",
-        "decide2",
-        "result",
-        "result_course",
-        "result_simple",
-        "result_course_simple",
-        "result2",
-        "result2_course",
-        "result3",
-    ] {
+    for name in names {
         let entry = root.join(format!("SocialSkin/lua/{name}.luaskin"));
         if !entry.is_file() {
             continue;

@@ -36,23 +36,21 @@ pub(super) fn result_ir_scroll_rows_for_control(control: &ResolvedControl) -> Op
     }
 }
 
-/// コース曲間の中間リザルトかどうか。active_course を保持したまま finished_play
-/// だけが立ち、finished_course はまだ無い状態を指す。中間リザルトでは retry を
-/// 無効化し、次の曲へ進むだけにする (beatoraja MusicResult のコース分岐相当)。
 /// 保存しないプレイのリザルトで、選曲キャッシュの IR ランキングを表示するか。
 ///
 /// オートプレイとリプレイ再生が対象で、コース中の単曲リザルトも含む。
-/// フォルダ連続オートプレイは曲ごとの通信を増やさないよう対象外にする。
 /// プラクティスや保存しない変換のプレイ、Viewer・latency 検証も対象外。
 pub(super) fn cached_result_ir_applies(
     autoplay: bool,
     replay_playback: bool,
-    autoplay_folder_active: bool,
     viewer_or_validation: bool,
 ) -> bool {
-    (autoplay || replay_playback) && !autoplay_folder_active && !viewer_or_validation
+    (autoplay || replay_playback) && !viewer_or_validation
 }
 
+/// コース曲間の中間リザルトかどうか。active_course を保持したまま finished_play
+/// だけが立ち、finished_course はまだ無い状態を指す。中間リザルトでは retry を
+/// 無効化し、次の曲へ進むだけにする (beatoraja MusicResult のコース分岐相当)。
 pub(super) fn is_course_intermediate_result(
     active_course: bool,
     finished_course: bool,
@@ -384,6 +382,21 @@ pub(super) fn apply_course_result_lua_load_state(
         .insert("skin/WMII_FHD/result/courseData.json".to_string(), course_data);
 }
 
+pub(super) fn apply_scoring_rule_texts(
+    state: &mut bmz_skin::LuaLoadRuntimeState,
+    primary: bmz_gameplay::rule::RuleMode,
+    comparison: Option<usize>,
+    result_gauge: Option<i32>,
+) {
+    use bmz_render::skin::{
+        STRING_PRIMARY_SCORING_DETAILS, STRING_PRIMARY_SCORING_RULE, scoring_rule_text,
+    };
+    let primary = crate::skin_extension::rule_mode_index(primary);
+    for id in STRING_PRIMARY_SCORING_RULE..=STRING_PRIMARY_SCORING_DETAILS {
+        state.text_values.insert(id, scoring_rule_text(id, primary, comparison, result_gauge));
+    }
+}
+
 pub(super) fn apply_result_summary_lua_load_state(
     runtime_state: &mut bmz_skin::LuaLoadRuntimeState,
     summary: &ResultSummary,
@@ -398,18 +411,30 @@ pub(super) fn apply_result_summary_lua_load_state(
         difficulty: bmz_render::plan::skin_difficulty_code(&summary.difficulty_name),
         ex_score: summary.ex_score,
         total_notes: summary.total_notes,
+        skin_attempt: summary.skin_attempt,
+        previous_best_ex_score: summary.previous_best_ex_score,
+        previous_best_max_combo: summary.previous_best_max_combo,
+        previous_best_bp: summary.previous_best_bp,
+        max_combo: summary.max_combo,
+        result_bp: Some(summary.bp),
         result_failed: Some(false),
         ..Default::default()
     };
-    for option in (150..=155).chain(300..=308) {
+    for option in (150..=155).chain(300..=308).chain([
+        bmz_render::skin::SKIN_OPTION_BMZ_FIRST_PLAY,
+        330,
+        331,
+        332,
+        335,
+        1330,
+        1331,
+        1332,
+        1335,
+    ]) {
         runtime_state
             .option_values
             .insert(option, bmz_render::skin::lua_main_state_option(option, &[], &result_state));
     }
-    runtime_state.option_values.insert(
-        bmz_render::skin::SKIN_OPTION_BMZ_FIRST_PLAY,
-        summary.previous_best_ex_score.is_none(),
-    );
     for option in 320..=327 {
         runtime_state.option_values.insert(option, false);
     }
@@ -419,7 +444,7 @@ pub(super) fn apply_result_summary_lua_load_state(
         runtime_state.option_values.insert(option, true);
     }
     runtime_state.text_values.extend([
-        (1, summary.target_name.clone()),
+        (1, summary.effective_target_name.clone().unwrap_or_default()),
         (3, bmz_render::skin::target_setting_name(&summary.target.as_string())),
         (1001, table_primary.to_string()),
         (1002, table_level.to_string()),
@@ -434,6 +459,13 @@ pub(super) fn apply_result_summary_lua_load_state(
         &summary.subartist,
     );
     apply_judge_rank_lua_load_state(runtime_state, summary.judge_rank);
+    apply_chart_bpm_lua_load_state(
+        runtime_state,
+        summary.initial_bpm,
+        result_min_bpm(summary),
+        result_max_bpm(summary),
+        result_main_bpm(summary),
+    );
     runtime_state.event_index_values.insert(
         308,
         i32::try_from(result_long_note_mode_index(summary.long_note_mode)).unwrap_or_default(),
@@ -523,8 +555,14 @@ pub(super) fn lua_runtime_state_for_result(
     autoplay: bool,
     key_mode: KeyMode,
     mut number_values: BTreeMap<i32, i32>,
+    lane_scores: [Option<bmz_render::scene::ResultLaneScore>; LANE_COUNT],
     player_name: &str,
 ) -> bmz_skin::LuaLoadRuntimeState {
+    use bmz_render::skin::{
+        SKIN_REF_BMZ_LANE_BP_BASE, SKIN_REF_BMZ_LANE_NOTES_BASE, SKIN_REF_BMZ_LANE_RANK_BASE,
+        SKIN_TEXT_BMZ_LANE_EX_RATE_BASE,
+    };
+
     let ir_online = ir_name.is_some();
     let mut option_values = BTreeMap::new();
     option_values.insert(1008, table_song);
@@ -547,12 +585,32 @@ pub(super) fn lua_runtime_state_for_result(
         option_values.insert(option, result_key_mode_option_matches(option, key_mode));
     }
     extend_bmz_key_mode_lua_state(&mut number_values, &mut option_values, key_mode);
+    let mut text_values = BTreeMap::from([
+        (2, player_name.to_string()),
+        (1020, ir_name.unwrap_or_default().to_string()),
+    ]);
+    let count = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
+    for (index, score) in lane_scores.into_iter().enumerate() {
+        let offset = index as i32;
+        let rank = SKIN_REF_BMZ_LANE_RANK_BASE + offset;
+        number_values.extend([
+            (SKIN_REF_BMZ_LANE_NOTES_BASE + offset, score.map_or(i32::MIN, |s| count(s.notes))),
+            (rank, score.and_then(|s| s.rank_index()).map_or(i32::MIN, |n| n as i32)),
+            (
+                SKIN_REF_BMZ_LANE_BP_BASE + offset,
+                score.and_then(|s| s.displayed_bp()).map_or(i32::MIN, count),
+            ),
+        ]);
+        if let Some(label) = score.and_then(|s| s.rank_label()) {
+            text_values.insert(rank, label.to_string());
+        }
+        if let Some(rate) = score.and_then(|s| s.ex_rate_label()) {
+            text_values.insert(SKIN_TEXT_BMZ_LANE_EX_RATE_BASE + offset, rate);
+        }
+    }
     bmz_skin::LuaLoadRuntimeState {
         number_values,
-        text_values: BTreeMap::from([
-            (2, player_name.to_string()),
-            (1020, ir_name.unwrap_or_default().to_string()),
-        ]),
+        text_values,
         option_values,
         ..Default::default()
     }
@@ -576,17 +634,20 @@ fn apply_chart_text_lua_load_state(
     artist: &str,
     subartist: &str,
 ) {
-    let full = |main: &str, sub: &str| {
-        if sub.is_empty() { main.to_string() } else { format!("{main} {sub}") }
-    };
     state.text_values.extend([
-        (10, title.to_string()),
+        (10, bmz_core::freq::freq_title(title.to_string(), state.freq_semitones)),
         (11, subtitle.to_string()),
-        (12, full(title, subtitle)),
+        (
+            12,
+            bmz_core::freq::freq_title(
+                bmz_render::skin::full_label(title, subtitle),
+                state.freq_semitones,
+            ),
+        ),
         (13, genre.to_string()),
         (14, artist.to_string()),
         (15, subartist.to_string()),
-        (16, full(artist, subartist)),
+        (16, bmz_render::skin::full_label(artist, subartist)),
     ]);
 }
 
@@ -649,11 +710,27 @@ pub(super) fn apply_play_chart_facts_lua_load_state(
         (176, facts.min_bpm >= facts.max_bpm),
         (177, facts.min_bpm < facts.max_bpm),
     ]);
-    state.number_values.extend([
-        (90, facts.max_bpm.round() as i32),
-        (91, facts.min_bpm.round() as i32),
-        (92, facts.main_bpm.round() as i32),
-    ]);
+    apply_chart_bpm_lua_load_state(
+        state,
+        facts.main_bpm,
+        facts.min_bpm,
+        facts.max_bpm,
+        facts.main_bpm,
+    );
+}
+
+fn apply_chart_bpm_lua_load_state(
+    state: &mut bmz_skin::LuaLoadRuntimeState,
+    initial: f64,
+    min: f64,
+    max: f64,
+    main: f64,
+) {
+    let rate = bmz_core::freq::freq_playback_rate_percent(state.freq_semitones);
+    state.number_values.extend(
+        [(90, max), (91, min), (92, main), (160, initial)]
+            .map(|(id, bpm)| (id, bmz_core::freq::bpm_at_playback_rate(bpm, rate) as i32)),
+    );
 }
 
 pub(super) fn apply_chart_length_lua_load_state(
@@ -711,21 +788,22 @@ pub(super) fn lua_runtime_state_for_play(
         (170, i32::try_from(previous_best_ex_score).unwrap_or(i32::MAX)),
     ]);
     extend_bmz_key_mode_lua_state(&mut number_values, &mut option_values, key_mode);
-    let target_name = bmz_render::skin::play_target_name(
-        &options.target.as_string(),
-        options
-            .rival_name
-            .as_deref()
-            .or_else(|| options.resolved_target.as_ref().map(|target| target.name.as_str())),
-    );
     let mut runtime_state = bmz_skin::LuaLoadRuntimeState {
         number_values,
         text_values: BTreeMap::from([
-            (1, target_name.clone()),
+            (
+                1,
+                ResolvedTarget::prepared_chart_name(
+                    options.resolved_target.as_ref(),
+                    options.target,
+                )
+                .unwrap_or_default(),
+            ),
             (2, player_name.to_string()),
             (3, bmz_render::skin::target_setting_name(&options.target.as_string())),
         ]),
         option_values,
+        freq_semitones: options.freq_semitones,
         ..Default::default()
     };
     apply_skin_attempt_lua_load_state(&mut runtime_state, skin_attempt);
@@ -854,9 +932,17 @@ pub(super) fn apply_decide_chart_lua_load_state(
         &snapshot.difficulty_name,
         &snapshot.play_level,
     );
+    let duration_ms = snapshot.note_display_duration_ms;
+    if duration_ms > 0 {
+        runtime_state.number_values.extend([
+            (312, duration_ms),
+            (313, bmz_render::skin::duration_to_green_number_ms(duration_ms)),
+        ]);
+    }
     // Without these, a skin that concatenates the table text at load would
     // embed the unresolved text-ref sentinel instead of the table label.
     runtime_state.text_values.extend([
+        (1, snapshot.effective_target_name.clone().unwrap_or_default()),
         (1001, snapshot.table_text_primary.clone()),
         (1002, snapshot.table_text_secondary.clone()),
         (1003, snapshot.table_text_fallback.clone()),

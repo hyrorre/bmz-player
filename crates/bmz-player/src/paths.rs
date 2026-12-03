@@ -10,6 +10,26 @@ mod skin_access;
 pub const RESOURCE_PATH_PREFIX: &str = "resource:";
 pub const DATA_PATH_PREFIX: &str = "data:";
 
+pub(crate) fn sanitize_filename_component(value: &str) -> String {
+    let value: String = value
+        .chars()
+        .map(|ch| match ch {
+            '\\' => '￥',
+            '/' => '／',
+            ':' => '：',
+            '*' => '＊',
+            '?' => '？',
+            '"' => '”',
+            '<' => '＜',
+            '>' => '＞',
+            '|' => '｜',
+            ch if ch.is_control() => ' ',
+            ch => ch,
+        })
+        .collect();
+    value.trim().trim_matches('.').trim().to_string()
+}
+
 /// ライブラリへ保存するファイルシステムパスを正準化する。
 ///
 /// Windows の `canonicalize()` が付ける extended-length path prefix は

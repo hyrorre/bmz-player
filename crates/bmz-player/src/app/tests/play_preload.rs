@@ -1,6 +1,9 @@
 use super::*;
+use crate::app::play_preload::play_preload_session_options;
 use crate::bootstrap::profile_tests::ProfileTestDir;
-use crate::screens::play_session::PlaySessionOptions;
+use crate::screens::play_session::{
+    PlaySessionOptions, build_prepared_play_session_from_preloaded,
+};
 
 #[test]
 fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
@@ -16,6 +19,8 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
             library_db_path: boot.app_paths.library_db.clone(),
             normalization_output_gain: 1.0,
         },
+        Arc::default(),
+        None,
     );
     let result = pending.rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!((result.generation, result.chart_id), (41, chart_id));
@@ -33,6 +38,8 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
         chart_id,
         options,
         PlayPreloadSource::Cached { chart: Box::new(prepared.clone()), normalization_gain: 0.75 },
+        Arc::default(),
+        None,
     );
     assert!(pending.prepared_chart.get().is_some());
     let result = pending.rx.recv_timeout(Duration::from_secs(10)).unwrap();
@@ -42,6 +49,285 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
     assert_eq!(cached.preloaded.score_key, imported.preloaded.score_key);
     assert_eq!(cached.preloaded.audio.output_sample_rate(), 44_100);
     assert_eq!(cached.preloaded.chart_normalization_gain, 0.75);
+}
+
+#[test]
+fn superseded_speed_preload_waits_for_the_previous_worker_to_release_pcm() {
+    let data = ProfileTestDir::new();
+    let (boot, path, copy) = super::boot_chart::registered_charts(&data);
+    let old_chart = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let next_chart = boot.library_db.chart_id_by_chart_file_path(&copy).unwrap().unwrap();
+    let options = PlaySessionOptions {
+        freq_audio_mode: bmz_core::freq::FreqAudioMode::Speed,
+        playback_rate_percent: 50,
+        ..Default::default()
+    };
+    let source = || PlayPreloadSource::Import {
+        library_db_path: boot.app_paths.library_db.clone(),
+        normalization_output_gain: 1.0,
+    };
+    // Model a worker still unwinding after its generation was cancelled.
+    let worker = Arc::new(std::sync::Mutex::new(()));
+    let previous = worker.lock().unwrap();
+    let old =
+        PendingPlayPreload::spawn(1, old_chart, options.clone(), source(), worker.clone(), None);
+    let cancelled = old.cancelled.clone();
+    old.skin_chart_state.wait().unwrap();
+    drop(old);
+    assert!(cancelled.load(Ordering::Relaxed));
+    let next = PendingPlayPreload::spawn(2, next_chart, options, source(), worker.clone(), None);
+    next.skin_chart_state.wait().unwrap();
+    assert!(matches!(
+        next.rx.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    drop(previous);
+    let loaded = next.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!(loaded.generation, 2);
+    assert_eq!(
+        loaded.result.unwrap().preloaded.audio.chart_audio_settings(),
+        (bmz_core::freq::FreqAudioMode::Speed, 50)
+    );
+}
+
+#[test]
+fn speed_retry_preload_waits_for_retired_output_pcm() {
+    use bmz_audio::command::AudioEngineHandle;
+    use bmz_core::freq::FreqAudioMode::Speed;
+
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let path = data.paths.data_dir.join("retry.bms");
+    std::fs::write(&path, "#TITLE Retry\n#BPM 120\n#WAV01 key.wav\n#00111:01\n").unwrap();
+    std::fs::write(
+        path.with_file_name("key.wav"),
+        include_bytes!("../../../../../data/songs/sample-playable/key.wav"),
+    )
+    .unwrap();
+    let chart_id =
+        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+            .unwrap()
+            .chart_id;
+    let options = PlaySessionOptions {
+        freq_audio_mode: Speed,
+        playback_rate_percent: 200,
+        ..Default::default()
+    };
+    let import = || PlayPreloadSource::Import {
+        library_db_path: boot.app_paths.library_db.clone(),
+        normalization_output_gain: 1.0,
+    };
+    let worker = Arc::new(std::sync::Mutex::new(()));
+    let first =
+        PendingPlayPreload::spawn(1, chart_id, options.clone(), import(), worker.clone(), None);
+    let loaded = first.rx.recv_timeout(Duration::from_secs(10)).unwrap().result.unwrap().preloaded;
+    assert_eq!(loaded.audio.samples.region_count(), 1);
+    let cached = PlayPreloadSource::Cached {
+        chart: Box::new(loaded.prepared_chart()),
+        normalization_gain: loaded.chart_normalization_gain,
+    };
+    let previous = loaded.audio.samples.stretch_pcm_release().unwrap();
+    let output = AudioEngineHandle::new(loaded.audio);
+    let retired_callback = output.processor();
+    drop(output);
+
+    let retries: Vec<_> = [cached, import()]
+        .into_iter()
+        .enumerate()
+        .map(|(index, source)| {
+            PendingPlayPreload::spawn(
+                index as u64 + 2,
+                chart_id,
+                options.clone(),
+                source,
+                worker.clone(),
+                Some(previous.clone()),
+            )
+        })
+        .collect();
+    for retry in &retries {
+        retry.skin_chart_state.wait().unwrap();
+        assert!(matches!(
+            retry.rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+    }
+    assert!(!previous.is_released());
+    drop(retired_callback);
+    assert!(previous.is_released());
+    for (index, retry) in retries.into_iter().enumerate() {
+        let loaded = retry.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(loaded.generation, index as u64 + 2);
+        assert_eq!(loaded.result.unwrap().preloaded.audio.chart_audio_settings(), (Speed, 200));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "requires an isolated Winit event loop and a CPAL output device; run alone"]
+fn course_result_speed_retry_retires_output_before_preload() {
+    use bmz_core::course::{CourseDefinition, CourseEntry, CourseKind};
+    use bmz_core::freq::FreqAudioMode::Speed;
+    #[cfg(target_os = "windows")]
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    boot.profile_config.play.freq_semitones = 12;
+    boot.profile_config.play.freq_audio_mode = Speed;
+    let path = data.paths.data_dir.join("course.bms");
+    std::fs::write(&path, "#TITLE Course retry\n#BPM 120\n#WAV01 key.wav\n#00111:01\n").unwrap();
+    std::fs::write(
+        path.with_file_name("key.wav"),
+        include_bytes!("../../../../../data/songs/sample-playable/key.wav"),
+    )
+    .unwrap();
+    let chart_id =
+        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+            .unwrap()
+            .chart_id;
+    let sha256 = boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+    let definition = CourseDefinition {
+        key: "speed-retry".into(),
+        title: "Speed retry".into(),
+        kind: CourseKind::Course,
+        entries: vec![CourseEntry {
+            title_hint: "Course retry".into(),
+            md5: None,
+            sha256: Some(crate::storage::common::hash_to_hex(&sha256)),
+            chart_id: Some(chart_id),
+        }],
+        constraints: Default::default(),
+        trophies: Vec::new(),
+        release: false,
+    };
+    let course_id = boot.library_db.upsert_course("test", &definition, 0, 1).unwrap();
+    let runtime = AudioRuntime::open(&boot.app_config.audio).unwrap();
+    runtime.play().unwrap();
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        Some(runtime.clone()),
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+    app.try_start_course_with_arrange(course_id, Vec::new(), false).unwrap();
+    let first = app.play.pending_play_preload.take().unwrap();
+    let loaded = first.rx.recv_timeout(Duration::from_secs(10)).unwrap().result.unwrap();
+    let engine = loaded.preloaded.audio;
+    assert_eq!(engine.chart_audio_settings(), (Speed, 200));
+    let previous = engine.samples.stretch_pcm_release().unwrap();
+    let output = crate::audio::open_app_audio_output(&runtime, engine);
+    let retired_callback = output.engine.processor();
+    app.play.previous_play_pcm = Some(previous.clone());
+    app.audio.draining_audio = Some(output);
+    app.play.pending_decide = None;
+    let course = app.play.active_course.as_mut().unwrap();
+    course.score_save_disabled = true;
+    course.entry_results.push(crate::screens::course_session::CourseEntryResult {
+        chart_id,
+        finished: debug_boot_finished_play_session(),
+    });
+    app.finish_active_course();
+    assert_eq!(app.view_state(), AppViewState::Result);
+
+    app.retry_course_with_mode(ResultRetryMode::SameArrange);
+    assert_eq!(app.view_state(), AppViewState::Decide);
+    assert!(app.audio.draining_audio.is_none());
+    let pending = app.play.pending_play_preload.as_ref().unwrap();
+    assert_eq!(pending.chart_id, chart_id);
+    assert!(!previous.is_released());
+    pending.skin_chart_state.wait().unwrap();
+    assert!(matches!(
+        pending.rx.recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    drop(retired_callback);
+    let retry = pending.rx.recv_timeout(Duration::from_secs(10)).unwrap().result.unwrap();
+    assert!(previous.is_released());
+    assert_eq!(retry.preloaded.audio.chart_audio_settings(), (Speed, 200));
+}
+
+#[test]
+fn g_battle_retry_keeps_source_mode_lane_settings() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let path = boot.app_paths.data_dir.join("7keys.bms");
+    std::fs::write(&path, "#TITLE G-BATTLE retry\n#BPM 120\n#00111:01\n#00219:01\n").unwrap();
+    let chart_id =
+        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+            .unwrap()
+            .chart_id;
+
+    let profile = &mut boot.profile_config;
+    profile.normalize_play_mode_configs();
+    profile.play.lane_effect = LaneEffectConfig::Sudden;
+    profile.play.hs_fix = HsFixConfig::StartBpm;
+    profile.lane.sudden = 80;
+    profile.lane.lift_enabled = true;
+    profile.lane.lift = 500;
+    profile.lane.target_green_number = 273;
+    profile.activate_play_mode(KeyMode::K14);
+    profile.play.lane_effect = LaneEffectConfig::Off;
+    profile.play.hs_fix = HsFixConfig::Off;
+    profile.lane.sudden = 0;
+    profile.lane.lift_enabled = false;
+    profile.lane.lift = 0;
+    profile.lane.target_green_number = 300;
+
+    let start = PlayStartOptions { session_mode: SessionMode::GBattle, ..Default::default() };
+    let import = || PlayPreloadSource::Import {
+        library_db_path: boot.app_paths.library_db.clone(),
+        normalization_output_gain: 1.0,
+    };
+    let load = |generation, source| {
+        let options =
+            play_preload_session_options(&boot.app_config, profile, KeyMode::K7, start.clone());
+        let pending =
+            PendingPlayPreload::spawn(generation, chart_id, options, source, Arc::default(), None);
+        pending.rx.recv_timeout(Duration::from_secs(10)).unwrap().result.unwrap()
+    };
+    let initial = load(1, import());
+    assert_eq!(initial.preloaded.skin_attempt.source_key_mode, Some(KeyMode::K7));
+    let cached = PlayPreloadSource::Cached {
+        chart: Box::new(initial.preloaded.prepared_chart()),
+        normalization_gain: initial.preloaded.chart_normalization_gain,
+    };
+
+    // Same arrangement reloads the cached chart's audio. Different arrangement reimports it.
+    for (index, source) in [cached, import()].into_iter().enumerate() {
+        let retry = load(index as u64 + 2, source);
+        assert_eq!(Arc::ptr_eq(&retry.preloaded.chart, &initial.preloaded.chart), index == 0);
+        let prepared = build_prepared_play_session_from_preloaded(
+            retry.preloaded,
+            profile,
+            retry.session_options,
+            Box::new(bmz_gameplay::input::backend::NullInputBackend),
+        );
+        let session = prepared.session;
+        assert_eq!(session.chart.metadata.key_mode, KeyMode::K14);
+        assert_eq!(session.play_config_key_mode, KeyMode::K7);
+        assert_eq!(session.target_green_number, 273);
+        assert!(session.lanecover_enabled);
+        assert!((session.lane_cover - 0.08).abs() < f32::EPSILON);
+        assert!(session.lift_enabled);
+        assert_eq!(session.lift, 0.5);
+        assert_eq!(session.hsfix_index, 1);
+    }
 }
 
 #[test]
@@ -56,6 +342,8 @@ fn failed_preload_keeps_the_request_generation_and_chart_identity() {
             library_db_path: boot.app_paths.library_db.clone(),
             normalization_output_gain: 1.0,
         },
+        Arc::default(),
+        None,
     );
     let result = pending.rx.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!((result.generation, result.chart_id), (7, -1));

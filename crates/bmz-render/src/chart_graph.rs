@@ -153,7 +153,7 @@ pub fn build_judge_graph_density(chart: &PlayableChart) -> Vec<u8> {
 pub fn build_bpm_graph_segments(chart: &PlayableChart) -> Vec<BpmGraphSegment> {
     let duration_us = chart.end_time.0.max(1) as f32;
     let mut segments = Vec::new();
-    let mut current_bpm = chart.metadata.initial_bpm as f32;
+    let mut current_bpm = chart.metadata.initial_bpm;
     let mut segment_start_us = 0_i64;
     for event in &chart.timing_events {
         let event_us = event.time.0;
@@ -161,7 +161,7 @@ pub fn build_bpm_graph_segments(chart: &PlayableChart) -> Vec<BpmGraphSegment> {
             // セグメント開始以前（または同時刻）のイベントは BPM 更新のみ行い、
             // STOP 区間内のイベントも BPM を先読みする。
             if let TimingEventKind::BpmChange { bpm } = event.kind {
-                current_bpm = bpm as f32;
+                current_bpm = bpm;
             }
             continue;
         }
@@ -191,7 +191,7 @@ pub fn build_bpm_graph_segments(chart: &PlayableChart) -> Vec<BpmGraphSegment> {
                 is_stop: false,
             });
             if let TimingEventKind::BpmChange { bpm } = event.kind {
-                current_bpm = bpm as f32;
+                current_bpm = bpm;
             }
             segment_start_us = event_us;
         }
@@ -212,18 +212,18 @@ pub fn compute_adjusted_cover_progress(
     lane_cover: f32,
     lift: f32,
     hsfix_index: i32,
-    now_bpm: f32,
-    max_bpm: f32,
-    main_bpm: f32,
+    now_bpm: f64,
+    max_bpm: f64,
+    main_bpm: f64,
 ) -> Option<f32> {
     if !hidden_enabled {
         return None;
     }
     let visible = (1.0 - (lane_cover + lift)).clamp(0.0, 1.0);
     match hsfix_index {
-        2 if max_bpm > 0.0 => Some((visible * (1.0 - now_bpm / max_bpm)).clamp(0.0, 1.0)),
+        2 if max_bpm > 0.0 => Some((visible * (1.0 - (now_bpm / max_bpm) as f32)).clamp(0.0, 1.0)),
         3 if main_bpm > 0.0 => {
-            Some((visible * (1.0 - (now_bpm / main_bpm).min(1.0))).clamp(0.0, 1.0))
+            Some((visible * (1.0 - ((now_bpm / main_bpm) as f32).min(1.0))).clamp(0.0, 1.0))
         }
         _ => None,
     }
@@ -233,16 +233,16 @@ pub fn compute_adjusted_rate(
     hidden_enabled: bool,
     lanecover_enabled: bool,
     hsfix_index: i32,
-    now_bpm: f32,
-    max_bpm: f32,
-    main_bpm: f32,
+    now_bpm: f64,
+    max_bpm: f64,
+    main_bpm: f64,
 ) -> Option<f32> {
     if !hidden_enabled && !lanecover_enabled {
         return None;
     }
     match hsfix_index {
-        2 if max_bpm > 0.0 => Some((now_bpm / max_bpm).clamp(0.0, 1.0)),
-        3 if main_bpm > 0.0 => Some((now_bpm / main_bpm).min(1.0).clamp(0.0, 1.0)),
+        2 if max_bpm > 0.0 => Some(((now_bpm / max_bpm) as f32).clamp(0.0, 1.0)),
+        3 if main_bpm > 0.0 => Some(((now_bpm / main_bpm) as f32).min(1.0).clamp(0.0, 1.0)),
         _ => None,
     }
 }
@@ -311,6 +311,7 @@ mod tests {
             lane: Lane::Key1,
             kind: bmz_chart::model::NoteKind::Tap,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: None,
             layered_sounds: Vec::new(),
@@ -321,6 +322,7 @@ mod tests {
             lane: Lane::Key1,
             kind: bmz_chart::model::NoteKind::Tap,
             tick: ChartTick(192),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             sound: None,
             layered_sounds: Vec::new(),
@@ -331,6 +333,7 @@ mod tests {
             lane: Lane::Key1,
             kind: bmz_chart::model::NoteKind::Tap,
             tick: ChartTick(384),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             sound: None,
             layered_sounds: Vec::new(),
@@ -349,6 +352,7 @@ mod tests {
             lane: Lane::Key1,
             kind: bmz_chart::model::NoteKind::Tap,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: None,
             layered_sounds: Vec::new(),
@@ -359,6 +363,7 @@ mod tests {
             lane: Lane::Key1,
             kind: bmz_chart::model::NoteKind::Invisible,
             tick: ChartTick(96),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: None,
             layered_sounds: Vec::new(),
@@ -369,6 +374,7 @@ mod tests {
             lane: Lane::Key1,
             kind: bmz_chart::model::NoteKind::Mine,
             tick: ChartTick(192),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: None,
             layered_sounds: Vec::new(),
@@ -395,6 +401,7 @@ mod tests {
         let mut chart = empty_chart();
         chart.timing_events.push(TimingEvent {
             tick: ChartTick(192),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             kind: TimingEventKind::Stop { duration_us: 500_000 },
         });
@@ -410,6 +417,7 @@ mod tests {
         let mut chart = empty_chart(); // end_time = 3_000_000 us
         chart.timing_events.push(TimingEvent {
             tick: ChartTick(192),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             kind: TimingEventKind::Stop { duration_us: 500_000 },
         });

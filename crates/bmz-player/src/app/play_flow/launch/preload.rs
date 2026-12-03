@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::difficulty_table_memberships::{ChartTableHashes, decide_memberships};
 use crate::config::profile_config::SevenToNineRuleMode;
 
 impl WinitApp {
@@ -18,13 +19,19 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn begin_decide_for_chart(&mut self, chart_id: i64, mut options: PlayStartOptions) {
+    pub(super) fn begin_decide_for_chart(&mut self, chart_id: i64, options: PlayStartOptions) {
         let Some(chart_id) = self.resolve_play_chart_id(chart_id) else {
             return;
         };
-        self.normalize_key_mode_conversion_options(chart_id, &mut options);
-        self.resolve_play_target_from_cache(chart_id, &mut options);
-        self.apply_rival_play_overrides(chart_id, &mut options);
+        self.begin_decide_for_resolved_chart(chart_id, options);
+    }
+
+    pub(super) fn begin_decide_for_resolved_chart(
+        &mut self,
+        chart_id: i64,
+        mut options: PlayStartOptions,
+    ) {
+        self.prepare_chart_play_options(chart_id, &mut options);
         let snapshot = self.decide_snapshot_for_chart(chart_id);
         self.begin_decide_for_chart_with_snapshot(
             chart_id,
@@ -36,8 +43,13 @@ impl WinitApp {
         );
     }
 
-    pub(super) fn apply_rival_play_overrides(&self, chart_id: i64, options: &mut PlayStartOptions) {
-        options.rival_name = self.select.select_ir.active_rival_display_name().map(str::to_string);
+    pub(super) fn prepare_chart_play_options(&self, chart_id: i64, options: &mut PlayStartOptions) {
+        self.normalize_key_mode_conversion_options(chart_id, options);
+        self.resolve_play_target_from_cache(chart_id, options);
+        self.apply_rival_play_overrides(chart_id, options);
+    }
+
+    fn apply_rival_play_overrides(&self, chart_id: i64, options: &mut PlayStartOptions) {
         if self.boot.profile_config.cli_play.as_ref().is_some_and(|state| {
             state.0.seed.is_some()
                 || ["arrange", "arrange-2p", "double-option"]
@@ -105,8 +117,7 @@ impl WinitApp {
             return;
         };
         if let Some(name) = self.select.select_ir.active_rival_display_name() {
-            options.resolved_target =
-                Some(ResolvedTarget { name: name.to_string(), ex_score: score.ex_score });
+            options.resolved_target = Some(ResolvedTarget::new(name, score.ex_score));
         }
 
         apply_rival_score_replication(options, &score, replication, key_mode);
@@ -185,9 +196,6 @@ impl WinitApp {
         // presentation images. The options and source copy are fixed above.
         let preparation_started_at = Instant::now();
         self.start_play_preload(chart_id, options.clone());
-        self.reload_decide_skin_for_chart(&snapshot);
-        // Play スキンは裏で decode+upload を進めるが、Decide 入場では待たない。
-        // Play 入場時も完了をフレーム間で確認し、READY の開始を待機する。
         let play_skin_key_mode = chart_metadata
             .as_ref()
             .and_then(|chart| KeyMode::from_str_opt(&chart.mode))
@@ -201,6 +209,20 @@ impl WinitApp {
                 )
             })
             .unwrap_or_else(|| self.play_skin_key_mode_for_chart(chart_id, &options));
+        snapshot.note_display_duration_ms = Self::configured_note_display_duration_ms(
+            &self.boot.profile_config.play_mode_config(play_skin_key_mode),
+        );
+        snapshot.effective_target_name =
+            ResolvedTarget::prepared_chart_name(options.resolved_target.as_ref(), options.target);
+        let hashes = match &chart_metadata {
+            Some(chart) => ChartTableHashes { sha256: Some(chart.sha256), md5: Some(chart.md5) },
+            None => ChartTableHashes::from_snapshot(&snapshot),
+        };
+        snapshot.difficulty_tables =
+            decide_memberships(&self.boot, hashes, self.play.active_course.is_some());
+        self.reload_decide_skin_for_chart(&snapshot);
+        // Play スキンは裏で decode+upload を進めるが、Decide 入場では待たない。
+        // Play 入場時も完了をフレーム間で確認し、READY の開始を待機する。
         let skin_attempt = self.skin_attempt_for_chart(chart_id, &options);
         snapshot.skin_attempt = skin_attempt;
         let mut play_skin_runtime_state = lua_runtime_state_for_play(
@@ -261,37 +283,20 @@ impl WinitApp {
         self.jobs.song_scan.pause.set_paused(true);
         self.normalize_key_mode_conversion_options(chart_id, &mut options);
         self.resolve_play_target_from_cache(chart_id, &mut options);
-        let play_config_key_mode = self.play_skin_key_mode_for_chart(chart_id, &options);
-        options.hs_fix = hs_fix_option_from_profile(
-            self.boot.profile_config.play_mode_config(play_config_key_mode).hs_fix,
-        );
-        let (ln_policy_setting, rule_mode) = self
-            .play
-            .active_course
-            .as_ref()
-            .map(|course| (course.ln_policy_setting, course.rule_mode))
-            .unwrap_or((
-                self.boot.profile_config.play.ln_mode_policy,
-                self.boot.profile_config.play.rule_mode,
-            ));
-        let mut session_options =
-            play_session_options_from_start(&self.play_session_app_config(), options);
-        session_options.play_config_key_mode = Some(play_config_key_mode);
-        session_options.ln_policy_setting = ln_policy_setting;
-        session_options.rule_mode = rule_mode;
         let source = PlayPreloadSource::Import {
             library_db_path: self.boot.app_paths.library_db.clone(),
             normalization_output_gain: crate::config::play::chart_normalization_output_gain(
                 &self.boot.profile_config,
             ),
         };
-        let generation = self.spawn_play_preload(chart_id, session_options, source);
+        let generation = self.spawn_play_preload(chart_id, options, source);
         // Wait for the same prepared manifest used by audio before loading BGA.
         self.play.bga_preload.begin_unresolved(chart_id);
         generation
     }
 
     pub(super) fn invalidate_play_preload(&mut self) {
+        self.play.pending_practice_audio = None;
         if let Some(pending) = &self.play.pending_play_preload {
             pending.skin_chart_state.finish(Err("play preload cancelled".into()));
         }
@@ -401,6 +406,7 @@ impl WinitApp {
         );
         let gauge = options.gauge.unwrap_or(self.boot.profile_config.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
+            display_rule_index: None,
             best_score_options: self
                 .boot
                 .score_db
@@ -532,6 +538,12 @@ impl WinitApp {
         // The worker supplies the selected, transformed chart's facts before Lua runs.
         // Keep the signature independent of whether on_chart has arrived yet.
         apply_chart_length_lua_load_state(state, None);
+        let rule = self
+            .play
+            .active_course
+            .as_ref()
+            .map_or(self.boot.profile_config.play.rule_mode, |course| course.rule_mode);
+        apply_scoring_rule_texts(state, rule, None, None);
         let (primary, secondary, fallback) =
             self.table_text_context_for_chart_with_metadata(chart_id, chart.as_ref()).as_tuple();
         state.text_values.extend([(1001, primary), (1002, secondary), (1003, fallback)]);
@@ -595,14 +607,18 @@ impl WinitApp {
         chart_id: i64,
         options: &mut PlayStartOptions,
     ) {
-        options.rival_name = options
-            .battle_target
-            .as_ref()
-            .map(|target| target.player_name.clone())
-            .or_else(|| self.select.select_ir.active_rival_display_name().map(str::to_string));
-        if options.resolved_target.is_some() || !options.target.uses_ir_ranking() {
+        if options.resolved_target.as_ref().is_some_and(ResolvedTarget::has_adopted_score)
+            || !options.target.uses_ir_ranking()
+        {
             return;
         }
+        let rival_count = match options.target {
+            TargetOption::RivalTop | TargetOption::RivalNext | TargetOption::RivalIndex(_) => {
+                crate::screens::select_ir::selectable_rival_ids(&self.boot.profile_config).len()
+            }
+            _ => 0,
+        };
+        options.resolved_target = ResolvedTarget::ranking_fallback(options.target, rival_count);
         let Some(chart) = self
             .boot
             .library_db
@@ -621,12 +637,14 @@ impl WinitApp {
         {
             return;
         }
-        options.resolved_target = self.select.select_ir.resolved_target_for(
+        if let Some(target) = self.select.select_ir.resolved_target_for(
             &self.boot.profile_config.ir,
             Some(chart.sha256),
             options.target,
             self.play_skin_previous_best_ex_score_for_chart(&chart, options),
-        );
+        ) {
+            options.resolved_target = Some(target);
+        }
     }
 
     pub(super) fn normalize_key_mode_conversion_options(

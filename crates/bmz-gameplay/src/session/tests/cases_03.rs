@@ -1,6 +1,44 @@
 use super::*;
 
 #[test]
+fn conditional_seek_carries_the_slice_from_before_the_branch() {
+    let chart = bmz_chart::import::import_chart_bytes_with_random_source(
+        std::path::Path::new("seek.bmson"),
+        br#"{
+            "version":"1.0.0",
+            "info":{"title":"Seek","artist":"Test","genre":"Test","level":1,
+                "mode_hint":"beat-7k","init_bpm":120,"resolution":240},
+            "sound_channels":[{"name":"a.wav","notes":[
+                {"x":0,"y":0,"l":0,"c":false},{"x":1,"y":480,"l":0,"c":true}
+            ]}],
+            "conditional_blocks":[{"y":120,"branches":[
+                {"when":"AUTO==1","bpm_events":[{"y":120,"bpm":240}]},{"default":true}
+            ]}]
+        }"#,
+        bmz_chart::import::BmsRandomSource::Seed(None),
+        false,
+    )
+    .unwrap()
+    .chart;
+    let id = chart.bgm_events[0].sound;
+    let original_slice = chart.sounds.iter().find(|asset| asset.id == id).unwrap().slice;
+    assert_eq!(original_slice.unwrap().duration_us, Some(1_000_000));
+    let mut session = session_with_autoplay(chart);
+
+    let target = TimeUs(800_000);
+    ReplaySeekCache::default().prepare(&mut session, target);
+    let selected_slice = session.chart.sounds.iter().find(|asset| asset.id == id).unwrap().slice;
+    assert_ne!(selected_slice, original_slice);
+    let (_, carryover) = session.bgm_after_seek(target, 1.0, |sound, elapsed| {
+        assert_eq!(elapsed, 800_000);
+        assert_eq!(sound.source_slice, original_slice);
+        Some(6_400)
+    });
+    assert_eq!(carryover.len(), 1);
+    assert_eq!(carryover[0].sample_offset_frames, 6_400);
+}
+
+#[test]
 fn process_mine_passes_ignores_autoplay_lane() {
     let mut session = session_with_autoplay(chart_with_mine(TimeUs(1_000_000), 8.0));
     session.lane_keyon_started_at[Lane::Key1.index()] = Some(TimeUs(900_000));
@@ -32,9 +70,24 @@ fn advance_session_frame_schedules_bgm_with_mix_volume() {
 fn bgm_scheduler_starting_at_skips_past_events_and_keeps_boundary() {
     let mut chart = chart_with_bgm();
     chart.bgm_events = vec![
-        SoundEvent { tick: ChartTick(192), time: TimeUs(1_000_000), sound: SoundId(3) },
-        SoundEvent { tick: ChartTick(384), time: TimeUs(2_000_000), sound: SoundId(4) },
-        SoundEvent { tick: ChartTick(576), time: TimeUs(3_000_000), sound: SoundId(5) },
+        SoundEvent {
+            tick: ChartTick(192),
+            sub_tick: 0,
+            time: TimeUs(1_000_000),
+            sound: SoundId(3),
+        },
+        SoundEvent {
+            tick: ChartTick(384),
+            sub_tick: 0,
+            time: TimeUs(2_000_000),
+            sound: SoundId(4),
+        },
+        SoundEvent {
+            tick: ChartTick(576),
+            sub_tick: 0,
+            time: TimeUs(3_000_000),
+            sound: SoundId(5),
+        },
     ];
     let mut scheduler = BgmScheduler::starting_at(&chart, TimeUs(2_000_000));
     let mut audio = TestAudio::default();
@@ -203,13 +256,28 @@ fn viewer_seek_prefills_completed_ln_only_at_its_end() {
 fn bgm_scheduler_viewer_seek_carries_only_live_latest_bgm_voices() {
     let mut chart = chart_with_bgm();
     chart.bgm_events = vec![
-        SoundEvent { tick: ChartTick(0), time: TimeUs(0), sound: SoundId(10) },
-        SoundEvent { tick: ChartTick(0), time: TimeUs(0), sound: SoundId(11) },
-        SoundEvent { tick: ChartTick(0), time: TimeUs(0), sound: SoundId(12) },
-        SoundEvent { tick: ChartTick(0), time: TimeUs(0), sound: SoundId(13) },
-        SoundEvent { tick: ChartTick(288), time: TimeUs(1_500_000), sound: SoundId(12) },
-        SoundEvent { tick: ChartTick(384), time: TimeUs(2_000_000), sound: SoundId(13) },
-        SoundEvent { tick: ChartTick(576), time: TimeUs(3_000_000), sound: SoundId(14) },
+        SoundEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), sound: SoundId(10) },
+        SoundEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), sound: SoundId(11) },
+        SoundEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), sound: SoundId(12) },
+        SoundEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), sound: SoundId(13) },
+        SoundEvent {
+            tick: ChartTick(288),
+            sub_tick: 0,
+            time: TimeUs(1_500_000),
+            sound: SoundId(12),
+        },
+        SoundEvent {
+            tick: ChartTick(384),
+            sub_tick: 0,
+            time: TimeUs(2_000_000),
+            sound: SoundId(13),
+        },
+        SoundEvent {
+            tick: ChartTick(576),
+            sub_tick: 0,
+            time: TimeUs(3_000_000),
+            sound: SoundId(14),
+        },
     ];
     let clock =
         AudioClock::with_position(48_000, 512, 2_000_000, Arc::new(AtomicU64::new(512)), true);
@@ -347,6 +415,7 @@ fn auto_keysound_skips_display_only_lanes() {
         lane: Lane::Key2,
         kind: NoteKind::Tap,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(0),
         sound: Some(SoundId(9)),
         layered_sounds: Vec::new(),
@@ -373,6 +442,7 @@ fn auto_keysound_does_not_schedule_invisible_notes() {
         lane: Lane::Key1,
         kind: NoteKind::Invisible,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(50_000),
         sound: Some(SoundId(8)),
         layered_sounds: Vec::new(),
@@ -398,6 +468,7 @@ fn practice_auto_keysound_does_not_catch_up_notes_before_section() {
         lane: Lane::Key1,
         kind: NoteKind::Tap,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(50_000),
         sound: Some(SoundId(8)),
         layered_sounds: Vec::new(),

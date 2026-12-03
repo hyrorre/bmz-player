@@ -1,6 +1,15 @@
 use super::*;
 use bmz_gameplay::session::PlayEndRequest;
 
+/// プレイ中の E1〜E3 の押下状態を更新した結果。
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PlayHoldControlUpdate {
+    /// 入力が E1 だったか。
+    pub(super) e1: bool,
+    /// E2+E3 でプレイを中断したか。
+    pub(super) stopped: bool,
+}
+
 impl WinitApp {
     pub(super) fn consume_active_play(&mut self) {
         if self.viewer_mode && self.viewer_waiting {
@@ -16,7 +25,7 @@ impl WinitApp {
             && self.viewer_paused
             && self.play.active_play.as_ref().is_some_and(|play| play.running.gameplay.is_running())
         {
-            self.update_viewer_paused_snapshot();
+            self.refresh_viewer_play_snapshot();
             return;
         }
         self.restore_presentation_playback_rate();
@@ -72,23 +81,11 @@ impl WinitApp {
                     && !active_play.running.practice_mode
                     && !active_play.running.score_save_disabled;
                 let mut snapshot = frame.render_snapshot;
-                // gameplayと同じ絶対時刻で動画を選び、前snapshot参照による
-                // 常時1フレーム分のBGA表示遅延を発生させない。
-                crate::video_bga::update_video_bga_frames(
+                update_play_snapshot_bga(
                     &mut self.renderer,
                     &mut active_play.running,
-                    snapshot.time,
-                );
-                let channel_textures = crate::animated_bga::update_animated_bga_frames(
-                    &mut self.renderer,
-                    &mut active_play.running,
-                    snapshot.time,
-                );
-                crate::video_bga::resolve_snapshot_textures(
                     &mut snapshot,
-                    &active_play.running.bga_frames,
                 );
-                crate::animated_bga::apply_channel_textures(&mut snapshot, &channel_textures);
                 self.apply_profile_fast_slow_filter(&mut snapshot);
                 snapshot.ready_elapsed_time = ready_elapsed_time;
                 snapshot.seamless_play_entry = seamless_play_entry;
@@ -104,6 +101,11 @@ impl WinitApp {
                 }
             }
             Ok(frame) => {
+                // Finish, save and notify only if a queued seek did not replace this play.
+                if self.apply_pending_viewer_seek(true) {
+                    return;
+                }
+                let Some(active_play) = &mut self.play.active_play else { return };
                 if self
                     .play
                     .practice_session
@@ -154,7 +156,10 @@ impl WinitApp {
                 let finish_requested = active_play.running.gameplay.finish_requested();
                 let failed = frame.state == bmz_gameplay::session::PlayState::Failed;
                 let requested_fade = finish_requested && !failed;
-                let early_finished = if let Some(finished) = active_play.running.finished.clone() {
+                let autoplay_folder_active = self.select.autoplay_folder.is_some();
+                let early_finished = if autoplay_folder_active {
+                    None
+                } else if let Some(finished) = active_play.running.finished.clone() {
                     Some(finished)
                 } else if requested_fade || active_play.running.pending_finished.is_some() {
                     None
@@ -173,8 +178,7 @@ impl WinitApp {
                             source_ln_profile: active_play.running.source_ln_profile,
                             chart_length_ms: Some(chart_length_ms),
                             play_duration_ms: Some(play_duration_ms),
-                            target_ex_score: active_play.running.target_ex_score,
-                            target_name: &active_play.running.target_name,
+                            effective_target: active_play.running.effective_target.as_ref(),
                             target: active_play.running.target_option,
                             score_key: active_play.running.score_key,
                             practice_mode: active_play.running.practice_mode
@@ -235,6 +239,7 @@ impl WinitApp {
                         crate::app::result_flow_ending::play_ending_completion(
                             self.viewer_mode,
                             self.skip_result,
+                            autoplay_folder_active,
                         ),
                     )
                 });
@@ -245,6 +250,10 @@ impl WinitApp {
             }
             Err(error) => {
                 tracing::error!(%error, "failed to advance play session");
+                if self.select.autoplay_folder.is_some() {
+                    self.abort_pending_play_start();
+                    return;
+                }
                 self.play.active_play = None;
                 self.clear_play_meta_image_state();
                 self.play.last_play_snapshot = None;
@@ -255,6 +264,9 @@ impl WinitApp {
 
     /// Save the owner's settled result while Play or its exit fade continues.
     fn start_play_result_save(&mut self) {
+        if self.select.autoplay_folder.is_some() {
+            return;
+        }
         let finish_mode = if self.play.active_course.is_some() {
             crate::screens::play_finish::FinishResultMode::CourseStage
         } else {
@@ -287,8 +299,7 @@ impl WinitApp {
                 source_ln_profile: active_play.running.source_ln_profile,
                 chart_length_ms: Some(chart_length_ms),
                 play_duration_ms: Some(play_duration_ms),
-                target_ex_score: active_play.running.target_ex_score,
-                target_name: &active_play.running.target_name,
+                effective_target: active_play.running.effective_target.as_ref(),
                 target: active_play.running.target_option,
                 score_key: active_play.running.score_key,
                 practice_mode: active_play.running.practice_mode
@@ -458,7 +469,7 @@ impl WinitApp {
             bmz_gameplay::session::drain_pre_ready_visual_inputs(session, play_elapsed_time);
         });
         let start_result = if self.viewer_mode {
-            active_play.running.start_viewer_seek(chart_zero_time, self.viewer_paused).map(
+            active_play.running.start_viewer_seek(chart_zero_time, self.viewer_paused, None).map(
                 |carryover_count| {
                     tracing::info!(
                         chart_time_us = chart_zero_time.0,
@@ -739,7 +750,7 @@ impl WinitApp {
     pub(super) fn apply_pending_play_lane_action(&mut self, action: PlayLaneAction) -> bool {
         let speed_locked = active_course_speed_locked(self.play.active_course.as_ref());
         let now_bpm =
-            self.play.last_play_snapshot.as_ref().map_or(120.0, |snapshot| snapshot.now_bpm);
+            self.play.last_play_snapshot.as_ref().map_or(120.0, |snapshot| snapshot.now_bpm as f32);
         let Some(pending) = &mut self.play.pending_play_start else {
             return false;
         };
@@ -778,7 +789,11 @@ impl WinitApp {
             self.begin_practice_leave_transition(reason);
             return true;
         }
-        if self.play.play_ending.is_some() {
+        if let Some(ending) = &mut self.play.play_ending {
+            if ending.completion == PlayEndingCompletion::AdvanceAutoplayFolder {
+                ending.completion = PlayEndingCompletion::Select;
+                ending.request_fadeout(Instant::now());
+            }
             return true;
         }
         if self.play.active_play.is_none() && self.play.pending_play_start.is_none() {
@@ -789,16 +804,24 @@ impl WinitApp {
             .active_play
             .as_ref()
             .is_some_and(|active_play| active_play.running.session.chart_started());
-        if !chart_started {
+        if !chart_started || self.select.autoplay_folder.is_some() {
             if practice_phase == Some(PracticePhase::Playing) {
                 self.begin_practice_leave_transition(reason);
                 return true;
             }
-            tracing::info!(reason, "fading out play before chart start");
+            tracing::info!(reason, "fading out play to return to select");
+            if chart_started {
+                let hispeed = self
+                    .play
+                    .active_play
+                    .as_ref()
+                    .map(|active| active.running.session.display_hispeed);
+                self.save_configs_after_play(hispeed, reason);
+            }
             if let Some(active_play) = &mut self.play.active_play
                 && let Err(error) = active_play.running.pause_audio()
             {
-                tracing::warn!(%error, "failed to pause pre-play audio during exit");
+                tracing::warn!(%error, "failed to pause play audio during exit");
             }
             self.invalidate_play_preload();
             self.clear_play_control_holds();
@@ -845,6 +868,7 @@ impl WinitApp {
         if !stopped {
             return false;
         }
+        self.cancel_pending_viewer_seek();
         self.clear_play_control_holds();
         if practice_phase == Some(PracticePhase::Playing) {
             if let Some(active_play) = &mut self.play.active_play
@@ -974,10 +998,6 @@ impl WinitApp {
     }
 
     pub(super) fn sync_autoplay_replay_playback_rate(&mut self) {
-        let held_rate = held_autoplay_replay_playback_rate(
-            &self.input.pressed_play_inputs,
-            self.play.play_option_input.as_ref(),
-        );
         let Some(active_play) = &mut self.play.active_play else {
             return;
         };
@@ -986,11 +1006,12 @@ impl WinitApp {
         {
             return;
         }
-        // Releasing the speed keys returns to the FREQ the session started at.
-        let session_rate = crate::config::play::freq_playback_rate_percent(
-            active_play.running.applied_arrange.freq_semitones,
+        // Speed keys multiply the session's base rate for as long as they are held.
+        let rate = effective_autoplay_replay_playback_rate(
+            &self.input.pressed_play_inputs,
+            self.play.play_option_input.as_ref(),
+            active_play.running.base_playback_rate_percent(),
         );
-        let rate = held_rate.unwrap_or(session_rate);
         // The READY hold runs at 1x; the requested rate applies once it ends.
         if let Some((_, requested_rate)) = &mut self.play.presentation.rate_restore {
             *requested_rate = rate;
@@ -1124,6 +1145,24 @@ impl WinitApp {
         self.apply_play_lane_action(PlayLaneAction::ToggleLaneCoverVisibility)
     }
 
+    /// フォルダ内Autoplayのプレイ中か。最終ノーツ後に E1 / E2 を押すと終了待ちを
+    /// 飛ばして次の曲へ進むため、その押下より先に E1〜E3 の押下状態を更新し、
+    /// 終了演出中も E1+E2 長押し / E2+E3 でキューを止められるようにする。
+    pub(super) fn tracks_autoplay_folder_exit_controls(&self) -> bool {
+        self.select.autoplay_folder.is_some()
+            && (self.play.active_play.is_some() || self.play.pending_play_start.is_some())
+    }
+
+    /// プレイ中の E1〜E3 の押下状態を更新する。
+    pub(super) fn update_play_hold_controls(
+        &mut self,
+        input: &ResolvedInput,
+    ) -> PlayHoldControlUpdate {
+        let e1 = self.update_play_e1_control_state(input);
+        let stopped = self.update_play_exit_control_state(input);
+        PlayHoldControlUpdate { e1, stopped }
+    }
+
     pub(super) fn update_play_exit_control_state(&mut self, input: &ResolvedInput) -> bool {
         let (Some(device), Some(control)) = (input.device(), input.physical()) else {
             return false;
@@ -1251,4 +1290,17 @@ impl WinitApp {
         self.apply_play_table_text(&mut snapshot);
         self.play.last_play_snapshot = Some(snapshot);
     }
+}
+
+pub(super) fn update_play_snapshot_bga(
+    renderer: &mut Renderer,
+    running: &mut crate::audio::RunningPlaySession,
+    snapshot: &mut RenderSnapshot,
+) {
+    // Use the snapshot's chart time, including when the clock is paused.
+    let now = snapshot.time;
+    crate::video_bga::update_video_bga_frames(renderer, running, now);
+    let channel_textures = crate::animated_bga::update_animated_bga_frames(renderer, running, now);
+    crate::video_bga::resolve_snapshot_textures(snapshot, &running.bga_frames);
+    crate::animated_bga::apply_channel_textures(snapshot, &channel_textures);
 }

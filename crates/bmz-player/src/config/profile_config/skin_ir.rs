@@ -584,6 +584,7 @@ impl ProfileConfig {
             updated_at: now,
             play: PlayDefaultsConfig {
                 rule_mode: RuleMode::Beatoraja,
+                additional_rules: Vec::new(),
                 ln_mode_policy: LnPolicySetting::AutoLn,
                 key_mode_conversion: KeyModeConversionConfig::Off,
                 seven_to_nine_pattern: SevenToNinePattern::default(),
@@ -597,6 +598,7 @@ impl ProfileConfig {
                 random2: RandomOptionConfig::Off,
                 s_random_correction: SRandomCorrectionConfig::default(),
                 freq_semitones: 0,
+                freq_audio_mode: Default::default(),
                 double_option: DoubleOptionConfig::Off,
                 hs_fix: HsFixConfig::Off,
                 target: TargetOptionConfig::None,
@@ -614,6 +616,7 @@ impl ProfileConfig {
                 play_keysound_on_miss: false,
                 play_exit_hold_ms: default_play_exit_hold_ms(),
                 show_ln_tail_cap: false,
+                playback_seek_controls: false,
                 show_hidden_notes: false,
                 hide_auto_scratch_notes: false,
             },

@@ -1,5 +1,17 @@
 use super::*;
 
+/// StringPropertyFactory scoring properties in beatoraja's development version.
+pub const STRING_PRIMARY_SCORING_RULE: i32 = 1011;
+pub const STRING_DISPLAY_SCORING_RULE: i32 = 1012;
+pub const STRING_CONFIGURED_PRIMARY_SCORING_RULE: i32 = 1013;
+pub const STRING_SCORING_RULE: i32 = 1014;
+pub const STRING_PRIMARY_SCORING_DETAILS: i32 = 1015;
+
+/// 譜面を選択した後に選曲画面へ供給するスキン素材の ID。
+pub const SKIN_SOURCE_STAGEFILE: &str = "100";
+pub const SKIN_SOURCE_BACKBMP: &str = "101";
+pub const SKIN_SOURCE_BANNER: &str = "102";
+
 /// Skin value / slider 用の BMZ 組み込み式キー。
 pub const SKIN_EXPR_ADJUSTED_COVER: &str = "bmz:adjusted_cover";
 pub const SKIN_EXPR_ADJUSTED_RATE: &str = "bmz:adjusted_rate";
@@ -268,6 +280,25 @@ pub const SKIN_REF_BMZ_CHART_TOTAL_MINUTES: i32 = 19_262;
 /// Current BMZ FREQ playback multiplier, integer and hundredths.
 pub const SKIN_REF_BMZ_PLAYBACK_INTEGER: i32 = 19_263;
 pub const SKIN_REF_BMZ_PLAYBACK_FRACTION: i32 = 19_264;
+
+/// Selected or played chart's note count, indexed by BMZ lane.
+pub const SKIN_REF_BMZ_LANE_NOTES_BASE: i32 = 19_270;
+pub const SKIN_REF_BMZ_LANE_NOTES_LAST: i32 =
+    SKIN_REF_BMZ_LANE_NOTES_BASE + bmz_core::lane::LANE_COUNT as i32 - 1;
+
+/// Single-song Result lane ranks (number, text and image index).
+pub const SKIN_REF_BMZ_LANE_RANK_BASE: i32 = 20_230;
+pub const SKIN_REF_BMZ_LANE_RANK_LAST: i32 =
+    SKIN_REF_BMZ_LANE_RANK_BASE + bmz_core::lane::LANE_COUNT as i32 - 1;
+/// Single-song Result lane EX rates, formatted as percent text.
+pub const SKIN_TEXT_BMZ_LANE_EX_RATE_BASE: i32 = 20_246;
+pub const SKIN_TEXT_BMZ_LANE_EX_RATE_LAST: i32 =
+    SKIN_TEXT_BMZ_LANE_EX_RATE_BASE + bmz_core::lane::LANE_COUNT as i32 - 1;
+/// Single-song Result lane BP (number).
+pub const SKIN_REF_BMZ_LANE_BP_BASE: i32 = 20_262;
+pub const SKIN_REF_BMZ_LANE_BP_LAST: i32 =
+    SKIN_REF_BMZ_LANE_BP_BASE + bmz_core::lane::LANE_COUNT as i32 - 1;
+
 /// DETAIL OPTIONS v1. Number/text/option are independent namespaces.
 pub const SKIN_REF_DETAIL_OPTIONS_BASE: i32 = 19_300;
 pub const SKIN_REF_DETAIL_OPTIONS_LAST: i32 = 19_312;
@@ -305,6 +336,16 @@ pub const SKIN_OPTION_BMZ_CHART_MISS_TEXT_ACTIVE: i32 = 20_104;
 /// Elapsed ms since the miss message display (re)started. OFF while inactive.
 pub const SKIN_TIMER_BMZ_CHART_MISS_TEXT: i32 = 20_105;
 
+/// Currently displayed system notification or background task status.
+pub const SKIN_TEXT_BMZ_SYSTEM_MESSAGE: i32 = 20_300;
+pub const SKIN_OPTION_BMZ_SYSTEM_MESSAGE_VISIBLE: i32 = 20_301;
+
+/// `20400..=20499` is reserved for difficulty tables.
+pub const SKIN_TEXT_BMZ_DIFFICULTY_TABLES_TEXT: i32 = 20_400;
+pub const SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1: i32 = 20_401;
+pub const SKIN_TEXT_BMZ_DIFFICULTY_TABLE_10: i32 = 20_410;
+pub const SKIN_OPTION_BMZ_DIFFICULTY_TABLES_VISIBLE: i32 = 20_411;
+
 pub fn detail_options_numeric_event(id: i32) -> Option<(usize, i32)> {
     (SKIN_EVENT_DETAIL_OPTIONS_NUMERIC_BASE..=SKIN_EVENT_DETAIL_OPTIONS_NUMERIC_LAST)
         .contains(&id)
@@ -335,6 +376,9 @@ pub fn detail_options_choice_slot(id: i32) -> Option<(usize, usize, i32)> {
 }
 
 pub fn is_detail_options_event(id: i32) -> bool {
+    if super::DetailMenuAction::from_event(id).is_some() {
+        return true;
+    }
     (SKIN_EVENT_DETAIL_OPTIONS_PREVIOUS..=SKIN_EVENT_DETAIL_OPTIONS_SELECT_ID).contains(&id)
         || (SKIN_EVENT_DETAIL_OPTIONS_ROW_BASE..=SKIN_EVENT_DETAIL_OPTIONS_ROW_LAST).contains(&id)
         || detail_options_numeric_event(id).is_some()

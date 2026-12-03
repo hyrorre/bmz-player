@@ -16,12 +16,11 @@ pub fn extract(
     ensure!(!stage.exists(), "staging directory already exists");
     let mut archive = zip::ZipArchive::new(File::open(zip_path)?)?;
     ensure!(archive.len() <= 150_000, "too many archive entries");
-    let manifest_path =
-        if archive.file_names().any(|name| name == "BMZ Player/updater/bmz-package.json") {
-            crate::MANIFEST
-        } else {
-            crate::LEGACY_MANIFEST
-        };
+    let manifest_path = if archive.index_for_name("BMZ Player/updater/bmz-package.json").is_some() {
+        crate::MANIFEST
+    } else {
+        crate::LEGACY_MANIFEST
+    };
     let manifest: PackageManifest = {
         let mut file = archive.by_name(&format!("BMZ Player/{manifest_path}"))?;
         ensure!(file.size() <= 16 * 1024 * 1024, "package manifest too large");
@@ -43,8 +42,9 @@ pub fn extract(
     for i in 0..archive.len() {
         checkpoint()?;
         let mut file = archive.by_index(i)?;
+        let file_name = file.name().context("invalid archive entry name")?;
         let name =
-            file.name().strip_prefix("BMZ Player/").context("unexpected archive root")?.to_owned();
+            file_name.strip_prefix("BMZ Player/").context("unexpected archive root")?.to_owned();
         if name.is_empty() && file.is_dir() {
             continue;
         }
@@ -176,5 +176,32 @@ mod tests {
         make_zip(&zip, true, None);
         assert!(extract(&zip, &temp.path().join("stage"), || anyhow::bail!("canceled")).is_err());
         assert!(!temp.path().join("bmz-player.exe").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn extracts_and_applies_an_update_in_a_long_work_path() {
+        use crate::transaction;
+        use std::os::windows::ffi::OsStrExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("a".repeat(110)).join("b".repeat(110));
+        crate::manifest::write_test_package(
+            &root,
+            "0.4.0",
+            &[("bmz-player.exe", b"old app"), (crate::HELPER, b"old")],
+        );
+        let zip = temp.path().join("package.zip");
+        make_zip(&zip, true, None);
+        let work = transaction::new_work_dir(&root).unwrap();
+        assert!(work.as_os_str().encode_wide().count() > 260);
+
+        extract(&zip, &work.join("stage"), || Ok(())).unwrap();
+        transaction::apply(&root, &work).unwrap();
+
+        assert_eq!(PackageManifest::read(&root).unwrap().version, "0.5.0");
+        assert_eq!(fs::read(root.join("bmz-player.exe")).unwrap(), b"executable");
+        assert_eq!(fs::read(work.join("backup/0")).unwrap(), b"old app");
+        assert!(transaction::pending_update(&root).unwrap().is_none());
     }
 }

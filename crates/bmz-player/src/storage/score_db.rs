@@ -164,7 +164,7 @@ pub struct DailyPlayerStats {
     pub miss_count_update_count: u64,
 }
 
-/// Local play timestamps where a chart improved its lamp or EX score.
+/// Local and imported timestamps where a chart improved its lamp or EX score.
 ///
 /// The map returned by [`ScoreDatabase::chart_update_times_since`] is keyed by
 /// the same score aggregation dimensions as `score_best`, so LN policy and
@@ -230,15 +230,17 @@ pub const fn rule_ln_policy(ln_policy: LnScorePolicy, rule_mode: RuleMode) -> Ln
     }
 }
 
-fn score_key_query_params(keys: &[ScoreKey]) -> Vec<String> {
-    let mut params = Vec::with_capacity(keys.len() * 4);
-    for key in keys {
-        params.push(hash_to_hex(&key.chart_sha256));
-        params.push(key.ln_policy.as_str().to_string());
-        params.push(key.double_option.as_str().to_string());
-        params.push(key.rule_mode.as_str().to_string());
-    }
-    params
+fn score_key_query_params(
+    keys: &[ScoreKey],
+) -> impl Iterator<Item = std::borrow::Cow<'static, str>> {
+    keys.iter().flat_map(|key| {
+        [
+            hash_to_hex(&key.chart_sha256).into(),
+            key.ln_policy.as_str().into(),
+            key.double_option.as_str().into(),
+            key.rule_mode.as_str().into(),
+        ]
+    })
 }
 
 /// One clear in the score history, as stored.

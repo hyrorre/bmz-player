@@ -182,6 +182,7 @@ pub fn load_select_items_for_course_contents(
         };
         items.push(SelectItem::Chart(SelectChartRow {
             chart: None,
+            table_mode: table_entry.as_ref().and_then(|row| row.mode.clone()),
             chart_analysis: None,
             has_document: false,
             fallback_title,
@@ -307,8 +308,8 @@ pub(super) fn build_select_course_row(
     // intentionally contains the same chart more than once counts every stage.
     let total_notes: u32 = entry_previews.iter().map(|entry| entry.total_notes).sum();
     let total_length_ms: i64 = charts.iter().map(|c| c.length_ms).sum();
-    let min_bpm = charts.iter().map(|c| c.min_bpm as f32).fold(f32::INFINITY, f32::min);
-    let max_bpm = charts.iter().map(|c| c.max_bpm as f32).fold(f32::NEG_INFINITY, f32::max);
+    let min_bpm = charts.iter().map(|c| c.min_bpm).fold(f64::INFINITY, f64::min);
+    let max_bpm = charts.iter().map(|c| c.max_bpm).fold(f64::NEG_INFINITY, f64::max);
     let (min_bpm, max_bpm) =
         if min_bpm.is_finite() && max_bpm.is_finite() { (min_bpm, max_bpm) } else { (0.0, 0.0) };
 
@@ -571,13 +572,7 @@ pub(super) fn load_select_items_in_table_filtered(
         .iter()
         .filter_map(|entry| entry_score_key(entry, ln_policy_setting, rule_mode))
         .collect();
-    let mut score_map: HashMap<ScoreKey, BestScoreSummary> = score_db
-        .best_scores_for_charts(&keys)?
-        .into_iter()
-        .map(|s| {
-            (ScoreKey::with_options(s.chart_sha256, s.ln_policy, s.double_option, s.rule_mode), s)
-        })
-        .collect();
+    let mut score_map = score_db.best_score_map_for_charts(&keys)?;
     let mut replay_slot_map = replay_slot_map(score_db, &keys)?;
     let last_played = score_db.last_played_times_for_charts(&keys)?;
     let chart_ids: Vec<i64> = entries
@@ -711,10 +706,11 @@ pub(super) fn entry_score_sha256(entry: &TableEntryListItem) -> Option<[u8; 32]>
     if let Some(chart) = &entry.chart {
         return Some(chart.sha256);
     }
-    if entry.sha256.len() >= 48 {
-        return hex_to_hash::<32>(&entry.sha256).ok();
+    let hash = entry.sha256.trim();
+    if hash.len() != 64 {
+        return None;
     }
-    None
+    hex_to_hash::<32>(hash).ok()
 }
 
 pub(super) fn entry_score_key(
@@ -741,6 +737,7 @@ pub(super) fn select_chart_row_from_table_entry(
     let table_level = table_text.table_level.clone();
     SelectChartRow {
         chart: entry.chart,
+        table_mode: entry.mode,
         chart_analysis,
         has_document,
         fallback_title: entry.title,

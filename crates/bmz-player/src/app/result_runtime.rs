@@ -50,6 +50,18 @@ pub(super) fn course_result_summary_for_skin(course: &CourseResultSummary) -> Re
         .entry_summaries
         .iter()
         .try_fold(0_u32, |total, summary| total.checked_add(summary.target_ex_score?));
+    let effective_target_name = target_ex_score.and(last).map(|last| {
+        if let Some(name) = &last.effective_target_name
+            && course
+                .entry_summaries
+                .iter()
+                .all(|stage| stage.effective_target_name.as_ref() == Some(name))
+        {
+            name.clone()
+        } else {
+            "COURSE TARGET".to_string()
+        }
+    });
 
     ResultSummary {
         clear_type: course.final_clear_type,
@@ -61,7 +73,7 @@ pub(super) fn course_result_summary_for_skin(course: &CourseResultSummary) -> Re
             best_score_options: None,
             ..last.map_or_else(Default::default, |summary| summary.skin_attempt)
         },
-        target_name: last.map(|summary| summary.target_name.clone()).unwrap_or_default(),
+        effective_target_name,
         target: last.map(|summary| summary.target).unwrap_or_default(),
         arrange: "NORMAL".to_string(),
         arrange_2p: "NORMAL".to_string(),
@@ -80,14 +92,14 @@ pub(super) fn course_result_summary_for_skin(course: &CourseResultSummary) -> Re
             .iter()
             .map(|summary| summary.min_bpm)
             .filter(|bpm| *bpm > 0.0)
-            .reduce(f32::min)
+            .reduce(f64::min)
             .unwrap_or(0.0),
         max_bpm: course
             .entry_summaries
             .iter()
             .map(|summary| summary.max_bpm)
             .filter(|bpm| *bpm > 0.0)
-            .reduce(f32::max)
+            .reduce(f64::max)
             .unwrap_or(0.0),
         main_bpm: last.map(|summary| summary.main_bpm).unwrap_or(0.0),
         total_gauge: last.map(|summary| summary.total_gauge).unwrap_or(0.0),
@@ -283,6 +295,8 @@ pub(super) fn debug_boot_finished_play_session() -> FinishedPlaySession {
     };
     let course_max_combo = result.score.max_combo;
     FinishedPlaySession {
+        comparisons: Vec::new(),
+        display_index: 0,
         conditional_reference_total: None,
         lane_details: None,
         kaleid: Default::default(),
@@ -352,7 +366,7 @@ pub(super) fn debug_boot_result_summary() -> ResultSummary {
             has_random_sequence: Some(false),
             ..Default::default()
         },
-        target_name: "RANK AAA".to_string(),
+        effective_target_name: Some("RANK AAA".to_string()),
         target: crate::select_options::TargetOption::RankAaa,
         arrange: "RANDOM".to_string(),
         arrange_2p: "NORMAL".to_string(),
@@ -502,29 +516,29 @@ fn debug_boot_result_graph(duration_ms: i32) -> bmz_render::snapshot::ResultGrap
     graph
 }
 
-pub(super) fn result_min_bpm(summary: &ResultSummary) -> f32 {
+pub(super) fn result_min_bpm(summary: &ResultSummary) -> f64 {
     summary
         .graph
         .bpm_graph_segments
         .iter()
         .filter(|segment| !segment.is_stop && segment.bpm > 0.0)
         .map(|segment| segment.bpm)
-        .reduce(f32::min)
+        .reduce(f64::min)
         .unwrap_or(summary.min_bpm)
 }
 
-pub(super) fn result_max_bpm(summary: &ResultSummary) -> f32 {
+pub(super) fn result_max_bpm(summary: &ResultSummary) -> f64 {
     summary
         .graph
         .bpm_graph_segments
         .iter()
         .filter(|segment| !segment.is_stop && segment.bpm > 0.0)
         .map(|segment| segment.bpm)
-        .reduce(f32::max)
+        .reduce(f64::max)
         .unwrap_or(summary.max_bpm)
 }
 
-pub(super) fn result_main_bpm(summary: &ResultSummary) -> f32 {
+pub(super) fn result_main_bpm(summary: &ResultSummary) -> f64 {
     summary
         .graph
         .bpm_graph_segments

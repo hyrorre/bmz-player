@@ -310,19 +310,26 @@ fn initial_scroll_factor(chart: &PlayableChart) -> f64 {
 fn retime_chart_to_constant_bpm(chart: &mut PlayableChart) {
     let timing = TimingMap::from_chart_timing_events(chart.metadata.initial_bpm, &[]);
     let tick_at = |time| timing.time_to_tick(time);
+    let position_at = |time| {
+        let tick = timing.time_to_tick_f64(time);
+        (
+            ChartTick(tick as u64),
+            (tick.fract() * bmz_chart::timing::IMPORT_TICK_SCALE as f64) as u32,
+        )
+    };
     for note in chart.lane_notes.iter_mut().flatten() {
-        note.tick = tick_at(note.time);
+        (note.tick, note.sub_tick) = position_at(note.time);
     }
     for pair in &mut chart.long_notes {
-        pair.start_tick = tick_at(pair.start_time);
-        pair.end_tick = tick_at(pair.end_time);
+        (pair.start_tick, pair.start_sub_tick) = position_at(pair.start_time);
+        (pair.end_tick, pair.end_sub_tick) = position_at(pair.end_time);
     }
     for zone in &mut chart.metadata.free_zones {
-        zone.start_tick = tick_at(zone.start_time);
-        zone.end_tick = tick_at(zone.end_time);
+        (zone.start_tick, zone.start_sub_tick) = position_at(zone.start_time);
+        (zone.end_tick, zone.end_sub_tick) = position_at(zone.end_time);
     }
     for event in &mut chart.bgm_events {
-        event.tick = tick_at(event.time);
+        (event.tick, event.sub_tick) = position_at(event.time);
     }
     for event in &mut chart.bga_events {
         event.tick = tick_at(event.time);
@@ -352,7 +359,7 @@ fn retime_chart_to_constant_bpm(chart: &mut PlayableChart) {
         event.tick = tick_at(event.time);
     }
     for line in &mut chart.bar_lines {
-        line.tick = tick_at(line.time);
+        (line.tick, line.sub_tick) = position_at(line.time);
     }
 }
 
@@ -426,7 +433,7 @@ fn add_long_notes(
             let Ok(index) = timeline.binary_search_by_key(&note.time, |entry| entry.0) else {
                 continue;
             };
-            let Some(&(end_time, end_tick)) = timeline.get(index + 1) else {
+            let Some(&(end_time, (end_tick, end_sub_tick))) = timeline.get(index + 1) else {
                 continue;
             };
             if occupied.contains(&end_time) {
@@ -452,6 +459,7 @@ fn add_long_notes(
                 lane,
                 kind: NoteKind::LongEnd,
                 tick: end_tick,
+                sub_tick: end_sub_tick,
                 time: end_time,
                 sound: None,
                 layered_sounds: Vec::new(),
@@ -464,7 +472,9 @@ fn add_long_notes(
                 start_note_id: note.id,
                 end_note_id: end_id,
                 start_tick: note.tick,
+                start_sub_tick: note.sub_tick,
                 end_tick,
+                end_sub_tick,
                 start_time: note.time,
                 end_time,
                 sound: note.sound,
@@ -494,7 +504,7 @@ fn add_mines(chart: &mut PlayableChart, mode: AssistMineMode, rng: &mut JavaRand
     let timeline = chart_timeline(chart);
     let active_lanes = chart.metadata.key_mode.active_lanes();
     let mut next_id = next_note_id(chart);
-    for &(time, tick) in &timeline {
+    for &(time, (tick, sub_tick)) in &timeline {
         let blank: Vec<bool> =
             active_lanes.iter().map(|&lane| lane_is_blank_at(chart, lane, time)).collect();
         for (position, &lane) in active_lanes.iter().enumerate() {
@@ -516,6 +526,7 @@ fn add_mines(chart: &mut PlayableChart, mode: AssistMineMode, rng: &mut JavaRand
                     lane,
                     kind: NoteKind::Mine,
                     tick,
+                    sub_tick,
                     time,
                     sound: None,
                     layered_sounds: Vec::new(),
@@ -543,19 +554,19 @@ fn remove_kaleid_visual_notes(chart: &mut PlayableChart) {
     }
 }
 
-fn chart_timeline(chart: &PlayableChart) -> Vec<(TimeUs, ChartTick)> {
+fn chart_timeline(chart: &PlayableChart) -> Vec<(TimeUs, (ChartTick, u32))> {
     let mut timeline = BTreeMap::new();
     for note in chart.lane_notes.iter().flatten() {
-        timeline.entry(note.time).or_insert(note.tick);
+        timeline.entry(note.time).or_insert((note.tick, note.sub_tick));
     }
     for event in &chart.bgm_events {
-        timeline.entry(event.time).or_insert(event.tick);
+        timeline.entry(event.time).or_insert((event.tick, event.sub_tick));
     }
     for event in &chart.timing_events {
-        timeline.entry(event.time).or_insert(event.tick);
+        timeline.entry(event.time).or_insert((event.tick, event.sub_tick));
     }
     for line in &chart.bar_lines {
-        timeline.entry(line.time).or_insert(line.tick);
+        timeline.entry(line.time).or_insert((line.tick, line.sub_tick));
     }
     timeline.into_iter().collect()
 }
@@ -601,6 +612,7 @@ mod tests {
             lane: Lane::Key1,
             kind: NoteKind::LongStart,
             tick: ChartTick(960),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             sound: Some(SoundId(1)),
             layered_sounds: Vec::new(),
@@ -611,6 +623,7 @@ mod tests {
             lane: Lane::Key1,
             kind: NoteKind::LongEnd,
             tick: ChartTick(1_920),
+            sub_tick: 0,
             time: TimeUs(2_000_000),
             sound: None,
             layered_sounds: Vec::new(),
@@ -621,6 +634,7 @@ mod tests {
             lane: Lane::Key2,
             kind: NoteKind::Mine,
             tick: ChartTick(1_920),
+            sub_tick: 0,
             time: TimeUs(2_000_000),
             sound: None,
             layered_sounds: Vec::new(),
@@ -644,7 +658,9 @@ mod tests {
                 start_note_id: NoteId(1),
                 end_note_id: NoteId(2),
                 start_tick: ChartTick(960),
+                start_sub_tick: 0,
                 end_tick: ChartTick(1_920),
+                end_sub_tick: 0,
                 start_time: TimeUs(1_000_000),
                 end_time: TimeUs(2_000_000),
                 sound: Some(SoundId(1)),
@@ -653,6 +669,7 @@ mod tests {
             bga_events: Vec::new(),
             timing_events: vec![TimingEvent {
                 tick: ChartTick(960),
+                sub_tick: 0,
                 time: TimeUs(1_000_000),
                 kind: TimingEventKind::BpmChange { bpm: 180.0 },
             }],
@@ -671,8 +688,13 @@ mod tests {
             bga_keybound_events: Vec::new(),
             bga_asset_by_bmp_key: Default::default(),
             bar_lines: vec![
-                BarLine { measure: 0, tick: ChartTick(0), time: TimeUs(0) },
-                BarLine { measure: 1, tick: ChartTick(3_840), time: TimeUs(3_000_000) },
+                BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) },
+                BarLine {
+                    measure: 1,
+                    tick: ChartTick(3_840),
+                    sub_tick: 0,
+                    time: TimeUs(3_000_000),
+                },
             ],
             sounds: Vec::new(),
             bga_assets: Vec::new(),

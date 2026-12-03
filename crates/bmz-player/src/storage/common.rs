@@ -1,8 +1,21 @@
-use std::fmt::Write;
-
 use anyhow::Result;
 use rusqlite::Connection;
 use rusqlite::types::{FromSqlError, Type};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// An unavailable stamp is never reused by an incremental scan.
+pub(super) const UNKNOWN_CHART_MTIME: i64 = i64::MIN;
+
+pub(super) fn chart_mtime_seconds(time: Option<SystemTime>) -> i64 {
+    time.map(|t| t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64))
+        .unwrap_or(UNKNOWN_CHART_MTIME)
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn chart_filetime_seconds(ticks: u64) -> i64 {
+    const UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+    (ticks.saturating_sub(UNIX_EPOCH_TICKS) / 10_000_000) as i64
+}
 
 pub fn configure_connection(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -49,9 +62,11 @@ pub(crate) fn fill_temp_values<T: rusqlite::ToSql>(
 /// `score.db.*.chart_sha256`）は小文字 hex TEXT で保存する。
 /// この関数は SQLite への bind 直前で `[u8;16]` / `[u8;32]` を変換するためのもの。
 pub fn hash_to_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
 }

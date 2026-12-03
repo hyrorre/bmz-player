@@ -943,6 +943,19 @@ impl LuaRuntimeStateScope {
                             }
                             Value::Boolean(true)
                         }
+                        35 => {
+                            let entries = state.difficulty_tables();
+                            let tables = lua.create_table_with_capacity(entries.len(), 0)?;
+                            for (index, entry) in entries.into_iter().enumerate() {
+                                let table = lua.create_table_with_capacity(0, 4)?;
+                                table.raw_set("symbol", entry.symbol)?;
+                                table.raw_set("level", entry.level)?;
+                                table.raw_set("name", entry.name)?;
+                                table.raw_set("source_url", entry.source_url)?;
+                                tables.raw_set(index + 1, table)?;
+                            }
+                            Value::Table(tables)
+                        }
                         _ => return Err(mlua::Error::runtime("unknown main_state operation")),
                     })
                 },
@@ -1025,6 +1038,7 @@ pub(super) fn install_runtime_main_state_dispatch(lua: &Lua) -> mlua::Result<Tab
         (32, "volume_sys"),
         (33, "volume_key"),
         (34, "volume_bg"),
+        (35, "difficulty_tables"),
     ]) {
         let original: Function =
             main_state.get(if field == "float" { "float_number" } else { field })?;

@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicI64;
 
 mod failure_audio;
 mod result_settlement;
+mod rule_comparisons;
 
 #[derive(Default)]
 pub struct RuntimeProbe {
@@ -118,8 +119,9 @@ fn chart() -> Arc<PlayableChart> {
             id: NoteId(id),
             lane,
             kind,
-            tick: ChartTick(time * 192 / 1_000_000),
-            time: TimeUs(time as i64),
+            tick: ChartTick(bmz_chart::timing::us_to_ticks(time, 120.0)),
+            sub_tick: 0,
+            time: TimeUs(time),
             sound: Some(SoundId(1)),
             layered_sounds: Vec::new(),
             damage: (kind == NoteKind::Mine).then_some(4.0),
@@ -136,8 +138,10 @@ fn chart() -> Arc<PlayableChart> {
             mode: Some(mode),
             start_note_id: NoteId(start),
             end_note_id: NoteId(start + 1),
-            start_tick: ChartTick(19),
-            end_tick: ChartTick(if mode == LongNoteMode::Hcn { 230 } else { 115 }),
+            start_tick: ChartTick(192),
+            start_sub_tick: 0,
+            end_tick: ChartTick(if mode == LongNoteMode::Hcn { 2304 } else { 1152 }),
+            end_sub_tick: 0,
             start_time: TimeUs(100_000),
             end_time: TimeUs(if mode == LongNoteMode::Hcn { 1_200_000 } else { 600_000 }),
             sound: Some(SoundId(1)),
@@ -183,10 +187,18 @@ fn prepared(input: SharedInputBackend) -> GameSession {
 
 fn prepared_with_chart(input: SharedInputBackend, chart: Arc<PlayableChart>) -> GameSession {
     let profile = crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+    prepared_for_rules(input, chart, &profile)
+}
+
+fn prepared_for_rules(
+    input: SharedInputBackend,
+    chart: Arc<PlayableChart>,
+    profile: &crate::config::profile_config::ProfileConfig,
+) -> GameSession {
     let mut session = build_game_session_with_input_backend(
         chart,
-        &profile,
-        PlaySessionOptions { arrange_seed: Some(12345), ..Default::default() },
+        profile,
+        PlaySessionOptions { compare_rules: true, arrange_seed: Some(12345), ..Default::default() },
         Box::new(input),
     );
     session.audio_clock =
@@ -220,9 +232,8 @@ fn config(session: &GameSession, probe: Arc<RuntimeProbe>) -> RuntimeRenderConfi
         hispeed_transition_ms: 500,
         best_ex_score: None,
         best_ghost: None,
-        target_ex_score: None,
+        effective_target: None,
         target: String::new(),
-        resolved_target_name: None,
         applied_arrange: AppliedArrange::default(),
         source_ln_profile: crate::ln_policy::ChartLnProfile::from_chart(&session.chart),
         skin_attempt: Default::default(),
@@ -334,19 +345,22 @@ fn runtime_publishes_target_id_and_resolved_name_from_the_first_frame() {
     let audio = AudioEngineHandle::new(AudioEngine::new(1_000_000));
     let mut render_config = config(&session, Arc::new(RuntimeProbe::default()));
     render_config.target = "RANK_AAA".to_string();
-    render_config.resolved_target_name = Some("ライバル_AAA".to_string());
+    render_config.effective_target =
+        Some(crate::select_options::ResolvedTarget::new("RANK AAA", 160));
     let mut client = GameplayClient::new(session);
     client.start(audio, render_config).unwrap();
 
     let initial = &client.latest_frame.as_ref().unwrap().render_snapshot;
     assert_eq!(initial.target, "RANK_AAA");
-    assert_eq!(initial.resolved_target_name.as_deref(), Some("ライバル_AAA"));
+    assert_eq!(initial.effective_target_name.as_deref(), Some("RANK AAA"));
+    assert_eq!(initial.target_ex_score, Some(160));
 
     let published = client.worker.as_ref().unwrap().latest.clone();
     wait_until(|| published.lock().unwrap().is_some());
     let frame = client.poll().unwrap();
     assert_eq!(frame.render_snapshot.target, "RANK_AAA");
-    assert_eq!(frame.render_snapshot.resolved_target_name.as_deref(), Some("ライバル_AAA"));
+    assert_eq!(frame.render_snapshot.effective_target_name.as_deref(), Some("RANK AAA"));
+    assert_eq!(frame.render_snapshot.target_ex_score, Some(160));
     client.shutdown();
 }
 
@@ -584,16 +598,19 @@ fn dedicated_runtime_matches_original_session_advance() {
     assert_eq!(run_with_render_stall(100).0, *probe.fingerprint.lock().unwrap());
 }
 #[test]
-fn autoplay_and_replay_are_invariant_to_render_stalls() {
-    for mode in [1, 2] {
-        let expected = run_mode_with_render_stall(0, mode);
-        for stall in [16, 33, 100, 250] {
-            assert_eq!(
-                run_mode_with_render_stall(stall, mode),
-                expected,
-                "mode {mode}, stall {stall}"
-            );
-        }
+fn autoplay_is_invariant_to_render_stalls() {
+    assert_mode_is_invariant_to_render_stalls(1);
+}
+
+#[test]
+fn replay_is_invariant_to_render_stalls() {
+    assert_mode_is_invariant_to_render_stalls(2);
+}
+
+fn assert_mode_is_invariant_to_render_stalls(mode: u8) {
+    let expected = run_mode_with_render_stall(0, mode);
+    for stall in [16, 33, 100, 250] {
+        assert_eq!(run_mode_with_render_stall(stall, mode), expected, "mode {mode}, stall {stall}");
     }
 }
 

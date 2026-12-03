@@ -10,6 +10,13 @@ BMZ固有のIDや詳細な動作契約は[skin.md](skin.md)、互換修正の方
 
 ## 対応済みの主な範囲
 
+beatoraja 開発版の採点ルール文字列 1011〜1015 に対応します。数値と名前で参照でき、単曲リザルトでは表示ルールを切り替えると 1012 と 1014 が追従します。BMZ 固有のルール名とコースの扱いは [採点ルールの文字列](skin.md#beatoraja-採点ルールの文字列) を参照してください。
+
+現在の譜面が所属する難易度表を、Luaの`main_state.difficulty_tables()`とLua / JSONの
+text・option `20400..=20411`から参照できます。BMZ独自拡張です。
+[仕様](skin.md#bmz-difficulty-table-refs)、[シーンとキャッシュのテスト](../crates/bmz-player/src/app/difficulty_table_memberships/tests.rs)、
+[Luaテスト](../crates/bmz-skin/src/tests/cases_06.rs)を参照してください。
+
 Selectの `songlist.banner` で各曲バーに譜面ごとのバナーを描けます（BMZ拡張）。
 JSON / Lua、複数destination、通常の画像条件・clip・アニメーションとスクロールに対応します。
 画像は静止サムネイルとして非同期に読み、CPU/GPU各32 MiBのキャッシュを使用します。
@@ -76,6 +83,7 @@ Resultのお気に入りは、単曲・コース曲間で`act = 89 / 90`とimage
 | 項目 | 現在の範囲・確認入口 |
 |---|---|
 | 曲バーの文字列 | beatoraja / LR2と同じく、JSON / Lua / LR2の全形式で曲バーにフルタイトル（タイトルと半角スペースとサブタイトル）を描画します。`ref=10`はタイトルのみを維持します。LR2の`disablesubtitle`相当の設定はありません。[回帰テスト](../crates/bmz-player/src/app/tests/select/cases_04.rs) |
+| アーティスト名 | 選曲中の譜面で `ref=14/15/16` を参照できます。beatoraja の `getFullArtist()` は主作者が空でも副作者の前に半角スペースを付けます。BMZ はこの場合、副作者名だけを返します。[仕様](skin.md#アーティスト名のtext-ref) |
 | LR2選曲バーの分類・装飾 | NEW COURSE・コース一覧・機能フォルダ・検索履歴をLR2の画像番号で描画します。NEWはルートと配下を新曲、設定カテゴリ（音量・音声など）は通常フォルダ（W-MIXの青）、設定入口・戻る・閉じるはライバルフォルダ（W-MIXの赤）、その他の仮想フォルダは分類階層を含めカスタムフォルダの画像とします（BMZ表示方針）。op 1..5、新着譜面のBAR_TITLE切替、各曲のライバルEXに応じたランプとBAR_RIVAL勝敗表示に対応します。BAR_RANKとフォルダの新着タイトル判定は未対応です。[仕様](skin.md#lr2のselect--result)、[回帰テスト](../crates/bmz-render/src/skin/tests/result/lr2.rs) |
 | LR2選曲バーの描画順 | 各BAR部品の最初のDST位置をinclude先も含めて保持し、通常画像・パネル・マスクと同じ宣言順で描画します。条件分岐では有効なdestination自身の位置を使います。発光の中央位置とJSON / Luaの行ごとの描画は維持します。[仕様](skin.md#lr2のselect--result)、[回帰テスト](../crates/bmz-player/src/skin_loader/tests/lr2/select_bar_order.rs) |
 | JSON / Lua / LR2読込 | JSON、`.luaskin` / `.lua`、LR2 CSV skinを読み込みます。[decode API](../crates/bmz-skin/src/lib.rs)、[app側decode](../crates/bmz-player/src/skin_loader/decode/document.rs)です。LR2全命令の完全互換を意味しない |
@@ -130,7 +138,7 @@ Resultのお気に入りは、単曲・コース曲間で`act = 89 / 90`とimage
 | stretch | static imageに加えslider・hiddenCover・judge・BGA等の適用経路があります。[graph/image](../crates/bmz-render/src/skin/document_render/graph/image.rs)、[judge](../crates/bmz-render/src/skin/document_render/play/judge.rs)、[core/resolve](../crates/bmz-render/src/skin/document_render/core/resolve.rs) |
 | graph | type `101/102/110..115/140..149`の値解決と、Select / Result等のgraph描画があります。[graph値](../crates/bmz-render/src/skin/state_values/graph.rs)、[graph描画](../crates/bmz-render/src/skin/document_render/graph/) |
 | Antiqueのロード進捗 | graph type `102`の幅と数値ref `165`が音声・BGAの進捗に追従します。destinationの`blend=9`でバーが通過した部分の文字と背景を反転し、READY開始時にロード表示を隠します。[仕様](skin.md#playのロード進捗)、[GPUテスト](../crates/bmz-player/src/skin_loader/tests/lua/antique_progress.rs) |
-| songlistの`graph` | フォルダ行のランプ分布に加え、LR2oraja Endless Dreamと同様に譜面ダウンロード中の曲バーへ進捗を描きます。[描画](../crates/bmz-render/src/skin/document_render/select/graph.rs)、[仕様](chart-downloads.md#進捗と操作) |
+| songlistの`graph` | フォルダ行のランプ分布に加え、LR2oraja Endless Dreamと同様に曲バーへ進捗を描きます。対象は[譜面ダウンロード](chart-downloads.md#進捗と操作)と[動画出力](video-export.md#選曲画面から出力する)です。[描画](../crates/bmz-render/src/skin/document_render/select/graph.rs) |
 | 自動演奏レーンのノーツ画像 | BMZ拡張です。JSON / Luaの`note.auto`とLR2の`SRC_AUTO_*`で、AUTO SCRATCH / BATTLE ASの皿を別の画像で描きます。未定義の部分は通常の画像です。[仕様](skin.md#自動演奏レーンのノーツbmz拡張)、[描画テスト](../crates/bmz-render/src/skin/tests/play/prepared_layout.rs)、[Luaテスト](../crates/bmz-skin/src/tests/cases_06.rs) |
 | Playターゲットスコア | 数値ref `121/151`は最終値、`153`は進行値との差分です。グラフ`114`は進行値、`115`は最終値を最大EX SCOREに対する割合で返します。value / text / Luaの共通処理で解決します。[仕様](skin.md#play-target-score-refs)、[回帰テスト](../crates/bmz-render/src/skin/tests/graphs_more.rs) |
 | Mine sprite | JSON / Luaの`note.mine`を使い、指定がない場合はデフォルトtextureへfallbackします。[note描画](../crates/bmz-render/src/skin/document_render/play/note.rs)、[plan](../crates/bmz-render/src/plan/play/document.rs) |

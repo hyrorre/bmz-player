@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,7 +16,7 @@ use bmz_core::input::{InputKind, ScratchDirection};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 use bmz_gameplay::input::backend::{
-    DeviceId, DeviceInputEvent, InputBackend, InputBouncePolicy, PhysicalControl,
+    DeviceId, DeviceInputEvent, DeviceTimestamp, InputBackend, InputBouncePolicy, PhysicalControl,
 };
 use bmz_gameplay::input::binding::LaneBinding;
 use bmz_gameplay::rule::RuleMode;
@@ -172,9 +172,9 @@ use crate::storage::replay_import::{
     ImportBeatorajaReplaysRequest, ReplayImportProgress, ReplayImportReport,
     import_beatoraja_replays_with_progress, write_replay_import_details,
 };
-use crate::storage::scan::{ScanProgress, ScanReport, SongScanScope};
+use crate::storage::scan::{ScanPhase, ScanProgress, ScanReport, SongScanScope};
 use crate::storage::score_db::{DailyPlayerStats, PlayerStats, ScoreDatabase, ScoreKey};
-use crate::storage::score_import::{ScoreImportRequest, import_scores};
+use crate::storage::score_import::{ScoreImportRequest, import_profile_data};
 use crate::table_cmd::{TableFetchOutcome, TableFetchReport};
 use crate::ui::{
     CourseEditorAction, CourseEditorChart, CourseEditorData, DebugInfo, EguiKeyConfigAction,
@@ -216,6 +216,10 @@ mod course_flow_metrics;
 mod course_flow_start;
 #[path = "app/course_metrics_state.rs"]
 mod course_metrics_state;
+mod difficulty_table_memberships;
+pub(crate) use difficulty_table_memberships::{
+    ChartTableHashes, load_memberships as load_difficulty_table_memberships,
+};
 mod download_flow;
 mod event_loop_probe;
 mod frame_flow;
@@ -419,7 +423,7 @@ use skin_workers::*;
 use table_fetch_runtime::{
     PendingTableStore, RianTableFetchOutcome, RianTableFetchWorkerResult, TableFetchProgress,
     TableFetchRuntime, TableFetchWorkerEvent, TableStoreCompletion,
-    startup_difficulty_table_fetch_urls_for_boot,
+    startup_difficulty_table_fetch_urls_for_boot, table_fetch_result_message,
 };
 
 #[cfg(test)]
@@ -453,6 +457,7 @@ enum AppUserEvent {
     TableFetch,
     RivalSync,
     IrManual,
+    VideoExportFinished,
     #[cfg(target_os = "windows")]
     ShellOpen(ShellOpenCompletion),
     ViewerCommand(crate::viewer_ipc::ViewerCommand),
@@ -885,6 +890,7 @@ struct WinitApp {
     viewer_mode: bool,
     /// ビューワーの単曲再生が終わり、次のIPC命令を待っている状態。
     viewer_waiting: bool,
+    viewer_seeks: Box<viewer::ViewerSeeks>,
     /// 現在の外部ビューワー譜面。F5 reload と同じ #RANDOM seed の再利用に使う。
     viewer_chart_path: Option<PathBuf>,
     viewer_bms_random_seed: Option<u64>,
@@ -894,7 +900,7 @@ struct WinitApp {
     skip_result: bool,
     select: SelectRuntimeState,
     play: PlayRuntimeState,
-    result: ResultRuntimeState,
+    result: Box<ResultRuntimeState>,
     jobs: AppJobs,
     integrations: IntegrationRuntimeState,
     screenshots: screenshot::ScreenshotRuntime,
@@ -978,15 +984,18 @@ pub(crate) fn offline_skin_load_state(
     play: &crate::screens::play_session::PreparedPlaySession,
     profile: &crate::config::profile_config::ProfileConfig,
     best: Option<u32>,
+    skin_key_mode: KeyMode,
+    mode: SessionMode,
 ) -> bmz_skin::LuaLoadRuntimeState {
     let replay = play.session.replay_player.clone();
-    let mode = if replay.is_some() { SessionMode::Normal } else { SessionMode::Autoplay };
     let options = PlayStartOptions {
         session_mode: mode,
         autoplay: replay.is_none(),
         replay_player: replay,
+        freq_semitones: play.applied_arrange.freq_semitones,
         score_save_disabled: true,
         target: play.target_option,
+        resolved_target: play.resolved_target.clone(),
         ..Default::default()
     };
     let mut runtime = lua_runtime_state_for_play(
@@ -1003,11 +1012,8 @@ pub(crate) fn offline_skin_load_state(
         Some(play.session.chart.identity.file_md5),
         Some(play.session.chart.identity.file_sha256),
     );
-    let selection = crate::skin_loader::play_skin_selection_for_session(
-        &profile.skin,
-        play.session.chart.metadata.key_mode,
-        mode,
-    );
+    let selection =
+        crate::skin_loader::play_skin_selection_for_session(&profile.skin, skin_key_mode, mode);
     lua_runtime_state_with_skin_offsets(runtime, selection.offsets)
 }
 

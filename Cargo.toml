@@ -40,8 +40,8 @@ toml = "0.8"
 base64 = "0.22"
 flate2 = "1"
 tar = "0.4.46"
-sevenz-rust2 = { version = "0.22.2", features = ["util"] }
-rars = { version = "0.10.0", default-features = false }
+sevenz-rust2 = { version = "0.27.0", features = ["util"] }
+rars = { version = "0.10.2", default-features = false }
 delharc = { version = "0.8.0", default-features = false, features = ["std", "lh1", "lz", "lhx"] }
 webbrowser = "1.2"
 bytemuck = "1"
@@ -51,7 +51,7 @@ fluent-syntax = "0.12"
 unic-langid = "0.9"
 sys-locale = "0.3.2"
 
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled", "fallible_uint"] }
 
 md5 = "0.7"
 sha2 = "0.10"
@@ -65,7 +65,7 @@ unicode-normalization = "0.1"
 cpal = "0.18"
 windows = "0.62"
 ctrlc = "3"
-ffmpeg-next = { version = "9", default-features = false, features = [
+ffmpeg-next = { version = "9.1", default-features = false, features = [
     "codec",
     "format",
     "software-resampling",
@@ -100,3 +100,10 @@ libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "tga", "webp"] }
 gif = "0.14.2"
 everything-ipc = "0.1.4"
+
+# Dependencies (image/font decoders, Lua, SQLite and others) dominate the time of
+# skin and database tests. Debug builds of the app use the same optimized
+# dependencies. Workspace crates stay unoptimized for debugging and fast
+# incremental builds. `cargo test` shares these artifacts.
+[profile.dev.package."*"]
+opt-level = 1

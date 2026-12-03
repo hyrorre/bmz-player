@@ -192,9 +192,10 @@ fn apply(
         for bar in &mut chart.bar_lines {
             bar.measure = bar.measure.saturating_add(1);
         }
-        chart
-            .bar_lines
-            .insert(0, crate::model::BarLine { measure: 0, tick: ChartTick(0), time: TimeUs(0) });
+        chart.bar_lines.insert(
+            0,
+            crate::model::BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) },
+        );
         chart.metadata.start_note_margin = times.get(&0).copied().unwrap_or(TimeUs(0));
     }
     if rebuild_lanes {
@@ -297,17 +298,23 @@ fn rebuild_events(
         match o.op {
             1 => {
                 if let Some(&sound) = o.wav_key.and_then(|key| sound_of.get(&key)) {
-                    bgm.push(SoundEvent { tick, time, sound });
+                    bgm.push(SoundEvent { tick, sub_tick: o.sub_tick, time, sound });
                 }
             }
             3 | 8 if o.bpm > 0.0 => timing.push((
                 o.clock_order,
-                TimingEvent { tick, time, kind: TimingEventKind::BpmChange { bpm: o.bpm } },
+                TimingEvent {
+                    tick,
+                    sub_tick: o.sub_tick,
+                    time,
+                    kind: TimingEventKind::BpmChange { bpm: o.bpm },
+                },
             )),
             9 => timing.push((
                 o.clock_order,
                 TimingEvent {
                     tick,
+                    sub_tick: o.sub_tick,
                     time,
                     kind: TimingEventKind::Stop {
                         duration_us: (o.stop_ms * 1000.0).floor() as i64,

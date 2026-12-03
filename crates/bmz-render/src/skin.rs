@@ -86,9 +86,8 @@ pub use runtime::{
     SkinContext, SkinDrawState, SkinLuaDrawRuntime, SkinLuaRuntimeContext, SkinSliderHit,
     build_judge_region_state, lane_judge_region,
 };
-pub use select_state::play_target_name;
-pub use select_state::target_setting_name;
 use select_state::*;
+pub use select_state::{full_label, target_setting_name};
 use state_value_bpm_change::*;
 use state_value_gauge_graph::*;
 use state_value_graph::*;
@@ -102,7 +101,7 @@ use state_value_text::*;
 use state_value_text_state::*;
 pub use state_value_text_state::{
     format_rm_skin_course_table_text, lua_main_state_event_index, lua_main_state_float,
-    lua_main_state_number, lua_main_state_option, lua_main_state_timer,
+    lua_main_state_number, lua_main_state_option, lua_main_state_timer, scoring_rule_text,
 };
 pub use state_value_timer::skin_start_input_elapsed_ms;
 use state_value_timer::*;
@@ -315,6 +314,9 @@ fn lr2_gauge_image_index(gauge_type: i32) -> i64 {
 /// value の `skin_state_number` (ValueType) とは ID が重なっても別解決する。
 fn skin_image_index_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
     match ref_id {
+        SKIN_REF_BMZ_LANE_RANK_BASE..=SKIN_REF_BMZ_LANE_RANK_LAST => {
+            skin_state_number(ref_id, state)
+        }
         SKIN_REF_BMZ_LR2_GAUGE_TYPE_1P => Some(lr2_gauge_image_index(state.gauge_type)),
         SKIN_REF_BMZ_LR2_GAUGE_TYPE_2P => state.opponent_gauge_type.map(lr2_gauge_image_index),
         11 if state.select_screen => Some(state.select_mode_index as i64),

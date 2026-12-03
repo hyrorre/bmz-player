@@ -828,6 +828,34 @@ mod tests {
     }
 
     #[test]
+    fn error_summary_reads_nitro_error_body() {
+        // Nitro の標準エラー本文。`error` は文字列ではなく boolean になる。
+        let body = r#"{
+  "error": true,
+  "url": "https://ir.example.test/api/v1/scores",
+  "statusCode": 422,
+  "statusMessage": "BMZ Player v0.5.4 or later is required for score submission",
+  "message": "BMZ Player v0.5.4 or later is required for score submission",
+  "data": { "code": "CLIENT_VERSION_UNSUPPORTED", "minimum_version": "0.5.4" }
+}"#;
+        let summary = response_error_summary(reqwest::StatusCode::UNPROCESSABLE_ENTITY, body, None);
+        assert_eq!(
+            summary,
+            "422 Unprocessable Entity BMZ Player v0.5.4 or later is required for score submission"
+        );
+    }
+
+    #[test]
+    fn error_summary_skips_blank_and_non_string_fields() {
+        let summary = response_error_summary(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"statusMessage":"  ","message":42,"error":"payload must be an object"}"#,
+            None,
+        );
+        assert_eq!(summary, "400 Bad Request payload must be an object");
+    }
+
+    #[test]
     fn error_summary_falls_back_to_message_field() {
         let summary = response_error_summary(
             reqwest::StatusCode::BAD_REQUEST,

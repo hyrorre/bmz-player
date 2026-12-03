@@ -323,6 +323,9 @@ pub struct EguiRunContext<'a, 'practice> {
     pub result_started_at: std::time::Instant,
     pub course_stage_result: bool,
     pub course_preview: Option<&'a SelectCourseRow>,
+    pub(crate) chart_tool_target: Option<&'a crate::screens::select_model::SelectChartRow>,
+    pub(crate) chart_tool_profile: &'a dyn Fn(&ProfileConfig) -> ProfileConfig,
+    pub(crate) video_export: &'a mut super::chart_tools::VideoExportPanel,
     pub course_editor: &'a CourseEditorData,
     pub select_course_builder: Option<SelectCourseBuilderData<'a>>,
     pub practice: Option<&'a mut PracticePanelContext<'practice>>,
@@ -331,6 +334,8 @@ pub struct EguiRunContext<'a, 'practice> {
     pub app_paths: &'a AppPaths,
     /// 取得済み難易度表のメタデータ。設定済み URL の表示名解決に使う。
     pub difficulty_tables: &'a [DifficultyTableRecord],
+    pub song_scan_status: Option<&'a str>,
+    pub table_fetch_status: Option<&'a str>,
     pub update_dialog: Option<UpdateDialog<'a>>,
     pub obs_connection_status: &'a crate::obs::ObsConnectionStatus,
     /// 現在の backend が認識しているゲームパッド一覧。未初期化時は空。

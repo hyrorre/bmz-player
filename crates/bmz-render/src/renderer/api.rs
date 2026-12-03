@@ -62,8 +62,17 @@ fn bga_sampling_accounts_for_crops_and_multiple_draws() {
 impl Renderer {
     /// Create a GPU target without a window or presentation clock.
     pub fn attach_offscreen(&mut self, size: SurfaceSize) -> Result<()> {
+        self.attach_offscreen_for_video(size, false)
+    }
+
+    /// NVENC's DX12 path can consume a BGRA render target with a GPU copy.
+    pub fn attach_offscreen_for_video(
+        &mut self,
+        size: SurfaceSize,
+        prefer_bgra_on_dx12: bool,
+    ) -> Result<()> {
         let mut gpu = WgpuRenderer::new::<wgpu::SurfaceTarget<'static>>(
-            None,
+            RenderTarget::Offscreen { prefer_bgra_on_dx12 },
             size,
             self.present_mode,
             self.frame_latency_mode,
@@ -78,26 +87,6 @@ impl Renderer {
         self.deferred.forget_gpu();
         self.install_pending_sprite_sheets();
         Ok(())
-    }
-
-    /// Wait for the complete rendered frame; never substitute or drop frames.
-    pub fn read_offscreen_rgba(&self) -> Result<Vec<u8>> {
-        let gpu = self.gpu.as_ref().context("GPU is not attached")?;
-        let target = gpu.export_target.as_ref().context("not an offscreen renderer")?;
-        let capture = ScreenshotCapture::new(
-            &gpu.device,
-            gpu.config.width,
-            gpu.config.height,
-            gpu.config.format,
-        );
-        let mut encoder =
-            gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        capture.copy_from_texture(&mut encoder, target);
-        gpu.queue.submit([encoder.finish()]);
-        let rx = capture.start_readback();
-        gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
-        rx.recv().context("frame readback disconnected")??;
-        Ok(capture.mapped_rgba())
     }
 
     pub fn attach_surface<T>(
@@ -588,16 +577,29 @@ impl Renderer {
         x: f32,
         y: f32,
     ) -> Option<SkinClickHit> {
-        let closed = self.select_without_detail_options_exit(snapshot);
-        let snapshot = closed.as_ref().unwrap_or(snapshot);
+        self.prepare_select_skin_click_test(snapshot)(x, y)
+    }
+
+    /// Queries multiple surface points against the same snapshot and last drawn Lua frame.
+    pub fn prepare_select_skin_click_test(
+        &self,
+        snapshot: &crate::scene::SelectSnapshot,
+    ) -> impl Fn(f32, f32) -> Option<SkinClickHit> {
         let detail_options_only =
             snapshot.detail_options.is_some() && self.select_uses_detail_options();
-        self.skin_click_hit(self.select_skin_canvas_render_policy(), x, y, |x, y| {
-            self.select_skin_context.select_click_hit(snapshot, x, y).filter(|hit| {
-                !detail_options_only
-                    || matches!(hit.target, SkinClickTarget::Event { event_id, .. } if bmz_skin_document::is_detail_options_event(event_id))
+        let hits = std::cell::LazyCell::new(move || {
+            let closed = self.select_without_detail_options_exit(snapshot);
+            self.select_skin_context.select_click_hits(closed.as_ref().unwrap_or(snapshot))
+        });
+        let policy = self.select_skin_canvas_render_policy();
+        move |x, y| {
+            self.skin_click_hit(policy, x, y, |x, y| {
+                SkinClickHit::topmost_at(&hits, x, y).filter(|hit| {
+                    !detail_options_only
+                        || matches!(hit.target, SkinClickTarget::Event { event_id, .. } if bmz_skin_document::is_detail_options_event(event_id))
+                })
             })
-        })
+        }
     }
 
     /// Search input bounds in normalized surface coordinates, including the
@@ -606,7 +608,10 @@ impl Renderer {
         &self,
         snapshot: &crate::scene::SelectSnapshot,
     ) -> Option<Rect> {
-        let rect = self.select_skin_context.select_search_input_rect(snapshot)?;
+        let closed = self.select_without_detail_options_exit(snapshot);
+        let rect = self
+            .select_skin_context
+            .select_search_input_rect(closed.as_ref().unwrap_or(snapshot))?;
         let Some(surface) = self.gpu.as_ref().map(WgpuRenderer::surface_size) else {
             return Some(rect);
         };
@@ -686,7 +691,13 @@ impl Renderer {
         y: f32,
     ) -> Option<SkinSliderHit> {
         let (x, y) = self.select_skin_canvas_point_clamped(x, y);
-        self.select_skin_context.select_slider_drag(snapshot, target, x, y)
+        let closed = self.select_without_detail_options_exit(snapshot);
+        self.select_skin_context.select_slider_drag(
+            closed.as_ref().unwrap_or(snapshot),
+            target,
+            x,
+            y,
+        )
     }
 
     /// Whether the point is over the embedded skin settings of an LR2 select skin
@@ -708,10 +719,9 @@ impl Renderer {
         &self,
         snapshot: &crate::scene::SelectSnapshot,
     ) -> Option<crate::scene::SelectSnapshot> {
-        let closing = snapshot.option_panel == 0
-            && self
-                .select_skin_document()
-                .is_some_and(|doc| doc.uses_detail_options() && doc.bmz_detail_options_close)
+        let closing = self
+            .select_skin_document()
+            .is_some_and(|doc| doc.uses_detail_options() && doc.bmz_detail_options_close)
             && snapshot.closing_detail_options().is_some();
         closing.then(|| crate::scene::SelectSnapshot {
             detail_options_closing: None,

@@ -37,6 +37,7 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
 
     AppSceneSnapshot::Select(SelectSnapshot {
         screen_size: [0, 0],
+        difficulty_tables: Default::default(),
         time: TimeUs(12_345_000),
         player_name: "Sample Player".to_string(),
         current_fps: 60,
@@ -57,6 +58,7 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
         bar_scroll_progress: 0.0,
         bar_scroll_rows: None,
         selected_chart_id: Some(1),
+        lane_note_counts: Default::default(),
         selected_score_date_sec: 0,
         last_played_at: None,
         lr2_skin_settings: None,
@@ -76,7 +78,6 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
         arrange_2p: "NORMAL".to_string(),
         lane_shuffle_pattern: Vec::new(),
         target: "NONE".to_string(),
-        resolved_target_name: None,
         rival_selected: false,
         rival_name: String::new(),
         chart_replication_mode: "RIVALCHART".to_string(),
@@ -222,6 +223,7 @@ pub fn sample_play_scene() -> AppSceneSnapshot {
 
 pub fn sample_result_scene() -> AppSceneSnapshot {
     AppSceneSnapshot::Result(ResultSnapshot {
+        difficulty_tables: Default::default(),
         chart_md5: None,
         chart_sha256: None,
         screen_size: [0, 0],
@@ -229,7 +231,7 @@ pub fn sample_result_scene() -> AppSceneSnapshot {
         lr2_progress: Default::default(),
         operating_time_ms: 12_345,
         player_name: "Sample Player".to_string(),
-        target_name: "RANK AAA".to_string(),
+        effective_target_name: Some("RANK AAA".to_string()),
         target: "RANK_AAA".to_string(),
         current_fps: 60,
         skin_input: Default::default(),
@@ -252,6 +254,7 @@ pub fn sample_result_scene() -> AppSceneSnapshot {
         gauge_value: 84.0,
         gauge_type: bmz_core::clear::GaugeType::Normal as i32,
         total_notes: 1000,
+        lane_scores: Default::default(),
         duration_ms: 120_000,
         note_display_duration_ms: None,
         initial_bpm: 150.0,

@@ -35,30 +35,30 @@ pub(super) fn now_unix_millis() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|duration| duration.as_millis()).unwrap_or(0)
 }
 
-/// 左上オーバーレイ文字列を決める。
+/// 左上に表示する有効なトーストを返す。
 ///
+/// `toast` は (本文, 表示してからの時間, 表示時間)。
 /// 撮影フレーム (`hide_toast`) ではトーストを隠し、連続撮影時の写り込みを防ぐ。
-pub(super) fn resolve_left_overlay_text(
+pub(super) fn visible_left_overlay_toast(
     hide_toast: bool,
-    toast: Option<(&str, Duration)>,
-    fallback: &str,
-) -> String {
-    if !hide_toast
-        && let Some((message, age)) = toast
-        && age < LEFT_OVERLAY_TOAST_DURATION
-        && !message.is_empty()
-    {
-        return message.to_string();
+    toast: Option<(&str, Duration, Duration)>,
+) -> Option<&str> {
+    toast
+        .filter(|(message, age, duration)| !hide_toast && age < duration && !message.is_empty())
+        .map(|(message, _, _)| message)
+}
+
+pub(super) fn song_scan_progress_text(progress: ScanProgress, text: Localizer) -> String {
+    let mut args = FluentArgs::new();
+    args.set("total", i64::from(progress.total));
+    match progress.phase {
+        ScanPhase::Discovering => text.format("library-scan-discovering", &args),
+        ScanPhase::Checking => {
+            args.set("done", i64::from(progress.done));
+            text.format("library-scan-checking", &args)
+        }
+        ScanPhase::Finishing => text.text("library-scan-finishing"),
     }
-    fallback.to_string()
-}
-
-pub(super) fn pack_scan_progress(progress: ScanProgress) -> u64 {
-    (u64::from(progress.done) << 32) | u64::from(progress.total)
-}
-
-pub(super) fn unpack_scan_progress(packed: u64) -> ScanProgress {
-    ScanProgress { done: (packed >> 32) as u32, total: packed as u32 }
 }
 
 pub(super) fn screenshot_dir(config_dir: &str, data_dir: &Path) -> PathBuf {

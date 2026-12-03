@@ -180,18 +180,15 @@ pub(crate) mod test_support {
 
     #[cfg(windows)]
     fn create_directory_link(link: &Path, target: &Path) {
+        use std::os::windows::process::CommandExt;
+
         // Junction creation needs no Developer Mode or symbolic-link privilege.
-        let output = std::process::Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:BMZ_TEST_LINK -Target $env:BMZ_TEST_TARGET | Out-Null",
-            ])
+        let output = std::process::Command::new("cmd.exe")
+            .raw_arg(r#"/d /v:off /c mklink /j "%BMZ_TEST_LINK%" "%BMZ_TEST_TARGET%""#)
             .env("BMZ_TEST_LINK", link)
             .env("BMZ_TEST_TARGET", target)
             .output()
-            .expect("start PowerShell to create a test junction");
+            .expect("start cmd to create a test junction");
         assert!(
             output.status.success(),
             "create test junction {}: {}",

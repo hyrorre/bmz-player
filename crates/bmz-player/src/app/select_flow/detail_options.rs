@@ -10,6 +10,8 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct DetailOptionsState {
     pub cursor: usize,
+    order: Option<Box<[DetailOptionDef]>>,
+    pub last_presented: Option<(Arc<DetailOptionsSnapshot>, f32, TimeUs)>,
     pub value_latched: bool,
     pub blocked_controls: std::collections::HashSet<InputSource>,
     pub dirty: bool,
@@ -30,6 +32,7 @@ struct DetailOptionsCacheKey {
     amounts: [u32; 3],
     active_mode: KeyMode,
     nine_key: bool,
+    geometry: Option<[usize; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,29 @@ enum DetailValueEdit {
 }
 
 impl DetailOptionsState {
+    fn items(&self) -> &[DetailOptionDef] {
+        self.order.as_deref().unwrap_or(CATALOG)
+    }
+
+    fn selected_item(&self) -> DetailOptionDef {
+        self.items()[self.cursor]
+    }
+
+    fn set_order(&mut self, preferred: &[i64]) {
+        let item = self.selected_item().id;
+        let ids = preferred
+            .iter()
+            .filter_map(|&id| DetailOptionDef::by_id(id))
+            .chain(CATALOG.iter().copied().filter(|item| !preferred.contains(&item.id)));
+        self.order = (!preferred.is_empty()).then(|| ids.collect());
+        self.cursor = self.items().iter().position(|candidate| candidate.id == item).unwrap_or(0);
+        self.scroll.reset();
+        self.repeat_value = None;
+        self.closing = None;
+        self.last_presented = None;
+        self.cache.get_mut().take();
+    }
+
     fn repeat_step(&mut self, now: Instant, held: bool) -> Option<i32> {
         if !held {
             self.repeat_value = None;
@@ -106,6 +132,15 @@ impl DetailOptionsState {
 }
 
 impl WinitApp {
+    pub(super) fn sync_detail_menu_order(&mut self) {
+        let order = self
+            .renderer
+            .select_skin_document()
+            .and_then(|doc| doc.detail_menu_layout.as_ref())
+            .map_or(&[][..], |layout| layout.order.as_slice());
+        self.select.detail_options.set_order(order);
+    }
+
     pub(super) fn execute_detail_options_event(&mut self, id: i32, arg: i32) {
         if let (Some(panel), _) = self.detail_options_frame() {
             self.execute_detail_options_panel_event(id, arg, &panel);
@@ -122,10 +157,35 @@ impl WinitApp {
         if !self.detail_options_active() {
             return;
         }
+        if let Some((slot, choice, action)) = DetailMenuAction::from_event(id) {
+            use DetailMenuAction::*;
+            let Some(row) = panel.menu_row(slot) else { return };
+            let Some(index) = self.detail_options_item_position(row.item_id) else { return };
+            let item = self.select.detail_options.items()[index];
+            match action {
+                Select => self.select_detail_options_index(index),
+                Choose
+                    if row.editable
+                        && let Some(choice) = choice.filter(|&i| i < row.choices.len()) =>
+                {
+                    self.select_detail_options_index(index);
+                    self.apply_detail_setting(item, DetailValueEdit::Choice(choice));
+                }
+                Decrease | Increase
+                    if row.editable && matches!(row.kind, DetailValueKind::Number { .. }) =>
+                {
+                    self.select_detail_options_index(index);
+                    self.adjust_detail_setting(item, if action == Increase { 1 } else { -1 });
+                }
+                _ => {}
+            }
+            return;
+        }
         if let Some((slot, direction)) = detail_options_numeric_event(id) {
-            if let Some(index) = panel.row_index(slot)
+            if let Some(index) =
+                panel.row(slot).and_then(|row| self.detail_options_item_position(row.item_id))
                 && matches!(
-                    CATALOG[index].kind,
+                    self.select.detail_options.items()[index].kind,
                     bmz_render::scene::detail_options::DetailValueKind::Number { .. }
                 )
             {
@@ -137,8 +197,9 @@ impl WinitApp {
         if let Some((slot, choice, field)) = detail_options_choice_slot(id) {
             if field == 0
                 && choice < SKIN_DETAIL_OPTIONS_CHOICES
-                && let Some(index) = panel.row_index(slot)
-                && let Some(item) = CATALOG.get(index).copied()
+                && let Some(index) =
+                    panel.row(slot).and_then(|row| self.detail_options_item_position(row.item_id))
+                && let Some(item) = self.select.detail_options.items().get(index).copied()
                 && (choice as i64) < item.choices
             {
                 self.select_detail_options_index(index);
@@ -153,11 +214,13 @@ impl WinitApp {
             SKIN_EVENT_DETAIL_OPTIONS_INCREASE => self.change_detail_options_value(1),
             _ => {
                 let position = if id == SKIN_EVENT_DETAIL_OPTIONS_SELECT_ID {
-                    CATALOG.iter().position(|item| item.id == i64::from(arg))
+                    self.detail_options_item_position(i64::from(arg))
                 } else if (SKIN_EVENT_DETAIL_OPTIONS_ROW_BASE..=SKIN_EVENT_DETAIL_OPTIONS_ROW_LAST)
                     .contains(&id)
                 {
-                    panel.row_index((id - SKIN_EVENT_DETAIL_OPTIONS_ROW_BASE) as usize)
+                    panel
+                        .row((id - SKIN_EVENT_DETAIL_OPTIONS_ROW_BASE) as usize)
+                        .and_then(|row| self.detail_options_item_position(row.item_id))
                 } else {
                     None
                 };
@@ -166,6 +229,10 @@ impl WinitApp {
                 }
             }
         }
+    }
+
+    fn detail_options_item_position(&self, id: i64) -> Option<usize> {
+        self.select.detail_options.items().iter().position(|item| item.id == id)
     }
     pub(super) fn detail_options_active(&self) -> bool {
         self.select.select_option_panel == 2
@@ -243,6 +310,7 @@ impl WinitApp {
     }
 
     pub(super) fn reset_detail_options_input(&mut self) {
+        self.select.detail_options.last_presented = None;
         self.select.detail_options.repeat_value = None;
         self.select.detail_options.closing = None;
         self.select.detail_options.scroll.reset();
@@ -278,7 +346,7 @@ impl WinitApp {
     }
 
     fn detail_input(&self, control: &ResolvedControl) -> Option<DetailInput> {
-        detail_input_for_control(control, CATALOG[self.select.detail_options.cursor].kind)
+        detail_input_for_control(control, self.select.detail_options.selected_item().kind)
     }
 
     fn detail_value_keys_held(&self) -> bool {
@@ -313,11 +381,17 @@ impl WinitApp {
             self.select.detail_options.repeat_value = None;
         }
         match self.select.detail_options.input_edge(action, input.pressed(), input.repeat(), held) {
-            Some(DetailInput::Move(direction)) => self.move_detail_options(direction),
+            Some(DetailInput::Move(direction)) => {
+                self.move_detail_options(direction);
+                self.start_select_hold_move(
+                    SelectHoldMove::DetailOption(direction),
+                    source.clone(),
+                );
+            }
             Some(DetailInput::Value(direction)) => {
                 self.change_detail_options_value(direction);
                 if matches!(
-                    CATALOG[self.select.detail_options.cursor].kind,
+                    self.select.detail_options.selected_item().kind,
                     bmz_render::scene::detail_options::DetailValueKind::Number { .. }
                 ) {
                     self.select.detail_options.repeat_value = Some((
@@ -381,7 +455,7 @@ impl WinitApp {
         if !self.detail_options_active() {
             return;
         }
-        let item = CATALOG[self.select.detail_options.cursor];
+        let item = self.select.detail_options.selected_item();
         self.adjust_detail_setting(item, direction);
     }
 
@@ -513,6 +587,11 @@ impl WinitApp {
             amounts: [p.lane.sudden, p.lane.hidden, p.lane.lift],
             active_mode: p.active_play_mode,
             nine_key: self.detail_options_nine_key(),
+            geometry: self
+                .renderer
+                .select_skin_document()
+                .and_then(|doc| doc.detail_menu_layout.as_ref())
+                .map(|layout| [layout.slots, layout.center]),
         };
         let viewport_start = detail_options_viewport(displayed_cursor, CATALOG.len());
         let mut cache = self.select.detail_options.cache.borrow_mut();
@@ -525,7 +604,8 @@ impl WinitApp {
             return Some(snapshot.clone());
         }
         let text = Localizer::new(p.ui.locale());
-        let items: Arc<[_]> = CATALOG.iter().map(|item| item.row(p, context, &text)).collect();
+        let order = self.select.detail_options.items();
+        let items: Arc<[_]> = order.iter().map(|item| item.row(p, context, &text)).collect();
         let cursor = self.select.detail_options.cursor;
         let selected = &items[cursor];
         let scope_label = if selected.scope == 0 {
@@ -537,10 +617,11 @@ impl WinitApp {
         let snapshot = Arc::new(DetailOptionsSnapshot {
             cursor,
             viewport_start,
+            menu_geometry: key.geometry,
             items,
             title: text.text("detail-options-title"),
             scope_label,
-            guide: text.text(CATALOG[cursor].guide_key(key.nine_key)),
+            guide: text.text(order[cursor].guide_key(key.nine_key)),
             position: format!("{} / {}", cursor + 1, CATALOG.len()),
         });
         *cache = Some((key, snapshot.clone()));
@@ -631,6 +712,23 @@ pub(super) fn lr2_freq_slider_save_due(
 mod tests {
     use super::*;
     use crate::input::gamepad::GamepadSlotMap;
+
+    #[test]
+    fn reordered_detail_input_preserves_selected_id_and_moves_in_display_order() {
+        let mut state = DetailOptionsState::default();
+        let original = state.selected_item().id;
+        let ids = [CATALOG[2].id, CATALOG[1].id];
+        state.set_order(&ids);
+        assert_eq!(state.cursor, 2);
+        assert_eq!(state.selected_item().id, original);
+        state.move_cursor(-1, Instant::now(), Duration::from_millis(30));
+        assert_eq!(state.selected_item().id, ids[1]);
+        state.move_cursor(-1, Instant::now(), Duration::from_millis(30));
+        assert_eq!(state.selected_item().id, ids[0]);
+        state.set_order(&[]);
+        assert_eq!(state.cursor, 2);
+        assert_eq!(state.selected_item().id, ids[0]);
+    }
     use bmz_gameplay::input::backend::PhysicalControl;
 
     fn keyboard_source(name: &str) -> InputSource {
@@ -958,19 +1056,12 @@ mod tests {
     }
 
     #[cfg(target_os = "windows")]
-    #[test]
-    #[ignore = "creates a Winit event loop; run alone with --ignored"]
-    fn detail_scroll_input_routes_snapshot_cache_and_click_use_the_displayed_window() {
-        use winit::platform::windows::EventLoopBuilderExtWindows;
-
-        let event_loop =
-            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
-        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
-        let mut boot = data.boot();
+    fn detail_options_test_app(
+        mut boot: BootstrappedApp,
+        event_loop: &EventLoop<AppUserEvent>,
+    ) -> Box<WinitApp> {
         boot.app_config.input.gamepad_enabled = false;
         boot.app_config.select.experimental_detail_options = true;
-        boot.app_config.select.scroll_duration_low_ms = 1000;
-        boot.app_config.select.scroll_duration_high_ms = 10;
         let (maintenance_tx, _) = tokio::sync::watch::channel(false);
         let mut app = WinitApp::new(
             boot,
@@ -999,8 +1090,144 @@ mod tests {
             vec![],
             false,
         );
-        app.select.select_option_panel = 2;
+        app.select.option_session.panel = 2;
+        app.update_select_option_panel();
         assert!(app.detail_options_active());
+        app
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "creates a Winit event loop; run alone with --ignored"]
+    fn detail_cursor_hold_repeats_digital_moves_at_select_scroll_cadence() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+
+        let event_loop =
+            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut app = detail_options_test_app(data.boot(), &event_loop);
+        app.boot.app_config.select.scroll_duration_low_ms = 200;
+        app.boot.app_config.select.scroll_duration_high_ms = 80;
+        app.select.select_items = (0..3)
+            .map(|index| SelectItem::Folder {
+                path: format!("folder-{index}"),
+                name: format!("Folder {index}"),
+                kind: bmz_render::scene::SelectRowKind::Folder,
+                summary: None,
+            })
+            .collect();
+        app.select.selected_index = 1;
+
+        let key = |app: &mut WinitApp, key, state, repeat| {
+            let event = ControlInputEvent::keyboard_parts(PhysicalKey::Code(key), state, repeat);
+            app.input.track_control(&event);
+            let input = app.resolve_control_event(event);
+            app.sync_select_holds_from_pressed_controls();
+            if !app.detail_options_blocks_held_input(&input) {
+                assert!(app.route_detail_options_input(&input));
+            }
+        };
+        let ms = Duration::from_millis;
+        let count = CATALOG.len();
+        key(&mut app, KeyCode::ArrowLeft, ElementState::Pressed, false);
+        assert_eq!(app.select.detail_options.cursor, count - 1);
+        let start = app.select.select_hold_started_at.unwrap();
+        key(&mut app, KeyCode::ArrowLeft, ElementState::Pressed, true);
+        assert_eq!(app.select.select_hold_started_at, Some(start));
+        for (elapsed, cursor) in
+            [(179, count - 1), (180, count - 2), (239, count - 2), (240, count - 3)]
+        {
+            app.advance_select_hold_move(start + ms(elapsed));
+            assert_eq!(app.select.detail_options.cursor, cursor);
+        }
+
+        key(&mut app, KeyCode::ArrowRight, ElementState::Pressed, false);
+        assert_eq!(app.select.detail_options.cursor, count - 2);
+        key(&mut app, KeyCode::ArrowLeft, ElementState::Released, false);
+        let reversed_at = app.select.select_hold_started_at.unwrap();
+        for (elapsed, cursor) in [(180, count - 1), (240, 0)] {
+            app.advance_select_hold_move(reversed_at + ms(elapsed));
+            assert_eq!(app.select.detail_options.cursor, cursor);
+        }
+        key(&mut app, KeyCode::ArrowRight, ElementState::Released, false);
+        app.advance_select_hold_move(reversed_at + ms(300));
+        assert_eq!(app.select.detail_options.cursor, 0);
+
+        let scratch = |pressed, synthesized_analog_axis, millis: u128| {
+            crate::input::gamepad::GamepadButtonEvent {
+                name: "Axis1-".into(),
+                device_id: DeviceId(16),
+                pressed,
+                timestamp: bmz_gameplay::input::backend::DeviceTimestamp::MonotonicNs(
+                    millis * 1_000_000,
+                ),
+                synthesized_analog_axis,
+            }
+        };
+        app.boot.profile_config.input.controller_release_bounce_ms = 20;
+        app.route_gamepad_button_event(&scratch(true, true, 0));
+        assert_eq!(app.select.detail_options.cursor, 0);
+        assert!(app.select.select_hold_move.is_none());
+        app.route_gamepad_button_event(&scratch(false, true, 100));
+
+        app.route_gamepad_button_event(&scratch(true, false, 200));
+        assert_eq!(app.select.detail_options.cursor, 1);
+        let start = app.select.select_hold_started_at.unwrap();
+        app.advance_select_hold_move(start + ms(180));
+        assert_eq!(app.select.detail_options.cursor, 2);
+        app.route_gamepad_button_event(&scratch(false, false, 200));
+        app.advance_select_hold_move(start + ms(240));
+        assert_eq!(app.select.detail_options.cursor, 2);
+        assert!(app.select.select_hold_move.is_none());
+
+        app.route_gamepad_button_event(&scratch(true, false, 500));
+        let start = app.select.select_hold_started_at.unwrap();
+        app.select.option_session.panel = 1;
+        app.update_select_option_panel();
+        app.advance_select_hold_move(start + ms(180));
+        app.select.option_session.panel = 2;
+        app.update_select_option_panel();
+        app.route_gamepad_button_event(&scratch(true, false, 700));
+        app.advance_select_hold_move(start + ms(240));
+        assert_eq!(app.select.detail_options.cursor, 3);
+        assert!(app.select.select_hold_move.is_none());
+        app.route_gamepad_button_event(&scratch(false, false, 800));
+
+        app.boot.profile_config.input.select_input_mode = SelectInputModeConfig::Key9;
+        app.select.select_keys = SceneInputResolver::from_profile(&app.boot.profile_config.input);
+        key(&mut app, KeyCode::KeyX, ElementState::Pressed, false);
+        assert_eq!(app.select.detail_options.cursor, 2);
+        let start = app.select.select_hold_started_at.unwrap();
+        key(&mut app, KeyCode::KeyX, ElementState::Released, false);
+        app.advance_select_hold_move(start + ms(180));
+        assert_eq!(app.select.detail_options.cursor, 2);
+
+        key(&mut app, KeyCode::KeyV, ElementState::Pressed, false);
+        let start = app.select.select_hold_started_at.unwrap();
+        app.advance_select_hold_move(start + ms(180));
+        assert_eq!(app.select.detail_options.cursor, 4);
+        app.ui.focused = false;
+        app.update_select_option_panel();
+        app.advance_select_hold_move(start + ms(240));
+        assert_eq!(app.select.detail_options.cursor, 4);
+        assert!(app.select.select_hold_move.is_none());
+        assert_eq!(app.select.selected_index, 1);
+        assert!(!app.select.detail_options.dirty);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    #[ignore = "creates a Winit event loop; run alone with --ignored"]
+    fn detail_scroll_input_routes_snapshot_cache_and_click_use_the_displayed_window() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+
+        let event_loop =
+            EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        boot.app_config.select.scroll_duration_low_ms = 1000;
+        boot.app_config.select.scroll_duration_high_ms = 10;
+        let mut app = detail_options_test_app(boot, &event_loop);
 
         // Exercise the actual wheel and analog routes, including their durations.
         for rows in [1, -1, 3, -3] {
@@ -1089,7 +1316,7 @@ mod tests {
         app.reset_select_analog_scroll();
         let ticks = app.boot.profile_config.input.analog_ticks_per_scroll.max(1) as i32;
         let tick = app.resolve_gamepad_axis_tick(DeviceId(16), "Axis1", -ticks);
-        app.accumulate_select_analog_ticks(tick.scene_scroll);
+        app.accumulate_select_analog_ticks(tick.scene_scroll.unwrap(), Instant::now());
         assert_eq!(app.select.select_analog_scroll_buffer, ticks);
         let cursor = app.select.detail_options.cursor;
         app.route_mouse_wheel(MouseScrollDelta::LineDelta(0.0, -1.0));

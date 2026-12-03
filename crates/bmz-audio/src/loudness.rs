@@ -416,12 +416,11 @@ fn analysis_duration_frames(
 }
 
 fn analysis_slice(chart: &PlayableChart, sound_id: SoundId, sample_rate: u32) -> (usize, usize) {
-    let sound = crate::queue::ScheduledSound::one_shot(0, sound_id, 1.0, 0.0)
-        .with_chart_slice(chart, sample_rate);
-    (
-        usize::try_from(sound.sample_offset_frames).unwrap_or(usize::MAX),
-        sound.sample_end_frames.and_then(|end| usize::try_from(end).ok()).unwrap_or(usize::MAX),
-    )
+    let sound =
+        crate::queue::ScheduledSound::one_shot(0, sound_id, 1.0, 0.0).with_chart_slice(chart);
+    sound
+        .source_slice
+        .map_or((0, usize::MAX), |slice| crate::sample::source_slice_frames(slice, sample_rate))
 }
 
 fn time_to_frame(time: TimeUs, sample_rate: u32) -> u64 {
@@ -559,6 +558,7 @@ mod tests {
                 let mut chart = chart();
                 chart.bgm_events.push(SoundEvent {
                     tick: ChartTick(0),
+                    sub_tick: 0,
                     time: TimeUs(0),
                     sound: SoundId(1),
                 });
@@ -596,6 +596,7 @@ mod tests {
         for _ in 0..10 {
             chart.bgm_events.push(SoundEvent {
                 tick: ChartTick(0),
+                sub_tick: 0,
                 time: TimeUs(0),
                 sound: SoundId(1),
             });
@@ -666,6 +667,7 @@ mod tests {
         let mut chart = chart();
         chart.bgm_events.push(SoundEvent {
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             sound: SoundId(1),
         });
@@ -674,6 +676,7 @@ mod tests {
             lane: Lane::Key1,
             kind: NoteKind::LongStart,
             tick: ChartTick(96),
+            sub_tick: 0,
             time: TimeUs(500_000),
             sound: Some(SoundId(2)),
             layered_sounds: vec![SoundId(1)],
@@ -683,6 +686,7 @@ mod tests {
             id: NoteId(3),
             kind: NoteKind::LongEnd,
             tick: ChartTick(192),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             layered_sounds: Vec::new(),
             ..long_start.clone()
@@ -694,7 +698,9 @@ mod tests {
             start_note_id: long_start.id,
             end_note_id: long_end.id,
             start_tick: long_start.tick,
+            start_sub_tick: 0,
             end_tick: long_end.tick,
+            end_sub_tick: 0,
             start_time: long_start.time,
             end_time: long_end.time,
             sound: long_start.sound,
@@ -705,6 +711,7 @@ mod tests {
             lane: Lane::Key2,
             kind: NoteKind::Tap,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             ..long_end.clone()
         });
@@ -777,14 +784,15 @@ mod tests {
 
         let mut chart = chart();
         chart.bgm_events.extend([
-            SoundEvent { tick: ChartTick(0), time: TimeUs(0), sound: SoundId(1) },
-            SoundEvent { tick: ChartTick(1), time: TimeUs(42_667), sound: SoundId(3) },
+            SoundEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(0), sound: SoundId(1) },
+            SoundEvent { tick: ChartTick(1), sub_tick: 0, time: TimeUs(42_667), sound: SoundId(3) },
         ]);
         chart.lane_notes[0].push(NoteEvent {
             id: NoteId(1),
             lane: bmz_core::lane::Lane::Key1,
             kind: NoteKind::Tap,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(20_000),
             sound: Some(SoundId(2)),
             layered_sounds: Vec::new(),

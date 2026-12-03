@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::difficulty_table_memberships::ChartTableHashes;
 
 impl WinitApp {
     pub(super) fn view_state(&self) -> AppViewState {
@@ -46,10 +47,25 @@ impl WinitApp {
     }
 
     pub(super) fn current_result_summary(&self) -> Option<&ResultSummary> {
-        self.result
-            .finished_course_skin_summary
-            .as_ref()
-            .or_else(|| self.result.finished_play.as_ref().map(|finished| &finished.summary))
+        self.result.finished_course_skin_summary.as_deref().or_else(|| {
+            self.result.finished_play.as_ref().map(|finished| finished.displayed_summary())
+        })
+    }
+
+    pub(super) fn result_lane_scores_for_slot(
+        &self,
+        slot: ResultSkinSlot,
+    ) -> [Option<bmz_render::scene::ResultLaneScore>; LANE_COUNT] {
+        match slot {
+            ResultSkinSlot::Normal => self
+                .result
+                .finished_play
+                .as_ref()
+                .and_then(|play| play.displayed_lanes())
+                .map(|details| details.skin_scores())
+                .unwrap_or_default(),
+            ResultSkinSlot::Course => Default::default(),
+        }
     }
 
     pub(super) fn install_finished_course(
@@ -59,7 +75,8 @@ impl WinitApp {
         rian_course_hash_v1: Option<String>,
         bms_ir_course_key: Option<String>,
     ) {
-        self.result.finished_course_skin_summary = Some(course_result_summary_for_skin(&course));
+        self.result.finished_course_skin_summary =
+            Some(Box::new(course_result_summary_for_skin(&course)));
         self.result.finished_course = Some(course);
         self.result.finished_course_hash = course_hash;
         self.result.finished_course_rian_hash_v1 = rian_course_hash_v1;
@@ -136,6 +153,10 @@ impl WinitApp {
                 AppSceneSnapshot::Result(ResultSnapshot {
                     chart_md5: summary.chart_md5,
                     chart_sha256: summary.chart_sha256,
+                    difficulty_tables: self.play.difficulty_table_memberships.for_result(
+                        ChartTableHashes { sha256: summary.chart_sha256, md5: summary.chart_md5 },
+                        self.play.active_course.is_some() || self.result.finished_course.is_some(),
+                    ),
                     screen_size: [0, 0],
                     last_played_at: summary.last_played_at,
                     lr2_progress: if self.result.lr2_result_epoch
@@ -147,11 +168,18 @@ impl WinitApp {
                     },
                     operating_time_ms: 0,
                     player_name: String::new(),
-                    target_name: summary.target_name.clone(),
+                    effective_target_name: summary.effective_target_name.clone(),
                     target: summary.target.as_string(),
                     current_fps: 0,
                     skin_input: Default::default(),
-                    skin_attempt: summary.skin_attempt,
+                    skin_attempt: match self.current_result_skin_slot() {
+                        ResultSkinSlot::Normal => self
+                            .result
+                            .finished_play
+                            .as_ref()
+                            .map_or(summary.skin_attempt, |p| p.displayed_skin_attempt()),
+                        ResultSkinSlot::Course => summary.skin_attempt,
+                    },
                     skin_offsets: skin_offset_values_from_config(
                         match self.current_result_skin_slot() {
                             ResultSkinSlot::Normal => &self.boot.profile_config.skin.result_offsets,
@@ -182,9 +210,13 @@ impl WinitApp {
                     gauge_value: summary.gauge_value,
                     gauge_type: summary.gauge_type as i32,
                     total_notes: summary.total_notes,
+                    lane_scores: self.result_lane_scores_for_slot(self.current_result_skin_slot()),
                     duration_ms: summary.duration_ms,
-                    note_display_duration_ms: Some(Self::select_note_display_duration_ms_for_skin(
-                        &self.boot.profile_config,
+                    note_display_duration_ms: Some(Self::configured_note_display_duration_ms(
+                        &self
+                            .boot
+                            .profile_config
+                            .play_mode_config(self.boot.profile_config.active_play_mode),
                     )),
                     initial_bpm: summary.initial_bpm,
                     min_bpm: result_min_bpm(summary),
@@ -296,6 +328,12 @@ impl WinitApp {
                         .result
                         .result_ir
                         .as_ref()
+                        .filter(|_| {
+                            self.result
+                                .finished_play
+                                .as_ref()
+                                .is_none_or(|p| p.comparison().is_none())
+                        })
                         .map(|state| state.skin_snapshot_for_binding(result_ir_scope_binding))
                         .unwrap_or_default(),
                     player_stats: self.select.player_stats.clone(),
@@ -309,24 +347,17 @@ impl WinitApp {
         let mix = &self.boot.profile_config.audio_mix;
         skin_input.audio_volumes = [mix.master_volume, mix.key_volume, mix.bgm_volume]
             .map(crate::config::play::volume_unit_to_f32);
-        skin_input.freq_semitones = scene_freq_semitones(
-            self.current_scene_kind(),
-            self.boot.profile_config.play.freq_semitones,
-            self.session_freq_semitones(),
-            self.result.last_play_freq_semitones,
-        );
+        skin_input.freq_semitones = self.freq_for_scene(self.current_scene_kind());
         apply_skin_logical_input_to_scene(&mut scene, skin_input);
         self.apply_operating_time_to_scene(&mut scene);
         self.apply_skin_runtime_info_to_scene(&mut scene);
-        let overlay = self.build_overlay_snapshot();
-        self.apply_overlay_to_scene(&mut scene, overlay);
         scene
     }
 
     /// Decide / Play / Result の対象セッションが実際に使うFREQ。
     /// 段位の0固定やreplayの記録値は開始optionsへ反映済みなので、それを優先する。
-    pub(super) fn session_freq_semitones(&self) -> Option<i8> {
-        match self.current_scene_kind() {
+    pub(super) fn freq_for_scene(&self, scene: AppSceneKind) -> i8 {
+        let session = match scene {
             AppSceneKind::Select => None,
             AppSceneKind::Decide => {
                 self.play.pending_decide.as_ref().map(|decide| decide.options.freq_semitones)
@@ -347,7 +378,13 @@ impl WinitApp {
                 .finished_play
                 .as_ref()
                 .map(|finished| finished.applied_arrange.freq_semitones),
-        }
+        };
+        scene_freq_semitones(
+            scene,
+            self.boot.profile_config.play.freq_semitones,
+            session,
+            self.result.last_play_freq_semitones,
+        )
     }
 
     pub(super) fn operating_time_ms(&self) -> i32 {
@@ -366,29 +403,48 @@ impl WinitApp {
         );
     }
 
-    pub(super) fn build_overlay_snapshot(&self) -> OverlaySnapshot {
+    pub(super) fn build_overlay_snapshot(&self, song_scan_status: Option<&str>) -> OverlaySnapshot {
+        let view = self.view_state();
+        let toast = self.visible_overlay_toast();
         OverlaySnapshot {
-            left_text: self.left_overlay_text(),
+            system_message: left_overlay_text(
+                &view,
+                toast.map(|toast| toast.message.as_str()),
+                song_scan_status,
+                || self.background_task_overlay_text(),
+            ),
+            play_notice: toast
+                .filter(|toast| view == AppViewState::Play && toast.visible_during_play)
+                .map(|toast| toast.message.as_str())
+                .unwrap_or_default()
+                .into(),
             text: self.always_overlay_text(),
             fps_text: self.skin_fps_overlay_text(),
         }
     }
 
-    pub(super) fn left_overlay_text(&self) -> String {
-        resolve_left_overlay_text(
+    fn visible_overlay_toast(&self) -> Option<&LeftOverlayToast> {
+        let toast = self.smoke.left_overlay_toast.as_ref()?;
+        visible_left_overlay_toast(
             self.screenshots.pending.is_some() || self.renderer.has_pending_screenshot(),
-            self.smoke
-                .left_overlay_toast
-                .as_ref()
-                .map(|toast| (toast.message.as_str(), toast.shown_at.elapsed())),
-            &self.background_task_overlay_text(),
+            Some((toast.message.as_str(), toast.shown_at.elapsed(), toast.duration)),
         )
+        .map(|_| toast)
     }
 
-    pub(super) fn background_task_overlay_text(&self) -> String {
+    fn background_task_overlay_text(&self) -> String {
         let mut tasks = Vec::new();
-        if let Some(progress) = self.jobs.song_scan.progress {
-            tasks.push(format!("SCAN {} / {}", progress.done, progress.total));
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        if self.view_state() == AppViewState::Result
+            && let Some(play) = &self.result.finished_play
+            && !play.comparisons.is_empty()
+        {
+            let (rule, status) = match play.comparison() {
+                Some(c) if c.interrupted => (c.rule, "result-rule-interrupted"),
+                Some(c) => (c.rule, "result-rule-comparison"),
+                None => (play.rule_mode, "profile-play-rule"),
+            };
+            tasks.push(format!("{} · {}  [F7 / KEY4]", rule.as_str(), text.text(status)));
         }
         if let Some(pending) = &self.jobs.pending_replay_import {
             tasks.push(format!(
@@ -397,10 +453,22 @@ impl WinitApp {
                 pending.total.load(Ordering::Relaxed)
             ));
         }
-        if let Some(progress) = &self.jobs.table_fetch.progress {
-            tasks.push(format!("TABLE {} / {}", progress.completed, progress.total));
+        if let Some(status) =
+            self.jobs.table_fetch.status_text(text, self.select_maintenance_allowed())
+        {
+            tasks.push(status);
+        }
+        if let Some(status) = self.ui.video_export.overlay_text(text) {
+            tasks.push(status);
         }
         tasks.join(" | ")
+    }
+
+    pub(super) fn active_song_scan_text(&self) -> Option<String> {
+        self.jobs.song_scan.active_progress().map(|progress| {
+            let text = Localizer::new(self.boot.profile_config.ui.locale());
+            song_scan_progress_text(progress, text)
+        })
     }
 
     pub(super) fn always_overlay_text(&self) -> String {
@@ -588,10 +656,35 @@ impl WinitApp {
     }
 
     pub(super) fn apply_play_table_text(&self, snapshot: &mut RenderSnapshot) {
+        snapshot.difficulty_tables = self.play.difficulty_table_memberships.memberships.clone();
         snapshot.table_text_primary = self.play.play_table_text_primary.clone();
         snapshot.table_text_secondary = self.play.play_table_text_secondary.clone();
         snapshot.table_text_fallback = self.play.play_table_text_fallback.clone();
     }
+}
+
+pub(super) fn left_overlay_text(
+    view: &AppViewState,
+    toast: Option<&str>,
+    song_scan_status: Option<&str>,
+    background_tasks: impl FnOnce() -> String,
+) -> String {
+    if *view == AppViewState::Play {
+        return String::new();
+    }
+    if let Some(toast) = toast {
+        return toast.into();
+    }
+    let mut left_text = background_tasks();
+    if *view == AppViewState::Select
+        && let Some(status) = song_scan_status.filter(|status| !status.is_empty())
+    {
+        if !left_text.is_empty() {
+            left_text.push_str(" | ");
+        }
+        left_text.push_str(status);
+    }
+    left_text
 }
 
 pub(super) const fn viewer_uses_play_scene(

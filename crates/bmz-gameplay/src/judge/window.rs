@@ -861,7 +861,7 @@ fn lr2_scale_window_us(base: i64, percent: i32) -> i64 {
 }
 
 /// Window rates are applied after rank conversion, independently on each side.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct JudgeWindowRates {
     pub keys: [u16; 3],
     pub scratch: [u16; 3],

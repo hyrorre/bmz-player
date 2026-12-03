@@ -68,6 +68,7 @@ pub(super) fn build_timing_events(
                 bpm = magnitude;
                 normalized.push(TimingEvent {
                     tick: event.tick,
+                    sub_tick: 0,
                     time,
                     kind: TimingEventKind::BpmReflection,
                 });
@@ -87,7 +88,7 @@ pub(super) fn build_timing_events(
             }
         };
 
-        normalized.push(TimingEvent { tick: event.tick, time, kind });
+        normalized.push(TimingEvent { tick: event.tick, sub_tick: 0, time, kind });
     }
     normalized
 }
@@ -259,6 +260,7 @@ pub(super) fn build_bar_lines(measures: &[MeasureInfo], timing_map: &TimingMap) 
         .map(|measure| BarLine {
             measure: measure.index,
             tick: measure.start_tick,
+            sub_tick: 0,
             time: timing_map.tick_to_time(measure.start_tick),
         })
         .collect()

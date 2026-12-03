@@ -18,7 +18,14 @@ pub(crate) fn migrate_library_db_for_select(path: &Path) -> Result<()> {
     // The first-frame maintenance worker applies the full list. Only a trailing
     // index-only migration can wait: later schema changes must run before Select.
     let migrations = match LIBRARY_MIGRATIONS.split_last() {
-        Some((last, required)) if last.version == library::DOCUMENT_INDEX_VERSION => required,
+        Some((last, required))
+            if matches!(
+                last.version,
+                library::DOCUMENT_INDEX_VERSION | library::VIRTUAL_FOLDER_INDEX_VERSION
+            ) =>
+        {
+            required
+        }
         _ => LIBRARY_MIGRATIONS,
     };
     prepare_library_db(path, migrations)
@@ -296,6 +303,7 @@ mod score;
 
 pub use collection::COLLECTION_MIGRATIONS;
 pub use library::LIBRARY_MIGRATIONS;
+pub(super) use library::{NORMALIZED_TABLE_HASH_VERSION, TABLE_HASH_WHITESPACE};
 pub use network::NETWORK_MIGRATIONS;
 pub use score::SCORE_MIGRATIONS;
 
@@ -455,10 +463,10 @@ mod tests {
             [COURSE_LINK_REPAIR_TASK],
         )
         .unwrap();
-        let has_index = || {
+        let has_index = |name: &str| {
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='idx_charts_missing_document')",
-                [],
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name=?1)",
+                [name],
                 |r| r.get::<_, bool>(0),
             )
             .unwrap()
@@ -468,10 +476,16 @@ mod tests {
             conn.query_row("SELECT has_document FROM charts", [], |r| r.get(0)).unwrap();
         assert!(flag);
         if LIBRARY_MIGRATIONS.last().unwrap().version == library::DOCUMENT_INDEX_VERSION {
-            assert!(!has_index());
+            assert!(!has_index("idx_charts_missing_document"));
+        }
+        if LIBRARY_MIGRATIONS.last().unwrap().version == library::VIRTUAL_FOLDER_INDEX_VERSION {
+            assert!(!has_index("idx_chart_analysis_summary"));
         }
         assert!(repair_course_entry_chart_links_once(&path).unwrap().already_completed);
-        assert!(has_index());
+        assert!(has_index("idx_charts_missing_document"));
+        assert!(has_index("idx_chart_analysis_summary"));
+        assert!(has_index("idx_charts_mode_level"));
+        assert!(has_index("idx_charts_select_folder"));
         migrate_library_db_for_select(&path).unwrap();
         let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(version, LIBRARY_MIGRATIONS.last().unwrap().version);
@@ -513,6 +527,8 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE chart_analysis (
+                density REAL, peak_density REAL, end_density REAL, main_bpm REAL,
+                normal_notes INTEGER, long_notes INTEGER, scratch_notes INTEGER, long_scratch_notes INTEGER,
                 loudness_lufs REAL,
                 normalization_gain REAL,
                 loudness_analysis_version INTEGER NOT NULL DEFAULT 0
@@ -529,6 +545,7 @@ mod tests {
                 scanned_at INTEGER NOT NULL
             );
             CREATE TABLE charts (
+                mode TEXT, play_level TEXT,
                 id INTEGER PRIMARY KEY,
                 folder_path TEXT NOT NULL DEFAULT '',
                 has_document INTEGER
@@ -536,6 +553,9 @@ mod tests {
             CREATE TABLE chart_file_links (chart_id INTEGER, chart_file_id INTEGER);
             CREATE TABLE chart_import_warnings (chart_file_id INTEGER);
             CREATE TABLE course_entries (chart_id INTEGER);
+            CREATE TABLE difficulty_table_entries (
+                id INTEGER PRIMARY KEY, md5 TEXT NOT NULL, sha256 TEXT NOT NULL
+            );
             INSERT INTO chart_analysis (
                 loudness_lufs, normalization_gain, loudness_analysis_version
             ) VALUES (-10.5, 0.75, 1);
@@ -658,6 +678,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE charts (
+                mode TEXT, play_level TEXT,
                 id INTEGER PRIMARY KEY,
                 headers_json TEXT NOT NULL,
                 sha256 TEXT NOT NULL DEFAULT '',
@@ -671,12 +692,16 @@ mod tests {
              );
              CREATE TABLE difficulty_table_entries (
                 table_id INTEGER NOT NULL,
-                level TEXT NOT NULL
+                level TEXT NOT NULL,
+                md5 TEXT NOT NULL,
+                sha256 TEXT NOT NULL
              );
              CREATE TABLE difficulty_tables (
                 source_url TEXT NOT NULL
              );
              CREATE TABLE chart_analysis (
+                density REAL, peak_density REAL, end_density REAL, main_bpm REAL,
+                normal_notes INTEGER, long_notes INTEGER, scratch_notes INTEGER, long_scratch_notes INTEGER,
                 loudness_lufs REAL,
                 normalization_gain REAL,
                 loudness_analysis_version INTEGER NOT NULL DEFAULT 0
@@ -713,6 +738,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE charts (
+                mode TEXT, play_level TEXT,
                 id INTEGER PRIMARY KEY,
                 sha256 TEXT NOT NULL,
                 md5 TEXT NOT NULL,
@@ -726,12 +752,16 @@ mod tests {
              );
              CREATE TABLE difficulty_table_entries (
                 table_id INTEGER NOT NULL,
-                level TEXT NOT NULL
+                level TEXT NOT NULL,
+                md5 TEXT NOT NULL,
+                sha256 TEXT NOT NULL
              );
              CREATE TABLE difficulty_tables (
                 source_url TEXT NOT NULL
              );
              CREATE TABLE chart_analysis (
+                density REAL, peak_density REAL, end_density REAL, main_bpm REAL,
+                normal_notes INTEGER, long_notes INTEGER, scratch_notes INTEGER, long_scratch_notes INTEGER,
                 loudness_lufs REAL,
                 normalization_gain REAL,
                 loudness_analysis_version INTEGER NOT NULL DEFAULT 0

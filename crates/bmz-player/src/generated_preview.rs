@@ -310,6 +310,7 @@ fn schedule_preview_sounds(
             start_frame: time_us_to_frame(event.time.0, sample_rate),
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             volume,
             pan: 0.0,
             loop_playback: false,
@@ -318,7 +319,7 @@ fn schedule_preview_sounds(
             restart_policy: RestartPolicy::StopSameSound,
             catch_up: true,
         }
-        .with_chart_slice(chart, sample_rate)
+        .with_chart_slice(chart)
     });
     engine.schedule_all(bgm_events);
 
@@ -343,6 +344,7 @@ fn schedule_preview_sounds(
                         start_frame: time_us_to_frame(note.time.0, sample_rate),
                         sample_offset_frames: 0,
                         sample_end_frames: None,
+                        source_slice: None,
                         volume,
                         pan: 0.0,
                         loop_playback: false,
@@ -351,7 +353,7 @@ fn schedule_preview_sounds(
                         restart_policy: RestartPolicy::StopSameSound,
                         catch_up: true,
                     }
-                    .with_chart_slice(chart, sample_rate)
+                    .with_chart_slice(chart)
                 })
             })
     });
@@ -700,6 +702,7 @@ mod tests {
                 lane: Lane::Key1,
                 kind: NoteKind::Tap,
                 tick: ChartTick(0),
+                sub_tick: 0,
                 time: TimeUs(0),
                 sound: Some(SoundId(1)),
                 layered_sounds: Vec::new(),
@@ -710,6 +713,7 @@ mod tests {
                 lane: Lane::Key1,
                 kind: NoteKind::Invisible,
                 tick: ChartTick(0),
+                sub_tick: 0,
                 time: TimeUs(0),
                 sound: Some(SoundId(2)),
                 layered_sounds: Vec::new(),
@@ -766,6 +770,7 @@ mod tests {
             chart.sounds.push(SoundAssetRef { id: sound_id, path: declared_path, slice: None });
             chart.bgm_events.push(SoundEvent {
                 tick: ChartTick(index as u64 * 3_840),
+                sub_tick: 0,
                 time: TimeUs(index as i64 * 1_000_000),
                 sound: sound_id,
             });
@@ -784,6 +789,7 @@ mod tests {
         }
         chart.bgm_events.push(SoundEvent {
             tick: ChartTick(64 * 3_840),
+            sub_tick: 0,
             time: TimeUs(64_000_000),
             sound: SoundId(11),
         });
@@ -806,7 +812,12 @@ mod tests {
             metadata: ChartMetadata::default(),
             lane_notes: std::array::from_fn(|_| Vec::<NoteEvent>::new()),
             long_notes: Vec::new(),
-            bgm_events: vec![SoundEvent { tick: ChartTick(0), time: TimeUs(0), sound: SoundId(1) }],
+            bgm_events: vec![SoundEvent {
+                tick: ChartTick(0),
+                sub_tick: 0,
+                time: TimeUs(0),
+                sound: SoundId(1),
+            }],
             bga_events: Vec::new(),
             timing_events: Vec::<TimingEvent>::new(),
             scroll_events: Vec::<ScrollEvent>::new(),

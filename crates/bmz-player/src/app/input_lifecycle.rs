@@ -104,9 +104,7 @@ impl WinitApp {
             .into_iter()
             .filter(|key| {
                 crate::input::winit::physical_key_to_control(*key).is_some_and(|control| {
-                    self.input
-                        .pressed_play_inputs
-                        .contains(&(crate::input::winit::W_KEYBOARD_DEVICE_ID, control))
+                    self.input.source_held(crate::input::winit::W_KEYBOARD_DEVICE_ID, &control)
                 })
             })
             .collect();
@@ -711,7 +709,11 @@ impl WinitApp {
         presentation: PlayEntryPresentation,
     ) -> bool {
         self.select.autoplay_folder = None;
-        let mut options = self.play_start_options();
+        let mut options = if self.viewer_mode {
+            self.play_start_options_with_freq(0)
+        } else {
+            self.play_start_options()
+        };
         options.score_save_disabled |= score_save_disabled;
         if bms_random_seed.is_some() {
             options.bms_random_seed = bms_random_seed;

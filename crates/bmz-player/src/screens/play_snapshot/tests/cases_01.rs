@@ -6,8 +6,8 @@ fn rhythm_timer_resets_at_bar_lines_and_integrates_bpm_and_stops() {
 
     let constant = build_timing_map(120.0, Vec::new());
     let bars = vec![
-        BarLine { measure: 0, tick: ChartTick(0), time: TimeUs(0) },
-        BarLine { measure: 1, tick: ChartTick(3_840), time: TimeUs(2_000_000) },
+        BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) },
+        BarLine { measure: 1, tick: ChartTick(3_840), sub_tick: 0, time: TimeUs(2_000_000) },
     ];
     assert_eq!(rhythm_timer_elapsed_ms(&constant, &bars, TimeUs(-1)), None);
     assert_eq!(rhythm_timer_elapsed_ms(&constant, &bars, TimeUs(1_000_000)), Some(2_000));
@@ -34,8 +34,8 @@ fn quarter_note_timer_tracks_real_milliseconds_since_latest_quarter() {
     use bmz_chart::timing::{TickTimingEvent, TickTimingEventKind, build_timing_map};
 
     let bars = vec![
-        BarLine { measure: 0, tick: ChartTick(0), time: TimeUs(0) },
-        BarLine { measure: 1, tick: ChartTick(3_840), time: TimeUs(2_000_000) },
+        BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) },
+        BarLine { measure: 1, tick: ChartTick(3_840), sub_tick: 0, time: TimeUs(2_000_000) },
     ];
     let constant = build_timing_map(120.0, Vec::new());
     assert_eq!(quarter_note_elapsed_ms(&constant, &bars, TimeUs(-1)), None);
@@ -117,33 +117,37 @@ fn pms_missed_note_fall_pauses_during_later_stops() {
 #[test]
 fn simple_scroll_ranges_skip_past_chart_objects() {
     let bars = vec![
-        BarLine { measure: 0, tick: ChartTick(0), time: TimeUs(0) },
-        BarLine { measure: 1, tick: ChartTick(960), time: TimeUs(500_000) },
-        BarLine { measure: 2, tick: ChartTick(1_920), time: TimeUs(1_000_000) },
-        BarLine { measure: 3, tick: ChartTick(2_880), time: TimeUs(1_500_000) },
-        BarLine { measure: 4, tick: ChartTick(3_840), time: TimeUs(2_000_000) },
+        BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) },
+        BarLine { measure: 1, tick: ChartTick(960), sub_tick: 0, time: TimeUs(500_000) },
+        BarLine { measure: 2, tick: ChartTick(1_920), sub_tick: 0, time: TimeUs(1_000_000) },
+        BarLine { measure: 3, tick: ChartTick(2_880), sub_tick: 0, time: TimeUs(1_500_000) },
+        BarLine { measure: 4, tick: ChartTick(3_840), sub_tick: 0, time: TimeUs(2_000_000) },
     ];
-    let visible = visible_bar_lines(&bars, TimeUs(1_000_000), Some((1_920.0, 2_880.0)));
+    let visible = visible_bar_lines(&bars, TimeUs(1_000_000), Some(2_880.0));
     assert_eq!(visible.iter().map(|bar| bar.tick.0).collect::<Vec<_>>(), vec![1_920, 2_880]);
 
     let events = vec![
         bmz_chart::model::TimingEvent {
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(0),
             kind: TimingEventKind::BpmChange { bpm: 120.0 },
         },
         bmz_chart::model::TimingEvent {
             tick: ChartTick(1_920),
+            sub_tick: 0,
             time: TimeUs(1_000_000),
             kind: TimingEventKind::Stop { duration_us: 100_000 },
         },
         bmz_chart::model::TimingEvent {
             tick: ChartTick(2_880),
+            sub_tick: 0,
             time: TimeUs(1_500_000),
             kind: TimingEventKind::BpmChange { bpm: 150.0 },
         },
         bmz_chart::model::TimingEvent {
             tick: ChartTick(3_840),
+            sub_tick: 0,
             time: TimeUs(2_000_000),
             kind: TimingEventKind::Stop { duration_us: 100_000 },
         },
@@ -163,7 +167,9 @@ fn simple_scroll_long_note_range_keeps_crossing_notes_without_past_scan() {
         start_note_id: NoteId(start_tick as u32),
         end_note_id: NoteId(end_tick as u32),
         start_tick: ChartTick(start_tick),
+        start_sub_tick: 0,
         end_tick: ChartTick(end_tick),
+        end_sub_tick: 0,
         start_time: TimeUs(start_tick as i64),
         end_time: TimeUs(end_tick as i64),
         sound: None,

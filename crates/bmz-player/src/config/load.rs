@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::app_config::{
-    AppConfig, ensure_default_difficulty_table_sources, normalize_song_root_paths,
+    AppConfig, DEFAULT_DIFFICULTY_TABLE_SOURCES, DifficultyTablesConfig, normalize_song_root_paths,
 };
 use super::play_input::{normalize_profile_input, validate_play_inherit_config};
 use super::profile_config::ProfileConfig;
@@ -16,7 +16,7 @@ pub fn load_app_config(path: &Path) -> Result<AppConfig> {
 fn parse_app_config(text: &str) -> Result<AppConfig> {
     let mut config: AppConfig = toml::from_str(text)?;
     normalize_song_root_paths(&mut config.songs.roots);
-    ensure_default_difficulty_table_sources(&mut config);
+    migrate_difficulty_table_defaults(&mut config.tables, text)?;
     config.downloads.migrate_legacy_save_dir();
     for slot in &mut config.input.gamepad_slot_device_ids {
         if slot.as_deref().is_some_and(|id| id.starts_with("gc-session:")) {
@@ -32,6 +32,25 @@ fn parse_app_config(text: &str) -> Result<AppConfig> {
         config.audio.backend = super::app_config::AudioBackend::Auto;
     }
     Ok(config)
+}
+
+fn migrate_difficulty_table_defaults(
+    tables: &mut DifficultyTablesConfig,
+    text: &str,
+) -> Result<()> {
+    if tables.defaults_revision == 0 {
+        let saved: toml::Table = toml::from_str(text)?;
+        if let Some(saved_tables) = saved.get("tables").and_then(toml::Value::as_table)
+            && saved_tables.contains_key("sources")
+            && !saved_tables.contains_key("defaults_revision")
+        {
+            // v0.1.7 started saving [discord] even when Rich Presence was disabled.
+            tables.defaults_revision =
+                if tables.sources.is_empty() || saved.contains_key("discord") { 2 } else { 1 };
+        }
+    }
+    tables.apply_default_sources(DEFAULT_DIFFICULTY_TABLE_SOURCES);
+    Ok(())
 }
 
 pub fn load_profile_config(path: &Path) -> Result<ProfileConfig> {
@@ -56,7 +75,108 @@ fn parse_profile_config(text: &str) -> Result<ProfileConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::app_config::{GamepadBackendKind, InputBackendKind, PathEntry};
+    use crate::config::app_config::{
+        DifficultyTableSource, GamepadBackendKind, InputBackendKind, PathEntry,
+    };
+
+    #[test]
+    fn missing_tables_section_uses_current_defaults() {
+        let defaults = AppConfig::default();
+        let mut legacy = toml::Value::try_from(&defaults).unwrap();
+        legacy.as_table_mut().unwrap().remove("tables");
+
+        let loaded = parse_app_config(&toml::to_string_pretty(&legacy).unwrap()).unwrap();
+
+        assert_eq!(loaded.tables.sources, defaults.tables.sources);
+        assert_eq!(loaded.tables.defaults_revision, defaults.tables.defaults_revision);
+    }
+
+    fn load_legacy_table_config(
+        sources: Option<Vec<DifficultyTableSource>>,
+        has_discord_section: bool,
+    ) -> DifficultyTablesConfig {
+        let mut config = AppConfig::default();
+        let sources_were_saved = sources.is_some();
+        config.tables.sources = sources.unwrap_or_default();
+        config.tables.auto_fetch_on_startup = true;
+        let mut saved = toml::Value::try_from(&config).unwrap();
+        let sections = saved.as_table_mut().unwrap();
+        if !has_discord_section {
+            sections.remove("discord");
+        }
+        let tables = sections.get_mut("tables").unwrap().as_table_mut().unwrap();
+        tables.remove("defaults_revision");
+        if !sources_were_saved {
+            tables.remove("sources");
+        }
+        parse_app_config(&toml::to_string_pretty(&saved).unwrap()).unwrap().tables
+    }
+
+    #[test]
+    fn updating_v016_appends_only_newer_defaults_to_saved_sources() {
+        let mut saved_sources: Vec<_> = DEFAULT_DIFFICULTY_TABLE_SOURCES
+            .iter()
+            .filter(|&&(revision, _)| revision == 1)
+            .map(|&(_, url)| DifficultyTableSource { url: url.to_owned(), enabled: true })
+            .collect();
+        saved_sources.remove(0);
+        saved_sources.reverse();
+        saved_sources[0].enabled = false;
+
+        let mut with_dp_already_registered = saved_sources.clone();
+        with_dp_already_registered.insert(
+            0,
+            DifficultyTableSource {
+                url: "https://stellabms.xyz/dp/table.html".to_owned(),
+                enabled: false,
+            },
+        );
+        for saved_sources in [saved_sources, with_dp_already_registered] {
+            let loaded = load_legacy_table_config(Some(saved_sources.clone()), false);
+
+            assert_eq!(&loaded.sources[..saved_sources.len()], &saved_sources);
+            let appended = &loaded.sources[saved_sources.len()..];
+            let expected = DEFAULT_DIFFICULTY_TABLE_SOURCES
+                .iter()
+                .filter(|&&(revision, url)| {
+                    revision > 1 && !saved_sources.iter().any(|source| source.url == url)
+                })
+                .map(|&(_, url)| url);
+            assert!(appended.iter().all(|source| source.enabled));
+            assert!(appended.iter().map(|source| source.url.as_str()).eq(expected));
+            assert_eq!(loaded.defaults_revision, AppConfig::default().tables.defaults_revision);
+        }
+    }
+
+    #[test]
+    fn legacy_settings_preserve_deletions_when_v017_is_detected() {
+        let saved_sources = vec![DifficultyTableSource {
+            url: "https://stellabms.xyz/st/table.html".to_owned(),
+            enabled: true,
+        }];
+        let loaded = load_legacy_table_config(Some(saved_sources.clone()), true);
+        assert_eq!(&loaded.sources[..saved_sources.len()], &saved_sources);
+        let appended = loaded.sources[saved_sources.len()..].iter();
+        let expected = DEFAULT_DIFFICULTY_TABLE_SOURCES
+            .iter()
+            .filter(|&&(revision, _)| revision > 2)
+            .map(|&(_, url)| url);
+        assert!(appended.map(|source| source.url.as_str()).eq(expected));
+    }
+
+    #[test]
+    fn legacy_settings_distinguish_missing_sources_from_an_empty_list() {
+        let missing = load_legacy_table_config(None, false);
+        let empty = load_legacy_table_config(Some(Vec::new()), false);
+
+        assert_eq!(missing.sources, DifficultyTablesConfig::default().sources);
+        let expected = DEFAULT_DIFFICULTY_TABLE_SOURCES
+            .iter()
+            .filter(|&&(revision, _)| revision > 2)
+            .map(|&(_, url)| url);
+        assert!(empty.sources.iter().map(|source| source.url.as_str()).eq(expected));
+        assert!(missing.auto_fetch_on_startup && empty.auto_fetch_on_startup);
+    }
 
     #[test]
     fn ioproc_config_respects_feature_and_preserves_audio_settings() {

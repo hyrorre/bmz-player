@@ -1,5 +1,6 @@
 use super::*;
 use crate::screens::select_model::{SelectCollectionCache, VirtualFolderCatalog};
+use bmz_gameplay::input::backend::monotonic_timestamp_ns;
 
 pub(super) struct SelectListRequest {
     pub action: SelectListAction,
@@ -37,20 +38,29 @@ pub(super) struct SelectListLoader {
     active: Option<SelectListWorker>,
     queued: Option<Box<SelectListRequest>>,
     requested_action: Option<SelectListAction>,
+    navigation_ended_at_ns: u128,
+    // Refresh the current folder once navigation has installed or been cancelled.
+    navigation_refresh: Option<SelectListAction>,
     /// A refresh that arrived or was interrupted outside Select. Every return
     /// path re-issues it, including Decide cancel which does not reload itself.
     deferred: Option<SelectListAction>,
 }
 
 impl SelectListLoader {
-    pub(super) fn request(&mut self, mut request: SelectListRequest) {
-        // Maintenance/option refreshes must not cancel a folder navigation that
-        // the user already requested against the still-visible old list.
-        if !matches!(request.action, SelectListAction::Enter(_) | SelectListAction::Exit)
-            && let Some(action @ (SelectListAction::Enter(_) | SelectListAction::Exit)) =
-                &self.requested_action
-        {
-            request.action = action.clone();
+    pub(super) fn request(&mut self, request: SelectListRequest) {
+        // A refresh can wait for the navigation to finish without extending the input lock.
+        if let Some(previous) = &self.requested_action {
+            match (previous.is_navigation(), request.action.is_navigation()) {
+                (true, false) => {
+                    if !matches!(self.navigation_refresh, Some(SelectListAction::RefreshDownloads))
+                    {
+                        self.navigation_refresh = Some(request.action);
+                    }
+                    return;
+                }
+                (false, true) => self.navigation_refresh = Some(previous.clone()),
+                _ => {}
+            }
         }
         self.requested_action = Some(request.action.clone());
         self.generation.fetch_add(1, Ordering::Relaxed);
@@ -64,11 +74,45 @@ impl SelectListLoader {
                 if *generation == self.generation.load(Ordering::Relaxed))
     }
 
+    pub(super) fn navigation_pending(&self) -> bool {
+        self.requested_action.as_ref().is_some_and(SelectListAction::is_navigation)
+    }
+
+    pub(super) fn input_buffered_before_navigation_ended(
+        &self,
+        timestamp: DeviceTimestamp,
+    ) -> bool {
+        matches!(timestamp, DeviceTimestamp::MonotonicNs(ns) if ns < self.navigation_ended_at_ns)
+    }
+
+    fn finish_request(&mut self) {
+        if self.navigation_pending() {
+            self.navigation_ended_at_ns = monotonic_timestamp_ns();
+        }
+        self.requested_action = None;
+    }
+
+    pub(super) fn cancel_folder_entry(&mut self) -> bool {
+        if !matches!(self.requested_action, Some(SelectListAction::Enter(_))) {
+            return false;
+        }
+        self.defer_navigation_refresh();
+        self.cancel();
+        true
+    }
+
+    fn defer_navigation_refresh(&mut self) {
+        if let Some(refresh) = self.navigation_refresh.take() {
+            self.defer(refresh);
+        }
+    }
+
     pub(super) fn cancel(&mut self) {
         if self.loading() {
             self.generation.fetch_add(1, Ordering::Relaxed);
             self.queued = None;
-            self.requested_action = None;
+            self.finish_request();
+            self.navigation_refresh = None;
         }
     }
 
@@ -79,7 +123,7 @@ impl SelectListLoader {
             SelectListAction::Enter(_) | SelectListAction::Exit => SelectListAction::Refresh,
             action => action,
         };
-        // RefreshDownloads also keeps the mode filter; never weaken it to Refresh.
+        // RefreshDownloads keeps the current folder even if it is empty.
         if !matches!(self.deferred, Some(SelectListAction::RefreshDownloads)) {
             self.deferred = Some(action);
         }
@@ -90,8 +134,9 @@ impl SelectListLoader {
         if self.loading()
             && let Some(action) = self.requested_action.clone()
         {
-            self.cancel();
             self.defer(action);
+            self.defer_navigation_refresh();
+            self.cancel();
         }
     }
 
@@ -119,7 +164,7 @@ impl SelectListLoader {
                         if generation == self.generation.load(Ordering::Relaxed) =>
                     {
                         completed = Some((
-                            SelectListAction::Refresh,
+                            self.requested_action.clone().unwrap_or(SelectListAction::Refresh),
                             Err(anyhow::anyhow!("select list worker disconnected")),
                         ));
                     }
@@ -129,7 +174,8 @@ impl SelectListLoader {
             }
         }
         if completed.is_some() {
-            self.requested_action = None;
+            self.defer_navigation_refresh();
+            self.finish_request();
         }
         self.start_queued();
         completed
@@ -182,16 +228,7 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
     use crate::storage::{
         collection_db::CollectionDatabase, library_db::LibraryDatabase, score_db::ScoreDatabase,
     };
-    let library_db = LibraryDatabase::open_read_only(&request.library_path)?;
-    let score_db = ScoreDatabase::open_read_only(&request.profile_paths.score_db)?;
-    let collection_db = CollectionDatabase::open_read_only(&request.profile_paths.collection_db)?;
-    let source = SelectListSource {
-        app_config: &request.app_config,
-        profile_config: &request.profile_config,
-        library_db: &library_db,
-        score_db: &score_db,
-        collection_db: &collection_db,
-    };
+    let mut databases = None;
     let virtual_folders = VirtualFolderCatalog::load(&request.profile_paths.root_dir)
         .map_err(|error| format!("{error:#}"));
     let mut collections = SelectCollectionCache::default();
@@ -202,9 +239,41 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
         request.selected_index,
         request.selected_key.clone(),
         |stack| {
-            let (mut items, mut mode) = load_items_for_stack(
+            // Folder-only rows already have their display order and key/difficulty filters keep them.
+            if let Some(path) = stack.last() {
+                if let Some(items) =
+                    virtual_folders.as_ref().ok().and_then(|catalog| catalog.child_folders(path))
+                {
+                    return Ok((items, request.mode));
+                }
+                if path == FAVORITE_ROOT_PATH || path == FAVORITE_SONG_PATH {
+                    let collection =
+                        CollectionDatabase::open_read_only(&request.profile_paths.collection_db)?;
+                    let items = if path == FAVORITE_ROOT_PATH {
+                        favorite_root_items(&collection)?
+                    } else {
+                        load_select_items_for_favorite_songs(&collection)?
+                    };
+                    return Ok((items, request.mode));
+                }
+            }
+            let (library_db, score_db, collection_db) = match &mut databases {
+                Some(databases) => databases,
+                None => databases.insert((
+                    LibraryDatabase::open_read_only(&request.library_path)?,
+                    ScoreDatabase::open_read_only(&request.profile_paths.score_db)?,
+                    CollectionDatabase::open_read_only(&request.profile_paths.collection_db)?,
+                )),
+            };
+            load_items_for_stack(
                 SelectListContext {
-                    boot: source,
+                    boot: SelectListSource {
+                        app_config: &request.app_config,
+                        profile_config: &request.profile_config,
+                        library_db,
+                        score_db,
+                        collection_db,
+                    },
                     collections: &mut collections,
                     virtual_folders: &virtual_folders,
                 },
@@ -213,17 +282,12 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
                 request.mode,
                 request.difficulty,
                 request.sort,
-            )?;
-            if matches!(request.action, SelectListAction::RefreshDownloads) {
-                mode = request.mode;
-                apply_select_mode_filter(&mut items, mode);
-            }
-            Ok((items, mode))
+            )
         },
     )?;
-    if let Some(prepared) = &mut prepared {
-        // Source resolution can touch the filesystem and query archive metadata.
-        // Table-level loading already resolved these before enrichment.
+    if let (Some(prepared), Some((library_db, _, _))) = (&mut prepared, databases) {
+        // Table levels already resolved copies before enrichment. For other lists
+        // only a replacement needs new metadata and analysis.
         let table_level = matches!(
             prepared.folder_stack.last().and_then(|path| parse_table_path(path)),
             Some(TablePath::Level { .. })
@@ -236,23 +300,17 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
                 _ => None,
             })
             .collect();
-        let sources = library_db.registered_chart_sources(&charts).unwrap_or_else(|error| {
+        let sources = library_db.registered_chart_replacements(&charts).unwrap_or_else(|error| {
             tracing::warn!(%error, "failed to resolve select chart sources");
             HashMap::new()
         });
-        let replacement_ids: Vec<_> = sources
-            .iter()
-            .filter_map(|(id, source)| {
-                (*id != source.chart.chart_id).then_some(source.chart.chart_id)
-            })
-            .collect();
+        let replacement_ids: Vec<_> = sources.values().map(|s| s.chart.chart_id).collect();
         let analyses =
             library_db.chart_analysis_summaries_by_chart_ids(&replacement_ids).unwrap_or_default();
         for item in &mut prepared.items {
             if let SelectItem::Chart(row) = item
                 && let Some(chart) = &row.chart
                 && let Some(source) = sources.get(&chart.chart_id)
-                && source.chart.chart_id != chart.chart_id
             {
                 row.has_document = source.chart.has_document;
                 row.chart_analysis = analyses.get(&source.chart.chart_id).cloned();
@@ -264,10 +322,16 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
 }
 
 #[cfg(test)]
+mod profile;
+
+#[cfg(test)]
+mod table_modes;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn request(boot: &BootstrappedApp, action: SelectListAction) -> SelectListRequest {
+    pub(super) fn request(boot: &BootstrappedApp, action: SelectListAction) -> SelectListRequest {
         SelectListRequest {
             action,
             app_config: boot.app_config.clone(),
@@ -297,27 +361,30 @@ mod tests {
     }
 
     #[test]
-    fn list_requests_coalesce_and_keep_navigation_across_refresh() {
+    fn refreshes_do_not_invalidate_running_navigation() {
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
         let boot = data.boot();
         let mut loader = SelectListLoader::default();
         let (tx, rx) = mpsc::channel();
+        let action = SelectListAction::Enter("bmz-filter:level".into());
         loader.active = Some(SelectListWorker::Query(0, rx));
-        loader.request(request(&boot, SelectListAction::Enter("bmz-table:".into())));
+        loader.requested_action = Some(action.clone());
+        loader.request(request(&boot, SelectListAction::RefreshDownloads));
         loader.request(request(&boot, SelectListAction::Refresh));
-        assert!(
-            matches!(&loader.queued.as_ref().unwrap().action, SelectListAction::Enter(path) if path == "bmz-table:")
-        );
-        assert!(
-            matches!(loader.active, Some(SelectListWorker::Query(0, _))),
-            "only one worker can be active"
-        );
-        tx.send((SelectListAction::Refresh, Err(anyhow::anyhow!("obsolete")))).unwrap();
-        assert!(loader.poll().is_none(), "old errors must not replace the latest request");
-        let (action, result) = complete(&mut loader);
+        assert!(loader.navigation_pending());
+        assert!(loader.queued.is_none());
+        assert!(loader.take_deferred().is_none());
+        let result = load(&request(&boot, action.clone()));
+        tx.send((action, result)).unwrap();
+        let buffered = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
+        let (action, result) = loader.poll().expect("apply the original navigation result");
         assert!(matches!(action, SelectListAction::Enter(_)));
-        assert!(result.unwrap().prepared.is_none(), "empty entry keeps the current view");
+        let prepared = result.unwrap().prepared.unwrap();
+        assert_eq!(prepared.folder_stack, ["bmz-filter:level"]);
         assert!(!loader.loading());
+        assert!(!loader.navigation_pending());
+        assert!(loader.input_buffered_before_navigation_ended(buffered));
+        assert!(matches!(loader.take_deferred(), Some(SelectListAction::RefreshDownloads)));
     }
 
     #[test]
@@ -340,15 +407,54 @@ mod tests {
     }
 
     #[test]
-    fn list_cancel_discards_even_a_buffered_completion() {
+    fn navigation_cancel_discards_even_a_buffered_completion() {
         let mut loader = SelectListLoader::default();
         let (tx, rx) = mpsc::channel();
         loader.active = Some(SelectListWorker::Query(0, rx));
-        tx.send((SelectListAction::Refresh, Err(anyhow::anyhow!("obsolete")))).unwrap();
-        loader.cancel();
+        let action = SelectListAction::Enter("bmz-table:".into());
+        loader.requested_action = Some(action.clone());
+        tx.send((action, Err(anyhow::anyhow!("obsolete")))).unwrap();
+        let buffered = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
+        assert!(!loader.input_buffered_before_navigation_ended(buffered));
+        assert!(loader.cancel_folder_entry());
         assert!(!loader.loading());
+        assert!(!loader.navigation_pending());
+        assert!(loader.input_buffered_before_navigation_ended(buffered));
+        assert!(!loader.input_buffered_before_navigation_ended(DeviceTimestamp::MonotonicNs(
+            monotonic_timestamp_ns()
+        )));
         assert!(loader.poll().is_none());
         assert!(matches!(loader.active, Some(SelectListWorker::Retire(_))));
+    }
+
+    #[test]
+    fn navigation_cancel_keeps_a_deferred_download_refresh() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let boot = data.boot();
+        let mut loader = SelectListLoader::default();
+        let (_tx, rx) = mpsc::channel();
+        loader.active = Some(SelectListWorker::Query(0, rx));
+        loader.request(request(&boot, SelectListAction::RefreshDownloads));
+        assert!(!loader.navigation_pending());
+        assert!(!loader.cancel_folder_entry());
+        loader.request(request(&boot, SelectListAction::Enter("bmz-table:".into())));
+        loader.request(request(&boot, SelectListAction::Refresh));
+        assert!(loader.cancel_folder_entry());
+        assert!(!loader.navigation_pending());
+        assert!(matches!(loader.take_deferred(), Some(SelectListAction::RefreshDownloads)));
+    }
+
+    #[test]
+    fn folder_exit_ignores_cancel_but_can_be_suspended() {
+        let mut loader = SelectListLoader::default();
+        let (_tx, rx) = mpsc::channel();
+        loader.active = Some(SelectListWorker::Query(0, rx));
+        loader.requested_action = Some(SelectListAction::Exit);
+        assert!(!loader.cancel_folder_entry());
+        assert!(loader.navigation_pending());
+        loader.suspend();
+        assert!(!loader.navigation_pending());
+        assert!(matches!(loader.take_deferred(), Some(SelectListAction::Refresh)));
     }
 
     #[test]

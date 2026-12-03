@@ -2,7 +2,9 @@ use super::*;
 
 impl WinitApp {
     pub(super) fn route_mouse_wheel(&mut self, delta: MouseScrollDelta) {
-        if self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false)) {
+        if self.select_navigation_pending()
+            || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false))
+        {
             return;
         }
         if self.jobs.profile_change.is_some() {
@@ -70,7 +72,7 @@ impl WinitApp {
         if button == MouseButton::Left {
             self.select.slider_drag = SkinSliderDrag::Idle;
         }
-        if state == ElementState::Released {
+        if state == ElementState::Released || self.select_navigation_pending() {
             return;
         }
         if self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false)) {
@@ -115,7 +117,15 @@ impl WinitApp {
             return;
         }
         if self.detail_options_active() {
-            let snapshot = self.select_snapshot();
+            let mut snapshot = self.select_snapshot();
+            if snapshot.detail_options.as_ref().is_some_and(|panel| panel.menu_geometry.is_some()) {
+                let Some((panel, scroll, time)) = &self.select.detail_options.last_presented else {
+                    return;
+                };
+                snapshot.detail_options = Some(Arc::clone(panel));
+                snapshot.detail_options_scroll = *scroll;
+                snapshot.option_panel_time = *time;
+            }
             if let Some(panel) = snapshot.detail_options.as_ref()
                 && let Some(hit) = self.renderer.select_skin_click_hit(&snapshot, x, y)
                 && let SkinClickTarget::Event { event_id, click } = hit.target
@@ -255,7 +265,8 @@ impl WinitApp {
         if self.select.slider_drag == SkinSliderDrag::Idle {
             return;
         }
-        if self.viewer_waiting
+        if self.select_navigation_pending()
+            || self.viewer_waiting
             || self.jobs.profile_change.is_some()
             || self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(false))
         {

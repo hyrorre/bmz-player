@@ -33,6 +33,7 @@ use crate::ui::{EguiFrame, EguiPainter};
 mod font;
 mod geometry;
 mod gpu;
+mod offscreen;
 mod pipeline;
 mod screenshot;
 mod text;
@@ -61,6 +62,9 @@ use font::{block_on, load_default_font_fallbacks};
 #[cfg(test)]
 use font::{load_default_font, load_symbol_faces};
 use geometry::*;
+#[cfg(windows)]
+pub use offscreen::Dx12Offscreen;
+pub use offscreen::{OffscreenReadback, ReadbackLayout};
 pub use pipeline::GpuUploader;
 use pipeline::*;
 pub use screenshot::ScreenshotClipboard;
@@ -104,7 +108,8 @@ pub use canvas::{RenderFrameTimings, RenderSurfaceStatus, Renderer, SurfaceSize}
 pub use state::PreparedTexture;
 use state::{
     OFFSCREEN_RECT_BATCH_TEXTURE_BASE, OFFSCREEN_RECT_BATCH_TEXTURE_MAX_ENTRIES,
-    OffscreenRectBatchTextureKey, PendingSpriteSheet, PendingTexture, SceneTarget, WgpuRenderer,
+    OffscreenRectBatchTextureKey, PendingSpriteSheet, PendingTexture, RenderTarget, SceneTarget,
+    WgpuRenderer,
 };
 #[cfg(test)]
 use surface::resolve_maximum_frame_latency;

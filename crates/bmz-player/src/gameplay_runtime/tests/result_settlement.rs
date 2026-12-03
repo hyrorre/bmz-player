@@ -13,7 +13,7 @@ use bmz_core::clear::GaugeType;
 
 const END_US: i64 = 1_000_000;
 
-fn single_note_chart() -> Arc<PlayableChart> {
+pub(super) fn single_note_chart() -> Arc<PlayableChart> {
     let mut chart = (*chart()).clone();
     chart.lane_notes = std::array::from_fn(|_| Vec::new());
     chart.long_notes.clear();
@@ -22,6 +22,7 @@ fn single_note_chart() -> Arc<PlayableChart> {
         lane: Lane::Key1,
         kind: NoteKind::Tap,
         tick: ChartTick(192),
+        sub_tick: 0,
         time: TimeUs(END_US),
         sound: Some(SoundId(1)),
         layered_sounds: Vec::new(),
@@ -38,7 +39,7 @@ fn single_note_session(input: SharedInputBackend) -> GameSession {
     session
 }
 
-fn key(kind: InputKind, at_ms: i64) -> DeviceInputEvent {
+pub(super) fn key(kind: InputKind, at_ms: i64) -> DeviceInputEvent {
     DeviceInputEvent {
         device: DeviceId(0),
         control: keyboard_control("Z"),
@@ -111,8 +112,7 @@ fn finish(client: &GameplayClient) -> crate::screens::play_finish::FinishedPlayS
             source_ln_profile: crate::ln_policy::ChartLnProfile::from_chart(&single_note_chart()),
             chart_length_ms: None,
             play_duration_ms: None,
-            target_ex_score: None,
-            target_name: "",
+            effective_target: None,
             target: Default::default(),
             score_key: crate::storage::score_db::ScoreKey::new(
                 [0; 32],
@@ -164,6 +164,10 @@ fn settled_runtime_result_records_final_gauges_and_stays_fixed_until_finished() 
     client.start(audio, render_config).unwrap();
     let mut driver = Driver { client, input, probe };
 
+    // The collector records at most one due sample per update. Visit the
+    // earlier sample times even if the worker has not run at clock zero.
+    driver.advance(1_000, Vec::new());
+    driver.advance(500_000, Vec::new());
     let end_ms = END_US / 1_000;
     driver.advance(END_US, vec![key(InputKind::Press, end_ms)]);
     driver.advance(END_US + 10_000, vec![key(InputKind::Release, end_ms + 10)]);
@@ -185,7 +189,7 @@ fn settled_runtime_result_records_final_gauges_and_stays_fixed_until_finished() 
 
     let finished = finish(&driver.client);
     let details = finished.lane_details.as_ref().unwrap();
-    let lane = details.lanes[Lane::Key1.index()];
+    let lane = details.lanes[Lane::Key1.index()].score;
     assert_eq!((lane.notes, lane.ex_score, lane.bp), (1, 2, 1));
     let graph = &finished.summary.graph;
     assert!(!finished.gauge_carry.is_empty());

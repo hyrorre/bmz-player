@@ -123,7 +123,7 @@ pub fn apply_placeholder_session_visuals(
     let classic_hsfix_scale = crate::screens::play_snapshot::classic_hsfix_scale_for_option(
         mode_config.base_hispeed == BaseHispeedConfig::Lr2,
         hs_fix,
-        f64::from(placeholder_hsfix_base_bpm(snapshot, hs_fix)),
+        placeholder_hsfix_base_bpm(snapshot, hs_fix),
         options.playback_rate_percent,
     );
     snapshot.hispeed = if speed_locked {
@@ -135,7 +135,7 @@ pub fn apply_placeholder_session_visuals(
             target_green_number,
             snapshot.lane_cover,
             snapshot.lift,
-            snapshot.now_bpm,
+            snapshot.now_bpm as f32,
             options.playback_rate_percent,
             classic_hsfix_scale,
         )
@@ -155,6 +155,7 @@ pub fn apply_placeholder_session_visuals(
     snapshot.key_mode = key_mode;
     // session 構築時と同じく基準 BPM = initial_bpm (decide snapshot の now_bpm)。
     snapshot.main_bpm = snapshot.now_bpm;
+    snapshot.playback_rate_percent = Some(options.playback_rate_percent);
     snapshot.fs_threshold_ms =
         bmz_render::chart_graph::rm_skin_fs_threshold_ms(snapshot.judge_rank, rule_key_mode);
     snapshot.judge_timing_offset_ms = (play_offsets_from_profile_for_mode(
@@ -189,21 +190,16 @@ pub fn apply_placeholder_session_visuals(
     snapshot.bga_enabled =
         bga_enabled_from_profile(profile, snapshot.autoplay, snapshot.replay_playback);
     snapshot.bga_stretch = bga_stretch_from_profile(profile);
-    snapshot.target_ex_score = options
-        .resolved_target
-        .as_ref()
-        .map(|target| target.ex_score)
-        .or_else(|| options.target.target_ex_score(snapshot.total_notes));
-    snapshot.target = options.target.as_string();
-    snapshot.resolved_target_name = options
-        .rival_name
-        .clone()
-        .or_else(|| options.resolved_target.as_ref().map(|target| target.name.clone()));
+    ResolvedTarget::apply_to_loading_snapshot(
+        options.resolved_target.as_ref(),
+        options.target,
+        snapshot,
+    );
 
     snapshot.note_display_duration_ms =
         crate::screens::play_snapshot::display_duration_ms_for_bpm_hispeed(
             crate::screens::play_snapshot::effective_bpm_for_playback_rate(
-                f64::from(snapshot.now_bpm),
+                snapshot.now_bpm,
                 options.playback_rate_percent,
             ) as f32,
             snapshot.hispeed,
@@ -276,6 +272,56 @@ pub fn build_game_session_with_input_backend(
     profile: &ProfileConfig,
     options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
+) -> GameSession {
+    build_game_session_reusing_chart_index(chart, profile, options, input_backend, None)
+}
+
+pub(crate) fn build_game_session_reusing_chart_index(
+    chart: Arc<PlayableChart>,
+    profile: &ProfileConfig,
+    options: PlaySessionOptions,
+    input_backend: Box<dyn InputBackend>,
+    reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
+) -> GameSession {
+    let primary = profile.play.rule_mode;
+    // LEGACY plays the chart rebuilt by OpenLR2's loader on its own polling
+    // clock; the other rules would judge that chart, not the one they load.
+    let compare = primary != RuleMode::Legacy
+        && options.compare_rules
+        && options.session_mode == SessionMode::Normal
+        && !options.autoplay
+        && !profile.play.auto_play
+        && options.replay_player.is_none()
+        && options.battle_opponent.is_none()
+        && !options.viewer_replay_seek;
+    if !compare || !profile.play.additional_rules.iter().any(|rule| *rule != primary) {
+        return build_rule_session(chart, profile, options, input_backend, reusable_index, primary);
+    }
+    let mut session =
+        build_rule_session(chart, profile, options.clone(), input_backend, reusable_index, primary);
+    for rule in RuleMode::ALL {
+        if rule != primary && profile.play.additional_rules.contains(&rule) {
+            let secondary = build_rule_session(
+                session.chart.clone(),
+                profile,
+                options.clone(),
+                Box::new(NullInputBackend),
+                session.judge.chart_index(),
+                rule,
+            );
+            session.comparisons.push(bmz_gameplay::session::RuleComparison::new(secondary));
+        }
+    }
+    session
+}
+
+fn build_rule_session(
+    chart: Arc<PlayableChart>,
+    profile: &ProfileConfig,
+    options: PlaySessionOptions,
+    input_backend: Box<dyn InputBackend>,
+    reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
+    rule_mode: RuleMode,
 ) -> GameSession {
     let session_mode = options.session_mode;
     let battle_opponent_options = options.battle_opponent.clone();
@@ -392,7 +438,6 @@ pub fn build_game_session_with_input_backend(
     } else {
         scored_note_count(&chart)
     };
-    let rule_mode = profile.play.rule_mode;
     let input_system = InputSystem {
         backend: input_backend,
         translator: Box::new(DefaultInputTranslator {
@@ -405,10 +450,11 @@ pub fn build_game_session_with_input_backend(
         bounce_filter: InputBounceFilter::new(input_bounce_config_from_profile(&profile.input)),
     };
 
-    let timing_map = bmz_chart::timing::TimingMap::from_chart_timing_events(
-        chart.metadata.initial_bpm,
-        &chart.timing_events,
-    );
+    let chart_index =
+        reusable_index.filter(|index| index.matches(&chart)).cloned().unwrap_or_else(|| {
+            Arc::new(bmz_gameplay::judge::engine::ChartIndex::new(Arc::clone(&chart)))
+        });
+    let timing_map = Arc::clone(chart_index.timing_map());
     let InitialLaneSpeed {
         speed_locked,
         hispeed_mode,
@@ -627,7 +673,7 @@ pub fn build_game_session_with_input_backend(
         judge_algorithm,
         primary_key_mode,
     )
-    .with_chart_index(chart.clone());
+    .with_shared_chart_index(chart_index);
     judge.window_rates = window_rates;
     if let Some(projection) = &replay_lane_projection {
         judge.set_scratch_lane_mask(projection.playback_scratch_lane_mask);
@@ -636,6 +682,8 @@ pub fn build_game_session_with_input_backend(
     let result_wait_end_time = (profile.play.wait_all_notes_result && !session_mode.is_practice())
         .then(|| result_wait_end_time(&chart));
     let mut session = GameSession {
+        comparisons: Vec::new(),
+        comparison_only: false,
         play_end: Arc::default(),
         conditional: bmz_gameplay::session::conditional::ConditionalRuntime::from_player(
             replay_player.as_ref(),
@@ -1127,7 +1175,7 @@ pub(crate) fn main_bpm_for_chart(
 fn placeholder_hsfix_base_bpm(
     snapshot: &bmz_render::snapshot::RenderSnapshot,
     hs_fix: HsFixOption,
-) -> f32 {
+) -> f64 {
     match hs_fix {
         HsFixOption::Off | HsFixOption::StartBpm | HsFixOption::MainBpm => snapshot.now_bpm,
         HsFixOption::MaxBpm => snapshot.max_bpm,

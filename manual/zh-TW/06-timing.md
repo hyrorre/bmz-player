@@ -74,5 +74,14 @@ SLOW 較多時往負方向調整，FAST 較多時往正方向調整。
 ## FAST / SLOW 顯示
 
 擊打過早時顯示 FAST，過晚時顯示 SLOW。
-將 設定 → **遊玩** 的「FAST/SLOW 顯示模式」設為「閾值 (ms)」後，PGREAT 時也能顯示 FAST / SLOW。
-在「FAST/SLOW 顯示閾值」中指定 PGREAT 偏差多少時顯示。設為 0 時所有判定都會顯示。
+要在哪些判定顯示，可在 設定 → **遊玩** 的「判定」中的「FAST/SLOW 顯示模式」選擇。
+
+| 模式 | 顯示 FAST / SLOW 的判定 |
+| --- | --- |
+| 自動 | PGREAT 以外的判定。與 beatoraja 的顯示相同 |
+| 閾值 (ms) | PGREAT 以外的判定，以及偏差達到閾值的 PGREAT |
+
+選擇「閾值 (ms)」時，在「FAST/SLOW 顯示閾值 (ms)」中指定 PGREAT 偏差多少時顯示。設為 0 時所有判定都會顯示。
+偏差小於閾值的 PGREAT 也不會顯示面板中的毫秒偏差。
+
+在選曲畫面的 **設定 → 判定** 中，也可以用「FAST/SLOW MODE」和「FAST/SLOW LIMIT」變更相同的設定。

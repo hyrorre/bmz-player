@@ -10,6 +10,7 @@ fn floating_hispeed_recalculation_uses_hsfix_base_before_chart_start() {
     chart.metadata.initial_bpm = 120.0;
     chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: bmz_chart::model::TimingEventKind::BpmChange { bpm: 240.0 },
     });
@@ -40,6 +41,7 @@ fn floating_hispeed_recalculation_preserves_sub_one_hsfix_base() {
     chart.metadata.initial_bpm = 189.0;
     chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: bmz_chart::model::TimingEventKind::BpmChange { bpm: 0.96 },
     });
@@ -71,6 +73,7 @@ fn floating_hispeed_recalculation_uses_current_bpm_after_chart_start() {
     chart.metadata.initial_bpm = 120.0;
     chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: bmz_chart::model::TimingEventKind::BpmChange { bpm: 240.0 },
     });
@@ -103,6 +106,7 @@ fn lane_cover_change_uses_hsfix_base_when_hispeed_auto_adjust_is_off() {
     chart.metadata.initial_bpm = 120.0;
     chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: bmz_chart::model::TimingEventKind::BpmChange { bpm: 240.0 },
     });
@@ -356,6 +360,7 @@ fn disabled_cover_trigger_recalculates_with_current_bpm() {
     chart.metadata.initial_bpm = 120.0;
     chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: bmz_chart::model::TimingEventKind::BpmChange { bpm: 240.0 },
     });
@@ -718,6 +723,7 @@ fn analog_lane_cover_zero_delta_recalculates_floating_at_current_bpm() {
     chart.metadata.initial_bpm = 120.0;
     chart.timing_events.push(bmz_chart::model::TimingEvent {
         tick: bmz_core::time::ChartTick(48),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: bmz_chart::model::TimingEventKind::BpmChange { bpm: 240.0 },
     });

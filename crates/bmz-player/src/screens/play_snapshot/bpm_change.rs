@@ -66,12 +66,7 @@ pub(super) fn build_bpm_change_points(chart: &PlayableChart) -> Vec<BpmChangePoi
             index += 1;
         }
         let to_bpm = effective_bpm(bpm, scroll, stops);
-        // Preview snapshots use f32. Never publish an unrepresentable value,
-        // and compare before rounding the numbers shown by skins.
-        if (from_bpm as f32).is_finite()
-            && (to_bpm as f32).is_finite()
-            && (to_bpm - from_bpm).abs() >= 1.0
-        {
+        if from_bpm.is_finite() && to_bpm.is_finite() && (to_bpm - from_bpm).abs() >= 1.0 {
             points.push(BpmChangePoint { time, from_bpm, to_bpm });
         }
     }
@@ -93,8 +88,8 @@ pub(super) fn bpm_change_preview(
     BpmChangePreviewSnapshot {
         next: points.get(index).map(|point| UpcomingBpmChange {
             remaining_ms: real_ms(point.time.0.saturating_sub(lane_now.0)),
-            from_bpm: point.from_bpm as f32,
-            to_bpm: point.to_bpm as f32,
+            from_bpm: point.from_bpm,
+            to_bpm: point.to_bpm,
         }),
         since_last_change_ms: index
             .checked_sub(1)

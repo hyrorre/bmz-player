@@ -1,9 +1,8 @@
-use super::detail_options::cursor_of;
+use super::detail_options::{cursor_of, event_at, panel_event_test};
 use super::*;
 use crate::i18n::AppLocale;
 use crate::select_detail_options::CATALOG;
 use bmz_render::scene::detail_options::{DetailOptionsClosingSnapshot, detail_options_column};
-use bmz_render::skin::SkinClickTarget;
 
 // First choice of the normal-card layout: 1:1 38 px buttons every 41 px from y = 244.
 const CHOICE_Y: f32 = 263.0;
@@ -41,7 +40,7 @@ fn skin_path() -> PathBuf {
 }
 
 fn snapshot(locale: AppLocale, cursor: usize) -> SelectSnapshot {
-    SelectSnapshot { time: TimeUs(2_000_000), ..detail_options::snapshot(locale, cursor) }
+    detail_options::menu_snapshot(locale, cursor)
 }
 
 fn renderer() -> Renderer {
@@ -52,13 +51,6 @@ fn renderer() -> Renderer {
     install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
         .unwrap();
     renderer
-}
-
-fn event_at(renderer: &Renderer, s: &SelectSnapshot, x: f32, y: f32) -> Option<i32> {
-    renderer.select_skin_click_hit(s, x / 1920.0, y / 1080.0).and_then(|hit| match hit.target {
-        SkinClickTarget::Event { event_id, .. } => Some(event_id),
-        _ => None,
-    })
 }
 
 fn close(s: &mut SelectSnapshot, next: u8, elapsed: i64) {
@@ -94,6 +86,7 @@ fn luxe_detail_options_all_items_choices_and_moving_hits() {
             for scroll in [-1.0, -0.5, 0.0, 0.5, 1.0] {
                 s.detail_options_scroll = scroll;
                 renderer.prepare_scene(AppSceneSnapshot::Select(s.clone()));
+                let event_at = panel_event_test(&renderer, &s);
                 let panel = s.detail_options.as_ref().unwrap();
                 let commands = &renderer.last_plan().unwrap().commands;
                 let has_text = |label: &str| {
@@ -115,30 +108,21 @@ fn luxe_detail_options_all_items_choices_and_moving_hits() {
                     }
                     let row = panel.row(slot).unwrap();
                     assert!(has_text(&row.label), "missing {}", row.item_id);
-                    assert_eq!(
-                        event_at(&renderer, &s, x, header_y_at(column)),
-                        Some(19310 + slot as i32)
-                    );
+                    assert_eq!(event_at(x, header_y_at(column)), Some(19310 + slot as i32));
                     for (index, choice) in row.choices.iter().enumerate() {
                         assert!(has_text(&choice.label));
                         assert_eq!(
-                            event_at(
-                                &renderer,
-                                &s,
-                                x,
-                                choice_y_at(column) + index as f32 * CHOICE_PITCH
-                            ),
+                            event_at(x, choice_y_at(column) + index as f32 * CHOICE_PITCH),
                             Some(19500 + slot as i32 * 64 + index as i32 * 4)
                         );
                     }
                 }
                 for (x, y) in [(960.0, 60.0), (1474.0, 958.0)] {
-                    assert_eq!(event_at(&renderer, &s, x, y), None);
+                    assert_eq!(event_at(x, y), None);
                 }
                 // The old EXTRA MODE hover rectangle must never capture a click.
                 assert!(
-                    event_at(&renderer, &s, 1520.0, 558.0)
-                        .is_none_or(bmz_render::skin::is_detail_options_event)
+                    event_at(1520.0, 558.0).is_none_or(bmz_render::skin::is_detail_options_event)
                 );
                 assert!(renderer.select_skin_slider_hit(&s, 0.5, 0.3).is_none());
             }
@@ -189,134 +173,20 @@ fn luxe_detail_options_uses_existing_artwork_and_fonts_with_complete_labels() {
             && font.path.ends_with("NotoSansCJKjp-Medium.otf")
             && matches!(&font.data, Some(DecodedFontData::Vector(bytes)) if !bytes.is_empty())
     }));
-    for (id, source) in [
-        ("luxe_detail_button_m", "luxe_detail_panel"),
-        ("luxe_detail_value_selected_l", "luxe_detail_cursor"),
-        ("luxe_detail_value_selected_m", "luxe_detail_cursor"),
-        ("luxe_detail_value_selected_r", "luxe_detail_cursor"),
-    ] {
-        assert!(decoded.document.image.iter().any(|i| i.id == id && i.src == source), "{id}");
-    }
-    let image_frame = |id: &str| {
-        decoded
-            .document
-            .destination
-            .iter()
-            .find_map(|entry| match entry {
-                DestinationListEntry::Single(d) if d.id == id && d.timer == Some(22) => {
-                    match d.dst.first() {
-                        Some(bmz_render::skin::SkinDstEntry::Frame(frame)) => Some(frame),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            })
-            .unwrap()
-    };
-    // Buttons and the cursor keep the normal panel's 1:1 height; only the plain
-    // middle stretches, and the cursor glows 19 px beyond the button.
-    for (id, w, h) in [
-        ("luxe_detail_button_l_0", 15, 38),
-        ("luxe_detail_button_m", 196, 38),
-        ("luxe_detail_button_r_0", 15, 38),
-        ("luxe_detail_value_selected_l", 37, 76),
-        ("luxe_detail_value_selected_m", 190, 76),
-        ("luxe_detail_value_selected_r", 37, 76),
-    ] {
-        let frame = image_frame(id);
-        assert_eq!((frame.w.unwrap(), frame.h.unwrap()), (w, h), "{id}");
-    }
-    let assets: std::collections::HashMap<_, _> = decoded
-        .sources
-        .iter()
-        .filter_map(|s| s.asset.as_ref().map(|asset| (s.source_id.as_str(), asset)))
-        .collect();
-    let pixel = |source: &str, x: i32, y: i32| {
-        let asset = assets[source];
-        let offset = ((y as u32 * asset.width + x as u32) * 4) as usize;
-        asset.pixels[offset..offset + 4].to_vec()
-    };
-    // The plain middle never samples the rounded caps.
-    let middle = decoded.document.image.iter().find(|i| i.id == "luxe_detail_button_m").unwrap();
-    assert!(middle.x >= 623 + 15 && middle.x + middle.w <= 623 + 160);
-    // Each cap comes from a button on the same-colour card: outside its rounding it
-    // shows the card's own fill, identical to the row above the button, which the
-    // column fill reproduces at the same offsets.
-    let caps: Vec<_> = decoded
-        .document
-        .image
-        .iter()
-        .filter(|i| {
-            i.id.starts_with("luxe_detail_button_l_") || i.id.starts_with("luxe_detail_button_r_")
-        })
-        .collect();
-    assert_eq!(caps.len(), 10);
-    for cap in caps {
-        let outer = if cap.id.contains("_l_") { cap.x } else { cap.x + cap.w - 1 };
-        for y in [cap.y, cap.y + cap.h - 1] {
-            assert_eq!(pixel(&cap.src, outer, y), pixel(&cap.src, outer, cap.y - 1), "{}", cap.id);
-        }
-    }
-    assert!(
-        decoded
-            .document
-            .text
-            .iter()
-            .filter(|t| t.id.starts_with("luxe_detail_")
-                && (t.id.contains("_choice_")
-                    || t.id.ends_with("_external")
-                    || t.id == "luxe_detail_value"))
-            .all(|t| t.font == "select:luxe_detail_choices"
-                && t.outline_width == 0.0
-                && t.shadow_color.is_empty())
-    );
-    assert!(
-        !decoded
-            .document
-            .text
-            .iter()
-            .any(|t| t.id.starts_with("luxe_detail_") && (19306..=19309).contains(&t.ref_id))
-    );
-    let card_sources: Vec<_> =
-        decoded.sources.iter().map(|s| (s.source_id.clone(), s.texture.0)).collect();
-    let mut renderer = Renderer::default();
-    install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
-        .unwrap();
-    renderer.prepare_scene(AppSceneSnapshot::Select(snapshot(AppLocale::Ja, cursor_of(104))));
-    // Both rounded caps of the centre column's first button are really drawn.
-    for x in [831.0 + 16.0, 831.0 + 16.0 + 226.0 - 15.0] {
+    for (id, width, height) in [("luxe_detail_button0", 226, 38), ("luxe_detail_cursor", 264, 76)] {
         assert!(
-            renderer.last_plan().unwrap().commands.iter().any(|command| matches!(
-                command,
-                DrawCommand::Image { rect, .. }
-                    if (rect.x * 1920.0 - x).abs() < 0.5
-                        && (rect.y * 1080.0 - (244.0 - SELECTED_RAISE)).abs() < 0.5
-                        && (rect.width * 1920.0 - 15.0).abs() < 0.5
-                        && (rect.height * 1080.0 - 38.0).abs() < 0.5
-            )),
-            "missing button cap at {x}"
+            decoded
+                .document
+                .image
+                .iter()
+                .any(|i| i.id == id && i.src == "luxe_detail_art" && (i.w, i.h) == (width, height)),
+            "{id}"
         );
     }
-    // The opaque fill follows the rounded rim: nothing from the card textures is
-    // drawn just outside the four corners of the selected column.
-    let textures: Vec<_> = ["luxe_detail_panel", "luxe_detail_panel1", "luxe_detail_panel3"]
-        .iter()
-        .map(|id| {
-            bmz_render::plan::TextureId(
-                card_sources.iter().find(|(source, _)| source == id).unwrap().1,
-            )
-        })
-        .collect();
-    for x in [831.0 + 3.0, 831.0 + 258.0 - 3.0] {
-        for y in [180.0 + 3.0 - SELECTED_RAISE, 730.0 - 3.0 - SELECTED_RAISE] {
-            assert!(!renderer.last_plan().unwrap().commands.iter().any(|command| {
-                matches!(command, DrawCommand::Image { texture, rect, .. }
-                    if textures.contains(texture)
-                        && x / 1920.0 >= rect.x && x / 1920.0 < rect.x + rect.width
-                        && y / 1080.0 >= rect.y && y / 1080.0 < rect.y + rect.height)
-            }));
-        }
-    }
+    assert!(decoded.document.text.iter().any(|text| text.id == "luxe_detail_choice"
+        && text.font == "select:luxe_detail_choices"
+        && text.outline_width == 0.0
+        && text.shadow_color.is_empty()));
 }
 
 #[test]
@@ -324,8 +194,8 @@ fn luxe_detail_options_number_values_use_an_unselected_button() {
     let decoded = detail_options::decode_experimental(&skin_path(), SkinKind::Select).unwrap();
     detail_options::assert_number_values_unselected(
         decoded,
-        "luxe_detail_cursor",
-        (0.0, 500.0, 213.0, 576.0),
+        "luxe_detail_art",
+        (0.0, 1156.0, 264.0, 1232.0),
     );
 }
 
@@ -337,12 +207,7 @@ fn luxe_detail_options_draws_all_buttons_before_the_choice_glow_and_labels() {
             decoded.sources.iter().find(|s| s.source_id == id).unwrap().texture.0,
         )
     };
-    let cursor_texture = texture("luxe_detail_cursor");
-    let card_textures = [
-        texture("luxe_detail_panel"),
-        texture("luxe_detail_panel1"),
-        texture("luxe_detail_panel3"),
-    ];
+    let art_texture = texture("luxe_detail_art");
     let mut renderer = Renderer::default();
     install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
         .unwrap();
@@ -363,11 +228,10 @@ fn luxe_detail_options_draws_all_buttons_before_the_choice_glow_and_labels() {
                 DrawCommand::Image { texture, rect, .. }
                     if rect.x >= 828.0 / 1920.0 && rect.x < 1092.0 / 1920.0 =>
                 {
-                    if *texture == cursor_texture {
+                    if *texture == art_texture && (rect.height * 1080.0 - 76.0).abs() < 0.1 {
                         cursors.push(index);
                     }
-                    if card_textures.contains(texture) && (rect.height * 1080.0 - 38.0).abs() < 0.1
-                    {
+                    if *texture == art_texture && (rect.height * 1080.0 - 38.0).abs() < 0.1 {
                         buttons.push(index);
                     }
                 }
@@ -381,8 +245,8 @@ fn luxe_detail_options_draws_all_buttons_before_the_choice_glow_and_labels() {
                 _ => {}
             }
         }
-        assert_eq!(buttons.len(), 9);
-        assert_eq!(cursors.len(), 3);
+        assert_eq!(buttons.len(), 3);
+        assert_eq!(cursors.len(), 1);
         assert_eq!(texts.len(), 3);
         assert!(
             buttons.iter().max().unwrap() < cursors.iter().min().unwrap(),
@@ -398,37 +262,20 @@ fn luxe_detail_options_draws_all_buttons_before_the_choice_glow_and_labels() {
 #[test]
 fn luxe_detail_options_orange_header_contains_no_baked_label_pixels() {
     let decoded = detail_options::decode_experimental(&skin_path(), SkinKind::Select).unwrap();
-    for id in ["grad", "grad_l", "grad_r"] {
-        let image = decoded
-            .document
-            .image
-            .iter()
-            .find(|i| i.id == format!("luxe_detail_{id}_orange"))
-            .unwrap();
-        let source = decoded
-            .sources
-            .iter()
-            .find(|s| s.source_id == image.src)
-            .unwrap()
-            .asset
-            .as_ref()
-            .unwrap();
-        for x in image.x..image.x + image.w {
-            let mut previous_red = 255;
-            for y in image.y..image.y + image.h {
-                let offset = ((y as u32 * source.width + x as u32) * 4) as usize;
-                let pixel = &source.pixels[offset..offset + 4];
-                assert!(
-                    pixel[0] > pixel[1] && pixel[1] > 0 && pixel[2] == 0 && pixel[3] == 255,
-                    "{id} ({x}, {y}) contains a baked glyph instead of the orange gradient: {pixel:?}"
-                );
-                assert!(
-                    pixel[0] <= previous_red,
-                    "{id} ({x}, {y}) breaks the smooth header gradient"
-                );
-                previous_red = pixel[0];
-            }
-        }
+    let source = decoded
+        .sources
+        .iter()
+        .find(|source| source.source_id == "luxe_detail_art")
+        .and_then(|source| source.asset.as_ref())
+        .unwrap();
+    // The central strip of the orange header below the rounded corners.
+    let mut previous_red = 255;
+    for y in 24..46 {
+        let offset = ((y * source.width + 649) * 4) as usize;
+        let pixel = &source.pixels[offset..offset + 4];
+        assert!(pixel[0] > pixel[1] && pixel[1] > 0 && pixel[2] == 0 && pixel[3] == 255);
+        assert!(pixel[0] <= previous_red);
+        previous_red = pixel[0];
     }
 }
 
@@ -438,11 +285,11 @@ fn luxe_detail_options_frames_follow_row_categories() {
     // blue LANE / HI-SPEED and JUDGE, green GAUGE, orange LONG NOTE, red BGA and
     // the original purple ASSIST / MODIFIER.
     let card_x = |category| match category {
-        1 | 7 => 483.0,
-        2 => 749.0,
-        4 => 414.0,
-        6 => 713.0,
-        5 => 607.0,
+        1 | 7 => 0.0,
+        2 => 260.0,
+        4 => 520.0,
+        6 => 780.0,
+        5 => 1040.0,
         _ => panic!("unexpected category {category}"),
     };
     let mut cases: Vec<_> = [104, 201, 601, 501]
@@ -453,7 +300,7 @@ fn luxe_detail_options_frames_follow_row_categories() {
     let mut closing = snapshot(AppLocale::Ja, cursor_of(601));
     close(&mut closing, 0, 0);
     cases.push((0, closing));
-    detail_options::assert_frames_follow_categories(&mut renderer(), cases, (7.0, 480.0), card_x);
+    detail_options::assert_frames_follow_categories(&mut renderer(), cases, (258.0, 550.0), card_x);
 }
 
 #[test]
@@ -587,7 +434,18 @@ fn luxe_detail_options_enter_exit_and_other_panels_animate_together() {
 #[test]
 fn luxe_detail_options_replaces_only_e2_after_successful_part_load() {
     let source = skin_path().parent().unwrap().to_path_buf();
-    for state in ["loaded", "experimental-off", "disabled", "missing", "failed", "non-bmz"] {
+    for state in [
+        "loaded",
+        "experimental-off",
+        "disabled",
+        "missing",
+        "failed",
+        "non-bmz",
+        "v1",
+        "mixed",
+        "mixed-reversed",
+    ] {
+        let mixed = matches!(state, "mixed" | "mixed-reversed");
         let root = unique_test_dir("bmz-luxe-detail-fallback");
         let parts = root.join("select_skinparts");
         std::fs::create_dir_all(parts.join("default_optionpanel")).unwrap();
@@ -612,10 +470,23 @@ fn luxe_detail_options_replaces_only_e2_after_successful_part_load() {
             )
             .unwrap();
         }
+        if state == "v1" || mixed {
+            std::fs::write(
+                parts.join("default_detailoptions/v1.lua"),
+                detail_options::v1_detail_part("luxe_detail"),
+            )
+            .unwrap();
+        }
         std::fs::write(
             parts.join("enable.txt"),
             if state == "disabled" {
                 "default_optionpanel/parts.lua\n"
+            } else if state == "v1" {
+                "default_optionpanel/parts.lua\ndefault_detailoptions/v1.lua\n"
+            } else if state == "mixed" {
+                "default_optionpanel/parts.lua\ndefault_detailoptions/v1.lua\ndefault_detailoptions/parts.lua\n"
+            } else if state == "mixed-reversed" {
+                "default_optionpanel/parts.lua\ndefault_detailoptions/parts.lua\ndefault_detailoptions/v1.lua\n"
             } else {
                 "default_optionpanel/parts.lua\ndefault_detailoptions/parts.lua\n"
             },
@@ -629,22 +500,56 @@ fn luxe_detail_options_replaces_only_e2_after_successful_part_load() {
             ),
         )
         .unwrap();
-        let loaded = bmz_skin::load_lua_skin(
+        let mut loaded = bmz_skin::load_lua_skin(
             &root.join("music_select.luaskin"),
             bmz_skin::SkinKind::Select,
-            &BTreeMap::from([(
-                "bmz_detail_options".into(),
-                if state == "experimental-off" { "0" } else { "1" }.into(),
-            )]),
+            &BTreeMap::from([
+                ("bmz_detail_menu".into(), "1".into()),
+                (
+                    "bmz_detail_options".into(),
+                    if state == "experimental-off" { "0" } else { "1" }.into(),
+                ),
+            ]),
             &BTreeMap::new(),
         )
         .unwrap();
-        let active = state == "loaded";
+        assert!(
+            super::super::decode::detail_menu::prepare(
+                &mut loaded.document,
+                &root.join("music_select.luaskin"),
+                state != "experimental-off",
+                None,
+            )
+            .is_none()
+        );
+        let active = matches!(state, "loaded" | "v1") || mixed;
         assert_eq!(loaded.document.uses_detail_options(), active, "{state}");
         assert_eq!(loaded.document.bmz_detail_options_close, active, "{state}");
+        assert_eq!(loaded.document.detail_menu_layout.is_some(), state == "loaded" || mixed);
+        assert_eq!(
+            loaded.document.source.iter().any(|source| source.id == "test-v1-only-source"),
+            state == "v1"
+        );
+        if mixed {
+            detail_options::assert_mixed_detail_part_definitions(
+                &loaded.document,
+                "luxe_detail",
+                26,
+            );
+        }
+        assert_eq!(
+            loaded.document.destination.iter().any(|entry| matches!(entry,
+                DestinationListEntry::Single(dst) if dst.id == "test-v1-detail")),
+            state == "v1",
+            "{state}"
+        );
         for timer in [22, 32] {
-            assert_eq!(loaded.document.destination.iter().any(|entry| matches!(entry,
-                DestinationListEntry::Single(d) if d.timer == Some(timer) && !d.id.starts_with("luxe_detail_"))), !active, "{state}: timer {timer}");
+            assert_eq!(
+                loaded.document.destination.iter().any(|entry| matches!(entry,
+                DestinationListEntry::Single(d) if d.timer == Some(timer) && d.bmz_legacy_assist)),
+                !active,
+                "{state}: timer {timer}"
+            );
         }
         for timer in [21, 23, 31, 33] {
             assert!(
@@ -729,19 +634,18 @@ fn luxe_detail_options_gpu_previews() {
 #[test]
 #[ignore = "requires a GPU adapter; verifies rounded cards and button matte at native and doubled size"]
 fn luxe_detail_options_gpu_corners_match_the_original_card() {
-    let decoded = detail_options::decode_experimental(&skin_path(), SkinKind::Select).unwrap();
+    let path = skin_path();
+    let source = path.parent().unwrap().join("select_skinparts/default_optionpanel");
     let cards = [
-        (1, "luxe_detail_panel3", 483, 712, 690, 957),
-        (2, "luxe_detail_panel1", 749, 334, 956, 702),
-        (4, "luxe_detail_panel3", 414, 133, 671, 460),
-        (5, "luxe_detail_panel", 607, 172, 814, 355),
-        (6, "luxe_detail_panel3", 713, 713, 920, 917),
+        (1, "option3_panel_ver1.3.0.png", 483, 712, 690, 957),
+        (2, "option1_panel_bmz.png", 749, 334, 956, 702),
+        (4, "option3_panel_ver1.3.0.png", 414, 133, 671, 460),
+        (5, "option2_panel_ver1.3.0.png", 607, 172, 814, 355),
+        (6, "option3_panel_ver1.3.0.png", 713, 713, 920, 917),
     ];
     let assets: Vec<_> = cards
         .iter()
-        .map(|(_, id, ..)| {
-            decoded.sources.iter().find(|s| s.source_id == *id).unwrap().asset.clone().unwrap()
-        })
+        .map(|(_, file, ..)| image::open(source.join(file)).unwrap().to_rgba8())
         .collect();
     for scale in [1, 2] {
         let mut renderer = Renderer::default();
@@ -788,8 +692,7 @@ fn luxe_detail_options_gpu_corners_match_the_original_card() {
                         for x in 0..24 {
                             let sx = if right { r - 1 - x } else { l + x };
                             let sy = if bottom { b - 2 - y } else { t + 1 + y };
-                            let offset = ((sy * asset.width + sx) * 4) as usize;
-                            let expected = &asset.pixels[offset..offset + 4];
+                            let expected = &asset.get_pixel(sx, sy).0;
                             if expected[3] != 255 || expected[..3].iter().all(|v| *v < 6) {
                                 continue;
                             }

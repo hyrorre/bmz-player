@@ -39,8 +39,8 @@ pub fn apply_prepared_chart_to_render_snapshot(
     snapshot.total_notes = total_notes;
     snapshot.chart_total_gauge =
         bmz_gameplay::gauge::gauge_total_for_play(&chart.metadata, total_notes, rule_mode) as f32;
-    snapshot.now_bpm = chart.metadata.initial_bpm as f32;
-    snapshot.main_bpm = chart.metadata.initial_bpm as f32;
+    snapshot.now_bpm = chart.metadata.initial_bpm;
+    snapshot.main_bpm = chart.metadata.initial_bpm;
     snapshot.min_bpm = cache.min_bpm;
     snapshot.max_bpm = cache.max_bpm;
     snapshot.has_bga = chart.metadata.has_bga;
@@ -67,7 +67,7 @@ pub fn apply_prepared_chart_to_render_snapshot(
     snapshot.bpm_graph_segments = Arc::clone(&cache.bpm_graph_segments);
 
     snapshot.note_display_duration_ms = display_duration_ms_for_bpm_hispeed(
-        snapshot.now_bpm,
+        snapshot.now_bpm as f32,
         snapshot.hispeed,
         snapshot.lane_cover,
         snapshot.lift,
@@ -203,7 +203,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
     let gauge_graph_time_ms = (chart_now.0.max(0) / 1_000).clamp(0, i32::MAX as i64) as i32;
     // beatoraja の LaneRenderer と同じく、現在 BPM と緑数字は表示オフセットを
     // 適用したレーン時刻から求める。判定演出や BGA の時計には適用しない。
-    let now_bpm = session.timing_map.bpm_at_time(lane_render_now) as f32;
+    let now_bpm = session.timing_map.bpm_at_time(lane_render_now);
     let cursor_tick = session.timing_map.time_to_tick_f64(scroll_render_time(lane_render_now));
     let scroll_multiplier = current_scroll_multiplier_from_segments(
         &cache.scroll_integral,
@@ -214,7 +214,8 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         ),
         cursor_tick,
     );
-    let note_display_duration_ms = note_display_duration_ms(session, now_bpm, scroll_multiplier);
+    let note_display_duration_ms =
+        note_display_duration_ms(session, now_bpm as f32, scroll_multiplier);
     let lane_cover = if session.lanecover_enabled && session.lane_cover_visible {
         crate::config::play::clamp_lane_cover_for_lift(session.lane_cover, session.lift)
     } else {
@@ -227,7 +228,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         session.hsfix_index,
         now_bpm,
         cache.max_bpm,
-        session.chart.metadata.initial_bpm as f32,
+        session.chart.metadata.initial_bpm,
     );
     let adjusted_rate = compute_adjusted_rate(
         session.hidden_enabled,
@@ -235,7 +236,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         session.hsfix_index,
         now_bpm,
         cache.max_bpm,
-        session.chart.metadata.initial_bpm as f32,
+        session.chart.metadata.initial_bpm,
     );
     let gauge_graph_points = session
         .gauge
@@ -328,7 +329,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         arrange_2p: "NORMAL".to_string(),
         lane_shuffle_pattern: Vec::new(),
         target: String::new(),
-        resolved_target_name: None,
+        effective_target_name: None,
         combo: session.display_combo(),
         max_combo: session.display_max_combo(),
         ex_score: session.score.ex_score(),
@@ -371,6 +372,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         skin_offsets: skin_offsets_from_session(session, chart_now, play_elapsed_time),
         now_bpm,
         min_bpm: cache.min_bpm,
+        playback_rate_percent: Some(session.audio_clock.playback_rate_percent()),
         max_bpm: cache.max_bpm,
         has_bga: session.chart.metadata.has_bga,
         has_long_notes: Some(!session.chart.long_notes.is_empty()),
@@ -409,7 +411,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         target_ex_score,
         judge_timing_offset_ms: judge_timing_offset_ms(session),
         judge_timing_auto_adjust: session.input_offset_auto_adjust_enabled,
-        main_bpm: session.chart.metadata.initial_bpm as f32,
+        main_bpm: session.chart.metadata.initial_bpm,
         hsfix_index: session.hsfix_index,
         fs_threshold_ms: rm_skin_fs_threshold_ms(
             session.chart.metadata.judge_rank,
@@ -456,6 +458,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         table_text_primary: String::new(),
         table_text_secondary: String::new(),
         table_text_fallback: String::new(),
+        difficulty_tables: Default::default(),
         key_mode: session.chart.metadata.key_mode,
         visible_notes: std::array::from_fn(|_| Vec::new()),
         visible_mines: std::array::from_fn(|_| Vec::new()),

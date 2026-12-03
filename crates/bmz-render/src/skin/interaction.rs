@@ -80,6 +80,26 @@ pub(super) fn rect_contains(rect: Rect, x: f32, y: f32) -> bool {
     rect.x <= x && x <= rect.x + rect.width && rect.y <= y && y <= rect.y + rect.height
 }
 
+pub(super) fn skin_text_destination_rect(
+    text: &SkinTextDef,
+    frame: ResolvedSkinFrame,
+    canvas_width: u32,
+    canvas_height: u32,
+) -> (Rect, f32) {
+    let mut rect = normalize_skin_frame_rect(frame, canvas_width, canvas_height);
+    // LR2 measures width at the declared font size, then scales by DST height / FONT size.
+    let lr2_scale =
+        text.lr2_system_font.map_or(1.0, |font| frame.h.abs() as f32 / font.size.max(1) as f32);
+    rect.width *= lr2_scale;
+    // Skin coordinates are the text anchor. Rendering and hits use its left edge.
+    rect.x -= match text.align {
+        1 => rect.width / 2.0,
+        2 => rect.width,
+        _ => 0.0,
+    };
+    (rect, lr2_scale)
+}
+
 pub(super) fn destination_mouse_rect_contains(
     destination: &SkinDestinationDef,
     frame: ResolvedSkinFrame,

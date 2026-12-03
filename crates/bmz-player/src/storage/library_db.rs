@@ -48,7 +48,13 @@ pub(crate) fn library_path_key(path: &Path) -> String {
 }
 
 // v13 re-imports unchanged charts with the extended CJK text detection.
+// Version 14 was used by development builds for nanosecond timestamps. Reserve it.
 pub const CHART_IMPORT_VERSION: i64 = 13;
+pub(super) const NANOSECOND_IMPORT_VERSION: i64 = 14;
+
+pub(super) fn metadata_version(version: i64) -> i64 {
+    if version == NANOSECOND_IMPORT_VERSION { 13 } else { version }
+}
 // v5 analyzes scheduled keysounds and counts each LN start once.
 pub const CHART_LOUDNESS_ANALYSIS_VERSION: i64 = 5;
 const MAX_ANALYSIS_DISTRIBUTION_SECONDS: usize = 10 * 60;
@@ -161,6 +167,7 @@ pub struct ChartAnalysisSummary {
 pub struct ChartGraphData {
     pub distribution: Vec<ChartDistributionSecond>,
     pub speed_changes: Vec<ChartSpeedChange>,
+    pub lane_notes: Vec<ChartLaneNotes>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -219,6 +226,7 @@ pub struct ChartLaneNotes {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableEntryListItem {
     pub level: String,
+    pub mode: Option<String>,
     pub md5: String,
     pub sha256: String,
     pub title: String,

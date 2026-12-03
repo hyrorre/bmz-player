@@ -231,6 +231,7 @@ pub enum InputActionConfig {
     SelectReload,
     #[serde(rename = "AutoplayFolder")]
     SelectAutoplayFolder,
+    SelectExportVideo,
     #[serde(rename = "OpenIr")]
     SelectOpenIr,
     #[serde(rename = "OpenKeyConfig")]

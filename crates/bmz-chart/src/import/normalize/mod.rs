@@ -144,6 +144,7 @@ mod tests {
             lane: Lane::Key1,
             kind: NoteKind::Tap,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(2_000_000),
             sound: None,
             layered_sounds: Vec::new(),
@@ -151,6 +152,7 @@ mod tests {
         });
         draft.bgm_events.push(SoundEvent {
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(60 * 60 * 1_000_000),
             sound: SoundId(1),
         });
@@ -163,6 +165,7 @@ mod tests {
         let mut draft = draft();
         draft.bgm_events.push(SoundEvent {
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(3_000_000),
             sound: SoundId(1),
         });

@@ -6,20 +6,23 @@ use std::sync::Arc;
 /// Own the immutable chart so pointer identity cannot be recycled. A different
 /// chart (including Arc::make_mut edits) safely uses the uncached path.
 #[derive(Debug)]
-pub(super) struct ChartIndex {
+pub struct ChartIndex {
     chart: Arc<PlayableChart>,
+    timing_map: Arc<TimingMap>,
+    note_count: usize,
     notes: HashMap<NoteId, (usize, usize)>,
     hcn: Vec<usize>,
+    dummy_longs: Vec<bool>,
     hcn_prefix_end: Vec<TimeUs>,
     hcn_sorted: bool,
+    has_hcn: bool,
     result_end_time: TimeUs,
     has_mines: bool,
-    bpm_reflections: Vec<TickTimePoint>,
 }
 
-impl JudgeEngine {
+impl ChartIndex {
     /// Build during loading, after transforms and before timed input.
-    pub fn with_chart_index(mut self, chart: Arc<PlayableChart>) -> Self {
+    pub fn new(chart: Arc<PlayableChart>) -> Self {
         let count = chart.lane_notes.iter().map(Vec::len).sum();
         let mut notes = HashMap::with_capacity(count);
         for (lane, events) in chart.lane_notes.iter().enumerate() {
@@ -27,18 +30,26 @@ impl JudgeEngine {
                 notes.entry(note.id).or_insert((lane, offset));
             }
         }
+        let mut has_hcn = false;
         let hcn: Vec<_> = chart
             .long_notes
             .iter()
             .enumerate()
             .filter_map(|(i, pair)| {
-                (pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hcn)
-                    .then_some(i)
+                let mode = pair.mode.unwrap_or(chart.metadata.long_note_mode);
+                has_hcn |= mode == LongNoteMode::Hcn;
+                matches!(mode, LongNoteMode::Hcn | LongNoteMode::Hln).then_some(i)
             })
             .collect();
         let hcn_sorted = hcn.windows(2).all(|pair| {
             chart.long_notes[pair[0]].start_time <= chart.long_notes[pair[1]].start_time
         });
+        let dummy_longs = if hcn.is_empty() {
+            Vec::new()
+        } else {
+            let starts = chart.long_note_starts();
+            chart.long_notes.iter().map(|pair| starts.is_dummy(pair)).collect()
+        };
         let mut end = TimeUs(i64::MIN);
         let hcn_prefix_end = hcn
             .iter()
@@ -47,25 +58,70 @@ impl JudgeEngine {
                 end
             })
             .collect();
-        self.judged_notes.reserve(count.saturating_sub(self.judged_notes.len()));
         let result_end_time = result_end_time(&chart);
         let has_mines = contains_mines(&chart);
-        let bpm_reflections = chart_reflections(&chart);
-        self.chart_index = Some(Arc::new(ChartIndex {
+        let timing_map = Arc::new(TimingMap::from_chart_timing_events(
+            chart.metadata.initial_bpm,
+            &chart.timing_events,
+        ));
+        Self {
             chart,
+            timing_map,
+            note_count: count,
             notes,
             hcn,
+            dummy_longs,
             hcn_prefix_end,
             hcn_sorted,
+            has_hcn,
             result_end_time,
             has_mines,
-            bpm_reflections,
-        }));
+        }
+    }
+
+    pub fn matches(&self, chart: &PlayableChart) -> bool {
+        std::ptr::eq(self.chart.as_ref(), chart)
+    }
+
+    pub fn timing_map(&self) -> &Arc<TimingMap> {
+        &self.timing_map
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_dummy_long_index(mut self) -> Self {
+        self.dummy_longs.clear();
+        self
+    }
+}
+
+impl JudgeEngine {
+    pub fn with_chart_index(self, chart: Arc<PlayableChart>) -> Self {
+        self.with_shared_chart_index(Arc::new(ChartIndex::new(chart)))
+    }
+
+    pub fn with_shared_chart_index(mut self, index: Arc<ChartIndex>) -> Self {
+        self.judged_notes.reserve(index.note_count.saturating_sub(self.judged_notes.len()));
+        self.chart_index = Some(index);
         self
     }
 
+    pub fn chart_index(&self) -> Option<&Arc<ChartIndex>> {
+        self.chart_index.as_ref()
+    }
+
     fn matching_index(&self, chart: &PlayableChart) -> Option<&ChartIndex> {
-        self.chart_index.as_deref().filter(|index| std::ptr::eq(index.chart.as_ref(), chart))
+        self.chart_index.as_deref().filter(|index| index.matches(chart))
+    }
+
+    pub(crate) fn is_dummy_long(
+        &self,
+        chart: &PlayableChart,
+        index: usize,
+        pair: &LongNotePair,
+    ) -> bool {
+        self.matching_index(chart)
+            .and_then(|chart_index| chart_index.dummy_longs.get(index).copied())
+            .unwrap_or_else(|| chart.is_dummy_long(pair))
     }
 
     pub(crate) fn has_mines(&self, chart: &PlayableChart) -> bool {
@@ -80,7 +136,7 @@ impl JudgeEngine {
                     .iter()
                     .any(|p| p.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hcn)
             },
-            |index| !index.hcn.is_empty(),
+            |index| index.has_hcn,
         )
     }
 
@@ -96,7 +152,7 @@ impl JudgeEngine {
         chart: &PlayableChart,
     ) -> std::borrow::Cow<'a, [TickTimePoint]> {
         match self.matching_index(chart) {
-            Some(index) => std::borrow::Cow::Borrowed(&index.bpm_reflections),
+            Some(index) => std::borrow::Cow::Borrowed(index.timing_map.bpm_reflections()),
             None => std::borrow::Cow::Owned(chart_reflections(chart)),
         }
     }
@@ -114,8 +170,18 @@ impl JudgeEngine {
         &'a self,
         chart: &'a PlayableChart,
         now: TimeUs,
-    ) -> impl Iterator<Item = &'a LongNotePair> + 'a {
+    ) -> impl Iterator<Item = (usize, &'a LongNotePair)> + 'a {
         self.hcn_pairs_between(chart, now, now)
+    }
+
+    pub(crate) fn hold_timer_pairs_at<'a>(
+        &'a self,
+        chart: &'a PlayableChart,
+        now: TimeUs,
+    ) -> impl Iterator<Item = (usize, &'a LongNotePair)> + 'a {
+        // A captured HLN can already drive its skin timer before its chart head.
+        let through = self.hln.latest_captured_head.map_or(now, |head| now.max(head));
+        self.hcn_pairs_between(chart, now, through)
     }
 
     /// Keep discrete judgements and mine damage in order with hold recovery, including
@@ -136,7 +202,7 @@ impl JudgeEngine {
             }
         };
         let mut passing = false;
-        for pair in self.hcn_pairs_between(chart, previous, now) {
+        for (_, pair) in self.hcn_pairs_between(chart, previous, now) {
             if pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hcn
                 && pair.end_time > previous
                 && pair.start_time <= now
@@ -189,7 +255,7 @@ impl JudgeEngine {
         chart: &'a PlayableChart,
         previous: TimeUs,
         now: TimeUs,
-    ) -> impl Iterator<Item = &'a LongNotePair> + 'a {
+    ) -> impl Iterator<Item = (usize, &'a LongNotePair)> + 'a {
         let (indices, range) = match self.matching_index(chart) {
             Some(index) if index.hcn_sorted => {
                 let start = index.hcn_prefix_end.partition_point(|&end| end <= previous);
@@ -199,7 +265,10 @@ impl JudgeEngine {
             Some(index) => (Some(index.hcn.as_slice()), 0..index.hcn.len()),
             None => (None, 0..chart.long_notes.len()),
         };
-        range.map(move |i| &chart.long_notes[indices.map_or(i, |indices| indices[i])])
+        range.map(move |i| {
+            let index = indices.map_or(i, |indices| indices[i]);
+            (index, &chart.long_notes[index])
+        })
     }
 }
 

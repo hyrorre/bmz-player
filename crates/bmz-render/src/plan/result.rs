@@ -21,7 +21,8 @@ pub(super) fn plan_result(
             chart_md5: snapshot.chart_md5.as_ref(),
             chart_sha256: snapshot.chart_sha256.as_ref(),
             player_name: snapshot.player_name.as_str(),
-            resolved_target_name: Some(snapshot.target_name.as_str()),
+            system_message: &snapshot.overlay.system_message,
+            rival_or_target_name: snapshot.effective_target_name.as_deref(),
             target: &snapshot.target,
             title: snapshot.title.as_str(),
             subtitle: snapshot.subtitle.as_str(),
@@ -35,6 +36,7 @@ pub(super) fn plan_result(
             table_text_primary: snapshot.table_text_primary.as_str(),
             table_text_secondary: snapshot.table_text_secondary.as_str(),
             table_text_fallback: snapshot.table_text_fallback.as_str(),
+            difficulty_tables: &snapshot.difficulty_tables,
             ir_ranking: &snapshot.ir,
             course_titles: string_array_refs(&snapshot.course_titles),
             ..SkinTextState::default()
@@ -44,12 +46,11 @@ pub(super) fn plan_result(
         if document.lr2 || !items.is_empty() {
             let mut commands = Vec::with_capacity(items.len() + 3);
             crate::skin::append_skin_render_items(&mut commands, &items);
-            push_scene_overlays(&mut commands, &snapshot.overlay);
             return DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands };
         }
     }
 
-    let mut plan = plan_result_fallback(ResultFallbackSummary {
+    plan_result_fallback(ResultFallbackSummary {
         clear_type: snapshot.clear_type.as_str(),
         ex_score: snapshot.ex_score,
         ex_score_rate: snapshot.ex_score_rate,
@@ -68,59 +69,7 @@ pub(super) fn plan_result(
             snapshot, 0,
         ))
         .unwrap_or_default(),
-    });
-    push_scene_overlays(&mut plan.commands, &snapshot.overlay);
-    plan
-}
-
-pub(super) fn push_scene_overlays(
-    commands: &mut Vec<DrawCommand>,
-    overlay: &crate::snapshot::OverlaySnapshot,
-) {
-    push_scene_overlay_text(commands, &overlay.left_text, 0.015, TextAlign::Left);
-    push_scene_overlay_text(commands, &overlay.fps_text, 0.015, TextAlign::Right);
-    push_scene_overlay_text(commands, &overlay.text, 0.975, TextAlign::Right);
-}
-
-fn push_scene_overlay_text(
-    commands: &mut Vec<DrawCommand>,
-    overlay: &str,
-    origin_y: f32,
-    align: TextAlign,
-) {
-    if overlay.is_empty() {
-        return;
-    }
-    // TextStyle.size は「画面高に対する比率」で扱われる (renderer.rs 側で * surface.height)。
-    // ここでは 1080p を基準に 14px 相当へ合わせる。
-    const OVERLAY_FONT_SIZE_RATIO: f32 = 14.0 / 1080.0;
-    const OVERLAY_SHADOW_OFFSET_RATIO: f32 = 1.0 / 1080.0;
-    // TextAlign::Right は max_width > 0 のときだけ効く (renderer.rs)。
-    // origin.x を右端ボックスの左端、max_width をボックス幅にして右寄せする。
-    let origin_x = if align == TextAlign::Left { 0.015 } else { -0.015 };
-    commands.push(DrawCommand::Text {
-        origin: Point { x: origin_x, y: origin_y },
-        text: overlay.to_string(),
-        caret: None,
-        post_scale: Point { x: 1.0, y: 1.0 },
-        style: TextStyle {
-            gradient: None,
-            font_id: None,
-            size: OVERLAY_FONT_SIZE_RATIO,
-            bitmap_size: None,
-            color: Color::rgba(0.9, 0.9, 0.9, 0.65),
-            layer: TextLayer::Overlay,
-            align,
-            max_width: 1.0,
-            overflow: TextOverflow::Overflow,
-            wrapping: false,
-            outline: None,
-            shadow: Some(TextShadow {
-                color: Color::rgba(0.0, 0.0, 0.0, 0.55),
-                offset: Point { x: OVERLAY_SHADOW_OFFSET_RATIO, y: OVERLAY_SHADOW_OFFSET_RATIO },
-            }),
-        },
-    });
+    })
 }
 
 /// リザルト画面の `SkinDrawState` を snapshot から構築する。
@@ -187,6 +136,7 @@ pub(super) fn build_result_skin_draw_state(
             .filter(|elapsed_after_rank| *elapsed_after_rank >= 0)
     };
     crate::skin::SkinDrawState {
+        system_message_visible: !snapshot.overlay.system_message.is_empty(),
         screen_size: snapshot.screen_size,
         elapsed_ms,
         operating_time_ms: snapshot.operating_time_ms,
@@ -197,6 +147,9 @@ pub(super) fn build_result_skin_draw_state(
         select_key_volume: snapshot.skin_input.audio_volumes[1],
         select_bgm_volume: snapshot.skin_input.audio_volumes[2],
         freq_semitones: snapshot.skin_input.freq_semitones,
+        playback_rate_percent: bmz_core::freq::freq_playback_rate_percent(
+            snapshot.skin_input.freq_semitones,
+        ),
         skin_offsets: snapshot.skin_offsets,
         skin_attempt: snapshot.skin_attempt,
         select_arrange_index: crate::skin::select_arrange_index(&snapshot.arrange),
@@ -228,6 +181,7 @@ pub(super) fn build_result_skin_draw_state(
         auto_scratch_setting: snapshot.auto_scratch,
         ex_score: snapshot.ex_score,
         total_notes: snapshot.total_notes,
+        result_lane_scores: snapshot.lane_scores,
         past_notes: snapshot.total_notes,
         total_duration_ms: snapshot.note_display_duration_ms.unwrap_or(snapshot.duration_ms),
         duration_green_ms: snapshot
@@ -275,6 +229,7 @@ pub(super) fn build_result_skin_draw_state(
         autoplay: snapshot.autoplay,
         play_level: skin_level_number(&snapshot.play_level),
         table_song: !snapshot.table_text_primary.is_empty(),
+        difficulty_tables: snapshot.difficulty_tables.clone(),
         difficulty: skin_difficulty_code(&snapshot.difficulty_name),
         judge_rank: snapshot.judge_rank,
         note_judge_window: snapshot.note_judge_window,

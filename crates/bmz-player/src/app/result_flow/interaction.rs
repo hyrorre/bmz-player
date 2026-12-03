@@ -49,6 +49,22 @@ impl WinitApp {
         let pressed = input.pressed();
         let repeat = input.repeat();
         let control = *input.scene();
+        if (control.standard() == Some(StandardKey::ResultRule)
+            || control.ui_lane() == Some(Lane::Key4))
+            && matches!(kind, ResultControlKind::Chart)
+            && self.result.finished_play.as_ref().is_some_and(|p| !p.comparisons.is_empty())
+        {
+            if digit_to_replay_slot(&control).is_some() {
+                return false;
+            }
+            if pressed && !repeat && self.result_input_ready() {
+                let play = self.result.finished_play.as_mut().unwrap();
+                play.display_index = (play.display_index + 1) % (1 + play.comparisons.len());
+                self.result.result_gauge_graph_type = play.displayed_summary().gauge_type as i32;
+                self.refresh_result_skin_load_numbers();
+            }
+            return true;
+        }
         if self.handle_result_favorite_control(input) {
             return true;
         }
@@ -172,7 +188,8 @@ impl WinitApp {
         let Some(document) = self.renderer.result_skin_document() else {
             return false;
         };
-        self.result.result_ir.is_some()
+        self.result.finished_play.as_ref().is_none_or(|p| p.comparison().is_none())
+            && self.result.result_ir.is_some()
             && result_ir_scroll_supported(document, self.result.result_panel)
     }
 
@@ -255,8 +272,10 @@ impl WinitApp {
         ) {
             Ok(Some(path)) => {
                 finished.stored.slot_paths[slot as usize] = Some(path);
-                finished.summary.saved_replay_slots[slot as usize] = true;
-                finished.summary.replay_slots[slot as usize] = true;
+                for summary in finished.summaries_mut() {
+                    summary.saved_replay_slots[slot as usize] = true;
+                    summary.replay_slots[slot as usize] = true;
+                }
                 true
             }
             Ok(None) => false,
@@ -339,7 +358,7 @@ impl WinitApp {
             Ok(()) => {
                 mark_course_replay_slot_saved(
                     course,
-                    self.result.finished_course_skin_summary.as_mut(),
+                    self.result.finished_course_skin_summary.as_deref_mut(),
                     slot as usize,
                 );
                 self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);
@@ -502,6 +521,7 @@ impl WinitApp {
     pub(super) fn cycle_result_gauge_graph_type(&mut self) {
         self.result.result_gauge_graph_type =
             cycle_result_gauge_graph_type(self.result.result_gauge_graph_type);
+        self.refresh_result_skin_load_numbers();
         tracing::info!(
             gauge_type = self.result.result_gauge_graph_type,
             "result gauge graph type changed"

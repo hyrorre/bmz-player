@@ -7,6 +7,7 @@ pub(in crate::app) const SELECT_VISIBLE_ROWS: usize = 25;
 #[derive(Default)]
 pub(in crate::app) struct CachedSelectChartDistribution {
     pub notes: Vec<ChartDistributionSecond>,
+    pub lane_note_counts: [Option<u32>; LANE_COUNT],
     pub end_density: Option<f64>,
     pub bpm_graph_segments: Vec<bmz_render::chart_graph::BpmGraphSegment>,
 }
@@ -25,7 +26,18 @@ impl CachedSelectChartDistribution {
             )
         });
         let bpm_graph_segments = select_bpm_graph_segments(&graph.speed_changes, chart.length_ms);
-        Self { notes, end_density, bpm_graph_segments }
+        let mut lane_note_counts = [None; LANE_COUNT];
+        if let Some(mode) = KeyMode::from_str_opt(&chart.mode) {
+            for lane in mode.active_lanes() {
+                let index = lane.index();
+                lane_note_counts[index] = graph
+                    .lane_notes
+                    .iter()
+                    .find(|counts| usize::from(counts.lane_index) == index)
+                    .map(|counts| counts.normal_notes.saturating_add(counts.long_notes));
+            }
+        }
+        Self { notes, lane_note_counts, end_density, bpm_graph_segments }
     }
 }
 
@@ -65,7 +77,7 @@ pub(in crate::app) fn select_bpm_graph_segments(
         segments.push(bmz_render::chart_graph::BpmGraphSegment {
             start_ratio: (start_ms / duration_ms).clamp(0.0, 1.0),
             end_ratio: (end_ms / duration_ms).clamp(0.0, 1.0),
-            bpm: change.speed.max(0.0) as f32,
+            bpm: change.speed.max(0.0),
             is_stop: change.speed == 0.0,
         });
     }
@@ -344,6 +356,7 @@ fn select_chart_snapshot(
         ),
         subtitle: chart.map(|chart| chart.subtitle.clone()).unwrap_or_default(),
         artist: row.display_artist().to_string(),
+        subartist: chart.map(|chart| chart.subartist.clone()).unwrap_or_default(),
         genre: chart.map(|chart| chart.genre.clone()).unwrap_or_default(),
         difficulty_name: chart.map(|chart| chart.difficulty_name.clone()).unwrap_or_default(),
         play_level: chart.map(|chart| chart.play_level.clone()).unwrap_or_default(),
@@ -354,9 +367,9 @@ fn select_chart_snapshot(
         table_text_fallback: row.table_text.table_full.clone(),
         judge_rank: chart.and_then(|chart| chart.judge_rank),
         total_notes: scored_total_notes,
-        initial_bpm: chart.map(|chart| chart.initial_bpm as f32).unwrap_or(0.0),
-        min_bpm: chart.map(|chart| chart.min_bpm as f32).unwrap_or(0.0),
-        max_bpm: chart.map(|chart| chart.max_bpm as f32).unwrap_or(0.0),
+        initial_bpm: chart.map(|chart| chart.initial_bpm).unwrap_or(0.0),
+        min_bpm: chart.map(|chart| chart.min_bpm).unwrap_or(0.0),
+        max_bpm: chart.map(|chart| chart.max_bpm).unwrap_or(0.0),
         length_ms: chart.map(|chart| chart.length_ms).unwrap_or(0),
         clear_type: score.map(|score| score.clear_type.clone()).unwrap_or_default(),
         rival_clear_index,
@@ -407,7 +420,7 @@ fn select_chart_snapshot(
                 ) as f32
             })
             .unwrap_or(0.0),
-        chart_main_bpm: chart_main_bpm(row) as f32,
+        chart_main_bpm: chart_main_bpm(row),
         chart_distribution: distribution
             .map(|distribution| select_chart_distribution(&distribution.notes))
             .unwrap_or_default(),

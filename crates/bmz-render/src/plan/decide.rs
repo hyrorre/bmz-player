@@ -5,6 +5,7 @@ pub(super) fn plan_decide(
     skin: &SkinContext,
     dynamic_timers: &mut crate::skin::DynamicTimerRuntime,
 ) -> DrawPlan {
+    let mut commands = Vec::new();
     if skin.document().is_some_and(|document| document.skin_type == 6) {
         let play_elapsed_ms =
             (snapshot.play_elapsed_time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
@@ -16,6 +17,7 @@ pub(super) fn plan_decide(
                 skin.document().map_or(0, |document| document.input),
             ),
             current_fps: snapshot.current_fps,
+            system_message_visible: !snapshot.overlay.system_message.is_empty(),
             operating_time_ms: snapshot.operating_time_ms,
             ready_timer_ms: Some(play_elapsed_ms),
             key_mode: snapshot.key_mode,
@@ -42,6 +44,7 @@ pub(super) fn plan_decide(
             gauge_border: snapshot.gauge_border,
             play_level: skin_level_number(&snapshot.play_level),
             table_song: !snapshot.table_text_primary.is_empty(),
+            difficulty_tables: snapshot.difficulty_tables.clone(),
             difficulty: skin_difficulty_code(&snapshot.difficulty_name),
             judge_rank: snapshot.judge_rank,
             has_stagefile: snapshot.stagefile_background,
@@ -81,6 +84,8 @@ pub(super) fn plan_decide(
             chart_md5: snapshot.chart_md5.as_ref(),
             chart_sha256: snapshot.chart_sha256.as_ref(),
             player_name: &snapshot.player_name,
+            rival_or_target_name: snapshot.effective_target_name.as_deref(),
+            system_message: &snapshot.overlay.system_message,
             title: &snapshot.title,
             subtitle: &snapshot.subtitle,
             artist: &snapshot.artist,
@@ -92,17 +97,13 @@ pub(super) fn plan_decide(
             table_text_primary: &snapshot.table_text_primary,
             table_text_secondary: &snapshot.table_text_secondary,
             table_text_fallback: &snapshot.table_text_fallback,
+            difficulty_tables: &snapshot.difficulty_tables,
             course_titles: string_array_refs(&snapshot.course_titles),
             ..SkinTextState::default()
         };
         let items = skin.static_document_items_for_state_and_text(&state, &text);
-        if !items.is_empty() {
-            let mut commands = Vec::new();
-            crate::skin::append_skin_render_items(&mut commands, &items);
-            push_scene_overlays(&mut commands, &snapshot.overlay);
-            return DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands };
-        }
+        crate::skin::append_skin_render_items(&mut commands, &items);
     }
 
-    plan_play(snapshot, &SkinContext::default(), dynamic_timers)
+    DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands }
 }

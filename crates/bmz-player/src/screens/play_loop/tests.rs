@@ -398,7 +398,8 @@ fn chart() -> PlayableChart {
         id: NoteId(1),
         lane: Lane::Key1,
         kind: NoteKind::Tap,
-        tick: ChartTick(0),
+        tick: ChartTick(1920),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -478,7 +479,12 @@ fn finished_chart() -> PlayableChart {
 
 fn chart_with_bgm() -> PlayableChart {
     let mut chart = chart();
-    chart.bgm_events.push(SoundEvent { tick: ChartTick(0), time: TimeUs(0), sound: SoundId(3) });
+    chart.bgm_events.push(SoundEvent {
+        tick: ChartTick(0),
+        sub_tick: 0,
+        time: TimeUs(0),
+        sound: SoundId(3),
+    });
     chart
 }
 
@@ -489,6 +495,7 @@ fn scheduled_sound(start_frame: u64, sound_id: u32) -> ScheduledSound {
         start_frame,
         sample_offset_frames: 0,
         sample_end_frames: None,
+        source_slice: None,
         sound_id: SoundId(sound_id),
         volume: 1.0,
         pan: 0.0,

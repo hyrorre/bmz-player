@@ -13,7 +13,8 @@ pub(super) struct PendingSystemSoundLoad {
 
 pub(super) struct PendingSongScan {
     pub(super) finished: Receiver<Result<SongScanResult>>,
-    pub(super) progress: Arc<AtomicU64>,
+    /// Only the running worker owns progress. The result can wait for Select after it exits.
+    pub(super) progress: std::sync::Weak<Mutex<ScanProgress>>,
     pub(super) library_roots: Option<Vec<PathEntry>>,
     pub(super) scope: SongScanScope,
     pub(super) download_ids: Vec<u64>,
@@ -95,6 +96,7 @@ impl PlayEndingTransition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlayEndingCompletion {
     Result,
+    AdvanceAutoplayFolder,
     RetiredCourse,
     ViewerWait,
     ViewerExit,
@@ -243,8 +245,6 @@ pub(super) enum ResultExitAction {
     AdvanceCourse,
     /// コース途中落ちの単曲リザルトを閉じて、コース最終リザルトへ進む。
     FinishCourse,
-    /// フォルダ内 Autoplay の次の譜面を開始する。
-    AdvanceAutoplayFolder,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

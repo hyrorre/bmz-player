@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::Path;
 
+use super::common::hash_to_hex;
 use anyhow::{Result, bail};
 use bmz_core::clear::GaugeType;
 use bmz_core::replay::ReplayEvent;
@@ -62,6 +63,8 @@ pub struct ReplayFile {
     /// from before FREQ and FREQ 0 plays share one layout and play at 100%.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freq_semitones: Option<i8>,
+    #[serde(default)]
+    pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub judge_algorithm: Option<JudgeAlgorithm>,
     /// See [`REPLAY_JUDGE_REVISION`].
@@ -182,7 +185,7 @@ impl ReplayFile {
             version: REPLAY_FILE_VERSION,
             judge_revision: REPLAY_JUDGE_REVISION,
             judge_window_rates: None,
-            chart_sha256: hex_encode(&chart_sha256),
+            chart_sha256: hash_to_hex(&chart_sha256),
             ln_policy: ln_policy.as_str().to_string(),
             played_at,
             random_seed,
@@ -193,6 +196,7 @@ impl ReplayFile {
             gauge_type: String::new(),
             h_random_threshold_ms: None,
             freq_semitones: None,
+            freq_audio_mode: Default::default(),
             judge_algorithm: None,
             input_excludes_start_margin: false,
             arrange_seed,
@@ -459,7 +463,7 @@ pub fn load_replay_for_chart_policy_and_double_option(
 }
 
 pub fn replay_file_name(chart_sha256: [u8; 32], played_at: i64, id: uuid::Uuid) -> String {
-    format!("{}-{played_at}-{id}.toml", hex_encode(&chart_sha256))
+    format!("{}-{played_at}-{id}.toml", hash_to_hex(&chart_sha256))
 }
 
 /// One queued replay inside a course attempt: keeps the current chart id, the
@@ -491,7 +495,7 @@ pub fn load_course_replays(
     let mut out = Vec::with_capacity(entries.len());
     for (position, sha, rel_path) in entries {
         let Some(chart_id) = lookup_chart_id(*sha)? else {
-            bail!("chart {} is no longer in the library", hex_encode(sha));
+            bail!("chart {} is no longer in the library", hash_to_hex(sha));
         };
         let abs = replay_root.join(rel_path);
         let replay = load_replay_for_chart(&abs, *sha)?;
@@ -517,7 +521,7 @@ pub fn replay_slot_file_name(
     };
     format!(
         "{}-{}{}{}-slot{slot}.toml",
-        hex_encode(&chart_sha256),
+        hash_to_hex(&chart_sha256),
         ln_policy.as_str(),
         double_suffix,
         rule_suffix
@@ -540,16 +544,6 @@ pub fn imported_course_replay_file_name(
         ln_policy.as_str(),
         rule_suffix,
     )
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
 }
 
 impl ReplayFile {
@@ -783,6 +777,7 @@ events = []
         assert_eq!(replay.h_random_threshold_ms, None);
         assert_eq!(replay.freq_semitones, None);
         assert_eq!(replay.recorded_freq_semitones(), 0);
+        assert_eq!(replay.freq_audio_mode, bmz_core::freq::FreqAudioMode::Frequency);
     }
 
     #[test]
@@ -830,6 +825,12 @@ events = []
         let loaded: ReplayFile = toml::from_str(&toml::to_string(&raised).unwrap()).unwrap();
         assert_eq!(loaded.freq_semitones, Some(7));
         assert_eq!(loaded.recorded_freq_semitones(), 7);
+        for mode in bmz_core::freq::FreqAudioMode::ALL {
+            let mut replay = raised.clone();
+            replay.freq_audio_mode = mode;
+            let loaded = parse_replay(&toml::to_string(&replay).unwrap()).unwrap();
+            assert_eq!(loaded.freq_audio_mode, mode);
+        }
     }
 
     #[test]

@@ -1,6 +1,22 @@
 use super::*;
 
-const PAGE_COUNT: usize = 19;
+const PAGE_COUNT: usize = 20;
+const MENU_WINDOW_ID: &str = "settings_workspace";
+
+fn menu_collapse_id() -> egui::Id {
+    egui::Id::new(MENU_WINDOW_ID).with("collapsing")
+}
+
+pub(super) fn open_menu_window(ctx: &egui::Context, visible: &mut bool) {
+    *visible = true;
+    let id = menu_collapse_id();
+    if let Some(mut collapse) = egui::collapsing_header::CollapsingState::load(ctx, id) {
+        collapse.set_open(true);
+        collapse.store(ctx);
+        // Show the full page on the first frame, even after closing mid-animation.
+        ctx.animate_bool_with_time(id, true, 0.0);
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) enum SettingsPage {
@@ -23,6 +39,7 @@ pub(super) enum SettingsPage {
     Downloads,
     CourseEditor,
     RandomTrainer,
+    VideoExport,
     Debug,
 }
 
@@ -41,7 +58,14 @@ impl SettingsPage {
 
     /// 設定ではなく、サイドバーの「ツール」欄に並べるページ。
     pub(super) fn is_tool(self) -> bool {
-        matches!(self, Self::Downloads | Self::CourseEditor | Self::RandomTrainer | Self::Debug)
+        matches!(
+            self,
+            Self::Downloads
+                | Self::CourseEditor
+                | Self::RandomTrainer
+                | Self::VideoExport
+                | Self::Debug
+        )
     }
 
     /// 本文が自前のスクロール領域を持ち、ウィンドウ側の ScrollArea で包まないページ。
@@ -68,6 +92,7 @@ impl SettingsPage {
         Self::Downloads,
         Self::CourseEditor,
         Self::RandomTrainer,
+        Self::VideoExport,
         Self::Debug,
     ];
 
@@ -91,6 +116,7 @@ impl SettingsPage {
             Self::Downloads => "downloads-title",
             Self::CourseEditor => "menu-course-editor",
             Self::RandomTrainer => "menu-random-trainer",
+            Self::VideoExport => "chart-tools-export",
             Self::Debug => "menu-debug",
         })
     }
@@ -293,9 +319,9 @@ pub(super) fn build_menu_window(
     text: Localizer,
     course_stage_result: bool,
     contents: impl FnOnce(&mut egui::Ui, SettingsPage),
-) {
-    localized_sized_panel_window(
-        "settings_workspace",
+) -> bool {
+    let window = localized_sized_panel_window(
+        MENU_WINDOW_ID,
         tr!(text, "menu-title"),
         ctx,
         open,
@@ -303,8 +329,8 @@ pub(super) fn build_menu_window(
         650.0,
         egui::pos2(220.0, 32.0),
     )
-    .collapsible(false)
-    .show(ctx, |ui| {
+    .collapsible(true);
+    window.show(ctx, |ui| {
         ui.label(format!("{}: {profile_name}", tr!(text, "settings-nav-profile")));
         ui.separator();
         let mut navigation = SettingsNavigation::load(ctx);
@@ -428,6 +454,11 @@ pub(super) fn build_menu_window(
             }
         });
     });
+    // egui still paints the body while closing. The title bar updates this state
+    // before show returns, so input capture can end on the actual click.
+    *open
+        && egui::collapsing_header::CollapsingState::load(ctx, menu_collapse_id())
+            .is_some_and(|state| state.is_open())
 }
 
 fn build_manual_button(ui: &mut egui::Ui, text: Localizer) {
@@ -450,9 +481,115 @@ fn build_manual_button(ui: &mut egui::Ui, text: Localizer) {
     }
 }
 
+pub(super) fn setting_help(
+    ui: &mut egui::Ui,
+    text: Localizer,
+    setting_label: &str,
+    description_key: &str,
+) {
+    let font = egui::FontSelection::Default
+        .resolve_with_fallback(ui.style(), egui::TextStyle::Button.into());
+    let icon = if ui.fonts_mut(|fonts| fonts.has_glyph(&font, 'ⓘ')) { "ⓘ" } else { "[i]" };
+    let button = ui.small_button(icon);
+    let mut args = FluentArgs::new();
+    args.set("setting", setting_label);
+    let accessible_label = text.format("settings-open-item-help", &args);
+    button.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, button.enabled(), &accessible_label)
+    });
+    let show_description = |ui: &mut egui::Ui| {
+        ui.set_max_width(320.0);
+        ui.add(egui::Label::new(text.text(description_key)).wrap());
+    };
+    let popup = egui::Popup::from_toggle_button_response(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(show_description);
+    if popup.is_none() {
+        button.on_hover_ui(show_description);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setting_help_shows_description_while_hovered() {
+        let ctx = egui::Context::default();
+        let text = Localizer::new(AppLocale::En);
+        let key = "profile-play-session-mode-help";
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let frame = |time, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    time: Some(time),
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ui| setting_help(ui, text, "Session mode", key),
+            )
+        };
+        let initial = frame(0.0, Vec::new());
+        let icon = initial
+            .shapes
+            .iter()
+            .find_map(|shape| {
+                if let egui::Shape::Text(label) = &shape.shape
+                    && matches!(label.galley.text(), "ⓘ" | "[i]")
+                {
+                    return Some(label.pos + label.galley.rect.center().to_vec2());
+                }
+                None
+            })
+            .expect("help icon");
+        let description = text.text(key);
+        let has_tooltip = |output: &egui::FullOutput| {
+            output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(label) if label.galley.text() == description)
+            })
+        };
+
+        assert!(!has_tooltip(&initial));
+        let _ = frame(0.1, vec![egui::Event::PointerMoved(icon)]);
+        let _ = frame(1.0, Vec::new());
+        assert!(has_tooltip(&frame(2.0, Vec::new())));
+        assert!(!egui::Popup::is_any_open(&ctx));
+        assert!(!has_tooltip(&frame(3.0, vec![egui::Event::PointerMoved(viewport.max)])));
+    }
+
+    #[test]
+    fn setting_help_opens_with_keyboard_and_escape_keeps_the_bmz_menu_open() {
+        use crate::ui::runtime::{MenuEscape, menu_escape_action};
+
+        let ctx = egui::Context::default();
+        let text = Localizer::new(AppLocale::En);
+        let frame = |events| {
+            let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                setting_help(ui, text, "Session mode", "profile-play-session-mode-help");
+            });
+        };
+        let press = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        frame(Vec::new());
+        assert!(!egui::Popup::is_any_open(&ctx));
+        frame(vec![press(egui::Key::Tab)]);
+        frame(vec![press(egui::Key::Enter)]);
+        assert!(egui::Popup::is_any_open(&ctx));
+        // Escape arrives before the next egui pass, just after the popup opened.
+        assert!(!ctx.any_popup_open());
+        let action = menu_escape_action(&ctx, true, false);
+        assert_eq!(action, MenuEscape::KeptForPopup);
+        assert!(action.handled());
+        frame(vec![press(egui::Key::Escape)]);
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
 
     #[test]
     fn autosave_debounces_changes_flushes_on_close_and_retries_failures() {
@@ -618,10 +755,12 @@ mod tests {
         ];
         let mut tops = [None; 7];
         for _ in 0..3 {
-            let output = ctx
-                .run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
-                    build_menu_window(ui.ctx(), &mut true, "Default", text, false, |_, _| {})
-                });
+            let output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(rect), ..Default::default() },
+                |ui| {
+                    build_menu_window(ui.ctx(), &mut true, "Default", text, false, |_, _| {});
+                },
+            );
             for shape in output.shapes {
                 if let egui::Shape::Text(label) = shape.shape
                     && let Some(index) =
@@ -677,6 +816,125 @@ mod tests {
         let save = save_rect.expect("save button is visible");
         assert!(license.top() > 400.0, "license should be pinned below the category list");
         assert!(license.bottom() < save.top(), "license should be above the footer");
+    }
+
+    #[test]
+    fn title_bar_button_collapses_and_restores_the_menu_page() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let text = Localizer::new(AppLocale::En);
+        let id = egui::Id::new("settings_workspace");
+        SettingsNavigation::select(&ctx, SettingsPage::KeyConfig);
+        let mut open = true;
+        let mut frame = |time, events| {
+            let mut page = None;
+            let mut expanded = false;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    expanded =
+                        build_menu_window(ui.ctx(), &mut open, "Default", text, false, |_, p| {
+                            page = Some(p);
+                        });
+                },
+            );
+            assert!(open, "the collapse button must leave the menu open");
+            (expanded, page)
+        };
+        for time in [0.0, 0.02, 0.04] {
+            assert_eq!(frame(time, Vec::new()), (true, Some(SettingsPage::KeyConfig)));
+        }
+        let window = ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        let button = window.min + egui::vec2(14.0, 14.0);
+        let click = |pressed| egui::Event::PointerButton {
+            pos: button,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(0.06, vec![egui::Event::PointerMoved(button), click(true)]);
+        assert_eq!(frame(0.08, vec![click(false)]), (false, Some(SettingsPage::KeyConfig)));
+        frame(0.10, Vec::new());
+        assert_eq!(frame(0.30, Vec::new()), (false, None));
+        let collapsed = ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        assert!(!collapsed.contains(window.center()));
+
+        frame(0.32, vec![click(true)]);
+        assert!(frame(0.34, vec![click(false)]).0);
+        frame(0.36, Vec::new());
+        assert_eq!(frame(0.54, Vec::new()), (true, Some(SettingsPage::KeyConfig)));
+    }
+
+    #[test]
+    fn opening_settings_while_the_menu_is_collapsed_shows_the_page_immediately() {
+        assert_opening_collapsed_menu_shows_page(false);
+    }
+
+    #[test]
+    fn reopening_a_menu_closed_while_collapsed_shows_the_saved_page_immediately() {
+        assert_opening_collapsed_menu_shows_page(true);
+    }
+
+    fn assert_opening_collapsed_menu_shows_page(close_first: bool) {
+        let ctx = egui::Context::default();
+        let text = Localizer::new(AppLocale::En);
+        let id = egui::Id::new(MENU_WINDOW_ID);
+        SettingsNavigation::select(&ctx, SettingsPage::KeyConfig);
+        let collapsed = egui::collapsing_header::CollapsingState::load_with_default_open(
+            &ctx,
+            menu_collapse_id(),
+            false,
+        );
+        collapsed.store(&ctx);
+        let mut open = true;
+        let frame = |open: &mut bool, events| {
+            let mut page = None;
+            let mut expanded = false;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    expanded = build_menu_window(ui.ctx(), open, "Default", text, false, |_, p| {
+                        page = Some(p)
+                    });
+                },
+            );
+            (expanded, page)
+        };
+
+        for _ in 0..3 {
+            assert_eq!(frame(&mut open, vec![]), (false, None));
+        }
+        let title = ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        assert!(open);
+        if close_first {
+            let button = title.right_top() + egui::vec2(-14.0, 14.0);
+            let click = |pressed| egui::Event::PointerButton {
+                pos: button,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&mut open, vec![egui::Event::PointerMoved(button), click(true)]);
+            frame(&mut open, vec![click(false)]);
+            assert!(!open);
+        }
+
+        open_menu_window(&ctx, &mut open);
+        assert_eq!(frame(&mut open, vec![]), (true, Some(SettingsPage::KeyConfig)));
+        let reopened = ctx.memory(|memory| memory.area_rect(id)).unwrap();
+        assert!(reopened.height() > title.height() + 100.0);
     }
 
     #[test]

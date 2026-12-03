@@ -160,10 +160,44 @@ pub enum ResultIrState {
     Restricted,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResultLaneScore {
+    pub notes: u32,
+    pub ex_score: u32,
+    pub bp: u32,
+    pub auto_scratch: bool,
+}
+
+impl ResultLaneScore {
+    /// Image index: 0 is reserved for a blank, 1 through 8 are AAA through F, and 9 is AUTO.
+    pub fn rank_index(self) -> Option<usize> {
+        if self.auto_scratch {
+            Some(9)
+        } else {
+            bmz_core::score::score_rank_index(self.ex_score, self.notes).map(|rank| rank + 1)
+        }
+    }
+
+    pub fn rank_label(self) -> Option<&'static str> {
+        const LABELS: [&str; 10] = ["", "AAA", "AA", "A", "B", "C", "D", "E", "F", "AUTO"];
+        self.rank_index().map(|index| LABELS[index])
+    }
+
+    pub fn ex_rate_label(self) -> Option<String> {
+        (self.notes > 0 && !self.auto_scratch)
+            .then(|| format!("{:.1}%", 50.0 * f64::from(self.ex_score) / f64::from(self.notes)))
+    }
+
+    pub fn displayed_bp(self) -> Option<u32> {
+        (!self.auto_scratch).then_some(self.bp)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResultSnapshot {
     pub chart_md5: Option<[u8; 16]>,
     pub chart_sha256: Option<[u8; 32]>,
+    pub difficulty_tables: DifficultyTableMemberships,
     /// Physical output dimensions injected by Renderer before skin evaluation.
     pub screen_size: [u32; 2],
     pub last_played_at: Option<i64>,
@@ -172,8 +206,8 @@ pub struct ResultSnapshot {
     pub operating_time_ms: i32,
     /// beatoraja STRING_PLAYER (2) に渡す現在プロフィール名。
     pub player_name: String,
-    /// beatoraja STRING_RIVAL/STRING_TARGET (1/3)。
-    pub target_name: String,
+    /// 最後に採用された比較対象の表示名 (text ref 1)。
+    pub effective_target_name: Option<String>,
     /// プレイ開始時のターゲット設定ID (text ref 3)。
     pub target: String,
     /// beatoraja NUMBER_CURRENT_FPS (20)。
@@ -207,14 +241,16 @@ pub struct ResultSnapshot {
     pub gauge_value: f32,
     pub gauge_type: i32,
     pub total_notes: u32,
+    /// Single-song scores shown in Result Details, in BMZ lane order.
+    pub lane_scores: [Option<ResultLaneScore>; LANE_COUNT],
     pub duration_ms: i32,
     /// NUMBER_DURATION に渡す設定済みノーツ表示時間 ms。
     /// NUMBER_DURATION_GREEN は描画state構築時にこの値から導出する。
     pub note_display_duration_ms: Option<i32>,
-    pub initial_bpm: f32,
-    pub min_bpm: f32,
-    pub max_bpm: f32,
-    pub main_bpm: f32,
+    pub initial_bpm: f64,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
+    pub main_bpm: f64,
     pub total_gauge: f32,
     pub judge_rank: Option<i32>,
     /// Final effective note judge window; courses use the last played stage.

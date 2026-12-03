@@ -72,6 +72,7 @@ fn note(id: u32, lane: Lane, kind: NoteKind, time_us: i64) -> NoteEvent {
         lane,
         kind,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(time_us),
         sound: None,
         layered_sounds: Vec::new(),
@@ -83,7 +84,7 @@ fn timing_event(
     time_us: i64,
     kind: bmz_chart::model::TimingEventKind,
 ) -> bmz_chart::model::TimingEvent {
-    bmz_chart::model::TimingEvent { tick: ChartTick(0), time: TimeUs(time_us), kind }
+    bmz_chart::model::TimingEvent { tick: ChartTick(0), sub_tick: 0, time: TimeUs(time_us), kind }
 }
 
 #[path = "tests/cases_01.rs"]

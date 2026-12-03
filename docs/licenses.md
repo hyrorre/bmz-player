@@ -47,9 +47,9 @@ BMS text detection uses `chardetng` (Apache-2.0 OR MIT) and `encoding_rs`
 ## Song archive readers
 
 ZIP, RAR, 7z, tar.gz and LZH song playback uses Rust library decoders. Releases do not require
-or bundle the `7z`, `unrar`, or `unar` command-line programs. `rars` 0.10.0 is
+or bundle the `7z`, `unrar`, or `unar` command-line programs. `rars` 0.10.2 is
 Apache-2.0 and is built with default features disabled (reading only);
-`sevenz-rust2` 0.22.2 is Apache-2.0, and `zip` 4.6.1 is MIT. Filename decoding
+`sevenz-rust2` 0.27.0 is Apache-2.0, and `zip` 9.8.2 is MIT. Filename decoding
 uses `encoding_rs` ((Apache-2.0 OR MIT) AND BSD-3-Clause), and collision detection
 uses `unicode-normalization` (MIT OR Apache-2.0). LZH decoding uses `delharc`
 0.8.0 (MIT OR Apache-2.0). The existing release scripts
@@ -70,6 +70,8 @@ Microsoftの[再配布手順](https://learn.microsoft.com/en-us/cpp/windows/redi
 [UCRT配置手順](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment)を参照してください。
 
 ## FFmpeg
+
+WindowsのDX12動画出力は、NVIDIAドライバーに含まれるNVENC API DLLを実行時に読み込みます。ビルドには [FFmpeg/nv-codec-headers n13.0.19.0](https://github.com/FFmpeg/nv-codec-headers/tree/n13.0.19.0) のMITライセンス付き `nvEncodeAPI.h` を使用します。著作権とライセンス表記は[ヘッダー](../crates/bmz-player/native/nvenc/nvEncodeAPI.h)と[配布物の通知ファイル](../THIRD-PARTY-NOTICES.txt)に掲載しています。
 
 BMZ Player uses FFmpeg through the Rust `ffmpeg-next` crate.
 
@@ -290,6 +292,8 @@ The generated report is written to:
 inputs and the matching Nuxt/Nitro sourcemaps under `.output/server`, maps
 bundled files back to installed npm packages, applies `web-license-policy.json`,
 and fails when a bundled package has an unaccepted or review-required license.
+The policy's `browserPackages` list includes browser-only dependencies loaded by
+interactive features, such as SnapDOM for report PNG exports.
 The policy currently chooses the BSD side of
 `node-forge`'s `(BSD-3-Clause OR GPL-2.0)` expression and does not accept GPL /
 LGPL / AGPL-only packages without review.

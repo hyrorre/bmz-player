@@ -710,6 +710,7 @@ fn finish_session_result_returns_summary() {
         seven_to_nine_type: Default::default(),
         seven_to_nine_rule_mode: Default::default(),
         freq_semitones: 3,
+        freq_audio_mode: bmz_core::freq::FreqAudioMode::Speed,
     };
 
     let finished = finish_session_result(
@@ -748,6 +749,7 @@ fn finish_session_result_returns_summary() {
             .unwrap();
     assert_eq!(recorded.freq_semitones, Some(3));
     assert_eq!(recorded.recorded_freq_semitones(), 3);
+    assert_eq!(recorded.freq_audio_mode, bmz_core::freq::FreqAudioMode::Speed);
     assert_eq!(recorded.lr2_seed, Some(2179));
     assert_eq!(recorded.random_seed, Some(6481));
     let jobs = network_db.pending_ir_score_jobs(1_700_000_102, 10).unwrap();
@@ -1149,8 +1151,7 @@ fn finish_session_result_once_reuses_cached_result() {
             play_duration_ms: None,
             played_at: 1_700_000_103,
             applied_arrange: &AppliedArrange::default(),
-            target_ex_score: None,
-            target_name: "RANK AAA",
+            effective_target: None,
             target: Default::default(),
             score_key: score_key(&session),
             practice_mode: false,
@@ -1172,8 +1173,7 @@ fn finish_session_result_once_reuses_cached_result() {
             play_duration_ms: None,
             played_at: 1_700_000_104,
             applied_arrange: &AppliedArrange::default(),
-            target_ex_score: None,
-            target_name: "RANK AAA",
+            effective_target: None,
             target: Default::default(),
             score_key: score_key(&session),
             practice_mode: false,
@@ -1183,7 +1183,6 @@ fn finish_session_result_once_reuses_cached_result() {
     .unwrap();
 
     assert_eq!(first.stored.score_history_id, second.stored.score_history_id);
-    assert_eq!(first.summary.target_name, "RANK AAA");
     assert_eq!(score_db.recent_history(10, 0).unwrap().len(), 1);
 
     std::fs::remove_dir_all(root).unwrap();
@@ -1476,8 +1475,7 @@ fn finish_settled_session_result_accepts_playing_session_after_judgement() {
             play_duration_ms: None,
             played_at: 1_700_000_111,
             applied_arrange: &AppliedArrange::default(),
-            target_ex_score: None,
-            target_name: "ライバル_AAA",
+            effective_target: None,
             target: crate::select_options::TargetOption::RankAaa,
             score_key: score_key(&session),
             practice_mode: true,
@@ -1489,7 +1487,6 @@ fn finish_settled_session_result_accepts_playing_session_after_judgement() {
 
     assert!(cached.is_some());
     assert_eq!(finished.summary.last_played_at, None);
-    assert_eq!(finished.summary.target_name, "ライバル_AAA");
     assert_eq!(finished.summary.target, crate::select_options::TargetOption::RankAaa);
 
     std::fs::remove_dir_all(root).unwrap();
@@ -1513,6 +1510,11 @@ fn spawned_settled_session_result_persists_on_background_worker() {
         slot_rules: crate::config::profile_config::default_slot_rules(),
     };
     let mut session = session();
+    Arc::make_mut(&mut session.chart).end_time = TimeUs(120_000_000);
+    let applied_arrange = AppliedArrange { freq_semitones: 12, ..Default::default() };
+    session.audio_clock.set_playback_rate_percent(crate::config::play::freq_playback_rate_percent(
+        applied_arrange.freq_semitones,
+    ));
     session.state = PlayState::Playing;
     session.judge.process_input(
         &session.chart,
@@ -1528,6 +1530,7 @@ fn spawned_settled_session_result_persists_on_background_worker() {
     let settled_at = TimeUs(i64::MAX);
 
     let frozen_window = session.judge.window_set.note;
+    let effective_target = crate::select_options::ResolvedTarget::new("IR_TOP", 1);
     let pending = spawn_settled_session_result(
         FinishSessionResultOnceRequest {
             profile_paths: &paths,
@@ -1538,9 +1541,8 @@ fn spawned_settled_session_result_persists_on_background_worker() {
             chart_length_ms: None,
             play_duration_ms: None,
             played_at: 1_700_000_112,
-            applied_arrange: &AppliedArrange::default(),
-            target_ex_score: None,
-            target_name: "RANK_AAA",
+            applied_arrange: &applied_arrange,
+            effective_target: Some(&effective_target),
             target: crate::select_options::TargetOption::IrTop,
             score_key: score_key(&session),
             practice_mode: false,
@@ -1562,11 +1564,14 @@ fn spawned_settled_session_result_persists_on_background_worker() {
     };
 
     assert!(finished.stored.score_history_id > 0);
-    assert_eq!(finished.summary.target_name, "RANK_AAA");
+    assert_eq!(finished.summary.effective_target_name.as_deref(), Some("IR_TOP"));
+    assert_eq!(finished.summary.target_ex_score, Some(1));
     assert_eq!(finished.summary.note_judge_window, Some(frozen_window));
     assert_eq!(finished.summary.target, crate::select_options::TargetOption::IrTop);
     assert!(!finished.summary.graph.note_graph_buckets.is_empty());
     assert!(root.join(&finished.stored.replay_path).is_file());
+    let stats = ScoreDatabase::open(&paths.score_db).unwrap().player_stats().unwrap();
+    assert_eq!(stats.playtime_seconds, 60);
 
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1640,8 +1645,7 @@ fn directly_owned_session_saves_its_settled_gauge_end_points() {
             play_duration_ms: None,
             played_at: 1_700_000_113,
             applied_arrange: &AppliedArrange::default(),
-            target_ex_score: None,
-            target_name: "",
+            effective_target: None,
             target: Default::default(),
             score_key: score_key(&session),
             practice_mode: false,
@@ -1765,6 +1769,97 @@ fn manual_stop_replays_the_last_scored_press_without_hitting_the_next_mine() {
     assert_eq!(history.gauge_value, Some(100.0));
     assert!(frame.mine_hits.is_empty());
     assert_eq!(replay.replay_player.unwrap().scored_until(), Some(TimeUs(250_125)));
+}
+
+#[test]
+fn finish_playtime_uses_the_same_clock_for_stops_and_completions() {
+    for (freq_semitones, stop_seconds, stopped_playtime, completed_playtime) in
+        [(-12, 110, 220, 240), (0, 119, 119, 120), (12, 119, 59, 60)]
+    {
+        let mut live = session();
+        Arc::make_mut(&mut live.chart).end_time = TimeUs(120_000_000);
+        let arrange = AppliedArrange { freq_semitones, ..Default::default() };
+        live.audio_clock.set_playback_rate_percent(
+            crate::config::play::freq_playback_rate_percent(freq_semitones),
+        );
+        live.audio_clock.pause_at(TimeUs(stop_seconds * 1_000_000));
+        for (state, expected) in
+            [(PlayState::Failed, stopped_playtime), (PlayState::Finished, completed_playtime)]
+        {
+            live.state = state;
+            let snapshot = FinishSessionSnapshot::from_session(
+                &live,
+                ChartLnProfile::default(),
+                &arrange,
+                None,
+            );
+            assert_eq!(snapshot.playtime_seconds, expected, "FREQ {freq_semitones}, {state:?}");
+        }
+    }
+}
+
+#[test]
+fn manual_stop_adds_only_elapsed_time_to_player_stats() {
+    use bmz_gameplay::session::PlayEndRequest;
+
+    let replay_config = ReplayConfig {
+        auto_save: false,
+        slot_rules: crate::config::profile_config::default_slot_rules(),
+    };
+    for (finish_mode, assist, freq_semitones, expected_seconds) in [
+        (FinishResultMode::Normal, AssistLevel::None, 0, 10),
+        (FinishResultMode::Normal, AssistLevel::Assist, 12, 5),
+        (FinishResultMode::CourseStage, AssistLevel::None, 3, 9),
+    ] {
+        let mut live = session();
+        let chart = Arc::make_mut(&mut live.chart);
+        chart.end_time = TimeUs(120_000_000);
+        chart.lane_notes[Lane::Key1.index()][0].time = chart.end_time;
+        live.assist.level = assist;
+        live.state = PlayState::Playing;
+        let applied_arrange = AppliedArrange { freq_semitones, ..Default::default() };
+        live.audio_clock.set_playback_rate_percent(
+            crate::config::play::freq_playback_rate_percent(freq_semitones),
+        );
+        let stopped_at = TimeUs(10_750_000);
+        live.audio_clock.pause_at(stopped_at);
+        live.play_end.request(PlayEndRequest::ManualStop);
+        bmz_gameplay::session::advance_session_frame(
+            &mut live,
+            &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        );
+        assert!(live.manually_stopped);
+        assert_eq!(live.result_settled_at(), Some(stopped_at));
+        // The clock can advance during the exit transition before the save.
+        live.audio_clock.pause_at(TimeUs(13_000_000));
+
+        let root = tempfile::tempdir().unwrap();
+        let mut scores = open_score_db();
+        finish_session_result(
+            &mut scores,
+            &mut open_network_db(),
+            FinishSessionResultRequest {
+                profile_paths: &profile_paths(root.path()),
+                replay_config: &replay_config,
+                ir_config: &IrConfig::default(),
+                session: &live,
+                played_at: 1_700_000_114,
+                applied_arrange: &applied_arrange,
+                source_ln_profile: ChartLnProfile::from_chart(&live.chart),
+                chart_length_ms: None,
+                play_duration_ms: None,
+                target_ex_score: None,
+                score_key: score_key(&live),
+                practice_mode: false,
+                finish_mode,
+            },
+        )
+        .unwrap();
+
+        let stats = scores.player_stats().unwrap();
+        assert_eq!(stats.play_count, 1, "{finish_mode:?}, {assist:?}");
+        assert_eq!(stats.playtime_seconds, expected_seconds, "{finish_mode:?}, {assist:?}");
+    }
 }
 
 #[test]
@@ -1982,8 +2077,7 @@ fn assert_recorded_stop_round_trip(
             play_duration_ms: None,
             played_at: 1_700_000_114,
             applied_arrange: &AppliedArrange::default(),
-            target_ex_score: None,
-            target_name: "",
+            effective_target: None,
             target: Default::default(),
             score_key: score_key(live),
             practice_mode: false,
@@ -2162,6 +2256,8 @@ fn session() -> GameSession {
         &chart.timing_events,
     );
     GameSession {
+        comparisons: Vec::new(),
+        comparison_only: false,
         play_end: Arc::default(),
         conditional: Default::default(),
         session_mode_index: 0,
@@ -2170,7 +2266,7 @@ fn session() -> GameSession {
         primary_key_mode: chart.metadata.key_mode,
         scored_total_notes: bmz_gameplay::score::scored_note_count(&chart),
         assist: Default::default(),
-        timing_map,
+        timing_map: Arc::new(timing_map),
         audio_clock: bmz_audio::clock::AudioClock::stopped(48_000),
         input_system: InputSystem {
             backend: Box::new(NullInputBackend),
@@ -2290,6 +2386,7 @@ fn chart() -> PlayableChart {
         lane: Lane::Key1,
         kind: NoteKind::Tap,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(0),
         sound: None,
         layered_sounds: Vec::new(),
@@ -2608,6 +2705,83 @@ fn assist_easy_gauge_play_saves_numeric_score_and_enqueues_every_ir() {
 }
 
 #[test]
+fn compared_rules_only_store_and_submit_the_primary_attempt() {
+    use bmz_gameplay::rule::RuleMode;
+    use bmz_gameplay::session::RuleComparison;
+    let paths = profile_paths(&make_temp_dir("primary-only"));
+    let mut score = open_score_db();
+    let mut network = open_network_db();
+    let mut primary = assist_easy_session(assist_easy_gauge());
+    primary.rule_mode = RuleMode::Dx;
+    primary.comparisons.push(RuleComparison::new(session()));
+    let mut finished =
+        finish_with_all_providers(&mut score, &mut network, &paths, &primary, 1_700_000_200);
+    assert_eq!(finished.comparisons.len(), 1);
+    finished.display_index = 1;
+    assert_eq!(finished.comparison().unwrap().rule, RuleMode::Beatoraja);
+    assert_eq!(finished.displayed_summary().score_history_id, 0);
+    assert!(finished.displayed_summary().previous_best_ex_score.is_none());
+    let history = score.recent_history(10, 0).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(score.player_stats().unwrap().play_count, 1);
+    assert!(
+        score
+            .best_scores_for_charts(&[score_key(&primary).with_rule_mode(RuleMode::Beatoraja)])
+            .unwrap()
+            .is_empty()
+    );
+    let jobs = network.pending_ir_score_jobs(1_700_000_200, 10).unwrap();
+    assert_eq!(jobs.len(), 2);
+    for job in jobs {
+        assert_ne!(job.provider, "bms-ir");
+        let payload: crate::ir::types::IrScoreSubmission =
+            serde_json::from_str(&job.payload_json).unwrap();
+        assert_eq!(payload.rule.rule_mode, "Dx");
+    }
+    let prior = assist_easy_session(assist_easy_gauge());
+    let baseline =
+        finish_with_all_providers(&mut score, &mut network, &paths, &prior, 1_700_000_201);
+    let mut next = finish_session_result(
+        &mut score,
+        &mut network,
+        FinishSessionResultRequest {
+            profile_paths: &paths,
+            replay_config: &ReplayConfig {
+                auto_save: true,
+                slot_rules: [crate::config::profile_config::ReplaySlotRule::Always; 4],
+            },
+            ir_config: &all_ir_providers(),
+            session: &primary,
+            source_ln_profile: ChartLnProfile::from_chart(&primary.chart),
+            chart_length_ms: None,
+            play_duration_ms: None,
+            played_at: 1_700_000_202,
+            applied_arrange: &AppliedArrange::default(),
+            target_ex_score: Some(12),
+            score_key: score_key(&primary),
+            practice_mode: false,
+            finish_mode: FinishResultMode::Normal,
+        },
+    )
+    .unwrap();
+    assert_eq!(next.comparisons[0].summary.target_ex_score, Some(12));
+    let target = crate::select_options::ResolvedTarget::new("Rival", 17);
+    next.set_result_target(Default::default(), Some(&target));
+    let other = &next.comparisons[0].summary;
+    assert_eq!(other.previous_best_ex_score, Some(baseline.summary.ex_score));
+    assert_eq!(other.previous_best_max_combo, Some(baseline.summary.max_combo));
+    assert_eq!(other.previous_best_bp, Some(baseline.summary.bp));
+    assert_eq!(other.previous_best_clear_type, Some(baseline.summary.clear_type));
+    assert_eq!(other.effective_target_name.as_deref(), Some("Rival"));
+    assert_eq!(other.target_ex_score, Some(17));
+    assert_eq!(other.saved_replay_slots, [true; 4]);
+    assert_eq!(other.replay_slots, next.summary.replay_slots);
+    assert_eq!(other.saved_replay_slots, next.summary.saved_replay_slots);
+    assert_eq!(score.player_stats().unwrap().play_count, 3);
+    std::fs::remove_dir_all(paths.root_dir).unwrap();
+}
+
+#[test]
 fn extra_notes_without_an_effect_save_and_submit_like_off() {
     let mut session = assist_easy_session(assist_easy_gauge());
     let config = crate::config::profile_config::AssistOptionConfig {
@@ -2640,6 +2814,7 @@ fn extra_notes_with_an_effect_keep_clear_only_for_clear_and_forced_failure() {
         chart.bgm_events.push(bmz_chart::model::SoundEvent {
             time: chart.lane_notes[Lane::Key1.index()][0].time,
             tick: ChartTick(0),
+            sub_tick: 0,
             sound: bmz_core::ids::SoundId(1),
         });
         let mut runtime = crate::assist::apply_chart_assists(chart, config, 0);

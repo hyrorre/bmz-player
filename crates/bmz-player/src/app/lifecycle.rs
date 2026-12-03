@@ -64,7 +64,19 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             return;
         }
 
-        if let WindowEvent::KeyboardInput { event, .. } = &event
+        let select_navigation_pending = self.select_navigation_pending();
+        let navigation_consumed_keyboard = if (select_navigation_pending
+            || self.input.has_select_navigation_holds())
+            && let WindowEvent::KeyboardInput { event, is_synthetic, .. } = &event
+        {
+            let mut control = ControlInputEvent::keyboard(event);
+            control.repeat |= *is_synthetic;
+            self.route_select_navigation_control(&control, select_navigation_pending)
+        } else {
+            false
+        };
+        if !navigation_consumed_keyboard
+            && let WindowEvent::KeyboardInput { event, .. } = &event
             && self.capture_egui_key_config_keyboard(event)
         {
             return;
@@ -106,15 +118,30 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         // 同時に動かしてしまう。Release は egui の押下状態を残さないため供給する。
         let suppress_egui_event = match &event {
             WindowEvent::KeyboardInput { event, .. } => {
-                play_owns_keyboard_input && event.state == ElementState::Pressed
+                (play_owns_keyboard_input || navigation_consumed_keyboard)
+                    && event.state == ElementState::Pressed
             }
-            WindowEvent::Ime(_) => play_owns_keyboard_input,
+            WindowEvent::Ime(_) => play_owns_keyboard_input || select_navigation_pending,
+            WindowEvent::MouseInput { state, .. } => {
+                select_navigation_pending && *state == ElementState::Pressed
+            }
+            WindowEvent::MouseWheel { .. }
+            | WindowEvent::PinchGesture { .. }
+            | WindowEvent::RotationGesture { .. }
+            | WindowEvent::PanGesture { .. }
+            | WindowEvent::DoubleTapGesture { .. } => select_navigation_pending,
+            WindowEvent::Touch(touch) => {
+                use winit::event::TouchPhase;
+                select_navigation_pending
+                    && matches!(touch.phase, TouchPhase::Started | TouchPhase::Moved)
+            }
             _ => false,
         };
         let (egui_consumed, search_paste) = if suppress_egui_event {
             (false, None)
         } else {
-            let search_active = self.select.search.is_active()
+            let search_active = !select_navigation_pending
+                && self.select.search.is_active()
                 && self.ui.focused
                 && self.jobs.profile_change.is_none()
                 && matches!(self.view_state(), AppViewState::Select)
@@ -153,11 +180,14 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 }
             }
             WindowEvent::DroppedFile(path) => {
-                if self.jobs.profile_change.is_none() {
+                if !select_navigation_pending && self.jobs.profile_change.is_none() {
                     self.open_dropped_chart(path);
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                if navigation_consumed_keyboard {
+                    return;
+                }
                 // F1 で egui メニューを開閉する。
                 if event.physical_key == PhysicalKey::Code(KeyCode::F1)
                     && event.state == ElementState::Pressed
@@ -281,7 +311,8 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 }
             }
             WindowEvent::Ime(ime) => {
-                if self.jobs.profile_change.is_some()
+                if select_navigation_pending
+                    || self.jobs.profile_change.is_some()
                     || play_owns_keyboard_input
                     || practice_overlay
                     || egui_consumed
@@ -445,12 +476,14 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.reconcile_keyboard_modifier_releases();
                 self.consume_captured_gamepad_events();
                 if !self.viewer_waiting {
-                    self.advance_select_option_session();
-                    self.update_select_option_panel();
-                    self.advance_select_hold_move();
-                    self.advance_select_ir_battle_hold();
-                    self.advance_select_analog_scroll();
-                    self.advance_detail_value_repeat();
+                    if !self.select_navigation_pending() {
+                        self.advance_select_option_session();
+                        self.update_select_option_panel();
+                        self.advance_select_hold_move(Instant::now());
+                        self.advance_select_ir_battle_hold();
+                        self.advance_select_analog_scroll();
+                        self.advance_detail_value_repeat();
+                    }
                     self.flush_lr2_freq_slider_save();
                 }
                 self.advance_result_ir_scroll_hold();
@@ -474,7 +507,8 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.advance_result_exit();
                 let transition_us = instant_elapsed_us_u64(transition_start);
                 let egui_start = Instant::now();
-                self.run_egui_frame();
+                let song_scan_status = self.active_song_scan_text();
+                self.run_egui_frame(song_scan_status.as_deref());
                 let egui_us = instant_elapsed_us_u64(egui_start);
                 if !self.first_frame_startup_completed {
                     self.ensure_audio_output();
@@ -483,7 +517,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.consume_active_play();
                 let consume_active_play_us = instant_elapsed_us_u64(consume_active_play_start);
                 let scene_start = Instant::now();
-                let scene_profile = self.render_current_scene();
+                let scene_profile = self.render_current_scene(song_scan_status.as_deref());
                 let scene_us = instant_elapsed_us_u64(scene_start);
                 let post_scene_start = Instant::now();
                 if !self.first_frame_startup_completed {
@@ -622,6 +656,13 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.poll_select_maintenance();
                 self.request_redraw();
             }
+            AppUserEvent::VideoExportFinished => {
+                let text = Localizer::new(self.boot.profile_config.ui.locale());
+                if let Some(message) = self.ui.video_export.poll(text) {
+                    self.show_left_overlay_toast(message);
+                }
+                self.request_redraw();
+            }
             AppUserEvent::RivalSync => {
                 self.poll_select_maintenance();
                 self.request_redraw();
@@ -709,6 +750,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             event_loop.exit();
             return;
         }
+        self.apply_pending_viewer_seek(false);
         self.update_event_loop_probe_context();
         if std::mem::take(&mut self.ui.device_events_reconfigure_pending) {
             self.configure_device_events(event_loop);
@@ -736,6 +778,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             }
         }
         self.schedule_next_frame(event_loop);
+        self.schedule_pending_viewer_seek(event_loop);
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
@@ -794,6 +837,7 @@ impl WinitApp {
             return;
         }
         self.integrations.exit_prepared = true;
+        self.ui.video_export.shutdown();
         #[cfg(target_os = "linux")]
         {
             self.ui.idle_inhibitor = None;
@@ -843,10 +887,7 @@ impl WinitApp {
             let battle = self.select.session_mode == SessionMode::AutoplayBattle;
             if let Err(error) = self.play_viewer_chart(&path, 0, battle) {
                 tracing::warn!(path = %path.display(), %error, "failed to open dropped viewer chart");
-                self.show_left_overlay_toast(format!(
-                    "Could not open {}: {error:#}",
-                    path.display()
-                ));
+                self.show_play_toast(format!("Could not open {}: {error:#}", path.display()));
             }
             return;
         }

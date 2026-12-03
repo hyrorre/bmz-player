@@ -1,5 +1,6 @@
 mod assets;
 mod continue_assets;
+pub(super) mod detail_menu;
 mod document;
 mod entry;
 mod font;

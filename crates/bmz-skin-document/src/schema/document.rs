@@ -34,6 +34,11 @@ pub struct SkinDocument {
     /// Opt in to a read-only 300 ms E2 exit snapshot, animated with timer 32.
     #[serde(default, rename = "bmzDetailOptionsClose")]
     pub bmz_detail_options_close: bool,
+    /// Decode separately so an invalid menu can fall back to the original Assist panel.
+    #[serde(default, rename = "bmzDetailMenu")]
+    pub bmz_detail_menu: Option<JsonValue>,
+    #[serde(skip)]
+    pub detail_menu_layout: Option<DetailMenuLayout>,
     /// BMZ play extension: screen-space black-to-clear entry fade in milliseconds.
     /// Scene elapsed time is used; seamless retries skip the fade.
     #[serde(default, rename = "bmzPlayFadein")]
@@ -53,6 +58,9 @@ pub struct SkinDocument {
     /// BMZ select extension: how the skin presents the ESC hold-to-exit progress.
     #[serde(default, rename = "bmzExitHold")]
     pub bmz_exit_hold: Option<SkinExitHoldDef>,
+    /// BMZ extension for skins with their own system message display.
+    #[serde(default, rename = "bmzSystemMessage")]
+    pub bmz_system_message: Option<SkinSystemMessageDef>,
     #[serde(default = "default_skin_canvas_width")]
     pub w: u32,
     #[serde(default = "default_skin_canvas_height")]
@@ -248,11 +256,18 @@ fn default_bpm_change_preview_lead_ms() -> i32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct SkinExitHoldDef {
     /// Whether BMZ still draws its built-in indicator over the skin.
-    #[serde(default = "default_exit_hold_builtin")]
+    #[serde(default = "default_builtin_overlay")]
     pub builtin: bool,
 }
 
-fn default_exit_hold_builtin() -> bool {
+/// Controls whether the built-in notifications and progress are drawn over the skin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct SkinSystemMessageDef {
+    #[serde(default = "default_builtin_overlay")]
+    pub builtin: bool,
+}
+
+fn default_builtin_overlay() -> bool {
     true
 }
 

@@ -347,6 +347,7 @@ mod tests {
             bar_lines: (0..8)
                 .map(|measure| BarLine {
                     measure,
+                    sub_tick: 0,
                     tick: ChartTick(u64::from(measure) * MEASURE_US as u64),
                     time: TimeUs(i64::from(measure) * MEASURE_US),
                 })
@@ -364,6 +365,7 @@ mod tests {
             lane,
             kind,
             tick: ChartTick(time_us.max(0) as u64),
+            sub_tick: 0,
             time: TimeUs(time_us),
             sound: None,
             layered_sounds: Vec::new(),
@@ -385,7 +387,9 @@ mod tests {
             start_note_id: NoteId(start_id),
             end_note_id: NoteId(start_id + 1),
             start_tick: ChartTick(start_us as u64),
+            start_sub_tick: 0,
             end_tick: ChartTick(end_us as u64),
+            end_sub_tick: 0,
             start_time: TimeUs(start_us),
             end_time: TimeUs(end_us),
             sound: None,
@@ -561,7 +565,9 @@ mod tests {
             note_id: NoteId(3),
             lane: Lane::Scratch,
             start_tick: ChartTick(0),
+            start_sub_tick: 0,
             end_tick: ChartTick(end as u64),
+            end_sub_tick: 0,
             start_time: TimeUs(0),
             end_time: TimeUs(end),
             inner_notes: vec![NoteId(1), NoteId(2)],

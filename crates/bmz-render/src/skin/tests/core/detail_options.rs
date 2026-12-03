@@ -8,6 +8,7 @@ fn detail_options_resolvers_and_lua_text_share_the_snapshot() {
     let panel = std::sync::Arc::new(DetailOptionsSnapshot {
         cursor: 0,
         viewport_start: 0,
+        menu_geometry: None,
         items: vec![DetailOptionRow {
             item_id: 201,
             category_id: 2,
@@ -157,6 +158,7 @@ fn detail_raise_follows_the_column_through_the_scroll_interpolation() {
     let panel = std::sync::Arc::new(DetailOptionsSnapshot {
         cursor: 0,
         viewport_start: 0,
+        menu_geometry: None,
         items: Vec::new().into(),
         title: String::new(),
         scope_label: String::new(),

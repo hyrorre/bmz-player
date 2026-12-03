@@ -235,133 +235,142 @@ fn antique_bpm_preview_digit_variants_are_exclusive_when_available() {
 }
 
 #[test]
-fn antique_effective_bpm_preview_draws_zero_and_signed_values_without_duplicate_parts_when_available()
+fn antique_effective_bpm_preview_draws_zero_and_signed_values_inside_the_lane_when_available() {
+    assert_effective_antique_bpm_preview("TYPE A (判定文字の上)", None);
+}
+
+#[test]
+fn antique_effective_bpm_preview_draws_zero_and_signed_values_for_the_default_layout_when_available()
  {
+    assert_effective_antique_bpm_preview("TYPE C (レーン外・判定文字の横)", None);
+}
+
+#[test]
+fn antique_effective_bpm_preview_draws_zero_and_signed_values_for_the_right_lane_when_available() {
+    assert_effective_antique_bpm_preview(
+        "TYPE C (レーン外・判定文字の横)",
+        Some("BGA/グラフ/レーン"),
+    );
+}
+
+fn assert_effective_antique_bpm_preview(type_label: &str, layout: Option<&str>) {
     use bmz_render::snapshot::{BpmChangePreviewSnapshot, RenderSnapshot, UpcomingBpmChange};
     if !antique_path().is_file() {
         return;
     }
-    for (type_label, layout) in [
-        ("TYPE A (判定文字の上)", None),
-        ("TYPE C (レーン外・判定文字の横)", None),
-        ("TYPE C (レーン外・判定文字の横)", Some("BGA/グラフ/レーン")),
-    ] {
-        let mut options =
-            BTreeMap::from([("BPM変化予告 (BMZ)".to_string(), type_label.to_string())]);
-        if let Some(layout) = layout {
-            options.insert("配置".to_string(), layout.to_string());
-        }
-        let mut decoded = decode_beatoraja_skin_request(BeatorajaSkinDecodeRequest {
-            pinned_sources: None,
-            skin_path: &antique_path(),
-            kind: SkinKind::Play,
-            options: &options,
-            files: &BTreeMap::new(),
-            runtime_state: &LuaLoadRuntimeState::default(),
-            library_roots: &[Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins")],
-            document_cache: None,
-            source_cache: None,
-            texture_cache: None,
-            font_cache: None,
-            installed_fonts: None,
+    let mut options = BTreeMap::from([("BPM変化予告 (BMZ)".to_string(), type_label.to_string())]);
+    if let Some(layout) = layout {
+        options.insert("配置".to_string(), layout.to_string());
+    }
+    let mut decoded = decode_beatoraja_skin_request(BeatorajaSkinDecodeRequest {
+        pinned_sources: None,
+        skin_path: &antique_path(),
+        kind: SkinKind::Play,
+        options: &options,
+        files: &BTreeMap::new(),
+        runtime_state: &LuaLoadRuntimeState::default(),
+        library_roots: &[Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/skins")],
+        document_cache: None,
+        source_cache: None,
+        texture_cache: None,
+        font_cache: None,
+        installed_fonts: None,
+    })
+    .unwrap();
+    decoded.document.destination = decoded
+        .document
+        .all_destinations(&decoded.document.enabled_options())
+        .into_iter()
+        .filter(|destination| {
+            destination.id.contains("bpm_preview")
+                || (destination.id == "-111" && destination.op.contains(&19064))
         })
-        .unwrap();
-        decoded.document.destination = decoded
-            .document
-            .all_destinations(&decoded.document.enabled_options())
-            .into_iter()
-            .filter(|destination| {
-                destination.id.contains("bpm_preview")
-                    || (destination.id == "-111" && destination.op.contains(&19064))
-            })
-            .cloned()
-            .map(|destination| {
-                bmz_render::skin::DestinationListEntry::Single(Box::new(destination))
-            })
-            .collect();
-        let mut renderer = Renderer::default();
-        install_decoded_skin(&mut renderer, decoded, SkinManifest::default()).unwrap();
-        for (from_bpm, to_bpm) in [
-            (-7.0, 0.0),
-            (0.0, -85.0),
-            (-155.0, -85.0),
-            (-155.0, -205.0),
-            (155.0, -85.0),
-            (-155.0, 85.0),
-            (155.0, 0.0),
-            (0.0, 155.0),
-        ] {
-            renderer.prepare_scene(AppSceneSnapshot::Play(RenderSnapshot {
-                time: TimeUs(10_000_000),
-                play_elapsed_time: TimeUs(15_000_000),
-                ready_elapsed_time: Some(TimeUs(12_000_000)),
-                resources_loaded: true,
-                key_mode: KeyMode::K7,
-                bpm_change_preview: BpmChangePreviewSnapshot {
-                    next: Some(UpcomingBpmChange { remaining_ms: 500, from_bpm, to_bpm }),
-                    since_last_change_ms: None,
-                },
-                ..Default::default()
-            }));
-            let commands = &renderer.last_plan().unwrap().commands;
-            let text_count = |expected: &str| {
+        .cloned()
+        .map(|destination| bmz_render::skin::DestinationListEntry::Single(Box::new(destination)))
+        .collect();
+    let mut renderer = Renderer::default();
+    install_decoded_skin(&mut renderer, decoded, SkinManifest::default()).unwrap();
+    for (from_bpm, to_bpm) in [
+        (-7.0, 0.0),
+        (0.0, -85.0),
+        (-155.0, -85.0),
+        (-155.0, -205.0),
+        (155.0, -85.0),
+        (-155.0, 85.0),
+        (155.0, 0.0),
+        (0.0, 155.0),
+    ] {
+        renderer.prepare_scene(AppSceneSnapshot::Play(RenderSnapshot {
+            time: TimeUs(10_000_000),
+            play_elapsed_time: TimeUs(15_000_000),
+            ready_elapsed_time: Some(TimeUs(12_000_000)),
+            resources_loaded: true,
+            key_mode: KeyMode::K7,
+            bpm_change_preview: BpmChangePreviewSnapshot {
+                next: Some(UpcomingBpmChange { remaining_ms: 500, from_bpm, to_bpm }),
+                since_last_change_ms: None,
+            },
+            ..Default::default()
+        }));
+        let commands = &renderer.last_plan().unwrap().commands;
+        let text_count =
+            |expected: &str| {
                 commands.iter().filter(|command| {
                 matches!(command, DrawCommand::Text { text, .. } if text == expected)
             }).count()
             };
-            assert_eq!(text_count("»"), 1, "{type_label} {layout:?}: {from_bpm} -> {to_bpm}");
-            assert_eq!(text_count("−"), 0);
-            let digit_rects = commands
+        assert_eq!(text_count("»"), 1, "{type_label} {layout:?}: {from_bpm} -> {to_bpm}");
+        assert_eq!(text_count("−"), 0);
+        let digit_rects = commands
+            .iter()
+            .filter_map(|command| match command {
+                DrawCommand::Image { rect, .. }
+                    if (rect.width * 1920.0 - 13.0).abs() < 0.5
+                        && (rect.height * 1080.0 - 13.0).abs() < 0.5 =>
+                {
+                    Some(rect)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let bars = commands
+            .iter()
+            .filter_map(|command| match command {
+                DrawCommand::Rect { rect, color } => Some((rect, color)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(bars.len(), usize::from(from_bpm < 0.0) + usize::from(to_bpm < 0.0));
+        for (bar, color) in bars {
+            assert!((bar.width * 1920.0 - 11.0).abs() < 0.01);
+            assert!((bar.height * 1080.0 - 3.0).abs() < 0.01);
+            let next_digit = digit_rects
                 .iter()
-                .filter_map(|command| match command {
-                    DrawCommand::Image { rect, .. }
-                        if (rect.width * 1920.0 - 13.0).abs() < 0.5
-                            && (rect.height * 1080.0 - 13.0).abs() < 0.5 =>
-                    {
-                        Some(rect)
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            let bars = commands
-                .iter()
-                .filter_map(|command| match command {
-                    DrawCommand::Rect { rect, color } => Some((rect, color)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(bars.len(), usize::from(from_bpm < 0.0) + usize::from(to_bpm < 0.0));
-            for (bar, color) in bars {
-                assert!((bar.width * 1920.0 - 11.0).abs() < 0.01);
-                assert!((bar.height * 1080.0 - 3.0).abs() < 0.01);
-                let next_digit = digit_rects
-                    .iter()
-                    .filter(|digit| digit.x > bar.x)
-                    .min_by(|a, b| a.x.total_cmp(&b.x))
-                    .unwrap();
-                let gap = (next_digit.x - bar.x - bar.width) * 1920.0;
-                assert!((gap - 1.0).abs() < 0.01, "{type_label}: minus/digit gap {gap}");
-                let center_delta =
-                    (bar.y + bar.height / 2.0 - next_digit.y - next_digit.height / 2.0) * 1080.0;
-                assert!(center_delta.abs() < 0.01);
-                let expected = if to_bpm > from_bpm { (204, 204, 255) } else { (255, 204, 204) };
-                assert_eq!(
-                    (color.r, color.g, color.b, color.a),
-                    (
-                        expected.0 as f32 / 255.0,
-                        expected.1 as f32 / 255.0,
-                        expected.2 as f32 / 255.0,
-                        1.0
-                    )
-                );
-            }
-            let digits = |value: f32| (value.abs() as u32).to_string().len();
+                .filter(|digit| digit.x > bar.x)
+                .min_by(|a, b| a.x.total_cmp(&b.x))
+                .unwrap();
+            let gap = (next_digit.x - bar.x - bar.width) * 1920.0;
+            assert!((gap - 1.0).abs() < 0.01, "{type_label}: minus/digit gap {gap}");
+            let center_delta =
+                (bar.y + bar.height / 2.0 - next_digit.y - next_digit.height / 2.0) * 1080.0;
+            assert!(center_delta.abs() < 0.01);
+            let expected = if to_bpm > from_bpm { (204, 204, 255) } else { (255, 204, 204) };
             assert_eq!(
-                digit_rects.len(),
-                digits(from_bpm) + digits(to_bpm),
-                "{type_label} {layout:?}: {from_bpm} -> {to_bpm}"
+                (color.r, color.g, color.b, color.a),
+                (
+                    expected.0 as f32 / 255.0,
+                    expected.1 as f32 / 255.0,
+                    expected.2 as f32 / 255.0,
+                    1.0
+                )
             );
         }
+        let digits = |value: f64| (value.abs() as u32).to_string().len();
+        assert_eq!(
+            digit_rects.len(),
+            digits(from_bpm) + digits(to_bpm),
+            "{type_label} {layout:?}: {from_bpm} -> {to_bpm}"
+        );
     }
 }
 
@@ -655,7 +664,16 @@ fn antique_bpm_preview_custom_offset_adjusts_position_size_and_alpha_when_availa
 /// In the draw plan, LIFT and the judge / judge detail offsets move the preview
 /// exactly as far as FAST (which uses offsets 3, 32 and 33 in antique).
 #[test]
-fn antique_bpm_preview_moves_with_lift_and_judge_offsets_when_available() {
+fn antique_bpm_preview_moves_with_lift_and_judge_offsets_inside_the_lane() {
+    check_preview_offsets(&["TYPE A (判定文字の上)", "TYPE B (判定文字の下)"]);
+}
+
+#[test]
+fn antique_bpm_preview_moves_with_lift_and_judge_offsets_outside_the_lane() {
+    check_preview_offsets(&["TYPE C (レーン外・判定文字の横)", "TYPE D (レーン外・判定線の横)"]);
+}
+
+fn check_preview_offsets(types: &[&str]) {
     use bmz_core::judge::{Judge, TimingSide};
     use bmz_core::lane::Lane;
     use bmz_render::skin_offset::{SkinOffsetValue, SkinOffsetValues};
@@ -665,7 +683,7 @@ fn antique_bpm_preview_moves_with_lift_and_judge_offsets_when_available() {
     if !antique_path().is_file() {
         return;
     }
-    let positions = |type_label: &str, lift: f32, offsets: &[(i32, i32)]| {
+    let load_renderer = |type_label: &str| {
         let options = BTreeMap::from([
             ("FAST/SLOW".to_string(), "ON".to_string()),
             ("BPM変化予告 (BMZ)".to_string(), type_label.to_string()),
@@ -687,6 +705,9 @@ fn antique_bpm_preview_moves_with_lift_and_judge_offsets_when_available() {
         .unwrap();
         let mut renderer = Renderer::default();
         install_decoded_skin(&mut renderer, decoded, SkinManifest::default()).unwrap();
+        renderer
+    };
+    let positions = |renderer: &mut Renderer, lift: f32, offsets: &[(i32, i32)]| {
         let mut skin_offsets = SkinOffsetValues::default();
         for &(id, y) in offsets {
             skin_offsets.set(id, SkinOffsetValue { y, ..Default::default() });
@@ -739,13 +760,9 @@ fn antique_bpm_preview_moves_with_lift_and_judge_offsets_when_available() {
             .expect("FAST image");
         (arrow, fast)
     };
-    for type_label in [
-        "TYPE A (判定文字の上)",
-        "TYPE B (判定文字の下)",
-        "TYPE C (レーン外・判定文字の横)",
-        "TYPE D (レーン外・判定線の横)",
-    ] {
-        let (arrow, fast) = positions(type_label, 0.0, &[]);
+    for &type_label in types {
+        let mut renderer = load_renderer(type_label);
+        let (arrow, fast) = positions(&mut renderer, 0.0, &[]);
         // TYPE A follows all FAST offsets; B/C do not follow the judge detail
         // offset; D follows LIFT only.
         let cases: &[(f32, &[(i32, i32)], bool)] =
@@ -755,7 +772,7 @@ fn antique_bpm_preview_moves_with_lift_and_judge_offsets_when_available() {
                 _ => &[(0.1, &[], true), (0.0, &[(32, 20), (33, 30)], false)],
             };
         for &(lift, offsets, follows_fast) in cases {
-            let (moved_arrow, moved_fast) = positions(type_label, lift, offsets);
+            let (moved_arrow, moved_fast) = positions(&mut renderer, lift, offsets);
             let arrow_delta = moved_arrow - arrow;
             let fast_delta = moved_fast - fast;
             assert!(fast_delta.abs() > 1.0, "{type_label}: FAST moved by {fast_delta}");

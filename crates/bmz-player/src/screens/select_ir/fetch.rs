@@ -158,9 +158,24 @@ pub(super) fn spawn_rival_fetch(
             anyhow::Ok(scores)
         }
         .await
+        .map(|scores| index_rival_scores(&target.provider, scores))
         .map_err(|error| format!("{error:#}"));
         let _ = sender.send((target, requested_at, result));
     });
+}
+
+pub(super) fn index_rival_scores(provider: &str, scores: Vec<IrRivalScoreRecord>) -> RivalScores {
+    let discard_seed = crate::ir::bms_ir::is_bms_ir_provider(provider);
+    scores
+        .into_iter()
+        .map(|mut score| {
+            // BMS-IR does not identify the seed format.
+            if discard_seed {
+                score.play_seed = None;
+            }
+            ((score.chart_sha256, score.ln_mode, score.bmz_identity), score)
+        })
+        .collect()
 }
 
 fn convert_rival_score(
@@ -252,15 +267,8 @@ pub(super) fn ranking_targets(ranking: &IrRankingResult) -> Vec<ResolvedTarget> 
         .ranking
         .entries
         .iter()
-        .map(|entry| ResolvedTarget {
-            name: target_player_name(&entry.player.display_name),
-            ex_score: entry.score.ex_score,
-        })
+        .map(|entry| ResolvedTarget::from_ranking(&entry.player.display_name, entry.score.ex_score))
         .collect()
-}
-
-fn target_player_name(name: &str) -> String {
-    if name.is_empty() { "YOU".to_string() } else { name.to_string() }
 }
 
 /// `seed_scheme` を返さないランキング行の seed 形式。
@@ -310,10 +318,7 @@ pub(super) fn result_ranking_targets(ranking: &ResultIrRanking) -> Vec<ResolvedT
     ranking
         .entries
         .iter()
-        .map(|entry| ResolvedTarget {
-            name: target_player_name(&entry.player_name),
-            ex_score: entry.ex_score,
-        })
+        .map(|entry| ResolvedTarget::from_ranking(&entry.player_name, entry.ex_score))
         .collect()
 }
 

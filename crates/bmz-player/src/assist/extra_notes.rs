@@ -408,6 +408,7 @@ pub(super) fn add_extra_notes(
             lane,
             kind: NoteKind::Tap,
             tick: event.tick,
+            sub_tick: event.sub_tick,
             time: event.time,
             sound: Some(event.sound),
             layered_sounds: Vec::new(),

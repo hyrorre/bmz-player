@@ -133,7 +133,9 @@ impl MixerState {
         let playback_rate = self.playback_rate;
 
         self.voices.retain_mut(|voice| {
-            let Some(sample) = sample_bank.get(voice.sound.sound_id) else {
+            let Some(sample) =
+                sample_bank.playback_region(voice.sound.sound_id, voice.sound.source_slice)
+            else {
                 return false;
             };
             if voice.stop_at_frame.is_some_and(|stop_frame| output_start_frame >= stop_frame) {
@@ -146,7 +148,9 @@ impl MixerState {
             });
             // 読込時リサンプル後はサンプルが出力レートと一致するため、補間不要の
             // ファストパス(整数インデックスで直接読み出し)で再生できる。
-            let native_rate = sample.sample_rate() == output_sample_rate && playback_rate == 1.0;
+            let native_rate = sample.sample_rate() == output_sample_rate
+                && playback_rate == 1.0
+                && voice.sample_position.fract() == 0.0;
             let step = sample.sample_rate() as f64 / output_sample_rate as f64 * playback_rate;
 
             if voice.started {
@@ -354,6 +358,7 @@ mod tests {
             start_frame: 10,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 2.0,
             pan: 0.0,
@@ -385,6 +390,7 @@ mod tests {
             start_frame: 0,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -416,6 +422,7 @@ mod tests {
             start_frame: 0,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -449,6 +456,7 @@ mod tests {
             start_frame: 0,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -479,6 +487,7 @@ mod tests {
             start_frame: 0,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -513,6 +522,7 @@ mod tests {
             start_frame: 0,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -544,6 +554,7 @@ mod tests {
             start_frame: 10,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -579,6 +590,7 @@ mod tests {
             start_frame: 10,
             sample_offset_frames: 2,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -610,6 +622,7 @@ mod tests {
             start_frame: 0,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -645,6 +658,7 @@ mod tests {
             start_frame: 100,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -761,6 +775,7 @@ mod tests {
             start_frame,
             sample_offset_frames: 0,
             sample_end_frames: None,
+            source_slice: None,
             sound_id: SoundId(sound_id),
             volume,
             pan: 0.0,

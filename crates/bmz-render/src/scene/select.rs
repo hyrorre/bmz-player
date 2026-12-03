@@ -26,6 +26,7 @@ pub struct SelectSnapshot {
     pub operating_time_ms: i32,
     pub skin_input: SkinLogicalInputSnapshot,
     pub skin_attempt: SkinAttemptState,
+    pub difficulty_tables: DifficultyTableMemberships,
     /// 現在の選曲スキンスロットに設定された destination offset。
     pub skin_offsets: SkinOffsetValues,
     pub selection_time: TimeUs,
@@ -49,6 +50,8 @@ pub struct SelectSnapshot {
     /// Logical selection data remains in `rows` for skin refs and actions.
     pub bar_scroll_rows: Option<Vec<SelectRowSnapshot>>,
     pub selected_chart_id: Option<i64>,
+    /// Note counts for the selected chart in BMZ lane order. Missing lanes are unavailable.
+    pub lane_note_counts: [Option<u32>; LANE_COUNT],
     /// Currently selected replay slot (0..=3), normalized to an existing slot.
     pub selected_replay_slot: Option<u8>,
     pub selected_title: String,
@@ -72,7 +75,6 @@ pub struct SelectSnapshot {
     /// 選曲中に配置が確定している場合だけ `pattern[表示先レーン] = 元レーン` を格納する。
     pub lane_shuffle_pattern: Vec<u8>,
     pub target: String,
-    pub resolved_target_name: Option<String>,
     /// beatoraja STRING_CHARTREPLICATION (86)。
     pub chart_replication_mode: String,
     pub gauge: String,
@@ -171,7 +173,7 @@ pub struct SelectSnapshot {
     /// beatoraja の `MusicSelector.getRival() != null` に相当する選択状態。
     /// 対象譜面にライバルスコアがなくても true のままにする。
     pub rival_selected: bool,
-    /// 選択ライバル名。未プレイ譜面でも STRING_RIVAL (1) へ表示する。
+    /// 選択中のライバル名 (text ref 1)。未選択なら空文字。
     pub rival_name: String,
     /// beatoraja IndexType autosave_replay1..4 (321..324) image row indices.
     pub replay_slot_rule_indices: [i64; 4],
@@ -292,6 +294,7 @@ impl Default for SelectSnapshot {
             operating_time_ms: 0,
             skin_input: SkinLogicalInputSnapshot::default(),
             skin_attempt: SkinAttemptState::default(),
+            difficulty_tables: Default::default(),
             skin_offsets: SkinOffsetValues::default(),
             selection_time: TimeUs::default(),
             option_panel_time: TimeUs::default(),
@@ -306,6 +309,7 @@ impl Default for SelectSnapshot {
             bar_scroll_progress: 0.0,
             bar_scroll_rows: None,
             selected_chart_id: None,
+            lane_note_counts: [None; LANE_COUNT],
             selected_replay_slot: None,
             selected_title: String::new(),
             battle: None,
@@ -320,7 +324,6 @@ impl Default for SelectSnapshot {
             arrange_2p: String::new(),
             lane_shuffle_pattern: Vec::new(),
             target: String::new(),
-            resolved_target_name: None,
             chart_replication_mode: String::new(),
             gauge: String::new(),
             gauge_auto_shift: String::new(),
@@ -397,9 +400,9 @@ pub struct SelectRowBannerSnapshot {
     pub lease: Arc<()>,
 }
 
-/// One chart row's download progress bar.
+/// One chart row's background task progress bar.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SelectRowDownloadProgress {
+pub struct SelectRowTaskProgress {
     /// Filled width, 0.0..=1.0.
     pub fraction: f32,
     /// `graph` image cell (BARLAMP index) of the filled part. Cell 0 is the
@@ -420,6 +423,7 @@ pub struct SelectRowSnapshot {
     pub bar_text: String,
     pub subtitle: String,
     pub artist: String,
+    pub subartist: String,
     pub genre: String,
     pub difficulty_name: String,
     pub play_level: String,
@@ -436,9 +440,9 @@ pub struct SelectRowSnapshot {
     /// 現在の曲の #RANK / 判定ランク。0..4 は VERYHARD..VERYEASY、10 以上は直接倍率。
     pub judge_rank: Option<i32>,
     pub total_notes: u32,
-    pub initial_bpm: f32,
-    pub min_bpm: f32,
-    pub max_bpm: f32,
+    pub initial_bpm: f64,
+    pub min_bpm: f64,
+    pub max_bpm: f64,
     pub length_ms: i64,
     pub clear_type: String,
     /// 選択中ライバルの beatoraja ClearType index (0=NO PLAY .. 10=MAX)。
@@ -481,15 +485,15 @@ pub struct SelectRowSnapshot {
     pub chart_peak_density: f32,
     pub chart_end_density: f32,
     pub chart_total_gauge: f32,
-    pub chart_main_bpm: f32,
+    pub chart_main_bpm: f64,
     pub chart_distribution: Vec<SelectChartDistributionSecond>,
     pub chart_bpm_graph_segments: Vec<BpmGraphSegment>,
     /// beatoraja DirectoryBar-style lamp distribution for folder rows.
     /// Indexes match SkinBar BARLAMP IDs: 0 no play, 1 failed, ... 10 max.
     pub folder_lamp_counts: [u32; 11],
-    /// Chart download progress for chart rows, drawn with the songlist `graph`
+    /// Background task progress for chart rows, drawn with the songlist `graph`
     /// images as in LR2oraja Endless Dream. `None` hides it.
-    pub download_progress: Option<SelectRowDownloadProgress>,
+    pub task_progress: Option<SelectRowTaskProgress>,
     pub is_folder: bool,
     pub kind: SelectRowKind,
     /// library.db に登録済みかどうか。未登録の難易度表エントリは false。
@@ -547,6 +551,7 @@ impl Default for SelectRowSnapshot {
             bar_text: String::new(),
             subtitle: String::new(),
             artist: String::new(),
+            subartist: String::new(),
             genre: String::new(),
             difficulty_name: String::new(),
             play_level: String::new(),
@@ -598,7 +603,7 @@ impl Default for SelectRowSnapshot {
             chart_distribution: Vec::new(),
             chart_bpm_graph_segments: Vec::new(),
             folder_lamp_counts: [0; 11],
-            download_progress: None,
+            task_progress: None,
             is_folder: false,
             kind: SelectRowKind::default(),
             in_library: true,

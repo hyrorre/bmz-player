@@ -2,31 +2,134 @@ use super::*;
 use crate::{
     config::{
         load::{load_app_config, load_profile_config},
+        play::chart_normalization_output_gain,
         profile_config::ProfileConfig,
     },
     paths::ProfilePaths,
-    screens::play_session::{PreparedPlaySession, load_prepared_play_session_for_chart},
+    screens::play_session::{
+        PlaySessionOptions, PreparedPlayChart, PreparedPlaySession,
+        build_prepared_play_session_from_preloaded, preload_prepared_play_chart,
+        prepare_play_chart,
+    },
     storage::{
         library_db::LibraryDatabase,
         migration::{LIBRARY_MIGRATIONS, run_migrations},
+        replay::ReplayFile,
         score_db::ScoreDatabase,
     },
 };
+use bmz_chart::model::PlayableChart;
+use bmz_gameplay::input::backend::NullInputBackend;
+use bmz_render::snapshot::DifficultyTableMemberships;
 
 pub struct Prepared {
     pub play: PreparedPlaySession,
+    pub difficulty_tables: DifficultyTableMemberships,
     pub profile: ProfileConfig,
     pub best: Option<u32>,
     pub ghost: Option<Vec<u8>>,
-    pub replay: Option<crate::storage::replay::ReplayFile>,
+    pub replay: Option<ReplayFile>,
     pub seed: u64,
+    pub mode: crate::select_options::SessionMode,
 }
 
-pub fn prepare(
+pub(super) struct ExportInputs {
+    pub chart_path: PathBuf,
+    pub table_level: String,
+    difficulty_tables: DifficultyTableMemberships,
+    pub prepared_chart: PreparedPlayChart,
+    library: LibraryDatabase,
+    chart_id: i64,
+    #[cfg(windows)]
+    encoding: Option<String>,
+    #[cfg(windows)]
+    sound_files: Vec<(PathBuf, SoundFileStamp)>,
+    play_options: PlaySessionOptions,
+    profile: ProfileConfig,
+    best: Option<u32>,
+    ghost: Option<Vec<u8>>,
+    replay: Option<ReplayFile>,
+    seed: u64,
+}
+
+#[cfg(test)]
+pub(super) fn prepare(
     options: &VideoExportOptions,
     paths: &AppPaths,
     profile_id: Option<&str>,
 ) -> Result<Prepared> {
+    load_inputs(options, paths, profile_id)?.start()
+}
+
+impl ExportInputs {
+    pub fn start(self) -> Result<Prepared> {
+        let started_at = Instant::now();
+        if let Some(resources) = &self.prepared_chart.archive_resources {
+            crate::archive_resources::load_deferred_chart_assets(
+                resources.clone(),
+                &self.chart_path,
+                &self.prepared_chart.chart,
+            )?;
+        }
+        #[cfg(windows)]
+        if self.prepared_chart.archive_resources.is_none() {
+            validate_sound_files(&self.prepared_chart.chart, &self.sound_files)?;
+        }
+        let preloaded = preload_prepared_play_chart(
+            &self.library,
+            self.chart_id,
+            self.prepared_chart,
+            &self.play_options,
+            chart_normalization_output_gain(&self.profile),
+            started_at,
+            |_, _| {},
+        )?;
+        #[cfg(windows)]
+        if preloaded.archive_resources.is_none() {
+            validate_sound_files(&preloaded.chart, &self.sound_files)?;
+        }
+        let mode = self.play_options.session_mode;
+        let mut play = build_prepared_play_session_from_preloaded(
+            preloaded,
+            &self.profile,
+            self.play_options,
+            Box::new(NullInputBackend),
+        );
+        play.session.offsets.input_offset_us = 0;
+        play.session.input_offset_auto_adjust_enabled = false;
+        play.session.input_offset_auto_adjust = None;
+        Ok(Prepared {
+            play,
+            difficulty_tables: self.difficulty_tables,
+            profile: self.profile,
+            best: self.best,
+            ghost: self.ghost,
+            replay: self.replay,
+            seed: self.seed,
+            mode,
+        })
+    }
+}
+
+#[cfg(test)]
+pub(super) fn load_inputs(
+    options: &VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+) -> Result<ExportInputs> {
+    load_inputs_with_profile(options, paths, profile_id, None)
+}
+
+pub(super) fn load_inputs_with_profile(
+    options: &VideoExportOptions,
+    paths: &AppPaths,
+    profile_id: Option<&str>,
+    profile: Option<queued::QueuedExportProfile>,
+) -> Result<ExportInputs> {
+    let seed = match options.seed {
+        Some(seed) => seed,
+        None => super::random_id()?.as_u128() as u64,
+    };
     let app = if paths.config_toml.exists() {
         load_app_config(&paths.config_toml)?
     } else {
@@ -34,12 +137,18 @@ pub fn prepare(
     };
     let profile_id = profile_id.unwrap_or(&app.active_profile);
     let profile_paths: ProfilePaths = crate::paths::resolve_profile_paths(paths, profile_id)?;
-    let mut profile = load_profile_config(&profile_paths.profile_toml)
-        .with_context(|| format!("cannot read profile {profile_id}"))?;
+    let (mut profile, ir_table_source_prefix) = match profile {
+        Some(profile) => (toml::from_str(&profile.profile_toml)?, profile.ir_table_source_prefix),
+        None => {
+            let profile = load_profile_config(&profile_paths.profile_toml)
+                .with_context(|| format!("cannot read profile {profile_id}"))?;
+            let prefix = crate::ir::table::RianTableIdentity::from_ir_config(&profile.ir)
+                .map(|identity| identity.source_prefix().to_owned());
+            (profile, prefix)
+        }
+    };
     // Parse/cache writes are isolated in an ephemeral library; the user's DBs never migrate.
-    let mut library = LibraryDatabase::open(Path::new(":memory:"))?;
-    run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS)?;
-    let seed = options.seed.unwrap_or(super::random_id()?.as_u128() as u64);
+    let mut library = export_library()?;
     let chart_path = crate::chart_asset::canonical_chart_path(&options.chart)?;
     let imported = crate::storage::import::import_chart_file_with_encoding_source(
         &mut library,
@@ -49,13 +158,45 @@ pub fn prepare(
         0,
         Some(&paths.library_db),
     )?;
+    #[cfg(windows)]
+    let encoding = library
+        .chart_encoding(&imported.chart.identity.file_sha256)?
+        .1
+        .map(|encoding| encoding.name().to_owned());
+    let mut table_level = String::new();
+    let mut difficulty_tables = DifficultyTableMemberships::EMPTY;
+    let sources: Vec<_> =
+        app.tables.sources.iter().filter(|s| s.enabled).map(|s| s.url.clone()).collect();
+    if (!sources.is_empty() || ir_table_source_prefix.is_some()) && paths.library_db.is_file() {
+        match LibraryDatabase::open_read_only(&paths.library_db) {
+            Ok(db) => {
+                difficulty_tables = crate::app::load_difficulty_table_memberships(
+                    &db,
+                    crate::app::ChartTableHashes::from(&imported.chart.identity),
+                    &sources,
+                    ir_table_source_prefix.as_deref(),
+                )
+                .unwrap_or_default();
+                if !sources.is_empty()
+                    && options
+                        .output
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().contains("{table}"))
+                    && let Some(chart) = library.list_charts_by_ids(&[imported.chart_id])?.pop()
+                {
+                    match crate::screens::select_model::difficulty_table_text_for_chart_with_active_sources(
+                        &db, &chart, &sources, None, Some(&sources),
+                    ) {
+                        Ok(table) => table_level = table.table_level,
+                        Err(error) => tracing::warn!(%error, "could not read export chart table level"),
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error, "could not read export chart difficulty tables"),
+        }
+    }
     profile.activate_play_mode(imported.chart.metadata.key_mode);
     profile.set_cli_play(options.play_overrides.clone());
-    let mut play_options = crate::app::offline_play_options(&profile);
-    play_options.read_archive_assets = true;
-    play_options.bms_random_seed = Some(seed);
-    play_options.arrange_seed = Some((seed & 0xff_ffff) as i64);
-    play_options.arrange_seed_2p = Some(((seed >> 24) & 0xff_ffff) as i64);
     let scores = profile_paths
         .score_db
         .exists()
@@ -68,7 +209,7 @@ pub fn prepare(
                 profile.play.ln_mode_policy,
                 &imported.chart,
             ),
-            play_options
+            crate::app::offline_play_options(&profile)
                 .double_option
                 .normalize_for_key_mode(imported.chart.metadata.key_mode)
                 .score_bucket(),
@@ -80,16 +221,90 @@ pub fn prepare(
             .replay_slot(key, slot)?
             .context("replay slot is empty")?;
         let replay_path = profile_paths.root_dir.join(&record.replay_path);
-        let file = crate::storage::replay::load_replay_for_chart_policy_and_double_option(
+        Some(crate::storage::replay::load_replay_for_chart_policy_and_double_option(
             &replay_path,
             imported.chart.identity.file_sha256,
             record.ln_policy,
             record.double_option,
-        )?;
+        )?)
+    } else {
+        None
+    };
+    let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
+    let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
+    #[cfg(windows)]
+    let sound_files = if prepared_chart.archive_resources.is_none() {
+        sound_files(&prepared_chart.chart)?
+    } else {
+        Vec::new()
+    };
+    let best =
+        scores.as_ref().map(|db| db.best_ex_score(prepared_chart.score_key)).transpose()?.flatten();
+    let ghost = scores
+        .as_ref()
+        .map(|db| {
+            db.best_ghost(
+                prepared_chart.score_key,
+                bmz_gameplay::score::scored_note_count(&prepared_chart.chart),
+            )
+        })
+        .transpose()?
+        .flatten();
+    Ok(ExportInputs {
+        chart_path,
+        table_level,
+        difficulty_tables,
+        prepared_chart,
+        library,
+        chart_id: imported.chart_id,
+        #[cfg(windows)]
+        encoding,
+        #[cfg(windows)]
+        sound_files,
+        play_options,
+        profile,
+        best,
+        ghost,
+        replay,
+        seed,
+    })
+}
+
+fn export_library() -> Result<LibraryDatabase> {
+    let mut library = LibraryDatabase::open(Path::new(":memory:"))?;
+    run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS)?;
+    Ok(library)
+}
+
+fn play_options(
+    options: &VideoExportOptions,
+    profile: &ProfileConfig,
+    chart: &PlayableChart,
+    replay: Option<&ReplayFile>,
+    seed: u64,
+) -> Result<PlaySessionOptions> {
+    let mut play_options = crate::app::offline_play_options(profile);
+    if options.battle {
+        ensure!(
+            matches!(
+                chart.metadata.key_mode,
+                bmz_core::lane::KeyMode::K5 | bmz_core::lane::KeyMode::K7
+            ),
+            "--battle for video export requires a 5K or 7K chart"
+        );
+        play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
+        play_options.play_config_key_mode = Some(chart.metadata.key_mode);
+    }
+    play_options.read_archive_assets = true;
+    play_options.bms_random_seed = Some(seed);
+    play_options.arrange_seed = Some((seed & 0xff_ffff) as i64);
+    play_options.arrange_seed_2p = Some(((seed >> 24) & 0xff_ffff) as i64);
+    if let Some(file) = replay {
         play_options.session_mode = crate::select_options::SessionMode::Normal;
         play_options.autoplay = false;
         play_options.assist = profile.play.assist.replay_display_options();
         play_options.freq_semitones = file.recorded_freq_semitones();
+        play_options.freq_audio_mode = file.freq_audio_mode;
         play_options.playback_rate_percent =
             crate::config::play::freq_playback_rate_percent(play_options.freq_semitones);
         play_options.replay_player = Some(file.player());
@@ -97,9 +312,12 @@ pub fn prepare(
         play_options.arrange = file.arrange_option();
         play_options.arrange_2p = file.arrange_2p_option();
         play_options.double_option = file.double_option();
-        play_options.arrange_seed = file.arrange_seed;
-        play_options.arrange_seed_2p = file.arrange_seed_2p;
         play_options.legacy_arrange_seed = file.uses_legacy_seed_scheme();
+        // Keep the old shared #RANDOM seed of zero when a replay has no stored seed.
+        let missing_seed =
+            if play_options.legacy_arrange_seed { Some(0) } else { play_options.arrange_seed };
+        play_options.arrange_seed = file.arrange_seed.or(missing_seed);
+        play_options.arrange_seed_2p = file.arrange_seed_2p.or(play_options.arrange_seed_2p);
         play_options.s_random_scheme = file.effective_s_random_scheme()?;
         play_options.s_random_scheme_2p = Some(file.effective_s_random_scheme_2p()?);
         play_options.h_random_threshold_ms = file.h_random_threshold_ms;
@@ -108,7 +326,7 @@ pub fn prepare(
         play_options.lr2_seed = file.lr2_seed;
         play_options.bms_switch_choices = file.bms_switch_choices.clone();
         play_options.arrange_pattern = file.lane_shuffle_pattern.clone();
-        if imported.chart.metadata.has_bms_random
+        if chart.metadata.has_bms_random
             && file.bms_random_choices.is_none()
             && !file.uses_legacy_seed_scheme()
         {
@@ -116,25 +334,206 @@ pub fn prepare(
                 "replay lacks the BMS random branch choices required for reproducible export"
             );
         }
-        Some(file)
-    } else {
-        None
+    }
+    let cli_auto_scratch = profile.cli_auto_scratch();
+    play_options.assist.auto_scratch |= cli_auto_scratch;
+    play_options.score_save_disabled |= cli_auto_scratch;
+    // Export fetches no ranking, so IR and rival targets keep the zero-score
+    // NO DATA / NO RIVAL comparison that live play shows before one arrives.
+    play_options.resolved_target = crate::select_options::ResolvedTarget::ranking_fallback(
+        play_options.target,
+        crate::screens::select_ir::selectable_rival_ids(profile).len(),
+    );
+    Ok(play_options)
+}
+
+#[cfg(windows)]
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+struct SoundFileStamp {
+    size: u64,
+    modified: u64,
+    created: u64,
+    changed: Option<i64>,
+    identity: Option<(u64, [u8; 16])>,
+}
+
+#[cfg(windows)]
+fn sound_files(chart: &PlayableChart) -> Result<Vec<(PathBuf, SoundFileStamp)>> {
+    use std::collections::BTreeSet;
+    use std::os::windows::fs::MetadataExt;
+
+    let requested: BTreeSet<_> = chart.sounds.iter().map(|sound| sound.path.as_path()).collect();
+    let paths: BTreeSet<_> =
+        requested.into_iter().flat_map(bmz_chart::sound_asset::sound_asset_candidates).collect();
+    let mut files = Vec::new();
+    for path in paths {
+        let metadata = std::fs::metadata(&path)?;
+        if !metadata.is_file() {
+            continue;
+        }
+        let (changed, identity) = sound_file_change_and_identity(&path);
+        let stamp = SoundFileStamp {
+            size: metadata.file_size(),
+            modified: metadata.last_write_time(),
+            created: metadata.creation_time(),
+            changed,
+            identity,
+        };
+        files.push((path, stamp));
+    }
+    Ok(files)
+}
+
+#[cfg(windows)]
+fn sound_file_change_and_identity(path: &Path) -> (Option<i64>, Option<(u64, [u8; 16])>) {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FileBasicInfo, FileIdInfo,
+        GetFileInformationByHandleEx,
     };
-    let mut play =
-        load_prepared_play_session_for_chart(&library, imported.chart_id, &profile, play_options)?;
-    play.session.offsets.input_offset_us = 0;
-    play.session.input_offset_auto_adjust_enabled = false;
-    play.session.input_offset_auto_adjust = None;
-    let best = scores.as_ref().map(|db| db.best_ex_score(play.score_key)).transpose()?.flatten();
-    let ghost = scores
-        .as_ref()
-        .map(|db| {
-            db.best_ghost(
-                play.score_key,
-                bmz_gameplay::score::scored_note_count(&play.session.chart),
-            )
+
+    let Ok(file) = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES).open(path) else {
+        return (None, None);
+    };
+    let mut basic = FILE_BASIC_INFO::default();
+    let mut id = FILE_ID_INFO::default();
+    // Windows can preserve LastWriteTime during an overwrite. Record the change time and ID too.
+    let has_basic = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut basic).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } != 0;
+    let has_id = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut id).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    } != 0;
+    (
+        has_basic.then_some(basic.ChangeTime),
+        has_id.then_some((id.VolumeSerialNumber, id.FileId.Identifier)),
+    )
+}
+
+#[cfg(windows)]
+fn validate_sound_files(
+    chart: &PlayableChart,
+    expected: &[(PathBuf, SoundFileStamp)],
+) -> Result<()> {
+    ensure!(
+        sound_files(chart)? == expected,
+        "chart sound files changed during video export preparation"
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct DirectInputs {
+    chart_path: PathBuf,
+    chart_sha256: [u8; 32],
+    difficulty_tables: Vec<bmz_render::snapshot::DifficultyTableMembership>,
+    archive_generation: Option<String>,
+    encoding: Option<String>,
+    sound_files: Vec<(PathBuf, SoundFileStamp)>,
+    profile_toml: String,
+    best: Option<u32>,
+    ghost: Option<Vec<u8>>,
+    replay: Option<ReplayFile>,
+    seed: u64,
+}
+
+#[cfg(windows)]
+impl ExportInputs {
+    pub fn direct_inputs(&self) -> Result<DirectInputs> {
+        let mut profile = self.profile.clone();
+        profile.clear_cli_play();
+        profile.ir = Default::default();
+        Ok(DirectInputs {
+            chart_path: self.chart_path.clone(),
+            chart_sha256: self.prepared_chart.chart.identity.file_sha256,
+            difficulty_tables: self.difficulty_tables.entries().to_vec(),
+            archive_generation: self
+                .prepared_chart
+                .archive_resources
+                .as_ref()
+                .map(|r| r.generation().to_owned()),
+            encoding: self.encoding.clone(),
+            sound_files: self.sound_files.clone(),
+            // Use the profile's native format to preserve NaN and infinity.
+            profile_toml: toml::to_string(&profile)?,
+            best: self.best,
+            ghost: self.ghost.clone(),
+            replay: self.replay.clone(),
+            seed: self.seed,
         })
-        .transpose()?
-        .flatten();
-    Ok(Prepared { play, profile, best, ghost, replay, seed })
+    }
+}
+
+#[cfg(windows)]
+impl DirectInputs {
+    pub fn prepare(self, options: &VideoExportOptions) -> Result<ExportInputs> {
+        let Self {
+            chart_path,
+            chart_sha256,
+            difficulty_tables,
+            archive_generation,
+            encoding,
+            sound_files,
+            profile_toml,
+            best,
+            ghost,
+            replay,
+            seed,
+        } = self;
+        let mut profile: ProfileConfig = toml::from_str(&profile_toml)?;
+        let mut library = export_library()?;
+        if let Some(label) = encoding.as_deref() {
+            let encoding = bmz_chart::import::BmsTextEncoding::from_label(label)
+                .context("invalid export chart encoding")?;
+            library.set_chart_encoding(&chart_sha256, Some(encoding))?;
+        }
+        let imported = crate::storage::import::import_chart_file(
+            &mut library,
+            &chart_path,
+            None,
+            Some(seed),
+            0,
+        )?;
+        if imported.chart.identity.file_sha256 != chart_sha256 {
+            return Err(
+                encoder::DirectFailure("chart changed before starting DX12 export".into()).into()
+            );
+        }
+        profile.active_play_mode = imported.chart.metadata.key_mode;
+        profile.set_cli_play(options.play_overrides.clone());
+        let play_options = play_options(options, &profile, &imported.chart, replay.as_ref(), seed)?;
+        let prepared_chart = prepare_play_chart(&library, imported.chart_id, &play_options, false)?;
+        ensure!(
+            prepared_chart.archive_resources.as_ref().map(|r| r.generation())
+                == archive_generation.as_deref(),
+            "song archive changed before starting DX12 export"
+        );
+        Ok(ExportInputs {
+            chart_path,
+            table_level: String::new(),
+            difficulty_tables: DifficultyTableMemberships::new(difficulty_tables),
+            prepared_chart,
+            library,
+            chart_id: imported.chart_id,
+            encoding,
+            sound_files,
+            play_options,
+            profile,
+            best,
+            ghost,
+            replay,
+            seed,
+        })
+    }
 }

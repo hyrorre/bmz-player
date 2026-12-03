@@ -27,6 +27,24 @@ fn queue_refresh(
 }
 
 #[test]
+fn rule_switch_only_refreshes_text_read_at_load_and_rejects_an_obsolete_refresh() {
+    let id = bmz_render::skin::STRING_DISPLAY_SCORING_RULE;
+    let mut a = state(100);
+    a.text_values.insert(id, "beatoraja".into());
+    let mut b = a.clone();
+    b.text_values.insert(id, "DX".into());
+    let mut pipeline = installed(100);
+    let mut previous = a.clone();
+    assert!(!pipeline.result_load_numbers_need_refresh(&mut previous, b.clone()));
+
+    pipeline.result_load_dependencies.as_mut().unwrap().text_values = a.text_values.clone();
+    let mut previous = a.clone();
+    let generation = queue_refresh(&mut pipeline, &mut previous, b);
+    assert!(!pipeline.result_load_numbers_need_refresh(&mut previous, a));
+    assert!(!pipeline.finish_upload(SkinKind::Result, generation));
+}
+
+#[test]
 fn result_refresh_keeps_random_file_choices_until_next_result() {
     let mut pipeline = SkinPipelineRuntime::new();
     let dependencies = |paths: &[&str]| SkinLoadDependencies {

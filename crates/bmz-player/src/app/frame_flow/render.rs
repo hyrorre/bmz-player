@@ -1,7 +1,10 @@
 use super::*;
 
 impl WinitApp {
-    pub(in crate::app) fn render_current_scene(&mut self) -> Option<SceneFrameProfileSample> {
+    pub(in crate::app) fn render_current_scene(
+        &mut self,
+        song_scan_status: Option<&str>,
+    ) -> Option<SceneFrameProfileSample> {
         if self.scene_skin_entry_loading() {
             self.sync_select_maintenance_gate();
             // Keep the last scene image and draw egui's animated loading indicator.
@@ -42,6 +45,8 @@ impl WinitApp {
         self.start_scene_timers_before_snapshot(select_view, result_view);
         let snapshot_start = Instant::now();
         let mut scene = self.scene_snapshot();
+        let overlay = self.build_overlay_snapshot(song_scan_status);
+        self.apply_overlay_to_scene(&mut scene, overlay);
         if let Some(play) = &self.play.active_play {
             let spectrum = play.running.audio.engine.spectrum();
             let enabled = play_view
@@ -63,6 +68,15 @@ impl WinitApp {
         }
         let snapshot_us = snapshot_start.elapsed().as_micros();
         let scene_kind = scene_kind(&scene);
+        let detail_frame = if let AppSceneSnapshot::Select(snapshot) = &scene {
+            snapshot.detail_options.as_ref().filter(|panel| panel.menu_geometry.is_some()).map(
+                |panel| {
+                    (Arc::clone(panel), snapshot.detail_options_scroll, snapshot.option_panel_time)
+                },
+            )
+        } else {
+            None
+        };
         self.submit_manual_screenshot(&scene);
         let plan_start = Instant::now();
         self.renderer.prepare_scene(scene);
@@ -105,7 +119,13 @@ impl WinitApp {
                 ?frame_timings, "select frame timings");
         }
         let surface_status = render_status.as_ref().ok().copied();
+        if surface_status == Some(RenderSurfaceStatus::Rendered) {
+            self.select.detail_options.last_presented = detail_frame;
+        }
         self.frame.record_surface_status(Instant::now(), surface_status);
+        if play_view && surface_status == Some(RenderSurfaceStatus::Rendered) {
+            self.record_viewer_seek_present();
+        }
         if surface_status == Some(RenderSurfaceStatus::Rendered) && !self.smoke.first_present_logged
         {
             self.smoke.first_present_logged = true;

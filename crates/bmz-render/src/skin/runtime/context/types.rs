@@ -255,6 +255,12 @@ pub struct SkinClickHit {
     pub rect: Rect,
 }
 
+impl SkinClickHit {
+    pub(crate) fn topmost_at(hits: &[Self], x: f32, y: f32) -> Option<Self> {
+        hits.iter().rev().find(|hit| rect_contains(hit.rect, x, y)).copied()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkinSliderHit {
     /// Built-in writer type, or encoded Lua FloatWriter callback ID.
@@ -510,7 +516,7 @@ fn cached_document_planning(
         .map(|destination| {
             destination
                 .resolve(document)
-                .map(|destination| DestinationObjectIndices::new(document, destination))
+                .map(|destination| DestinationObjectIndices::new(document, destination, &objects))
                 .unwrap_or_default()
         })
         .collect();

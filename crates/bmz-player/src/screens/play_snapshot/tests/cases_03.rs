@@ -101,6 +101,7 @@ fn speed_interpolates_by_time_across_bpm_change() {
     // 1s (1920 ticks) で BPM 120→240。SPEED は 0s=1.0 → 1.5s(3840 ticks)=3.0。
     chart.timing_events = vec![TimingEvent {
         tick: ChartTick(1920),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmChange { bpm: 240.0 },
     }];
@@ -290,7 +291,8 @@ fn build_render_snapshot_routes_invisible_and_mine_correctly() {
         id: NoteId(2),
         lane: Lane::Key2,
         kind: NoteKind::Invisible,
-        tick: ChartTick(0),
+        tick: ChartTick(1920),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -300,7 +302,8 @@ fn build_render_snapshot_routes_invisible_and_mine_correctly() {
         id: NoteId(3),
         lane: Lane::Key3,
         kind: NoteKind::Mine,
-        tick: ChartTick(0),
+        tick: ChartTick(1920),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         sound: None,
         layered_sounds: Vec::new(),

@@ -67,8 +67,12 @@ impl WgpuRenderer {
         let overlay_start = plan
             .commands
             .iter()
-            .rposition(|command| {
-                !matches!(command, DrawCommand::Text { style, .. } if style.layer == TextLayer::Overlay)
+            .rposition(|command| match command {
+                DrawCommand::OverlayRect { .. } => false,
+                DrawCommand::Text { style, .. } => {
+                    !matches!(style.layer, TextLayer::Overlay | TextLayer::OverlayPanel)
+                }
+                _ => true,
             })
             .map_or(0, |index| index + 1);
         let (scene_commands, overlay_commands) = plan.commands.split_at(overlay_start);
@@ -79,7 +83,11 @@ impl WgpuRenderer {
             [(scene_commands, canvas_viewport.content_size()), (overlay_commands, surface_size)],
             font_sets,
         );
-        let scene_text_count = text_frame.command_quad_counts.len() - overlay_commands.len();
+        let overlay_text_count = overlay_commands
+            .iter()
+            .filter(|command| matches!(command, DrawCommand::Text { .. }))
+            .count();
+        let scene_text_count = text_frame.command_quad_counts.len() - overlay_text_count;
         let overlay_bytes =
             text_frame.command_quad_counts[scene_text_count..].iter().sum::<usize>()
                 * TEXT_INSTANCE_BYTES;
@@ -90,8 +98,6 @@ impl WgpuRenderer {
                 &mut text_frame.command_caret_rects[..scene_text_count],
             );
         }
-        let overlay_range = scene_text_end..text_frame.instances.len();
-        let has_overlay = !overlay_range.is_empty();
         timings.text_us = text_start.elapsed().as_micros();
         let geometry_start = Instant::now();
         self.prepare_ambient(plan, canvas_viewport.content_size());
@@ -105,14 +111,26 @@ impl WgpuRenderer {
             &mut geometry,
         );
         let geometry_stats = geometry.stats();
-        timings.steps = geometry_stats.steps + usize::from(has_overlay);
-        timings.rect_steps = geometry_stats.rect_steps;
+        append_output_geometry(
+            overlay_commands,
+            &text_frame,
+            scene_text_count,
+            scene_text_end,
+            surface_size,
+            &mut geometry,
+        );
+        let overlay_steps = &geometry.output_steps;
+        let has_overlay = !overlay_steps.is_empty();
+        timings.steps = geometry_stats.steps + overlay_steps.len();
+        timings.rect_steps = geometry_stats.rect_steps
+            + overlay_steps.iter().filter(|step| matches!(step, DrawStep::Rects { .. })).count();
         timings.image_steps = geometry_stats.image_steps;
-        timings.text_steps = geometry_stats.text_steps + usize::from(has_overlay);
-        timings.rect_instances = geometry_stats.rect_instances;
+        timings.text_steps = geometry_stats.text_steps
+            + overlay_steps.iter().filter(|step| matches!(step, DrawStep::Text { .. })).count();
+        timings.rect_instances = geometry.rects.len() / RECT_INSTANCE_BYTES;
         timings.image_instances = geometry_stats.image_instances;
         timings.text_instances =
-            geometry_stats.text_instances + overlay_range.len() / TEXT_INSTANCE_BYTES;
+            geometry_stats.text_instances + overlay_bytes / TEXT_INSTANCE_BYTES;
         timings.geometry_us = geometry_start.elapsed().as_micros();
         let upload_start = Instant::now();
         self.ensure_rect_buffer(geometry.rects.len());
@@ -258,7 +276,6 @@ impl WgpuRenderer {
             text_bind_group: text_bind_group.as_ref(),
             text_buffer: self.text_buffer.as_ref(),
         };
-        let overlay_steps = [DrawStep::Text { range: overlay_range }];
         if let Some((internal_view, upscale_bind_group)) = &internal_target {
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -303,7 +320,7 @@ impl WgpuRenderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                draw_plan_geometry(&mut pass, &overlay_steps, draw_resources);
+                draw_plan_geometry(&mut pass, overlay_steps, draw_resources);
             }
         } else {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -325,7 +342,7 @@ impl WgpuRenderer {
             draw_plan_geometry(&mut pass, &geometry.steps, draw_resources);
             if has_overlay {
                 pass.set_scissor_rect(0, 0, surface_size.width, surface_size.height);
-                draw_plan_geometry(&mut pass, &overlay_steps, draw_resources);
+                draw_plan_geometry(&mut pass, overlay_steps, draw_resources);
             }
         }
 

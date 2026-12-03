@@ -38,6 +38,7 @@ fn chart_with_hcn_long_note() -> PlayableChart {
         lane: Lane::Key1,
         kind: NoteKind::LongStart,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(0),
         sound: Some(SoundId(7)),
         layered_sounds: Vec::new(),
@@ -48,6 +49,7 @@ fn chart_with_hcn_long_note() -> PlayableChart {
         lane: Lane::Key1,
         kind: NoteKind::LongEnd,
         tick: ChartTick(192),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         sound: None,
         layered_sounds: Vec::new(),
@@ -60,7 +62,9 @@ fn chart_with_hcn_long_note() -> PlayableChart {
         start_note_id: NoteId(1),
         end_note_id: NoteId(2),
         start_tick: ChartTick(0),
+        start_sub_tick: 0,
         end_tick: ChartTick(192),
+        end_sub_tick: 0,
         start_time: TimeUs(0),
         end_time: TimeUs(1_000_000),
         sound: Some(SoundId(7)),
@@ -97,6 +101,7 @@ fn chart_with_invisible_keysound() -> PlayableChart {
         lane: Lane::Key1,
         kind: NoteKind::Invisible,
         tick: ChartTick(96),
+        sub_tick: 0,
         time: TimeUs(500_000),
         sound: Some(SoundId(8)),
         layered_sounds: Vec::new(),
@@ -130,6 +135,7 @@ fn chart_with_mine(time: TimeUs, damage: f64) -> PlayableChart {
         lane: Lane::Key1,
         kind: NoteKind::Mine,
         tick: ChartTick(0),
+        sub_tick: 0,
         time,
         sound: None,
         layered_sounds: Vec::new(),
@@ -141,10 +147,15 @@ fn chart_with_mine(time: TimeUs, damage: f64) -> PlayableChart {
 }
 
 fn session_with_autoplay(chart: PlayableChart) -> GameSession {
-    let chart = Arc::new(chart);
+    session_with_autoplay_chart(Arc::new(chart))
+}
+
+fn session_with_autoplay_chart(chart: Arc<PlayableChart>) -> GameSession {
     let timing_map =
         TimingMap::from_chart_timing_events(chart.metadata.initial_bpm, &chart.timing_events);
     GameSession {
+        comparisons: Vec::new(),
+        comparison_only: false,
         play_end: Arc::default(),
         conditional: Default::default(),
         session_mode_index: 0,
@@ -153,7 +164,7 @@ fn session_with_autoplay(chart: PlayableChart) -> GameSession {
         primary_key_mode: chart.metadata.key_mode,
         scored_total_notes: scored_note_count(&chart),
         assist: Default::default(),
-        timing_map,
+        timing_map: Arc::new(timing_map),
         audio_clock: AudioClock::stopped(48_000),
         input_system: InputSystem {
             backend: Box::new(NullInputBackend),
@@ -279,6 +290,7 @@ fn chart_with_keysound() -> PlayableChart {
         lane: Lane::Key1,
         kind: NoteKind::Tap,
         tick: ChartTick(0),
+        sub_tick: 0,
         time: TimeUs(0),
         sound: Some(SoundId(7)),
         layered_sounds: Vec::new(),
@@ -320,7 +332,12 @@ fn chart_with_bgm() -> PlayableChart {
         metadata: ChartMetadata::default(),
         lane_notes: std::array::from_fn(|_| Vec::new()),
         long_notes: Vec::new(),
-        bgm_events: vec![SoundEvent { tick: ChartTick(0), time: TimeUs(0), sound: SoundId(3) }],
+        bgm_events: vec![SoundEvent {
+            tick: ChartTick(0),
+            sub_tick: 0,
+            time: TimeUs(0),
+            sound: SoundId(3),
+        }],
         bga_events: Vec::new(),
         timing_events: Vec::new(),
         scroll_events: Vec::new(),

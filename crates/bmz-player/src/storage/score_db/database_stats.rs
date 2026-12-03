@@ -28,7 +28,7 @@ impl ScoreDatabase {
         Ok(ranges)
     }
 
-    /// Finds local, non-autoplay score/lamp improvements since `start_at`.
+    /// Finds local play improvements and dated external scorelog improvements.
     pub fn chart_update_times_since(
         &self,
         keys: &[ScoreKey],
@@ -78,6 +78,41 @@ impl ScoreDatabase {
                 entry.score.push(played_at);
             }
         }
+        if crate::storage::migration::table_exists(&self.conn, "imported_best_updates")? {
+            // The source logs a chart/mode, without an individual DP option.
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT target_hash, ln_policy, rule_mode, played_at, new_clear>old_clear, new_ex>old_ex
+                 FROM imported_best_updates
+                 WHERE target_kind='chart' AND played_at>=?1 AND (new_clear>old_clear OR new_ex>old_ex)
+                 ORDER BY played_at"
+            )?;
+            let mut rows = stmt.query([start_at])?;
+            while let Some(row) = rows.next()? {
+                let hash = hex_to_hash::<32>(row.get_ref(0)?.as_str()?)?;
+                let Some(ln) = LnScorePolicy::from_str_opt(row.get_ref(1)?.as_str()?) else {
+                    continue;
+                };
+                let Some(rule) = RuleMode::from_str_opt(row.get_ref(2)?.as_str()?) else {
+                    continue;
+                };
+                for bucket in [
+                    DoubleOptionScoreBucket::Off,
+                    DoubleOptionScoreBucket::Battle,
+                    DoubleOptionScoreBucket::BattleAutoScratch,
+                ] {
+                    let key = ScoreKey::with_options(hash, ln, bucket, rule);
+                    if accepted.contains(&key) {
+                        let entry = updates.entry(key).or_default();
+                        if row.get::<_, bool>(4)? {
+                            entry.lamp.push(row.get(3)?);
+                        }
+                        if row.get::<_, bool>(5)? {
+                            entry.score.push(row.get(3)?);
+                        }
+                    }
+                }
+            }
+        }
         Ok(updates)
     }
 
@@ -113,10 +148,20 @@ impl ScoreDatabase {
     pub fn player_stats(&self) -> Result<PlayerStats> {
         // Read the counters and both sides of the replacement in one SQLite
         // snapshot. Without imported totals the history scan is skipped.
+        let lr2 = if crate::storage::migration::table_exists(&self.conn, "imported_lr2_player")? {
+            " UNION ALL SELECT plays,clears,seconds,maxcombo,perfect,0,great,0,good,0,bad,0,poor,0,0,0,0,'lr2' FROM imported_lr2_player"
+        } else {
+            ""
+        };
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {PLAYER_STATS_COLUMNS}, 0 AS part FROM player_stats WHERE id = 1
+            "WITH baselines AS (SELECT {PLAYER_STATS_COLUMNS}, 'raja' AS family FROM imported_player_stats WHERE id=1 {lr2}),
+             families(source_kind,family) AS (VALUES ('Beatoraja','raja'),('Lr2Oraja','raja'),('Lr2OrajaDx','raja'),('Lr2','lr2'))
+             SELECT {PLAYER_STATS_COLUMNS}, 0 AS part FROM player_stats WHERE id = 1
              UNION ALL
-             SELECT {PLAYER_STATS_COLUMNS}, 1 FROM imported_player_stats WHERE id = 1
+             SELECT SUM(play_count),SUM(clear_count),SUM(playtime_seconds),MAX(max_combo),
+               SUM(fast_pgreat),SUM(slow_pgreat),SUM(fast_great),SUM(slow_great),SUM(fast_good),SUM(slow_good),
+               SUM(fast_bad),SUM(slow_bad),SUM(fast_poor),SUM(slow_poor),SUM(fast_empty_poor),SUM(slow_empty_poor),MAX(updated_at),1
+             FROM baselines HAVING COUNT(*)>0
              UNION ALL
              SELECT COUNT(*),
                     COUNT(CASE WHEN clear_type NOT IN ('NoPlay', 'Failed') THEN 1 END),
@@ -129,10 +174,10 @@ impl ScoreDatabase {
                     COALESCE(SUM(fast_empty_poor), 0), COALESCE(SUM(slow_empty_poor), 0),
                     0, 2
              FROM score_history
-             WHERE EXISTS (SELECT 1 FROM imported_player_stats WHERE id = 1)
-               AND source_kind IN ('Beatoraja', 'Lr2Oraja', 'Lr2OrajaDx')
+             WHERE EXISTS (SELECT 1 FROM baselines)
+               AND source_kind IN (SELECT source_kind FROM families JOIN baselines USING (family))
                AND normal_best_eligible = 1
-             HAVING EXISTS (SELECT 1 FROM imported_player_stats WHERE id = 1)
+             HAVING EXISTS (SELECT 1 FROM baselines)
              ORDER BY part"
         ))?;
         let mut rows = stmt.query_map([], player_stats_from_row)?;
@@ -146,10 +191,10 @@ impl ScoreDatabase {
     }
 
     pub(in crate::storage) fn store_imported_player_stats(
-        &mut self,
+        conn: &Connection,
         stats: &PlayerStats,
     ) -> Result<()> {
-        self.conn.execute(
+        conn.execute(
             &format!(
                 "INSERT OR REPLACE INTO imported_player_stats (id, {PLAYER_STATS_COLUMNS})
                  VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"
@@ -165,15 +210,14 @@ impl ScoreDatabase {
         Ok(())
     }
 
-    /// Aggregate locally played score history inside `[start_at, end_at)`.
+    /// Combine local play history, full imported calendar days and dated best updates.
     pub fn daily_player_stats_between(
         &self,
         start_at: i64,
         end_at: i64,
     ) -> Result<DailyPlayerStats> {
-        self.conn
-            .query_row(
-                "SELECT
+        let mut stats = self.conn.query_row(
+            "SELECT
                     COUNT(*),
                     COALESCE(SUM(CASE
                         WHEN clear_type NOT IN ('NoPlay', 'Failed') THEN 1 ELSE 0
@@ -209,10 +253,40 @@ impl ScoreDatabase {
                    AND autoplay = 0
                    AND played_at >= ?1
                    AND played_at < ?2",
-                params![start_at, end_at],
+            params![start_at, end_at],
+            daily_player_stats_from_row,
+        )?;
+        if crate::storage::migration::table_exists(&self.conn, "imported_daily_stats")? {
+            let daily = self.conn.query_row(
+                "SELECT coalesce(sum(plays),0),coalesce(sum(clears),0),
+                coalesce(sum(epg+lpg),0),coalesce(sum(egr+lgr),0),coalesce(sum(egd+lgd),0),coalesce(sum(ebd+lbd),0),
+                coalesce(sum(epr+lpr),0),coalesce(sum(ems+lms),0),0,0,0 FROM imported_daily_deltas
+                WHERE day>0 AND day>=?1 AND unixepoch(day,'unixepoch','localtime','start of day','+1 day','utc')<=?2",
+                params![start_at,end_at],
                 daily_player_stats_from_row,
-            )
-            .map_err(Into::into)
+            )?;
+            stats.play_count += daily.play_count;
+            stats.clear_count += daily.clear_count;
+            stats.pgreat += daily.pgreat;
+            stats.great += daily.great;
+            stats.good += daily.good;
+            stats.bad += daily.bad;
+            stats.poor += daily.poor;
+            stats.empty_poor += daily.empty_poor;
+            let (ex, lamp, bp): (u64, u64, u64) = self.conn.query_row(
+                "SELECT coalesce(sum(new_ex>old_ex),0), coalesce(sum(new_clear>old_clear),0),
+                        coalesce(sum(new_bp IS NOT NULL AND (old_bp IS NULL OR new_bp<old_bp)),0)
+                 FROM (SELECT DISTINCT target_hash,source_mode,played_at,old_clear,new_clear,old_ex,new_ex,
+                                       old_combo,new_combo,old_bp,new_bp,old_avg_us,new_avg_us
+                       FROM imported_best_updates WHERE target_kind='chart' AND played_at>=?1 AND played_at<?2)",
+                params![start_at,end_at],
+                |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+            )?;
+            stats.score_update_count += ex;
+            stats.clear_update_count += lamp;
+            stats.miss_count_update_count += bp;
+        }
+        Ok(stats)
     }
 
     /// Aggregate the current calendar day using the host's local timezone.

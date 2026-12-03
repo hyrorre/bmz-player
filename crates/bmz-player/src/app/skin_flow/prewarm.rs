@@ -20,6 +20,13 @@ impl PrewarmedSceneSkin {
         Box::new(Self { generation, load, upload: None })
     }
 
+    fn invalidate(&self, kind: SkinKind, pipeline: &mut SkinPipelineRuntime) {
+        if self.generation == pipeline.generation(kind) {
+            pipeline.bump_generation(kind);
+            pipeline.set_pending(kind, false);
+        }
+    }
+
     /// Stands in for the entry's load while it is the latest load of its kind, its
     /// upload arrived, and no Lua VM changed the session files it read.
     fn ready_for_entry(&self, current_generation: u64, file_store_revision: u64) -> bool {
@@ -33,6 +40,20 @@ impl PrewarmedSceneSkin {
                 // callbacks that completed shared files can repair the load.
                 Err(_) => false,
             })
+    }
+}
+
+/// IR can resolve after the score was saved and the Result skin started loading.
+pub(in crate::app) fn apply_final_play_target(
+    summary: &mut ResultSummary,
+    target: Option<&ResolvedTarget>,
+    prewarm: &mut Option<Box<PrewarmedSceneSkin>>,
+    pipeline: &mut SkinPipelineRuntime,
+) {
+    if summary.apply_effective_target(target)
+        && let Some(prewarm) = prewarm.take()
+    {
+        prewarm.invalidate(SkinKind::Result, pipeline);
     }
 }
 
@@ -111,11 +132,7 @@ impl WinitApp {
         let Some(prewarm) = self.skin_prewarm_slot(kind).and_then(Option::take) else {
             return;
         };
-        let pipeline = &mut self.skin.skin_pipeline;
-        if prewarm.generation == pipeline.generation(kind) {
-            pipeline.bump_generation(kind);
-            pipeline.set_pending(kind, false);
-        }
+        prewarm.invalidate(kind, &mut self.skin.skin_pipeline);
     }
 
     /// Starts the Result skin decode as soon as the score is final, so the Play
@@ -253,6 +270,7 @@ mod tests {
                 },
                 kind: SkinKind::Select,
                 document: serde_json::from_value(serde_json::json!({"type": 5})).unwrap(),
+                detail_menu_warning: None,
                 lua_runtime: None,
                 fonts: Vec::new(),
                 prepared: Vec::new(),
@@ -289,5 +307,43 @@ mod tests {
         prewarm.upload = Some(failed);
         assert!(!prewarm.ready_for_entry(3, 5));
         assert!(!prewarm.ready_for_entry(3, 6));
+    }
+
+    #[test]
+    fn final_play_target_refreshes_result_and_invalidates_its_prewarmed_decode() {
+        let kind = SkinKind::Result;
+        let mut pipeline = SkinPipelineRuntime::new();
+        let generation = pipeline.bump_generation(kind);
+        pipeline.set_pending(kind, true);
+        let mut prewarm = Some(PrewarmedSceneSkin::new(generation, None));
+        let mut summary = debug_boot_result_summary();
+        let fallback = ResolvedTarget::ranking_fallback(TargetOption::IrTop, 0).unwrap();
+        summary.apply_effective_target(Some(&fallback));
+        assert_eq!(summary.target_ex_score, Some(0));
+        assert_eq!(summary.effective_target_name.as_deref(), Some("NO DATA"));
+
+        apply_final_play_target(&mut summary, Some(&fallback), &mut prewarm, &mut pipeline);
+        assert!(prewarm.is_some());
+        assert!(pipeline.is_pending(kind));
+        assert_eq!(pipeline.generation(kind), generation);
+
+        let target = ResolvedTarget::new("IR_TOP", 0);
+        apply_final_play_target(&mut summary, Some(&target), &mut prewarm, &mut pipeline);
+        assert_eq!(summary.target_ex_score, Some(0));
+        assert_eq!(summary.effective_target_name.as_deref(), Some("IR_TOP"));
+        assert!(prewarm.is_none());
+        assert!(!pipeline.is_pending(kind));
+        assert_eq!(pipeline.generation(kind), generation + 1);
+
+        let generation = pipeline.generation(kind);
+        pipeline.set_pending(kind, true);
+        prewarm = Some(PrewarmedSceneSkin::new(generation, None));
+        let updated = ResolvedTarget::new("IR_TOP", 2);
+        apply_final_play_target(&mut summary, Some(&updated), &mut prewarm, &mut pipeline);
+        assert_eq!(summary.target_ex_score, Some(2));
+        assert_eq!(summary.effective_target_name.as_deref(), Some("IR_TOP"));
+        assert!(prewarm.is_none());
+        assert!(!pipeline.is_pending(kind));
+        assert_eq!(pipeline.generation(kind), generation + 1);
     }
 }

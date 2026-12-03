@@ -54,14 +54,14 @@ pub(super) fn build_random_trainer_page(
     }
     ui.label(tr!(text, "random-trainer-description"));
     ui.label(tr!(text, "random-trainer-next-play"));
-    let mut black_white_random = trainer.black_white_random();
-    if ui
-        .checkbox(&mut black_white_random, tr!(text, "random-trainer-black-white"))
-        .on_hover_text(tr!(text, "random-trainer-black-white-help"))
-        .changed()
-    {
-        trainer.set_black_white_random(black_white_random);
-    }
+    ui.horizontal_wrapped(|ui| {
+        let label = tr!(text, "random-trainer-black-white");
+        let mut black_white_random = trainer.black_white_random();
+        if ui.checkbox(&mut black_white_random, &label).changed() {
+            trainer.set_black_white_random(black_white_random);
+        }
+        setting_help(ui, text, &label, "random-trainer-black-white-help");
+    });
     ui.separator();
     ui.label(format!("{} {}", tr!(text, "random-trainer-order"), trainer.lane_order_string()));
 

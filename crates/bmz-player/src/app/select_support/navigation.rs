@@ -9,6 +9,12 @@ pub(in crate::app) enum SelectListAction {
     Exit,
 }
 
+impl SelectListAction {
+    pub(in crate::app) fn is_navigation(&self) -> bool {
+        matches!(self, Self::Enter(_) | Self::Exit)
+    }
+}
+
 pub(in crate::app) struct PreparedSelectList {
     pub folder_stack: Vec<String>,
     pub selected_index_stack: Vec<usize>,
@@ -39,7 +45,9 @@ pub(in crate::app) fn prepare_select_list(
             stack.push(path.clone());
             indices.push(index);
             index = 0;
-            key = None;
+            if parse_same_folder_path(path).is_none() {
+                key = None;
+            }
         }
         SelectListAction::Exit => {
             let Some(path) = stack.pop() else {

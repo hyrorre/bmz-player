@@ -6,7 +6,7 @@ fn download_scan_coalescing_tracks_running_and_queued_directories() {
     let (_tx, rx) = mpsc::channel();
     scans.pending = Some(PendingSongScan {
         finished: rx,
-        progress: Arc::new(AtomicU64::new(0)),
+        progress: std::sync::Weak::new(),
         library_roots: None,
         scope: SongScanScope::Paths,
         download_ids: vec![1],
@@ -690,16 +690,108 @@ fn window_attributes_use_configured_video_size() {
 }
 
 #[test]
-fn song_scan_progress_atomic_value_roundtrips() {
-    let progress = ScanProgress { done: 123, total: 456 };
+fn song_scan_progress_describes_discovery_checking_and_finishing() {
+    let text = Localizer::new(crate::i18n::AppLocale::En);
+    let discovering = ScanProgress { total: 45, ..Default::default() };
+    let checking = ScanProgress { phase: ScanPhase::Checking, done: 12, total: 45 };
+    let finishing = ScanProgress { phase: ScanPhase::Finishing, done: 45, total: 45 };
 
-    assert_eq!(unpack_scan_progress(pack_scan_progress(progress)), progress);
+    assert_eq!(song_scan_progress_text(discovering, text), "Finding charts (45 found)");
+    assert_eq!(song_scan_progress_text(checking, text), "Checking charts 12 / 45");
+    assert_eq!(song_scan_progress_text(finishing, text), "Finishing library scan");
+}
+
+#[test]
+fn song_scan_progress_tracks_worker_until_completion_is_applied_in_select() {
+    let mut scan = SongScanRuntime::default();
+    let (tx, finished) = mpsc::channel();
+    let progress = Arc::new(Mutex::new(ScanProgress::default()));
+    scan.pending = Some(PendingSongScan {
+        finished,
+        progress: Arc::downgrade(&progress),
+        library_roots: None,
+        scope: SongScanScope::Paths,
+        download_ids: Vec::new(),
+        download_dirs: Vec::new(),
+    });
+    assert_eq!(scan.active_progress(), Some(ScanProgress::default()));
+
+    // The manual worker continues updating progress after leaving Select.
+    let checking = ScanProgress { phase: ScanPhase::Checking, done: 12, total: 45 };
+    *progress.lock().unwrap() = checking;
+    assert_eq!(scan.active_progress(), Some(checking));
+    let finishing = ScanProgress { phase: ScanPhase::Finishing, done: 45, total: 45 };
+    *progress.lock().unwrap() = finishing;
+    assert_eq!(scan.active_progress(), Some(finishing));
+
+    drop(progress);
+    tx.send(Ok(SongScanResult { report: Default::default(), downloaded: Vec::new() })).unwrap();
+    assert!(scan.active_progress().is_none());
+    scan.queued.push_back(QueuedSongScan {
+        roots: Vec::new(),
+        force: false,
+        label: "next scan".into(),
+        scope: SongScanScope::Library,
+        start_failures: 0,
+    });
+    assert!(scan.take_ready(Instant::now()).is_none());
+    assert!(scan.pending.take().unwrap().finished.try_recv().unwrap().is_ok());
+    assert_eq!(scan.take_ready(Instant::now()).unwrap().label, "next scan");
+}
+
+#[test]
+fn left_overlay_shows_a_toast_first_and_progress_otherwise() {
+    use crate::app::scene_state::left_overlay_text;
+
+    let progress = "Checking charts 12 / 45";
+    let tasks = "REPLAY 3 / 5 | TABLE 1 / 2";
+    for view in [AppViewState::Select, AppViewState::Decide, AppViewState::Result] {
+        for toast in ["Screenshot saved", "OpenGL fallback", "Scan complete", "Download failed"] {
+            assert_eq!(
+                left_overlay_text(&view, Some(toast), Some(progress), || tasks.into()),
+                toast
+            );
+        }
+        let expected = if view == AppViewState::Select {
+            format!("{tasks} | {progress}")
+        } else {
+            tasks.into()
+        };
+        assert_eq!(left_overlay_text(&view, None, Some(progress), || tasks.into()), expected);
+    }
+    assert_eq!(
+        left_overlay_text(&AppViewState::Select, None, Some(progress), String::new),
+        progress
+    );
+    assert!(
+        left_overlay_text(&AppViewState::Play, Some("Complete"), Some(progress), || {
+            tasks.into()
+        })
+        .is_empty()
+    );
+    assert!(
+        left_overlay_text(&AppViewState::Play, None, Some(progress), || tasks.into()).is_empty()
+    );
 }
 
 #[test]
 fn left_overlay_expires_toast() {
-    let toast = Some(("スクリーンショットを保存しました", LEFT_OVERLAY_TOAST_DURATION));
-    assert_eq!(resolve_left_overlay_text(false, toast, ""), "");
+    let toast = Some((
+        "スクリーンショットを保存しました",
+        LEFT_OVERLAY_TOAST_DURATION,
+        LEFT_OVERLAY_TOAST_DURATION,
+    ));
+    assert_eq!(visible_left_overlay_toast(false, toast), None);
+}
+
+#[test]
+fn left_overlay_keeps_detail_toast_for_its_own_duration() {
+    let message = "難易度表を取得できませんでした（2件）";
+    let detail = Some((message, LEFT_OVERLAY_TOAST_DURATION, LEFT_OVERLAY_DETAIL_TOAST_DURATION));
+    assert_eq!(visible_left_overlay_toast(false, detail), Some(message));
+    let expired =
+        Some((message, LEFT_OVERLAY_DETAIL_TOAST_DURATION, LEFT_OVERLAY_DETAIL_TOAST_DURATION));
+    assert_eq!(visible_left_overlay_toast(false, expired), None);
 }
 
 #[test]

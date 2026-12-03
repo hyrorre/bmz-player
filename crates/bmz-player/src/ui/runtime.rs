@@ -75,11 +75,12 @@ impl EguiLayer {
 
     /// BMZ メニューの表示状態を反転する (F1)。
     pub fn toggle(&mut self) {
-        self.visible = !self.visible;
         if self.visible {
-            self.result_panel.request_raise();
-        } else {
+            self.visible = false;
             self.cancel_key_config_listening();
+        } else {
+            open_menu_window(&self.ctx, &mut self.visible);
+            self.result_panel.request_raise();
         }
         tracing::info!(visible = self.visible, "egui menu toggled");
     }
@@ -91,7 +92,7 @@ impl EguiLayer {
     /// ポップアップはキーボードフォーカスを持たず egui-winit が未消費と報告するため、
     /// その ESC は [`MenuEscape::KeptForPopup`] として画面側へ渡さない。
     pub fn close_on_escape(&mut self, egui_consumed: bool) -> MenuEscape {
-        let action = menu_escape_action(self.visible, egui_consumed, self.ctx.any_popup_open());
+        let action = menu_escape_action(&self.ctx, self.visible, egui_consumed);
         if action == MenuEscape::ClosedMenu {
             self.toggle();
         }
@@ -100,19 +101,19 @@ impl EguiLayer {
 
     /// 選曲画面の「詳細設定」から BMZ メニューを開く。表示中のページは維持する。
     pub fn open_advanced_settings(&mut self) {
-        self.visible = true;
+        open_menu_window(&self.ctx, &mut self.visible);
         tracing::info!("egui advanced settings opened from select");
     }
 
     /// 選曲スキンの beatoraja event 14 からスキン設定を直接開く。
     pub fn open_skin_settings(&mut self) {
-        self.visible = true;
+        open_menu_window(&self.ctx, &mut self.visible);
         SettingsNavigation::select(&self.ctx, SettingsPage::Skin);
         tracing::info!("egui skin settings opened from select");
     }
 
     pub fn open_random_trainer(&mut self) {
-        self.visible = true;
+        open_menu_window(&self.ctx, &mut self.visible);
         SettingsNavigation::select(&self.ctx, SettingsPage::RandomTrainer);
     }
 
@@ -265,6 +266,22 @@ impl EguiLayer {
             )
     }
 
+    pub(crate) fn cancel_select_navigation_input(&mut self) {
+        self.state.egui_input_mut().events.retain(|event| {
+            matches!(
+                event,
+                egui::Event::PointerMoved(_)
+                    | egui::Event::PointerGone
+                    | egui::Event::WindowFocused(_)
+            )
+        });
+        self.ctx.stop_dragging();
+        self.ctx.input_mut(|input| {
+            input.pointer = Default::default();
+            input.keys_down.clear();
+        });
+    }
+
     /// UI が非表示のフレームを最小構成で進める。
     ///
     /// `take_egui_input` と `textures_delta` の消費は継続し、F1 で再表示したときに
@@ -308,6 +325,9 @@ impl EguiLayer {
             result_started_at,
             course_stage_result,
             course_preview,
+            chart_tool_target,
+            chart_tool_profile,
+            video_export,
             course_editor,
             mut select_course_builder,
             mut practice,
@@ -315,6 +335,8 @@ impl EguiLayer {
             profile_root,
             app_paths,
             difficulty_tables,
+            song_scan_status,
+            table_fetch_status,
             update_dialog,
             obs_connection_status,
             connected_gamepads,
@@ -402,18 +424,26 @@ impl EguiLayer {
                 select_course_builder_action =
                     build_select_course_builder_panel(ui.ctx(), builder, text);
             }
+            if !*visible_flag && info.scene != "Play" {
+                video_export.progress_overlay(ui.ctx(), text);
+            }
             if *visible_flag {
                 let ctx = ui.ctx();
                 if let Some(preview) = course_preview {
                     build_course_preview_panel(ctx, preview, text);
                 }
-                let navigation = SettingsNavigation::load(ctx);
-                let page = navigation.page;
-                if page != SettingsPage::Ir || !settings_editable {
-                    self.ir_manual.queue_hidden();
-                }
                 let profile_name = profile_config.display_name.clone();
                 let build_contents = |ui: &mut egui::Ui, page| match page {
+                    SettingsPage::VideoExport => {
+                        video_export.show(
+                            ui,
+                            chart_tool_target,
+                            app_paths,
+                            profile_config,
+                            chart_tool_profile,
+                            text,
+                        );
+                    }
                     SettingsPage::Downloads => {
                         ui.add_enabled_ui(settings_editable, |ui| {
                             save_app_config |= downloads::build_archive_setting(
@@ -514,6 +544,8 @@ impl EguiLayer {
                                 replay_import_status: &self.replay_import_status,
                                 replay_import_error: &self.replay_import_error,
                                 replay_import_progress: self.replay_import_progress,
+                                song_scan_status,
+                                table_fetch_status,
                                 audio_device_picker: &mut self.audio_device_picker,
                                 obs_scene_picker: &mut self.obs_scene_picker,
                                 obs_connection_status,
@@ -566,7 +598,7 @@ impl EguiLayer {
                             before_obs != serde_json::to_value(&app_config.obs).ok();
                     }
                 };
-                build_menu_window(
+                let menu_expanded = build_menu_window(
                     ctx,
                     visible_flag,
                     &profile_name,
@@ -575,13 +607,15 @@ impl EguiLayer {
                     build_contents,
                 );
                 let result_details = course_result.map(ResultPanelDetails::Course).or_else(|| {
-                    play_result.map(|play| ResultPanelDetails::Play(play.lane_details.as_deref()))
+                    play_result.map(|play| ResultPanelDetails::Play(play.displayed_lanes()))
                 });
                 if let Some(details) = result_details.filter(|_| *visible_flag) {
                     self.result_panel.show(
                         ctx,
                         details,
-                        result_ir.as_deref_mut(),
+                        result_ir
+                            .as_deref_mut()
+                            .filter(|_| play_result.is_none_or(|play| play.comparison().is_none())),
                         result_started_at,
                         text,
                     );
@@ -589,7 +623,11 @@ impl EguiLayer {
                 if settings_editable {
                     build_ir_confirm_modal(ctx, &profile_config.ir, &mut self.ir_manual, text);
                 }
-                if !*visible_flag || !SettingsNavigation::load(ctx).accepts_key_capture() {
+                let navigation = SettingsNavigation::load(ctx);
+                if !menu_expanded || navigation.page != SettingsPage::Ir || !settings_editable {
+                    self.ir_manual.queue_hidden();
+                }
+                if !menu_expanded || !navigation.accepts_key_capture() {
                     self.key_config.listening = None;
                 }
             }
@@ -690,13 +728,15 @@ impl MenuEscape {
 }
 
 pub(super) fn menu_escape_action(
+    ctx: &egui::Context,
     menu_visible: bool,
     egui_consumed: bool,
-    popup_open: bool,
 ) -> MenuEscape {
+    // The winit event arrives between egui passes. Popup memory can already
+    // contain an open popup before the current pass has registered it.
     if !menu_visible || egui_consumed {
         MenuEscape::NotHandled
-    } else if popup_open {
+    } else if egui::Popup::is_any_open(ctx) || ctx.any_popup_open() {
         MenuEscape::KeptForPopup
     } else {
         MenuEscape::ClosedMenu

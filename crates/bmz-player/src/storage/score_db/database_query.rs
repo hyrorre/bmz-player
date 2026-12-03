@@ -1,6 +1,92 @@
 use super::*;
 
+fn count_table(conn: &Connection) -> Result<&'static str> {
+    // Older read-only profiles can be browsed before the next writable migration.
+    Ok(if crate::storage::migration::table_exists(conn, "chart_select_counts")? {
+        "chart_select_counts"
+    } else {
+        "score_best"
+    })
+}
+
 impl ScoreDatabase {
+    /// Any score key omitted from this window has at most the returned play count.
+    pub(crate) fn top_played_chart_hashes(
+        &self,
+        rule_mode: RuleMode,
+        window: usize,
+    ) -> Result<(Vec<String>, Option<u32>)> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT chart_sha256, play_count FROM {}
+             WHERE rule_mode = ?1 AND double_option = ?2 AND play_count > 0
+             ORDER BY play_count DESC LIMIT ?3",
+            count_table(&self.conn)?
+        ))?;
+        let mut rows = stmt.query(params![
+            rule_mode.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            window + 1
+        ])?;
+        let mut hashes = Vec::new();
+        while let Some(row) = rows.next()? {
+            if hashes.len() == window {
+                return Ok((hashes, Some(row.get(1)?)));
+            }
+            hashes.push(row.get(0)?);
+        }
+        Ok((hashes, None))
+    }
+
+    /// The caller checks the resolved LN policy and the complete folder predicate.
+    pub(crate) fn scored_chart_hashes(
+        &self,
+        rule_mode: RuleMode,
+        played_only: bool,
+        clear_filter: Option<impl Fn(&str) -> bool>,
+    ) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT chart_sha256, clear_type FROM {}
+             WHERE rule_mode = ?1 AND double_option = ?2 AND (NOT ?3 OR play_count > 0)",
+            count_table(&self.conn)?
+        ))?;
+        let mut rows = stmt.query(params![
+            rule_mode.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            played_only
+        ])?;
+        let mut hashes = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some(filter) = &clear_filter
+                && !filter(row.get_ref(1)?.as_str()?)
+            {
+                continue;
+            }
+            hashes.push(row.get(0)?);
+        }
+        Ok(hashes)
+    }
+
+    pub(crate) fn update_candidate_hashes_between(
+        &self,
+        start: i64,
+        end: i64,
+    ) -> Result<Vec<String>> {
+        let imported = if crate::storage::migration::table_exists(
+            &self.conn,
+            "imported_best_updates",
+        )? {
+            "UNION SELECT target_hash FROM imported_best_updates WHERE target_kind='chart' AND played_at>=?1 AND played_at<?2"
+        } else {
+            ""
+        };
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT DISTINCT lower(chart_sha256) FROM score_history
+             WHERE source_kind = 'Local' AND autoplay = 0 AND played_at >= ?1 AND played_at < ?2 {imported}"
+        ))?;
+        let rows = stmt.query_map(params![start, end], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Read a consistent snapshot for local rivals without modifying the source DB.
     pub fn all_best_scores(&self) -> Result<Vec<BestScoreSummary>> {
         let transaction = self.conn.unchecked_transaction()?;
@@ -49,9 +135,8 @@ impl ScoreDatabase {
                  ON u.chart_sha256 = r.chart_sha256 AND u.ln_policy = r.ln_policy
                     AND u.double_option = r.double_option AND u.rule_mode = r.rule_mode"
             );
-            let values = score_key_query_params(chunk);
-            let mut stmt = self.conn.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(values.iter()), |row| {
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(params_from_iter(score_key_query_params(chunk)), |row| {
                 let key = ScoreKey::with_options(
                     hex_to_hash::<32>(&row.get::<_, String>(0)?)?,
                     ln_policy_from_row(row, 1)?,
@@ -144,9 +229,26 @@ impl ScoreDatabase {
     }
 
     pub fn best_scores_for_charts(&self, keys: &[ScoreKey]) -> Result<Vec<BestScoreSummary>> {
+        let found = self.best_score_map_for_charts(keys)?;
+        Ok(keys.iter().filter_map(|key| found.get(key).cloned()).collect())
+    }
+
+    pub(crate) fn best_score_map_for_charts(
+        &self,
+        keys: &[ScoreKey],
+    ) -> Result<HashMap<ScoreKey, BestScoreSummary>> {
         let mut seen = HashSet::with_capacity(keys.len());
         let unique_keys = keys.iter().copied().filter(|key| seen.insert(*key)).collect::<Vec<_>>();
-        let mut found = HashMap::with_capacity(unique_keys.len());
+        let mut found = HashMap::new();
+        let counts = count_table(&self.conn)?;
+        let (count_join, count_alias) = if counts == "score_best" {
+            ("", "b")
+        } else {
+            (
+                "JOIN chart_select_counts c USING (chart_sha256, ln_policy, double_option, rule_mode)",
+                "c",
+            )
+        };
 
         for chunk in unique_keys.chunks(SCORE_KEY_LOOKUP_BATCH_SIZE) {
             let placeholders =
@@ -177,8 +279,8 @@ impl ScoreDatabase {
                     b.slow_poor,
                     b.fast_empty_poor,
                     b.slow_empty_poor,
-                    b.play_count,
-                    b.clear_count,
+                    {count_alias}.play_count,
+                    {count_alias}.clear_count,
                     b.device_type,
                     b.played_at,
                     b.replay_path,
@@ -196,15 +298,16 @@ impl ScoreDatabase {
                               WHEN 'Dx' THEN 'Dx' WHEN 'Legacy' THEN 'Legacy' ELSE 'Beatoraja' END = b.rule_mode
                           {eligible_prior}
                     ) END
-                FROM score_best b
+                FROM score_best b {count_join}
                 LEFT JOIN score_history h ON h.id = b.best_score_history_id
                 WHERE (b.chart_sha256, b.ln_policy, b.double_option, b.rule_mode)
                     IN ({placeholders})"
             );
-            let params = score_key_query_params(chunk);
-            let mut stmt = self.conn.prepare(&sql)?;
-            let rows =
-                stmt.query_map(params_from_iter(params.iter()), best_score_summary_from_row)?;
+            let mut stmt = self.conn.prepare_cached(&sql)?;
+            let rows = stmt.query_map(
+                params_from_iter(score_key_query_params(chunk)),
+                best_score_summary_from_row,
+            )?;
             for row in rows {
                 let summary = row?;
                 let key = ScoreKey::with_options(
@@ -217,6 +320,6 @@ impl ScoreDatabase {
             }
         }
 
-        Ok(keys.iter().filter_map(|key| found.get(key).cloned()).collect())
+        Ok(found)
     }
 }

@@ -23,6 +23,7 @@ fn select_upload(generation: u64, name: &str) -> PendingUploadResult {
             load_dependencies: Default::default(),
             kind: SkinKind::Select,
             document,
+            detail_menu_warning: None,
             lua_runtime: None,
             fonts: Vec::new(),
             prepared: Vec::new(),
@@ -102,6 +103,7 @@ local skin = {
 if skin_config == nil then return skin end
 skin.name = state.text(2) .. ":" .. skin_config.option.Theme .. ":" .. skin_config.offset.Panel.x
 skin.text = {{ id = "file", constantText = skin_config.get_path("parts/*.txt") }}
+skin.name = skin.name .. ":" .. state.text(1)
 local count = 0
 skin.text[2] = { id = "count", value = function() count = count + 1; return tostring(count) end }
 skin.destination = {{ id = "count", dst = {{ x = 0, y = 0, w = 100, h = 12 }} }}
@@ -111,6 +113,10 @@ return skin
     let mut renderer = Renderer::default();
     for (index, player, theme, file) in [(0, "First", "One", "one"), (1, "Second", "Two", "two")] {
         let mut profile = ProfileConfig::new_default("test", player, 0);
+        profile.rival.entries.push(crate::bootstrap::profile_tests::local_rival("alice", "Alice"));
+        if index == 0 {
+            profile.rival.active_rival = "alice".into();
+        }
         profile.skin.select = "resource:skins/test/select.luaskin".into();
         profile.skin.select_options.insert("Theme".into(), theme.into());
         profile.skin.select_files.insert("Parts".into(), format!("parts/{file}.txt"));
@@ -133,7 +139,11 @@ return skin
             pipeline.decode_rx.as_ref().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
         assert_eq!(result.generation, generation);
         let decoded = result.result.unwrap();
-        assert_eq!(decoded.document.name, format!("{player}:{}:{}", 900 + index, index * 10));
+        let rival = if index == 0 { "Alice" } else { "" };
+        assert_eq!(
+            decoded.document.name,
+            format!("{player}:{}:{}:{rival}", 900 + index, index * 10)
+        );
         assert!(decoded.document.text[0].constant_text.ends_with(&format!("{file}.txt")));
         assert!(decoded.lua_runtime.is_some());
         install_decoded_skin(&mut renderer, decoded, default_skin_manifest()).unwrap();
@@ -361,13 +371,24 @@ fn profile_switch_keeps_rendering_old_skin_until_commit_and_on_failure() {
         assert_frame(&mut app, "default", "old");
     }
     // 古い結果は保留中の切替も画面も上書きしない。
-    assert!(!app.apply_uploaded_skin(select_upload(generation - 1, "stale")));
+    let mut stale = select_upload(generation - 1, "stale");
+    stale.uploaded.as_mut().unwrap().detail_menu_warning = Some("stale warning".into());
+    assert!(!app.apply_uploaded_skin(stale));
     app.poll_profile_change();
     assert!(app.jobs.profile_change.is_some());
-    assert!(!app.apply_uploaded_skin(select_upload(generation, "new")));
+    let mut new = select_upload(generation, "new");
+    new.uploaded.as_mut().unwrap().detail_menu_warning =
+        Some("bmzDetailMenu.rows[0]: unknown field `categroies`".into());
+    assert!(!app.apply_uploaded_skin(new));
+    assert!(app.smoke.left_overlay_toast.is_none());
     assert_frame(&mut app, "default", "old");
     app.poll_profile_change();
     assert!(app.jobs.profile_change.is_none());
+    let toast = app.smoke.left_overlay_toast.as_ref().unwrap();
+    for text in ["旧Assist", "bmzDetailMenu.rows[0]", "categroies", "未定義"] {
+        assert!(toast.message.contains(text), "{}", toast.message);
+    }
+    assert!(!toast.message.contains("unknown field"));
     assert_frame(&mut app, "next", "new");
     assert!(!app.select.select_scene_timer_armed);
     assert_eq!(

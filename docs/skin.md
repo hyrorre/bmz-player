@@ -809,7 +809,9 @@ LR2と同じく、全体AUTOPLAY中もAUTO SCRATCHのレーンにはAUTO画像�
 `DST_NOTE`は`note.lr2Dst`に全行を保持し、時計・条件・座標・大きさを毎フレーム評価します。
 LR2の5KEYS / 10KEYSのノーツ画像とレーン座標は片側8枠の配置を使います。
 10KEYSとBATTLEでは、スクラッチ位置のスキンオプションを変更しても両側のレーンを保持します。
-縦スクロールでは、同じ時刻のノーツと小節線に共通の移動量を使います。
+縦スクロールでは、ノーツと小節線に共通の移動量を使います。
+ノーツ・ロングノートの両端・小節線の高さは譜面上の位置から求めます。巨大BPMで複数の位置が
+同じµsに入っても、STOP中の `1/512` 小節などでは各小節の先頭のノーツが対応する小節線に揃います。
 移動量の換算基準は1P第1鍵盤の初期レーン高です。各ノーツの描画開始位置と高さは
 そのレーンの `DST_NOTE` に従い、LIFTは判定位置を上げます。
 ノーツRGB/角度を反映し、blendとalphaはLR2のplay-area描画と同様に通常合成・ゲーム側alphaを使います。
@@ -977,6 +979,51 @@ Selectの`judgegraph`（type 0、`backTexOff=0`）は、密度10刻みの帯で�
 Luxe Flat等が使う標準描画であり、スキン側で密度別の背景を定義する必要はありません。
 `backTexOff=1`では帯と時間の補助線を描きません。
 
+### レーン別ノーツ数
+
+選曲と単曲リザルトのLua / JSONスキンでは、スクラッチと各鍵盤のノーツ数をBMZ拡張の数値refで取得できます。
+
+| 数値ref | 名前 | レーン |
+| ---: | --- | --- |
+| 19270 | `bmz_lane_notes_scratch` | 1Pスクラッチ |
+| 19271〜19277 | `bmz_lane_notes_key1` 〜 `bmz_lane_notes_key7` | 1Pの鍵盤1〜7 |
+| 19278〜19284 | `bmz_lane_notes_key8` 〜 `bmz_lane_notes_key14` | DPの2P側の鍵盤1〜7。8Kは`key8`まで、9Kは`key9`までを鍵盤の続きとして使用 |
+| 19285 | `bmz_lane_notes_scratch2` | 2Pスクラッチ |
+
+- 選曲では、ライブラリ解析が集計した元譜面の通常ノートとロングノートの合計です。譜面定義上のCN / HCN終端を含みます。プレイ設定によるレーン変更やLNモード変更はリザルトの集計に反映されます。
+- リザルトでは、「リザルト → 詳細」のノーツ数と同じです。プレイ時の配置と判定方式で数え、コース曲間では該当ステージの値が入ります。
+- 使用レーンにノーツがなければ値は`0`です。未使用レーン、曲以外の選択行、未所持譜面、解析待ち、コース総合リザルトなどで値がない場合、数値部品は非表示になり、Luaの`main_state.number()`は`-2147483648`を返します。
+
+数字画像は`value[].ref`に数値ID、または`value[].value`に名前を指定します。フォントを使う場合は
+`text[].numberRef`に数値IDを指定します。次のJSONは、登録済みフォント`count_font`を使ってKEY1のノーツ数を表示します。
+
+```json
+{
+  "text": [{ "id": "key1_notes", "font": "count_font", "size": 28, "numberRef": 19271 }],
+  "destination": [{ "id": "key1_notes", "dst": [{ "x": 100, "y": 120, "w": 100, "h": 30 }] }]
+}
+```
+
+Luaのruntime callbackでは`main_state.number("bmz_lane_notes_key1")`または`main_state.number(19271)`で参照できます。
+単曲リザルトとコース曲間では、Luaスキンのロード時にも確定済みのノーツ数を取得できます。
+
+### 単曲リザルトのレーン別ランク・EX RATE・BP
+
+単曲リザルト（コース曲間を含む）のLua / JSONスキンには、「リザルト → 詳細」と同じレーン別ランク・EX RATE・BPも公開します。レーンの並びと名前の末尾はノーツ数と共通です。各基底IDに `scratch=0`、`key1〜key14=1〜14`、`scratch2=15` を足すと、対象レーンのIDになります。
+
+| ref | 名前（KEY1の例） | 種類・値 |
+| ---: | --- | --- |
+| 20230〜20245 | `bmz_lane_rank_key1` | textは`AAA`〜`F`または`AUTO`。number・画像インデックスは`1=AAA`、`2=AA`、`3=A`、`4=B`、`5=C`、`6=D`、`7=E`、`8=F`、`9=AUTO` |
+| 20246〜20261 | `bmz_lane_ex_rate_key1` | textは小数1桁のパーセント（`83.3%`など） |
+| 20262〜20277 | `bmz_lane_bp_key1` | numberはそのレーンのBP。FAILED時は詳細パネルと同じく未処理ノーツを含む |
+
+- プレイ時にAuto Scratchが適用されたレーンのランクは`AUTO`です。EX RATEとBPは空欄になります。
+- Luaスキンのロード時にも同じランク・EX RATE・BPを取得できます。成績に応じて表示列や画像を選べます。
+- Auto Scratchが適用されていない使用レーンでは、ノーツ数が0でもBPを返します。ランクとEX RATEは空欄です。
+- 未使用レーンやコース総合リザルトでは参照値がありません。欠損時のtextは空文字、数値部品は非表示、Luaの`main_state.number()`は`-2147483648`です。ランクを`image.ref`や`imageset.ref`で描く場合は、欠損時に選ばれるインデックス`0`に透明画像を置きます。
+
+JSONでは、1Pスクラッチのランクを `text[].value: "bmz_lane_rank_scratch"`、KEY1のEX RATEを `text[].value: "bmz_lane_ex_rate_key1"`、KEY1のBPを `text[].numberRef: 20263` で表示できます。Luaでは `main_state.text("bmz_lane_rank_scratch")`、`main_state.text("bmz_lane_ex_rate_key1")`、`main_state.number("bmz_lane_bp_key1")` で同じ値を取得できます。
+
 ## Playのノート分布グラフ
 
 Playの`judgegraph`は、beatorajaの`SkinNoteDistributionGraph`と同じく1秒ごとのbucketを積み上げます。
@@ -1141,7 +1188,9 @@ callback内で呼ぶと現在フレームの値を取得します。`local numbe
 `floatvalue`等の新しいスキーマやLua APIはこの対応には含みません。
 
 BMZ拡張の名前（`bmz_`で始まる名前）は生成表とは別の表で解決し、生成表に同名がある場合は
-beatorajaの名前を優先します。現在は[BMZ Chart Text Refs](#bmz-chart-text-refs)の名前があります。
+beatorajaの名前を優先します。[レーン別ノーツ数](#レーン別ノーツ数)や
+[BMZ Chart Text Refs](#bmz-chart-text-refs)、[BMZ Difficulty Table Refs](#bmz-difficulty-table-refs)に
+BMZ拡張の名前があります。
 
 ## 最終プレイ日時の数値ref
 
@@ -1180,6 +1229,11 @@ end
 選曲変更に追従する表示は`text[].value`などのcallback内で取得します。
 ロード時はそのロード要求の日時を使い、選択情報のない初期ロードは欠損です。
 
+## Decideの描画
+
+Decide用のスキンが有効でない場合や、そのフレームで描画する要素がない場合は、
+黒背景にFPS表示などの共通オーバーレイだけを重ねます。
+
 ## Decideのロード時の選択譜面
 
 Decideへ入るときのskin再読込は、選択譜面の難易度option 150..155、play level（number 96）、
@@ -1208,7 +1262,14 @@ Playスキンのdecodeは譜面ワーカーの結果を待ち、変換後の譜�
 |---|---|
 | text | 10〜16（曲名・ジャンル・アーティスト）、1001〜1003（難易度表） |
 | option | 150〜155（難易度）、172 / 173（LN）、176 / 177（BPM変化）、180〜184（判定ランク） |
-| number | 90〜92（最大・最小・主BPM）、96（play level）、1163 / 1164（譜面長） |
+| number | 90〜92（最大・最小・主BPM）、96（play level）、160（開始時のBPM）、1163 / 1164（譜面長） |
+
+Play・ResultのLuaロード時も、描画時と同じく `main_state.text(12)` はタイトルとサブタイトルを半角スペースで結びます。
+片方だけならその文字列を返します。たとえばサブタイトルだけが `Sub` の譜面では `Sub` を返します。
+
+Play・Result で FREQ が 0 以外のとき、text 10 / 12 の先頭に `[1.19x] ` のようにそのプレイの倍率を付けます。
+number 90〜92 / 160 は BMZ の整数パーセントの再生倍率を掛けてから整数部を表示します。
+Play の BPM GUIDE と BPM 変化予告の BPM 値も、描画時点の譜面時計の倍率を使います。
 
 難易度の変換はDecide、曲名と判定ランクはResultと同じ処理です。難易度表のtextは空でも値を渡すため、
 `main_state.text(1003) == ""`で判定できます。これらの値はdecode cacheの依存関係に含めます。
@@ -1582,6 +1643,7 @@ beatoraja（`.local/beatoraja`の最新版）とLR2oraja Endless Dream（beatora
 | API | BMZの戻り値 |
 |---|---|
 | `option` / `number` / `float_number` / `text` | 数値IDと名前を受け付けます。[名前によるプロパティ参照](#名前によるプロパティ参照)を参照します |
+| `difficulty_tables()` | 現在の譜面が所属する難易度表の配列を返すBMZ拡張です。[BMZ Difficulty Table Refs](#bmz-difficulty-table-refs)を参照します |
 | `offset` / `event_index` / `judge` | 数値IDだけを受け付けます |
 | `timer` / `time` / `timer_off_value` / `set_timer` | マイクロ秒です。OFF値はBMZでは`-2147483648`です（beatorajaは`Long.MIN_VALUE`） |
 | `exscore()` | number 71と同じ整数です |
@@ -1658,7 +1720,7 @@ LuaJ（Lua 5.2系）との差:
 LWJGL版と同じく`Plus` / `-` / `*` / `/` / `.` / `Enter`の番号になります。コントローラーのボタンは対象外です。
 キー割り当てとは無関係に、ウィンドウがフォーカスを持つ間のキーボード入力だけを反映します。
 
-BMZ独自のAPIは`bmz.option` / `bmz.get_option`、runtime VMだけの`main_state.float`
+BMZ独自のAPIは`bmz.option` / `bmz.get_option`、`main_state.difficulty_tables()`、runtime VMだけの`main_state.float`
 （`float_number`の別名）、`total_play_counts_in_session` / `total_play_notes_in_session` /
 `score_date_sec_time`、名前付きプロパティです。
 
@@ -2251,7 +2313,25 @@ gauge typeで、`0=ASSIST EASY`, `1=EASY`, `2=NORMAL`, `3=HARD`, `4=EX HARD`,
 `5=HAZARD`, `6=CLASS`, `7=EX CLASS`, `8=EX HARD CLASS`です。JSON `gauge.type`の
 ゲージアニメーション種別とも別の値です。
 
+### beatoraja 採点ルールの文字列
+
+beatoraja 開発版の次の text ref は、ID と名前の両方で参照できます。[upstream の StringPropertyFactory](https://github.com/exch-bms2/beatoraja/blob/cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a/src/bms/player/beatoraja/skin/property/StringPropertyFactory.java)
+
+| ID | 名前 | BMZ で返す値 |
+| ---: | --- | --- |
+| 1011 | `primary_scoring_rule` | 主ルール名 |
+| 1012 | `display_scoring_rule` | 表示中のルール名。比較表示時だけ主ルール名と異なる |
+| 1013 | `configured_primary_scoring_rule` | 設定した主ルール名 |
+| 1014 | `scoring_rule` | 単曲リザルトの表示ルールとゲージ。例 `Secondary: DX / HARD` |
+| 1015 | `primary_scoring_details` | 単曲リザルトの設定ルールと適用ルール。例 `beatoraja → beatoraja` |
+
+1011〜1013 は選曲・プレイ・リザルトで有効です。1014・1015 はコース総合など単曲リザルト以外では空文字列です。
+BMZ のルール名は `beatoraja`、`LR2ORAJA`、`DX` です。コースではコース開始時の主ルール名を使います。
+BMZ では設定したルールをそのまま適用し、1014 にルール固有の別スコアは追記しません。
+
 ### BMZ Rule Mode / LN Policy Refs
+
+比較表示中も 1987 と対応 option は主ルールを保持します。判定内訳、レーン別成績、グラフは表示中のルールに従います。
 
 スコア互換ルール、選曲設定のLN方針、ScoreKeyへ正規化されたLN方針を別の状態として公開します。
 JSON skinではnumber/value・imagesetの`ref`、textの`ref`、destinationの`op`から参照できます。
@@ -2654,25 +2734,76 @@ image / imageset refから現在値を取得でき、option 400はCONSTANT有効
 
 イベント79で選んだライバルに選択譜面の
 スコアがあれば、プレイ開始時のターゲットへ自動設定します。未プレイ譜面では通常の
-TARGET設定を使います。名前の表示と比較スコアの有無は独立して扱います。
+TARGET設定を使います。Selectのref 1は、譜面のスコア有無にかかわらず選択中のライバル名を返します。
+
+### アーティスト名のtext ref
+
+選曲中の譜面では、`ref=14`（`artist`）にアーティスト名、`ref=15`（`subartist`）に
+サブアーティスト名を渡します。`ref=16`（`fullartist`）は両方あるときに半角スペースで結び、
+片方だけならその名前、両方とも空なら空文字を返します。たとえば `#SUBARTIST obj: Alice` だけの
+譜面では、`ref=15` と `ref=16` はともに `obj: Alice` です。
+この結合規則はDecide・Play・Resultの描画と、Play・ResultのLuaスキンがロード時に読む
+`main_state.text(16)` にも適用します。
 
 ### ターゲット名のtext ref (BMZ仕様)
 
-Select / Play / Resultで次の意味に統一します。beatorajaのPlay / Resultでref 1とref 3が
-同じ名前を返す仕様とは異なります。
-
 | ref | 内容 |
 | --- | --- |
-| 1 (`STRING_RIVAL`) | 選択中ライバルの名前を優先し、なければ確定したターゲットの名前です。どちらもなければ空文字 |
-| 3 (`STRING_TARGET`) | 選択中のターゲット設定名 (`RANK AAA`, `IR TOP`, `IR NEXT`等)です。未選択は`NO TARGET` |
+| 1 (`STRING_RIVAL`) | Selectでは選択中のライバル名です。Decideでは準備済みの比較対象名、Play / Resultではスコアグラフが比較に使うEX SCOREの対象名です |
+| 3 (`STRING_TARGET`) | Select / Play / Resultでは通常のTARGET設定名（`RANK AAA`、`IR TOP`、`IR NEXT`等）を返します。未選択は`NO TARGET`です。Decideでは空文字を返します |
 
-ref 1の選択ライバル名は、その譜面のスコアがなくても維持します。G-BATTLEではそのプレイで
-選択した対戦相手を優先します。固定ランク目標は設定時に名前が確定し、IR系目標は取得した
-ランキングの対象者名を使います。IR未取得・取得失敗・該当データなしの場合、選択ライバルが
-なければref 1は空文字のままにします。名前とEXスコアは同じランキング行から解決し、
-取得がプレイ開始に間に合わなかった場合も表示へ反映します。
-Resultはプレイ時の名前とターゲット設定を保持し、リザルトのランキング取得や選曲側の
-設定変更で置き換えません。JSON refとLuaの`main_state.text`は同じ規則で評価します。
+beatorajaのPlay / Resultで`ref 1`と`ref 3`が返す比較対象名は、BMZでは`ref 1`に相当します。
+
+通常TARGETを`RANK AA`に設定したPlay / Resultでは、次の値を返します。
+
+| 譜面の比較対象 | ref 1 | ref 3 |
+| --- | --- | --- |
+| 選択ライバル`Alice`のスコアを採用 | `Alice` | `RANK AA` |
+| `Alice`が未プレイで固定目標を採用 | `RANK AA` | `RANK AA` |
+| ライバル未選択で固定目標を採用 | `RANK AA` | `RANK AA` |
+
+ref 1は採用した比較スコアと同じ解決結果を使います。IR・ライバルの目標では、次の表示を使います。
+
+| 設定と解決結果 | ref 1 | 比較EX SCORE |
+| --- | --- | --- |
+| IR目標でランキングが未取得、取得できない、または0人 | `NO DATA` | 0 |
+| 採用したIRランキング行の表示名が空 | `YOU` | その行のEX SCORE |
+| ライバル目標に該当するライバルが未登録 | `NO RIVAL` | 0 |
+| ライバルは登録済みで、目標に使えるスコアがない | `NO DATA` | 0 |
+
+選択ライバルが未プレイの場合は、通常のTARGETの解決結果を使います。上の表はその解決先自体が
+IR・ライバル目標の場合に適用します。IRの遅延取得でランキング行が採用されると、その行のスコアと
+表示名を反映します。ResultにはPlay終了時点の比較スコアと表示名を引き継ぎます。
+コース総合Resultでは各ステージの比較対象名が共通ならその名前、異なる対象のスコアを
+合算した場合は`COURSE TARGET`を返します。
+
+Selectのref 1はbeatorajaと同じくライバル未選択時に空文字です。Decide、Playのロード中、
+PlayスキンのLuaロード時点では、プレイ準備で確定済みの対象名を返します。固定目標と
+`NEXT RANK`はEX SCOREの計算前から名前を取得できます。練習モードや、`NO TARGET`設定で
+ライバルのスコアも採用されない場合など、比較対象がないときは空文字です。プレイ中の更新を
+表示するには`value`の関数内で取得してください。
+
+```json
+{ "id": "comparison_target", "font": "font", "size": 24, "ref": 1 }
+```
+
+JSONでは`"value": "rival"`でも取得できます。
+
+```lua
+local main_state = require("main_state")
+local comparison_target = {
+    id = "comparison_target", font = "font", size = 24,
+    value = function() return main_state.text(1) end
+}
+```
+
+Luaでは`main_state.text("rival")`も使えます。
+LR2 CSVでは`#SRC_TEXT`のref欄に`1`を指定します。
+
+```csv
+#SRC_TEXT,0,0,1,0,0
+#DST_TEXT,0,0,10,20,180,24,0,255,255,255,255,0,0,0,0,0,0,0,0,0,0
+```
 
 譜面再現モード名はbeatoraja互換の`STRING_CHART_REPLICATION_MODE` (`ref=86`)と、
 BMZの動的text id `bmz_select_chart_replication`から`NONE` / `RIVALCHART` /
@@ -2746,6 +2877,12 @@ destinationに`act` / `click`を置くと、textやpanelもimage / imagesetと�
   ]
 }
 ```
+
+### BMZ Select Detail Menu
+
+選曲スキンは `bmzDetailMenu` で詳細パネルの枠数、選択位置、項目順、レイヤーを指定できます。
+Lua と JSON の構文と例は [宣言形式の詳細パネル](select-detail-menu.md) を参照してください。
+以下の v1 参照は従来どおり 7 可視枠と中央 3 を使います。
 
 ### BMZ Select DETAIL OPTIONS v1
 
@@ -3369,6 +3506,9 @@ Lua skinはロード結果のtableに同じキーを設定します。`leadMs`�
 | 19068 | timer | 予告timerです。変化時刻の`leadMs`前に0msで始まり、変化時刻に達するとOFF |
 | 19069 | timer | 直前のBPM変化からの経過msです。最初の変化まではOFF |
 
+- beatoraja互換の現在・最高・最低・メインBPM（160 / 90 / 91 / 92）は、倍精度の値を
+  Javaの`int`と同じ規則で整数化します。例えばBPM `158000158` の下3桁は `158` です。
+  BMZ独自の予告値19061 / 19062は、倍精度の実効BPMを四捨五入します。
 - BPMとSCROLLの変更、およびSTOPの開始・終了をまとめて判定します。STOP開始時は0へ、
   終了時はその位置の`BPM × SCROLL`へ変化します。連続するSTOPの途中では復帰を予告しません。
 - 同じ時刻の更新をすべて適用した前後の値を比較し、四捨五入前の差の絶対値が1未満なら予告しません。
@@ -3426,6 +3566,33 @@ Lua skinはロード結果のtableに同じキー（`bmzExitHold = { builtin = f
   ]
 }
 ```
+
+### BMZ System Message Refs
+
+選曲・決定・リザルトで、本体のシステム通知や処理進捗をスキンが参照できます。プレイ中は本文が空文字になり、表示条件は無効です。プレイ中に出す撮影や操作の通知、プラクティスの音声エラーは本体が左上に表示します。
+既定では本体がウィンドウ左上に、1080p基準の22pxの白文字で表示します。半透明の角丸背景は文字の幅と折り返し後の行数に合わせます。
+JSON／Luaスキンで `bmzSystemMessage` の `builtin` を `false` にすると、システムメッセージをスキン内で描画する方式に切り替わります。
+宣言または `builtin` の省略時は本体が表示します。
+
+| ID | kind | 名前 | 動作 |
+| ---: | --- | --- | --- |
+| 20300 | text | `bmz_system_message` | 表示中の通知、または通知がないときの処理進捗です。表示がない間は空文字を返します |
+| 20301 | option | `bmz_system_message_visible` | 20300が空文字でなければ有効です |
+
+```json
+{
+  "bmzSystemMessage": { "builtin": false },
+  "text": [{ "id": "system_message", "font": "message_font", "size": 24, "value": "bmz_system_message" }],
+  "destination": [
+    { "id": "system_message", "op": [20301], "dst": [{ "x": 24, "y": 664, "w": 920, "h": 32 }] }
+  ]
+}
+```
+
+Luaスキンはロード結果のtableに `bmzSystemMessage = { builtin = false }` を設定します。
+`main_state.text("bmz_system_message")` と `main_state.option("bmz_system_message_visible")` で参照できます。
+スクリーンショットの撮影フレームでは、本体の通知表示と同じ条件で撮影結果などの通知を除いた値を返します。
+FPS・バージョンとBMSの譜面テキストは、それぞれの表示設定に従います。
 
 ### BMZ Chart Text Refs
 
@@ -3555,6 +3722,45 @@ BMS側の解釈:
   不正な定義やIDは無視し、読み込みを中断しません。
 - イベントは時刻順に保持し、描画側は二分探索で現在のイベントを求めます。同じ定義を参照する
   イベントは文字列を共有し、毎フレームの描画データでも複製しません。
+
+### BMZ Difficulty Table Refs
+
+現在の譜面が所属する難易度表を、Luaの配列とLua / JSONスキンのテキスト・表示条件で公開します。
+`20400..=20499`は難易度表用に予約しています。
+
+| ID | 種別 | 名前 | 値 |
+| ---: | --- | --- | --- |
+| 20400 | text | `bmz_difficulty_tables_text` | 全件の`symbol`と`level`を続け、半角スペースで連結した文字列（例 `★11 sl7`） |
+| 20401〜20410 | text | `bmz_difficulty_table_1`〜`bmz_difficulty_table_10` | 先頭10件の個別ラベル（例 `★11`）。該当する所属がない枠は空文字 |
+| 20411 | option | `bmz_difficulty_tables_visible` | 20400が空文字でなければtrue |
+
+JSONの`text[].value`とdestinationの`op`、Luaの`main_state.text()`と`main_state.option()`では、
+上表のプロパティ名または数値IDを使えます。JSONの`text[].ref`は数値IDで指定します。
+
+`main_state.difficulty_tables()`は1始まりのLua配列です。各要素は`symbol`（記号）、`level`（表のレベル）、
+`name`（表名）、`source_url`（取得元）の4つの文字列を持ちます。`level`は`07`や`EX`も原文のまま返します。
+対象は有効な取得元の表と現在のIRアカウントの表です。配列とテキストはDB登録順で、同じ取得元・レベルが
+重複する場合は最初の一致を使います。同じ表の異なるレベルはそれぞれ取得できます。
+
+- Selectではカーソル位置の譜面、単曲Decideではこれからプレイする譜面を参照します。
+  Selectの`songlist.text`でも、同じカーソル位置の所属を参照します。
+- Playでは現在のステージの譜面を参照します。単曲ResultにはPlay開始時の所属が引き継がれます。
+  動画出力のPlayスキンは出力準備時の所属を使います。選曲からキューに追加した出力では、登録時に選んだ
+  出力用プロファイルのIRアカウントで表を絞ります。
+- コースやフォルダの選択中、コースDecide、コース中のステージResult、コースResultでは空になります。
+  対象外のシーン、譜面のハッシュが不明な場合、未所属の場合も、配列は空テーブル、テキストは空文字です。
+
+現在値はruntime callback内で`main_state.difficulty_tables()`を呼んで取得します。
+ロード時はスタブが空テーブルを返します。トップレベルでその戻り値を変数に保存すると、以後も空のままです。
+
+```lua
+local state = require("main_state")
+
+local function first_table_name()
+    local first = state.difficulty_tables()[1]
+    return first and first.name or ""
+end
+```
 
 ### Modified LR2 FAST/SLOW Refs
 

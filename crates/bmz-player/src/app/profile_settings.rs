@@ -84,7 +84,9 @@ impl WinitApp {
             select_entry,
         );
         self.set_select_play_options(next);
-        if select_entry.is_some_and(SettingsEntryId::is_play_setting) {
+        if select_entry
+            .is_some_and(|entry| entry.is_play_setting() && entry != SettingsEntryId::RuleMode)
+        {
             self.invalidate_play_preload();
             self.play.play_media_cache = None;
         }
@@ -100,10 +102,16 @@ impl WinitApp {
                     != self.boot.profile_config.play.seven_to_nine_rule_mode
                 || before.play.s_random_correction
                     != self.boot.profile_config.play.s_random_correction
-                || before.play.freq_semitones != self.boot.profile_config.play.freq_semitones)
+                || before.play.freq_semitones != self.boot.profile_config.play.freq_semitones
+                || before.play.freq_audio_mode != self.boot.profile_config.play.freq_audio_mode)
         {
             self.invalidate_play_preload();
             self.play.play_media_cache = None;
+        } else if select_entry.is_none()
+            && before.play.rule_mode == self.boot.profile_config.play.rule_mode
+            && before.play.additional_rules != self.boot.profile_config.play.additional_rules
+        {
+            self.invalidate_play_preload();
         }
         self.sync_changed_gamepad_analog_config_from_profile(&before.input);
         self.sync_changed_select_input_mode_from_profile(&before.input);

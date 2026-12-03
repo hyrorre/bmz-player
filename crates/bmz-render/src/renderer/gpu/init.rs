@@ -16,7 +16,7 @@ impl WgpuRenderer {
     {
         try_backend_candidates(backend, wgpu::Instance::enabled_backend_features(), |candidate| {
             Self::new(
-                Some((window.clone(), Box::new(display.clone()))),
+                RenderTarget::Window(window.clone(), Box::new(display.clone())),
                 size,
                 present_mode,
                 frame_latency_mode,
@@ -28,7 +28,7 @@ impl WgpuRenderer {
     }
 
     pub(in crate::renderer) fn new<T>(
-        window: Option<(T, Box<dyn wgpu::wgt::WgpuHasDisplayHandle>)>,
+        target: RenderTarget<T>,
         size: SurfaceSize,
         present_mode: WgpuPresentMode,
         frame_latency_mode: WgpuFrameLatencyMode,
@@ -39,9 +39,9 @@ impl WgpuRenderer {
     where
         T: Into<wgpu::SurfaceTarget<'static>>,
     {
-        let (window, display) = match window {
-            Some((window, display)) => (Some(window), Some(display)),
-            None => (None, None),
+        let (window, display, prefer_bgra_on_dx12) = match target {
+            RenderTarget::Window(window, display) => (Some(window), Some(display), false),
+            RenderTarget::Offscreen { prefer_bgra_on_dx12 } => (None, None, prefer_bgra_on_dx12),
         };
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
         descriptor.backends = backend.to_wgpu();
@@ -110,7 +110,14 @@ impl WgpuRenderer {
         } else {
             wgpu::SurfaceConfiguration {
                 usage: screenshot_surface_usage(wgpu::TextureUsages::COPY_SRC),
-                format: wgpu::TextureFormat::Rgba8Unorm,
+                format: if prefer_bgra_on_dx12
+                    && adapter_info.backend == wgpu::Backend::Dx12
+                    && adapter_info.vendor == 0x10de
+                {
+                    wgpu::TextureFormat::Bgra8Unorm
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                },
                 width: size.width,
                 height: size.height,
                 present_mode: wgpu::PresentMode::Fifo,
@@ -155,7 +162,13 @@ impl WgpuRenderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: config.format,
-                usage: config.usage,
+                // Readback exports convert this target to NV12 in a compute pass. The
+                // DX12 NVENC path copies it directly and keeps the original usage.
+                usage: if prefer_bgra_on_dx12 {
+                    config.usage
+                } else {
+                    config.usage | wgpu::TextureUsages::TEXTURE_BINDING
+                },
                 view_formats: &[],
             })
         });

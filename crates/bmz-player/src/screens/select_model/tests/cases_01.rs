@@ -26,6 +26,49 @@ fn load_select_items_in_folder_attaches_best_scores_by_hash() {
 }
 
 #[test]
+fn virtual_folder_root_filter_matches_in_memory_selection_and_tie_order() {
+    let (mut library, _) = open_in_memory_dbs();
+    // Alternate roots and reuse a single chart to exercise duplicate sort keys.
+    let duplicate = chart("Same");
+    for path in [
+        "/a%b_/z/song.bms",
+        "/outside/song.bms",
+        "/a%b_/a/song.bms",
+        "/A%b_/song.bms",
+        "/a%b_suffix/song.bms",
+        "/a%b_/pack.zip!/曲/song.bms",
+    ] {
+        library.upsert_chart_import(&record_for_chart(path, &duplicate)).unwrap();
+    }
+    library
+        .conn()
+        .execute(
+            "UPDATE charts SET folder_path = replace(folder_path, '/', char(92))
+         WHERE folder_path = '/a%b_/z'",
+            [],
+        )
+        .unwrap();
+    let all = library.list_all_charts().unwrap();
+    assert_eq!(all.len(), 6);
+    for roots in [vec![], vec!["/".to_string()], vec![r"\a%b_\".to_string(), "/a%b_/a".into()]] {
+        let expected: Vec<_> = all
+            .iter()
+            .filter(|c| chart_is_in_active_song_roots(c, Some(&roots)))
+            .map(|c| c.chart_id)
+            .collect();
+        let actual: Vec<_> = library
+            .list_charts_in_song_roots(&roots, None)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.chart_id)
+            .collect();
+        assert_eq!(actual, expected, "{roots:?}");
+        let small = library.small_song_root_charts(&roots, 32).unwrap().unwrap();
+        assert_eq!(small.iter().map(|c| c.chart_id).collect::<Vec<_>>(), expected, "{roots:?}");
+    }
+}
+
+#[test]
 fn virtual_folder_profile_query_filters_library_charts() {
     let (mut library_db, score_db) = open_in_memory_dbs();
     let mut low = chart("Low");
@@ -96,6 +139,90 @@ query = "mode == '7K' && level >= 10"
     .unwrap();
     assert_eq!(inactive.lamp_counts.iter().sum::<u32>(), 0);
     std::fs::remove_dir_all(profile_root).unwrap();
+}
+
+#[test]
+fn virtual_folder_candidate_filters_match_full_evaluation() {
+    let (mut library, mut scores) = open_in_memory_dbs();
+    // Exercise the per-query paths even with a tiny fixture, as before index maintenance.
+    library.conn().execute("DROP INDEX idx_charts_select_folder", []).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let today = scores.recent_local_day_ranges(1).unwrap()[0].0;
+    for (name, level) in [("Recent", "1e1"), ("Older", "10?"), ("No analysis", "0")] {
+        let mut chart = chart(name);
+        chart.metadata.play_level = level.into();
+        chart.total_notes = 1;
+        library
+            .upsert_chart_import(&record_for_chart(&format!("/songs/{name}.bms"), &chart))
+            .unwrap();
+        if name == "Recent" {
+            let mut score = score_for_chart(chart.identity.file_sha256);
+            score.played_at = today;
+            scores.insert_score(&score).unwrap();
+            // A stored best can have a clear even with no imported play count.
+            scores.conn().execute("UPDATE score_best SET play_count = 0", []).unwrap();
+        }
+    }
+    library.conn().execute_batch(
+        "UPDATE chart_analysis SET normal_notes = 8, scratch_notes = 2, long_notes = 2, long_scratch_notes = 0, density = 3;
+         DELETE FROM chart_analysis WHERE chart_id = (SELECT id FROM charts WHERE title = 'No analysis');
+         UPDATE chart_file_links SET chart_id = (SELECT id FROM charts WHERE title = 'Older')
+         WHERE chart_id = (SELECT id FROM charts WHERE title = 'No analysis');"
+    ).unwrap();
+    library.conn().execute("UPDATE chart_files SET first_seen_at = ?1", [today]).unwrap();
+    library
+        .conn()
+        .execute(
+            "UPDATE chart_files SET first_seen_at = ?1 WHERE path LIKE '%Older.bms'",
+            [today - 1],
+        )
+        .unwrap();
+    let roots = ["/songs".to_owned()];
+    for (filter, count) in [
+        ("mode == '7K' && level == 10", 1),
+        ("density >= 3 && density < 4", 2),
+        ("scratch_rate >= 0.2 && long_note_rate == 0.2", 2),
+        ("!(density < 3)", 3),
+        ("clear == 5", 1),
+        ("clear == 0", 2),
+        ("clear > 0 && score_rate >= 88.88", 1),
+        ("lamp_updated_at in local_day(0)", 1),
+        ("score_updated_at in local_day(0)", 1),
+        ("added_at in local_day(0)", 1),
+    ] {
+        // The tautologies use additional fields, forcing the general query evaluator.
+        let reference = format!("({filter}) && (mode == '7K' || mode != '7K') && play_count >= 0");
+        std::fs::write(profile.path().join(VIRTUAL_FOLDER_CONFIG_FILE), format!(
+            "version = 1\n[[folders]]\nid = 'fast'\nname = 'Fast'\nquery = \"{filter}\"\n[[folders]]\nid = 'full'\nname = 'Full'\nquery = \"{reference}\"\n"
+        )).unwrap();
+        let result = |id| {
+            let path = format!("bmz-filter:{id}");
+            let items = load_select_items_in_virtual_folder(
+                &library,
+                &scores,
+                profile.path(),
+                &path,
+                LnPolicySetting::AutoLn,
+                RuleMode::Beatoraja,
+                Some(&roots),
+            )
+            .unwrap();
+            let summary = virtual_folder_summary(
+                &library,
+                &scores,
+                profile.path(),
+                &path,
+                LnPolicySetting::AutoLn,
+                RuleMode::Beatoraja,
+                &roots,
+            )
+            .unwrap();
+            (items.into_iter().map(|i| i.display_name().to_string()).collect::<Vec<_>>(), summary)
+        };
+        let actual = result("fast");
+        assert_eq!(actual.0.len(), count, "{filter}");
+        assert_eq!(actual, result("full"), "{filter}");
+    }
 }
 
 #[test]
@@ -217,7 +344,7 @@ fn folder_enrichment_keeps_hash_metadata_for_duplicate_hashes() {
 fn virtual_folder_deduplicates_sha256_before_limit() {
     let (mut library_db, mut score_db) = open_in_memory_dbs();
     let duplicate = chart("Duplicate");
-    let unique = chart("Unique");
+    let unique = chart("A Unique");
     library_db
         .upsert_chart_import(&record_for_chart("/songs/first/duplicate.bms", &duplicate))
         .unwrap();
@@ -244,7 +371,7 @@ version = 1
 id = "limited"
 name = "LIMITED"
 [folders.query]
-filter = "play_count > 0"
+filter = "mode == '7K'"
 order_by = "play_count desc"
 limit = 2
 "#,
@@ -269,7 +396,7 @@ limit = 2
         })
         .collect::<Vec<_>>();
 
-    assert_eq!(titles, ["Duplicate", "Unique"]);
+    assert_eq!(titles, ["Duplicate", "A Unique"]);
     std::fs::remove_dir_all(profile_root).unwrap();
 }
 
@@ -313,6 +440,212 @@ fn built_in_score_folders_exclude_no_play_scores() {
 
         assert_eq!(titles, ["Played"], "unexpected items in {path}");
     }
+}
+
+#[test]
+fn my_best_score_prefilter_preserves_selection_and_summary() {
+    let (mut library, mut scores) = open_in_memory_dbs();
+    let roots = [r"\songs\".to_string()];
+    for i in (0..11).rev() {
+        let played = chart(&format!("Chart {i:02}"));
+        let path = format!("/songs/pack.zip!/chart-{i}/song.bms");
+        library.upsert_chart_import(&record_for_chart(&path, &played)).unwrap();
+        if i == 0 {
+            library
+                .upsert_chart_import(&record_for_chart("/songs/copy/song.bms", &played))
+                .unwrap();
+        }
+        let mut score = score_for_chart(played.identity.file_sha256);
+        if i == 0 {
+            score.clear_type = ClearType::Failed;
+        }
+        scores.insert_score(&score).unwrap();
+    }
+    for (title, path) in [
+        ("A Disabled root", "/songs-disabled/song.bms"),
+        ("B Other LN policy", "/songs/other-ln/song.bms"),
+        ("C Other rule", "/songs/other-rule/song.bms"),
+        ("D Other DP bucket", "/songs/other-dp/song.bms"),
+        ("E Unplayed", "/songs/unplayed/song.bms"),
+    ] {
+        let chart = chart(title);
+        library.upsert_chart_import(&record_for_chart(path, &chart)).unwrap();
+        let mut score = score_for_chart(chart.identity.file_sha256);
+        match title.as_bytes()[0] {
+            b'B' => score.ln_policy = LnScorePolicy::ForceCn,
+            b'C' => score.rule_mode = RuleMode::Dx.as_str().into(),
+            b'D' => score.double_option = crate::select_options::DoubleOptionScoreBucket::Battle,
+            b'E' => continue,
+            _ => {}
+        }
+        scores.insert_score(&score).unwrap();
+    }
+
+    let profile = tempfile::tempdir().unwrap();
+    let path = "bmz-filter:my-best";
+    let load = || {
+        let items = load_select_items_in_virtual_folder(
+            &library,
+            &scores,
+            profile.path(),
+            path,
+            LnPolicySetting::AutoLn,
+            RuleMode::Beatoraja,
+            Some(&roots),
+        )
+        .unwrap();
+        let charts: Vec<_> = items
+            .into_iter()
+            .filter_map(|item| match item {
+                SelectItem::Chart(row) => row.chart.map(|chart| (chart.chart_id, chart.title)),
+                _ => None,
+            })
+            .collect();
+        let summary = virtual_folder_summary(
+            &library,
+            &scores,
+            profile.path(),
+            path,
+            LnPolicySetting::AutoLn,
+            RuleMode::Beatoraja,
+            &roots,
+        )
+        .unwrap();
+        (charts, summary)
+    };
+    let outer = scores.conn().unchecked_transaction().unwrap();
+    let optimized = load();
+    assert!(!scores.conn().is_autocommit());
+    outer.rollback().unwrap();
+    std::fs::write(
+        profile.path().join(VIRTUAL_FOLDER_CONFIG_FILE),
+        r#"
+version = 1
+[[folders]]
+id = "my-best"
+name = "MY BEST"
+[folders.query]
+filter = "clear > 0 && !(play_count == 0)"
+order_by = "play_count desc"
+limit = 10
+"#,
+    )
+    .unwrap();
+    assert_eq!(optimized, load());
+    assert_eq!(
+        optimized.0.into_iter().map(|(_, title)| title).collect::<Vec<_>>(),
+        (0..10).map(|i| format!("Chart {i:02}")).collect::<Vec<_>>()
+    );
+    assert_eq!(optimized.1.lamp_counts[1], 1);
+}
+
+#[test]
+fn my_best_empty_roots_do_not_query_either_database() {
+    let library = LibraryDatabase::from_connection(Connection::open_in_memory().unwrap());
+    let scores = ScoreDatabase::from_connection(Connection::open_in_memory().unwrap());
+    let profile = tempfile::tempdir().unwrap();
+    let items = load_select_items_in_virtual_folder(
+        &library,
+        &scores,
+        profile.path(),
+        "bmz-filter:my-best",
+        LnPolicySetting::AutoLn,
+        RuleMode::Beatoraja,
+        Some(&[]),
+    )
+    .unwrap();
+    assert!(items.is_empty());
+    let summary = virtual_folder_summary(
+        &library,
+        &scores,
+        profile.path(),
+        "bmz-filter:my-best",
+        LnPolicySetting::AutoLn,
+        RuleMode::Beatoraja,
+        &[],
+    )
+    .unwrap();
+    assert_eq!(summary, SelectFolderSummary::default());
+}
+
+#[test]
+fn my_best_includes_ties_and_qualifying_charts_outside_the_initial_window() {
+    let (mut library, mut scores) = open_in_memory_dbs();
+    let profile = tempfile::tempdir().unwrap();
+    for i in (0..48).rev() {
+        let chart = chart(&format!("Chart {i:02}"));
+        let path = format!("/wide/{i}/song.bms");
+        library.upsert_chart_import(&record_for_chart(&path, &chart)).unwrap();
+        scores.insert_score(&score_for_chart(chart.identity.file_sha256)).unwrap();
+    }
+    scores.conn().execute("UPDATE score_best SET play_count = 2", []).unwrap();
+    let low = chart("Only local chart");
+    library.upsert_chart_import(&record_for_chart("/small/song.bms", &low)).unwrap();
+    scores.insert_score(&score_for_chart(low.identity.file_sha256)).unwrap();
+
+    // Put an unprobed tie first in title order, regardless of SQLite's tie order.
+    let (window, _) = scores.top_played_chart_hashes(RuleMode::Beatoraja, 32).unwrap();
+    let outside = (0..48)
+        .map(|i| chart(&format!("Chart {i:02}")))
+        .find(|c| !window.contains(&hash_to_hex(&c.identity.file_sha256)))
+        .unwrap();
+    library
+        .conn()
+        .execute(
+            "UPDATE charts SET title = 'A tie winner' WHERE sha256 = ?1",
+            [hash_to_hex(&outside.identity.file_sha256)],
+        )
+        .unwrap();
+    let load = |roots| {
+        load_select_items_in_virtual_folder(
+            &library,
+            &scores,
+            profile.path(),
+            "bmz-filter:my-best",
+            LnPolicySetting::AutoLn,
+            RuleMode::Beatoraja,
+            roots,
+        )
+        .unwrap()
+    };
+    let all = load(None);
+    assert_eq!(all.len(), 10);
+    assert_eq!(all[0].display_name(), "A tie winner");
+    let small_roots = ["/small".to_string()];
+    let small = load(Some(&small_roots));
+    assert_eq!(small.len(), 1);
+    assert_eq!(small[0].display_name(), "Only local chart");
+}
+
+#[test]
+fn my_best_override_can_include_unplayed_charts() {
+    let (mut library, scores) = open_in_memory_dbs();
+    let unplayed = chart("Unplayed");
+    library.upsert_chart_import(&record_for_chart("/songs/unplayed.bms", &unplayed)).unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    std::fs::write(
+        profile.path().join(VIRTUAL_FOLDER_CONFIG_FILE),
+        r#"
+version = 1
+[[folders]]
+id = "my-best"
+name = "MY BEST"
+query = "play_count > 0 || play_count == 0"
+"#,
+    )
+    .unwrap();
+    let items = load_select_items_in_virtual_folder(
+        &library,
+        &scores,
+        profile.path(),
+        "bmz-filter:my-best",
+        LnPolicySetting::AutoLn,
+        RuleMode::Beatoraja,
+        None,
+    )
+    .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].display_name(), "Unplayed");
 }
 
 #[test]
@@ -380,6 +713,19 @@ fn load_select_items_uses_profile_ln_policy_for_score_lookup() {
         .unwrap();
     assert_eq!(row.best_score.as_ref().map(|s| s.ln_policy), Some(LnScorePolicy::ForceCn));
     assert_eq!(row.best_score.as_ref().map(|s| s.ex_score), Some(200));
+    let chart = row.chart.as_ref().unwrap();
+    for setting in [LnPolicySetting::AutoLn, LnPolicySetting::AutoCn, LnPolicySetting::AutoHcn] {
+        for rule in [RuleMode::Beatoraja, RuleMode::Dx] {
+            let inputs = library_db.folder_score_inputs(&["/songs"], setting, rule).unwrap();
+            assert_eq!(
+                inputs,
+                [(
+                    score_key_for_chart(chart, setting, rule),
+                    chart.scored_total_notes_for_setting(setting)
+                )]
+            );
+        }
+    }
 }
 
 #[test]
@@ -797,6 +1143,7 @@ fn collection_cache_observes_other_connection_commits() {
 
 fn missing_favorite_chart_item_for_test() -> SelectItem {
     SelectItem::Chart(SelectChartRow {
+        table_mode: None,
         last_played_at: None,
         lr2_added_at: None,
         chart: None,

@@ -1,5 +1,6 @@
 import { createError, getQuery, readBody } from 'h3'
 import { IrIdempotencyCollisionError } from '../../services/ir/idempotency'
+import { IrClientVersionError, clientVersionErrorResponse } from '../../services/ir/client_version'
 import {
   IrEvidenceValidationError,
   parseRankingScope,
@@ -35,6 +36,9 @@ export default defineEventHandler(async (event) => {
   try {
     return await submitScore(user, payload, rankingScopes, rankingLimit)
   } catch (error) {
+    if (error instanceof IrClientVersionError) {
+      return clientVersionErrorResponse(event, error)
+    }
     if (error instanceof IrModerationError) {
       throw moderationHttpError(error.code)
     }

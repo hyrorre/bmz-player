@@ -127,6 +127,24 @@ fn zip_and_solid_7z_charts_read_only_their_assets_into_memory() {
 }
 
 #[test]
+fn deferred_solid_archive_keeps_only_the_chart_until_media_load() {
+    let temp = Temp::new("deferred");
+    let path = temp.0.join("song.7z");
+    write_7z(&path, &entries(CHART));
+    let locator = ChartLocator::Archive { container: path, entry: "song/chart.bms".into() };
+    let resolved = locator.resolve_with_archive_prefetch(false).unwrap();
+    let chart =
+        import_bms_chart_with_random_source(&resolved.path, BmsRandomSource::Seed(Some(1)), true)
+            .unwrap()
+            .chart;
+    let resources = resolved.resources().unwrap();
+    assert_eq!(loaded(resources), ["song/chart.bms"]);
+    load_deferred_chart_assets(resources.clone(), &resolved.path, &chart).unwrap();
+    assert!(loaded(resources).contains(&"song/kick.WAV"));
+    assert!(loaded(resources).contains(&"song/bga.png"));
+}
+
+#[test]
 fn reloading_an_unchanged_archive_reuses_its_set_and_a_rewrite_replaces_it() {
     let temp = Temp::new("reuse");
     let path = temp.0.join("song.zip");
@@ -154,6 +172,23 @@ fn reloading_an_unchanged_archive_reuses_its_set_and_a_rewrite_replaces_it() {
 
 #[test]
 fn select_prefetch_reuses_the_play_set_and_still_drops_unused_entries() {
+    // Other archive tests can evict a recent set between drop(prefetched) and load().
+    // Run with an empty registry so this also exercises reuse without a live owner.
+    const CHILD: &str = "BMZ_TEST_PREFETCH_REUSE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "archive_resources::tests::select_prefetch_reuses_the_play_set_and_still_drops_unused_entries"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
     let temp = Temp::new("prefetch");
     let path = temp.0.join("song.7z");
     write_7z(&path, &entries(CHART));

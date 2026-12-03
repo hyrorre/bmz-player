@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn additional_rules_default_off_and_follow_the_selected_primary() {
+    use bmz_gameplay::rule::RuleMode;
+    let profile = ProfileConfig::new_default("default", "Player", 0);
+    let legacy = toml::Value::try_from(&profile).unwrap();
+    assert!(legacy["play"].get("additional_rules").is_none());
+    let mut decoded: ProfileConfig = legacy.try_into().unwrap();
+    assert!(decoded.play.additional_rules.is_empty());
+    decoded.play.additional_rules = vec![RuleMode::Dx];
+    decoded.play.set_primary_rule(RuleMode::Dx);
+    let restored: ProfileConfig = toml::from_str(&toml::to_string(&decoded).unwrap()).unwrap();
+    assert_eq!(restored.play.rule_mode, RuleMode::Dx);
+    assert_eq!(restored.play.additional_rules, [RuleMode::Beatoraja]);
+}
+
+#[test]
+fn freq_audio_mode_defaults_for_old_profiles_and_roundtrips() {
+    use bmz_core::freq::FreqAudioMode;
+
+    let mut profile = ProfileConfig::new_default("default", "Player", 0);
+    let mut legacy = toml::Value::try_from(&profile).unwrap();
+    legacy.get_mut("play").unwrap().as_table_mut().unwrap().remove("freq_audio_mode");
+    let decoded: ProfileConfig = legacy.try_into().unwrap();
+    assert_eq!(decoded.play.freq_audio_mode, FreqAudioMode::Frequency);
+    for mode in FreqAudioMode::ALL {
+        profile.play.freq_audio_mode = mode;
+        let decoded: ProfileConfig = toml::from_str(&toml::to_string(&profile).unwrap()).unwrap();
+        assert_eq!(decoded.play.freq_audio_mode, mode);
+    }
+}
+
+#[test]
 fn show_hidden_notes_defaults_off_and_roundtrips() {
     let mut profile = ProfileConfig::new_default("default", "Player", 0);
     assert!(!profile.play.show_hidden_notes);
@@ -933,7 +964,10 @@ fn input_normalization_migrates_shortcuts_once_and_preserves_later_clears() {
 
     assert_eq!(input.ui.version, UI_INPUT_BINDING_VERSION);
     for &action in CONFIGURABLE_SHORTCUT_ACTIONS {
-        if action == InputActionConfig::OpenRandomTrainer {
+        if matches!(
+            action,
+            InputActionConfig::OpenRandomTrainer | InputActionConfig::SelectExportVideo
+        ) {
             assert!(!input.ui.bindings.iter().any(|entry| entry.action == Some(action)));
             continue;
         }

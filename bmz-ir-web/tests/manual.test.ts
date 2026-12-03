@@ -40,6 +40,20 @@ describe('manual pages', () => {
       }
     }
   })
+
+  test('the G-BATTLE link lands on its section in every locale', () => {
+    for (const locale of MANUAL_LOCALES) {
+      const playOptions = pages[locale].find((page) => page.slug === 'play-options')!
+      const features = pages[locale].find((page) => page.slug === 'features')!
+      const pagePath = (slug: string) => `/${locale}/manual/${slug}`
+      expect(renderManualMarkdown(playOptions.markdown, locale, pagePath)).toContain(
+        `<a href="${pagePath('features')}#g-battle" data-manual-link>G-BATTLE</a>`,
+      )
+      expect(renderManualMarkdown(features.markdown, locale, pagePath)).toContain(
+        '<h2 id="g-battle">G-BATTLE</h2>',
+      )
+    }
+  })
 })
 
 describe('renderManualMarkdown', () => {

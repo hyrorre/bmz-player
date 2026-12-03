@@ -30,6 +30,8 @@ pub use runtime::*;
 
 #[path = "schema/constants.rs"]
 mod schema_constants;
+#[path = "schema/detail_menu.rs"]
+mod schema_detail_menu;
 #[path = "schema/document.rs"]
 mod schema_document;
 #[path = "schema/play.rs"]
@@ -38,6 +40,7 @@ mod schema_play;
 mod schema_visualizers;
 
 pub use schema_constants::*;
+pub use schema_detail_menu::*;
 pub use schema_document::*;
 pub use schema_play::*;
 pub use schema_visualizers::*;
@@ -83,6 +86,22 @@ pub fn parse_skin_dst_if_ops(value: &JsonValue) -> Vec<i32> {
 
 pub fn test_skin_dst_if(if_ops: &[i32], enabled_options: &[i32]) -> bool {
     if_ops.iter().all(|&op| test_json_option_number(op, enabled_options))
+}
+
+/// Returns the keyframes enabled by the skin settings, in declaration order.
+pub fn destination_animation_frames<'a>(
+    dst: &'a [SkinDstEntry],
+    enabled_options: &'a [i32],
+) -> impl Iterator<Item = &'a SkinAnimationDef> + Clone {
+    dst.iter().flat_map(move |entry| match entry {
+        SkinDstEntry::Frame(frame) => std::slice::from_ref(frame),
+        SkinDstEntry::Conditional { if_ops, frames }
+            if test_skin_dst_if(if_ops, enabled_options) =>
+        {
+            frames.as_slice()
+        }
+        SkinDstEntry::Conditional { .. } => &[],
+    })
 }
 
 pub fn default_skin_canvas_width() -> u32 {

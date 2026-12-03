@@ -90,7 +90,7 @@ pub(super) fn note_display_duration_ms(
 pub(crate) fn effective_bpm_for_playback_rate(bpm: f64, playback_rate_percent: u16) -> f64 {
     let playback_rate_percent =
         bmz_audio::clock::clamp_playback_rate_percent(playback_rate_percent);
-    bpm * f64::from(playback_rate_percent) / 100.0
+    bmz_core::freq::bpm_at_playback_rate(bpm, playback_rate_percent)
 }
 
 /// HS CONFIG = LR2のClassic + HS-FIXで、BPM150基準のHS値を実効倍率へ変換する係数。

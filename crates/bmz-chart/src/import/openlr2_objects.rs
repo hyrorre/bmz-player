@@ -57,11 +57,14 @@ pub(super) struct LrObject {
     pub origin: Origin,
     /// BMZ tick of the object, when it maps to one.
     pub tick: Option<u64>,
+    /// The fraction of `tick` in `IMPORT_TICK_SCALE` units.
+    pub sub_tick: u32,
     /// bms-rs object id index of the token, used to find the `#WAV` definition.
     pub wav_key: Option<u16>,
     pub realtime: f64,
     pub realtime_ln: f64,
     pub ln_end_tick: Option<u64>,
+    pub ln_end_sub_tick: u32,
     pub mine: f64,
     pub lnobj_end: bool,
     /// The STOP time a `#xxx09` object adds, in ms: 0 when a later STOP at the
@@ -364,10 +367,12 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                     position_den: divisions as u32,
                     kind: IntermediateObjectKind::BarLine,
                 };
-                let tick = ((measure as usize) < source.measures.len())
+                let import_tick = ((measure as usize) < source.measures.len())
                     .then(|| object_to_tick(&object, &source.measures).ok())
-                    .flatten()
-                    .map(|t| t.0 / crate::timing::IMPORT_TICK_SCALE);
+                    .flatten();
+                let scale = crate::timing::IMPORT_TICK_SCALE;
+                let tick = import_tick.map(|t| t.0 / scale);
+                let sub_tick = import_tick.map_or(0, |t| (t.0 % scale) as u32);
                 // bms-rs indexes object ids in base 62 order, upper case unless #BASE 62.
                 let token = [org_at(ii), org_at(ii + 1)];
                 let key = if base62 { token } else { token.map(|b| b.to_ascii_uppercase()) };
@@ -377,10 +382,12 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                     val: f64::from(value),
                     origin: Origin::Data,
                     tick,
+                    sub_tick,
                     wav_key: super::openlr2::slot_key(&key, true),
                     realtime: -1.0,
                     realtime_ln: -1.0,
                     ln_end_tick: None,
+                    ln_end_sub_tick: 0,
                     mine: 0.0,
                     lnobj_end: false,
                     stop_ms: 0.0,
@@ -416,10 +423,12 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
             val: 1295.0,
             origin: Origin::SoundOnly,
             tick: None,
+            sub_tick: 0,
             wav_key: None,
             realtime: -1.0,
             realtime_ln: -1.0,
             ln_end_tick: None,
+            ln_end_sub_tick: 0,
             mine: 0.0,
             lnobj_end: false,
             stop_ms: 0.0,
@@ -437,10 +446,12 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                 .measures
                 .get(measure as usize)
                 .map(|m| m.start_tick.0 / crate::timing::IMPORT_TICK_SCALE),
+            sub_tick: 0,
             wav_key: None,
             realtime: -1.0,
             realtime_ln: -1.0,
             ln_end_tick: None,
+            ln_end_sub_tick: 0,
             mine: 0.0,
             lnobj_end: false,
             stop_ms: 0.0,
@@ -501,6 +512,7 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                 let start = pending[slot];
                 objects[start].realtime_ln = realtime;
                 objects[start].ln_end_tick = objects[i].tick;
+                objects[start].ln_end_sub_tick = objects[i].sub_tick;
                 pending[slot] = usize::MAX;
             }
         } else if lnobj != -1 && (10..=29).contains(&op) {
@@ -511,6 +523,7 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                 let start = pending[slot];
                 objects[start].realtime_ln = realtime;
                 objects[start].ln_end_tick = objects[i].tick;
+                objects[start].ln_end_sub_tick = objects[i].sub_tick;
                 objects[start].lnobj_end = true;
                 pending[slot] = usize::MAX;
                 objects[i].op += 40;
@@ -683,12 +696,15 @@ pub(super) fn rebuild(
                 let end_id = id();
                 let end_tick =
                     ChartTick(o.ln_end_tick.unwrap_or(tick.0).saturating_add(shift_ticks));
+                let end_sub_tick =
+                    if o.ln_end_tick.is_some() { o.ln_end_sub_tick } else { o.sub_tick };
                 let end_time = floor_us(o.realtime_ln);
                 lane_notes[lane.index()].push(NoteEvent {
                     id: start_id,
                     lane,
                     kind: NoteKind::LongStart,
                     tick,
+                    sub_tick: o.sub_tick,
                     time,
                     sound,
                     layered_sounds: Vec::new(),
@@ -699,6 +715,7 @@ pub(super) fn rebuild(
                     lane,
                     kind: NoteKind::LongEnd,
                     tick: end_tick,
+                    sub_tick: end_sub_tick,
                     time: end_time,
                     sound: None,
                     layered_sounds: Vec::new(),
@@ -715,7 +732,9 @@ pub(super) fn rebuild(
                     start_note_id: start_id,
                     end_note_id: end_id,
                     start_tick: tick,
+                    start_sub_tick: o.sub_tick,
                     end_tick,
+                    end_sub_tick,
                     start_time: time,
                     end_time,
                     sound,
@@ -726,6 +745,7 @@ pub(super) fn rebuild(
                     lane,
                     kind: if mine { NoteKind::Mine } else { NoteKind::Tap },
                     tick,
+                    sub_tick: o.sub_tick,
                     time,
                     sound,
                     layered_sounds: Vec::new(),

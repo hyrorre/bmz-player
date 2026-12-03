@@ -5,6 +5,7 @@ fn result_settles_after_slow_window_without_waiting_for_late_bgm() {
     let mut chart = chart_with_keysound();
     chart.bgm_events.push(SoundEvent {
         tick: ChartTick(384),
+        sub_tick: 0,
         time: TimeUs(2_000_000),
         sound: SoundId(7),
     });

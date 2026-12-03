@@ -78,6 +78,14 @@ impl CollectionDatabase {
         &self.conn
     }
 
+    pub(crate) fn favorite_folder_contents(&self) -> Result<(bool, bool)> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM favorite_charts), EXISTS(SELECT 1 FROM favorite_songs)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
     pub fn favorite_chart_records(&self) -> Result<Vec<FavoriteChartRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT chart_sha256, title_hint, artist_hint, folder_hint, chart_path_hint,
@@ -102,8 +110,21 @@ impl CollectionDatabase {
             .map_err(Into::into)
     }
 
+    pub(crate) fn favorite_song_record(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<FavoriteSongRecord>> {
+        Ok(self.conn.query_row(
+            "SELECT representative_sha256, title_hint, artist_hint, origin_folder_hint, origin_chart_path_hint,
+                    created_at, updated_at FROM favorite_songs WHERE representative_sha256 = ?1",
+            [hash_to_hex(sha256)], favorite_song_record_from_row,
+        ).optional()?)
+    }
+
     pub fn favorite_chart_set(&self) -> Result<HashSet<[u8; 32]>> {
-        Ok(self.favorite_chart_records()?.into_iter().map(|record| record.chart_sha256).collect())
+        let mut stmt = self.conn.prepare_cached("SELECT chart_sha256 FROM favorite_charts")?;
+        let rows = stmt.query_map([], |row| hex_to_hash::<32>(&row.get::<_, String>(0)?))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn is_favorite_chart(&self, chart_sha256: [u8; 32]) -> Result<bool> {

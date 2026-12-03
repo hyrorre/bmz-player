@@ -143,6 +143,14 @@ pub struct LuaSkinOffsetValue {
     pub a: i32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LuaDifficultyTableEntry<'a> {
+    pub symbol: &'a str,
+    pub level: &'a str,
+    pub name: &'a str,
+    pub source_url: &'a str,
+}
+
 /// Lua function fields の評価方法。
 ///
 /// `Auto` は推論できる function を宣言的な skin document へ変換し、推論できない
@@ -164,6 +172,8 @@ pub struct Lr2ContinueAssets {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LuaLoadRuntimeState {
+    /// Applied FREQ used when chart metadata arrives during Play or Result skin loading.
+    pub freq_semitones: i8,
     /// Resolved assets from the previous LR2 scene; immutable for a Result entry.
     pub lr2_continue_assets: std::sync::Arc<Lr2ContinueAssets>,
     /// Physical output pixels; zero when no render target is attached.
@@ -244,6 +254,9 @@ pub trait LuaMainState {
     }
     fn float(&self, id: i32) -> f64;
     fn text(&self, id: i32) -> String;
+    fn difficulty_tables(&self) -> Vec<LuaDifficultyTableEntry<'_>> {
+        Vec::new()
+    }
     fn timer(&self, id: i32) -> Option<i32>;
     fn event_index(&self, id: i32) -> i32;
     fn gauge_type(&self) -> i32;

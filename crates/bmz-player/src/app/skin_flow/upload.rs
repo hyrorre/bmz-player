@@ -187,7 +187,7 @@ impl WinitApp {
             return None;
         }
         let summary = match slot {
-            ResultSkinSlot::Course => self.result.finished_course_skin_summary.as_ref(),
+            ResultSkinSlot::Course => self.result.finished_course_skin_summary.as_deref(),
             ResultSkinSlot::Normal => {
                 self.result.finished_play.as_ref().map(|finished| &finished.summary)
             }
@@ -276,13 +276,13 @@ impl WinitApp {
         let ir_name = result_ir_skin_name(&self.boot.profile_config.ir);
         let runtime_state = self.result_lua_runtime_state(slot, table_song, ir_name);
         let signature = result_skin_signature_for_config(skin, slot, runtime_state);
-        if self.skin.last_result_skin_signature.as_ref() == Some(&signature) {
+        if self.skin.last_result_skin_signature.as_deref() == Some(&signature) {
             tracing::debug!(?slot, "result skin reuse (signature unchanged)");
             return;
         }
 
         let (_, trimmed, options, files, mut runtime_state) = signature.clone();
-        self.skin.last_result_skin_signature = Some(signature);
+        self.skin.last_result_skin_signature = Some(Box::new(signature));
         let generation = self.skin.skin_pipeline.begin_result_load(refresh);
 
         let (path, path_label, options, files) = if trimmed.is_empty() {
@@ -349,9 +349,9 @@ impl WinitApp {
         ir_name: Option<&str>,
     ) -> bmz_skin::LuaLoadRuntimeState {
         let summary = match slot {
-            ResultSkinSlot::Course => self.result.finished_course_skin_summary.as_ref(),
+            ResultSkinSlot::Course => self.result.finished_course_skin_summary.as_deref(),
             ResultSkinSlot::Normal => {
-                self.result.finished_play.as_ref().map(|finished| &finished.summary)
+                self.result.finished_play.as_ref().map(|finished| finished.displayed_summary())
             }
         };
         let key_mode = summary.map(|summary| summary.key_mode).unwrap_or_default();
@@ -364,16 +364,39 @@ impl WinitApp {
             self.current_result_autoplay(),
             key_mode,
             number_values,
+            self.result_lane_scores_for_slot(slot),
             &self.boot.profile_config.display_name,
         );
         if let Some(summary) = summary {
+            let primary = match slot {
+                ResultSkinSlot::Course => self.result.finished_course.as_ref().map(|c| c.rule_mode),
+                ResultSkinSlot::Normal => self.result.finished_play.as_ref().map(|p| p.rule_mode),
+            };
+            if let Some(primary) = primary {
+                apply_scoring_rule_texts(
+                    &mut runtime_state,
+                    primary,
+                    summary.skin_attempt.display_rule_index,
+                    matches!(slot, ResultSkinSlot::Normal)
+                        .then_some(self.result.result_gauge_graph_type),
+                );
+            }
+            runtime_state.freq_semitones = self.freq_for_scene(AppSceneKind::Result);
             let raw_clear_type = self
                 .is_course_intermediate_result()
                 .then(|| self.result.finished_play.as_ref().map(|play| play.result.clear_type))
                 .flatten();
             let failed = result_failed_for_skin_ops(summary.clear_type, raw_clear_type);
             runtime_state.option_values.extend([(90, !failed), (91, failed)]);
-            apply_skin_attempt_lua_load_state(&mut runtime_state, summary.skin_attempt);
+            let attempt = match slot {
+                ResultSkinSlot::Normal => self
+                    .result
+                    .finished_play
+                    .as_ref()
+                    .map_or(summary.skin_attempt, |p| p.displayed_skin_attempt()),
+                ResultSkinSlot::Course => summary.skin_attempt,
+            };
+            apply_skin_attempt_lua_load_state(&mut runtime_state, attempt);
             apply_result_summary_lua_load_state(
                 &mut runtime_state,
                 summary,
@@ -411,6 +434,7 @@ impl WinitApp {
             .result
             .result_ir
             .as_ref()
+            .filter(|_| self.result.finished_play.as_ref().is_none_or(|p| p.comparison().is_none()))
             .map(|state| state.skin_snapshot_for_binding(binding))
             .unwrap_or_default();
         apply_result_ir_lua_load_numbers(&mut runtime_state, ir);
@@ -419,10 +443,11 @@ impl WinitApp {
     }
 
     pub(super) fn refresh_result_skin_load_numbers(&mut self) {
-        let Some((slot, path, ..)) = self.skin.last_result_skin_signature.clone() else {
+        let Some((slot, path, ..)) = self.skin.last_result_skin_signature.as_deref() else {
             return;
         };
-        let Ok(resolved) = self.boot.app_paths.resolve_path_ref(&path) else { return };
+        let slot = *slot;
+        let Ok(resolved) = self.boot.app_paths.resolve_path_ref(path) else { return };
         if !resolved
             .extension()
             .and_then(|ext| ext.to_str())
@@ -470,11 +495,9 @@ impl WinitApp {
                 .finished_course
                 .as_ref()
                 .is_some_and(|course| course.course_score_id.is_some()),
-            ResultSkinSlot::Normal => self
-                .result
-                .finished_play
-                .as_ref()
-                .is_some_and(|finished| finished.stored.score_history_id > 0),
+            ResultSkinSlot::Normal => self.result.finished_play.as_ref().is_some_and(|finished| {
+                finished.comparison().is_none() && finished.stored.score_history_id > 0
+            }),
         }
     }
 
@@ -576,6 +599,7 @@ impl WinitApp {
             load_dependencies,
             kind,
             mut document,
+            detail_menu_warning,
             lua_runtime,
             fonts,
             prepared,
@@ -753,6 +777,25 @@ impl WinitApp {
             document_textures,
             preserve_dynamic_timers,
         );
+        if kind == SkinKind::Select {
+            self.sync_detail_menu_order();
+            if let Some(reason) = detail_menu_warning {
+                let mut args = FluentArgs::new();
+                let message = if let Some((path, field)) = reason.split_once(": unknown field `")
+                    && let Some(field) = field.strip_suffix('`')
+                {
+                    args.set("path", path);
+                    args.set("field", field);
+                    "toast-select-detail-menu-unknown-field"
+                } else {
+                    args.set("reason", reason.as_str());
+                    "toast-select-detail-menu-fallback"
+                };
+                self.show_left_overlay_toast(
+                    Localizer::new(self.boot.profile_config.ui.locale()).format(message, &args),
+                );
+            }
+        }
         self.skin.pending_skin_render_probe =
             Some(PendingSkinRenderProbe { kind, generation, applied_at: Instant::now() });
         // Reclaim both cache metadata and GPU resources after replacing the scene.

@@ -69,12 +69,15 @@ macro_rules! skin_document_render_select_render_methods {
         ) -> Vec<SkinRenderItem> {
             let (mut state, selected_row) = self.select_draw_state(snapshot, dynamic_timers);
             let text = SkinTextState {
+                difficulty_tables: &snapshot.difficulty_tables,
                 chart_md5: selected_row.and_then(|row| row.chart_md5.as_ref()),
                 chart_sha256: selected_row.and_then(|row| row.chart_sha256.as_ref()),
                 player_name: &snapshot.player_name,
+                system_message: &snapshot.overlay.system_message,
                 title: select_detail_title(snapshot, selected_row),
                 subtitle: select_detail_subtitle(snapshot, selected_row),
                 artist: select_detail_artist(snapshot, selected_row),
+                subartist: select_detail_subartist(snapshot, selected_row),
                 genre: select_detail_genre(snapshot, selected_row),
                 difficulty_name: if snapshot.in_settings {
                     ""
@@ -126,10 +129,9 @@ macro_rules! skin_document_render_select_render_methods {
                     .map(|row| string_array_refs(&row.course_titles))
                     .unwrap_or_default(),
                 search_word: &snapshot.search_word,
+                rival_or_target_name: Some(&snapshot.rival_name),
                 search_word_alpha: snapshot.search_word_alpha,
                 search_caret_byte_index: snapshot.search_caret_byte_index,
-                rival: &snapshot.rival_name,
-                resolved_target_name: snapshot.resolved_target_name.as_deref(),
                 ir_ranking: &snapshot.ir,
                 lr2_skin_settings: snapshot.lr2_skin_settings.as_ref(),
                 ..SkinTextState::default()
@@ -315,7 +317,10 @@ macro_rules! skin_document_render_select_render_methods {
                         continue;
                     }
                     let prepared_number = prepare_lua_number_for_destination(
-                        values.get(destination.id.as_str()),
+                        objects.map_or_else(
+                            || values.get(&destination.id),
+                            |o| o.value.map(|i| &self.value[i]),
+                        ),
                         &state,
                     );
                     if matches!(prepared_number, Some(None)) {
@@ -402,7 +407,7 @@ macro_rules! skin_document_render_select_render_methods {
                         ));
                         continue;
                     }
-                    if core::static_image_destination_cacheable(self, destination, &images)
+                    if objects.is_some_and(|o| o.static_image)
                         && let Some(cache) = cache.as_deref_mut()
                     {
                         let cached = cache.cached_static_image_items(destination_index, || {
@@ -524,6 +529,7 @@ macro_rules! skin_document_render_select_render_methods {
                 keyboard_held: snapshot.skin_input.keyboard,
                 skin_offsets: snapshot.skin_offsets,
                 exit_hold: snapshot.exit_hold,
+                system_message_visible: !snapshot.overlay.system_message.is_empty(),
                 select_bar_elapsed_ms: (snapshot.selection_time.0 / 1_000)
                     .clamp(i32::MIN as i64, i32::MAX as i64) as i32,
                 select_option_panel_elapsed_ms: (snapshot.option_panel_time.0 / 1_000)
@@ -642,6 +648,7 @@ macro_rules! skin_document_render_select_render_methods {
                 select_play_level: selected_row.map(select_row_level_number).unwrap_or(0),
                 play_level: selected_row.map(select_row_level_number).unwrap_or(0),
                 table_song: selected_row.is_some_and(|row| !row.table_text_primary.is_empty()),
+                difficulty_tables: snapshot.difficulty_tables.clone(),
                 min_bpm: selected_row.map(|row| row.min_bpm).unwrap_or(0.0),
                 max_bpm: selected_row.map(|row| row.max_bpm).unwrap_or(0.0),
                 has_bpm_stop: selected_row
@@ -704,6 +711,9 @@ macro_rules! skin_document_render_select_render_methods {
                 fast_slow_counts: selected_row.and_then(|row| row.fast_slow_counts),
                 max_combo: selected_row.and_then(|row| row.max_combo).unwrap_or(0),
                 total_notes: selected_row.map(|row| row.total_notes).unwrap_or(0),
+                lane_note_counts: selected_chart
+                    .map(|_| snapshot.lane_note_counts)
+                    .unwrap_or_default(),
                 past_notes: selected_row.map(|row| row.total_notes).unwrap_or(0),
                 gauge: selected_row.and_then(|row| row.gauge_value).unwrap_or(0.0),
                 gauge_auto_shift: snapshot.gauge_auto_shift != "OFF",

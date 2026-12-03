@@ -76,7 +76,7 @@ pub fn schedule_keysounds(session: &mut GameSession, audio: &mut dyn AudioSchedu
                     restart_policy: RestartPolicy::StopSameSound,
                     ..ScheduledSound::immediate(sound_id, volume, 0.0)
                 }
-                .with_chart_slice(&session.chart, session.audio_clock.sample_rate),
+                .with_chart_slice(&session.chart),
             );
         }
     }

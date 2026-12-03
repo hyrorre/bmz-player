@@ -103,10 +103,7 @@ fn battle_target_start_policy_preserves_every_session_mode() {
 
         assert_eq!(options.session_mode, session_mode);
         assert_eq!(options.autoplay, session_mode == SessionMode::AutoplayBattle);
-        assert_eq!(
-            options.resolved_target,
-            Some(ResolvedTarget { name: "RIVAL".to_string(), ex_score: 1234 })
-        );
+        assert_eq!(options.resolved_target, Some(ResolvedTarget::new("RIVAL", 1234)));
     }
 }
 
@@ -488,10 +485,11 @@ fn returning_to_select_reshuffles_system_sound_sets() {
 
 #[test]
 fn left_overlay_hides_toast_while_screenshot_pending() {
-    let toast = Some(("スクリーンショットを保存しました", Duration::from_millis(100)));
-    assert_eq!(resolve_left_overlay_text(true, toast, "SCAN 1 / 2"), "SCAN 1 / 2");
-    assert_eq!(
-        resolve_left_overlay_text(false, toast, "SCAN 1 / 2"),
-        "スクリーンショットを保存しました"
-    );
+    let toast = Some((
+        "スクリーンショットを保存しました",
+        Duration::from_millis(100),
+        LEFT_OVERLAY_TOAST_DURATION,
+    ));
+    assert_eq!(visible_left_overlay_toast(true, toast), None);
+    assert_eq!(visible_left_overlay_toast(false, toast), Some("スクリーンショットを保存しました"));
 }

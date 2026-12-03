@@ -171,12 +171,8 @@ impl WinitApp {
             &boot.app_paths,
             &mut skin_pipeline,
             0,
-            FrontendLuaLoadInputs {
-                player_name: &boot.profile_config.display_name,
-                ir_name: result_ir_skin_name(&boot.profile_config.ir),
-                player_stats: &player_stats,
-            },
-            &boot.profile_config.skin,
+            &boot.profile_config,
+            &player_stats,
             !viewer_mode,
             options.lua_skin_runtime_mode,
             boot.app_config.select.experimental_detail_options,
@@ -251,6 +247,7 @@ impl WinitApp {
                         false,
                         KeyMode::default(),
                         BTreeMap::new(),
+                        Default::default(),
                         &boot.profile_config.display_name,
                     ),
                     options.lua_skin_runtime_mode,
@@ -287,6 +284,12 @@ impl WinitApp {
             && boot.app_config.updates.enabled
             && boot.app_config.updates.check_on_startup)
             .then_some(("startup update check", false));
+        let video_export = Box::new(crate::ui::chart_tools::VideoExportPanel::new({
+            let proxy = event_proxy.clone();
+            move || {
+                let _ = proxy.send_event(AppUserEvent::VideoExportFinished);
+            }
+        }));
 
         // Return the heap-owned app directly. Returning `Self` first also reserves
         // full-size temporaries in the async startup frame in debug builds, leaving
@@ -314,6 +317,7 @@ impl WinitApp {
             deferred_boot: deferred_boot_action(boot_chart_id, &options),
             viewer_mode: options.viewer_play,
             viewer_waiting: false,
+            viewer_seeks: Default::default(),
             viewer_chart_path: options.boot_play_path.as_deref().map(PathBuf::from),
             viewer_bms_random_seed: options.boot_bms_random_seed,
             viewer_paused: false,
@@ -336,6 +340,8 @@ impl WinitApp {
                 select_distributions: RefCell::new(Default::default()),
                 difficulty_tables: Vec::new(),
                 table_breadcrumb_cache: RefCell::new(HashMap::new()),
+                difficulty_table_memberships: Default::default(),
+                difficulty_table_revision: 0,
                 select_folder_summaries,
                 selected_index_stack: vec![0; folder_stack.len()],
                 folder_stack,
@@ -391,6 +397,7 @@ impl WinitApp {
                 pending_course_metrics: None,
                 preloaded_play_session: None,
                 play_preload_generation: 0,
+                play_audio_preparation: Arc::default(),
                 course_metrics_generation: 0,
                 play_media_cache: None,
                 play_ending: None,
@@ -399,6 +406,7 @@ impl WinitApp {
                 play_table_text_primary: String::new(),
                 play_table_text_secondary: String::new(),
                 play_table_text_fallback: String::new(),
+                difficulty_table_memberships: Default::default(),
                 play_option_input: None,
                 play_analog_scroll_buffer: 0,
                 play_analog_last_tick_at: None,
@@ -425,9 +433,11 @@ impl WinitApp {
                 play_e3_held: false,
                 play_exit_hold_started_at: None,
                 practice_session: None,
+                pending_practice_audio: None,
+                previous_play_pcm: None,
                 practice_chart_zero_time: None,
             },
-            result: ResultRuntimeState {
+            result: Box::new(ResultRuntimeState {
                 prepared_course_finish: None,
                 finished_course: None,
                 finished_course_skin_summary: None,
@@ -451,7 +461,7 @@ impl WinitApp {
                 result_gauge_graph_type: GaugeType::Normal as i32,
                 result_panel: 0,
                 result_ir_scroll: ResultIrScrollRuntime::default(),
-            },
+            }),
             jobs: AppJobs {
                 config_saver: config_saver::ConfigSaver::new(),
                 profile_change: None,
@@ -516,7 +526,7 @@ impl WinitApp {
                 skin_video_sources: initial_skin_video_sources,
                 pending_skin_render_probe: None,
                 last_play_skin_signature: None,
-                last_result_skin_signature: initial_result_skin_signature,
+                last_result_skin_signature: initial_result_skin_signature.map(Box::new),
                 result_skin_prewarm: None,
                 select_skin_prewarm: None,
             },
@@ -541,6 +551,7 @@ impl WinitApp {
             },
             ui: UiRuntimeState {
                 egui: None,
+                video_export,
                 #[cfg(target_os = "linux")]
                 wayland_clipboard: None,
                 #[cfg(target_os = "linux")]

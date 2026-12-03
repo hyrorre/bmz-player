@@ -6,6 +6,7 @@ use super::*;
 fn reflect_at(chart: &mut PlayableChart, time: i64) {
     chart.timing_events.push(TimingEvent {
         tick: ChartTick(1_920),
+        sub_tick: 0,
         time: TimeUs(time),
         kind: TimingEventKind::BpmReflection,
     });

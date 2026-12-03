@@ -79,7 +79,7 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn advance_select_hold_move(&mut self) {
+    pub(super) fn advance_select_hold_move(&mut self, now: Instant) {
         if !self.ui.focused {
             self.clear_select_hold();
             return;
@@ -89,29 +89,45 @@ impl WinitApp {
             return;
         }
         self.release_select_hold_without_pressed_control();
-        let (Some(select_move), Some(started_at), Some(last_trigger_at)) = (
+        let (Some(hold_move), Some(started_at), Some(last_trigger_at)) = (
             self.select.select_hold_move,
             self.select.select_hold_started_at,
             self.select.select_hold_last_trigger_at,
         ) else {
             return;
         };
-        let now = Instant::now();
+        if matches!(hold_move, SelectHoldMove::DetailOption(_)) && !self.detail_options_active() {
+            self.clear_select_hold();
+            return;
+        }
         let elapsed = now.duration_since(started_at);
         if elapsed < select_scroll_repeat_interval(self.select_scroll_duration_low()) {
             return;
         }
         let since_last = now.duration_since(last_trigger_at);
-        if since_last >= select_scroll_repeat_interval(self.select_scroll_duration_high()) {
+        let duration = self.select_scroll_duration_high();
+        if since_last >= select_scroll_repeat_interval(duration) {
             self.select.select_hold_last_trigger_at = Some(now);
-            self.move_selection_with_duration(select_move, self.select_scroll_duration_high());
+            match hold_move {
+                SelectHoldMove::List(select_move) => {
+                    self.move_selection_with_duration(select_move, duration);
+                }
+                SelectHoldMove::DetailOption(direction) => {
+                    self.move_detail_options_with_scroll(direction, duration);
+                }
+            }
         }
     }
 
-    pub(super) fn start_select_hold_move(&mut self, select_move: SelectMove, control: InputSource) {
-        self.select.select_hold_move = Some(select_move);
-        self.select.select_hold_started_at = Some(Instant::now());
-        self.select.select_hold_last_trigger_at = Some(Instant::now());
+    pub(super) fn start_select_hold_move(
+        &mut self,
+        hold_move: SelectHoldMove,
+        control: InputSource,
+    ) {
+        let now = Instant::now();
+        self.select.select_hold_move = Some(hold_move);
+        self.select.select_hold_started_at = Some(now);
+        self.select.select_hold_last_trigger_at = Some(now);
         self.select.select_hold_control = Some(control);
     }
 
@@ -505,18 +521,47 @@ impl WinitApp {
                 return;
             }
         };
-        let Some(&first_chart_id) = chart_ids.first() else {
+        self.select.autoplay_folder = Some(AutoplayFolderSession { chart_ids, next_index: 0 });
+        let Some(first_chart_id) = self.next_autoplay_folder_chart() else {
+            self.select.autoplay_folder = None;
             self.show_left_overlay_toast(text.text("toast-folder-autoplay-empty"));
             return;
         };
         self.clear_active_course_state();
-        self.select.autoplay_folder = Some(AutoplayFolderSession { chart_ids, next_index: 1 });
         let mut options = self.play_start_options();
         options.session_mode = SessionMode::Autoplay;
         options.autoplay = true;
-        self.begin_decide_for_chart(first_chart_id, options);
+        self.begin_decide_for_resolved_chart(first_chart_id, options);
         self.show_left_overlay_toast(text.text("toast-folder-autoplay-started"));
         tracing::info!(folder = %path, first_chart_id, "started folder autoplay");
+    }
+
+    pub(super) fn advance_autoplay_folder(&mut self) {
+        let Some(chart_id) = self.next_autoplay_folder_chart() else {
+            self.abort_pending_play_start();
+            return;
+        };
+        let mut options = self.play_start_options();
+        options.session_mode = SessionMode::Autoplay;
+        options.autoplay = true;
+        self.start_resolved_chart_with_options(chart_id, options);
+        tracing::info!(chart_id, "advanced folder autoplay");
+    }
+
+    fn next_autoplay_folder_chart(&mut self) -> Option<i64> {
+        let session = self.select.autoplay_folder.as_mut()?;
+        while let Some(&chart_id) = session.chart_ids.get(session.next_index) {
+            session.next_index += 1;
+            match self.boot.library_db.verified_chart_source(chart_id) {
+                Ok(source) => return Some(source.chart.chart_id),
+                Err(error) => tracing::warn!(
+                    chart_id,
+                    error = %format_error_chain(&error),
+                    "skipping unavailable chart in folder autoplay"
+                ),
+            }
+        }
+        None
     }
 
     pub(super) fn toggle_favorite_song_selected(&mut self) {
@@ -885,7 +930,12 @@ impl WinitApp {
             );
         }
         if !roots.is_empty() {
-            self.spawn_song_scan(roots, true, "chart download registration".into());
+            self.spawn_song_scan_with_scope(
+                roots,
+                true,
+                "chart download registration".into(),
+                SongScanScope::Downloads,
+            );
         }
     }
 
@@ -1104,7 +1154,7 @@ fn search_mode_cancels_held_ctrl_scratch_scroll() {
     app.select.select_hold_last_trigger_at = Some(earlier);
 
     app.set_search_mode(true);
-    app.advance_select_hold_move();
+    app.advance_select_hold_move(Instant::now());
     assert_eq!(app.select.selected_index, 1);
     assert!(app.select.select_hold_move.is_none());
 }

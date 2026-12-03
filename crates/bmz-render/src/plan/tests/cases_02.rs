@@ -219,7 +219,7 @@ fn result_plan_renders_gaugegraph_from_result_graph_data() {
         lr2_progress: Default::default(),
         operating_time_ms: 0,
         player_name: String::new(),
-        target_name: String::new(),
+        effective_target_name: None,
         target: Default::default(),
         current_fps: 0,
         skin_input: Default::default(),
@@ -248,6 +248,7 @@ fn result_plan_renders_gaugegraph_from_result_graph_data() {
         gauge_value: 80.0,
         gauge_type: bmz_core::clear::GaugeType::Normal as i32,
         total_notes: 100,
+        lane_scores: Default::default(),
         duration_ms: 0,
         note_display_duration_ms: None,
         initial_bpm: 0.0,
@@ -297,6 +298,7 @@ fn result_plan_renders_gaugegraph_from_result_graph_data() {
         table_text_primary: String::new(),
         table_text_secondary: String::new(),
         table_text_fallback: String::new(),
+        difficulty_tables: Default::default(),
         stagefile_background: false,
         stagefile_image_size: None,
         course_titles: Default::default(),
@@ -391,7 +393,7 @@ fn result_plan_renders_timing_distribution_from_result_graph_data() {
         lr2_progress: Default::default(),
         operating_time_ms: 0,
         player_name: String::new(),
-        target_name: String::new(),
+        effective_target_name: None,
         target: Default::default(),
         current_fps: 0,
         skin_input: Default::default(),
@@ -420,6 +422,7 @@ fn result_plan_renders_timing_distribution_from_result_graph_data() {
         gauge_value: 80.0,
         gauge_type: bmz_core::clear::GaugeType::Normal as i32,
         total_notes: 100,
+        lane_scores: Default::default(),
         duration_ms: 0,
         note_display_duration_ms: None,
         initial_bpm: 0.0,
@@ -469,6 +472,7 @@ fn result_plan_renders_timing_distribution_from_result_graph_data() {
         table_text_primary: String::new(),
         table_text_secondary: String::new(),
         table_text_fallback: String::new(),
+        difficulty_tables: Default::default(),
         stagefile_background: false,
         stagefile_image_size: None,
         course_titles: Default::default(),
@@ -586,7 +590,8 @@ fn play_skin_document_receives_target_text() {
     let skin = target_text_skin(0);
     for (target, resolved_name, expected) in [
         ("IR_TOP", None, ""),
-        ("RANK_AAA", None, "RANK AAA"),
+        ("RANK_AAA", None, ""),
+        ("RANK_AAA", Some("RANK AAA"), "RANK AAA"),
         ("", None, ""),
         ("NONE", None, ""),
         ("RIVAL_2", Some("ライバル_A"), "ライバル_A"),
@@ -597,7 +602,7 @@ fn play_skin_document_receives_target_text() {
     ] {
         let snapshot = RenderSnapshot {
             target: target.to_string(),
-            resolved_target_name: resolved_name.map(str::to_string),
+            effective_target_name: resolved_name.map(str::to_string),
             ..RenderSnapshot::default()
         };
         let plan = DrawPlan::from_scene_with_skin(
@@ -610,46 +615,62 @@ fn play_skin_document_receives_target_text() {
 }
 
 #[test]
-fn select_skin_document_separates_rival_name_from_target_setting() {
+fn select_skin_document_shows_the_selected_rival_and_target_setting() {
     let skin = target_text_skin(5);
-    for (target, rival, resolved, expected, setting) in [
-        ("NONE", "", None, "", "NO TARGET"),
-        ("NONE", "未プレイ_A", None, "未プレイ_A", "NO TARGET"),
-        ("RANK_AAA", "", None, "RANK AAA", "RANK AAA"),
-        ("IR_TOP", "", None, "", "IR TOP"),
-        ("IR_TOP", "", Some("AAA"), "AAA", "IR TOP"),
-        ("IR_TOP", "Selected", Some("TopPlayer"), "Selected", "IR TOP"),
+    for (target, rival, setting) in [
+        ("NONE", "", "NO TARGET"),
+        ("RANK_AAA", "", "RANK AAA"),
+        ("NONE", "未プレイ_A", "NO TARGET"),
+        ("RANK_AAA", "Alice", "RANK AAA"),
+        ("IR_TOP", "Alice", "IR TOP"),
     ] {
         let AppSceneSnapshot::Select(mut snapshot) = crate::sample::sample_select_scene() else {
             unreachable!()
         };
         snapshot.target = target.to_string();
+        snapshot.rival_selected = !rival.is_empty();
         snapshot.rival_name = rival.to_string();
-        snapshot.resolved_target_name = resolved.map(str::to_string);
         let plan = DrawPlan::from_scene_with_skin(
             &AppSceneSnapshot::Select(snapshot),
             &skin,
             &mut Default::default(),
         );
-        assert_target_text(&plan, expected, setting);
+        assert_target_text(&plan, rival, setting);
     }
 }
 
 #[test]
 fn result_skin_document_receives_resolved_target_text() {
     let skin = target_text_skin(7);
-    for name in ["ライバル_A", "AAA", "NONE", "RIVAL_2", "RANK AAA", ""] {
+    for effective in [Some("RANK AA"), Some("IR_TOP"), Some("NONE"), Some("RIVAL_2"), None] {
         let AppSceneSnapshot::Result(mut snapshot) = crate::sample::sample_result_scene() else {
             panic!("sample result scene");
         };
-        snapshot.target_name = name.to_string();
+        snapshot.effective_target_name = effective.map(str::to_string);
         snapshot.target = "IR_TOP".to_string();
         let plan = DrawPlan::from_scene_with_skin(
             &AppSceneSnapshot::Result(snapshot),
             &skin,
             &mut crate::skin::DynamicTimerRuntime::default(),
         );
-        assert_target_text(&plan, name, "IR TOP");
+        assert_target_text(&plan, effective.unwrap_or_default(), "IR TOP");
+    }
+}
+
+#[test]
+fn decide_skin_document_displays_only_the_confirmed_effective_target() {
+    let skin = target_text_skin(6);
+    for name in [None, Some("Alice"), Some("NEXT RANK")] {
+        let snapshot = RenderSnapshot {
+            effective_target_name: name.map(str::to_string),
+            ..Default::default()
+        };
+        let plan = DrawPlan::from_scene_with_skin(
+            &AppSceneSnapshot::Decide(snapshot),
+            &skin,
+            &mut Default::default(),
+        );
+        assert_target_text(&plan, name.unwrap_or_default(), "");
     }
 }
 

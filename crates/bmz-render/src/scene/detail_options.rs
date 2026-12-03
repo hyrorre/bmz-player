@@ -61,6 +61,7 @@ pub struct DetailOptionsSnapshot {
     pub cursor: usize,
     /// First displayed item. During scrolling this can lag behind `cursor`.
     pub viewport_start: usize,
+    pub menu_geometry: Option<[usize; 2]>,
     pub items: Arc<[DetailOptionRow]>,
     pub title: String,
     pub scope_label: String,
@@ -78,12 +79,27 @@ impl DetailOptionsSnapshot {
     }
 
     pub fn row_index(&self, slot: usize) -> Option<usize> {
+        self.row_index_with_geometry(slot, [DETAIL_OPTION_ROWS, DETAIL_OPTION_CENTER])
+    }
+
+    pub fn menu_row(&self, slot: usize) -> Option<&DetailOptionRow> {
+        if slot == bmz_skin_document::DETAIL_MENU_FOOTER {
+            return self.selected();
+        }
+        self.menu_row_index(slot).and_then(|index| self.items.get(index))
+    }
+
+    pub fn menu_row_index(&self, slot: usize) -> Option<usize> {
+        self.row_index_with_geometry(slot, self.menu_geometry?)
+    }
+
+    fn row_index_with_geometry(&self, slot: usize, [slots, center]: [usize; 2]) -> Option<usize> {
         let count = self.items.len();
         if self.cursor >= count {
             return None;
         }
-        let center = (self.viewport_start % count + DETAIL_OPTION_CENTER) % count;
-        detail_options_row_index(center, count, slot)
+        let displayed_cursor = (self.viewport_start % count + DETAIL_OPTION_CENTER) % count;
+        row_index(displayed_cursor, count, slot, slots, center)
     }
 }
 
@@ -94,20 +110,39 @@ pub fn detail_options_viewport(cursor: usize, count: usize) -> usize {
 /// Circular viewport with a unique selection at the center. Small catalogues
 /// leave empty slots around their centered window rather than repeat items.
 pub fn detail_options_row_index(cursor: usize, count: usize, slot: usize) -> Option<usize> {
-    if count == 0 || cursor >= count || slot >= DETAIL_OPTION_DRAW_SLOTS {
+    row_index(cursor, count, slot, DETAIL_OPTION_ROWS, DETAIL_OPTION_CENTER)
+}
+
+fn row_index(
+    cursor: usize,
+    count: usize,
+    slot: usize,
+    slots: usize,
+    center: usize,
+) -> Option<usize> {
+    if count == 0 || cursor >= count || slot >= slots + 2 {
         return None;
     }
-    if slot >= DETAIL_OPTION_ROWS {
-        return (count > DETAIL_OPTION_ROWS).then(|| {
-            (cursor as i64 + i64::from(detail_options_column(slot)) - DETAIL_OPTION_CENTER as i64)
-                .rem_euclid(count as i64) as usize
+    let start = (cursor + count - center % count) % count;
+    if slot >= slots {
+        return (count > slots).then(|| {
+            if slot == slots { (start + count - 1) % count } else { (start + slots) % count }
         });
     }
-    let visible = count.min(DETAIL_OPTION_ROWS);
-    let first = DETAIL_OPTION_CENTER - (visible - 1) / 2;
-    (first..first + visible)
-        .contains(&slot)
-        .then(|| (detail_options_viewport(cursor, count) + slot) % count)
+    let visible = count.min(slots);
+    let first = center.saturating_sub((visible - 1) / 2).min(slots - visible);
+    (first..first + visible).contains(&slot).then(|| (start + slot) % count)
+}
+
+pub fn menu_predicate(
+    predicate: &bmz_skin_document::DetailMenuPredicate,
+    panel: Option<&DetailOptionsSnapshot>,
+) -> bool {
+    panel.and_then(|panel| panel.menu_row(predicate.slot)).is_some_and(|row| {
+        (predicate.categories.is_empty() || predicate.categories.contains(&row.category_id))
+            && predicate.item.is_none_or(|item| item == row.item_id)
+            && !predicate.except_items.contains(&row.item_id)
+    })
 }
 
 fn slot(id: i32) -> Option<(usize, i32)> {
@@ -121,7 +156,29 @@ fn slot(id: i32) -> Option<(usize, i32)> {
 }
 
 pub fn number(id: i32, panel: Option<&DetailOptionsSnapshot>) -> Option<i64> {
+    use DetailMenuField::*;
     use bmz_skin_document::*;
+    if let Some((slot, choice, field)) = DetailMenuField::from_binding(id) {
+        let row = panel.and_then(|p| p.menu_row(slot));
+        return Some(row.map_or(-1, |r| match field {
+            ItemId => r.item_id,
+            Category => r.category_id,
+            Value => r.value,
+            Scope => r.scope,
+            ChoiceCount => r.choice_count,
+            ValueIndex => r.value_index,
+            Min | Max | Step => match r.kind {
+                DetailValueKind::Number { min, max, step } => match field {
+                    Min => min,
+                    Max => max,
+                    _ => step,
+                },
+                _ => -1,
+            },
+            ChoiceValue => choice.and_then(|i| r.choices.get(i)).map_or(-1, |c| c.value),
+            _ => -1,
+        }));
+    }
     if let Some((slot, choice, field)) = detail_options_choice_slot(id) {
         return Some(
             panel
@@ -197,7 +254,30 @@ pub fn detail_options_category_caption(category_id: i64) -> &'static str {
 }
 
 pub fn text(id: i32, panel: Option<&DetailOptionsSnapshot>) -> Option<&str> {
+    use DetailMenuField::*;
     use bmz_skin_document::*;
+    if let Some((slot, choice, field)) = DetailMenuField::from_binding(id) {
+        return Some(panel.map_or("", |p| match field {
+            ScopeLabel => &p.scope_label,
+            Guide => &p.guide,
+            Position => &p.position,
+            Title => &p.title,
+            _ => p.menu_row(slot).map_or("", |r| match field {
+                Label => &r.label,
+                ValueLabel => &r.value_label,
+                Status => &r.status,
+                Caption => detail_options_category_caption(r.category_id),
+                Description => &r.description,
+                Reason => &r.reason,
+                Auxiliary => &r.auxiliary,
+                CategoryLabel => &r.category,
+                ChoiceLabel => {
+                    choice.and_then(|i| r.choices.get(i)).map_or("", |c| c.label.as_str())
+                }
+                _ => "",
+            }),
+        }));
+    }
     if let Some((slot, choice, field)) = detail_options_choice_slot(id) {
         return Some(
             panel
@@ -244,7 +324,27 @@ pub fn text(id: i32, panel: Option<&DetailOptionsSnapshot>) -> Option<&str> {
 }
 
 pub fn option(id: i32, panel: Option<&DetailOptionsSnapshot>) -> Option<bool> {
+    use DetailMenuField::*;
     use bmz_skin_document::*;
+    if let Some((slot, choice, field)) = DetailMenuField::from_binding(id) {
+        return Some(panel.is_some_and(|p| p.menu_row(slot).is_some_and(|r| {
+            let choice = choice.and_then(|i| r.choices.get(i));
+            match field {
+                Present => true,
+                Selected => slot == DETAIL_MENU_FOOTER || p.menu_geometry.is_some_and(|[_, center]| slot == center),
+                Editable => r.editable,
+                Effective => r.effective,
+                OutsideChoices => r.kind == DetailValueKind::Enum && r.value_index < 0,
+                Numeric => matches!(r.kind, DetailValueKind::Number { .. }),
+                CanDecrease => r.editable && matches!(r.kind, DetailValueKind::Number { min, .. } if r.value > min),
+                CanIncrease => r.editable && matches!(r.kind, DetailValueKind::Number { max, .. } if r.value < max),
+                ChoicePresent => choice.is_some(),
+                ChoiceSelected => r.value_index >= 0 && choice.is_some_and(|c| c.value == r.value),
+                ChoiceEditable => r.editable && choice.is_some(),
+                _ => false,
+            }
+        })));
+    }
     if let Some((slot, choice, field)) = detail_options_choice_slot(id) {
         return Some(panel.and_then(|p| p.row(slot)).is_some_and(|r| {
             choice < SKIN_DETAIL_OPTIONS_CHOICES
@@ -298,6 +398,7 @@ mod tests {
     fn panel(count: usize, cursor: usize) -> DetailOptionsSnapshot {
         DetailOptionsSnapshot {
             cursor,
+            menu_geometry: None,
             viewport_start: detail_options_viewport(cursor, count),
             items: (0..count)
                 .map(|i| DetailOptionRow {
@@ -356,6 +457,31 @@ mod tests {
                     .filter_map(|slot| detail_options_row_index(cursor, count, slot))
                     .collect();
                 assert_eq!(indices.len(), count.min(7));
+            }
+        }
+    }
+
+    #[test]
+    fn declarative_slots_keep_the_requested_center_and_leave_legacy_slots_alone() {
+        use bmz_skin_document::DetailMenuField;
+        for slots in [1, 4, 10, 32] {
+            for center in 0..slots {
+                for count in [0, 1, 3, 16, 40] {
+                    let mut p = panel(count, count.saturating_sub(1));
+                    let legacy = p.row_index(3);
+                    p.menu_geometry = Some([slots, center]);
+                    let visible: std::collections::HashSet<_> =
+                        (0..slots).filter_map(|slot| p.menu_row_index(slot)).collect();
+                    assert_eq!(visible.len(), count.min(slots));
+                    assert_eq!(p.menu_row_index(center), count.checked_sub(1));
+                    assert_eq!(p.menu_row_index(slots).is_some(), count > slots);
+                    assert_eq!(p.menu_row_index(slots + 1).is_some(), count > slots);
+                    assert_eq!(p.row_index(3), legacy);
+                    assert_eq!(
+                        option(DetailMenuField::Selected.binding(center, None), Some(&p)),
+                        Some(count > 0)
+                    );
+                }
             }
         }
     }

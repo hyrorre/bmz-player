@@ -80,7 +80,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
             chart_sha256: None,
             clear_type: ClearType::NoPlay,
             skin_attempt: Default::default(),
-            target_name: "RANK AAA".to_string(),
+            effective_target_name: Some("RANK AAA".to_string()),
             target: Default::default(),
             arrange: "NORMAL".to_string(),
             arrange_2p: "NORMAL".to_string(),
@@ -155,7 +155,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
                 bpm_graph_segments: vec![bmz_render::snapshot::BpmGraphSegment {
                     start_ratio: 0.0,
                     end_ratio: 1.0,
-                    bpm: 120.0 + duration_ms as f32,
+                    bpm: 120.0 + f64::from(duration_ms),
                     is_stop: false,
                 }],
                 ..Default::default()
@@ -301,6 +301,36 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     assert_eq!(summary.previous_best_clear_type, Some(ClearType::Normal));
     assert_eq!(summary.previous_best_bp, Some(12));
     assert_eq!(summary.target_ex_score, Some(400));
+    assert_eq!(summary.effective_target_name.as_deref(), Some("RANK AAA"));
+    // The terminal stage's target was still unresolved when the course score was saved.
+    let mut last_finished = debug_boot_finished_play_session();
+    last_finished.summary = course.entry_summaries[1].clone();
+    last_finished.summary.apply_effective_target(None);
+    let mut prepared = PreparedCourseFinish {
+        course_id: course.course_id,
+        course_result: course.clone(),
+        course_hash: None,
+        rian_course_hash_v1: None,
+        bms_ir_course_key: None,
+        last_finished: Some(last_finished.clone()),
+    };
+    prepared.course_result.entry_summaries[1] = last_finished.summary;
+    let missing = course_result_summary_for_skin(&prepared.course_result);
+    assert_eq!(missing.target_ex_score, None);
+    assert_eq!(missing.effective_target_name, None);
+
+    let mut final_stage = course.entry_summaries[1].clone();
+    final_stage.apply_effective_target(Some(&ResolvedTarget::new("Alice", 210)));
+    prepared.apply_final_stage_target(&final_stage);
+    let last = &prepared.last_finished.as_ref().unwrap().summary;
+    let stages = &prepared.course_result.entry_summaries;
+    assert_eq!(stages[0], course.entry_summaries[0]);
+    assert_eq!(stages[1], final_stage);
+    assert_eq!(last.target_ex_score, Some(210));
+    assert_eq!(last.effective_target_name.as_deref(), Some("Alice"));
+    let aggregate = course_result_summary_for_skin(&prepared.course_result);
+    assert_eq!(aggregate.target_ex_score, Some(370));
+    assert_eq!(aggregate.effective_target_name.as_deref(), Some("COURSE TARGET"));
     let number_values = result_lua_runtime_number_values_for_summary(&summary);
     assert_eq!(summary.last_played_at, None);
     assert_eq!(number_values.get(&243), Some(&i32::MIN));
@@ -346,7 +376,6 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
     summary.long_note_mode = bmz_chart::model::LongNoteMode::Hcn;
     summary.arrange = "RANDOM".to_string();
     summary.arrange_2p = "MIRROR".to_string();
-    summary.target_name = "RANK AAA".to_string();
     summary.target = crate::select_options::TargetOption::RankAaa;
     let mut runtime_state = lua_runtime_state_for_result(
         false,
@@ -355,6 +384,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
         false,
         KeyMode::K7,
         number_values,
+        Default::default(),
         "Player",
     );
     apply_result_summary_lua_load_state(&mut runtime_state, &summary, "Table", "★12", "Table ★12");

@@ -9,6 +9,10 @@ use bmz_core::time::{ChartTick, TimeUs};
 use rusqlite::params;
 
 use super::*;
+#[path = "tests/beatoraja_courses.rs"]
+mod beatoraja_courses;
+#[path = "tests/external_details.rs"]
+mod external_details;
 #[path = "tests/player_stats.rs"]
 mod player_stats;
 #[path = "tests/regressions.rs"]
@@ -99,7 +103,9 @@ fn undefined_ln_chart(total_notes: u32, long_pairs: u32) -> PlayableChart {
             start_note_id: NoteId(index * 2 + 1),
             end_note_id: NoteId(index * 2 + 2),
             start_tick: ChartTick(0),
+            start_sub_tick: 0,
             end_tick: ChartTick(192),
+            end_sub_tick: 0,
             start_time: TimeUs(0),
             end_time: TimeUs(1_000_000),
             sound: None,

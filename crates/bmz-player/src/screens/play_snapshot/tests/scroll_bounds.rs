@@ -69,14 +69,52 @@ fn add_ln_is_visible_and_shows_its_hold_with_or_without_extra_notes() {
 }
 
 #[test]
+fn early_capture_starts_the_hold_in_every_long_note_mode() {
+    use bmz_chart::model::LongNoteMode::{Cn, Hcn, Hln, Ln};
+    use bmz_gameplay::session::update_hcn_lane_timers;
+
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let now = TimeUs(490_000);
+    let lane = Lane::Key1.index();
+    for mode in [Ln, Cn, Hcn, Hln] {
+        let mut chart = chart_with_long_note();
+        chart.long_notes[0].mode = Some(mode);
+        let mut session =
+            build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+        session.judge.process_input(
+            &session.chart,
+            InputEvent {
+                lane: Lane::Key1,
+                kind: InputKind::Press,
+                time: now,
+                source: InputSource::Human,
+                device_kind: InputDeviceKind::Keyboard,
+                scratch_direction: None,
+            },
+        );
+        update_hcn_lane_timers(&mut session, now);
+        let snap = build_render_snapshot(&session, now, &[], None);
+        assert_eq!(snap.visible_long_notes[0].body_state, LongBodyState::Processing, "{mode:?}");
+        assert_eq!(snap.hold_ms[lane], Some(0), "{mode:?}");
+        assert_eq!(snap.hcn_active_ms[lane], (mode == Hln).then_some(0), "{mode:?}");
+    }
+}
+
+#[test]
 fn negative_bpm_fold_moves_past_unjudged_notes_back_into_the_snapshot() {
     use bmz_chart::model::{BarLine, TimingEvent, TimingEventKind};
 
     let mut chart = chart();
     chart.lane_notes[Lane::Key1.index()][0] = tap_note(1, Lane::Key1, 1_728, 900_000);
-    chart.bar_lines.push(BarLine { measure: 1, tick: ChartTick(1_728), time: TimeUs(900_000) });
+    chart.bar_lines.push(BarLine {
+        measure: 1,
+        tick: ChartTick(1_728),
+        sub_tick: 0,
+        time: TimeUs(900_000),
+    });
     chart.timing_events.push(TimingEvent {
         tick: ChartTick(1_920),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmReflection,
     });
@@ -115,6 +153,7 @@ fn negative_bpm_fold_keeps_the_missed_hln_body_until_its_end() {
     chart.long_notes[0].mode = Some(LongNoteMode::Hln);
     chart.timing_events.push(TimingEvent {
         tick: ChartTick(1_920),
+        sub_tick: 0,
         time: TimeUs(1_000_000),
         kind: TimingEventKind::BpmReflection,
     });
@@ -161,6 +200,7 @@ fn positive_scroll_bound_keeps_every_visible_tick_across_changes_and_duplicates(
             for speed in [0.01, 1.0, 10.0] {
                 let context = ScrollContext {
                     timing_map: &timing,
+                    render_time: TimeUs(0),
                     hispeed: 2.345,
                     visible_lane_fraction: 0.73,
                     lookahead_ticks: 768.0,
@@ -195,6 +235,7 @@ fn non_forward_scroll_and_speed_keep_unrestricted_candidates() {
     for speed in [0.0, -1.0, f64::INFINITY, f64::NAN] {
         let context = ScrollContext {
             timing_map: &timing,
+            render_time: TimeUs(0),
             hispeed: 1.0,
             visible_lane_fraction: 1.0,
             lookahead_ticks: 768.0,

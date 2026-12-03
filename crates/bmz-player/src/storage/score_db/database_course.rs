@@ -1,8 +1,25 @@
 use super::*;
+use crate::storage::import_counts::{CourseDetails, CourseImportOutcome, ImportCounts};
 
 impl ScoreDatabase {
     pub fn insert_course_score(&mut self, record: &CourseScoreInsert) -> Result<i64> {
         super::super::course_score_db::insert_course_score(&mut self.conn, record)
+    }
+
+    pub(in crate::storage) fn insert_imported_course_score(
+        &mut self,
+        record: &CourseScoreInsert,
+        source: ScoreSourceKind,
+        counts: Option<ImportCounts<'_>>,
+        details: CourseDetails<'_>,
+    ) -> Result<CourseImportOutcome> {
+        super::super::course_score_db::insert_imported_course_score(
+            &mut self.conn,
+            record,
+            source,
+            counts,
+            Some(details),
+        )
     }
 
     pub fn insert_imported_course_replay(
@@ -11,6 +28,7 @@ impl ScoreDatabase {
         slot: u8,
         source_path: &str,
         source_fingerprint: &str,
+        expected_score_id: Option<i64>,
     ) -> Result<i64> {
         super::super::course_score_db::insert_imported_course_replay(
             &mut self.conn,
@@ -18,6 +36,7 @@ impl ScoreDatabase {
             slot,
             source_path,
             source_fingerprint,
+            expected_score_id,
         )
     }
 

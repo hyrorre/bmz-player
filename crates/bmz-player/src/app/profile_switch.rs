@@ -87,12 +87,8 @@ fn queue_profile_select_skin(
             if trimmed.is_empty() { BTreeMap::new() } else { skin.select_files.clone() },
             lua_runtime_state_with_mode(
                 lua_runtime_state_with_skin_offsets(
-                    FrontendLuaLoadInputs {
-                        player_name: &profile.display_name,
-                        ir_name: result_ir_skin_name(&profile.ir),
-                        player_stats,
-                    }
-                    .lua_runtime_state(None),
+                    FrontendLuaLoadInputs::from_profile(profile, player_stats)
+                        .select_lua_runtime_state(None),
                     &skin.select_offsets,
                 ),
                 runtime_mode,
@@ -433,6 +429,7 @@ impl WinitApp {
         self.invalidate_select_distributions();
         self.select.select_option_panel = 0;
         self.select.detail_options = Default::default();
+        self.sync_detail_menu_order();
         self.select.select_mode_filter =
             SelectModeFilter::from_str_or_default(&self.boot.profile_config.select.mode_filter);
         self.select.select_difficulty_filter = SelectDifficultyFilter::from_str_or_default(

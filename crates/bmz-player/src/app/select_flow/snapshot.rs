@@ -1,4 +1,5 @@
 use super::*;
+use crate::screens::select_model::search_folder_name;
 
 impl WinitApp {
     pub(super) fn select_snapshot(&self) -> SelectSnapshot {
@@ -48,22 +49,6 @@ impl WinitApp {
                 .rival_for(&self.boot.profile_config.ir, self.selected_chart_ir_sha256()),
         };
         let rival_selected = active_rival_name.is_some() || rival.is_some();
-        let rival_name = active_rival_name.unwrap_or_default();
-        let resolved_target_name = self
-            .select
-            .select_ir
-            .resolved_target_for(
-                &self.boot.profile_config.ir,
-                self.selected_chart_ir_sha256(),
-                self.select.target_option,
-                match selected {
-                    Some(SelectItem::Chart(row)) => {
-                        row.best_score.as_ref().map(|score| score.ex_score)
-                    }
-                    _ => None,
-                },
-            )
-            .map(|target| target.name);
         let selected_course_ir = self.selected_course_ir_target();
         let select_ir_scope_binding = self
             .renderer
@@ -82,6 +67,9 @@ impl WinitApp {
                     "FAVORITE SONG".to_string()
                 }
                 Some(path) if parse_course_contents_path(path).is_some() => "COURSE".to_string(),
+                Some(path) if let Some(query) = parse_search_query(path) => {
+                    search_folder_name(query, text)
+                }
                 Some(path) if path.starts_with(VIRTUAL_FOLDER_PATH_PREFIX) => self
                     .select
                     .virtual_folders
@@ -131,9 +119,8 @@ impl WinitApp {
                 FloatingPolicyConfig::Locked => true,
                 FloatingPolicyConfig::Toggle => self.select.hs_fix_option != HsFixOption::Off,
             });
-        let note_display_duration_ms = mode_config.as_ref().map(|config| {
-            Self::select_note_display_duration_ms_for_config(config, select_floating)
-        });
+        let note_display_duration_ms =
+            mode_config.as_ref().map(Self::configured_note_display_duration_ms);
         let ln_policy_setting = self.boot.profile_config.play.ln_mode_policy;
         let ln_score_policy = match selected {
             Some(SelectItem::Chart(row)) => row.chart.as_ref().map(|chart| {
@@ -147,6 +134,10 @@ impl WinitApp {
             _ => None,
         };
         let source_key_mode = self.selected_source_key_mode();
+        let selected_chart_id = match selected {
+            Some(SelectItem::Chart(row)) => row.chart.as_ref().map(|chart| chart.chart_id),
+            _ => None,
+        };
         let conversion = source_key_mode
             .filter(|mode| self.selected_key_mode_conversion().applies_to(*mode))
             .map(|_| self.selected_key_mode_conversion())
@@ -157,6 +148,7 @@ impl WinitApp {
             DoubleOption::Off
         };
         let skin_attempt = bmz_render::snapshot::SkinAttemptState {
+            display_rule_index: None,
             best_score_options: match selected {
                 Some(SelectItem::Chart(row)) if !self.select.ir_battle.active => {
                     row.best_score.as_ref().and_then(|best| best.play_options)
@@ -277,7 +269,7 @@ impl WinitApp {
             )
         };
         if !self.select.ir_battle.active {
-            self.apply_select_download_progress(&mut rows);
+            self.apply_select_task_progress(&mut rows);
         }
         if matches!(selected, Some(SelectItem::Chart(_)))
             && !self.select.ir_battle.active
@@ -319,7 +311,7 @@ impl WinitApp {
                 &chart_distributions,
                 Some((&self.select.select_ir, self.select.double_option)),
             );
-            self.apply_select_download_progress(&mut displayed_rows);
+            self.apply_select_task_progress(&mut displayed_rows);
             // Preserve selection-only replay/history metadata where windows overlap.
             for row in &mut displayed_rows {
                 if let Some(selected_row) =
@@ -342,6 +334,7 @@ impl WinitApp {
             .filter(|_| !self.select.ir_battle.active)
             .and_then(|path| self.select.select_folder_summaries.current_folder_summary(path));
         SelectSnapshot {
+            difficulty_tables: self.selected_difficulty_table_memberships(selected),
             screen_size: [0, 0],
             time: self.select_time(),
             player_name: String::new(),
@@ -375,10 +368,11 @@ impl WinitApp {
             },
             bar_scroll_progress: select_scroll_fraction(scroll_remaining),
             bar_scroll_rows,
-            selected_chart_id: match selected {
-                Some(SelectItem::Chart(row)) => row.chart.as_ref().map(|chart| chart.chart_id),
-                _ => None,
-            },
+            selected_chart_id,
+            lane_note_counts: selected_chart_id
+                .and_then(|id| chart_distributions.get(&id))
+                .map(|chart| chart.lane_note_counts)
+                .unwrap_or_default(),
             selected_replay_slot: if self.select.ir_battle.active {
                 None
             } else {
@@ -410,7 +404,6 @@ impl WinitApp {
             // リプレイ／ライバル配置をここへ渡す。
             lane_shuffle_pattern: Vec::new(),
             target: self.select.target_option.as_string(),
-            resolved_target_name,
             chart_replication_mode: self
                 .boot
                 .profile_config
@@ -568,7 +561,7 @@ impl WinitApp {
             ),
             rival,
             rival_selected,
-            rival_name,
+            rival_name: active_rival_name.unwrap_or_default(),
             replay_slot_rule_indices: replay_slot_rule_indices(
                 &self.boot.profile_config.replay.slot_rules,
             ),
@@ -660,51 +653,8 @@ impl WinitApp {
         })
     }
 
-    pub(super) fn select_note_display_duration_ms_for_skin(profile: &ProfileConfig) -> i32 {
-        crate::config::play::duration_ms_from_green_number(
-            profile.play_mode_config(profile.active_play_mode).target_green_number.max(1),
-        ) as i32
-    }
-
-    pub(super) fn select_note_display_duration_ms_for_config(
-        config: &PlayModeConfig,
-        select_floating: bool,
-    ) -> i32 {
-        let green = if !select_floating && config.base_hispeed == BaseHispeedConfig::Normal {
-            crate::config::play::normal_hispeed_green_number(config.normal_hispeed_level)
-        } else {
-            config.target_green_number.max(1)
-        };
-        let sudden = if config.lane_effect.sudden_enabled() {
-            crate::config::play::lane_unit_to_f32(config.sudden)
-        } else {
-            0.0
-        };
-        let hidden = if config.lane_effect.hidden_enabled() {
-            crate::config::play::lane_unit_to_f32(config.hidden)
-        } else {
-            0.0
-        };
-        let visible = if select_floating {
-            let lift = if config.lift_enabled {
-                crate::config::play::lane_unit_to_f32(config.lift)
-            } else {
-                0.0
-            };
-            let floating_visible = crate::config::play::visible_lane_fraction(sudden, lift);
-            if floating_visible > f32::EPSILON {
-                let hidden_extent = (1.0 - lift) * hidden;
-                ((floating_visible - hidden_extent).clamp(0.0, floating_visible) / floating_visible)
-                    .clamp(0.0, 1.0)
-            } else {
-                0.0
-            }
-        } else {
-            (1.0 - sudden - hidden).clamp(0.0, 1.0)
-        };
-        (crate::config::play::duration_ms_from_green_number(green) as f32 * visible)
-            .round()
-            .clamp(0.0, i32::MAX as f32) as i32
+    pub(super) fn configured_note_display_duration_ms(config: &PlayModeConfig) -> i32 {
+        crate::config::play::duration_ms_from_green_number(config.target_green_number.max(1)) as i32
     }
 
     pub(super) fn ensure_visible_select_chart_distributions(&self, visible_limit: usize) {

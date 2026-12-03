@@ -20,9 +20,9 @@ pub struct PlaySkinChartFacts {
     pub(crate) play_level: String,
     pub(crate) judge_rank: Option<i32>,
     pub(crate) has_long_notes: bool,
-    pub(crate) min_bpm: f32,
-    pub(crate) max_bpm: f32,
-    pub(crate) main_bpm: f32,
+    pub(crate) min_bpm: f64,
+    pub(crate) max_bpm: f64,
+    pub(crate) main_bpm: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -33,8 +33,8 @@ pub struct PlayRenderSnapshotCache {
     pub(super) bpm_graph_segments: Arc<[bmz_render::chart_graph::BpmGraphSegment]>,
     /// All notes unjudged; the gameplay thread publishes later judge states.
     pub(crate) play_note_graphs: PlayNoteGraphs,
-    pub(super) min_bpm: f32,
-    pub(super) max_bpm: f32,
+    pub(super) min_bpm: f64,
+    pub(super) max_bpm: f64,
     pub(super) has_bpm_stop: bool,
     pub(super) bpm_changes: Arc<[BpmChangePoint]>,
     pub(super) end_of_note_time: TimeUs,
@@ -77,8 +77,8 @@ impl PlayRenderSnapshotCache {
         let judge_graph_density = Arc::from(build_judge_graph_density(chart).into_boxed_slice());
         let bpm_graph_segments = Arc::from(build_bpm_graph_segments(chart).into_boxed_slice());
         let play_note_graphs = play_note_graphs_for_chart(chart);
-        let min_bpm = chart_min_bpm(chart) as f32;
-        let max_bpm = chart_max_bpm(chart) as f32;
+        let min_bpm = chart_min_bpm(chart);
+        let max_bpm = chart_max_bpm(chart);
         let has_bpm_stop = chart
             .timing_events
             .iter()
@@ -132,7 +132,7 @@ impl PlayRenderSnapshotCache {
                 has_long_notes: !chart.long_notes.is_empty(),
                 min_bpm,
                 max_bpm,
-                main_bpm: chart.metadata.initial_bpm as f32,
+                main_bpm: chart.metadata.initial_bpm,
             }),
             conditional_revision: chart.metadata.conditional_revision,
             judge_graph_density,

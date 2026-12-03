@@ -154,6 +154,11 @@ impl WinitApp {
         let course_metrics = library_snapshot.metrics;
         let first_chart = library_snapshot.first_chart;
         // All fallible preparation above leaves the current Result intact.
+        if self.result.finished_course.is_some() {
+            // Retire the final stage before the first stage's preload decides
+            // whether it must wait for the callback's SPEED PCM.
+            self.audio.draining_audio = None;
+        }
         self.clear_finished_course();
         self.result.finished_play = None;
         self.result.result_exit = None;

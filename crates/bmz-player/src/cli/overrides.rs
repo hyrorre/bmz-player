@@ -228,6 +228,15 @@ pub fn print_effective(
     paths: &crate::paths::AppPaths,
     profile_id: Option<&str>,
 ) -> Result<()> {
+    print_effective_with_profile(command, paths, profile_id, None)
+}
+
+pub(crate) fn print_effective_with_profile(
+    command: &super::Command,
+    paths: &crate::paths::AppPaths,
+    profile_id: Option<&str>,
+    profile: Option<ProfileConfig>,
+) -> Result<()> {
     let (play, window, chart, export) = match command {
         super::Command::Run(o) => (
             &o.play_overrides,
@@ -249,8 +258,13 @@ pub fn print_effective(
         AppConfig::default()
     };
     let id = profile_id.unwrap_or(&app.active_profile).to_string();
-    let profile_paths = crate::paths::resolve_profile_paths(paths, &id)?;
-    let mut profile = crate::config::load::load_profile_config(&profile_paths.profile_toml)?;
+    let mut profile = match profile {
+        Some(profile) => profile,
+        None => {
+            let profile_paths = crate::paths::resolve_profile_paths(paths, &id)?;
+            crate::config::load::load_profile_config(&profile_paths.profile_toml)?
+        }
+    };
     if let Some(path) = &chart {
         use crate::storage::{
             library_db::LibraryDatabase,

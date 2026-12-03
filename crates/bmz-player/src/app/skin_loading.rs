@@ -13,14 +13,16 @@ pub(super) fn load_initial_skin_textures(
     app_paths: &crate::paths::AppPaths,
     pipeline: &mut SkinPipelineRuntime,
     generation: u64,
-    frontend: FrontendLuaLoadInputs<'_>,
-    skin: &SkinConfig,
+    profile: &ProfileConfig,
+    player_stats: &PlayerStatsSnapshot,
     load_frontend_skins: bool,
     lua_runtime_mode: bmz_skin::LuaSkinRuntimeMode,
     experimental_detail_options: bool,
     startup_started_at: Instant,
 ) -> (Option<SkinManifest>, HashMap<SkinKind, Vec<ActiveSkinVideoSource>>, bool, bool, bool) {
     tracing::info!("startup initial skin texture load begin");
+    let skin = &profile.skin;
+    let frontend = FrontendLuaLoadInputs::from_profile(profile, player_stats);
     // Queue Select before loading the default assets. Its decode overlaps
     // window/surface initialization and ensure_window installs it before presenting.
     let mut pending_select = false;
@@ -72,6 +74,7 @@ pub(super) fn load_initial_skin_textures(
                                 false,
                                 KeyMode::default(),
                                 BTreeMap::new(),
+                                Default::default(),
                                 frontend.player_name,
                             ),
                             &skin.result_offsets,
@@ -118,7 +121,7 @@ pub(super) fn load_initial_skin_textures(
                         active_select_files.clone(),
                         lua_runtime_state_with_mode(
                             lua_runtime_state_with_skin_offsets(
-                                frontend.lua_runtime_state(None),
+                                frontend.select_lua_runtime_state(None),
                                 &skin.select_offsets,
                             ),
                             lua_runtime_mode,
@@ -354,11 +357,11 @@ pub(super) fn frontend_skin_load(
         return None;
     }
     let skin_options = if trimmed.is_empty() { BTreeMap::new() } else { options.clone() };
-    let mut runtime_state = frontend.lua_runtime_state(if kind == SkinKind::Select {
-        select_last_played_at
+    let mut runtime_state = if kind == SkinKind::Select {
+        frontend.select_lua_runtime_state(select_last_played_at)
     } else {
-        None
-    });
+        frontend.lua_runtime_state(None)
+    };
     if kind == SkinKind::Select {
         apply_chart_hashes_lua_load_state(
             &mut runtime_state,
@@ -411,12 +414,36 @@ pub(super) fn spawn_frontend_skin_decode(
 /// Profile values that Select / Decide skins read while loading.
 #[derive(Clone, Copy)]
 pub(super) struct FrontendLuaLoadInputs<'a> {
+    pub(super) rule_mode: bmz_gameplay::rule::RuleMode,
     pub(super) player_name: &'a str,
     pub(super) ir_name: Option<&'a str>,
+    pub(super) select_rival_name: Option<&'a str>,
     pub(super) player_stats: &'a PlayerStatsSnapshot,
 }
 
-impl FrontendLuaLoadInputs<'_> {
+impl<'a> FrontendLuaLoadInputs<'a> {
+    pub(super) fn from_profile(
+        profile: &'a ProfileConfig,
+        player_stats: &'a PlayerStatsSnapshot,
+    ) -> Self {
+        Self {
+            rule_mode: profile.play.rule_mode,
+            player_name: &profile.display_name,
+            ir_name: result_ir_skin_name(&profile.ir),
+            select_rival_name: crate::screens::select_ir::configured_rival_name(profile),
+            player_stats,
+        }
+    }
+
+    pub(super) fn select_lua_runtime_state(
+        self,
+        last_played_at: Option<i64>,
+    ) -> bmz_skin::LuaLoadRuntimeState {
+        let mut state = self.lua_runtime_state(last_played_at);
+        apply_scoring_rule_texts(&mut state, self.rule_mode, None, None);
+        state
+    }
+
     pub(super) fn lua_runtime_state(
         self,
         last_played_at: Option<i64>,
@@ -426,6 +453,7 @@ impl FrontendLuaLoadInputs<'_> {
             self.ir_name,
             last_played_at,
         );
+        runtime_state.text_values.insert(1, self.select_rival_name.unwrap_or_default().to_string());
         apply_player_stats_lua_load_state(&mut runtime_state, self.player_stats);
         runtime_state
     }

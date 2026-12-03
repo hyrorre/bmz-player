@@ -207,6 +207,7 @@ pub struct DecodedSkin {
     pub load_dependencies: SkinLoadDependencies,
     pub kind: SkinKind,
     pub document: SkinDocument,
+    pub detail_menu_warning: Option<String>,
     pub lua_runtime: Option<LuaSkinRuntime>,
     pub fonts: Vec<DecodedFont>,
     pub sources: Vec<DecodedSource>,

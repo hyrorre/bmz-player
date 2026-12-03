@@ -107,6 +107,7 @@ fn action_groups_keep_screen_order_and_play_visual_shortcuts() {
             InputActionConfig::SelectOpenFolder,
             InputActionConfig::SelectReload,
             InputActionConfig::SelectAutoplayFolder,
+            InputActionConfig::SelectExportVideo,
         ]
     );
     assert_eq!(PLAY_ACTIONS.len(), 7);

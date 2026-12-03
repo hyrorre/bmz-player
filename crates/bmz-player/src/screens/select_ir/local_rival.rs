@@ -1,5 +1,4 @@
 use super::*;
-use crate::config::profile_config::RivalEntry;
 use crate::paths::{AppPaths, resolve_profile_paths};
 use crate::storage::migration::SCORE_DB_VERSION;
 use crate::storage::score_db::{BestScoreSummary, ScoreDatabase, ScoreKey};
@@ -136,12 +135,7 @@ impl SelectIrRanking {
         profile: &ProfileConfig,
         paths: &AppPaths,
     ) -> Option<LocalRivalLoadError> {
-        let entry = profile.rival.entries.iter().find(|entry| {
-            entry.id == profile.rival.active_rival
-                && matches!(entry.source, RivalSourceConfig::LocalProfile)
-                && entry.profile_id != profile.id
-        });
-        let target = entry.and_then(|entry: &RivalEntry| {
+        let target = selected_local_rival(profile).and_then(|entry| {
             resolve_profile_paths(paths, &entry.profile_id).ok().map(|paths| LocalRivalTarget {
                 path: paths.score_db,
                 name: entry.display_name.clone(),
@@ -181,9 +175,8 @@ impl SelectIrRanking {
 
     pub fn local_rival_target_for(&self, key: ScoreKey) -> Option<ResolvedTarget> {
         let score = self.local_rival.score(key)?;
-        score.numeric_score_available.then(|| ResolvedTarget {
-            name: self.local_rival.name().unwrap_or_default().to_string(),
-            ex_score: score.ex_score,
+        score.numeric_score_available.then(|| {
+            ResolvedTarget::new(self.local_rival.name().unwrap_or_default(), score.ex_score)
         })
     }
 
@@ -308,7 +301,9 @@ mod tests {
                 assert!(ranking.local_rival_target_for(key).is_none());
                 assert!(ranking.rival_ex_score_for(key, 0).is_none());
             } else {
-                assert_eq!(ranking.local_rival_target_for(key).unwrap().ex_score, score.ex_score);
+                let target = ranking.local_rival_target_for(key).unwrap();
+                assert_eq!(target.ex_score, score.ex_score);
+                assert_eq!(target.name, "Past self");
             }
         }
         assert_eq!(db.all_best_scores().unwrap(), before);
@@ -427,6 +422,13 @@ mod tests {
             });
         }
         assert_eq!(selectable_rival_ids(&profile), ["local-past"]);
+        // Same whitespace handling as the IR rival lookup.
+        for (active, name) in
+            [(" local-past ", Some("past")), (" local-current ", None), (" ", None)]
+        {
+            profile.rival.active_rival = active.into();
+            assert_eq!(configured_rival_name(&profile), name, "{active:?}");
+        }
         assert!(!crate::ir_cmd::sync_ir_rivals_into_profile(&mut profile, "rian-ir", &[]));
         assert_eq!(profile.rival.entries.len(), 3);
     }

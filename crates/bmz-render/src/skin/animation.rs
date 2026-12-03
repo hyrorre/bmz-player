@@ -78,23 +78,6 @@ pub(super) fn flatten_dst_entries(
     destination_animation_frames(dst, enabled_options).copied().collect()
 }
 
-/// Borrow the document's frame slices instead of allocating/copying a Vec for
-/// each animated destination. Conditions remain live when options change.
-pub(super) fn destination_animation_frames<'a>(
-    dst: &'a [SkinDstEntry],
-    enabled_options: &'a [i32],
-) -> impl Iterator<Item = &'a SkinAnimationDef> + Clone {
-    dst.iter().flat_map(move |entry| match entry {
-        SkinDstEntry::Frame(frame) => std::slice::from_ref(frame),
-        SkinDstEntry::Conditional { if_ops, frames }
-            if test_skin_dst_if(if_ops, enabled_options) =>
-        {
-            frames.as_slice()
-        }
-        SkinDstEntry::Conditional { .. } => &[],
-    })
-}
-
 struct DestinationAnimationMetadata {
     first_time: Option<i32>,
     last_time: i32,
@@ -177,7 +160,10 @@ pub(super) fn apply_skin_offset_to_frame_inner(
         let [column, raise] = destination.bmz_detail_raise;
         if raise != 0 {
             // The column currently shown at `column + scroll`; full raise at the centre.
-            let centre = crate::scene::detail_options::DETAIL_OPTION_CENTER as f32;
+            let centre = destination
+                .detail_menu_center
+                .unwrap_or(crate::scene::detail_options::DETAIL_OPTION_CENTER)
+                as f32;
             let weight = (1.0 - (column as f32 + scroll - centre).abs()).max(0.0);
             let y = (raise as f32 * weight).round() as i32;
             frame.y += y;
@@ -636,10 +622,10 @@ pub(super) fn resolve_destination_frame(
         }
     };
     let has_frames = animations.clone().next().is_some();
-    let mut frame = ResolvedSkinFrame::default();
+    let mut frame = initial_destination_frame(destination);
     let mut previous = None;
     for animation in animations {
-        apply_skin_animation(&mut frame, animation, state);
+        apply_skin_animation(&mut frame, animation, state, destination.detail_menu_origin);
         if frame.time <= elapsed_ms {
             previous = Some(frame);
             continue;
@@ -685,8 +671,8 @@ pub(super) fn resolve_single_destination_frame(
             loop_point => resolve_loop_elapsed(loop_point, elapsed_ms, cycle),
         }
     };
-    let mut frame = ResolvedSkinFrame::default();
-    apply_skin_animation(&mut frame, &animation, state);
+    let mut frame = initial_destination_frame(destination);
+    apply_skin_animation(&mut frame, &animation, state, destination.detail_menu_origin);
     (frame.time <= elapsed_ms).then_some(frame)
 }
 
@@ -701,10 +687,10 @@ pub(super) fn resolve_destination_terminal_frame(
     state: &SkinDrawState,
 ) -> Option<ResolvedSkinFrame> {
     let animations = destination_animation_frames(&destination.dst, enabled_options);
-    let mut frame = ResolvedSkinFrame::default();
+    let mut frame = initial_destination_frame(destination);
     let mut resolved = false;
     for animation in animations {
-        apply_skin_animation(&mut frame, animation, state);
+        apply_skin_animation(&mut frame, animation, state, destination.detail_menu_origin);
         resolved = true;
     }
     resolved.then_some(frame)
@@ -866,12 +852,18 @@ pub(super) fn interpolate_i32(start: i32, end: i32, t: f32) -> i32 {
     (start as f32 + (end - start) as f32 * t).round() as i32
 }
 
+fn initial_destination_frame(destination: &SkinDestinationDef) -> ResolvedSkinFrame {
+    let [x, y] = destination.detail_menu_origin;
+    ResolvedSkinFrame { x, y, ..Default::default() }
+}
+
 pub(super) fn apply_skin_animation(
     frame: &mut ResolvedSkinFrame,
     animation: &SkinAnimationDef,
     state: &SkinDrawState,
+    origin: [i32; 2],
 ) {
-    frame.clip.inherit(animation);
+    frame.clip.inherit(animation, origin);
     if let Some(style) = animation.lr2_style {
         frame.lr2_style = Some(style);
     }
@@ -879,10 +871,10 @@ pub(super) fn apply_skin_animation(
         frame.time = time;
     }
     if let Some(x) = animation.x {
-        frame.x = x;
+        frame.x = x.saturating_add(origin[0]);
     }
     if let Some(y) = animation.y {
-        frame.y = y;
+        frame.y = y.saturating_add(origin[1]);
     }
     if let Some(w) = animation.w {
         frame.w = w;

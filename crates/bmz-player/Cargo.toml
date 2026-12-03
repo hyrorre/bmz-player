@@ -33,6 +33,7 @@ experimental-gameinput = []
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
 ryu.workspace = true
 toml.workspace = true
 base64.workspace = true
@@ -41,7 +42,7 @@ tar.workspace = true
 sevenz-rust2.workspace = true
 rars.workspace = true
 delharc.workspace = true
-zip = { version = "4.6", default-features = false, features = ["deflate"] }
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }
 encoding_rs.workspace = true
 unicode-normalization.workspace = true
 webbrowser.workspace = true
@@ -74,6 +75,7 @@ ed25519-dalek.workspace = true
 keyring.workspace = true
 getrandom.workspace = true
 uuid.workspace = true
+tempfile = "3"
 
 bmz-core = { path = "../bmz-core" }
 bmz-chart = { path = "../bmz-chart" }
@@ -93,7 +95,6 @@ winres = "0.1.12"
 
 [dev-dependencies]
 fluent-syntax.workspace = true
-tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"] }
@@ -112,10 +113,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
     "Win32_System_Console",
+    "Win32_System_JobObjects",
     "Win32_System_Pipes",
     "Win32_System_Threading",
     "Win32_UI_Input",

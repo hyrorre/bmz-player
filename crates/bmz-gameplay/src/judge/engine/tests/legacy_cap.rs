@@ -17,6 +17,7 @@ fn tap(id: u32, lane: Lane, ms: i64) -> NoteEvent {
         lane,
         kind: NoteKind::Tap,
         tick: Default::default(),
+        sub_tick: 0,
         time: TimeUs(ms * 1_000),
         sound: None,
         layered_sounds: Vec::new(),

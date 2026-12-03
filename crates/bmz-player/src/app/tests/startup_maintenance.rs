@@ -28,7 +28,7 @@ fn finish_unchanged_scan(app: &mut WinitApp, roots: &[PathEntry]) {
     let (tx, finished) = mpsc::channel();
     app.jobs.song_scan.pending = Some(PendingSongScan {
         finished,
-        progress: Arc::new(AtomicU64::new(0)),
+        progress: std::sync::Weak::new(),
         library_roots: Some(roots.to_vec()),
         scope: SongScanScope::Startup,
         download_ids: Vec::new(),

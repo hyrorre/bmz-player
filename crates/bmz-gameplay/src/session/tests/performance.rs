@@ -29,6 +29,7 @@ fn profile_gameplay_searches() {
                 id: NoteId(i + 1),
                 time: TimeUs(i64::from(i) * 100_000),
                 tick: ChartTick(u64::from(i) * 96),
+                sub_tick: 0,
                 ..template.clone()
             })
             .collect();

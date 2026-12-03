@@ -3,15 +3,15 @@ use std::sync::Arc;
 pub mod detail_options;
 
 use bmz_core::clear::ClearType;
-use bmz_core::lane::KeyMode;
+use bmz_core::lane::{KeyMode, LANE_COUNT};
 use bmz_core::time::TimeUs;
 
 use crate::chart_graph::BpmGraphSegment;
 use crate::skin::SkinImageSize;
 use crate::skin_offset::SkinOffsetValues;
 use crate::snapshot::{
-    DisplayJudgeCounts, ExitHoldSnapshot, FastSlowJudgeCounts, OverlaySnapshot, RenderSnapshot,
-    SkinAttemptState, SkinLogicalInputSnapshot,
+    DifficultyTableMemberships, DisplayJudgeCounts, ExitHoldSnapshot, FastSlowJudgeCounts,
+    OverlaySnapshot, RenderSnapshot, SkinAttemptState, SkinLogicalInputSnapshot,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -106,7 +106,7 @@ mod tests {
             lr2_progress: Default::default(),
             operating_time_ms: 0,
             player_name: String::new(),
-            target_name: String::new(),
+            effective_target_name: None,
             target: Default::default(),
             current_fps: 0,
             skin_input: SkinLogicalInputSnapshot::default(),
@@ -135,6 +135,7 @@ mod tests {
             gauge_value: 100.0,
             gauge_type: 2,
             total_notes: 10,
+            lane_scores: Default::default(),
             duration_ms: 0,
             note_display_duration_ms: None,
             initial_bpm: 0.0,
@@ -184,6 +185,7 @@ mod tests {
             table_text_primary: String::new(),
             table_text_secondary: String::new(),
             table_text_fallback: String::new(),
+            difficulty_tables: Default::default(),
             stagefile_background: false,
             stagefile_image_size: None,
             course_titles: Default::default(),
@@ -209,7 +211,7 @@ mod tests {
             lr2_progress: Default::default(),
             operating_time_ms: 0,
             player_name: String::new(),
-            target_name: String::new(),
+            effective_target_name: None,
             target: Default::default(),
             current_fps: 0,
             skin_input: SkinLogicalInputSnapshot::default(),
@@ -238,6 +240,7 @@ mod tests {
             gauge_value: 100.0,
             gauge_type: 2,
             total_notes: 0,
+            lane_scores: Default::default(),
             duration_ms: 0,
             note_display_duration_ms: None,
             initial_bpm: 0.0,
@@ -287,6 +290,7 @@ mod tests {
             table_text_primary: String::new(),
             table_text_secondary: String::new(),
             table_text_fallback: String::new(),
+            difficulty_tables: Default::default(),
             stagefile_background: false,
             stagefile_image_size: None,
             course_titles: Default::default(),

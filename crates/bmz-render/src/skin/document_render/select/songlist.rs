@@ -61,6 +61,11 @@ macro_rules! skin_document_render_select_songlist_methods {
                 move |item: SkinRenderItem| (SongListPartKey { part, index, order }, item)
             };
             let (rows, center_row_position) = snapshot.bar_rows_and_center();
+            let text_destinations = if self.lr2 {
+                Vec::new()
+            } else {
+                destination_entries(&songlist.text, enabled_options)
+            };
             let (whole_scroll, scroll_direction, scroll_fraction) = snapshot.bar_scroll_slots();
             let mut row_state = state.clone();
             for (row_position, row) in rows.iter().enumerate() {
@@ -341,7 +346,7 @@ macro_rules! skin_document_render_select_songlist_methods {
                         .map(tag("bpmgraph", usize::MAX, &row_state)),
                     );
                 }
-                if select_row_shows_folder_distribution(row) || row.download_progress.is_some() {
+                if select_row_shows_folder_distribution(row) || row.task_progress.is_some() {
                     items.extend(
                         self.select_songlist_all_child_items(
                             &songlist.graph,
@@ -358,6 +363,7 @@ macro_rules! skin_document_render_select_songlist_methods {
                 }
                 items.extend(
                     self.select_songlist_text_items(
+                        &text_destinations,
                         row,
                         row_origin,
                         images,
@@ -473,7 +479,7 @@ macro_rules! skin_document_render_select_songlist_methods {
                     ));
                     continue;
                 }
-                if (select_row_shows_folder_distribution(row) || row.download_progress.is_some())
+                if (select_row_shows_folder_distribution(row) || row.task_progress.is_some())
                     && let Some(graph) = self.graph.iter().find(|graph| graph.id == destination.id)
                 {
                     items.extend(self.select_folder_distribution_graph_render_items(

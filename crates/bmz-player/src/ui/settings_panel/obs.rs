@@ -15,8 +15,11 @@ pub(in crate::ui) fn build_obs_settings_section(
         .id_salt("settings_obs")
         .show(ui, |ui| {
             ui.label(tr!(text, "settings-obs-deferred-help"));
-            enabled_changed =
-                ui.checkbox(&mut config.obs.enabled, tr!(text, "settings-obs-enabled")).changed();
+            ui.horizontal_wrapped(|ui| {
+                let label = tr!(text, "settings-obs-enabled");
+                enabled_changed = ui.checkbox(&mut config.obs.enabled, &label).changed();
+                setting_help(ui, text, &label, "settings-obs-enabled-help");
+            });
             let (status_label, status_color) =
                 obs_connection_status_label(connection_status.kind, text);
             ui.horizontal(|ui| {

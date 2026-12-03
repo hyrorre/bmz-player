@@ -91,6 +91,7 @@ mod tests {
             lane: Lane::Key1,
             kind: NoteKind::Tap,
             tick: ChartTick(0),
+            sub_tick: 0,
             time: TimeUs(time_ms * 1000),
             sound: None,
             layered_sounds: Vec::new(),

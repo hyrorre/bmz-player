@@ -17,7 +17,12 @@ fn missed_note_cache_matches_scalar_fall_across_bpm_stops_and_compressed_ticks()
         (2880, 5_583_334, TimingEventKind::BpmChange { bpm: 90.0 }),
     ]
     .into_iter()
-    .map(|(tick, time, kind)| TimingEvent { tick: ChartTick(tick), time: TimeUs(time), kind })
+    .map(|(tick, time, kind)| TimingEvent {
+        tick: ChartTick(tick),
+        sub_tick: 0,
+        time: TimeUs(time),
+        kind,
+    })
     .collect();
     let timing = TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
     chart.lane_notes[Lane::Key1.index()] = [0, 480, 960, 1440, 1920, 2880, 3840]
@@ -192,6 +197,7 @@ fn profile_missed_note_snapshot_history() -> anyhow::Result<()> {
         .into_iter()
         .map(|event| TimingEvent {
             tick: event.tick,
+            sub_tick: 0,
             time: timing.tick_to_time(event.tick),
             kind: match event.kind {
                 TickTimingEventKind::SetBpm(bpm) => TimingEventKind::BpmChange { bpm },
