@@ -10,21 +10,6 @@ pub(super) enum SkinSliderDrag {
     Result(SkinSliderHit),
 }
 
-#[derive(Default)]
-pub(super) struct SelectScoreRefreshState {
-    dirty: bool,
-}
-
-impl SelectScoreRefreshState {
-    pub(super) fn mark_score_data_changed(&mut self, changed: bool) {
-        self.dirty |= changed;
-    }
-
-    pub(super) fn take_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.dirty)
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SelectHoldMove {
     List(SelectMove),
@@ -40,9 +25,6 @@ pub(super) struct SelectRuntimeState {
     pub(super) ir_battle: crate::app::select_ir_battle::SelectIrBattleRuntime,
     /// profile 全体の player statistics。Select / Result skin の NUMBER_TOTAL* 系に渡す。
     pub(super) player_stats: PlayerStatsSnapshot,
-    /// Result 保存後、選曲リストが score DB を再取得するまで保持する。
-    /// Retry で `finished_play` が破棄されても更新必要性を失わないための状態。
-    pub(super) score_refresh: SelectScoreRefreshState,
     /// 選曲リストをブラウズしながら課題曲を積む LR2-style course creation state。
     pub(super) course_builder: Option<SelectCourseBuilderState>,
     pub(super) select_items: Vec<SelectItem>,

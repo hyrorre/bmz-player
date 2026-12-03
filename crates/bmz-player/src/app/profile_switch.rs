@@ -424,7 +424,6 @@ impl WinitApp {
         self.select.select_items.clear();
         self.select.selected_replay_slot = None;
         *self.select.replay_slot_cache.borrow_mut() = None;
-        self.select.score_refresh = Default::default();
         self.select.select_folder_summaries = prepared.folder_summaries;
         self.invalidate_select_distributions();
         self.select.select_option_panel = 0;

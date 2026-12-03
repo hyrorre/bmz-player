@@ -605,18 +605,180 @@ fn practice_endings_match_beatoraja_timer_routes() {
     assert!(!leave.failed);
 }
 
+#[cfg(target_os = "windows")]
 #[test]
-fn stored_result_keeps_select_score_refresh_pending_until_reload() {
-    let mut refresh = SelectScoreRefreshState::default();
+#[ignore = "creates an isolated Winit event loop; run alone"]
+fn saved_result_updates_select_lamps_before_the_list_worker_finishes() {
+    use crate::bootstrap::profile_tests::ProfileTestDir;
+    use crate::storage::score_db::{ScoreRecord, ScoreRecordMetadata};
+    use bmz_core::input::InputDeviceKind;
+    use winit::platform::windows::EventLoopBuilderExtWindows;
 
-    refresh.mark_score_data_changed(false);
-    assert!(!refresh.take_dirty(), "unsaved autoplay/replay results must not dirty select scores");
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = ProfileTestDir::new();
+    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    boot.app_config.input.gamepad_enabled = false;
+    std::fs::write(path.with_file_name("other.bms"), "#TITLE Z Other\n#BPM 120\n#00012:01\n")
+        .unwrap();
+    crate::storage::scan::scan_song_roots(
+        &mut boot.library_db,
+        &boot.app_config.songs.roots,
+        &boot.app_config.scan,
+        2,
+        false,
+    )
+    .unwrap();
+    let active_roots = enabled_root_paths(&boot.app_config);
+    let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let sha = boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+    app.select.select_sort = SelectSort::Clear;
+    app.select.select_folder_summaries = SelectFolderSummaryRuntime::new(
+        app.boot.app_paths.library_db.clone(),
+        app.boot.profile_paths.score_db.clone(),
+        &app.select.folder_stack,
+        app.boot.profile_config.play.ln_mode_policy,
+        app.boot.profile_config.play.rule_mode,
+    )
+    .unwrap();
+    crate::skin_loader::set_decoded_skin_context(
+        &mut app.renderer,
+        SkinKind::Select,
+        default_skin_manifest(),
+        serde_json::from_value(serde_json::json!({
+            "type": 0,
+            "graph": [{"id": "lamps", "distribution": "currentFolderLamp"}]
+        }))
+        .unwrap(),
+        None,
+        vec![],
+        false,
+    );
+    let wait_for_lamps = |app: &mut WinitApp, lamp: ClearType, count| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.select.select_folder_summaries.refresh(
+                &mut app.select.select_items,
+                &[],
+                app.boot.profile_config.play.ln_mode_policy,
+                app.boot.profile_config.play.rule_mode,
+                &active_roots,
+                None,
+            );
+            let counts = app.select_snapshot().current_folder_lamp_counts;
+            if counts.is_some_and(|counts| counts[lamp as usize] == count) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "select folder summary did not reach {count} for {lamp:?}: {counts:?}"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    assert!(app.change_select_list(SelectListAction::Enter(active_roots[0].clone())));
+    finish_select_list_load(&mut app);
+    app.select.selected_index = app
+        .select
+        .select_items
+        .iter()
+        .position(|item| matches!(item, SelectItem::Chart(row) if row.score_sha256() == Some(sha)))
+        .unwrap();
+    let initial_index = app.select.selected_index;
+    let selected_key = select_item_key(&app.select.select_items[initial_index]);
+    let score_key = app
+        .selected_chart_row()
+        .unwrap()
+        .score_key(
+            app.boot.profile_config.play.ln_mode_policy,
+            app.boot.profile_config.play.rule_mode,
+        )
+        .unwrap();
+    app.refresh_visible_select_folder_summaries();
+    // The list contains both copies, and the folder distribution counts their score key once.
+    wait_for_lamps(&mut app, ClearType::NoPlay, 2);
 
-    refresh.mark_score_data_changed(true);
-    refresh.mark_score_data_changed(false);
-    // Result -> Retry does not consume this state. The next Select reload does.
-    assert!(refresh.take_dirty());
-    assert!(!refresh.take_dirty(), "a completed Select reload must consume the dirty state");
+    let mut finished = debug_boot_finished_play_session();
+    finished.result.chart_sha256 = sha;
+    finished.result.clear_type = ClearType::LightAssistEasy;
+    finished.ln_policy = score_key.ln_policy;
+    finished.double_option = score_key.double_option;
+    finished.rule_mode = score_key.rule_mode;
+    finished.summary.last_played_at = Some(123);
+    let record = ScoreRecord::from_play_result(
+        &finished.result,
+        ScoreRecordMetadata::new(
+            score_key.ln_policy,
+            score_key.double_option,
+            123,
+            None,
+            "Normal",
+            "AssistEasy",
+            score_key.rule_mode.as_str(),
+            0,
+            InputDeviceKind::Keyboard,
+            "",
+        ),
+    );
+    app.boot.score_db.update_score_clear_only(&record).unwrap();
+    finished.saved_best_score =
+        app.boot.score_db.best_scores_for_charts(&[score_key]).unwrap().pop().map(Arc::new);
+
+    app.apply_saved_score_to_select(&finished);
+    assert!(app.selected_chart_row().unwrap().best_score.is_none());
+    finished.score_data_changed = true;
+    let mut other_rule = finished.clone();
+    other_rule.rule_mode = bmz_gameplay::rule::RuleMode::Dx;
+    app.apply_saved_score_to_select(&other_rule);
+    assert!(app.selected_chart_row().unwrap().best_score.is_none());
+
+    app.apply_saved_score_to_select(&finished);
+    app.result.finished_play = Some(finished);
+    assert_eq!(app.view_state(), AppViewState::Result);
+    wait_for_lamps(&mut app, ClearType::LightAssistEasy, 1);
+    app.leave_result();
+    assert_eq!(app.view_state(), AppViewState::Select);
+    assert!(app.select.list_loader.loading());
+    let first = app.select_snapshot();
+    assert_eq!(first.selected_index as usize, initial_index);
+    // A short list wraps through the visible bars several times.
+    let updated_rows: std::collections::HashSet<_> = first
+        .rows
+        .iter()
+        .filter(|row| row.clear_type == "LightAssistEasy")
+        .map(|row| row.index)
+        .collect();
+    assert_eq!(
+        updated_rows.len(),
+        2,
+        "both copies must show the saved lamp before polling the list worker"
+    );
+    assert_eq!(first.current_folder_lamp_counts.unwrap()[ClearType::LightAssistEasy as usize], 1);
+    assert_eq!(app.selected_chart_row().unwrap().last_played_at, Some(123));
+
+    finish_select_list_load(&mut app);
+    assert!(app.select.selected_index > initial_index, "CLEAR sort should move the chart");
+    assert_eq!(select_item_key(&app.select.select_items[app.select.selected_index]), selected_key);
+    let selected = app.selected_chart_row().unwrap();
+    assert_eq!(selected.score_sha256(), Some(sha));
+    assert_eq!(selected.best_score.as_ref().unwrap().clear_type, "LightAssistEasy");
+    assert_eq!(app.select_snapshot().current_folder_lamp_counts, first.current_folder_lamp_counts);
 }
 
 #[test]

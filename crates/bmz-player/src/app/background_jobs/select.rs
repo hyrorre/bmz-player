@@ -6,6 +6,47 @@ impl WinitApp {
         self.change_select_list(SelectListAction::Refresh);
     }
 
+    pub(in crate::app) fn apply_saved_score_to_select(&mut self, finished: &FinishedPlaySession) {
+        if !finished.score_data_changed {
+            return;
+        }
+
+        let best = finished.saved_best_score.as_deref();
+        let key = ScoreKey::with_options(
+            finished.result.chart_sha256,
+            finished.ln_policy,
+            finished.double_option,
+            finished.rule_mode,
+        );
+        let ln_policy = self.boot.profile_config.play.ln_mode_policy;
+        let rule_mode = self.boot.profile_config.play.rule_mode;
+        // Apply the committed best to the retained rows before the background rebuild sorts them.
+        for item in &mut self.select.select_items {
+            match item {
+                SelectItem::Chart(row)
+                    if row.score_sha256() == Some(key.chart_sha256)
+                        && row.score_key(ln_policy, rule_mode) == Some(key) =>
+                {
+                    if let Some(best) = best {
+                        row.best_score = Some(best.clone());
+                    }
+                    row.last_played_at = row.last_played_at.max(finished.summary.last_played_at);
+                    for (available, saved) in
+                        row.replay_slots.iter_mut().zip(finished.summary.saved_replay_slots)
+                    {
+                        *available |= saved;
+                    }
+                }
+                SelectItem::Folder { summary, .. } => *summary = None,
+                _ => {}
+            }
+        }
+        *self.select.lr2_select_cache.borrow_mut() = Default::default();
+        self.select.replay_slot_cache.replace(None);
+        self.invalidate_select_folder_summaries();
+        self.refresh_select_folder_summaries(&[]);
+    }
+
     pub(in crate::app) fn reload_select_items_for_difficulty_filter(&mut self) {
         if self.select.select_difficulty_filter == SelectDifficultyFilter::All {
             self.reload_select_items();
@@ -191,9 +232,6 @@ impl WinitApp {
         // Song scans and table/course updates all converge here. Keep the editor
         // cache until an actual library refresh instead of querying it per frame.
         self.course_editor_cache.invalidate();
-        if self.select.score_refresh.take_dirty() {
-            self.invalidate_select_folder_summaries();
-        }
         self.select.select_folder_summaries.list_replaced(&self.select.folder_stack);
         // beatoraja 準拠の自動送りで mode filter が変わることがあるので、
         // 表示状態と永続化用 profile config を実際に適用したモードへ揃える。
@@ -279,6 +317,10 @@ impl WinitApp {
             self.select.selected_index,
             SELECT_VISIBLE_ROWS,
         );
+        self.refresh_select_folder_summaries(&visible_indices);
+    }
+
+    fn refresh_select_folder_summaries(&mut self, visible_indices: &[usize]) {
         let ln_policy = self.boot.profile_config.play.ln_mode_policy;
         let rule_mode = self.boot.profile_config.play.rule_mode;
         let active_song_roots = enabled_root_paths(&self.boot.app_config);
@@ -290,7 +332,7 @@ impl WinitApp {
         });
         self.select.select_folder_summaries.refresh(
             &mut self.select.select_items,
-            &visible_indices,
+            visible_indices,
             ln_policy,
             rule_mode,
             &active_song_roots,

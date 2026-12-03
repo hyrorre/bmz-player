@@ -289,6 +289,7 @@ fn result_favorites_route_keys_skin_events_and_course_boundaries_without_skin_bu
     assert!(app.boot.collection_db.is_favorite_chart(sha).unwrap());
     assert!(app.boot.collection_db.is_favorite_song_representative(sha).unwrap());
     app.leave_result();
+    finish_select_list_load(&mut app);
     assert!(app.select.select_items.iter().any(|item| {
         matches!(item, SelectItem::Folder { path, .. } if path == crate::screens::select_model::FAVORITE_ROOT_PATH)
     }));
