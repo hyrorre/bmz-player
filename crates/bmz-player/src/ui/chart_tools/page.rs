@@ -331,8 +331,12 @@ impl VideoExportPanel {
             .max_height(body_height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                if let Some(error) = self.error_detail() {
-                    widgets::notice(ui, &error, ui.visuals().error_fg_color);
+                if let Some((_, error)) = &self.action_error {
+                    widgets::notice(ui, error, ui.visuals().error_fg_color);
+                    ui.add_space(GAP);
+                }
+                if let ExportStatus::Error(error) = &*self.status.lock().unwrap() {
+                    widgets::notice(ui, error, ui.visuals().error_fg_color);
                     ui.add_space(GAP);
                 }
                 self.output_card(ui, paths, target, text);
@@ -359,10 +363,10 @@ impl VideoExportPanel {
                 .err()
                 .map(|error| ("chart-tools-start-failed", format!("{error:#}")));
         }
-        if let Some(path) = actions.reveal
-            && let Err(error) = crate::app::platform::reveal_file_in_browser(&path)
-        {
-            self.action_error = Some(("chart-tools-reveal-failed", format!("{error:#}")));
+        if let Some(path) = actions.reveal {
+            self.action_error = crate::app::platform::reveal_file_in_browser(&path)
+                .err()
+                .map(|error| ("chart-tools-reveal-failed", format!("{error:#}")));
         }
         if actions.cancel
             && let Some(owner) = &self.owner
@@ -389,17 +393,6 @@ impl VideoExportPanel {
         let rows = if self.running().is_some() { 2.0 } else { 1.0 };
         let spacing = ui.spacing();
         rows * spacing.interact_size.y + (rows - 1.0) * spacing.item_spacing.y + 14.0
-    }
-
-    /// The full text of the last error, shown at the top of the page.
-    fn error_detail(&self) -> Option<String> {
-        if let Some((_, error)) = &self.action_error {
-            return Some(error.clone());
-        }
-        match &*self.status.lock().unwrap() {
-            ExportStatus::Error(error) => Some(error.clone()),
-            _ => None,
-        }
     }
 
     fn output_card(
@@ -740,10 +733,6 @@ impl VideoExportPanel {
     /// Returns the video to show in the file browser when its button is pressed.
     fn status_line(&self, ui: &mut egui::Ui, has_target: bool, text: Localizer) -> Option<PathBuf> {
         let error = ui.visuals().error_fg_color;
-        if let Some((summary, detail)) = &self.action_error {
-            ui.colored_label(error, format!("⚠ {}", text.text(summary))).on_hover_text(detail);
-            return None;
-        }
         match &*self.status.lock().unwrap() {
             ExportStatus::Error(detail) => {
                 ui.colored_label(error, format!("⚠ {}", text.text("chart-tools-export-failed")))
@@ -763,10 +752,12 @@ impl VideoExportPanel {
                 ui.weak(text.text("chart-tools-cancelled"));
                 return None;
             }
-            ExportStatus::Running { .. } => return None,
-            ExportStatus::Idle | ExportStatus::Inspected(_) => {}
+            ExportStatus::Running { .. } if self.action_error.is_none() => return None,
+            ExportStatus::Running { .. } | ExportStatus::Idle | ExportStatus::Inspected(_) => {}
         }
-        if has_target {
+        if let Some((summary, detail)) = &self.action_error {
+            ui.colored_label(error, format!("⚠ {}", text.text(summary))).on_hover_text(detail);
+        } else if has_target {
             ui.weak(text.text("chart-tools-requires-ffmpeg"));
         } else {
             ui.colored_label(
@@ -919,6 +910,31 @@ fn help_body(ui: &mut egui::Ui, help: &str, flag: &str, text: Localizer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_queue_submission_keeps_its_error_and_the_completed_jobs_reveal_button() {
+        let mut panel = VideoExportPanel {
+            action_error: Some(("chart-tools-start-failed", "Invalid FFmpeg argument".into())),
+            ..Default::default()
+        };
+        *panel.status.lock().unwrap() = ExportStatus::Exported("first.mp4".into());
+        let paths = AppPaths::from_dirs("res".into(), "data".into(), "cache".into(), "logs".into());
+        let profile = ProfileConfig::new_default("default", "Default", 0);
+        let text = Localizer::new(crate::i18n::AppLocale::En);
+        let ctx = egui::Context::default();
+        let mut frame = || {
+            ctx.run_ui(Default::default(), |ui| {
+                panel.show(ui, None, &paths, &profile, &Clone::clone, text);
+            })
+        };
+        frame();
+        let output = frame();
+        for expected in ["Invalid FFmpeg argument".into(), text.text("chart-tools-reveal")] {
+            assert!(output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(label) if label.galley.text() == expected)
+            }), "missing {expected}");
+        }
+    }
 
     #[test]
     fn every_option_is_listed_once_and_choices_are_cli_values() {
