@@ -1059,3 +1059,136 @@ fn legacy_potion_of_a_plain_bms_recovers_the_gauge() {
         session.gauge.current().value
     );
 }
+
+/// A G-BATTLE host whose opponent plays `events` as a LEGACY replay. The host
+/// itself has no input and a gauge that never closes the play.
+fn legacy_battle_host(
+    chart: PlayableChart,
+    events: Vec<ReplayEvent>,
+    gauge: bmz_core::clear::GaugeType,
+) -> GameSession {
+    let mut session = legacy_session(chart);
+    let total_notes = session.chart.total_notes;
+    let windows = session.base_judge_windows;
+    session.opponent.independent = Some(BattleOpponentSession {
+        conditional: Default::default(),
+        chart: Arc::clone(&session.chart),
+        key_mode: KeyMode::K7,
+        scored_total_notes: session.scored_total_notes,
+        judge: JudgeEngine::new_with_window_set(windows, RuleMode::Legacy)
+            .with_chart_index(Arc::clone(&session.chart)),
+        base_judge_windows: windows,
+        rule_mode: RuleMode::Legacy,
+        score: ScoreState::default(),
+        gauge: GaugeState::new(gauge, 160.0, total_notes),
+        replay_player: Some(ReplayPlayer { events, ..Default::default() }),
+        replay_judge_rate_percent: 100,
+        autoplay: None,
+        display_uses_primary_arrangement: false,
+        publish_display_judgements: true,
+        gauge_increase_started_at: None,
+        gauge_max_started_at: None,
+        full_combo_started_at: None,
+        lane_keyon_started_at: Default::default(),
+        lane_key_hold: Default::default(),
+        lane_hcn_timer: Default::default(),
+        last_hcn_gauge_at: None,
+    });
+    session
+}
+
+fn score_counts(score: &ScoreState) -> [u32; 6] {
+    let judges = &score.judges;
+    [
+        judges.fast_pgreat + judges.slow_pgreat,
+        judges.fast_great + judges.slow_great,
+        judges.fast_good + judges.slow_good,
+        judges.fast_bad + judges.slow_bad,
+        judges.fast_poor + judges.slow_poor,
+        judges.fast_empty_poor + judges.slow_empty_poor,
+    ]
+}
+
+/// A G-BATTLE opponent polls a LEGACY replay on the same clock as the replay
+/// itself: the scratch directions merge per poll, lanes are polled in order,
+/// a mine counts in BP, and the gauge closes after the poll. Each case gives
+/// the same judgements, EX score, BP and gauge however the frames are split.
+#[test]
+fn legacy_battle_opponent_judges_a_replay_as_the_replay_itself() {
+    use bmz_core::clear::GaugeType;
+    let up = Some(ScratchDirection::Up);
+    let down = Some(ScratchDirection::Down);
+    let mut lanes_chart = two_tap_chart(TimeUs(1_000_000), TimeUs(1_201_100));
+    let mut second = lanes_chart.lane_notes[Lane::Key1.index()].pop().unwrap();
+    second.lane = Lane::Key2;
+    lanes_chart.lane_notes[Lane::Key2.index()].push(second);
+    let cases: Vec<(&str, PlayableChart, Vec<ReplayEvent>, GaugeType, [u32; 6])> = vec![
+        (
+            "scratch release and press in one poll",
+            legacy_ln_chart(Lane::Scratch),
+            vec![
+                replay_event(Lane::Scratch, InputKind::Press, 1_000, up),
+                replay_event(Lane::Scratch, InputKind::Release, 1_500, up),
+                replay_event(Lane::Scratch, InputKind::Press, 1_500, down),
+                replay_event(Lane::Scratch, InputKind::Release, 2_100, down),
+            ],
+            GaugeType::Normal,
+            [1, 0, 0, 0, 0, 1],
+        ),
+        (
+            "lower lane miss before higher lane hit",
+            lanes_chart,
+            vec![
+                replay_event(Lane::Key2, InputKind::Press, 1_202, None),
+                replay_event(Lane::Key2, InputKind::Release, 1_210, None),
+            ],
+            GaugeType::Normal,
+            [1, 0, 0, 0, 1, 0],
+        ),
+        (
+            "mine hit",
+            legacy_mine_chart(),
+            vec![
+                replay_event(Lane::Key1, InputKind::Press, 990, None),
+                replay_event(Lane::Key1, InputKind::Release, 995, None),
+                replay_event(Lane::Key1, InputKind::Press, 2_000, None),
+                replay_event(Lane::Key1, InputKind::Release, 2_010, None),
+            ],
+            GaugeType::Hard,
+            [1, 0, 0, 0, 1, 0],
+        ),
+        (
+            "HAZARD BAD chain",
+            two_tap_chart(TimeUs(1_000_000), TimeUs(1_150_000)),
+            vec![replay_event(Lane::Key1, InputKind::Press, 1_150, None)],
+            GaugeType::Hazard,
+            [1, 0, 0, 1, 0, 0],
+        ),
+    ];
+    for (name, chart, events, gauge, expected) in cases {
+        let mut replay = legacy_replay_session(chart.clone(), events.clone());
+        let total_notes = replay.chart.total_notes;
+        replay.gauge = GaugeState::new(gauge, 160.0, total_notes);
+        advance_at(&mut replay, &mut TestAudio::default(), 3_000_000);
+        assert_eq!(judge_counts(&replay), expected, "{name}: replay");
+
+        for step in [3_000_000, 1_000, 7_300] {
+            let mut host = legacy_battle_host(chart.clone(), events.clone(), gauge);
+            let mut audio = TestAudio::default();
+            let mut now = 0;
+            while now < 3_000_000 {
+                now = (now + step).min(3_000_000);
+                advance_at(&mut host, &mut audio, now);
+            }
+            let rival = host.opponent.independent.as_ref().unwrap();
+            assert_eq!(score_counts(&rival.score), expected, "{name}: opponent, step {step}");
+            assert_eq!(rival.score.ex_score(), replay.score.ex_score(), "{name}: step {step}");
+            assert_eq!(rival.score.bp(), replay.score.bp(), "{name}: step {step}");
+            assert_eq!(
+                rival.gauge.current().value,
+                replay.gauge.current().value,
+                "{name}: step {step}"
+            );
+        }
+    }
+}

@@ -602,14 +602,8 @@ pub(super) fn process_timed_inputs(
     }
     let mut inputs = take_human_scoring_inputs(session, now);
     // A LEGACY replay delivers the edges of the milliseconds it polls now.
-    let replay_now = match legacy_last_tick(session, now) {
-        _ if !uses_legacy_frame_clock(session) => now,
-        tick if tick < 0 => TimeUs(i64::MIN),
-        // At the recorded end the replay holds every edge of the last
-        // millisecond, its repolls included.
-        tick if legacy_replay_end_reached(session, now) => TimeUs(tick + 999),
-        tick => TimeUs(tick + 999).min(now),
-    };
+    let replay_now =
+        if uses_legacy_frame_clock(session) { legacy_replay_now(session, now) } else { now };
     append_replay_inputs(session, replay_now, input_limit, &mut inputs);
     if let Some(auto) = &mut session.autoplay {
         inputs.extend(
@@ -629,6 +623,34 @@ pub(super) fn process_timed_inputs(
     events
 }
 
+/// A player that LEGACY polls on OpenLR2's millisecond clock: the primary
+/// session and the G-BATTLE opponent judge the same edges the same way.
+pub(super) trait LegacyPolling {
+    type Event;
+    fn conditional(&self) -> &super::conditional::ConditionalRuntime;
+    fn conditional_mut(&mut self) -> &mut super::conditional::ConditionalRuntime;
+    /// Whether the next millisecond is still polled.
+    fn legacy_playing(&self) -> bool;
+    /// Whether every lane comes from one recorded replay.
+    fn legacy_full_replay(&self) -> bool;
+    /// The time a stopped or explicitly finished replay was scored through.
+    fn legacy_replay_end(&self) -> Option<TimeUs>;
+    fn start_legacy_polls(&mut self);
+    fn sync_legacy_windows(&mut self, time: TimeUs);
+    fn lane_held(&self, lane: Lane) -> bool;
+    /// Records an edge of this poll and updates the key state with it.
+    fn take_legacy_edge(&mut self, timed: TimedInput, now: TimeUs) -> InputEvent;
+    /// Presents an edge the poll does not judge.
+    fn present_legacy_edge(&mut self, input: InputEvent);
+    fn judge_legacy_edge(
+        &mut self,
+        input: InputEvent,
+        human: &mut Vec<Self::Event>,
+    ) -> Vec<Self::Event>;
+    fn poll_legacy_lane(&mut self, lane: Lane, time: TimeUs) -> Vec<Self::Event>;
+    fn finish_legacy_poll(&mut self, human: Vec<Self::Event>);
+}
+
 /// LEGACY on OpenLR2's polling clock: every lane is polled each integer
 /// millisecond, scratch first, and each lane's judgements and mines reach the
 /// gauge in that order. Mines share the lane cursor with notes.
@@ -641,18 +663,18 @@ pub(super) fn process_timed_inputs(
 /// update. A replay keeps
 /// the recorded boundaries and polls a millisecond only once all its edges
 /// are due, so it judges the same way however its updates are split.
-fn process_legacy_timed_inputs(
-    session: &mut GameSession,
+pub(super) fn process_legacy_timed_inputs<P: LegacyPolling>(
+    player: &mut P,
     mut inputs: Vec<TimedInput>,
     now: TimeUs,
-) -> Vec<JudgementEvent> {
+) -> Vec<P::Event> {
     let ms_of = |time: TimeUs| time.0.div_euclid(1000) * 1000;
     // The last polled millisecond. A viewer seek leaves the processed time
     // just before the seek position (999.999 ms for 1000 ms, 1000.499 ms for
     // 1000.5 ms). The polls stay on integer milliseconds and start at the
     // millisecond of the seek position, so the one before it counts as polled.
-    let previous = session
-        .conditional
+    let previous = player
+        .conditional()
         .processed_time
         .filter(|at| at.0 >= 0)
         .map(|at| if at.0 % 1000 == 0 { at } else { TimeUs(ms_of(TimeUs(at.0 + 1)) - 1000) });
@@ -663,8 +685,8 @@ fn process_legacy_timed_inputs(
         // scoring time can stay at or reach the end of the millisecond over
         // several updates (a negative input offset holds it there).
         let boundary = TimeUs(
-            session
-                .conditional
+            player
+                .conditional()
                 .legacy_last_boundary
                 .filter(|last| ms_of(*last) == at.0)
                 .map_or(at.0, |last| (last.0 + 1).min(at.0 + 999)),
@@ -677,11 +699,11 @@ fn process_legacy_timed_inputs(
             }
         }
         if recorded {
-            session.conditional.legacy_last_boundary = Some(boundary);
+            player.conditional_mut().legacy_last_boundary = Some(boundary);
         }
     }
     inputs.sort_by_key(TimedInput::order);
-    let last_tick = legacy_last_tick(session, now);
+    let last_tick = legacy_last_tick(player, now);
     let repoll_previous = previous.is_some_and(|at| {
         inputs.iter().any(|timed| timed.applied_after.is_some_and(|b| ms_of(b) == at.0))
     });
@@ -692,15 +714,15 @@ fn process_legacy_timed_inputs(
     };
     let mut pending: std::collections::VecDeque<_> = inputs.into();
     let mut events = Vec::new();
-    session.judge.set_legacy_inline_mines(true);
-    while tick <= last_tick && session.state == PlayState::Playing && !session.play_end_reached() {
+    player.start_legacy_polls();
+    while tick <= last_tick && player.legacy_playing() {
         let time = TimeUs(tick);
-        super::frame::sync_judge_windows(session, time);
+        player.sync_legacy_windows(time);
         if previous.is_none_or(|at| tick > at.0) {
             let group = take_legacy_poll(&mut pending, |timed| {
                 timed.applied_after.is_none() && ms_of(timed.input.time) <= tick
             });
-            legacy_poll(session, &group, time, now, &mut events);
+            legacy_poll(player, &group, time, now, &mut events);
         }
         // Each recorded boundary of this millisecond is one more poll.
         while let Some(boundary) = pending
@@ -711,20 +733,32 @@ fn process_legacy_timed_inputs(
         {
             let group =
                 take_legacy_poll(&mut pending, |timed| timed.applied_after == Some(boundary));
-            legacy_poll(session, &group, time, now, &mut events);
+            legacy_poll(player, &group, time, now, &mut events);
         }
-        session.conditional.processed_time = Some(time);
+        player.conditional_mut().processed_time = Some(time);
         tick += 1000;
     }
     events
 }
 
+/// The time up to which a LEGACY replay delivers its edges in this update:
+/// the edges of the milliseconds it polls now.
+pub(super) fn legacy_replay_now<P: LegacyPolling>(player: &P, now: TimeUs) -> TimeUs {
+    match legacy_last_tick(player, now) {
+        tick if tick < 0 => TimeUs(i64::MIN),
+        // At the recorded end the replay holds every edge of the last
+        // millisecond, its repolls included.
+        tick if legacy_replay_end_reached(player, now) => TimeUs(tick + 999),
+        tick => TimeUs(tick + 999).min(now),
+    }
+}
+
 /// The last millisecond a LEGACY update polls. A full replay polls a
 /// millisecond only once every edge recorded in it is due, or once it reaches
 /// the recorded end, where every edge of that millisecond was recorded.
-fn legacy_last_tick(session: &GameSession, now: TimeUs) -> i64 {
-    if session.replay_player.is_some() && session.replay_lane_mask.is_none() {
-        if legacy_replay_end_reached(session, now) {
+fn legacy_last_tick<P: LegacyPolling>(player: &P, now: TimeUs) -> i64 {
+    if player.legacy_full_replay() {
+        if legacy_replay_end_reached(player, now) {
             now.0.div_euclid(1000) * 1000
         } else {
             (now.0 - 999).div_euclid(1000) * 1000
@@ -736,10 +770,8 @@ fn legacy_last_tick(session: &GameSession, now: TimeUs) -> i64 {
 
 /// Whether a stopped or explicitly finished replay has reached the time it
 /// was scored through.
-fn legacy_replay_end_reached(session: &GameSession, now: TimeUs) -> bool {
-    session
-        .recorded_replay_end()
-        .is_some_and(|end| now >= end.scored_through.unwrap_or(end.ended_at))
+fn legacy_replay_end_reached<P: LegacyPolling>(player: &P, now: TimeUs) -> bool {
+    player.legacy_replay_end().is_some_and(|end| now >= end)
 }
 
 /// Removes the edges of one poll from `pending`, in order.
@@ -759,68 +791,113 @@ fn take_legacy_poll(
 }
 
 /// One OpenLR2 loop over all lanes at `time` with the edges of this poll.
-fn legacy_poll(
-    session: &mut GameSession,
+fn legacy_poll<P: LegacyPolling>(
+    player: &mut P,
     group: &[TimedInput],
     time: TimeUs,
     now: TimeUs,
-    events: &mut Vec<JudgementEvent>,
+    events: &mut Vec<P::Event>,
 ) {
     let mut human_events = Vec::new();
     for lane in crate::judge::engine::LEGACY_LANE_ORDER {
-        let mut edges = Vec::new();
-        for timed in group.iter().filter(|timed| timed.input.lane == lane) {
-            record_human_edge(session, *timed);
-            let mut input = timed.input;
-            if input.source == InputSource::Replay {
-                input = project_replay_input(session, input);
-            }
-            update_recent_inputs(session, &[input], now);
-            update_lane_key_states(session, &[input]);
-            if input.source == InputSource::Human
-                && let Some(collected_at) = timed.collected_at
-            {
-                super::latency::judged(collected_at);
-            }
-            edges.push(input);
-        }
+        let edges: Vec<_> = group
+            .iter()
+            .filter(|timed| timed.input.lane == lane)
+            .map(|timed| player.take_legacy_edge(*timed, now))
+            .collect();
         let judged: Vec<_> = if matches!(lane, Lane::Scratch | Lane::Scratch2) {
-            legacy_scratch_edge(&edges, session.lane_key_hold[lane.index()].is_held())
-                .into_iter()
-                .collect()
+            legacy_scratch_edge(&edges, player.lane_held(lane)).into_iter().collect()
         } else {
             (0..edges.len()).collect()
         };
         for (index, input) in edges.iter().enumerate() {
             if !judged.contains(&index) {
-                push_skin_runtime_event(session, SkinRuntimeEventKind::Input(*input));
+                player.present_legacy_edge(*input);
             }
         }
+        // LR2 applies each judgement and mine to the gauge as its lane is
+        // polled; the order matters at the gauge limits.
         for &index in &judged {
-            let input = edges[index];
-            let outcome = evaluate_session_input(session, input);
-            if input.source == InputSource::Human {
-                human_events.extend(outcome.events.iter().cloned());
-            }
-            // LR2 applies each judgement and mine to the gauge as its lane is
-            // polled; the order matters at the gauge limits.
-            events.extend(apply_judge_outcome(session, outcome));
+            events.extend(player.judge_legacy_edge(edges[index], &mut human_events));
         }
         if judged.is_empty() {
-            let outcome = session.judge.process_legacy_lane_poll(
-                &session.chart,
-                lane,
-                time,
-                session.lane_key_hold[lane.index()].is_held(),
-                session.play_keysound_on_miss,
-            );
-            events.extend(apply_judge_outcome(session, outcome));
+            events.extend(player.poll_legacy_lane(lane, time));
         }
     }
     // LR2 checks gauge failure only after polling all lanes, so a gauge that
     // fails mid-poll still lets the remaining lanes (and any BAD recursion) be
     // judged and scored; the loop stops before the next poll.
-    apply_input_offset_auto_adjust(session, &human_events);
+    player.finish_legacy_poll(human_events);
+}
+
+impl LegacyPolling for GameSession {
+    type Event = JudgementEvent;
+    fn conditional(&self) -> &super::conditional::ConditionalRuntime {
+        &self.conditional
+    }
+    fn conditional_mut(&mut self) -> &mut super::conditional::ConditionalRuntime {
+        &mut self.conditional
+    }
+    fn legacy_playing(&self) -> bool {
+        self.state == PlayState::Playing && !self.play_end_reached()
+    }
+    fn legacy_full_replay(&self) -> bool {
+        self.replay_player.is_some() && self.replay_lane_mask.is_none()
+    }
+    fn legacy_replay_end(&self) -> Option<TimeUs> {
+        self.recorded_replay_end().map(|end| end.scored_through.unwrap_or(end.ended_at))
+    }
+    fn start_legacy_polls(&mut self) {
+        self.judge.set_legacy_inline_mines(true);
+    }
+    fn sync_legacy_windows(&mut self, time: TimeUs) {
+        super::frame::sync_judge_windows(self, time);
+    }
+    fn lane_held(&self, lane: Lane) -> bool {
+        self.lane_key_hold[lane.index()].is_held()
+    }
+    fn take_legacy_edge(&mut self, timed: TimedInput, now: TimeUs) -> InputEvent {
+        record_human_edge(self, timed);
+        let mut input = timed.input;
+        if input.source == InputSource::Replay {
+            input = project_replay_input(self, input);
+        }
+        update_recent_inputs(self, &[input], now);
+        update_lane_key_states(self, &[input]);
+        if input.source == InputSource::Human
+            && let Some(collected_at) = timed.collected_at
+        {
+            super::latency::judged(collected_at);
+        }
+        input
+    }
+    fn present_legacy_edge(&mut self, input: InputEvent) {
+        push_skin_runtime_event(self, SkinRuntimeEventKind::Input(input));
+    }
+    fn judge_legacy_edge(
+        &mut self,
+        input: InputEvent,
+        human: &mut Vec<JudgementEvent>,
+    ) -> Vec<JudgementEvent> {
+        let outcome = evaluate_session_input(self, input);
+        if input.source == InputSource::Human {
+            human.extend(outcome.events.iter().cloned());
+        }
+        apply_judge_outcome(self, outcome)
+    }
+    fn poll_legacy_lane(&mut self, lane: Lane, time: TimeUs) -> Vec<JudgementEvent> {
+        let outcome = self.judge.process_legacy_lane_poll(
+            &self.chart,
+            lane,
+            time,
+            self.lane_key_hold[lane.index()].is_held(),
+            self.play_keysound_on_miss,
+        );
+        apply_judge_outcome(self, outcome)
+    }
+    fn finish_legacy_poll(&mut self, human: Vec<JudgementEvent>) {
+        apply_input_offset_auto_adjust(self, &human);
+    }
 }
 
 /// The scratch edge OpenLR2 judges in one poll. Its input layer merges the up

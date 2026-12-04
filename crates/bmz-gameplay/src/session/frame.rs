@@ -867,12 +867,16 @@ fn score_battle_opponent_at(session: &mut GameSession, now: TimeUs, input_limit:
     };
     let display_uses_primary_arrangement = opponent.display_uses_primary_arrangement;
     let publish_display_judgements = opponent.publish_display_judgements;
-    if opponent.conditional.processed_time.is_some_and(|time| now < time) {
-        return;
-    }
-    opponent.conditional.processed_time = Some(now);
-    if opponent_hold_failed(opponent) {
-        return;
+    // The LEGACY clock keeps its own last polled millisecond.
+    let legacy = uses_legacy_opponent_clock(opponent);
+    if !legacy {
+        if opponent.conditional.processed_time.is_some_and(|time| now < time) {
+            return;
+        }
+        opponent.conditional.processed_time = Some(now);
+        if opponent_hold_failed(opponent) {
+            return;
+        }
     }
 
     let rate = if opponent.replay_player.is_some() {
@@ -886,24 +890,29 @@ fn score_battle_opponent_at(session: &mut GameSession, now: TimeUs, input_limit:
         opponent.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(Lane::ALL[i]))
     });
 
-    let inputs: Vec<_> = if let Some(replay) = &mut opponent.replay_player {
-        replay.poll_timed_until(now, input_limit).collect()
-    } else if let Some(autoplay) = &mut opponent.autoplay {
-        autoplay
-            .poll_until(&opponent.chart, now)
-            .into_iter()
-            .map(|input| TimedInput::new(input, None))
-            .collect()
+    let mut display_judgements = if legacy {
+        score_legacy_opponent(opponent, now, input_limit, rate)
     } else {
-        Vec::new()
-    };
-    if !inputs.is_empty() {
+        let inputs: Vec<_> = if let Some(replay) = &mut opponent.replay_player {
+            replay.poll_timed_until(now, input_limit).collect()
+        } else if let Some(autoplay) = &mut opponent.autoplay {
+            autoplay
+                .poll_until(&opponent.chart, now)
+                .into_iter()
+                .map(|input| TimedInput::new(input, None))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !inputs.is_empty() {
+            sync_opponent_judge_windows(opponent, now, rate);
+        }
+        let mut display_judgements = super::input::apply_timed_inputs(opponent, inputs, now);
         sync_opponent_judge_windows(opponent, now, rate);
-    }
-    let mut display_judgements = super::input::apply_timed_inputs(opponent, inputs, now);
-    sync_opponent_judge_windows(opponent, now, rate);
-    advance_opponent_passage(opponent, now, true, &mut display_judgements);
-    update_battle_opponent_hcn(opponent, now);
+        advance_opponent_passage(opponent, now, true, &mut display_judgements);
+        update_battle_opponent_hcn(opponent, now);
+        display_judgements
+    };
     update_battle_opponent_skin_timers(opponent, &display_judgements, now);
 
     if !publish_display_judgements {
@@ -931,6 +940,110 @@ fn score_battle_opponent_at(session: &mut GameSession, now: TimeUs, input_limit:
         .recent_judgements
         .extend(display_judgements.iter().map(|display| display.judgement.clone()));
     session.recent_display_judgements.extend(display_judgements);
+}
+
+/// Whether the opponent runs on the LEGACY polling clock, under the same
+/// conditions as the primary session (`uses_legacy_frame_clock`).
+fn uses_legacy_opponent_clock(opponent: &BattleOpponentSession) -> bool {
+    opponent.rule_mode == RuleMode::Legacy
+        && !super::conditional::uses_ordered_timeline(&opponent.chart)
+        && opponent.judge.bpm_reflections(&opponent.chart).is_empty()
+        && opponent.chart.long_notes.iter().all(|pair| {
+            pair.mode.unwrap_or(opponent.chart.metadata.long_note_mode) == LongNoteMode::Ln
+        })
+}
+
+/// A LEGACY opponent polls its replay or autoplay edges on the same clock as
+/// the primary session, so a replay judges the same way as an opponent.
+fn score_legacy_opponent(
+    opponent: &mut BattleOpponentSession,
+    now: TimeUs,
+    input_limit: usize,
+    rate: u16,
+) -> Vec<DisplayJudgementEvent> {
+    use crate::replay::TimedInput;
+    let mut player = LegacyOpponent { opponent, rate };
+    let replay_now = super::input::legacy_replay_now(&player, now);
+    let opponent = &mut *player.opponent;
+    let mut inputs: Vec<_> = opponent
+        .replay_player
+        .as_mut()
+        .map(|replay| replay.poll_timed_until(replay_now, input_limit).collect())
+        .unwrap_or_default();
+    if let Some(autoplay) = &mut opponent.autoplay {
+        inputs.extend(
+            autoplay
+                .poll_until(&opponent.chart, now)
+                .into_iter()
+                .map(|input| TimedInput::new(input, None)),
+        );
+    }
+    super::input::process_legacy_timed_inputs(&mut player, inputs, now)
+}
+
+struct LegacyOpponent<'a> {
+    opponent: &'a mut BattleOpponentSession,
+    rate: u16,
+}
+
+impl super::input::LegacyPolling for LegacyOpponent<'_> {
+    type Event = DisplayJudgementEvent;
+    fn conditional(&self) -> &super::conditional::ConditionalRuntime {
+        &self.opponent.conditional
+    }
+    fn conditional_mut(&mut self) -> &mut super::conditional::ConditionalRuntime {
+        &mut self.opponent.conditional
+    }
+    fn legacy_playing(&self) -> bool {
+        !self.opponent.gauge.current_closes_play_on_zero()
+    }
+    fn legacy_full_replay(&self) -> bool {
+        self.opponent.replay_player.is_some()
+    }
+    fn legacy_replay_end(&self) -> Option<TimeUs> {
+        let end = self.opponent.replay_player.as_ref()?.kaleid.as_ref()?;
+        (end.manually_stopped || end.finished_early)
+            .then(|| end.scored_through.unwrap_or(end.ended_at))
+    }
+    fn start_legacy_polls(&mut self) {
+        self.opponent.judge.set_legacy_inline_mines(true);
+    }
+    fn sync_legacy_windows(&mut self, time: TimeUs) {
+        sync_opponent_judge_windows(self.opponent, time, self.rate);
+    }
+    fn lane_held(&self, lane: Lane) -> bool {
+        self.opponent.lane_key_hold[lane.index()].is_held()
+    }
+    fn take_legacy_edge(&mut self, timed: crate::replay::TimedInput, _now: TimeUs) -> InputEvent {
+        let input = timed.input;
+        let lane = input.lane.index();
+        let held = &mut self.opponent.lane_key_hold[lane];
+        held.update(input.kind, input.scratch_direction);
+        if input.kind == InputKind::Press {
+            self.opponent.lane_keyon_started_at[lane] = Some(input.time);
+        } else if !held.is_held() {
+            self.opponent.lane_keyon_started_at[lane] = None;
+        }
+        input
+    }
+    fn present_legacy_edge(&mut self, _input: InputEvent) {}
+    fn judge_legacy_edge(
+        &mut self,
+        input: InputEvent,
+        _human: &mut Vec<DisplayJudgementEvent>,
+    ) -> Vec<DisplayJudgementEvent> {
+        let opponent = &mut *self.opponent;
+        let outcome = opponent.judge.process_input_at(&opponent.chart, input, input.time, false);
+        apply_battle_opponent_outcome(opponent, outcome)
+    }
+    fn poll_legacy_lane(&mut self, lane: Lane, time: TimeUs) -> Vec<DisplayJudgementEvent> {
+        let opponent = &mut *self.opponent;
+        let held = opponent.lane_key_hold[lane.index()].is_held();
+        let outcome =
+            opponent.judge.process_legacy_lane_poll(&opponent.chart, lane, time, held, false);
+        apply_battle_opponent_outcome(opponent, outcome)
+    }
+    fn finish_legacy_poll(&mut self, _human: Vec<DisplayJudgementEvent>) {}
 }
 
 fn sync_opponent_judge_windows(opponent: &mut BattleOpponentSession, now: TimeUs, rate: u16) {
@@ -1110,7 +1223,12 @@ pub(super) fn apply_battle_opponent_outcome(
                 }
                 Effect::Hold(event) if event.increase => opponent.gauge.apply_hcn_hold(),
                 Effect::Hold(_) => opponent.gauge.apply_hcn_drain(),
-                Effect::Mine(event) => opponent.gauge.apply_mine(event.damage),
+                Effect::Mine(event) => {
+                    opponent.gauge.apply_mine(event.damage);
+                    if opponent.rule_mode == RuleMode::Legacy {
+                        opponent.score.record_legacy_mine_hit();
+                    }
+                }
                 Effect::Potion(event) => opponent.gauge.apply_potion(event.recovery),
             }
             let current = opponent.gauge.current();
@@ -1148,6 +1266,9 @@ pub(super) fn apply_battle_opponent_outcome(
     }
     for mine in outcome.mine_hits {
         opponent.gauge.apply_mine(mine.damage);
+        if opponent.rule_mode == RuleMode::Legacy {
+            opponent.score.record_legacy_mine_hit();
+        }
     }
     display_judgements
 }
