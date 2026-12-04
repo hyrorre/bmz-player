@@ -362,13 +362,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             target: aarch64-apple-darwin
             arch: arm64
+            macho_arch: arm64
             minimum_system_version: '11.0'
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             target: x86_64-apple-darwin
             arch: x64
+            macho_arch: x86_64
             minimum_system_version: '10.13'
     env:
       BMZ_VERSION: ${{ needs.metadata.outputs.version }}
@@ -384,29 +386,65 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      - name: Show Rust toolchain
+      - name: Record macOS toolchain
+        id: macos-toolchain
+        env:
+          RUNNER_LABEL: ${{ matrix.runner }}
+          EXPECTED_ARCH: ${{ matrix.macho_arch }}
+          RUST_TARGET: ${{ matrix.target }}
+          SHOULD_UPLOAD: ${{ needs.metadata.outputs.should_upload }}
         run: |
-          rustup show
-          rustc -Vv
-          cargo -V
+          set -euo pipefail
+          mkdir -p dist/macos-diagnostics
+          toolchain=dist/macos-diagnostics/toolchain.txt
+          sdk_root="$(xcrun --sdk macosx --show-sdk-path)"
+          echo "SDKROOT=${sdk_root}" >> "${GITHUB_ENV}"
+          {
+            echo "runner_label=${RUNNER_LABEL}"
+            echo "runner_image=${ImageOS:-unknown}"
+            echo "runner_image_version=${ImageVersion:-unknown}"
+            echo "arch=$(uname -m)"
+            sw_vers
+            xcode-select -p
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+            echo "sdk_root=${sdk_root}"
+            xcrun --sdk macosx clang --version
+            rustc -Vv
+            cargo -V
+            echo "rust_target=${RUST_TARGET}"
+            echo "BMZ_MACOS_DEPLOYMENT_TARGET=${BMZ_MACOS_DEPLOYMENT_TARGET}"
+            echo "MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET}"
+          } | tee "${toolchain}"
+          echo "key=$(shasum -a 256 "${toolchain}" | cut -d ' ' -f 1)" >> "${GITHUB_OUTPUT}"
+          test "$(uname -m)" = "${EXPECTED_ARCH}"
+          rustc --print=deployment-target --target "${RUST_TARGET}"
+          if [[ "${SHOULD_UPLOAD}" != true ]]; then
+            test ! -e target
+            test ! -e ".cache/bmz-ffmpeg/${RUST_TARGET}"
+            echo "Dry run: compiled Cargo and FFmpeg caches are empty; cache steps are disabled."
+          fi
+
+      - name: Test macOS compatibility checks
+        run: bash scripts/test-macos-macho.sh
 
       - name: Cache Cargo
+        if: needs.metadata.outputs.should_upload == 'true'
         uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: release-macos-${{ matrix.minimum_system_version }}-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            release-macos-${{ matrix.minimum_system_version }}-${{ matrix.target }}-
+          key: release-macos-${{ matrix.runner }}-${{ steps.macos-toolchain.outputs.key }}-${{ hashFiles('Cargo.lock', 'scripts/build-ffmpeg-macos.sh', 'scripts/macos-macho.sh', 'scripts/prepare-sparkle.sh') }}
 
       - name: Cache macOS FFmpeg
+        if: needs.metadata.outputs.should_upload == 'true'
         id: cache-macos-ffmpeg
         uses: actions/cache@v5
         with:
           path: .cache/bmz-ffmpeg/${{ matrix.target }}
-          key: release-macos-ffmpeg-${{ matrix.target }}-${{ matrix.minimum_system_version }}-${{ hashFiles('scripts/build-ffmpeg-macos.sh') }}
+          key: release-macos-ffmpeg-${{ matrix.runner }}-${{ steps.macos-toolchain.outputs.key }}-${{ hashFiles('scripts/build-ffmpeg-macos.sh', 'scripts/macos-macho.sh') }}
 
       - name: Install cargo-about
         run: cargo install --locked --features cli cargo-about
@@ -418,9 +456,11 @@ jobs:
       - name: Build macOS FFmpeg
         if: steps.cache-macos-ffmpeg.outputs.cache-hit != 'true'
         run: |
+          set -o pipefail
           scripts/build-ffmpeg-macos.sh \
             --target "${{ matrix.target }}" \
-            --prefix "${GITHUB_WORKSPACE}/.cache/bmz-ffmpeg/${{ matrix.target }}"
+            --prefix "${GITHUB_WORKSPACE}/.cache/bmz-ffmpeg/${{ matrix.target }}" \
+            2>&1 | tee dist/macos-diagnostics/ffmpeg-build.log
 
       - name: Configure macOS build environment
         run: |
@@ -494,21 +534,24 @@ jobs:
         env:
           BMZ_MACOS_CODESIGN_IDENTITY: ${{ needs.metadata.outputs.should_upload == 'true' && secrets.BMZ_MACOS_CODESIGN_IDENTITY || '' }}
         run: |
+          set -o pipefail
+          exec > >(tee dist/macos-diagnostics/package.log) 2>&1
           if [[ "${{ needs.metadata.outputs.should_upload }}" == "true" ]]; then
             # Sparkle's EdDSA signing is independent of optional Developer ID signing/notarization.
             [[ -n "${BMZ_SPARKLE_PUBLIC_KEY}" ]] || {
               echo "BMZ_SPARKLE_PUBLIC_KEY must be configured before publishing automatic updates" >&2
               exit 1
             }
+          elif [[ -z "${BMZ_SPARKLE_PUBLIC_KEY}" ]]; then
+            # Public test fixture for an unpublished bundle.
+            export BMZ_SPARKLE_PUBLIC_KEY="11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="
           fi
-          if [[ -n "${BMZ_SPARKLE_PUBLIC_KEY}" ]]; then
-            export BMZ_SPARKLE_DIR="${RUNNER_TEMP}/bmz-sparkle"
-            bash scripts/prepare-sparkle.sh "${BMZ_SPARKLE_DIR}"
-            clang -fobjc-arc -fblocks -F"${BMZ_SPARKLE_DIR}" -framework AppKit -framework Sparkle \
-              -Wl,-rpath,"${BMZ_SPARKLE_DIR}" scripts/test-sparkle-bridge.m -o "${RUNNER_TEMP}/bmz-test-sparkle-bridge"
-            "${RUNNER_TEMP}/bmz-test-sparkle-bridge"
-            echo "BMZ_SPARKLE_DIR=${BMZ_SPARKLE_DIR}" >> "${GITHUB_ENV}"
-          fi
+          export BMZ_SPARKLE_DIR="${RUNNER_TEMP}/bmz-sparkle"
+          bash scripts/prepare-sparkle.sh "${BMZ_SPARKLE_DIR}"
+          clang -fobjc-arc -fblocks -F"${BMZ_SPARKLE_DIR}" -framework AppKit -framework Sparkle \
+            -Wl,-rpath,"${BMZ_SPARKLE_DIR}" scripts/test-sparkle-bridge.m -o "${RUNNER_TEMP}/bmz-test-sparkle-bridge"
+          "${RUNNER_TEMP}/bmz-test-sparkle-bridge"
+          echo "BMZ_SPARKLE_DIR=${BMZ_SPARKLE_DIR}" >> "${GITHUB_ENV}"
           sign_args=(--ad-hoc-sign)
           if [[ "${{ needs.metadata.outputs.should_upload }}" == "true" && "${BMZ_MACOS_SIGNING_READY:-}" == "1" ]]; then
             sign_args=(--sign "${BMZ_MACOS_CODESIGN_IDENTITY}")
@@ -519,10 +562,6 @@ jobs:
             --minimum-system-version "${BMZ_MACOS_DEPLOYMENT_TARGET}" \
             --bundle-dylibs \
             "${sign_args[@]}"
-
-      - name: Verify packaged executable
-        run: |
-          "dist/macos/BMZ Player.app/Contents/MacOS/bmz-player" --help
 
       - name: Notarize macOS app
         if: needs.metadata.outputs.should_upload == 'true'
@@ -548,6 +587,7 @@ jobs:
           spctl --assess --type execute --verbose=4 "dist/macos/BMZ Player.app"
 
       - name: Create macOS release files
+        id: macos-release-files
         run: |
           mkdir -p dist/release
           node scripts/generate-client-hash-manifest.mjs \
@@ -560,6 +600,35 @@ jobs:
             "dist/macos/BMZ Player.app" \
             "dist/release/bmz-player-v${BMZ_VERSION}-macos-${BMZ_MACOS_ARCH}.app.zip"
           ls -la dist/release
+
+      - name: Verify extracted macOS release
+        env:
+          RUN_PLAY: ${{ needs.metadata.outputs.should_upload != 'true' }}
+        run: |
+          set -o pipefail
+          bash scripts/verify-macos-release.sh \
+            "dist/release/bmz-player-v${BMZ_VERSION}-macos-${BMZ_MACOS_ARCH}.app.zip" \
+            "${{ matrix.macho_arch }}" "${BMZ_MACOS_DEPLOYMENT_TARGET}" \
+            dist/macos-diagnostics "${RUN_PLAY}" \
+            2>&1 | tee dist/macos-diagnostics/zip-verification.log
+
+      - name: Collect macOS crash reports
+        if: failure()
+        run: |
+          reports="${HOME}/Library/Logs/DiagnosticReports"
+          if [[ -d "${reports}" ]]; then
+            find "${reports}" -maxdepth 1 -type f \( -name 'bmz-player*' -o -name 'bmz-test-sparkle-bridge*' \) \
+              -exec cp {} dist/macos-diagnostics/ \;
+          fi
+
+      - name: Upload macOS diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-diagnostics-${{ matrix.arch }}
+          path: dist/macos-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Sign macOS update archive
         if: needs.metadata.outputs.should_upload == 'true'
@@ -576,6 +645,7 @@ jobs:
           node scripts/verify-sparkle-signature.mjs "${archive}" "dist/release/sparkle-${BMZ_MACOS_ARCH}.signature"
 
       - name: Upload macOS release files
+        if: ${{ !cancelled() && steps.macos-release-files.outcome == 'success' && (success() || needs.metadata.outputs.should_upload != 'true') }}
         uses: actions/upload-artifact@v7
         with:
           name: release-macos-${{ matrix.arch }}

@@ -29,7 +29,16 @@ class AppcastTests(unittest.TestCase):
             items = feed.getroot().findall("channel/item")
             self.assertEqual(len(items), 2)
             self.assertEqual(items[-1].find("enclosure").get("length"), "30")
-            self.assertEqual(items[-1].findtext(f"{{{appcast.NAMESPACE}}}minimumSystemVersion"), "10.13")
+
+    def test_release_minimum_system_version_matches_architecture(self):
+        signature = base64.b64encode(bytes(64)).decode()
+        for arch, expected in (("arm64", "11.0"), ("x64", "10.13")):
+            with self.subTest(arch=arch):
+                feed = appcast.generate("0.5.0", arch, signature, 10)
+                self.assertEqual(
+                    feed.findtext(f"channel/item/{{{appcast.NAMESPACE}}}minimumSystemVersion"),
+                    expected,
+                )
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/macos-macho.sh"
 
 readonly DEFAULT_FFMPEG_VERSION="9.1"
 readonly DEFAULT_FFMPEG_SHA256="1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
@@ -42,33 +43,6 @@ cleanup() {
   if [[ -n "${cleanup_dir}" && -d "${cleanup_dir}" ]]; then
     rm -rf -- "${cleanup_dir}"
   fi
-}
-
-version_lte() {
-  local actual="$1"
-  local limit="$2"
-  awk -v actual="${actual}" -v limit="${limit}" '
-    BEGIN {
-      actual_count = split(actual, actual_parts, ".")
-      limit_count = split(limit, limit_parts, ".")
-      count = actual_count > limit_count ? actual_count : limit_count
-      for (i = 1; i <= count; i++) {
-        actual_part = i <= actual_count ? actual_parts[i] + 0 : 0
-        limit_part = i <= limit_count ? limit_parts[i] + 0 : 0
-        if (actual_part < limit_part) exit 0
-        if (actual_part > limit_part) exit 1
-      }
-      exit 0
-    }
-  '
-}
-
-macho_minimum_version() {
-  local binary="$1"
-  vtool -show-build "${binary}" | awk '
-    $1 == "minos" { print $2; exit }
-    $1 == "version" { print $2; exit }
-  '
 }
 
 main() {
@@ -130,6 +104,7 @@ main() {
   fi
 
   need_command awk
+  need_command lipo
   need_command make
   need_command shasum
   need_command tar
@@ -228,13 +203,11 @@ main() {
   [[ ! -e "${prefix}/lib/libavdevice.dylib" ]] || die "unexpected libavdevice build"
   [[ ! -e "${prefix}/lib/libavfilter.dylib" ]] || die "unexpected libavfilter build"
 
-  local dylib minos
+  local dylib
   while IFS= read -r -d '' dylib; do
-    minos="$(macho_minimum_version "${dylib}")"
-    [[ -n "${minos}" ]] || die "missing Mach-O minimum version: ${dylib}"
-    version_lte "${minos}" "${deployment_target}" || \
-      die "${dylib} requires macOS ${minos}, expected ${deployment_target} or older"
-    echo "==> Verified $(basename "${dylib}"): macOS ${minos}+"
+    [[ "$(macho_architectures "${dylib}" "${clang_arch}")" == "${clang_arch}" ]] || \
+      die "unexpected architecture in FFmpeg dylib: ${dylib}"
+    verify_macho_minimum "${dylib}" "${clang_arch}" "${deployment_target}"
   done < <(find "${prefix}/lib" -type f -name '*.dylib' -print0)
 
   local provenance_dir="${prefix}/share/bmz-player"
