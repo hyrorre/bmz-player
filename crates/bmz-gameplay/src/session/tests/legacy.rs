@@ -1543,3 +1543,41 @@ fn legacy_auto_play_presses_every_note_however_the_frames_are_split() {
         }
     }
 }
+
+/// The primary session's LEGACY AUTO holds no key over a mine, as the
+/// opponent's does: its key beam's 80 ms hold is display, released at the
+/// end of a frame, so a mine 90 ms after a note would otherwise be hit or
+/// passed depending on where the frames are split.
+#[test]
+fn legacy_auto_play_holds_no_key_over_a_mine_however_the_frames_are_split() {
+    use bmz_core::clear::GaugeType;
+    let mut chart = chart_with_mine(TimeUs(1_090_000), 10.0);
+    let tap = chart_with_keysound().lane_notes[Lane::Key1.index()][0].clone();
+    let notes = &mut chart.lane_notes[Lane::Key1.index()];
+    for (id, ms) in [(1, 1_000), (2, 2_000)] {
+        notes.push(NoteEvent { id: NoteId(id), time: TimeUs(ms * 1_000), ..tap.clone() });
+    }
+    notes.sort_by_key(|note| note.time);
+    chart.total_notes = 2;
+    chart.end_time = TimeUs(2_000_000);
+    chart.metadata.key_mode = KeyMode::K7;
+    let splits: [&[i64]; 5] = [
+        &[2_500_000],
+        &[1_050_000, 2_500_000],
+        &[1_080_000, 2_500_000],
+        &[1_089_999, 1_090_000, 2_500_000],
+        &[1_000_000, 1_090_500, 2_500_000],
+    ];
+    for updates in splits {
+        let mut session = legacy_session(chart.clone());
+        session.autoplay = Some(crate::autoplay::AutoplayController::default());
+        session.gauge = GaugeState::new(GaugeType::Hard, 160.0, 2);
+        let mut audio = TestAudio::default();
+        for &now in updates {
+            advance_at(&mut session, &mut audio, now);
+        }
+        assert_eq!(judge_counts(&session), [2, 0, 0, 0, 0, 0], "{updates:?}");
+        assert_eq!(session.score.bp(), 0, "{updates:?}: the mine was hit");
+        assert_eq!(session.gauge.current().value, 100.0, "{updates:?}");
+    }
+}

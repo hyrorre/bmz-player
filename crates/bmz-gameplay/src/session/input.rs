@@ -826,10 +826,15 @@ fn legacy_poll<P: LegacyPolling>(
             .map(|timed| player.take_legacy_edge(*timed, now))
             .collect();
         // The merge is the turntable's; AUTO presses each note of the poll.
-        let merged = matches!(lane, Lane::Scratch | Lane::Scratch2)
-            && edges.iter().any(|input| input.source != InputSource::Auto);
-        let judged: Vec<_> = if merged {
-            legacy_scratch_edge(&edges, player.lane_held(lane)).into_iter().collect()
+        let judged: Vec<_> = if matches!(lane, Lane::Scratch | Lane::Scratch2) {
+            let turntable: Vec<_> =
+                (0..edges.len()).filter(|&i| edges[i].source != InputSource::Auto).collect();
+            let turntable_edges: Vec<_> = turntable.iter().map(|&i| edges[i]).collect();
+            let merged = legacy_scratch_edge(&turntable_edges, player.lane_held(lane))
+                .map(|index| turntable[index]);
+            (0..edges.len())
+                .filter(|&i| edges[i].source == InputSource::Auto || Some(i) == merged)
+                .collect()
         } else {
             (0..edges.len()).collect()
         };
@@ -909,11 +914,16 @@ impl LegacyPolling for GameSession {
         apply_judge_outcome(self, outcome)
     }
     fn poll_legacy_lane(&mut self, lane: Lane, time: TimeUs) -> Vec<JudgementEvent> {
+        // AUTO's key stays held for its 80 ms key beam and is released at the
+        // end of a frame, so its lanes hold no key over a passing mine, as an
+        // opponent's AUTO lanes do; otherwise the frame split would decide.
+        let held = self.lane_key_hold[lane.index()].is_held()
+            && !self.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane));
         let outcome = self.judge.process_legacy_lane_poll(
             &self.chart,
             lane,
             time,
-            self.lane_key_hold[lane.index()].is_held(),
+            held,
             self.play_keysound_on_miss,
         );
         apply_judge_outcome(self, outcome)
