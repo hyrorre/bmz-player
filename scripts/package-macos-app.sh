@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/macos-macho.sh"
 
 usage() {
   cat <<'USAGE'
 Usage: scripts/package-macos-app.sh [OPTIONS]
+       scripts/package-macos-app.sh --verify-app APP MACH_ARCH MINIMUM_VERSION
 
 Build a macOS .app bundle for BMZ Player.
 
@@ -171,113 +173,96 @@ bundle_dylib_dependencies() {
   done
 }
 
+app_relative_path() {
+  local path="$1" loader_dir="$2" executable_dir="$3"
+  case "${path}" in
+    @loader_path/*) path="${loader_dir}/${path#@loader_path/}" ;;
+    @executable_path/*) path="${executable_dir}/${path#@executable_path/}" ;;
+    *) return 1 ;;
+  esac
+  perl -MCwd=realpath -e 'my $p = realpath($ARGV[0]); exit 1 unless defined $p; print $p' "${path}"
+}
+
+macho_rpaths() {
+  awk '$1 == "cmd" { cmd = $2 } cmd == "LC_RPATH" && $1 == "path" {
+    sub(/^[[:space:]]*path /, ""); sub(/ \(offset [0-9]+\)$/, ""); print
+  }'
+}
+
 verify_bundled_dylib_dependencies() {
-  local executable="$1"
-  local frameworks_dir="$2"
-  need_command otool
-  need_command file
-
-  local check_items=("${executable}")
-  if [[ -d "${frameworks_dir}" ]]; then
-    while IFS= read -r -d '' file_path; do
-      if file "${file_path}" | grep -q 'Mach-O'; then
-        check_items+=("${file_path}")
-      fi
-    done < <(find "${frameworks_dir}" -type f -print0)
+  local item="$1" arch="$2" app_dir="$3" executable="$4"
+  local loader_dir="${item%/*}" executable_dir="${executable%/*}"
+  local commands main_commands dep rpath candidate resolved rpaths=()
+  commands="$(otool -arch "${arch}" -vhl "${item}")"
+  if [[ "${commands}" == *' EXECUTE '* ]]; then
+    executable_dir="${loader_dir}"
+  elif [[ "${item}" != "${executable}" ]]; then
+    main_commands="$(otool -arch "${arch}" -l "${executable}")"
+    while IFS= read -r rpath; do
+      [[ -n "${rpath}" ]] || continue
+      candidate="$(app_relative_path "${rpath}" "${executable_dir}" "${executable_dir}")" || \
+        die "${executable} (${arch}) has an invalid runpath: ${rpath}"
+      rpaths+=("${candidate}")
+    done < <(macho_rpaths <<< "${main_commands}")
   fi
-
-  local item dep relative_dep missing=0
-  for item in "${check_items[@]}"; do
-    while IFS= read -r dep; do
-      [[ -n "${dep}" ]] || continue
-      if [[ "${dep}" == /* ]] && ! is_system_dylib "${dep}"; then
-        echo "error: ${item} still references non-system dylib outside the app: ${dep}" >&2
-        missing=1
-        continue
-      fi
-
-      case "${dep}" in
-        @executable_path/../Frameworks/*)
-          relative_dep="${dep#@executable_path/../Frameworks/}"
-          if [[ ! -f "${frameworks_dir}/${relative_dep}" ]]; then
-            echo "error: ${item} references missing bundled dylib: ${dep}" >&2
-            missing=1
+  while IFS= read -r rpath; do
+    [[ -n "${rpath}" ]] || continue
+    candidate="$(app_relative_path "${rpath}" "${loader_dir}" "${executable_dir}")" || \
+      die "${item} (${arch}) has an invalid runpath: ${rpath}"
+    [[ "${candidate}" == "${app_dir}/"* ]] || die "${item} (${arch}) has an external runpath: ${rpath}"
+    rpaths+=("${candidate}")
+  done < <(macho_rpaths <<< "${commands}")
+  while IFS= read -r dep; do
+    [[ -n "${dep}" ]] || continue
+    is_system_dylib "${dep}" && continue
+    resolved=""
+    case "${dep}" in
+      @rpath/*)
+        for rpath in "${rpaths[@]}"; do
+          candidate="$(app_relative_path "@loader_path/${dep#@rpath/}" "${rpath}" "${executable_dir}")" || continue
+          if [[ -f "${candidate}" ]]; then
+            resolved="${candidate}"
+            break
           fi
-          ;;
-      esac
-    done < <(dylib_deps "${item}")
-  done
-
-  [[ "${missing}" -eq 0 ]] || die "bundled dylib dependency verification failed"
-}
-
-version_lte() {
-  local actual="$1"
-  local limit="$2"
-  awk -v actual="${actual}" -v limit="${limit}" '
-    BEGIN {
-      actual_count = split(actual, actual_parts, ".")
-      limit_count = split(limit, limit_parts, ".")
-      count = actual_count > limit_count ? actual_count : limit_count
-      for (i = 1; i <= count; i++) {
-        actual_part = i <= actual_count ? actual_parts[i] + 0 : 0
-        limit_part = i <= limit_count ? limit_parts[i] + 0 : 0
-        if (actual_part < limit_part) exit 0
-        if (actual_part > limit_part) exit 1
-      }
-      exit 0
-    }
-  '
-}
-
-macho_minimum_version() {
-  local binary="$1"
-  vtool -show-build "${binary}" | awk '
-    $1 == "minos" { print $2; exit }
-    $1 == "version" { print $2; exit }
-  '
+        done
+        ;;
+      *) resolved="$(app_relative_path "${dep}" "${loader_dir}" "${executable_dir}")" || true ;;
+    esac
+    [[ "${resolved}" == "${app_dir}/"* && -f "${resolved}" ]] || \
+      die "${item} (${arch}) cannot resolve an in-bundle dependency: ${dep}"
+    macho_architectures "${resolved}" "${arch}" >/dev/null
+    echo "==> Resolved ${item} (${arch}): ${dep} -> ${resolved#"${app_dir}/"}"
+  done < <(awk '$1 == "cmd" { cmd = $2 }
+    cmd ~ /^LC_(LOAD|LOAD_WEAK|REEXPORT|LAZY_LOAD|LOAD_UPWARD)_DYLIB$/ && $1 == "name" {
+      sub(/^[[:space:]]*name /, ""); sub(/ \(offset [0-9]+\)$/, ""); print
+    }' <<< "${commands}")
 }
 
 verify_macos_deployment_target() {
-  local executable="$1"
-  local frameworks_dir="$2"
-  local expected="$3"
-  need_command file
-  need_command nm
-  need_command vtool
-
-  local check_items=("${executable}")
-  if [[ -d "${frameworks_dir}" ]]; then
-    while IFS= read -r -d '' file_path; do
-      if file "${file_path}" | grep -q 'Mach-O'; then
-        check_items+=("${file_path}")
+  local app_dir="$1" expected_arch="$2" expected="$3" check_dependencies="$4"
+  local executable="${app_dir}/Contents/MacOS/bmz-player"
+  local item arch archs imports
+  [[ -x "${executable}" ]] || die "missing executable: ${executable}"
+  macho_architectures "${executable}" "${expected_arch}" >/dev/null
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "${app_dir}/Contents/Info.plist")" == "${expected}" ]] || \
+    die "LSMinimumSystemVersion does not match ${expected}"
+  while IFS= read -r -d '' item; do
+    file -b "${item}" | grep -q 'Mach-O' || continue
+    archs="$(macho_architectures "${item}" "${expected_arch}")" || exit 1
+    for arch in ${archs}; do
+      verify_macho_minimum "${item}" "${arch}" "${expected}"
+      imports="$(nm -arch "${arch}" -um "${item}")"
+      if [[ -n "${BMZ_MACOS_SYMBOL_REPORT:-}" ]]; then
+        printf '\n%s (%s)\n%s\n' "${item#"${app_dir}/"}" "${arch}" "${imports}" >> "${BMZ_MACOS_SYMBOL_REPORT}"
       fi
-    done < <(find "${frameworks_dir}" -type f -print0)
-  fi
-
-  local item minos invalid=0
-  for item in "${check_items[@]}"; do
-    minos="$(macho_minimum_version "${item}")"
-    if [[ -z "${minos}" ]]; then
-      echo "error: ${item} has no macOS deployment target" >&2
-      invalid=1
-      continue
-    fi
-    if ! version_lte "${minos}" "${expected}"; then
-      echo "error: ${item} requires macOS ${minos}, expected ${expected} or older" >&2
-      invalid=1
-      continue
-    fi
-    if nm -u "${item}" | grep -Eq \
-      '_(AVCaptureDeviceTypeContinuityCamera|AudioHardware(Create|Destroy)ProcessTap|SecTrustEvaluateWithError)$'; then
-      echo "error: ${item} imports an unsupported newer macOS API" >&2
-      invalid=1
-      continue
-    fi
-    echo "==> Verified $(basename "${item}"): macOS ${minos}+"
-  done
-
-  [[ "${invalid}" -eq 0 ]] || die "macOS deployment target verification failed"
+      if grep -E '_(AVCaptureDeviceTypeContinuityCamera|AudioHardware(Create|Destroy)ProcessTap|SecTrustEvaluateWithError)( |$)' <<< "${imports}"; then
+        die "${item} (${arch}) imports an unsupported newer macOS API"
+      fi
+      if [[ "${check_dependencies}" == 1 ]]; then
+        verify_bundled_dylib_dependencies "${item}" "${arch}" "${app_dir}" "${executable}"
+      fi
+    done
+  done < <(find "${app_dir}/Contents" -type f -print0)
 }
 
 write_info_plist() {
@@ -356,6 +341,15 @@ sign_bundle() {
 }
 
 main() {
+  if [[ "${1:-}" == --verify-app ]]; then
+    [[ $# == 4 ]] || die "--verify-app requires APP MACH_ARCH MINIMUM_VERSION"
+    [[ "$3" == arm64 || "$3" == x86_64 ]] || die "unsupported Mach-O architecture: $3"
+    local verify_app_dir
+    verify_app_dir="$(cd "$2" && pwd -P)"
+    verify_macos_deployment_target "${verify_app_dir}" "$3" "$4" 1
+    return
+  fi
+
   local root
   root="$(repo_root)"
   cd "${root}"
@@ -440,9 +434,15 @@ main() {
     shift
   done
 
+  local macho_arch
+  case "${target_triple}" in
+    aarch64-apple-darwin) macho_arch=arm64 ;;
+    x86_64-apple-darwin) macho_arch=x86_64 ;;
+    "") macho_arch="$(uname -m)" ;;
+    *) die "unsupported macOS target: ${target_triple}" ;;
+  esac
   if [[ -z "${minimum_system_version}" ]]; then
-    if [[ "${target_triple}" == "aarch64-apple-darwin" || \
-      ( -z "${target_triple}" && "$(uname -m)" == "arm64" ) ]]; then
+    if [[ "${macho_arch}" == arm64 ]]; then
       minimum_system_version="11.0"
     else
       minimum_system_version="10.13"
@@ -450,7 +450,7 @@ main() {
   fi
   [[ "${minimum_system_version}" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || \
     die "invalid minimum system version: ${minimum_system_version}"
-  if [[ "${target_triple}" == "aarch64-apple-darwin" ]] && \
+  if [[ "${macho_arch}" == arm64 ]] && \
     ! version_lte "11.0" "${minimum_system_version}"; then
     die "Apple Silicon requires a minimum system version of 11.0 or newer"
   fi
@@ -539,11 +539,9 @@ main() {
     copy_file "${BMZ_SPARKLE_DIR}/LICENSE" "${resources_dir}/licenses/Sparkle-LICENSE.txt"
     cat "${BMZ_SPARKLE_DIR}/LICENSE" >> "${resources_dir}/licenses/third-party-notices.txt"
     # Each BMZ artifact has one architecture; also validate that architecture's OS floor.
-    local sparkle_arch=x86_64
-    if [[ "${target_triple}" == "aarch64-apple-darwin" || ( -z "${target_triple}" && "$(uname -m)" == "arm64" ) ]]; then sparkle_arch=arm64; fi
     while IFS= read -r -d '' sparkle_binary; do
       if file "${sparkle_binary}" | grep -q 'Mach-O universal'; then
-        lipo "${sparkle_binary}" -thin "${sparkle_arch}" -output "${sparkle_binary}.thin"
+        lipo "${sparkle_binary}" -thin "${macho_arch}" -output "${sparkle_binary}.thin"
         mv "${sparkle_binary}.thin" "${sparkle_binary}"
       fi
     done < <(find "${frameworks_dir}/Sparkle.framework" -type f -print0)
@@ -562,7 +560,7 @@ main() {
   if [[ -n "${BMZ_SPARKLE_DIR:-}" ]]; then
     [[ "${BMZ_SPARKLE_PUBLIC_KEY:-}" =~ ^[A-Za-z0-9+/]{43}=$ ]] || die "BMZ_SPARKLE_PUBLIC_KEY is required"
     local feed_arch=x64
-    [[ "${sparkle_arch}" == arm64 ]] && feed_arch=arm64
+    [[ "${macho_arch}" == arm64 ]] && feed_arch=arm64
     local bundle_version
     bundle_version="$(python3 "${root}/scripts/generate-sparkle-appcast.py" --version "${version}" --bundle-version-only)"
     plutil -replace CFBundleVersion -string "${bundle_version}" "${contents_dir}/Info.plist"
@@ -579,15 +577,11 @@ main() {
   if [[ "${bundle_dylibs}" == "1" ]]; then
     echo "==> Bundling non-system dylib dependencies"
     bundle_dylib_dependencies "${macos_dir}/bmz-player" "${frameworks_dir}"
-    echo "==> Verifying bundled dylib dependencies"
-    verify_bundled_dylib_dependencies "${macos_dir}/bmz-player" "${frameworks_dir}"
   fi
 
   echo "==> Verifying macOS ${minimum_system_version} deployment target"
-  verify_macos_deployment_target \
-    "${macos_dir}/bmz-player" \
-    "${frameworks_dir}" \
-    "${minimum_system_version}"
+  verify_macos_deployment_target "$(cd "${app_dir}" && pwd -P)" \
+    "${macho_arch}" "${minimum_system_version}" "${bundle_dylibs}"
 
   if [[ -n "${sign_identity}" ]]; then
     echo "==> Signing bundle (${sign_identity})"

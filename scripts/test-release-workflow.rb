@@ -29,6 +29,21 @@ check(step(publish, "Download verified release files").dig("with", "name") == ar
       "Publish the artifacts verified by the preparation job")
 
 macos = jobs.fetch("build-macos")
+matrix = macos.dig("strategy", "matrix", "include")
+check(matrix.map { |entry| entry.values_at("runner", "target", "arch", "macho_arch", "minimum_system_version") } == [
+        ["macos-26", "aarch64-apple-darwin", "arm64", "arm64", "11.0"],
+        ["macos-26-intel", "x86_64-apple-darwin", "x64", "x86_64", "10.13"],
+      ], "Use native macOS 26 runners with the established deployment targets")
+%w[BMZ_MACOS_DEPLOYMENT_TARGET MACOSX_DEPLOYMENT_TARGET].each do |key|
+  check(macos.dig("env", key) == "${{ matrix.minimum_system_version }}",
+        "#{key} must use the matrix's OS floor")
+end
+["Cache Cargo", "Cache macOS FFmpeg"].each do |name|
+  cache = step(macos, name)
+  check(cache["if"] == publish_only, "Skip #{name} for clean dry runs")
+  check(cache.dig("with", "key").include?("${{ steps.macos-toolchain.outputs.key }}") &&
+        !cache.fetch("with").key?("restore-keys"), "Do not restore compiled caches across toolchains")
+end
 check(macos.fetch("env", {}).values.none? { |value| value.to_s.include?("secrets.BMZ_MACOS_") },
       "Do not expose macOS secrets to an entire build job")
 secret_steps = macos.fetch("steps").select do |entry|

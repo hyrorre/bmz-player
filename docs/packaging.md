@@ -654,11 +654,42 @@ secretsが未設定の場合と公開しない検証では、ad-hoc署名で作�
 Developer ID署名と公証のsecretsは、公開時に使う各ステップに渡します。
 公開するZIPにはSparkleのEdDSA署名を付け、埋込み公開鍵との照合に成功してから公開します。
 
-macOSのarm64 runnerは`macos-15`、x64 runnerは`macos-15-intel`を使います。
-workflow matrixからarm64には`MACOSX_DEPLOYMENT_TARGET=11.0`、x64には
-`MACOSX_DEPLOYMENT_TARGET=10.13`をRustと制御ビルドしたFFmpegの双方へ渡します。
-package後には本体と全同梱dylibのdeployment targetが指定値以下であることを
-検証します。
+macOSのarm64 runnerは`macos-26`、x64 runnerは`macos-26-intel`です。
+matrixの最低対応OS（arm64は11.0、x64は10.13）をRust・FFmpegのdeployment targetと
+`--minimum-system-version`に渡します。選択中のXcodeとSDK、Clang、Rust、
+runner imageの版を記録し、公開ビルドのCargoとFFmpegのキャッシュをその環境で区別します。
+
+runner移行などの検証では、変更済みworkflowを含むブランチを`--ref`に、同じ
+コミットのSHAを`tag`に指定します。両macOSジョブはコンパイル済みキャッシュを使わず、
+Sparkleを同梱したad-hoc署名のZIPを作ります。
+
+```sh
+gh workflow run release-apps.yml --ref "$branch" -f tag="$commit" -f upload_to_release=false
+```
+
+CIではZIPを一時ディレクトリに展開し、`codesign --verify --deep --strict`、
+`LSMinimumSystemVersion`、本体・dylib・SparkleのXPCや補助アプリを含むMach-Oの
+各sliceの最低OS、非システム依存の解決、既知の非互換シンボル、`--help`を確認します。
+非公開ビルドではサンプル譜面を自動演奏し、Play画面を3フレーム描画した時点の
+終了ログも確認します。ZIPは`release-macos-arm64` / `release-macos-x64`、
+ツールチェーン・ZIPのSHA256・Mach-Oのimport・起動ログは`macos-diagnostics-*`に保存します。
+
+最低対応OSで追試するときは、対応するZIPのSHA256をCIの記録と照合し、
+デスクトップセッションで次を実行します。コマンドはmacOS 11.0 arm64とmacOS
+10.13 Intelで個別に実施し、`sw_vers`、`uname -m`、署名検査の終了コード、
+`--help`とPlay画面のログを記録します。
+
+```sh
+shasum -a 256 "$archive"
+(cd "$(mktemp -d)" &&
+  ditto -x -k "$archive" . &&
+  codesign --verify --deep --strict "BMZ Player.app" &&
+  env -i "HOME=$HOME" PATH=/usr/bin:/bin BMZ_DATA_DIR="$PWD/test-data" \
+    "BMZ Player.app/Contents/MacOS/bmz-player" --help &&
+  env -i "HOME=$HOME" PATH=/usr/bin:/bin BMZ_DATA_DIR="$PWD/test-data" RUST_LOG=info \
+    "BMZ Player.app/Contents/MacOS/bmz-player" \
+    --boot-play-sample --autoplay-on-start --smoke-exit-after-play-frames 3)
+```
 
 Linux jobはFlatpak用container
 `ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-25.08`で
