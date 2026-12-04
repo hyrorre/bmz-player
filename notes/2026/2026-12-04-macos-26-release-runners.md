@@ -121,3 +121,20 @@ mainにも存在し、このPRの差分はmacOSリリースに絞った。run全
 macOS 11.0 arm64とmacOS 10.13 Intelは、利用可能な実機・VMがないため未検証。
 実行互換の確認には上記と同じSHA256のZIPを使い、各OSで署名、`--help`、
 サンプル譜面のPlay到達を確認する。[追試手順](../../docs/packaging.md#github-actionsのリリースビルド)
+
+## 2026-12-04 Linux tarテストの修正
+
+元のテストをエンコーダ無効のFFmpeg 9.1で実行し、MPEG-1エンコーダの取得が
+`None` になる失敗を再現した。テストには、輝度がフレームごとに変わる32×32、
+25 fps、16フレームのMPEG-1 elementary streamを使用する。
+同じフレームの画素と時刻を2回の再開後に比較する検証は維持した。
+フィクスチャはテスト専用で、生成時に使ったFFmpegのコマンドは次のとおり。
+
+```sh
+ffmpeg -f lavfi -i "nullsrc=size=32x32:rate=25,geq=lum='30+10*N':cb=128:cr=128" \
+  -frames:v 16 -c:v mpeg1video -g 12 -bf 0 -q:v 2 -f mpeg1video \
+  crates/bmz-video/tests/fixtures/export-restart.m1v
+```
+
+同じエンコーダ無効のFFmpegで `bmz-video` はcheckとall-targets Clippyを通過し、
+55テストが成功した。計測用の2件は既存の `#[ignore]` に従った。
