@@ -15,6 +15,36 @@ pub struct StoredCourse {
     pub definition: CourseDefinition,
 }
 
+/// Allocate new keys under the same write lock as the insert. Only an explicitly
+/// selected local row may be updated, including copies made by older versions.
+pub(super) fn save_local_course(
+    conn: &mut Connection,
+    local_id: Option<i64>,
+    mut course: CourseDefinition,
+    saved_at: i64,
+) -> Result<(i64, String)> {
+    use crate::course::{LOCAL_COURSE_SOURCE, next_local_course_key};
+
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let position = if let Some(id) = local_id {
+        tx.query_row(
+            "SELECT source_position FROM courses WHERE id = ?1 AND source = ?2 AND course_key = ?3",
+            params![id, LOCAL_COURSE_SOURCE, course.key],
+            |row| row.get(0),
+        )?
+    } else {
+        let mut stmt = tx.prepare("SELECT course_key FROM courses WHERE source = ?1")?;
+        let keys = stmt
+            .query_map([LOCAL_COURSE_SOURCE], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        course.key = next_local_course_key(keys.iter().map(String::as_str));
+        keys.len() as i64
+    };
+    let id = upsert_course_in_transaction(&tx, LOCAL_COURSE_SOURCE, &course, position, saved_at)?;
+    tx.commit()?;
+    Ok((id, course.key))
+}
+
 pub(super) fn upsert_course(
     conn: &mut Connection,
     source: &str,
@@ -546,6 +576,36 @@ mod tests {
             }],
             release: true,
         }
+    }
+
+    #[test]
+    fn saving_an_imported_course_twice_preserves_both_local_copies_and_the_original() {
+        let mut conn = open_db();
+        let original = course();
+        let original_id = upsert_course(&mut conn, "table:test", &original, 0, 1).unwrap();
+        let (first_id, first_key) =
+            save_local_course(&mut conn, None, original.clone(), 2).unwrap();
+        let mut edited = original.clone();
+        edited.key = first_key.clone();
+        edited.title = "Edited".into();
+        edited.entries[0].title_hint = "Changed chart".into();
+        let saved = save_local_course(&mut conn, Some(first_id), edited.clone(), 3).unwrap();
+        assert_eq!(saved, (first_id, first_key.clone()));
+
+        let (second_id, second_key) =
+            save_local_course(&mut conn, None, original.clone(), 4).unwrap();
+        assert_ne!(first_key, second_key);
+        assert_ne!(first_id, second_id);
+        assert_eq!(
+            course_by_id(&conn, first_id).unwrap().unwrap().definition.entries,
+            edited.entries
+        );
+        for id in [original_id, second_id] {
+            let stored = course_by_id(&conn, id).unwrap().unwrap();
+            assert_eq!(stored.definition.title, original.title);
+            assert_eq!(stored.definition.entries, original.entries);
+        }
+        assert!(save_local_course(&mut conn, Some(original_id), original, 5).is_err());
     }
 
     #[test]

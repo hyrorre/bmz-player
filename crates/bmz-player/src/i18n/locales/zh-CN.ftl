@@ -918,7 +918,6 @@ select-course-builder-empty = 请选择要添加的谱面
 select-course-builder-undo = 撤销最后一首
 select-course-builder-cancel = 取消
 toast-select-course-builder-started = 已开始创建课程，请选择谱面
-toast-select-course-builder-start-failed = 无法开始创建课程
 toast-select-course-builder-added = 已添加 { $title } ({ $count } / { $max })
 toast-select-course-builder-full = 一个课程最多包含10个谱面
 toast-select-course-builder-local-only = 只能添加已安装的谱面

@@ -1,7 +1,5 @@
 use super::*;
 
-const LOCAL_COURSE_SOURCE: &str = "bmz:local";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SelectCourseEntryError {
     Full,
@@ -13,23 +11,9 @@ impl WinitApp {
         if self.select.course_builder.is_some() {
             return;
         }
-        let courses = match self.boot.library_db.list_courses_by_source(LOCAL_COURSE_SOURCE) {
-            Ok(courses) => courses,
-            Err(error) => {
-                tracing::error!(%error, "failed to load local courses before course creation");
-                self.show_left_overlay_toast(
-                    Localizer::new(self.boot.profile_config.ui.locale())
-                        .text("toast-select-course-builder-start-failed"),
-                );
-                return;
-            }
-        };
-        let key = crate::course::next_local_course_key(
-            courses.iter().map(|course| course.definition.key.as_str()),
-        );
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         let state = SelectCourseBuilderState {
-            definition: new_select_course_definition(key, text.text("select-new-course")),
+            definition: crate::course::new_local_course(text.text("select-new-course")),
             return_folder_stack: std::mem::take(&mut self.select.folder_stack),
             return_selected_index_stack: std::mem::take(&mut self.select.selected_index_stack),
             return_selected_index: self.select.selected_index,
@@ -157,11 +141,11 @@ impl WinitApp {
         if definition.title.is_empty() {
             definition.title = text.text("select-new-course");
         }
-        match self.save_local_course(&definition) {
-            Ok(course_id) => {
+        match self.save_local_course(None, definition) {
+            Ok((course_id, _)) => {
                 self.finish_select_course_builder(Some(course_id));
                 self.show_left_overlay_toast(text.text("toast-select-course-builder-saved"));
-                tracing::info!(course_id, title = %definition.title, "saved select course");
+                tracing::info!(course_id, "saved select course");
             }
             Err(error) => {
                 tracing::error!(%error, "failed to save select course");
@@ -225,18 +209,6 @@ fn move_select_course_entry(
     true
 }
 
-fn new_select_course_definition(key: String, title: String) -> bmz_core::course::CourseDefinition {
-    bmz_core::course::CourseDefinition {
-        key,
-        title,
-        kind: bmz_core::course::CourseKind::Course,
-        entries: Vec::new(),
-        constraints: bmz_core::course::CourseConstraints::default(),
-        trophies: Vec::new(),
-        release: false,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,8 +257,7 @@ mod tests {
 
     #[test]
     fn course_builder_defaults_to_no_trophies_and_no_ir_submission() {
-        let definition =
-            new_select_course_definition("local-course-1".to_string(), "Course".to_string());
+        let definition = crate::course::new_local_course("Course".to_string());
 
         assert!(definition.trophies.is_empty());
         assert!(!definition.release);

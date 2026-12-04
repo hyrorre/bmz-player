@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use bmz_core::course::{CourseConstraints, CourseDefinition, CourseEntry, CourseKind};
+use bmz_core::course::{CourseDefinition, CourseEntry, CourseKind};
 
 use super::{
     COURSE_EDITOR_CHART_LIMIT, CourseEditorAction, CourseEditorConfirm, CourseEditorData,
@@ -12,10 +12,11 @@ use super::{
     },
     widgets,
 };
-use crate::course::{LOCAL_COURSE_MAX_ENTRIES, LocalCourseProblem};
+use crate::course::{
+    LOCAL_COURSE_MAX_ENTRIES, LOCAL_COURSE_SOURCE, LocalCourseProblem, new_local_course,
+};
 use crate::storage::library_db::StoredCourse;
 
-const LOCAL_COURSE_SOURCE: &str = "bmz:local";
 const ID_SALT: &str = "course_editor";
 
 /// BMZ メニューのツール「コース作成」。
@@ -98,13 +99,6 @@ impl CourseEditorUiState {
         data: &CourseEditorData,
         default_title: &str,
     ) {
-        let current = match target {
-            CourseEditorTarget::Course(id) => self.selected.is_some_and(|s| s.id == id),
-            CourseEditorTarget::New => false,
-        };
-        if current {
-            return;
-        }
         if self.is_dirty() {
             self.confirm = Some(CourseEditorConfirm::Discard(target));
         } else {
@@ -121,15 +115,7 @@ impl CourseEditorUiState {
                 let selected = CourseEditorSelection { id, local: is_local(course) };
                 (Some(selected), course.definition.clone())
             }
-            CourseEditorTarget::New => {
-                // Until the list reloads, a course saved a moment ago is only in the draft.
-                let open_keys = [&self.draft, &self.baseline]
-                    .into_iter()
-                    .flatten()
-                    .map(|definition| definition.key.as_str());
-                let keys = data.courses.iter().map(|course| course.definition.key.as_str());
-                (None, new_definition(keys.chain(open_keys), default_title.to_string()))
-            }
+            CourseEditorTarget::New => (None, new_local_course(default_title.to_string())),
         };
         // The constraints editor derives the kind every frame. Do the same here so that
         // opening a course does not count as a change.
@@ -141,9 +127,30 @@ impl CourseEditorUiState {
         self.confirm = None;
     }
 
+    pub(super) fn refresh_selected(&mut self, data: &CourseEditorData) {
+        let Some(selected) = self.selected else { return };
+        let Some(stored) = data.courses.iter().find(|course| course.id == selected.id) else {
+            return;
+        };
+        if self.baseline.as_ref() == Some(&stored.definition) {
+            return;
+        }
+        if self.is_dirty() && self.draft.as_ref() != Some(&stored.definition) {
+            self.status = None;
+            self.confirm =
+                Some(CourseEditorConfirm::Discard(CourseEditorTarget::Course(selected.id)));
+        } else {
+            self.draft = Some(stored.definition.clone());
+        }
+        self.baseline = Some(stored.definition.clone());
+    }
+
     pub(super) fn finish(&mut self, result: CourseEditorResult) {
         match &result {
-            CourseEditorResult::Saved(id) => {
+            CourseEditorResult::Saved { id, key } => {
+                if let Some(draft) = &mut self.draft {
+                    draft.key.clone_from(key);
+                }
                 self.selected = Some(CourseEditorSelection { id: *id, local: true });
                 self.baseline = self.draft.clone();
             }
@@ -512,7 +519,8 @@ fn build_action_bar(
     if save && let Some(draft) = state.draft.as_mut() {
         let definition = normalize_definition(draft.clone(), default_title.to_string());
         *draft = definition.clone();
-        *action = Some(CourseEditorAction::Save(definition));
+        let local_id = state.selected.filter(|selected| selected.local).map(|selected| selected.id);
+        *action = Some(CourseEditorAction::Save { local_id, definition });
     }
     if let Some(id) = delete {
         state.confirm = Some(CourseEditorConfirm::Delete(id));
@@ -533,7 +541,7 @@ fn status_line(
     let success = widgets::success_color(ui);
     let mut args = FluentArgs::new();
     match &state.status {
-        Some(CourseEditorResult::Saved(_)) => {
+        Some(CourseEditorResult::Saved { .. }) => {
             return (text.text("course-editor-saved"), success);
         }
         Some(CourseEditorResult::Deleted(title)) => {
@@ -647,21 +655,6 @@ fn local_first_courses(courses: &[StoredCourse]) -> impl Iterator<Item = &Stored
         .chain(courses.iter().filter(|course| !is_local(course)))
 }
 
-fn new_definition<'a>(
-    keys: impl IntoIterator<Item = &'a str>,
-    default_title: String,
-) -> CourseDefinition {
-    CourseDefinition {
-        key: crate::course::next_local_course_key(keys),
-        title: default_title,
-        kind: CourseKind::Course,
-        entries: Vec::new(),
-        constraints: CourseConstraints::default(),
-        trophies: Vec::new(),
-        release: false,
-    }
-}
-
 fn normalize_definition(
     mut definition: CourseDefinition,
     default_title: String,
@@ -677,6 +670,7 @@ fn normalize_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bmz_core::course::CourseConstraints;
 
     fn stored_course(id: i64, source: &str, title: &str) -> StoredCourse {
         StoredCourse {
@@ -714,10 +708,10 @@ mod tests {
     }
 
     #[test]
-    fn new_course_uses_localized_title_and_automatic_key() {
-        let definition = new_definition([], "新規コース".to_string());
+    fn new_course_uses_localized_title_and_gets_its_key_on_save() {
+        let definition = new_local_course("新規コース".to_string());
 
-        assert_eq!(definition.key, "local-course-1");
+        assert!(definition.key.is_empty());
         assert_eq!(definition.title, "新規コース");
         assert!(definition.trophies.is_empty());
         assert!(!definition.release);
@@ -793,6 +787,37 @@ mod tests {
     }
 
     #[test]
+    fn reimport_refreshes_the_open_course_and_confirms_before_replacing_edits() {
+        let mut data = editor_data();
+        let target = CourseEditorTarget::Course(data.courses[0].id);
+        let mut state = CourseEditorUiState::default();
+        open(&mut state, target, &data);
+        data.courses[0].definition.entries[0].title_hint = "Reimported chart".into();
+        state.finish(CourseEditorResult::Imported(1));
+        state.refresh_selected(&data);
+        assert_eq!(state.draft.as_ref(), Some(&data.courses[0].definition));
+        assert!(!state.is_dirty());
+        assert!(state.confirm.is_none());
+
+        state.draft.as_mut().unwrap().title = "My edit".into();
+        data.courses[0].definition.title = "Updated JSON".into();
+        state.finish(CourseEditorResult::Imported(1));
+        state.refresh_selected(&data);
+        assert_eq!(state.confirm, Some(CourseEditorConfirm::Discard(target)));
+        assert_eq!(state.draft.as_ref().unwrap().title, "My edit");
+        assert_eq!(state.baseline.as_ref(), Some(&data.courses[0].definition));
+
+        state.confirm = None; // Keep editing, then explicitly reselect the same course.
+        state.refresh_selected(&data);
+        assert!(state.confirm.is_none());
+        open(&mut state, target, &data);
+        assert_eq!(state.confirm, Some(CourseEditorConfirm::Discard(target)));
+        state.load(target, &data, "New Course");
+        assert_eq!(state.draft.as_ref(), Some(&data.courses[0].definition));
+        assert!(!state.is_dirty());
+    }
+
+    #[test]
     fn saving_selects_the_saved_course_and_clears_unsaved_changes() {
         let data = editor_data();
         let mut state = CourseEditorUiState::default();
@@ -800,13 +825,14 @@ mod tests {
         state.draft.as_mut().unwrap().entries.push(data.courses[0].definition.entries[0].clone());
         assert!(state.is_dirty());
 
-        state.finish(CourseEditorResult::Saved(9));
+        let saved = CourseEditorResult::Saved { id: 9, key: "local-course-4".into() };
+        state.finish(saved.clone());
 
         assert_eq!(state.selected, Some(CourseEditorSelection { id: 9, local: true }));
         assert!(!state.is_dirty());
-        assert_eq!(state.status, Some(CourseEditorResult::Saved(9)));
-        // The saved key stays taken while the course list has not reloaded yet.
+        assert_eq!(state.status, Some(saved));
         let saved_key = state.draft.as_ref().unwrap().key.clone();
+        assert_eq!(saved_key, "local-course-4");
         open(&mut state, CourseEditorTarget::New, &data);
         assert_ne!(state.draft.as_ref().unwrap().key, saved_key);
     }

@@ -763,6 +763,9 @@ impl WinitApp {
                 })
                 .collect();
             self.course_editor_cache.set_courses(courses);
+            if let Some(egui) = &mut self.ui.egui {
+                egui.refresh_course_editor_selection(&self.course_editor_cache.data);
+            }
         }
 
         if reload_charts {

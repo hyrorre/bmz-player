@@ -919,7 +919,6 @@ select-course-builder-empty = 請選擇要加入的譜面
 select-course-builder-undo = 復原最後一首
 select-course-builder-cancel = 取消
 toast-select-course-builder-started = 已開始建立課程，請選擇譜面
-toast-select-course-builder-start-failed = 無法開始建立課程
 toast-select-course-builder-added = 已加入 { $title } ({ $count } / { $max })
 toast-select-course-builder-full = 一個課程最多包含10個譜面
 toast-select-course-builder-local-only = 只能加入已安裝的譜面

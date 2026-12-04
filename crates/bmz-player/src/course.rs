@@ -10,6 +10,19 @@ enum BeatorajaCourseFile {
 }
 
 pub(crate) const LOCAL_COURSE_MAX_ENTRIES: usize = 10;
+pub(crate) const LOCAL_COURSE_SOURCE: &str = "bmz:local";
+
+pub(crate) fn new_local_course(title: String) -> CourseDefinition {
+    CourseDefinition {
+        key: String::new(),
+        title,
+        kind: bmz_core::course::CourseKind::Course,
+        entries: Vec::new(),
+        constraints: CourseConstraints::default(),
+        trophies: Vec::new(),
+        release: false,
+    }
+}
 
 /// Why a local course cannot be saved. The course editor shows it next to the
 /// disabled Save button, and saving checks it again.

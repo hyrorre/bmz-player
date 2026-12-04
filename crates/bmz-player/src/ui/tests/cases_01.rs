@@ -257,6 +257,36 @@ fn escape_closes_the_menu_only_after_text_input_and_popups_are_done() {
 }
 
 #[test]
+fn escape_dismisses_an_unfocused_modal_before_closing_the_menu() {
+    let ctx = egui::Context::default();
+    let mut open = true;
+    let mut frame = |events| {
+        let _ = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            if open {
+                let modal = egui::Modal::new(egui::Id::new("confirm")).show(ui.ctx(), |ui| {
+                    let _ = ui.button("Cancel");
+                });
+                open = !modal.should_close();
+            }
+        });
+    };
+    frame(Vec::new());
+    frame(Vec::new());
+    assert!(!ctx.egui_wants_keyboard_input());
+    assert_eq!(menu_escape_action(&ctx, true, false), MenuEscape::KeptForPopup);
+    frame(vec![egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }]);
+    frame(Vec::new());
+    assert!(!open);
+    assert_eq!(menu_escape_action(&ctx, true, false), MenuEscape::ClosedMenu);
+}
+
+#[test]
 fn modal_game_input_blocks_do_not_depend_on_f1_menu_visibility() {
     assert!(!blocks_game_input_for_modal_state(false, false, false));
     assert!(blocks_game_input_for_modal_state(true, false, false));

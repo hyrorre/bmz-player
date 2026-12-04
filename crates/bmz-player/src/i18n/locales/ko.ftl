@@ -918,7 +918,6 @@ select-course-builder-empty = 추가할 채보를 선택하세요
 select-course-builder-undo = 마지막 곡 취소
 select-course-builder-cancel = 취소
 toast-select-course-builder-started = 코스 만들기를 시작했습니다. 채보를 선택하세요
-toast-select-course-builder-start-failed = 코스 만들기를 시작할 수 없습니다
 toast-select-course-builder-added = { $title } 추가됨 ({ $count } / { $max })
 toast-select-course-builder-full = 코스에는 채보를 최대 10개까지 추가할 수 있습니다
 toast-select-course-builder-local-only = 보유한 채보만 추가할 수 있습니다

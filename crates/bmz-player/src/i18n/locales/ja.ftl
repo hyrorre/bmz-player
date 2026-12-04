@@ -918,7 +918,6 @@ select-course-builder-empty = 課題曲を選んでください
 select-course-builder-undo = 1曲戻す
 select-course-builder-cancel = キャンセル
 toast-select-course-builder-started = コース作成を開始しました。課題曲を選んでください
-toast-select-course-builder-start-failed = コース作成を開始できませんでした
 toast-select-course-builder-added = { $title } を追加しました ({ $count } / { $max })
 toast-select-course-builder-full = 課題曲は最大10譜面です
 toast-select-course-builder-local-only = 所持している譜面だけ追加できます

@@ -437,7 +437,7 @@ pub const COURSE_EDITOR_CHART_LIMIT: usize = 200;
 
 #[derive(Debug, Clone)]
 pub enum CourseEditorAction {
-    Save(bmz_core::course::CourseDefinition),
+    Save { local_id: Option<i64>, definition: bmz_core::course::CourseDefinition },
     Delete(i64),
     Export { path: PathBuf, definition: bmz_core::course::CourseDefinition },
     Import { path: PathBuf },
@@ -446,8 +446,10 @@ pub enum CourseEditorAction {
 /// What the app reports back after running a [`CourseEditorAction`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum CourseEditorResult {
-    /// The course was saved locally under this id.
-    Saved(i64),
+    Saved {
+        id: i64,
+        key: String,
+    },
     /// The local course with this title was deleted.
     Deleted(String),
     Exported(PathBuf),

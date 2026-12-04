@@ -921,7 +921,6 @@ select-course-builder-empty = Select a chart to add it
 select-course-builder-undo = Undo last
 select-course-builder-cancel = Cancel
 toast-select-course-builder-started = Course creation started. Select charts to add
-toast-select-course-builder-start-failed = Could not start course creation
 toast-select-course-builder-added = Added { $title } ({ $count } / { $max })
 toast-select-course-builder-full = A course can contain at most ten charts
 toast-select-course-builder-local-only = Only installed charts can be added

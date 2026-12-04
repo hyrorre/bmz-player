@@ -183,6 +183,10 @@ impl EguiLayer {
         self.course_editor.finish(result);
     }
 
+    pub(crate) fn refresh_course_editor_selection(&mut self, data: &CourseEditorData) {
+        self.course_editor.refresh_selected(data);
+    }
+
     /// winit イベントを egui へ供給する。
     ///
     /// 戻り値が true のとき、その入力は egui が消費したのでゲーム側へ伝播させない。
@@ -761,7 +765,10 @@ pub(super) fn menu_escape_action(
     // contain an open popup before the current pass has registered it.
     if !menu_visible || egui_consumed {
         MenuEscape::NotHandled
-    } else if egui::Popup::is_any_open(ctx) || ctx.any_popup_open() {
+    } else if egui::Popup::is_any_open(ctx)
+        || ctx.any_popup_open()
+        || ctx.memory(|memory| memory.top_modal_layer().is_some())
+    {
         MenuEscape::KeptForPopup
     } else {
         MenuEscape::ClosedMenu

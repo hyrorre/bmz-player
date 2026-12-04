@@ -236,6 +236,34 @@ impl LibraryDatabase {
         )
     }
 
+    pub(crate) fn save_local_course(
+        &mut self,
+        local_id: Option<i64>,
+        course: bmz_core::course::CourseDefinition,
+        saved_at: i64,
+    ) -> Result<(i64, String)> {
+        super::super::course_db::save_local_course(&mut self.conn, local_id, course, saved_at)
+    }
+
+    pub(crate) fn import_local_courses(
+        &mut self,
+        courses: &[bmz_core::course::CourseDefinition],
+        imported_at: i64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for (position, course) in courses.iter().enumerate() {
+            super::super::course_db::upsert_course_in_transaction(
+                &tx,
+                crate::course::LOCAL_COURSE_SOURCE,
+                course,
+                position as i64,
+                imported_at,
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn list_courses(&self) -> Result<Vec<StoredCourse>> {
         super::super::course_db::list_courses(&self.conn)
     }
@@ -321,6 +349,28 @@ mod tests {
             courses: Vec::new(),
             fetched_at: 1,
         }
+    }
+
+    #[test]
+    fn failed_local_course_reimport_preserves_the_previous_definition() {
+        let mut db = open_db();
+        let mut first = crate::course::new_local_course("Original".into());
+        first.key = "courses.json#0".into();
+        db.import_local_courses(std::slice::from_ref(&first), 1).unwrap();
+
+        first.title = "Replacement".into();
+        let mut invalid = crate::course::new_local_course("Broken".into());
+        invalid.key = "courses.json#1".into();
+        invalid.entries.push(CourseEntry {
+            title_hint: "Missing".into(),
+            md5: None,
+            sha256: None,
+            chart_id: Some(123),
+        });
+        assert!(db.import_local_courses(&[first, invalid], 2).is_err());
+        let stored = db.list_courses().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].definition.title, "Original");
     }
 
     #[test]

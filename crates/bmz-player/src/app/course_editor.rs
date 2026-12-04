@@ -1,6 +1,6 @@
 use super::*;
 
-const LOCAL_COURSE_SOURCE: &str = "bmz:local";
+use crate::course::LOCAL_COURSE_SOURCE;
 
 #[derive(Default)]
 pub(super) struct CourseEditorDataCache {
@@ -46,9 +46,11 @@ impl CourseEditorDataCache {
 impl WinitApp {
     pub(super) fn apply_course_editor_action(&mut self, action: CourseEditorAction) {
         let (result, refresh_select) = match action {
-            CourseEditorAction::Save(definition) => {
-                (self.save_local_course(&definition).map(CourseEditorResult::Saved), true)
-            }
+            CourseEditorAction::Save { local_id, definition } => (
+                self.save_local_course(local_id, definition)
+                    .map(|(id, key)| CourseEditorResult::Saved { id, key }),
+                true,
+            ),
             CourseEditorAction::Delete(course_id) => {
                 (self.delete_local_course(course_id).map(CourseEditorResult::Deleted), true)
             }
@@ -63,6 +65,7 @@ impl WinitApp {
         let result = match result {
             Ok(result) => {
                 if refresh_select {
+                    self.course_editor_cache.invalidate();
                     self.reload_select_items();
                 }
                 result
@@ -83,19 +86,12 @@ impl WinitApp {
 
     pub(super) fn save_local_course(
         &mut self,
-        definition: &bmz_core::course::CourseDefinition,
-    ) -> Result<i64> {
-        let mut definition = definition.clone();
+        local_id: Option<i64>,
+        mut definition: bmz_core::course::CourseDefinition,
+    ) -> Result<(i64, String)> {
         crate::course::normalize_course_definition(&mut definition);
         validate_local_course_definition(&definition, self.course_editor_text())?;
-        let position =
-            self.boot.library_db.list_courses_by_source(LOCAL_COURSE_SOURCE)?.len() as i64;
-        self.boot.library_db.upsert_course(
-            LOCAL_COURSE_SOURCE,
-            &definition,
-            position,
-            course_editor_unix_now(),
-        )
+        self.boot.library_db.save_local_course(local_id, definition, course_editor_unix_now())
     }
 
     /// Deletes a local course and returns its title.
@@ -137,14 +133,7 @@ impl WinitApp {
             .with_context(|| format!("read course JSON: {}", path.display()))?;
         let source_key = path.to_string_lossy().replace('\\', "/");
         let courses = crate::course::parse_beatoraja_course_json(&source_key, &json)?;
-        for (position, course) in courses.iter().enumerate() {
-            self.boot.library_db.upsert_course(
-                LOCAL_COURSE_SOURCE,
-                course,
-                position as i64,
-                course_editor_unix_now(),
-            )?;
-        }
+        self.boot.library_db.import_local_courses(&courses, course_editor_unix_now())?;
         Ok(courses.len())
     }
 
