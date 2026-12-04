@@ -692,19 +692,54 @@ mod tests {
     }
 
     #[test]
-    fn dummy_long_note_over_a_real_long_note_is_kept_as_the_import_keeps_it() {
-        // A real LN at 2–6 s on Key1 and a dummy LN at 3–4 s over it.
-        let text = "#BPM 120
-#WAV01 key.wav
-#00151:01
+    fn dummy_long_note_over_a_real_note_is_dropped_as_the_import_drops_it() {
+        // The import gives the lane to real notes: a dummy LN inside a real LN,
+        // or one whose end is at a real note, is dropped with its pair. The
+        // rebuild keeps only what the import kept, and the real notes stay.
+        for (body, real) in [
+            // A real LN at 2–6 s and a dummy LN at 3–4 s inside it.
+            (
+                "#00151:01
 #00351:01
 #001J1:0001
 #002J1:01
-";
-        let chart = load(text);
-        assert_pairs_consistent(&chart);
-        assert_eq!(dummy_view(&chart), dummy_view(&plain(text)));
-        assert_eq!(chart.total_notes, 1);
+",
+                &[(LongStart, 2_000), (LongEnd, 6_000)][..],
+            ),
+            // Taps at 2, 4 and 6 s and a dummy LN at 3–4 s ending on the 4 s tap.
+            (
+                "#00111:01
+#00211:01
+#00311:01
+#001J1:0001
+#002J1:01
+",
+                &[(Tap, 2_000), (Tap, 4_000), (Tap, 6_000)][..],
+            ),
+        ] {
+            let text = format!(
+                "#BPM 120
+#WAV01 key.wav
+{body}"
+            );
+            assert_eq!(dummy_view(&plain(&text)), (Vec::new(), 0), "{body}");
+            let chart = load(&text);
+            assert_pairs_consistent(&chart);
+            assert_eq!(dummy_view(&chart), (Vec::new(), 0), "{body}");
+            assert_eq!(lane(&chart, Lane::Key1), real, "{body}");
+            let real_lns = real.iter().filter(|(kind, _)| *kind == LongStart).count();
+            assert_eq!(chart.long_notes.len(), real_lns, "{body}");
+        }
+        // Alone on the lane, the same dummy LN is kept with its pair.
+        let chart = load(
+            "#BPM 120
+#WAV01 key.wav
+#001J1:0001
+#002J1:01
+",
+        );
+        use crate::model::NoteKind::{DummyLongEnd, DummyLongStart};
+        assert_eq!(dummy_view(&chart), (vec![(DummyLongStart, 3_000), (DummyLongEnd, 4_000)], 1));
     }
 
     #[test]
