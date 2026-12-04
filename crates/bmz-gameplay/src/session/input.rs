@@ -605,9 +605,11 @@ pub(super) fn process_timed_inputs(
     let replay_now =
         if uses_legacy_frame_clock(session) { legacy_replay_now(session, now) } else { now };
     append_replay_inputs(session, replay_now, input_limit, &mut inputs);
+    let auto_until =
+        if uses_legacy_frame_clock(session) { legacy_auto_until(session, now) } else { now };
     if let Some(auto) = &mut session.autoplay {
         inputs.extend(
-            auto.poll_until(&session.chart, now)
+            auto.poll_until(&session.chart, auto_until)
                 .into_iter()
                 .map(|input| TimedInput::new(input, None)),
         );
@@ -663,6 +665,10 @@ pub(super) trait LegacyPolling {
 /// update. A replay keeps
 /// the recorded boundaries and polls a millisecond only once all its edges
 /// are due, so it judges the same way however its updates are split.
+///
+/// AUTO is not an input that arrives late: it presses a note at the first
+/// poll at or after the note's time (`legacy_auto_until`), never repolls,
+/// so it judges the same way however the updates are split too.
 pub(super) fn process_legacy_timed_inputs<P: LegacyPolling>(
     player: &mut P,
     mut inputs: Vec<TimedInput>,
@@ -693,7 +699,9 @@ pub(super) fn process_legacy_timed_inputs<P: LegacyPolling>(
         );
         let mut recorded = false;
         for timed in &mut inputs {
-            if timed.input.source != InputSource::Replay && ms_of(timed.input.time) <= at.0 {
+            if !matches!(timed.input.source, InputSource::Replay | InputSource::Auto)
+                && ms_of(timed.input.time) <= at.0
+            {
                 timed.applied_after = Some(boundary);
                 recorded = true;
             }
@@ -720,7 +728,12 @@ pub(super) fn process_legacy_timed_inputs<P: LegacyPolling>(
         player.sync_legacy_windows(time);
         if previous.is_none_or(|at| tick > at.0) {
             let group = take_legacy_poll(&mut pending, |timed| {
-                timed.applied_after.is_none() && ms_of(timed.input.time) <= tick
+                timed.applied_after.is_none()
+                    && if timed.input.source == InputSource::Auto {
+                        timed.input.time.0 <= tick
+                    } else {
+                        ms_of(timed.input.time) <= tick
+                    }
             });
             legacy_poll(player, &group, time, now, &mut events);
         }
@@ -751,6 +764,13 @@ pub(super) fn legacy_replay_now<P: LegacyPolling>(player: &P, now: TimeUs) -> Ti
         tick if legacy_replay_end_reached(player, now) => TimeUs(tick + 999),
         tick => TimeUs(tick + 999).min(now),
     }
+}
+
+/// The time up to which AUTO presses in a LEGACY update: the last
+/// millisecond it polls. A note between two whole milliseconds is pressed at
+/// the next one, so which update reaches it does not matter.
+pub(super) fn legacy_auto_until<P: LegacyPolling>(player: &P, now: TimeUs) -> TimeUs {
+    TimeUs(legacy_last_tick(player, now).div_euclid(1000) * 1000)
 }
 
 /// The last millisecond a LEGACY update polls. A full replay polls a
@@ -805,7 +825,10 @@ fn legacy_poll<P: LegacyPolling>(
             .filter(|timed| timed.input.lane == lane)
             .map(|timed| player.take_legacy_edge(*timed, now))
             .collect();
-        let judged: Vec<_> = if matches!(lane, Lane::Scratch | Lane::Scratch2) {
+        // The merge is the turntable's; AUTO presses each note of the poll.
+        let merged = matches!(lane, Lane::Scratch | Lane::Scratch2)
+            && edges.iter().any(|input| input.source != InputSource::Auto);
+        let judged: Vec<_> = if merged {
             legacy_scratch_edge(&edges, player.lane_held(lane)).into_iter().collect()
         } else {
             (0..edges.len()).collect()

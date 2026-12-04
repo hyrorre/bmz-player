@@ -798,19 +798,11 @@ pub(super) fn next_battle_opponent_time(
     }
     if uses_legacy_opponent_clock(opponent) {
         // One update polls every whole millisecond up to `now` and records the
-        // last one it polled, and delivers every AUTO input due by `now`. An
-        // AUTO note can come due inside a millisecond already polled; its
-        // input repolls that millisecond, as it would arrive on its own update.
-        // So `now` is due while a millisecond is left to poll or an AUTO input
-        // is left to deliver, and once updated, neither is left.
+        // last one it polled. AUTO presses a note at the first poll at or after
+        // it, so it has nothing due either until a new millisecond is reached.
         let last_poll = TimeUs(now.0.div_euclid(1_000).saturating_mul(1_000));
-        let auto_due = opponent
-            .autoplay
-            .as_ref()
-            .is_some_and(|autoplay| autoplay.has_input_until(&opponent.chart, now));
-        return ((previous < last_poll || auto_due)
-            && !opponent.gauge.current_closes_play_on_zero())
-        .then_some(now);
+        return (previous < last_poll && !opponent.gauge.current_closes_play_on_zero())
+            .then_some(now);
     }
     if !uses_fixed_opponent_clock(opponent) {
         return Some(now);
@@ -984,6 +976,7 @@ fn score_legacy_opponent(
     use crate::replay::TimedInput;
     let mut player = LegacyOpponent { opponent, rate };
     let replay_now = super::input::legacy_replay_now(&player, now);
+    let auto_until = super::input::legacy_auto_until(&player, now);
     let opponent = &mut *player.opponent;
     let mut inputs: Vec<_> = opponent
         .replay_player
@@ -993,7 +986,7 @@ fn score_legacy_opponent(
     if let Some(autoplay) = &mut opponent.autoplay {
         inputs.extend(
             autoplay
-                .poll_until(&opponent.chart, now)
+                .poll_until(&opponent.chart, auto_until)
                 .into_iter()
                 .map(|input| TimedInput::new(input, None)),
         );

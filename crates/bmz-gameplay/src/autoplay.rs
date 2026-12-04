@@ -89,19 +89,6 @@ impl AutoplayController {
         out
     }
 
-    /// Whether `poll_until(chart, now)` would deliver an input.
-    pub fn has_input_until(&self, chart: &PlayableChart, now: TimeUs) -> bool {
-        Lane::ALL.iter().any(|&lane| {
-            self.is_lane_enabled(lane)
-                && chart.notes_for_lane(lane)[self.next_note_index[lane.index()]..]
-                    .iter()
-                    .take_while(|note| note.time <= now)
-                    .any(|note| {
-                        matches!(note.kind, NoteKind::Tap | NoteKind::LongStart | NoteKind::LongEnd)
-                    })
-        })
-    }
-
     /// Viewer 再生の開始位置より前にある入力を、判定やキー音を発生させずに飛ばす。
     /// 境界時刻のノートはその位置からの再生対象として残す。
     pub fn skip_before(&mut self, chart: &PlayableChart, start_time: TimeUs) {
