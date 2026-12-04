@@ -1067,9 +1067,19 @@ fn legacy_battle_host(
     events: Vec<ReplayEvent>,
     gauge: bmz_core::clear::GaugeType,
 ) -> GameSession {
+    let total_notes = chart.total_notes;
+    legacy_battle_host_with(chart, Some(events), GaugeState::new(gauge, 160.0, total_notes))
+}
+
+/// A G-BATTLE host whose LEGACY opponent plays `events`, or AUTO without them.
+fn legacy_battle_host_with(
+    chart: PlayableChart,
+    events: Option<Vec<ReplayEvent>>,
+    gauge: GaugeState,
+) -> GameSession {
     let mut session = legacy_session(chart);
-    let total_notes = session.chart.total_notes;
     let windows = session.base_judge_windows;
+    let autoplay = events.is_none().then(crate::autoplay::AutoplayController::default);
     session.opponent.independent = Some(BattleOpponentSession {
         conditional: Default::default(),
         chart: Arc::clone(&session.chart),
@@ -1080,10 +1090,10 @@ fn legacy_battle_host(
         base_judge_windows: windows,
         rule_mode: RuleMode::Legacy,
         score: ScoreState::default(),
-        gauge: GaugeState::new(gauge, 160.0, total_notes),
-        replay_player: Some(ReplayPlayer { events, ..Default::default() }),
+        gauge,
+        replay_player: events.map(|events| ReplayPlayer { events, ..Default::default() }),
         replay_judge_rate_percent: 100,
-        autoplay: None,
+        autoplay,
         display_uses_primary_arrangement: false,
         publish_display_judgements: true,
         gauge_increase_started_at: None,
@@ -1189,6 +1199,91 @@ fn legacy_battle_opponent_judges_a_replay_as_the_replay_itself() {
                 replay.gauge.current().value,
                 "{name}: step {step}"
             );
+        }
+    }
+}
+
+/// Key1: notes at 1000 and 3000 ms and a mine at 2000 ms between them.
+fn tap_mine_tap_chart() -> PlayableChart {
+    let mut chart = chart_with_mine(TimeUs(2_000_000), 10.0);
+    let tap = chart_with_keysound().lane_notes[Lane::Key1.index()][0].clone();
+    let notes = &mut chart.lane_notes[Lane::Key1.index()];
+    for (id, ms) in [(1, 1_000), (2, 3_000)] {
+        notes.push(NoteEvent { id: NoteId(id), time: TimeUs(ms * 1_000), ..tap.clone() });
+    }
+    notes.sort_by_key(|note| note.time);
+    chart.total_notes = 2;
+    chart.end_time = TimeUs(3_000_000);
+    chart.metadata.key_mode = KeyMode::K7;
+    chart
+}
+
+/// An AUTO opponent polls every whole millisecond of an update at once, so
+/// an update that does not end on a whole millisecond still ends. AUTO
+/// presses a note without releasing it, and its lane holds no key over the
+/// mine that passes later.
+#[test]
+fn legacy_auto_battle_opponent_ends_each_update_and_holds_no_key_over_a_mine() {
+    for step in [3_500_000, 1_000, 7_300, 333] {
+        let chart = tap_mine_tap_chart();
+        let gauge = GaugeState::new(bmz_core::clear::GaugeType::Hard, 160.0, 2);
+        let mut host = legacy_battle_host_with(chart, None, gauge);
+        let mut audio = TestAudio::default();
+        let mut now = 0;
+        while now < 3_500_000 {
+            now = (now + step).min(3_500_000);
+            advance_at(&mut host, &mut audio, now);
+            let rival = host.opponent.independent.as_ref().unwrap();
+            assert_eq!(
+                super::super::frame::next_battle_opponent_time(rival, TimeUs(now)),
+                None,
+                "step {step}: the update at {now} left a poll"
+            );
+        }
+        let rival = host.opponent.independent.as_ref().unwrap();
+        assert_eq!(score_counts(&rival.score), [2, 0, 0, 0, 0, 0], "step {step}");
+        assert_eq!(rival.score.bp(), 0, "step {step}: the mine was hit");
+        assert_eq!(rival.conditional.processed_time, Some(TimeUs(3_500_000)), "step {step}");
+    }
+}
+
+/// A LEGACY opponent stops after the poll that closes its gauge, as the
+/// replay itself does, and a gauge that GAS continues scores the replay to
+/// its end. Both are scored as far as the replay: the 1000 ms note is missed
+/// and the 2000 ms note is a PGREAT.
+#[test]
+fn legacy_battle_opponent_stops_where_the_replay_stops_with_and_without_gas() {
+    use crate::gauge::GaugeAutoShiftMode;
+    use bmz_core::clear::GaugeType;
+    let events = vec![
+        replay_event(Lane::Key1, InputKind::Press, 2_000, None),
+        replay_event(Lane::Key1, InputKind::Release, 2_010, None),
+    ];
+    for (mode, expected) in [
+        (GaugeAutoShiftMode::Off, [0, 0, 0, 0, 1, 0]),
+        (GaugeAutoShiftMode::Continue, [1, 0, 0, 0, 1, 0]),
+    ] {
+        let gauge = || match mode {
+            GaugeAutoShiftMode::Off => GaugeState::new(GaugeType::Hazard, 160.0, 2),
+            mode => GaugeState::new_with_auto_shift(GaugeType::Hazard, mode, 160.0, 2),
+        };
+        let chart = two_tap_chart(TimeUs(1_000_000), TimeUs(2_000_000));
+        let mut replay = legacy_replay_session(chart.clone(), events.clone());
+        replay.gauge = gauge();
+        advance_at(&mut replay, &mut TestAudio::default(), 3_000_000);
+        assert_eq!(judge_counts(&replay), expected, "{mode:?}: replay");
+
+        for step in [3_000_000, 1_000, 7_300] {
+            let mut host = legacy_battle_host_with(chart.clone(), Some(events.clone()), gauge());
+            let mut audio = TestAudio::default();
+            let mut now = 0;
+            while now < 3_000_000 {
+                now = (now + step).min(3_000_000);
+                advance_at(&mut host, &mut audio, now);
+            }
+            let rival = host.opponent.independent.as_ref().unwrap();
+            assert_eq!(score_counts(&rival.score), expected, "{mode:?}: step {step}");
+            assert_eq!(rival.score.ex_score(), replay.score.ex_score(), "{mode:?}: step {step}");
         }
     }
 }

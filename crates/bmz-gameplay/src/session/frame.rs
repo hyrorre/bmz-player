@@ -763,10 +763,14 @@ fn score_battle_opponent_through(
             ),
         };
         let Some(time) = time else { break };
+        let before = session.opponent.independent.as_ref().unwrap().conditional.processed_time;
         advance_battle_opponent_at(session, time, step.input_limit);
         let rival = session.opponent.independent.as_mut().unwrap();
         if let Some(replay) = &mut rival.replay_player {
             replay.complete_scoring_tick(time);
+        } else if rival.conditional.processed_time == before {
+            // An update that scored nothing would be offered again.
+            break;
         }
         if opponent_hold_failed(rival) {
             return;
@@ -791,6 +795,13 @@ pub(super) fn next_battle_opponent_time(
     let previous = opponent.conditional.processed_time.unwrap_or(TimeUs(-1));
     if previous >= now {
         return None;
+    }
+    if uses_legacy_opponent_clock(opponent) {
+        // One update polls every whole millisecond up to `now` and records the
+        // last one it polled, so `now` is due only while one is left to poll.
+        let last_poll = TimeUs(now.0.div_euclid(1_000).saturating_mul(1_000));
+        return (previous < last_poll && !opponent.gauge.current_closes_play_on_zero())
+            .then_some(now);
     }
     if !uses_fixed_opponent_clock(opponent) {
         return Some(now);
@@ -1038,7 +1049,10 @@ impl super::input::LegacyPolling for LegacyOpponent<'_> {
     }
     fn poll_legacy_lane(&mut self, lane: Lane, time: TimeUs) -> Vec<DisplayJudgementEvent> {
         let opponent = &mut *self.opponent;
-        let held = opponent.lane_key_hold[lane.index()].is_held();
+        // AUTO presses a note without releasing it, so its lanes hold no key
+        // over a passing mine, as `battle_opponent_passes` treats them.
+        let held = opponent.lane_key_hold[lane.index()].is_held()
+            && !opponent.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane));
         let outcome =
             opponent.judge.process_legacy_lane_poll(&opponent.chart, lane, time, held, false);
         apply_battle_opponent_outcome(opponent, outcome)
