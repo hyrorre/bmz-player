@@ -798,10 +798,19 @@ pub(super) fn next_battle_opponent_time(
     }
     if uses_legacy_opponent_clock(opponent) {
         // One update polls every whole millisecond up to `now` and records the
-        // last one it polled, so `now` is due only while one is left to poll.
+        // last one it polled, and delivers every AUTO input due by `now`. An
+        // AUTO note can come due inside a millisecond already polled; its
+        // input repolls that millisecond, as it would arrive on its own update.
+        // So `now` is due while a millisecond is left to poll or an AUTO input
+        // is left to deliver, and once updated, neither is left.
         let last_poll = TimeUs(now.0.div_euclid(1_000).saturating_mul(1_000));
-        return (previous < last_poll && !opponent.gauge.current_closes_play_on_zero())
-            .then_some(now);
+        let auto_due = opponent
+            .autoplay
+            .as_ref()
+            .is_some_and(|autoplay| autoplay.has_input_until(&opponent.chart, now));
+        return ((previous < last_poll || auto_due)
+            && !opponent.gauge.current_closes_play_on_zero())
+        .then_some(now);
     }
     if !uses_fixed_opponent_clock(opponent) {
         return Some(now);

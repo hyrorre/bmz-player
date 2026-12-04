@@ -1287,3 +1287,187 @@ fn legacy_battle_opponent_stops_where_the_replay_stops_with_and_without_gas() {
         }
     }
 }
+
+/// A 7KEY chart with one tap per `(lane, time in µs)`, in any order.
+fn taps_chart(taps: &[(Lane, i64)]) -> PlayableChart {
+    let mut chart = chart_with_keysound();
+    let tap = chart.lane_notes[Lane::Key1.index()].pop().unwrap();
+    for (index, &(lane, time)) in taps.iter().enumerate() {
+        chart.lane_notes[lane.index()].push(NoteEvent {
+            id: NoteId(index as u32 + 1),
+            lane,
+            time: TimeUs(time),
+            ..tap.clone()
+        });
+    }
+    for notes in &mut chart.lane_notes {
+        notes.sort_by_key(|note| note.time);
+    }
+    chart.total_notes = taps.len() as u32;
+    chart.end_time = TimeUs(taps.iter().map(|&(_, time)| time).max().unwrap_or(0));
+    chart.metadata.key_mode = KeyMode::K7;
+    chart
+}
+
+/// A LEGACY host whose AUTO opponent plays the same chart. With `press`, the
+/// host plays HAZARD and presses Key7 then, and its first BAD or POOR closes
+/// its play; without, the host plays a gauge that does not close.
+fn hazard_host_with_auto_opponent(chart: PlayableChart, press: Option<i64>) -> GameSession {
+    use bmz_core::clear::GaugeType;
+    let total_notes = chart.total_notes;
+    let mut host = legacy_battle_host_with(
+        chart,
+        None,
+        GaugeState::new(GaugeType::Normal, 160.0, total_notes),
+    );
+    if let Some(press) = press {
+        host.gauge = GaugeState::new(GaugeType::Hazard, 160.0, total_notes);
+        let mut input = human_press(TimeUs(press));
+        input.lane = Lane::Key7;
+        host.conditional.pending_inputs.push(input);
+    }
+    host
+}
+
+/// Advances `host` by each update time in turn until its play is over, and
+/// returns the time of the last update.
+fn advance_until_failed(host: &mut GameSession, updates: impl IntoIterator<Item = i64>) -> i64 {
+    let mut audio = TestAudio::default();
+    let mut last = 0;
+    for now in updates {
+        advance_at(host, &mut audio, now);
+        last = now;
+        if host.state != super::super::PlayState::Playing {
+            break;
+        }
+    }
+    last
+}
+
+/// An AUTO note can come due inside a millisecond the opponent already
+/// polled. The update that closes the host's play still scores it, as one
+/// update through the same time does (the case in review: Key1 at 1000.25 ms,
+/// the host's early press at 1000.5 ms is a BAD that closes a HAZARD play).
+#[test]
+fn legacy_auto_battle_opponent_scores_a_note_inside_a_polled_millisecond_when_the_host_closes() {
+    let chart = taps_chart(&[(Lane::Key1, 1_000_250), (Lane::Key7, 1_150_000)]);
+    for updates in [vec![1_000_500], vec![1_000_000, 1_000_500], vec![1_000_200, 1_000_500]] {
+        let mut host = hazard_host_with_auto_opponent(chart.clone(), Some(1_000_500));
+        let end = advance_until_failed(&mut host, updates.iter().copied());
+        assert_eq!(end, 1_000_500, "{updates:?}: the host closes at its BAD");
+        assert_ne!(host.state, super::super::PlayState::Playing, "{updates:?}");
+        let rival = host.opponent.independent.as_ref().unwrap();
+        assert_eq!(score_counts(&rival.score), [1, 0, 0, 0, 0, 0], "{updates:?}");
+        assert_eq!(rival.score.ex_score(), 2, "{updates:?}");
+    }
+}
+
+/// However the updates are split, an AUTO opponent has judged every note
+/// that came due by the end of each update, and scores the same as one update
+/// through the time the last update reached, whether the host's play closes
+/// there or runs to the end. The notes sit on and between whole milliseconds,
+/// several in one millisecond, so updates end before, on and after each of
+/// them, and the host's closing update can follow one in the same millisecond.
+#[test]
+fn legacy_auto_battle_opponent_scores_the_same_however_the_updates_are_split() {
+    const END: i64 = 1_700_000;
+    let chart = taps_chart(&[
+        (Lane::Scratch, 999_999),
+        (Lane::Key1, 1_000_000),
+        (Lane::Key2, 1_000_001),
+        (Lane::Key3, 1_000_250),
+        (Lane::Key4, 1_000_999),
+        (Lane::Key5, 1_001_000),
+        (Lane::Key1, 1_100_500),
+        (Lane::Key2, 1_150_000),
+        (Lane::Key6, 1_500_250),
+        (Lane::Key3, 1_500_750),
+        (Lane::Key4, 1_600_000),
+    ]);
+    let total = chart.total_notes;
+    for press in [None, Some(1_000_260), Some(1_000_500), Some(1_001_100), Some(1_100_750)] {
+        for step in [37, 250, 333, 500, 999, 1_000, 1_001, 7_300, 16_667, END] {
+            for offset in [1, 250, 999] {
+                let mut host = hazard_host_with_auto_opponent(chart.clone(), press);
+                let mut audio = TestAudio::default();
+                let mut now = offset;
+                loop {
+                    advance_at(&mut host, &mut audio, now);
+                    let rival = host.opponent.independent.as_ref().unwrap();
+                    let due = Lane::ALL.iter().flat_map(|&lane| rival.chart.notes_for_lane(lane));
+                    for note in due.filter(|note| note.time <= TimeUs(now)) {
+                        assert!(
+                            rival.judge.judged_notes.contains_key(&note.id),
+                            "press {press:?}, step {step}+{offset}: the note at {} was left                              after the update at {now}",
+                            note.time.0
+                        );
+                    }
+                    assert_eq!(
+                        super::super::frame::next_battle_opponent_time(rival, TimeUs(now)),
+                        None,
+                        "press {press:?}, step {step}+{offset}: the update at {now} left a poll"
+                    );
+                    if host.state != super::super::PlayState::Playing || now >= END {
+                        break;
+                    }
+                    now = (now + step).min(END);
+                }
+                let mut once = hazard_host_with_auto_opponent(chart.clone(), press);
+                advance_at(&mut once, &mut TestAudio::default(), now);
+                assert_eq!(once.state, host.state, "press {press:?}, step {step}+{offset}");
+                let split = host.opponent.independent.as_ref().unwrap();
+                let whole = once.opponent.independent.as_ref().unwrap();
+                let name = format!("press {press:?}, step {step}+{offset}, through {now}");
+                assert_eq!(score_counts(&split.score), score_counts(&whole.score), "{name}");
+                assert_eq!(split.score.ex_score(), whole.score.ex_score(), "{name}");
+                assert_eq!(split.score.bp(), whole.score.bp(), "{name}");
+                if press.is_none() {
+                    assert_eq!(score_counts(&split.score), [total, 0, 0, 0, 0, 0], "{name}");
+                }
+            }
+        }
+    }
+}
+
+/// AUTO's LN press and release both come due inside a millisecond already
+/// polled (1000.25 ms and 2000.25 ms). However the updates are split, the
+/// opponent completes the LN as one update does, and each update leaves
+/// nothing due.
+#[test]
+fn legacy_auto_battle_opponent_completes_an_ln_between_whole_milliseconds() {
+    let mut chart = legacy_ln_chart(Lane::Key1);
+    for note in &mut chart.lane_notes[Lane::Key1.index()] {
+        note.time = TimeUs(note.time.0 + 250);
+    }
+    chart.long_notes[0].start_time = TimeUs(1_000_250);
+    chart.long_notes[0].end_time = TimeUs(2_000_250);
+    chart.end_time = TimeUs(2_000_250);
+    for step in [37, 250, 1_000, 7_300, 2_500_000] {
+        for offset in [1, 200, 999] {
+            let mut host = hazard_host_with_auto_opponent(chart.clone(), None);
+            let mut audio = TestAudio::default();
+            let mut now = offset;
+            loop {
+                advance_at(&mut host, &mut audio, now);
+                let rival = host.opponent.independent.as_ref().unwrap();
+                assert_eq!(
+                    super::super::frame::next_battle_opponent_time(rival, TimeUs(now)),
+                    None,
+                    "step {step}+{offset}: the update at {now} left a poll"
+                );
+                let autoplay = rival.autoplay.as_ref().unwrap();
+                assert!(
+                    !autoplay.has_input_until(&rival.chart, TimeUs(now)),
+                    "step {step}+{offset}: the update at {now} left an AUTO input"
+                );
+                if now >= 2_500_000 {
+                    break;
+                }
+                now = (now + step).min(2_500_000);
+            }
+            let rival = host.opponent.independent.as_ref().unwrap();
+            assert_eq!(score_counts(&rival.score), [1, 0, 0, 0, 0, 0], "step {step}+{offset}");
+            assert_eq!(rival.score.ex_score(), 2, "step {step}+{offset}");
+        }
+    }
+}
