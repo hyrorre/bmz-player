@@ -1,0 +1,63 @@
+# beatoraja 0.8.9 以降の変更と BMZ への採否
+
+2026-12-05 に公式 `exch-bms2/beatoraja` の `0.8.9` (`83574048`) から `master` (`cdd5ffaa`、2026-11-30) までを、BMZ `de41fe156` と照合した。範囲内は 240 コミット。下表は非マージ 202 件を機能単位にまとめる。マージ 38 件には `git log --remerge-diff` 上の追加差分がなかった。未マージの PR と派生版の独自ブランチは比較範囲外。[公式リリース](https://github.com/exch-bms2/beatoraja/releases/tag/0.8.9)・[固定した比較範囲](https://github.com/exch-bms2/beatoraja/compare/83574048ba489082eb46df7fe9806b464bf1f526...cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a)
+
+## 採否
+
+| 機能群 | 判断と BMZ 側の理由 |
+| --- | --- |
+| CONSTANT の LN | 採用。始点が表示時間内に入ってから、終点か表示境界の早い方まで胴体を描く。BMZ の TimingMap と SCROLL の区間積分を使うため BPM 変化・STOP を反映できる。 |
+| 鍵盤・スクラッチ別判定 | 採用。BMZ の6チャンネルの判定履歴を共有する。公開 ID の順序、ms 単位の EARLY/LATE と PGREAT の扱いを上流に合わせ、条件名には後続コミットで変更された `judge_k1_early` 等を使う。 |
+| スキンの拡縮基準点 | スキンが指定する `destination.offsetcenter` を採用。回転中心と独立した 9 点を、通常オブジェクト、相対配置、clip、ノーツに適用する。ランチャーによるスキン指定の上書きは見送り。BMZ のプロファイルに新しい設定を保存する用途は、スキンを正しく描く要件とは別に判断できる。 |
+| Lua の入力参照・打鍵統計 | 追加 API と累計 DB は保留。BMZ の `key_pressed`、論理入力 timer、PeacefulPlay の KEY LOGGER はそれぞれ提供済み。上流の押下エッジ、キー割当番号、直近密度、プロファイル累計とは契約が違う。同梱スキンに追加 API を呼ぶ実例を特定できず、入力取得・再生・保存経路を増やす優先度は低い。 |
+| Lua のファイル参照 | 現仕様を維持。BMZ は SkinPathContext でリンク先の実体を検査し、許可 root 外を拒否する。root 内で利用できているリンクを一律に禁止すると既存スキンの参照を壊す。 |
+| Java ビルド・配布・起動 | 移植不要。Gradle / Ant、JavaFX、LWJGL、JVM 引数、Java 用 native 配布・テスト資材が対象。BMZ の Cargo・プラットフォーム別配布には対応する JAR やクラスパスがない。 |
+| 音声・映像・フォント・描画 | 実装の移植不要。JLayer、PortAudio / ASIO4ALL、JavaCV、GLFW / EGL、LibGDX の glyph 管理に対する修正。BMZ は cpal・FFmpeg・wgpu と bmz-font を使用し、スキンの欠字 fallback・atlas も既に持つ。GPU や音声機器で同一性能という判断はしていない。 |
+| 入力 backend・ライフサイクル・診断 | Java 用キュー、SDL/JInput 並列 backend、JIS キー変換、フォーカス復帰、診断器は移植不要。BMZ は専用入力スレッドと時刻付きイベント、Windows Raw Input / winit、gilrs / GameInput で処理する。上流の FIFO に溜まったチャタリングの後出しを直すパッチは、そのキューを持つ実装向け。 |
+| ウィンドウ・IME・起動計測 | LWJGL の座標系、Java のクリップボード・OS 別 IME ブリッジ・起動計測は移植不要。画面、IME、入力欄は winit / egui が担当する。上流のモニター・フルスクリーン設定を BMZ に重ねて追加する必要もない。 |
+| スキャン・プレビュー・難易度表読込 | プレビュー拡張子補完は通常・書庫譜面とも既存。曲 root は Vec、トロフィー比率は serde の f32 で整数も受理する。上流の隠しファイル除外と書庫の深さ制限は不採用。既登録の曲が消えるため BMZ の名前単位の除外と深い階層の探索を維持する。Junrar/JDBC 更新と Java の random フォルダ条件の早期 return 修正も BMZ の書庫実装・仮想フォルダ DSL への移植対象外。 |
+| 外部ツール・ライバル・IR | OBS 録画とローカルライバルは既存。Java IR worker・同梱 JAR・旧 Twitter API は移植不要。Discord へのスクリーンショット自動投稿、個人難易度の編集と主 IR への同期は見送り。外部への投稿や新しい評価データの送受信は BMZ の現行 IR・Rich Presence の用途を広げる。 |
+| 操作と設定画面 | E1/E2 の HS 微調整、キー割当、曲・コース編集は BMZ の操作を維持。F5 は曲・フォルダの更新で使用している。上流の F5 サイド切替、独立した 1P/2P 設定、JavaFX の難易度表エディタ・D&D、Practice/Autoplay の調整オーバーレイ、LN ガイド音の発音タイミング選択は見送り。プロファイル・キー割当・編集画面や聴感に新しい仕様を追加するため、スキン互換から切り離す。 |
+| ノーツ位置の補間 | 上流の VSync / FPS cap 用予測器は不採用。BMZ は GameplayRuntime の状態から描画時刻の位置を投影する。ここに別の補正を加える利点を示す実測はない。 |
+| 採点・リプレイ・ルール名・配置表示 | 主・比較ルールの同時採点、Result の F7、ルール別の保存キー、判定アルゴリズムのリプレイ記録、ルール名、Play の配置 ref 450〜469 は既存。上流の strict LR2 は BMZ の LR2oraja と別ルール。Pulsus / raindrop / Bemuse / Angolmois を含む新ルールと比較成績の永続化・IR 送信は不採用。判定窓だけではゲージ・LN・保存条件を再現できず、現在のスコア区分にも対応先がない。 上流の新しいリプレイ変換設定・ゲージ自動移行の完全復元は別件として保留する。BMZ ReplayFile は記録時のゲージ種別と判定アルゴリズムを持つが、auto-shift は再生開始時の設定からも解決される。単曲・コース・対戦・動画出力・旧ファイルの既定値を揃える形式変更が必要になる。 |
+| Java / LuaJ の最適化・診断 | Java 文字列・数値ボックス、JFR、バッチの blend 切替、FFmpeg クラスの先読み等は移植不要。BMZ の Lua VM・画像デコード・wgpu パイプラインには別のコストがある。タイマーや draw 条件の共有・省略も、状態を持つ callback の呼出順と回数を維持する既存契約を優先する。 `ea7f169` の Java song bar と custom object の不具合修正は該当する Java オブジェクト寿命が BMZ にない。`aa4b61e` のプレイ準備前ガードは、今回の判定値については未設定状態で表す。 |
+| 複数機能にまたがるテスト | 入力、判定、UI、リプレイなどの上流テスト。該当する機能群の仕様を参照する資料として扱う。Java 実行環境向けのテスト一式は追加しない。 |
+
+## 照合に使った入口
+
+- LN の表示境界とフェードは、判定時計・譜面・リプレイを変更せず、両描画経路が共有する可視 LN のスナップショットで処理する。[上流 LaneRenderer](https://github.com/exch-bms2/beatoraja/blob/cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a/src/bms/player/beatoraja/play/LaneRenderer.java)・[BMZ の HS 仕様](../../docs/hs.md)
+- スキンのサイズ変更は、通常要素の回転中心、相対配置の平行移動、ノーツの既定の左下基準を個別に照合した。判定の数値は上流の整数 ms と欠損値で公開し、BMZ 独自 ref はプロファイルの閾値設定を使う。[上流の基準点テスト](https://github.com/exch-bms2/beatoraja/blob/cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a/test/bms/player/beatoraja/skin/SkinObjectOffsetCenterTest.java)・[上流の条件名変更](https://github.com/exch-bms2/beatoraja/commit/23e1b5a)・[BMZ のスキン仕様](../../docs/skin.md)
+- ローカルと書庫のプレビュー補完、曲 root、フォルダ条件は BMZ 側の読み込み経路を照合した。[通常譜面](../../crates/bmz-player/src/chart_asset.rs)・[書庫譜面](../../crates/bmz-player/src/chart_source.rs)・[書庫の階層](../../docs/archive-songs.md)・[仮想フォルダの式](../../crates/bmz-player/src/screens/select_model/virtual_folder/query.rs)
+- 入力の時刻とデバイス停止は専用スレッドが担当し、フィルタは物理入力ごとに状態を追跡する。[入力と描画の時計](../../docs/gameplay-runtime.md)・[チャタリングフィルタ](../../crates/bmz-gameplay/src/input/bounce.rs)・[描画タイミング](../../docs/frame-pacing.md)
+- BMZ の同時採点で永続化する成績、リプレイに記録する設定、ライバルの参照条件と OBS 録画の扱いは個別の仕様がある。[ルールモード](../../docs/rule.md)・[保存仕様](../../docs/score-persistence.md)・[リプレイ形式](../../crates/bmz-player/src/storage/replay.rs)・[操作](../../docs/controls.md)・[OBS](../../docs/obs.md)
+
+## 対応する上流コミット
+
+各 SHA は `exch-bms2/beatoraja` 内の略記。例えば `git show 23e1b5a` で、鍵盤別判定を最初に追加した後の条件名変更を確認できる。
+
+| 機能群 | 件数 | コミット |
+| --- | ---: | --- |
+| CONSTANT の LN | 1 | `2c44890` |
+| 鍵盤・スクラッチ別判定 | 2 | `8e300b3` `23e1b5a` |
+| スキンの拡縮基準点 | 2 | `3c26022` `8eeb027` |
+| Lua の入力参照・打鍵統計 | 4 | `d3cfb9a` `c02017a` `b191606` `eec77e7` |
+| Lua のファイル参照 | 1 | `5239cbd` |
+| Java ビルド・配布・起動 | 25 | `295bc8d` `c5d1370` `3b43825` `4baa052` `870821c` `66f0d29` `48db282` `d0fd913` `a42e40e` `ac8a7bf` `a83e8f1` `7d65e06` `bc16d0d` `11de58e` `cfec54e` `9d0fb07` `000e83e` `984b391` `743e90f` `c4ac86a` `9340253` `b906623` `2942a03` `311b8af` `47272f8` |
+| 音声・映像・フォント・描画 | 21 | `fc4b24f` `01068d9` `5388697` `42fb0b5` `658f139` `466abf7` `3cba5a4` `84447a2` `2292ddc` `fa90924` `9181bb6` `82b743e` `dfafc7f` `0903137` `52ee93b` `ba9c312` `4e42169` `9e9739c` `8229e3c` `88237f9` `bf11259` |
+| 入力 backend・ライフサイクル・診断 | 30 | `afe6354` `445d5a1` `6f16186` `8c9d0a6` `34cda77` `fa5ffd5` `91b668f` `5cad663` `d20cc5f` `7e4084b` `aca6fce` `c1429ba` `aae5236` `001288c` `96989f9` `82365b8` `bbc27a9` `ec4577c` `cf8c2e1` `765e440` `cf69fe9` `2472594` `bdf7039` `a748978` `e58f5f8` `db365f0` `93e704d` `7f88b4e` `63a05d6` `c6968c9` |
+| ウィンドウ・IME・起動計測 | 18 | `a2d003f` `646009b` `2c197ce` `7732f52` `f0ae7ca` `f2d813a` `669ad61` `fbe810a` `6c67b50` `3b350cd` `a76a4ed` `806332d` `5a6d64c` `02567d2` `48484e3` `f95cecd` `196facb` `349c551` |
+| スキャン・プレビュー・難易度表読込 | 7 | `8c84117` `c89e94b` `7e6b714` `e8ce62b` `33d100e` `e477895` `06a1b22` |
+| 外部ツール・ライバル・IR | 16 | `3a31df1` `6f997c7` `2c34b39` `40d79e1` `af0da2a` `135701c` `f2bfc6a` `705ffa9` `8d608b2` `053c2c9` `4a6fdec` `2c6389b` `4307353` `5052289` `a9c69e9` `e0da61c` |
+| 操作と設定画面 | 19 | `807a5ce` `e44a52a` `1ef4322` `0430bf0` `818aae6` `e2505b1` `a7defde` `6093bf0` `08ac74b` `7de55de` `a3c00b9` `641d7d0` `76afb54` `de64fd3` `7d68be7` `2c14412` `4edf6b7` `3e3df31` `c7f94b7` |
+| ノーツ位置の補間 | 3 | `5f4a750` `66c4a9a` `0a73464` |
+| 採点・リプレイ・ルール名・配置表示 | 27 | `10e827a` `1277f9f` `e54079c` `60f04da` `c9b80a7` `98b5f1c` `f1b7e18` `b0cf7cd` `808087f` `f8a0990` `a1ed815` `5991d5a` `3e2b8ea` `21e1871` `6530f2a` `9a07bea` `cc96cc9` `29f4dea` `75f4f1e` `059888f` `b75b5b3` `b6c5949` `ebee7a1` `3520a80` `0def25a` `97f2524` `a77ebc2` |
+| Java / LuaJ の最適化・診断 | 24 | `5b7595b` `ea7f169` `8e81feb` `89d6ba9` `2b40c62` `8366ef9` `ffc0038` `1ae9188` `eb2ca9d` `29e4c33` `b666b01` `50f3c71` `62c999d` `92d3d69` `1415933` `d58ea4c` `33663bc` `beb0a0f` `aa4b61e` `71c51ac` `2675048` `36fe94a` `137d8f0` `ea4d219` |
+| 複数機能にまたがるテスト | 2 | `17f9b94` `0c93731` |
+
+再現用の履歴列挙は `git log --reverse --no-merges --oneline 83574048..cdd5ffaa`、マージ差分の確認は `git log --merges --remerge-diff --stat 83574048..cdd5ffaa` を公式リポジトリで実行する。
+
+## 検証
+
+- Windows の専用 worktree で `cargo fmt --check`、`cargo check --workspace --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked --no-fail-fast` を実行した。3 つのスキン submodule を固定 SHA で初期化し、テストでは `BMZ_REQUIRE_MZ_SELECT=1` を指定した。
+- 通常の workspace テストは 6,448 件成功、187 件 ignore。追加の回帰ケースは LN の進入・保持・終端と BPM/STOP、拡縮基準点と clip、不可視ノーツと LN キャップの位置、6 チャンネルの名前・数値・タイマー・条件を確認した。
+- 通常実行で ignore される描画テストのうち、不可視ノーツの枠 1 件と clip 2 件を Windows のオフスクリーン GPU で別途実行し、3 件とも成功した。clip テストのアダプターは RTX 5090 / DX12。beatoraja 実行画面との画像比較、実ウィンドウでの目視プレイ、macOS / Linux のローカル実行は未実施。
