@@ -74,6 +74,30 @@ impl JudgeEngine {
         next_note.is_none_or(|index| mine < index).then_some(mine)
     }
 
+    /// OpenLR2's AUTO skips the mines before the note it presses and applies
+    /// the judgement to that note directly, without `ProcNoteOnTiming`. So
+    /// an AUTO press passes the mines ahead of the lane's next note without
+    /// damage, and the press reaches the note.
+    pub(super) fn pass_legacy_mines_before_auto_note(&mut self, chart: &PlayableChart, lane: Lane) {
+        if !self.legacy_inline_mines || self.lanes[lane.index()].active_long.is_some() {
+            return;
+        }
+        let Some(next_note) = next_unjudged_press_reference_note(
+            chart,
+            lane,
+            self.lanes[lane.index()].next_note_index,
+            &self.judged_notes,
+        )
+        .map(|(index, _)| index) else {
+            return;
+        };
+        while let Some(mine) = self.legacy_pending_mine(chart, lane)
+            && mine < next_note
+        {
+            self.lanes[lane.index()].next_mine_index = mine + 1;
+        }
+    }
+
     /// `ProcSinglenote`'s mine branch. Returns `None` when the lane head is
     /// not a mine, so the caller handles the note as usual.
     pub(crate) fn process_legacy_mine_head(

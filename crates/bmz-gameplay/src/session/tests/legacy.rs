@@ -1581,3 +1581,72 @@ fn legacy_auto_play_holds_no_key_over_a_mine_however_the_frames_are_split() {
         assert_eq!(session.gauge.current().value, 100.0, "{updates:?}");
     }
 }
+
+/// A Key1 mine at 1000 ms (damage 10) and a Key1 note at 1001 ms: the case
+/// in review. The mine is still at the lane head when AUTO presses the note.
+fn mine_then_note_chart() -> PlayableChart {
+    let mut chart = chart_with_mine(TimeUs(1_000_000), 10.0);
+    let tap = chart_with_keysound().lane_notes[Lane::Key1.index()][0].clone();
+    let notes = &mut chart.lane_notes[Lane::Key1.index()];
+    notes.push(NoteEvent { id: NoteId(1), time: TimeUs(1_001_000), ..tap });
+    notes.sort_by_key(|note| note.time);
+    chart.total_notes = 1;
+    chart.end_time = TimeUs(1_001_000);
+    chart.metadata.key_mode = KeyMode::K7;
+    chart
+}
+
+const MINE_THEN_NOTE_SPLITS: [&[i64]; 6] = [
+    &[1_500_000],
+    &[1_000_000, 1_500_000],
+    &[1_000_500, 1_500_000],
+    &[1_000_000, 1_001_000, 1_500_000],
+    &[1_001_000, 1_500_000],
+    &[999_999, 1_000_999, 1_001_001, 1_500_000],
+];
+
+/// OpenLR2's AUTO passes the mines before the note it presses and judges the
+/// note itself, so AUTO's press is never taken by a mine still at the lane
+/// head: the primary session's LEGACY AUTO scores the note PGREAT without
+/// the mine, however the frames are split.
+#[test]
+fn legacy_auto_play_presses_a_note_right_after_a_mine() {
+    use bmz_core::clear::GaugeType;
+    for updates in MINE_THEN_NOTE_SPLITS {
+        let mut session = legacy_session(mine_then_note_chart());
+        session.autoplay = Some(crate::autoplay::AutoplayController::default());
+        session.gauge = GaugeState::new(GaugeType::Hard, 160.0, 1);
+        let mut audio = TestAudio::default();
+        for &now in updates {
+            advance_at(&mut session, &mut audio, now);
+        }
+        assert_eq!(judge_counts(&session), [1, 0, 0, 0, 0, 0], "{updates:?}");
+        assert_eq!(session.score.ex_score(), 2, "{updates:?}");
+        assert_eq!(session.score.bp(), 0, "{updates:?}: the mine was hit");
+        assert_eq!(session.gauge.current().value, 100.0, "{updates:?}");
+    }
+}
+
+/// The same for an AUTO battle opponent.
+#[test]
+fn legacy_auto_battle_opponent_presses_a_note_right_after_a_mine() {
+    use bmz_core::clear::GaugeType;
+    for updates in MINE_THEN_NOTE_SPLITS {
+        let mut host = legacy_battle_host_with(
+            mine_then_note_chart(),
+            None,
+            GaugeState::new(GaugeType::Normal, 160.0, 1),
+        );
+        host.opponent.independent.as_mut().unwrap().gauge =
+            GaugeState::new(GaugeType::Hard, 160.0, 1);
+        let mut audio = TestAudio::default();
+        for &now in updates {
+            advance_at(&mut host, &mut audio, now);
+        }
+        let rival = host.opponent.independent.as_ref().unwrap();
+        assert_eq!(score_counts(&rival.score), [1, 0, 0, 0, 0, 0], "{updates:?}");
+        assert_eq!(rival.score.ex_score(), 2, "{updates:?}");
+        assert_eq!(rival.score.bp(), 0, "{updates:?}: the mine was hit");
+        assert_eq!(rival.gauge.current().value, 100.0, "{updates:?}");
+    }
+}

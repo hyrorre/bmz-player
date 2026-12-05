@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bmz_chart::model::{LongNoteMode, NoteEvent, NoteKind, PlayableChart};
 use bmz_core::ids::NoteId;
-use bmz_core::input::{InputEvent, InputKind, ScratchDirection};
+use bmz_core::input::{InputEvent, InputKind, InputSource, ScratchDirection};
 use bmz_core::judge::{Judge, TimingSide};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
@@ -807,6 +807,9 @@ impl JudgeEngine {
         play_miss_keysound: bool,
     ) -> JudgeOutcome {
         let mut outcome = JudgeOutcome::default();
+        if input.source == InputSource::Auto {
+            self.pass_legacy_mines_before_auto_note(chart, input.lane);
+        }
         if let Some(mine) = self.process_legacy_mine_head(
             chart,
             input.lane,
