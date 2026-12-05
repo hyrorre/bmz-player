@@ -7,11 +7,13 @@ pub(crate) use layout::PreparedNoteLayout;
 pub(super) fn notes_clip_candidate(document: &SkinDocument) -> bool {
     document.destination.iter().any(|entry| match entry {
         DestinationListEntry::Single(destination) => {
-            destination.id == "notes" && destination_has_clip(destination)
+            destination.id == notes_marker_id(document) && destination_has_clip(destination)
         }
-        DestinationListEntry::Conditional { destinations, .. } => destinations
-            .iter()
-            .any(|destination| destination.id == "notes" && destination_has_clip(destination)),
+        DestinationListEntry::Conditional { destinations, .. } => {
+            destinations.iter().any(|destination| {
+                destination.id == notes_marker_id(document) && destination_has_clip(destination)
+            })
+        }
     })
 }
 
@@ -31,7 +33,7 @@ impl SkinContext {
         let destination = document
             .all_destinations(&enabled_options)
             .into_iter()
-            .find(|destination| destination.id == "notes")?;
+            .find(|destination| destination.id == notes_marker_id(document))?;
         if !destination_has_clip(destination) {
             return None;
         }
@@ -134,7 +136,7 @@ impl SkinContext {
     }
 
     pub fn document_notes_offset_alpha(&self, state: &SkinDrawState) -> i32 {
-        self.document.as_ref().map_or(0, |document| document.notes_destination_offset(state).a)
+        self.document.as_ref().map_or(0, |document| document.notes_destination_offset(state).alpha)
     }
 
     pub fn document_note_height(&self, lane: Lane, key_mode: KeyMode) -> Option<f32> {
@@ -366,7 +368,7 @@ impl SkinContext {
         let bottom_y = note_progress_to_y(area, note_y, state, canvas_h);
         let rect =
             Rect { x: area.x, y: bottom_y - note_height, width: area.width, height: note_height };
-        Some(document.apply_notes_offset_to_rect(rect, state))
+        Some(document.notes_destination_offset(state).cap(rect))
     }
 
     pub fn missed_note_rect_for_fall(
@@ -395,7 +397,7 @@ impl SkinContext {
         }
         let rect =
             Rect { x: area.x, y: bottom_y - note_height, width: area.width, height: note_height };
-        Some(document.apply_notes_offset_to_rect(rect, state))
+        Some(document.notes_destination_offset(state).cap(rect))
     }
 
     /// ロングノート胴体の矩形を計算する。`head_y`/`tail_y` は `VisibleNote::y` と同じ
@@ -426,9 +428,11 @@ impl SkinContext {
         // 胴体は tail キャップの下端から head キャップの上端まで、キャップと重ならない。
         let top = head_bottom.min(tail_bottom);
         let bottom = head_bottom.max(tail_bottom) - note_height;
-        Some(document.apply_notes_offset_to_long_body_rect(
-            Rect { x: area.x, y: top, width: area.width, height: bottom - top },
-            state,
-        ))
+        Some(document.notes_destination_offset(state).body(Rect {
+            x: area.x,
+            y: top,
+            width: area.width,
+            height: bottom - top,
+        }))
     }
 }

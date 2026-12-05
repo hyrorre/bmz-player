@@ -626,7 +626,7 @@ pub(in crate::skin) fn lua_missing_number(ref_id: i32, state: &SkinDrawState) ->
     }
     (matches!(
         ref_id,
-        243..=249 | 380..=399 | 1163 | 1164
+        243..=249 | 380..=399 | 528..=533 | 1163 | 1164
             | SKIN_REF_BMZ_LANE_NOTES_BASE..=SKIN_REF_BMZ_LANE_NOTES_LAST
             | SKIN_REF_BMZ_LANE_RANK_BASE..=SKIN_REF_BMZ_LANE_RANK_LAST
             | SKIN_REF_BMZ_LANE_BP_BASE..=SKIN_REF_BMZ_LANE_BP_LAST

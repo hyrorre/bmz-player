@@ -198,7 +198,7 @@ macro_rules! skin_document_render_core_static_methods {
                         continue;
                     };
                     // `{"id":"notes"}` はノーツ描画位置マーカー。以降の destination はノーツ前面に積む。
-                    if destination.id == "notes" {
+                    if destination.id == notes_marker_id(self) {
                         after_notes_marker = true;
                         continue;
                     }

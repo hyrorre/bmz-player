@@ -157,6 +157,7 @@ fn grade_diff_destinations_use_the_fixed_next_rank_in_select_and_result() {
             lr2_timing: false,
             lr2_fast_slow: false,
             center: 0,
+            offset_center: 0,
             offset: 0,
             offsets: Vec::new(),
             bmz_detail_scroll: [0, 0],

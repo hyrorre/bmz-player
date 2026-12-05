@@ -135,7 +135,8 @@ Resultのお気に入りは、単曲・コース曲間で`act = 89 / 90`とimage
 | LR2 system font | `#FONT`の番号・宣言サイズに基づく幅制限とDST高さ、typeの縁取りを適用します。DxLib固有の太さ・AA方式は未対応 |
 | LR2 2P数値 | Play ref=120..136を2Pの実スコア・コンボ・判定数・達成率・スコア差へ接続します。ref=120は確定値で、カウントアップ補間は未対応 |
 | BGAの色・透明度 | destinationのRGBAをBase / Layer / Layer2 / POORのtintと乗算します。Ambientにも合成前に適用します。[core/resolve](../crates/bmz-render/src/skin/document_render/core/resolve.rs)、[回帰テスト](../crates/bmz-render/src/skin/tests/play/ambient.rs) |
-| destination変換 | `center`、`offset` / `offsets`、`filter`の処理があります。[geometry](../crates/bmz-render/src/skin/geometry.rs)、[animation](../crates/bmz-render/src/skin/animation.rs)、[core評価](../crates/bmz-render/src/skin/document_render/core/)です。オブジェクトごとの適用経路は個別に確認する |
+| destination変換 | `center`、`offset` / `offsets`、`filter`に対応します。`offsetcenter`で通常・相対オブジェクト、クリップ、ノーツの拡縮基準点を指定できます。[geometry](../crates/bmz-render/src/skin/geometry.rs)、[animation](../crates/bmz-render/src/skin/animation.rs)、[core評価](../crates/bmz-render/src/skin/document_render/core/) |
+| Playの鍵盤・スクラッチ別判定 | beatorajaのtimer 240〜245、数値528〜533、領域別EARLY/LATE条件とその名前に対応します。[仕様とID一覧](skin.md#beatoraja-の鍵盤スクラッチ別判定) |
 | stretch | static imageに加えslider・hiddenCover・judge・BGA等の適用経路があります。[graph/image](../crates/bmz-render/src/skin/document_render/graph/image.rs)、[judge](../crates/bmz-render/src/skin/document_render/play/judge.rs)、[core/resolve](../crates/bmz-render/src/skin/document_render/core/resolve.rs) |
 | graph | type `101/102/110..115/140..149`の値解決と、Select / Result等のgraph描画があります。[graph値](../crates/bmz-render/src/skin/state_values/graph.rs)、[graph描画](../crates/bmz-render/src/skin/document_render/graph/) |
 | Antiqueのロード進捗 | graph type `102`の幅と数値ref `165`が音声・BGAの進捗に追従します。destinationの`blend=9`でバーが通過した部分の文字と背景を反転し、READY開始時にロード表示を隠します。[仕様](skin.md#playのロード進捗)、[GPUテスト](../crates/bmz-player/src/skin_loader/tests/lua/antique_progress.rs) |

@@ -71,6 +71,8 @@ mod state_value_text;
 mod state_value_text_state;
 #[path = "skin/state_values/timer.rs"]
 mod state_value_timer;
+// beatoraja numbers Keys 1P..3P then Scratch 1P..3P. BMZ pairs Scratch/Keys by region.
+const BEATORAJA_SPLIT_JUDGE_SLOTS: [usize; 6] = [1, 3, 5, 0, 2, 4];
 #[path = "skin/state_values/timing_graph.rs"]
 mod state_value_timing_graph;
 

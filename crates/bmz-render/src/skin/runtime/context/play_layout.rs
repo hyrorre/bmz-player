@@ -25,7 +25,7 @@ pub(crate) struct PreparedNoteLayout<'a> {
     horizontal: bool,
     scroll_distances_px: [f32; LANE_COUNT],
     lr2_vertical_scroll_distance: Option<f32>,
-    offset: SkinOffsetValue,
+    offset: NoteOffset,
     canvas_w: f32,
     canvas_h: f32,
     dst2: i32,
@@ -49,7 +49,7 @@ impl SkinContext {
             horizontal: false,
             scroll_distances_px: [0.0; LANE_COUNT],
             lr2_vertical_scroll_distance: None,
-            offset: SkinOffsetValue::default(),
+            offset: NoteOffset::default(),
             canvas_w: 1.0,
             canvas_h: 1.0,
             dst2: i32::MIN,
@@ -281,7 +281,7 @@ impl PreparedNoteLayout<'_> {
     }
 
     pub(crate) fn alpha_offset(&self) -> i32 {
-        self.offset.a
+        self.offset.alpha
     }
 
     pub(crate) fn note_height(&self, lane: Lane) -> Option<f32> {
@@ -292,9 +292,10 @@ impl PreparedNoteLayout<'_> {
         self.scrolling_note_rect(lane, progress, height, self.offset)
     }
 
-    /// beatoraja draws hidden notes at the lane's own position and scale.
+    /// Hidden notes follow Notes offsets only when the skin specifies an anchor.
     pub(crate) fn hidden_note_rect(&self, lane: Lane, progress: f32, height: f32) -> Option<Rect> {
-        self.scrolling_note_rect(lane, progress, height, SkinOffsetValue::default())
+        let offset = if self.offset.anchored { self.offset } else { NoteOffset::default() };
+        self.scrolling_note_rect(lane, progress, height, offset)
     }
 
     fn scrolling_note_rect(
@@ -302,7 +303,7 @@ impl PreparedNoteLayout<'_> {
         lane: Lane,
         progress: f32,
         height: f32,
-        offset: SkinOffsetValue,
+        offset: NoteOffset,
     ) -> Option<Rect> {
         let area = self.areas[lane.index()]?;
         if self.horizontal {
@@ -340,20 +341,8 @@ impl PreparedNoteLayout<'_> {
             .then(|| self.rect_at_bottom(area, bottom, height, self.offset))
     }
 
-    fn rect_at_bottom(
-        &self,
-        area: Rect,
-        bottom: f32,
-        height: f32,
-        offset: SkinOffsetValue,
-    ) -> Rect {
-        let offset_h = offset.h as f32 / self.canvas_h;
-        Rect {
-            x: area.x + offset.x as f32 / self.canvas_w,
-            y: bottom - height - offset.y as f32 / self.canvas_h - offset_h,
-            width: area.width + offset.w as f32 / self.canvas_w,
-            height: height + offset_h,
-        }
+    fn rect_at_bottom(&self, area: Rect, bottom: f32, height: f32, offset: NoteOffset) -> Rect {
+        offset.cap(Rect { x: area.x, y: bottom - height, width: area.width, height })
     }
 
     fn horizontal_scroll_px(&self, lane: Lane, progress: f32) -> f32 {
@@ -394,20 +383,14 @@ impl PreparedNoteLayout<'_> {
             let top = tail - geometry.tail_body_extension / self.canvas_h;
             let bottom = head + geometry.front_body_extension / self.canvas_h;
             return (bottom > top).then_some(Rect {
-                x: area.x + self.offset.x as f32 / self.canvas_w,
-                y: top - self.offset.y as f32 / self.canvas_h,
-                width: area.width + self.offset.w as f32 / self.canvas_w,
+                x: area.x + self.offset.x,
+                y: top - self.offset.y,
+                width: area.width + self.offset.w,
                 height: bottom - top,
             });
         }
         let top = head.min(tail);
         let bottom = head.max(tail) - height;
-        Some(Rect {
-            x: area.x + self.offset.x as f32 / self.canvas_w,
-            y: top - self.offset.y as f32 / self.canvas_h,
-            width: area.width + self.offset.w as f32 / self.canvas_w,
-            // Offset height belongs to the cap; shorten the body by the same amount.
-            height: bottom - top - self.offset.h as f32 / self.canvas_h,
-        })
+        Some(self.offset.body(Rect { x: area.x, y: top, width: area.width, height: bottom - top }))
     }
 }

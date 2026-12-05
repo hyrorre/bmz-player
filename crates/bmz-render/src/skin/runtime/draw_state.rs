@@ -188,8 +188,10 @@ pub struct SkinDrawState {
     /// 1=EARLY/FAST, -1=LATE/SLOW, None=表示フィルタで非表示。
     pub judge_lane_timing_sign: [Option<i8>; SKIN_BMZ_JUDGE_LANE_COUNT],
     /// BMZ拡張: 判定領域×Scratch/鍵盤別のタイミング差ms。
-    /// 符号は 押下時刻 - note時刻 (FAST=負)。Noneなら非表示。
+    /// 符号は 押下時刻 - note時刻 (FAST=負)。Noneなら未判定。
     pub judge_lane_timing_ms: [Option<i32>; SKIN_BMZ_JUDGE_LANE_COUNT],
+    /// BMZの閾値設定でタイミング差を非表示にするチャンネル。
+    pub judge_lane_timing_ms_suppressed: [bool; SKIN_BMZ_JUDGE_LANE_COUNT],
     /// OFFSET_LIFT (id=3) の y 値 (skin canvas pixel 単位)。リフト量に応じて要素をシフトする。
     pub offset_lift_px: i32,
     /// OFFSET_LANECOVER (id=4) の y 値 (skin canvas pixel 単位)。レーンカバー位置インジケータのシフト。
@@ -667,6 +669,7 @@ impl Default for SkinDrawState {
             judge_lane_index: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
             judge_lane_timing_sign: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
             judge_lane_timing_ms: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
+            judge_lane_timing_ms_suppressed: [false; SKIN_BMZ_JUDGE_LANE_COUNT],
             offset_lift_px: 0,
             offset_lanecover_px: 0,
             offset_hidden_cover_px: 0,

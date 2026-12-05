@@ -13,6 +13,9 @@ pub(super) fn skin_timer_elapsed_ms(timer: Option<i32>, state: &SkinDrawState) -
         Some(1) => state.start_input_ms,
         Some(2) => state.fadeout_ms,
         Some(3) => state.failed_ms,
+        Some(id @ 240..=245) => {
+            state.judge_lane_ms[BEATORAJA_SPLIT_JUDGE_SLOTS[(id - 240) as usize]]
+        }
         Some(SKIN_TIMER_BMZ_INPUT_BASE..=SKIN_TIMER_BMZ_INPUT_LAST) => {
             state.logical_input_press_ms[(timer.unwrap() - SKIN_TIMER_BMZ_INPUT_BASE) as usize]
         }

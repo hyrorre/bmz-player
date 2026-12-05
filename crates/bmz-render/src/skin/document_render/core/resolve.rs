@@ -105,7 +105,13 @@ macro_rules! skin_document_render_core_resolve_methods {
             .is_some();
             apply_skin_offset_to_frame(destination, &mut frame, state, is_hidden_cover_destination);
             if is_lift_cover_destination && !destination_uses_skin_offset(destination, 3) {
-                apply_skin_offset_ids_to_frame(&[3], &mut frame, state, false);
+                apply_skin_offset_ids_to_frame(
+                    &[3],
+                    &mut frame,
+                    state,
+                    false,
+                    destination.offset_center,
+                );
             }
             if !destination_mouse_rect_contains(destination, frame, state) {
                 return None;
