@@ -184,7 +184,15 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     self.open_dropped_chart(path);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                if self.ui.focused
+                    && !egui_consumed
+                    && !is_synthetic
+                    && event.state == ElementState::Pressed
+                    && !self.input.keyboard_repeat(event.physical_key, event.repeat)
+                {
+                    self.input.record_skin_key_press(event.physical_key);
+                }
                 if navigation_consumed_keyboard {
                     return;
                 }
@@ -279,6 +287,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.ui.last_cursor_position = Some(position);
+                self.input.skin_pointer_position = Some(position);
                 self.ui.last_cursor_action_at = Instant::now();
                 if !self.ui.cursor_visible {
                     if let Some(window) = &self.window {
@@ -297,6 +306,9 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 );
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Released || (self.ui.focused && !egui_consumed) {
+                    self.input.record_skin_mouse(button, state == ElementState::Pressed);
+                }
                 self.ui.last_cursor_action_at = Instant::now();
                 if !self.ui.cursor_visible {
                     if let Some(window) = &self.window {
@@ -518,6 +530,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 let consume_active_play_us = instant_elapsed_us_u64(consume_active_play_start);
                 let scene_start = Instant::now();
                 let scene_profile = self.render_current_scene(song_scan_status.as_deref());
+                self.input.clear_skin_press_edges();
                 let scene_us = instant_elapsed_us_u64(scene_start);
                 let post_scene_start = Instant::now();
                 if !self.first_frame_startup_completed {

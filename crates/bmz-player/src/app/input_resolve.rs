@@ -131,6 +131,26 @@ pub(super) struct ResolvedLane {
 }
 
 impl ResolvedLane {
+    /// beatoraja input slots include two independent directions after each side's keys.
+    pub(super) fn skin_input_index(self) -> Option<usize> {
+        if !self.mode.active_lanes().contains(&self.lane) {
+            return None;
+        }
+        Some(match self.mode {
+            KeyMode::K4 | KeyMode::K8 | KeyMode::K9 => self.lane.index() - 1,
+            // BMZ 6K uses the outside six keys of the seven-key layout.
+            KeyMode::K6 => self.lane.index() - 1 + usize::from(self.lane.index() >= 4),
+            KeyMode::K5 | KeyMode::K7 | KeyMode::K10 | KeyMode::K14 => {
+                let keys = if matches!(self.mode, KeyMode::K5 | KeyMode::K10) { 5 } else { 7 };
+                let side_start = self.side.slot_index() * (keys + 2);
+                side_start
+                    + self.side_key().map_or_else(
+                        || keys + usize::from(self.scratch == Some(ScratchDirection::Down)),
+                        |key| usize::from(key - 1),
+                    )
+            }
+        })
+    }
     /// 各側の KEY 番号。7K/14K は 1..=7、9K は 1..=9。スクラッチは `None`。
     pub(super) fn side_key(self) -> Option<u8> {
         let index = match self.lane {
@@ -258,7 +278,7 @@ fn shortcut_bit(action: InputActionConfig) -> Option<u32> {
     SHORTCUT_ACTIONS.iter().position(|candidate| *candidate == action).map(|index| 1 << index)
 }
 
-fn e_action_index(action: InputActionConfig) -> Option<usize> {
+pub(super) fn e_action_index(action: InputActionConfig) -> Option<usize> {
     E_ACTIONS.iter().position(|candidate| *candidate == action)
 }
 
@@ -373,6 +393,15 @@ impl ResolvedControl {
     /// E1〜E4。
     pub(super) fn e_action(&self) -> Option<InputActionConfig> {
         self.e_action
+    }
+
+    pub(super) fn add_held_lua_input(self, input: &mut bmz_skin::SkinLuaInput) {
+        if let Some(index) = self.lane().and_then(ResolvedLane::skin_input_index) {
+            input.assigned_inputs |= 1 << index;
+        }
+        if let Some(index) = self.e_action().and_then(e_action_index) {
+            input.e_buttons[index] = true;
+        }
     }
 
     /// E-action と重なっていても保持するレーン (プレイ・9K設定画面用)。
@@ -1488,7 +1517,7 @@ impl super::WinitApp {
     /// 進行中のプレーの入力設定。
     ///
     /// 読み込み中・プレー中・終了演出・Practice の間は `Some`。選曲・決定・リザルトでは `None`。
-    fn play_session_input(&self) -> Option<&super::PlayOptionInput> {
+    pub(super) fn play_session_input(&self) -> Option<&super::PlayOptionInput> {
         let in_progress = self.play.pending_play_start.is_some()
             || self.play.active_play.is_some()
             || self.play.practice_session.is_some();

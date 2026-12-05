@@ -1665,7 +1665,16 @@ beatoraja（`.local/beatoraja`の最新版）とLR2oraja Endless Dream（beatora
 | `event_exec(id, arg1, arg2)` | custom event `1000..1999`を実行してtrueを返します。ロード時は実行しません。[Lua actとcustomEventsの実行](#lua-actとcustomeventsの実行)を参照します |
 | `audio_preload` / `audio_dispose` | trueを返します。音声は宣言から読み込むため処理はありません |
 | `numbers` / `timer_is_on` / `timer_is_off` / `timer_elapsed*` / `screen_width` / `screen_height` | beatoraja最新版のAPIです |
-| `key_pressed(key)` | キーボードのキーを押しているかです。`key`はlibGDXのキーコード（数値・数値の文字列）か`Input.Keys`の名前（`"A"`、`"Space"`、`"L-Shift"`、`"Escape"`等。大文字小文字を区別）です。未知の名前・負の値はfalseです。ロード時はfalseで、推論せずruntime callbackで評価します |
+| `key_pressed(key)` / `key_just_pressed(key)` | キーボードの押下中 / 押したフレームを返します。libGDX キーコード、数値文字列、表示名・定数名（`"Left"`、`"DPAD_LEFT"`、`"SHIFT_LEFT"` 等）を使えます。名前は大文字小文字を区別しません |
+| `input_pressed(index)` | 割り当て済みレーン入力の押下状態です。0 始まりで、7K は鍵盤が 0〜6、皿上・下が 7・8、14K の 2P は 9〜17 です。5K は鍵盤 0〜4、皿 5・6、10K の 2P は 7〜13 です。方向指定も推定もできない皿は最初の皿番号で読めます。9K は 0〜8、BMZ の 4K / 8K は鍵盤順、6K は 7K の中央を空けて 0〜2・4〜6 です |
+| `start_pressed()` / `select_pressed()` | 割り当て済み START（E1）/ SELECT（E2）を押している間は true です |
+| `e1_pressed()`〜`e4_pressed()` | BMZ 拡張です。E1 と E2 はそれぞれ `start_pressed` と `select_pressed` の別名です。E3 と E4 は各割り当てを独立に読みます。Play で E4 が E1 と同じ操作になる場面でも、E4 だけを押せば E4 だけが true です |
+| `mouse_pressed(button)` / `mouse_just_pressed(button)` | マウスボタンの押下中 / 押したフレームを返します。0=左、1=右、2=中央、3=戻る、4=進むです |
+| `mouse_x()` / `mouse_y()` | 最後に受け取ったポインター位置を、左下原点のスキン定義座標で返します。レターボックスでは範囲外の値を返します。スキン定義がない場合はウィンドウの物理ピクセル、位置が未取得の場合は両方 0 です |
+
+ロード時や入力のないオフライン描画では押下は false、座標は 0 です。
+`just_pressed` は同じ描画フレームで何度読んでも同じで、描画前に押して離してもそのフレームだけ true です。
+レーン番号とボタン番号には整数か整数を表す数値文字列を指定します。範囲外・小数・無効な番号は false です。
 
 整数のプロパティ（`number`、`judge`、`exscore*`）はinteger、小数のプロパティ
 （`float_number`、`rate*`、`gauge`）はfloatで返します。`number` / `option` / `text` /
@@ -1729,7 +1738,7 @@ LuaJ（Lua 5.2系）との差:
 LWJGL版と同じく`Plus` / `-` / `*` / `/` / `.` / `Enter`の番号になります。コントローラーのボタンは対象外です。
 キー割り当てとは無関係に、ウィンドウがフォーカスを持つ間のキーボード入力だけを反映します。
 
-BMZ独自のAPIは`bmz.option` / `bmz.get_option`、`main_state.difficulty_tables()`、runtime VMだけの`main_state.float`
+BMZ独自のAPIは`bmz.option` / `bmz.get_option`、`main_state.difficulty_tables()`、`main_state.e1_pressed()`〜`e4_pressed()`、runtime VMだけの`main_state.float`
 （`float_number`の別名）、`total_play_counts_in_session` / `total_play_notes_in_session` /
 `score_date_sec_time`、名前付きプロパティです。
 
@@ -3374,6 +3383,9 @@ NumberProperty側の意味を優先します（例: Selectの`number(78)`はclea
 Selectで譜面行が選ばれていない場合は、これらの正負optionをどちらもfalseにします。
 
 ### BMZ Logical Input Refs
+
+Lua では `main_state.e1_pressed()`〜`e4_pressed()` で割り当て済みの各ボタンを直接読めます。
+Play の E4 を E1 扱いにする操作の表示には、従来どおり option 1920 を使用できます。
 
 | option | timer | logical input |
 | ---: | ---: | --- |

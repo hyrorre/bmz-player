@@ -4,6 +4,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result};
 use bmz_skin_document::SkinDocument;
+pub use bmz_skin_document::SkinLuaInput;
 use serde_json::Map as JsonMap;
 use serde_json::Value as JsonValue;
 
@@ -305,6 +306,10 @@ pub trait LuaMainState {
     /// `main_state.key_pressed` with a libGDX keycode (see [`gdx_keycode_from_name`]).
     fn key_pressed(&self, _keycode: i32) -> bool {
         false
+    }
+
+    fn skin_input(&self) -> Option<&bmz_skin_document::SkinLuaInput> {
+        None
     }
 }
 

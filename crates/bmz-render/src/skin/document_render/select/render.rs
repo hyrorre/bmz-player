@@ -527,6 +527,7 @@ macro_rules! skin_document_render_select_render_methods {
                 operating_time_ms: snapshot.operating_time_ms,
                 logical_input_held: snapshot.skin_input.held,
                 keyboard_held: snapshot.skin_input.keyboard,
+                lua_input: snapshot.skin_input.lua_input,
                 skin_offsets: snapshot.skin_offsets,
                 exit_hold: snapshot.exit_hold,
                 system_message_visible: !snapshot.overlay.system_message.is_empty(),

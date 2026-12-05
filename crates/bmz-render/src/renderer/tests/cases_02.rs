@@ -20,6 +20,26 @@ fn canvas_viewport_expand_uses_full_surface() {
 }
 
 #[test]
+fn lua_pointer_uses_unclipped_bottom_left_skin_pixels_or_window_pixels() {
+    let surface = SurfaceSize { width: 800, height: 400 };
+    let policy = CanvasRenderPolicy {
+        fit_mode: CanvasFitMode::Contain,
+        canvas_size: Some(CanvasSize { width: 200, height: 200 }),
+    };
+    let viewport = CanvasViewport::from_policy(surface, policy);
+    assert_eq!(
+        viewport.skin_pointer_position(surface, policy.canvas_size, [100.0, 100.0]),
+        [-50.0, 150.0]
+    );
+    let native = CanvasViewport::from_policy(surface, CanvasRenderPolicy::default());
+    assert_eq!(native.skin_pointer_position(surface, None, [120.0, 80.0]), [120.0, 320.0]);
+    assert_eq!(
+        native.skin_pointer_position(SurfaceSize { width: 0, height: 0 }, None, [1.0; 2]),
+        [0.0; 2]
+    );
+}
+
+#[test]
 fn skin_internal_resolution_only_downscales_larger_surface_content() {
     let policy = CanvasRenderPolicy {
         fit_mode: CanvasFitMode::Contain,

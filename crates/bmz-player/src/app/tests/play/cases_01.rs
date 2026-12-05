@@ -795,12 +795,14 @@ fn play_option_control_toggles_floating_with_e4_and_e2() {
 fn play_skin_input_mirrors_e4_to_e1_only_in_play() {
     let mut skin_input = SkinLogicalInputSnapshot::default();
     skin_input.held[3] = true;
+    skin_input.lua_input.e_buttons[3] = true;
 
     let mut play = AppSceneSnapshot::Play(Default::default());
     apply_skin_logical_input_to_scene(&mut play, skin_input);
     let AppSceneSnapshot::Play(play) = play else { unreachable!() };
     assert!(play.skin_input.held[0]);
     assert!(play.skin_input.held[3]);
+    assert_eq!(play.skin_input.lua_input.e_buttons, [false, false, false, true]);
 
     let mut decide = AppSceneSnapshot::Decide(Default::default());
     apply_skin_logical_input_to_scene(&mut decide, skin_input);

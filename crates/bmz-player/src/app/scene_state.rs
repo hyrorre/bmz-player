@@ -340,10 +340,43 @@ impl WinitApp {
                 })
             }
         };
-        let mut skin_input = skin_logical_input_snapshot_from_resolved(
-            self.pressed_scene_controls(),
-            self.input.pressed_keyboard_keys(),
-        );
+        let play_input = self.play_session_input();
+        let controls = self.input.pressed_sources().map(|(device, control)| {
+            let scene = self.resolve_scene_source(device, control);
+            let assigned = play_input.map_or(scene, |play| play.resolve_control(device, control));
+            (scene, assigned)
+        });
+        let mut skin_input =
+            skin_logical_input_snapshot_from_resolved(controls, self.input.pressed_keyboard_keys());
+        let practice_overlay =
+            self.play.practice_session.as_ref().is_some_and(|p| p.phase == PracticePhase::Config);
+        if self.ui.focused
+            && !self.ui.egui.as_ref().is_some_and(|ui| ui.blocks_game_input(practice_overlay))
+        {
+            // A key that opened a Select folder stays physically held until its release.
+            for (device, control) in self.input.navigation_held_sources() {
+                let assigned = play_input.map_or_else(
+                    || self.resolve_scene_source(device, control),
+                    |play| play.resolve_control(device, control),
+                );
+                assigned.add_held_lua_input(&mut skin_input.lua_input);
+            }
+            skin_input.lua_input.keyboard_presses = self.input.skin_keyboard_presses;
+            skin_input.lua_input.mouse_buttons = self.input.skin_mouse_buttons;
+            skin_input.lua_input.mouse_presses = self.input.skin_mouse_presses;
+        } else {
+            skin_input.lua_input = Default::default();
+        }
+        if let (Some(position), Some(window)) =
+            (self.input.skin_pointer_position, self.window.as_ref())
+        {
+            let size = window.inner_size();
+            skin_input.lua_input.mouse_position = self.renderer.skin_pointer_position(
+                &scene,
+                SurfaceSize { width: size.width, height: size.height },
+                [position.x, position.y],
+            );
+        }
         let mix = &self.boot.profile_config.audio_mix;
         skin_input.audio_volumes = [mix.master_volume, mix.key_volume, mix.bgm_volume]
             .map(crate::config::play::volume_unit_to_f32);

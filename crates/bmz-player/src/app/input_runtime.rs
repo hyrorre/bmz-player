@@ -81,6 +81,11 @@ impl ControlInputEvent {
 /// app全体で共有する押下集合とkeyboard bounce状態。
 #[derive(Default)]
 pub(super) struct AppInputRuntime {
+    pub(super) skin_keyboard_presses: [u64; 4],
+    pub(super) skin_mouse_buttons: u8,
+    pub(super) skin_mouse_presses: u8,
+    /// Last reported position also remains available outside hit-testable skin content.
+    pub(super) skin_pointer_position: Option<winit::dpi::PhysicalPosition<f64>>,
     pub(super) start_held: bool,
     pub(super) select_held: bool,
     pub(super) select_e_action_holds: HashSet<InputActionConfig>,
@@ -102,6 +107,36 @@ pub(super) struct InputReleaseBatch {
 }
 
 impl AppInputRuntime {
+    pub(super) fn record_skin_key_press(&mut self, key: PhysicalKey) {
+        if let Some(PhysicalControl::KeyboardKey(name)) = physical_key_to_control(key)
+            && let Some(code) = bmz_skin::gdx_keycode_for_bmz_key(&name)
+        {
+            self.skin_keyboard_presses[code as usize / 64] |= 1 << (code % 64);
+        }
+    }
+
+    pub(super) fn record_skin_mouse(&mut self, button: winit::event::MouseButton, pressed: bool) {
+        use winit::event::MouseButton;
+        let bit = match button {
+            MouseButton::Left => 1,
+            MouseButton::Right => 2,
+            MouseButton::Middle => 4,
+            MouseButton::Back => 8,
+            MouseButton::Forward => 16,
+            MouseButton::Other(_) => return,
+        };
+        if pressed {
+            self.skin_mouse_presses |= bit & !self.skin_mouse_buttons;
+            self.skin_mouse_buttons |= bit;
+        } else {
+            self.skin_mouse_buttons &= !bit;
+        }
+    }
+
+    pub(super) fn clear_skin_press_edges(&mut self) {
+        self.skin_keyboard_presses = [0; 4];
+        self.skin_mouse_presses = 0;
+    }
     /// 押下中の物理入力 (入力元ごと)。
     pub(super) fn pressed_sources(&self) -> impl Iterator<Item = (DeviceId, &PhysicalControl)> {
         self.pressed_play_inputs.iter().map(|(device, control)| (*device, control))
@@ -187,6 +222,12 @@ impl AppInputRuntime {
 
     pub(super) fn has_select_navigation_holds(&self) -> bool {
         !self.select_navigation_holds.is_empty()
+    }
+
+    pub(super) fn navigation_held_sources(
+        &self,
+    ) -> impl Iterator<Item = (DeviceId, &PhysicalControl)> {
+        self.select_navigation_holds.iter().map(|(device, control)| (*device, control))
     }
 
     /// Some consumes the event and reports whether it was a fresh press.
@@ -307,6 +348,8 @@ impl AppInputRuntime {
     }
 
     pub(super) fn handle_focus_lost(&mut self) -> InputReleaseBatch {
+        self.clear_skin_press_edges();
+        self.skin_mouse_buttons = 0;
         self.discard_gamepad_output_until_resynced = true;
         self.pressed_play_inputs.clear();
         self.select_navigation_holds.clear();
@@ -360,6 +403,31 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     use super::*;
+
+    #[test]
+    fn skin_edges_survive_release_until_frame_end_and_clear_on_focus_loss() {
+        use winit::event::MouseButton;
+        let mut input = AppInputRuntime::default();
+        input.record_skin_key_press(PhysicalKey::Code(KeyCode::ArrowLeft));
+        for button in
+            [MouseButton::Left, MouseButton::Middle, MouseButton::Back, MouseButton::Forward]
+        {
+            input.record_skin_mouse(button, true);
+            input.record_skin_mouse(button, false);
+        }
+        input.record_skin_mouse(MouseButton::Right, true);
+        assert_eq!(input.skin_mouse_presses, 31);
+        assert_eq!(input.skin_mouse_buttons, 2);
+        assert!(bmz_skin::lua_keyboard_pressed(&input.skin_keyboard_presses, 21));
+        input.clear_skin_press_edges();
+        input.record_skin_mouse(MouseButton::Right, true);
+        assert_eq!(input.skin_mouse_presses, 0);
+        assert_eq!(input.skin_mouse_buttons, 2);
+        assert_eq!(input.skin_keyboard_presses, [0; 4]);
+        input.record_skin_mouse(MouseButton::Left, true);
+        input.handle_focus_lost();
+        assert_eq!((input.skin_mouse_buttons, input.skin_mouse_presses), (0, 0));
+    }
 
     fn gamepad_button(
         device_id: DeviceId,

@@ -82,6 +82,7 @@ struct TestLuaMainState {
     result_panel: Option<i32>,
     gauge: f64,
     keys: crate::LuaKeyboardState,
+    input: crate::SkinLuaInput,
 }
 
 impl LuaMainState for TestLuaMainState {
@@ -131,6 +132,10 @@ impl LuaMainState for TestLuaMainState {
 
     fn key_pressed(&self, keycode: i32) -> bool {
         crate::lua_keyboard_pressed(&self.keys, keycode)
+    }
+
+    fn skin_input(&self) -> Option<&crate::SkinLuaInput> {
+        Some(&self.input)
     }
 
     fn time_us(&self) -> i32 {

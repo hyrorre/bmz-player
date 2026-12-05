@@ -9,7 +9,7 @@
 | CONSTANT の LN | 採用。始点が表示時間内に入ってから、終点か表示境界の早い方まで胴体を描く。BMZ の TimingMap と SCROLL の区間積分を使うため BPM 変化・STOP を反映できる。 |
 | 鍵盤・スクラッチ別判定 | 採用。BMZ の6チャンネルの判定履歴を共有する。公開 ID の順序、ms 単位の EARLY/LATE と PGREAT の扱いを上流に合わせ、条件名には後続コミットで変更された `judge_k1_early` 等を使う。 |
 | スキンの拡縮基準点 | スキンが指定する `destination.offsetcenter` を採用。回転中心と独立した 9 点を、通常オブジェクト、相対配置、clip、ノーツに適用する。ランチャーによるスキン指定の上書きは見送り。BMZ のプロファイルに新しい設定を保存する用途は、スキンを正しく描く要件とは別に判断できる。 |
-| Lua の入力参照・打鍵統計 | 追加 API と累計 DB は保留。BMZ の `key_pressed`、論理入力 timer、PeacefulPlay の KEY LOGGER はそれぞれ提供済み。上流の押下エッジ、キー割当番号、直近密度、プロファイル累計とは契約が違う。同梱スキンに追加 API を呼ぶ実例を特定できず、入力取得・再生・保存経路を増やす優先度は低い。 |
+| Lua の入力参照・打鍵統計 | 入力参照 8 関数を採用。割り当て済み START・SELECT とレーン、キーボード・マウスの押下開始、マウスの押下中と座標を公開する。BMZ の E1〜E4 も参照できる。打鍵の履歴・密度・永続集計は保留。既存の論理入力 timer、PeacefulPlay の KEY LOGGER と上流の統計 API の差は後述する。 |
 | Lua のファイル参照 | 現仕様を維持。BMZ は SkinPathContext でリンク先の実体を検査し、許可 root 外を拒否する。root 内で利用できているリンクを一律に禁止すると既存スキンの参照を壊す。 |
 | Java ビルド・配布・起動 | 移植不要。Gradle / Ant、JavaFX、LWJGL、JVM 引数、Java 用 native 配布・テスト資材が対象。BMZ の Cargo・プラットフォーム別配布には対応する JAR やクラスパスがない。 |
 | 音声・映像・フォント・描画 | 実装の移植不要。JLayer、PortAudio / ASIO4ALL、JavaCV、GLFW / EGL、LibGDX の glyph 管理に対する修正。BMZ は cpal・FFmpeg・wgpu と bmz-font を使用し、スキンの欠字 fallback・atlas も既に持つ。GPU や音声機器で同一性能という判断はしていない。 |
@@ -30,6 +30,13 @@
 - ローカルと書庫のプレビュー補完、曲 root、フォルダ条件は BMZ 側の読み込み経路を照合した。[通常譜面](../../crates/bmz-player/src/chart_asset.rs)・[書庫譜面](../../crates/bmz-player/src/chart_source.rs)・[書庫の階層](../../docs/archive-songs.md)・[仮想フォルダの式](../../crates/bmz-player/src/screens/select_model/virtual_folder/query.rs)
 - 入力の時刻とデバイス停止は専用スレッドが担当し、フィルタは物理入力ごとに状態を追跡する。[入力と描画の時計](../../docs/gameplay-runtime.md)・[チャタリングフィルタ](../../crates/bmz-gameplay/src/input/bounce.rs)・[描画タイミング](../../docs/frame-pacing.md)
 - BMZ の同時採点で永続化する成績、リプレイに記録する設定、ライバルの参照条件と OBS 録画の扱いは個別の仕様がある。[ルールモード](../../docs/rule.md)・[保存仕様](../../docs/score-persistence.md)・[リプレイ形式](../../crates/bmz-player/src/storage/replay.rs)・[操作](../../docs/controls.md)・[OBS](../../docs/obs.md)
+
+## 保留した機能の詳細
+
+- **打鍵履歴**。上流の `key_log_timer`、`key_log_release_timer`、`key_log_judge` 等は、レーンごとに直近 16 回の押下と解放、対応する判定を読める。空打ちや同一描画フレーム内の複数回の打鍵も区別する。BMZ には PeacefulPlay の表示に使う順序付き入力・判定イベントがある。移植ではこの経路を再利用できるが、スキンが任意のレーンと履歴番号を指定して読む共通 API、押下・解放・判定の対応付けが必要になる。[BMZ の既存表示](../../docs/skin.md#peacefulplay互換のキーロガー)
+- **打鍵密度と連打の分析**。`key_log_density`、`key_log_trend`、`key_log_renda` 等で、スキンが指定した区間の打鍵密度、推移、連打間隔の分布を表示できる。譜面のノーツ密度とは別に実際の押下を集計する。BMZ に入れる場合は上記履歴を共用し、曲開始・リトライでのリセットと描画 FPS に依存しない集計を検証する。
+- **日別・通算の打鍵数**。`key_log_total` は表示側・レーンごとの累計とローカル日付の当日分に、今回のプレイの未保存分を加える。上流の加算対象は手動 Play / Practice で、Autoplay / Replay では保存済みの値を読む。BMZ では profile 別の score.db に保存し、途中終了・リトライ・日付をまたぐプレイでも二重計上しない保存経路が必要になる。
+- **リプレイ設定の復元**。上流は 7→9 鍵変換の配置・皿と閾値、判定窓、LN 解放猶予、ゲージ自動移行の方式・下限、判定アルゴリズムを記録時の設定から復元する。BMZ は鍵盤・皿の判定窓倍率、LN 猶予倍率、判定アルゴリズム、開始ゲージを既に保存できる。7→9 変換設定とゲージ自動移行方式・下限を現在の設定から取る再生経路があり、7→9 変換済みの beatoraja リプレイのインポートも未対応。新しいリプレイでの復元と、必要なフィールドがない旧ファイルの既定値を、単曲・コース・対戦・動画出力で揃える必要がある。[保存形式](../../crates/bmz-player/src/storage/replay.rs)・[再生時の設定](../../crates/bmz-player/src/app/play_flow/replay.rs)・[インポート](../../crates/bmz-player/src/storage/beatoraja_replay.rs)
 
 ## 対応する上流コミット
 
@@ -59,5 +66,6 @@
 ## 検証
 
 - Windows の専用 worktree で `cargo fmt --check`、`cargo check --workspace --locked`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked --no-fail-fast` を実行した。3 つのスキン submodule を固定 SHA で初期化し、テストでは `BMZ_REQUIRE_MZ_SELECT=1` を指定した。
-- 通常の workspace テストは 6,448 件成功、187 件 ignore。追加の回帰ケースは LN の進入・保持・終端と BPM/STOP、拡縮基準点と clip、不可視ノーツと LN キャップの位置、6 チャンネルの名前・数値・タイマー・条件を確認した。
+- Lua 入力対応後の workspace テストは 6,452 件成功、失敗 0 件、187 件 ignore。先行分では LN の進入・保持・終端と BPM/STOP、拡縮基準点と clip、不可視ノーツと LN キャップの位置、6 チャンネルの名前・数値・タイマー・条件を確認した。Lua 入力は Auto / Compat、E1〜E4、モード別の鍵盤と皿、押下開始の寿命、座標変換を確認した。
+- Windows の実ウィンドウで検証用の選曲 Lua スキンを 1,200 フレーム動かし、ウィンドウメッセージでキーボードとマウスの入力を送った。E1 / START と E2 / SELECT の一致、E3 / E4 の独立、フォルダー操作と重なる鍵盤の押下、同一フレームでのキー押下開始の再読、マウスの短いクリックと長押しをスキンの出力で確認した。実コントローラーを使った手動確認は未実施。
 - 通常実行で ignore される描画テストのうち、不可視ノーツの枠 1 件と clip 2 件を Windows のオフスクリーン GPU で別途実行し、3 件とも成功した。clip テストのアダプターは RTX 5090 / DX12。beatoraja 実行画面との画像比較、実ウィンドウでの目視プレイ、macOS / Linux のローカル実行は未実施。
