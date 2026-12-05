@@ -129,7 +129,7 @@ impl WinitApp {
         };
         let player = replay_file.player();
         let freq_semitones = replay_file.recorded_freq_semitones();
-        let options = PlayStartOptions {
+        let mut options = PlayStartOptions {
             read_archive_assets: true,
             session_mode: SessionMode::Normal,
             autoplay: false,
@@ -146,7 +146,8 @@ impl WinitApp {
             battle_target: None,
             chart_zero_time: TimeUs(0),
             gauge: Some(self.select.gauge_option),
-            replay_gauge_override: replay_file.recorded_gauge_type(),
+            replay_gauge_override: None,
+            replay_gauge_auto_shift: None,
             gauge_auto_shift: self.select.gauge_auto_shift_option,
             bottom_shiftable_gauge: self.select.bottom_shiftable_gauge_option,
             arrange: replay_file.arrange_option(),
@@ -178,6 +179,7 @@ impl WinitApp {
             course_gauge_override: None,
             course_gauge_property_override: None,
         };
+        crate::screens::play_start::apply_replay_gauge(&mut options, &replay_file);
         self.start_chart_with_options(chart_id, options);
         true
     }
@@ -256,7 +258,7 @@ impl WinitApp {
         };
         let player = replay_file.player();
         let freq_semitones = replay_file.recorded_freq_semitones();
-        let options = PlayStartOptions {
+        let mut options = PlayStartOptions {
             read_archive_assets: true,
             session_mode: SessionMode::Normal,
             autoplay: false,
@@ -273,7 +275,8 @@ impl WinitApp {
             battle_target: None,
             chart_zero_time: TimeUs(0),
             gauge: Some(self.select.gauge_option),
-            replay_gauge_override: replay_file.recorded_gauge_type(),
+            replay_gauge_override: None,
+            replay_gauge_auto_shift: None,
             gauge_auto_shift: self.select.gauge_auto_shift_option,
             bottom_shiftable_gauge: self.select.bottom_shiftable_gauge_option,
             arrange: replay_file.arrange_option(),
@@ -305,6 +308,7 @@ impl WinitApp {
             course_gauge_override: None,
             course_gauge_property_override: None,
         };
+        crate::screens::play_start::apply_replay_gauge(&mut options, &replay_file);
         self.start_replay_chart_with_options(chart_id, options, show_decide);
         true
     }

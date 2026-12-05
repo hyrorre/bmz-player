@@ -5,6 +5,7 @@ use super::common::hash_to_hex;
 use anyhow::{Result, bail};
 use bmz_core::clear::GaugeType;
 use bmz_core::replay::ReplayEvent;
+use bmz_gameplay::gauge::GaugeAutoShiftMode;
 use bmz_gameplay::judge::model::JudgeAlgorithm;
 use bmz_gameplay::replay::ReplayPlayer;
 use bmz_gameplay::rule::RuleMode;
@@ -14,7 +15,7 @@ use crate::ln_policy::LnScorePolicy;
 use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption, DoubleOptionScoreBucket};
 
-pub const REPLAY_FILE_VERSION: u32 = 8;
+pub const REPLAY_FILE_VERSION: u32 = 9;
 /// Revision 1 updated DX POP windows. Revision 2 updates scoring and passage judgement.
 /// Revision 3 applies the HCN EmptyPoor policy in the shared judge before recording history.
 /// Revision 4 applies HCN and HLN gauge changes in chart order at chart and input
@@ -52,9 +53,17 @@ pub struct ReplayFile {
     /// score bucket, where FLIP intentionally shares Off.
     #[serde(default)]
     pub applied_double_option: String,
-    /// Gauge selected when the replay was recorded. Empty on Replay v1-v5.
+    /// Gauge selected when the replay was recorded, before any auto-shift.
+    /// Replay v6-v8 wrote the result gauge, which differs only when auto-shift
+    /// moved it. Empty on Replay v1-v5.
     #[serde(default)]
     pub gauge_type: String,
+    /// Gauge auto-shift policy of the play. Absent before Replay v9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gauge_auto_shift: Option<String>,
+    /// Lowest gauge auto-shift may move to. Absent before Replay v9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bottom_shiftable_gauge: Option<String>,
     /// beatoraja H-RANDOM/ALL-SCR key-lane threshold. The source `.brd`
     /// does not carry it, so importers may recover it from config_player.json.
     #[serde(default)]
@@ -194,6 +203,8 @@ impl ReplayFile {
             double_option: double_option.as_str().to_string(),
             applied_double_option: double_option.as_double_option().to_persistent_str().to_string(),
             gauge_type: String::new(),
+            gauge_auto_shift: None,
+            bottom_shiftable_gauge: None,
             h_random_threshold_ms: None,
             freq_semitones: None,
             freq_audio_mode: Default::default(),
@@ -330,18 +341,75 @@ impl ReplayFile {
     }
 
     pub fn recorded_gauge_type(&self) -> Option<GaugeType> {
-        match self.gauge_type.as_str() {
-            "AssistEasy" => Some(GaugeType::AssistEasy),
-            "Easy" => Some(GaugeType::Easy),
-            "Normal" => Some(GaugeType::Normal),
-            "Hard" => Some(GaugeType::Hard),
-            "ExHard" => Some(GaugeType::ExHard),
-            "Hazard" => Some(GaugeType::Hazard),
-            "Class" => Some(GaugeType::Class),
-            "ExClass" => Some(GaugeType::ExClass),
-            "ExHardClass" => Some(GaugeType::ExHardClass),
-            _ => None,
-        }
+        gauge_type_from_str(&self.gauge_type)
+    }
+
+    pub fn with_gauge_auto_shift(mut self, auto_shift: RecordedGaugeAutoShift) -> Self {
+        self.gauge_auto_shift = Some(gauge_auto_shift_as_str(auto_shift.mode).to_string());
+        self.bottom_shiftable_gauge = Some(auto_shift.bottom_shiftable_gauge.as_str().to_string());
+        self
+    }
+
+    /// Auto-shift policy to play back with. `None` before Replay v9, whose
+    /// playback keeps the current setting.
+    pub fn recorded_gauge_auto_shift(&self) -> Option<RecordedGaugeAutoShift> {
+        let mode = gauge_auto_shift_from_str(self.gauge_auto_shift.as_deref()?)?;
+        let bottom_shiftable_gauge = match self.bottom_shiftable_gauge.as_deref()? {
+            "AssistEasy" => GaugeType::AssistEasy,
+            "Easy" => GaugeType::Easy,
+            "Normal" => GaugeType::Normal,
+            _ => return None,
+        };
+        Some(RecordedGaugeAutoShift { mode, bottom_shiftable_gauge })
+    }
+}
+
+/// Gauge auto-shift settings a play ran with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordedGaugeAutoShift {
+    pub mode: GaugeAutoShiftMode,
+    pub bottom_shiftable_gauge: GaugeType,
+}
+
+impl Default for RecordedGaugeAutoShift {
+    fn default() -> Self {
+        Self { mode: GaugeAutoShiftMode::Off, bottom_shiftable_gauge: GaugeType::AssistEasy }
+    }
+}
+
+fn gauge_type_from_str(value: &str) -> Option<GaugeType> {
+    match value {
+        "AssistEasy" => Some(GaugeType::AssistEasy),
+        "Easy" => Some(GaugeType::Easy),
+        "Normal" => Some(GaugeType::Normal),
+        "Hard" => Some(GaugeType::Hard),
+        "ExHard" => Some(GaugeType::ExHard),
+        "Hazard" => Some(GaugeType::Hazard),
+        "Class" => Some(GaugeType::Class),
+        "ExClass" => Some(GaugeType::ExClass),
+        "ExHardClass" => Some(GaugeType::ExHardClass),
+        _ => None,
+    }
+}
+
+const fn gauge_auto_shift_as_str(mode: GaugeAutoShiftMode) -> &'static str {
+    match mode {
+        GaugeAutoShiftMode::Off => "Off",
+        GaugeAutoShiftMode::Continue => "Continue",
+        GaugeAutoShiftMode::HardToGroove => "HardToGroove",
+        GaugeAutoShiftMode::BestClear => "BestClear",
+        GaugeAutoShiftMode::SelectToUnder => "SelectToUnder",
+    }
+}
+
+fn gauge_auto_shift_from_str(value: &str) -> Option<GaugeAutoShiftMode> {
+    match value {
+        "Off" => Some(GaugeAutoShiftMode::Off),
+        "Continue" => Some(GaugeAutoShiftMode::Continue),
+        "HardToGroove" => Some(GaugeAutoShiftMode::HardToGroove),
+        "BestClear" => Some(GaugeAutoShiftMode::BestClear),
+        "SelectToUnder" => Some(GaugeAutoShiftMode::SelectToUnder),
+        _ => None,
     }
 }
 
@@ -774,10 +842,63 @@ events = []
         assert!(replay.applied_double_option.is_empty());
         assert_eq!(replay.double_option(), DoubleOption::Battle);
         assert_eq!(replay.recorded_gauge_type(), None);
+        assert_eq!(replay.recorded_gauge_auto_shift(), None);
         assert_eq!(replay.h_random_threshold_ms, None);
         assert_eq!(replay.freq_semitones, None);
         assert_eq!(replay.recorded_freq_semitones(), 0);
         assert_eq!(replay.freq_audio_mode, bmz_core::freq::FreqAudioMode::Frequency);
+    }
+
+    #[test]
+    fn replay_v9_round_trips_gauge_auto_shift_including_off() {
+        for recorded in [
+            RecordedGaugeAutoShift::default(),
+            RecordedGaugeAutoShift {
+                mode: GaugeAutoShiftMode::HardToGroove,
+                bottom_shiftable_gauge: GaugeType::Normal,
+            },
+        ] {
+            let replay =
+                ReplayFile::new([3; 32], 1, None, ArrangeOption::Normal, None, None, vec![])
+                    .with_playback_metadata(DoubleOption::Off, GaugeType::Hard, None)
+                    .with_gauge_auto_shift(recorded);
+
+            let text = toml::to_string(&replay).unwrap();
+            let loaded = parse_replay(&text).unwrap();
+
+            assert_eq!(loaded.version, 9);
+            assert_eq!(loaded.recorded_gauge_type(), Some(GaugeType::Hard));
+            assert_eq!(loaded.recorded_gauge_auto_shift(), Some(recorded));
+        }
+    }
+
+    #[test]
+    fn replay_v8_and_unknown_gauge_auto_shift_values_keep_the_current_setting() {
+        let replay = |fields: &str| {
+            parse_replay(&format!(
+                r#"
+version = 9
+chart_sha256 = "0101010101010101010101010101010101010101010101010101010101010101"
+played_at = 1700000060
+gauge_type = "Hard"
+{fields}
+events = []
+"#
+            ))
+            .unwrap()
+        };
+
+        assert_eq!(replay("").recorded_gauge_auto_shift(), None);
+        assert_eq!(
+            replay("gauge_auto_shift = \"Sometimes\"\nbottom_shiftable_gauge = \"Easy\"")
+                .recorded_gauge_auto_shift(),
+            None
+        );
+        assert_eq!(
+            replay("gauge_auto_shift = \"BestClear\"\nbottom_shiftable_gauge = \"Hard\"")
+                .recorded_gauge_auto_shift(),
+            None
+        );
     }
 
     #[test]
