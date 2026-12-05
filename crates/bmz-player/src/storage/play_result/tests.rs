@@ -3,6 +3,7 @@ use bmz_core::input::{InputDeviceKind, InputKind};
 use bmz_core::lane::Lane;
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
+use bmz_gameplay::gauge::GaugeAutoShiftMode;
 use bmz_gameplay::result::PlayResult;
 use bmz_gameplay::score::ScoreState;
 use rusqlite::Connection;
@@ -62,6 +63,12 @@ fn store_play_result_writes_replay_and_score() {
             playtime_seconds: 0,
             random_seed: Some(77),
             gauge_option: String::new(),
+            // BEST CLEAR moved the ExHard start down to the Normal result gauge.
+            start_gauge: GaugeType::ExHard,
+            gauge_auto_shift: RecordedGaugeAutoShift {
+                mode: GaugeAutoShiftMode::BestClear,
+                bottom_shiftable_gauge: GaugeType::Easy,
+            },
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: Some(evidence.clone()),
@@ -111,7 +118,15 @@ fn store_play_result_writes_replay_and_score() {
         crate::screens::play_session::SRandomScheme::Lm120HzV1
     );
     assert_eq!(replay.double_option(), DoubleOption::Flip);
-    assert_eq!(replay.recorded_gauge_type(), Some(result.gauge_type));
+    assert_eq!(result.gauge_type, GaugeType::Normal);
+    assert_eq!(replay.recorded_gauge_type(), Some(GaugeType::ExHard));
+    assert_eq!(
+        replay.recorded_gauge_auto_shift(),
+        Some(RecordedGaugeAutoShift {
+            mode: GaugeAutoShiftMode::BestClear,
+            bottom_shiftable_gauge: GaugeType::Easy,
+        })
+    );
     assert_eq!(replay.player().judge_algorithm, Some(JudgeAlgorithm::Duration));
     assert!(!replay.input_excludes_start_margin);
     let slot_path = stored.slot_paths[0].as_ref().unwrap();
@@ -164,6 +179,8 @@ fn store_play_result_skips_autoplay_replay_by_default() {
             playtime_seconds: 0,
             random_seed: None,
             gauge_option: String::new(),
+            start_gauge: GaugeType::Normal,
+            gauge_auto_shift: Default::default(),
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,
@@ -224,6 +241,8 @@ fn manual_replay_request(played_at: i64) -> StorePlayResultRequest {
         playtime_seconds: 0,
         random_seed: Some(7),
         gauge_option: String::new(),
+        start_gauge: GaugeType::Normal,
+        gauge_auto_shift: Default::default(),
         rule_mode: String::new(),
         assist_mask: 0,
         kaleid: None,
@@ -690,6 +709,8 @@ fn store_play_result_saves_failed_replay_for_non_autoplay() {
             playtime_seconds: 0,
             random_seed: None,
             gauge_option: String::new(),
+            start_gauge: GaugeType::Normal,
+            gauge_auto_shift: Default::default(),
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,
@@ -760,6 +781,8 @@ fn store_play_result_course_stage_updates_single_best_with_rounded_clear() {
             playtime_seconds: 0,
             random_seed: None,
             gauge_option: String::new(),
+            start_gauge: GaugeType::Normal,
+            gauge_auto_shift: Default::default(),
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,
@@ -874,6 +897,8 @@ fn store_play_result_keeps_score_and_previous_slot_when_replay_saving_fails() {
         playtime_seconds: 0,
         random_seed: None,
         gauge_option: String::new(),
+        start_gauge: GaugeType::Normal,
+        gauge_auto_shift: Default::default(),
         rule_mode: String::new(),
         assist_mask: 0,
         kaleid: None,
@@ -989,6 +1014,8 @@ fn store_play_result_skips_slots_for_autoplay_when_disabled() {
             playtime_seconds: 0,
             random_seed: None,
             gauge_option: String::new(),
+            start_gauge: GaugeType::Normal,
+            gauge_auto_shift: Default::default(),
             rule_mode: String::new(),
             assist_mask: 0,
             kaleid: None,

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use bmz_core::clear::ClearType;
+use bmz_core::clear::{ClearType, GaugeType};
 use bmz_core::input::{InputDeviceKind, InputKind};
 use bmz_core::replay::ReplayEvent;
 use bmz_gameplay::judge::model::JudgeAlgorithm;
@@ -14,8 +14,8 @@ use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption, DoubleOptionScoreBucket};
 
 use super::replay::{
-    ReplayFile, ReplayInputs, ReplaySizes, replay_file_name, save_replay_with_hash_and_size,
-    saved_replay_info,
+    RecordedGaugeAutoShift, ReplayFile, ReplayInputs, ReplaySizes, replay_file_name,
+    save_replay_with_hash_and_size, saved_replay_info,
 };
 use super::score_db::{
     CourseReplayRecord, CourseReplaySlotRecord, CourseStageReplay, ReplaySlotRecord, ScoreDatabase,
@@ -51,6 +51,9 @@ pub struct StorePlayResultRequest {
     pub applied_double_option: DoubleOption,
     pub random_seed: Option<i64>,
     pub gauge_option: String,
+    /// Gauge the play started with. The result gauge differs after auto-shift.
+    pub start_gauge: GaugeType,
+    pub gauge_auto_shift: RecordedGaugeAutoShift,
     pub rule_mode: String,
     pub assist_mask: u32,
     pub replay_events: Vec<ReplayEvent>,
@@ -170,9 +173,10 @@ pub fn store_play_result(
         .with_s_random_schemes(request.s_random_scheme, request.s_random_scheme_2p)
         .with_playback_metadata(
             request.applied_double_option,
-            result.gauge_type,
+            request.start_gauge,
             request.h_random_threshold_ms,
         )
+        .with_gauge_auto_shift(request.gauge_auto_shift)
         .with_freq_semitones(freq_semitones);
         replay.freq_audio_mode = request.freq_audio_mode;
         replay.lr2_seed = request.lr2_seed;
