@@ -32,6 +32,36 @@ fn freq_audio_mode_defaults_for_old_profiles_and_roundtrips() {
 }
 
 #[test]
+fn system_sound_roots_default_when_keys_are_missing_and_keep_explicit_empty() {
+    let profile = ProfileConfig::new_default("default", "Player", 0);
+    let mut legacy = toml::Value::try_from(&profile).unwrap();
+    let system_sound = legacy.get_mut("system_sound").unwrap().as_table_mut().unwrap();
+    system_sound.remove("bgm_dir");
+    system_sound.remove("se_dir");
+    let decoded: ProfileConfig = legacy.try_into().unwrap();
+    assert_eq!(decoded.system_sound.bgm_dir, DEFAULT_SYSTEM_BGM_DIR);
+    assert_eq!(decoded.system_sound.se_dir, DEFAULT_SYSTEM_SE_DIR);
+    assert!(decoded.system_sound.uses_default_bgm_dir());
+    assert!(decoded.system_sound.uses_default_se_dir());
+
+    let mut legacy = toml::Value::try_from(&profile).unwrap();
+    legacy.as_table_mut().unwrap().remove("system_sound");
+    let decoded: ProfileConfig = legacy.try_into().unwrap();
+    assert_eq!(decoded.system_sound.bgm_dir, DEFAULT_SYSTEM_BGM_DIR);
+    assert_eq!(decoded.system_sound.se_dir, DEFAULT_SYSTEM_SE_DIR);
+
+    // 明示的な空欄は無効化の指定として保存・復元する。
+    let mut disabled = profile;
+    disabled.system_sound.bgm_dir.clear();
+    disabled.system_sound.se_dir.clear();
+    let decoded: ProfileConfig = toml::from_str(&toml::to_string(&disabled).unwrap()).unwrap();
+    assert!(decoded.system_sound.bgm_dir.is_empty());
+    assert!(decoded.system_sound.se_dir.is_empty());
+    assert!(!decoded.system_sound.uses_default_bgm_dir());
+    assert!(!decoded.system_sound.uses_default_se_dir());
+}
+
+#[test]
 fn show_hidden_notes_defaults_off_and_roundtrips() {
     let mut profile = ProfileConfig::new_default("default", "Player", 0);
     assert!(!profile.play.show_hidden_notes);
