@@ -1582,71 +1582,117 @@ fn legacy_auto_play_holds_no_key_over_a_mine_however_the_frames_are_split() {
     }
 }
 
-/// A Key1 mine at 1000 ms (damage 10) and a Key1 note at 1001 ms: the case
-/// in review. The mine is still at the lane head when AUTO presses the note.
-fn mine_then_note_chart() -> PlayableChart {
-    let mut chart = chart_with_mine(TimeUs(1_000_000), 10.0);
+/// Key1 mines (damage 10) at `mines` and Key1 taps at `taps`, in µs. A mine
+/// and a tap at the same time keep the mine first, as in a chart that lists
+/// the mine first. With `ln`, Key1 also has an LN from 1000 to 2000 ms.
+fn mines_and_notes_chart(mines: &[i64], taps: &[i64], ln: bool) -> PlayableChart {
+    let mut chart = if ln { legacy_ln_chart(Lane::Key1) } else { chart_with_keysound() };
     let tap = chart_with_keysound().lane_notes[Lane::Key1.index()][0].clone();
-    let notes = &mut chart.lane_notes[Lane::Key1.index()];
-    notes.push(NoteEvent { id: NoteId(1), time: TimeUs(1_001_000), ..tap });
+    let mine = chart_with_mine(TimeUs(0), 10.0).lane_notes[Lane::Key1.index()][0].clone();
+    let mut notes: Vec<_> =
+        if ln { std::mem::take(&mut chart.lane_notes[Lane::Key1.index()]) } else { Vec::new() };
+    chart.lane_notes = std::array::from_fn(|_| Vec::new());
+    for (index, &time) in mines.iter().enumerate() {
+        notes.push(NoteEvent {
+            id: NoteId(100 + index as u32),
+            time: TimeUs(time),
+            ..mine.clone()
+        });
+    }
+    for (index, &time) in taps.iter().enumerate() {
+        notes.push(NoteEvent { id: NoteId(200 + index as u32), time: TimeUs(time), ..tap.clone() });
+    }
     notes.sort_by_key(|note| note.time);
-    chart.total_notes = 1;
-    chart.end_time = TimeUs(1_001_000);
+    chart.end_time = notes.iter().map(|note| note.time).max().unwrap();
+    chart.lane_notes[Lane::Key1.index()] = notes;
+    chart.total_notes = taps.len() as u32 + u32::from(ln);
     chart.metadata.key_mode = KeyMode::K7;
     chart
 }
 
-const MINE_THEN_NOTE_SPLITS: [&[i64]; 6] = [
-    &[1_500_000],
-    &[1_000_000, 1_500_000],
-    &[1_000_500, 1_500_000],
-    &[1_000_000, 1_001_000, 1_500_000],
-    &[1_001_000, 1_500_000],
-    &[999_999, 1_000_999, 1_001_001, 1_500_000],
+/// Mines placed ahead of an AUTO note: the case in review (a mine at
+/// 1000 ms, a note at 1001 ms), a mine in the note's millisecond listed
+/// before it, two mines, a mine left within the GREAT width after a note
+/// before the next one, and mines before and inside an LN.
+fn mine_layouts() -> Vec<(&'static str, PlayableChart)> {
+    vec![
+        ("mine 1000, note 1001", mines_and_notes_chart(&[1_000_000], &[1_001_000], false)),
+        ("mine and note at 1001", mines_and_notes_chart(&[1_001_000], &[1_001_000], false)),
+        (
+            "mines 999.5 and 1000.5, note 1001",
+            mines_and_notes_chart(&[999_500, 1_000_500], &[1_001_000], false),
+        ),
+        (
+            "note 1000, mine 1010, note 1020",
+            mines_and_notes_chart(&[1_010_000], &[1_000_000, 1_020_000], false),
+        ),
+        (
+            "mine 999, LN 1000-2000, mine 1500",
+            mines_and_notes_chart(&[999_000, 1_500_000], &[], true),
+        ),
+    ]
+}
+
+const MINE_LAYOUT_SPLITS: [&[i64]; 7] = [
+    &[2_500_000],
+    &[1_000_000, 2_500_000],
+    &[1_000_500, 2_500_000],
+    &[1_000_000, 1_001_000, 2_500_000],
+    &[1_001_000, 2_500_000],
+    &[999_999, 1_000_999, 1_001_001, 2_500_000],
+    &[1_010_000, 1_500_000, 1_500_500, 2_500_000],
 ];
 
 /// OpenLR2's AUTO passes the mines before the note it presses and judges the
 /// note itself, so AUTO's press is never taken by a mine still at the lane
-/// head: the primary session's LEGACY AUTO scores the note PGREAT without
-/// the mine, however the frames are split.
+/// head, and AUTO hits no mine: the primary session's LEGACY AUTO scores
+/// every note PGREAT with no BP, however the frames are split.
 #[test]
-fn legacy_auto_play_presses_a_note_right_after_a_mine() {
+fn legacy_auto_play_presses_the_notes_after_mines() {
     use bmz_core::clear::GaugeType;
-    for updates in MINE_THEN_NOTE_SPLITS {
-        let mut session = legacy_session(mine_then_note_chart());
-        session.autoplay = Some(crate::autoplay::AutoplayController::default());
-        session.gauge = GaugeState::new(GaugeType::Hard, 160.0, 1);
-        let mut audio = TestAudio::default();
-        for &now in updates {
-            advance_at(&mut session, &mut audio, now);
+    for (name, chart) in mine_layouts() {
+        let total = chart.total_notes;
+        for updates in MINE_LAYOUT_SPLITS {
+            let mut session = legacy_session(chart.clone());
+            session.autoplay = Some(crate::autoplay::AutoplayController::default());
+            session.gauge = GaugeState::new(GaugeType::Hard, 160.0, total);
+            let mut audio = TestAudio::default();
+            for &now in updates {
+                advance_at(&mut session, &mut audio, now);
+            }
+            let case = format!("{name}, updates {updates:?}");
+            assert_eq!(judge_counts(&session), [total, 0, 0, 0, 0, 0], "{case}");
+            assert_eq!(session.score.ex_score(), total * 2, "{case}");
+            assert_eq!(session.score.bp(), 0, "{case}: a BP");
+            assert_eq!(session.gauge.current().value, 100.0, "{case}: a mine was hit");
         }
-        assert_eq!(judge_counts(&session), [1, 0, 0, 0, 0, 0], "{updates:?}");
-        assert_eq!(session.score.ex_score(), 2, "{updates:?}");
-        assert_eq!(session.score.bp(), 0, "{updates:?}: the mine was hit");
-        assert_eq!(session.gauge.current().value, 100.0, "{updates:?}");
     }
 }
 
 /// The same for an AUTO battle opponent.
 #[test]
-fn legacy_auto_battle_opponent_presses_a_note_right_after_a_mine() {
+fn legacy_auto_battle_opponent_presses_the_notes_after_mines() {
     use bmz_core::clear::GaugeType;
-    for updates in MINE_THEN_NOTE_SPLITS {
-        let mut host = legacy_battle_host_with(
-            mine_then_note_chart(),
-            None,
-            GaugeState::new(GaugeType::Normal, 160.0, 1),
-        );
-        host.opponent.independent.as_mut().unwrap().gauge =
-            GaugeState::new(GaugeType::Hard, 160.0, 1);
-        let mut audio = TestAudio::default();
-        for &now in updates {
-            advance_at(&mut host, &mut audio, now);
+    for (name, chart) in mine_layouts() {
+        let total = chart.total_notes;
+        for updates in MINE_LAYOUT_SPLITS {
+            let mut host = legacy_battle_host_with(
+                chart.clone(),
+                None,
+                GaugeState::new(GaugeType::Normal, 160.0, total),
+            );
+            host.opponent.independent.as_mut().unwrap().gauge =
+                GaugeState::new(GaugeType::Hard, 160.0, total);
+            let mut audio = TestAudio::default();
+            for &now in updates {
+                advance_at(&mut host, &mut audio, now);
+            }
+            let case = format!("{name}, updates {updates:?}");
+            let rival = host.opponent.independent.as_ref().unwrap();
+            assert_eq!(score_counts(&rival.score), [total, 0, 0, 0, 0, 0], "{case}");
+            assert_eq!(rival.score.ex_score(), total * 2, "{case}");
+            assert_eq!(rival.score.bp(), 0, "{case}: a BP");
+            assert_eq!(rival.gauge.current().value, 100.0, "{case}: a mine was hit");
         }
-        let rival = host.opponent.independent.as_ref().unwrap();
-        assert_eq!(score_counts(&rival.score), [1, 0, 0, 0, 0, 0], "{updates:?}");
-        assert_eq!(rival.score.ex_score(), 2, "{updates:?}");
-        assert_eq!(rival.score.bp(), 0, "{updates:?}: the mine was hit");
-        assert_eq!(rival.gauge.current().value, 100.0, "{updates:?}");
     }
 }
