@@ -316,6 +316,7 @@ fn populate_visible_long_notes(
     tick_upper_bound: Option<f64>,
 ) {
     let visible_from = scroll.visibility_start(scroll_time);
+    let mut limit = ConstantBodyLimit::new(session, scroll_time);
     for zone in &session.chart.metadata.free_zones {
         if zone.end_time < visible_from || scratch_notes_hidden(snapshot, session, zone.lane) {
             continue;
@@ -326,8 +327,11 @@ fn populate_visible_long_notes(
             zone.start_time,
             cursor_tick,
         );
-        let tail =
-            scroll.endpoint_progress(zone.end_tick, zone.end_sub_tick, zone.end_time, cursor_tick);
+        let end = (zone.end_tick, zone.end_sub_tick, zone.end_time);
+        let Some(tail) = body_tail(limit.as_mut(), scroll, cursor_tick, zone.start_time, end)
+        else {
+            continue;
+        };
         if tail < 0.0 || head > 1.0 {
             continue;
         }
@@ -341,8 +345,6 @@ fn populate_visible_long_notes(
             alpha,
         });
     }
-    let limit = session.constant_enabled.then(|| constant_boundary(session, scroll_time));
-    let mut limit_y = None;
     for (pair_index, long) in visible_long_notes(
         &session.chart.long_notes,
         &cache.long_note_index,
@@ -361,19 +363,10 @@ fn populate_visible_long_notes(
             long.start_time,
             cursor_tick,
         );
-        let tail = match limit {
-            // Even during a positive fade, the LN has no drawable length yet.
-            Some(limit) if limit <= long.start_time => continue,
-            Some(limit) if limit < long.end_time => *limit_y.get_or_insert_with(|| {
-                let tick = scroll.timing_map.time_to_tick_f64(limit);
-                scroll.progress_from_delta(scroll.scroll_delta(cursor_tick, tick))
-            }),
-            _ => scroll.endpoint_progress(
-                long.end_tick,
-                long.end_sub_tick,
-                long.end_time,
-                cursor_tick,
-            ),
+        let end = (long.end_tick, long.end_sub_tick, long.end_time);
+        let Some(tail) = body_tail(limit.as_mut(), scroll, cursor_tick, long.start_time, end)
+        else {
+            continue;
         };
         if tail < 0.0 || head > 1.0 {
             continue;
@@ -398,6 +391,47 @@ fn populate_visible_long_notes(
             body_state,
         });
     }
+}
+
+/// beatoraja `LaneRenderer` stops a CONSTANT body at the boundary its notes use.
+/// LNs and BMZ free zones share it, and its position is resolved once per frame.
+struct ConstantBodyLimit {
+    time: TimeUs,
+    y: Option<f32>,
+}
+
+impl ConstantBodyLimit {
+    fn new(session: &PlayfieldView<'_>, render_now: TimeUs) -> Option<Self> {
+        session
+            .constant_enabled
+            .then(|| Self { time: constant_boundary(session, render_now), y: None })
+    }
+}
+
+/// The tail progress of a body, or `None` while CONSTANT still hides its head.
+/// Even during a positive fade the body has no drawable length yet.
+fn body_tail(
+    limit: Option<&mut ConstantBodyLimit>,
+    scroll: &ScrollContext<'_>,
+    cursor_tick: f64,
+    start: TimeUs,
+    (end_tick, end_sub_tick, end): (ChartTick, u32, TimeUs),
+) -> Option<f32> {
+    let endpoint = || scroll.endpoint_progress(end_tick, end_sub_tick, end, cursor_tick);
+    let Some(limit) = limit else {
+        return Some(endpoint());
+    };
+    if limit.time <= start {
+        return None;
+    }
+    if limit.time >= end {
+        return Some(endpoint());
+    }
+    let time = limit.time;
+    Some(*limit.y.get_or_insert_with(|| {
+        let tick = scroll.timing_map.time_to_tick_f64(time);
+        scroll.progress_from_delta(scroll.scroll_delta(cursor_tick, tick))
+    }))
 }
 
 fn constant_boundary(session: &PlayfieldView<'_>, render_now: TimeUs) -> TimeUs {
