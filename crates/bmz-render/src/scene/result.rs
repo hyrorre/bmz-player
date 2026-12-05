@@ -267,8 +267,6 @@ pub struct ResultSnapshot {
     pub result_gauge_graph_type: i32,
     /// Lua Result スキンの展開パネル (0=非表示、1=IR、2=グラフ)。
     pub result_panel: i32,
-    /// The app already handled the E2 panel switch for this frame.
-    pub result_panel_toggled_by_e2: bool,
     /// 現在の譜面が favorite chart か。BMZ は invisible を持たないため2状態。
     pub favorite_chart: bool,
     /// 現在曲の favorite song 状態 (image ref 89)。BMZ は2状態。

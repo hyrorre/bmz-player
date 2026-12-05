@@ -153,10 +153,6 @@ impl LuaMainState for RenderLuaMainState<'_> {
         self.state.result_panel
     }
 
-    fn result_panel_toggled_by_e2(&self) -> bool {
-        self.state.result_panel_toggled_by_e2
-    }
-
     fn option(&self, id: i32) -> bool {
         lua_main_state_option(id, self.enabled_options, self.state)
     }

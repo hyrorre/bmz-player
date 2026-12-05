@@ -250,34 +250,46 @@ fn wmii_result_panel_buttons_and_ir_availability_in_auto_and_compat() {
                 state.result_panel = Some(panel);
                 assert_eq!(visible(&state), expected, "{mode:?} {path:?}");
             }
-            // Native Result input applies the E2 switch before preparing the frame.
-            // Exercise the skin's numeric input handler before evaluating panel gates.
+            // The skin's numeric input handler toggles the panel on every E2 press,
+            // but only the app switches panels. Before the input delay ends the app
+            // ignores E2, so the handler's toggle must not show for even one frame.
+            assert_eq!(state.result_panel, Some(1));
+            state.logical_input_held[1] = true;
+            assert_eq!(
+                visible(&state),
+                [GRAPH_BUTTON, "irDataFrame"],
+                "ignored E2 press {mode:?} {path:?}"
+            );
+            state.logical_input_held[1] = false;
+            assert_eq!(
+                visible(&state),
+                [GRAPH_BUTTON, "irDataFrame"],
+                "ignored E2 release {mode:?} {path:?}"
+            );
+            // Accepted presses: the app applies the switch before preparing the frame.
+            // The handler sees each press as new, so its own press state advanced.
             for (panel, expected) in
                 [(2, [IR_BUTTON, "graphDataFrame"]), (1, [GRAPH_BUTTON, "irDataFrame"])]
             {
                 state.result_panel = Some(panel);
                 state.logical_input_held[1] = true;
-                state.result_panel_toggled_by_e2 = true;
                 assert_eq!(visible(&state), expected, "E2 press {mode:?} {path:?}");
-                state.result_panel_toggled_by_e2 = false;
                 assert_eq!(visible(&state), expected, "E2 hold {mode:?} {path:?}");
                 state.logical_input_held[1] = false;
                 assert_eq!(visible(&state), expected, "E2 release {mode:?} {path:?}");
             }
-            if path == &fixture {
-                state.logical_input_held[1] = true;
-                assert_eq!(
-                    visible(&state),
-                    [IR_BUTTON, "graphDataFrame"],
-                    "skin-handled E2 {mode:?}"
-                );
-                state.logical_input_held[1] = false;
-                assert_eq!(
-                    visible(&state),
-                    [GRAPH_BUTTON, "irDataFrame"],
-                    "native binding restored"
-                );
-            }
+            // The app may switch on a frame before the skin reads the press.
+            state.result_panel = Some(2);
+            assert_eq!(visible(&state), [IR_BUTTON, "graphDataFrame"], "{mode:?} {path:?}");
+            state.logical_input_held[1] = true;
+            assert_eq!(
+                visible(&state),
+                [IR_BUTTON, "graphDataFrame"],
+                "late E2 press {mode:?} {path:?}"
+            );
+            state.logical_input_held[1] = false;
+            state.result_panel = Some(1);
+            assert_eq!(visible(&state), [GRAPH_BUTTON, "irDataFrame"], "{mode:?} {path:?}");
             if checks_ir_availability {
                 state.ir_ranking.online = false;
                 assert_eq!(visible(&state), ["graphDataFrame"], "{mode:?} {path:?}");

@@ -242,11 +242,6 @@ pub trait LuaMainState {
         None
     }
 
-    /// The native Result input handler switched panels on this frame's E2 press.
-    fn result_panel_toggled_by_e2(&self) -> bool {
-        false
-    }
-
     fn option(&self, id: i32) -> bool;
     fn number(&self, id: i32) -> i64;
     /// Returns the current EX score used by Lua skins.

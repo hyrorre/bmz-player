@@ -398,9 +398,7 @@ impl WinitApp {
         ) else {
             return false;
         };
-        let changed = self.set_result_panel(requested);
-        self.result.result_panel_toggled_by_e2 |= changed;
-        changed
+        self.set_result_panel(requested)
     }
 
     pub(super) fn set_result_panel(&mut self, requested: i32) -> bool {
@@ -416,7 +414,6 @@ impl WinitApp {
             return false;
         };
         self.result.result_panel = panel;
-        self.result.result_panel_toggled_by_e2 = false;
         self.clear_result_ir_scroll_input();
         tracing::info!(panel = self.result.result_panel, "result panel changed");
         self.play_system_sound(crate::system_sound::SoundType::OptionChange);

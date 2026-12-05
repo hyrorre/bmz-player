@@ -107,7 +107,7 @@ pub enum LuaRuntimeInput {
 pub(super) struct LuaResultPanelBindings {
     global: bool,
     locals: Vec<(Function, i32)>,
-    /// Native panel observed through a handled E2 input during a value callback.
+    /// The app's panel while the current value callback read E2 as held.
     e2_panel: std::sync::atomic::AtomicI32,
 }
 
@@ -131,9 +131,10 @@ impl LuaResultPanelBindings {
         Self { global, locals, ..Default::default() }
     }
 
+    /// Records the app's panel when a callback reads E2 as held while the
+    /// panel is still the one the app set for this frame.
     fn observe_e2(&self, lua: &Lua, state: &dyn LuaMainState) {
         if self.global
-            && state.result_panel_toggled_by_e2()
             && let Some(panel @ (1 | 2)) = state.result_panel()
             && lua.globals().raw_get::<Value>("Expand_op").ok().and_then(lua_result_panel_value)
                 == Some(panel)
@@ -144,8 +145,10 @@ impl LuaResultPanelBindings {
 
     fn restore_native_toggle(&self, lua: &Lua) -> mlua::Result<()> {
         let native = self.e2_panel.load(Ordering::Relaxed);
-        // WMII's numeric input handler toggles the same panel on E2. Keep
-        // the native switch and the handler's updated key/closure state.
+        // WMII's numeric input handler toggles the panel on E2. The app alone
+        // switches panels on E2, after its input delay, so undo the handler's
+        // toggle whether or not the app accepted this press. The handler's
+        // key/closure state keeps the press.
         if matches!(native, 1 | 2)
             && lua_result_panel_value(lua.globals().raw_get("Expand_op")?) == Some(3 - native)
         {

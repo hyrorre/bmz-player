@@ -1426,8 +1426,11 @@ Resultのパネル切替は、推論済みの`result_panel(...)`とLua runtime c
 （0=GRAPH、1=IR）を評価中に同期します。GRAPH/IRを表示しない状態では後者に2を渡します。
 `auto` / `compat`の両方で、配置設定や別のローカル変数を含む複合条件を維持します。
 Lua評価が入れ子になった場合や例外時には元のパネル値を復元し、他のclosure stateは
-リセットしません。これは既存パネル切替の互換処理です。それ以外の`act` / `customEvents`は
-[Lua actとcustomEventsの実行](#lua-actとcustomeventsの実行)で扱います。
+リセットしません。E2によるパネル切替はBMZのリザルト入力が行い、入力待機中は切り替えません。
+数値callbackがE2の押下を読んだあとに`Expand_op`をIR / GRAPHの反対側へ変えた場合は、
+BMZが押下を受け付けたかどうかに関係なく、そのcallbackの直後にBMZの現在パネルへ戻します。
+押下の記録などのclosure stateは維持します。これは既存パネル切替の互換処理です。
+それ以外の`act` / `customEvents`は[Lua actとcustomEventsの実行](#lua-actとcustomeventsの実行)で扱います。
 
 Lua sandboxはロード時の互換APIとして`os.clock` / `os.date` / `os.time` / `os.difftime`を提供します。
 `os.time`の日付tableは標準Luaと同様にローカル時刻として正規化し、正規化後の値を
