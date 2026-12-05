@@ -183,6 +183,11 @@ impl WinitApp {
                 }) {
                     self.play.pending_course_stage_launch = None;
                 }
+                // ロード中のE3で記録した別配置の引き直しは、READYを始める前に行う。
+                // 引き直した場合は、新しいロードの完了を待つ。
+                if self.apply_pending_pre_start_rearrange() {
+                    return;
+                }
                 // スキン宣言のロード演出時間を既に超えていれば、同一フレーム内で
                 // READY を開始して op 80→81 切り替えと timer 40 発火を揃える
                 // (次フレームの consume_active_play まで待つと 1 フレーム
@@ -335,6 +340,7 @@ impl WinitApp {
         // too, otherwise it will enter Play later with no worker left to finish.
         self.play.pending_decide = None;
         self.play.pending_play_start = None;
+        self.play.pre_start_rearrange_requested = false;
         self.play.active_play = None;
         self.play.play_ending = None;
         self.play.play_ready_sound_started_at = None;

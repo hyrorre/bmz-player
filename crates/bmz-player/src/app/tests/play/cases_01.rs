@@ -733,6 +733,80 @@ fn play_exit_chord_requires_e2_and_e3() {
     assert!(!play_exit_chord_pressed(false, false));
 }
 
+fn pre_start_scene() -> PreStartRearrangeScene {
+    PreStartRearrangeScene {
+        eligible: true,
+        ready_started: false,
+        play_ending: false,
+        active_play: true,
+        pending_play_start: true,
+    }
+}
+
+#[test]
+fn pre_start_rearrange_retries_now_after_install_and_defers_while_loading() {
+    use PreStartRearrangeAction::{Defer, Ignore, RetryNow};
+    let loaded = pre_start_scene();
+    let loading = PreStartRearrangeScene { active_play: false, ..loaded };
+
+    assert_eq!(pre_start_rearrange_action(true, false, loaded), RetryNow);
+    assert_eq!(pre_start_rearrange_action(true, false, loading), Defer);
+    // No fresh press (held or key repeat): nothing happens.
+    assert_eq!(pre_start_rearrange_action(false, false, loaded), Ignore);
+    assert_eq!(pre_start_rearrange_action(false, false, loading), Ignore);
+}
+
+#[test]
+fn pre_start_rearrange_leaves_e2_e3_abort_alone() {
+    let loaded = pre_start_scene();
+    let loading = PreStartRearrangeScene { active_play: false, ..loaded };
+    for scene in [loaded, loading] {
+        assert_eq!(pre_start_rearrange_action(true, true, scene), PreStartRearrangeAction::Ignore);
+    }
+    // The chord itself is still the abort.
+    assert!(play_exit_chord_pressed(true, true));
+}
+
+#[test]
+fn pre_start_rearrange_ignores_ineligible_or_started_play() {
+    let base = pre_start_scene();
+    for scene in [
+        PreStartRearrangeScene { eligible: false, ..base },
+        PreStartRearrangeScene { ready_started: true, ..base },
+        PreStartRearrangeScene { play_ending: true, ..base },
+        PreStartRearrangeScene { pending_play_start: false, ..base },
+        PreStartRearrangeScene { active_play: false, pending_play_start: false, ..base },
+    ] {
+        assert_eq!(
+            pre_start_rearrange_action(true, false, scene),
+            PreStartRearrangeAction::Ignore,
+            "{scene:?}"
+        );
+    }
+}
+
+#[test]
+fn pre_start_rearrange_request_is_applied_only_once_the_session_is_installed() {
+    let loaded = pre_start_scene();
+    let loading = PreStartRearrangeScene { active_play: false, ..loaded };
+
+    assert!(pre_start_rearrange_request_due(true, loaded));
+    assert!(!pre_start_rearrange_request_due(false, loaded));
+    assert!(!pre_start_rearrange_request_due(true, loading));
+    assert!(!pre_start_rearrange_request_due(
+        true,
+        PreStartRearrangeScene { eligible: false, ..loaded }
+    ));
+    assert!(!pre_start_rearrange_request_due(
+        true,
+        PreStartRearrangeScene { ready_started: true, ..loaded }
+    ));
+    assert!(!pre_start_rearrange_request_due(
+        true,
+        PreStartRearrangeScene { play_ending: true, ..loaded }
+    ));
+}
+
 #[test]
 fn decide_control_action_skips_with_1p_and_2p_decide_keys() {
     let keys = select_keys_with_full_2p_bindings();

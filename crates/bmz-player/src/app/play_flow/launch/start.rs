@@ -64,6 +64,7 @@ impl WinitApp {
         self.result.result_key7_held = false;
         self.play.play_ready_sound_started_at = None;
         self.play.play_ready_last_control_hold_at = None;
+        self.play.pre_start_rearrange_requested = false;
         self.play.decide_sound_stopped_for_chart_start = false;
         if options.chart_zero_time == TimeUs(0) {
             options.chart_zero_time = self.play_skin_playstart_offset();

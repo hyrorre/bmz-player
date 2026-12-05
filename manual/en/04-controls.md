@@ -104,12 +104,15 @@ The display and controls may differ depending on the skin. See [Play options](05
 | Press E1 and E2 together | Switch the hi-speed mode (such as FLOATING) |
 | 3 / 9 | Shift the visual timing by 1 ms |
 | 0 | Turn automatic timing adjustment on or off |
+| E3 while loading, before READY | Reload with a new arrangement |
 | Esc | Quit the song |
 | Hold E1 and E2 | Quit the song |
 
 In 9K, hold **E1 + KEY8 / KEY9** to adjust the lane cover as with ↑ / ↓.
 Hold **E2 + KEY8 / KEY9** for adjustments of 1. Keep holding to move continuously.
 Use KEY1–KEY7 for hi-speed and green number adjustments.
+
+Press **E3** after the play screen opens and before READY starts to reload the chart with a new arrangement. This lets you redo a layout you dislike without starting the song. If you press it while the chart is loading, it reloads once loading finishes. It works only in normal single-song play. E3 with **E2** held still quits the song, as before.
 
 If you fail partway through (the gauge reaches 0), press **E1** during the failure animation to retry right away with a new arrangement, or **E2** to retry with the same arrangement.
 

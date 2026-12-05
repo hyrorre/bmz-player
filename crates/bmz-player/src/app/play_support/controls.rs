@@ -354,6 +354,64 @@ pub(in crate::app) const fn play_exit_chord_pressed(e2_held: bool, e3_held: bool
     e2_held && e3_held
 }
 
+/// What a fresh E3 press does before READY starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum PreStartRearrangeAction {
+    /// The press has no pre-start meaning.
+    Ignore,
+    /// Re-read the chart with a new arrangement right now (the session is installed).
+    RetryNow,
+    /// The chart is still loading; remember one request and apply it on install.
+    Defer,
+}
+
+/// Facts about the play scene that decide whether a pre-start E3 press can rearrange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct PreStartRearrangeScene {
+    /// Single normal play: no course, practice, Autoplay / Replay or Viewer.
+    pub(in crate::app) eligible: bool,
+    pub(in crate::app) ready_started: bool,
+    pub(in crate::app) play_ending: bool,
+    pub(in crate::app) active_play: bool,
+    pub(in crate::app) pending_play_start: bool,
+}
+
+/// A fresh E3 press (not a repeat) before READY re-reads the chart with a new arrangement.
+/// E2+E3 stays the abort chord, so it never rearranges.
+pub(in crate::app) const fn pre_start_rearrange_action(
+    e3_pressed_edge: bool,
+    e2_held: bool,
+    scene: PreStartRearrangeScene,
+) -> PreStartRearrangeAction {
+    if !e3_pressed_edge
+        || e2_held
+        || !scene.eligible
+        || scene.ready_started
+        || scene.play_ending
+        || !scene.pending_play_start
+    {
+        return PreStartRearrangeAction::Ignore;
+    }
+    if scene.active_play {
+        PreStartRearrangeAction::RetryNow
+    } else {
+        PreStartRearrangeAction::Defer
+    }
+}
+
+/// Whether a request recorded during loading still applies once the session is installed.
+pub(in crate::app) const fn pre_start_rearrange_request_due(
+    requested: bool,
+    scene: PreStartRearrangeScene,
+) -> bool {
+    requested
+        && scene.eligible
+        && scene.active_play
+        && scene.pending_play_start
+        && !scene.ready_started
+        && !scene.play_ending
+}
+
 pub(in crate::app) fn should_begin_play_fadeout_after_final_notes(
     input: &ResolvedInput,
     ready_started: bool,

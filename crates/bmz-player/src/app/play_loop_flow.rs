@@ -824,6 +824,7 @@ impl WinitApp {
                 tracing::warn!(%error, "failed to pause play audio during exit");
             }
             self.invalidate_play_preload();
+            self.play.pre_start_rearrange_requested = false;
             self.clear_play_control_holds();
             self.stop_system_sound(crate::system_sound::SoundType::PlayReady);
             self.notify_obs_play_ended();
@@ -1185,6 +1186,9 @@ impl WinitApp {
                 }
             })
             .unwrap_or((false, false));
+        // The physical hold is synced before routing, so `play_e3_held` is already
+        // true here; the press edge comes from the event itself.
+        let e3_pressed_edge = is_e3 && pressed && !input.repeat();
         let mut changed = false;
         if is_e2 {
             if self.play.play_e2_held != pressed {
@@ -1210,6 +1214,8 @@ impl WinitApp {
         if play_exit_chord_pressed(self.play.play_e2_held, self.play.play_e3_held) {
             return self.stop_play_like_escape("E2+E3 pressed during play");
         }
+        // E2+E3 above wins; this only fires for a fresh E3 press without E2.
+        self.handle_pre_start_rearrange_press(e3_pressed_edge);
         false
     }
 

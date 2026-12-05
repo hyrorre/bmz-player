@@ -299,22 +299,88 @@ impl WinitApp {
     }
 
     pub(super) fn quick_retry_active_play(&mut self, mode: ResultRetryMode) {
+        self.quick_retry_active_play_inner(mode, true);
+    }
+
+    /// Single normal play only: no course, practice, Autoplay / Replay or Viewer.
+    fn pre_start_rearrange_eligible(&self) -> bool {
+        self.play.active_course.is_none()
+            && self.play.practice_session.is_none()
+            && !self.result.last_play_session_mode.primary_autoplay()
+            && !self.viewer_mode
+    }
+
+    fn pre_start_rearrange_scene(&self) -> PreStartRearrangeScene {
+        PreStartRearrangeScene {
+            eligible: self.pre_start_rearrange_eligible(),
+            ready_started: self.play.play_ready_sound_started_at.is_some(),
+            play_ending: self.play.play_ending.is_some(),
+            active_play: self.play.active_play.is_some(),
+            pending_play_start: self.play.pending_play_start.is_some(),
+        }
+    }
+
+    /// Handles a fresh E3 press before READY. While loading, only one request is kept.
+    pub(super) fn handle_pre_start_rearrange_press(&mut self, e3_pressed_edge: bool) {
+        match pre_start_rearrange_action(
+            e3_pressed_edge,
+            self.play.play_e2_held,
+            self.pre_start_rearrange_scene(),
+        ) {
+            PreStartRearrangeAction::Ignore => {}
+            PreStartRearrangeAction::Defer => {
+                self.play.pre_start_rearrange_requested = true;
+            }
+            PreStartRearrangeAction::RetryNow => self.rearrange_before_play_start(),
+        }
+    }
+
+    /// Applies a request recorded during loading. Call right after the session is
+    /// installed and before READY starts, so the media cache is reused.
+    pub(super) fn apply_pending_pre_start_rearrange(&mut self) -> bool {
+        if !pre_start_rearrange_request_due(
+            self.play.pre_start_rearrange_requested,
+            self.pre_start_rearrange_scene(),
+        ) {
+            self.play.pre_start_rearrange_requested = false;
+            return false;
+        }
+        self.rearrange_before_play_start();
+        true
+    }
+
+    fn rearrange_before_play_start(&mut self) {
+        self.play.pre_start_rearrange_requested = false;
+        if !self.quick_retry_active_play_inner(ResultRetryMode::DifferentArrange, false) {
+            return;
+        }
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        self.show_play_toast(text.text("toast-play-rearrange-before-start"));
+    }
+
+    /// Returns whether the retry started.
+    fn quick_retry_active_play_inner(&mut self, mode: ResultRetryMode, played: bool) -> bool {
         let Some(chart_id) = self.play.last_started_chart_id else {
             tracing::warn!("quick retry ignored without previous chart id");
-            return;
+            return false;
         };
         let mut options = self.active_play_retry_options(mode);
         if !self.prepare_session_mode_or_show_error(chart_id, &mut options) {
-            return;
+            return false;
         }
         self.prepare_chart_play_options(chart_id, &mut options);
         if options.chart_zero_time == TimeUs(0) {
             options.chart_zero_time = self.play_skin_playstart_offset();
         }
         let media = self.take_play_media_cache_from_active(chart_id, mode);
-        self.publish_helper_play_end(true);
-        tracing::info!(chart_id, ?mode, "quick retrying chart");
-        self.notify_obs_retry_play();
+        // Nothing was played yet, so helper / OBS must not see a finished attempt.
+        if played {
+            self.publish_helper_play_end(true);
+        }
+        tracing::info!(chart_id, ?mode, played, "quick retrying chart");
+        if played {
+            self.notify_obs_retry_play();
+        }
         self.save_configs_after_play(
             self.play.active_play.as_ref().map(|active| active.running.session.display_hispeed),
             "quick retry",
@@ -339,5 +405,6 @@ impl WinitApp {
         self.prepare_play_skin_for_scene(chart_id, &options);
         self.enter_play_scene(chart_id, options, self.decide_snapshot_for_chart(chart_id));
         self.poll_play_preload();
+        true
     }
 }

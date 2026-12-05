@@ -913,6 +913,7 @@ toast-ir-battle-loading = Downloading and verifying the selected IR replay
 toast-ir-battle-failed = Could not start G-BATTLE: { $error }
 toast-play-load-failed = 无法加载谱面：{ $error }
 toast-renderer-recreated = 画面绘制已停止，已重建画面并返回选曲画面
+toast-play-rearrange-before-start = 以不同排列重新载入
 toast-kaleid-partial = 谱面将按部分支持的方式播放：{ $detail }
 toast-folder-autoplay-only-normal-folder = 此项目无法使用文件夹 Autoplay
 toast-folder-autoplay-charts-load-failed = 无法获取文件夹内的谱面

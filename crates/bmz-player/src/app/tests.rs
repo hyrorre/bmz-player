@@ -455,6 +455,9 @@ mod play_preload;
 #[cfg(target_os = "windows")]
 #[path = "tests/renderer_recovery.rs"]
 mod renderer_recovery;
+#[cfg(target_os = "windows")]
+#[path = "tests/pre_start_rearrange.rs"]
+mod pre_start_rearrange;
 #[path = "tests/result.rs"]
 mod result;
 #[path = "tests/result_difficulty.rs"]
