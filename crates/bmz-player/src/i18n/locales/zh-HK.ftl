@@ -725,6 +725,7 @@ profile-system-sound-title = 系統音效
 profile-system-sound-bgm-root = 音效組根目錄
 profile-system-sound-se-root = 補充 SE 根目錄
 profile-system-sound-fallback = 預設音效
+profile-system-sound-bundled-help = 預設資料夾中沒有音效組時，將使用隨附的 Luxez-Flat 介面的 BGM 與 SE。如不使用，請清空該欄位。
 profile-system-sound-rescan-help = 系統音效將於下次啟動時重新掃描。
 profile-ir-title = IR
 profile-ir-primary = 主要 IR

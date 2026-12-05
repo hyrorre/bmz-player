@@ -304,6 +304,11 @@ pub(in crate::ui::profile_panel) fn build_profile_system_sound_section(
                 &tr!(text, "profile-system-sound-fallback"),
                 &mut profile.system_sound.default_sound_dir,
             );
+            if profile.system_sound.uses_default_bgm_dir()
+                || profile.system_sound.uses_default_se_dir()
+            {
+                ui.label(tr!(text, "profile-system-sound-bundled-help"));
+            }
             ui.label(tr!(text, "profile-system-sound-rescan-help"));
         });
 }

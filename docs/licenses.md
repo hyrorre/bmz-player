@@ -220,6 +220,8 @@ mz-select's readme permits use, modification, and redistribution of the skin and
 
 Luxez-Flat also includes third-party BGM, sound, image, and font materials. Keep the upstream readme and bundled font license directory together with the skin assets.
 
+BMZ Player uses the skin's `bgm/` and `sound/` folders as the default system sound sets when the profile's sound set roots are left at their defaults and contain no sets (see [system-sound.md](system-sound.md#同梱のサウンドセット)). The player reads them in place from the bundled resources and never copies or moves them into the user data directory, so the credits in `readme.txt` stay next to the materials. Packages must keep both folders inside `skins/Luxez-Flat/`.
+
 The BMZ DETAIL OPTIONS part additionally bundles the unmodified Noto Sans CJK JP
 Medium font (weight 500), under SIL Open Font License 1.1. Preserve
 `select_skinparts/default_detailoptions/font/` including its `LICENSE` and

@@ -727,6 +727,7 @@ profile-system-sound-title = System Sounds
 profile-system-sound-bgm-root = Sound set root
 profile-system-sound-se-root = Fallback SE root
 profile-system-sound-fallback = Default sounds
+profile-system-sound-bundled-help = If a root is left at its default and contains no sets, the BGM and SE bundled with the Luxez-Flat skin are used. Clear the field to turn this off.
 profile-system-sound-rescan-help = System sounds will be rescanned on the next launch.
 profile-ir-title = IR
 profile-ir-primary = Primary IR

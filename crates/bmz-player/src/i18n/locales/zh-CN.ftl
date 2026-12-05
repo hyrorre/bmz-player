@@ -724,6 +724,7 @@ profile-system-sound-title = 系统声音
 profile-system-sound-bgm-root = 声音集根目录
 profile-system-sound-se-root = 补充 SE 根目录
 profile-system-sound-fallback = 默认声音
+profile-system-sound-bundled-help = 默认文件夹中没有声音集时，将使用附带的 Luxez-Flat 皮肤的 BGM 和 SE。如不使用，请清空该栏。
 profile-system-sound-rescan-help = 系统声音将在下次启动时重新扫描。
 profile-ir-title = IR
 profile-ir-primary = 主 IR

@@ -220,6 +220,7 @@ impl WinitApp {
         //   セットを集め、その中からランダム選択する(beatoraja 互換)。選曲画面へ戻る
         //   ときはスキャン済み候補から再抽選する。
         // - 空なら scan を省略し、`default_sound_dir` だけにフォールバックする。
+        // - 既定値のままセットが無ければ、同梱スキンのセットを直接参照する。
         let system_sound_catalog = if viewer_mode {
             crate::system_sound::SoundSetCatalog::default()
         } else {

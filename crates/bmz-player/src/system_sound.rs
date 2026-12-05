@@ -332,12 +332,94 @@ pub struct SoundSetCatalog {
     pub default_dir: Option<PathBuf>,
 }
 
+/// 同梱スキンLuxez-Flatのサウンドセット置き場（リソースディレクトリ基準のパス要素）。
+pub const BUNDLED_SOUND_SET_ROOT: [&str; 3] = ["skins", "Luxez-Flat", "bgm"];
+/// 同梱スキンLuxez-FlatのSEセット置き場（リソースディレクトリ基準のパス要素）。
+pub const BUNDLED_SE_SET_ROOT: [&str; 3] = ["skins", "Luxez-Flat", "sound"];
+
+/// リソースディレクトリ内の同梱音源の置き場を、OSの区切り文字で組み立てる。
+pub fn bundled_sound_root(resource_dir: &Path, components: [&str; 3]) -> PathBuf {
+    components.iter().fold(resource_dir.to_path_buf(), |path, component| path.join(component))
+}
+
 impl SoundSetCatalog {
+    /// profileのシステム音設定をパス参照として解決し、候補をスキャンする。
+    ///
+    /// `bgm_dir` / `se_dir` が既定値のままでセットが見つからない場合は、
+    /// 同梱スキンの音源を複製せずにリソースディレクトリから直接参照する。
+    /// 空文字列は明示的な無効化として扱い、同梱セットでも補完しない。
+    pub fn scan_profile(
+        paths: &crate::paths::AppPaths,
+        config: &crate::config::profile_config::SystemSoundConfig,
+    ) -> Self {
+        let resolve = |setting: &'static str, value: &str| {
+            paths.resolve_optional_path_ref(value).unwrap_or_else(|error| {
+                tracing::warn!(setting, value, %error, "ignored invalid system sound path");
+                None
+            })
+        };
+        let mut allowed_roots = Vec::new();
+
+        let mut bgm_roots = Vec::new();
+        if let Some(dir) = resolve("bgm_dir", &config.bgm_dir) {
+            bgm_roots = scan_bgm_sound_sets(&dir);
+            allowed_roots.push(dir);
+        }
+        if bgm_roots.is_empty() && config.uses_default_bgm_dir() {
+            let bundled = bundled_sound_root(&paths.resource_dir, BUNDLED_SOUND_SET_ROOT);
+            bgm_roots = scan_bgm_sound_sets(&bundled);
+            if !bgm_roots.is_empty() {
+                tracing::info!(
+                    root = %bundled.display(),
+                    sets = bgm_roots.len(),
+                    "using bundled system sound sets"
+                );
+                allowed_roots.push(bundled);
+            }
+        }
+
+        let marker = SoundType::ResultClear.file_name();
+        let mut se_dirs = Vec::new();
+        if let Some(dir) = resolve("se_dir", &config.se_dir) {
+            se_dirs = scan_sound_sets(&dir, marker);
+            allowed_roots.push(dir);
+        }
+        if se_dirs.is_empty() && config.uses_default_se_dir() {
+            let bundled = bundled_sound_root(&paths.resource_dir, BUNDLED_SE_SET_ROOT);
+            se_dirs = scan_sound_sets(&bundled, marker);
+            if !se_dirs.is_empty() {
+                tracing::info!(
+                    root = %bundled.display(),
+                    sets = se_dirs.len(),
+                    "using bundled system SE sets"
+                );
+                allowed_roots.push(bundled);
+            }
+        }
+
+        let default_dir = resolve("default_sound_dir", &config.default_sound_dir);
+        allowed_roots.extend(default_dir.clone());
+        Self { allowed_roots, bgm_roots, se_dirs, default_dir }
+    }
+
     pub fn select_random(&self) -> SoundSetSelection {
         let mut selected =
             select_random_sound_set(&self.bgm_roots, &self.se_dirs, self.default_dir.clone());
         selected.allowed_roots.clone_from(&self.allowed_roots);
         selected
+    }
+
+    /// 候補順の先頭のセットと子、補完用SEセットを選ぶ。動画出力など再現性が必要な処理で使う。
+    pub fn select_first(&self) -> SoundSetSelection {
+        let (bgm_dir, bgm_variant_dir) =
+            select_bgm_set_with(&self.bgm_roots, |len| (len > 0).then_some(0));
+        SoundSetSelection {
+            allowed_roots: self.allowed_roots.clone(),
+            bgm_dir,
+            bgm_variant_dir,
+            se_dir: self.se_dirs.first().cloned(),
+            default_dir: self.default_dir.clone(),
+        }
     }
 }
 
@@ -614,6 +696,94 @@ fn pick_random(paths: &[PathBuf]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::profile_config::SystemSoundConfig;
+
+    fn profile_sound_paths(root: &Path) -> crate::paths::AppPaths {
+        crate::paths::AppPaths::from_dirs(
+            root.join("resources"),
+            root.join("user-data"),
+            root.join("cache"),
+            root.join("logs"),
+        )
+    }
+
+    fn write_sounds(dir: &Path, names: &[&str]) {
+        std::fs::create_dir_all(dir).unwrap();
+        for name in names {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+    }
+
+    #[test]
+    fn profile_catalog_resolves_default_roots_from_data_dir() {
+        // 既定値の`data/bgm`は作業ディレクトリではなくデータディレクトリ基準で解決する。
+        let root = tempfile::tempdir().unwrap();
+        let paths = profile_sound_paths(root.path());
+        let user_set = paths.data_dir.join("bgm/MySet");
+        let user_se = paths.data_dir.join("se/MySe");
+        write_sounds(&user_set, &["select.wav"]);
+        write_sounds(&user_se, &["clear.wav"]);
+        write_sounds(
+            &bundled_sound_root(&paths.resource_dir, BUNDLED_SOUND_SET_ROOT).join("A/B"),
+            &["select.wav"],
+        );
+        write_sounds(
+            &bundled_sound_root(&paths.resource_dir, BUNDLED_SE_SET_ROOT).join("W"),
+            &["clear.wav"],
+        );
+
+        let catalog = SoundSetCatalog::scan_profile(&paths, &SystemSoundConfig::default());
+
+        assert_eq!(catalog.bgm_roots, vec![SoundSetRoot { dir: user_set, variants: Vec::new() }]);
+        assert_eq!(catalog.se_dirs, vec![user_se]);
+        assert_eq!(
+            catalog.allowed_roots,
+            vec![
+                paths.data_dir.join("bgm"),
+                paths.data_dir.join("se"),
+                paths.data_dir.join("defaultsound"),
+            ],
+            "user sets take precedence and bundled roots stay unauthorized"
+        );
+        assert_eq!(catalog.default_dir, Some(paths.data_dir.join("defaultsound")));
+    }
+
+    #[test]
+    fn profile_catalog_uses_bundled_sets_only_for_default_roots_without_sets() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = profile_sound_paths(root.path());
+        std::fs::create_dir_all(paths.data_dir.join("bgm/empty")).unwrap();
+        std::fs::create_dir_all(paths.data_dir.join("se")).unwrap();
+        let bundled_bgm = bundled_sound_root(&paths.resource_dir, BUNDLED_SOUND_SET_ROOT);
+        let bundled_se = bundled_sound_root(&paths.resource_dir, BUNDLED_SE_SET_ROOT);
+        let song = bundled_bgm.join("Artist/Song");
+        let witch = bundled_se.join("Witch");
+        write_sounds(&song, &["select.wav", "decide.wav"]);
+        write_sounds(&witch, &["clear.wav", "scratch.wav", "unused (1).wav"]);
+
+        let catalog = SoundSetCatalog::scan_profile(&paths, &SystemSoundConfig::default());
+        assert_eq!(catalog.bgm_roots, vec![SoundSetRoot { dir: song.clone(), variants: vec![] }]);
+        assert_eq!(catalog.se_dirs, vec![witch.clone()]);
+        assert!(catalog.allowed_roots.contains(&bundled_bgm));
+        assert!(catalog.allowed_roots.contains(&bundled_se));
+        let selection = catalog.select_first();
+        assert_eq!(selection.resolve(SoundType::Select), Some(song.join("select.wav")));
+        assert_eq!(selection.resolve(SoundType::Scratch), Some(witch.join("scratch.wav")));
+
+        // 既定値から変えたパスと、空文字列の明示的な無効化では同梱セットを使わない。
+        let custom = root.path().join("custom-empty");
+        std::fs::create_dir_all(&custom).unwrap();
+        let custom_ref = custom.to_string_lossy().into_owned();
+        for (bgm_dir, se_dir) in [(custom_ref.clone(), custom_ref), (String::new(), String::new())]
+        {
+            let config = SystemSoundConfig { bgm_dir, se_dir, ..SystemSoundConfig::default() };
+            let catalog = SoundSetCatalog::scan_profile(&paths, &config);
+            assert!(catalog.bgm_roots.is_empty());
+            assert!(catalog.se_dirs.is_empty());
+            assert!(!catalog.allowed_roots.contains(&bundled_bgm));
+            assert!(!catalog.allowed_roots.contains(&bundled_se));
+        }
+    }
 
     #[test]
     #[cfg(any(unix, windows))]

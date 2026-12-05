@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     screens::play_snapshot::*,
-    system_sound::{SoundSetSelection, SoundType},
+    system_sound::{SoundSetCatalog, SoundType},
 };
 use bmz_audio::{
     clock::AudioClock,
@@ -103,25 +103,8 @@ impl Simulation {
         prepared.play.session.audio_clock.set_playback_rate_percent(rate);
         prepared.play.session.audio_clock.running = true;
         prepared.play.audio.set_playback_rate_percent(rate);
-        let config = &prepared.profile.system_sound;
-        let bgm_root = paths
-            .resolve_optional_path_ref(&config.bgm_dir)?
-            .and_then(|path| crate::system_sound::scan_bgm_sound_sets(&path).into_iter().next());
-        let selection = SoundSetSelection {
-            allowed_roots: [&config.bgm_dir, &config.se_dir, &config.default_sound_dir]
-                .into_iter()
-                .map(|path| paths.resolve_optional_path_ref(path))
-                .collect::<Result<Vec<_>>>()?
-                .into_iter()
-                .flatten()
-                .collect(),
-            bgm_dir: bgm_root.as_ref().map(|root| root.dir.clone()),
-            bgm_variant_dir: bgm_root.and_then(|root| root.variants.into_iter().next()),
-            se_dir: paths.resolve_optional_path_ref(&config.se_dir)?.and_then(|p| {
-                crate::system_sound::scan_sound_sets(&p, "clear.wav").into_iter().next()
-            }),
-            default_dir: paths.resolve_optional_path_ref(&config.default_sound_dir)?,
-        };
+        let selection =
+            SoundSetCatalog::scan_profile(paths, &prepared.profile.system_sound).select_first();
         let mut sounds = HashMap::new();
         use bmz_audio::loader::SampleLoader;
         let mut loader = bmz_audio::ffmpeg_loader::FfmpegSampleLoader::default();

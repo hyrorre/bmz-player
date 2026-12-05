@@ -724,6 +724,7 @@ profile-system-sound-title = システム音
 profile-system-sound-bgm-root = サウンドセット ルート
 profile-system-sound-se-root = 補完用SE ルート
 profile-system-sound-fallback = 既定音源
+profile-system-sound-bundled-help = 既定値のフォルダーにセットがない場合は、同梱のLuxez-FlatスキンのBGM・SEを使います。使わない場合は、その欄を空にしてください。
 profile-system-sound-rescan-help = システム音の再スキャンは次回起動時に反映されます。
 profile-ir-title = IR
 profile-ir-primary = Primary IR

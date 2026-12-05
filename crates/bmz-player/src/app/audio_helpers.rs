@@ -425,35 +425,10 @@ pub(super) fn settings_edit_direction_from_mouse_wheel(delta: MouseScrollDelta) 
 pub(super) fn system_sound_catalog_from_boot(
     boot: &BootstrappedApp,
 ) -> crate::system_sound::SoundSetCatalog {
-    let cfg = &boot.profile_config.system_sound;
-    let bgm_candidates = if cfg.bgm_dir.is_empty() {
-        Vec::new()
-    } else {
-        crate::system_sound::scan_bgm_sound_sets(Path::new(&cfg.bgm_dir))
-    };
-    let se_candidates = if cfg.se_dir.is_empty() {
-        Vec::new()
-    } else {
-        crate::system_sound::scan_sound_sets(
-            Path::new(&cfg.se_dir),
-            crate::system_sound::SoundType::ResultClear.file_name(),
-        )
-    };
-    let default_dir = if cfg.default_sound_dir.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(&cfg.default_sound_dir))
-    };
-    crate::system_sound::SoundSetCatalog {
-        allowed_roots: [&cfg.bgm_dir, &cfg.se_dir, &cfg.default_sound_dir]
-            .into_iter()
-            .filter(|path| !path.is_empty())
-            .map(PathBuf::from)
-            .collect(),
-        bgm_roots: bgm_candidates,
-        se_dirs: se_candidates,
-        default_dir,
-    }
+    crate::system_sound::SoundSetCatalog::scan_profile(
+        &boot.app_paths,
+        &boot.profile_config.system_sound,
+    )
 }
 
 pub(super) fn system_sound_selection_from_catalog(

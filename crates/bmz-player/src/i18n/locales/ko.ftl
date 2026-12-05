@@ -724,6 +724,7 @@ profile-system-sound-title = 시스템 사운드
 profile-system-sound-bgm-root = 사운드 세트 루트
 profile-system-sound-se-root = 보완용 SE 루트
 profile-system-sound-fallback = 기본 사운드
+profile-system-sound-bundled-help = 기본값 폴더에 세트가 없으면 함께 들어 있는 Luxez-Flat 스킨의 BGM과 SE를 사용합니다. 사용하지 않으려면 해당 칸을 비워 두세요.
 profile-system-sound-rescan-help = 시스템 사운드는 다음 실행 시 다시 검색됩니다.
 profile-ir-title = IR
 profile-ir-primary = 기본 IR
