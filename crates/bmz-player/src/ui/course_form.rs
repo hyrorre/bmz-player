@@ -3,7 +3,7 @@ use bmz_core::course::{
     CourseJudgeConstraint, CourseLnConstraint, CourseSpeedConstraint, CourseTrophy,
 };
 
-use super::{ChartSubtitles, FluentArgs, Localizer, widgets};
+use super::{ChartTitles, FluentArgs, Localizer, widgets};
 
 const COMBO_WIDTH: f32 = 140.0;
 const ICON_BUTTON_WIDTH: f32 = 24.0;
@@ -15,12 +15,18 @@ pub(super) enum CourseEntryEdit {
     Remove(usize),
 }
 
-/// The charts of a course, one row each: number, title with the subtitle from
-/// `subtitles`, and the move and remove buttons aligned at the right edge.
+fn entry_title<'a>(entry: &'a CourseEntry, titles: &'a ChartTitles) -> (&'a str, &'a str) {
+    entry
+        .chart_id
+        .and_then(|id| titles.get(&id))
+        .map_or((entry.title_hint.as_str(), ""), |(title, subtitle)| (title, subtitle))
+}
+
+/// Each row shows the stage number, chart name and editing buttons.
 pub(super) fn course_entry_rows(
     ui: &mut egui::Ui,
     entries: &[CourseEntry],
-    subtitles: &ChartSubtitles,
+    titles: &ChartTitles,
     id_salt: &'static str,
     text: Localizer,
 ) -> Option<CourseEntryEdit> {
@@ -49,11 +55,10 @@ pub(super) fn course_entry_rows(
                 .on_hover_text(text.text("course-editor-missing-help"));
             title.max.x = (title.right() - width - widgets::CELL_GAP).max(title.left());
         }
-        let subtitle =
-            entry.chart_id.and_then(|chart_id| subtitles.get(&chart_id)).map_or("", String::as_str);
-        widgets::paint_title(ui, title, &entry.title_hint, subtitle);
+        let (name, subtitle) = entry_title(entry, titles);
+        widgets::paint_title(ui, title, name, subtitle);
         ui.interact(title, ui.id().with((id_salt, "title", index)), egui::Sense::hover())
-            .on_hover_text(widgets::full_title(&entry.title_hint, subtitle));
+            .on_hover_text(widgets::full_title(name, subtitle));
 
         let mut buttons_ui = ui.new_child(
             egui::UiBuilder::new()
@@ -280,6 +285,16 @@ mod tests {
                 chart_id: Some(1),
             })
             .collect()
+    }
+
+    #[test]
+    fn resolved_stages_use_library_names_and_missing_stages_keep_the_hint() {
+        let titles = ChartTitles::from([(1, ("Nhelv".into(), "[HYPER]".into()))]);
+        for mut entry in entries(&["Nhelv [HYPER]", "course 1"]) {
+            assert_eq!(entry_title(&entry, &titles), ("Nhelv", "[HYPER]"));
+            entry.chart_id = None;
+            assert_eq!(entry_title(&entry, &titles), (entry.title_hint.as_str(), ""));
+        }
     }
 
     #[test]

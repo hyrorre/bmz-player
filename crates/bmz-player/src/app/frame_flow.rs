@@ -330,7 +330,7 @@ impl WinitApp {
                 select_course_builder: self.select.course_builder.as_mut().map(|builder| {
                     SelectCourseBuilderData {
                         definition: &mut builder.definition,
-                        subtitles: &builder.subtitles,
+                        chart_titles: &builder.chart_titles,
                         max_entries: crate::course::LOCAL_COURSE_MAX_ENTRIES,
                     }
                 }),
@@ -763,19 +763,11 @@ impl WinitApp {
                         != bmz_core::course::CourseGaugeConstraint::Keys24
                 })
                 .collect::<Vec<_>>();
-            let chart_ids = courses
-                .iter()
-                .flat_map(|course| course.definition.entries.iter())
-                .filter_map(|entry| entry.chart_id)
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>();
-            let charts =
-                self.boot.library_db.list_charts_by_ids(&chart_ids).unwrap_or_else(|error| {
-                    tracing::error!(%error, "failed to load course chart subtitles for editor");
-                    Vec::new()
-                });
-            self.course_editor_cache.set_courses(courses, &charts);
+            let titles = self.boot.library_db.course_chart_titles().unwrap_or_else(|error| {
+                tracing::error!(%error, "failed to load course chart titles for editor");
+                ChartTitles::new()
+            });
+            self.course_editor_cache.set_courses(courses, titles);
             if let Some(egui) = &mut self.ui.egui {
                 egui.refresh_course_editor_selection(&self.course_editor_cache.data);
             }
@@ -804,7 +796,8 @@ impl WinitApp {
                 sha256: crate::storage::common::hash_to_hex(&chart.sha256),
             })
             .collect();
-            self.course_editor_cache.set_charts(query, charts);
+            let draft = self.ui.egui.as_ref().map_or(&[][..], EguiLayer::course_editor_entries);
+            self.course_editor_cache.set_charts(query, charts, draft);
         }
     }
 

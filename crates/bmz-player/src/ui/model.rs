@@ -403,13 +403,11 @@ pub enum ProfileManagerAction {
 
 pub struct SelectCourseBuilderData<'a> {
     pub definition: &'a mut bmz_core::course::CourseDefinition,
-    pub subtitles: &'a ChartSubtitles,
+    pub chart_titles: &'a ChartTitles,
     pub max_entries: usize,
 }
 
-/// Subtitles of charts by `chart_id`, shown next to course entry titles.
-/// Course entries keep only the title, so the editors look the subtitle up here.
-pub type ChartSubtitles = std::collections::HashMap<i64, String>;
+pub use crate::storage::library_db::ChartTitles;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectCourseBuilderAction {
@@ -424,8 +422,8 @@ pub enum SelectCourseBuilderAction {
 pub struct CourseEditorData {
     pub courses: Vec<crate::storage::library_db::StoredCourse>,
     pub charts: Vec<CourseEditorChart>,
-    /// Subtitles of the charts in the listed courses and in every search so far.
-    pub subtitles: ChartSubtitles,
+    /// Library names for saved stages and charts picked from search.
+    pub chart_titles: ChartTitles,
 }
 
 #[derive(Debug, Clone)]

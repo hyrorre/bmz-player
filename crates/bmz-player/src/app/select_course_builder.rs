@@ -14,7 +14,7 @@ impl WinitApp {
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         let state = SelectCourseBuilderState {
             definition: crate::course::new_local_course(text.text("select-new-course")),
-            subtitles: ChartSubtitles::new(),
+            chart_titles: ChartTitles::new(),
             return_folder_stack: std::mem::take(&mut self.select.folder_stack),
             return_selected_index_stack: std::mem::take(&mut self.select.selected_index_stack),
             return_selected_index: self.select.selected_index,
@@ -56,11 +56,9 @@ impl WinitApp {
                         sha256: Some(hash_to_hex(&chart.sha256)),
                         chart_id: Some(chart.chart_id),
                     });
-                    course_editor::remember_subtitle(
-                        &mut builder.subtitles,
-                        chart.chart_id,
-                        &chart.subtitle,
-                    );
+                    builder
+                        .chart_titles
+                        .insert(chart.chart_id, (chart.title.clone(), chart.subtitle.clone()));
                     builder.definition.entries.len()
                 };
                 let mut args = FluentArgs::new();

@@ -313,7 +313,8 @@ fn build_charts(
         if draft.entries.is_empty() {
             ui.weak(text.text("course-editor-charts-empty"));
         }
-        if let Some(edit) = course_entry_rows(ui, &draft.entries, &data.subtitles, ID_SALT, text) {
+        if let Some(edit) = course_entry_rows(ui, &draft.entries, &data.chart_titles, ID_SALT, text)
+        {
             apply_entry_edit(&mut draft.entries, edit);
         }
 

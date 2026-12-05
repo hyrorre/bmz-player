@@ -179,6 +179,10 @@ impl EguiLayer {
         &self.course_editor.search_query
     }
 
+    pub(crate) fn course_editor_entries(&self) -> &[bmz_core::course::CourseEntry] {
+        self.course_editor.draft.as_ref().map_or(&[], |draft| draft.entries.as_slice())
+    }
+
     pub fn finish_course_editor_action(&mut self, result: CourseEditorResult) {
         self.course_editor.finish(result);
     }

@@ -15,6 +15,8 @@ use crate::ln_policy::{
 use crate::paths::normalize_library_path;
 
 pub use super::course_db::{StoredCourse, StoredCourseEntry};
+/// Library title and subtitle by chart ID for course entry lists.
+pub type ChartTitles = HashMap<i64, (String, String)>;
 pub use super::difficulty_table_db::{
     DifficultyTableEntryRecord, DifficultyTableRecord, TableEntryRow,
 };

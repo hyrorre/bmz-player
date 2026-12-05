@@ -177,7 +177,7 @@ use crate::storage::score_db::{DailyPlayerStats, PlayerStats, ScoreDatabase, Sco
 use crate::storage::score_import::{ScoreImportRequest, import_profile_data};
 use crate::table_cmd::{TableFetchOutcome, TableFetchReport};
 use crate::ui::{
-    COURSE_EDITOR_CHART_LIMIT, ChartSubtitles, CourseEditorAction, CourseEditorChart,
+    COURSE_EDITOR_CHART_LIMIT, ChartTitles, CourseEditorAction, CourseEditorChart,
     CourseEditorData, CourseEditorResult, DebugInfo, EguiKeyConfigAction, EguiKeyConfigInput,
     EguiKeyConfigSection, EguiLayer, EguiRunContext, SceneSkinDefs, SelectCourseBuilderAction,
     SelectCourseBuilderData, SkinCandidate, SkinCandidateOrigin, SkinCatalog, SkinConfigMeta,

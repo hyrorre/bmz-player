@@ -133,7 +133,7 @@ use ir_state::*;
 use menu::*;
 use model::*;
 pub use model::{
-    COURSE_EDITOR_CHART_LIMIT, ChartSubtitles, CourseEditorAction, CourseEditorChart,
+    COURSE_EDITOR_CHART_LIMIT, ChartTitles, CourseEditorAction, CourseEditorChart,
     CourseEditorData, CourseEditorResult, DebugInfo, DownloadUiCommand, EguiKeyConfigAction,
     EguiKeyConfigInput, EguiKeyConfigSection, EguiLayer, EguiOutput, EguiRunContext,
     ProfileManagerAction, SceneSkinDefs, SelectCourseBuilderAction, SelectCourseBuilderData,

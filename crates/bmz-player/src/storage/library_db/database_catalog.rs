@@ -268,6 +268,16 @@ impl LibraryDatabase {
         super::super::course_db::list_courses(&self.conn)
     }
 
+    pub fn course_chart_titles(&self) -> Result<ChartTitles> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, title, subtitle FROM charts
+             WHERE id IN (SELECT chart_id FROM course_entries)",
+        )?;
+        Ok(stmt
+            .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn course_by_id(&self, course_id: i64) -> Result<Option<StoredCourse>> {
         super::super::course_db::course_by_id(&self.conn, course_id)
     }

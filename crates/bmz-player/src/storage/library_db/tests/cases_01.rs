@@ -201,7 +201,10 @@ fn upsert_chart_import_backfills_unresolved_course_entries() {
     configure_connection(&conn).unwrap();
     run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
     let mut db = LibraryDatabase { conn };
-    let chart = chart("course song");
+    let unrelated = chart("other song");
+    db.upsert_chart_import(&record_for_chart("/songs/other.bms", &unrelated)).unwrap();
+    let mut chart = chart("course song");
+    chart.metadata.subtitle = "[HYPER]".into();
     let md5 = hash_to_hex(&chart.identity.file_md5);
     let sha256 = hash_to_hex(&chart.identity.file_sha256);
     let course = course_with_entries(vec![
@@ -231,6 +234,9 @@ fn upsert_chart_import_backfills_unresolved_course_entries() {
     let entries = db.list_course_entries(course_id).unwrap();
     assert_eq!(entries[0].entry.chart_id, Some(chart_id));
     assert_eq!(entries[1].entry.chart_id, Some(chart_id));
+    let titles = db.course_chart_titles().unwrap();
+    assert_eq!(titles.len(), 1);
+    assert_eq!(titles[&chart_id], (chart.metadata.title.clone(), chart.metadata.subtitle.clone()));
 }
 
 #[test]
