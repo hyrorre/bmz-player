@@ -1,5 +1,46 @@
 use super::*;
 
+pub(super) fn notes_marker_id(document: &SkinDocument) -> &str {
+    document
+        .note
+        .as_ref()
+        .map(|note| note.id.as_str())
+        .filter(|id| !id.is_empty())
+        .unwrap_or("notes")
+}
+
+/// Notes offsets resolved once in normalized canvas units. Y is still positive upwards.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct NoteOffset {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub alpha: i32,
+    pub anchored: bool,
+}
+
+impl NoteOffset {
+    pub fn cap(self, rect: Rect) -> Rect {
+        Rect {
+            x: rect.x + self.x,
+            y: rect.y - self.y - self.h,
+            width: rect.width + self.w,
+            height: rect.height + self.h,
+        }
+    }
+
+    pub fn body(self, rect: Rect) -> Rect {
+        // The head cap grows into the body, keeping their shared edge aligned.
+        Rect {
+            x: rect.x + self.x,
+            y: rect.y - self.y,
+            width: rect.width + self.w,
+            height: rect.height - self.h,
+        }
+    }
+}
+
 pub(super) fn wrap_skin_destination_clip(
     mut items: Vec<SkinRenderItem>,
     clip: Option<Rect>,

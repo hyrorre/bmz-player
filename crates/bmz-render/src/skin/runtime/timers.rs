@@ -159,6 +159,7 @@ struct JudgeLaneRuntime {
     judge_index: [Option<usize>; SKIN_BMZ_JUDGE_LANE_COUNT],
     timing_sign: [Option<i8>; SKIN_BMZ_JUDGE_LANE_COUNT],
     timing_ms: [Option<i32>; SKIN_BMZ_JUDGE_LANE_COUNT],
+    timing_ms_suppressed: [bool; SKIN_BMZ_JUDGE_LANE_COUNT],
 }
 
 impl Default for JudgeLaneRuntime {
@@ -175,6 +176,7 @@ impl Default for JudgeLaneRuntime {
             judge_index: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
             timing_sign: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
             timing_ms: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
+            timing_ms_suppressed: [false; SKIN_BMZ_JUDGE_LANE_COUNT],
         }
     }
 }
@@ -464,9 +466,9 @@ impl JudgeLaneRuntime {
             self.started_us[slot] = Some(judgement.time.0);
             self.judge_index[slot] = Some(judge_image_index_for_judge(judgement.judge));
             self.timing_sign[slot] = judgement.display_timing_sign();
-            self.timing_ms[slot] = (!judgement.timing_ms_suppressed).then_some(
-                (judgement.delta_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32,
-            );
+            self.timing_ms[slot] =
+                Some((judgement.delta_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32);
+            self.timing_ms_suppressed[slot] = judgement.timing_ms_suppressed;
         }
     }
 
@@ -493,6 +495,7 @@ impl JudgeLaneRuntime {
         state.judge_lane_index = self.judge_index;
         state.judge_lane_timing_sign = self.timing_sign;
         state.judge_lane_timing_ms = self.timing_ms;
+        state.judge_lane_timing_ms_suppressed = self.timing_ms_suppressed;
     }
 }
 

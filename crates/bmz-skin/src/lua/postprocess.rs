@@ -377,6 +377,7 @@ pub(super) fn repair_malformed_destination_ops(
         "timer_expr",
         "loop",
         "center",
+        "offsetcenter",
         "offset",
         "offsets",
         "stretch",
