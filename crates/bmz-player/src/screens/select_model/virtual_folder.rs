@@ -407,6 +407,11 @@ impl VirtualFolderCatalog {
             .then(|| folder.items.iter().map(|child| folder_item(child, path)).collect())
     }
 
+    /// The folder's own name, as its bar shows it in the parent list.
+    pub fn folder_name(&self, path: &str) -> Option<String> {
+        find_folder(&self.folders, path).map(|folder| folder.name.clone())
+    }
+
     pub fn breadcrumb(&self, path: &str) -> Option<String> {
         let rest = path.strip_prefix(VIRTUAL_FOLDER_PATH_PREFIX)?;
         let mut current = self.folders.as_ref();

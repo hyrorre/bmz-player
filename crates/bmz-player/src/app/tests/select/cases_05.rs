@@ -805,3 +805,92 @@ fn select_skin_explorer_target_accepts_chart_and_real_folder_only() {
     );
     assert_eq!(crate::app::select_flow_navigation::select_explorer_path(&virtual_folder), None);
 }
+
+#[test]
+fn directory_string_names_each_open_folder_like_beatoraja() {
+    use crate::app::select_flow_snapshot::{
+        FolderNameSources, directory_string, select_folder_name,
+    };
+    use crate::screens::select_model::{
+        COURSE_ROOT_PATH, SEARCH_PATH_PREFIX, TABLE_LEVEL_SEPARATOR, TABLE_ROOT_PATH,
+        VirtualFolderCatalog, search_folder_name,
+    };
+    let text = Localizer::new(crate::i18n::AppLocale::Ja);
+    let mut entered = HashMap::new();
+    entered.insert(course_contents_path(3), "Dan 3".to_string());
+    entered.insert(same_folder_path("songs/a"), "Song [ANOTHER]".to_string());
+    let catalog = VirtualFolderCatalog::load(Path::new("missing-profile")).unwrap();
+    let table = |source_url: &str| {
+        assert_eq!(source_url, "https://example.com/stella");
+        TableBreadcrumb { name: "Stella".into(), symbol: "st".into() }
+    };
+    let sources = FolderNameSources {
+        text,
+        entered: &entered,
+        virtual_folders: Some(&catalog),
+        table: &table,
+    };
+    let directory = |stack: &[String]| {
+        directory_string(stack.iter().map(|path| select_folder_name(path, &sources)))
+    };
+
+    assert_eq!(directory(&[]), "");
+    assert_eq!(directory(&[COURSE_ROOT_PATH.into(), course_contents_path(3)]), "COURSE > Dan 3 > ");
+    let stella = format!("{TABLE_ROOT_PATH}https://example.com/stella");
+    assert_eq!(
+        directory(&[stella.clone(), format!("{stella}{TABLE_LEVEL_SEPARATOR}0")]),
+        "Stella > st0 > "
+    );
+    assert_eq!(
+        directory(&["bmz-filter:clear-type".into(), "bmz-filter:clear-type/full-combo".into()]),
+        "CLEAR TYPE > FULL COMBO > "
+    );
+    assert_eq!(
+        directory(&["C:/songs".into(), "C:/songs/pack".into(), same_folder_path("songs/a")]),
+        "songs > pack > Song [ANOTHER] > "
+    );
+    // Without the entered bar's title, a same-folder view falls back to the folder name.
+    assert_eq!(directory(&[same_folder_path("songs/b")]), "b > ");
+    assert_eq!(
+        directory(&[format!("{SEARCH_PATH_PREFIX}angel")]),
+        format!("{} > ", search_folder_name("angel", text))
+    );
+}
+
+#[test]
+fn settings_folder_names_match_their_bars_in_every_locale() {
+    use crate::screens::settings_model::{
+        CONFIG_ROOT_PATH, load_settings_items_for_locale, settings_folder_name_for_locale,
+        settings_root_item_for_locale,
+    };
+    for locale in [crate::i18n::AppLocale::Ja, crate::i18n::AppLocale::En] {
+        let mut pending = vec![settings_root_item_for_locale(locale)];
+        let mut checked = 0;
+        while let Some(SelectItem::Folder { path, name, .. }) = pending.pop() {
+            assert_eq!(settings_folder_name_for_locale(&path, locale), name, "{path}");
+            checked += 1;
+            assert!(checked < 100, "settings folders should not loop");
+            pending.extend(load_settings_items_for_locale(&path, locale).into_iter().filter(
+                |item| matches!(item, SelectItem::Folder { path, .. } if path.starts_with(CONFIG_ROOT_PATH)),
+            ));
+        }
+        assert!(checked > 10, "{locale:?}: only {checked} settings folders");
+    }
+}
+
+#[test]
+fn entered_folder_title_uses_the_bar_beatoraja_enters() {
+    use crate::app::select_flow_navigation::entered_folder_title;
+    let mut row = select_chart_row(7);
+    row.chart.as_mut().unwrap().subtitle = "[ANOTHER]".into();
+    assert_eq!(entered_folder_title(&SelectItem::Chart(row)).as_deref(), Some("Title 7 [ANOTHER]"));
+    let course = SelectItem::Course(select_course_row(3, 4));
+    assert_eq!(entered_folder_title(&course).as_deref(), Some("Course 3/4"));
+    let folder = SelectItem::Folder {
+        path: "C:/songs/pack".into(),
+        name: "pack".into(),
+        kind: SelectRowKind::Folder,
+        summary: None,
+    };
+    assert_eq!(entered_folder_title(&folder).as_deref(), Some("pack"));
+}

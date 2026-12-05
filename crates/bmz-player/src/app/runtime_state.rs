@@ -44,6 +44,9 @@ pub(super) struct SelectRuntimeState {
     /// Revision of the stored difficulty tables, shared by the Play membership cache.
     pub(super) difficulty_table_revision: u64,
     pub(super) table_breadcrumb_cache: RefCell<HashMap<String, TableBreadcrumb>>,
+    /// Bar titles of the folders entered from the list, by path. A same-folder view,
+    /// a course's charts and a favorite song are named after data their paths lack.
+    pub(super) entered_folder_titles: HashMap<String, String>,
     pub(super) select_folder_summaries: SelectFolderSummaryRuntime,
     pub(super) folder_stack: Vec<String>,
     /// `folder_stack` の各階層に入る直前の `selected_index`。

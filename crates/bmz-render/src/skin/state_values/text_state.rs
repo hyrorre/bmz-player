@@ -356,7 +356,7 @@ pub(super) fn skin_main_state_text(
         1031 => skin_chart_hash_text(state.chart_sha256),
         200..=209 => select_target_name_by_offset(state.target, ref_id - 210),
         210..=219 => select_target_name_by_offset(state.target, ref_id - 209),
-        1000 => state.current_folder.to_string(),
+        1000 => state.directory.to_string(),
         _ => String::new(),
     }
 }

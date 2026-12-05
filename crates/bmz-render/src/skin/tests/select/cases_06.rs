@@ -274,6 +274,40 @@ fn select_course_rows_only_expose_course_stage_title_refs() {
 }
 
 #[test]
+fn select_directory_ref_shows_every_open_folder_like_beatoraja() {
+    let document: SkinDocument = serde_json::from_str(
+        r#"
+            {
+                "type": 5,
+                "w": 100,
+                "h": 100,
+                "text": [{ "id": "directory", "size": 6, "ref": 1000 }],
+                "destination": [
+                    { "id": "directory", "dst": [{ "x": 10, "y": 70, "w": 80, "h": 6 }] }
+                ]
+            }
+            "#,
+    )
+    .unwrap();
+    let snapshot = SelectSnapshot {
+        current_folder: "Dan 3".to_string(),
+        directory: "COURSE > Dan 3 > ".to_string(),
+        ..SelectSnapshot::default()
+    };
+
+    let items = document.select_render_items(&HashMap::new(), &snapshot);
+    let texts = items
+        .iter()
+        .filter_map(|item| match item {
+            SkinRenderItem::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(texts, vec!["COURSE > Dan 3 > "]);
+}
+
+#[test]
 fn skin_state_text_formats_select_option_fields() {
     let state = SkinTextState {
         target: "AAA",

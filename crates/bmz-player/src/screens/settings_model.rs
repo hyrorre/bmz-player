@@ -155,6 +155,33 @@ pub fn settings_breadcrumb_for_locale(path: &str, locale: AppLocale) -> String {
     }
 }
 
+/// The settings folder's own name, as its bar shows it in the parent list.
+pub fn settings_folder_name_for_locale(path: &str, locale: AppLocale) -> String {
+    let key = match parse_settings_path(path) {
+        Some(SettingsPath::Root | SettingsPath::Unknown(_)) | None => "settings-category-root",
+        Some(SettingsPath::Volume) => "settings-category-volume",
+        Some(SettingsPath::Audio) => "settings-audio-title",
+        Some(SettingsPath::Judge) => "settings-category-judge",
+        Some(SettingsPath::Play) => "settings-category-play",
+        Some(SettingsPath::PlaySevenToNine) => "settings-category-seven-to-nine",
+        Some(SettingsPath::PlayAssist) => "settings-category-assist",
+        Some(SettingsPath::PlayAssistNote) => "settings-category-assist-note",
+        Some(SettingsPath::PlayAssistJudge) => "settings-category-assist-judge",
+        Some(SettingsPath::Display) => "settings-category-display",
+        Some(SettingsPath::Video) => "settings-video-title",
+        Some(SettingsPath::Input) => "settings-category-input",
+        Some(SettingsPath::Select) => "settings-category-select",
+        Some(SettingsPath::Replay) => "settings-category-replay",
+        Some(SettingsPath::Ui) => "settings-category-ui",
+        Some(SettingsPath::KeysRoot) => "settings-category-keys",
+        Some(SettingsPath::KeysCommonSelect) => "profile-key-config-common-select",
+        Some(SettingsPath::KeysPlay) => "settings-nav-play",
+        Some(SettingsPath::KeysResult) => "settings-nav-result",
+        Some(SettingsPath::KeysMode(key_mode)) => return key_mode.as_str().to_string(),
+    };
+    Localizer::new(locale).text(key)
+}
+
 fn breadcrumb(root: &str, section: &str) -> String {
     format!("{root} > {section}")
 }

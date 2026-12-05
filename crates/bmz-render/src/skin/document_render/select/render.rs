@@ -106,7 +106,7 @@ macro_rules! skin_document_render_select_render_methods {
                 } else {
                     "OFF"
                 },
-                current_folder: &snapshot.current_folder,
+                directory: &snapshot.directory,
                 table_level: selected_row
                     .map(|row| {
                         if row.table_text_secondary.is_empty() {

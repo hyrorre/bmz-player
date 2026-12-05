@@ -597,12 +597,14 @@ impl WinitApp {
     }
 
     pub(super) fn open_same_folder_for_selected(&mut self) {
-        let Some((path, description)) = same_folder_target(
-            self.select.select_items.get(self.select.selected_index),
-            &self.select.folder_stack,
-        ) else {
+        let selected = self.select.select_items.get(self.select.selected_index);
+        let Some((path, description)) = same_folder_target(selected, &self.select.folder_stack)
+        else {
             return;
         };
+        if let Some(title) = selected.and_then(entered_folder_title) {
+            self.select.entered_folder_titles.insert(path.clone(), title);
+        }
         if self.enter_select_folder(path) {
             tracing::info!(target = %description, "entered related chart view");
         }
@@ -616,7 +618,8 @@ impl WinitApp {
 
     pub(super) fn enter_or_play_selected(&mut self) {
         match self.select.select_items.get(self.select.selected_index).cloned() {
-            Some(SelectItem::Folder { path, .. }) => {
+            Some(SelectItem::Folder { path, name, .. }) => {
+                self.select.entered_folder_titles.insert(path.clone(), name);
                 self.enter_select_folder(path);
             }
             Some(SelectItem::Chart(row)) => {
@@ -1187,6 +1190,20 @@ pub(in crate::app) fn same_folder_target(
             Some((same_folder_path(folder_path), folder_path.clone()))
         }
         SelectItem::Course(row) => Some((course_contents_path(row.course_id), row.title.clone())),
+        _ => None,
+    }
+}
+
+/// The title of the folder an item opens, as beatoraja names the bar it enters:
+/// a same-folder view after the song's full title, a course's charts after the course.
+pub(in crate::app) fn entered_folder_title(item: &SelectItem) -> Option<String> {
+    match item {
+        SelectItem::Folder { name, .. } => Some(name.clone()),
+        SelectItem::Chart(row) => {
+            let subtitle = row.chart.as_ref().map_or("", |chart| chart.subtitle.as_str());
+            Some(bmz_render::skin::full_label(row.display_title(), subtitle))
+        }
+        SelectItem::Course(row) => Some(row.title.clone()),
         _ => None,
     }
 }

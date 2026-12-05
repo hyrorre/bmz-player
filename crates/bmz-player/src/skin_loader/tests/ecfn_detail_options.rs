@@ -522,7 +522,7 @@ fn ecfn_detail_options_gpu_previews() {
         for (label, mut s) in scenes {
             s.player_name = "BMZ Player".into();
             s.selected_title = "Sample song".into();
-            s.current_folder = "Sample folder".into();
+            s.directory = "Sample folder > ".into();
             s.rows = vec![SelectRowSnapshot { title: "Sample song".into(), ..Default::default() }];
             s.chart_count = 1;
             renderer.render_scene(AppSceneSnapshot::Select(s)).unwrap();

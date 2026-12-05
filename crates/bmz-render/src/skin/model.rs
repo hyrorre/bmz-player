@@ -104,7 +104,8 @@ pub struct SkinTextState<'a> {
     pub select_bga: &'a str,
     pub select_chart_replication: &'a str,
     pub select_judge_timing_auto_adjust: &'a str,
-    pub current_folder: &'a str,
+    /// Skin text `ref=1000`, see `SelectSnapshot::directory`.
+    pub directory: &'a str,
     pub bar_text: &'a str,
     pub table_level: &'a str,
     pub table_text_primary: &'a str,
@@ -163,7 +164,7 @@ impl<'a> Default for SkinTextState<'a> {
             select_bga: "",
             select_chart_replication: "",
             select_judge_timing_auto_adjust: "",
-            current_folder: "",
+            directory: "",
             bar_text: "",
             table_level: "",
             table_text_primary: "",

@@ -757,7 +757,7 @@ fn mz_detail_options_gpu_previews() {
             }
             s.player_name = "BMZ Player".into();
             s.selected_title = "Sample song".into();
-            s.current_folder = "Sample folder".into();
+            s.directory = "Sample folder > ".into();
             s.rows = (0..12)
                 .map(|index| SelectRowSnapshot {
                     index,

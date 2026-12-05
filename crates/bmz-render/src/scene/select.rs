@@ -122,7 +122,11 @@ pub struct SelectSnapshot {
     pub master_volume: f32,
     pub key_volume: f32,
     pub bgm_volume: f32,
+    /// The open folder's name, for the built-in view and screenshot names.
     pub current_folder: String,
+    /// beatoraja's directory string for skin text `ref=1000`: each open folder's
+    /// name followed by " > ", from the top level down. Empty at the top level.
+    pub directory: String,
     pub current_folder_lamp_counts: Option<[u32; 11]>,
     pub current_folder_score_rank_counts: Option<[u32; 9]>,
     pub key_hint: String,
@@ -360,6 +364,7 @@ impl Default for SelectSnapshot {
             key_volume: 0.0,
             bgm_volume: 0.0,
             current_folder: String::new(),
+            directory: String::new(),
             current_folder_lamp_counts: None,
             current_folder_score_rank_counts: None,
             key_hint: String::new(),
