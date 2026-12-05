@@ -107,8 +107,11 @@ pub(super) struct InputReleaseBatch {
 }
 
 impl AppInputRuntime {
-    pub(super) fn record_skin_key_press(&mut self, key: PhysicalKey) {
-        if let Some(PhysicalControl::KeyboardKey(name)) = physical_key_to_control(key)
+    /// libGDX marks a key just pressed only on the OS press, never on its auto-repeat.
+    /// The OS flag is used because keys held across Select navigation leave the press set.
+    pub(super) fn record_skin_key_press(&mut self, key: PhysicalKey, repeat: bool) {
+        if !repeat
+            && let Some(PhysicalControl::KeyboardKey(name)) = physical_key_to_control(key)
             && let Some(code) = bmz_skin::gdx_keycode_for_bmz_key(&name)
         {
             self.skin_keyboard_presses[code as usize / 64] |= 1 << (code % 64);
@@ -408,7 +411,7 @@ mod tests {
     fn skin_edges_survive_release_until_frame_end_and_clear_on_focus_loss() {
         use winit::event::MouseButton;
         let mut input = AppInputRuntime::default();
-        input.record_skin_key_press(PhysicalKey::Code(KeyCode::ArrowLeft));
+        input.record_skin_key_press(PhysicalKey::Code(KeyCode::ArrowLeft), false);
         for button in
             [MouseButton::Left, MouseButton::Middle, MouseButton::Back, MouseButton::Forward]
         {
@@ -427,6 +430,27 @@ mod tests {
         input.record_skin_mouse(MouseButton::Left, true);
         input.handle_focus_lost();
         assert_eq!((input.skin_mouse_buttons, input.skin_mouse_presses), (0, 0));
+    }
+
+    #[test]
+    fn skin_key_edges_ignore_auto_repeat_while_a_select_navigation_key_is_held() {
+        let key = PhysicalKey::Code(KeyCode::Enter);
+        let enter = bmz_skin::gdx_keycode_for_bmz_key("Enter").unwrap();
+        let mut input = AppInputRuntime::default();
+        input.track_control(&ControlInputEvent::keyboard_parts(key, ElementState::Pressed, false));
+        input.record_skin_key_press(key, false);
+        assert!(bmz_skin::lua_keyboard_pressed(&input.skin_keyboard_presses, enter));
+        input.clear_skin_press_edges();
+        // Opening a folder moves the held key out of the play press set.
+        input.suppress_select_navigation_holds();
+        for _ in 0..3 {
+            input.record_skin_key_press(key, true);
+            assert_eq!(input.skin_keyboard_presses, [0; 4]);
+            input.clear_skin_press_edges();
+        }
+        input.track_control(&ControlInputEvent::keyboard_parts(key, ElementState::Released, false));
+        input.record_skin_key_press(key, false);
+        assert!(bmz_skin::lua_keyboard_pressed(&input.skin_keyboard_presses, enter));
     }
 
     fn gamepad_button(

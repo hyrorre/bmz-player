@@ -1018,7 +1018,7 @@ impl LuaRuntimeStateScope {
                         }
                         36 => Value::Boolean(crate::lua_keyboard_pressed(
                             &input.keyboard_presses,
-                            lua_edge_keycode(&argument),
+                            lua_key_code(&argument),
                         )),
                         37 => Value::Boolean(
                             lua_input_index(&argument, 31)

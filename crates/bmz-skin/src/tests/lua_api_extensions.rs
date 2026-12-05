@@ -142,6 +142,7 @@ fn gauge_dependent_draw_conditions_are_not_folded_at_load() {
 }
 
 /// beatoraja `key_pressed`: libGDX keycodes or `Input.Keys` names, false at load.
+/// Like upstream after `d3cfb9a`, a fractional code is invalid instead of truncated.
 #[test]
 fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {
     let mut loaded = load(
@@ -152,6 +153,7 @@ fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {
             return table.concat({
                 tostring(s.key_pressed(29)), tostring(s.key_pressed('A')),
                 tostring(s.key_pressed('29')), tostring(s.key_pressed(29.9)),
+                tostring(s.key_pressed(29.0)), tostring(s.key_pressed('29.5')),
                 tostring(s.key_pressed('L-Shift')), tostring(s.key_pressed('Escape')),
                 tostring(s.key_pressed('LShift')), tostring(s.key_pressed(-1)),
                 tostring(s.key_pressed(nil)), tostring(s.key_pressed(4096))}, ':')
@@ -167,7 +169,7 @@ fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {
     let released = TestLuaMainState::default();
     assert_eq!(
         runtime.evaluate_text(text, &released).as_deref(),
-        Some("false:false:false:false:false:false:false:false:false:false")
+        Some("false:false:false:false:false:false:false:false:false:false:false:false")
     );
     assert!(!runtime.evaluate_draw(draw, &released));
     let held = TestLuaMainState {
@@ -176,7 +178,7 @@ fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {
     };
     assert_eq!(
         runtime.evaluate_text(text, &held).as_deref(),
-        Some("true:true:true:true:true:false:false:false:false:false")
+        Some("true:true:true:false:true:false:true:false:false:false:false:false")
     );
     assert!(runtime.evaluate_draw(draw, &held));
     assert_eq!(runtime.failure_log_count(), 0);

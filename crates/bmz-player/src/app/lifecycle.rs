@@ -189,9 +189,8 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     && !egui_consumed
                     && !is_synthetic
                     && event.state == ElementState::Pressed
-                    && !self.input.keyboard_repeat(event.physical_key, event.repeat)
                 {
-                    self.input.record_skin_key_press(event.physical_key);
+                    self.input.record_skin_key_press(event.physical_key, event.repeat);
                 }
                 if navigation_consumed_keyboard {
                     return;
