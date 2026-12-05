@@ -65,12 +65,13 @@ impl WinitApp {
             let table = |source_url: &str| self.table_breadcrumb(source_url);
             let sources = FolderNameSources {
                 text,
-                entered: &self.select.entered_folder_titles,
                 virtual_folders: self.select.virtual_folders.as_ref().ok(),
                 table: &table,
             };
-            directory_string(
-                self.select.folder_stack.iter().map(|path| select_folder_name(path, &sources)),
+            folder_directory(
+                &self.select.folder_stack,
+                &self.select.entered_folder_titles,
+                &sources,
             )
         };
         let current_folder = if self.select.ir_battle.active {
@@ -722,19 +723,25 @@ pub(in crate::app) fn directory_string(names: impl IntoIterator<Item = String>) 
 /// What names an open folder besides its path.
 pub(in crate::app) struct FolderNameSources<'a> {
     pub(in crate::app) text: Localizer,
-    /// `entered_folder_titles` of the select state.
-    pub(in crate::app) entered: &'a HashMap<String, String>,
     pub(in crate::app) virtual_folders: Option<&'a VirtualFolderCatalog>,
     pub(in crate::app) table: &'a dyn Fn(&str) -> TableBreadcrumb,
+}
+
+pub(in crate::app) fn folder_directory(
+    stack: &[String],
+    titles: &[Option<String>],
+    sources: &FolderNameSources<'_>,
+) -> String {
+    directory_string(stack.iter().enumerate().map(|(depth, path)| {
+        select_folder_name(path, titles.get(depth).and_then(Option::as_deref), sources)
+    }))
 }
 
 /// The name of an open folder as its bar shows it in the parent list. Names from
 /// the library and the settings follow the current data and locale; a same-folder
 /// view, a course's charts and a favorite song keep the title of the bar entered.
-pub(in crate::app) fn select_folder_name(path: &str, sources: &FolderNameSources<'_>) -> String {
+fn select_folder_name(path: &str, title: Option<&str>, sources: &FolderNameSources<'_>) -> String {
     let text = sources.text;
-    let entered =
-        |fallback: &str| sources.entered.get(path).cloned().unwrap_or_else(|| fallback.to_string());
     let file_name = |path: &str| {
         std::path::Path::new(path)
             .file_name()
@@ -747,14 +754,18 @@ pub(in crate::app) fn select_folder_name(path: &str, sources: &FolderNameSources
         _ if path == FAVORITE_CHART_PATH => "FAVORITE CHART".to_string(),
         _ if path == FAVORITE_SONG_PATH => "FAVORITE SONG".to_string(),
         _ if path == COURSE_ROOT_PATH => "COURSE".to_string(),
-        _ if parse_favorite_song_detail_path(path).is_some() => entered("FAVORITE SONG"),
-        _ if parse_course_contents_path(path).is_some() => entered("COURSE"),
+        _ if parse_favorite_song_detail_path(path).is_some() => {
+            title.unwrap_or("FAVORITE SONG").to_string()
+        }
+        _ if parse_course_contents_path(path).is_some() => title.unwrap_or("COURSE").to_string(),
         _ if let Some(query) = parse_search_query(path) => search_folder_name(query, text),
         _ if path.starts_with(VIRTUAL_FOLDER_PATH_PREFIX) => sources
             .virtual_folders
             .and_then(|catalog| catalog.folder_name(path))
             .unwrap_or_default(),
-        _ if let Some(folder) = parse_same_folder_path(path) => entered(&file_name(folder)),
+        _ if let Some(folder) = parse_same_folder_path(path) => {
+            title.map_or_else(|| file_name(folder), str::to_owned)
+        }
         _ if path.starts_with(TABLE_ROOT_PATH) => match parse_table_path(path) {
             Some(TablePath::Root) | None => text.text("select-difficulty-tables"),
             Some(TablePath::Table { source_url }) => (sources.table)(source_url).name,
@@ -765,6 +776,6 @@ pub(in crate::app) fn select_folder_name(path: &str, sources: &FolderNameSources
         _ if path.starts_with(CONFIG_ROOT_PATH) => {
             settings_folder_name_for_locale(path, text.locale())
         }
-        _ => file_name(path),
+        _ => title.map_or_else(|| file_name(path), str::to_owned),
     }
 }

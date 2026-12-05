@@ -241,6 +241,11 @@ impl WinitApp {
         {
             self.select.search.record_successful_query(query.to_owned());
         }
+        prepared.update_folder_titles(
+            &action,
+            &self.select.select_items,
+            &mut self.select.entered_folder_titles,
+        );
         self.select.folder_stack = prepared.folder_stack;
         self.select.virtual_folders = loaded.virtual_folders;
         self.select.selected_index_stack = prepared.selected_index_stack;

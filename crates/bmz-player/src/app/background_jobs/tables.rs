@@ -296,6 +296,7 @@ impl WinitApp {
             if self.select.folder_stack.iter().any(|path| path.contains(previous.source_prefix())) {
                 self.select.list_loader.cancel();
                 self.select.folder_stack.clear();
+                self.select.entered_folder_titles.clear();
                 self.select.selected_index_stack.clear();
                 self.select.selected_index = 0;
                 self.reset_selected_replay_slot();

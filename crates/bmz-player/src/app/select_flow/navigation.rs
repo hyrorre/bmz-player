@@ -178,6 +178,7 @@ impl WinitApp {
         ) {
             return;
         }
+        self.select.entered_folder_titles.push(None);
         self.reload_select_items();
         self.select.selected_index = 0;
         self.select.selection_generation = self.select.selection_generation.wrapping_add(1);
@@ -602,9 +603,6 @@ impl WinitApp {
         else {
             return;
         };
-        if let Some(title) = selected.and_then(entered_folder_title) {
-            self.select.entered_folder_titles.insert(path.clone(), title);
-        }
         if self.enter_select_folder(path) {
             tracing::info!(target = %description, "entered related chart view");
         }
@@ -618,8 +616,7 @@ impl WinitApp {
 
     pub(super) fn enter_or_play_selected(&mut self) {
         match self.select.select_items.get(self.select.selected_index).cloned() {
-            Some(SelectItem::Folder { path, name, .. }) => {
-                self.select.entered_folder_titles.insert(path.clone(), name);
+            Some(SelectItem::Folder { path, .. }) => {
                 self.enter_select_folder(path);
             }
             Some(SelectItem::Chart(row)) => {
@@ -1196,14 +1193,17 @@ pub(in crate::app) fn same_folder_target(
 
 /// The title of the folder an item opens, as beatoraja names the bar it enters:
 /// a same-folder view after the song's full title, a course's charts after the course.
-pub(in crate::app) fn entered_folder_title(item: &SelectItem) -> Option<String> {
+pub(in crate::app) fn entered_folder_title(item: &SelectItem, path: &str) -> Option<String> {
     match item {
-        SelectItem::Folder { name, .. } => Some(name.clone()),
+        SelectItem::Folder { name, path: target, .. } if target == path => Some(name.clone()),
         SelectItem::Chart(row) => {
-            let subtitle = row.chart.as_ref().map_or("", |chart| chart.subtitle.as_str());
-            Some(bmz_render::skin::full_label(row.display_title(), subtitle))
+            let chart = row.chart.as_ref()?;
+            (parse_same_folder_path(path) == Some(chart.folder_path.as_str()))
+                .then(|| bmz_render::skin::full_label(row.display_title(), &chart.subtitle))
         }
-        SelectItem::Course(row) => Some(row.title.clone()),
+        SelectItem::Course(row) if parse_course_contents_path(path) == Some(row.course_id) => {
+            Some(row.title.clone())
+        }
         _ => None,
     }
 }

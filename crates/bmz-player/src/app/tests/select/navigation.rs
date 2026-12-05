@@ -510,6 +510,46 @@ fn folder_entry_keeps_missing_table_chart_rows() {
 }
 
 #[test]
+fn folder_titles_follow_each_successful_entry_and_exit() {
+    let mut stack = Vec::new();
+    let mut indices = Vec::new();
+    let mut titles = Vec::new();
+    let same = same_folder_path("songs/a");
+    let chart = |subtitle: &str| {
+        let mut row = select_chart_row(7);
+        let chart = row.chart.as_mut().unwrap();
+        chart.folder_path = "songs/a".into();
+        chart.subtitle = subtitle.into();
+        SelectItem::Chart(row)
+    };
+    for (action, parent, expected) in [
+        (SelectListAction::Enter(same.clone()), chart("[NORMAL]"), vec![Some("Title 7 [NORMAL]")]),
+        (
+            SelectListAction::Enter("search".into()),
+            chart("[NORMAL]"),
+            vec![Some("Title 7 [NORMAL]"), None],
+        ),
+        (
+            SelectListAction::Enter(same),
+            chart("[ANOTHER]"),
+            vec![Some("Title 7 [NORMAL]"), None, Some("Title 7 [ANOTHER]")],
+        ),
+        (SelectListAction::Exit, folder("child"), vec![Some("Title 7 [NORMAL]"), None]),
+        (SelectListAction::Exit, folder("child"), vec![Some("Title 7 [NORMAL]")]),
+    ] {
+        let prepared = prepare_select_list(&action, &stack, &indices, 1, None, |_| {
+            Ok((vec![folder("child")], SelectModeFilter::All))
+        })
+        .unwrap()
+        .unwrap();
+        prepared.update_folder_titles(&action, &[folder("other"), parent], &mut titles);
+        assert_eq!(titles.iter().map(Option::as_deref).collect::<Vec<_>>(), expected);
+        stack = prepared.folder_stack;
+        indices = prepared.selected_index_stack;
+    }
+}
+
+#[test]
 fn folder_entry_checks_emptiness_after_mode_filter_fallback() {
     let data = ProfileTestDir::new();
     let (boot, path, _) = crate::app::tests::boot_chart::registered_charts(&data);

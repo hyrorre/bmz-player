@@ -339,7 +339,7 @@ impl WinitApp {
                 select_distributions: RefCell::new(Default::default()),
                 difficulty_tables: Vec::new(),
                 table_breadcrumb_cache: RefCell::new(HashMap::new()),
-                entered_folder_titles: HashMap::new(),
+                entered_folder_titles: Vec::new(),
                 difficulty_table_memberships: Default::default(),
                 difficulty_table_revision: 0,
                 select_folder_summaries,

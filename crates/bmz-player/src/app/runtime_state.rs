@@ -44,9 +44,8 @@ pub(super) struct SelectRuntimeState {
     /// Revision of the stored difficulty tables, shared by the Play membership cache.
     pub(super) difficulty_table_revision: u64,
     pub(super) table_breadcrumb_cache: RefCell<HashMap<String, TableBreadcrumb>>,
-    /// Bar titles of the folders entered from the list, by path. A same-folder view,
-    /// a course's charts and a favorite song are named after data their paths lack.
-    pub(super) entered_folder_titles: HashMap<String, String>,
+    /// Bar title at each depth of the current navigation history.
+    pub(super) entered_folder_titles: Vec<Option<String>>,
     pub(super) select_folder_summaries: SelectFolderSummaryRuntime,
     pub(super) folder_stack: Vec<String>,
     /// `folder_stack` の各階層に入る直前の `selected_index`。
@@ -109,6 +108,7 @@ pub(super) struct SelectCourseBuilderState {
     /// Library names of the added charts, shown in the builder window.
     pub(super) chart_titles: ChartTitles,
     pub(super) return_folder_stack: Vec<String>,
+    pub(super) return_folder_titles: Vec<Option<String>>,
     pub(super) return_selected_index_stack: Vec<usize>,
     pub(super) return_selected_index: usize,
 }

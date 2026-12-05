@@ -25,6 +25,26 @@ pub(in crate::app) struct PreparedSelectList {
     pub left_empty_folder: bool,
 }
 
+impl PreparedSelectList {
+    pub(in crate::app) fn update_folder_titles(
+        &self,
+        action: &SelectListAction,
+        parent_items: &[SelectItem],
+        titles: &mut Vec<Option<String>>,
+    ) {
+        titles.resize(self.folder_stack.len(), None);
+        if let SelectListAction::Enter(path) = action
+            && let Some(title) = titles.last_mut()
+        {
+            *title = self
+                .selected_index_stack
+                .last()
+                .and_then(|&index| parent_items.get(index))
+                .and_then(|item| select_flow_navigation::entered_folder_title(item, path));
+        }
+    }
+}
+
 /// Prepare navigation without changing the visible list or its history. An empty
 /// destination rejects entry; refresh/exit instead walk up to the nearest usable
 /// parent. Each candidate is loaded once, and errors leave the current view intact.

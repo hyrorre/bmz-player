@@ -417,6 +417,7 @@ impl WinitApp {
         self.select.ir_battle = Default::default();
         self.select.search = SelectSearchRuntime::new(Instant::now());
         self.select.folder_stack.clear();
+        self.select.entered_folder_titles.clear();
         self.select.selected_index_stack.clear();
         self.select.selected_index = 0;
         self.select.selection_generation = self.select.selection_generation.wrapping_add(1);
