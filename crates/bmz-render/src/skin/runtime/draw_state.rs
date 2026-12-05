@@ -465,6 +465,7 @@ pub struct SkinDrawState {
     pub result_gauge_graph_type: Option<i32>,
     /// Lua Result スキンの展開パネル (0=非表示、1=IR、2=グラフ)。
     pub result_panel: Option<i32>,
+    pub result_panel_toggled_by_e2: bool,
     /// RESULT replay slot status for OPTION_REPLAYDATA* / *_SAVED.
     pub result_replay_slots: [bool; 4],
     pub result_saved_replay_slots: [bool; 4],
@@ -812,6 +813,7 @@ impl Default for SkinDrawState {
             result_update_score_ms: None,
             result_gauge_graph_type: None,
             result_panel: None,
+            result_panel_toggled_by_e2: false,
             result_replay_slots: [false; 4],
             result_saved_replay_slots: [false; 4],
             failed_ms: None,

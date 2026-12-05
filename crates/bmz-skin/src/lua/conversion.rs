@@ -226,6 +226,14 @@ pub(super) fn lua_table_to_json(
     // while converting, and those calls can write globals that later probes
     // read, so convert fields in a fixed order. It also keeps callback IDs stable.
     entries.sort_by(|left, right| left.key.compare(&right.key));
+    // A runtime value may write Expand_op. Classify its readers after the values.
+    if path == "$"
+        && lua_result_panel_value(lua.globals().raw_get("Expand_op")?).is_some()
+        && let Some(index) =
+            entries.iter().position(|entry| entry.string_key() == Some(b"destination"))
+    {
+        entries[index..].rotate_left(1);
+    }
 
     if entries.is_empty() {
         // Skins can initialize an empty songlist even on screens without a list.

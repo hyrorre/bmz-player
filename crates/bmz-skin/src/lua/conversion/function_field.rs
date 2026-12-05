@@ -99,29 +99,25 @@ pub(super) fn handle_function_field(
             let inferred = if runtime_supported && (compat || shared_rank_state) {
                 false
             } else {
-                let globals = lua.globals();
-                let original_panel = globals.raw_get::<Value>("Expand_op")?;
-                let has_panel = lua_result_panel_value(original_panel.clone()).is_some();
-                let mut fields = JsonMap::new();
-                let inferred = infer_value_field(
-                    lua,
-                    function,
-                    path,
-                    metadata.object_id.as_deref(),
-                    if has_panel { &mut fields } else { &mut *object },
-                    main_state_probe,
-                );
-                let panel_changed =
-                    has_panel && globals.raw_get::<Value>("Expand_op")? != original_panel;
-                if panel_changed {
-                    globals.raw_set("Expand_op", original_panel)?;
-                    false
-                } else {
-                    object.extend(fields);
-                    inferred
-                }
+                let infer = |fields: &mut JsonMap<_, _>| {
+                    infer_value_field(
+                        lua,
+                        function,
+                        path,
+                        metadata.object_id.as_deref(),
+                        fields,
+                        main_state_probe,
+                    )
+                };
+                infer_panel_independent_value(lua, object, infer)?
             };
             if !inferred && runtime_supported {
+                if lua_result_panel_value(lua.globals().raw_get("Expand_op")?).is_some() {
+                    main_state_probe
+                        .lock()
+                        .map_err(|_| anyhow!("main_state probe lock poisoned"))?
+                        .has_runtime_global_panel_value = true;
+                }
                 let field_path = format!("{path}.value");
                 let callback_id = register_runtime_callback(
                     main_state_probe,
@@ -217,6 +213,41 @@ fn record_keylogger_lane_keyon_timer(
     {
         probe.keylogger_lane_keyon_timers.insert(lane, *timer);
     }
+}
+
+/// A reference can replace a value callback only if it gives the same result
+/// and preserves the active panel for every possible panel at draw time.
+fn infer_panel_independent_value(
+    lua: &Lua,
+    object: &mut JsonMap<String, JsonValue>,
+    infer: impl Fn(&mut JsonMap<String, JsonValue>) -> bool,
+) -> Result<bool> {
+    let globals = lua.globals();
+    let original = globals.raw_get::<Value>("Expand_op")?;
+    if lua_result_panel_value(original.clone()).is_none() {
+        return Ok(infer(object));
+    }
+    let result = (|| -> Result<Option<_>> {
+        let mut inferred = None;
+        for panel in 0..=2 {
+            globals.raw_set("Expand_op", panel)?;
+            let mut fields = JsonMap::new();
+            if !infer(&mut fields)
+                || lua_result_panel_value(globals.raw_get("Expand_op")?) != Some(panel)
+                || inferred.as_ref().is_some_and(|previous| previous != &fields)
+            {
+                return Ok(None);
+            }
+            inferred = Some(fields);
+        }
+        Ok(inferred)
+    })();
+    globals.raw_set("Expand_op", original)?;
+    if let Some(fields) = result? {
+        object.extend(fields);
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn infer_value_field(
@@ -439,11 +470,11 @@ fn infer_draw_field(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
 ) -> Result<()> {
     let object_id = metadata.object_id.as_deref();
-    let compat = main_state_probe
-        .lock()
-        .map_err(|_| anyhow!("main_state probe lock poisoned"))?
-        .runtime_mode
-        == LuaSkinRuntimeMode::Compat;
+    let (compat, runtime_panel_value) = {
+        let probe =
+            main_state_probe.lock().map_err(|_| anyhow!("main_state probe lock poisoned"))?;
+        (probe.runtime_mode == LuaSkinRuntimeMode::Compat, probe.has_runtime_global_panel_value)
+    };
     if compat && let Some((_, mode)) = lua_result_mode_upvalue(lua, function) {
         record_local_result_panel_default(main_state_probe, mode);
     }
@@ -488,7 +519,8 @@ fn infer_draw_field(
     };
 
     let field_path = format!("{path}.draw");
-    if let Some(draw) = draw {
+    if let Some(draw) = draw.filter(|expr| !(runtime_panel_value && expr.contains("result_panel(")))
+    {
         insert_expr(object, "draw", draw);
         tracing::debug!(%field_path, classification = "COMPILED", "classified Lua draw condition");
     } else {

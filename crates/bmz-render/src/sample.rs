@@ -272,6 +272,7 @@ pub fn sample_result_scene() -> AppSceneSnapshot {
         ln_score_policy_index: Some(0),
         result_gauge_graph_type: bmz_core::clear::GaugeType::Normal as i32,
         result_panel: 0,
+        result_panel_toggled_by_e2: false,
         favorite_chart: false,
         favorite_song: false,
         judge_counts: DisplayJudgeCounts {

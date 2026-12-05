@@ -12,10 +12,18 @@ const IR_BUTTON: &str = "BtnIrData";
 fn marker_context(loaded: LoadedSkinDocumentWithDependencies, ids: &[&str]) -> SkinContext {
     let mut text = Vec::new();
     let mut images = Vec::new();
+    let mut values = Vec::new();
     let mut destinations = Vec::new();
     for (index, dst) in
         loaded.document.all_destinations(&loaded.document.enabled_options()).iter().enumerate()
     {
+        if dst.id == "input_handler" {
+            let value = loaded.document.value.iter().find(|value| value.id == dst.id).unwrap();
+            values.push(value.clone());
+            destinations
+                .push(serde_json::json!({"id": dst.id, "dst":[{"x":0,"y":0,"w":1,"h":1,"a":0}]}));
+            continue;
+        }
         if !ids.contains(&dst.id.as_str()) {
             continue;
         }
@@ -42,6 +50,7 @@ fn marker_context(loaded: LoadedSkinDocumentWithDependencies, ids: &[&str]) -> S
         "type":7, "w":1920, "h":1080, "text":text, "image":images, "destination":destinations
     }))
     .unwrap();
+    document.value = values;
     document.user_selected_options = Some(loaded.document.enabled_options());
     let mut context = SkinContext::from_manifest_and_document(
         bmz_render::skin::default_skin_manifest(),
@@ -145,16 +154,24 @@ fn wmii_result_panel_buttons_and_ir_availability_in_auto_and_compat() {
         r#"
         local s = require('main_state')
         Expand_op = s.option(51) and 1 or 2
+        local held = s.option(1921)
         local function drawCheck(panel)
             if not s.option(51) then Expand_op = 2 end
             return Expand_op == panel
         end
         return {type=7, w=1920, h=1080,
+            value={{id='input_handler', value=function()
+                local now = s.option(1921)
+                if now and not held and s.option(51) then Expand_op = 3 - Expand_op end
+                held = now
+                return 0
+            end}},
             image={
                 {id='BtnGraphData', act=function() Expand_op=2 end},
                 {id='BtnIrData', act=function() if s.option(51) then Expand_op=1 end end}
             },
             destination={
+                {id='input_handler'},
                 {id='graphDataFrame', draw=function() return drawCheck(2) end},
                 {id='irDataFrame', draw=function() return drawCheck(1) end},
                 {id='BtnGraphData', draw=function() return drawCheck(1) end},
@@ -232,6 +249,34 @@ fn wmii_result_panel_buttons_and_ir_availability_in_auto_and_compat() {
                 }
                 state.result_panel = Some(panel);
                 assert_eq!(visible(&state), expected, "{mode:?} {path:?}");
+            }
+            // Native Result input applies the E2 switch before preparing the frame.
+            // Exercise the skin's numeric input handler before evaluating panel gates.
+            for (panel, expected) in
+                [(2, [IR_BUTTON, "graphDataFrame"]), (1, [GRAPH_BUTTON, "irDataFrame"])]
+            {
+                state.result_panel = Some(panel);
+                state.logical_input_held[1] = true;
+                state.result_panel_toggled_by_e2 = true;
+                assert_eq!(visible(&state), expected, "E2 press {mode:?} {path:?}");
+                state.result_panel_toggled_by_e2 = false;
+                assert_eq!(visible(&state), expected, "E2 hold {mode:?} {path:?}");
+                state.logical_input_held[1] = false;
+                assert_eq!(visible(&state), expected, "E2 release {mode:?} {path:?}");
+            }
+            if path == &fixture {
+                state.logical_input_held[1] = true;
+                assert_eq!(
+                    visible(&state),
+                    [IR_BUTTON, "graphDataFrame"],
+                    "skin-handled E2 {mode:?}"
+                );
+                state.logical_input_held[1] = false;
+                assert_eq!(
+                    visible(&state),
+                    [GRAPH_BUTTON, "irDataFrame"],
+                    "native binding restored"
+                );
             }
             if checks_ir_availability {
                 state.ir_ranking.online = false;

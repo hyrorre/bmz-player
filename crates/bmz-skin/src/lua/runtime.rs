@@ -107,6 +107,8 @@ pub enum LuaRuntimeInput {
 pub(super) struct LuaResultPanelBindings {
     global: bool,
     locals: Vec<(Function, i32)>,
+    /// Native panel observed through a handled E2 input during a value callback.
+    e2_panel: std::sync::atomic::AtomicI32,
 }
 
 impl LuaResultPanelBindings {
@@ -126,7 +128,30 @@ impl LuaResultPanelBindings {
                 seen.insert(identity).then(|| (function.clone(), index))
             })
             .collect();
-        Self { global, locals }
+        Self { global, locals, ..Default::default() }
+    }
+
+    fn observe_e2(&self, lua: &Lua, state: &dyn LuaMainState) {
+        if self.global
+            && state.result_panel_toggled_by_e2()
+            && let Some(panel @ (1 | 2)) = state.result_panel()
+            && lua.globals().raw_get::<Value>("Expand_op").ok().and_then(lua_result_panel_value)
+                == Some(panel)
+        {
+            self.e2_panel.store(panel, Ordering::Relaxed);
+        }
+    }
+
+    fn restore_native_toggle(&self, lua: &Lua) -> mlua::Result<()> {
+        let native = self.e2_panel.load(Ordering::Relaxed);
+        // WMII's numeric input handler toggles the same panel on E2. Keep
+        // the native switch and the handler's updated key/closure state.
+        if matches!(native, 1 | 2)
+            && lua_result_panel_value(lua.globals().raw_get("Expand_op")?) == Some(3 - native)
+        {
+            lua.globals().raw_set("Expand_op", native)?;
+        }
+        Ok(())
     }
 
     fn bind<'a>(&'a self, lua: &'a Lua, panel: Option<i32>) -> ResultPanelGuard<'a> {
@@ -743,7 +768,16 @@ impl LuaSkinRuntime {
             mlua::Error::runtime(format!("Lua callback was not registered at {}", callback.path))
         })?;
         self.with_optional_state(state, || {
-            function.call::<Value>(()).and_then(LuaRuntimeEvaluatedValue::from_lua)
+            let panel_value =
+                expected_kind == LuaRuntimeCallbackKind::Value && self.result_panel_bindings.global;
+            if panel_value {
+                self.result_panel_bindings.e2_panel.store(0, Ordering::Relaxed);
+            }
+            let result = function.call::<Value>(());
+            if panel_value {
+                self.result_panel_bindings.restore_native_toggle(&self.lua)?;
+            }
+            result.and_then(LuaRuntimeEvaluatedValue::from_lua)
         })?
     }
 
@@ -814,11 +848,17 @@ impl LuaRuntimeStateScope {
                 |lua, (operation, argument, second, third): (u8, Value, Value, Value)| {
                     let id = || <i32 as mlua::FromLua>::from_lua(argument.clone(), lua);
                     Ok(match operation {
-                        0 => {
-                            Value::Boolean(lua_boolean_property(lua, &argument)?.is_some_and(
-                                |property| state.option(property.id) ^ property.negated,
-                            ))
-                        }
+                        0 => Value::Boolean(lua_boolean_property(lua, &argument)?.is_some_and(
+                            |property| {
+                                let active = state.option(property.id);
+                                if property.id == bmz_skin_document::SKIN_OPTION_BMZ_INPUT_BASE + 1
+                                    && active
+                                {
+                                    self.result_panel_bindings.observe_e2(lua, state);
+                                }
+                                active ^ property.negated
+                            },
+                        )),
                         1 => Value::Integer(
                             lua_property_id(lua, &argument, PropertyFamily::Integer)?
                                 .map_or(0, |id| state.number(id)),

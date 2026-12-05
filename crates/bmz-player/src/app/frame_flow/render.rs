@@ -80,6 +80,9 @@ impl WinitApp {
         self.submit_manual_screenshot(&scene);
         let plan_start = Instant::now();
         self.renderer.prepare_scene(scene);
+        if result_view {
+            self.result.result_panel_toggled_by_e2 = false;
+        }
         self.collect_select_row_banner_textures();
         if play_view && let Some(play) = &mut self.play.active_play {
             crate::video_bga::update_video_bga_sample_sizes(

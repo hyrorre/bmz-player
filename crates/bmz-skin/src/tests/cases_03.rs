@@ -663,6 +663,52 @@ fn lua_skin_maps_result_panel_act_without_mutating_default() {
 }
 
 #[test]
+fn result_value_panel_assignment_survives_every_load_default() {
+    let root = unique_test_dir("bmz-result-panel-value");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("result.luaskin");
+    for initial in 0..=2 {
+        let source = r#"
+            local s=require('main_state')
+            Expand_op=INITIAL
+            return {type=7, value={{id='counter',value=function()
+                Expand_op=1
+                return s.number(71)
+            end}}, destination={{id='counter'},{id='ir',draw=function() return Expand_op==1 end}}}
+        "#
+        .replace("INITIAL", &initial.to_string());
+        fs::write(&path, source).unwrap();
+        let loaded = load_lua_skin_with_runtime_state(
+            &path,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &Default::default(),
+        )
+        .unwrap();
+        let value = loaded.document.value[0]
+            .value_expr
+            .strip_prefix("bmz:lua_value_callback:")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let destinations = loaded.document.all_destinations(&[]);
+        let draw =
+            destinations[1].draw.strip_prefix("bmz:lua_draw_callback:").unwrap().parse().unwrap();
+        assert_eq!(loaded.document.result_panel_default, Some(initial));
+        let mut runtime = loaded.lua_runtime.unwrap();
+        let state = TestLuaMainState { result_panel: Some(2), ..Default::default() };
+        runtime
+            .state_scope()
+            .with_state(&state, || {
+                assert!(!runtime.evaluate_draw_in_scope(draw));
+                assert_eq!(runtime.evaluate_number_in_scope(value), Some(0.0));
+                assert!(runtime.evaluate_draw_in_scope(draw));
+            })
+            .unwrap();
+    }
+}
+
+#[test]
 fn lua_skin_infers_fixed_delay_custom_timer() {
     let root = unique_test_dir("bmz-skin-lua");
     fs::create_dir_all(&root).unwrap();
