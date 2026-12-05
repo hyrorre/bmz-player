@@ -5,7 +5,7 @@ pub(in crate::lua) fn infer_result_panel_draw_condition(
     function: &Function,
     object_id: Option<&str>,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
-) -> Option<String> {
+) -> Result<Option<String>, ()> {
     const ALWAYS_TRUE: &str = "number(0) >= 0";
     const ALWAYS_FALSE: &str = "number(0) < 0";
 
@@ -15,8 +15,8 @@ pub(in crate::lua) fn infer_result_panel_draw_condition(
         .ok()
         .filter(|value| lua_result_panel_value(value.clone()).is_some());
     let local_original = if global_original.is_none() {
-        let (index, mode) = lua_result_mode_upvalue(lua, function)?;
-        record_local_result_panel_default(main_state_probe, mode)?;
+        let Some((index, mode)) = lua_result_mode_upvalue(lua, function) else { return Ok(None) };
+        record_local_result_panel_default(main_state_probe, mode).ok_or(())?;
         Some((index, mode))
     } else {
         None
@@ -45,7 +45,7 @@ pub(in crate::lua) fn infer_result_panel_draw_condition(
                 global_original.as_ref(),
                 local_original,
             );
-            return None;
+            return Err(());
         }
         let specialized = infer_result_score_draw(function, object_id, main_state_probe);
         conditions.push(if result_score_draw_object(object_id) {
@@ -55,11 +55,25 @@ pub(in crate::lua) fn infer_result_panel_draw_condition(
                 .or_else(|| infer_boolean_predicate(lua, function, main_state_probe, object_id))
                 .or_else(|| infer_config_or_panel_constant_draw(lua, function, true))
         });
+        // A callback can change the active panel when IR becomes unavailable.
+        // An inferred predicate would otherwise depend on the order of probes.
+        if global_original.is_some()
+            && globals.raw_get::<Value>("Expand_op").ok().and_then(lua_result_panel_value)
+                != Some(panel)
+        {
+            restore_result_panel_probe_state(
+                lua,
+                function,
+                global_original.as_ref(),
+                local_original,
+            );
+            return Err(());
+        }
     }
     restore_result_panel_probe_state(lua, function, global_original.as_ref(), local_original);
 
     if conditions.windows(2).all(|pair| pair[0] == pair[1]) {
-        return None;
+        return Ok(None);
     }
 
     let branches = conditions
@@ -74,7 +88,7 @@ pub(in crate::lua) fn infer_result_panel_draw_condition(
                 .collect(),
         })
         .collect::<Vec<_>>();
-    (!branches.is_empty()).then(|| branches.join(" or "))
+    Ok((!branches.is_empty()).then(|| branches.join(" or ")))
 }
 
 pub(in crate::lua) fn restore_result_panel_probe_state(

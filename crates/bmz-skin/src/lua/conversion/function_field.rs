@@ -99,14 +99,27 @@ pub(super) fn handle_function_field(
             let inferred = if runtime_supported && (compat || shared_rank_state) {
                 false
             } else {
-                infer_value_field(
+                let globals = lua.globals();
+                let original_panel = globals.raw_get::<Value>("Expand_op")?;
+                let has_panel = lua_result_panel_value(original_panel.clone()).is_some();
+                let mut fields = JsonMap::new();
+                let inferred = infer_value_field(
                     lua,
                     function,
                     path,
                     metadata.object_id.as_deref(),
-                    object,
+                    if has_panel { &mut fields } else { &mut *object },
                     main_state_probe,
-                )
+                );
+                let panel_changed =
+                    has_panel && globals.raw_get::<Value>("Expand_op")? != original_panel;
+                if panel_changed {
+                    globals.raw_set("Expand_op", original_panel)?;
+                    false
+                } else {
+                    object.extend(fields);
+                    inferred
+                }
             };
             if !inferred && runtime_supported {
                 let field_path = format!("{path}.value");
@@ -439,36 +452,39 @@ fn infer_draw_field(
     let draw = if compat || has_shared_result_rank_state(lua, function, object_id) {
         None
     } else {
-        infer_result_panel_draw_condition(lua, function, object_id, main_state_probe)
-            .or_else(|| {
-                infer_luxe_flat_select_score_draw(lua, function, object_id, main_state_probe)
-            })
-            .or_else(|| infer_result_score_draw(function, object_id, main_state_probe))
-            .or_else(|| {
-                metadata.gauge_lead_glow.as_ref().map(|(group, below_border, part)| {
-                    format!(
-                        "gauge_lead_glow({group},{part},{})",
-                        if *below_border { "below" } else { "above" }
-                    )
+        infer_result_panel_draw_condition(lua, function, object_id, main_state_probe).ok().and_then(
+            |draw| {
+                draw.or_else(|| {
+                    infer_luxe_flat_select_score_draw(lua, function, object_id, main_state_probe)
                 })
-            })
-            .or_else(|| {
-                let keylogger = metadata.keylogger.as_ref()?;
-                Some(format!(
-                    "keylogger_{}({},{},{})",
-                    keylogger.graph_kind,
-                    keylogger.lane,
-                    keylogger.slot?,
-                    keylogger.kind.as_deref()?
-                ))
-            })
-            .or_else(|| {
-                infer_gauge_value_digit_draw_condition(function, object_id, main_state_probe)
-            })
-            .or_else(|| {
-                infer_select_score_available_draw_condition(lua, function, main_state_probe)
-            })
-            .or_else(|| infer_boolean_predicate(lua, function, main_state_probe, object_id))
+                .or_else(|| infer_result_score_draw(function, object_id, main_state_probe))
+                .or_else(|| {
+                    metadata.gauge_lead_glow.as_ref().map(|(group, below_border, part)| {
+                        format!(
+                            "gauge_lead_glow({group},{part},{})",
+                            if *below_border { "below" } else { "above" }
+                        )
+                    })
+                })
+                .or_else(|| {
+                    let keylogger = metadata.keylogger.as_ref()?;
+                    Some(format!(
+                        "keylogger_{}({},{},{})",
+                        keylogger.graph_kind,
+                        keylogger.lane,
+                        keylogger.slot?,
+                        keylogger.kind.as_deref()?
+                    ))
+                })
+                .or_else(|| {
+                    infer_gauge_value_digit_draw_condition(function, object_id, main_state_probe)
+                })
+                .or_else(|| {
+                    infer_select_score_available_draw_condition(lua, function, main_state_probe)
+                })
+                .or_else(|| infer_boolean_predicate(lua, function, main_state_probe, object_id))
+            },
+        )
     };
 
     let field_path = format!("{path}.draw");

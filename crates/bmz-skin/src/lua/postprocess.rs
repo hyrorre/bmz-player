@@ -55,6 +55,14 @@ pub(super) fn result_panel_from_local_mode(mode: i32) -> Option<i32> {
     }
 }
 
+pub(super) fn result_panel_event(panel: i32) -> Option<i32> {
+    match panel {
+        1 => Some(SKIN_EVENT_RESULT_PANEL_IR),
+        2 => Some(SKIN_EVENT_RESULT_PANEL_GRAPH),
+        _ => None,
+    }
+}
+
 pub(super) fn record_local_result_panel_default(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
     mode: i32,

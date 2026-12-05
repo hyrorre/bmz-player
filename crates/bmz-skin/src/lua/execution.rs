@@ -150,6 +150,10 @@ pub(super) fn execute_lua_skin(
         .set_mode(ChunkMode::Text)
         .eval::<Value>()
         .with_context(|| format!("failed to execute lua skin: {}", input.display()))?;
+    // The initial panel belongs to scene load. Probes may run callbacks that
+    // change it while simulating a different runtime state.
+    let initial_result_panel =
+        lua.globals().raw_get::<Value>("Expand_op").ok().and_then(lua_result_panel_value);
     apply_lua_scene_boolean_state(&lua, &resolved_runtime_state, Some(&dependencies))?;
     let scene_audio_actions = {
         let mut probe =
@@ -176,11 +180,7 @@ pub(super) fn execute_lua_skin(
         &instruction_budget,
         &mut table_budget,
     )?;
-    let result_panel_default = lua
-        .globals()
-        .get::<Value>("Expand_op")
-        .ok()
-        .and_then(lua_result_panel_value)
+    let result_panel_default = initial_result_panel
         .or_else(|| main_state_probe.lock().ok().and_then(|probe| probe.result_panel_default));
     record_static_skin_config_option_dependencies(&source, &skin_options, &dependencies);
 

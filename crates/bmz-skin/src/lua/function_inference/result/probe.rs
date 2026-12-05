@@ -239,7 +239,7 @@ pub(in crate::lua) fn infer_result_panel_act_at_load(
             return None;
         }
         let panel = isolated.globals().raw_get::<Value>("Expand_op").ok()?;
-        return result_panel_event(lua_result_panel_value(panel)?);
+        return result_panel_event(lua_result_panel_value(panel)?).map(i64::from);
     }
 
     // Luxe Flat keeps the active tab in a local closure upvalue instead of the
@@ -257,15 +257,7 @@ pub(in crate::lua) fn infer_result_panel_act_at_load(
         return None;
     }
     let (_, mode) = lua_result_mode_upvalue(&isolated, &isolated_function)?;
-    result_panel_event(result_panel_from_local_mode(mode)?)
-}
-
-pub(in crate::lua) fn result_panel_event(panel: i32) -> Option<i64> {
-    match panel {
-        1 => Some(i64::from(SKIN_EVENT_RESULT_PANEL_IR)),
-        2 => Some(i64::from(SKIN_EVENT_RESULT_PANEL_GRAPH)),
-        _ => None,
-    }
+    result_panel_event(result_panel_from_local_mode(mode)?).map(i64::from)
 }
 
 pub(in crate::lua) fn collect_number_refs(

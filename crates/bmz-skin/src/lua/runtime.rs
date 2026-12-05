@@ -286,7 +286,22 @@ impl LuaSkinRuntime {
         self.begin_runtime_callback();
         let events = self.events.clone();
         let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
-            self.with_optional_state(state, || events.call(&callback, arg1, arg2))
+            self.with_optional_state(state, || {
+                let globals = self.lua.globals();
+                let panel =
+                    || globals.raw_get::<Value>("Expand_op").ok().and_then(lua_result_panel_value);
+                let previous_panel = self.result_panel_bindings.global.then(panel).flatten();
+                if events.call(&callback, arg1, arg2)
+                    && let Some(previous_panel) = previous_panel
+                    && let Some(id) = panel()
+                        .filter(|&panel| panel != previous_panel)
+                        .and_then(result_panel_event)
+                {
+                    // The runtime scope restores its injected panel. Send the
+                    // click's change through the app's normal Result event path.
+                    events.push_effect(SkinLuaEffect::Event { id, arg1, arg2 });
+                }
+            })
         }));
         match result {
             Ok(Ok(())) => {}

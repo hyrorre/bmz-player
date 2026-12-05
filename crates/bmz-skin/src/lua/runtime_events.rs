@@ -202,14 +202,16 @@ impl LuaRuntimeEvents {
 
     /// Calls an `act` / event function. Errors are logged once and swallowed,
     /// like beatoraja's `loadEvent` wrapper.
-    pub(super) fn call(&self, callback: &LuaEventCallback, arg1: i32, arg2: i32) {
+    pub(super) fn call(&self, callback: &LuaEventCallback, arg1: i32, arg2: i32) -> bool {
         let Some(_guard) = self.enter() else {
             self.log_failure_once(&callback.path, "Lua event nesting limit reached");
-            return;
+            return false;
         };
         if let Err(error) = callback.function.call::<()>((arg1, arg2)) {
             self.log_failure_once(&callback.path, &error.to_string());
+            return false;
         }
+        true
     }
 
     /// beatoraja `MainState.executeEvent(id, arg1, arg2)`: only custom events
@@ -227,7 +229,9 @@ impl LuaRuntimeEvents {
             return;
         };
         match action {
-            Some(LuaCustomEventAction::Function(callback)) => self.call(&callback, arg1, arg2),
+            Some(LuaCustomEventAction::Function(callback)) => {
+                self.call(&callback, arg1, arg2);
+            }
             Some(LuaCustomEventAction::Builtin(event)) if LUA_CUSTOM_EVENT_IDS.contains(&event) => {
                 // EventFactory routes numeric custom IDs through MainState too.
                 // Count numeric actions as a level so all-numeric cycles are bounded.

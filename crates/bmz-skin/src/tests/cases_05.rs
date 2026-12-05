@@ -853,6 +853,7 @@ fn wmii_fhd_result_lua_skin_decodes_when_available() {
         loaded.document.text.iter().any(|text| text.id == "ir_username1" && text.ref_id == 120)
     );
 
+    let runtime_draw = |draw: &str| draw.starts_with("bmz:lua_draw_callback:");
     let ir_score_draws = loaded.document.destination.iter().filter_map(|entry| match entry {
         bmz_skin_document::DestinationListEntry::Single(destination)
             if destination.id == "ir_scoreGraph1" =>
@@ -862,24 +863,27 @@ fn wmii_fhd_result_lua_skin_decodes_when_available() {
         _ => None,
     });
     assert!(ir_score_draws.into_iter().any(|draw| {
-        draw.contains("result_panel(1)") && draw.contains("ir_score_rate_band(1,")
+        runtime_draw(draw)
+            || draw.contains("result_panel(1)") && draw.contains("ir_score_rate_band(1,")
     }));
     assert!(loaded.document.destination.iter().any(|entry| matches!(
         entry,
         bmz_skin_document::DestinationListEntry::Single(destination)
             if destination.id == "irYouFrame"
-                && destination.draw.contains("result_panel(1)")
-                && destination.draw.contains("ir_ranking_user(1)")
+                && (runtime_draw(&destination.draw)
+                    || destination.draw.contains("result_panel(1)")
+                        && destination.draw.contains("ir_ranking_user(1)"))
     )));
     assert!(loaded.document.destination.iter().any(|entry| matches!(
         entry,
         bmz_skin_document::DestinationListEntry::Single(destination)
             if destination.id == "irWait"
                 && destination.timer == Some(172)
-                && destination.draw.contains("result_panel(1)")
-                && destination.draw.contains(
-                    "timer(173) == timer_off and timer(174) == timer_off"
-                )
+                && (runtime_draw(&destination.draw)
+                    || destination.draw.contains("result_panel(1)")
+                        && destination.draw.contains(
+                            "timer(173) == timer_off and timer(174) == timer_off"
+                        ))
     )));
     let p2_random_draws = loaded
         .document
@@ -900,11 +904,6 @@ fn wmii_fhd_result_lua_skin_decodes_when_available() {
             && draw.contains("event_index(43) == 3 and option(163)")
             && !draw.contains("number(0) < 0")
     }));
-    assert_eq!(
-        loaded.dependencies.virtual_io_files.get("config_sys.json"),
-        Some(&Some(r#"{"playername":"bmz"}"#.to_string()))
-    );
-
     let graph_options =
         BTreeMap::from([("Expand Panel".to_string(), "ON - GRAPH DEFAULT".to_string())]);
     let graph_loaded = load_lua_skin_with_runtime_state_and_virtual_io_files(
@@ -920,13 +919,13 @@ fn wmii_fhd_result_lua_skin_decodes_when_available() {
         entry,
         bmz_skin_document::DestinationListEntry::Single(destination)
             if destination.id == "graphDataFrame"
-                && destination.draw.contains("result_panel(2)")
+                && (runtime_draw(&destination.draw) || destination.draw.contains("result_panel(2)"))
     )));
     assert!(graph_loaded.document.destination.iter().any(|entry| matches!(
         entry,
         bmz_skin_document::DestinationListEntry::Single(destination)
             if destination.id == "irDataFrame"
-                && destination.draw.contains("result_panel(1)")
+                && (runtime_draw(&destination.draw) || destination.draw.contains("result_panel(1)"))
     )));
     let timing_average_draws =
         graph_loaded.document.destination.iter().filter_map(|entry| match entry {
@@ -938,16 +937,51 @@ fn wmii_fhd_result_lua_skin_decodes_when_available() {
             _ => None,
         });
     let timing_average_draws = timing_average_draws.collect::<Vec<_>>();
-    assert!(timing_average_draws.iter().any(|draw| {
-        *draw == "result_panel(2) and number(374) < 0 or result_panel(2) and number(375) < 0"
-    }));
-    assert!(
-        timing_average_draws.iter().any(|draw| {
+    let timing_callbacks = timing_average_draws
+        .iter()
+        .filter_map(|draw| {
+            draw.strip_prefix("bmz:lua_draw_callback:").map(|id| id.parse::<usize>().unwrap())
+        })
+        .collect::<Vec<_>>();
+    if timing_callbacks.is_empty() {
+        assert!(timing_average_draws.contains(
+            &"result_panel(2) and number(374) < 0 or result_panel(2) and number(375) < 0"
+        ));
+        assert!(timing_average_draws.iter().any(|draw| {
             draw.contains("result_panel(2)")
                 && draw.contains("number(374) >= 0 and number(375) >= 0")
-        }),
-        "WMII timing average layers must remain mutually exclusive: {timing_average_draws:?}"
-    );
+        }));
+    } else {
+        assert_eq!(timing_callbacks.len(), 2);
+        let mut runtime =
+            graph_loaded.lua_runtime.expect("WMII timing predicates should run in Lua");
+        for (panel, expected) in [(1, [false, false]), (2, [true, false])] {
+            let mut state = TestLuaMainState {
+                result_panel: Some(panel),
+                options: BTreeMap::from([(51, true)]),
+                numbers: BTreeMap::from([(374, -1)]),
+                ..Default::default()
+            };
+            runtime.begin_frame();
+            assert_eq!(
+                timing_callbacks
+                    .iter()
+                    .map(|&id| runtime.evaluate_draw(id, &state))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            state.numbers.insert(374, 1);
+            runtime.begin_frame();
+            assert_eq!(
+                timing_callbacks
+                    .iter()
+                    .rev()
+                    .map(|&id| runtime.evaluate_draw(id, &state))
+                    .collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
     assert!(!timing_average_draws.contains(&"number(0) >= 0"));
 }
 

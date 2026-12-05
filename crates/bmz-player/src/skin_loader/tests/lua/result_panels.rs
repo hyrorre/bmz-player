@@ -1,10 +1,17 @@
 use super::*;
+use bmz_render::skin::{
+    SKIN_EVENT_RESULT_PANEL_GRAPH, SKIN_EVENT_RESULT_PANEL_IR, SkinClickTarget, SkinLuaEffect,
+};
+
+const GRAPH_BUTTON: &str = "BtnGraphData";
+const IR_BUTTON: &str = "BtnIrData";
 
 /// Use the original skin's decoded draw/op predicates and live callbacks, but
 /// replace the visual assets with text markers so GPU/font/image availability
 /// cannot hide a bad predicate. The production renderer evaluates both paths.
 fn marker_context(loaded: LoadedSkinDocumentWithDependencies, ids: &[&str]) -> SkinContext {
     let mut text = Vec::new();
+    let mut images = Vec::new();
     let mut destinations = Vec::new();
     for (index, dst) in
         loaded.document.all_destinations(&loaded.document.enabled_options()).iter().enumerate()
@@ -18,10 +25,21 @@ fn marker_context(loaded: LoadedSkinDocumentWithDependencies, ids: &[&str]) -> S
             "id":marker, "draw":dst.draw, "op":dst.op,
             "dst":[{"x":0,"y":0,"w":300,"h":20}]
         }));
+        if let Some(x) = match dst.id.as_str() {
+            GRAPH_BUTTON => Some(320),
+            IR_BUTTON => Some(640),
+            _ => None,
+        } {
+            let image = loaded.document.image.iter().find(|image| image.id == dst.id).unwrap();
+            images.push(serde_json::json!({"id":dst.id, "act":image.act}));
+            destinations.push(serde_json::json!({
+                "id":dst.id, "draw":dst.draw, "op":dst.op, "dst":[{"x":x,"y":0,"w":300,"h":20}]
+            }));
+        }
     }
     assert!(!destinations.is_empty());
     let mut document: SkinDocument = serde_json::from_value(serde_json::json!({
-        "type":7, "w":1920, "h":1080, "text":text, "destination":destinations
+        "type":7, "w":1920, "h":1080, "text":text, "image":images, "destination":destinations
     }))
     .unwrap();
     document.user_selected_options = Some(loaded.document.enabled_options());
@@ -89,6 +107,7 @@ fn result_panels_luxe_flat_and_wmii_switch_all_parts_in_auto_and_compat() {
                 let ids = graph_ids.iter().chain(&ir_ids).copied().collect::<Vec<_>>();
                 let context = marker_context(loaded, &ids);
                 let mut state = SkinDrawState { elapsed_ms: 5000, ..Default::default() };
+                state.ir_ranking.online = true;
                 state.ir_ranking.entries[0].rank = Some(1);
                 // Reuse the same VM/context across transitions and repeated frames.
                 for panel in [2, 1, 1, 2, 0, 1, 2] {
@@ -111,6 +130,113 @@ fn result_panels_luxe_flat_and_wmii_switch_all_parts_in_auto_and_compat() {
                     expected.sort();
                     assert_eq!(visible, expected, "{relative} {mode:?} {layout} panel={panel}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn wmii_result_panel_buttons_and_ir_availability_in_auto_and_compat() {
+    let root = unique_test_dir("bmz-result-panel-ir-availability");
+    fs::create_dir_all(&root).unwrap();
+    let fixture = root.join("result.luaskin");
+    fs::write(
+        &fixture,
+        r#"
+        local s = require('main_state')
+        Expand_op = s.option(51) and 1 or 2
+        local function drawCheck(panel)
+            if not s.option(51) then Expand_op = 2 end
+            return Expand_op == panel
+        end
+        return {type=7, w=1920, h=1080,
+            image={
+                {id='BtnGraphData', act=function() Expand_op=2 end},
+                {id='BtnIrData', act=function() if s.option(51) then Expand_op=1 end end}
+            },
+            destination={
+                {id='graphDataFrame', draw=function() return drawCheck(2) end},
+                {id='irDataFrame', draw=function() return drawCheck(1) end},
+                {id='BtnGraphData', draw=function() return drawCheck(1) end},
+                {id='BtnIrData', draw=function() return drawCheck(2) and s.option(51) end}
+            }}
+    "#,
+    )
+    .unwrap();
+    let installed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/skins/WMII_FHD/result/result.luaskin");
+    for path in [&fixture, &installed] {
+        if !path.is_file() {
+            continue;
+        }
+        // Older installed WMII builds predate the runtime IR availability check.
+        let checks_ir_availability = path == &fixture
+            || fs::read_to_string(path.with_file_name("resultExpand.lua"))
+                .is_ok_and(|source| source.contains("syncPanelState"));
+        for mode in [bmz_skin::LuaSkinRuntimeMode::Auto, bmz_skin::LuaSkinRuntimeMode::Compat] {
+            let load_state = LuaLoadRuntimeState {
+                runtime_mode: mode,
+                option_values: BTreeMap::from([(50, false), (51, true), (160, true)]),
+                ..Default::default()
+            };
+            let loaded = load_skin_document_uncached(
+                path,
+                SkinKind::Result,
+                &BTreeMap::from([("Expand Panel".into(), "ON - IR DEFAULT".into())]),
+                &BTreeMap::new(),
+                &load_state,
+            )
+            .unwrap();
+            assert_eq!(loaded.document.result_panel_default, Some(1), "{mode:?} {path:?}");
+            let mut state = SkinDrawState {
+                elapsed_ms: 5_000,
+                result_panel: loaded.document.result_panel_default,
+                ..Default::default()
+            };
+            let context =
+                marker_context(loaded, &["graphDataFrame", "irDataFrame", GRAPH_BUTTON, IR_BUTTON]);
+            state.ir_ranking.online = true;
+
+            let visible = |state: &SkinDrawState| {
+                context.begin_frame();
+                let mut names = context
+                    .static_document_items_for_state(state)
+                    .into_iter()
+                    .filter_map(|item| {
+                        if let SkinRenderItem::Text { text, .. } = item { Some(text) } else { None }
+                    })
+                    .collect::<Vec<_>>();
+                names.sort();
+                names
+            };
+            let hit_at = |state: &SkinDrawState, x: f32| {
+                context.result_click_hit(state, x / 1920.0, 1.0 - 10.0 / 1080.0)
+            };
+            assert_eq!(visible(&state), [GRAPH_BUTTON, "irDataFrame"], "{mode:?} {path:?}");
+            for (x, hidden_x, event, panel, expected) in [
+                (330.0, 650.0, SKIN_EVENT_RESULT_PANEL_GRAPH, 2, [IR_BUTTON, "graphDataFrame"]),
+                (650.0, 330.0, SKIN_EVENT_RESULT_PANEL_IR, 1, [GRAPH_BUTTON, "irDataFrame"]),
+            ] {
+                assert!(hit_at(&state, hidden_x).is_none(), "{mode:?} {path:?}");
+                let hit = hit_at(&state, x)
+                    .unwrap_or_else(|| panic!("{mode:?} {path:?}: visible panel button {x}"));
+                let SkinClickTarget::Event { event_id, .. } = hit.target else { panic!("{hit:?}") };
+                if context.queue_lua_act(event_id, 0, 0) {
+                    visible(&state);
+                    assert_eq!(
+                        context.take_lua_effects(),
+                        [SkinLuaEffect::Event { id: event, arg1: 0, arg2: 0 }]
+                    );
+                } else {
+                    assert_eq!(event_id, event);
+                }
+                state.result_panel = Some(panel);
+                assert_eq!(visible(&state), expected, "{mode:?} {path:?}");
+            }
+            if checks_ir_availability {
+                state.ir_ranking.online = false;
+                assert_eq!(visible(&state), ["graphDataFrame"], "{mode:?} {path:?}");
+                assert!(hit_at(&state, 650.0).is_none(), "{mode:?} {path:?}");
             }
         }
     }

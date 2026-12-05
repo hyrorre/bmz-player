@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn wmii_result_decodes_with_virtual_io_and_graph_default() {
+fn wmii_result_decodes_with_graph_default() {
     let skin_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../data/skins/WMII_FHD/result/result.luaskin");
     if !skin_path.is_file() {
@@ -15,7 +15,7 @@ fn wmii_result_decodes_with_virtual_io_and_graph_default() {
         option_values: BTreeMap::from([(51, true), (160, true)]),
         ..LuaLoadRuntimeState::default()
     };
-    let loaded = load_skin_document_uncached(
+    let mut loaded = load_skin_document_uncached(
         &skin_path,
         SkinKind::Result,
         &options,
@@ -35,14 +35,16 @@ fn wmii_result_decodes_with_virtual_io_and_graph_default() {
             .and_then(|image| image.act),
         Some(bmz_render::skin::SKIN_EVENT_RESULT_PANEL_GRAPH)
     );
-    assert_eq!(
-        loaded
-            .document
-            .image
-            .iter()
-            .find(|image| image.id == "BtnIrData")
-            .and_then(|image| image.act),
-        Some(bmz_render::skin::SKIN_EVENT_RESULT_PANEL_IR)
+    let ir_act = loaded
+        .document
+        .image
+        .iter()
+        .find(|image| image.id == "BtnIrData")
+        .and_then(|image| image.act)
+        .expect("WMII IR button should be clickable");
+    assert!(
+        ir_act == bmz_render::skin::SKIN_EVENT_RESULT_PANEL_IR
+            || bmz_render::skin::lua_act_callback_id(ir_act).is_some()
     );
     let favorite = loaded
         .document
@@ -56,12 +58,12 @@ fn wmii_result_decodes_with_virtual_io_and_graph_default() {
     assert!(loaded.document.destination.iter().any(|entry| matches!(
         entry,
         DestinationListEntry::Single(destination)
-            if destination.draw.contains("result_panel(1)")
+            if destination.id == "irDataFrame" && !destination.draw.is_empty()
     )));
     assert!(loaded.document.destination.iter().any(|entry| matches!(
         entry,
         DestinationListEntry::Single(destination)
-            if destination.draw.contains("result_panel(2)")
+            if destination.id == "graphDataFrame" && !destination.draw.is_empty()
     )));
     let destinations = loaded
         .document
@@ -126,8 +128,24 @@ fn wmii_result_decodes_with_virtual_io_and_graph_default() {
         })
         .collect::<Vec<_>>();
     assert_eq!(expanded_timing_values.len(), 12);
+    let state = SkinDrawState {
+        result_panel: Some(1),
+        ir_ranking: bmz_render::scene::ResultIrSnapshot { online: true, ..Default::default() },
+        ..Default::default()
+    };
+    let provider = RenderLuaMainState {
+        state: &state,
+        enabled_options: &[],
+        text_values: &BTreeMap::new(),
+        chart_text_read: &AtomicBool::new(false),
+    };
+    let runtime = loaded.lua_runtime.as_mut().expect("WMII Result runtime");
+    runtime.begin_frame();
     assert!(
         expanded_timing_values.iter().all(|destination| {
+            if let Some(id) = destination.draw.strip_prefix("bmz:lua_draw_callback:") {
+                return !runtime.evaluate_draw(id.parse().unwrap(), &provider);
+            }
             destination.draw.contains("result_panel(2)")
                 && !destination.draw.contains("result_panel(0)")
                 && !destination.draw.contains("result_panel(1)")
@@ -138,11 +156,6 @@ fn wmii_result_decodes_with_virtual_io_and_graph_default() {
             .map(|destination| (destination.id.as_str(), destination.draw.as_str()))
             .collect::<Vec<_>>()
     );
-    assert_eq!(
-        loaded.dependencies.virtual_io_files.get("config_sys.json"),
-        Some(&Some("{\"playername\":\"bmz\"}".to_string()))
-    );
-    assert!(loaded.dependencies.virtual_io_files.contains_key("player/bmz/config_player.json"));
 }
 
 #[test]

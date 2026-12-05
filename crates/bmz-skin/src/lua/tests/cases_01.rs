@@ -550,6 +550,7 @@ fn infers_wmii_result_panel_gates_without_mutating_default() {
             None,
             &probe,
         )
+        .unwrap()
         .as_deref(),
         Some("result_panel(1)")
     );
@@ -560,6 +561,7 @@ fn infers_wmii_result_panel_gates_without_mutating_default() {
             None,
             &probe,
         )
+        .unwrap()
         .as_deref(),
         Some("result_panel(0) or result_panel(2)")
     );
@@ -570,6 +572,7 @@ fn infers_wmii_result_panel_gates_without_mutating_default() {
             Some("ir_scoreGraph3"),
             &probe,
         )
+        .unwrap()
         .as_deref(),
         Some("result_panel(1) and ir_score_rate_band(3,7,8)")
     );
@@ -580,6 +583,7 @@ fn infers_wmii_result_panel_gates_without_mutating_default() {
             Some("irYouFrame"),
             &probe,
         )
+        .unwrap()
         .as_deref(),
         Some("result_panel(1) and ir_ranking_user(3)")
     );
@@ -590,6 +594,7 @@ fn infers_wmii_result_panel_gates_without_mutating_default() {
             Some("timingAvg"),
             &probe,
         )
+        .unwrap()
         .as_deref(),
         Some("result_panel(2) and number(374) < 0 or result_panel(2) and number(375) < 0")
     );
@@ -600,6 +605,7 @@ fn infers_wmii_result_panel_gates_without_mutating_default() {
             Some("timingAvg"),
             &probe,
         )
+        .unwrap()
         .as_deref(),
         Some("result_panel(2) and number(374) >= 0 and number(375) >= 0")
     );
@@ -648,6 +654,7 @@ fn infers_luxe_flat_local_result_panel_state_without_mutating_default() {
             None,
             &probe,
         )
+        .unwrap()
         .as_deref(),
         Some("result_panel(2)")
     );
@@ -658,6 +665,7 @@ fn infers_luxe_flat_local_result_panel_state_without_mutating_default() {
             None,
             &probe,
         )
+        .unwrap()
         .as_deref(),
         Some("result_panel(1)")
     );
@@ -668,6 +676,7 @@ fn infers_luxe_flat_local_result_panel_state_without_mutating_default() {
             None,
             &probe,
         )
+        .unwrap()
         .as_deref(),
         Some("result_panel(2) and number(71) >= 0")
     );
