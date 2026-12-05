@@ -341,6 +341,8 @@ fn populate_visible_long_notes(
             alpha,
         });
     }
+    let limit = session.constant_enabled.then(|| constant_boundary(session, scroll_time));
+    let mut limit_y = None;
     for (pair_index, long) in visible_long_notes(
         &session.chart.long_notes,
         &cache.long_note_index,
@@ -359,8 +361,20 @@ fn populate_visible_long_notes(
             long.start_time,
             cursor_tick,
         );
-        let tail =
-            scroll.endpoint_progress(long.end_tick, long.end_sub_tick, long.end_time, cursor_tick);
+        let tail = match limit {
+            // Even during a positive fade, the LN has no drawable length yet.
+            Some(limit) if limit <= long.start_time => continue,
+            Some(limit) if limit < long.end_time => *limit_y.get_or_insert_with(|| {
+                let tick = scroll.timing_map.time_to_tick_f64(limit);
+                scroll.progress_from_delta(scroll.scroll_delta(cursor_tick, tick))
+            }),
+            _ => scroll.endpoint_progress(
+                long.end_tick,
+                long.end_sub_tick,
+                long.end_time,
+                cursor_tick,
+            ),
+        };
         if tail < 0.0 || head > 1.0 {
             continue;
         }
@@ -386,6 +400,12 @@ fn populate_visible_long_notes(
     }
 }
 
+fn constant_boundary(session: &PlayfieldView<'_>, render_now: TimeUs) -> TimeUs {
+    let duration_ms =
+        crate::config::play::duration_ms_from_green_number(session.target_green_number.max(1));
+    TimeUs(render_now.0.saturating_add(i64::from(duration_ms) * 1_000))
+}
+
 pub(super) fn constant_object_alpha(
     session: &PlayfieldView<'_>,
     render_now: TimeUs,
@@ -394,10 +414,7 @@ pub(super) fn constant_object_alpha(
     if !session.constant_enabled {
         return Some(1.0);
     }
-    let duration_ms =
-        crate::config::play::duration_ms_from_green_number(session.target_green_number.max(1));
-    let target = render_now.0.saturating_add(i64::from(duration_ms).saturating_mul(1_000));
-    let difference = object_time.0.saturating_sub(target);
+    let difference = object_time.0.saturating_sub(constant_boundary(session, render_now).0);
     let fade_us = i64::from(session.constant_fade_ms).saturating_mul(1_000);
     if fade_us >= 0 {
         if difference < 0 {

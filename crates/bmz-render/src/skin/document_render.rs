@@ -574,11 +574,7 @@ pub(super) trait SkinDocumentRenderInternal {
         sources: &HashMap<String, SkinDocumentTexture>,
     ) -> Vec<SkinRenderItem>;
 
-    fn notes_destination_offset(&self, state: &SkinDrawState) -> SkinOffsetValue;
-
-    fn apply_notes_offset_to_rect(&self, rect: Rect, state: &SkinDrawState) -> Rect;
-
-    fn apply_notes_offset_to_long_body_rect(&self, rect: Rect, state: &SkinDrawState) -> Rect;
+    fn notes_destination_offset(&self, state: &SkinDrawState) -> NoteOffset;
 
     fn gauge_render_items(
         &self,

@@ -6,6 +6,17 @@
 
 use bmz_core::judge::Judge;
 
+/// Input visible to Lua callbacks during one skin frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SkinLuaInput {
+    pub keyboard_presses: [u64; 4],
+    pub assigned_inputs: u32,
+    pub e_buttons: [bool; 4],
+    pub mouse_buttons: u8,
+    pub mouse_presses: u8,
+    pub mouse_position: [f64; 2],
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BpmGraphSegment {
     pub start_ratio: f32,

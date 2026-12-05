@@ -483,6 +483,9 @@ pub(in crate::skin) fn test_skin_op(
             state.judge_index[0].is_some_and(|index| index > 0)
                 && state.judge_timing_sign[0] == Some(-1)
         }
+        1244..=1247 => split_judge_option_matches(state, 0, op - 1244),
+        1264..=1267 => split_judge_option_matches(state, 1, op - 1264),
+        1364..=1367 => split_judge_option_matches(state, 2, op - 1364),
         261..=266 => state.judge_index[1] == Some((op - 261) as usize),
         1262 => {
             state.judge_index[1].is_some_and(|index| index > 0)
@@ -524,6 +527,14 @@ fn play_rank_option_matches(op: i32, state: &SkinDrawState) -> bool {
     let rank_index = if op == 227 { 0 } else { 24_i64.saturating_sub(i64::from(op - 220) * 3) };
     let threshold_numerator = rank_index.max(0);
     i64::from(state.ex_score) * 27 >= i64::from(state.total_notes) * 2 * threshold_numerator
+}
+
+fn split_judge_option_matches(state: &SkinDrawState, region: usize, option: i32) -> bool {
+    // Per region: keys early/late, scratch early/late. Upstream compares whole milliseconds.
+    let slot = region * 2 + usize::from(option < 2);
+    state.judge_lane_index[slot].is_some_and(|rank| rank > 0)
+        && state.judge_lane_timing_ms[slot]
+            .is_some_and(|ms| if option % 2 == 0 { ms < 0 } else { ms > 0 })
 }
 
 /// The pre-save best value an update option compares with. Result without a

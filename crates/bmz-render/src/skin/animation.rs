@@ -127,7 +127,7 @@ pub(super) fn apply_skin_offset_to_frame(
 }
 
 /// beatoraja の `SkinObject.setRelative(true)` 相当 (SkinNumber 等で使用)。
-/// destination の offset を適用する際、x/y シフトはスキップし w/h/r/a のみ加算する。
+/// 相対配置では親から平行移動を継承し、明示した拡縮基準点だけは子にも適用する。
 pub(super) fn apply_skin_offset_to_frame_relative(
     destination: &SkinDestinationDef,
     frame: &mut ResolvedSkinFrame,
@@ -149,7 +149,7 @@ pub(super) fn apply_skin_offset_to_frame_inner(
         push_unique_skin_offset_id(&mut ids, 5);
     }
 
-    apply_skin_offset_ids_to_frame(&ids, frame, state, relative);
+    apply_skin_offset_ids_to_frame(&ids, frame, state, relative, destination.offset_center);
     if state.detail_options.is_some() && !relative {
         let scroll = state.detail_options_scroll.clamp(-1.0, 1.0);
         let x = (destination.bmz_detail_scroll[0] as f32 * scroll).round() as i32;
@@ -177,23 +177,23 @@ pub(super) fn apply_skin_offset_ids_to_frame(
     frame: &mut ResolvedSkinFrame,
     state: &SkinDrawState,
     relative: bool,
+    center: i32,
 ) {
+    let anchor = skin_offset_anchor(center).unwrap_or_else(|| {
+        let default = if relative { 0.0 } else { 0.5 };
+        Point { x: default, y: default }
+    });
     for &offset_id in ids {
         let Some(offset) = effective_skin_offset(offset_id, state) else {
             continue;
         };
-        if !relative {
-            // beatoraja: !relative のとき x/y は中央アンカーでシフト
-            frame.x += offset.x - offset.w / 2;
-            frame.y += offset.y - offset.h / 2;
-        }
+        let (x, y) = if relative { (0, 0) } else { (offset.x, offset.y) };
+        let dx = offset.w as f32 * anchor.x;
+        let dy = offset.h as f32 * anchor.y;
+        frame.x += x - dx as i32;
+        frame.y += y - dy as i32;
         // SkinObject's clip uses float offsets, including half-pixel centers.
-        frame.clip.offset(
-            if relative { 0.0 } else { offset.x as f32 - offset.w as f32 / 2.0 },
-            if relative { 0.0 } else { offset.y as f32 - offset.h as f32 / 2.0 },
-            offset.w as f32,
-            offset.h as f32,
-        );
+        frame.clip.offset(x as f32 - dx, y as f32 - dy, offset.w as f32, offset.h as f32);
         frame.w += offset.w;
         frame.h += offset.h;
         frame.angle += offset.r;
@@ -289,7 +289,7 @@ pub(super) fn apply_bar_line_skin_offsets_to_frame(
     state: &SkinDrawState,
 ) {
     let ids = normalized_destination_offset_ids(destination);
-    apply_skin_offset_ids_to_frame(&ids, frame, state, false);
+    apply_skin_offset_ids_to_frame(&ids, frame, state, false, destination.offset_center);
     apply_bar_line_offset_to_frame(frame, state);
 }
 
@@ -586,10 +586,15 @@ pub(super) fn skin_image_item_for_frame(
 }
 
 pub(super) fn skin_rotation_center(center: i32) -> Point {
-    const CENTER_X: [f32; 10] = [0.5, 0.0, 0.5, 1.0, 0.0, 0.5, 1.0, 0.0, 0.5, 1.0];
-    const CENTER_Y_BOTTOM_ORIGIN: [f32; 10] = [0.5, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0];
-    let index = usize::try_from(center).ok().filter(|index| *index < CENTER_X.len()).unwrap_or(0);
-    Point { x: CENTER_X[index], y: 1.0 - CENTER_Y_BOTTOM_ORIGIN[index] }
+    let anchor = skin_offset_anchor(center).unwrap_or(Point { x: 0.5, y: 0.5 });
+    Point { x: anchor.x, y: 1.0 - anchor.y }
+}
+
+/// beatoraja's 3x3 grid is numbered like a keypad, with a bottom-left origin.
+pub(super) fn skin_offset_anchor(center: i32) -> Option<Point> {
+    (1..=9)
+        .contains(&center)
+        .then(|| Point { x: ((center - 1) % 3) as f32 * 0.5, y: ((center - 1) / 3) as f32 * 0.5 })
 }
 
 pub(super) fn resolve_destination_frame(

@@ -52,6 +52,59 @@ fn both_slots() -> GamepadSlotMap {
     GamepadSlotMap::from_device_ids([Some(LEFT), Some(RIGHT)])
 }
 
+#[test]
+fn lua_assigned_input_indices_follow_the_active_layout_and_scratch_direction() {
+    use ScratchDirection::{Down, Up};
+    for (mode, lane, scratch, expected) in [
+        (KeyMode::K4, Lane::Key4, None, 3),
+        (KeyMode::K6, Lane::Key4, None, 4),
+        (KeyMode::K8, Lane::Key8, None, 7),
+        (KeyMode::K9, Lane::Key9, None, 8),
+        (KeyMode::K5, Lane::Scratch, Some(Up), 5),
+        (KeyMode::K5, Lane::Scratch, Some(Down), 6),
+        (KeyMode::K7, Lane::Scratch, None, 7),
+        (KeyMode::K7, Lane::Scratch, Some(Down), 8),
+        (KeyMode::K10, Lane::Key8, None, 7),
+        (KeyMode::K10, Lane::Scratch2, Some(Down), 13),
+        (KeyMode::K14, Lane::Key8, None, 9),
+        (KeyMode::K14, Lane::Scratch2, Some(Up), 16),
+        (KeyMode::K14, Lane::Scratch2, Some(Down), 17),
+    ] {
+        let resolved =
+            ResolvedLane { mode, lane, scratch, side: lane_side(lane), scene_scratch: None };
+        assert_eq!(resolved.skin_input_index(), Some(expected), "{resolved:?}");
+    }
+    let mut profile = profile();
+    set_key(
+        &mut profile.input,
+        KeyMode::K14,
+        LaneConfig::Key9,
+        KeyBindingSlot::Controller2P,
+        "Button22",
+    );
+    let mut pipe = Pipeline::new(profile.input, both_slots());
+    pipe.start_play(KeyMode::K14);
+    pipe.event(pad(RIGHT, "Button22", true));
+    let snapshot = crate::app::skin_logical_input_snapshot_from_resolved(
+        pipe.runtime.pressed_sources().map(|(device, control)| {
+            (
+                pipe.scene.resolve_control(device, control, pipe.input_slots()),
+                pipe.play.as_ref().unwrap().resolve_control(device, control),
+            )
+        }),
+        std::iter::empty(),
+    );
+    assert_eq!(snapshot.lua_input.assigned_inputs, 1 << 10);
+    pipe.runtime.suppress_select_navigation_holds();
+    let mut held = bmz_skin::SkinLuaInput::default();
+    for (device, control) in pipe.runtime.navigation_held_sources() {
+        pipe.play.as_ref().unwrap().resolve_control(device, control).add_held_lua_input(&mut held);
+    }
+    assert_eq!(held.assigned_inputs, 1 << 10);
+    pipe.event(pad(RIGHT, "Button22", false));
+    assert_eq!(pipe.runtime.navigation_held_sources().count(), 0);
+}
+
 fn set_key(
     input: &mut ProfileInputConfig,
     mode: KeyMode,

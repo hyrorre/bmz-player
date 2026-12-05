@@ -1207,6 +1207,21 @@ impl Renderer {
         }
     }
 
+    /// Lua uses unclipped skin pixels, measured from the bottom left of the viewport.
+    pub fn skin_pointer_position(
+        &self,
+        scene: &AppSceneSnapshot,
+        surface: SurfaceSize,
+        point: [f64; 2],
+    ) -> [f64; 2] {
+        let policy = self.canvas_policy_for_scene(scene);
+        CanvasViewport::from_policy(surface, policy).skin_pointer_position(
+            surface,
+            policy.canvas_size,
+            point,
+        )
+    }
+
     fn select_skin_canvas_render_policy(&self) -> CanvasRenderPolicy {
         self.select_skin_context
             .document()

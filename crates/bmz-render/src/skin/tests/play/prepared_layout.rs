@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn notes_offsetcenter_keeps_the_top_right_anchor_and_aligns_hidden_notes_and_ln_caps() {
+    let document = serde_json::from_value(serde_json::json!({
+        "w":100,"h":100,
+        "note":{"id":"lanes","size":[10],"dst":[{"x":10,"y":20,"w":20,"h":60}]},
+        "destination":[{"id":"lanes","offsetcenter":9,"offset":30}]
+    }))
+    .unwrap();
+    let skin = SkinContext::from_manifest_and_document(default_skin_manifest(), document, []);
+    let mut state = SkinDrawState::default();
+    state.skin_offsets.set(30, SkinOffsetValue { w: 5, h: 3, ..Default::default() });
+    let layout = skin.prepare_note_layout(KeyMode::K7, &state);
+    let rect = layout.note_rect(Lane::Key1, 0.0, 0.1).unwrap();
+    assert!(approx_eq(rect.x, 0.05) && approx_eq(rect.y, 0.7));
+    assert!(approx_eq(rect.width, 0.25) && approx_eq(rect.height, 0.13));
+    assert_eq!(layout.hidden_note_rect(Lane::Key1, 0.0, 0.1), Some(rect));
+    let tail = layout.note_rect(Lane::Key1, 0.5, 0.1).unwrap();
+    let body = layout.body_rect(Lane::Key1, 0.0, 0.5).unwrap();
+    assert!(approx_eq(body.y, tail.y + tail.height));
+    assert!(approx_eq(body.y + body.height, rect.y));
+}
+
+#[test]
 fn lr2_vertical_chords_keep_dst_origins_and_share_displacement_with_lift() {
     let mut areas = vec![serde_json::json!({}); 8];
     let mut destinations = vec![serde_json::Value::Null; 8];

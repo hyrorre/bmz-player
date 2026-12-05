@@ -157,20 +157,18 @@ pub(in crate::app) fn select_hold_control_released(
     hold_control.is_some_and(|source| !input.source_held(source.device, &source.control))
 }
 
-pub(in crate::app) fn skin_logical_input_snapshot_from_resolved(
-    pressed: impl IntoIterator<Item = ResolvedControl>,
-    keyboard_keys: impl IntoIterator<Item = impl AsRef<str>>,
+pub(in crate::app) fn skin_logical_input_snapshot_from_resolved<'a>(
+    pressed: impl IntoIterator<Item = (ResolvedControl, ResolvedControl)>,
+    keyboard_keys: impl IntoIterator<Item = &'a str>,
 ) -> SkinLogicalInputSnapshot {
     let mut held = [false; bmz_render::skin::SKIN_BMZ_INPUT_COUNT];
-    for control in pressed {
-        match control.e_action() {
-            Some(InputActionConfig::E1) => held[0] = true,
-            Some(InputActionConfig::E2) => held[1] = true,
-            Some(InputActionConfig::E3) => held[2] = true,
-            Some(InputActionConfig::E4) => held[3] = true,
-            _ => {}
+    let mut lua_input = bmz_skin::SkinLuaInput::default();
+    for (scene, assigned) in pressed {
+        assigned.add_held_lua_input(&mut lua_input);
+        if let Some(index) = scene.e_action().and_then(crate::app::input_resolve::e_action_index) {
+            held[index] = true;
         }
-        match control.standard() {
+        match scene.standard() {
             Some(StandardKey::ArrowLeft) => held[4] = true,
             Some(StandardKey::ArrowRight) => held[5] = true,
             Some(StandardKey::ArrowUp) => held[6] = true,
@@ -179,9 +177,8 @@ pub(in crate::app) fn skin_logical_input_snapshot_from_resolved(
         }
     }
     // スキンの libGDX キー状態はキーボードだけを対象にする。
-    let keys: Vec<String> = keyboard_keys.into_iter().map(|key| key.as_ref().to_string()).collect();
-    let keyboard = bmz_skin::lua_keyboard_state(keys.iter().map(String::as_str));
-    SkinLogicalInputSnapshot { held, keyboard, ..Default::default() }
+    let keyboard = bmz_skin::lua_keyboard_state(keyboard_keys);
+    SkinLogicalInputSnapshot { held, keyboard, lua_input, ..Default::default() }
 }
 
 pub(in crate::app) fn apply_skin_logical_input_to_scene(

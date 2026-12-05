@@ -258,6 +258,9 @@ pub struct SkinDestinationDef {
     pub lr2_fast_slow: bool,
     #[serde(default)]
     pub center: i32,
+    /// Resize anchor (1..=9, bottom-left to top-right), independent of rotation.
+    #[serde(default, rename = "offsetcenter")]
+    pub offset_center: i32,
     #[serde(default)]
     pub offset: i32,
     #[serde(default)]

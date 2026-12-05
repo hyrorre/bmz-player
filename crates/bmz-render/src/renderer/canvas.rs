@@ -229,6 +229,23 @@ impl CanvasViewport {
         Some(((x - self.rect.x) / self.rect.width, (y - self.rect.y) / self.rect.height))
     }
 
+    pub(super) fn skin_pointer_position(
+        self,
+        surface: SurfaceSize,
+        canvas: Option<CanvasSize>,
+        [x, y]: [f64; 2],
+    ) -> [f64; 2] {
+        if !surface.is_drawable() {
+            return [0.0; 2];
+        }
+        let canvas = canvas.unwrap_or(CanvasSize { width: surface.width, height: surface.height });
+        let x =
+            (x / f64::from(surface.width) - f64::from(self.rect.x)) / f64::from(self.rect.width);
+        let y =
+            (y / f64::from(surface.height) - f64::from(self.rect.y)) / f64::from(self.rect.height);
+        [x * f64::from(canvas.width), (1.0 - y) * f64::from(canvas.height)]
+    }
+
     /// Hit-tests a surface point on the canvas and returns the hit rect in
     /// surface coordinates too. The app compares the cursor with the rect for
     /// the click direction (`click` 2 / 3), so both must share one space.
