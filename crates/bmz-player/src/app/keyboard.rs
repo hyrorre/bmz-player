@@ -556,7 +556,10 @@ impl WinitApp {
         // Only the selected backend produces Lua edges. A companion window
         // event for raw input, a restored hold or a repeat is not a new press.
         if self.ui.focused && !synthetic && !egui_consumed && !self.keyboard_held(event) {
-            self.input.record_skin_key_press(event.physical_key);
+            self.input.record_skin_key_press(
+                event.physical_key,
+                event.repeat && !is_window_shift_repeat(event),
+            );
         }
         if event.physical_key == PhysicalKey::Code(KeyCode::F1)
             && self.global_keyboard_shortcut(event)

@@ -31,31 +31,7 @@ pub(super) fn lua_boolean_property(
     }
 }
 
-/// beatoraja `key_pressed`: numbers (and numeric strings) are libGDX keycodes,
-/// other values go through `Input.Keys.valueOf`, which yields -1 when unknown.
-pub(super) fn lua_key_code(value: &Value) -> i32 {
-    fn truncate(value: f64) -> i32 {
-        if value.is_finite() {
-            value.trunc().clamp(i32::MIN as f64, i32::MAX as f64) as i32
-        } else {
-            -1
-        }
-    }
-    match value {
-        Value::Integer(value) => i32::try_from(*value).unwrap_or(-1),
-        Value::Number(value) => truncate(*value),
-        Value::String(text) => {
-            let text = text.to_string_lossy();
-            match text.trim().parse::<f64>() {
-                Ok(number) => truncate(number),
-                Err(_) => crate::lua_keys::lua_input_keycode(&text).unwrap_or(-1),
-            }
-        }
-        _ => -1,
-    }
-}
-
-/// The new input methods accept only whole, in-range indices (including numeric strings).
+/// The input methods accept only whole, in-range indices (including numeric strings).
 pub(super) fn lua_input_index(value: &Value, max: u8) -> Option<u8> {
     let number = match value {
         Value::Integer(value) => *value as f64,
@@ -66,7 +42,9 @@ pub(super) fn lua_input_index(value: &Value, max: u8) -> Option<u8> {
     (number >= 0.0 && number <= f64::from(max) && number.fract() == 0.0).then_some(number as u8)
 }
 
-pub(super) fn lua_edge_keycode(value: &Value) -> i32 {
+/// beatoraja `key_pressed` / `key_just_pressed`: whole numbers 0..=255, including numeric
+/// strings, are libGDX keycodes. Other strings are key names; anything else is -1.
+pub(super) fn lua_key_code(value: &Value) -> i32 {
     lua_input_index(value, 255)
         .map(i32::from)
         .or_else(|| match value {
