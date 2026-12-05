@@ -528,20 +528,29 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
     app.sync_keyboard_boundary();
     delivery.drained(queue.requests().0);
     let shift = stroke(KeyCode::ShiftLeft, true);
+    app.input.clear_skin_press_edges();
     delivery.receive(&queue, shift.physical_key, true, shift.timestamp, true);
     app.poll_keyboard();
     app.reconcile_keyboard_modifier_releases();
     assert!(app.input.keyboard_key_held("LShift"));
+    assert!(bmz_skin::lua_keyboard_pressed(&app.input.skin_keyboard_presses, 59));
     delivery.receive(&queue, shift.physical_key, false, shift.timestamp, true);
     app.poll_keyboard();
     assert!(!app.input.keyboard_key_held("LShift"));
 
     for native in [false, true] {
         let mut key = stroke(KeyCode::ShiftLeft, native);
-        app.dispatch_keyboard(&key, false, false, None);
+        app.input.clear_skin_press_edges();
+        app.dispatch_keyboard(&key, false, false, false, None);
         assert!(app.input.keyboard_key_held("LShift"));
+        assert!(bmz_skin::lua_keyboard_pressed(&app.input.skin_keyboard_presses, 59));
+        app.input.clear_skin_press_edges();
+        key.repeat = true;
+        app.dispatch_keyboard(&key, false, false, false, None);
+        assert_eq!(app.input.skin_keyboard_presses, [0; 4]);
+        key.repeat = false;
         key.state = ElementState::Released;
-        app.dispatch_keyboard(&key, false, true, None);
+        app.dispatch_keyboard(&key, false, false, true, None);
         assert!(!app.input.keyboard_key_held("LShift"));
     }
 

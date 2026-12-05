@@ -889,6 +889,8 @@ impl LuaRuntimeStateScope {
         // Covers both individual callbacks and the renderer's shared scope.
         // Restore on nesting/unwind without resetting any other closure state.
         let _panel = self.result_panel_bindings.bind(&self.lua, state.result_panel());
+        let neutral_input = Default::default();
+        let input = state.skin_input().unwrap_or(&neutral_input);
         self.lua.scope(|scope| {
             let dispatch = scope.create_function(
                 |lua, (operation, argument, second, third): (u8, Value, Value, Value)| {
@@ -1057,6 +1059,27 @@ impl LuaRuntimeStateScope {
                             }
                             Value::Table(tables)
                         }
+                        36 => Value::Boolean(crate::lua_keyboard_pressed(
+                            &input.keyboard_presses,
+                            lua_edge_keycode(&argument),
+                        )),
+                        37 => Value::Boolean(
+                            lua_input_index(&argument, 63)
+                                .is_some_and(|index| input.assigned_inputs & (1 << index) != 0),
+                        ),
+                        38..=41 => Value::Boolean(input.e_buttons[usize::from(operation - 38)]),
+                        42 | 43 => {
+                            let buttons = if operation == 42 {
+                                input.mouse_buttons
+                            } else {
+                                input.mouse_presses
+                            };
+                            Value::Boolean(
+                                lua_input_index(&argument, 4)
+                                    .is_some_and(|button| buttons & (1 << button) != 0),
+                            )
+                        }
+                        44 | 45 => Value::Number(input.mouse_position[usize::from(operation - 44)]),
                         RESULT_PANEL => {
                             Value::String(lua.create_string(match state.result_panel() {
                                 Some(1) => "ranking",
@@ -1164,6 +1187,16 @@ pub(super) fn install_runtime_main_state_dispatch(lua: &Lua) -> mlua::Result<Tab
         (33, "volume_key"),
         (34, "volume_bg"),
         (35, "difficulty_tables"),
+        (36, "key_just_pressed"),
+        (37, "input_pressed"),
+        (38, "start_pressed"),
+        (39, "select_pressed"),
+        (40, "e3_pressed"),
+        (41, "e4_pressed"),
+        (42, "mouse_pressed"),
+        (43, "mouse_just_pressed"),
+        (44, "mouse_x"),
+        (45, "mouse_y"),
     ]) {
         let original: Function =
             main_state.get(if field == "float" { "float_number" } else { field })?;
@@ -1174,6 +1207,8 @@ pub(super) fn install_runtime_main_state_dispatch(lua: &Lua) -> mlua::Result<Tab
         ))?;
         main_state.set(field, accessor)?;
     }
+    main_state.set("e1_pressed", main_state.get::<Function>("start_pressed")?)?;
+    main_state.set("e2_pressed", main_state.get::<Function>("select_pressed")?)?;
     let timer_dispatch = dispatch_slot.clone();
     main_state.set(
         "set_timer",

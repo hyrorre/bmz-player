@@ -262,6 +262,108 @@ pub fn gdx_keycode_from_name(name: &str) -> Option<i32> {
     GDX_KEY_NAMES.iter().find(|(_, key)| *key == name).map(|(code, _)| *code)
 }
 
+/// Post-0.8.9 Lua skins also accept case-insensitive display names and Input.Keys fields.
+pub(crate) fn lua_input_keycode(name: &str) -> Option<i32> {
+    const FIELD_ALIASES: &[(&str, i32)] = &[
+        ("NUM_0", 7),
+        ("NUM_1", 8),
+        ("NUM_2", 9),
+        ("NUM_3", 10),
+        ("NUM_4", 11),
+        ("NUM_5", 12),
+        ("NUM_6", 13),
+        ("NUM_7", 14),
+        ("NUM_8", 15),
+        ("NUM_9", 16),
+        ("ALT_LEFT", 57),
+        ("ALT_RIGHT", 58),
+        ("APOSTROPHE", 75),
+        ("AT", 77),
+        ("BACKSLASH", 73),
+        ("COMMA", 55),
+        ("DEL", 67),
+        ("BACKSPACE", 67),
+        ("FORWARD_DEL", 112),
+        ("DPAD_CENTER", 23),
+        ("DPAD_DOWN", 20),
+        ("DPAD_LEFT", 21),
+        ("DPAD_RIGHT", 22),
+        ("DPAD_UP", 19),
+        ("ENDCALL", 6),
+        ("EQUALS", 70),
+        ("GRAVE", 68),
+        ("HEADSETHOOK", 79),
+        ("LEFT_BRACKET", 71),
+        ("MEDIA_FAST_FORWARD", 90),
+        ("MEDIA_NEXT", 87),
+        ("MEDIA_PLAY_PAUSE", 85),
+        ("MEDIA_PREVIOUS", 88),
+        ("MEDIA_REWIND", 89),
+        ("MEDIA_STOP", 86),
+        ("MINUS", 69),
+        ("PERIOD", 56),
+        ("POUND", 18),
+        ("RIGHT_BRACKET", 72),
+        ("SEMICOLON", 74),
+        ("SHIFT_LEFT", 59),
+        ("SHIFT_RIGHT", 60),
+        ("SLASH", 76),
+        ("SOFT_LEFT", 1),
+        ("SOFT_RIGHT", 2),
+        ("STAR", 17),
+        ("VOLUME_DOWN", 25),
+        ("VOLUME_UP", 24),
+        ("META_ALT_LEFT_ON", 16),
+        ("META_ALT_ON", 2),
+        ("META_ALT_RIGHT_ON", 32),
+        ("META_SHIFT_LEFT_ON", 64),
+        ("META_SHIFT_ON", 1),
+        ("META_SHIFT_RIGHT_ON", 128),
+        ("META_SYM_ON", 4),
+        ("CONTROL_LEFT", 129),
+        ("CONTROL_RIGHT", 130),
+        ("PAGE_UP", 92),
+        ("PAGE_DOWN", 93),
+        ("BUTTON_CIRCLE", 255),
+        ("BUTTON_A", 96),
+        ("BUTTON_B", 97),
+        ("BUTTON_C", 98),
+        ("BUTTON_X", 99),
+        ("BUTTON_Y", 100),
+        ("BUTTON_Z", 101),
+        ("BUTTON_L1", 102),
+        ("BUTTON_R1", 103),
+        ("BUTTON_L2", 104),
+        ("BUTTON_R2", 105),
+        ("BUTTON_THUMBL", 106),
+        ("BUTTON_THUMBR", 107),
+        ("BUTTON_START", 108),
+        ("BUTTON_SELECT", 109),
+        ("BUTTON_MODE", 110),
+        ("NUMPAD_0", 144),
+        ("NUMPAD_1", 145),
+        ("NUMPAD_2", 146),
+        ("NUMPAD_3", 147),
+        ("NUMPAD_4", 148),
+        ("NUMPAD_5", 149),
+        ("NUMPAD_6", 150),
+        ("NUMPAD_7", 151),
+        ("NUMPAD_8", 152),
+        ("NUMPAD_9", 153),
+        ("COLON", 243),
+    ];
+    GDX_KEY_NAMES
+        .iter()
+        .find(|(_, key)| key.eq_ignore_ascii_case(name))
+        .map(|(code, _)| *code)
+        .or_else(|| {
+            FIELD_ALIASES
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, code)| *code)
+        })
+}
+
 /// The libGDX keycode for a BMZ keyboard control name, if the key exists there.
 pub fn gdx_keycode_for_bmz_key(name: &str) -> Option<i32> {
     BMZ_KEY_TO_GDX.iter().find(|(key, _)| *key == name).map(|(_, code)| *code)

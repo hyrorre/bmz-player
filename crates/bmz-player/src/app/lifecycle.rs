@@ -236,6 +236,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 if let Some(key) = stroke {
                     self.dispatch_keyboard(
                         &key,
+                        is_synthetic,
                         play_owns_keyboard_input,
                         egui_consumed,
                         search_paste,
@@ -273,6 +274,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.ui.last_cursor_position = Some(position);
+                self.input.skin_pointer_position = Some(position);
                 self.ui.last_cursor_action_at = Instant::now();
                 if !egui_consumed {
                     self.route_select_slider_drag();
@@ -285,6 +287,9 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 );
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if state == ElementState::Released || (self.ui.focused && !egui_consumed) {
+                    self.input.record_skin_mouse(button, state == ElementState::Pressed);
+                }
                 self.ui.last_cursor_action_at = Instant::now();
                 if !egui_consumed
                     || (state == ElementState::Released && button == MouseButton::Left)
@@ -503,6 +508,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 let consume_active_play_us = instant_elapsed_us_u64(consume_active_play_start);
                 let scene_start = Instant::now();
                 let scene_profile = self.render_current_scene(song_scan_status.as_deref());
+                self.input.clear_skin_press_edges();
                 let scene_us = instant_elapsed_us_u64(scene_start);
                 let cursor_start = Instant::now();
                 self.update_system_cursor();
