@@ -133,12 +133,12 @@ use ir_state::*;
 use menu::*;
 use model::*;
 pub use model::{
-    COURSE_EDITOR_CHART_LIMIT, CourseEditorAction, CourseEditorChart, CourseEditorData,
-    CourseEditorResult, DebugInfo, DownloadUiCommand, EguiKeyConfigAction, EguiKeyConfigInput,
-    EguiKeyConfigSection, EguiLayer, EguiOutput, EguiRunContext, ProfileManagerAction,
-    SceneSkinDefs, SelectCourseBuilderAction, SelectCourseBuilderData, SkinCandidate,
-    SkinCandidateOrigin, SkinCatalog, SkinConfigMeta, SkinLoadErrorMeta, SkinReloadRequest,
-    SongScanRequest, UpdateDialog, UpdateDialogAction,
+    COURSE_EDITOR_CHART_LIMIT, ChartSubtitles, CourseEditorAction, CourseEditorChart,
+    CourseEditorData, CourseEditorResult, DebugInfo, DownloadUiCommand, EguiKeyConfigAction,
+    EguiKeyConfigInput, EguiKeyConfigSection, EguiLayer, EguiOutput, EguiRunContext,
+    ProfileManagerAction, SceneSkinDefs, SelectCourseBuilderAction, SelectCourseBuilderData,
+    SkinCandidate, SkinCandidateOrigin, SkinCatalog, SkinConfigMeta, SkinLoadErrorMeta,
+    SkinReloadRequest, SongScanRequest, UpdateDialog, UpdateDialogAction,
 };
 use runtime::AudioDevicePickerState;
 pub use runtime::MenuEscape;

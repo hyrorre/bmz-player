@@ -26,12 +26,25 @@ impl CourseEditorDataCache {
         (reload_courses, reload_charts)
     }
 
-    pub(super) fn set_courses(&mut self, courses: Vec<crate::storage::library_db::StoredCourse>) {
+    /// `charts` are the library rows of the courses' charts, for their subtitles.
+    pub(super) fn set_courses(
+        &mut self,
+        courses: Vec<crate::storage::library_db::StoredCourse>,
+        charts: &[crate::storage::library_db::ChartListItem],
+    ) {
+        for chart in charts {
+            remember_subtitle(&mut self.data.subtitles, chart.chart_id, &chart.subtitle);
+        }
         self.data.courses = courses;
         self.courses_valid = true;
     }
 
+    /// Search results stay in the subtitle map, so a chart added from an
+    /// earlier search keeps its subtitle after the next search.
     pub(super) fn set_charts(&mut self, query: String, charts: Vec<CourseEditorChart>) {
+        for chart in &charts {
+            remember_subtitle(&mut self.data.subtitles, chart.chart_id, &chart.subtitle);
+        }
         self.data.charts = charts;
         self.loaded_query = Some(query);
         self.charts_valid = true;
@@ -142,6 +155,16 @@ impl WinitApp {
     }
 }
 
+/// Records a chart's subtitle for the course entry lists; empty subtitles are not stored.
+pub(super) fn remember_subtitle(subtitles: &mut ChartSubtitles, chart_id: i64, subtitle: &str) {
+    let subtitle = subtitle.trim();
+    if subtitle.is_empty() {
+        subtitles.remove(&chart_id);
+    } else {
+        subtitles.insert(chart_id, subtitle.to_string());
+    }
+}
+
 fn validate_local_course_definition(
     definition: &bmz_core::course::CourseDefinition,
     text: Localizer,
@@ -204,7 +227,7 @@ mod tests {
 
         assert_eq!(cache.reload_requirements(false, ""), (false, false));
         assert_eq!(cache.reload_requirements(true, ""), (true, true));
-        cache.set_courses(Vec::new());
+        cache.set_courses(Vec::new(), &[]);
         cache.set_charts(String::new(), Vec::new());
         assert_eq!(cache.reload_requirements(true, ""), (false, false));
         assert_eq!(cache.reload_requirements(true, "blue"), (false, true));
@@ -219,10 +242,41 @@ mod tests {
     fn course_editor_cache_reloads_after_reopening() {
         let mut cache = CourseEditorDataCache::default();
         assert_eq!(cache.reload_requirements(true, ""), (true, true));
-        cache.set_courses(Vec::new());
+        cache.set_courses(Vec::new(), &[]);
         cache.set_charts(String::new(), Vec::new());
 
         assert_eq!(cache.reload_requirements(false, ""), (false, false));
         assert_eq!(cache.reload_requirements(true, ""), (true, true));
+    }
+
+    fn editor_chart(chart_id: i64, subtitle: &str) -> CourseEditorChart {
+        CourseEditorChart {
+            chart_id,
+            title: format!("Chart {chart_id}"),
+            subtitle: subtitle.to_string(),
+            artist: String::new(),
+            play_level: String::new(),
+            mode: String::new(),
+            md5: String::new(),
+            sha256: String::new(),
+        }
+    }
+
+    #[test]
+    fn course_editor_cache_keeps_subtitles_of_earlier_searches() {
+        let mut cache = CourseEditorDataCache::default();
+        cache.set_charts(
+            "blue".to_string(),
+            vec![editor_chart(1, " [ANOTHER] "), editor_chart(2, "")],
+        );
+        cache.set_charts("red".to_string(), vec![editor_chart(3, "-HYPER-")]);
+
+        assert_eq!(cache.data.charts.len(), 1);
+        assert_eq!(cache.data.subtitles.get(&1).map(String::as_str), Some("[ANOTHER]"));
+        assert_eq!(cache.data.subtitles.get(&2), None);
+        assert_eq!(cache.data.subtitles.get(&3).map(String::as_str), Some("-HYPER-"));
+
+        cache.set_charts("blue".to_string(), vec![editor_chart(1, "")]);
+        assert_eq!(cache.data.subtitles.get(&1), None);
     }
 }

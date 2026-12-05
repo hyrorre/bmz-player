@@ -56,6 +56,7 @@ pub(super) fn build_select_course_builder_panel(
                     let edit = super::course_form::course_entry_rows(
                         ui,
                         &data.definition.entries,
+                        data.subtitles,
                         "select_course_builder",
                         text,
                     );

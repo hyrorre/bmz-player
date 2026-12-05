@@ -313,7 +313,7 @@ fn build_charts(
         if draft.entries.is_empty() {
             ui.weak(text.text("course-editor-charts-empty"));
         }
-        if let Some(edit) = course_entry_rows(ui, &draft.entries, ID_SALT, text) {
+        if let Some(edit) = course_entry_rows(ui, &draft.entries, &data.subtitles, ID_SALT, text) {
             apply_entry_edit(&mut draft.entries, edit);
         }
 
@@ -451,7 +451,7 @@ fn build_chart_table(
                         title.min.x = mark.right();
                     }
                     let text_color = ui.visuals().text_color();
-                    widgets::paint_text(ui, title, &chart.title, text_color, egui::Align::Min);
+                    widgets::paint_title(ui, title, &chart.title, &chart.subtitle);
                     widgets::paint_text(ui, artist, &chart.artist, weak, egui::Align::Min);
                     widgets::paint_text(ui, level, &chart.play_level, text_color, egui::Align::Max);
                     widgets::paint_text(ui, mode, &chart.mode, text_color, egui::Align::Min);
@@ -461,7 +461,11 @@ fn build_chart_table(
                         ui.id().with(("course_editor_chart", chart.chart_id)),
                         egui::Sense::hover(),
                     )
-                    .on_hover_text(format!("{}\n{}", chart.title, chart.artist));
+                    .on_hover_text(format!(
+                        "{}\n{}",
+                        widgets::full_title(&chart.title, &chart.subtitle),
+                        chart.artist
+                    ));
                 }
             });
     });
@@ -699,7 +703,7 @@ mod tests {
                 stored_course(1, LOCAL_COURSE_SOURCE, "Local"),
                 stored_course(2, "table:a", "Imported"),
             ],
-            charts: Vec::new(),
+            ..Default::default()
         }
     }
 

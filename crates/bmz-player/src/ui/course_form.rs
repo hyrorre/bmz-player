@@ -3,7 +3,7 @@ use bmz_core::course::{
     CourseJudgeConstraint, CourseLnConstraint, CourseSpeedConstraint, CourseTrophy,
 };
 
-use super::{FluentArgs, Localizer, widgets};
+use super::{ChartSubtitles, FluentArgs, Localizer, widgets};
 
 const COMBO_WIDTH: f32 = 140.0;
 const ICON_BUTTON_WIDTH: f32 = 24.0;
@@ -15,11 +15,12 @@ pub(super) enum CourseEntryEdit {
     Remove(usize),
 }
 
-/// The charts of a course, one row each: number, title, and the move and
-/// remove buttons aligned at the right edge.
+/// The charts of a course, one row each: number, title with the subtitle from
+/// `subtitles`, and the move and remove buttons aligned at the right edge.
 pub(super) fn course_entry_rows(
     ui: &mut egui::Ui,
     entries: &[CourseEntry],
+    subtitles: &ChartSubtitles,
     id_salt: &'static str,
     text: Localizer,
 ) -> Option<CourseEntryEdit> {
@@ -48,15 +49,11 @@ pub(super) fn course_entry_rows(
                 .on_hover_text(text.text("course-editor-missing-help"));
             title.max.x = (title.right() - width - widgets::CELL_GAP).max(title.left());
         }
-        widgets::paint_text(
-            ui,
-            title,
-            &entry.title_hint,
-            ui.visuals().text_color(),
-            egui::Align::Min,
-        );
+        let subtitle =
+            entry.chart_id.and_then(|chart_id| subtitles.get(&chart_id)).map_or("", String::as_str);
+        widgets::paint_title(ui, title, &entry.title_hint, subtitle);
         ui.interact(title, ui.id().with((id_salt, "title", index)), egui::Sense::hover())
-            .on_hover_text(&entry.title_hint);
+            .on_hover_text(widgets::full_title(&entry.title_hint, subtitle));
 
         let mut buttons_ui = ui.new_child(
             egui::UiBuilder::new()

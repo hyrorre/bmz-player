@@ -103,6 +103,8 @@ pub(super) struct SelectRuntimeState {
 
 pub(super) struct SelectCourseBuilderState {
     pub(super) definition: bmz_core::course::CourseDefinition,
+    /// Subtitles of the added charts, shown in the builder window.
+    pub(super) subtitles: ChartSubtitles,
     pub(super) return_folder_stack: Vec<String>,
     pub(super) return_selected_index_stack: Vec<usize>,
     pub(super) return_selected_index: usize,

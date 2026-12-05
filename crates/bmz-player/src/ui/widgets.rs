@@ -123,6 +123,38 @@ pub(super) fn paint_text(
     ui.painter().galley(pos, galley, color);
 }
 
+/// A song title followed by its subtitle in the weak color, on one line truncated to the cell.
+pub(super) fn paint_title(ui: &egui::Ui, rect: egui::Rect, title: &str, subtitle: &str) {
+    if rect.width() <= 0.0 {
+        return;
+    }
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().text_color();
+    let mut job = egui::text::LayoutJob {
+        break_on_newline: false,
+        wrap: egui::text::TextWrapping::truncate_at_width(rect.width()),
+        ..Default::default()
+    };
+    job.append(title, 0.0, egui::TextFormat::simple(font.clone(), color));
+    let subtitle = subtitle.trim();
+    if !subtitle.is_empty() {
+        let gap = if title.is_empty() { 0.0 } else { font.size * 0.4 };
+        let weak = ui.visuals().weak_text_color();
+        job.append(subtitle, gap, egui::TextFormat::simple(font, weak));
+    }
+    let galley = ui.painter().layout_job(job);
+    let pos = egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(pos, galley, color);
+}
+
+/// The title and subtitle joined by a space, as in beatoraja's full title.
+pub(super) fn full_title(title: &str, subtitle: &str) -> String {
+    match subtitle.trim() {
+        "" => title.to_string(),
+        subtitle => format!("{title} {subtitle}"),
+    }
+}
+
 /// A small pill drawn inside a table cell.
 pub(super) fn paint_pill(ui: &egui::Ui, rect: egui::Rect, label: &str, color: egui::Color32) {
     let font = egui::TextStyle::Small.resolve(ui.style());

@@ -330,6 +330,7 @@ impl WinitApp {
                 select_course_builder: self.select.course_builder.as_mut().map(|builder| {
                     SelectCourseBuilderData {
                         definition: &mut builder.definition,
+                        subtitles: &builder.subtitles,
                         max_entries: crate::course::LOCAL_COURSE_MAX_ENTRIES,
                     }
                 }),
@@ -761,8 +762,20 @@ impl WinitApp {
                     course.definition.constraints.gauge
                         != bmz_core::course::CourseGaugeConstraint::Keys24
                 })
-                .collect();
-            self.course_editor_cache.set_courses(courses);
+                .collect::<Vec<_>>();
+            let chart_ids = courses
+                .iter()
+                .flat_map(|course| course.definition.entries.iter())
+                .filter_map(|entry| entry.chart_id)
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>();
+            let charts =
+                self.boot.library_db.list_charts_by_ids(&chart_ids).unwrap_or_else(|error| {
+                    tracing::error!(%error, "failed to load course chart subtitles for editor");
+                    Vec::new()
+                });
+            self.course_editor_cache.set_courses(courses, &charts);
             if let Some(egui) = &mut self.ui.egui {
                 egui.refresh_course_editor_selection(&self.course_editor_cache.data);
             }
@@ -783,6 +796,7 @@ impl WinitApp {
             .map(|chart| CourseEditorChart {
                 chart_id: chart.chart_id,
                 title: chart.title,
+                subtitle: chart.subtitle,
                 artist: chart.artist,
                 play_level: chart.play_level,
                 mode: chart.mode,
