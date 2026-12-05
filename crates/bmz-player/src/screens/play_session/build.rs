@@ -284,7 +284,10 @@ pub(crate) fn build_game_session_reusing_chart_index(
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
 ) -> GameSession {
     let primary = profile.play.rule_mode;
-    let compare = options.compare_rules
+    // LEGACY plays the chart rebuilt by OpenLR2's loader on its own polling
+    // clock; the other rules would judge that chart, not the one they load.
+    let compare = primary != RuleMode::Legacy
+        && options.compare_rules
         && options.session_mode == SessionMode::Normal
         && !options.autoplay
         && !profile.play.auto_play
@@ -618,14 +621,37 @@ fn build_rule_session(
                     judge.window_rates = opponent_rates;
                     judge
                 },
-                gauge: GaugeState::new_with_property_and_rule_mode_and_keymode(
-                    gauge_type,
-                    gauge_total,
-                    scored_total_notes,
-                    GaugeProperty::for_rule_mode(key_mode, rule_mode, options.gauge_property),
-                    rule_mode,
-                    key_mode,
-                ),
+                gauge: {
+                    let property =
+                        GaugeProperty::for_rule_mode(key_mode, rule_mode, options.gauge_property);
+                    // A LEGACY opponent stops after the poll that closes its
+                    // gauge, so it takes the GAS setting a replay is played
+                    // with: a play that GAS continued is scored to its end.
+                    if rule_mode == RuleMode::Legacy && gauge_auto_shift != GaugeAutoShiftMode::Off
+                    {
+                        let mut gauge =
+                            GaugeState::new_with_auto_shift_property_and_rule_mode_and_keymode(
+                                gauge_type,
+                                gauge_auto_shift,
+                                gauge_total,
+                                scored_total_notes,
+                                property,
+                                rule_mode,
+                                key_mode,
+                            );
+                        gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
+                        gauge
+                    } else {
+                        GaugeState::new_with_property_and_rule_mode_and_keymode(
+                            gauge_type,
+                            gauge_total,
+                            scored_total_notes,
+                            property,
+                            rule_mode,
+                            key_mode,
+                        )
+                    }
+                },
                 chart,
                 key_mode,
                 scored_total_notes,

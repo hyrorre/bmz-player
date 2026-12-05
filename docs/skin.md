@@ -2344,6 +2344,7 @@ Rule Modeは次のindexとlabelを使います。ルール名を文字列で比�
 | 0 | `beatoraja` | 1988 |
 | 1 | `LR2oraja` | 1989 |
 | 2 | `DX` | 1990 |
+| 3 | `LEGACY` | 1991 |
 
 `ref=1987`はnumber / event index / imageset refでは上表のindex、textではlabelを返します。
 Selectでは現在のprofile設定、Decide / Playでは開始する試行のScoreKeyを使います。

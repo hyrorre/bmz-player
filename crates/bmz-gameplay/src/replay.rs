@@ -49,7 +49,7 @@ impl TimedInput {
     }
 
     pub(crate) fn delivery_time(&self) -> TimeUs {
-        self.applied_after.unwrap_or(self.input.time)
+        self.applied_after.unwrap_or(self.input.time).max(self.input.time)
     }
 
     pub(crate) fn before_input(&self) -> TimeUs {
@@ -160,18 +160,19 @@ impl ReplayPlayer {
         let remaining = self.events.get(self.next_index..end).unwrap_or_default();
         let due = remaining.iter().take_while(|event| event.delivery_time() <= now).count();
         self.next_index += due;
-        remaining[..due].iter().map(|event| {
-            TimedInput::new(
-                InputEvent {
-                    lane: event.lane,
-                    kind: event.kind,
-                    time: event.time,
-                    source: bmz_core::input::InputSource::Replay,
-                    device_kind: event.device_kind,
-                    scratch_direction: event.scratch_direction,
-                },
-                event.applied_after,
-            )
+        // The recorded boundary is kept as it is: a LEGACY repoll can record a
+        // boundary before the edge's own time in that millisecond.
+        remaining[..due].iter().map(|event| TimedInput {
+            input: InputEvent {
+                lane: event.lane,
+                kind: event.kind,
+                time: event.time,
+                source: bmz_core::input::InputSource::Replay,
+                device_kind: event.device_kind,
+                scratch_direction: event.scratch_direction,
+            },
+            applied_after: event.applied_after,
+            collected_at: None,
         })
     }
 
