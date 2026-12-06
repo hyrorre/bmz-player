@@ -116,6 +116,24 @@ fn an_unresolved_explicit_preview_keeps_the_implicit_fallback_in_source() {
 }
 
 #[test]
+fn a_duplicate_held_for_its_fallback_preview_is_grouped_by_the_preview() {
+    let f = Folders::new();
+    // A second song makes the destination fail the routing check for new charts first.
+    fs::write(f.dst.join("other.bms"), b"#TITLE Other song\n#WAV01 kit.wav\n#00111:01\n").unwrap();
+    fs::write(f.src.join("preview.ogg"), b"source preview").unwrap();
+    fs::write(f.dst.join("preview.ogg"), b"destination preview").unwrap();
+    let path = Path::new("alias.bms");
+    let held = f.preview().left_in_source[path].clone();
+    assert!(held.starts_with("destination contains unverified song families"), "{held}");
+    assert!(held.contains("different effective preview"), "{held}");
+    assert_eq!(reason::classify(&held), reason::HoldKind::Preview);
+    fs::write(f.dst.join("preview.ogg"), b"source preview").unwrap();
+    let plan = f.preview();
+    assert!(!plan.left_in_source.contains_key(path));
+    assert!(plan.routes.iter().any(|r| r.retained.contains_key(path)));
+}
+
+#[test]
 fn both_directions_preview_each_source_independently() {
     let f = Folders::new();
     fs::write(f.dst.join("other.bms"), b"#TITLE Other song\n#WAV01 kit.wav\n#00111:01\n").unwrap();
@@ -261,7 +279,13 @@ fn batch_merge_limits_routes_to_the_destination_and_handles_a_shared_target() {
     let plan = |only| preview(only, &[]);
     let exact = plan(true);
     assert_eq!(exact.summary().routed_charts, 2);
-    assert!(exact.entries.iter().all(|e| e.held_charts.contains_key(Path::new("extra.bms"))));
+    // Duplicates only leaves unique charts behind for that reason, not as unmatched songs.
+    for entry in &exact.entries {
+        for name in ["extra.bms", "other.bms"] {
+            let held = &entry.held_charts[Path::new(name)];
+            assert_eq!(reason::classify(held), reason::HoldKind::NotDuplicate, "{name}: {held}");
+        }
+    }
     let result = plan(false);
     assert_eq!(result.summary().ready, 2);
     assert_eq!(result.summary().routed_charts, 4);

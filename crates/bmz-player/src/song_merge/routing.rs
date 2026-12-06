@@ -656,13 +656,16 @@ pub(crate) fn plan_routes(
             }
             let top = choices.iter().map(|(_, m)| m.rank).max().unwrap_or(0);
             choices.retain(|(_, m)| m.rank == top);
+            // With duplicates only, no failure means no target held an identical copy.
             ensure!(
                 !choices.is_empty(),
                 "{}",
-                if failures.is_empty() {
-                    "no matching base folder".into()
-                } else {
+                if !failures.is_empty() {
                     failures.join(" / ")
+                } else if duplicates_only {
+                    "not a duplicate chart (duplicates only)".into()
+                } else {
+                    "no matching base folder".into()
                 }
             );
             if choices.len() > 1 {

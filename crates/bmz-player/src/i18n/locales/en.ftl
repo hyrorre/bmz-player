@@ -1361,6 +1361,7 @@ merge-batch-history-empty = No bulk merge to restore.
 merge-hold-preview = Different preview audio
 merge-hold-ambiguous = Matches more than one song
 merge-hold-unmatched = Doesn't match a destination song
+merge-hold-not-duplicate = Not a duplicate ("Duplicates only" is selected)
 merge-hold-missing = Missing resources
 merge-hold-different = Same file name, different contents
 merge-hold-competing = Would conflict with destination resources

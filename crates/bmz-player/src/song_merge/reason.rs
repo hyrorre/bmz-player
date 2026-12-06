@@ -23,6 +23,7 @@ pub(crate) enum HoldKind {
     Preview,
     Ambiguous,
     Unmatched,
+    NotDuplicate,
     Missing,
     Different,
     Competing,
@@ -42,6 +43,7 @@ impl HoldKind {
             Self::Preview => "merge-hold-preview",
             Self::Ambiguous => "merge-hold-ambiguous",
             Self::Unmatched => "merge-hold-unmatched",
+            Self::NotDuplicate => "merge-hold-not-duplicate",
             Self::Missing => "merge-hold-missing",
             Self::Different => "merge-hold-different",
             Self::Competing => "merge-hold-competing",
@@ -91,6 +93,7 @@ const HEADS: &[(&str, HoldKind)] = &[
     ("no matching chart", HoldKind::Unmatched),
     ("destination contains unverified song families", HoldKind::Unmatched),
     ("unverified recording or remix", HoldKind::Unmatched),
+    ("not a duplicate chart", HoldKind::NotDuplicate),
     ("needed by a held chart", HoldKind::Dependent),
     ("unattributed file", HoldKind::Unattributed),
     ("nested song", HoldKind::Structure),
@@ -112,13 +115,32 @@ fn head(part: &str) -> Option<HoldKind> {
     HEADS.iter().find(|(head, _)| part.starts_with(head)).map(|(_, kind)| *kind)
 }
 
-fn reason(message: &str) -> Option<HoldKind> {
+fn heads(message: &str) -> Option<HoldKind> {
     message.split(": ").flat_map(|part| part.split(" (")).find_map(head)
 }
 
-/// The group of one reason. Alternatives joined by " / " take the first recognized one.
+// Routing reports an identical chart it could not retire as
+// "<why it is no new addition> (existing copy in <folder>: <why the copy differs>)".
+// Only the existing-copy check applies to a duplicate, so its failure picks the group.
+const EXISTING_COPY: &str = " (existing copy in ";
+
+fn reason(message: &str) -> Option<HoldKind> {
+    message
+        .split_once(EXISTING_COPY)
+        .and_then(|(_, copy)| copy.split_once(": "))
+        .and_then(|(_, detail)| heads(detail))
+        .or_else(|| heads(message))
+}
+
+/// The group of one reason. Alternatives joined by " / " (one per candidate folder) take the
+/// first recognized one, after any folder that already holds an identical copy of the chart.
 pub(crate) fn classify(message: &str) -> HoldKind {
-    message.lines().flat_map(|line| line.split(" / ")).find_map(reason).unwrap_or(HoldKind::Other)
+    let alternatives = || message.lines().flat_map(|line| line.split(" / "));
+    alternatives()
+        .filter(|alternative| alternative.contains(EXISTING_COPY))
+        .find_map(reason)
+        .or_else(|| alternatives().find_map(reason))
+        .unwrap_or(HoldKind::Other)
 }
 
 /// Every group in a multi-line folder error, one line per planner conflict.
@@ -138,11 +160,8 @@ mod tests {
             ("2 matching base folders", HoldKind::Ambiguous),
             ("no matching base folder", HoldKind::Unmatched),
             ("G:\\BMS\\preview pack: nested song: a/b.bms", HoldKind::Structure),
-            (
-                "different effective preview (existing copy in G:\\x: different contents: a.wav)",
-                HoldKind::Preview,
-            ),
             ("unverified recording or remix / different contents: kit.wav", HoldKind::Unmatched),
+            ("not a duplicate chart (duplicates only)", HoldKind::NotDuplicate),
             ("source or routing changed since preview", HoldKind::Changed),
             ("partial backup at G:\\x: access denied", HoldKind::Other),
             ("unattributed file", HoldKind::Unattributed),
@@ -153,6 +172,28 @@ mod tests {
             kinds("different effective preview\nmissing resource: kit.wav\n"),
             BTreeSet::from([HoldKind::Preview, HoldKind::Missing])
         );
+    }
+
+    #[test]
+    fn an_identical_chart_is_grouped_by_why_its_existing_copy_differs() {
+        let copy = |routing: &str, detail: &str| {
+            format!("{routing} (existing copy in G:\\BMS\\INSANE\\song: {detail})")
+        };
+        let mixed = "destination contains unverified song families";
+        let unrelated = "no matching chart, parent or corroborating song title and sound";
+        for (message, kind) in [
+            (copy(mixed, "different effective preview"), HoldKind::Preview),
+            (copy("unverified recording or remix", "missing resource: kit.wav"), HoldKind::Missing),
+            // An unrecognized copy detail keeps the routing reason.
+            (copy(mixed, "unresolved source inventory"), HoldKind::Unmatched),
+            // Another candidate folder without the chart does not hide the copy's reason.
+            (
+                format!("{unrelated} / {}", copy(mixed, "different effective preview")),
+                HoldKind::Preview,
+            ),
+        ] {
+            assert_eq!(classify(&message), kind, "{message}");
+        }
     }
 
     #[test]

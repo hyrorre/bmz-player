@@ -1349,6 +1349,7 @@ merge-batch-history-empty = 元に戻せる一括整理はありません。
 merge-hold-preview = プレビュー音源が異なる
 merge-hold-ambiguous = 保存先が1曲に決まらない
 merge-hold-unmatched = 保存先の曲と照合できない
+merge-hold-not-duplicate = 重複譜面ではない（「重複譜面だけ」を選択中）
 merge-hold-missing = 素材が欠けている
 merge-hold-different = 同名素材の中身が違う
 merge-hold-competing = 追加すると保存先の素材と競合する

@@ -1349,6 +1349,7 @@ merge-batch-history-empty = 没有可恢复的批量整理。
 merge-hold-preview = 预览音频不同
 merge-hold-ambiguous = 无法确定唯一的目标曲目
 merge-hold-unmatched = 无法与目标文件夹的曲目核对
+merge-hold-not-duplicate = 不是重复谱面（已选择“仅重复谱面”）
 merge-hold-missing = 缺少资源
 merge-hold-different = 同名资源内容不同
 merge-hold-competing = 添加后会与目标文件夹的资源冲突

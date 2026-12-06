@@ -1349,6 +1349,7 @@ merge-batch-history-empty = 복원할 일괄 정리가 없습니다.
 merge-hold-preview = 미리 듣기 음원이 다름
 merge-hold-ambiguous = 대상 곡이 하나로 정해지지 않음
 merge-hold-unmatched = 대상 폴더의 곡과 대조할 수 없음
+merge-hold-not-duplicate = 중복 채보가 아님 ("중복 채보만" 선택 중)
 merge-hold-missing = 리소스가 없음
 merge-hold-different = 같은 이름의 리소스 내용이 다름
 merge-hold-competing = 추가하면 대상 폴더의 리소스와 충돌함
