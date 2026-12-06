@@ -53,6 +53,7 @@ BMZ内部では`ChartLnProfile`として扱います。
 
 `#LNMODE`が明示されていないBMSのlong noteはundefined LNとします。
 `#LNMODE`が明示されているBMSのlong noteは、そのモードのdefined LN/CN/HCNとします。
+`#LNMODE`の値は整数として読むため、`01`と`1`は同じ指定です（詳細は[kaleid.md](kaleid.md)）。
 
 ## スコアの区分（score policy）
 

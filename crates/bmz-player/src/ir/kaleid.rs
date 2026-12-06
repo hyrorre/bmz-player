@@ -170,6 +170,54 @@ mod tests {
     }
 
     #[test]
+    fn zero_padded_lnmode_charts_share_plain_lnmode_ir_eligibility() {
+        use bmz_chart::import::{BmsRandomSource, import_chart_bytes_with_random_source};
+        let import = |value: &str, extra: &str| {
+            let text = format!(
+                "#TITLE Lnmode\n#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n#LNOBJ 02\n\
+                 #LNMODE {value}\n#00116:01000002\n#00111:01000002\n{extra}"
+            );
+            import_chart_bytes_with_random_source(
+                std::path::Path::new("lnmode.bms"),
+                text.as_bytes(),
+                BmsRandomSource::Seed(Some(1)),
+                false,
+            )
+            .unwrap()
+            .chart
+            .metadata
+            .kaleid
+        };
+        let rian = IrProviderConfig::rian_ir();
+        let bms = IrProviderConfig::bms_ir();
+        for (plain, padded) in [("1", "01"), ("2", "02"), ("3", "03"), ("4", "04")] {
+            for extra in ["", "#001H1:01\n"] {
+                let (plain, padded) = (import(plain, extra), import(padded, extra));
+                for provider in [&rian, &bms] {
+                    assert_eq!(block_reason(provider, &padded), block_reason(provider, &plain));
+                    assert_eq!(
+                        select_ranking_block_reason(provider, &padded),
+                        select_ranking_block_reason(provider, &plain)
+                    );
+                }
+            }
+        }
+        for value in ["01", "02", "03", "04"] {
+            assert!(block_reason(&rian, &import(value, "")).is_none(), "#LNMODE {value}");
+        }
+        for value in ["01", "02", "03"] {
+            assert!(block_reason(&bms, &import(value, "")).is_none(), "#LNMODE {value}");
+        }
+        // HLN and Kaleid dummy notes keep the BMS-IR restriction after the fix.
+        assert!(block_reason(&bms, &import("04", "")).is_some());
+        assert!(block_reason(&bms, &import("01", "#001H1:01\n")).is_some());
+        for value in ["0", "5", "1.0"] {
+            assert!(block_reason(&rian, &import(value, "")).is_some(), "#LNMODE {value}");
+            assert!(block_reason(&bms, &import(value, "")).is_some(), "#LNMODE {value}");
+        }
+    }
+
+    #[test]
     fn courses_apply_the_same_policy_to_unplayed_stages_and_legacy_jobs() {
         let mut payload = serde_json::json!({"course": {"charts": ["a", "b"]},
             "play_options": {"entry_kaleid": [KaleidProvenance::imported(), KaleidProvenance::imported()]}});

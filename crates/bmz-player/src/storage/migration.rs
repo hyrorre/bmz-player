@@ -322,6 +322,95 @@ mod tests {
     }
 
     #[test]
+    fn lnmode_migration_reimports_only_charts_with_stale_lnmode_diagnostics() {
+        use crate::config::app_config::{PathEntry, ScanConfig};
+        use crate::storage::library_db::{CHART_IMPORT_VERSION, LibraryDatabase};
+        use bmz_chart::kaleid::KaleidProvenance;
+
+        let folder = tempfile::tempdir().unwrap();
+        let songs = folder.path().join("songs");
+        std::fs::create_dir(&songs).unwrap();
+        for (title, value) in [("padded", "01"), ("plain", "1"), ("invalid", "5")] {
+            std::fs::write(
+                songs.join(format!("{title}.bms")),
+                format!(
+                    "#TITLE {title}\n#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n#LNOBJ 02\n\
+                     #LNMODE {value}\n#00111:0102\n"
+                ),
+            )
+            .unwrap();
+        }
+        let path = folder.path().join("library.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let before =
+            LIBRARY_MIGRATIONS.partition_point(|m| m.version < library::LNMODE_REIMPORT_VERSION);
+        run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..before]).unwrap();
+        drop(conn);
+        let roots = [PathEntry {
+            path: songs.to_string_lossy().into_owned(),
+            enabled: true,
+            recursive: true,
+        }];
+        let config = ScanConfig {
+            follow_symlinks: false,
+            use_everything: false,
+            auto_rescan_on_startup: false,
+            rescan_missing_files: true,
+        };
+        let scan = |db: &mut LibraryDatabase| {
+            crate::storage::scan::scan_song_roots(db, &roots, &config, 1_700_000_045, false)
+                .unwrap()
+                .summary
+        };
+        let chart = |db: &LibraryDatabase, title: &str| -> (i64, KaleidProvenance) {
+            db.conn()
+                .query_row(
+                    "SELECT import_version, kaleid_json FROM charts WHERE title = ?1",
+                    [title],
+                    |row| {
+                        Ok((row.get(0)?, serde_json::from_str(&row.get::<_, String>(1)?).unwrap()))
+                    },
+                )
+                .unwrap()
+        };
+
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        assert_eq!(scan(&mut db).imported, 3);
+        assert!(!chart(&db, "padded").1.partial());
+        assert!(chart(&db, "invalid").1.partial());
+        // Reproduce the provenance the earlier importer saved for `#LNMODE 01`.
+        let stale = KaleidProvenance {
+            diagnostics: vec!["invalid #LNMODE 01; ignored".into()],
+            ..chart(&db, "padded").1
+        };
+        db.conn()
+            .execute(
+                "UPDATE charts SET kaleid_json = ?1 WHERE title = 'padded'",
+                [serde_json::to_string(&stale).unwrap()],
+            )
+            .unwrap();
+        // An unchanged file keeps its saved provenance on an ordinary rescan.
+        assert_eq!(scan(&mut db).skipped, 3);
+        assert!(chart(&db, "padded").1.partial());
+        drop(db);
+
+        migrate_library_db(&path).unwrap();
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        assert_eq!(chart(&db, "padded").0, -1);
+        assert_eq!(chart(&db, "invalid").0, -1);
+        assert_eq!(chart(&db, "plain").0, CHART_IMPORT_VERSION);
+        let summary = scan(&mut db);
+        assert_eq!((summary.imported, summary.skipped), (2, 1));
+        let (version, padded) = chart(&db, "padded");
+        assert_eq!(version, CHART_IMPORT_VERSION);
+        assert!(!padded.partial());
+        assert_eq!(padded, chart(&db, "plain").1);
+        // A genuinely invalid value keeps its diagnostic and IR restriction.
+        assert!(chart(&db, "invalid").1.partial());
+        assert_eq!(scan(&mut db).skipped, 3);
+    }
+
+    #[test]
     fn pre_merge_kaleid_databases_keep_data_and_gain_main_columns() {
         for (migrations, before, old_version, kaleid_version, table, column) in [
             (LIBRARY_MIGRATIONS, 36, 37, 38, "chart_files", "failed_import_version"),
@@ -554,6 +643,7 @@ mod tests {
             CREATE TABLE charts (
                 mode TEXT, play_level TEXT,
                 id INTEGER PRIMARY KEY,
+                import_version INTEGER NOT NULL DEFAULT 0,
                 folder_path TEXT NOT NULL DEFAULT '',
                 has_document INTEGER
             );
@@ -687,6 +777,7 @@ mod tests {
             "CREATE TABLE charts (
                 mode TEXT, play_level TEXT,
                 id INTEGER PRIMARY KEY,
+                import_version INTEGER NOT NULL DEFAULT 0,
                 headers_json TEXT NOT NULL,
                 sha256 TEXT NOT NULL DEFAULT '',
                 md5 TEXT NOT NULL DEFAULT '',
@@ -747,6 +838,7 @@ mod tests {
             "CREATE TABLE charts (
                 mode TEXT, play_level TEXT,
                 id INTEGER PRIMARY KEY,
+                import_version INTEGER NOT NULL DEFAULT 0,
                 sha256 TEXT NOT NULL,
                 md5 TEXT NOT NULL,
                 folder_path TEXT NOT NULL DEFAULT ''

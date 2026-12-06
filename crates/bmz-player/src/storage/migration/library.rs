@@ -3,6 +3,7 @@ use super::*;
 pub(super) const DOCUMENT_INDEX_VERSION: i32 = 40;
 pub(super) const VIRTUAL_FOLDER_INDEX_VERSION: i32 = 42;
 pub(crate) const NORMALIZED_TABLE_HASH_VERSION: i32 = 43;
+pub(super) const LNMODE_REIMPORT_VERSION: i32 = 45;
 
 // SQLite's default trim handles ASCII spaces only. Match Rust's str::trim.
 pub(crate) const TABLE_HASH_WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\
@@ -1030,5 +1031,13 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
         statements: &[
             "ALTER TABLE difficulty_table_entries ADD COLUMN org_md5 TEXT NOT NULL DEFAULT '[]';",
         ],
+    },
+    Migration {
+        version: LNMODE_REIMPORT_VERSION,
+        // Earlier importers rejected numeric `#LNMODE` spellings such as `01` and saved a
+        // Kaleid diagnostic that blocks IR. Re-import only those charts on the next scan,
+        // even when their files are unchanged; the importer recomputes their provenance.
+        statements: &["UPDATE charts SET import_version = -1
+             WHERE kaleid_json LIKE '%invalid #LNMODE%';"],
     },
 ];

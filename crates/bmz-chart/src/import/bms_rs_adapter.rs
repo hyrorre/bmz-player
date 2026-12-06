@@ -374,7 +374,7 @@ fn parse_resolved_with_layout<T: KeyLayoutMapper>(
         let Some(body) = line.trim().strip_prefix('#') else { continue };
         let (command, value) = body.split_once(char::is_whitespace).unwrap_or((body, ""));
         let command = command.to_ascii_uppercase();
-        if command == "LNMODE" && !matches!(value.trim(), "1" | "2" | "3" | "4") {
+        if command == "LNMODE" && long_note_headers::parse_lnmode(value).is_none() {
             intermediate
                 .metadata
                 .kaleid
