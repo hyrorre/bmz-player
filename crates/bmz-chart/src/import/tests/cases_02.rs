@@ -963,6 +963,43 @@ fn zero_padded_lnmode_keeps_last_valid_declaration_across_random_branches() {
 }
 
 #[test]
+fn integer_spellings_of_base_62_select_base62_object_ids() {
+    // Lower- and upper-case IDs name different sounds only in base62. The H4 dummy note
+    // sends the chart through the Kaleid passes before bms-rs.
+    for kaleid in ["", "#001H4:aa\n"] {
+        let source = |value: &str| {
+            format!(
+                "#TITLE Base\n#BPM 120\n#BASE {value}\n#WAVaa lower.wav\n#WAVAA upper.wav\n\
+                 #WAVzz end.wav\n#LNOBJ zz\n#00111:aA00zz00\n#00112:AA00\n#00113:aa00\n{kaleid}"
+            )
+        };
+        let chart_only = |result: &ImportResult| {
+            let mut chart = result.chart.clone();
+            chart.identity = compute_chart_identity(b"");
+            chart.metadata.bms_headers.clear();
+            format!("{chart:?}")
+        };
+        let base62 = import_lnmode_text(&source("62"), None);
+        let base36 = import_lnmode_text(&source("36"), None);
+        assert_ne!(chart_only(&base62), chart_only(&base36), "{kaleid}");
+        assert!(!base62.chart.metadata.kaleid.partial(), "{:?}", base62.chart.metadata.kaleid);
+
+        for value in ["062", "0062", "+62", "+062", " 62 ", "62\t"] {
+            let spelled = import_lnmode_text(&source(value), None);
+            assert_eq!(
+                lnmode_interpretation(&spelled),
+                lnmode_interpretation(&base62),
+                "#BASE {value:?} {kaleid}"
+            );
+        }
+        for value in ["", "6 2", "62.0", "620", "-62", "x62", "0x3E"] {
+            let ignored = import_lnmode_text(&source(value), None);
+            assert_eq!(chart_only(&ignored), chart_only(&base36), "#BASE {value:?} {kaleid}");
+        }
+    }
+}
+
+#[test]
 fn import_records_bms_and_pms_source_formats() {
     let text = "#TITLE Source Format\n#BPM 120\n#00111:01\n";
     for (extension, expected) in [

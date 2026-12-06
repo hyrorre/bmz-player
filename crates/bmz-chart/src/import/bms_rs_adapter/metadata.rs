@@ -139,7 +139,21 @@ pub(super) fn bms_uses_base62_obj_ids(bms: &Bms) -> bool {
     }
     // bms-rs は `#BASE 62` 処理時に RefCell だけ更新し `repr.case_sensitive_obj_id` を
     // 立てないことがあるため、記録済みヘッダ行も見る。
-    bms.repr.raw_command_lines.iter().any(|line| line.eq_ignore_ascii_case("#BASE 62"))
+    bms.repr.raw_command_lines.iter().any(|line| declares_base62(line))
+}
+
+/// `#BASE` 行が base62 を宣言しているか。
+///
+/// beatoraja / LR2orajaED-rian と同じく、値を trim 後の整数として読む
+/// (`Integer.parseInt` 相当で、先頭の `+` と 0 埋めを受け付ける)。62 以外は base36 のまま。
+pub(super) fn declares_base62(line: &str) -> bool {
+    let Some(body) = line.trim_start().strip_prefix('#') else {
+        return false;
+    };
+    let Some((name, value)) = body.split_once(char::is_whitespace) else {
+        return false;
+    };
+    name.eq_ignore_ascii_case("BASE") && value.trim().parse::<i32>() == Ok(62)
 }
 
 pub(super) fn bms_has_explicit_ln_mode(bms: &Bms) -> bool {

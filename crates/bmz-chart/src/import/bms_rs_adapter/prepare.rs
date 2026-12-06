@@ -9,7 +9,8 @@
 //!    count it in line numbers.
 //! 3. beatoraja separators are normalized ([`normalize_beatoraja_separator_line`]).
 //! 4. `#RANDOM` / `#SWITCH` are resolved. `#LNOBJ` is read from the resolved line.
-//! 5. Empty metadata commands and `#LNOBJ` are removed.
+//! 5. Empty metadata commands and `#LNOBJ` are removed. A `#BASE` whose value reads as
+//!    the integer 62 (`062`, `+62`) is passed as `#BASE 62`.
 //! 6. BGA channels, `#TEXTxx` and channel #99 are collected, and sparse messages are
 //!    replaced by markers.
 //!
@@ -81,6 +82,8 @@ pub(super) fn prepare_bms_source(
         }
         let line = if is_empty_metadata_command(line) { "" } else { strip_cr(line) };
         let line = if lnobj_command_args(line).is_some() { "" } else { strip_cr(line) };
+        // bms-rs は値が文字列 `62` の場合だけ base62 にするため、`062` 等を揃えて渡す。
+        let line = if declares_base62(line) { "#BASE 62" } else { line };
 
         let is_text_definition = prepared.source_texts.push_definition_line(line);
         let message = ObjectMessageLine::parse(line);

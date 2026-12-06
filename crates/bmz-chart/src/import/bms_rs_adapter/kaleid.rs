@@ -55,7 +55,7 @@ pub(super) fn extract<T: KeyLayoutMapper>(text: &str, layout: ChartKeyLayout) ->
         features: Default::default(),
         diagnostics: Vec::new(),
     };
-    let base62 = text.lines().any(|line| line.trim().eq_ignore_ascii_case("#BASE 62"));
+    let base62 = text.lines().any(declares_base62);
     for (line_no, line) in text.lines().enumerate() {
         let parsed = line.trim().strip_prefix('#').and_then(|s| s.split_once(':'));
         let Some((head, data)) = parsed.filter(|(h, _)| h.is_ascii() && h.len() >= 5) else {

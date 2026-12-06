@@ -411,6 +411,94 @@ mod tests {
     }
 
     #[test]
+    fn base62_migration_reimports_only_charts_with_base_warnings() {
+        use crate::config::app_config::{PathEntry, ScanConfig};
+        use crate::storage::library_db::{CHART_IMPORT_VERSION, LibraryDatabase};
+
+        let folder = tempfile::tempdir().unwrap();
+        let songs = folder.path().join("songs");
+        std::fs::create_dir(&songs).unwrap();
+        // `ZZ` is an ordinary note and `zz` ends the LN only when IDs are case-sensitive.
+        for (title, base) in [("padded", "#BASE 062\n"), ("plain", "#BASE 62\n"), ("none", "")] {
+            std::fs::write(
+                songs.join(format!("{title}.bms")),
+                format!(
+                    "#TITLE {title}\n#BPM 120\n{base}#WAV01 a.wav\n#WAVZZ b.wav\n#WAVzz c.wav\n\
+                     #LNOBJ zz\n#00111:0100zz00\n#00112:ZZ00\n"
+                ),
+            )
+            .unwrap();
+        }
+        let path = folder.path().join("library.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let before =
+            LIBRARY_MIGRATIONS.partition_point(|m| m.version < library::BASE62_REIMPORT_VERSION);
+        run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..before]).unwrap();
+        drop(conn);
+        let roots = [PathEntry {
+            path: songs.to_string_lossy().into_owned(),
+            enabled: true,
+            recursive: true,
+        }];
+        let config = ScanConfig {
+            follow_symlinks: false,
+            use_everything: false,
+            auto_rescan_on_startup: false,
+            rescan_missing_files: true,
+        };
+        let scan = |db: &mut LibraryDatabase| {
+            crate::storage::scan::scan_song_roots(db, &roots, &config, 1_700_000_046, false)
+                .unwrap()
+                .summary
+        };
+        let chart = |db: &LibraryDatabase, title: &str| -> (i64, i64, i64) {
+            db.conn()
+                .query_row(
+                    "SELECT import_version, total_notes, (
+                         SELECT COUNT(*) FROM chart_file_links links
+                         JOIN chart_import_warnings warnings
+                             ON warnings.chart_file_id = links.chart_file_id
+                         WHERE links.chart_id = charts.id AND warnings.code = 'ParseOutOfBase62'
+                     ) FROM charts WHERE title = ?1",
+                    [title],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap()
+        };
+
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        assert_eq!(scan(&mut db).imported, 3);
+        let plain = chart(&db, "plain");
+        assert_eq!(chart(&db, "padded"), plain);
+        assert_ne!(chart(&db, "none").1, plain.1);
+        // Reproduce the row the earlier importer saved for `#BASE 062`: base36 notes
+        // and bms-rs's warning about the value.
+        let none_notes = chart(&db, "none").1;
+        db.conn()
+            .execute_batch(&format!(
+                "UPDATE charts SET total_notes = {none_notes} WHERE title = 'padded';
+                 INSERT INTO chart_import_warnings (chart_file_id, code, message, created_at)
+                 SELECT links.chart_file_id, 'ParseOutOfBase62',
+                     'expected id format is base 62 (`0-9A-Za-z`)', 0
+                 FROM chart_file_links links JOIN charts ON charts.id = links.chart_id
+                 WHERE charts.title = 'padded';"
+            ))
+            .unwrap();
+        assert_eq!(scan(&mut db).skipped, 3);
+        drop(db);
+
+        migrate_library_db(&path).unwrap();
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        assert_eq!(chart(&db, "padded").0, -1);
+        assert_eq!(chart(&db, "plain").0, CHART_IMPORT_VERSION);
+        assert_eq!(chart(&db, "none").0, CHART_IMPORT_VERSION);
+        let summary = scan(&mut db);
+        assert_eq!((summary.imported, summary.skipped), (1, 2));
+        assert_eq!(chart(&db, "padded"), plain);
+        assert_eq!(scan(&mut db).skipped, 3);
+    }
+
+    #[test]
     fn pre_merge_kaleid_databases_keep_data_and_gain_main_columns() {
         for (migrations, before, old_version, kaleid_version, table, column) in [
             (LIBRARY_MIGRATIONS, 36, 37, 38, "chart_files", "failed_import_version"),
@@ -648,7 +736,7 @@ mod tests {
                 has_document INTEGER
             );
             CREATE TABLE chart_file_links (chart_id INTEGER, chart_file_id INTEGER);
-            CREATE TABLE chart_import_warnings (chart_file_id INTEGER);
+            CREATE TABLE chart_import_warnings (chart_file_id INTEGER, code TEXT);
             CREATE TABLE course_entries (chart_id INTEGER);
             CREATE TABLE difficulty_table_entries (
                 id INTEGER PRIMARY KEY, md5 TEXT NOT NULL, sha256 TEXT NOT NULL
@@ -816,7 +904,7 @@ mod tests {
                 last_scan_at INTEGER
              );
              CREATE TABLE chart_file_links (chart_id INTEGER, chart_file_id INTEGER);
-             CREATE TABLE chart_import_warnings (chart_file_id INTEGER);
+             CREATE TABLE chart_import_warnings (chart_file_id INTEGER, code TEXT);
              INSERT INTO charts (headers_json) VALUES ('{\"002D9\":\"note data\"}');
              PRAGMA user_version = 21;",
         )
@@ -877,7 +965,7 @@ mod tests {
                 last_scan_at INTEGER
              );
              CREATE TABLE chart_file_links (chart_id INTEGER, chart_file_id INTEGER);
-             CREATE TABLE chart_import_warnings (chart_file_id INTEGER);
+             CREATE TABLE chart_import_warnings (chart_file_id INTEGER, code TEXT);
              INSERT INTO charts (id, sha256, md5) VALUES
                 (10, 'preferred-sha', 'other-md5'),
                 (20, 'other-sha', 'fallback-md5');
