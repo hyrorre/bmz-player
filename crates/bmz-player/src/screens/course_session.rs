@@ -109,6 +109,8 @@ pub struct CourseResultSummary {
     /// Best persisted course score before the current attempt was inserted.
     /// Result skins use this as MYBEST / diff baseline.
     pub previous_best_score: Option<crate::storage::score_db::CourseBestScore>,
+    /// コーススコアのjobを、providerの受入条件で作らなかったproviderと理由。
+    pub ir_ineligible: Vec<crate::screens::result_ir::ResultIrIneligibleProvider>,
 }
 
 #[derive(Debug, Clone)]
@@ -312,6 +314,7 @@ impl ActiveCourseSession {
             // we just inserted.
             best_score: None,
             previous_best_score: None,
+            ir_ineligible: Vec::new(),
         }
     }
 }

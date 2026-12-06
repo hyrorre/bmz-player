@@ -336,6 +336,7 @@ result-ir-submitting = 正在提交成绩...
 result-ir-submit-failed = { $failed } 项提交失败（{ $submitted } 项成功）
 result-ir-submitted = 已提交 { $submitted } 项成绩
 result-ir-nothing-to-submit = 没有可提交的成绩
+result-ir-ineligible = 不符合提交条件
 result-ir-tab-global = 全部
 result-ir-tab-rivals = 对手
 result-ir-loading = 正在加载排名...

@@ -49,6 +49,31 @@ pub struct ResultIrProviderSubmission {
     pub display_name: String,
     pub primary: bool,
     pub state: IrSubmitState,
+    /// プレイ終了時に、providerの受入条件で送信しなかった理由。
+    ineligible_reason: Option<String>,
+}
+
+impl ResultIrProviderSubmission {
+    /// 受入条件で送信しなかった理由。jobの送信・失敗・状態が届いた場合は、その結果を優先する。
+    pub fn ineligible_reason(&self) -> Option<&str> {
+        match &self.state {
+            IrSubmitState::BokutachiAccepted => None,
+            IrSubmitState::Done { submitted, failed, status, .. }
+                if *submitted > 0 || *failed > 0 || status.is_some() =>
+            {
+                None
+            }
+            _ => self.ineligible_reason.as_deref(),
+        }
+    }
+}
+
+/// 送信ポリシーではなく、providerの受入条件（譜面・オプション・ルール等）で
+/// ジョブを作らなかったprovider。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultIrIneligibleProvider {
+    pub provider_key: String,
+    pub reason: String,
 }
 
 #[derive(Debug)]
@@ -315,6 +340,35 @@ impl ResultIrState {
             double_option,
             rule_mode,
         )
+    }
+
+    /// プレイ終了時のジョブ作成の結果を反映する。
+    ///
+    /// 受入条件で送信しなかったproviderは、その行に理由を付ける。primaryでも
+    /// `submit` とIR接続timerは変えない (ジョブが無いため、従来どおり送信なしとして扱う)。
+    /// 表示行の無いproviderの理由は、上部の注記へ回す。
+    pub fn apply_local_submission_outcome(
+        &mut self,
+        notice: Option<String>,
+        ineligible: &[ResultIrIneligibleProvider],
+    ) {
+        self.local_submission_notice = notice;
+        for entry in ineligible {
+            match self
+                .provider_submissions
+                .iter_mut()
+                .find(|submission| submission.provider_key == entry.provider_key)
+            {
+                Some(submission) => submission.ineligible_reason = Some(entry.reason.clone()),
+                None => match &mut self.local_submission_notice {
+                    Some(notice) => {
+                        notice.push('\n');
+                        notice.push_str(&entry.reason);
+                    }
+                    None => self.local_submission_notice = Some(entry.reason.clone()),
+                },
+            }
+        }
     }
 
     /// 受信済みイベントを状態へ反映する。毎フレーム呼ぶ。
@@ -651,9 +705,10 @@ mod tests {
     use crate::storage::network_db::IrJobKind;
 
     use super::{
-        IrSubmitState, RankingLoadState, ResultIrEvent, ResultIrProviderSubmission,
-        ResultIrRanking, ResultIrRankingEntry, ResultIrState, ResultIrTarget, ResultIrTaskQuery,
-        ResultRankingTab, course_ranking_to_result_ir_ranking, included_global_ranking_for_query,
+        Instant, IrSubmitState, RankingLoadState, ResultIrEvent, ResultIrIneligibleProvider,
+        ResultIrProviderSubmission, ResultIrRanking, ResultIrRankingEntry, ResultIrSource,
+        ResultIrState, ResultIrTarget, ResultIrTaskQuery, ResultRankingTab,
+        course_ranking_to_result_ir_ranking, included_global_ranking_for_query,
         included_global_ranking_from_response, ranking_to_ir_snapshot,
         result_ir_ranking_to_skin_snapshot_at, result_ranking_limit,
     };
@@ -828,12 +883,14 @@ mod tests {
                     display_name: "BMZ IR".to_string(),
                     primary: true,
                     state: IrSubmitState::Sending,
+                    ineligible_reason: None,
                 },
                 ResultIrProviderSubmission {
                     provider_key: crate::ir::rian_ir::RIAN_IR_PROVIDER.to_string(),
                     display_name: "rianIR".to_string(),
                     primary: false,
                     state: IrSubmitState::Sending,
+                    ineligible_reason: None,
                 },
             ],
             global: RankingLoadState::Loaded(ranking(IrRankingScope::Global, 1, 15)),
@@ -1021,6 +1078,135 @@ mod tests {
             bmz_chart::kaleid::KaleidProvenance::imported(),
         )
         .unwrap()
+    }
+
+    /// 送信を待っている通常プレイのResult IR state。primaryは `bmz-official`。
+    fn submission_state(rows: &[(&str, bool)]) -> ResultIrState {
+        let mut state = cached_state();
+        state.source = ResultIrSource::Submission;
+        state.submit = IrSubmitState::Sending;
+        state.global = RankingLoadState::NotRequested;
+        state.ir_connect_begin_at = Some(Instant::now());
+        state.provider_submissions = rows
+            .iter()
+            .map(|(provider_key, primary)| ResultIrProviderSubmission {
+                provider_key: provider_key.to_string(),
+                display_name: provider_key.to_string(),
+                primary: *primary,
+                state: IrSubmitState::Sending,
+                ineligible_reason: None,
+            })
+            .collect();
+        state
+    }
+
+    fn ineligible(provider_key: &str, reason: &str) -> ResultIrIneligibleProvider {
+        ResultIrIneligibleProvider {
+            provider_key: provider_key.to_string(),
+            reason: reason.to_string(),
+        }
+    }
+
+    fn send_submit(state: &ResultIrState, provider: &str, failed: u32, message: Option<&str>) {
+        state
+            .sender
+            .send(ResultIrEvent::Submit {
+                provider: provider.to_string(),
+                submitted: 0,
+                failed,
+                message: message.map(str::to_string),
+                status: None,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn ineligible_reasons_survive_jobless_results_without_changing_primary_timers() {
+        let rian = crate::ir::rian_ir::RIAN_IR_PROVIDER;
+        let rows = [("bmz-official", true), (rian, false), ("bms-ir", false)];
+        let mut with_reasons = submission_state(&rows);
+        let mut without_reasons = submission_state(&rows);
+        with_reasons.apply_local_submission_outcome(
+            None,
+            &[ineligible("bmz-official", "primary reason"), ineligible(rian, "rian reason")],
+        );
+        without_reasons.apply_local_submission_outcome(None, &[]);
+
+        let reasons = |state: &ResultIrState| {
+            state
+                .provider_submissions
+                .iter()
+                .map(|submission| submission.ineligible_reason().map(str::to_string))
+                .collect::<Vec<_>>()
+        };
+        let expected =
+            vec![Some("primary reason".to_string()), Some("rian reason".to_string()), None];
+        assert_eq!(reasons(&with_reasons), expected);
+        assert_eq!(with_reasons.local_submission_notice, None);
+        assert_eq!(with_reasons.submit, IrSubmitState::Sending);
+        assert!(with_reasons.ir_connect_begin_at.is_some());
+
+        // jobの無いproviderは 0/0 で終わる。状態の読み取りに失敗した場合はメッセージが付く。
+        // BMS-IRは送信ポリシーで送らなかった想定で、理由は付かない（送信対象なし）。
+        for state in [&mut with_reasons, &mut without_reasons] {
+            send_submit(state, "bmz-official", 0, None);
+            send_submit(state, rian, 0, Some("failed to read IR submission status: locked"));
+            send_submit(state, "bms-ir", 0, None);
+            state.poll();
+        }
+        assert_eq!(reasons(&with_reasons), expected);
+        assert!(reasons(&without_reasons).iter().all(Option::is_none));
+
+        // primaryのスキン向けの送信状態とIR接続timerは、理由の有無で変わらない。
+        assert_eq!(with_reasons.submit, without_reasons.submit);
+        assert_eq!(
+            with_reasons.submit,
+            IrSubmitState::Done { submitted: 0, failed: 0, message: None, status: None }
+        );
+        let timers = |state: &ResultIrState| {
+            let snapshot = state.skin_snapshot();
+            [
+                snapshot.connect_begin_ms.is_some(),
+                snapshot.connect_success_ms.is_some(),
+                snapshot.connect_fail_ms.is_some(),
+            ]
+        };
+        assert_eq!(timers(&with_reasons), timers(&without_reasons));
+        assert_eq!(timers(&with_reasons), [false; 3]);
+    }
+
+    #[test]
+    fn job_results_replace_ineligible_reasons_and_unlisted_providers_use_the_notice() {
+        let rian = crate::ir::rian_ir::RIAN_IR_PROVIDER;
+        let mut state = submission_state(&[("bmz-official", true), (rian, false)]);
+        state.apply_local_submission_outcome(
+            Some("local error".to_string()),
+            &[
+                ineligible(rian, "rian reason"),
+                ineligible("bms-ir", "bms reason"),
+                ineligible(crate::ir::bokutachi::PROVIDER, "bokutachi reason"),
+            ],
+        );
+        assert_eq!(
+            state.local_submission_notice.as_deref(),
+            Some(
+                "local error
+bms reason
+bokutachi reason"
+            )
+        );
+        assert_eq!(state.provider_submissions[1].ineligible_reason(), Some("rian reason"));
+
+        // 実際の送信結果が届いた場合は、その結果を表示する。
+        send_submit(&state, rian, 1, Some("HTTP 500"));
+        state.poll();
+        assert_eq!(state.provider_submissions[1].ineligible_reason(), None);
+        assert_eq!(state.submit, IrSubmitState::Sending);
+
+        let mut state = submission_state(&[("bmz-official", true)]);
+        state.apply_local_submission_outcome(None, &[ineligible("bms-ir", "bms reason")]);
+        assert_eq!(state.local_submission_notice.as_deref(), Some("bms reason"));
+        assert!(state.provider_submissions[0].ineligible_reason().is_none());
     }
 
     fn ranking_with_rank(scope: IrRankingScope, rank: u32, count: u32) -> ResultIrRanking {

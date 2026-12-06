@@ -314,23 +314,23 @@ impl WinitApp {
                         }
 
                         if !any_assist {
-                            self.enqueue_ir_course_job(EnqueueIrCourseJobRequest {
-                                bokutachi_dan: &bokutachi_dan,
-                                course_id,
-                                course_score_id,
-                                course_result: &course_result,
-                                rule_mode: course_rule_mode,
-                                device_type: last_finished
-                                    .as_ref()
-                                    .map(|finished| finished.stored.device_type),
-                                gauge: &insert.gauge_type,
-                                played_at,
-                                arrange: &insert.arrange,
-                                random_seed: course_result
-                                    .entry_arranges
-                                    .first()
-                                    .and_then(|arrange| arrange.packed_beatoraja_seed_from_sides()),
-                            });
+                            course_result.ir_ineligible =
+                                self.enqueue_ir_course_job(EnqueueIrCourseJobRequest {
+                                    bokutachi_dan: &bokutachi_dan,
+                                    course_id,
+                                    course_score_id,
+                                    course_result: &course_result,
+                                    rule_mode: course_rule_mode,
+                                    device_type: last_finished
+                                        .as_ref()
+                                        .map(|finished| finished.stored.device_type),
+                                    gauge: &insert.gauge_type,
+                                    played_at,
+                                    arrange: &insert.arrange,
+                                    random_seed: course_result.entry_arranges.first().and_then(
+                                        |arrange| arrange.packed_beatoraja_seed_from_sides(),
+                                    ),
+                                });
                         }
 
                         course_result.course_score_id = Some(course_score_id);

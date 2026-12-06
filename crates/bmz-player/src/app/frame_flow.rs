@@ -590,6 +590,11 @@ impl WinitApp {
             ln_policy,
             rule_mode,
         );
+        if let (Some(state), Some(course)) =
+            (self.result.result_ir.as_mut(), self.result.finished_course.as_ref())
+        {
+            state.apply_local_submission_outcome(None, &course.ir_ineligible);
+        }
     }
 
     fn spawn_play_result_ir_if_needed(&mut self) {
@@ -626,7 +631,10 @@ impl WinitApp {
             self.bokutachi_result_ranking_game(finished),
         );
         if let Some(state) = self.result.result_ir.as_mut() {
-            state.local_submission_notice = finished.summary.ir_last_error.clone();
+            state.apply_local_submission_outcome(
+                finished.summary.ir_last_error.clone(),
+                &finished.summary.ir_ineligible,
+            );
         }
     }
 

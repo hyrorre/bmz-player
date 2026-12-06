@@ -333,6 +333,7 @@ fn system_sound_normalization_poll_preserves_set_load_and_rejects_stale_results(
         saved_replay_slots: [false; 4],
         best_score: None,
         previous_best_score: None,
+        ir_ineligible: Vec::new(),
     });
     assert_eq!(app.current_scene_kind(), AppSceneKind::Result);
     let (tx, rx) = std::sync::mpsc::channel();

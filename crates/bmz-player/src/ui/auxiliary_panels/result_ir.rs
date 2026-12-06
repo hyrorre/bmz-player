@@ -22,6 +22,13 @@ pub(super) fn build_result_ir_content(
                 ui.small(tr!(text, "result-ir-primary"));
             }
         });
+        if let Some(reason) = submission.ineligible_reason() {
+            // 受入条件で送信しなかった provider。送信ポリシーの「送信対象なし」と区別する。
+            ui.label(tr!(text, "result-ir-ineligible"));
+            ui.small(reason);
+            ui.add_space(4.0);
+            continue;
+        }
         if dan {
             match &submission.state {
                 IrSubmitState::Sending | IrSubmitState::BokutachiAccepted => {

@@ -182,6 +182,7 @@ pub(super) fn spawn_result_ir_task_for_target(
             display_name: display_name.to_string(),
             primary: configured_key == provider_key && query.ranking_primary,
             state: IrSubmitState::Sending,
+            ineligible_reason: None,
         });
     }
     let (sender, receiver) = channel();

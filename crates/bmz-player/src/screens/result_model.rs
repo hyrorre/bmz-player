@@ -77,6 +77,8 @@ pub struct ResultSummary {
     pub target_clear_type: Option<ClearType>,
     pub ir_queued_jobs: u32,
     pub ir_last_error: Option<String>,
+    /// providerの受入条件で送信しなかったprovider と理由。送信ポリシーで送らなかったものは含めない。
+    pub ir_ineligible: Vec<crate::screens::result_ir::ResultIrIneligibleProvider>,
     pub title: String,
     pub subtitle: String,
     pub artist: String,
@@ -236,6 +238,7 @@ impl ResultSummary {
             target_clear_type: None,
             ir_queued_jobs: 0,
             ir_last_error: None,
+            ir_ineligible: Vec::new(),
             title: metadata.title.clone(),
             subtitle: metadata.subtitle.clone(),
             artist: metadata.artist.clone(),

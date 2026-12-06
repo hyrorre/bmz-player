@@ -2475,6 +2475,68 @@ fn all_ir_providers() -> IrConfig {
 }
 
 #[test]
+fn ir_ineligibility_is_recorded_per_provider_separately_from_send_policy() {
+    use crate::config::profile_config::IrSendPolicyConfig;
+    use crate::screens::result_ir::ResultIrIneligibleProvider;
+    let root = tempfile::tempdir().unwrap();
+    let paths = profile_paths(root.path());
+    let mut scores = open_score_db();
+    let mut network = open_network_db();
+    let mut s = session();
+    let chart = Arc::make_mut(&mut s.chart);
+    chart.metadata.source_format = bmz_chart::model::ChartSourceFormat::Bms;
+    // rianIR・BMS-IRは部分対応の結果を受け入れない。BMZ IRは受け入れる。
+    chart.metadata.kaleid.diagnostics.push("invalid #LNMODE 0; ignored".to_string());
+    let kaleid = chart.metadata.kaleid.clone();
+    let expected = vec![
+        ResultIrIneligibleProvider {
+            provider_key: "rian-ir".to_string(),
+            reason: crate::ir::kaleid::rian_ir_block_reason(&kaleid).unwrap().to_string(),
+        },
+        ResultIrIneligibleProvider {
+            provider_key: "bms-ir".to_string(),
+            reason: crate::ir::kaleid::bms_ir_block_reason(&kaleid).unwrap().to_string(),
+        },
+    ];
+    let mut config = all_ir_providers();
+    for (index, policy) in
+        [IrSendPolicyConfig::Always, IrSendPolicyConfig::UpdateScore].into_iter().enumerate()
+    {
+        config.providers[0].send_policy = policy;
+        let finished = finish_session_result(
+            &mut scores,
+            &mut network,
+            FinishSessionResultRequest {
+                profile_paths: &paths,
+                replay_config: &ReplayConfig {
+                    auto_save: false,
+                    slot_rules: crate::config::profile_config::default_slot_rules(),
+                },
+                ir_config: &config,
+                session: &s,
+                played_at: 100 + index as i64,
+                applied_arrange: &AppliedArrange::default(),
+                source_ln_profile: ChartLnProfile::from_chart(&s.chart),
+                chart_length_ms: None,
+                play_duration_ms: None,
+                target_ex_score: None,
+                score_key: score_key(&s),
+                practice_mode: false,
+                finish_mode: FinishResultMode::Normal,
+            },
+        )
+        .unwrap();
+        // 2回目は同じ成績のため、UPDATE SCOREの送信ポリシーでBMZ IRへ送らない。
+        // 送信ポリシーで送らなかったproviderには理由を付けない（「送信対象なし」）。
+        assert_eq!(finished.summary.ir_queued_jobs, u32::from(index == 0));
+        assert_eq!(finished.summary.ir_ineligible, expected);
+        assert_eq!(finished.summary.ir_last_error, None);
+    }
+    let jobs = network.pending_ir_score_jobs(200, 10).unwrap();
+    assert_eq!(jobs.iter().map(|job| job.provider.as_str()).collect::<Vec<_>>(), ["bmz"]);
+}
+
+#[test]
 fn double_battle_saves_separate_bests_and_enqueues_only_supported_ir_providers() {
     use crate::select_options::{DoubleOption, DoubleOptionScoreBucket};
     for (sp, dp) in [(KeyMode::K5, KeyMode::K10), (KeyMode::K7, KeyMode::K14)] {
@@ -2543,6 +2605,13 @@ fn double_battle_saves_separate_bests_and_enqueues_only_supported_ir_providers()
             .unwrap();
             assert!(finished.score_data_changed);
             assert_eq!(finished.summary.ir_queued_jobs, 2);
+            assert_eq!(
+                finished.summary.ir_ineligible,
+                [crate::screens::result_ir::ResultIrIneligibleProvider {
+                    provider_key: "rian-ir".to_string(),
+                    reason: "rianIR does not accept BATTLE / BATTLE AS scores".to_string(),
+                }]
+            );
             let best = scores.best_scores_for_charts(&[key]).unwrap();
             assert_eq!(best.len(), 1);
             assert_eq!(finished.saved_best_score.as_deref(), best.first());

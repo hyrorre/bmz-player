@@ -337,6 +337,7 @@ result-ir-submitting = 正在傳送成績...
 result-ir-submit-failed = { $failed } 筆傳送失敗（{ $submitted } 筆成功）
 result-ir-submitted = 已傳送 { $submitted } 筆成績
 result-ir-nothing-to-submit = 沒有要傳送的成績
+result-ir-ineligible = 不符合傳送條件
 result-ir-tab-global = 全部
 result-ir-tab-rivals = 對手
 result-ir-loading = 正在載入排名...

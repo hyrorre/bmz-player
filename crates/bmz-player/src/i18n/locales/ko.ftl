@@ -336,6 +336,7 @@ result-ir-submitting = 점수 전송 중...
 result-ir-submit-failed = { $failed }건 전송 실패 ({ $submitted }건 성공)
 result-ir-submitted = 점수 { $submitted }건 전송 완료
 result-ir-nothing-to-submit = 전송할 점수 없음
+result-ir-ineligible = 전송 대상 아님
 result-ir-tab-global = 전체
 result-ir-tab-rivals = 라이벌
 result-ir-loading = 랭킹 불러오는 중...

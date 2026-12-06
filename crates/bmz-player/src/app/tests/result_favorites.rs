@@ -273,6 +273,7 @@ fn result_favorites_route_keys_skin_events_and_course_boundaries_without_skin_bu
         saved_replay_slots: [false; 4],
         best_score: None,
         previous_best_score: None,
+        ir_ineligible: Vec::new(),
     });
     app.refresh_result_favorites();
     assert!(!app.result.result_favorite_song && !app.result.result_favorite_chart);

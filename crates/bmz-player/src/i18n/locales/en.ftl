@@ -336,6 +336,7 @@ result-ir-submitting = Submitting score...
 result-ir-submit-failed = { $failed } submissions failed ({ $submitted } succeeded)
 result-ir-submitted = Submitted { $submitted } scores
 result-ir-nothing-to-submit = Nothing to submit
+result-ir-ineligible = Not eligible for submission
 result-ir-tab-global = Global
 result-ir-tab-rivals = Rivals
 result-ir-loading = Loading rankings...

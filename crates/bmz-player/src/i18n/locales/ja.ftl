@@ -336,6 +336,7 @@ result-ir-submitting = スコア送信中...
 result-ir-submit-failed = 送信失敗 { $failed } 件（成功 { $submitted } 件）
 result-ir-submitted = スコア送信済み（{ $submitted } 件）
 result-ir-nothing-to-submit = 送信対象なし
+result-ir-ineligible = 送信対象外
 result-ir-tab-global = 全体
 result-ir-tab-rivals = ライバル
 result-ir-loading = ランキング取得中...
