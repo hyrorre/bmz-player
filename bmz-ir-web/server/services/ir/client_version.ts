@@ -78,11 +78,33 @@ export class IrClientVersionError extends Error {
 }
 
 export async function assertSupportedClientVersion(client: { name: unknown; version: unknown }) {
-  if (typeof client.name !== 'string' || client.name.trim().toLowerCase() !== 'bmz') return
-  const minimum = (await latestClientVersionPolicy())?.minimumVersion
-  if (minimum != null && !meetsMinimumClientVersion(client.version, minimum)) {
-    throw new IrClientVersionError(minimum)
-  }
+  if (!isBmzClient(client)) return
+  const error = clientVersionError(client, (await latestClientVersionPolicy())?.minimumVersion)
+  if (error) throw error
+}
+
+/** 最新方針の最低バージョンだけを読む query。D1 の batch にまとめて使う。 */
+export function latestMinimumClientVersionQuery() {
+  return db
+    .select({ minimumVersion: schema.irClientVersionPolicies.minimumVersion })
+    .from(schema.irClientVersionPolicies)
+    .orderBy(desc(schema.irClientVersionPolicies.revision))
+    .limit(1)
+}
+
+/** 先に読んだ最低バージョンで判定する。BMZ Player 以外の client は対象外。 */
+export function clientVersionError(
+  client: { name: unknown; version: unknown },
+  minimum: string | null | undefined,
+): IrClientVersionError | null {
+  if (!isBmzClient(client)) return null
+  return minimum != null && !meetsMinimumClientVersion(client.version, minimum)
+    ? new IrClientVersionError(minimum)
+    : null
+}
+
+function isBmzClient(client: { name: unknown }) {
+  return typeof client.name === 'string' && client.name.trim().toLowerCase() === 'bmz'
 }
 
 /**

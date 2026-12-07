@@ -41,6 +41,7 @@ export type {
   SelfChartScoreDeleteBucketSummary,
   SelfChartScoreDeleteSummary,
 } from './ir/submission'
+export { IrBatchRequestError, batchScoreItems, submitScoreBatch } from './ir/batch_submission'
 export { resolveVerification, stableStringify } from './ir/verification'
 
 import {

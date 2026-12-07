@@ -35,6 +35,7 @@ mock.module('../../utils/auth', () => ({ requireIrUser: async () => ({ id: 'play
 mock.module('../../utils/rate_limit', () => ({
   SCORE_SUBMIT_RATE_LIMIT: {},
   checkUserRateLimit: async () => {},
+  consumeScoreSubmitRateLimit: async () => {},
 }))
 Object.assign(globalThis, { defineEventHandler })
 const { default: scoreHandler } = await import('../../api/v1/scores.post')

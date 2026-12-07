@@ -35,22 +35,9 @@ export async function resolveVerification(
           play_options?: Record<string, unknown>
         })
       : (maybePayload ?? {})
-  const evidence = payload.evidence
-  if (!evidence || typeof evidence !== 'object') {
+  const keyId = signedEvidenceKeyId(payload)
+  if (keyId === null) {
     return 'unverified'
-  }
-  const signature = evidence.client_signature
-  const keyId = evidence.public_key_id
-  const claimedHash = evidence.canonical_hash
-  if (!signature) {
-    return 'unverified'
-  }
-  if (
-    typeof signature !== 'string' ||
-    typeof keyId !== 'string' ||
-    typeof claimedHash !== 'string'
-  ) {
-    throw new IrEvidenceValidationError('score evidence is invalid')
   }
 
   const key = await db.query.deviceKeys.findFirst({
@@ -61,7 +48,51 @@ export async function resolveVerification(
       isNull(schema.deviceKeys.revokedAt),
     ),
   })
-  if (!key) {
+  return verifySignedEvidence(payload, key?.publicKey)
+}
+
+type EvidencePayload = {
+  evidence?: Record<string, unknown>
+  play_options?: Record<string, unknown>
+}
+
+/**
+ * 署名付き evidence の device key ID。署名が無ければ null（unverified）。
+ * 署名の項目の型が不正なら、鍵を引く前に拒否する。
+ */
+export function signedEvidenceKeyId(payload: EvidencePayload): string | null {
+  const evidence = payload.evidence
+  if (!evidence || typeof evidence !== 'object') {
+    return null
+  }
+  const signature = evidence.client_signature
+  const keyId = evidence.public_key_id
+  const claimedHash = evidence.canonical_hash
+  if (!signature) {
+    return null
+  }
+  if (
+    typeof signature !== 'string' ||
+    typeof keyId !== 'string' ||
+    typeof claimedHash !== 'string'
+  ) {
+    throw new IrEvidenceValidationError('score evidence is invalid')
+  }
+  return keyId
+}
+
+/**
+ * 本人の失効していない device key（hex の Ed25519 公開鍵）で署名を検証する。
+ * 鍵が無い・hash が違う・署名が合わない場合は拒否する。
+ */
+export function verifySignedEvidence(
+  payload: EvidencePayload,
+  publicKeyHex: string | undefined,
+): IrVerificationStatus {
+  const evidence = payload.evidence ?? {}
+  const signature = evidence.client_signature as string
+  const claimedHash = evidence.canonical_hash as string
+  if (!publicKeyHex) {
     throw new IrEvidenceValidationError('score evidence is invalid')
   }
 
@@ -74,7 +105,7 @@ export async function resolveVerification(
     // Ed25519 raw public key (32 bytes) を SPKI DER に包んで検証する。
     const der = Buffer.concat([
       Buffer.from('302a300506032b6570032100', 'hex'),
-      Buffer.from(key.publicKey, 'hex'),
+      Buffer.from(publicKeyHex, 'hex'),
     ])
     const publicKey = createPublicKey({ key: der, format: 'der', type: 'spki' })
     const signatureBytes = Buffer.from(signature, 'base64url')

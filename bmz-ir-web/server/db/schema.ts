@@ -67,6 +67,7 @@ export const authRateLimits = sqliteTable(
         'login',
         'register',
         'score_submit',
+        'score_submit_burst',
         'score_cleanup',
         'refresh',
         'replay_upload',

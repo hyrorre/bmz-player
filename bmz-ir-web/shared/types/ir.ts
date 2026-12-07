@@ -166,6 +166,52 @@ export interface IrSubmitResponse {
   rankings?: Partial<Record<IrRankingScope, IrScopedRankingResponse>>
 }
 
+/** `POST /api/v1/scores/batch` の要求。各要素は `POST /api/v1/scores` と同じ payload。 */
+export interface IrBatchScoreSubmission {
+  scores: IrScoreSubmission[]
+}
+
+/**
+ * バッチ内の1スコアの処理結果。
+ *
+ * - `created`: 履歴へ新しく保存した。ランキングへの受理は `accepted` で表す。
+ * - `existing`: 同じ `idempotency_key` のスコアが保存済みだった。履歴とベストは変えていない。
+ * - `rejected`: 同じ内容では受理しない（検証・署名・譜面の制限・key の衝突・バージョン）。
+ * - `failed`: サーバー側の一時的な失敗。保存していないため、同じ key と payload で再送する。
+ */
+export type IrBatchScoreStatus = 'created' | 'existing' | 'rejected' | 'failed'
+
+export interface IrBatchScoreError {
+  /** 単曲APIが同じスコアに返す HTTP status。 */
+  status: number
+  message: string
+  /** `CHART_BLOCKED` 等のモデレーションのコード、または `INVALID_PAYLOAD` 等の分類。 */
+  code?: string
+  /** `CLIENT_VERSION_UNSUPPORTED` のときの最低バージョン。 */
+  minimum_version?: string
+}
+
+export interface IrBatchScoreResult {
+  /** 要求の `scores` での位置（0始まり）。 */
+  index: number
+  /** 要求の `idempotency_key`。文字列でなかった場合は null。 */
+  idempotency_key: string | null
+  status: IrBatchScoreStatus
+  /** `created` / `existing` のときの、単曲APIと同じ登録結果。 */
+  accepted?: boolean
+  score_id?: string
+  best_updated?: boolean
+  updated_fields?: IrSubmitResponse['updated_fields']
+  server_received_at?: string
+  /** `rejected` / `failed` の理由。 */
+  error?: IrBatchScoreError
+}
+
+/** 要求と同じ順序・同じ件数の結果。ランキングと `previous_best` は返さない。 */
+export interface IrBatchSubmitResponse {
+  results: IrBatchScoreResult[]
+}
+
 export interface IrScopedRankingResponse {
   succeeded: boolean
   /** 最新ランキング上で、送信スコアを除いた自己ベストを仮に置いた全体順位。 */

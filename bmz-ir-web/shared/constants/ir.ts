@@ -7,6 +7,13 @@
  */
 export const MAX_REPLAY_BYTES = 4 * 1024 * 1024
 
+/**
+ * `POST /api/v1/scores/batch` の1要求あたりのスコア数の上限。
+ *
+ * 本文の上限（256 KiB）とは別に適用する。BMZ Player の `IR_BATCH_MAX_SCORES` と合わせる。
+ */
+export const MAX_BATCH_SCORES = 50
+
 export const IR_RANKING_MAX_OFFSET = 100_000
 export const IR_PLAYER_SCORE_PAGE_SIZE = 50
 export const IR_DISTRIBUTION_PAGE_SIZE = 50
