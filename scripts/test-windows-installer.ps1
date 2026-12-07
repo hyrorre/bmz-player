@@ -1,4 +1,4 @@
-# Exercises production Setup and its cleanup helper with isolated fixtures.
+﻿# Exercises production Setup and its cleanup helper with isolated fixtures.
 param([string]$Iscc = "iscc.exe", [string]$UpdaterPath)
 $ErrorActionPreference = "Stop"
 if (!(Get-Command $Iscc -ErrorAction SilentlyContinue)) {
@@ -146,4 +146,20 @@ if (@(Get-ChildItem -LiteralPath $backups -Recurse -Filter '*.dll' -File).Count 
 if (Test-Path -LiteralPath (Join-Path $target "bmz-player.exe")) {
     throw "Uninstaller did not remove the packaged executable"
 }
-Write-Host "PASS: Setup safely retires known root DLLs, retries locked files, and preserves user files. Logs: $testRoot"
+# Reinstall and verify /PURGEDATA removes only BMZ-managed user data while keeping unknown files.
+Run-Installer $newSetup "reinstall-before-purge"
+$purgeLog = Join-Path $testRoot "uninstall-purge.log"
+$purgeProcess = Start-Process -FilePath (Join-Path $target "unins000.exe") -ArgumentList @(
+    "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/PURGEDATA", "/LOG=$purgeLog"
+) -PassThru -Wait
+if ($purgeProcess.ExitCode -ne 0) {
+    throw "uninstall-purge failed with exit code $($purgeProcess.ExitCode). Log: $purgeLog"
+}
+foreach ($removed in @("data\config.toml", "data\profiles\default\score.db", "updater\job-old", "updater\installer-dll-backup")) {
+    if (Test-Path -LiteralPath (Join-Path $target $removed)) {
+        throw "Purge uninstaller did not remove managed data: $removed"
+    }
+}
+Assert-Content "unknown.dll" "unknown root DLL"
+Assert-Content "resources\skins\custom\skin.json" '{"custom":true}'
+Write-Host "PASS: Setup safely retires known root DLLs, retries locked files, preserves user files on normal uninstall, and removes only managed data on /PURGEDATA. Logs: $testRoot"
