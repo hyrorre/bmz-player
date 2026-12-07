@@ -336,6 +336,7 @@ impl WinitApp {
                 ir_battle: crate::app::select_ir_battle::SelectIrBattleRuntime::default(),
                 player_stats,
                 course_builder: None,
+                delete_score_dialog: None,
                 select_items,
                 replay_slot_cache: RefCell::new(None),
                 select_distribution_cache: RefCell::new(HashMap::new()),

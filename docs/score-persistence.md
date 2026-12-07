@@ -650,6 +650,18 @@ Bokutachiのコース全体は合計スコアを登録せず、適格なBMS 7K�
 assist courseも数値0のattempt行として残し、best scoreとbest lampを別クエリで
 選びます。表示上のbest数値を汚さないことはテストで固定しています。
 
+## 譜面単位のローカルスコア削除（`/deletescore`）
+
+選曲画面の検索欄で `/deletescore` を実行するか、BMZ メニュー（F1）の「選曲 → ローカルスコア削除」から、
+選択中の1譜面（SHA-256 単位）のローカル記録を削除できます。フォルダ・コース・ハッシュ未確定の行では実行できません。
+
+- **削除範囲**: 確認ダイアログで「現在のスコア区分（LN / DOUBLE / RuleMode）のみ」または「この譜面の全スコア区分」を選択できます。
+- **削除されるデータ**: 対象範囲の `score_best`（連動して `chart_select_counts` も削除）・`score_unrecorded_plays`・`replay_slots`・通常単曲履歴（`score_history` の `course_score_id IS NULL` の行、および CASCADE で紐づく履歴付属テーブル）・該当譜面の `imported_best_updates`。
+- **維持されるデータ**: 累計プレイ統計（`player_stats` 等）・コース成績（`course_scores` 等）・コースステージ履歴（`score_history` の `course_score_id IS NOT NULL` の行）・他譜面・他プロファイル・削除対象外の区分・送信済み IR スコア。
+- **コースステージ履歴と単曲表示の扱い**: コースステージ履歴行はコース記録の整合性維持のため削除しませんが、対象範囲の `score_best` は削除されるため、削除直後の単曲表示（MYBEST・ランプ・曲別回数）は NO PLAY へリセットされます。
+- **リプレイファイル**: 削除後に `score_history`・`score_best`・`replay_slots`・`course_replays` のいずれからも参照されなくなったリプレイファイルのみ実ファイルを削除します。コースリプレイ等と共有しているファイルは残します。
+- **IR キュー**: 削除された通常単曲履歴に対応する未送信ジョブ（`network.db` の `ir_score_jobs` で `status IN ('pending', 'failed')`）を取り消し、削除後の自動再送を防ぎます。既に送信済みの IR スコアや台帳は変更しません。
+
 ## レビュー所見と今後の判断
 
 優先度順の未解決事項は次のとおりです。

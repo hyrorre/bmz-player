@@ -49,6 +49,7 @@ impl EguiLayer {
             skin_ui_path_cache: SkinUiPathCache::default(),
             license_notice_text: None,
             update_dialog_active: false,
+            delete_score_dialog_active: false,
             settings_new_root_path: String::new(),
             settings_add_root_error: String::new(),
             settings_new_table_url: String::new(),
@@ -223,7 +224,7 @@ impl EguiLayer {
             self.visible,
             practice_overlay,
             select_course_builder,
-            self.update_dialog_active,
+            self.update_dialog_active || self.delete_score_dialog_active,
             self.profile_manager.busy,
             response.consumed,
         );
@@ -261,7 +262,7 @@ impl EguiLayer {
     pub fn blocks_game_input(&self, practice_overlay: bool) -> bool {
         blocks_game_input_for_modal_state(
             practice_overlay,
-            self.update_dialog_active,
+            self.update_dialog_active || self.delete_score_dialog_active,
             self.profile_manager.busy,
         )
     }
@@ -318,6 +319,7 @@ impl EguiLayer {
             self.font_coverage = font_coverage;
         }
         self.update_dialog_active = false;
+        self.delete_score_dialog_active = false;
         let raw_input = self.state.take_egui_input(window);
         let full_output = self.ctx.run_ui(raw_input, |_| {});
         self.state.handle_platform_output(window, full_output.platform_output);
@@ -358,6 +360,7 @@ impl EguiLayer {
             song_scan_status,
             table_fetch_status,
             update_dialog,
+            mut delete_score_dialog,
             obs_connection_status,
             connected_gamepads,
             active_gamepad_backend,
@@ -407,6 +410,8 @@ impl EguiLayer {
         let mut apply_audio_output = false;
         let mut check_for_update = false;
         let mut update_dialog_action = None;
+        let mut request_open_delete_score_dialog = false;
+        let mut delete_score_dialog_action = None;
         let mut practice_start = false;
         let mut practice_leave = false;
         let mut course_editor_action = None;
@@ -418,6 +423,8 @@ impl EguiLayer {
         let update_dialog_allowed =
             update_dialog.is_some() && (info.scene == "Select" || *visible_flag);
         self.update_dialog_active = update_dialog_allowed;
+        let delete_score_dialog_allowed = delete_score_dialog.is_some() && info.scene == "Select";
+        self.delete_score_dialog_active = delete_score_dialog_allowed;
         let full_output = ctx.run_ui(raw_input, |ui| {
             if crate::cli::latency_validation_enabled() {
                 egui::Area::new(egui::Id::new("latency_test_banner"))
@@ -445,6 +452,10 @@ impl EguiLayer {
             }
             if update_dialog_allowed && let Some(dialog) = update_dialog {
                 update_dialog_action = build_update_dialog(ui.ctx(), dialog, text);
+            }
+            if delete_score_dialog_allowed && let Some(dialog) = delete_score_dialog.as_deref_mut()
+            {
+                delete_score_dialog_action = build_delete_score_dialog(ui.ctx(), dialog, text);
             }
             if let Some(practice_ctx) = practice.as_mut() {
                 let panel = build_practice_panel(ui.ctx(), practice_ctx, text);
@@ -613,6 +624,35 @@ impl EguiLayer {
                         replay_import_request = settings_actions.replay_import_request;
                         cancel_replay_import = settings_actions.cancel_replay_import;
                         SettingsSection::new(
+                            SettingsPage::Select,
+                            tr!(text, "delete-score-section-title"),
+                        )
+                        .scope(tr!(text, "settings-scope-profile"))
+                        .id_salt("select_delete_local_score")
+                        .show(ui, |ui| {
+                            ui.small(tr!(text, "delete-score-section-help"));
+                            ui.add_space(4.0);
+                            let selected_chart = (info.scene == "Select")
+                                .then_some(chart_tool_target)
+                                .flatten()
+                                .filter(|row| row.score_sha256().is_some());
+                            if let Some(row) = selected_chart {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.strong(tr!(text, "delete-score-target-chart"));
+                                    ui.label(row.display_title());
+                                });
+                                ui.add_space(4.0);
+                                let button_label = text.text("delete-score-open-button");
+                                if ui.add(widgets::danger_button(ui, &button_label)).clicked() {
+                                    request_open_delete_score_dialog = true;
+                                }
+                            } else {
+                                ui.small(tr!(text, "delete-score-chart-required"));
+                                let button_label = text.text("delete-score-open-button");
+                                ui.add_enabled(false, widgets::danger_button(ui, &button_label));
+                            }
+                        });
+                        SettingsSection::new(
                             SettingsPage::General,
                             tr!(text, "menu-open-directory"),
                         )
@@ -709,6 +749,8 @@ impl EguiLayer {
             apply_audio_output,
             check_for_update,
             update_dialog_action,
+            request_open_delete_score_dialog,
+            delete_score_dialog_action,
             practice_start,
             practice_leave,
             course_editor_action,

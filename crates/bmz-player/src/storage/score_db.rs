@@ -27,6 +27,7 @@ use crate::select_options::{DoubleOption, DoubleOptionScoreBucket};
 
 mod codec;
 mod database_course;
+mod database_delete;
 mod database_history;
 mod database_import;
 mod database_query;
@@ -39,6 +40,7 @@ mod rows;
 mod write;
 
 pub use codec::{decode_beatoraja_ghost, encode_beatoraja_ghost};
+pub use database_delete::{ChartScoreDeletePreview, ChartScoreDeleteResult, ChartScoreDeleteScope};
 use reconcile::*;
 pub(super) use rows::player_stats_from_row;
 use rows::*;

@@ -337,6 +337,7 @@ pub struct EguiRunContext<'a, 'practice> {
     pub song_scan_status: Option<&'a str>,
     pub table_fetch_status: Option<&'a str>,
     pub update_dialog: Option<UpdateDialog<'a>>,
+    pub delete_score_dialog: Option<&'a mut DeleteScoreDialogState>,
     pub obs_connection_status: &'a crate::obs::ObsConnectionStatus,
     /// 現在の backend が認識しているゲームパッド一覧。未初期化時は空。
     pub connected_gamepads: &'a [crate::input::gamepad::ConnectedGamepad],
@@ -379,6 +380,8 @@ pub struct EguiOutput {
     pub apply_audio_output: bool,
     pub check_for_update: bool,
     pub update_dialog_action: Option<UpdateDialogAction>,
+    pub request_open_delete_score_dialog: bool,
+    pub delete_score_dialog_action: Option<DeleteScoreDialogAction>,
     pub practice_start: bool,
     pub practice_leave: bool,
     pub course_editor_action: Option<CourseEditorAction>,
@@ -551,6 +554,7 @@ pub struct EguiLayer {
     /// ライセンス表示パネルに出す結合済み notice text。
     pub(super) license_notice_text: Option<String>,
     pub(super) update_dialog_active: bool,
+    pub(super) delete_score_dialog_active: bool,
     /// 本体設定パネル: 曲フォルダ追加用の入力欄。
     pub(super) settings_new_root_path: String,
     /// 本体設定パネル: 曲フォルダ追加の直近エラー。

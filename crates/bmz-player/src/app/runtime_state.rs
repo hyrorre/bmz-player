@@ -27,6 +27,8 @@ pub(super) struct SelectRuntimeState {
     pub(super) player_stats: PlayerStatsSnapshot,
     /// 選曲リストをブラウズしながら課題曲を積む LR2-style course creation state。
     pub(super) course_builder: Option<SelectCourseBuilderState>,
+    /// 選択中譜面のローカルスコア削除確認モーダル状態。
+    pub(super) delete_score_dialog: Option<crate::ui::DeleteScoreDialogState>,
     pub(super) select_items: Vec<SelectItem>,
     pub(super) list_loader: Box<super::select_list_loader::SelectListLoader>,
     pub(super) virtual_folders: Result<crate::screens::select_model::VirtualFolderCatalog, String>,

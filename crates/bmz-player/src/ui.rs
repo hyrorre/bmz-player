@@ -116,6 +116,7 @@ use skin_panel::*;
 pub(crate) use skin_panel::{Lr2SkinTarget, lr2_cycle_skin_item, lr2_skin_items};
 
 pub(crate) mod chart_tools;
+mod delete_score_dialog;
 mod download_task_list;
 mod downloads;
 mod fonts;
@@ -128,6 +129,11 @@ mod runtime;
 mod song_merge;
 mod widgets;
 
+use delete_score_dialog::*;
+pub use delete_score_dialog::{
+    DeleteScoreBucketSummary, DeleteScoreDialogAction, DeleteScoreDialogState,
+    DeleteScoreScopeChoice,
+};
 use ir_manual_ui::*;
 use ir_state::*;
 use menu::*;

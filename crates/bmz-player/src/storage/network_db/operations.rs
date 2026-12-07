@@ -1353,6 +1353,56 @@ impl NetworkDatabase {
         tx.commit()?;
         Ok(report)
     }
+
+    /// Count unsent (`pending` or `failed`) single-chart IR jobs targeting the given local
+    /// `score_history` IDs across all providers and accounts.
+    pub fn count_unsent_ir_jobs_for_local_scores(&self, local_score_ids: &[i64]) -> Result<u32> {
+        const QUERY_CHUNK_SIZE: usize = 500;
+        let mut total = 0u32;
+        for ids in local_score_ids.chunks(QUERY_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(ids.len());
+            let sql = format!(
+                "SELECT COUNT(*)
+                 FROM ir_score_jobs
+                 WHERE kind IN ('score', 'replay', 'attestation')
+                   AND status IN ('pending', 'failed')
+                   AND local_score_id IN ({placeholders})"
+            );
+            let count: i64 =
+                self.conn.query_row(&sql, params_from_iter(ids.iter()), |row| row.get(0))?;
+            total = total.saturating_add(count.max(0) as u32);
+        }
+        Ok(total)
+    }
+
+    /// Cancel unsent (`pending` or `failed`) single-chart IR jobs for locally deleted scores.
+    ///
+    /// Already-submitted scores (`succeeded` jobs and `ir_score_success_ledger`) are preserved so
+    /// local deletion does not alter remote IR records.
+    pub fn cancel_unsent_ir_jobs_for_local_scores(
+        &mut self,
+        local_score_ids: &[i64],
+    ) -> Result<u32> {
+        const DELETE_CHUNK_SIZE: usize = 500;
+        if local_score_ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut cancelled = 0u32;
+        for ids in local_score_ids.chunks(DELETE_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(ids.len());
+            let sql = format!(
+                "DELETE FROM ir_score_jobs
+                 WHERE kind IN ('score', 'replay', 'attestation')
+                   AND status IN ('pending', 'failed')
+                   AND local_score_id IN ({placeholders})"
+            );
+            cancelled =
+                cancelled.saturating_add(tx.execute(&sql, params_from_iter(ids.iter()))? as u32);
+        }
+        tx.commit()?;
+        Ok(cancelled)
+    }
 }
 use super::rows::{ir_score_job_from_row, ir_score_job_summary_from_row, sql_placeholders};
 use super::*;

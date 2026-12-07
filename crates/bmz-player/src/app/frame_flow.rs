@@ -339,6 +339,7 @@ impl WinitApp {
                 table_fetch_status: table_fetch_status.as_deref(),
                 log_buffer: &self.ui.log_buffer,
                 update_dialog,
+                delete_score_dialog: self.select.delete_score_dialog.as_mut(),
                 obs_connection_status: &obs_connection_status,
                 connected_gamepads: &connected_gamepads,
                 active_gamepad_backend: self
@@ -379,7 +380,7 @@ impl WinitApp {
                     scene,
                     practice_overlay,
                     select_course_builder,
-                    self.jobs.updates.prompt.is_some(),
+                    self.jobs.updates.prompt.is_some() || self.select.delete_score_dialog.is_some(),
                 )
             });
         if !use_idle_frame {
@@ -944,6 +945,12 @@ impl WinitApp {
         }
         if let Some(action) = output.update_dialog_action {
             self.handle_update_dialog_action(action);
+        }
+        if output.request_open_delete_score_dialog {
+            self.open_delete_score_dialog_for_selected();
+        }
+        if let Some(action) = output.delete_score_dialog_action {
+            self.handle_delete_score_dialog_action(action);
         }
         if output.apply_audio_output {
             self.reopen_audio_output();
