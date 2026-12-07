@@ -1,12 +1,42 @@
 use super::*;
 use bmz_render::snapshot::{BpmChangePreviewSnapshot, UpcomingBpmChange};
 
-/// Lane-clock time where BPM × SCROLL changes by at least one. STOP is zero.
+/// Lane-clock time where the previewed BPM × SCROLL changes. STOP is zero.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct BpmChangePoint {
     pub(super) time: TimeUs,
     pub(super) from_bpm: f64,
     pub(super) to_bpm: f64,
+}
+
+/// One lane-clock instant after all simultaneous updates are applied.
+#[derive(Debug, Clone, Copy)]
+struct EffectiveChange {
+    point: BpmChangePoint,
+    /// STOP edges and non-finite values use only the step threshold and split gradual runs.
+    isolated: bool,
+}
+
+impl EffectiveChange {
+    fn delta(self) -> f64 {
+        self.point.to_bpm - self.point.from_bpm
+    }
+
+    fn is_step(self) -> bool {
+        self.point.from_bpm.is_finite()
+            && self.point.to_bpm.is_finite()
+            && self.delta().abs() >= 1.0
+    }
+
+    /// `Some(rising)` for a change smaller than one that can join a gradual run.
+    fn gradual_direction(self) -> Option<bool> {
+        let delta = self.delta();
+        (!self.isolated && delta != 0.0 && delta.abs() < 1.0).then_some(delta > 0.0)
+    }
+
+    fn changes_rounded_value(self) -> bool {
+        self.point.from_bpm.round() != self.point.to_bpm.round()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -41,7 +71,7 @@ pub(super) fn build_bpm_change_points(chart: &PlayableChart) -> Vec<BpmChangePoi
     }
     events.sort_by_key(|(time, _)| *time);
 
-    let mut points = Vec::new();
+    let mut changes = Vec::new();
     let mut bpm = timing_map.initial_bpm.max(1.0);
     let mut scroll = 1.0;
     let mut stops = 0usize;
@@ -51,6 +81,7 @@ pub(super) fn build_bpm_change_points(chart: &PlayableChart) -> Vec<BpmChangePoi
     let mut index = 0;
     while let Some(&(time, _)) = events.get(index) {
         let from_bpm = effective_bpm(bpm, scroll, stops);
+        let mut stop_edge = false;
         // Compare the state before and after all simultaneous events, including
         // adjacent STOP end/start pairs and BPM/SCROLL changes that cancel out.
         while let Some(&(event_time, event)) = events.get(index) {
@@ -60,15 +91,57 @@ pub(super) fn build_bpm_change_points(chart: &PlayableChart) -> Vec<BpmChangePoi
             match event {
                 PreviewEvent::Bpm(value) => bpm = value,
                 PreviewEvent::Scroll(value) => scroll = value,
-                PreviewEvent::StopStart => stops = stops.saturating_add(1),
-                PreviewEvent::StopEnd => stops = stops.saturating_sub(1),
+                PreviewEvent::StopStart => {
+                    stops = stops.saturating_add(1);
+                    stop_edge = true;
+                }
+                PreviewEvent::StopEnd => {
+                    stops = stops.saturating_sub(1);
+                    stop_edge = true;
+                }
             }
             index += 1;
         }
         let to_bpm = effective_bpm(bpm, scroll, stops);
-        if from_bpm.is_finite() && to_bpm.is_finite() && (to_bpm - from_bpm).abs() >= 1.0 {
-            points.push(BpmChangePoint { time, from_bpm, to_bpm });
+        let isolated = stop_edge || !from_bpm.is_finite() || !to_bpm.is_finite();
+        // A change that cancels out on the same instant neither previews nor splits a run.
+        if isolated || to_bpm != from_bpm {
+            changes.push(EffectiveChange {
+                point: BpmChangePoint { time, from_bpm, to_bpm },
+                isolated,
+            });
         }
+    }
+    select_preview_points(&changes)
+}
+
+/// A change of at least one is always previewed. A smaller change is previewed when
+/// it changes the rounded value and the run of smaller changes in the same direction it
+/// belongs to moves by at least one in total, so cancelling jitter stays hidden while a
+/// gradual ramp shows each rounded step. One linear pass over the changes.
+fn select_preview_points(changes: &[EffectiveChange]) -> Vec<BpmChangePoint> {
+    let mut points = Vec::new();
+    let mut index = 0;
+    while let Some(&change) = changes.get(index) {
+        let Some(rising) = change.gradual_direction() else {
+            if change.is_step() {
+                points.push(change.point);
+            }
+            index += 1;
+            continue;
+        };
+        let run_len = changes[index..]
+            .iter()
+            .take_while(|next| next.gradual_direction() == Some(rising))
+            .count();
+        let run = &changes[index..index + run_len];
+        let total = run[run_len - 1].point.to_bpm - change.point.from_bpm;
+        if total.abs() >= 1.0 {
+            points.extend(
+                run.iter().filter(|step| step.changes_rounded_value()).map(|step| step.point),
+            );
+        }
+        index += run_len;
     }
     points
 }

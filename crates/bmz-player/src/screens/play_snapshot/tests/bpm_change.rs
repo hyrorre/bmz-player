@@ -240,3 +240,97 @@ fn scroll_preview_matches_renderer_tick_boundaries_even_with_legacy_event_times(
     assert_eq!(projected.bpm_change_preview.since_last_change_ms, Some(100));
     assert_eq!(projected.bpm_change_preview.next, None);
 }
+
+fn bpm_steps(steps: &[(i64, f64)]) -> Vec<TimingEvent> {
+    steps
+        .iter()
+        .map(|&(time_ms, bpm)| timing_event(0, time_ms, TimingEventKind::BpmChange { bpm }))
+        .collect()
+}
+
+fn point(time_ms: i64, from_bpm: f64, to_bpm: f64) -> BpmChangePoint {
+    BpmChangePoint { time: TimeUs(time_ms * 1_000), from_bpm, to_bpm }
+}
+
+#[test]
+fn gradual_ramps_preview_each_change_of_the_rounded_value() {
+    let mut chart = chart();
+    // 120 -> 121.5 -> 120 in steps of 0.25. Halves round away from zero.
+    chart.timing_events = bpm_steps(&[
+        (1000, 120.25),
+        (1100, 120.5),
+        (1200, 120.75),
+        (1300, 121.0),
+        (1400, 121.25),
+        (1500, 121.5),
+        (2000, 121.25),
+        (2100, 121.0),
+        (2200, 120.75),
+        (2300, 120.5),
+        (2400, 120.25),
+        (2500, 120.0),
+    ]);
+    assert_eq!(
+        build_bpm_change_points(&chart),
+        vec![
+            point(1100, 120.25, 120.5),
+            point(1500, 121.25, 121.5),
+            point(2000, 121.5, 121.25),
+            point(2400, 120.5, 120.25),
+        ]
+    );
+}
+
+#[test]
+fn small_changes_that_do_not_move_by_one_in_one_direction_stay_hidden() {
+    let mut chart = chart();
+    // Jitter across a rounding boundary, as left by SCROLL compensation, then a rising
+    // run that crosses a boundary but moves by less than one in total.
+    chart.timing_events = bpm_steps(&[
+        (1000, 120.6),
+        (1100, 120.4),
+        (1200, 120.6),
+        (1300, 120.4),
+        (2000, 120.8),
+        (2100, 121.3),
+        (2200, 120.9),
+    ]);
+    assert!(build_bpm_change_points(&chart).is_empty());
+}
+
+#[test]
+fn step_changes_do_not_count_toward_a_gradual_run() {
+    let mut chart = chart();
+    chart.timing_events = bpm_steps(&[(1000, 120.25), (1100, 120.5), (2000, 121.5)]);
+    assert_eq!(build_bpm_change_points(&chart), vec![point(2000, 120.5, 121.5)]);
+}
+
+#[test]
+fn stop_edges_split_gradual_runs() {
+    let mut chart = chart();
+    // Together the two small rises move by one, but the STOP between them splits them.
+    chart.timing_events = vec![
+        timing_event(1_920, 1_000, TimingEventKind::BpmChange { bpm: 120.5 }),
+        timing_event(3_840, 2_000, TimingEventKind::Stop { duration_us: 500_000 }),
+        timing_event(5_760, 3_000, TimingEventKind::BpmChange { bpm: 121.0 }),
+    ];
+    assert_eq!(
+        build_bpm_change_points(&chart),
+        vec![point(2000, 120.5, 0.0), point(2500, 0.0, 120.5)]
+    );
+}
+
+#[test]
+fn changes_that_cancel_on_the_same_instant_do_not_split_gradual_runs() {
+    let mut chart = chart();
+    // At 2000ms the BPM doubles while SCROLL halves, so the product stays at 120.5 and
+    // the two rises of 0.5 still form one run of 1.0.
+    chart.timing_events = vec![
+        timing_event(1_920, 1_000, TimingEventKind::BpmChange { bpm: 120.5 }),
+        timing_event(3_840, 2_000, TimingEventKind::BpmChange { bpm: 241.0 }),
+        timing_event(5_760, 3_000, TimingEventKind::BpmChange { bpm: 242.0 }),
+    ];
+    chart.scroll_events =
+        vec![ScrollEvent { tick: ChartTick(3_840), time: TimeUs(2_000_000), factor: 0.5 }];
+    assert_eq!(build_bpm_change_points(&chart), vec![point(1000, 120.0, 120.5)]);
+}
