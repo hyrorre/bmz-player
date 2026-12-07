@@ -36,7 +36,7 @@ pub struct PlayRenderSnapshotCache {
     pub(super) min_bpm: f64,
     pub(super) max_bpm: f64,
     pub(super) has_bpm_stop: bool,
-    pub(super) bpm_changes: Arc<[BpmChangePoint]>,
+    pub(super) bpm_changes: BpmChangePreviewPoints,
     pub(super) end_of_note_time: TimeUs,
     pub(super) scroll_integral: ScrollIntegralCache,
     pub(super) missed_notes: super::missed_notes::MissedNoteFallCache,
@@ -83,7 +83,7 @@ impl PlayRenderSnapshotCache {
             .timing_events
             .iter()
             .any(|event| matches!(event.kind, TimingEventKind::Stop { .. }));
-        let bpm_changes = Arc::from(build_bpm_change_points(chart).into_boxed_slice());
+        let bpm_changes = build_bpm_change_points(chart);
         let end_of_note_time = end_of_note_time(chart);
         let scroll_integral = ScrollIntegralCache::from_segments(
             chart.scroll_events.iter().map(|event| (event.tick.0 as f64, event.factor)),

@@ -1,4 +1,9 @@
+use std::sync::OnceLock;
+
 use super::*;
+use bmz_audio::clock::{
+    MAX_PLAYBACK_RATE_PERCENT, MIN_PLAYBACK_RATE_PERCENT, clamp_playback_rate_percent,
+};
 use bmz_render::snapshot::{BpmChangePreviewSnapshot, UpcomingBpmChange};
 
 /// Lane-clock time where the previewed BPM × SCROLL changes. STOP is zero.
@@ -7,6 +12,67 @@ pub(super) struct BpmChangePoint {
     pub(super) time: TimeUs,
     pub(super) from_bpm: f64,
     pub(super) to_bpm: f64,
+}
+
+/// Preview points of one chart. Refs 19061/19062 round the BPM after applying the
+/// playback rate, so which changes smaller than one are shown depends on the rate.
+/// Each rate's points are selected the first time that rate is used: a rate change
+/// costs one linear pass, and every frame stays a binary search.
+#[derive(Debug, Clone)]
+pub(super) struct BpmChangePreviewPoints {
+    candidates: Arc<[PreviewCandidate]>,
+    /// Indexed by the clamped rate minus the minimum rate. A single entry serves every
+    /// rate when no candidate depends on the rate.
+    by_rate: Arc<[OnceLock<Box<[BpmChangePoint]>>]>,
+}
+
+impl BpmChangePreviewPoints {
+    fn new(candidates: Vec<PreviewCandidate>) -> Self {
+        let rates = if candidates.iter().any(|candidate| candidate.gradual) {
+            usize::from(MAX_PLAYBACK_RATE_PERCENT - MIN_PLAYBACK_RATE_PERCENT) + 1
+        } else {
+            1
+        };
+        Self {
+            candidates: candidates.into(),
+            by_rate: (0..rates).map(|_| OnceLock::new()).collect(),
+        }
+    }
+
+    /// Points shown at `playback_rate_percent`, in time order.
+    pub(super) fn at_rate(&self, playback_rate_percent: u16) -> &[BpmChangePoint] {
+        let rate = clamp_playback_rate_percent(playback_rate_percent);
+        let slot =
+            if self.by_rate.len() == 1 { 0 } else { usize::from(rate - MIN_PLAYBACK_RATE_PERCENT) };
+        self.by_rate[slot].get_or_init(|| {
+            self.candidates
+                .iter()
+                .filter(|candidate| candidate.is_shown_at(rate))
+                .map(|candidate| candidate.point)
+                .collect()
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PreviewCandidate {
+    point: BpmChangePoint,
+    /// A change smaller than one in a qualifying run, shown only at rates where the
+    /// displayed BPM changes.
+    gradual: bool,
+}
+
+impl PreviewCandidate {
+    fn is_shown_at(self, playback_rate_percent: u16) -> bool {
+        !self.gradual
+            || displayed_bpm(self.point.from_bpm, playback_rate_percent)
+                != displayed_bpm(self.point.to_bpm, playback_rate_percent)
+    }
+}
+
+/// The integer refs 19061/19062 show: the playback rate is applied before rounding.
+fn displayed_bpm(bpm: f64, playback_rate_percent: u16) -> i64 {
+    bmz_core::freq::bpm_at_playback_rate(bpm, playback_rate_percent).round() as i64
 }
 
 /// One lane-clock instant after all simultaneous updates are applied.
@@ -33,10 +99,6 @@ impl EffectiveChange {
         let delta = self.delta();
         (!self.isolated && delta != 0.0 && delta.abs() < 1.0).then_some(delta > 0.0)
     }
-
-    fn changes_rounded_value(self) -> bool {
-        self.point.from_bpm.round() != self.point.to_bpm.round()
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -49,7 +111,7 @@ enum PreviewEvent {
 
 /// Merge changes on the same lane clock used by rendering. Timing-map gaps
 /// between STOP markers and following segments are the actual stopped intervals.
-pub(super) fn build_bpm_change_points(chart: &PlayableChart) -> Vec<BpmChangePoint> {
+pub(super) fn build_bpm_change_points(chart: &PlayableChart) -> BpmChangePreviewPoints {
     let timing_map =
         TimingMap::from_chart_timing_events(chart.metadata.initial_bpm, &chart.timing_events);
     let mut events = Vec::new();
@@ -112,20 +174,20 @@ pub(super) fn build_bpm_change_points(chart: &PlayableChart) -> Vec<BpmChangePoi
             });
         }
     }
-    select_preview_points(&changes)
+    BpmChangePreviewPoints::new(preview_candidates(&changes))
 }
 
-/// A change of at least one is always previewed. A smaller change is previewed when
-/// it changes the rounded value and the run of smaller changes in the same direction it
-/// belongs to moves by at least one in total, so cancelling jitter stays hidden while a
-/// gradual ramp shows each rounded step. One linear pass over the changes.
-fn select_preview_points(changes: &[EffectiveChange]) -> Vec<BpmChangePoint> {
-    let mut points = Vec::new();
+/// A change of at least one is always previewed. A smaller change is a candidate when the
+/// run of smaller changes in the same direction it belongs to moves by at least one in
+/// total at 1.0x, and is shown at rates where its displayed BPM changes. Cancelling
+/// jitter stays hidden while a gradual ramp shows each displayed step. One linear pass.
+fn preview_candidates(changes: &[EffectiveChange]) -> Vec<PreviewCandidate> {
+    let mut candidates = Vec::new();
     let mut index = 0;
     while let Some(&change) = changes.get(index) {
         let Some(rising) = change.gradual_direction() else {
             if change.is_step() {
-                points.push(change.point);
+                candidates.push(PreviewCandidate { point: change.point, gradual: false });
             }
             index += 1;
             continue;
@@ -137,23 +199,24 @@ fn select_preview_points(changes: &[EffectiveChange]) -> Vec<BpmChangePoint> {
         let run = &changes[index..index + run_len];
         let total = run[run_len - 1].point.to_bpm - change.point.from_bpm;
         if total.abs() >= 1.0 {
-            points.extend(
-                run.iter().filter(|step| step.changes_rounded_value()).map(|step| step.point),
+            candidates.extend(
+                run.iter().map(|step| PreviewCandidate { point: step.point, gradual: true }),
             );
         }
         index += run_len;
     }
-    points
+    candidates
 }
 
-/// `lane_now` is the visual-offset lane clock used for `now_bpm`. Durations are
-/// converted to real time with the playback rate.
+/// `lane_now` is the visual-offset lane clock used for `now_bpm`. The points and
+/// durations follow the playback rate.
 pub(super) fn bpm_change_preview(
-    points: &[BpmChangePoint],
+    points: &BpmChangePreviewPoints,
     lane_now: TimeUs,
     playback_rate_percent: u16,
 ) -> BpmChangePreviewSnapshot {
-    let rate = i64::from(bmz_audio::clock::clamp_playback_rate_percent(playback_rate_percent));
+    let points = points.at_rate(playback_rate_percent);
+    let rate = i64::from(clamp_playback_rate_percent(playback_rate_percent));
     let real_ms = |chart_us: i64| {
         (chart_us.saturating_mul(100) / rate / 1_000).clamp(0, i64::from(i32::MAX)) as i32
     };
