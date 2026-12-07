@@ -14,8 +14,8 @@ use bmz_gameplay::rule::RuleMode;
 
 use crate::config::profile_config::IrConfig;
 use crate::ir::sync::{
-    IR_SYNC_BATCH_LIMIT, IrSyncJobFilter, IrSyncReport, IrSyncThrottle, sync_pending_ir_jobs,
-    sync_pending_ir_jobs_filtered,
+    IR_SYNC_BATCH_LIMIT, IrSyncJobFilter, IrSyncReport, IrSyncThrottle,
+    sync_pending_ir_jobs_batched, sync_pending_ir_jobs_filtered,
 };
 use crate::ir::types::{IrCourseRankingResult, IrRankingResult, IrRankingScope, IrSubmitResponse};
 use crate::ln_policy::LnScorePolicy;

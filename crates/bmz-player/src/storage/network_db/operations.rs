@@ -622,6 +622,116 @@ impl NetworkDatabase {
         Ok(jobs)
     }
 
+    /// バッチ送信する score job を、1つの provider/account から最大 `limit` 件 claim する。
+    ///
+    /// 対象の選び方と順序は `claim_pending_ir_score_jobs` と同じ（期限切れの `sending` を含む）。
+    /// 返す job の `status` / `updated_at` は claim 前の値で、送れなかったときは
+    /// `release_claimed_ir_score_jobs` で戻す。
+    pub fn claim_ir_score_batch(
+        &mut self,
+        claim: &IrScoreBatchClaim<'_>,
+        now: i64,
+    ) -> Result<Vec<IrScoreJobRecord>> {
+        if claim.providers.is_empty() || claim.limit == 0 {
+            return Ok(Vec::new());
+        }
+        let retry_filter = claim.retry.sql_condition();
+        let providers = serde_json::to_string(claim.providers)?;
+        let job_ids = claim.job_ids.map(serde_json::to_string).transpose()?;
+        let (account_provider, account_id) = claim.account.unzip();
+        let conditions = format!(
+            "kind = 'score'
+               AND provider IN (SELECT value FROM json_each(?3))
+               AND (?4 IS NULL OR (provider = ?4 AND account_id = ?5))
+               AND (?6 IS NULL OR created_at <= ?6)
+               AND (?7 IS NULL OR id IN (SELECT value FROM json_each(?7)))
+               AND (({retry_filter})
+                    OR (status = 'sending' AND updated_at <= ?1 - ?2))"
+        );
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let jobs = {
+            let first: Option<(String, String)> = tx
+                .query_row(
+                    &format!(
+                        "SELECT provider, account_id FROM ir_score_jobs
+                         WHERE {conditions}
+                         ORDER BY next_attempt_at ASC, id ASC
+                         LIMIT 1"
+                    ),
+                    params![
+                        now,
+                        IR_JOB_SENDING_STALE_AFTER_SECONDS,
+                        providers,
+                        account_provider,
+                        account_id,
+                        claim.created_at_or_before,
+                        job_ids,
+                    ],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            match first {
+                None => Vec::new(),
+                Some((provider, account)) => {
+                    let mut stmt = tx.prepare(&format!(
+                        "SELECT id, provider, account_id, local_score_id, chart_sha256, ln_policy,
+                            payload_json, status, attempt_count, next_attempt_at, last_error,
+                            created_at, updated_at, kind
+                         FROM ir_score_jobs
+                         WHERE {conditions}
+                         ORDER BY next_attempt_at ASC, id ASC
+                         LIMIT ?8"
+                    ))?;
+                    stmt.query_map(
+                        params![
+                            now,
+                            IR_JOB_SENDING_STALE_AFTER_SECONDS,
+                            providers,
+                            provider,
+                            account,
+                            claim.created_at_or_before,
+                            job_ids,
+                            claim.limit,
+                        ],
+                        ir_score_job_from_row,
+                    )?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
+                }
+            }
+        };
+        for job in &jobs {
+            tx.execute(
+                "UPDATE ir_score_jobs
+                 SET status = 'sending', updated_at = ?2
+                 WHERE id = ?1",
+                params![job.id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(jobs)
+    }
+
+    /// 送らずに終えた claim を、claim 前の status / updated_at に戻す。
+    ///
+    /// 再試行時刻と試行回数は変えない。claim 後に別の主体が状態を変えた job は触らない。
+    pub fn release_claimed_ir_score_jobs(
+        &mut self,
+        jobs: &[IrScoreJobRecord],
+        claimed_at: i64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for job in jobs {
+            tx.execute(
+                "UPDATE ir_score_jobs
+                 SET status = ?2, updated_at = ?3
+                 WHERE id = ?1 AND status = 'sending' AND updated_at = ?4",
+                params![job.id, job.status, job.updated_at, claimed_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Result で表示中の attempt に対応する指定provider/accountのjobだけをclaimする。
     ///
     /// 通常のバッチ順に依存すると、古いpending jobが上限を埋めた場合や別taskと

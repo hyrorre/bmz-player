@@ -208,6 +208,42 @@ pub struct IrSubmitResponse {
     pub rankings: BTreeMap<IrRankingScope, IrScopedRankingResponse>,
 }
 
+/// `POST /api/v1/scores/batch` の1スコア分の結果。
+///
+/// `created` / `existing` は保存済み（`existing` は同じ idempotency key の再送）。
+/// `rejected` は恒久的な拒否、`failed` は保存されなかった一時的な失敗で、
+/// どちらも `error` に単曲 API と同じ HTTP status と理由が入る。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IrBatchScoreResult {
+    pub index: i64,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_updated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_fields: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_received_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<IrBatchScoreError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IrBatchScoreError {
+    pub status: u16,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum_version: Option<String>,
+}
+
 /// `/api/v1/scores/delete-backfills` のレスポンス。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IrLocalBackfillDeleteResponse {

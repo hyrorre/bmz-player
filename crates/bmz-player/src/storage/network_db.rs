@@ -53,9 +53,9 @@ mod rows;
 
 pub use model::{
     BmzRivalScoreIdentity, IrJobKind, IrJobRetryFilter, IrLocalScoreCleanupReport,
-    IrRivalScoreCacheState, IrRivalScoreRecord, IrScoreJobBacklog, IrScoreJobListFilter,
-    IrScoreJobRecord, IrScoreJobStatusCounts, IrScoreJobSummary, IrSubmittedScoreLink,
-    NewIrScoreJob, NewIrScoreSubmission,
+    IrRivalScoreCacheState, IrRivalScoreRecord, IrScoreBatchClaim, IrScoreJobBacklog,
+    IrScoreJobListFilter, IrScoreJobRecord, IrScoreJobStatusCounts, IrScoreJobSummary,
+    IrSubmittedScoreLink, NewIrScoreJob, NewIrScoreSubmission,
 };
 
 #[cfg(test)]

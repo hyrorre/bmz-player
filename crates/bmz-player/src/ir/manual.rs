@@ -2,7 +2,8 @@
 //!
 //! 出力は一切行わず、進捗は `IrManualProgress` のコールバックで通知する。
 //! 中断は `tokio::sync::watch::Receiver<bool>` が true になった時点で、
-//! 処理中の1件を終えてから止める（job間・batch間・送信間隔のsleep中に確認する）。
+//! 処理中の1件（BMZ IR へまとめて送る場合は送信中の1要求）を終えてから止める
+//! （job間・batch間・送信間隔のsleep中に確認する）。
 
 use std::path::Path;
 use std::time::Duration;
@@ -23,7 +24,7 @@ pub use download::download_scores;
 pub use resend::{IrManualResendReport, resend_failed_jobs, resend_job};
 pub use sync::{
     IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT, IrFailureBreaker, IrManualSyncOutcome, IrManualSyncRetry,
-    IrManualSyncScope, sync_jobs, sync_jobs_with,
+    IrManualSyncScope, estimated_sync_seconds, sync_jobs, sync_jobs_with,
 };
 pub use upload::{upload_local_all, upload_local_batch};
 
@@ -75,6 +76,12 @@ pub enum IrManualProgress {
     /// `index` は1始まり。
     JobSyncing {
         index: u32,
+        limit: u32,
+    },
+    /// `first`〜`last` 件目（1始まり）を1要求で送った。続けて `JobFinished` で件数を通知する。
+    BatchSyncing {
+        first: u32,
+        last: u32,
         limit: u32,
     },
     JobFinished {

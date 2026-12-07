@@ -240,12 +240,20 @@ pub async fn sync_pending_ir_jobs_filtered(
     .await
 }
 
+mod batch;
 mod evidence;
 mod outcome;
 mod payload;
 mod process;
 mod replay;
 
+pub(crate) use batch::merge_sync_report;
+pub use batch::{
+    IR_BACKGROUND_BATCH_SCORE_SPACING_MS, IR_BATCH_FRESH_JOB_SECONDS, IR_BATCH_MAX_BODY_BYTES,
+    IR_BATCH_MAX_SCORES, IR_BATCH_SCORE_SPACING_MS, IrBatchScope, IrBatchStep,
+    supports_batch_submission, sync_ir_score_batch, sync_next_ir_jobs,
+    sync_pending_ir_jobs_batched,
+};
 use evidence::*;
 use outcome::*;
 use payload::*;

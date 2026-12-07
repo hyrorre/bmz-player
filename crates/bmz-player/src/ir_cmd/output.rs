@@ -59,6 +59,10 @@ pub(super) fn print_progress(event: &IrManualProgress) {
             print!("[{index}/{limit}] syncing...");
             let _ = std::io::stdout().flush();
         }
+        IrManualProgress::BatchSyncing { first, last, limit } => {
+            print!("[{first}-{last}/{limit}] batch synced...");
+            let _ = std::io::stdout().flush();
+        }
         IrManualProgress::JobFinished { submitted, failed } => {
             println!(" submitted={submitted}, failed={failed}");
         }

@@ -91,6 +91,23 @@ impl IrJobRetryFilter {
     }
 }
 
+/// BMZ IR へまとめて送る score job の claim 条件。
+///
+/// 1回の claim は1つの provider/account の job だけを返す（バッチ送信は1アカウント単位）。
+#[derive(Debug, Clone, Copy)]
+pub struct IrScoreBatchClaim<'a> {
+    /// バッチ送信を使える provider key。
+    pub providers: &'a [String],
+    /// `Some` なら、この provider/account の job だけ。
+    pub account: Option<(&'a str, &'a str)>,
+    pub retry: IrJobRetryFilter,
+    pub limit: u32,
+    /// `Some` なら、この時刻より後に作られた job を含めない（結果画面が送る今回分を残す）。
+    pub created_at_or_before: Option<i64>,
+    /// `Some` なら、この job ID だけ（失敗jobの一括再送）。
+    pub job_ids: Option<&'a [i64]>,
+}
+
 /// 指定provider/account/kindの未完了jobの内訳。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct IrScoreJobBacklog {

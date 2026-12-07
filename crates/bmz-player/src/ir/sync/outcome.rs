@@ -153,6 +153,33 @@ impl JobCompletion<'_> {
             FailureStage::Completion(_) => IrSyncFailureClass::Transient,
             FailureStage::Submission => classify_submission_error(&error),
         };
+        self.record_failure(message, class, retry_after_seconds_from_error(&error), receipt, event)
+    }
+
+    /// バッチ要求全体の失敗を、要求に含めた各 job へ同じ分類で記録する。
+    pub(super) fn fail_as(
+        &mut self,
+        message: &str,
+        class: IrSyncFailureClass,
+        retry_after_seconds: Option<u64>,
+    ) -> Result<()> {
+        self.record_failure(
+            message.to_string(),
+            class,
+            retry_after_seconds,
+            None,
+            "IR score submission failed",
+        )
+    }
+
+    fn record_failure(
+        &mut self,
+        message: String,
+        class: IrSyncFailureClass,
+        retry_after_seconds: Option<u64>,
+        receipt: Option<&SubmissionReceipt>,
+        event: &str,
+    ) -> Result<()> {
         let (remote_id, request, response) =
             receipt.map_or(("", self.job.payload_json.as_str(), ""), |receipt| {
                 (
@@ -183,7 +210,7 @@ impl JobCompletion<'_> {
                 self.job.id,
                 self.now,
                 &message,
-                retry_after_seconds_from_error(&error),
+                retry_after_seconds,
             )?;
         }
         self.report.record_failure(self.job.id, class, format!("job {}: {message}", self.job.id));

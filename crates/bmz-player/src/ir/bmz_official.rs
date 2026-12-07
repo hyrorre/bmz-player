@@ -16,6 +16,20 @@ use super::types::{
 };
 
 pub const BMZ_IR_PROVIDER: &str = "bmz";
+/// バッチ送信1要求の待ち時間の上限。届かなければ一時的な失敗として後で同じ key で送り直す。
+/// claim の期限（300 秒）の中で再試行まで終えられる長さにする。
+pub(crate) const IR_BATCH_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// `submit_score_batch` の結果。
+#[derive(Debug)]
+pub(crate) enum IrBatchHttpResult {
+    /// 2xx の応答本文（`{"results":[...]}` のはず）。照合は呼び出し側で行う。
+    Results(String),
+    /// バッチ API の無いサーバー（404 / 405）。
+    Unsupported,
+    /// 本文またはスコア数が上限を超えた（413 / `BATCH_TOO_LARGE`）。
+    TooLarge,
+}
 pub const BMZ_IR_DEFAULT_BASE_URL: &str = "https://bmz-player.hyrorre.workers.dev/";
 
 pub(crate) fn is_bmz_rival_provider(
@@ -491,6 +505,47 @@ impl BmzOfficialIrClient {
             .await
             .context("failed to send BMZ IR score submission")?;
         decode_response(response, "BMZ IR score submission").await
+    }
+
+    /// 複数スコアを1要求で送る (`POST /api/v1/scores/batch`)。
+    ///
+    /// `body` は呼び出し側が大きさを確かめた `{"scores":[...]}`。要素の解釈と照合は呼び出し側で行う。
+    /// 対応していないサーバー（404 / 405）と本文が大きすぎる場合は、エラーではなく結果で返す。
+    pub(crate) async fn submit_score_batch(&self, body: Vec<u8>) -> Result<IrBatchHttpResult> {
+        const LABEL: &str = "BMZ IR score batch submission";
+        let url = self.base_url.join("/api/v1/scores/batch")?;
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(self.require_token()?)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .timeout(IR_BATCH_REQUEST_TIMEOUT)
+            .body(body)
+            .send()
+            .await
+            .context("failed to send BMZ IR score batch submission")?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND
+            || status == reqwest::StatusCode::METHOD_NOT_ALLOWED
+        {
+            return Ok(IrBatchHttpResult::Unsupported);
+        }
+        let retry_after = retry_after_header(&response);
+        let text =
+            response.text().await.with_context(|| format!("failed to read {LABEL} response"))?;
+        if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE
+            || (status == reqwest::StatusCode::BAD_REQUEST
+                && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|body| {
+                    body.pointer("/data/code").and_then(serde_json::Value::as_str)
+                        == Some("BATCH_TOO_LARGE")
+                }))
+        {
+            return Ok(IrBatchHttpResult::TooLarge);
+        }
+        if !status.is_success() {
+            return Err(http_response_error(LABEL, status, &text, retry_after.as_deref()));
+        }
+        Ok(IrBatchHttpResult::Results(text))
     }
 
     /// 古い local_backfill score を削除し、サーバー側の best score 集計も再構築する。

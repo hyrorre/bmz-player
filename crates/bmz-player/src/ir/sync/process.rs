@@ -72,25 +72,7 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         if should_skip_deleted_claimed_job(network_db, &job, job_now, &mut report)? {
             continue;
         }
-        if job.kind == IrJobKind::Score
-            && serde_json::from_str::<serde_json::Value>(&job.payload_json).is_ok_and(|payload| {
-                let options = &payload["play_options"];
-                crate::ir::payload::is_legacy_battle_as(
-                    options["double_option"].as_str(),
-                    options["source_kind"].as_str(),
-                    options["auto_scratch_scoring"].as_str(),
-                )
-            })
-        {
-            // Excluded on purpose, like an ineligible Bokutachi chart: not a send failure.
-            let message = crate::ir::payload::LEGACY_BATTLE_AS_MESSAGE;
-            network_db.mark_ir_score_job_status(
-                job.id,
-                IrScoreJobStatus::Ineligible,
-                job_now,
-                message,
-            )?;
-            report.messages.push(format!("job {}: {message}", job.id));
+        if mark_legacy_battle_as_ineligible(network_db, &job, job_now, &mut report)? {
             continue;
         }
         if let Some((_, _, code, message)) =
@@ -260,6 +242,31 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         tracing::debug!(pruned, "pruned succeeded IR score jobs");
     }
     Ok(report)
+}
+
+/// 旧来の BATTLE AS スコアは送らずに対象外として記録する。記録したら true。
+pub(super) fn mark_legacy_battle_as_ineligible(
+    network_db: &mut NetworkDatabase,
+    job: &IrScoreJobRecord,
+    now: i64,
+    report: &mut IrSyncReport,
+) -> Result<bool> {
+    let legacy = job.kind == IrJobKind::Score
+        && serde_json::from_str::<serde_json::Value>(&job.payload_json).is_ok_and(|payload| {
+            let options = &payload["play_options"];
+            crate::ir::payload::is_legacy_battle_as(
+                options["double_option"].as_str(),
+                options["source_kind"].as_str(),
+                options["auto_scratch_scoring"].as_str(),
+            )
+        });
+    if legacy {
+        // Excluded on purpose, like an ineligible Bokutachi chart: not a send failure.
+        let message = crate::ir::payload::LEGACY_BATTLE_AS_MESSAGE;
+        network_db.mark_ir_score_job_status(job.id, IrScoreJobStatus::Ineligible, now, message)?;
+        report.messages.push(format!("job {}: {message}", job.id));
+    }
+    Ok(legacy)
 }
 
 fn should_skip_deleted_claimed_job(

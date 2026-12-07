@@ -1,8 +1,12 @@
+use std::time::Duration;
+
 use anyhow::{Result, bail};
 
 use crate::ir::sync::{
-    IR_CLI_SYNC_JOB_SPACING_MS, IrSyncFailureClass, IrSyncJobFilter, IrSyncReport, IrSyncThrottle,
-    sync_pending_ir_jobs, sync_pending_ir_jobs_filtered,
+    IR_BATCH_MAX_SCORES, IR_BATCH_SCORE_SPACING_MS, IR_CLI_SYNC_JOB_SPACING_MS, IrBatchScope,
+    IrBatchStep, IrSyncFailureClass, IrSyncJobFilter, IrSyncReport, IrSyncThrottle,
+    merge_sync_report, supports_batch_submission, sync_ir_score_batch, sync_pending_ir_jobs,
+    sync_pending_ir_jobs_filtered,
 };
 use crate::storage::network_db::{IrJobKind, IrJobRetryFilter, NetworkDatabase};
 
@@ -74,6 +78,43 @@ impl IrFailureBreaker {
         (self.consecutive >= IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT)
             .then_some(IrManualStop::ConsecutiveFailures { consecutive: self.consecutive })
     }
+
+    /// バッチ1回分の結果を記録し、止めるべきなら理由を返す。
+    ///
+    /// 認証・アカウント制限・429 は単曲と同じく即座に止める。通信断・5xx・応答の欠落など
+    /// サーバー障害の疑いがあれば、そのバッチで確認できなかった件数を連続失敗として止める
+    /// （単曲へ切り替えて送り続けない）。それ以外の失敗は送信順に数え、成功で数え直す。
+    pub fn record_batch(&mut self, step: &IrBatchStep) -> Option<IrManualStop> {
+        for failure in &step.report.failures {
+            match failure.class {
+                IrSyncFailureClass::Unauthorized => return Some(IrManualStop::Unauthorized),
+                IrSyncFailureClass::Moderated(code) if code.is_account_level() => {
+                    return Some(IrManualStop::AccountRestricted {
+                        banned: code == crate::ir::IrModerationCode::AccountBanned,
+                    });
+                }
+                IrSyncFailureClass::RateLimited { retry_after_seconds } => {
+                    return Some(IrManualStop::RateLimited { retry_after_seconds });
+                }
+                _ => {}
+            }
+        }
+        for outcome in &step.outcomes {
+            match outcome {
+                None => self.consecutive = 0,
+                // 譜面単位の拒否はサーバー障害ではないため、連続失敗には数えない。
+                Some(IrSyncFailureClass::Moderated(_)) => {}
+                Some(_) => self.consecutive = self.consecutive.saturating_add(1),
+            }
+        }
+        if step.server_failure {
+            return Some(IrManualStop::ConsecutiveFailures {
+                consecutive: self.consecutive.max(1),
+            });
+        }
+        (self.consecutive >= IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT)
+            .then_some(IrManualStop::ConsecutiveFailures { consecutive: self.consecutive })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -126,13 +167,14 @@ pub async fn sync_jobs_with(
     {
         bail!("once-per-run IR sync requires a provider/account scope");
     }
-    let estimated_seconds = u64::from(limit.saturating_sub(1))
-        .saturating_mul(IR_CLI_SYNC_JOB_SPACING_MS)
-        .div_ceil(1_000);
+    let batch_capable = batch_capable_scope(ctx, scope);
+    let estimated_seconds = estimated_sync_seconds(limit, batch_capable);
     progress(IrManualProgress::SyncStarted { limit, estimated_seconds });
 
     let mut outcome = IrManualSyncOutcome::default();
-    for index in 0..limit {
+    let mut processed = 0_u32;
+    let mut next_delay = Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS);
+    while processed < limit {
         if is_cancelled(cancel) {
             outcome.cancelled = true;
             break;
@@ -146,7 +188,7 @@ pub async fn sync_jobs_with(
             }
         };
         let ignore_retry_backoff = retry_filter != IrJobRetryFilter::RespectBackoff;
-        if index > 0 {
+        if processed > 0 {
             let now = now_unix_seconds();
             let has_next = match scope {
                 IrManualSyncScope::Kind { provider_key, account_id, kind } => !network_db
@@ -167,14 +209,73 @@ pub async fn sync_jobs_with(
             if !has_next {
                 break;
             }
-            if sleep_or_cancel(std::time::Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS), cancel)
-                .await
-            {
+            if sleep_or_cancel(next_delay, cancel).await {
                 outcome.cancelled = true;
                 break;
             }
         }
-        progress(IrManualProgress::JobSyncing { index: index + 1, limit });
+        let started = std::time::Instant::now();
+        if batch_capable {
+            // BMZ IR の score job は、まとめて送れるだけ送る。対象が無ければ単曲送信へ進む。
+            let account = match scope {
+                IrManualSyncScope::Kind { provider_key, account_id, .. } => {
+                    Some((provider_key, account_id))
+                }
+                IrManualSyncScope::Any => None,
+            };
+            let step = match sync_ir_score_batch(
+                network_db,
+                ctx.profile_root,
+                ctx.logs_dir,
+                ctx.ir_config,
+                now_unix_seconds(),
+                IrBatchScope {
+                    account,
+                    retry: retry_filter,
+                    limit: (limit - processed).min(IR_BATCH_MAX_SCORES),
+                    created_at_or_before: None,
+                    job_ids: None,
+                },
+            )
+            .await
+            {
+                Ok(step) => step,
+                Err(error) => {
+                    progress(IrManualProgress::JobError);
+                    return Err(error);
+                }
+            };
+            if step.jobs > 0 {
+                progress(IrManualProgress::BatchSyncing {
+                    first: processed + 1,
+                    last: processed.saturating_add(step.jobs).min(limit),
+                    limit,
+                });
+                progress(IrManualProgress::JobFinished {
+                    submitted: step.report.submitted,
+                    failed: step.report.failed,
+                });
+                processed = processed.saturating_add(step.jobs);
+                // 打ち切り判定の無い呼び出しでも、以降も同じ理由で失敗する場合は止める。
+                let stop = match breaker.as_deref_mut() {
+                    Some(breaker) => breaker.record_batch(&step),
+                    None if step.should_stop() => IrFailureBreaker::default().record_batch(&step),
+                    None => None,
+                };
+                next_delay = step.spacing(
+                    Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS),
+                    IR_BATCH_SCORE_SPACING_MS,
+                    started.elapsed(),
+                );
+                merge_sync_report(&mut outcome.report, step.report);
+                if stop.is_some() {
+                    outcome.stop = stop;
+                    break;
+                }
+                continue;
+            }
+        }
+        progress(IrManualProgress::JobSyncing { index: processed + 1, limit });
         let sync_result = match scope {
             IrManualSyncScope::Kind { provider_key, account_id, kind } => {
                 sync_pending_ir_jobs_filtered(
@@ -221,6 +322,8 @@ pub async fn sync_jobs_with(
             submitted: report.submitted,
             failed: report.failed,
         });
+        processed = processed.saturating_add(1);
+        next_delay = Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS);
         let stop = breaker.as_deref_mut().and_then(|breaker| breaker.record(&report));
         let total = &mut outcome.report;
         total.submitted = total.submitted.saturating_add(report.submitted);
@@ -234,4 +337,27 @@ pub async fn sync_jobs_with(
         }
     }
     Ok(outcome)
+}
+
+/// この範囲の job をバッチで送れるか。BMZ IR の score job を含む範囲だけ。
+fn batch_capable_scope(ctx: &IrSyncContext<'_>, scope: IrManualSyncScope<'_>) -> bool {
+    match scope {
+        IrManualSyncScope::Kind { provider_key, kind: IrJobKind::Score, .. } => {
+            crate::ir::provider_key::provider_config_for_key(ctx.ir_config, provider_key)
+                .is_some_and(supports_batch_submission)
+        }
+        IrManualSyncScope::Kind { .. } => false,
+        IrManualSyncScope::Any => ctx.ir_config.providers.iter().any(|provider| {
+            provider.enabled && !provider.base_url.is_empty() && supports_batch_submission(provider)
+        }),
+    }
+}
+
+/// 送信間隔だけから見積もった最短の秒数。通信時間は含まない。
+pub fn estimated_sync_seconds(jobs: u32, batched: bool) -> u64 {
+    if batched {
+        u64::from(jobs).saturating_mul(IR_BATCH_SCORE_SPACING_MS).div_ceil(1_000)
+    } else {
+        u64::from(jobs.saturating_sub(1)).saturating_mul(IR_CLI_SYNC_JOB_SPACING_MS).div_ceil(1_000)
+    }
 }

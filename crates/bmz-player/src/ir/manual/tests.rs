@@ -873,7 +873,10 @@ async fn upload_local_all_stops_after_consecutive_failures() {
     fixture.sign_in();
     let now = now_unix_seconds();
     let mut db = NetworkDatabase::open(&fixture.network_db).unwrap();
-    let jobs = (1..=IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT + 1)
+    // BMZ IR の score job は最大50件ずつまとめて送るため、判定はバッチの結果ごとに行う。
+    // 10件目の失敗を含むバッチの後で止め、次のバッチは送らない。
+    let batch = crate::ir::sync::IR_BATCH_MAX_SCORES;
+    let jobs = (1..=batch + IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT)
         .map(|id| {
             enqueue_upload_job(&mut db, "target-a", "account-a", IrJobKind::Score, id.into(), now)
         })
@@ -891,14 +894,14 @@ async fn upload_local_all_stops_after_consecutive_failures() {
     .await
     .unwrap();
 
-    assert_eq!(
-        report.stop,
-        IrManualStop::ConsecutiveFailures { consecutive: IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT }
-    );
-    assert_eq!(report.failed, IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT);
+    assert_eq!(report.stop, IrManualStop::ConsecutiveFailures { consecutive: batch });
+    assert_eq!(report.failed, batch);
     let statuses = jobs.iter().map(|job| fixture.job_state(*job).0).collect::<Vec<_>>();
-    assert_eq!(statuses.iter().filter(|status| *status == "failed").count(), 10);
-    assert_eq!(statuses.iter().filter(|status| *status == "pending").count(), 1);
+    assert_eq!(statuses.iter().filter(|status| *status == "failed").count(), batch as usize);
+    assert_eq!(
+        statuses.iter().filter(|status| *status == "pending").count(),
+        IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT as usize
+    );
 }
 
 #[tokio::test]

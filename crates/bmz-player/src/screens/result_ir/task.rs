@@ -349,23 +349,20 @@ pub(super) fn spawn_result_ir_task_for_target(
                         let current_processed =
                             primary_processed.saturating_add(secondary_processed);
 
-                        // 今回分を全providerについて優先した後、残りの枠で従来どおり
-                        // pending backlogを送る。
+                        // 今回分を全providerについて優先した後、残りの枠でpending backlogを送る。
                         let remaining_outcome = async {
                             let mut network_db =
                                 crate::storage::network_db::NetworkDatabase::open(
                                     &network_db_path,
                                 )?;
-                            sync_pending_ir_jobs(
+                            // BMZ IR の score job はまとめて送る（ランキングは取らない）。
+                            sync_pending_ir_jobs_batched(
                                 &mut network_db,
                                 &score_db_path,
                                 &submit_query.profile_root,
                                 &logs_dir,
                                 &ir_config,
-                                now_unix_seconds(),
                                 IR_SYNC_BATCH_LIMIT.saturating_sub(current_processed),
-                                false,
-                                IrSyncThrottle::rate_limited(),
                             )
                             .await
                         }
