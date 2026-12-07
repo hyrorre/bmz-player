@@ -239,6 +239,7 @@ async fn main() -> ExitCode {
             bmz_player::video_export::run(options, &app_paths, profile_id.as_deref())
         }
         Command::Run(options) => {
+            bmz_player::update::prune_update_cache(&app_paths.cache_dir);
             bmz_player::app::run_with_options_log_buffer_paths_and_profile(
                 options,
                 logging.log_buffer.clone(),

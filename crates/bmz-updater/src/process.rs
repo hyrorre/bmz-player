@@ -120,7 +120,9 @@ pub fn instance_guard(root: &Path) -> Result<InstanceGuard> {
         && package.version == env!("CARGO_PKG_VERSION")
     {
         // The shared modern lock protects against apply/recovery without blocking other launches.
-        legacy_cleanup::cleanup(root).err()
+        let legacy_err = legacy_cleanup::cleanup(root).err();
+        let prune_err = crate::cleanup::prune_completed_artifacts(root).err();
+        legacy_err.or(prune_err)
     } else {
         None
     };
@@ -137,6 +139,34 @@ pub fn instance_guard(root: &Path) -> Result<InstanceGuard> {
         "interrupted update: run bmz-updater --recover INSTALL_DIR before starting BMZ"
     );
     Ok(InstanceGuard { _locks: guards, cleanup_error })
+}
+
+#[cfg(windows)]
+pub(crate) fn cleanup_legacy_layout(root: &Path) -> Result<()> {
+    legacy_cleanup::cleanup(root)
+}
+
+/// Safe startup cleanup for packaged installer builds without holding a persistent instance lock.
+#[cfg(windows)]
+pub fn cleanup_installer_startup(root: &Path) -> Result<()> {
+    let Some(package) = PackageManifest::read_optional(root)? else {
+        return Ok(());
+    };
+    if package.kind != crate::manifest::PackageKind::Installer
+        || package.manifest_path() == crate::LEGACY_MANIFEST
+        || package.version != env!("CARGO_PKG_VERSION")
+    {
+        return Ok(());
+    }
+    if transaction::pending_update(root)?.is_some() {
+        return Ok(());
+    }
+    let legacy_err = legacy_cleanup::cleanup(root).err();
+    let prune_err = crate::cleanup::prune_completed_artifacts(root).err();
+    if let Some(err) = legacy_err.or(prune_err) {
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn open_legacy_lock(root: &Path, name: &str, create: bool) -> Result<Option<File>> {

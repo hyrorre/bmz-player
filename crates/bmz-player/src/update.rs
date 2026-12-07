@@ -119,11 +119,26 @@ pub fn startup_guard() -> Result<Option<bmz_updater::process::InstanceGuard>> {
             "前回の更新が中断されました。updater/bmz-updater.exe（旧配置では直下のbmz-updater.exe） --recover \"{}\" を実行してください。",
             root.display()
         );
-        if PackageManifest::read_optional(root)?.is_some_and(|p| p.kind == PackageKind::Portable) {
-            return Ok(Some(bmz_updater::process::instance_guard(root)?));
+        if let Some(package) = PackageManifest::read_optional(root)? {
+            if package.kind == PackageKind::Portable {
+                return Ok(Some(bmz_updater::process::instance_guard(root)?));
+            }
+            if package.kind == PackageKind::Installer
+                && let Err(error) = bmz_updater::process::cleanup_installer_startup(root)
+            {
+                crate::stdio::stderr_line(format_args!(
+                    "Warning: could not clean up legacy installer files: {error:#}"
+                ));
+            }
         }
     }
     Ok(None)
+}
+
+pub fn prune_update_cache(cache_dir: &Path) {
+    if let Err(error) = bmz_updater::cleanup::prune_update_cache_dir(cache_dir, current_version()) {
+        tracing::warn!(%error, "failed to prune update download cache");
+    }
 }
 
 pub async fn check_for_update(channel: UpdateChannelConfig) -> Result<Option<UpdateCandidate>> {

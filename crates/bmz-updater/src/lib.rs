@@ -1,5 +1,6 @@
 //! Windows package validation, replacement and cleanup. No audio/GPU dependencies.
 pub mod archive;
+pub mod cleanup;
 pub mod installer;
 pub mod manifest;
 pub mod process;
