@@ -2,10 +2,49 @@ use super::*;
 use crate::app::difficulty_table_memberships::{ChartTableHashes, decide_memberships};
 use crate::config::profile_config::SevenToNineRuleMode;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ChartPlaySourcePolicy {
+    /// Normal path-based single-chart selection: refresh the library entry in place
+    /// when the file at the selected path changed on disk.
+    AutoRefreshOnHashChange,
+    /// Hash-pinned selection (difficulty table, course, replay, IR battle, etc.):
+    /// require an exact SHA-256 match and never substitute a modified chart.
+    RequireExactHash,
+}
+
 impl WinitApp {
     pub(super) fn resolve_play_chart_id(&mut self, chart_id: i64) -> Option<i64> {
-        match self.boot.library_db.verified_chart_source(chart_id) {
-            Ok(source) => Some(source.chart.chart_id),
+        self.resolve_play_chart_id_with_policy(chart_id, ChartPlaySourcePolicy::RequireExactHash)
+    }
+
+    pub(super) fn resolve_play_chart_id_with_policy(
+        &mut self,
+        chart_id: i64,
+        policy: ChartPlaySourcePolicy,
+    ) -> Option<i64> {
+        let resolved = match policy {
+            ChartPlaySourcePolicy::AutoRefreshOnHashChange => {
+                self.boot.library_db.verify_or_refresh_chart_source(chart_id, now_unix_seconds())
+            }
+            ChartPlaySourcePolicy::RequireExactHash => {
+                self.boot.library_db.verified_chart_source(chart_id).map(|source| {
+                    crate::storage::library_db::VerifiedChartSource { source, refreshed: false }
+                })
+            }
+        };
+        match resolved {
+            Ok(verified) => {
+                if verified.refreshed {
+                    tracing::info!(
+                        chart_id = verified.source.chart.chart_id,
+                        path = %verified.source.path.display(),
+                        title = %verified.source.chart.title,
+                        "chart file changed on disk; refreshed library entry before playback"
+                    );
+                    self.on_chart_source_refreshed(&verified.source.chart);
+                }
+                Some(verified.source.chart.chart_id)
+            }
             Err(error) => {
                 tracing::warn!(chart_id, error = %format_error_chain(&error), "chart is unavailable");
                 let mut args = FluentArgs::new();
@@ -17,6 +56,28 @@ impl WinitApp {
                 None
             }
         }
+    }
+
+    fn on_chart_source_refreshed(&mut self, updated_chart: &ChartListItem) {
+        self.invalidate_play_preload();
+        self.play.play_media_cache = None;
+        self.select.select_assets.invalidate_library();
+        self.invalidate_select_folder_summaries();
+        self.invalidate_difficulty_table_memberships();
+        self.select.replay_slot_cache.replace(None);
+        *self.select.lr2_select_cache.get_mut() = Default::default();
+        for item in &mut self.select.select_items {
+            if let SelectItem::Chart(row) = item
+                && row.chart.as_ref().is_some_and(|chart| chart.chart_id == updated_chart.chart_id)
+            {
+                row.chart = Some(updated_chart.clone());
+                row.chart_analysis = None;
+                row.best_score = None;
+                row.last_played_at = None;
+                row.replay_slots = [false; 4];
+            }
+        }
+        self.reload_select_items();
     }
 
     pub(super) fn begin_decide_for_chart(&mut self, chart_id: i64, options: PlayStartOptions) {

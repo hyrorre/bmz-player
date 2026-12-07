@@ -388,3 +388,119 @@ fn explicit_viewer_import_can_play_inside_disabled_root_without_becoming_an_auto
         id
     );
 }
+
+#[test]
+fn verify_or_refresh_chart_source_updates_changed_file_in_place_without_touching_copies() {
+    let mut f = Fixture::new();
+    f.roots[2].enabled = false;
+    f.db.set_configured_song_roots(&f.roots).unwrap();
+    let old = f.id("old");
+    let active = f.id("active");
+    let original_sha = f.db.chart_sha256_by_chart_id(old).unwrap().unwrap();
+    let original_bytes = std::fs::read(f.dir.join("old/song.bms")).unwrap();
+
+    // Overwrite with different content of identical byte length (same size & same-second mtime).
+    let updated_content = "#TITLE Diff\n#BPM 120\n#00011:01\n";
+    assert_eq!(updated_content.len(), original_bytes.len());
+    std::fs::write(f.dir.join("old/song.bms"), updated_content).unwrap();
+
+    // Hash-pinned verification still falls back to the untouched copy with the original hash.
+    assert_eq!(f.db.verified_chart_source(old).unwrap().chart.chart_id, active);
+
+    // Path-based verification refreshes the selected chart in place without touching the copy.
+    let verified = f.db.verify_or_refresh_chart_source(old, 1234).unwrap();
+    assert!(verified.refreshed);
+    assert_eq!(verified.source.chart.chart_id, old);
+    assert_eq!(verified.source.chart.title, "Diff");
+    assert_ne!(verified.source.chart.sha256, original_sha);
+    assert_eq!(f.db.chart_sha256_by_chart_id(old).unwrap().unwrap(), verified.source.chart.sha256);
+    assert_eq!(f.db.chart_sha256_by_chart_id(active).unwrap().unwrap(), original_sha);
+
+    // Re-verifying without changes does not refresh again.
+    let second = f.db.verify_or_refresh_chart_source(old, 1235).unwrap();
+    assert!(!second.refreshed);
+    assert_eq!(second.source.chart.sha256, verified.source.chart.sha256);
+
+    // Restoring original content refreshes back to the original SHA-256.
+    std::fs::write(f.dir.join("old/song.bms"), &original_bytes).unwrap();
+    let restored = f.db.verify_or_refresh_chart_source(old, 1236).unwrap();
+    assert!(restored.refreshed);
+    assert_eq!(restored.source.chart.sha256, original_sha);
+}
+
+#[test]
+fn verify_or_refresh_chart_source_preserves_db_when_changed_file_cannot_be_parsed() {
+    let mut f = Fixture::new();
+    f.roots[2].enabled = false;
+    f.db.set_configured_song_roots(&f.roots).unwrap();
+    let bmson_path = f.dir.join("old/broken.bmson");
+    std::fs::write(
+        &bmson_path,
+        r#"{"version":"1.0.0","info":{"title":"Valid","artist":"","genre":"","level":1,"init_bpm":120,"resolution":240},"sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":240,"l":0,"c":false}]}]}"#,
+    )
+    .unwrap();
+    let imported =
+        crate::storage::import::import_chart_file(&mut f.db, &bmson_path, None, None, 100).unwrap();
+    let original_sha = f.db.chart_sha256_by_chart_id(imported.chart_id).unwrap().unwrap();
+
+    // Corrupt the BMSON so parsing fails; DB must remain untouched.
+    std::fs::write(&bmson_path, "{ not valid json").unwrap();
+    let err = f.db.verify_or_refresh_chart_source(imported.chart_id, 2000).unwrap_err();
+    assert!(err.to_string().contains("failed to parse changed chart"));
+    assert_eq!(f.db.chart_sha256_by_chart_id(imported.chart_id).unwrap().unwrap(), original_sha);
+
+    // Deleting the selected file falls back to an untouched copy with the original hash.
+    let old = f.id("old");
+    std::fs::remove_file(f.dir.join("old/song.bms")).unwrap();
+    let fallback = f.db.verify_or_refresh_chart_source(old, 2002).unwrap();
+    assert!(!fallback.refreshed);
+    assert_eq!(fallback.source.chart.chart_id, f.id("active"));
+}
+
+#[test]
+fn write_chart_import_repairs_course_entries_for_previous_hash() {
+    let mut f = Fixture::new();
+    f.roots[2].enabled = false;
+    f.db.set_configured_song_roots(&f.roots).unwrap();
+    let old = f.id("old");
+    let active = f.id("active");
+    let original_sha = hash_to_hex(&f.db.chart_sha256_by_chart_id(old).unwrap().unwrap());
+
+    let course = CourseDefinition {
+        key: "local-test-course".into(),
+        title: "Test Course".into(),
+        kind: CourseKind::Dan,
+        constraints: CourseConstraints::default(),
+        entries: vec![CourseEntry {
+            md5: None,
+            sha256: Some(original_sha.clone()),
+            title_hint: "Same".into(),
+            chart_id: Some(old),
+        }],
+        trophies: Vec::new(),
+        release: true,
+    };
+    f.db.upsert_course("local-test", &course, 0, 1).unwrap();
+    // Pin the course entry explicitly to `old` before changing `old/song.bms`.
+    f.db.conn
+        .execute(
+            "UPDATE course_entries SET chart_id = ?1 WHERE sha256 = ?2",
+            rusqlite::params![old, original_sha],
+        )
+        .unwrap();
+
+    // Changing `old/song.bms` re-links the course entry to the remaining copy (`active`).
+    std::fs::write(f.dir.join("old/song.bms"), "#TITLE Changed\n#BPM 160\n#00011:0101\n").unwrap();
+    let refreshed = f.db.verify_or_refresh_chart_source(old, 3000).unwrap();
+    assert!(refreshed.refreshed);
+
+    let linked_chart_id: Option<i64> =
+        f.db.conn
+            .query_row(
+                "SELECT chart_id FROM course_entries WHERE sha256 = ?1",
+                [&original_sha],
+                |row| row.get(0),
+            )
+            .unwrap();
+    assert_eq!(linked_chart_id, Some(active));
+}

@@ -17,6 +17,14 @@ pub struct ChartSource {
     root_id: Option<i64>,
 }
 
+/// Result of verifying a chart source for path-based playback, optionally refreshing
+/// the library entry when the file at the selected path changed on disk.
+#[derive(Debug, Clone)]
+pub struct VerifiedChartSource {
+    pub source: ChartSource,
+    pub refreshed: bool,
+}
+
 impl ChartSource {
     pub fn locator(&self) -> Result<ChartLocator> {
         ChartLocator::parse(&self.path)
@@ -311,6 +319,155 @@ impl LibraryDatabase {
                 errors.join("; ")
             }
         )
+    }
+
+    /// Resolve a chart source for normal path-based single-chart playback.
+    ///
+    /// If the file at the selected chart's own path is readable but its SHA-256
+    /// differs from the registered value, re-parse those exact bytes and update
+    /// the library entry in place so playback can proceed with the new chart.
+    pub fn verify_or_refresh_chart_source(
+        &mut self,
+        chart_id: i64,
+        scanned_at: i64,
+    ) -> Result<VerifiedChartSource> {
+        let Some(own_source) = self.own_chart_source(chart_id)? else {
+            return Ok(VerifiedChartSource {
+                source: self.verified_chart_source(chart_id)?,
+                refreshed: false,
+            });
+        };
+        let roots = scope::SongRootScope::load(&self.conn)?;
+        if !own_source.active(&roots) && own_source.root_id.is_some() {
+            return Ok(VerifiedChartSource {
+                source: self.verified_chart_source(chart_id)?,
+                refreshed: false,
+            });
+        }
+        if self.archive_import_is_current(&own_source) {
+            return Ok(VerifiedChartSource { source: own_source, refreshed: false });
+        }
+        let locator = own_source.locator()?;
+        if locator.is_archive() {
+            match locator.read_bytes() {
+                Ok(bytes)
+                    if bmz_chart::hash::compute_chart_identity(&bytes).file_sha256
+                        == own_source.chart.sha256 =>
+                {
+                    return Ok(VerifiedChartSource { source: own_source, refreshed: false });
+                }
+                Ok(_) => {
+                    let imported = crate::storage::import::import_chart_file(
+                        self,
+                        &own_source.path,
+                        own_source.root_id,
+                        None,
+                        scanned_at,
+                    )?;
+                    let updated_source =
+                        self.own_chart_source(imported.chart_id)?.with_context(|| {
+                            format!(
+                                "refreshed chart {} missing from library",
+                                own_source.path.display()
+                            )
+                        })?;
+                    return Ok(VerifiedChartSource { source: updated_source, refreshed: true });
+                }
+                Err(_) => {
+                    return Ok(VerifiedChartSource {
+                        source: self.verified_chart_source(chart_id)?,
+                        refreshed: false,
+                    });
+                }
+            }
+        }
+        let bytes = match locator.read_bytes() {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                return Ok(VerifiedChartSource {
+                    source: self.verified_chart_source(chart_id)?,
+                    refreshed: false,
+                });
+            }
+        };
+        let actual_sha256 = bmz_chart::hash::compute_chart_identity(&bytes).file_sha256;
+        if actual_sha256 == own_source.chart.sha256 {
+            return Ok(VerifiedChartSource { source: own_source, refreshed: false });
+        }
+        let updated_source =
+            self.refresh_chart_source_from_bytes(&own_source, &bytes, actual_sha256, scanned_at)?;
+        Ok(VerifiedChartSource { source: updated_source, refreshed: true })
+    }
+
+    fn own_chart_source(&self, chart_id: i64) -> Result<Option<ChartSource>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {CHART_LIST_ITEM_COLUMNS_C}, f.path, f.root_id, c.import_version
+             FROM charts c
+             JOIN chart_file_links l ON l.chart_id = c.id
+             JOIN chart_files f ON f.id = l.chart_file_id
+             WHERE c.id = ?1
+             ORDER BY f.path COLLATE NOCASE
+             LIMIT 1"
+        ))?;
+        stmt.query_row([chart_id], |row| {
+            Ok(ChartSource {
+                chart: chart_list_item_from_row(row)?,
+                path: PathBuf::from(row.get::<_, String>("path")?),
+                root_id: row.get("root_id")?,
+                import_version: row.get("import_version")?,
+            })
+        })
+        .optional()
+        .map_err(Into::into)
+    }
+
+    fn refresh_chart_source_from_bytes(
+        &mut self,
+        source: &ChartSource,
+        bytes: &[u8],
+        new_sha256: [u8; 32],
+        scanned_at: i64,
+    ) -> Result<ChartSource> {
+        let metadata = std::fs::metadata(&source.path)
+            .with_context(|| format!("failed to stat changed chart {}", source.path.display()))?;
+        let modified_at = crate::storage::common::chart_mtime_seconds(metadata.modified().ok());
+        let file_size = bytes.len() as u64;
+        let (revision, encoding) = self.chart_encoding(&new_sha256)?;
+        let import = import_chart_bytes_with_encoding(
+            &source.path,
+            bytes,
+            BmsRandomSource::Seed(None),
+            AssetLookup::Resolve { warn_missing: true },
+            encoding,
+        )
+        .with_context(|| format!("failed to parse changed chart {}", source.path.display()))?;
+        anyhow::ensure!(
+            import.chart.identity.file_sha256 == new_sha256,
+            "{}: parsed chart hash mismatch during refresh",
+            source.path.display()
+        );
+        let record = ChartImportRecord {
+            root_id: source.root_id,
+            file_path: &source.path,
+            file_size,
+            modified_at,
+            scanned_at,
+            chart: &import.chart,
+        };
+        let tx = self.conn.transaction()?;
+        check_encoding_revision(&tx, revision)?;
+        let (updated_chart_id, chart_file_id) = Self::write_chart_import(&tx, &record)?;
+        Self::write_scan_warnings(&tx, chart_file_id, &import.warnings, scanned_at)?;
+        tx.commit()?;
+        if let Some(folder) = source.path.parent() {
+            self.update_folder_document_flags(&[(
+                folder.to_path_buf(),
+                crate::storage::scan::folder_has_document(folder),
+            )])?;
+        }
+        self.own_chart_source(updated_chart_id)?.with_context(|| {
+            format!("refreshed chart {} missing from library", source.path.display())
+        })
     }
 
     /// An archive chart imported from the archive's current generation is unchanged by

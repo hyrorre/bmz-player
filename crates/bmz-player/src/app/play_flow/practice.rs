@@ -271,19 +271,30 @@ impl WinitApp {
     }
 
     pub(super) fn start_chart(&mut self, chart_id: i64) {
-        let Some(chart_id) = self.resolve_play_chart_id(chart_id) else {
+        self.start_chart_with_policy(
+            chart_id,
+            crate::app::play_flow_launch_preload::ChartPlaySourcePolicy::AutoRefreshOnHashChange,
+        );
+    }
+
+    pub(super) fn start_chart_with_policy(
+        &mut self,
+        chart_id: i64,
+        policy: crate::app::play_flow_launch_preload::ChartPlaySourcePolicy,
+    ) {
+        let Some(chart_id) = self.resolve_play_chart_id_with_policy(chart_id, policy) else {
             return;
         };
         self.select.autoplay_folder = None;
         let mut options = self.play_start_options();
         if options.session_mode.is_practice() {
-            self.enter_practice(chart_id, PracticeCliOverrides::default());
+            self.enter_practice_resolved(chart_id, PracticeCliOverrides::default(), None);
             return;
         }
         if !self.prepare_session_mode_or_show_error(chart_id, &mut options) {
             return;
         }
-        self.begin_decide_for_chart(chart_id, options);
+        self.begin_decide_for_resolved_chart(chart_id, options);
     }
 
     pub(super) fn prepare_session_mode_or_show_error(
@@ -363,6 +374,15 @@ impl WinitApp {
         let Some(chart_id) = self.resolve_play_chart_id(chart_id) else {
             return;
         };
+        self.enter_practice_resolved(chart_id, cli, battle_target);
+    }
+
+    fn enter_practice_resolved(
+        &mut self,
+        chart_id: i64,
+        cli: PracticeCliOverrides,
+        battle_target: Option<crate::screens::play_start::BattleTarget>,
+    ) {
         let defaults = match self.load_practice_defaults_for_chart(chart_id, &cli) {
             Ok(defaults) => defaults,
             Err(error) => {

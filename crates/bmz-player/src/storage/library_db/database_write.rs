@@ -237,6 +237,15 @@ impl LibraryDatabase {
             .query_row(params![chart_file_id], |row| row.get(0))
             .optional()?;
 
+        let previous_hashes: Option<(String, String)> = if let Some(existing_id) = existing_chart_id
+        {
+            conn.prepare_cached("SELECT sha256, md5 FROM charts WHERE id = ?1")?
+                .query_row(params![existing_id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?
+        } else {
+            None
+        };
+
         let chart_id = if let Some(existing_id) = existing_chart_id {
             update_chart(conn, existing_id, source, prepared)?;
             existing_id
@@ -250,6 +259,11 @@ impl LibraryDatabase {
         };
 
         write_chart_analysis(conn, chart_id, prepared)?;
+        if let Some((old_sha256, old_md5)) = previous_hashes
+            && (old_sha256 != prepared.sha256 || old_md5 != prepared.md5)
+        {
+            super::super::course_db::refresh_course_entries_for_chart(conn, &old_sha256, &old_md5)?;
+        }
         super::super::course_db::refresh_course_entries_for_chart(
             conn,
             &prepared.sha256,

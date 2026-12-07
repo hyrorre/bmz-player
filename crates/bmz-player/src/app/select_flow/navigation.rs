@@ -608,9 +608,27 @@ impl WinitApp {
         }
     }
 
+    fn chart_play_source_policy_for_select(
+        &self,
+        row: Option<&SelectChartRow>,
+    ) -> crate::app::play_flow_launch_preload::ChartPlaySourcePolicy {
+        let in_table_folder = self
+            .select
+            .folder_stack
+            .last()
+            .is_some_and(|path| crate::screens::select_model::parse_table_path(path).is_some());
+        let is_hash_pinned_row = row.is_some_and(|row| row.entry_sha256.is_some());
+        if in_table_folder || is_hash_pinned_row {
+            crate::app::play_flow_launch_preload::ChartPlaySourcePolicy::RequireExactHash
+        } else {
+            crate::app::play_flow_launch_preload::ChartPlaySourcePolicy::AutoRefreshOnHashChange
+        }
+    }
+
     pub(super) fn start_random_select(&mut self, chart_ids: &[i64]) {
         if let Some(chart_id) = choose_random_chart_id(chart_ids) {
-            self.start_chart(chart_id);
+            let policy = self.chart_play_source_policy_for_select(None);
+            self.start_chart_with_policy(chart_id, policy);
         }
     }
 
@@ -623,8 +641,10 @@ impl WinitApp {
                 if self.select.course_builder.is_some() {
                     self.add_chart_to_select_course(&row);
                 } else if row.in_library() {
-                    self.start_chart(
+                    let policy = self.chart_play_source_policy_for_select(Some(&row));
+                    self.start_chart_with_policy(
                         row.chart.as_ref().expect("in_library row has chart").chart_id,
+                        policy,
                     );
                 } else {
                     self.acquire_missing_chart(&row);

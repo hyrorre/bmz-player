@@ -37,7 +37,7 @@ mod sources;
 pub(super) use encodings::{check_encoding_revision, encoding_revision_matches};
 pub(crate) use scope::configured_song_roots;
 pub(crate) use scope::{RootScope, scope_key};
-pub use sources::ChartSource;
+pub use sources::{ChartSource, VerifiedChartSource};
 pub(crate) use sources::{available_chart_id_for_hash, prime_archive_generations};
 
 use analysis_helpers::*;
