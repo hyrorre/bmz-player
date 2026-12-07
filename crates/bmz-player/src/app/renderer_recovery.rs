@@ -1,11 +1,15 @@
 //! Recreates the renderer on the same window after its GPU device or window
 //! surface fails, instead of ending the process.
 //!
-//! Every texture of the failed device is gone, so the scene on screen is left
-//! the way a cancel would leave it: Decide, Play and practice return to Select
-//! without a result, and Result returns to Select (its score is already saved).
-//! Select loads its skin again. Repeated failures still end in the orderly
-//! shutdown with the surface error dialog.
+//! Nothing can be drawn until a new renderer exists, so the scene on screen is
+//! left the moment the failure is detected, the way a cancel would leave it:
+//! Decide, Play and practice return to Select without a result, and Result
+//! returns to Select (its score is already saved). A result save that had
+//! already started is kept. While the recreation waits for a retry, a play
+//! started by input is cancelled the same way, scene skins are not loaded and
+//! external viewer commands wait. Select loads its skin once the renderer is
+//! back. Repeated failures still end in the orderly shutdown with the surface
+//! error dialog.
 
 use super::*;
 use bmz_render::renderer::{SurfaceFailure, SurfaceFailureKind};
@@ -38,6 +42,9 @@ pub(super) struct RendererRecovery {
     recent: VecDeque<(Instant, SurfaceFailureKind)>,
     episode: Option<RecoveryEpisode>,
     simulated_loss: Option<SimulatedDeviceLoss>,
+    /// External viewer Play/Stop requests received while recreation is pending,
+    /// in arrival order.
+    deferred_viewer_commands: Vec<crate::viewer_ipc::ViewerCommand>,
 }
 
 impl RendererRecovery {
@@ -122,6 +129,14 @@ impl RendererRecovery {
     pub(super) fn succeeded(&mut self) -> Option<SurfaceFailure> {
         self.episode.take().map(|episode| episode.failure)
     }
+
+    pub(super) fn defer_viewer_command(&mut self, command: crate::viewer_ipc::ViewerCommand) {
+        self.deferred_viewer_commands.push(command);
+    }
+
+    fn take_deferred_viewer_commands(&mut self) -> Vec<crate::viewer_ipc::ViewerCommand> {
+        std::mem::take(&mut self.deferred_viewer_commands)
+    }
 }
 
 impl WinitApp {
@@ -149,6 +164,9 @@ impl WinitApp {
         if let Some(failure) = self.renderer.take_surface_failure() {
             self.begin_renderer_recovery(failure);
         }
+        // Input handled since the last frame may have started a play.
+        self.cancel_play_started_during_renderer_recovery();
+        self.poll_result_saves_left_by_renderer_loss();
         if self.renderer_recovery.due(Instant::now()) {
             self.recreate_renderer(event_loop.owned_display_handle());
         }
@@ -180,8 +198,90 @@ impl WinitApp {
                 tracing::warn!("recreating the renderer on the existing window");
                 // Loads already in flight would upload to the failed device.
                 self.forget_renderer_textures();
+                // Before any attempt: a failed one leaves frames running until
+                // the retry, and a play must not finish or save in between.
+                self.leave_scene_for_renderer_recovery();
             }
             Err(message) => self.request_surface_failure_shutdown(message),
+        }
+    }
+
+    /// A play that is running, loading or about to start, or a result on
+    /// screen. Each would advance or start another play without a renderer.
+    fn scene_needs_leaving_for_renderer_recovery(&self) -> bool {
+        self.play.pending_decide.is_some()
+            || self.play.active_play.is_some()
+            || self.play.pending_play_start.is_some()
+            || self.play.pending_play_preload.is_some()
+            || self.play.preloaded_play_session.is_some()
+            || self.play.pending_course_stage_launch.is_some()
+            || self.play.active_course.is_some()
+            || self.play.practice_session.is_some()
+            || self.select.autoplay_folder.is_some()
+            || (!self.viewer_mode
+                && (self.result.finished_play.is_some() || self.result.finished_course.is_some()))
+    }
+
+    /// Leaves the scene the way a cancel would and reports whether there was
+    /// one to leave. A result save that already started keeps running and is
+    /// waited for at exit; a play that had not settled is not saved.
+    pub(super) fn leave_scene_for_renderer_recovery(&mut self) -> bool {
+        if !self.scene_needs_leaving_for_renderer_recovery() {
+            return false;
+        }
+        let scene = self.current_scene_kind();
+        tracing::info!(?scene, "leaving the scene for renderer recovery");
+        if let Some(save) =
+            self.play.active_play.as_mut().and_then(|active| active.running.pending_finished.take())
+        {
+            self.play.result_saves_left_by_renderer_loss.push(save);
+        }
+        if self.play.practice_session.is_some() {
+            self.leave_practice();
+        }
+        if self.scene_needs_leaving_for_renderer_recovery() {
+            // Also ends a course or folder autoplay between its charts.
+            self.abort_pending_play_start();
+        }
+        // A finished play whose ending was cut short still holds its result.
+        if !self.viewer_mode
+            && (self.result.finished_play.is_some() || self.result.finished_course.is_some())
+        {
+            self.leave_result();
+        }
+        true
+    }
+
+    /// While recreation is pending, a play started by input is cancelled before
+    /// it can advance.
+    pub(super) fn cancel_play_started_during_renderer_recovery(&mut self) {
+        if self.renderer_recovery.pending() && self.leave_scene_for_renderer_recovery() {
+            tracing::warn!("cancelled a play started while the renderer is being recreated");
+        }
+    }
+
+    /// Drops kept result saves once they finish, so Select shows their records.
+    pub(super) fn poll_result_saves_left_by_renderer_loss(&mut self) {
+        if self.play.result_saves_left_by_renderer_loss.is_empty() {
+            return;
+        }
+        let before = self.play.result_saves_left_by_renderer_loss.len();
+        self.play.result_saves_left_by_renderer_loss.retain(|save| match save.try_recv() {
+            Ok(None) => true,
+            Ok(Some(_)) => {
+                tracing::info!("play result save kept through renderer recovery completed");
+                false
+            }
+            Err(error) => {
+                tracing::error!(%error, "play result save kept through renderer recovery failed");
+                false
+            }
+        });
+        if self.play.result_saves_left_by_renderer_loss.len() < before
+            && !self.viewer_mode
+            && self.current_scene_kind() == AppSceneKind::Select
+        {
+            self.reload_select_items();
         }
     }
 
@@ -254,22 +354,11 @@ impl WinitApp {
             egui.restore_textures_after_renderer_recreation();
         }
         let scene = self.current_scene_kind();
-        tracing::info!(?kind, ?scene, "renderer recreated; leaving the scene and reloading skins");
-        match scene {
-            // A waiting Viewer shows no Select skin; the next chart loads its own.
-            AppSceneKind::Select if self.viewer_mode => {}
-            AppSceneKind::Select => self.reload_skin_for_scene_entry(SkinKind::Select),
-            AppSceneKind::Decide | AppSceneKind::Play | AppSceneKind::Result => {
-                if self.play.practice_session.is_some() {
-                    self.leave_practice();
-                } else if scene != AppSceneKind::Result {
-                    self.abort_pending_play_start();
-                }
-                // A finished play whose ending was cut short still holds its result.
-                if !self.viewer_mode && self.current_scene_kind() == AppSceneKind::Result {
-                    self.leave_result();
-                }
-            }
+        tracing::info!(?kind, ?scene, "renderer recreated; reloading skins");
+        // The scene was left when the failure was detected. Leaving one here
+        // loads Select on the way out; a waiting Viewer shows no Select skin.
+        if !self.leave_scene_for_renderer_recovery() && !self.viewer_mode {
+            self.reload_skin_for_scene_entry(SkinKind::Select);
         }
         self.refresh_skin_screen_size();
         self.update_search_ime_cursor_area();
@@ -279,6 +368,10 @@ impl WinitApp {
             text.text("toast-renderer-recreated"),
             LEFT_OVERLAY_DETAIL_TOAST_DURATION,
         );
+        // Editor requests that arrived during the wait load on the new device.
+        for command in self.renderer_recovery.take_deferred_viewer_commands() {
+            self.run_viewer_command(command);
+        }
         self.frame.request_immediate_frame();
         self.request_redraw();
     }
@@ -369,5 +462,24 @@ mod tests {
         assert!(message.contains("failed 3 times: adapter unavailable"));
         assert!(!recovery.pending());
         assert!(recovery.attempt_failed("late", now).is_none());
+    }
+
+    #[test]
+    fn viewer_commands_wait_in_arrival_order_and_are_handed_over_once() {
+        use crate::viewer_ipc::ViewerCommand;
+        let mut recovery = RendererRecovery::default();
+        recovery.begin(failure(SurfaceFailureKind::DeviceLost), Instant::now()).unwrap();
+        let play = ViewerCommand::Play {
+            path: "chart.bms".into(),
+            measure: 3,
+            battle: false,
+            play_overrides: Default::default(),
+            window_overrides: Default::default(),
+        };
+        recovery.defer_viewer_command(ViewerCommand::Stop);
+        recovery.defer_viewer_command(play.clone());
+        recovery.succeeded();
+        assert_eq!(recovery.take_deferred_viewer_commands(), vec![ViewerCommand::Stop, play]);
+        assert!(recovery.take_deferred_viewer_commands().is_empty());
     }
 }

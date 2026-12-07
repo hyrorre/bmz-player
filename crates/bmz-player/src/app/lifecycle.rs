@@ -672,74 +672,21 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 complete(self);
                 self.request_redraw();
             }
-            AppUserEvent::ViewerCommand(command) => match command {
-                crate::viewer_ipc::ViewerCommand::Stop => {
-                    tracing::info!("external viewer playback stopped; waiting for next command");
-                    self.stop_viewer_playback();
-                    self.request_redraw();
+            AppUserEvent::ViewerCommand(crate::viewer_ipc::ViewerCommand::Quit) => {
+                tracing::info!("external viewer exit requested");
+                event_loop.exit();
+            }
+            AppUserEvent::ViewerCommand(command) => {
+                if self.renderer_recovery.pending() {
+                    // A chart started now would load its skin into a missing device.
+                    tracing::info!(
+                        "deferring an external viewer command until the renderer is recreated"
+                    );
+                    self.renderer_recovery.defer_viewer_command(command);
+                    return;
                 }
-                crate::viewer_ipc::ViewerCommand::Play {
-                    path,
-                    measure,
-                    battle,
-                    play_overrides,
-                    window_overrides,
-                } => {
-                    if let Some(id) = &window_overrides.monitor
-                        && id != "primary"
-                        && self.window.as_ref().is_some_and(|w| {
-                            !crate::window_config::configured_monitor_exists(
-                                id,
-                                w.available_monitors(),
-                            )
-                        })
-                    {
-                        tracing::error!(monitor = %id, "viewer monitor not found; use monitors list");
-                        return;
-                    }
-                    if let Err(error) =
-                        self.boot.app_config.set_cli_window(window_overrides.clone())
-                    {
-                        tracing::error!(%error, "invalid viewer window options");
-                        return;
-                    }
-                    // Each external request replaces the preceding chart's CLI settings.
-                    self.boot.profile_config.set_cli_play(play_overrides);
-                    self.sync_select_play_options_from_profile();
-                    if !window_overrides.is_empty()
-                        && let Some(window) = self.window.clone()
-                    {
-                        let video = &self.boot.app_config.video;
-                        let selection = resolve_monitor(
-                            &video.monitor_name,
-                            window.available_monitors(),
-                            window.primary_monitor(),
-                        );
-                        selection.log("viewer window options");
-                        let monitor = selection.handle();
-                        window.set_fullscreen(fullscreen_from_config(video, monitor.clone()));
-                        if matches!(video.mode, WindowMode::Windowed) {
-                            if window_overrides.monitor.is_some()
-                                && let Some(monitor) = monitor
-                            {
-                                window.set_outer_position(monitor.position());
-                            }
-                            let _ = window
-                                .request_inner_size(PhysicalSize::new(video.width, video.height));
-                        }
-                        self.ui.applied_window_mode = video.mode.clone();
-                        self.ui.applied_monitor_name = video.monitor_name.clone();
-                    }
-                    if let Err(error) = self.play_viewer_chart(&path, measure, battle) {
-                        tracing::error!(path = %path.display(), measure, battle, %error, "external viewer play request failed");
-                    }
-                    self.request_redraw();
-                }
-                crate::viewer_ipc::ViewerCommand::Quit => {
-                    tracing::info!("external viewer exit requested");
-                    event_loop.exit();
-                }
-            },
+                self.run_viewer_command(command);
+            }
         }
     }
 
@@ -787,6 +734,73 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
 }
 
 impl WinitApp {
+    /// Plays or stops a chart requested by an external editor. `Quit` needs the
+    /// event loop and is handled where the command arrives.
+    pub(super) fn run_viewer_command(&mut self, command: crate::viewer_ipc::ViewerCommand) {
+        match command {
+            crate::viewer_ipc::ViewerCommand::Stop => {
+                tracing::info!("external viewer playback stopped; waiting for next command");
+                self.stop_viewer_playback();
+                self.request_redraw();
+            }
+            crate::viewer_ipc::ViewerCommand::Play {
+                path,
+                measure,
+                battle,
+                play_overrides,
+                window_overrides,
+            } => {
+                if let Some(id) = &window_overrides.monitor
+                    && id != "primary"
+                    && self.window.as_ref().is_some_and(|w| {
+                        !crate::window_config::configured_monitor_exists(id, w.available_monitors())
+                    })
+                {
+                    tracing::error!(monitor = %id, "viewer monitor not found; use monitors list");
+                    return;
+                }
+                if let Err(error) = self.boot.app_config.set_cli_window(window_overrides.clone()) {
+                    tracing::error!(%error, "invalid viewer window options");
+                    return;
+                }
+                // Each external request replaces the preceding chart's CLI settings.
+                self.boot.profile_config.set_cli_play(play_overrides);
+                self.sync_select_play_options_from_profile();
+                if !window_overrides.is_empty()
+                    && let Some(window) = self.window.clone()
+                {
+                    let video = &self.boot.app_config.video;
+                    let selection = resolve_monitor(
+                        &video.monitor_name,
+                        window.available_monitors(),
+                        window.primary_monitor(),
+                    );
+                    selection.log("viewer window options");
+                    let monitor = selection.handle();
+                    window.set_fullscreen(fullscreen_from_config(video, monitor.clone()));
+                    if matches!(video.mode, WindowMode::Windowed) {
+                        if window_overrides.monitor.is_some()
+                            && let Some(monitor) = monitor
+                        {
+                            window.set_outer_position(monitor.position());
+                        }
+                        let _ =
+                            window.request_inner_size(PhysicalSize::new(video.width, video.height));
+                    }
+                    self.ui.applied_window_mode = video.mode.clone();
+                    self.ui.applied_monitor_name = video.monitor_name.clone();
+                }
+                if let Err(error) = self.play_viewer_chart(&path, measure, battle) {
+                    tracing::error!(path = %path.display(), measure, battle, %error, "external viewer play request failed");
+                }
+                self.request_redraw();
+            }
+            crate::viewer_ipc::ViewerCommand::Quit => {
+                tracing::warn!("external viewer quit reached the command runner; ignoring it");
+            }
+        }
+    }
+
     fn update_event_loop_probe_context(&mut self) {
         if self.event_loop_probe.is_none() {
             return;
@@ -923,14 +937,15 @@ impl WinitApp {
             .active_play
             .as_mut()
             .and_then(|active| active.running.pending_finished.take());
-        let Some(pending) = pending else {
-            return;
-        };
-        let elapsed_ms = pending.elapsed().as_millis();
-        match pending.wait_for_completion() {
-            Ok(()) => tracing::info!(elapsed_ms, "play result save completed during app exit"),
-            Err(error) => {
-                tracing::error!(%error, elapsed_ms, "play result save failed during app exit")
+        let left_by_renderer_loss =
+            std::mem::take(&mut self.play.result_saves_left_by_renderer_loss);
+        for pending in pending.into_iter().chain(left_by_renderer_loss) {
+            let elapsed_ms = pending.elapsed().as_millis();
+            match pending.wait_for_completion() {
+                Ok(()) => tracing::info!(elapsed_ms, "play result save completed during app exit"),
+                Err(error) => {
+                    tracing::error!(%error, elapsed_ms, "play result save failed during app exit")
+                }
             }
         }
     }

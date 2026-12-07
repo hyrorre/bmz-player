@@ -182,6 +182,12 @@ impl WinitApp {
     /// 決定的なLua documentと画像は共有cacheで再利用される一方、ロード時乱数や
     /// wildcardのRandom指定はこのdecode要求を単位として再抽選される。
     pub(super) fn reload_skin_for_scene_entry(&mut self, kind: SkinKind) {
+        // Without a GPU the upload would fail and be recorded as a broken
+        // skin. The recreated renderer loads the scene's skin itself.
+        if self.renderer_recovery.pending() {
+            tracing::debug!(?kind, "deferring a scene skin load until the renderer is recreated");
+            return;
+        }
         if kind == SkinKind::Select && self.enter_select_with_prewarmed_skin() {
             return;
         }

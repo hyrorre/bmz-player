@@ -123,6 +123,10 @@ pub(super) struct PlayRuntimeState {
     pub(super) pending_decide: Option<Box<DecideTransition>>,
     pub(super) pending_play_start: Option<PendingPlayStart>,
     pub(super) pending_play_preload: Option<PendingPlayPreload>,
+    /// Result saves that had started when a renderer failure left their play.
+    /// They finish on their own; exit waits for them like `pending_finished`.
+    pub(super) result_saves_left_by_renderer_loss:
+        Vec<crate::screens::play_finish::PendingFinishedPlaySession>,
     pub(super) pending_practice_audio: Option<Box<super::play_flow_practice::PendingPracticeAudio>>,
     /// May outlive the draining source handle while the output reaper owns the PCM.
     pub(super) previous_play_pcm: Option<bmz_audio::sample::StretchPcmRelease>,

@@ -528,6 +528,16 @@ impl WinitApp {
     /// stale generation は破棄。GPU アップロードは worker で完了済みなので、
     /// ここではハンドル挿入・フォント登録・SkinContext 構築のみ (軽量)。
     pub(super) fn apply_uploaded_skin(&mut self, pending: PendingUploadResult) -> bool {
+        // Without a device the upload failed or went to the lost one; neither
+        // says anything about the skin. The recreated renderer loads again.
+        if self.renderer_recovery.pending() {
+            tracing::debug!(
+                path = %pending.path.display(),
+                kind = ?pending.kind,
+                "discarding a skin upload made while the renderer is being recreated"
+            );
+            return false;
+        }
         if self.skin.skin_pipeline.uploaded_screen_size_is_stale(&pending) {
             self.retry_skin_for_screen_size(pending.kind);
             return false;

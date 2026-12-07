@@ -2,7 +2,7 @@ use super::*;
 use bmz_core::course::{CourseDefinition, CourseEntry, CourseKind, CourseTrophy};
 use winit::platform::windows::EventLoopBuilderExtWindows;
 
-fn active_course(
+pub(super) fn active_course(
     course_id: i64,
     definition: &CourseDefinition,
     completed: usize,

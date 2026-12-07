@@ -102,3 +102,58 @@ DirectComposition方式は、DX12の全利用者の表示経路が変わるた�
 - GPUドライバ内部のネイティブ例外は防げない。
 - eguiで送り直すのはフォントatlasだけ。他のmanaged textureは警告をログに出すだけで、
   現在のBMZでは使っていない。
+
+## 2026-12-08: PRレビューへの対応
+
+[PR #210](https://github.com/hyrorre/bmz-player/pull/210)のレビューで受けた2点に対応した。
+
+### 再作成を待つ間のプレイ進行と保存
+
+- 変更前は、画面を離れるのは再作成に成功した後だった。作成に失敗すると次の試行まで1秒待ち、
+  その間もCPU側のフレームは進む。待機中にプレイが終わるとスコアを保存し、コースや
+  フォルダの連続オートプレイでは次の譜面を始め得た。
+- 失敗を検知した時点で画面を離れるよう変えた。検知時に保存を始めていないプレイは保存しない。
+- 保存を始めていた場合（`pending_finished`）は止めない。workerは既にDBへ書き込んでいる
+  かもしれず、取り消すと記録が残るかどうかが不定になる。保存はappで保持し、完了したら
+  選曲画面の一覧を読み直す。終了時は、プレイ中の保存と同じく完了を待つ。
+- 待機中に入力で始まった決定・プレイは、次のフレームで取り消す。画面のskinは読み込まず、
+  待機中に完了したアップロードは捨てる。GPUがない状態のアップロードを読み込みの失敗として
+  記録すると、壊れたスキンとして扱われるため。外部Viewerの再生・停止の指示は保持し、
+  再作成後に受け取った順で実行する。
+
+### 非WindowsでのDrop
+
+- `SwapchainTopmostSuspension`の`Drop`をWindowsでだけ実装していた。呼び出し側は
+  `drop(topmost)`で終えるため、非Windowsでは`clippy::drop_non_drop`により`-D warnings`が失敗する。
+- `Drop`を全OSで実装し、TOPMOSTを戻す処理だけを`#[cfg(windows)]`にした。
+
+### 自動テスト
+
+- 追加したbmz-playerのappテスト（ignored、Windowsのみ）:
+  - フォルダの連続オートプレイが終わる直前に失敗し、作成に1回・2回失敗して待つ間、
+    プレイが終わらず、次の譜面も始まらない。
+  - コース中の失敗でコースを中断し、待機中に始めた決定を選曲画面へ戻す（失敗1回・2回）。
+  - 失敗前に始まった保存を保持し、終了時に完了を待つ。
+- 既存のリザルト画面のテストは、検知時点で選曲画面へ戻り、再作成後に選曲画面のskinを
+  読み込むことを確認するように変えた。
+- 検知時に画面を離れる処理を外すと前2件のテストが失敗し、待機中の取り消しを外すと
+  コースのテストが失敗することを確認した。
+- Viewerの指示を保持する処理の単体テストを追加した。
+- `cargo fmt --check`、`cargo check --workspace --locked`、
+  `cargo clippy --workspace --all-targets --locked -- -D warnings`: 成功。
+  `cargo test --workspace --locked --no-fail-fast`: 失敗0件。ignoredのappテスト4件は個別に実行して成功。
+- 非Windows: WSL（Ubuntu、cargo 1.100）にはpkg-configとFFmpegの開発パッケージがなく、
+  bmz-playerをビルドできない。代わりに`swapchain_topmost.rs`をそのまま取り込み、
+  `winit::window::Window`だけを空の型にした小さなcrateでclippyを実行した。変更前のファイルは
+  `drop_non_drop`で失敗し、変更後は警告なしで成功した。bmz-player全体のLinux・macOS向け
+  clippyは実行していない。
+
+### 実機確認
+
+DX12・ウィンドウ表示で`--simulate-device-loss 15`を指定し、前回と同じ条件で再実行した。
+最後のノーツの後、リザルトへ移る前のプレイ画面で失敗し、古いrendererを解放する前に
+選曲画面へ移った（ログ: `leaving the scene for renderer recovery scene=Play`）。
+その後の3回の再作成と、4回目に上限に達してのエラー終了は前回と同じだった。
+オートプレイはスコアを記録しないため、保存を保持する処理は自動テストだけで確認した。
+ログとキャプチャは`.local/device-loss-check/dx12-review1/`にだけ残っている。
+変更はバックエンドによらないため、Vulkanと排他フルスクリーンは再実行していない。

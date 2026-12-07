@@ -399,6 +399,7 @@ impl WinitApp {
                 pending_decide: None,
                 pending_play_start: None,
                 pending_play_preload: None,
+                result_saves_left_by_renderer_loss: Vec::new(),
                 pending_course_stage_launch: None,
                 pending_course_metrics: None,
                 preloaded_play_session: None,

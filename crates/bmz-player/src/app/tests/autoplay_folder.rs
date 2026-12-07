@@ -176,7 +176,7 @@ fn table_folder_autoplay_walks_every_level_once_per_chart() {
 }
 
 #[cfg(windows)]
-fn folder_autoplay_app(
+pub(super) fn folder_autoplay_app(
     event_loop: &EventLoop<AppUserEvent>,
 ) -> (ProfileTestDir, Box<WinitApp>, [i64; 3]) {
     let (data, mut boot, chart_ids) = table_boot();
@@ -202,7 +202,7 @@ fn folder_autoplay_app(
 
 /// 選曲画面から難易度表フォルダのAutoplayを始め、最初の曲のPlayへ入る。
 #[cfg(windows)]
-fn enter_first_folder_autoplay_chart(app: &mut WinitApp, first: i64) {
+pub(super) fn enter_first_folder_autoplay_chart(app: &mut WinitApp, first: i64) {
     app.select.select_items = build_select_items_for_stack(
         &SelectListSource::from(&app.boot),
         &app.select.virtual_folders,
@@ -232,7 +232,7 @@ fn enter_first_folder_autoplay_chart(app: &mut WinitApp, first: i64) {
 
 /// 音声や実時間を待たずに、Playの終了演出から遷移させる。
 #[cfg(windows)]
-fn folder_autoplay_ending() -> PlayEndingTransition {
+pub(super) fn folder_autoplay_ending() -> PlayEndingTransition {
     result_play_ending(Instant::now(), false, false, PlayEndingCompletion::AdvanceAutoplayFolder)
 }
 
