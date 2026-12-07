@@ -773,6 +773,7 @@ profile-manager-target = 目標設定檔
 profile-manager-switch = 切換
 profile-manager-activate = 建立後切換
 profile-manager-switched = 已切換至設定檔 { $id }。
+profile-manager-switch-cancelled = 畫面繪製已停止，未切換至設定檔 { $id }。
 profile-manager-switching = 正在準備設定並等待通訊完成…
 profile-manager-unavailable = 請在選曲畫面中，等待匯入、登入及組曲編輯等操作完成後使用。
 profile-manager-current = 目前執行中

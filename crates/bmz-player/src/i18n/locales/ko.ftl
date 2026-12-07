@@ -772,6 +772,7 @@ profile-manager-target = 전환할 프로필
 profile-manager-switch = 전환
 profile-manager-activate = 생성 후 전환
 profile-manager-switched = 프로필을 { $id }(으)로 전환했습니다.
+profile-manager-switch-cancelled = 화면 그리기가 멈춰 프로필을 { $id }(으)로 전환하지 않았습니다.
 profile-manager-switching = 설정 준비 및 통신 완료를 기다리는 중…
 profile-manager-unavailable = 선곡 화면에서 가져오기, 로그인, 코스 편집 등이 완료된 후 사용할 수 있습니다.
 profile-manager-current = 현재 실행 중

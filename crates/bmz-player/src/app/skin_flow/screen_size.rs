@@ -13,7 +13,12 @@ impl WinitApp {
             // Pending results expose their actual dependencies when they arrive.
             // Keep profile-change requests separate from the installed old profile.
             if self.skin.skin_pipeline.is_pending(kind)
-                || (kind == SkinKind::Select && self.jobs.profile_change.is_some())
+                || (kind == SkinKind::Select
+                    && self
+                        .jobs
+                        .profile_change
+                        .as_ref()
+                        .is_some_and(|change| change.switches_select_skin()))
             {
                 continue;
             }

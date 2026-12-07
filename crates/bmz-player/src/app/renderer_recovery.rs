@@ -5,11 +5,12 @@
 //! left the moment the failure is detected, the way a cancel would leave it:
 //! Decide, Play and practice return to Select without a result, and Result
 //! returns to Select (its score is already saved). A result save that had
-//! already started is kept. While the recreation waits for a retry, a play
-//! started by input is cancelled the same way, scene skins are not loaded and
-//! external viewer commands wait. Select loads its skin once the renderer is
-//! back. Repeated failures still end in the orderly shutdown with the surface
-//! error dialog.
+//! already started is kept. A profile switch is cancelled too, and ends once
+//! its workers stop. While the recreation waits for a retry, a play started by
+//! input is cancelled the same way, no profile switch starts, scene skins are
+//! not loaded and external viewer commands wait. Select loads its skin once
+//! the renderer is back. Repeated failures still end in the orderly shutdown
+//! with the surface error dialog.
 
 use super::*;
 use bmz_render::renderer::{SurfaceFailure, SurfaceFailureKind};
@@ -201,6 +202,9 @@ impl WinitApp {
                 // Before any attempt: a failed one leaves frames running until
                 // the retry, and a play must not finish or save in between.
                 self.leave_scene_for_renderer_recovery();
+                // Its Select skin went to the failed device under a generation
+                // that was just superseded, so a switch would wait forever.
+                self.cancel_profile_change_for_renderer_recovery();
             }
             Err(message) => self.request_surface_failure_shutdown(message),
         }

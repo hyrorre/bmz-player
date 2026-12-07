@@ -23,12 +23,34 @@ enum ProfileChangeStage {
     },
 }
 
+impl ProfileChangeStage {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Preparing(_) => "preparing",
+            Self::WaitingForSkin { .. } => "waiting_for_skin",
+            Self::WaitingForIr { .. } => "waiting_for_ir",
+        }
+    }
+}
+
 pub(super) struct PendingProfileChange {
     action: ProfileManagerAction,
     stage: ProfileChangeStage,
+    /// rendererの失敗で切り替えを中止した。作成・複製中のworkerと、切り替えのために
+    /// 止めたIR workerが終わるまでは、操作中のまま残す。
+    cancelled: bool,
 }
 
 impl PendingProfileChange {
+    fn new(action: ProfileManagerAction, stage: ProfileChangeStage) -> Self {
+        Self { action, stage, cancelled: false }
+    }
+
+    /// 選曲スキンの読み込みを切り替え先のものとして扱う。中止後は現在のprofileが使う。
+    pub(super) fn switches_select_skin(&self) -> bool {
+        !self.cancelled
+    }
+
     pub(super) fn replace_skin_generation(&mut self, old: u64, new: u64) {
         if let ProfileChangeStage::WaitingForSkin { generation, uploaded, .. } = &mut self.stage
             && *generation == old
@@ -43,7 +65,8 @@ impl PendingProfileChange {
         &mut self,
         result: PendingUploadResult,
     ) -> Option<PendingUploadResult> {
-        if let ProfileChangeStage::WaitingForSkin { generation, uploaded, .. } = &mut self.stage
+        if !self.cancelled
+            && let ProfileChangeStage::WaitingForSkin { generation, uploaded, .. } = &mut self.stage
             && result.kind == SkinKind::Select
             && result.generation == *generation
             && uploaded.is_none()
@@ -174,6 +197,8 @@ impl WinitApp {
             && !self.jobs.ir_manual.is_busy()
             && self.jobs.updates.pending_handoff.is_none()
             && !self.ui.egui.as_ref().is_some_and(EguiLayer::profile_operations_busy)
+            // 作り直すまでは、切り替え先の選曲スキンを読み込めない。
+            && !self.renderer_recovery.pending()
     }
 
     pub(super) fn restart_profile_ir_sync(&mut self) {
@@ -221,7 +246,7 @@ impl WinitApp {
             return;
         }
         self.jobs.profile_change =
-            Some(PendingProfileChange { action, stage: ProfileChangeStage::Preparing(rx) });
+            Some(PendingProfileChange::new(action, ProfileChangeStage::Preparing(rx)));
         self.clear_profile_input();
         self.sync_select_maintenance_gate();
         if let Some(egui) = self.ui.egui.as_mut() {
@@ -232,8 +257,28 @@ impl WinitApp {
         self.request_redraw();
     }
 
+    /// rendererの失敗で、進行中の切り替えを中止する。切り替え先の選曲スキンは失ったdeviceへ
+    /// 読み込まれ、その世代も進んだため、待ち続けると切り替えが終わらない。
+    pub(super) fn cancel_profile_change_for_renderer_recovery(&mut self) {
+        let Some(change) = self.jobs.profile_change.as_mut() else { return };
+        if change.cancelled {
+            return;
+        }
+        tracing::warn!(
+            stage = change.stage.name(),
+            "cancelling the profile switch for renderer recovery"
+        );
+        change.cancelled = true;
+        // 動いているworkerがなければ、ここで終える。
+        self.poll_profile_change();
+    }
+
     pub(super) fn poll_profile_change(&mut self) {
         let Some(mut pending) = self.jobs.profile_change.take() else { return };
+        if pending.cancelled {
+            self.poll_cancelled_profile_change(pending);
+            return;
+        }
         if let ProfileChangeStage::Preparing(rx) = &pending.stage {
             match rx.try_recv() {
                 Ok(Ok(Some(prepared))) => {
@@ -353,6 +398,52 @@ impl WinitApp {
             self.boot.app_config.select.experimental_detail_options,
             player_stats,
         )
+    }
+
+    /// 中止した切り替えは、動いているworkerが終わってから終える。profileの作成・複製は
+    /// 完了させ、切り替えだけを行わない。
+    fn poll_cancelled_profile_change(&mut self, pending: PendingProfileChange) {
+        if let ProfileChangeStage::Preparing(rx) = &pending.stage {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.jobs.profile_change = Some(pending);
+                    return;
+                }
+                Ok(Ok(Some(_))) => {}
+                // 切り替えを伴わない作成・複製は、描画と関係なく完了している。
+                Ok(Ok(None)) => {
+                    self.finish_profile_change(&pending.action, Ok(()));
+                    return;
+                }
+                Ok(Err(error)) => {
+                    self.finish_profile_change(&pending.action, Err(error));
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.finish_profile_change(
+                        &pending.action,
+                        Err(anyhow::anyhow!("profile loader disconnected")),
+                    );
+                    return;
+                }
+            }
+        }
+        // 切り替えのために止めた現在のprofileのIR workerは、送信中の1件の保存を終えてから再開する。
+        if let Some(worker) = &self.jobs.ir_sync
+            && worker.stop_requested()
+        {
+            if !worker.task.is_finished() {
+                self.jobs.profile_change = Some(pending);
+                return;
+            }
+            self.restart_profile_ir_sync();
+        }
+        tracing::warn!(stage = pending.stage.name(), "profile switch cancelled");
+        if let Some(egui) = self.ui.egui.as_mut() {
+            egui.profile_switch_cancelled(&pending.action, self.boot.profile_config.ui.locale());
+        }
+        self.sync_select_maintenance_gate();
+        self.request_redraw();
     }
 
     fn finish_profile_change(&mut self, action: &ProfileManagerAction, result: Result<()>) {
@@ -512,6 +603,9 @@ impl WinitApp {
 
 #[cfg(test)]
 mod skin_tests;
+
+#[cfg(all(test, target_os = "windows"))]
+mod recovery_tests;
 
 #[cfg(test)]
 mod tests {

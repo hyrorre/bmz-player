@@ -2,7 +2,7 @@ use super::*;
 use crate::bootstrap::profile_tests::ProfileTestDir;
 use bmz_render::skin::default_skin_manifest;
 
-fn select_upload(generation: u64, name: &str) -> PendingUploadResult {
+pub(super) fn select_upload(generation: u64, name: &str) -> PendingUploadResult {
     let now = Instant::now();
     let document = serde_json::from_value(serde_json::json!({
         "type": 5, "name": name, "w": 100, "h": 100,
@@ -55,14 +55,14 @@ fn screen_dimensions_profile_retry_replaces_only_the_waiting_skin_generation() {
     drop(data.boot());
     let action = ProfileManagerAction::Switch("default".into());
     let prepared = prepare_profile_action(&data.paths, &action).unwrap().unwrap();
-    let mut change = PendingProfileChange {
+    let mut change = PendingProfileChange::new(
         action,
-        stage: ProfileChangeStage::WaitingForSkin {
+        ProfileChangeStage::WaitingForSkin {
             prepared: Box::new(prepared),
             generation: 4,
             uploaded: Some(Box::new(select_upload(4, "old-size"))),
         },
-    };
+    );
     change.replace_skin_generation(3, 5);
     assert!(matches!(
         &change.stage,
@@ -351,14 +351,14 @@ fn profile_switch_keeps_rendering_old_skin_until_commit_and_on_failure() {
         let prepared = prepare_profile_action(&data.paths, &action).unwrap().unwrap();
         let generation = app.skin.skin_pipeline.bump_generation(SkinKind::Select);
         app.skin.skin_pipeline.set_pending(SkinKind::Select, true);
-        app.jobs.profile_change = Some(PendingProfileChange {
+        app.jobs.profile_change = Some(PendingProfileChange::new(
             action,
-            stage: ProfileChangeStage::WaitingForSkin {
+            ProfileChangeStage::WaitingForSkin {
                 prepared: Box::new(prepared),
                 generation,
                 uploaded: None,
             },
-        });
+        ));
         generation
     };
     let generation = begin(

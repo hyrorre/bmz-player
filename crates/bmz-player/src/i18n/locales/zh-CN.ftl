@@ -772,6 +772,7 @@ profile-manager-target = 目标配置
 profile-manager-switch = 切换
 profile-manager-activate = 创建后切换
 profile-manager-switched = 已切换到配置 { $id }。
+profile-manager-switch-cancelled = 画面绘制已停止，未切换到配置 { $id }。
 profile-manager-switching = 正在准备设置并等待通信完成…
 profile-manager-unavailable = 请在选曲画面中，等待导入、登录及课程编辑等操作完成后使用。
 profile-manager-current = 当前运行

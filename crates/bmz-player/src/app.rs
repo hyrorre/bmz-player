@@ -722,6 +722,10 @@ impl IrSyncWorker {
     fn stop(&self) {
         self.stop.send_replace(true);
     }
+
+    fn stop_requested(&self) -> bool {
+        *self.stop.borrow()
+    }
 }
 
 impl Drop for IrSyncWorker {

@@ -775,6 +775,7 @@ profile-manager-target = Profile
 profile-manager-switch = Switch
 profile-manager-activate = Switch after creation
 profile-manager-switched = Switched to profile { $id }.
+profile-manager-switch-cancelled = Drawing stopped, so BMZ did not switch to profile { $id }.
 profile-manager-switching = Preparing settings and waiting for pending requests…
 profile-manager-unavailable = Available on song select after imports, login, and course editing have finished.
 profile-manager-current = Current
