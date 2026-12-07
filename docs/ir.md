@@ -62,6 +62,7 @@ DELETE /api/v1/device-keys/{id}                # 失効（revoked_at）
 
 ```http
 POST   /api/v1/scores                          # include=rankings&ranking_scopes=...に対応
+POST   /api/v1/scores/batch                    # 最大50件をまとめて登録（ランキングは返さない）
 GET    /api/v1/scores/{id}                     # スコアの詳細（公開）
 POST   /api/v1/scores/{id}/attestations        # 送信済みscoreへの後付けの署名
 POST   /api/v1/scores/delete-backfills         # 本人のlocal_backfill scoreをまとめて削除
@@ -126,6 +127,11 @@ GET    /api/v1/admin/moderation/audit-logs     # 管理者: 監査ログ（?targ
 | score submit / course score / attestation | 6000 | 12000 |
 | replayのupload-url / upload / verify（1件で3 request） | 900 | 1800 |
 | backfillの削除（1 requestあたり最大19 score） | 6000 | 12000 |
+
+- score submitは、単曲の送信（`POST /api/v1/scores`）とバッチ送信（`POST /api/v1/scores/batch`）で同じ枠を使い、要求数ではなくスコアの件数で数えます。バッチの不正な要素・重複した要素も1件として数えます。本文の形が不正なバッチは1件として数えます。
+- バッチ送信だけは、userごとに1分1000件の短い枠（`score_submit_burst`）も確かめます。単曲の送信には適用しません。
+- 1つの要求の制限の確認は、userとIP（バッチではburstも）のカウンターを1回のD1 batchでまとめて更新します。どれかが上限を超えた場合は、何も保存せずに429を返し、`Retry-After`は超えた枠のうち最も遅い解除時刻です。
+- 期限切れのカウンターの削除は、そのuserの枠で最初の要求のときだけ行います（以前は要求ごと）。
 
 ## 認証と秘密情報
 
@@ -229,6 +235,8 @@ POST /api/v1/scores?include=rankings&ranking_scopes=global,self_and_rivals&ranki
 | `include` | `rankings`を含めると、送信と同時にランキングを返す |
 | `ranking_scopes` | カンマ区切りのscope。省略時は`global` |
 | `ranking_limit` | 各ランキングの最大件数。1〜200、既定100 |
+
+バッチ送信は[バッチ送信](#バッチ送信)を参照してください。
 
 ### payload
 
@@ -408,6 +416,65 @@ KaleidBeat拡張を使った譜面と、拡張に部分対応した結果も、�
 7. bestを更新するか判定する
 8. `include=rankings`ならランキングを取得する
 9. 応答を返す
+
+### バッチ送信
+
+```http
+POST /api/v1/scores/batch
+```
+
+```json
+{ "scores": [ { "...": "POST /api/v1/scoresと同じpayload" } ] }
+```
+
+過去のスコアの一括送信など、ランキングを表示しない送信のためのAPIです。
+各要素を単曲の送信と同じ規則で検証・登録し、要素ごとの結果を送った順に返します。
+
+- 1回の要求は1〜50件（`MAX_BATCH_SCORES`）です。51件以上は400（`data.code`は`BATCH_TOO_LARGE`、`data.max_scores`は50）、`scores`が配列でない・空の場合は400（`INVALID_BATCH`）で、要求全体を拒否します。
+- 本文の上限は単曲と同じ256 KiBです。バッチのために広げません。超えた要求は413です。
+- 認証、アカウントの送信停止・BAN、送信の制限（429）は要求全体の結果です。この場合はどの要素も保存しません。
+- ランキング、`previous_best`、`previous_rank`は返しません。`include=rankings`などのquery parameterは無視します。
+
+```json
+{
+  "results": [
+    { "index": 0, "idempotency_key": "...", "status": "created", "accepted": true, "score_id": "...",
+      "best_updated": true, "updated_fields": { "ex_score": true, "clear": false, "max_combo": true, "min_bp": false, "min_cb": false },
+      "server_received_at": "2026-12-08T12:35:01.000Z" },
+    { "index": 1, "idempotency_key": "...", "status": "existing", "accepted": true, "score_id": "...", "...": "..." },
+    { "index": 2, "idempotency_key": "...", "status": "rejected",
+      "error": { "status": 403, "message": "...", "code": "CHART_BLOCKED" } },
+    { "index": 3, "idempotency_key": "...", "status": "failed",
+      "error": { "status": 503, "message": "score was not saved; retry with the same idempotency key", "code": "TEMPORARY_FAILURE" } }
+  ]
+}
+```
+
+| `status` | 意味 | 保存 |
+| --- | --- | --- |
+| `created` | 新しく登録した | する |
+| `existing` | 同じ`idempotency_key`で登録済み（単曲の再送と同じ。履歴とbestは変えない） | 済み |
+| `rejected` | 恒久的な拒否。`error.status`は単曲で同じ理由のときのHTTP status | しない |
+| `failed` | 一時的な失敗。同じkeyとpayloadで送り直す | しない |
+
+- `accepted`・`score_id`・`best_updated`・`updated_fields`・`server_received_at`は、単曲の応答と同じ値です。v0.5.3までのBATTLE ASの記録は、単曲と同じく`accepted: false`で履歴だけに保存します。
+- `rejected`の`error.code`は、`INVALID_PAYLOAD`（400）、`INVALID_EVIDENCE`（400）、`IDEMPOTENCY_CONFLICT`（409）、`CLIENT_VERSION_UNSUPPORTED`（422、`minimum_version`付き）、譜面の制限のコード（403、[エラーコード](#エラーコード)）です。
+- 要素の判定順は単曲と同じです（payloadの検証 → 譜面の制限 → 既存の`idempotency_key` → 最低バージョン → 署名）。同じkeyが1つの要求に2回あれば、2回目は1回目を保存した後の再送として`existing`（内容が違えば409）になります。
+- 結果は1つの要素に1件です。クライアントは`index`と`idempotency_key`で照合し、欠けた要素・重複した要素・keyの合わない要素・未知の`status`は保存を確認できなかったものとして扱います。
+
+サーバーは次のように処理します。
+
+1. access tokenを確認し、本文を読み、件数で送信の制限を消費する（D1の呼び出し1回、枠の最初の要求だけ削除で1回）
+2. 各要素を検証する（不正な要素だけ`rejected`）
+3. 1回のD1 batchで、ユーザーの制限、要求に含まれる譜面の制限、最低バージョン、署名に使うdevice key、既存の`idempotency_key`をまとめて読む。ユーザーが送信停止・BANなら要求全体を403で拒否する
+4. 25件（`BATCH_WRITE_CHUNK_SCORES`）ずつ、1回のD1 batch（1トランザクション）で、その譜面のbestの読み取り、譜面のUPSERT（同じ内容は1回）、scoreのINSERT、bestのUPSERTを書く。同じ譜面のスコアが続いても、単曲を順に送った場合と同じくbestを順に更新し、`updated_fields`も同じ値になる
+5. 同時の送信と`idempotency_key`が衝突したchunkは、既存になった要素を`existing`にして書き直す（最大3回）。それ以外の書き込みの失敗では、そのchunk以降を`failed`にする。D1 batchは全体がロールバックされるため、`failed`の要素は保存されていない
+
+50件の要求のD1の呼び出しは、送信の制限・読み取り・書き込み2回の計4〜5回です（単曲では1件あたり約8回）。
+scoreとbestは同じトランザクションで書くため、単曲の送信・バッチ・履歴の削除が並行しても、bestは履歴と一致します。
+譜面のmetadataの更新規則は単曲と同じです。
+
+BMZ Playerは、サーバーがこのAPIに対応していない（404 / 405）と分かると、そのoriginへのバッチ送信を1時間止めて単曲の送信を使います。サーバーは、クライアントより先に更新してください。
 
 ## ランキング
 
@@ -795,9 +862,25 @@ BMZ IR の管理画面で「クライアントバージョン」を開き、投�
 
 - リザルトの確定時に、譜面の時間を`result.duration_ms`へ入れ、送信ポリシーを判定してから`network.db`の`ir_score_jobs`へjobを入れます。単曲は`kind=score`、コースは`kind=course`、リプレイは`kind=replay`です。
 - リザルト画面ですぐに送信し、残りはアプリに常駐するworkerが30秒間隔で処理します。
-- リザルト画面と常駐workerは、1バッチ20件、job間を3.1秒空けて送ります（`IR_SYNC_BATCH_LIMIT` / `IR_SYNC_JOB_SPACING_MS`）。CLIの`ir sync`とlocal backfillは、手動での確認を速くするため100件 / 200msを使います（`IR_CLI_SYNC_BATCH_LIMIT` / `IR_CLI_SYNC_JOB_SPACING_MS`）。
-- バッチを取得するときに対象のjobをまとめて`sending`としてclaimするため、リザルトの送信と常駐workerが並行しても、同じjobを二重に送りません。
-- CLIの`ir sync`と`ir upload-local --sync`は、中断時に未処理のjobをまとめて`sending`に残さないよう1件ずつclaimし、`[N/100]`の進捗を逐次表示します。Ctrl+Cで残る`sending`は処理中の最大1件で、5分後に再び取得します。
+- リザルト画面は、今回のプレイのスコアを単曲のAPIで送り、ランキングを表示します。この送信はバッチにしません。
+- リザルト画面の残りの枠（1回20件から今回分を引いた件数、`IR_SYNC_BATCH_LIMIT`）と常駐worker（1回に最大20手）は、BMZ IRのscore jobを[バッチ送信](#バッチ送信)で最大50件ずつ送ります。送ったスコア1件あたり240ms（`IR_BACKGROUND_BATCH_SCORE_SPACING_MS`、1分あたり最大250件）を空けます。作成から120秒以内のjob（`IR_BATCH_FRESH_JOB_SECONDS`）はまとめて送らず、リザルト画面のランキング付きの送信に任せます。
+- バッチの対象にならないjob（コース・リプレイ・attestation、BMS-IR・rianIR・Bokutachi、バッチAPIのないサーバー）は、これまでどおり1件ずつ、job間を3.1秒空けて送ります（`IR_SYNC_JOB_SPACING_MS`）。
+- CLIの`ir sync`、local backfill、BMZ メニューの一括操作は、1回の実行で最大100件を送ります（`IR_CLI_SYNC_BATCH_LIMIT`）。BMZ IRのscore jobはバッチで最大50件ずつ送り、送ったスコア1件あたり160ms（`IR_BATCH_SCORE_SPACING_MS`、1分あたり最大375件）を空けます。それ以外のjobは1件ずつ200ms間隔です（`IR_CLI_SYNC_JOB_SPACING_MS`）。どちらもサーバーの送信の制限（15分6000件・バッチは1分1000件）を下回ります。
+- 対象のjobは取得するときに`sending`としてclaimするため、リザルトの送信と常駐workerが並行しても、同じjobを二重に送りません。
+- CLIの`ir sync`と`ir upload-local --sync`は、単曲の送信では1件ずつclaimし、`[N/100]`の進捗を表示します。バッチ送信ではclaimした範囲を`[N-M/100]`で表示します。Ctrl+Cで残る`sending`は処理中の要求の分（バッチでは最大50件）で、5分後に再び取得します。
+
+バッチ送信は、queueの処理単位とHTTPの要求を分けます。
+
+- 1回のclaimでは、最初に送るべきjobと同じprovider / accountのscore jobを、送る順に最大50件取ります。
+- claimしたjobを、本文（`{"scores":[...]}`を含む）が256 KiBと50件に収まるよう、送る順に要求へ分けます。1件だけで本文に入らないjobは、単曲のAPIで送ります（上限は同じ256 KiB）。サーバーが413や`BATCH_TOO_LARGE`を返した場合は、要求を半分に分けて送り直します。
+- 署名・device keyの確認・認証情報の確認は、claimごとに1回だけ行います。payloadは単曲の送信と同じ方法で整え、同じidempotency keyを使います。
+- 結果は要素ごとに、単曲の送信と同じ方法で記録します（成功台帳、remote score ID、replay job、失敗とbackoff、制限による拒否）。`created`と`existing`を成功、`rejected`を単曲で同じHTTP statusを受けた失敗、`failed`を一時的な失敗とします。
+- 応答で保存を確認できなかったjob（応答の欠落、要素の不足・重複、keyの不一致、未知の`status`）は成功にせず、一時的な失敗としてbackoffの後に同じkeyとpayloadで送り直します。サーバーで保存済みなら`existing`が返ります。
+- 通信障害・5xxでは、同じ要求を最大2回まで送り直します（同じkeyのため二重に登録しません）。それでも失敗した場合は、要求に含めたjobを失敗にして、その回の送信を止めます。単曲のAPIへ切り替えて送り続けることはしません。
+- 401 / 403・アカウントの制限・429は、要求に含めたjobに単曲と同じ扱いをして、その回の送信を止めます。常駐workerは、429の`Retry-After`まで次の回を始めません。
+- 未ログイン・認証切れでは、単曲の送信と同じく先頭の1件だけを失敗にし、残りはclaim前の状態に戻します。
+- 1回の要求の待ち時間は最大60秒です。claimから180秒を過ぎたら新しい要求を始めず、送っていないjobを、試行回数と再試行の時刻を変えずにclaim前の状態（状態と更新時刻）に戻します。lease（300秒）の間に処理を終えるためです。
+- サーバーにバッチAPIがない（404 / 405）場合は、claimしたjobを送らずに戻し、そのoriginへのバッチ送信を1時間止めて単曲の送信を使います。1時間後に一度だけ確かめ直します。通信障害・5xx・429・認証エラーでは、単曲の送信へ切り替えません。
 
 jobの状態は`pending` / `sending` / `succeeded` / `failed`です。
 
@@ -864,6 +947,8 @@ jobの状態は`pending` / `sending` / `succeeded` / `failed`です。
 - 401 / 403、未ログイン、providerの設定の不備：以降のjobも失敗するため、すぐ止めます。
 - 429：サーバーの送信制限に従い、すぐ止めます。
 - それ以外の失敗（4xxの内容エラー、5xx、通信エラー）が10件続いた場合（`IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT`）：サーバーの障害中に全jobのbackoffを伸ばさないためです。成功が1件あれば数え直します。
+  - バッチ送信では、要素の結果を送った順に数え、10件目を含むバッチの後で止めます。譜面単位の拒否は数えません。
+  - 通信障害・5xx・応答の欠落で保存を確認できなかったバッチの後は、件数によらず止めます。
 
 `--resend`の動作は次のとおりです。
 
@@ -906,17 +991,17 @@ payloadと署名は次のとおりです。
 
 - 対象はprimary providerだけです。ローカルスコアの一括送信はBMZ IR、スコアの取得はBMZ IRとBMS-IRに対応します。未ログインやアカウントが決まっていない間は、ボタンを無効にします。
 - 「ローカルスコアを一括送信」は`ir upload-local --all`と同じ完走モードで、`include_replay`と`include_course_stages`はCLIの既定値（どちらもfalse）です。
-- 確認画面を開くと、dry-runと同じ方法で候補の件数を数え（送信待ちの既存のjobも加えます）、`件数 × IR_CLI_SYNC_JOB_SPACING_MS`を最短時間の目安として表示します。
+- 確認画面を開くと、dry-runと同じ方法で候補の件数を数え（送信待ちの既存のjobも加えます）、送信間隔から求めた最短時間の目安を表示します。BMZ IRへバッチで送る場合は`件数 × IR_BATCH_SCORE_SPACING_MS`、それ以外は`(件数 − 1) × IR_CLI_SYNC_JOB_SPACING_MS`です。
 - 失敗したjobの扱いと打ち切りの条件は`--all`と同じです。leaseの待ちから再開しても同じ実行開始時刻を使い、その実行で失敗したjobは再送しません。失敗が残った完了・連続の失敗・認証エラー・送信制限・アカウントの送信停止 / BANは、それぞれ別のトーストで通知します。アカウントの制限では即座に止め、譜面単位の拒否は連続の失敗に数えずに次のjobへ進みます。
 - 「IRからスコアを取得」は`ir download-scores`と同じで、CLIの既定の上限（200件）を付けず、全件を対象にします。取り込み済みのscoreは除くため、中断した後の再実行は続きから進みます。
 - 新しいscoreを保存した場合は、完了・中断・エラーの通知時に、選曲画面の一覧、フォルダの集計、player statsを更新します。既存の履歴へのリンクだけで新しい保存がない場合は更新しません。取得結果には取り込み・紐付け・失敗の件数を表示し、一部の失敗は通常の完了と区別します。
-- 送信は`IR_CLI_SYNC_BATCH_LIMIT`（100）件ずつ、job間は`IR_CLI_SYNC_JOB_SPACING_MS`（200ms）です。中断は、job間・batch間・送信間隔の待ちの間に確認し、処理中の1件は終えてから止まります。
+- 送信は`IR_CLI_SYNC_BATCH_LIMIT`（100）件ずつです。BMZ IRのscore jobは最大50件ずつバッチで送り、進捗はバッチの範囲と成功・失敗の件数で表示します。送信間隔は[送信queue](#送信queue)と同じです。中断は、要求の間・batch間・送信間隔の待ちの間に確認し、処理中の要求（バッチでは最大50件）は終えてから止まります。
 - 書き込みを伴う操作は、同時に1つだけ実行します。要求ごとの世代番号で、古い結果・進捗・一覧の読み込みを破棄します。専用スレッドのcurrent-thread runtimeで動き、設定ウィンドウを閉じても続きます。完了・失敗・中断はトーストで通知します。
 - 実行中は常駐workerを一時停止し、終了・失敗・中断のどれでも再開します。
 - 他のプロセスや、停止前にclaim済みのjobが`sending`のまま進まない場合は、15秒間隔で再試行します。進まないまま6分（lease 5分 + 余裕）続くと、止めて報告します。待っている間も中断できます。失敗したjobがあった場合は、待たずに止めます。
-- 実行中はプロファイルの切り替えを始められません（UIも無効にします）。アプリの終了時は中断を要求し、処理中の1件を最大3秒待ちます。待ち切れなかったjobは`sending`のまま残り、5分のleaseの後に再び取得します。
+- 実行中はプロファイルの切り替えを始められません（UIも無効にします）。アプリの終了時は中断を要求し、処理中の要求（バッチでは最大50件）を最大3秒待ちます。待ち切れなかったjobは`sending`のまま残り、5分のleaseの後に再び取得します。
 - 送信キューの画面は、`list_ir_score_jobs` / `ir_score_job_status_counts`で読み、状態ごとの件数、状態のフィルター（既定は失敗）、1ページ50件のページングを持ちます。並びは`failed` → `sending` → `pending` → `succeeded`、次に更新日時の新しい順です。DBの読み込みは別のスレッドで行い、UIスレッドでは開きません。一覧は操作の完了後に自動で読み込み直します。
-- 再送（個別・失敗分の一括）は状態を直接書き換えず、通常の送信と同じclaimを経由し、再試行の待ち時刻（backoff）を無視して送ります。`Immediate`トランザクションの中で`sending`へ更新するため、常駐workerや他のプロセスが送信中のjobは二重に送らず、「送信中のため送らなかった」件数として数えます。失敗分の一括の再送は、開始時点の`failed`の一覧を対象に固定します。
+- 再送（個別・失敗分の一括）は状態を直接書き換えず、通常の送信と同じclaimを経由し、再試行の待ち時刻（backoff）を無視して送ります。`Immediate`トランザクションの中で`sending`へ更新するため、常駐workerや他のプロセスが送信中のjobは二重に送らず、「送信中のため送らなかった」件数として数えます。失敗分の一括の再送は、開始時点の`failed`の一覧を対象に固定します。そのうちBMZ IRのscore jobは、一覧の中から最大50件ずつバッチで送ります。
 - Bokutachiの対象外ジョブは個別再送だけで再照会します。一括処理の未完了件数にも含めません。Tachiで失敗が確定したインポートの登録やり直しも個別再送に限ります。通常の通信失敗では受付IDを保持して確認を再開します。詳細は[Bokutachiの受付と登録完了](bokutachi.md#受付と登録完了)を参照してください。
 - 決定画面・プレイ画面の表示中は、IR設定と同様に操作できません。
 
@@ -1082,4 +1167,8 @@ bun run test:ir
 ```
 
 翻訳変更では`bun run test:i18n`も使います。Webのみの変更にRust全テストは原則不要です。
+
+スコア送信の負荷は`bun run bench:ir:score-batch`で、単曲とバッチの要求数・D1の呼び出し・SQL文・処理時間を比べられます。
+隔離したin-memory SQLiteを使い、外部へは送りません。件数は`BMZ_IR_BENCH_SIZES=100,1000`で変えられます。
+結果の例は[作業記録](../notes/2026/2026-12-08-ir-batch-score-submission.md)を参照してください。
 共通の作業・コミット規約は[AGENTS.md](../AGENTS.md)を参照します。
