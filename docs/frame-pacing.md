@@ -115,6 +115,14 @@ instance・adapter・device・Surfaceを作り直します。1つのウィンド
 同じ設定と候補順で選びます。排他フルスクリーンで作成に失敗しても、borderlessへの切り替えは
 行いません。
 
+Windowsでは、新しいswapchainを作る間だけウィンドウのTOPMOSTを外します。winitの排他
+フルスクリーンはウィンドウをTOPMOSTにしますが、DXGIの`CreateSwapChainForHwnd`は、モニター
+全体を覆うTOPMOSTのウィンドウに対して`DXGI_ERROR_INVALID_CALL`（0x887A0001）を返します。
+そのため、排他フルスクリーンのDX12は、起動時にborderless（Autoでは次の候補のVulkan）へ
+切り替わり、再作成では必ず失敗していました。起動時の`attach_surface`と再作成の両方で外し、
+作成の成否に関わらずTOPMOSTへ戻します。TOPMOSTでないウィンドウには何もしません。
+実行中の表示モード切り替えは既存swapchainのサイズ変更で済むため、対象外です。
+
 - 再作成は60秒間に3回までです。`ConfigureExhausted`は新しいdeviceで直る見込みが低いため、
   60秒間に1回までとします。
 - 作成に失敗したら1秒間隔で、初回を含め最大3回試します。待機中はSurface復旧中と同じく
@@ -157,6 +165,7 @@ appは失敗を受け取った時点で、古いdeviceへ向かう処理を止�
 deviceを破棄し、DeviceLostとして通知します。破棄後のGPU呼び出しも実際の喪失と同じく失敗します。
 短い間隔にすると、再作成の上限と終了ダイアログも確認できます。
 
+設計の経緯と実機確認の結果は[作業記録](../notes/2026/2026-12-07-renderer-recreation.md)を参照してください。
 
 ## 診断
 

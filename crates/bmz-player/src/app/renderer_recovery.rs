@@ -190,11 +190,13 @@ impl WinitApp {
             return;
         };
         let size = window.inner_size();
+        let topmost = super::swapchain_topmost::SwapchainTopmostSuspension::begin(&window);
         let result = self.renderer.recreate_surface(
             Arc::clone(&window),
             display,
             SurfaceSize { width: size.width, height: size.height },
         );
+        drop(topmost);
         match result {
             Ok(()) => {
                 let failure = self.renderer_recovery.succeeded();

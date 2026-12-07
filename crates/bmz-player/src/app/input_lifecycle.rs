@@ -421,11 +421,15 @@ impl WinitApp {
                 let mut fallback_attempted = false;
                 loop {
                     let phase = StartupPhase::optional(startup, "renderer_attach_surface");
-                    match phase.result(self.renderer.attach_surface(
+                    // Released before a fallback below changes the fullscreen mode.
+                    let topmost = swapchain_topmost::SwapchainTopmostSuspension::begin(&window);
+                    let attached = self.renderer.attach_surface(
                         Arc::clone(&window),
                         event_loop.owned_display_handle(),
                         size,
-                    )) {
+                    );
+                    drop(topmost);
+                    match phase.result(attached) {
                         Ok(()) => {
                             if fallback_attempted {
                                 tracing::info!(
