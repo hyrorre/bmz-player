@@ -32,9 +32,11 @@ impl SwapchainTopmostSuspension {
     }
 }
 
-#[cfg(windows)]
+// Implemented on every OS: callers end the suspension with `drop`, which
+// `clippy::drop_non_drop` rejects for a type without `Drop`.
 impl Drop for SwapchainTopmostSuspension {
     fn drop(&mut self) {
+        #[cfg(windows)]
         if let Some(suspended) = self.suspended.take() {
             suspended.restore();
         }
