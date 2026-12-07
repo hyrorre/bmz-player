@@ -130,7 +130,9 @@ fn surface_lost_stops_without_reconfiguring_the_lost_surface() {
         assert_eq!(renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Recovering);
     }
     assert_eq!(counters(&renderer), (0, 1));
-    assert!(renderer.take_surface_failure().unwrap().contains("new Surface is required"));
+    let failure = renderer.take_surface_failure().unwrap();
+    assert_eq!(failure.kind, SurfaceFailureKind::SurfaceLost);
+    assert!(failure.message.contains("new Surface is required"));
     assert!(renderer.take_surface_failure().is_none());
 }
 
@@ -148,7 +150,9 @@ fn device_lost_with_empty_error_scopes_never_commits_configuration_or_acquires()
         !renderer.retry_surface_configuration(Instant::now() + std::time::Duration::from_secs(60))
     );
     assert_eq!(counters(&renderer), (1, 0));
-    assert!(renderer.take_surface_failure().unwrap().contains("DeviceLost"));
+    let failure = renderer.take_surface_failure().unwrap();
+    assert_eq!(failure.kind, SurfaceFailureKind::DeviceLost);
+    assert!(failure.message.contains("DeviceLost"));
     assert!(renderer.take_surface_failure().is_none());
     assert_eq!(renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Recovering);
 }
@@ -166,7 +170,9 @@ fn device_lost_between_frames_stops_acquisition() {
         .notify(wgpu::DeviceLostReason::Unknown, "injected async device failure".into());
     assert_eq!(renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Recovering);
     assert_eq!(counters(&renderer), (0, 1));
-    assert!(renderer.take_surface_failure().unwrap().contains("injected async device failure"));
+    let failure = renderer.take_surface_failure().unwrap();
+    assert_eq!(failure.kind, SurfaceFailureKind::DeviceLost);
+    assert!(failure.message.contains("injected async device failure"));
     assert!(renderer.take_surface_failure().is_none());
 }
 
@@ -237,9 +243,9 @@ fn retries_are_spaced_bounded_and_terminal_failure_is_reported_once() {
         assert!(!renderer.retry_surface_configuration(deadline));
     }
     assert_eq!(counters(&renderer), (5, 0));
-    assert!(
-        renderer.take_surface_failure().unwrap().contains("injected surface configure failure")
-    );
+    let failure = renderer.take_surface_failure().unwrap();
+    assert_eq!(failure.kind, SurfaceFailureKind::ConfigureExhausted);
+    assert!(failure.message.contains("injected surface configure failure"));
     assert!(renderer.take_surface_failure().is_none());
     renderer.resize_surface(SurfaceSize { width: 24, height: 24 }).unwrap();
     assert!(
@@ -474,4 +480,101 @@ fn egui_full_partial_and_free_survive_initial_skin_loading() {
     });
     renderer.render_last_plan().unwrap();
     assert!(renderer.gpu.as_ref().unwrap().egui.texture_for_test(id).is_none());
+}
+
+#[test]
+fn textures_queued_without_a_gpu_keep_only_the_latest_image_per_id() {
+    let mut renderer = Renderer::default();
+    let id = TextureId(42);
+    for value in 0..100u8 {
+        renderer.upsert_rgba_texture_ref(id, 1, 1, &[value, 0, 0, 255]).unwrap();
+    }
+    renderer.upsert_rgba_texture(TextureId(43), 1, 1, vec![0, 0, 255, 255]).unwrap();
+    assert_eq!(renderer.pending_textures.len(), 2);
+    let latest = renderer.pending_textures.iter().find(|texture| texture.id == id).unwrap();
+    assert_eq!(latest.rgba, [99, 0, 0, 255]);
+}
+
+#[test]
+fn uploader_without_an_attached_device_fails_instead_of_using_a_stale_one() {
+    let uploader = GpuUploader { target: Default::default() };
+    assert_eq!(uploader.max_texture_dimension_2d(), 0);
+    let error = uploader.upload(1, 1, &[255, 255, 255, 255]).err().unwrap();
+    assert!(format!("{error:#}").contains("not attached"));
+}
+
+fn draw_full_canvas(renderer: &mut Renderer, texture: TextureId) {
+    renderer.last_plan = Some(DrawPlan {
+        clear: Color::rgb(0.0, 0.0, 0.0),
+        commands: vec![DrawCommand::Image {
+            texture,
+            rect: Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
+            uv: UvRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
+            source_size: None,
+            tint: Color::rgba(1.0, 1.0, 1.0, 1.0),
+            blend: BlendMode::Normal,
+            linear_filter: false,
+        }],
+    });
+}
+
+#[test]
+#[ignore = "requires a GPU; replaces a destroyed device and checks texture ownership"]
+fn recreated_renderer_rejects_lost_device_textures_and_redirects_uploaders() {
+    let mut renderer = renderer();
+    renderer.gpu.as_mut().unwrap().surface_test = None;
+    renderer.gpu.as_mut().unwrap().surface_recovery = None;
+    let uploader = renderer.gpu_uploader().unwrap();
+    let stale = uploader.upload(1, 1, &[255, 0, 0, 255]).unwrap();
+    renderer.gpu.as_mut().unwrap().surface_recovery =
+        Some(SurfaceRecovery::new(&renderer.gpu.as_ref().unwrap().config));
+    renderer.simulate_device_loss("recreation test");
+    assert_eq!(renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Recovering);
+    assert_eq!(renderer.take_surface_failure().unwrap().kind, SurfaceFailureKind::DeviceLost);
+    // Uploads made after the loss must not land in the old device either.
+    renderer.detach_surface();
+    assert!(!renderer.gpu_attached());
+    assert!(uploader.upload(1, 1, &[0, 255, 0, 255]).is_err());
+    renderer.upsert_rgba_texture_ref(TextureId(7), 1, 1, &[0, 0, 255, 255]).unwrap();
+    // `recreate_surface` needs a window; offscreen attachment shares its install path.
+    renderer.attach_offscreen(SurfaceSize { width: 64, height: 64 }).unwrap();
+    assert!(!renderer.insert_prepared_texture(TextureId(5), stale));
+    let fresh = uploader.upload(1, 1, &[0, 255, 0, 255]).unwrap();
+    assert!(renderer.insert_prepared_texture(TextureId(5), fresh));
+    draw_full_canvas(&mut renderer, TextureId(5));
+    assert_eq!(renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Rendered);
+    assert_eq!(&renderer.read_offscreen_rgba().unwrap()[..4], &[0, 255, 0, 255]);
+    draw_full_canvas(&mut renderer, TextureId(7));
+    assert_eq!(renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Rendered);
+    assert_eq!(&renderer.read_offscreen_rgba().unwrap()[..4], &[0, 0, 255, 255]);
+}
+
+#[test]
+#[ignore = "requires a GPU; a new egui painter must survive partial updates before the full one"]
+fn recreated_egui_painter_skips_partial_updates_until_the_full_texture_arrives() {
+    let mut renderer = renderer();
+    let gpu = renderer.gpu.as_mut().unwrap();
+    gpu.surface_test = None;
+    gpu.surface_recovery = None;
+    renderer.detach_surface();
+    renderer.attach_offscreen(SurfaceSize { width: 64, height: 64 }).unwrap();
+    let id = egui::TextureId::Managed(0);
+    let frame = |delta| EguiFrame {
+        primitives: vec![],
+        pixels_per_point: 1.0,
+        textures_delta: egui::TexturesDelta { set: vec![(id, delta)], free: vec![] },
+    };
+    renderer.set_egui_frame(frame(egui::epaint::ImageDelta::partial(
+        [1, 0],
+        egui::ColorImage::filled([1, 1], egui::Color32::GREEN),
+        egui::TextureOptions::NEAREST,
+    )));
+    assert_eq!(renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Rendered);
+    assert!(renderer.gpu.as_ref().unwrap().egui.texture_for_test(id).is_none());
+    renderer.set_egui_frame(frame(egui::epaint::ImageDelta::full(
+        egui::ColorImage::filled([2, 2], egui::Color32::RED),
+        egui::TextureOptions::NEAREST,
+    )));
+    assert_eq!(renderer.render_last_plan().unwrap(), RenderSurfaceStatus::Rendered);
+    assert!(renderer.gpu.as_ref().unwrap().egui.texture_for_test(id).is_some());
 }

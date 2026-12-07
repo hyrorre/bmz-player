@@ -33,6 +33,9 @@ impl EguiPainter {
     /// `TexturesDelta` は累積的なストリームで、フレームを取りこぼすと後続の
     /// 部分更新が未確保テクスチャを参照して panic する。そのため描画を
     /// スキップするフレームでも `paint` の有無に関わらず必ず呼ぶこと。
+    ///
+    /// renderer を作り直した直後は、全体更新が届くまで未確保テクスチャへの
+    /// 部分更新を捨てる。egui-wgpu は未確保テクスチャの部分更新で panic する。
     pub fn update_textures(
         &mut self,
         device: &wgpu::Device,
@@ -40,6 +43,10 @@ impl EguiPainter {
         frame: &EguiFrame,
     ) {
         for (id, delta) in &frame.textures_delta.set {
+            if delta.pos.is_some() && self.renderer.texture(id).is_none() {
+                tracing::warn!(?id, "skipping partial egui texture update before its full upload");
+                continue;
+            }
             self.renderer.update_texture(device, queue, *id, delta);
         }
     }

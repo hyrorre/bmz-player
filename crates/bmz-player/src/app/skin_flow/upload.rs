@@ -721,15 +721,14 @@ impl WinitApp {
                 None
             };
             let texture = reused_video.as_ref().map(|old| old.texture).unwrap_or(texture);
+            // A texture of a replaced GPU device is never cached under its key.
             if reused_video.is_none()
                 && let Some(prepared) = prepared
+                && self.renderer.insert_prepared_texture(TextureId(texture.0), prepared)
+                && let Some(cache_key) = cache_key
+                && let Ok(mut cache) = self.skin.skin_pipeline.gpu_texture_cache.lock()
             {
-                self.renderer.insert_prepared_texture(TextureId(texture.0), prepared);
-                if let Some(cache_key) = cache_key
-                    && let Ok(mut cache) = self.skin.skin_pipeline.gpu_texture_cache.lock()
-                {
-                    cache.insert(cache_key, texture, size);
-                }
+                cache.insert(cache_key, texture, size);
             }
             if is_video {
                 let gating = skin_video_source_gating(&document, &source_id);

@@ -237,6 +237,21 @@ impl SkinPipelineRuntime {
         self.load_errors.get_mut().unwrap_or_else(|e| e.into_inner()).clear();
         true
     }
+    /// The renderer was recreated, so every uploaded skin texture is gone.
+    /// Loads in flight become stale and the next loads upload every image
+    /// again. CPU caches, fonts and Lua session files are kept. The cache is
+    /// cleared in place: the upload worker holds the same instance, and chart
+    /// thumbnail IDs stay reserved by their owners.
+    pub(super) fn forget_gpu_textures(&mut self) {
+        for kind in [SkinKind::Select, SkinKind::Decide, SkinKind::Play, SkinKind::Result] {
+            self.bump_generation(kind);
+            self.set_pending(kind, false);
+        }
+        self.gpu_texture_cache.lock().unwrap_or_else(|error| error.into_inner()).clear();
+        self.initial_result_decode = None;
+        self.result_refresh_generation = None;
+    }
+
     /// Freeze CONTINUE slots on entry so Result refreshes cannot inherit from
     /// their own replacement document. Course Result can follow a stage Result.
     pub(super) fn begin_lr2_result_entry(&mut self, course: bool, finished: bool) {

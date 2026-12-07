@@ -19,6 +19,9 @@ pub struct Renderer {
     /// `fonts` / `bitmap_fonts` / `font_fallbacks` から作った描画用の優先順。
     pub(super) font_sets: SkinFontSets,
     pub(super) gpu: Option<WgpuRenderer>,
+    /// Device and queue that `GpuUploader` clones upload to. Replaced together
+    /// with `gpu`, so workers started before a recreation use the new device.
+    pub(super) upload_target: std::sync::Arc<std::sync::RwLock<Option<GpuUploadTarget>>>,
     pub(super) pending_egui: Option<EguiFrame>,
     pub(super) pending_screenshot: Option<ScreenshotRequest>,
     pub(super) play_dynamic_timer_runtime: DynamicTimerRuntime,

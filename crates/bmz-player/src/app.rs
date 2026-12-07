@@ -258,6 +258,7 @@ mod play_support;
 mod play_transition_state;
 mod presentation;
 mod profile_switch;
+mod renderer_recovery;
 #[path = "app/result_flow/ending.rs"]
 mod result_flow_ending;
 #[path = "app/result_flow/favorites.rs"]
@@ -866,6 +867,8 @@ fn spawn_ir_sync_worker(
 struct WinitApp {
     startup_error: Option<String>,
     surface_error: Option<String>,
+    /// Recreation budget and retry state after a lost device or surface.
+    renderer_recovery: renderer_recovery::RendererRecovery,
     boot: BootstrappedApp,
     window: Option<Arc<Window>>,
     first_frame_startup_completed: bool,

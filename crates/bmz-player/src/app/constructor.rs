@@ -298,6 +298,11 @@ impl WinitApp {
         let mut app = Box::new(Self {
             startup_error: None,
             surface_error: None,
+            renderer_recovery: renderer_recovery::RendererRecovery::new(
+                options
+                    .simulate_device_loss_secs
+                    .map(|seconds| Duration::from_secs(seconds.into())),
+            ),
             boot,
             window: None,
             first_frame_startup_completed: false,

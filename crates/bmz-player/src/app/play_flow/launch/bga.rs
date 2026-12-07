@@ -57,7 +57,10 @@ impl WinitApp {
                     }
                     self.play.bga_preload.completed_assets =
                         self.play.bga_preload.completed_assets.saturating_add(1);
-                    self.renderer.insert_prepared_texture(image.texture_id, image.prepared);
+                    // A texture of a replaced GPU device never becomes a frame.
+                    if !self.renderer.insert_prepared_texture(image.texture_id, image.prepared) {
+                        continue;
+                    }
                     self.play.bga_preload.frames.insert(
                         image.asset_id,
                         display_bga_frame(image.asset_id, image.width, image.height),

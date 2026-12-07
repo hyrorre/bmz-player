@@ -109,40 +109,74 @@ pub(super) fn create_image_sampler_linear(device: &wgpu::Device) -> wgpu::Sample
 pub(super) fn create_default_image_textures(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    generation: u64,
 ) -> HashMap<TextureId, PreparedTexture> {
     let mut textures = HashMap::new();
     textures.insert(
         TextureId(0),
-        create_rgba_texture(device, queue, TextureId(0), 1, 1, &[255, 255, 255, 255])
+        create_rgba_texture(device, queue, generation, TextureId(0), 1, 1, &[255, 255, 255, 255])
             .expect("valid fallback texture"),
     );
     textures
 }
 
-/// GPU テクスチャアップロード機能のハンドル。`wgpu::Device` / `Queue` の clone を
-/// 保持し、メインスレッド外 (skin upload worker) から RGBA8 をアップロードできる。
+/// A new value for each `WgpuRenderer` created in this process.
+pub(super) fn next_gpu_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[derive(Clone)]
+pub(super) struct GpuUploadTarget {
+    pub(super) device: wgpu::Device,
+    pub(super) queue: wgpu::Queue,
+    pub(super) generation: u64,
+}
+
+/// GPU テクスチャアップロード機能のハンドル。`Renderer` と共有する現在の
+/// `wgpu::Device` / `Queue` を参照し、メインスレッド外 (skin upload worker) から
+/// RGBA8 をアップロードできる。renderer を作り直すと新しい device を使い、
+/// GPU が外れている間のアップロードは失敗する。
 /// `Renderer::gpu_uploader` で取得する。`Send + Clone`。
 #[derive(Clone)]
 pub struct GpuUploader {
-    pub(super) device: wgpu::Device,
-    pub(super) queue: wgpu::Queue,
+    pub(super) target: std::sync::Arc<std::sync::RwLock<Option<GpuUploadTarget>>>,
 }
 
 impl GpuUploader {
-    /// The device's `max_texture_dimension_2d`, read from this device (never cached).
+    fn current(&self) -> Result<GpuUploadTarget> {
+        self.target
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+            .context("GPU device is not attached")
+    }
+
+    /// The current device's `max_texture_dimension_2d`, read from it (never
+    /// cached). 0 while no device is attached, so no texture fits.
     pub fn max_texture_dimension_2d(&self) -> u32 {
-        self.device.limits().max_texture_dimension_2d
+        self.current().map_or(0, |target| target.device.limits().max_texture_dimension_2d)
     }
 
     /// RGBA8 バイト列を GPU テクスチャへアップロードして `PreparedTexture` を返す。
     pub fn upload(&self, width: u32, height: u32, rgba: &[u8]) -> Result<PreparedTexture> {
-        create_rgba_texture(&self.device, &self.queue, TextureId(0), width, height, rgba)
+        let target = self.current()?;
+        create_rgba_texture(
+            &target.device,
+            &target.queue,
+            target.generation,
+            TextureId(0),
+            width,
+            height,
+            rgba,
+        )
     }
 }
 
 pub(super) fn create_rgba_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    generation: u64,
     id: TextureId,
     width: u32,
     height: u32,
@@ -167,7 +201,7 @@ pub(super) fn create_rgba_texture(
     write_rgba_texture(queue, &texture, width, height, rgba);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     tracing::debug!(texture_id = id.0, width, height, "registered render image texture");
-    Ok(PreparedTexture { texture, view, width, height, yuv: None })
+    Ok(PreparedTexture { generation, texture, view, width, height, yuv: None })
 }
 
 pub(super) fn validate_rgba_texture_for_device(

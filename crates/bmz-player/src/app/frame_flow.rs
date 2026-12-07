@@ -89,7 +89,7 @@ impl WinitApp {
         } else {
             self.boot.app_config.video.frame_limit_in_background
         };
-        let suspended = self.renderer.surface_drawing_suspended();
+        let suspended = self.presentation_suspended();
         // Keep CPU/egui updates alive without raising a lower user limit,
         // including when a zero-size surface has suspended presentation.
         let frame_limit = if suspended {
@@ -145,7 +145,7 @@ impl WinitApp {
                 match pacing_state.wait_plan(
                     now,
                     deadline,
-                    cfg!(windows) && !self.renderer.surface_drawing_suspended(),
+                    cfg!(windows) && !self.presentation_suspended(),
                 ) {
                     frame_runtime::FrameWait::SleepUntil(wake) => {
                         event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
@@ -176,14 +176,10 @@ impl WinitApp {
         let fps = state.effective_frame_limit;
         let deadline = earlier_frame_deadline(
             self.frame.next_deadline(now, fps),
-            self.renderer.surface_retry_deadline(),
+            self.presentation_retry_deadline(),
         );
         if let Some(deadline) = deadline.filter(|deadline| *deadline > now) {
-            match state.wait_plan(
-                now,
-                deadline,
-                cfg!(windows) && !self.renderer.surface_drawing_suspended(),
-            ) {
+            match state.wait_plan(now, deadline, cfg!(windows) && !self.presentation_suspended()) {
                 frame_runtime::FrameWait::SleepUntil(wake) => {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
                 }

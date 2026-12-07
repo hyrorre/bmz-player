@@ -3,6 +3,9 @@ pub struct AppOptions {
     pub latency_stall_test: bool,
     pub latency_event_loop_probe: bool,
     pub latency_legacy_wayland_present: bool,
+    /// `--simulate-device-loss <SECONDS>`: destroy the GPU device at this
+    /// interval to exercise renderer recreation.
+    pub simulate_device_loss_secs: Option<u32>,
     pub play_overrides: super::PlayOverrides,
     pub window_overrides: super::WindowOverrides,
     pub print_effective_options: bool,
@@ -124,6 +127,10 @@ impl AppOptions {
                 options.practice_end_ms = Some(parse_practice_ms(value, PRACTICE_END_MS_ARG)?);
                 continue;
             }
+            if let Some(value) = arg.strip_prefix("--simulate-device-loss=") {
+                options.simulate_device_loss_secs = Some(parse_simulate_device_loss_secs(value)?);
+                continue;
+            }
             if let Some(value) = arg.strip_prefix("--lua-skin-runtime=") {
                 options.lua_skin_runtime_mode = parse_lua_skin_runtime_mode(value)?;
                 continue;
@@ -164,6 +171,13 @@ impl AppOptions {
                 LATENCY_STALL_TEST_ARG => options.latency_stall_test = true,
                 LATENCY_EVENT_LOOP_PROBE_ARG => options.latency_event_loop_probe = true,
                 LATENCY_LEGACY_WAYLAND_PRESENT_ARG => options.latency_legacy_wayland_present = true,
+                SIMULATE_DEVICE_LOSS_ARG => {
+                    let Some(value) = args.next() else {
+                        bail!("{SIMULATE_DEVICE_LOSS_ARG} requires seconds");
+                    };
+                    options.simulate_device_loss_secs =
+                        Some(parse_simulate_device_loss_secs(value.as_ref())?);
+                }
                 SMOKE_SCREENSHOT_ARG => {
                     let Some(value) = args.next() else {
                         bail!("{SMOKE_SCREENSHOT_ARG} requires an output path");
@@ -397,7 +411,8 @@ fn warn_override(warnings: &mut Vec<String>, winner: &str, loser: Option<&str>) 
 use super::help::{
     parse_beatoraja_replay_flag, parse_boot_course_id, parse_boot_course_replay_id,
     parse_boot_replay_slot, parse_lua_skin_runtime_mode, parse_practice_ms, parse_renderer_backend,
-    parse_smoke_exit_after_frames_value, parse_smoke_exit_after_play_frames_value,
-    parse_smoke_exit_after_result_frames_value, parse_smoke_screenshot_path, parse_start_measure,
+    parse_simulate_device_loss_secs, parse_smoke_exit_after_frames_value,
+    parse_smoke_exit_after_play_frames_value, parse_smoke_exit_after_result_frames_value,
+    parse_smoke_screenshot_path, parse_start_measure,
 };
 use super::*;

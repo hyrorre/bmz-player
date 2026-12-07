@@ -885,6 +885,7 @@ toast-ir-battle-unavailable = Select a playable chart first
 toast-ir-battle-loading = Downloading and verifying the selected IR replay
 toast-ir-battle-failed = Could not start G-BATTLE: { $error }
 toast-play-load-failed = Could not load the chart: { $error }
+toast-renderer-recreated = Drawing stopped. BMZ rebuilt the screen and returned to the song select screen
 toast-kaleid-partial = Partial chart interpretation: { $detail }
 toast-folder-autoplay-only-normal-folder = Folder Autoplay is not available for this item
 toast-folder-autoplay-charts-load-failed = Could not load charts in this folder

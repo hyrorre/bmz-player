@@ -882,6 +882,7 @@ toast-ir-battle-unavailable = Select a playable chart first
 toast-ir-battle-loading = Downloading and verifying the selected IR replay
 toast-ir-battle-failed = Could not start G-BATTLE: { $error }
 toast-play-load-failed = 채보를 불러올 수 없습니다: { $error }
+toast-renderer-recreated = 화면 그리기가 멈춰 화면을 다시 만들고 선곡 화면으로 돌아왔습니다
 toast-kaleid-partial = 채보를 부분적으로 해석하여 재생합니다: { $detail }
 toast-folder-autoplay-only-normal-folder = 이 항목에서는 폴더 Autoplay를 사용할 수 없습니다
 toast-folder-autoplay-charts-load-failed = 폴더 안의 채보를 불러올 수 없습니다

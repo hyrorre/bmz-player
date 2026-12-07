@@ -91,6 +91,7 @@ mod surface;
 mod surface_recovery;
 use device_loss::DeviceLoss;
 use surface_recovery::{SurfaceConfigureReason, SurfaceRecovery};
+pub use surface_recovery::{SurfaceFailure, SurfaceFailureKind};
 
 #[cfg(test)]
 use backend_config::auto_wgpu_backends;

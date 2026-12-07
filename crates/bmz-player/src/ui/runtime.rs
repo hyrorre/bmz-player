@@ -71,6 +71,20 @@ impl EguiLayer {
             ir_manual: IrManualUi::new(ir_manual),
             profile_manager: ProfileManagerUiState::default(),
             directory_open_status: None,
+            textures_lost: false,
+        }
+    }
+
+    /// The new renderer has no egui textures. egui sends textures only as
+    /// deltas, so the next frame carries the whole font atlas again.
+    pub fn restore_textures_after_renderer_recreation(&mut self) {
+        self.textures_lost = true;
+    }
+
+    /// Fonts exist only after `run_ui`, so this runs on that frame's output.
+    fn resend_lost_textures(&mut self, delta: &mut egui::TexturesDelta) {
+        if std::mem::take(&mut self.textures_lost) {
+            prepend_full_font_texture(&self.ctx, delta);
         }
     }
 
@@ -308,11 +322,9 @@ impl EguiLayer {
         let full_output = self.ctx.run_ui(raw_input, |_| {});
         self.state.handle_platform_output(window, full_output.platform_output);
         let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
-        EguiFrame {
-            primitives,
-            textures_delta: full_output.textures_delta,
-            pixels_per_point: full_output.pixels_per_point,
-        }
+        let mut textures_delta = full_output.textures_delta;
+        self.resend_lost_textures(&mut textures_delta);
+        EguiFrame { primitives, textures_delta, pixels_per_point: full_output.pixels_per_point }
     }
 
     /// 1 フレーム分の UI を構築し、描画データと要求されたアクションを返す。
@@ -670,12 +682,14 @@ impl EguiLayer {
         save_profile_config = pending.1;
         self.state.handle_platform_output(window, full_output.platform_output);
         let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
+        let mut textures_delta = full_output.textures_delta;
+        self.resend_lost_textures(&mut textures_delta);
         EguiOutput {
             download_commands,
             profile_action,
             frame: EguiFrame {
                 primitives,
-                textures_delta: full_output.textures_delta,
+                textures_delta,
                 pixels_per_point: full_output.pixels_per_point,
             },
             obs_enabled_changed,
@@ -917,5 +931,59 @@ mod key_config_capture_tests {
         state.listening = Some(controller_target());
         assert_eq!(state.capture_keyboard("Escape"), EguiKeyConfigInput::Consumed);
         assert!(state.listening.is_none());
+    }
+}
+
+/// Puts the whole font atlas first in `delta`, replacing this frame's partial
+/// updates of it: the atlas image already contains them. BMZ allocates no other
+/// managed egui textures; any other one stays missing until egui sends it again.
+pub(super) fn prepend_full_font_texture(ctx: &egui::Context, delta: &mut egui::TexturesDelta) {
+    let id = egui::TextureId::default();
+    let image = ctx.fonts(|fonts| fonts.image());
+    delta.set.retain(|(texture, _)| *texture != id);
+    delta.set.insert(
+        0,
+        (id, egui::epaint::ImageDelta::full(image, egui::epaint::TextureAtlas::texture_options())),
+    );
+    let others =
+        ctx.tex_manager().read().allocated().filter(|(texture, _)| **texture != id).count();
+    if others > 0 {
+        tracing::warn!(others, "egui textures other than the font atlas were not restored");
+    }
+}
+
+#[cfg(test)]
+mod renderer_recreation_tests {
+    use super::*;
+
+    #[test]
+    fn full_font_atlas_replaces_partial_updates_and_keeps_other_textures() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("BMZ");
+        });
+        let font = egui::TextureId::default();
+        let other = egui::TextureId::Managed(9);
+        let partial = egui::epaint::ImageDelta::partial(
+            [0, 0],
+            egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+            egui::TextureOptions::LINEAR,
+        );
+        let image = egui::epaint::ImageDelta::full(
+            egui::ColorImage::filled([2, 2], egui::Color32::RED),
+            egui::TextureOptions::NEAREST,
+        );
+        let mut delta = egui::TexturesDelta {
+            set: vec![(other, image), (font, partial)],
+            free: vec![egui::TextureId::Managed(3)],
+        };
+        prepend_full_font_texture(&ctx, &mut delta);
+        let (id, full) = &delta.set[0];
+        assert_eq!(*id, font);
+        assert!(full.pos.is_none());
+        assert_eq!(full.image.size(), ctx.fonts(|fonts| fonts.font_image_size()));
+        assert_eq!(delta.set.iter().filter(|(id, _)| *id == font).count(), 1);
+        assert_eq!(delta.set[1].0, other);
+        assert_eq!(delta.free, [egui::TextureId::Managed(3)]);
     }
 }

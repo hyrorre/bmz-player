@@ -216,6 +216,9 @@ Latency verification:
   BMZ_LATENCY_DIAGNOSTICS=1              Log latency distributions (JSON summaries)
   The --latency-* options disable score and IR saving.
 
+Renderer recovery:
+  --simulate-device-loss <SECONDS>       Destroy the GPU device every SECONDS (1..3600)
+
 Examples:
   cargo run -p bmz-player -- --boot-play-sample --smoke-exit-after-frames 3
   cargo run -p bmz-player -- --boot-result-sample --smoke-exit-after-result-frames 3
@@ -270,6 +273,20 @@ fn parse_smoke_frame_count_value(value: &str, arg: &str) -> Result<u32> {
     let frames =
         value.parse::<u32>().with_context(|| format!("invalid frame count for {arg}: {value}"))?;
     Ok(frames.max(1))
+}
+
+pub(super) fn parse_simulate_device_loss_secs(value: &str) -> Result<u32> {
+    let value = value.trim();
+    if value.is_empty() {
+        bail!("{SIMULATE_DEVICE_LOSS_ARG} requires seconds");
+    }
+    let seconds: u32 = value
+        .parse()
+        .with_context(|| format!("invalid seconds for {SIMULATE_DEVICE_LOSS_ARG}: {value}"))?;
+    if !(1..=3600).contains(&seconds) {
+        bail!("{SIMULATE_DEVICE_LOSS_ARG} must be 1..3600 seconds (got {seconds})");
+    }
+    Ok(seconds)
 }
 
 pub(super) fn parse_smoke_screenshot_path(value: &str) -> Result<String> {

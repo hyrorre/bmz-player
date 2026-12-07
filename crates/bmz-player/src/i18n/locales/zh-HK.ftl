@@ -883,6 +883,7 @@ toast-ir-battle-unavailable = Select a playable chart first
 toast-ir-battle-loading = Downloading and verifying the selected IR replay
 toast-ir-battle-failed = Could not start G-BATTLE: { $error }
 toast-play-load-failed = 無法載入譜面：{ $error }
+toast-renderer-recreated = 畫面繪製已停止，已重建畫面並返回選曲畫面
 toast-kaleid-partial = 譜面將以部分支援的方式播放：{ $detail }
 toast-folder-autoplay-only-normal-folder = 此項目無法使用資料夾 Autoplay
 toast-folder-autoplay-charts-load-failed = 無法取得資料夾內的譜面

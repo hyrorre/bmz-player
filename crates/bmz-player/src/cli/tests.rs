@@ -1030,6 +1030,19 @@ fn latency_stall_test_is_explicit_and_defaults_off() {
 }
 
 #[test]
+fn simulated_device_loss_is_explicit_and_bounded() {
+    assert_eq!(AppOptions::default().simulate_device_loss_secs, None);
+    for args in [&["--simulate-device-loss", "5"][..], &["--simulate-device-loss=5"][..]] {
+        assert_eq!(AppOptions::parse_args(args).unwrap().simulate_device_loss_secs, Some(5));
+    }
+    for value in ["0", "3601", "-1", "soon"] {
+        assert!(AppOptions::parse_args(["--simulate-device-loss", value]).is_err());
+    }
+    assert!(AppOptions::parse_args(["--simulate-device-loss"]).is_err());
+    assert!(dev_help_text().contains("--simulate-device-loss"));
+}
+
+#[test]
 fn event_loop_probe_is_explicit_and_does_not_enable_stalls() {
     assert!(!AppOptions::default().latency_event_loop_probe);
     let options = AppOptions::parse_args(["--latency-event-loop-probe"]).unwrap();

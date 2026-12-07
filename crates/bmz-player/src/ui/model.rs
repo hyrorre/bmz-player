@@ -582,6 +582,8 @@ pub struct EguiLayer {
     pub(super) profile_manager: ProfileManagerUiState,
     /// BMZ メニュー: OS のファイルマネージャでディレクトリを開いた直近結果。
     pub(super) directory_open_status: Option<DirectoryOpenStatus>,
+    /// renderer を作り直したため、次のフレームで managed texture を全体送信する。
+    pub(super) textures_lost: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

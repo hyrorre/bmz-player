@@ -33,6 +33,7 @@ pub const LUA_SKIN_RUNTIME_ARG: &str = "--lua-skin-runtime";
 pub const LATENCY_STALL_TEST_ARG: &str = "--latency-stall-test";
 pub const LATENCY_EVENT_LOOP_PROBE_ARG: &str = "--latency-event-loop-probe";
 pub const LATENCY_LEGACY_WAYLAND_PRESENT_ARG: &str = "--latency-legacy-wayland-present";
+pub const SIMULATE_DEVICE_LOSS_ARG: &str = "--simulate-device-loss";
 static LATENCY_STALL_TEST: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static LATENCY_EVENT_LOOP_PROBE: std::sync::atomic::AtomicBool =

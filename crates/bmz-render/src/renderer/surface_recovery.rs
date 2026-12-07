@@ -16,6 +16,25 @@ pub(super) enum SurfaceConfigureReason {
     FrameLatency,
 }
 
+/// Why window presentation stopped. Every kind requires a new renderer; the app
+/// decides whether to recreate it on the same window or to shut down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceFailureKind {
+    /// The wgpu device was lost (driver reset, GPU removal or `destroy`).
+    DeviceLost,
+    /// The window surface reported `Lost` and cannot be configured again.
+    SurfaceLost,
+    /// Surface configuration kept failing until the retry budget ran out.
+    ConfigureExhausted,
+}
+
+/// A terminal presentation failure, reported once by `Renderer::take_surface_failure`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SurfaceFailure {
+    pub kind: SurfaceFailureKind,
+    pub message: String,
+}
+
 /// Window presentation only. `WgpuRenderer::config` is the last successful
 /// configuration; `desired` may differ even when the surface cannot be acquired.
 pub(super) struct SurfaceRecovery {
@@ -24,7 +43,7 @@ pub(super) struct SurfaceRecovery {
     attempts: u32,
     retry_at: Option<Instant>,
     reason: SurfaceConfigureReason,
-    failure: Option<String>,
+    failure: Option<SurfaceFailure>,
     failure_reported: bool,
 }
 
@@ -77,8 +96,10 @@ impl SurfaceRecovery {
         self.available = false;
         self.retry_at = None;
         self.reason = reason;
+        // `attempts` counts configure retries, not device or surface losses, so it
+        // is left out: a loss is terminal for this renderer on the first report.
         let message = format!(
-            "{reason:?}: {error}; backend={:?}, GPU={:?}, driver={:?} {:?}, requested={}x{} {:?} latency={}, last_applied={}x{} {:?} latency={}, attempts={}",
+            "{reason:?}: {error}; backend={:?}, GPU={:?}, driver={:?} {:?}, requested={}x{} {:?} latency={}, last_applied={}x{} {:?} latency={}",
             adapter.backend,
             adapter.name,
             adapter.driver,
@@ -91,10 +112,13 @@ impl SurfaceRecovery {
             applied.height,
             applied.present_mode,
             applied.desired_maximum_frame_latency,
-            self.attempts,
         );
         tracing::error!(error = %message, "presentation stopped; renderer recreation required");
-        self.failure = Some(message);
+        let kind = match reason {
+            SurfaceConfigureReason::DeviceLost => SurfaceFailureKind::DeviceLost,
+            _ => SurfaceFailureKind::SurfaceLost,
+        };
+        self.failure = Some(SurfaceFailure { kind, message });
     }
 
     pub(super) fn blocked_status(&self) -> Option<RenderSurfaceStatus> {
@@ -113,7 +137,7 @@ impl SurfaceRecovery {
             .flatten()
     }
 
-    pub(super) fn take_failure(&mut self) -> Option<String> {
+    pub(super) fn take_failure(&mut self) -> Option<SurfaceFailure> {
         if self.failure_reported {
             return None;
         }
@@ -188,7 +212,10 @@ impl SurfaceRecovery {
                         applied.desired_maximum_frame_latency,
                     );
                     tracing::error!(error = %message, "surface recovery exhausted");
-                    self.failure = Some(message);
+                    self.failure = Some(SurfaceFailure {
+                        kind: SurfaceFailureKind::ConfigureExhausted,
+                        message,
+                    });
                     self.retry_at = None;
                 } else {
                     tracing::warn!(error = %format!("{error:#}"), retry_ms = RETRY_INTERVAL.as_millis(), "surface unavailable; retry scheduled");
@@ -297,7 +324,9 @@ mod tests {
             now + Duration::from_secs(10),
             |_| panic!("exhausted")
         ));
-        assert!(recovery.take_failure().unwrap().contains("persistent configure failure"));
+        let failure = recovery.take_failure().unwrap();
+        assert_eq!(failure.kind, SurfaceFailureKind::ConfigureExhausted);
+        assert!(failure.message.contains("persistent configure failure"));
         assert!(recovery.take_failure().is_none());
         assert_eq!(recovery.blocked_status(), Some(RenderSurfaceStatus::Recovering));
     }

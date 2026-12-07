@@ -45,7 +45,13 @@ impl VideoConversion {
         Self { pipeline, pending: Vec::new() }
     }
 
-    fn texture(&self, device: &wgpu::Device, width: u32, height: u32) -> PreparedTexture {
+    fn texture(
+        &self,
+        device: &wgpu::Device,
+        generation: u64,
+        width: u32,
+        height: u32,
+    ) -> PreparedTexture {
         let make_texture = |width, height, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("BGA video texture"),
@@ -84,6 +90,7 @@ impl VideoConversion {
         );
         let view = texture.create_view(&Default::default());
         PreparedTexture {
+            generation,
             texture,
             view,
             width,
@@ -119,7 +126,8 @@ impl WgpuRenderer {
         }) {
             let conversion =
                 self.video_conversion.get_or_insert_with(|| VideoConversion::new(&self.device));
-            self.image_textures.insert(id, conversion.texture(&self.device, width, height));
+            self.image_textures
+                .insert(id, conversion.texture(&self.device, self.generation, width, height));
             self.image_bind_group_cache.retain(|(texture, _), _| *texture != id);
             tracing::debug!(texture_id = id.0, width, height, "registered YUV420 BGA texture");
         }

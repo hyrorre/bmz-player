@@ -218,7 +218,8 @@ impl WgpuRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let image_textures = create_default_image_textures(&device, &queue);
+        let generation = next_gpu_generation();
+        let image_textures = create_default_image_textures(&device, &queue, generation);
         let text_bind_group_layout = create_text_bind_group_layout(&device);
         let text_sampler = create_text_sampler(&device);
         let text_pipeline = create_text_pipeline(&device, config.format, &text_bind_group_layout);
@@ -230,6 +231,7 @@ impl WgpuRenderer {
 
         let max_texture_dimension_2d = device.limits().max_texture_dimension_2d;
         Ok(Self {
+            generation,
             device,
             device_loss,
             queue,

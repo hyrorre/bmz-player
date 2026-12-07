@@ -31,7 +31,15 @@ impl WgpuRenderer {
             write_rgba_texture(&self.queue, &texture.texture, width, height, rgba);
             return Ok(());
         }
-        let texture = create_rgba_texture(&self.device, &self.queue, id, width, height, rgba)?;
+        let texture = create_rgba_texture(
+            &self.device,
+            &self.queue,
+            self.generation,
+            id,
+            width,
+            height,
+            rgba,
+        )?;
         self.image_textures.insert(id, texture);
         self.image_bind_group_cache.retain(|(texture_id, _), _| *texture_id != id);
         Ok(())

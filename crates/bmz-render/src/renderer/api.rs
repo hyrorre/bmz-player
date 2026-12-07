@@ -83,9 +83,7 @@ impl Renderer {
         for texture in self.pending_textures.drain(..) {
             gpu.upsert_rgba_texture(texture.id, texture.width, texture.height, &texture.rgba)?;
         }
-        self.gpu = Some(gpu);
-        self.deferred.forget_gpu();
-        self.install_pending_sprite_sheets();
+        self.install_gpu(gpu);
         Ok(())
     }
 
@@ -114,10 +112,79 @@ impl Renderer {
                 tracing::warn!(texture_id = texture.id.0, %error, "skipping unsupported pending texture");
             }
         }
+        self.install_gpu(gpu);
+        Ok(())
+    }
+
+    /// Replace a lost device or window surface with a new renderer on the same window.
+    ///
+    /// The old surface is released before the new one is created, because a
+    /// window can own only one swapchain. Only CPU-side state survives: fonts,
+    /// deferred skin frames, textures queued while no GPU was attached and skin
+    /// contexts. Every texture uploaded to the old device is gone, so the caller
+    /// must upload them again. On error no GPU is attached and the call can be
+    /// retried later.
+    pub fn recreate_surface<T>(
+        &mut self,
+        window: T,
+        display: impl wgpu::wgt::WgpuHasDisplayHandle + Clone,
+        size: SurfaceSize,
+    ) -> Result<()>
+    where
+        T: Into<wgpu::SurfaceTarget<'static>> + Clone,
+    {
+        if let Some(gpu) = &self.gpu {
+            tracing::warn!(
+                backend = ?gpu.adapter_info.backend,
+                gpu = %gpu.adapter_info.name,
+                device_lost = gpu.device_loss.is_lost(),
+                "releasing the failed renderer before recreation"
+            );
+        }
+        self.detach_surface();
+        self.attach_surface(window, display, size)?;
+        if let Some(gpu) = &self.gpu {
+            tracing::info!(
+                backend = ?gpu.adapter_info.backend,
+                gpu = %gpu.adapter_info.name,
+                driver = %gpu.adapter_info.driver,
+                driver_info = %gpu.adapter_info.driver_info,
+                width = size.width,
+                height = size.height,
+                "renderer recreated on the existing window"
+            );
+        }
+        Ok(())
+    }
+
+    fn install_gpu(&mut self, gpu: WgpuRenderer) {
+        *self.upload_target.write().unwrap_or_else(|error| error.into_inner()) =
+            Some(GpuUploadTarget {
+                device: gpu.device.clone(),
+                queue: gpu.queue.clone(),
+                generation: gpu.generation,
+            });
         self.gpu = Some(gpu);
         self.deferred.forget_gpu();
         self.install_pending_sprite_sheets();
-        Ok(())
+    }
+
+    /// Whether a GPU device is attached. False before the first window, after
+    /// `detach_surface` and while a failed renderer waits for recreation.
+    pub fn gpu_attached(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// Debug only: make the attached device fail as a driver reset would. The
+    /// device is destroyed, so later GPU calls fail as they do after a real loss,
+    /// and the next frame reports `SurfaceFailureKind::DeviceLost`.
+    pub fn simulate_device_loss(&mut self, reason: &str) {
+        let Some(gpu) = &self.gpu else {
+            return;
+        };
+        tracing::warn!(reason, "simulating renderer device loss");
+        gpu.device_loss.notify(wgpu::DeviceLostReason::Unknown, format!("simulated: {reason}"));
+        gpu.device.destroy();
     }
 
     pub fn effective_backend(&self) -> Option<WgpuBackend> {
@@ -202,11 +269,16 @@ impl Renderer {
     pub fn detach_surface(&mut self) {
         self.deferred.forget_gpu();
         self.pending_egui = None;
+        // Workers holding a `GpuUploader` stop uploading to the old device.
+        *self.upload_target.write().unwrap_or_else(|error| error.into_inner()) = None;
         let Some(gpu) = self.gpu.take() else {
             return;
         };
         gpu.device_loss.begin_shutdown();
-        gpu.wait_idle_before_drop();
+        // A lost device has no work left to finish.
+        if !gpu.device_loss.is_lost() {
+            gpu.wait_idle_before_drop();
+        }
     }
 
     pub fn upsert_rgba_texture(
@@ -220,8 +292,7 @@ impl Renderer {
         if let Some(gpu) = &mut self.gpu {
             gpu.upsert_rgba_texture(id, width, height, &rgba)?;
         } else {
-            self.pending_sprite_sheets.retain(|sheet| sheet.id != id);
-            self.pending_textures.push(PendingTexture { id, width, height, rgba });
+            self.queue_pending_texture(PendingTexture { id, width, height, rgba });
         }
         self.forget_deferred_image(id);
         Ok(())
@@ -238,11 +309,18 @@ impl Renderer {
         if let Some(gpu) = &mut self.gpu {
             gpu.upsert_rgba_texture(id, width, height, rgba)?;
         } else {
-            self.pending_sprite_sheets.retain(|sheet| sheet.id != id);
-            self.pending_textures.push(PendingTexture { id, width, height, rgba: rgba.to_vec() });
+            self.queue_pending_texture(PendingTexture { id, width, height, rgba: rgba.to_vec() });
         }
         self.forget_deferred_image(id);
         Ok(())
+    }
+
+    /// Without a GPU only the latest image of each ID is kept, so per-frame
+    /// uploads (videos, animations) cannot grow the queue while none is attached.
+    fn queue_pending_texture(&mut self, texture: PendingTexture) {
+        self.pending_sprite_sheets.retain(|sheet| sheet.id != texture.id);
+        self.pending_textures.retain(|pending| pending.id != texture.id);
+        self.pending_textures.push(texture);
     }
 
     /// Upload tightly packed limited-range BT.601 Y, U and V planes.
@@ -268,26 +346,34 @@ impl Renderer {
 
     /// skin upload worker 用に、GPU アップロード機能の clone を取り出す。
     /// surface 未接続 (`gpu` が None) の間は `None`。
-    /// 返り値は `Send + Clone` なので別スレッドへ渡せる。
+    /// 返り値は `Send + Clone` なので別スレッドへ渡せる。renderer を作り直すと、
+    /// 取得済みの uploader も新しい device へアップロードする。
     pub fn gpu_uploader(&self) -> Option<GpuUploader> {
-        self.gpu
-            .as_ref()
-            .map(|gpu| GpuUploader { device: gpu.device.clone(), queue: gpu.queue.clone() })
+        self.gpu.as_ref().map(|_| GpuUploader { target: self.upload_target.clone() })
     }
 
     /// worker でアップロード済みの `PreparedTexture` をテクスチャ表へ差し込む。
-    /// surface 未接続時は (worker が存在しないため通常起きないが) 無視する。
-    pub fn insert_prepared_texture(&mut self, id: TextureId, prepared: PreparedTexture) {
-        if let Some(gpu) = &mut self.gpu {
-            gpu.image_textures.insert(id, prepared);
-            gpu.image_bind_group_cache.retain(|(texture_id, _), _| *texture_id != id);
-            self.forget_deferred_image(id);
-        } else {
+    /// surface 未接続時と、作り直す前の device で作ったテクスチャは捨てて `false` を返す。
+    /// 別 device のテクスチャを描画に使うと wgpu の検証エラーになるため。
+    pub fn insert_prepared_texture(&mut self, id: TextureId, prepared: PreparedTexture) -> bool {
+        let Some(gpu) = &mut self.gpu else {
             tracing::warn!(
                 texture_id = id.0,
                 "dropping prepared texture because gpu surface is not attached"
             );
+            return false;
+        };
+        if prepared.generation != gpu.generation {
+            tracing::warn!(
+                texture_id = id.0,
+                "dropping prepared texture uploaded to a replaced GPU device"
+            );
+            return false;
         }
+        gpu.image_textures.insert(id, prepared);
+        gpu.image_bind_group_cache.retain(|(texture_id, _), _| *texture_id != id);
+        self.forget_deferred_image(id);
+        true
     }
 
     pub fn active_skin_texture_ids(&self) -> std::collections::HashSet<crate::skin::SkinTextureId> {
@@ -826,7 +912,7 @@ impl Renderer {
     }
 
     /// Report a terminal failure once; keep acquisition disabled after reporting.
-    pub fn take_surface_failure(&mut self) -> Option<String> {
+    pub fn take_surface_failure(&mut self) -> Option<SurfaceFailure> {
         let gpu = self.gpu.as_mut()?;
         let _ = gpu.check_device_loss();
         gpu.surface_recovery.as_mut()?.take_failure()
