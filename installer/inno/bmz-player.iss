@@ -53,33 +53,53 @@ ShowLanguageDialog=auto
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 Name: "zh_CN"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseTraditional.isl")
 Name: "zh_TW"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
+#endif
 
 [CustomMessages]
 en.OpenManual=Open BMZ Player Manual
 ja.OpenManual=BMZ Player マニュアルを開く
 ko.OpenManual=BMZ Player 매뉴얼 열기
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 zh_CN.OpenManual=打开 BMZ Player 手册
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseTraditional.isl")
 zh_TW.OpenManual=開啟 BMZ Player 手冊
+#endif
 
 en.ManualUrl=https://bmz-player.hyrorre.workers.dev/en/manual
 ja.ManualUrl=https://bmz-player.hyrorre.workers.dev/manual
 ko.ManualUrl=https://bmz-player.hyrorre.workers.dev/ko/manual
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 zh_CN.ManualUrl=https://bmz-player.hyrorre.workers.dev/zh-CN/manual
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseTraditional.isl")
 zh_TW.ManualUrl=https://bmz-player.hyrorre.workers.dev/zh-TW/manual
+#endif
 
 en.UninstallPurgePrompt=Do you also want to delete BMZ Player user data (settings, scores, replays, skins, cache, and logs)?%n%nExternal BMS folders and BMZ IR online scores will NOT be deleted.%nChoose "No" to keep your user data (recommended).
 ja.UninstallPurgePrompt=BMZ Player のユーザーデータ（設定・スコア・リプレイ・スキン・キャッシュ・ログ）も削除しますか？%n%n外部の BMS フォルダや BMZ IR 上の記録は削除されません。%nデータを残す場合は「いいえ」を選んでください（推奨）。
 ko.UninstallPurgePrompt=BMZ Player 사용자 데이터(설정, 스코어, 리플레이, 스킨, 캐시, 로그)도 삭제하시겠습니까?%n%n외부 BMS 폴더와 BMZ IR 온라인 기록은 삭제되지 않습니다.%n데이터를 유지하려면 "아니요"를 선택하세요(권장).
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 zh_CN.UninstallPurgePrompt=是否同时删除 BMZ Player 用户数据（设置、成绩、回放、皮肤、缓存和日志）？%n%n外部 BMS 文件夹和 BMZ IR 在线成绩不会被删除。%n如需保留数据，请选择“否”（推荐）。
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseTraditional.isl")
 zh_TW.UninstallPurgePrompt=是否同時刪除 BMZ Player 使用者資料（設定、成績、重播、外觀、快取與日誌）？%n%n外部 BMS 資料夾與 BMZ IR 線上成績不會被刪除。%n若要保留資料，請選擇「否」（建議）。
+#endif
 
 en.UninstallPurgeFinalConfirm=This will permanently delete BMZ Player settings, local scores, replays, skins, cache, and updater backups. This action cannot be undone.%n%nAre you sure you want to delete all managed user data?
 ja.UninstallPurgeFinalConfirm=BMZ Player の設定・ローカルスコア・リプレイ・スキン・キャッシュ・更新バックアップを完全に削除します。この操作は取り消せません。%n%n本当に管理下のユーザーデータを削除しますか？
 ko.UninstallPurgeFinalConfirm=BMZ Player 설정, 로컬 스코어, 리플레이, 스킨, 캐시 및 업데이트 백업이 영구적으로 삭제됩니다. 이 작업은 되돌릴 수 없습니다.%n%n정말로 관리되는 사용자 데이터를 모두 삭제하시겠습니까?
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 zh_CN.UninstallPurgeFinalConfirm=这将永久删除 BMZ Player 的设置、本地成绩、回放、皮肤、缓存和更新备份，且无法撤销。%n%n确定要删除所有受管用户数据吗？
+#endif
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseTraditional.isl")
 zh_TW.UninstallPurgeFinalConfirm=這將永久刪除 BMZ Player 的設定、本地成績、重播、外觀、快取與更新備份，且無法復原。%n%n確定要刪除所有受管使用者資料嗎？
+#endif
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

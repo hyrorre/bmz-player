@@ -161,5 +161,5 @@ foreach ($removed in @("data\config.toml", "data\profiles\default\score.db", "up
     }
 }
 Assert-Content "unknown.dll" "unknown root DLL"
-Assert-Content "resources\skins\custom\skin.json" '{"custom":true}'
+Assert-Content "unknown.txt" "unknown root file"
 Write-Host "PASS: Setup safely retires known root DLLs, retries locked files, preserves user files on normal uninstall, and removes only managed data on /PURGEDATA. Logs: $testRoot"
