@@ -1,5 +1,24 @@
 const ja = {
   messages: {
+    scoreDelete: {
+      openChartDelete: 'スコアを削除',
+      deleteSingleAction: 'このプレイを削除',
+      chartModalTitle: 'BMZ IRのスコアを削除',
+      singleModalTitle: 'このスコア履歴を削除',
+      scopeCurrentBucket: '現在選択中の区分のみ削除 ({bucket})',
+      scopeAllBuckets: 'この譜面の全区分のスコアを削除',
+      allFilterHint:
+        '絞り込みに ALL が含まれているため、特定の区分のみ削除する場合は先に LN / RULE を指定してください。',
+      confirmAllBucketsCheck: 'この譜面の全区分のスコア履歴をすべて削除することを確認しました',
+      localUnchangedNote:
+        'BMZ Player のローカル記録および外部IR（rianIR / BMS-IR / Bokutachi等）には反映されません。',
+      irreversibleNote: 'この操作は取り消せません。削除した投稿キーは再送しても復活しません。',
+      confirmDelete: '削除する',
+      cancel: 'キャンセル',
+      deletedToast: 'スコアを {count} 件削除しました',
+      deletedSingleToast: 'スコア履歴を削除しました',
+      deleteFailed: 'スコアの削除に失敗しました。',
+    },
     reportShare: {
       saveImage: '画像を保存',
       copyImage: '画像をコピー',
@@ -255,6 +274,26 @@ const ja = {
 
 const en = {
   messages: {
+    scoreDelete: {
+      openChartDelete: 'Delete Score',
+      deleteSingleAction: 'Delete this play',
+      chartModalTitle: 'Delete BMZ IR Score',
+      singleModalTitle: 'Delete Score Entry',
+      scopeCurrentBucket: 'Delete current bucket only ({bucket})',
+      scopeAllBuckets: 'Delete all score buckets for this chart',
+      allFilterHint:
+        'Select a specific LN and Rule filter first to delete a single bucket, or explicitly confirm deleting all buckets.',
+      confirmAllBucketsCheck: 'I confirm deleting all score buckets for this chart',
+      localUnchangedNote:
+        'This does not modify your local BMZ Player database or external IRs (rianIR, BMS-IR, Bokutachi, etc.).',
+      irreversibleNote:
+        'This action cannot be undone. Deleted submissions will not be restored by retries.',
+      confirmDelete: 'Delete',
+      cancel: 'Cancel',
+      deletedToast: 'Deleted {count} score entries',
+      deletedSingleToast: 'Deleted score entry',
+      deleteFailed: 'Failed to delete score.',
+    },
     reportShare: {
       saveImage: 'Save image',
       copyImage: 'Copy image',
@@ -511,6 +550,26 @@ const en = {
 
 const ko = {
   messages: {
+    scoreDelete: {
+      openChartDelete: '스코어 삭제',
+      deleteSingleAction: '이 플레이 삭제',
+      chartModalTitle: 'BMZ IR 스코어 삭제',
+      singleModalTitle: '이 스코어 기록 삭제',
+      scopeCurrentBucket: '현재 선택한 구분만 삭제 ({bucket})',
+      scopeAllBuckets: '이 채보의 모든 구분 스코어 삭제',
+      allFilterHint:
+        '필터에 ALL이 포함되어 있습니다. 특정 구분만 삭제하려면 먼저 LN / RULE을 지정하세요.',
+      confirmAllBucketsCheck: '이 채보의 모든 구분 스코어 기록을 삭제함을 확인합니다',
+      localUnchangedNote:
+        'BMZ Player 로컬 기록 및 외부 IR(rianIR, BMS-IR, Bokutachi 등)에는 반영되지 않습니다.',
+      irreversibleNote:
+        '이 작업은 되돌릴 수 없습니다. 삭제한 제출 키는 재전송으로 복원되지 않습니다.',
+      confirmDelete: '삭제',
+      cancel: '취소',
+      deletedToast: '스코어 {count}건을 삭제했습니다',
+      deletedSingleToast: '스코어 기록을 삭제했습니다',
+      deleteFailed: '스코어 삭제에 실패했습니다.',
+    },
     reportShare: {
       saveImage: '이미지 저장',
       copyImage: '이미지 복사',
@@ -762,6 +821,24 @@ const ko = {
 
 const zhCN = {
   messages: {
+    scoreDelete: {
+      openChartDelete: '删除成绩',
+      deleteSingleAction: '删除此条记录',
+      chartModalTitle: '删除 BMZ IR 成绩',
+      singleModalTitle: '删除单条成绩记录',
+      scopeCurrentBucket: '仅删除当前所选区分 ({bucket})',
+      scopeAllBuckets: '删除该谱面全部区分的成绩',
+      allFilterHint:
+        '筛选条件包含 ALL，若要仅删除单个区分请先指定 LN / RULE，或明确确认删除全部区分。',
+      confirmAllBucketsCheck: '我确认删除该谱面全部区分的所有成绩记录',
+      localUnchangedNote: '不会修改 BMZ Player 本地记录或外部 IR（rianIR、BMS-IR、Bokutachi 等）。',
+      irreversibleNote: '此操作无法撤销。已删除的提交记录不会因重传而恢复。',
+      confirmDelete: '删除',
+      cancel: '取消',
+      deletedToast: '已删除 {count} 条成绩记录',
+      deletedSingleToast: '已删除该条成绩记录',
+      deleteFailed: '删除成绩失败。',
+    },
     reportShare: {
       saveImage: '保存图片',
       copyImage: '复制图片',
@@ -1011,6 +1088,24 @@ const zhCN = {
 
 const zhTW = {
   messages: {
+    scoreDelete: {
+      openChartDelete: '刪除成績',
+      deleteSingleAction: '刪除此筆紀錄',
+      chartModalTitle: '刪除 BMZ IR 成績',
+      singleModalTitle: '刪除單筆成績紀錄',
+      scopeCurrentBucket: '僅刪除目前所選區分 ({bucket})',
+      scopeAllBuckets: '刪除該譜面全部區分的成績',
+      allFilterHint:
+        '篩選條件包含 ALL，若要僅刪除單一區分請先指定 LN / RULE，或明確確認刪除全部區分。',
+      confirmAllBucketsCheck: '我確認刪除該譜面全部區分的所有成績紀錄',
+      localUnchangedNote: '不會修改 BMZ Player 本地紀錄或外部 IR（rianIR、BMS-IR、Bokutachi 等）。',
+      irreversibleNote: '此操作無法復原。已刪除的提交紀錄不會因重傳而恢復。',
+      confirmDelete: '刪除',
+      cancel: '取消',
+      deletedToast: '已刪除 {count} 筆成績紀錄',
+      deletedSingleToast: '已刪除該筆成績紀錄',
+      deleteFailed: '刪除成績失敗。',
+    },
     reportShare: {
       saveImage: '儲存圖片',
       copyImage: '複製圖片',

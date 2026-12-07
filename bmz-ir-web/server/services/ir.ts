@@ -2,8 +2,12 @@ export {
   CLEAR_RANK,
   MAX_LOCAL_BACKFILL_DELETE_BATCH_SIZE,
   IrBackfillCleanupError,
+  IrDeletedScoreSubmissionError,
   IrEvidenceValidationError,
+  IrScoreDeleteConflictError,
   IrScoreNotFoundError,
+  LN_POLICIES,
+  RULE_MODES,
   arrangeOptionsFromPlayOptions,
   asRuleMode,
   isRecord,
@@ -17,9 +21,21 @@ export {
   validateScoreSubmission,
   validateSeedOptions,
 } from './ir/common'
-export type { IrRequestUser, LocalBackfillDeleteResult, RankingQuery } from './ir/common'
+export type {
+  IrRequestUser,
+  LocalBackfillDeleteResult,
+  RankingQuery,
+  SelfChartScoreDeleteScope,
+  SelfScoreDeleteResult,
+} from './ir/common'
 export { getRanking } from './ir/ranking'
-export { attestScore, deleteLocalBackfillScores, submitScore } from './ir/submission'
+export {
+  attestScore,
+  deleteLocalBackfillScores,
+  deleteSelfChartScores,
+  deleteSelfScoreById,
+  submitScore,
+} from './ir/submission'
 export { resolveVerification, stableStringify } from './ir/verification'
 
 import {

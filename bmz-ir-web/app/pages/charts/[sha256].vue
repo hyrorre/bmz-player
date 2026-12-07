@@ -93,10 +93,14 @@ const rankingScopes = computed(() => [
   ...(user.value ? [{ label: t('ranking.selfAndRivals'), value: 'self_and_rivals' as const }] : []),
 ])
 
-const { data: detail, error: detailError } = await useFetch<ChartDetail>(
-  () => `/api/v1/charts/${sha256.value}`,
-  { immediate: canLoadChart.value, watch: [sha256] },
-)
+const {
+  data: detail,
+  error: detailError,
+  refresh: refreshDetail,
+} = await useFetch<ChartDetail>(() => `/api/v1/charts/${sha256.value}`, {
+  immediate: canLoadChart.value,
+  watch: [sha256],
+})
 const chartHashes = computed(() => {
   if (!detail.value) return []
   const { md5, sha256 } = detail.value.chart
@@ -146,6 +150,7 @@ const {
   data: ranking,
   pending: rankingPending,
   error: rankingError,
+  refresh: refreshRanking,
 } = await useFetch<IrRanking>(() => `/api/v1/charts/${sha256.value}/ranking`, {
   immediate: canLoadChart.value,
   query: computed(() => ({ ...rankingQuery.value, scope: rankingScope.value })),
@@ -166,10 +171,133 @@ const {
   pending: selfHistoryPending,
   error: selfHistoryError,
   openHistory,
+  refreshAfterDelete: refreshHistoryAfterDelete,
 } = useSelfScoreHistory<IrScoreHistoryResult>(
   () => `/api/v1/charts/${sha256.value}/self-scores`,
   () => ({ ...ruleQuery.value, scope: 'self' }),
 )
+
+const toast = useToast()
+const chartDeleteModalOpen = ref(false)
+const chartDeleteScope = ref<'bucket' | 'all_buckets'>('bucket')
+const confirmAllBucketsDelete = ref(false)
+const chartDeletePending = ref(false)
+const chartDeleteError = ref('')
+
+const singleDeleteTarget = ref<IrScoreHistoryResult['scores'][number] | null>(null)
+const singleDeleteModalOpen = computed({
+  get: () => Boolean(singleDeleteTarget.value),
+  set: (value: boolean) => {
+    if (!value && !singleDeletePending.value) {
+      singleDeleteTarget.value = null
+      singleDeleteError.value = ''
+    }
+  },
+})
+const singleDeletePending = ref(false)
+const singleDeleteError = ref('')
+
+const explicitBucketTarget = computed(() => {
+  const resolvedRule = ruleQuery.value.rule_mode
+  const resolvedLn = lnPolicies.value.length
+    ? ruleQuery.value.ln_policy
+    : (selfBestEntry.value?.score.ln_policy ?? 'AutoLn')
+  if (!resolvedRule || !resolvedLn) return null
+  return {
+    ln_policy: resolvedLn,
+    double_option: 'off' as const,
+    rule_mode: resolvedRule,
+    scoring: 'bms_ex_score_v1' as const,
+  }
+})
+
+const explicitBucketLabel = computed(() => {
+  const target = explicitBucketTarget.value
+  if (!target) return ''
+  const parts = [
+    ...(lnPolicies.value.length ? [lnPolicyLabel(target.ln_policy)] : []),
+    ruleModeLabel(target.rule_mode),
+    target.double_option,
+  ]
+  return parts.join(' / ')
+})
+
+const canConfirmChartDelete = computed(() => {
+  if (chartDeletePending.value) return false
+  if (chartDeleteScope.value === 'bucket') {
+    return Boolean(explicitBucketTarget.value)
+  }
+  return confirmAllBucketsDelete.value
+})
+
+function openChartDeleteModal() {
+  chartDeleteError.value = ''
+  confirmAllBucketsDelete.value = false
+  chartDeleteScope.value = explicitBucketTarget.value ? 'bucket' : 'all_buckets'
+  chartDeleteModalOpen.value = true
+}
+
+function requestSingleScoreDelete(score: IrScoreHistoryResult['scores'][number]) {
+  singleDeleteError.value = ''
+  singleDeleteTarget.value = score
+}
+
+async function refreshAfterScoreDeletion() {
+  expandedScoreRow.value = null
+  await Promise.all([refreshDetail(), refreshRanking(), refreshHistoryAfterDelete()])
+}
+
+async function executeChartScoreDelete() {
+  if (!canConfirmChartDelete.value) return
+  chartDeletePending.value = true
+  chartDeleteError.value = ''
+  try {
+    const body =
+      chartDeleteScope.value === 'bucket' && explicitBucketTarget.value
+        ? { scope: 'bucket', ...explicitBucketTarget.value }
+        : { scope: 'all_buckets' }
+    const result = await $fetch<{ deleted_count: number }>(
+      `/api/v1/charts/${sha256.value}/self-scores`,
+      { method: 'DELETE', body },
+    )
+    chartDeleteModalOpen.value = false
+    await refreshAfterScoreDeletion()
+    toast.add({
+      title: t('scoreDelete.deletedToast', { count: result.deleted_count }),
+      color: 'success',
+    })
+  } catch (error) {
+    chartDeleteError.value =
+      (error as { data?: { message?: string }; statusMessage?: string })?.data?.message ||
+      (error as { statusMessage?: string })?.statusMessage ||
+      t('scoreDelete.deleteFailed')
+  } finally {
+    chartDeletePending.value = false
+  }
+}
+
+async function executeSingleScoreDelete() {
+  const target = singleDeleteTarget.value
+  if (!target || singleDeletePending.value) return
+  singleDeletePending.value = true
+  singleDeleteError.value = ''
+  try {
+    await $fetch(`/api/v1/scores/${target.score_id}`, { method: 'DELETE' })
+    singleDeleteTarget.value = null
+    await refreshAfterScoreDeletion()
+    toast.add({
+      title: t('scoreDelete.deletedSingleToast'),
+      color: 'success',
+    })
+  } catch (error) {
+    singleDeleteError.value =
+      (error as { data?: { message?: string }; statusMessage?: string })?.data?.message ||
+      (error as { statusMessage?: string })?.statusMessage ||
+      t('scoreDelete.deleteFailed')
+  } finally {
+    singleDeletePending.value = false
+  }
+}
 
 const canShowSelfArea = computed(() => Boolean(selfBestEntry.value || detail.value?.stats.self))
 const { expandedScoreRow, scoreDetailsId, toggleScoreDetails } = useScoreDisclosure()
@@ -338,9 +466,18 @@ useSeoMeta({ title: () => detail.value?.chart.title ?? t('chart.title') })
               </p>
             </div>
             <p v-else class="text-sm text-neutral-400">{{ t('ranking.noPersonalBest') }}</p>
-            <div class="flex shrink-0 items-center justify-end gap-2">
+            <div class="flex shrink-0 flex-wrap items-center justify-end gap-2">
               <UButton icon="i-lucide-list" color="neutral" variant="subtle" @click="openHistory">
                 {{ t('ranking.selfHistory') }}
+              </UButton>
+              <UButton
+                v-if="user"
+                icon="i-lucide-trash-2"
+                color="error"
+                variant="soft"
+                @click="openChartDeleteModal"
+              >
+                {{ t('scoreDelete.openChartDelete') }}
               </UButton>
               <ScoreDetailToggle
                 v-if="selfBestEntry"
@@ -492,7 +629,127 @@ useSeoMeta({ title: () => detail.value?.chart.title ?? t('chart.title') })
           :score-detail-id="(score) => score.score_id"
           :show-ln="Boolean(lnPolicies.length)"
           :score-option="(score) => formatRankingArrange(score, detail?.chart.mode ?? null)"
+          :allow-delete="Boolean(user)"
+          :deleting-score-id="singleDeletePending ? (singleDeleteTarget?.score_id ?? null) : null"
+          @delete-score="requestSingleScoreDelete"
         />
+
+        <UModal
+          v-model:open="chartDeleteModalOpen"
+          :title="t('scoreDelete.chartModalTitle')"
+          :ui="{ content: 'sm:max-w-lg' }"
+        >
+          <template #body>
+            <div class="space-y-4 text-sm">
+              <p class="font-medium">{{ detail.chart.title }}</p>
+
+              <div class="space-y-2 rounded-lg border border-default p-3">
+                <label v-if="explicitBucketTarget" class="flex cursor-pointer items-start gap-2">
+                  <input v-model="chartDeleteScope" type="radio" value="bucket" class="mt-1" />
+                  <span>
+                    {{ t('scoreDelete.scopeCurrentBucket', { bucket: explicitBucketLabel }) }}
+                  </span>
+                </label>
+                <p v-else class="text-xs text-muted">
+                  {{ t('scoreDelete.allFilterHint') }}
+                </p>
+
+                <label class="flex cursor-pointer items-start gap-2">
+                  <input v-model="chartDeleteScope" type="radio" value="all_buckets" class="mt-1" />
+                  <span>{{ t('scoreDelete.scopeAllBuckets') }}</span>
+                </label>
+
+                <label
+                  v-if="chartDeleteScope === 'all_buckets'"
+                  class="mt-2 flex cursor-pointer items-start gap-2 rounded bg-elevated p-2 text-xs"
+                >
+                  <input v-model="confirmAllBucketsDelete" type="checkbox" class="mt-0.5" />
+                  <span>{{ t('scoreDelete.confirmAllBucketsCheck') }}</span>
+                </label>
+              </div>
+
+              <div class="space-y-1 text-xs text-muted">
+                <p>{{ t('scoreDelete.localUnchangedNote') }}</p>
+                <p>{{ t('scoreDelete.irreversibleNote') }}</p>
+              </div>
+
+              <UAlert v-if="chartDeleteError" color="error" :description="chartDeleteError" />
+            </div>
+          </template>
+          <template #footer>
+            <div class="flex w-full justify-end gap-2">
+              <UButton
+                color="neutral"
+                variant="outline"
+                :disabled="chartDeletePending"
+                @click="chartDeleteModalOpen = false"
+              >
+                {{ t('scoreDelete.cancel') }}
+              </UButton>
+              <UButton
+                color="error"
+                :loading="chartDeletePending"
+                :disabled="!canConfirmChartDelete"
+                @click="executeChartScoreDelete"
+              >
+                {{ t('scoreDelete.confirmDelete') }}
+              </UButton>
+            </div>
+          </template>
+        </UModal>
+
+        <UModal
+          v-model:open="singleDeleteModalOpen"
+          :title="t('scoreDelete.singleModalTitle')"
+          :ui="{ content: 'sm:max-w-lg' }"
+        >
+          <template #body>
+            <div v-if="singleDeleteTarget" class="space-y-3 text-sm">
+              <p class="font-medium">{{ detail.chart.title }}</p>
+              <div class="rounded-lg border border-default p-3 text-xs space-y-1">
+                <p>
+                  EX SCORE: {{ singleDeleteTarget.ex_score }} /
+                  {{ singleDeleteTarget.max_ex_score }} ({{ singleDeleteTarget.clear }})
+                </p>
+                <p>
+                  <template v-if="lnPolicies.length"
+                    >{{ lnPolicyLabel(singleDeleteTarget.ln_policy) }} / </template
+                  >{{ ruleModeLabel(singleDeleteTarget.rule_mode) }} /
+                  {{ singleDeleteTarget.double_option }}
+                </p>
+                <p class="text-muted">
+                  <ScoreTableDateTime
+                    :value="singleDeleteTarget.played_at ?? singleDeleteTarget.server_received_at"
+                  />
+                </p>
+              </div>
+              <div class="space-y-1 text-xs text-muted">
+                <p>{{ t('scoreDelete.localUnchangedNote') }}</p>
+                <p>{{ t('scoreDelete.irreversibleNote') }}</p>
+              </div>
+              <UAlert v-if="singleDeleteError" color="error" :description="singleDeleteError" />
+            </div>
+          </template>
+          <template #footer>
+            <div class="flex w-full justify-end gap-2">
+              <UButton
+                color="neutral"
+                variant="outline"
+                :disabled="singleDeletePending"
+                @click="singleDeleteModalOpen = false"
+              >
+                {{ t('scoreDelete.cancel') }}
+              </UButton>
+              <UButton
+                color="error"
+                :loading="singleDeletePending"
+                @click="executeSingleScoreDelete"
+              >
+                {{ t('scoreDelete.confirmDelete') }}
+              </UButton>
+            </div>
+          </template>
+        </UModal>
       </template>
     </section>
   </main>

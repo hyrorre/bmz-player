@@ -2,6 +2,7 @@ import { createError, getQuery, readBody } from 'h3'
 import { IrIdempotencyCollisionError } from '../../services/ir/idempotency'
 import { IrClientVersionError, clientVersionErrorResponse } from '../../services/ir/client_version'
 import {
+  IrDeletedScoreSubmissionError,
   IrEvidenceValidationError,
   parseRankingScope,
   submitScore,
@@ -41,6 +42,13 @@ export default defineEventHandler(async (event) => {
     }
     if (error instanceof IrModerationError) {
       throw moderationHttpError(error.code)
+    }
+    if (error instanceof IrDeletedScoreSubmissionError) {
+      throw createError({
+        statusCode: 410,
+        statusMessage: error.message,
+        data: { code: 'SCORE_DELETED' },
+      })
     }
     if (error instanceof IrIdempotencyCollisionError) {
       throw createError({ statusCode: 409, statusMessage: error.message })

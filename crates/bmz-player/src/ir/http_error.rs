@@ -8,6 +8,7 @@ pub(crate) struct IrHttpResponseError {
     status: StatusCode,
     retry_after_seconds: Option<u64>,
     moderation_code: Option<IrModerationCode>,
+    score_deleted: bool,
 }
 
 /// BMZ IR がアカウント・譜面の制限で送信を拒否したときに返す `data.code`。
@@ -82,6 +83,14 @@ pub(crate) fn status_code_from_error(error: &anyhow::Error) -> Option<StatusCode
         .find_map(|cause| cause.downcast_ref::<IrHttpResponseError>().map(|error| error.status))
 }
 
+pub(crate) fn is_score_deleted_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<IrHttpResponseError>()
+            .is_some_and(|error| error.score_deleted || error.status == StatusCode::GONE)
+    })
+}
+
 pub(crate) fn http_response_error(
     label: &str,
     status: StatusCode,
@@ -90,6 +99,8 @@ pub(crate) fn http_response_error(
 ) -> anyhow::Error {
     let moderation_code =
         (status == StatusCode::FORBIDDEN).then(|| moderation_code_from_body(body)).flatten();
+    let score_deleted = status == StatusCode::GONE
+        || error_code_from_body(body).as_deref() == Some("SCORE_DELETED");
     let mut summary =
         format!("{label} failed: {}", response_error_summary(status, body, retry_after));
     if let Some(code) = moderation_code {
@@ -97,18 +108,19 @@ pub(crate) fn http_response_error(
         summary.push_str(" [");
         summary.push_str(code.as_code());
         summary.push(']');
+    } else if score_deleted {
+        summary.push_str(" [SCORE_DELETED]");
     }
     anyhow::Error::new(IrHttpResponseError {
         summary,
         status,
         retry_after_seconds: retry_after.and_then(parse_retry_after_seconds),
         moderation_code,
+        score_deleted,
     })
 }
 
-/// `{"data":{"code":"ACCOUNT_BANNED"}}` の形のエラーbodyから制限コードを読む。
-/// 未知のコードや他のproviderの403は通常の認証エラーとして扱う。
-fn moderation_code_from_body(body: &str) -> Option<IrModerationCode> {
+fn error_code_from_body(body: &str) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct ErrorBody {
         data: Option<ErrorData>,
@@ -117,7 +129,13 @@ fn moderation_code_from_body(body: &str) -> Option<IrModerationCode> {
     struct ErrorData {
         code: Option<String>,
     }
-    let code = serde_json::from_str::<ErrorBody>(body).ok()?.data?.code?;
+    serde_json::from_str::<ErrorBody>(body).ok()?.data?.code
+}
+
+/// `{"data":{"code":"ACCOUNT_BANNED"}}` の形のエラーbodyから制限コードを読む。
+/// 未知のコードや他のproviderの403は通常の認証エラーとして扱う。
+fn moderation_code_from_body(body: &str) -> Option<IrModerationCode> {
+    let code = error_code_from_body(body)?;
     IrModerationCode::from_code(&code)
 }
 

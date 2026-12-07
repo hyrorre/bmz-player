@@ -38,5 +38,18 @@ export function useSelfScoreHistory<T>(url: () => string, filters: () => Record<
     await refresh()
   }
 
-  return { open, page, limit, data, pending, error, openHistory }
+  async function refreshAfterDelete() {
+    if (!open.value) return
+    await refresh()
+    const payload = data.value as { scores?: unknown[]; pagination?: { total?: number } } | null
+    if (payload?.scores && payload.scores.length === 0 && page.value > 1) {
+      const total = Number(payload.pagination?.total ?? 0)
+      const nextPage = Math.max(1, Math.ceil(total / limit))
+      if (nextPage !== page.value) {
+        page.value = nextPage
+      }
+    }
+  }
+
+  return { open, page, limit, data, pending, error, openHistory, refresh, refreshAfterDelete }
 }

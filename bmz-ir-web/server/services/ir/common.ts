@@ -114,6 +114,26 @@ export interface BestScoreRow extends BestScoreCandidate {
 export class IrEvidenceValidationError extends Error {}
 export class IrScoreNotFoundError extends Error {}
 export class IrBackfillCleanupError extends Error {}
+export class IrDeletedScoreSubmissionError extends Error {}
+export class IrScoreDeleteConflictError extends Error {}
+
+export interface SelfScoreDeleteResult {
+  deleted_count: number
+  deleted_score_ids?: string[]
+  chart_sha256: string
+}
+
+export type SelfChartScoreDeleteScope =
+  | {
+      scope: 'bucket'
+      ln_policy: LnScorePolicy
+      double_option: IrDoubleOption
+      rule_mode: IrRuleMode
+      scoring: 'bms_ex_score_v1'
+    }
+  | {
+      scope: 'all_buckets'
+    }
 
 export interface ScoreAttestationPayload {
   score_id: string

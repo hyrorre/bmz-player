@@ -12,6 +12,11 @@ defineProps<{
   scoreDetailId?: (score: T) => string
   showLn: boolean
   scoreOption: (score: T) => string
+  allowDelete?: boolean
+  deletingScoreId?: string | null
+}>()
+const emit = defineEmits<{
+  deleteScore: [score: T]
 }>()
 const open = defineModel<boolean>('open', { required: true })
 const page = defineModel<number>('page', { required: true })
@@ -79,11 +84,23 @@ watch([open, page], () => {
                 <td class="px-2 py-2 text-right tabular-nums">{{ scoreBp(score) }}</td>
                 <td class="px-2 py-2 text-right tabular-nums">{{ scoreCb(score) ?? '-' }}</td>
                 <td class="sticky right-0 z-10 bg-default px-1 py-1">
-                  <ScoreDetailToggle
-                    :expanded="expandedScoreRow === scoreKey(score)"
-                    :controls="scoreDetailsId"
-                    @toggle="toggleScoreDetails(scoreKey(score))"
-                  />
+                  <div class="flex items-center justify-end gap-1">
+                    <UButton
+                      v-if="allowDelete"
+                      icon="i-lucide-trash-2"
+                      color="error"
+                      variant="ghost"
+                      size="xs"
+                      :loading="deletingScoreId === scoreKey(score)"
+                      :aria-label="t('scoreDelete.deleteSingleAction')"
+                      @click="emit('deleteScore', score)"
+                    />
+                    <ScoreDetailToggle
+                      :expanded="expandedScoreRow === scoreKey(score)"
+                      :controls="scoreDetailsId"
+                      @toggle="toggleScoreDetails(scoreKey(score))"
+                    />
+                  </div>
                 </td>
               </tr>
               <tr
