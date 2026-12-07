@@ -197,17 +197,48 @@ pub async fn sync_ir_score_batch(
         },
         now,
     )?;
-    let Some(first) = jobs.first() else {
+    if jobs.is_empty() {
         return Ok(step);
-    };
+    }
     step.batch = true;
-    let (provider_key, account_id) = (first.provider.clone(), first.account_id.clone());
+    let claimed = jobs.clone();
+    match send_claimed_batch(network_db, profile_root, logs_dir, ir_config, now, jobs, &mut step)
+        .await
+    {
+        Ok(()) => {
+            step.report.processed = step.jobs;
+            Ok(step)
+        }
+        Err(error) => {
+            // DB の更新・成功台帳の記録などで、送信状態を確定できなかった。送信中のまま残った
+            // job（記録を終えた job は状態が変わっているため対象外）を claim 前に戻し、次の実行で
+            // すぐ送り直せるようにする。送信済みでも同じ idempotency key と payload で送るため、
+            // サーバーに保存済みなら existing になる。戻せなかった job は lease の後に再び取得する。
+            if let Err(release_error) = network_db.release_claimed_ir_score_jobs(&claimed, now) {
+                tracing::warn!(error = %release_error, "failed to release claimed IR score jobs");
+            }
+            Err(error)
+        }
+    }
+}
+
+/// claim した job を送り、各 job の結果を `step` に記録する。
+async fn send_claimed_batch(
+    network_db: &mut NetworkDatabase,
+    profile_root: &Path,
+    logs_dir: &Path,
+    ir_config: &IrConfig,
+    now: i64,
+    jobs: Vec<IrScoreJobRecord>,
+    step: &mut IrBatchStep,
+) -> Result<()> {
+    let (provider_key, account_id) = (jobs[0].provider.clone(), jobs[0].account_id.clone());
     let started = Instant::now();
     let job_now = || now.saturating_add(started.elapsed().as_secs() as i64);
     let Some(provider) = provider_config(ir_config, &provider_key) else {
         // claim 対象は設定済みの provider に限るため、通常は起きない。
         network_db.release_claimed_ir_score_jobs(&jobs, now)?;
-        return Ok(step);
+        return Ok(());
     };
     // 削除済みスコアの拒否を `ineligible` にするかは、単曲送信と同じ判定に従う。
     let is_bmz_official = crate::ir::bmz_official::is_bmz_rival_provider(provider);
@@ -221,8 +252,7 @@ pub async fn sync_ir_score_batch(
         }
     }
     if prepared.is_empty() {
-        step.report.processed = step.jobs;
-        return Ok(step);
+        return Ok(());
     }
 
     // 認証情報と device key は、要求ごとではなくバッチごとに1回だけ確かめる。
@@ -255,8 +285,7 @@ pub async fn sync_ir_score_batch(
                 if !unsent.is_empty() {
                     network_db.release_claimed_ir_score_jobs(&unsent, now)?;
                 }
-                step.report.processed = step.jobs;
-                return Ok(step);
+                return Ok(());
             }
         };
     let client = BmzOfficialIrClient::new(&provider.base_url, credentials.access_token)?;
@@ -319,7 +348,7 @@ pub async fn sync_ir_score_batch(
                     network_db,
                     logs_dir,
                     is_bmz_official,
-                    &mut step,
+                    step,
                     group,
                     &text,
                     job_now(),
@@ -435,8 +464,7 @@ pub async fn sync_ir_score_batch(
     if !unsent.is_empty() {
         network_db.release_claimed_ir_score_jobs(&unsent, now)?;
     }
-    step.report.processed = step.jobs;
-    Ok(step)
+    Ok(())
 }
 
 impl IrBatchStep {
@@ -686,9 +714,7 @@ fn apply_batch_results(
                 response_json: response.to_string(),
                 include_ranking: false,
             })?,
-            BatchItemOutcome::Rejected(error) => {
-                completion.fail(error, FailureStage::Submission)?;
-            }
+            BatchItemOutcome::Rejected(error) => completion.reject(error)?,
             BatchItemOutcome::Failed(error) => {
                 completion.fail(error, FailureStage::Submission)?;
                 step.server_failure = true;

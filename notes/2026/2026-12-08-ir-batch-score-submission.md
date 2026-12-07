@@ -112,6 +112,19 @@ bestのUPSERTの式の使い回しで、SQLの文字列化は50件あたり11.6m
 - `cargo test -p bmz-player --locked`: このworktreeではスキンのsubmodule（Luxez-Flat等）が無く、
   `skin_loader` の28件が素材の欠落で失敗する。それ以外は成功。
 
+## レビュー対応
+
+PR #218 のレビューで、次を直した。
+
+- バッチの `rejected` を自動では送り直さない（`IR_JOB_NO_AUTO_RETRY_AT`。手動の再送は可能）。
+  `INVALID_PAYLOAD`・`INVALID_EVIDENCE`・`IDEMPOTENCY_CONFLICT`・`CLIENT_VERSION_UNSUPPORTED` は
+  同じpayloadでは結果が変わらない。単曲の送信の4xxは従来どおりbackoffで送り直す。
+- 連続失敗がバッチの途中で10件に達したら、同じバッチの後続の成功があっても止める。
+- 失敗分の一括再送で、送信状態を確定できない内部エラー（DBの更新・成功台帳の記録）が起きたら、
+  次のバッチへ進まずに止める。`sync_ir_score_batch` は、エラー時に送信中のまま残ったjobをclaim前に戻す。
+
+削除済み投稿（#216のtombstone）とローカル削除（#215）との整合は、両PRのマージ後にmainへ追従して対応する。
+
 ## 残課題・リスク
 
 - WorkersのCPU時間: 50件の要求のJSはローカルで約15〜17ms（p95 約25ms）。Workers Paid（既定30秒）では問題ないが、

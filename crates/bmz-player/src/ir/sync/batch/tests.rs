@@ -222,11 +222,36 @@ fn breaker_counts_batch_failures_in_queue_order() {
         Some(IrManualStop::ConsecutiveFailures { consecutive: 10 })
     );
 
-    // 失敗の後に成功があれば止めない。
+    // バッチの途中で上限に達したら、同じバッチの後続の成功があっても止める。
     let mut breaker = IrFailureBreaker::default();
     let mut mixed = vec![job; 30];
     mixed.push(None);
-    assert_eq!(breaker.record_batch(&step_with(mixed)), None);
+    assert_eq!(
+        breaker.record_batch(&step_with(mixed)),
+        Some(IrManualStop::ConsecutiveFailures { consecutive: 30 })
+    );
+    let mut breaker = IrFailureBreaker::default();
+    let mut exact = vec![job; 10];
+    exact.extend([None, None]);
+    assert_eq!(
+        breaker.record_batch(&step_with(exact)),
+        Some(IrManualStop::ConsecutiveFailures { consecutive: 10 })
+    );
+    // バッチをまたいで上限に達した場合も、後続の成功で解除しない。
+    let mut breaker = IrFailureBreaker::default();
+    assert_eq!(breaker.record_batch(&step_with(vec![job; 6])), None);
+    let mut crossing = vec![job; 4];
+    crossing.extend([None, job]);
+    assert_eq!(
+        breaker.record_batch(&step_with(crossing)),
+        Some(IrManualStop::ConsecutiveFailures { consecutive: 10 })
+    );
+    // 上限の手前で成功があれば数え直し、止めない。
+    let mut breaker = IrFailureBreaker::default();
+    let mut below = vec![job; 9];
+    below.push(None);
+    below.extend(vec![job; 9]);
+    assert_eq!(breaker.record_batch(&step_with(below)), None);
 
     // サーバー障害の疑いは件数によらず止める。
     let mut breaker = IrFailureBreaker::default();
@@ -697,12 +722,15 @@ async fn batch_records_each_score_like_a_single_submission() {
                 rejected_result(2, &keys[2], "rejected", 400, "INVALID_PAYLOAD"),
                 rejected_result(3, &keys[3], "rejected", 403, "CHART_BLOCKED"),
                 rejected_result(4, &keys[4], "failed", 503, "TEMPORARY_FAILURE"),
+                rejected_result(5, &keys[5], "rejected", 422, "CLIENT_VERSION_UNSUPPORTED"),
+                // 契約に反して一時的な status の拒否は、通常の失敗として送り直す。
+                rejected_result(6, &keys[6], "rejected", 503, "TEMPORARY_FAILURE"),
             ]}),
         )
     });
     let mut harness = Harness::new(&server.base_url);
     harness.enqueue(1, &sample_payload("key-1", true), 100);
-    for local_score_id in 2..=5 {
+    for local_score_id in 2..=7 {
         harness.enqueue(
             local_score_id,
             &sample_payload(&format!("key-{local_score_id}"), false),
@@ -715,14 +743,14 @@ async fn batch_records_each_score_like_a_single_submission() {
     let requests = server.requests();
     assert_eq!(requests.len(), 1, "one HTTP request for the whole claim");
     assert!(requests[0].body.starts_with("{\"scores\":["));
-    assert_eq!(requests[0].keys(), ["key-1", "key-2", "key-3", "key-4", "key-5"]);
+    assert_eq!(requests[0].keys(), ["key-1", "key-2", "key-3", "key-4", "key-5", "key-6", "key-7"]);
     assert!(!requests[0].path.contains("ranking"));
     assert!(step.batch);
-    assert_eq!((step.jobs, step.sent_scores), (5, 5));
-    assert_eq!((step.report.processed, step.report.submitted, step.report.failed), (5, 2, 3));
+    assert_eq!((step.jobs, step.sent_scores), (7, 7));
+    assert_eq!((step.report.processed, step.report.submitted, step.report.failed), (7, 2, 5));
     assert!(step.server_failure, "a temporary item failure stops the bulk send");
     assert!(step.report.included_rankings.is_empty());
-    assert_eq!(step.outcomes.len(), 5);
+    assert_eq!(step.outcomes.len(), 7);
     assert_eq!(step.outcomes[..2], [None, None]);
 
     // 新規・既存とも成功として台帳と remote ID を記録し、replay job も単曲と同じく作る。
@@ -743,10 +771,18 @@ async fn batch_records_each_score_like_a_single_submission() {
             .is_empty()
     );
 
+    // 恒久的な拒否は、モデレーションと同じく自動では送り直さない（手動の再送は可能）。
     let rejected = harness.job(3);
     assert_eq!((rejected.status.as_str(), rejected.attempt_count), ("failed", 1));
-    assert_eq!(rejected.next_attempt_at, NOW + 60);
+    assert_eq!(rejected.next_attempt_at, crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT);
     assert!(rejected.last_error.contains("INVALID_PAYLOAD reason"), "{}", rejected.last_error);
+    assert_eq!(step.outcomes[2], Some(IrSyncFailureClass::Job));
+    let outdated = harness.job(6);
+    assert_eq!(outdated.next_attempt_at, crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(outdated.last_error.contains("CLIENT_VERSION_UNSUPPORTED"), "{}", outdated.last_error);
+    let misreported = harness.job(7);
+    assert_eq!((misreported.status.as_str(), misreported.next_attempt_at), ("failed", NOW + 60));
+    assert_eq!(step.outcomes[6], Some(IrSyncFailureClass::Transient));
     let blocked = harness.job(4);
     assert_eq!(blocked.next_attempt_at, crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT);
     assert!(blocked.last_error.ends_with("[CHART_BLOCKED]"), "{}", blocked.last_error);
@@ -1105,4 +1141,72 @@ async fn manual_bulk_send_reports_batch_progress_and_resumes_after_cancel() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].keys().len(), 20);
     assert!((1..=70).all(|local| harness.job(local).status == "succeeded"));
+}
+
+#[tokio::test]
+async fn bulk_resend_stops_and_releases_claims_when_completion_cannot_be_saved() {
+    let server = MockIr::spawn(|request| Reply::Json(200, all_created(request)));
+    let mut harness = Harness::new(&server.base_url);
+    harness.enqueue_many(51);
+    let db = &harness.boot.network_db;
+    db.conn()
+        .execute_batch(
+            "UPDATE ir_score_jobs SET status = 'failed', attempt_count = 1, updated_at = 100;
+             -- 送信の記録（claim の時刻以降への更新）だけを失敗させ、claim 前に戻す更新は通す。
+             CREATE TRIGGER fail_completion BEFORE UPDATE ON ir_score_jobs
+             WHEN OLD.status = 'sending' AND NEW.updated_at >= OLD.updated_at
+             BEGIN SELECT RAISE(ABORT, 'simulated completion failure'); END;",
+        )
+        .unwrap();
+    let ctx = crate::ir::manual::IrSyncContext {
+        score_db: &harness.boot.profile_paths.score_db,
+        profile_root: &harness.boot.profile_paths.root_dir,
+        logs_dir: &harness.data.paths.logs_dir,
+        ir_config: &harness.ir_config,
+    };
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+
+    let error = crate::ir::manual::resend_failed_jobs(
+        &ctx,
+        &mut harness.boot.network_db,
+        &harness.provider_key,
+        ACCOUNT,
+        &mut |_| {},
+        &cancel,
+    )
+    .await
+    .unwrap_err();
+
+    // 送信状態を確定できなかったら、次のバッチ（51件目）へ進まずに止める。
+    assert!(format!("{error:#}").contains("simulated completion failure"), "{error:#}");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].keys().len(), 50);
+    // claim した job は送信中のまま残さず、試行回数を進めずに claim 前へ戻す。
+    for local in 1..=51 {
+        let job = harness.job(local);
+        assert_eq!(
+            (job.status.as_str(), job.attempt_count, job.updated_at),
+            ("failed", 1, 100),
+            "job {local}"
+        );
+    }
+
+    // 再開すると同じ key と payload で送り直す（サーバーに保存済みなら existing になる）。
+    harness.boot.network_db.conn().execute_batch("DROP TRIGGER fail_completion;").unwrap();
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let report = crate::ir::manual::resend_failed_jobs(
+        &ctx,
+        &mut harness.boot.network_db,
+        &harness.provider_key,
+        ACCOUNT,
+        &mut |_| {},
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.submitted, report.failed), (51, 0));
+    let requests = server.requests();
+    assert_eq!(requests[1].body, requests[0].body);
+    assert!((1..=51).all(|local| harness.job(local).status == "succeeded"));
 }

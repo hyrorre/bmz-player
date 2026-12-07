@@ -84,6 +84,8 @@ impl IrFailureBreaker {
     /// 認証・アカウント制限・429 は単曲と同じく即座に止める。通信断・5xx・応答の欠落など
     /// サーバー障害の疑いがあれば、そのバッチで確認できなかった件数を連続失敗として止める
     /// （単曲へ切り替えて送り続けない）。それ以外の失敗は送信順に数え、成功で数え直す。
+    /// 連続失敗がバッチの途中で上限に達したら、同じバッチの後続の成功があっても止める
+    /// （単曲なら上限に達した時点で止まり、後続のjobは送られないため）。
     pub fn record_batch(&mut self, step: &IrBatchStep) -> Option<IrManualStop> {
         for failure in &step.report.failures {
             match failure.class {
@@ -99,21 +101,27 @@ impl IrFailureBreaker {
                 _ => {}
             }
         }
+        // 上限に達した連続失敗の最大の長さ。後続の成功で数え直しても解除しない。
+        let mut tripped: Option<u32> = None;
         for outcome in &step.outcomes {
             match outcome {
                 None => self.consecutive = 0,
                 // 譜面単位の拒否はサーバー障害ではないため、連続失敗には数えない。
                 Some(IrSyncFailureClass::Moderated(_)) => {}
-                Some(_) => self.consecutive = self.consecutive.saturating_add(1),
+                Some(_) => {
+                    self.consecutive = self.consecutive.saturating_add(1);
+                    if self.consecutive >= IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT {
+                        tripped = tripped.max(Some(self.consecutive));
+                    }
+                }
             }
         }
         if step.server_failure {
             return Some(IrManualStop::ConsecutiveFailures {
-                consecutive: self.consecutive.max(1),
+                consecutive: tripped.unwrap_or(self.consecutive).max(1),
             });
         }
-        (self.consecutive >= IR_MANUAL_CONSECUTIVE_FAILURE_LIMIT)
-            .then_some(IrManualStop::ConsecutiveFailures { consecutive: self.consecutive })
+        tripped.map(|consecutive| IrManualStop::ConsecutiveFailures { consecutive })
     }
 }
 

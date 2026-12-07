@@ -123,6 +123,17 @@ pub(super) async fn submit_ir_job(
     }
 }
 
+/// 失敗した job の次の扱い。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureDisposition {
+    /// backoff の後に自動で送り直す。モデレーションによる拒否だけは自動では送り直さない。
+    Retry,
+    /// 自動では送り直さない（`IR_JOB_NO_AUTO_RETRY_AT`）。手動の再送では送り直せる。
+    NoAutoRetry,
+    /// BMZ IR でプレイヤーが削除したスコア。手動の一括再送でも送り直さない。
+    Deleted,
+}
+
 /// Persistence and diagnostics for one claimed job. Network submission has no DB access.
 pub(super) struct JobCompletion<'a> {
     pub(super) network_db: &'a mut NetworkDatabase,
@@ -153,7 +164,49 @@ impl JobCompletion<'_> {
             FailureStage::Completion(_) => IrSyncFailureClass::Transient,
             FailureStage::Submission => classify_submission_error(&error),
         };
-        self.record_failure(message, class, retry_after_seconds_from_error(&error), receipt, event)
+        let disposition = if self.is_deleted_score_error(&error) {
+            FailureDisposition::Deleted
+        } else {
+            FailureDisposition::Retry
+        };
+        self.record_failure(
+            message,
+            class,
+            retry_after_seconds_from_error(&error),
+            receipt,
+            event,
+            disposition,
+        )
+    }
+
+    /// バッチ送信でサーバーが恒久的に拒否した要素（`rejected`）を記録する。
+    ///
+    /// 同じ payload を送り直しても結果は変わらないため、モデレーションによる拒否と同じく
+    /// 自動再試行を止める（`IR_JOB_NO_AUTO_RETRY_AT`）。手動の再送では送り直せる。
+    /// 削除済みのスコア（`SCORE_DELETED`）は単曲送信と同じく `ineligible` にする。
+    /// 契約に反して一時的な分類（5xx・429・401 / 403）の拒否が返った場合は、通常の失敗として
+    /// backoff の後に送り直す。
+    pub(super) fn reject(&mut self, error: anyhow::Error) -> Result<()> {
+        let class = classify_submission_error(&error);
+        let disposition = if self.is_deleted_score_error(&error) {
+            FailureDisposition::Deleted
+        } else if matches!(class, IrSyncFailureClass::Job | IrSyncFailureClass::Moderated(_)) {
+            FailureDisposition::NoAutoRetry
+        } else {
+            return self.fail(error, FailureStage::Submission);
+        };
+        self.record_failure(
+            format!("{error:#}"),
+            class,
+            None,
+            None,
+            "IR score submission rejected",
+            disposition,
+        )
+    }
+
+    fn is_deleted_score_error(&self, error: &anyhow::Error) -> bool {
+        is_permanently_deleted_submission_error(self.is_bmz_official, self.job.kind, error)
     }
 
     /// バッチ要求全体の失敗を、要求に含めた各 job へ同じ分類で記録する。
@@ -169,9 +222,11 @@ impl JobCompletion<'_> {
             retry_after_seconds,
             None,
             "IR score submission failed",
+            FailureDisposition::Retry,
         )
     }
 
+    /// 失敗を記録する。次の扱いは `disposition` で決める。
     fn record_failure(
         &mut self,
         message: String,
@@ -179,6 +234,7 @@ impl JobCompletion<'_> {
         retry_after_seconds: Option<u64>,
         receipt: Option<&SubmissionReceipt>,
         event: &str,
+        disposition: FailureDisposition,
     ) -> Result<()> {
         let (remote_id, request, response) =
             receipt.map_or(("", self.job.payload_json.as_str(), ""), |receipt| {
@@ -198,12 +254,14 @@ impl JobCompletion<'_> {
             response,
             &message,
         );
-        if is_permanently_deleted_submission_error(self.is_bmz_official, self.job.kind, &error) {
+        let no_auto_retry = disposition == FailureDisposition::NoAutoRetry
+            || matches!(class, IrSyncFailureClass::Moderated(_));
+        if disposition == FailureDisposition::Deleted {
             // Player-initiated deletion on BMZ IR is terminal and distinct from reversible
             // moderation holds: mark ineligible so neither background sync nor bulk failed-job
             // resend re-queues it.
             self.network_db.mark_ir_score_job_ineligible(self.job.id, self.now, &message)?;
-        } else if matches!(class, IrSyncFailureClass::Moderated(_)) {
+        } else if no_auto_retry {
             self.network_db.mark_ir_score_job_rejected(self.job.id, self.now, &message)?;
         } else {
             self.network_db.mark_ir_score_job_failed(

@@ -157,11 +157,12 @@ pub async fn resend_failed_jobs(
         {
             Ok(step) => step,
             Err(error) => {
+                // DB の更新・成功台帳の記録など、送信状態を確定できなかった。通常の一括送信と
+                // 同じく、次のバッチへ進まずに止める。送信中のままの job は
+                // `sync_ir_score_batch` が claim 前に戻し、戻せなくても lease の後に同じ
+                // idempotency key で送り直す（サーバーに保存済みなら existing になる）。
                 progress(IrManualProgress::JobError);
-                total.failed = total.failed.saturating_add(count);
-                total.messages.push(format!("score batch: {error:#}"));
-                processed = processed.saturating_add(count);
-                continue;
+                return Err(error);
             }
         };
         if step.unsupported {
