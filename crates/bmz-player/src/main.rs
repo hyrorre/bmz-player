@@ -203,6 +203,8 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let _appdata_use_guard =
+        bmz_player::paths::hold_appdata_shared_lock_if_using_legacy(&app_paths);
     let (startup_logging, startup_logging_error) =
         match load_startup_logging_config(&app_paths.config_toml) {
             Ok(config) => (config, None),

@@ -4,8 +4,14 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use bmz_updater::manifest::PackageKind;
 
+#[path = "paths/migration.rs"]
+mod migration;
 #[path = "paths/skin_access.rs"]
 mod skin_access;
+
+pub use migration::{
+    AppDataUseGuard, hold_appdata_shared_lock_if_using_legacy, migrate_installer_appdata_if_needed,
+};
 
 pub const RESOURCE_PATH_PREFIX: &str = "resource:";
 pub const DATA_PATH_PREFIX: &str = "data:";
@@ -391,6 +397,9 @@ fn default_logs_dir(data_dir: &Path, keep_auxiliary_dirs_with_data: bool) -> Pat
 /// Check whether the current (standard user) process can actually create and delete files
 /// inside `root`. Does not rely on path names like "Program Files" or elevated Setup checks.
 fn is_writable_install_root(root: &Path) -> bool {
+    if bmz_updater::manifest::reject_link(root).is_err() {
+        return false;
+    }
     let Ok(meta) = std::fs::symlink_metadata(root) else {
         return false;
     };
@@ -415,125 +424,6 @@ fn has_existing_user_data(dir: &Path) -> bool {
         return false;
     }
     ["config.toml", "library.db", "profiles", "skins"].iter().any(|name| dir.join(name).exists())
-}
-
-/// For writable Windows installer installations without env overrides, migrate existing
-/// legacy AppData (`%APPDATA%\BMZ Player` + `%LOCALAPPDATA%\BMZ Player\{cache,logs}`) into
-/// an adjacent `data/` directory before opening any database.
-///
-/// The migration copies into a temporary staging directory beside `data/`, verifies every
-/// copied file size, and atomically renames the staging directory to `data/`. Source AppData
-/// directories are intentionally preserved so other installations or rollbacks remain intact.
-pub fn migrate_installer_appdata_if_needed() {
-    #[cfg(windows)]
-    {
-        if env_path("BMZ_DATA_DIR").is_some()
-            || env_path("BMZ_CACHE_DIR").is_some()
-            || env_path("BMZ_LOGS_DIR").is_some()
-        {
-            return;
-        }
-        let Ok(exe) = std::env::current_exe() else { return };
-        let Some(root) = exe.parent() else { return };
-        let Ok(Some(manifest)) = bmz_updater::manifest::PackageManifest::read_optional(root) else {
-            return;
-        };
-        if manifest.kind != PackageKind::Installer {
-            return;
-        }
-        let Some(appdata) = platform_data_dir() else { return };
-        let cache = platform_cache_dir();
-        let logs = platform_logs_dir();
-        if let Err(error) =
-            migrate_appdata_to_adjacent_data(root, &appdata, cache.as_deref(), logs.as_deref())
-        {
-            crate::stdio::stderr_line(format_args!(
-                "Warning: could not migrate legacy AppData into adjacent data/: {error:#}; continuing with AppData"
-            ));
-        }
-    }
-}
-
-pub(crate) fn migrate_appdata_to_adjacent_data(
-    install_root: &Path,
-    appdata_dir: &Path,
-    legacy_cache_dir: Option<&Path>,
-    legacy_logs_dir: Option<&Path>,
-) -> Result<bool> {
-    let adjacent = install_root.join("data");
-    if adjacent.try_exists()? {
-        // Never overwrite or auto-merge into an existing adjacent data directory.
-        return Ok(false);
-    }
-    if !has_existing_user_data(appdata_dir) {
-        return Ok(false);
-    }
-    if !is_writable_install_root(install_root) {
-        return Ok(false);
-    }
-
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let staging = install_root.join(format!(".bmz-data-migration-{}-{stamp}", std::process::id()));
-    std::fs::create_dir(&staging)
-        .with_context(|| format!("failed to create migration staging dir {}", staging.display()))?;
-
-    let migration_result = (|| -> Result<()> {
-        copy_dir_recursive_verified(appdata_dir, &staging, true)?;
-        if let Some(cache) = legacy_cache_dir
-            && cache.is_dir()
-            && cache != appdata_dir.join("cache")
-        {
-            copy_dir_recursive_verified(cache, &staging.join("cache"), false)?;
-        }
-        if let Some(logs) = legacy_logs_dir
-            && logs.is_dir()
-            && logs != appdata_dir.join("logs")
-        {
-            copy_dir_recursive_verified(logs, &staging.join("logs"), false)?;
-        }
-        std::fs::rename(&staging, &adjacent).with_context(|| {
-            format!("failed to move staging dir {} to {}", staging.display(), adjacent.display())
-        })?;
-        Ok(())
-    })();
-
-    if let Err(error) = migration_result {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(error);
-    }
-    Ok(true)
-}
-
-fn copy_dir_recursive_verified(source: &Path, dest: &Path, overwrite: bool) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    for entry in std::fs::read_dir(source)? {
-        let entry = entry?;
-        let src_path = entry.path();
-        let meta = std::fs::symlink_metadata(&src_path)?;
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        let dst_path = dest.join(entry.file_name());
-        if meta.is_dir() {
-            copy_dir_recursive_verified(&src_path, &dst_path, overwrite)?;
-        } else if meta.is_file() {
-            if !overwrite && dst_path.exists() {
-                continue;
-            }
-            let copied = std::fs::copy(&src_path, &dst_path).with_context(|| {
-                format!("failed to copy {} to {}", src_path.display(), dst_path.display())
-            })?;
-            let expected = meta.len();
-            anyhow::ensure!(
-                copied == expected && std::fs::metadata(&dst_path)?.len() == expected,
-                "copied file size mismatch for {}",
-                src_path.display()
-            );
-        }
-    }
-    Ok(())
 }
 
 /// Cargo がこのワークスペースへ直接出力した開発用実行ファイルだけに、
@@ -929,59 +819,6 @@ mod tests {
         assert_eq!(paths.data_dir, root.join("installed/data"));
         assert_eq!(paths.cache_dir, paths.data_dir.join("cache"));
         assert_eq!(paths.logs_dir, paths.data_dir.join("logs"));
-    }
-
-    #[test]
-    fn migrate_appdata_to_adjacent_data_copies_and_verifies_without_removing_source() {
-        let (_temp, root) = temporary_path_root("installer-migrate");
-        let install_root = root.join("installed");
-        let appdata = root.join("appdata");
-        let local_cache = root.join("local/cache");
-        let local_logs = root.join("local/logs");
-        std::fs::create_dir_all(&install_root).unwrap();
-        std::fs::create_dir_all(appdata.join("profiles/default")).unwrap();
-        std::fs::create_dir_all(&local_cache).unwrap();
-        std::fs::create_dir_all(&local_logs).unwrap();
-        std::fs::write(appdata.join("config.toml"), b"version = 1\n").unwrap();
-        std::fs::write(appdata.join("library.db"), b"sqlite-main").unwrap();
-        std::fs::write(appdata.join("library.db-wal"), b"sqlite-wal").unwrap();
-        std::fs::write(appdata.join("profiles/default/score.db"), b"scores").unwrap();
-        std::fs::write(local_cache.join("cached.bin"), b"cache-data").unwrap();
-        std::fs::write(local_logs.join("bmz.log"), b"log-line\n").unwrap();
-
-        let migrated = migrate_appdata_to_adjacent_data(
-            &install_root,
-            &appdata,
-            Some(&local_cache),
-            Some(&local_logs),
-        )
-        .unwrap();
-        assert!(migrated);
-        assert_eq!(std::fs::read(install_root.join("data/config.toml")).unwrap(), b"version = 1\n");
-        assert_eq!(std::fs::read(install_root.join("data/library.db-wal")).unwrap(), b"sqlite-wal");
-        assert_eq!(
-            std::fs::read(install_root.join("data/profiles/default/score.db")).unwrap(),
-            b"scores"
-        );
-        assert_eq!(
-            std::fs::read(install_root.join("data/cache/cached.bin")).unwrap(),
-            b"cache-data"
-        );
-        assert_eq!(std::fs::read(install_root.join("data/logs/bmz.log")).unwrap(), b"log-line\n");
-        // Source AppData is preserved.
-        assert!(appdata.join("config.toml").exists());
-
-        // Second call does not overwrite or re-migrate when adjacent data already exists.
-        std::fs::write(install_root.join("data/config.toml"), b"version = 2\n").unwrap();
-        let second = migrate_appdata_to_adjacent_data(
-            &install_root,
-            &appdata,
-            Some(&local_cache),
-            Some(&local_logs),
-        )
-        .unwrap();
-        assert!(!second);
-        assert_eq!(std::fs::read(install_root.join("data/config.toml")).unwrap(), b"version = 2\n");
     }
 
     #[test]
