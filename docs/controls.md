@@ -492,6 +492,7 @@ LR2のリザルトスキンでは、次のように進みます。
 - G-BATTLEは2K / 4K / 5K / 6K / 7K / 8K / 9K / 10K / 14Kで使えます。`AUTOPLAY BATTLE` / `G-BATTLE`でバトルスキンを使うのは5K / 7Kだけで、ほかのキーモードは通常のスキンを使います。
 
 G-BATTLEの相手を指定したプレイでは、`CHART REPLICATION`で自分側の譜面を次のように決めます。
+`CHART REPLICATION`は、選曲画面の設定フォルダ内の`PLAY → CHART REPLICATION`、BMZ メニューの「ライバル」の「譜面再現」、対応スキンのボタンで変更できます。既定は`RIVALCHART`です。
 
 - `RIVALCHART`：相手の譜面オプションとseedを自分側にも適用します。
 - `RIVALCHART MIRROR`：相手の譜面を左右反転して使います。

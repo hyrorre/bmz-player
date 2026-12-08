@@ -5,14 +5,15 @@ use super::play::{
 use super::profile_config::{
     AssistLongNoteMode, AssistMineMode, AssistOptionConfig, AssistScrollMode, BgaExpandConfig,
     BgaModeConfig, BottomShiftableGaugeConfig, CLASSIC_HISPEED_STEP_MIN, CLASSIC_HISPEED_STEP_UNIT,
-    DifficultyTableLevelDisplay, DoubleOptionConfig, FLOATING_HISPEED_STEP_MIN,
-    FLOATING_HISPEED_STEP_UNIT, FastSlowDisplayScope, GaugeAutoShiftConfig, GaugeTypeConfig,
-    HISPEED_CHANGE_RATIO_MAX, HISPEED_CHANGE_RATIO_MIN, HISPEED_CHANGE_RATIO_UNIT,
-    HISPEED_STEP_MAX, HISPEED_TRANSITION_MS_MAX, HispeedChangeTypeConfig, HispeedConfigPreset,
-    HispeedDirectionConfig, HsFixConfig, JudgeAlgorithmConfig, KeyModeConversionConfig, LaneConfig,
-    ProfileConfig, RELEASE_BOUNCE_MS_MAX, RandomOptionConfig, ReplaySlotRule,
-    SRandomCorrectionConfig, SelectInputModeConfig, SevenToNinePattern, SevenToNineRuleMode,
-    SevenToNineType, SongPreviewMode, TargetOptionConfig, normalize_classic_hispeed_step,
+    ChartReplicationModeConfig, DifficultyTableLevelDisplay, DoubleOptionConfig,
+    FLOATING_HISPEED_STEP_MIN, FLOATING_HISPEED_STEP_UNIT, FastSlowDisplayScope,
+    GaugeAutoShiftConfig, GaugeTypeConfig, HISPEED_CHANGE_RATIO_MAX, HISPEED_CHANGE_RATIO_MIN,
+    HISPEED_CHANGE_RATIO_UNIT, HISPEED_STEP_MAX, HISPEED_TRANSITION_MS_MAX,
+    HispeedChangeTypeConfig, HispeedConfigPreset, HispeedDirectionConfig, HsFixConfig,
+    JudgeAlgorithmConfig, KeyModeConversionConfig, LaneConfig, ProfileConfig,
+    RELEASE_BOUNCE_MS_MAX, RandomOptionConfig, ReplaySlotRule, SRandomCorrectionConfig,
+    SelectInputModeConfig, SevenToNinePattern, SevenToNineRuleMode, SevenToNineType,
+    SongPreviewMode, TargetOptionConfig, normalize_classic_hispeed_step,
     normalize_floating_hispeed_step, normalize_hispeed_change_ratio,
 };
 use bmz_core::{freq::FreqAudioMode, lane::KeyMode};
@@ -57,6 +58,7 @@ impl SettingsEntryId {
         Self::DoubleOption,
         Self::HsFix,
         Self::Target,
+        Self::ChartReplicationMode,
         Self::BgaMode,
         Self::BgaExpand,
         Self::SessionMode,
@@ -282,6 +284,7 @@ impl SettingsEntryId {
             Self::ShowLnTailCap => "LN TAIL CAP",
             Self::ShowHiddenNotes => "SHOW HIDDEN NOTES",
             Self::GuideSe => "GUIDE SE",
+            Self::ChartReplicationMode => "CHART REPLICATION",
             Self::Hispeed => "CLASSIC HS",
             Self::HispeedMode => "HS CONFIG",
             Self::NormalHispeedLevel => "NORMAL HS",
@@ -425,6 +428,7 @@ impl SettingsEntryId {
             Self::ShowLnTailCap => "settings-entry-description-show-ln-tail-cap",
             Self::ShowHiddenNotes => "settings-entry-description-show-hidden-notes",
             Self::GuideSe => "settings-entry-description-guide-se",
+            Self::ChartReplicationMode => "settings-entry-description-chart-replication-mode",
             Self::Hispeed => "settings-entry-description-hispeed",
             Self::HispeedMode => "settings-entry-description-hispeed-mode",
             Self::NormalHispeedLevel => "settings-entry-description-normal-hispeed-level",
@@ -946,6 +950,19 @@ mod tests {
         assert!(profile.lane.constant_enabled);
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::GuideSe, 1));
         assert!(profile.play.guide_se);
+        assert!(SettingsEntryId::PLAY_ENTRIES.contains(&SettingsEntryId::ChartReplicationMode));
+        assert_eq!(
+            format_settings_value(&profile, SettingsEntryId::ChartReplicationMode),
+            "RIVALCHART"
+        );
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::ChartReplicationMode, 1));
+        assert_eq!(
+            format_settings_value(&profile, SettingsEntryId::ChartReplicationMode),
+            "RIVALCHART MIRROR"
+        );
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::ChartReplicationMode, -1));
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::ChartReplicationMode, -1));
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::ChartReplicationMode), "NONE");
         assert_eq!(format_settings_value(&profile, SettingsEntryId::NoteRetention), "OFF");
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::NoteRetention, 1));
         assert!(profile.play.note_retention);

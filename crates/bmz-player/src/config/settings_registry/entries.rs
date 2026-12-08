@@ -691,6 +691,15 @@ define_settings! {
         },
         format: |profile| format_bool_on_off(profile.play.guide_se),
     }
+    ChartReplicationMode(ChartReplicationModeConfig) {
+        value: [field rival.chart_replication_mode],
+        adjust: |profile, delta| {
+            let mode = &mut profile.rival.chart_replication_mode;
+            *mode = mode.cycle(delta > 0);
+            true
+        },
+        format: |profile| profile.rival.chart_replication_mode.as_str().to_owned(),
+    }
     Hispeed(f32) {
         value: [field lane.hispeed],
         adjust: |profile, delta| adjust_hispeed(

@@ -367,6 +367,9 @@ G-BATTLEでは、初回のプレイとクイックリトライで、元譜面の
   ローカルの参照先は`rival.entries`の`LocalProfile`と`profile_id`に保存します。
   IRログインは不要です。参照先のスコアは選択時とF5で読み込み、読み取り専用で扱います。
   比較条件・対応範囲は[操作方法](controls.md#irとライバル)を参照してください。
+- 「譜面再現」では、ライバルと対戦するときの自分側の譜面を`NONE` / `RIVALCHART` / `RIVALCHART MIRROR` / `RIVALOPTION`から選べます。
+  選曲画面の設定フォルダ内の`PLAY → CHART REPLICATION`と、対応スキンのボタン（event 344）でも変更できます。
+  `rival.chart_replication_mode`へ保存し、既定は`RIVALCHART`です。各値の動作は[操作方法](controls.md#irとライバル)を参照してください。
 
 - 低速 / 高速のスクロール時間、ランダム選曲、実験的な詳細オプションの操作は、[操作方法](controls.md#選曲画面)を参照してください。
 - 実験的な詳細オプションの設定の保存先と副作用は、[詳細プレイオプション](select-detail-options.md)を参照してください。

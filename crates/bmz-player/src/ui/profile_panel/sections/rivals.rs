@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::profile_config::{RivalEntry, RivalSourceConfig};
+use crate::config::profile_config::{ChartReplicationModeConfig, RivalEntry, RivalSourceConfig};
 
 pub(in crate::ui::profile_panel) fn build_profile_rival_section(
     ui: &mut egui::Ui,
@@ -75,6 +75,21 @@ pub(in crate::ui::profile_panel) fn build_profile_rival_section(
                 });
             if selected != section.profile.rival.active_rival {
                 section.profile.rival.active_rival = selected;
+                section.save_clicked = true;
+            }
+            let mut mode = section.profile.rival.chart_replication_mode;
+            egui::ComboBox::new(
+                "chart_replication_mode",
+                tr!(text, "profile-rivals-chart-replication"),
+            )
+            .selected_text(mode.as_str())
+            .show_ui(ui, |ui| {
+                for option in ChartReplicationModeConfig::CYCLE_ORDER {
+                    ui.selectable_value(&mut mode, option, option.as_str());
+                }
+            });
+            if mode != section.profile.rival.chart_replication_mode {
+                section.profile.rival.chart_replication_mode = mode;
                 section.save_clicked = true;
             }
         });

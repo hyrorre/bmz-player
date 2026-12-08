@@ -98,6 +98,7 @@ settings-entry-description-note-retention = 判定が決まるまで、通常の
 settings-entry-description-show-ln-tail-cap = ロングノートの終わりの位置に、専用の画像を表示します。
 settings-entry-description-show-hidden-notes = 不可視ノーツの位置を判定ラインに到達するまでオレンジ色の枠で表示します。
 settings-entry-description-guide-se = ちょうどよいタイミングを知らせるガイド音を鳴らします。
+settings-entry-description-chart-replication-mode = ライバルと対戦するときの自分側の譜面を決めます。RIVALCHARTは配置とseedまで、RIVALOPTIONは配置オプションだけを合わせ、NONEは変えません。
 settings-entry-description-hispeed = CLASSIC で使うハイスピードの倍率です。大きいほどノーツが速く降ります。
 settings-entry-description-hispeed-mode = ハイスピードの決め方です。FLOATING は緑数字を指定し、曲の BPM に合わせて速さを自動で決めます。LR2 は HS-FIX 使用時、ハイスピードを BPM 150 での倍率として扱います。
 settings-entry-description-normal-hispeed-level = NORMAL で使う速さの段階です。1〜20 の段階ごとに緑数字が決まっています。
@@ -1419,6 +1420,7 @@ profile-rivals-title = ライバル
 profile-rivals-help = 比較したい別プロファイルにチェックを入れます。参照先のスコアは変更しません。F5で読み直せます。
 profile-rivals-active = 選択中のライバル
 profile-rivals-none = なし
+profile-rivals-chart-replication = 譜面再現
 local-rival-load-failed = ライバルのスコアを読み込めませんでした。参照先のプロファイルを確認してください。
 local-rival-schema-outdated = 参照先のスコアデータが古いため読み込めません。参照先のプロファイルで一度起動して更新し、F5で読み直してください。
 

@@ -98,6 +98,7 @@ settings-entry-description-note-retention = Keeps normal notes at the judgement 
 settings-entry-description-show-ln-tail-cap = Shows a dedicated image at the end of long notes.
 settings-entry-description-show-hidden-notes = Draws an orange outline at each hidden note until it reaches the judgement line.
 settings-entry-description-guide-se = Plays a guide sound at the right timing for each judgement.
+settings-entry-description-chart-replication-mode = Sets your chart when playing against a rival. RIVALCHART copies the arrangement and seed, RIVALOPTION copies only the arrangement option, and NONE keeps yours.
 settings-entry-description-hispeed = The hi-speed multiplier used in CLASSIC. Larger values make notes fall faster.
 settings-entry-description-hispeed-mode = How hi-speed is set. FLOATING uses a green number and sets the speed for each song's BPM automatically. With HS-FIX, LR2 treats the hi-speed as the multiplier at BPM 150.
 settings-entry-description-normal-hispeed-level = The speed level used in NORMAL. Each level from 1 to 20 has a fixed green number.
@@ -1431,6 +1432,7 @@ profile-rivals-title = Rivals
 profile-rivals-help = Check other profiles to compare their scores. Their data stays unchanged. Press F5 to reload.
 profile-rivals-active = Active rival
 profile-rivals-none = None
+profile-rivals-chart-replication = Chart replication
 local-rival-load-failed = Could not load rival scores. Check the selected source profile.
 local-rival-schema-outdated = The source score data needs an update. Launch BMZ Player with that profile once, then press F5 to reload.
 

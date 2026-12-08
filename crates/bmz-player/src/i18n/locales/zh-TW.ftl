@@ -64,6 +64,7 @@ settings-entry-description-note-retention = 在判定確定之前，讓普通音
 settings-entry-description-show-ln-tail-cap = 在長條音符的結束位置顯示專用圖片。
 settings-entry-description-show-hidden-notes = 以橘色外框標記不可見音符，直到音符抵達判定線。
 settings-entry-description-guide-se = 播放提示正確時機的引導音。
+settings-entry-description-chart-replication-mode = 設定與對手對戰時自己一側的譜面。RIVALCHART複製排列和seed，RIVALOPTION只複製排列選項，NONE不作變更。
 settings-entry-description-hispeed = CLASSIC 使用的流速倍率。數值越大，音符落下越快。
 settings-entry-description-hispeed-mode = 決定流速的方式。FLOATING 會指定綠色數字，並依歌曲的 BPM 自動決定速度。使用 HS-FIX 時，LR2 會將流速視為 BPM 150 時的倍率。
 settings-entry-description-normal-hispeed-level = NORMAL 使用的速度段數。1～20 的每個段數都對應固定的綠色數字。
@@ -1420,6 +1421,7 @@ profile-rivals-title = 對手
 profile-rivals-help = 勾選要比較成績的其他個人檔案。不會修改對方資料。按F5重新讀取。
 profile-rivals-active = 目前對手
 profile-rivals-none = 無
+profile-rivals-chart-replication = 譜面重現
 local-rival-load-failed = 無法讀取對手成績。請檢查所選的來源個人檔案。
 local-rival-schema-outdated = 來源成績資料需要更新。請使用該個人檔案啟動一次BMZ Player，再按F5重新讀取。
 

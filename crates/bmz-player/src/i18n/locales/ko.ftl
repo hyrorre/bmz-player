@@ -64,6 +64,7 @@ settings-entry-description-note-retention = 판정이 정해질 때까지 일반
 settings-entry-description-show-ln-tail-cap = 롱노트가 끝나는 위치에 전용 이미지를 표시합니다.
 settings-entry-description-show-hidden-notes = 숨은 노트가 판정선에 도달할 때까지 주황색 테두리로 표시합니다.
 settings-entry-description-guide-se = 알맞은 타이밍을 알려 주는 가이드음을 재생합니다.
+settings-entry-description-chart-replication-mode = 라이벌과 대전할 때 내 쪽 채보를 정합니다. RIVALCHART는 배치와 seed까지, RIVALOPTION은 배치 옵션만 맞추고, NONE은 바꾸지 않습니다.
 settings-entry-description-hispeed = CLASSIC에서 사용하는 하이스피드 배율입니다. 클수록 노트가 빨리 떨어집니다.
 settings-entry-description-hispeed-mode = 하이스피드를 정하는 방법입니다. FLOATING은 녹색 숫자를 지정하고, 곡의 BPM에 맞춰 속도를 자동으로 정합니다. LR2는 HS-FIX 사용 시 하이스피드를 BPM 150 기준 배율로 취급합니다.
 settings-entry-description-normal-hispeed-level = NORMAL에서 사용하는 속도 단계입니다. 1~20 단계마다 녹색 숫자가 정해져 있습니다.
@@ -1419,6 +1420,7 @@ profile-rivals-title = 라이벌
 profile-rivals-help = 점수를 비교할 다른 프로필을 선택합니다. 원본 점수는 변경되지 않습니다. F5로 다시 불러옵니다.
 profile-rivals-active = 선택한 라이벌
 profile-rivals-none = 없음
+profile-rivals-chart-replication = 채보 재현
 local-rival-load-failed = 라이벌 점수를 불러오지 못했습니다. 선택한 원본 프로필을 확인해 주세요.
 local-rival-schema-outdated = 원본 점수 데이터를 업데이트해야 합니다. 해당 프로필로 BMZ Player를 한 번 실행한 뒤 F5로 다시 불러와 주세요.
 
