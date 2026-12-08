@@ -55,7 +55,7 @@ pub struct IrBatchStep {
     pub batch: bool,
     /// 処理した job 数。0 ならまとめて送れる job が無かった（または送らずに戻した）。
     pub jobs: u32,
-    /// HTTP で送ったスコア数。次の要求までの間隔に使う。
+    /// HTTP で送った延べスコア数（再試行・413 分割での再送を含む）。次の要求までの間隔に使う。
     pub sent_scores: u32,
     /// サーバーがバッチ API に対応していなかった。claim した job は送らずに戻した。
     pub unsupported: bool,
@@ -367,20 +367,11 @@ async fn send_claimed_batch(
         if group.is_empty() {
             continue;
         }
-        match send_batch_request(
-            network_db,
-            now,
-            started,
-            &mut step.report,
-            &client,
-            group,
-            send_deadline,
-        )
-        .await?
+        match send_batch_request(network_db, now, started, step, &client, group, send_deadline)
+            .await?
         {
             BatchRequestOutcome::AllSkipped => {}
             BatchRequestOutcome::Results { group, text } => {
-                step.sent_scores += group.len() as u32;
                 apply_batch_results(
                     network_db,
                     logs_dir,
@@ -410,7 +401,6 @@ async fn send_claimed_batch(
             }
             BatchRequestOutcome::TooLarge(group) => singles.extend(group),
             BatchRequestOutcome::Failed { group, error } => {
-                step.sent_scores += group.len() as u32;
                 let class = classify_submission_error(&error);
                 let message = format!("{error:#}");
                 let retry_after = retry_after_seconds_from_error(&error);
@@ -487,7 +477,7 @@ async fn send_claimed_batch(
                 continue;
             };
             let submitted = client.submit_score(&item.payload, &options).await;
-            step.sent_scores += 1;
+            step.sent_scores = step.sent_scores.saturating_add(1);
             let failures = step.report.failures.len();
             let mut completion = JobCompletion {
                 network_db,
@@ -693,7 +683,7 @@ async fn send_batch_request(
     network_db: &mut NetworkDatabase,
     claimed_at: i64,
     started: Instant,
-    report: &mut IrSyncReport,
+    step: &mut IrBatchStep,
     client: &BmzOfficialIrClient,
     mut items: Vec<BatchItem>,
     send_deadline: Instant,
@@ -702,13 +692,20 @@ async fn send_batch_request(
     loop {
         if attempt > 1 {
             let release_now = claimed_at.saturating_add(started.elapsed().as_secs() as i64);
-            items = filter_active_batch_items(network_db, items, claimed_at, release_now, report)?;
+            items = filter_active_batch_items(
+                network_db,
+                items,
+                claimed_at,
+                release_now,
+                &mut step.report,
+            )?;
             if items.is_empty() {
                 return Ok(BatchRequestOutcome::AllSkipped);
             }
         }
         let body = batch_body(&items);
         debug_assert!(body.len() <= IR_BATCH_MAX_BODY_BYTES);
+        step.sent_scores = step.sent_scores.saturating_add(items.len() as u32);
         match client.submit_score_batch(body).await {
             Ok(IrBatchHttpResult::Results(text)) => {
                 return Ok(BatchRequestOutcome::Results { group: items, text });

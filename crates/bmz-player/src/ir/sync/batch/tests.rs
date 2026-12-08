@@ -872,6 +872,7 @@ async fn server_errors_retry_the_same_request_then_stop_without_single_requests(
     assert!(requests.windows(2).all(|pair| pair[0].body == pair[1].body));
     assert!(step.server_failure && step.should_stop());
     assert_eq!(step.report.failed, 3);
+    assert_eq!(step.sent_scores, 3 * TRANSIENT_ATTEMPTS);
     assert!(step.outcomes.iter().all(|outcome| *outcome == Some(IrSyncFailureClass::Transient)));
     assert!(supports_batch_submission(&harness.provider), "a 5xx is not an unsupported server");
 }
@@ -901,6 +902,7 @@ async fn lost_response_is_resent_with_the_same_keys_and_payloads() {
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].body, requests[1].body);
     assert_eq!(step.report.submitted, 2);
+    assert_eq!(step.sent_scores, 4);
     assert!(!step.server_failure);
     for local in 1..=2 {
         assert_eq!(harness.job(local).status, "succeeded");
@@ -965,7 +967,8 @@ async fn too_large_requests_are_split_before_sending_again() {
     let sizes = server.requests().iter().map(|request| request.keys().len()).collect::<Vec<_>>();
     assert_eq!(sizes, [4, 2, 2]);
     assert_eq!(step.report.submitted, 4);
-    assert_eq!(step.sent_scores, 4);
+    // 413 による分割前の 4 件と分割後の 2 + 2 件を合わせた延べ送信件数をレート制御へ反映する。
+    assert_eq!(step.sent_scores, 8);
 }
 
 #[tokio::test]
@@ -1005,6 +1008,7 @@ async fn an_item_too_large_for_a_batch_uses_the_single_api() {
     assert_eq!(requests[1].keys(), ["key-2"]);
     assert!(requests[1].body.len() <= IR_BATCH_MAX_BODY_BYTES);
     assert_eq!(step.report.submitted, 3);
+    assert_eq!(step.sent_scores, 3);
     assert_eq!(harness.remote_for("single-key-2"), Some(2));
 }
 
@@ -1542,6 +1546,8 @@ async fn mixed_batch_rechecks_deletions_before_transient_retry_and_split_groups(
     assert_eq!(requests[0].keys(), ["key-1", "key-2", "key-3"]);
     assert_eq!(requests[1].keys(), ["key-3"]);
     assert_eq!((step.report.submitted, step.report.failed), (1, 0));
+    // 初回 3 件 (503) + 再試行 1 件 (200) の延べ 4 件を計上する。
+    assert_eq!(step.sent_scores, 4);
     assert!(
         harness
             .boot
@@ -1581,6 +1587,8 @@ async fn mixed_batch_rechecks_deletions_before_transient_retry_and_split_groups(
     assert_eq!(requests[0].keys(), ["key-1", "key-2", "key-3", "key-4"]);
     assert_eq!(requests[1].keys(), ["key-1", "key-2"]);
     assert_eq!((step.report.submitted, step.report.failed), (2, 0));
+    // 分割前 4 件 (413) + 前半グループ 2 件 (200) の延べ 6 件を計上する（後半グループは未送信）。
+    assert_eq!(step.sent_scores, 6);
     assert_eq!(harness.job(1).status, "succeeded");
     assert_eq!(harness.job(2).status, "succeeded");
     assert!(
@@ -1633,6 +1641,7 @@ async fn oversized_single_fallback_skips_deleted_and_paused_items_before_send() 
     assert!(requests[0].is_batch());
     assert_eq!(requests[0].keys(), ["key-1"]);
     assert_eq!((step.report.submitted, step.report.failed), (1, 0));
+    assert_eq!(step.sent_scores, 1);
     assert_eq!(harness.job(1).status, "succeeded");
     assert!(
         harness
@@ -1759,4 +1768,62 @@ async fn in_flight_batch_completion_skips_submissions_replay_and_attestation_for
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn transient_retry_all_skipped_preserves_initial_attempt_sent_scores() {
+    let network_db_path: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    let hook_db_path = Arc::clone(&network_db_path);
+    let mut attempts = 0_u32;
+    let server = MockIr::spawn(move |request| {
+        attempts += 1;
+        assert_eq!(attempts, 1, "retry must not be sent after all items are deleted or paused");
+        assert_eq!(request.keys(), ["key-1", "key-2"]);
+        let db_path = hook_db_path.lock().unwrap().clone().expect("db path set");
+        let mut other_db = NetworkDatabase::open(&db_path).unwrap();
+        assert_eq!(other_db.cancel_unsent_ir_jobs_for_local_scores(&[1]).unwrap(), 1);
+        other_db.prepare_delete_local_scores(&[2]).unwrap();
+        Reply::Json(503, serde_json::json!({ "statusMessage": "Service Unavailable" }))
+    });
+
+    let mut harness = Harness::new(&server.base_url);
+    *network_db_path.lock().unwrap() = Some(harness.boot.profile_paths.network_db.clone());
+    harness.enqueue_many(2);
+    let job2_id = harness.job(2).id;
+    harness
+        .boot
+        .network_db
+        .conn()
+        .execute(
+            "UPDATE ir_score_jobs
+             SET status = 'failed', attempt_count = 1, updated_at = 200, next_attempt_at = 100
+             WHERE id = ?1",
+            [job2_id],
+        )
+        .unwrap();
+
+    let step = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].keys(), ["key-1", "key-2"]);
+    assert_eq!((step.jobs, step.report.submitted, step.report.failed), (0, 0, 0));
+    assert!(!step.server_failure);
+    // 再試行前に全要素が削除・一時停止で AllSkipped になっても、初回 HTTP 送信分の 2 件は保持する。
+    assert_eq!(step.sent_scores, 2);
+    assert_eq!(
+        step.spacing(Duration::from_millis(200), IR_BATCH_SCORE_SPACING_MS, Duration::ZERO),
+        Duration::from_millis(2 * IR_BATCH_SCORE_SPACING_MS)
+    );
+    assert!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Score, 1)
+            .unwrap()
+            .is_empty()
+    );
+    let job2 = harness.job(2);
+    assert_eq!((job2.status.as_str(), job2.attempt_count, job2.updated_at), ("failed", 1, 200));
+    assert!(harness.boot.network_db.is_local_score_delete_pending(2).unwrap());
 }
