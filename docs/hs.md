@@ -161,7 +161,8 @@ HSの初期値と再計算で共通です。
 skinの`NUMBER_DURATION` (312)には導出した表示時間、
 `NUMBER_DURATION_GREEN` (313)には緑数字を渡します。CONSTANTは導出した表示時間を
 表示境界に使い、`constant_fade_ms`は`-1000..=1000ms`の範囲で境界前後を
-フェードさせます。Practiceの区間プレビューと区間プレイではCONSTANTを無効にします。
+フェードさせます。LNとフリーゾーンは始点が表示境界に入ると現れ、胴体はその境界の譜面位置まで伸びます。
+Practiceの区間プレビューと区間プレイではCONSTANTを無効にします。
 
 選曲画面の`NUMBER_DURATION`と`NUMBER_DURATION_GREEN`は、選択中の譜面に適用される
 キーモードの「ノーツ表示時間」と、その時間に対応する緑数字を返します。

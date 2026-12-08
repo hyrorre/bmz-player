@@ -9,6 +9,7 @@ use bmz_core::input::{InputDeviceKind, InputKind, ScratchDirection};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
+use bmz_gameplay::gauge::GaugeAutoShiftMode;
 use bmz_gameplay::judge::model::JudgeAlgorithm;
 use flate2::read::GzDecoder;
 use serde::Deserialize;
@@ -18,7 +19,7 @@ use crate::ln_policy::LnScorePolicy;
 use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption};
 
-use super::replay::ReplayFile;
+use super::replay::{RecordedGaugeAutoShift, ReplayFile};
 
 const MAX_OUTER_JSON_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_KEY_INPUT_BYTES: u64 = 16 * 1024 * 1024;
@@ -60,6 +61,38 @@ struct BeatorajaReplayData {
     doubleoption: i64,
     #[serde(default)]
     config: Option<BeatorajaPlayConfig>,
+    /// Recorded since upstream 0def25a; older replays play with current settings.
+    #[serde(default, rename = "scoringSettings")]
+    scoring_settings: Option<BeatorajaScoringSettings>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct BeatorajaScoringSettings {
+    // libGDX omits fields with their default values: NONE and ASSISTEASY.
+    #[serde(default, rename = "gaugeAutoShift")]
+    gauge_auto_shift: i64,
+    #[serde(default, rename = "bottomShiftableGauge")]
+    bottom_shiftable_gauge: i64,
+}
+
+impl BeatorajaScoringSettings {
+    fn gauge_auto_shift(&self) -> Option<RecordedGaugeAutoShift> {
+        let mode = match self.gauge_auto_shift {
+            0 => GaugeAutoShiftMode::Off,
+            1 => GaugeAutoShiftMode::Continue,
+            2 => GaugeAutoShiftMode::HardToGroove,
+            3 => GaugeAutoShiftMode::BestClear,
+            4 => GaugeAutoShiftMode::SelectToUnder,
+            _ => return None,
+        };
+        let bottom_shiftable_gauge = match self.bottom_shiftable_gauge {
+            0 => GaugeType::AssistEasy,
+            1 => GaugeType::Easy,
+            2 => GaugeType::Normal,
+            _ => return None,
+        };
+        Some(RecordedGaugeAutoShift { mode, bottom_shiftable_gauge })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -276,6 +309,11 @@ impl BeatorajaReplay {
         );
         file.judge_algorithm =
             self.data.config.as_ref().and_then(BeatorajaPlayConfig::judge_algorithm);
+        if let Some(auto_shift) =
+            self.data.scoring_settings.as_ref().and_then(BeatorajaScoringSettings::gauge_auto_shift)
+        {
+            file = file.with_gauge_auto_shift(auto_shift);
+        }
         file.input_excludes_start_margin = true;
         file.judge_revision = 0;
         Ok(file)
@@ -674,6 +712,33 @@ mod tests {
             device_kind: InputDeviceKind::Controller,
             h_random_threshold_ms: Some(125),
         }
+    }
+
+    #[test]
+    fn scoring_settings_restore_gauge_auto_shift() {
+        let convert = |scoring_settings: Option<serde_json::Value>| {
+            let mut value = base_json();
+            if let Some(settings) = scoring_settings {
+                value["scoringSettings"] = settings;
+            }
+            decode_json(value)
+                .to_replay_file(conversion(KeyMode::K7))
+                .unwrap()
+                .recorded_gauge_auto_shift()
+        };
+
+        assert_eq!(
+            convert(Some(json!({ "gaugeAutoShift": 2, "bottomShiftableGauge": 1 }))),
+            Some(RecordedGaugeAutoShift {
+                mode: GaugeAutoShiftMode::HardToGroove,
+                bottom_shiftable_gauge: GaugeType::Easy,
+            })
+        );
+        // libGDX omits fields that keep their default values.
+        assert_eq!(convert(Some(json!({}))), Some(RecordedGaugeAutoShift::default()));
+        assert_eq!(convert(Some(json!({ "gaugeAutoShift": 5 }))), None);
+        // Replays from before upstream 0def25a have no scoring settings.
+        assert_eq!(convert(None), None);
     }
 
     #[test]

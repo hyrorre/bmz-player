@@ -81,6 +81,47 @@ fn display_overrides_reach_autoplay_and_replay_without_enabling_replay_assists()
 }
 
 #[test]
+fn replay_export_uses_the_recorded_gauge_auto_shift() {
+    use crate::config::profile_config::{
+        BottomShiftableGaugeConfig, GaugeAutoShiftConfig, GaugeTypeConfig,
+    };
+    use crate::storage::replay::{RecordedGaugeAutoShift, load_replay, save_replay};
+    use bmz_core::clear::GaugeType;
+    use bmz_gameplay::gauge::GaugeAutoShiftMode;
+
+    let mut fixture = Fixture::new();
+    fixture.save_replay();
+    // The player changes the gauge settings after recording.
+    let profile_path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&profile_path).unwrap();
+    profile.play.gauge = GaugeTypeConfig::Hard;
+    profile.play.gauge_auto_shift = GaugeAutoShiftConfig::BestClear;
+    profile.play.bottom_shiftable_gauge = BottomShiftableGaugeConfig::Normal;
+    crate::config::save::save_profile_config(&profile_path, &profile).unwrap();
+
+    // Replay v8 recorded no auto-shift, so the current setting still applies.
+    let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    assert_eq!(prepared.play.session.gauge.auto_shift_mode, GaugeAutoShiftMode::BestClear);
+
+    let replay_path = fixture.root.join("profiles/default/replay/fixture.json");
+    let recorded = RecordedGaugeAutoShift {
+        mode: GaugeAutoShiftMode::HardToGroove,
+        bottom_shiftable_gauge: GaugeType::Easy,
+    };
+    let replay = load_replay(&replay_path)
+        .unwrap()
+        .with_playback_metadata(crate::select_options::DoubleOption::Off, GaugeType::Easy, None)
+        .with_gauge_auto_shift(recorded);
+    save_replay(&replay_path, &replay).unwrap();
+
+    let prepared = prepare::prepare(&fixture.options, &fixture.paths, Some("default")).unwrap();
+    let gauge = &prepared.play.session.gauge;
+    assert_eq!(gauge.original, GaugeType::Easy);
+    assert_eq!(gauge.auto_shift_mode, GaugeAutoShiftMode::HardToGroove);
+    assert_eq!(gauge.bottom_shiftable_gauge, GaugeType::Easy);
+}
+
+#[test]
 fn archive_export_prepare_resolves_media_and_replay_by_internal_chart_hash() {
     let archive = crate::chart_asset::archive_tests::ArchiveFixture::new();
     let mut fixture = Fixture::new();

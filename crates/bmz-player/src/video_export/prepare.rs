@@ -309,6 +309,11 @@ fn play_options(
             crate::config::play::freq_playback_rate_percent(play_options.freq_semitones);
         play_options.replay_player = Some(file.player());
         play_options.gauge_override = file.recorded_gauge_type().or(play_options.gauge_override);
+        // Replay v8 and earlier keep the profile's auto-shift settings.
+        if let Some(recorded) = file.recorded_gauge_auto_shift() {
+            play_options.gauge_auto_shift = recorded.mode;
+            play_options.bottom_shiftable_gauge = recorded.bottom_shiftable_gauge;
+        }
         play_options.arrange = file.arrange_option();
         play_options.arrange_2p = file.arrange_2p_option();
         play_options.double_option = file.double_option();

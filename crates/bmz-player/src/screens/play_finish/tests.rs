@@ -688,6 +688,11 @@ fn finish_session_result_returns_summary() {
         bmz_chart::model::ChartSourceFormat::Bms;
     windows.note.pgreat_us = 7_000;
     session.judge.set_window_set(windows);
+    // The play started on HARD, and HARD TO GROOVE left it on the Normal gauge.
+    session.gauge.original = bmz_core::clear::GaugeType::Hard;
+    session.gauge.auto_shift = true;
+    session.gauge.auto_shift_mode = bmz_gameplay::gauge::GaugeAutoShiftMode::HardToGroove;
+    session.gauge.bottom_shiftable_gauge = bmz_core::clear::GaugeType::Easy;
     let lane_shuffle_pattern = vec![0, 6, 4, 2, 7, 5, 3, 1, 8, 9, 10, 11, 12, 13, 14, 15];
     let applied_arrange = AppliedArrange {
         source_key_mode: None,
@@ -747,6 +752,15 @@ fn finish_session_result_returns_summary() {
     let recorded =
         crate::storage::replay::load_replay(&paths.root_dir.join(&finished.stored.replay_path))
             .unwrap();
+    assert_eq!(finished.result.gauge_type, bmz_core::clear::GaugeType::Normal);
+    assert_eq!(recorded.recorded_gauge_type(), Some(bmz_core::clear::GaugeType::Hard));
+    assert_eq!(
+        recorded.recorded_gauge_auto_shift(),
+        Some(crate::storage::replay::RecordedGaugeAutoShift {
+            mode: bmz_gameplay::gauge::GaugeAutoShiftMode::HardToGroove,
+            bottom_shiftable_gauge: bmz_core::clear::GaugeType::Easy,
+        })
+    );
     assert_eq!(recorded.freq_semitones, Some(3));
     assert_eq!(recorded.recorded_freq_semitones(), 3);
     assert_eq!(recorded.freq_audio_mode, bmz_core::freq::FreqAudioMode::Speed);

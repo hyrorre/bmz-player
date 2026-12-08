@@ -526,6 +526,66 @@ fn build_render_snapshot_emits_visible_long_note() {
 }
 
 #[test]
+fn constant_long_note_body_grows_from_the_boundary_to_the_real_tail() {
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut session = build_game_session(
+        Arc::new(chart_with_long_note()),
+        &profile,
+        PlaySessionOptions::default(),
+    );
+    session.hispeed = 1.0;
+    session.constant_enabled = true;
+    session.target_green_number = 240; // 400 ms; the LN spans 500..1500 ms.
+    session.constant_fade_ms = 200;
+    assert!(build_render_snapshot(&session, TimeUs(0), &[], None).visible_long_notes.is_empty());
+    for (now, head, tail, alpha) in
+        [(300_000, 0.1, 0.2, 1.0), (800_000, 0.0, 0.2, 1.0), (1_250_000, 0.0, 0.125, 1.0)]
+    {
+        let frame = build_render_snapshot(&session, TimeUs(now), &[], None);
+        let [long] = frame.visible_long_notes.as_slice() else { panic!("expected one LN") };
+        assert_eq!((long.head_y, long.tail_y, long.alpha), (head, tail, alpha));
+    }
+}
+
+#[test]
+fn constant_free_zone_body_uses_the_long_note_boundary() {
+    let mut chart = chart_with_long_note();
+    // Same span as the Key1 LN: 500..1500 ms.
+    chart.metadata.free_zones.push(bmz_chart::model::FreeZone {
+        note_id: NoteId(3),
+        lane: Lane::Key2,
+        start_tick: ChartTick(960),
+        start_sub_tick: 0,
+        end_tick: ChartTick(2880),
+        end_sub_tick: 0,
+        start_time: TimeUs(500_000),
+        end_time: TimeUs(1_500_000),
+        inner_notes: Vec::new(),
+    });
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
+    session.hispeed = 1.0;
+    session.constant_enabled = true;
+    session.target_green_number = 240; // 400 ms with a 200 ms positive fade.
+    session.constant_fade_ms = 200;
+    for now in [0, 300_000, 800_000, 1_250_000] {
+        let frame = build_render_snapshot(&session, TimeUs(now), &[], None);
+        let longs: Vec<_> = frame
+            .visible_long_notes
+            .iter()
+            .map(|body| (body.head_y, body.tail_y, body.alpha))
+            .collect();
+        let zones: Vec<_> = frame
+            .visible_free_zones
+            .iter()
+            .map(|zone| (zone.head_y, zone.tail_y, zone.alpha))
+            .collect();
+        assert_eq!(zones.len(), usize::from(now > 0), "now={now}");
+        assert_eq!(zones, longs, "now={now}");
+    }
+}
+
+#[test]
 fn build_render_snapshot_clamps_held_long_note_head_to_judge_line() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(

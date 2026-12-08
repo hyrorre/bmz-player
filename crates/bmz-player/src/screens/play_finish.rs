@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use bmz_chart::model::PlayableChart;
-use bmz_core::clear::ClearType;
+use bmz_core::clear::{ClearType, GaugeType};
 use bmz_core::ids::NoteId;
 use bmz_core::input::InputDeviceKind;
 use bmz_core::lane::{KeyMode, LANE_COUNT};
@@ -32,6 +32,7 @@ use crate::storage::play_result::{
     StorePlayResultMode, StorePlayResultRequest, StoredPlayResult, course_stage_clear_type,
     store_play_result,
 };
+use crate::storage::replay::RecordedGaugeAutoShift;
 use crate::storage::score_db::{ScoreDatabase, ScoreKey};
 
 #[derive(Debug, Clone)]
@@ -319,6 +320,9 @@ pub struct FinishSessionSnapshot {
     rule_mode: bmz_gameplay::rule::RuleMode,
     note_judge_window: bmz_gameplay::judge::model::JudgeWindow,
     gauge_carry: Vec<GaugeCarryValue>,
+    /// Gauge selected for the play; `result.gauge_type` may differ after auto-shift.
+    start_gauge: GaugeType,
+    gauge_auto_shift: RecordedGaugeAutoShift,
     course_combo: u32,
     course_max_combo: u32,
     result_judgements: HashMap<NoteId, ResultJudgementDetail>,
@@ -570,6 +574,11 @@ impl FinishSessionSnapshot {
             rule_mode: session.rule_mode,
             note_judge_window: session.judge.window_set.note,
             gauge_carry: session.gauge.carry_values(),
+            start_gauge: session.gauge.original,
+            gauge_auto_shift: RecordedGaugeAutoShift {
+                mode: session.gauge.auto_shift_mode,
+                bottom_shiftable_gauge: session.gauge.bottom_shiftable_gauge,
+            },
             course_combo: session.display_combo(),
             course_max_combo: session.display_max_combo(),
             result_judgements: session.result_judgements.clone(),
@@ -726,6 +735,8 @@ fn finish_session_snapshot_result(
                     applied_double_option: applied_arrange.double_option,
                     random_seed,
                     gauge_option: String::new(),
+                    start_gauge: snapshot.start_gauge,
+                    gauge_auto_shift: snapshot.gauge_auto_shift,
                     rule_mode: snapshot.rule_mode.as_str().to_string(),
                     assist_mask: crate::assist::recorded_mask(snapshot.assist),
                     replay_events: snapshot.replay_events.clone(),

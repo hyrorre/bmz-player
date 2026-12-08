@@ -316,6 +316,7 @@ pub struct SkinLogicalInputSnapshot {
     pub held: [bool; bmz_skin_document::SKIN_BMZ_INPUT_COUNT],
     /// Held keyboard keys as a bit set of libGDX keycodes, for Lua `main_state.key_pressed`.
     pub keyboard: [u64; 4],
+    pub lua_input: bmz_skin_document::SkinLuaInput,
     /// Current system / key / BGM volumes (0.0..=1.0), read by number 57..59 and
     /// Lua `main_state.volume_*` in every scene.
     pub audio_volumes: [f32; 3],
@@ -328,6 +329,7 @@ impl Default for SkinLogicalInputSnapshot {
         Self {
             held: [false; bmz_skin_document::SKIN_BMZ_INPUT_COUNT],
             keyboard: [0; 4],
+            lua_input: Default::default(),
             // The renderer's previous fixed value outside Select.
             audio_volumes: [1.0; 3],
             freq_semitones: 0,

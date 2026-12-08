@@ -240,6 +240,22 @@ beatorajaの入力時刻は先頭ノーツを1秒まで繰り下げる余白を�
 修正前のBMZは、リプレイに記録した判定アルゴリズムの代わりにプロフィール設定を使います。
 また、インポートしたリプレイは、先頭余白がある譜面で入力がその分早く再生されます。
 
+### ゲージと自動移行
+
+リプレイ形式v9から、プレイ開始時に選んだゲージ（`gauge_type`）、ゲージ自動移行の方式
+（`gauge_auto_shift`）と移行の下限（`bottom_shiftable_gauge`）を保存します。
+単曲・コースの再生と動画出力は、選曲画面とプロフィールの現在の設定ではなく、この記録を使います。
+記録後に設定を変えても、記録時と同じゲージで始め、同じ方式・下限で移行します。
+
+v6〜v8の`gauge_type`は、開始時ではなく結果のゲージです。自動移行がなければ両者は同じです。
+v8以前には自動移行の記録がないため、再生時の設定を使い、記録のない値を推測しません。
+v9を読めない旧版のBMZも、追加した2項目を無視して再生時の設定を使います。
+
+beatorajaからの取込では、上流`0def25a`以降の`.brd`が持つ`scoringSettings`の
+`gaugeAutoShift`と`bottomShiftableGauge`を記録します。libGDXが省略した既定値は「なし」と
+ASSIST EASYです。`scoringSettings`がない`.brd`と範囲外の値は、v8以前と同じく再生時の設定を使います。
+IR対戦の相手のゲージは、リプレイの記録ではなく従来どおりIRが返したゲージ種別で決めます。
+
 ## Key mode 変換
 
 BMZは`SpToDp`、`SevenToSix`、試験的な`SevenToEight`を`score_save_disabled`とし、
@@ -253,7 +269,8 @@ BMZは`SpToDp`、`SevenToSix`、試験的な`SevenToEight`を`score_save_disable
 
 replay再生時は、replayを保存しない`SpToDp`、`SevenToSix`、`SevenToEight`、9K規則の`SevenToNine`を
 無効化します。7K規則の`SevenToNine`だけは変換を維持し、通常7K形式で保存された入力を
-現在の7K→9K設定へ投影します。
+現在の7K→9K設定へ投影します。上流`3520a80`は記録時の7K→9Kの配置・皿の扱い・閾値を
+復元しますが、BMZは入力を7K形式で保存して投影するため、これらの設定をリプレイに記録しません。
 
 beatorajaの7K→9K `ModeModifier`はLight Assistであり、数値・replay・IRは更新しないが
 `LightAssistEasy`ランプとplay / clear countは更新します。BMZの`9K`規則はそれより

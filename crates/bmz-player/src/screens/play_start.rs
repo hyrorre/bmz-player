@@ -35,7 +35,7 @@ use crate::select_options::{
     ArrangeOption, DoubleOption, HsFixOption, ResolvedTarget, SessionMode, TargetOption,
 };
 use crate::storage::library_db::LibraryDatabase;
-use crate::storage::replay::ReplayFile;
+use crate::storage::replay::{RecordedGaugeAutoShift, ReplayFile};
 use crate::storage::score_db::ScoreDatabase;
 
 #[derive(Debug, Clone)]
@@ -228,6 +228,9 @@ pub struct PlayStartOptions {
     pub gauge: Option<GaugeTypeConfig>,
     /// Gauge stored in a replay, which takes priority over the current profile.
     pub replay_gauge_override: Option<GaugeType>,
+    /// Auto-shift settings stored in a replay, which take priority over
+    /// `gauge`, `gauge_auto_shift` and `bottom_shiftable_gauge`.
+    pub replay_gauge_auto_shift: Option<RecordedGaugeAutoShift>,
     pub gauge_auto_shift: GaugeAutoShiftConfig,
     pub bottom_shiftable_gauge: crate::config::profile_config::BottomShiftableGaugeConfig,
     pub arrange: ArrangeOption,
@@ -327,10 +330,16 @@ pub fn play_session_options_from_start(
         .course_gauge_override
         .or(start_options.replay_gauge_override)
         .or_else(|| start_options.gauge.map(gauge_type_from_config));
-    let gauge_auto_shift = start_options
-        .gauge
-        .map(|gauge| gauge_auto_shift_from_config(gauge, start_options.gauge_auto_shift))
-        .unwrap_or_default();
+    let (gauge_auto_shift, bottom_shiftable_gauge) = match start_options.replay_gauge_auto_shift {
+        Some(recorded) => (recorded.mode, recorded.bottom_shiftable_gauge),
+        None => (
+            start_options
+                .gauge
+                .map(|gauge| gauge_auto_shift_from_config(gauge, start_options.gauge_auto_shift))
+                .unwrap_or_default(),
+            bottom_shiftable_gauge_from_config(start_options.bottom_shiftable_gauge),
+        ),
+    };
     let battle_opponent = start_options.battle_target.as_ref().map(|target| {
         let arrangement = target.playback.arrangement();
         if let BattleTargetPlayback::Seed { packed_seed, seed_scheme, .. } = &target.playback
@@ -405,9 +414,7 @@ pub fn play_session_options_from_start(
             .as_ref()
             .and_then(|target| target.gauge),
         gauge_auto_shift,
-        bottom_shiftable_gauge: bottom_shiftable_gauge_from_config(
-            start_options.bottom_shiftable_gauge,
-        ),
+        bottom_shiftable_gauge,
         arrange: start_options.arrange,
         arrange_2p: start_options.arrange_2p,
         double_option: start_options.double_option,
@@ -778,6 +785,13 @@ pub fn apply_arrange_override(
     options.score_save_disabled |= arrange.score_persistence_disabled();
 }
 
+/// Plays a replay back with the gauge it started with and, from Replay v9,
+/// its auto-shift settings. Older replays keep the current auto-shift choice.
+pub fn apply_replay_gauge(options: &mut PlayStartOptions, replay: &ReplayFile) {
+    options.replay_gauge_override = replay.recorded_gauge_type();
+    options.replay_gauge_auto_shift = replay.recorded_gauge_auto_shift();
+}
+
 pub fn apply_queued_replay(
     options: &mut PlayStartOptions,
     replay: &crate::storage::replay::QueuedCourseReplay,
@@ -793,7 +807,7 @@ pub fn apply_queued_replay(
     options.s_random_scheme = replay.replay.effective_s_random_scheme()?;
     options.s_random_scheme_2p = Some(replay.replay.effective_s_random_scheme_2p()?);
     options.h_random_threshold_ms = replay.replay.h_random_threshold_ms;
-    options.replay_gauge_override = replay.replay.recorded_gauge_type();
+    apply_replay_gauge(options, &replay.replay);
     options.bms_random_choices = replay.replay.bms_random_choices.clone();
     options.bms_switch_choices = replay.replay.bms_switch_choices.clone();
     options.lr2_seed = replay.replay.lr2_seed;
@@ -811,6 +825,7 @@ pub fn apply_queued_replay(
 mod tests {
     use super::*;
     use crate::config::app_config::AppConfig;
+    use crate::config::profile_config::BottomShiftableGaugeConfig;
     use bmz_core::course::CourseGaugeConstraint;
     use bmz_gameplay::gauge::GaugeAutoShiftMode;
     use winit::event::ElementState;
@@ -1241,6 +1256,87 @@ mod tests {
 
         assert_eq!(session.gauge_override, Some(GaugeType::ExHardClass));
         assert_eq!(session.gauge_auto_shift, GaugeAutoShiftMode::BestClear);
+    }
+
+    fn replay_with_gauge(
+        start: GaugeType,
+        auto_shift: Option<RecordedGaugeAutoShift>,
+    ) -> ReplayFile {
+        let replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new())
+                .with_playback_metadata(DoubleOption::Off, start, None);
+        match auto_shift {
+            Some(auto_shift) => replay.with_gauge_auto_shift(auto_shift),
+            None => replay,
+        }
+    }
+
+    /// The select screen's gauge settings after the replay was recorded.
+    fn options_after_changing_gauge_settings() -> PlayStartOptions {
+        PlayStartOptions {
+            // The legacy AUTO SHIFT gauge implies BEST CLEAR.
+            gauge: Some(GaugeTypeConfig::AutoShift),
+            gauge_auto_shift: GaugeAutoShiftConfig::HardToGroove,
+            bottom_shiftable_gauge: BottomShiftableGaugeConfig::Normal,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn replay_plays_back_with_its_recorded_gauge_auto_shift() {
+        let app_config = AppConfig::default();
+        for recorded in [
+            RecordedGaugeAutoShift::default(),
+            RecordedGaugeAutoShift {
+                mode: GaugeAutoShiftMode::SelectToUnder,
+                bottom_shiftable_gauge: GaugeType::Easy,
+            },
+        ] {
+            let replay = replay_with_gauge(GaugeType::Hard, Some(recorded));
+            let mut options = options_after_changing_gauge_settings();
+
+            apply_replay_gauge(&mut options, &replay);
+            let session = play_session_options_from_start(&app_config, options);
+
+            assert_eq!(session.gauge_override, Some(GaugeType::Hard));
+            assert_eq!(session.gauge_auto_shift, recorded.mode);
+            assert_eq!(session.bottom_shiftable_gauge, recorded.bottom_shiftable_gauge);
+        }
+    }
+
+    #[test]
+    fn replay_without_recorded_auto_shift_keeps_the_current_selection() {
+        let replay = replay_with_gauge(GaugeType::Hard, None);
+        let mut options = options_after_changing_gauge_settings();
+
+        apply_replay_gauge(&mut options, &replay);
+        let session = play_session_options_from_start(&AppConfig::default(), options);
+
+        assert_eq!(session.gauge_override, Some(GaugeType::Hard));
+        assert_eq!(session.gauge_auto_shift, GaugeAutoShiftMode::BestClear);
+        assert_eq!(session.bottom_shiftable_gauge, GaugeType::Normal);
+    }
+
+    #[test]
+    fn course_replay_stage_plays_back_with_its_recorded_gauge_auto_shift() {
+        let recorded = RecordedGaugeAutoShift {
+            mode: GaugeAutoShiftMode::Continue,
+            bottom_shiftable_gauge: GaugeType::Easy,
+        };
+        let queued = crate::storage::replay::QueuedCourseReplay {
+            position: 0,
+            chart_id: 1,
+            chart_sha256: [1; 32],
+            replay: replay_with_gauge(GaugeType::Class, Some(recorded)),
+        };
+        let mut options = options_after_changing_gauge_settings();
+        apply_course_constraints(&mut options, &default_constraints());
+
+        apply_queued_replay(&mut options, &queued).unwrap();
+        let session = play_session_options_from_start(&AppConfig::default(), options);
+
+        assert_eq!(session.gauge_auto_shift, GaugeAutoShiftMode::Continue);
+        assert_eq!(session.bottom_shiftable_gauge, GaugeType::Easy);
     }
 
     #[test]
