@@ -405,20 +405,40 @@ fn prune_installer_dll_backups(root: &Path) -> Result<()> {
     Ok(())
 }
 
+const STALE_PARTIAL_DOWNLOAD_AGE: std::time::Duration =
+    std::time::Duration::from_secs(24 * 60 * 60);
+/// Conservative retention window for legacy pre-lock nonce directories (without
+/// `.bmz-download.lock`) so older BMZ clients (e.g. v0.5.5) holding a completed
+/// `.exe` / `.zip` update package waiting for install are not disrupted by a newer
+/// installation sharing the same cache directory.
+const LEGACY_UNLEASED_RETENTION: std::time::Duration =
+    std::time::Duration::from_secs(7 * 24 * 60 * 60);
+
 /// Remove stale download caches in `{cache_dir}/updates/` for versions `<= current_version`
 /// and abandoned `.download` files older than 24 hours.
 ///
 /// Respects per-nonce `.bmz-download.lock` leases held by other running processes, restricts
 /// deletion to recognized 32-hex nonce directories and known package file extensions (`.zip`,
-/// `.exe`, `.download`), and preserves unknown directories/files.
+/// `.exe`, `.download`), and preserves unknown directories/files. Legacy unleased nonce
+/// directories (created by older clients without `.bmz-download.lock`) are conservatively
+/// preserved for 7 days (for both completed `.exe`/`.zip` packages and `.download` files) and
+/// while any file inside them is open in another process on Windows.
 pub fn prune_update_cache_dir(cache_dir: &Path, current_version: &str) -> Result<()> {
+    prune_update_cache_dir_at(cache_dir, current_version, std::time::SystemTime::now())
+}
+
+fn prune_update_cache_dir_at(
+    cache_dir: &Path,
+    current_version: &str,
+    now: std::time::SystemTime,
+) -> Result<()> {
     let updates_dir = cache_dir.join("updates");
     if !updates_dir.try_exists()? || reject_link(&updates_dir).is_err() {
         return Ok(());
     }
     let current = version(current_version).ok();
-    let stale_cutoff =
-        std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(24 * 60 * 60));
+    let stale_cutoff = now.checked_sub(STALE_PARTIAL_DOWNLOAD_AGE);
+    let legacy_unleased_cutoff = now.checked_sub(LEGACY_UNLEASED_RETENTION);
 
     for entry in fs::read_dir(&updates_dir)? {
         let entry = entry?;
@@ -434,9 +454,9 @@ pub fn prune_update_cache_dir(cache_dir: &Path, current_version: &str) -> Result
         };
         let is_obsolete_version = current.as_ref().is_some_and(|cur| dir_ver <= *cur);
         if is_obsolete_version {
-            prune_cache_version_dir(&version_dir, stale_cutoff, true);
+            prune_cache_version_dir(&version_dir, stale_cutoff, legacy_unleased_cutoff, true);
         } else if let Some(cutoff) = stale_cutoff {
-            prune_cache_version_dir(&version_dir, Some(cutoff), false);
+            prune_cache_version_dir(&version_dir, Some(cutoff), legacy_unleased_cutoff, false);
         }
     }
     let _ = fs::remove_dir(&updates_dir);
@@ -459,9 +479,30 @@ fn is_partial_download_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("download"))
 }
 
+fn is_older_than_cutoff(path: &Path, cutoff: Option<std::time::SystemTime>) -> bool {
+    let Some(cutoff) = cutoff else { return false };
+    fs::symlink_metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .is_some_and(|modified| modified <= cutoff)
+}
+
+#[cfg(windows)]
+fn is_file_unopened_by_other_process(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    OpenOptions::new().read(true).write(true).share_mode(0).open(path).is_ok()
+}
+
+#[cfg(not(windows))]
+fn is_file_unopened_by_other_process(_path: &Path) -> bool {
+    true
+}
+
 fn prune_cache_version_dir(
     version_dir: &Path,
     stale_cutoff: Option<std::time::SystemTime>,
+    legacy_unleased_cutoff: Option<std::time::SystemTime>,
     obsolete_version: bool,
 ) {
     let Ok(entries) = fs::read_dir(version_dir) else { return };
@@ -475,7 +516,7 @@ fn prune_cache_version_dir(
         {
             continue;
         }
-        prune_cache_nonce_dir(&nonce_dir, stale_cutoff, obsolete_version);
+        prune_cache_nonce_dir(&nonce_dir, stale_cutoff, legacy_unleased_cutoff, obsolete_version);
     }
     let _ = fs::remove_dir(version_dir);
 }
@@ -483,6 +524,7 @@ fn prune_cache_version_dir(
 fn prune_cache_nonce_dir(
     nonce_dir: &Path,
     stale_cutoff: Option<std::time::SystemTime>,
+    legacy_unleased_cutoff: Option<std::time::SystemTime>,
     obsolete_version: bool,
 ) {
     let lock_path = nonce_dir.join(UPDATE_CACHE_LOCK_FILE);
@@ -500,13 +542,18 @@ fn prune_cache_nonce_dir(
         }
         Some(file)
     } else {
+        // Legacy pre-lock client (no `.bmz-download.lock`): do not touch recently created
+        // directories while an older client may still be downloading or waiting to install.
+        if !is_older_than_cutoff(nonce_dir, legacy_unleased_cutoff) {
+            return;
+        }
         None
     };
 
     let Ok(entries) = fs::read_dir(nonce_dir) else { return };
     let mut files = Vec::new();
     let mut has_unknown = false;
-    let mut has_recent_unleased_partial = false;
+    let mut has_protected_legacy_file = false;
 
     for entry in entries.flatten() {
         let file_path = entry.path();
@@ -526,23 +573,19 @@ fn prune_cache_nonce_dir(
             has_unknown = true;
             continue;
         }
-        if is_partial && !has_lock_file {
-            // Legacy BMZ versions without `.bmz-download.lock` may still be writing a fresh
-            // `.download` file; leave the nonce directory untouched until it ages out.
-            let is_stale = stale_cutoff.is_some_and(|cutoff| {
-                fs::symlink_metadata(&file_path)
-                    .ok()
-                    .and_then(|m| m.modified().ok())
-                    .is_some_and(|modified| modified <= cutoff)
-            });
-            if !is_stale {
-                has_recent_unleased_partial = true;
+        if !has_lock_file {
+            // Protect both completed `.exe`/`.zip` packages and `.download` files from legacy
+            // clients until the conservative retention window elapses and no handle is open.
+            if !is_older_than_cutoff(&file_path, legacy_unleased_cutoff)
+                || !is_file_unopened_by_other_process(&file_path)
+            {
+                has_protected_legacy_file = true;
             }
         }
         files.push((file_path, is_partial, is_pkg));
     }
 
-    if has_recent_unleased_partial {
+    if has_protected_legacy_file {
         return;
     }
 
@@ -551,13 +594,7 @@ fn prune_cache_nonce_dir(
         let should_remove = if obsolete_version {
             is_pkg || is_partial
         } else {
-            is_partial
-                && stale_cutoff.is_some_and(|cutoff| {
-                    fs::symlink_metadata(&file_path)
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .is_some_and(|modified| modified <= cutoff)
-                })
+            is_partial && is_older_than_cutoff(&file_path, stale_cutoff)
         };
         if should_remove {
             if fs::remove_file(&file_path).is_err() {
@@ -716,6 +753,10 @@ mod tests {
         fs::create_dir_all(&old_dir).unwrap();
         fs::create_dir_all(&cur_dir).unwrap();
         fs::create_dir_all(&new_dir).unwrap();
+        // Mark as lock-aware client caches (released after download/install completed).
+        drop(acquire_update_cache_lease(&old_dir).unwrap());
+        drop(acquire_update_cache_lease(&cur_dir).unwrap());
+        drop(acquire_update_cache_lease(&new_dir).unwrap());
         fs::write(old_dir.join("old.zip"), b"old").unwrap();
         fs::write(cur_dir.join("cur.exe"), b"cur").unwrap();
         fs::write(new_dir.join("new.zip"), b"new").unwrap();
@@ -736,6 +777,7 @@ mod tests {
         for ver in ["0.5.6-rc.1", "0.5.6-rc.2", "0.5.6-rc.10", "0.5.6", "0.5.7-rc.1"] {
             let dir = cache.join("updates").join(ver).join(nonce);
             fs::create_dir_all(&dir).unwrap();
+            drop(acquire_update_cache_lease(&dir).unwrap());
             fs::write(dir.join("pkg.zip"), b"data").unwrap();
         }
 
@@ -767,6 +809,7 @@ mod tests {
         fs::create_dir_all(&leased_dir).unwrap();
         fs::create_dir_all(&unknown_file_dir).unwrap();
         fs::create_dir_all(&unknown_subdir).unwrap();
+        drop(acquire_update_cache_lease(&unknown_file_dir).unwrap());
         fs::write(leased_dir.join("bmz.zip"), b"active").unwrap();
         fs::write(unknown_file_dir.join("bmz.zip"), b"old").unwrap();
         fs::write(unknown_file_dir.join("user-notes.txt"), b"keep me").unwrap();
@@ -789,6 +832,71 @@ mod tests {
         assert!(!leased_dir.exists());
         assert!(unknown_file_dir.join("user-notes.txt").exists());
         assert!(unknown_subdir.join("custom.zip").exists());
+
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn legacy_unleased_completed_packages_are_preserved_until_retention_expires() {
+        let cache = temp_dir("legacy-unleased");
+        let setup_nonce = "33333333333333333333333333333333";
+        let zip_nonce = "44444444444444444444444444444444";
+        let setup_dir = cache.join("updates/0.5.6").join(setup_nonce);
+        let zip_dir = cache.join("updates/0.5.6").join(zip_nonce);
+        fs::create_dir_all(&setup_dir).unwrap();
+        fs::create_dir_all(&zip_dir).unwrap();
+        // Legacy v0.5.5 client writes completed .exe / .zip without `.bmz-download.lock`.
+        let setup_exe = setup_dir.join("bmz-player-0.5.6-windows-x64-setup.exe");
+        let portable_zip = zip_dir.join("bmz-player-0.5.6-windows-x64-portable.zip");
+        fs::write(&setup_exe, b"completed-setup").unwrap();
+        fs::write(&portable_zip, b"completed-zip").unwrap();
+
+        // Another v0.5.6 installation starting right now must preserve both legacy packages.
+        prune_update_cache_dir(&cache, "0.5.6").unwrap();
+        assert!(setup_exe.exists(), "recent legacy completed .exe must be preserved");
+        assert!(portable_zip.exists(), "recent legacy completed .zip must be preserved");
+
+        // Still preserved before the 7-day retention window elapses.
+        let six_days_later =
+            std::time::SystemTime::now() + std::time::Duration::from_secs(6 * 24 * 60 * 60);
+        prune_update_cache_dir_at(&cache, "0.5.6", six_days_later).unwrap();
+        assert!(setup_exe.exists(), "legacy .exe within retention window must stay");
+        assert!(portable_zip.exists(), "legacy .zip within retention window must stay");
+
+        // Once the retention window has elapsed and no process holds them open, prune cleanly.
+        let eight_days_later =
+            std::time::SystemTime::now() + std::time::Duration::from_secs(8 * 24 * 60 * 60);
+        prune_update_cache_dir_at(&cache, "0.5.6", eight_days_later).unwrap();
+        assert!(!cache.join("updates/0.5.6").exists());
+
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn legacy_unleased_open_completed_package_stays_preserved_even_after_retention() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let cache = temp_dir("legacy-unleased-open");
+        let nonce = "55555555555555555555555555555555";
+        let dir = cache.join("updates/0.5.6").join(nonce);
+        fs::create_dir_all(&dir).unwrap();
+        let setup_exe = dir.join("bmz-player-0.5.6-windows-x64-setup.exe");
+        fs::write(&setup_exe, b"running-setup").unwrap();
+
+        // Simulate an older client or running Setup holding a read handle to the .exe.
+        const FILE_SHARE_READ: u32 = 1;
+        let open_handle =
+            OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&setup_exe).unwrap();
+
+        let eight_days_later =
+            std::time::SystemTime::now() + std::time::Duration::from_secs(8 * 24 * 60 * 60);
+        prune_update_cache_dir_at(&cache, "0.5.6", eight_days_later).unwrap();
+        assert!(setup_exe.exists(), "open legacy .exe must remain preserved");
+
+        drop(open_handle);
+        prune_update_cache_dir_at(&cache, "0.5.6", eight_days_later).unwrap();
+        assert!(!cache.join("updates/0.5.6").exists());
 
         let _ = fs::remove_dir_all(&cache);
     }
