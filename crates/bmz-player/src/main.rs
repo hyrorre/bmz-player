@@ -183,6 +183,9 @@ async fn main() -> ExitCode {
             }
         }
     }
+    if restart.is_none() {
+        bmz_player::paths::migrate_installer_appdata_if_needed();
+    }
     let app_paths = match restart
         .map(|context| {
             Ok(bmz_player::paths::AppPaths::from_dirs(

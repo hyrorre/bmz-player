@@ -104,19 +104,24 @@ installer / ZIPに含めず、起動時に`data_dir`側へ作成します。
 | 実行形態 | `BMZ_DATA_DIR`未指定時の`data_dir` |
 | --- | --- |
 | portable | exe横の`data`です。未作成でも必ずこの場所を選び、起動時に作成する |
-| installer | exe横に`data`が既にあれば使用し、なければ`%APPDATA%\BMZ Player` |
+| installer | exe横に`data`が既にあるか、通常ユーザー権限でインストール先へ書き込み可能ならexe横の`data`。書き込み不可の保護フォルダなら`%APPDATA%\BMZ Player` |
 | Cargo開発実行 | exe横に`data`が既にあれば使用し、なければワークスペースの`data` |
 
 portable / installerはexe横の`updater/bmz-package.json`（旧配置は`bmz-package.json`）
-の`kind`で識別します。exeのバージョン差で保存先を切り替えません。新配置を優先し、
+の`kind`で識別します。データ配置をexe横の`data`へ統一しても、`kind=installer`は
+Setupによる更新を維持します。exeのバージョン差で保存先を切り替えません。新配置を優先し、
 存在するメタデータが壊れていれば起動をエラーにします。メタデータのない旧配布は従来の
 探索順を維持します。開発実行は実際のワークスペースのCargo出力であることを確認します。
 
 正式なWindowsパッケージは作業フォルダの`data`を探索しません。
 portableの`data`作成失敗時はエラーとし、AppDataへ切り替えません。
-既存のAppDataの設定・DBを自動移動・コピー・削除しないため、exe横の`data`が
-空なら新規データとして起動します。利用者が明示した曲ルートやスクリーンショットの
-絶対パスは書き換えません。
+書き込み可能なinstaller配置でexe横に`data`がまだ無く、かつ既存の`%APPDATA%\BMZ Player`に
+ユーザーデータが存在する場合は、DBを開く前の起動時に一時ディレクトリへコピー・サイズ検証し、
+完了後にexe横の`data`（`cache` / `logs`も含む）へ原子的に切り替えます。
+すでにexe横の`data`が存在する場合は上書き・自動マージを行いません。
+複数インストール共有やロールバック安全性のため、移行元のAppDataは自動削除しません。
+環境変数で指定された保存先は最優先とし、自動移行しません。利用者が明示した曲ルートや
+スクリーンショットの絶対パスは書き換えません。
 
 `BMZ_DATA_DIR`指定時、exe横の`data`使用時、開発実行時は、キャッシュとログの
 既定値も選択した`data_dir/cache`と`data_dir/logs`にまとめます。

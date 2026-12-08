@@ -1,4 +1,4 @@
-# Exercise actual packaged executables without GPU/audio or the user's AppData/config/DB.
+﻿# Exercise actual packaged executables without GPU/audio or the user's AppData/config/DB.
 param([string]$BinaryDirectory = "target/debug")
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -75,7 +75,6 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "Package metadata generation failed" }
 
             $data = Join-Path $package "data"
-            if ($mode -eq "installer") { $data = Join-Path $env:APPDATA "BMZ Player" }
             if ($mode -eq "installer-adjacent") { New-Item -ItemType Directory -Force $data | Out-Null }
             if ($mode -eq "override") {
                 $data = Join-Path $case "override-data"
@@ -98,10 +97,10 @@ try {
                 Assert-Path (Join-Path $data "config.toml")
                 Assert-Path (Join-Path $data "library.db")
                 Assert-Path (Join-Path $data "profiles")
-                $auxiliary = if ($mode -eq "installer") { Join-Path $env:LOCALAPPDATA "BMZ Player" } else { $data }
+                $auxiliary = $data
                 Assert-Path $(if ($env:BMZ_CACHE_DIR) { $env:BMZ_CACHE_DIR } else { Join-Path $auxiliary "cache" })
                 Assert-Path $(if ($env:BMZ_LOGS_DIR) { $env:BMZ_LOGS_DIR } else { Join-Path $auxiliary "logs" })
-                if ($mode -in @("installer", "override") -and (Test-Path -LiteralPath (Join-Path $package "data"))) {
+                if ($mode -eq "override" -and (Test-Path -LiteralPath (Join-Path $package "data"))) {
                     throw "Unexpected adjacent data creation in $mode"
                 }
             }
