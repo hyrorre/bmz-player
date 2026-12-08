@@ -7,6 +7,7 @@ pub(super) struct SubmissionReceipt {
 }
 
 pub(super) enum SubmittedIrJob {
+    SkippedBeforeSend(crate::storage::network_db::ClaimedJobDeleteState),
     Replay,
     Attestation(SubmissionReceipt),
     Score { request_json: String, response_json: String, include_ranking: bool },
@@ -17,7 +18,35 @@ pub(super) enum FailureStage<'a> {
     Completion(&'a SubmissionReceipt),
 }
 
+/// Read-only pre-send deletion check wrapper that borrows `&mut NetworkDatabase` so async
+/// submission futures remain `Send` (`NetworkDatabase` is `Send` but `!Sync`) without exposing
+/// any write methods to network submission helpers.
+pub(super) struct PreSendDeleteCheck<'a> {
+    network_db: &'a mut NetworkDatabase,
+    job_id: i64,
+    kind: IrJobKind,
+    local_score_id: i64,
+}
+
+impl<'a> PreSendDeleteCheck<'a> {
+    pub(super) fn new(network_db: &'a mut NetworkDatabase, job: &IrScoreJobRecord) -> Self {
+        Self { network_db, job_id: job.id, kind: job.kind, local_score_id: job.local_score_id }
+    }
+
+    pub(super) fn check(&mut self) -> Result<crate::storage::network_db::ClaimedJobDeleteState> {
+        self.network_db.check_claimed_ir_score_job_delete_state(
+            self.job_id,
+            self.kind,
+            self.local_score_id,
+        )
+    }
+}
+
 /// Checked credentials are consumed once by the selected submission path.
+///
+/// `pre_send_check` is invoked right after any asynchronous preparation (such as device key
+/// registration or replay upload URL negotiation) and immediately before the actual outbound
+/// submission request so local score deletions occurring during async prep abort before send.
 pub(super) async fn submit_ir_job(
     profile_root: &Path,
     provider: &IrProviderConfig,
@@ -25,52 +54,71 @@ pub(super) async fn submit_ir_job(
     replay_path: Option<&str>,
     credentials: IrStoredCredentials,
     include_ranking: bool,
+    mut pre_send_check: PreSendDeleteCheck<'_>,
 ) -> Result<SubmittedIrJob> {
     if crate::ir::bokutachi::is_config(provider) {
         bail!("Bokutachi jobs require the durable import worker");
     }
     match job.kind {
-        IrJobKind::Replay => {
-            submit_replay_job(
-                profile_root,
-                provider,
-                &job.payload_json,
-                replay_path,
-                job.local_score_id,
-                credentials,
-            )
-            .await?;
-            Ok(SubmittedIrJob::Replay)
-        }
-        IrJobKind::Attestation => {
-            let (remote_score_id, request_json, response_json) = submit_score_attestation_job(
-                profile_root,
-                provider,
-                &job.payload_json,
-                credentials,
-            )
-            .await?;
-            Ok(SubmittedIrJob::Attestation(SubmissionReceipt {
-                remote_score_id,
-                request_json,
-                response_json,
-            }))
-        }
+        IrJobKind::Replay => match submit_replay_job(
+            profile_root,
+            provider,
+            &job.payload_json,
+            replay_path,
+            job.local_score_id,
+            credentials,
+            &mut pre_send_check,
+        )
+        .await?
+        {
+            Some(skipped) => Ok(SubmittedIrJob::SkippedBeforeSend(skipped)),
+            None => Ok(SubmittedIrJob::Replay),
+        },
+        IrJobKind::Attestation => match submit_score_attestation_job(
+            profile_root,
+            provider,
+            &job.payload_json,
+            credentials,
+            &mut pre_send_check,
+        )
+        .await?
+        {
+            Ok((remote_score_id, request_json, response_json)) => {
+                Ok(SubmittedIrJob::Attestation(SubmissionReceipt {
+                    remote_score_id,
+                    request_json,
+                    response_json,
+                }))
+            }
+            Err(skipped) => Ok(SubmittedIrJob::SkippedBeforeSend(skipped)),
+        },
         IrJobKind::Score | IrJobKind::Course => {
-            let (request_json, response_json) = if job.kind == IrJobKind::Score {
-                submit_job_payload(
+            if job.kind == IrJobKind::Score {
+                match submit_job_payload(
                     profile_root,
                     provider,
                     &job.payload_json,
                     credentials,
                     include_ranking,
+                    &mut pre_send_check,
                 )
                 .await?
+                {
+                    Ok((request_json, response_json)) => {
+                        Ok(SubmittedIrJob::Score { request_json, response_json, include_ranking })
+                    }
+                    Err(skipped) => Ok(SubmittedIrJob::SkippedBeforeSend(skipped)),
+                }
             } else {
-                submit_course_job_payload(profile_root, provider, &job.payload_json, credentials)
-                    .await?
-            };
-            Ok(SubmittedIrJob::Score { request_json, response_json, include_ranking })
+                let (request_json, response_json) = submit_course_job_payload(
+                    profile_root,
+                    provider,
+                    &job.payload_json,
+                    credentials,
+                )
+                .await?;
+                Ok(SubmittedIrJob::Score { request_json, response_json, include_ranking })
+            }
         }
     }
 }
@@ -145,6 +193,7 @@ impl JobCompletion<'_> {
 
     pub(super) fn complete(&mut self, submitted: SubmittedIrJob) -> Result<()> {
         match submitted {
+            SubmittedIrJob::SkippedBeforeSend(_) => return Ok(()),
             SubmittedIrJob::Replay => self.mark_succeeded()?,
             SubmittedIrJob::Attestation(receipt) => {
                 self.log_success(&receipt);

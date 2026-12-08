@@ -206,19 +206,34 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             replay_paths.get(&job.id).and_then(Option::as_deref),
             credentials,
             include_ranking,
+            PreSendDeleteCheck::new(network_db, &job),
         )
         .await;
-        let mut completion = JobCompletion {
-            network_db,
-            report: &mut report,
-            logs_dir,
-            job: &job,
-            is_bmz_official: crate::ir::bmz_official::is_bmz_rival_provider(provider),
-            now: job_now,
-        };
         match submitted {
-            Ok(submitted) => completion.complete(submitted)?,
+            Ok(SubmittedIrJob::SkippedBeforeSend(state)) => {
+                record_skipped_deleted_claimed_job(network_db, &job, state, job_now, &mut report)?;
+                continue;
+            }
+            Ok(submitted) => {
+                let mut completion = JobCompletion {
+                    network_db,
+                    report: &mut report,
+                    logs_dir,
+                    job: &job,
+                    is_bmz_official: crate::ir::bmz_official::is_bmz_rival_provider(provider),
+                    now: job_now,
+                };
+                completion.complete(submitted)?;
+            }
             Err(error) => {
+                let mut completion = JobCompletion {
+                    network_db,
+                    report: &mut report,
+                    logs_dir,
+                    job: &job,
+                    is_bmz_official: crate::ir::bmz_official::is_bmz_rival_provider(provider),
+                    now: job_now,
+                };
                 let account_restriction = crate::ir::http_error::moderation_code_from_error(&error)
                     .filter(|code| code.is_account_level())
                     .map(|code| (code, format!("{error:#}")));
@@ -255,12 +270,26 @@ fn should_skip_deleted_claimed_job(
 ) -> Result<bool> {
     use crate::storage::network_db::ClaimedJobDeleteState;
 
-    match network_db.check_claimed_ir_score_job_delete_state(
-        job.id,
-        job.kind,
-        job.local_score_id,
-    )? {
-        ClaimedJobDeleteState::Active => Ok(false),
+    let state =
+        network_db.check_claimed_ir_score_job_delete_state(job.id, job.kind, job.local_score_id)?;
+    if state == ClaimedJobDeleteState::Active {
+        return Ok(false);
+    }
+    record_skipped_deleted_claimed_job(network_db, job, state, now, report)?;
+    Ok(true)
+}
+
+fn record_skipped_deleted_claimed_job(
+    network_db: &mut NetworkDatabase,
+    job: &IrScoreJobRecord,
+    state: crate::storage::network_db::ClaimedJobDeleteState,
+    now: i64,
+    report: &mut IrSyncReport,
+) -> Result<()> {
+    use crate::storage::network_db::ClaimedJobDeleteState;
+
+    match state {
+        ClaimedJobDeleteState::Active => Ok(()),
         ClaimedJobDeleteState::PausedPendingDelete => {
             network_db.release_paused_sending_ir_score_job(job.id, now)?;
             report.processed = report.processed.saturating_sub(1);
@@ -268,14 +297,14 @@ fn should_skip_deleted_claimed_job(
                 "job {}: skipped before submission (local score deletion pending)",
                 job.id
             ));
-            Ok(true)
+            Ok(())
         }
         ClaimedJobDeleteState::Deleted => {
             report.processed = report.processed.saturating_sub(1);
             report
                 .messages
                 .push(format!("job {}: skipped before submission (local score deleted)", job.id));
-            Ok(true)
+            Ok(())
         }
     }
 }

@@ -5,7 +5,15 @@ pub(super) async fn submit_score_attestation_job(
     provider: &IrProviderConfig,
     payload_json: &str,
     credentials: IrStoredCredentials,
-) -> Result<(String, String, String)> {
+    pre_send_check: &mut PreSendDeleteCheck<'_>,
+) -> Result<
+    std::result::Result<
+        (String, String, String),
+        crate::storage::network_db::ClaimedJobDeleteState,
+    >,
+> {
+    use crate::storage::network_db::ClaimedJobDeleteState;
+
     if crate::ir::bokutachi::is_config(provider) {
         return Err(crate::ir::bokutachi::unsupported());
     }
@@ -37,12 +45,16 @@ pub(super) async fn submit_score_attestation_job(
         "purpose": ATTESTATION_PURPOSE,
         "evidence": evidence,
     });
+    let delete_state = pre_send_check.check()?;
+    if delete_state != ClaimedJobDeleteState::Active {
+        return Ok(Err(delete_state));
+    }
     let response = client.attest_score(&payload.remote_score_id, &request).await?;
-    Ok((
+    Ok(Ok((
         payload.remote_score_id,
         serde_json::to_string(&request)?,
         serde_json::to_string(&response)?,
-    ))
+    )))
 }
 
 /// コーススコアジョブの送信。署名 evidence を付けて
