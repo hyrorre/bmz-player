@@ -216,6 +216,20 @@ fn play_defaults_uses_default_misslayer_duration_for_old_profiles() {
     assert_eq!(play.play_exit_hold_ms, 1000);
     assert_eq!(play.bottom_shiftable_gauge, BottomShiftableGaugeConfig::AssistEasy);
     assert!(!play.note_retention);
+    assert!(!play.pre_start_e3_quick_retry);
+}
+
+#[test]
+fn pre_start_e3_quick_retry_is_off_for_old_profiles_and_roundtrips() {
+    let mut play = ProfileConfig::new_default("default", "Default", 0).play;
+    let mut table: toml::Table = toml::from_str(&toml::to_string(&play).unwrap()).unwrap();
+    table.remove("pre_start_e3_quick_retry");
+    let old: PlayDefaultsConfig = table.try_into().unwrap();
+    assert!(!old.pre_start_e3_quick_retry);
+
+    play.pre_start_e3_quick_retry = true;
+    let loaded: PlayDefaultsConfig = toml::from_str(&toml::to_string(&play).unwrap()).unwrap();
+    assert!(loaded.pre_start_e3_quick_retry);
 }
 
 #[test]

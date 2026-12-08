@@ -735,6 +735,7 @@ fn play_exit_chord_requires_e2_and_e3() {
 
 fn pre_start_scene() -> PreStartRearrangeScene {
     PreStartRearrangeScene {
+        e3_shortcut_enabled: true,
         eligible: true,
         ready_started: false,
         play_ending: false,
@@ -771,6 +772,7 @@ fn pre_start_rearrange_leaves_e2_e3_abort_alone() {
 fn pre_start_rearrange_ignores_ineligible_or_started_play() {
     let base = pre_start_scene();
     for scene in [
+        PreStartRearrangeScene { e3_shortcut_enabled: false, ..base },
         PreStartRearrangeScene { eligible: false, ..base },
         PreStartRearrangeScene { ready_started: true, ..base },
         PreStartRearrangeScene { play_ending: true, ..base },
@@ -793,6 +795,11 @@ fn pre_start_rearrange_request_is_applied_only_once_the_session_is_installed() {
     assert!(pre_start_rearrange_request_due(true, loaded));
     assert!(!pre_start_rearrange_request_due(false, loaded));
     assert!(!pre_start_rearrange_request_due(true, loading));
+    // Turning the setting off drops a request recorded earlier.
+    assert!(!pre_start_rearrange_request_due(
+        true,
+        PreStartRearrangeScene { e3_shortcut_enabled: false, ..loaded }
+    ));
     assert!(!pre_start_rearrange_request_due(
         true,
         PreStartRearrangeScene { eligible: false, ..loaded }
@@ -805,6 +812,56 @@ fn pre_start_rearrange_request_is_applied_only_once_the_session_is_installed() {
         true,
         PreStartRearrangeScene { play_ending: true, ..loaded }
     ));
+}
+
+#[test]
+fn pre_start_rearrange_is_off_when_the_setting_is_off() {
+    let off = PreStartRearrangeScene { e3_shortcut_enabled: false, ..pre_start_scene() };
+    for scene in [off, PreStartRearrangeScene { active_play: false, ..off }] {
+        assert_eq!(pre_start_rearrange_action(true, false, scene), PreStartRearrangeAction::Ignore);
+    }
+}
+
+fn quick_retry_facts() -> QuickRetryEndingFacts {
+    QuickRetryEndingFacts {
+        failed: false,
+        pre_start_abort: true,
+        course: false,
+        practice: false,
+        autoplay: false,
+        viewer: false,
+        autoplay_folder: false,
+    }
+}
+
+#[test]
+fn quick_retry_is_accepted_for_failed_and_pre_start_abort_endings() {
+    use QuickRetryEnding::{Failed, PreStartAbort};
+    let base = quick_retry_facts();
+    assert_eq!(quick_retry_ending(base), Some(PreStartAbort));
+    assert_eq!(
+        quick_retry_ending(QuickRetryEndingFacts { failed: true, pre_start_abort: false, ..base }),
+        Some(Failed)
+    );
+    // An ending that is neither (a normal finish) never accepts quick retry.
+    assert_eq!(quick_retry_ending(QuickRetryEndingFacts { pre_start_abort: false, ..base }), None);
+}
+
+#[test]
+fn quick_retry_is_refused_outside_single_normal_play() {
+    let base = quick_retry_facts();
+    for facts in [
+        QuickRetryEndingFacts { course: true, ..base },
+        QuickRetryEndingFacts { practice: true, ..base },
+        QuickRetryEndingFacts { autoplay: true, ..base },
+        QuickRetryEndingFacts { viewer: true, ..base },
+        QuickRetryEndingFacts { autoplay_folder: true, ..base },
+        QuickRetryEndingFacts { failed: true, pre_start_abort: false, course: true, ..base },
+        QuickRetryEndingFacts { failed: true, pre_start_abort: false, practice: true, ..base },
+        QuickRetryEndingFacts { failed: true, pre_start_abort: false, autoplay: true, ..base },
+    ] {
+        assert_eq!(quick_retry_ending(facts), None, "{facts:?}");
+    }
 }
 
 #[test]

@@ -70,6 +70,9 @@ pub(super) struct PlayEndingTransition {
     pub(super) fadeout_started_at: Option<Instant>,
     pub(super) finished: Option<FinishedPlaySession>,
     pub(super) failed: bool,
+    /// The exit fade of an abort made before the chart started (loading / READY).
+    /// Quick-retry controls are accepted during it; see `quick_retry_ending`.
+    pub(super) pre_start_abort: bool,
     pub(super) completion: PlayEndingCompletion,
     /// Effect time still outstanding when this transition started.
     pub(super) completion_remaining_ms: i32,
@@ -112,6 +115,7 @@ pub(super) fn viewer_exit_ending(started_at: Instant) -> PlayEndingTransition {
         fadeout_started_at: Some(started_at),
         finished: None,
         failed: false,
+        pre_start_abort: false,
         completion: PlayEndingCompletion::ViewerExit,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -128,6 +132,7 @@ pub(super) fn pre_play_abort_ending(
         fadeout_started_at: Some(started_at),
         finished: None,
         failed: false,
+        pre_start_abort: true,
         completion: if has_completed_course_stage {
             PlayEndingCompletion::RetiredCourse
         } else {
@@ -150,6 +155,7 @@ pub(super) fn result_play_ending(
         fadeout_started_at: (!failed && finish_requested).then_some(started_at),
         finished: None,
         failed,
+        pre_start_abort: false,
         completion,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -163,6 +169,7 @@ pub(super) fn practice_natural_finish_ending(started_at: Instant) -> PlayEndingT
         fadeout_started_at: None,
         finished: None,
         failed: false,
+        pre_start_abort: false,
         completion: PlayEndingCompletion::PracticeConfig,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -176,6 +183,7 @@ pub(super) fn practice_requested_finish_ending(started_at: Instant) -> PlayEndin
         fadeout_started_at: Some(started_at),
         finished: None,
         failed: false,
+        pre_start_abort: false,
         completion: PlayEndingCompletion::PracticeConfig,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -189,6 +197,7 @@ pub(super) fn practice_failed_ending(started_at: Instant) -> PlayEndingTransitio
         fadeout_started_at: None,
         finished: None,
         failed: true,
+        pre_start_abort: false,
         completion: PlayEndingCompletion::PracticeConfig,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -202,6 +211,7 @@ pub(super) fn practice_leave_ending(started_at: Instant) -> PlayEndingTransition
         fadeout_started_at: Some(started_at),
         finished: None,
         failed: false,
+        pre_start_abort: false,
         completion: PlayEndingCompletion::PracticeLeave,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,

@@ -453,11 +453,11 @@ mod play_chart_length;
 #[path = "tests/play_preload.rs"]
 mod play_preload;
 #[cfg(target_os = "windows")]
-#[path = "tests/renderer_recovery.rs"]
-mod renderer_recovery;
-#[cfg(target_os = "windows")]
 #[path = "tests/pre_start_rearrange.rs"]
 mod pre_start_rearrange;
+#[cfg(target_os = "windows")]
+#[path = "tests/renderer_recovery.rs"]
+mod renderer_recovery;
 #[path = "tests/result.rs"]
 mod result;
 #[path = "tests/result_difficulty.rs"]

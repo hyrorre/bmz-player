@@ -368,6 +368,8 @@ pub(in crate::app) enum PreStartRearrangeAction {
 /// Facts about the play scene that decide whether a pre-start E3 press can rearrange.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) struct PreStartRearrangeScene {
+    /// The opt-in profile setting `play.pre_start_e3_quick_retry`. Off leaves E3 alone.
+    pub(in crate::app) e3_shortcut_enabled: bool,
     /// Single normal play: no course, practice, Autoplay / Replay or Viewer.
     pub(in crate::app) eligible: bool,
     pub(in crate::app) ready_started: bool,
@@ -385,6 +387,7 @@ pub(in crate::app) const fn pre_start_rearrange_action(
 ) -> PreStartRearrangeAction {
     if !e3_pressed_edge
         || e2_held
+        || !scene.e3_shortcut_enabled
         || !scene.eligible
         || scene.ready_started
         || scene.play_ending
@@ -405,11 +408,53 @@ pub(in crate::app) const fn pre_start_rearrange_request_due(
     scene: PreStartRearrangeScene,
 ) -> bool {
     requested
+        && scene.e3_shortcut_enabled
         && scene.eligible
         && scene.active_play
         && scene.pending_play_start
         && !scene.ready_started
         && !scene.play_ending
+}
+
+/// Facts about the play ending that decide whether the quick-retry controls are accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct QuickRetryEndingFacts {
+    pub(in crate::app) failed: bool,
+    /// The ending is the exit fade of an abort made before the chart started.
+    pub(in crate::app) pre_start_abort: bool,
+    pub(in crate::app) course: bool,
+    pub(in crate::app) practice: bool,
+    /// Autoplay / Replay as the primary session mode.
+    pub(in crate::app) autoplay: bool,
+    pub(in crate::app) viewer: bool,
+    pub(in crate::app) autoplay_folder: bool,
+}
+
+/// Which ending a quick retry starts from. It decides whether the attempt counts as played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum QuickRetryEnding {
+    /// FAILED animation: an attempt was played, so helper / OBS are told it ended.
+    Failed,
+    /// Abort during loading or READY: nothing was played, so helper / OBS stay silent.
+    PreStartAbort,
+}
+
+/// Accepts quick retry during the FAILED animation, or the exit fade of a pre-start abort
+/// in single normal play. Course (including a retired course), practice, Autoplay / Replay,
+/// Viewer and folder Autoplay are excluded.
+pub(in crate::app) const fn quick_retry_ending(
+    facts: QuickRetryEndingFacts,
+) -> Option<QuickRetryEnding> {
+    if facts.course || facts.practice || facts.autoplay {
+        return None;
+    }
+    if facts.failed {
+        return Some(QuickRetryEnding::Failed);
+    }
+    if facts.pre_start_abort && !facts.viewer && !facts.autoplay_folder {
+        return Some(QuickRetryEnding::PreStartAbort);
+    }
+    None
 }
 
 pub(in crate::app) fn should_begin_play_fadeout_after_final_notes(

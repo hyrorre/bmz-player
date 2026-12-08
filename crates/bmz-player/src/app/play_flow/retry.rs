@@ -212,13 +212,17 @@ impl WinitApp {
         let Some(ending) = &self.play.play_ending else {
             return false;
         };
-        if !ending.failed
-            || self.play.active_course.is_some()
-            || self.play.practice_session.is_some()
-            || self.result.last_play_session_mode.primary_autoplay()
-        {
+        let Some(kind) = quick_retry_ending(QuickRetryEndingFacts {
+            failed: ending.failed,
+            pre_start_abort: ending.pre_start_abort,
+            course: self.play.active_course.is_some(),
+            practice: self.play.practice_session.is_some(),
+            autoplay: self.result.last_play_session_mode.primary_autoplay(),
+            viewer: self.viewer_mode,
+            autoplay_folder: self.select.autoplay_folder.is_some(),
+        }) else {
             return false;
-        }
+        };
         // 現在のプレイセッションの設定対象モードで解決した意味を使う。
         let control = input.play().unwrap_or(input.scene());
         let mode = if control.is_play_start() {
@@ -231,7 +235,14 @@ impl WinitApp {
         let Some(mode) = mode else {
             return false;
         };
-        self.quick_retry_active_play(mode);
+        // Existing quick retries show no toast, so neither does this one.
+        // A pre-start abort played nothing: helper / OBS get no end or retry notice.
+        match kind {
+            QuickRetryEnding::Failed => self.quick_retry_active_play(mode),
+            QuickRetryEnding::PreStartAbort => {
+                self.quick_retry_active_play_inner(mode, false);
+            }
+        }
         true
     }
 
@@ -312,6 +323,7 @@ impl WinitApp {
 
     fn pre_start_rearrange_scene(&self) -> PreStartRearrangeScene {
         PreStartRearrangeScene {
+            e3_shortcut_enabled: self.boot.profile_config.play.pre_start_e3_quick_retry,
             eligible: self.pre_start_rearrange_eligible(),
             ready_started: self.play.play_ready_sound_started_at.is_some(),
             play_ending: self.play.play_ending.is_some(),
