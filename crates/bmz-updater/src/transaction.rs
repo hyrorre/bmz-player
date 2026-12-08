@@ -12,19 +12,19 @@ use std::{
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Operation {
-    path: String,
-    existed: bool,
-    install: bool,
+pub(crate) struct Operation {
+    pub(crate) path: String,
+    pub(crate) existed: bool,
+    pub(crate) install: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Journal {
-    schema: u32,
-    directory: String,
-    operations: Vec<Operation>,
-    complete: bool,
+pub(crate) struct Journal {
+    pub(crate) schema: u32,
+    pub(crate) directory: String,
+    pub(crate) operations: Vec<Operation>,
+    pub(crate) complete: bool,
 }
 
 pub fn active_path(root: &Path) -> PathBuf {
