@@ -111,7 +111,69 @@ fn backfill_unknown_chart_document_flags(conn: &mut Connection) -> Result<()> {
 pub fn migrate_score_db(path: &Path) -> Result<()> {
     let mut conn = Connection::open(path)?;
     configure_connection(&conn)?;
-    run_score_migrations(&mut conn)
+    run_score_migrations(&mut conn)?;
+    reserve_history_ids_referenced_by_network_db(&conn, &path.with_file_name("network.db"));
+    Ok(())
+}
+
+/// network.db keeps IR state (deletion markers, jobs, the success ledger, submissions) by
+/// `score_history.id`. Rows deleted before score.db v47, or by older releases, are not in
+/// `score_history_id_floor`, so raise the floor to every id network.db still refers to
+/// before any new history is stored. Course jobs use course score ids and are left out.
+/// The floor only rises; a failure is retried at the next start.
+fn reserve_history_ids_referenced_by_network_db(score: &Connection, network_db: &Path) {
+    if let Err(error) = try_reserve_history_ids_referenced_by_network_db(score, network_db) {
+        tracing::warn!(
+            path = %network_db.display(),
+            error = %format!("{error:#}"),
+            "could not reserve score history ids referenced by network.db"
+        );
+    }
+}
+
+fn try_reserve_history_ids_referenced_by_network_db(
+    score: &Connection,
+    network_db: &Path,
+) -> Result<()> {
+    if !table_exists(score, "score_history_id_floor")? || !network_db.try_exists()? {
+        return Ok(());
+    }
+    let Some(max_id) = max_history_id_referenced_by_network_db(network_db)? else {
+        return Ok(());
+    };
+    score.execute(
+        "UPDATE score_history_id_floor SET max_deleted_id = MAX(max_deleted_id, ?1) WHERE id = 1",
+        [max_id],
+    )?;
+    Ok(())
+}
+
+fn max_history_id_referenced_by_network_db(network_db: &Path) -> Result<Option<i64>> {
+    let conn = Connection::open_with_flags(
+        network_db,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let mut max_id: Option<i64> = None;
+    for table in [
+        "ir_deleted_local_scores",
+        "ir_score_jobs",
+        "ir_score_success_ledger",
+        "ir_score_submissions",
+    ] {
+        if !table_exists(&conn, table)? || !column_exists(&conn, table, "local_score_id")? {
+            continue;
+        }
+        let filter =
+            if column_exists(&conn, table, "kind")? { " WHERE kind != 'course'" } else { "" };
+        let id: Option<i64> = conn.query_row(
+            &format!("SELECT MAX(local_score_id) FROM {table}{filter}"),
+            [],
+            |row| row.get(0),
+        )?;
+        max_id = max_id.max(id);
+    }
+    Ok(max_id)
 }
 
 pub fn migrate_network_db(path: &Path) -> Result<()> {
@@ -313,6 +375,106 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::*;
+
+    mod history_id_floor {
+        use super::*;
+        use crate::storage::score_db::{ScoreDatabase, fixture_score_record};
+        use bmz_core::clear::ClearType;
+
+        /// A score.db at v46 (before `score_history_id_floor`) and its network.db.
+        fn v46_profile() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+            let dir = tempfile::tempdir().unwrap();
+            let score = dir.path().join("score.db");
+            let network = dir.path().join("network.db");
+            let mut conn = Connection::open(&score).unwrap();
+            configure_connection(&conn).unwrap();
+            let v47 = SCORE_MIGRATIONS.iter().position(|m| m.version == 47).unwrap();
+            run_migrations(&mut conn, &SCORE_MIGRATIONS[..v47]).unwrap();
+            drop(conn);
+            migrate_network_db(&network).unwrap();
+            (dir, score, network)
+        }
+
+        fn insert_play(score: &Path) -> i64 {
+            ScoreDatabase::open(score)
+                .unwrap()
+                .insert_score(&fixture_score_record(120, ClearType::Normal))
+                .unwrap()
+        }
+
+        fn network(path: &Path, sql: &str, id: i64) {
+            Connection::open(path).unwrap().execute(sql, [id]).unwrap();
+        }
+
+        const JOB: &str = "INSERT INTO ir_score_jobs (
+                provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                payload_json, status, attempt_count, next_attempt_at, created_at, updated_at,
+                submission_key
+             ) VALUES ('bmz', 'acc', 'KIND', ?1, '', 'ForceLn', '{}', 'pending', 0, 0, 1, 1,
+                'job-' || ?1)";
+
+        #[test]
+        fn a_tail_deleted_before_v47_with_only_a_network_marker_left_is_not_reused() {
+            let (_dir, score, net) = v46_profile();
+            let older = insert_play(&score);
+            let tail = insert_play(&score);
+            // v46 deleted the tail and acknowledged its outbox: only the marker remains.
+            Connection::open(&score)
+                .unwrap()
+                .execute("DELETE FROM score_history WHERE id = ?1", [tail])
+                .unwrap();
+            network(
+                &net,
+                "INSERT INTO ir_deleted_local_scores (local_score_id, state, deleted_at)
+                 VALUES (?1, 'confirmed', 1)",
+                tail,
+            );
+
+            migrate_score_db(&score).unwrap();
+            let next = insert_play(&score);
+            assert!(next > tail, "reused {next} (kept {older}, deleted {tail})");
+        }
+
+        #[test]
+        fn ids_left_in_old_ir_jobs_ledgers_and_submissions_are_reserved_but_course_ids_are_not() {
+            let (_dir, score, net) = v46_profile();
+            let kept = insert_play(&score);
+            // Histories deleted by older releases, still referenced by IR records.
+            network(&net, &JOB.replace("KIND", "replay"), kept + 3);
+            network(
+                &net,
+                "INSERT INTO ir_score_success_ledger (
+                    provider, account_id, kind, submission_key, local_score_id, submitted_at
+                 ) VALUES ('bmz', 'acc', 'score', 'ledger', ?1, 1)",
+                kept + 7,
+            );
+            network(
+                &net,
+                "INSERT INTO ir_score_submissions (
+                    job_id, provider, account_id, kind, local_score_id, status, submitted_at
+                 ) VALUES (
+                    (SELECT MIN(id) FROM ir_score_jobs), 'bmz', 'acc', 'score', ?1, 'succeeded', 1
+                 )",
+                kept + 5,
+            );
+            // Course jobs count course score ids, a separate sequence.
+            network(&net, &JOB.replace("KIND", "course"), kept + 1_000);
+
+            migrate_score_db(&score).unwrap();
+            assert_eq!(insert_play(&score), kept + 8);
+
+            // Restarting after network.db forgot those ids never lowers the floor.
+            for table in ["ir_score_jobs", "ir_score_success_ledger", "ir_score_submissions"] {
+                Connection::open(&net)
+                    .unwrap()
+                    .execute(&format!("DELETE FROM {table}"), [])
+                    .unwrap();
+            }
+            migrate_score_db(&score).unwrap();
+            Connection::open(&score).unwrap().execute("DELETE FROM score_history", []).unwrap();
+            assert_eq!(insert_play(&score), kept + 9);
+        }
+    }
 
     #[test]
     fn library_migration_versions_are_strictly_increasing() {

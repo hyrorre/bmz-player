@@ -3,6 +3,8 @@
 -- IR state by local score id (ir_deleted_local_scores, ir_score_success_ledger, ir_score_jobs),
 -- so a reused id would make a new play look deleted or already submitted.
 -- insert_score_history allocates ids above the largest id ever deleted, kept here.
+-- migrate_score_db also raises it to every id network.db still refers to, which covers
+-- rows deleted before this migration.
 CREATE TABLE IF NOT EXISTS score_history_id_floor (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     max_deleted_id INTEGER NOT NULL
