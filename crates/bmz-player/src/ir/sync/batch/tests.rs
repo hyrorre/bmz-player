@@ -1210,3 +1210,52 @@ async fn bulk_resend_stops_and_releases_claims_when_completion_cannot_be_saved()
     assert_eq!(requests[1].body, requests[0].body);
     assert!((1..=51).all(|local| harness.job(local).status == "succeeded"));
 }
+
+#[tokio::test]
+async fn deleted_scores_become_ineligible_and_are_not_resent() {
+    let server = MockIr::spawn(|request| {
+        let keys = request.keys();
+        Reply::Json(
+            200,
+            serde_json::json!({ "results": [
+                saved_result(0, &keys[0], "created"),
+                rejected_result(1, &keys[1], "rejected", 410, "SCORE_DELETED"),
+            ]}),
+        )
+    });
+    let mut harness = Harness::new(&server.base_url);
+    harness.enqueue_many(2);
+
+    let step = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+
+    assert_eq!((step.report.submitted, step.report.failed), (1, 1));
+    assert!(!step.server_failure && !step.should_stop());
+    assert_eq!(harness.job(1).status, "succeeded");
+    // 本人が Web から削除した投稿は、単曲送信と同じく送信の対象から外す。
+    let deleted = harness.job(2);
+    assert_eq!(deleted.status, "ineligible");
+    assert_eq!(deleted.next_attempt_at, crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(deleted.last_error.contains("SCORE_DELETED"), "{}", deleted.last_error);
+
+    // 自動の送信にも、失敗分の一括再送にも含めない。
+    assert_eq!(harness.next_step().await.jobs, 0);
+    let ctx = crate::ir::manual::IrSyncContext {
+        score_db: &harness.boot.profile_paths.score_db,
+        profile_root: &harness.boot.profile_paths.root_dir,
+        logs_dir: &harness.data.paths.logs_dir,
+        ir_config: &harness.ir_config,
+    };
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let report = crate::ir::manual::resend_failed_jobs(
+        &ctx,
+        &mut harness.boot.network_db,
+        &harness.provider_key,
+        ACCOUNT,
+        &mut |_| {},
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.targeted, 0);
+    assert_eq!(server.requests().len(), 1);
+}

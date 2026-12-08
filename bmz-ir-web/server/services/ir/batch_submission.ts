@@ -11,7 +11,8 @@ import type {
   IrScoreSubmission,
   IrVerificationStatus,
 } from '../../../shared/types/ir'
-import { isUniqueConstraintError } from '../../utils/db_errors'
+import { deletedScoreTombstones } from '../../db/schema'
+import { isDeletedScoreTriggerError, isUniqueConstraintError } from '../../utils/db_errors'
 import { IrModerationError, chartStatusError, userStatusError } from '../moderation/enforcement'
 import { clientVersionError, latestMinimumClientVersionQuery } from './client_version'
 import {
@@ -46,8 +47,14 @@ import { signedEvidenceKeyId, verifySignedEvidence } from './verification'
  * D1 は1つずつ書き込むため、長いトランザクションで単発送信を待たせない大きさにする。
  */
 export const BATCH_WRITE_CHUNK_SCORES = 25
-/** 同時送信と idempotency key が衝突したときに、書き込みを組み直す回数の上限。 */
+/** 同時送信・同時削除と idempotency key が衝突したときに、書き込みを組み直す回数の上限。 */
 const MAX_WRITE_ATTEMPTS = 3
+/** 単発 API が削除済みの投稿キーへ返す 410 と同じ内容。 */
+const SCORE_DELETED_ERROR: IrBatchScoreError = {
+  status: 410,
+  message: 'This score was previously deleted by the player',
+  code: 'SCORE_DELETED',
+}
 
 export type BatchRequestErrorCode = 'INVALID_BATCH' | 'BATCH_TOO_LARGE'
 
@@ -95,7 +102,7 @@ type Results = (IrBatchScoreResult | undefined)[]
  *
  * - 認可・ユーザー/譜面のモデレーション・最低バージョン・device key・idempotency の確認は
  *   1回の読み取り batch にまとめる。
- * - 判定の順序は単発 API と同じ（譜面の状態 → 既存 key → 最低バージョン → 署名）。
+ * - 判定の順序は単発 API と同じ（譜面の状態 → 削除済みの投稿キー → 既存 key → 最低バージョン → 署名）。
  * - 履歴と best は同じトランザクションで書き、同じ譜面が続いても順に best を更新する。
  * - ランキングと previous_best は返さない。
  *
@@ -143,7 +150,7 @@ async function submitValidScores(playerId: string, valid: ValidItem[], results: 
     ),
   ])
 
-  const [userRows, chartRows, policyRows, keyRows, firstExisting] = await db.batch([
+  const [userRows, chartRows, policyRows, keyRows, deletedRows, firstExisting] = await db.batch([
     db
       .select({ status: schema.userModeration.status })
       .from(schema.userModeration)
@@ -169,6 +176,7 @@ async function submitValidScores(playerId: string, valid: ValidItem[], results: 
           sql`${schema.deviceKeys.id} in (select value from json_each(${keyIdList}))`,
         ),
       ),
+    deletedKeysQuery(playerId, valid),
     existingScoresQuery(playerId, segments[0]!),
   ])
 
@@ -179,6 +187,9 @@ async function submitValidScores(playerId: string, valid: ValidItem[], results: 
   const chartStatuses = new Map(chartRows.map((row) => [row.sha256, row.status]))
   const minimumVersion = policyRows[0]?.minimumVersion
   const publicKeys = new Map(keyRows.map((row) => [row.id, row.publicKey]))
+  // 削除の取り消しは無いため、要求の最初に読んだ削除済みキーは後の区間にも使える。
+  // 読んだ後の削除は、書き込み時のトリガーで検出する（writeScores）。
+  const deletedKeys = new Set(deletedRows.map((row) => row.idempotencyKey))
 
   for (const [segmentIndex, segment] of segments.entries()) {
     const existingRows =
@@ -196,6 +207,11 @@ async function submitValidScores(playerId: string, valid: ValidItem[], results: 
           message: MODERATION_ERROR_MESSAGES[chartError],
           code: chartError,
         })
+        continue
+      }
+      // 本人が Web から削除した投稿キーは、再送で復活させない（単発 API と同じ 410）。
+      if (deletedKeys.has(key)) {
+        results[index] = rejected(index, key, SCORE_DELETED_ERROR)
         continue
       }
       const existing = existingByKey.get(key)
@@ -279,6 +295,21 @@ function existingScoresQuery(playerId: string, items: ValidItem[]) {
     )
 }
 
+function deletedKeysQuery(playerId: string, items: ValidItem[]) {
+  const keys = JSON.stringify(
+    items.map((item) => item.payload.idempotency_key).filter((key) => key !== ''),
+  )
+  return db
+    .select({ idempotencyKey: deletedScoreTombstones.idempotencyKey })
+    .from(deletedScoreTombstones)
+    .where(
+      and(
+        eq(deletedScoreTombstones.playerId, playerId),
+        sql`${deletedScoreTombstones.idempotencyKey} in (select value from json_each(${keys}))`,
+      ),
+    )
+}
+
 function existingResult(
   playerId: string,
   item: ValidItem,
@@ -321,23 +352,21 @@ async function writeScores(
         writeResults(await writeChunk(playerId, pending), results)
         pending = []
       } catch (error) {
-        if (!isUniqueConstraintError(error) || attempt >= MAX_WRITE_ATTEMPTS) {
+        const conflict = isUniqueConstraintError(error) || isDeletedScoreTriggerError(error)
+        if (!conflict || attempt >= MAX_WRITE_ATTEMPTS) {
           console.error('failed to save IR score batch', error)
           return false
         }
-        // 同じ key の初回送信が別の要求で先に確定した。D1 の batch は全体が
-        // ロールバックされるため、既存になったスコアだけを外して書き直す。
+        // 同じ key の初回送信が別の要求で先に確定した、または読み取りの後に本人が削除した。
+        // D1 の batch は全体がロールバックされるため、既存・削除済みになったスコアだけを
+        // 外して書き直す。
         try {
-          const existingByKey = new Map(
-            (await existingScoresQuery(playerId, pending)).map((row) => [row.idempotencyKey, row]),
-          )
-          pending = pending.filter((item) => {
-            const existing = existingByKey.get(item.payload.idempotency_key)
-            if (existing) {
-              results[item.index] = existingResult(playerId, item, existing)
-            }
-            return !existing
-          })
+          const before = pending.length
+          pending = await excludeConcurrentChanges(playerId, pending, results)
+          if (pending.length === before) {
+            console.error('failed to save IR score batch', error)
+            return false
+          }
         } catch (lookupError) {
           console.error('failed to resolve concurrent IR score submissions', lookupError)
           return false
@@ -346,6 +375,36 @@ async function writeScores(
     }
   }
   return true
+}
+
+/**
+ * 書き込みの衝突の後に、削除済み・既存になったスコアの結果を決め、残りを返す。
+ * 判定の順序は単発 API と同じ（削除済みの投稿キー → 既存 key）。
+ */
+async function excludeConcurrentChanges(
+  playerId: string,
+  pending: WriteItem[],
+  results: Results,
+): Promise<WriteItem[]> {
+  const [deletedRows, existingRows] = await db.batch([
+    deletedKeysQuery(playerId, pending),
+    existingScoresQuery(playerId, pending),
+  ])
+  const deletedKeys = new Set(deletedRows.map((row) => row.idempotencyKey))
+  const existingByKey = new Map(existingRows.map((row) => [row.idempotencyKey, row]))
+  return pending.filter((item) => {
+    const key = item.payload.idempotency_key
+    if (deletedKeys.has(key)) {
+      results[item.index] = rejected(item.index, key, SCORE_DELETED_ERROR)
+      return false
+    }
+    const existing = existingByKey.get(key)
+    if (existing) {
+      results[item.index] = existingResult(playerId, item, existing)
+      return false
+    }
+    return true
+  })
 }
 
 type ChunkResult = { item: WriteItem; result: IrBatchScoreResult }

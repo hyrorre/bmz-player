@@ -458,17 +458,17 @@ POST /api/v1/scores/batch
 | `failed` | 一時的な失敗。同じkeyとpayloadで送り直す | しない |
 
 - `accepted`・`score_id`・`best_updated`・`updated_fields`・`server_received_at`は、単曲の応答と同じ値です。v0.5.3までのBATTLE ASの記録は、単曲と同じく`accepted: false`で履歴だけに保存します。
-- `rejected`の`error.code`は、`INVALID_PAYLOAD`（400）、`INVALID_EVIDENCE`（400）、`IDEMPOTENCY_CONFLICT`（409）、`CLIENT_VERSION_UNSUPPORTED`（422、`minimum_version`付き）、譜面の制限のコード（403、[エラーコード](#エラーコード)）です。
-- 要素の判定順は単曲と同じです（payloadの検証 → 譜面の制限 → 既存の`idempotency_key` → 最低バージョン → 署名）。同じkeyが1つの要求に2回あれば、2回目は1回目を保存した後の再送として`existing`（内容が違えば409）になります。
+- `rejected`の`error.code`は、`INVALID_PAYLOAD`（400）、`INVALID_EVIDENCE`（400）、`IDEMPOTENCY_CONFLICT`（409）、`CLIENT_VERSION_UNSUPPORTED`（422、`minimum_version`付き）、`SCORE_DELETED`（410。本人がWebから削除した投稿の`idempotency_key`）、譜面の制限のコード（403、[エラーコード](#エラーコード)）です。
+- 要素の判定順は単曲と同じです（payloadの検証 → 譜面の制限 → 削除済みの`idempotency_key` → 既存の`idempotency_key` → 最低バージョン → 署名）。同じkeyが1つの要求に2回あれば、2回目は1回目を保存した後の再送として`existing`（内容が違えば409）になります。
 - 結果は1つの要素に1件です。クライアントは`index`と`idempotency_key`で照合し、欠けた要素・重複した要素・keyの合わない要素・未知の`status`は保存を確認できなかったものとして扱います。
 
 サーバーは次のように処理します。
 
 1. access tokenを確認し、本文を読み、件数で送信の制限を消費する（D1の呼び出し1回、枠の最初の要求だけ削除で1回）
 2. 各要素を検証する（不正な要素だけ`rejected`）
-3. 1回のD1 batchで、ユーザーの制限、要求に含まれる譜面の制限、最低バージョン、署名に使うdevice key、既存の`idempotency_key`をまとめて読む。ユーザーが送信停止・BANなら要求全体を403で拒否する
+3. 1回のD1 batchで、ユーザーの制限、要求に含まれる譜面の制限、最低バージョン、署名に使うdevice key、削除済みの`idempotency_key`（`deleted_score_tombstones`）、既存の`idempotency_key`をまとめて読む。ユーザーが送信停止・BANなら要求全体を403で拒否する
 4. 25件（`BATCH_WRITE_CHUNK_SCORES`）ずつ、1回のD1 batch（1トランザクション）で、その譜面のbestの読み取り、譜面のUPSERT（同じ内容は1回）、scoreのINSERT、bestのUPSERTを書く。同じ譜面のスコアが続いても、単曲を順に送った場合と同じくbestを順に更新し、`updated_fields`も同じ値になる
-5. 同時の送信と`idempotency_key`が衝突したchunkは、既存になった要素を`existing`にして書き直す（最大3回）。それ以外の書き込みの失敗では、そのchunk以降を`failed`にする。D1 batchは全体がロールバックされるため、`failed`の要素は保存されていない
+5. 同時の送信と`idempotency_key`が衝突したchunk、または読み取りの後に本人が削除した投稿を含むchunk（INSERTのトリガーが`SCORE_DELETED`で止める）は、削除済みの要素を`rejected`（410）、既存になった要素を`existing`にして、残りを書き直す（最大3回）。それ以外の書き込みの失敗では、そのchunk以降を`failed`にする。D1 batchは全体がロールバックされるため、`failed`の要素は保存されていない
 
 50件の要求のD1の呼び出しは、送信の制限・読み取り・書き込み2回の計4〜5回です（単曲では1件あたり約8回）。
 scoreとbestは同じトランザクションで書くため、単曲の送信・バッチ・履歴の削除が並行しても、bestは履歴と一致します。
@@ -874,7 +874,7 @@ BMZ IR の管理画面で「クライアントバージョン」を開き、投�
 - 1回のclaimでは、最初に送るべきjobと同じprovider / accountのscore jobを、送る順に最大50件取ります。
 - claimしたjobを、本文（`{"scores":[...]}`を含む）が256 KiBと50件に収まるよう、送る順に要求へ分けます。1件だけで本文に入らないjobは、単曲のAPIで送ります（上限は同じ256 KiB）。サーバーが413や`BATCH_TOO_LARGE`を返した場合は、要求を半分に分けて送り直します。
 - 署名・device keyの確認・認証情報の確認は、claimごとに1回だけ行います。payloadは単曲の送信と同じ方法で整え、同じidempotency keyを使います。
-- 結果は要素ごとに、単曲の送信と同じ方法で記録します（成功台帳、remote score ID、replay job、失敗とbackoff、制限による拒否）。`created`と`existing`を成功、`failed`を一時的な失敗（backoffの後に送り直す）とします。`rejected`は同じpayloadを送り直しても結果が変わらないため、制限による拒否と同じく自動では送り直しません（`IR_JOB_NO_AUTO_RETRY_AT`。送信キューの再送では送り直せます）。`CLIENT_VERSION_UNSUPPORTED`もpayloadに送信時のバージョンが入っているため同じ扱いです。契約に反して5xx・429・401などのstatusの`rejected`が返った場合は、一時的な失敗として扱います。
+- 結果は要素ごとに、単曲の送信と同じ方法で記録します（成功台帳、remote score ID、replay job、失敗とbackoff、制限による拒否）。`created`と`existing`を成功、`failed`を一時的な失敗（backoffの後に送り直す）とします。`rejected`は同じpayloadを送り直しても結果が変わらないため、制限による拒否と同じく自動では送り直しません（`IR_JOB_NO_AUTO_RETRY_AT`。送信キューの再送では送り直せます）。`CLIENT_VERSION_UNSUPPORTED`もpayloadに送信時のバージョンが入っているため同じ扱いです。`SCORE_DELETED`（410）は単曲の送信と同じく`ineligible`にし、失敗分の一括の再送でも送りません。契約に反して5xx・429・401などのstatusの`rejected`が返った場合は、一時的な失敗として扱います。
 - 応答で保存を確認できなかったjob（応答の欠落、要素の不足・重複、keyの不一致、未知の`status`）は成功にせず、一時的な失敗としてbackoffの後に同じkeyとpayloadで送り直します。サーバーで保存済みなら`existing`が返ります。
 - 通信障害・5xxでは、同じ要求を最大2回まで送り直します（同じkeyのため二重に登録しません）。それでも失敗した場合は、要求に含めたjobを失敗にして、その回の送信を止めます。単曲のAPIへ切り替えて送り続けることはしません。
 - 401 / 403・アカウントの制限・429は、要求に含めたjobに単曲と同じ扱いをして、その回の送信を止めます。常駐workerは、429の`Retry-After`まで次の回を始めません。

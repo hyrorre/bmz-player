@@ -38,7 +38,8 @@ Object.assign(globalThis, { defineEventHandler })
 const { default: batchHandler } = await import('../../api/v1/scores/batch.post')
 const { default: scoreHandler } = await import('../../api/v1/scores.post')
 const { BATCH_WRITE_CHUNK_SCORES, submitScoreBatch } = await import('./batch_submission')
-const { attestScore, deleteLocalBackfillScores, submitScore } = await import('./submission')
+const { attestScore, deleteLocalBackfillScores, deleteSelfScoreById, submitScore } =
+  await import('./submission')
 const { validateScoreSubmission } = await import('./common')
 const { bestRowsFromHistory, rowToBestScoreRow } = await import('./ranking')
 const { canonicalSubmissionJson, stableStringify } = await import('./verification')
@@ -76,6 +77,7 @@ beforeEach(async () => {
   await db.delete(schema.chartModeration)
   await db.delete(schema.irClientVersionPolicies)
   await db.delete(schema.deviceKeys)
+  await db.delete(schema.deletedScoreTombstones)
 })
 
 function submission(key: string, chart = 'a'): IrScoreSubmission {
@@ -733,8 +735,10 @@ describe('concurrency and failures', () => {
   test('retries the remaining scores when another request saved one of the keys first', async () => {
     const original = db.batch.bind(db)
     let raced = false
+    let calls = 0
     const batch = spyOn(db, 'batch').mockImplementation((async (statements: never) => {
-      if (!raced && (statements as unknown[]).length > 5) {
+      // 読み取りの後、最初の書き込みの直前に別の要求が同じ key を確定させる。
+      if (++calls === 2) {
         raced = true
         await submitScore(user, validateScoreSubmission(played('lost-race', { ex: 180 })), [], 10)
       }
@@ -763,11 +767,87 @@ describe('concurrency and failures', () => {
     await expectBestsMatchHistory()
   })
 
+  test('rejects scores the player deleted and saves the rest of the batch', async () => {
+    const deleted = played('deleted-key', { ex: 190 })
+    const stored = await submitScore(user, validateScoreSubmission(deleted), [], 10)
+    await deleteSelfScoreById(user, stored.score_id!)
+
+    const { status, body } = await postBatch([
+      played('before-delete', { ex: 150 }),
+      deleted,
+      played('new-play', { ex: 160 }),
+    ])
+
+    expect(status).toBe(200)
+    expect(body.results.map((result) => result.status)).toEqual(['created', 'rejected', 'created'])
+    expect(body.results[1]).toEqual({
+      index: 1,
+      idempotency_key: 'deleted-key',
+      status: 'rejected',
+      error: {
+        status: 410,
+        message: 'This score was previously deleted by the player',
+        code: 'SCORE_DELETED',
+      },
+    })
+    expect((await scoreRows()).map((row) => row.idempotencyKey).sort()).toEqual([
+      'before-delete',
+      'new-play',
+    ])
+    await expectBestsMatchHistory()
+    // 単発 API と同じ判定になり、同じバッチを送り直しても削除済みの投稿は復活しない。
+    expect((await post('/api/v1/scores', deleted)).status).toBe(410)
+    const again = await postBatch([deleted, played('before-delete', { ex: 150 })])
+    expect(again.body.results.map((result) => result.status)).toEqual(['rejected', 'existing'])
+    expect(await scoreRows()).toHaveLength(2)
+  })
+
+  test('a deletion between the checks and the write rejects only the deleted score', async () => {
+    const deleted = played('deleted-during-write', { ex: 180 })
+    const original = db.batch.bind(db)
+    let raced = false
+    let calls = 0
+    const batch = spyOn(db, 'batch').mockImplementation((async (statements: never) => {
+      // 読み取りの後、最初の書き込みの直前に、同じ key の投稿が別の要求で確定して削除される。
+      if (++calls === 2) {
+        raced = true
+        const stored = await submitScore(user, validateScoreSubmission(deleted), [], 10)
+        await deleteSelfScoreById(user, stored.score_id!)
+      }
+      return original(statements)
+    }) as typeof db.batch)
+    let response: IrBatchSubmitResponse
+    try {
+      response = await submitScoreBatch(user, [
+        played('kept-before', { ex: 170 }),
+        deleted,
+        played('kept-after', { ex: 190 }),
+      ])
+    } finally {
+      batch.mockRestore()
+    }
+    expect(raced).toBe(true)
+    expect(response.results.map((result) => result.status)).toEqual([
+      'created',
+      'rejected',
+      'created',
+    ])
+    expect(response.results[1]!.status === 'rejected' && response.results[1]!.error.code).toBe(
+      'SCORE_DELETED',
+    )
+    expect((await scoreRows()).map((row) => row.idempotencyKey).sort()).toEqual([
+      'kept-after',
+      'kept-before',
+    ])
+    await expectBestsMatchHistory()
+  })
+
   test('a failed write returns temporary failures for the scores that were not saved', async () => {
     const original = db.batch.bind(db)
-    let writes = 0
+    // 読み取り → 1つ目の chunk → 2つ目の chunk の順に呼ばれる。2つ目の chunk だけを失敗させる。
+    let calls = 0
     const batch = spyOn(db, 'batch').mockImplementation((async (statements: never) => {
-      if ((statements as unknown[]).length > 5 && ++writes === 2) {
+      if (++calls === 3) {
         throw new Error('D1_ERROR: storage temporarily unavailable')
       }
       return original(statements)
