@@ -1444,3 +1444,11 @@ toast-delete-score-chart-required = 请先选择谱面再执行 /deletescore
 toast-delete-score-succeeded = 已删除当前谱面的本地成绩
 toast-delete-score-ir-sync-warning = 已删除本地成绩，但部分未发送的 IR 任务取消失败（将在下次 IR 同步前自动取消）
 toast-delete-score-failed = 删除本地成绩失败
+
+# 旧AppDataからの保存データ移動（起動前に表示）
+data-migration-title = BMZ Player
+data-migration-moving = 正在将存档数据移至 BMZ Player 文件夹
+data-migration-wait = 移动完成后 BMZ Player 将会启动，请稍候。
+data-migration-rolling-back = 存档数据无法移动，正在移回原位置
+data-migration-incomplete = 存档数据的移动中途停止了。数据目前分散在以下两个位置：
+data-migration-incomplete-retry = 再次启动 BMZ Player 即可继续移动。如果反复出现此问题，请附上以下错误信息进行反馈。

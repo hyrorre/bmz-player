@@ -1444,3 +1444,11 @@ toast-delete-score-chart-required = 채보를 선택한 뒤 /deletescore 를 실
 toast-delete-score-succeeded = 선택한 채보의 로컬 스코어를 삭제했습니다
 toast-delete-score-ir-sync-warning = 로컬 스코어는 삭제했지만 일부 미전송 IR 작업 취소에 실패했습니다(다음 IR 동기화 전에 자동으로 취소됩니다)
 toast-delete-score-failed = 로컬 스코어 삭제에 실패했습니다
+
+# 旧AppDataからの保存データ移動（起動前に表示）
+data-migration-title = BMZ Player
+data-migration-moving = 저장 데이터를 BMZ Player 폴더로 옮기고 있습니다
+data-migration-wait = 옮기기가 끝나면 BMZ Player가 시작됩니다. 잠시 기다려 주십시오.
+data-migration-rolling-back = 저장 데이터를 옮기지 못해 원래 위치로 되돌리고 있습니다
+data-migration-incomplete = 저장 데이터 옮기기가 도중에 멈췄습니다. 데이터가 다음 두 곳에 나뉘어 있습니다.
+data-migration-incomplete-retry = BMZ Player를 다시 시작하면 이어서 옮깁니다. 계속 같은 문제가 생기면 아래 오류 내용과 함께 알려 주십시오.

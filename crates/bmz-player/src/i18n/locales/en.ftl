@@ -1456,3 +1456,11 @@ toast-delete-score-chart-required = Select a chart before running /deletescore
 toast-delete-score-succeeded = Deleted local score for the selected chart
 toast-delete-score-ir-sync-warning = Deleted local score, but failed to cancel some unsent IR jobs; they will be cancelled before the next IR sync
 toast-delete-score-failed = Failed to delete local score
+
+# 旧AppDataからの保存データ移動（起動前に表示）
+data-migration-title = BMZ Player
+data-migration-moving = Moving your saved data into the BMZ Player folder
+data-migration-wait = BMZ Player starts when the move finishes. Please wait.
+data-migration-rolling-back = Your saved data could not be moved, so it is being moved back
+data-migration-incomplete = Moving your saved data stopped partway. Your data is now split between these two folders:
+data-migration-incomplete-retry = Start BMZ Player again to continue the move. If this keeps happening, report it with the error below.

@@ -1444,3 +1444,11 @@ toast-delete-score-chart-required = 譜面を選択してから /deletescore を
 toast-delete-score-succeeded = 選択中の譜面のローカルスコアを削除しました
 toast-delete-score-ir-sync-warning = ローカルスコアは削除しましたが、一部の未送信IRジョブの取り消しに失敗しました（次回IR同期前に自動で取り消されます）
 toast-delete-score-failed = ローカルスコアの削除に失敗しました
+
+# 旧AppDataからの保存データ移動（起動前に表示）
+data-migration-title = BMZ Player
+data-migration-moving = 保存データをBMZ Playerのフォルダへ移しています
+data-migration-wait = 移し終わるとBMZ Playerが起動します。このまま待ってください。
+data-migration-rolling-back = 保存データを移せなかったため、元の場所へ戻しています
+data-migration-incomplete = 保存データの移動が途中で止まりました。データは次の2か所に分かれています。
+data-migration-incomplete-retry = BMZ Playerをもう一度起動すると、続きから移します。何度起動しても同じ場合は、次のエラー内容を添えて報告してください。

@@ -13,10 +13,18 @@ use std::{
 };
 
 pub const APPDATA_MIGRATION_LOCK_FILE: &str = ".bmz-data-migration.lock";
+/// BMZ Playerが旧AppDataからの移行に失敗したときに旧AppDataへ残す記録。
+pub const DATA_MIGRATION_FAILURE_FILE: &str = ".bmz-data-migration-failed.toml";
 const BACKUP: &str = "updater/installer-dll-backup";
 const PREVIOUS: &str = "updater/installer-dll-backup/previous-package.json";
-const MANAGED_DATA_FILES: [&str; 5] =
-    ["config.toml", "library.db", "library.db-wal", "library.db-shm", "library.db-journal"];
+const MANAGED_DATA_FILES: [&str; 6] = [
+    "config.toml",
+    "library.db",
+    "library.db-wal",
+    "library.db-shm",
+    "library.db-journal",
+    DATA_MIGRATION_FAILURE_FILE,
+];
 const MANAGED_DATA_DIRS: [&str; 4] = ["profiles", "cache", "logs", "skins"];
 const MANAGED_UPDATER_FILES: [&str; 3] = ["bmz-package.json", "bmz-updater.exe", "active.json"];
 const MANAGED_UPDATER_LOCKS: [&str; 2] = ["instance.lock", "update.lock"];
