@@ -308,6 +308,7 @@ pub const NETWORK_MIGRATIONS: &[Migration] = &[
         statements: &[
             "CREATE TABLE ir_deleted_local_scores (
                 local_score_id INTEGER PRIMARY KEY,
+                state TEXT NOT NULL DEFAULT 'confirmed',
                 deleted_at INTEGER NOT NULL
             );",
         ],

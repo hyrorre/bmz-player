@@ -20,19 +20,42 @@ fn unix_timestamp_now() -> i64 {
         .map_or(0, |duration| duration.as_secs() as i64)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeletedLocalScoreState {
+    Pending,
+    Confirmed,
+}
+
+fn deleted_local_score_state_conn(
+    conn: &Connection,
+    kind: IrJobKind,
+    local_score_id: i64,
+) -> Result<Option<DeletedLocalScoreState>> {
+    if kind == IrJobKind::Course {
+        return Ok(None);
+    }
+    let state: Option<String> = conn
+        .query_row(
+            "SELECT state FROM ir_deleted_local_scores WHERE local_score_id = ?1",
+            [local_score_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(state.map(|s| {
+        if s == "pending" {
+            DeletedLocalScoreState::Pending
+        } else {
+            DeletedLocalScoreState::Confirmed
+        }
+    }))
+}
+
 fn is_deleted_local_score_conn(
     conn: &Connection,
     kind: IrJobKind,
     local_score_id: i64,
 ) -> Result<bool> {
-    if kind == IrJobKind::Course {
-        return Ok(false);
-    }
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ir_deleted_local_scores WHERE local_score_id = ?1)",
-        [local_score_id],
-        |row| row.get(0),
-    )?)
+    Ok(deleted_local_score_state_conn(conn, kind, local_score_id)?.is_some())
 }
 
 fn purge_deleted_local_score_jobs_tx(tx: &rusqlite::Transaction<'_>) -> Result<u32> {
@@ -40,7 +63,9 @@ fn purge_deleted_local_score_jobs_tx(tx: &rusqlite::Transaction<'_>) -> Result<u
         "DELETE FROM ir_score_jobs
          WHERE kind IN ('score', 'replay', 'attestation')
            AND status IN ('pending', 'failed', 'sending')
-           AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)",
+           AND local_score_id IN (
+               SELECT local_score_id FROM ir_deleted_local_scores WHERE state = 'confirmed'
+           )",
         [],
     )?;
     Ok(deleted as u32)
@@ -477,6 +502,10 @@ impl NetworkDatabase {
              WHERE provider = ?4
                AND account_id = ?5
                AND kind = ?6
+               AND NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )
                AND (({retry_filter})
                     OR (status = 'sending' AND updated_at <= ?1 - ?3))
              ORDER BY next_attempt_at ASC, id ASC
@@ -508,8 +537,12 @@ impl NetworkDatabase {
                 payload_json, status, attempt_count, next_attempt_at, last_error,
                 created_at, updated_at, kind
              FROM ir_score_jobs
-             WHERE ({retry_filter})
-                OR (status = 'sending' AND updated_at <= ?1 - ?3)
+             WHERE NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )
+               AND (({retry_filter})
+                    OR (status = 'sending' AND updated_at <= ?1 - ?3))
              ORDER BY next_attempt_at ASC, id ASC
              LIMIT ?2"
         );
@@ -551,6 +584,10 @@ impl NetworkDatabase {
              WHERE provider = ?4
                AND account_id = ?5
                AND kind = ?6
+               AND NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )
                AND (({retry_filter})
                     OR (status = 'sending' AND updated_at <= ?1 - ?3))
              ORDER BY next_attempt_at ASC, id ASC
@@ -612,6 +649,10 @@ impl NetworkDatabase {
                AND account_id = ?4
                AND kind = ?5
                AND local_score_id = ?6
+               AND NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )
                AND id = (SELECT MAX(id) FROM ir_score_jobs
                          WHERE provider = ?3 AND account_id = ?4
                            AND kind = ?5 AND local_score_id = ?6)
@@ -903,8 +944,12 @@ impl NetworkDatabase {
                 payload_json, status, attempt_count, next_attempt_at, last_error,
                 created_at, updated_at, kind
              FROM ir_score_jobs
-             WHERE ({retry_filter})
-                OR (status = 'sending' AND updated_at <= ?1 - ?3)
+             WHERE NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )
+               AND (({retry_filter})
+                    OR (status = 'sending' AND updated_at <= ?1 - ?3))
              ORDER BY next_attempt_at ASC, id ASC
              LIMIT ?2"
         );
@@ -1073,12 +1118,15 @@ impl NetworkDatabase {
             [record.job_id],
             |row| row.get(0),
         )?;
-        let local_deleted = is_deleted_local_score_conn(&tx, record.kind, record.local_score_id)?;
-        if !job_exists || local_deleted {
-            // An in-flight `sending` job was cancelled by local score deletion while the HTTP
-            // request was already underway. Do not fail on missing FK, and never enqueue
-            // follow-up replay jobs for a locally deleted play.
-            if job_exists && local_deleted {
+        let deleted_state =
+            deleted_local_score_state_conn(&tx, record.kind, record.local_score_id)?;
+        if !job_exists || deleted_state.is_some() {
+            // An in-flight `sending` job collided with local score deletion.
+            // - If deletion is already `confirmed`, delete the unfinished job and never enqueue
+            //   follow-up replay jobs.
+            // - If deletion is still `pending` (before `score.db` commits), keep the job intact
+            //   until Phase 3 or crash reconciliation decides whether to confirm or roll back.
+            if job_exists && deleted_state == Some(DeletedLocalScoreState::Confirmed) {
                 tx.execute(
                     "DELETE FROM ir_score_jobs WHERE id = ?1 AND status != 'succeeded'",
                     [record.job_id],
@@ -1446,11 +1494,72 @@ impl NetworkDatabase {
         Ok(total)
     }
 
-    /// Record deleted local `score_history` IDs durably and cancel any unfinished (`pending`,
-    /// `failed`, or in-flight `sending`) single-chart IR jobs targeting them.
+    /// Phase 1 of two-phase local score deletion: pause IR claiming/retrying for the target
+    /// local `score_history` IDs by inserting `state = 'pending'` markers *without* physically
+    /// deleting any `ir_score_jobs` rows.
+    ///
+    /// If `score.db` fails or the process crashes before `score.db` commits, the original jobs
+    /// (including `status`, `attempt_count`, `next_attempt_at`, and `payload_json`) remain intact
+    /// and are restored by removing the `'pending'` markers.
+    pub fn prepare_delete_local_scores(&mut self, local_score_ids: &[i64]) -> Result<()> {
+        if local_score_ids.is_empty() {
+            return Ok(());
+        }
+        let deleted_at = unix_timestamp_now();
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut insert_pending = tx.prepare_cached(
+                "INSERT OR IGNORE INTO ir_deleted_local_scores (local_score_id, state, deleted_at)
+                 VALUES (?1, 'pending', ?2)",
+            )?;
+            for &id in local_score_ids {
+                insert_pending.execute(params![id, deleted_at])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Roll back `'pending'` local-score deletion pause markers without touching any already
+    /// `'confirmed'` deletions or existing `ir_score_jobs` rows.
+    pub fn abort_pending_delete_local_scores(&mut self, local_score_ids: &[i64]) -> Result<()> {
+        const DELETE_CHUNK_SIZE: usize = 500;
+        if local_score_ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for ids in local_score_ids.chunks(DELETE_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(ids.len());
+            let sql = format!(
+                "DELETE FROM ir_deleted_local_scores
+                 WHERE state = 'pending'
+                   AND local_score_id IN ({placeholders})"
+            );
+            tx.execute(&sql, params_from_iter(ids.iter()))?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// List local `score_history` IDs whose deletion pause marker is still in `'pending'` state
+    /// (e.g. after a crash between Phase 1 in `network.db` and Phase 2 in `score.db`).
+    pub fn pending_delete_local_score_ids(&self) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT local_score_id
+             FROM ir_deleted_local_scores
+             WHERE state = 'pending'
+             ORDER BY local_score_id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    /// Confirm local score deletion durably (`state = 'confirmed'`) and physically cancel any
+    /// unfinished (`pending`, `failed`, or in-flight `sending`) single-chart IR jobs targeting
+    /// them.
     ///
     /// Already-submitted scores (`succeeded` jobs and `ir_score_success_ledger`) are preserved so
-    /// local deletion does not alter remote IR records. Recording the IDs in
+    /// local deletion does not alter remote IR records. Recording `'confirmed'` rows in
     /// `ir_deleted_local_scores` prevents in-flight completion, lease expiry, or follow-up
     /// replay/attestation enqueues from resurrecting retries for deleted plays.
     pub fn cancel_unsent_ir_jobs_for_local_scores(
@@ -1464,12 +1573,15 @@ impl NetworkDatabase {
         let deleted_at = unix_timestamp_now();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
-            let mut insert_deleted = tx.prepare_cached(
-                "INSERT OR IGNORE INTO ir_deleted_local_scores (local_score_id, deleted_at)
-                 VALUES (?1, ?2)",
+            let mut upsert_confirmed = tx.prepare_cached(
+                "INSERT INTO ir_deleted_local_scores (local_score_id, state, deleted_at)
+                 VALUES (?1, 'confirmed', ?2)
+                 ON CONFLICT(local_score_id) DO UPDATE SET
+                     state = 'confirmed',
+                     deleted_at = excluded.deleted_at",
             )?;
             for &id in local_score_ids {
-                insert_deleted.execute(params![id, deleted_at])?;
+                upsert_confirmed.execute(params![id, deleted_at])?;
             }
         }
         let mut cancelled = 0u32;
@@ -1488,27 +1600,14 @@ impl NetworkDatabase {
         Ok(cancelled)
     }
 
-    /// Best-effort rollback of `ir_deleted_local_scores` markers when `score.db` deletion fails
-    /// before committing.
-    pub fn unmark_deleted_local_scores(&mut self, local_score_ids: &[i64]) -> Result<()> {
-        const DELETE_CHUNK_SIZE: usize = 500;
-        if local_score_ids.is_empty() {
-            return Ok(());
-        }
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        for ids in local_score_ids.chunks(DELETE_CHUNK_SIZE) {
-            let placeholders = sql_placeholders(ids.len());
-            let sql = format!(
-                "DELETE FROM ir_deleted_local_scores WHERE local_score_id IN ({placeholders})"
-            );
-            tx.execute(&sql, params_from_iter(ids.iter()))?;
-        }
-        tx.commit()?;
-        Ok(())
+    pub fn is_local_score_deleted(&self, local_score_id: i64) -> Result<bool> {
+        Ok(deleted_local_score_state_conn(&self.conn, IrJobKind::Score, local_score_id)?
+            == Some(DeletedLocalScoreState::Confirmed))
     }
 
-    pub fn is_local_score_deleted(&self, local_score_id: i64) -> Result<bool> {
-        is_deleted_local_score_conn(&self.conn, IrJobKind::Score, local_score_id)
+    pub fn is_local_score_delete_pending(&self, local_score_id: i64) -> Result<bool> {
+        Ok(deleted_local_score_state_conn(&self.conn, IrJobKind::Score, local_score_id)?
+            == Some(DeletedLocalScoreState::Pending))
     }
 }
 use super::rows::{ir_score_job_from_row, ir_score_job_summary_from_row, sql_placeholders};

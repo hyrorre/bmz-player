@@ -67,42 +67,50 @@ pub struct LocalChartScoreDeletionOutcome {
 }
 
 /// Delete local chart scores and cancel corresponding unsent/in-flight IR jobs safely across
-/// `score.db` and `network.db`.
+/// `score.db` and `network.db` using a recoverable two-phase commit protocol:
 ///
 /// 1. Preview target history IDs without mutating `score.db`.
-/// 2. Record those IDs in `network.db` (`ir_deleted_local_scores`) and cancel unfinished IR jobs
-///    *before* mutating `score.db`, so a `network.db` lock/IO failure aborts without touching
-///    local scores.
-/// 3. Delete from `score.db` in a single transaction that also records `deleted_score_history_ids`
-///    as a durable outbox. If `score.db` fails, best-effort unmark `ir_deleted_local_scores`.
-/// 4. If any additional history IDs were deleted, synchronize them into `network.db`; report any
-///    sync failure explicitly instead of swallowing it.
+/// 2. Phase 1 (`network.db`): insert `'pending'` pause markers into `ir_deleted_local_scores`
+///    *without* physically deleting any `ir_score_jobs` rows. If `network.db` fails, abort
+///    without touching `score.db`.
+/// 3. Phase 2 (`score.db`): delete local records and persist `deleted_score_history_ids` outbox
+///    atomically in a single transaction. If `score.db` fails, remove the `'pending'` markers so
+///    all original IR jobs (status, `attempt_count`, payload) remain intact and resumable.
+/// 4. Phase 3 (`network.db`): promote deleted IDs to `'confirmed'` and physically delete
+///    unfinished single-chart IR jobs, releasing any unneeded `'pending'` markers, then clear the
+///    `score.db` outbox. Any Phase 3 error leaves the durable outbox in place and surfaces
+///    `ir_sync_error` so the UI warns instead of reporting clean success.
 pub fn execute_local_chart_score_deletion(
     score_db: &mut ScoreDatabase,
     network_db: &mut NetworkDatabase,
     scope: ChartScoreDeleteScope,
 ) -> Result<LocalChartScoreDeletionOutcome> {
     let preview = score_db.preview_chart_score_deletion(scope)?;
-    let pre_cancelled_ids = preview.normal_history_ids;
-    if !pre_cancelled_ids.is_empty() {
-        network_db.cancel_unsent_ir_jobs_for_local_scores(&pre_cancelled_ids)?;
+    let prepared_ids = preview.normal_history_ids;
+    if !prepared_ids.is_empty() {
+        network_db.prepare_delete_local_scores(&prepared_ids)?;
     }
 
     let result = match score_db.delete_chart_scores(scope) {
         Ok(result) => result,
         Err(error) => {
-            if !pre_cancelled_ids.is_empty() {
-                let _ = network_db.unmark_deleted_local_scores(&pre_cancelled_ids);
+            if !prepared_ids.is_empty() {
+                let _ = network_db.abort_pending_delete_local_scores(&prepared_ids);
             }
             return Err(error);
         }
     };
 
-    let pre_set: HashSet<i64> = pre_cancelled_ids.iter().copied().collect();
-    let extra_ids: Vec<i64> =
-        result.deleted_history_ids.iter().copied().filter(|id| !pre_set.contains(id)).collect();
-    if !extra_ids.is_empty()
-        && let Err(error) = network_db.cancel_unsent_ir_jobs_for_local_scores(&extra_ids)
+    let deleted_set: HashSet<i64> = result.deleted_history_ids.iter().copied().collect();
+    let unremoved_prepared: Vec<i64> =
+        prepared_ids.iter().copied().filter(|id| !deleted_set.contains(id)).collect();
+    if !unremoved_prepared.is_empty() {
+        let _ = network_db.abort_pending_delete_local_scores(&unremoved_prepared);
+    }
+
+    if !result.deleted_history_ids.is_empty()
+        && let Err(error) =
+            network_db.cancel_unsent_ir_jobs_for_local_scores(&result.deleted_history_ids)
     {
         return Ok(LocalChartScoreDeletionOutcome {
             result,
@@ -123,8 +131,17 @@ pub fn execute_local_chart_score_deletion(
     Ok(LocalChartScoreDeletionOutcome { result, ir_sync_error: None })
 }
 
-/// Reconcile any unacknowledged deleted local score IDs from `score.db` into `network.db` before
-/// claiming IR jobs, recovering cleanly from crashes or transient `network.db` failures.
+/// Reconcile incomplete two-phase local score deletions between `score.db` and `network.db` before
+/// claiming IR jobs:
+///
+/// - Any ID recorded in `score.db`'s `deleted_score_history_ids` outbox was committed in
+///   `score.db`: confirm it in `network.db`, physically delete unfinished single-chart IR jobs,
+///   and clear the outbox.
+/// - Any `'pending'` pause marker remaining in `network.db`'s `ir_deleted_local_scores` is
+///   checked against `score.db.score_history`: if the row still exists, the crash happened before
+///   `score.db` committed, so the `'pending'` marker is removed and the original IR job is
+///   restored intact; if the row is gone, the deletion is confirmed and unfinished jobs are
+///   physically deleted.
 pub fn reconcile_deleted_local_scores_with_network_db(
     network_db: &mut NetworkDatabase,
     score_db_path: &Path,
@@ -133,18 +150,35 @@ pub fn reconcile_deleted_local_scores_with_network_db(
         return Ok(0);
     }
     let mut score_db = ScoreDatabase::open(score_db_path)?;
-    let pending_ids = score_db.pending_deleted_score_history_ids()?;
-    if pending_ids.is_empty() {
-        return Ok(0);
+    let mut total_cancelled = 0u32;
+
+    let outbox_ids = score_db.pending_deleted_score_history_ids()?;
+    if !outbox_ids.is_empty() {
+        let cancelled = network_db.cancel_unsent_ir_jobs_for_local_scores(&outbox_ids)?;
+        total_cancelled = total_cancelled.saturating_add(cancelled);
+        if let Err(error) = score_db.acknowledge_deleted_score_history_ids(&outbox_ids) {
+            tracing::warn!(
+                %error,
+                "reconciled deleted local scores in network.db but failed to clear score.db outbox"
+            );
+        }
     }
-    let cancelled = network_db.cancel_unsent_ir_jobs_for_local_scores(&pending_ids)?;
-    if let Err(error) = score_db.acknowledge_deleted_score_history_ids(&pending_ids) {
-        tracing::warn!(
-            %error,
-            "reconciled deleted local scores in network.db but failed to clear score.db outbox"
-        );
+
+    let pending_in_net = network_db.pending_delete_local_score_ids()?;
+    if !pending_in_net.is_empty() {
+        let alive_in_score_db = score_db.existing_score_history_ids(&pending_in_net)?;
+        let (still_alive, committed_gone): (Vec<i64>, Vec<i64>) =
+            pending_in_net.into_iter().partition(|id| alive_in_score_db.contains(id));
+        if !still_alive.is_empty() {
+            network_db.abort_pending_delete_local_scores(&still_alive)?;
+        }
+        if !committed_gone.is_empty() {
+            let cancelled = network_db.cancel_unsent_ir_jobs_for_local_scores(&committed_gone)?;
+            total_cancelled = total_cancelled.saturating_add(cancelled);
+        }
     }
-    Ok(cancelled)
+
+    Ok(total_cancelled)
 }
 
 impl ScoreDatabase {
@@ -528,6 +562,22 @@ impl ScoreDatabase {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn existing_score_history_ids(&self, ids: &[i64]) -> Result<HashSet<i64>> {
+        const QUERY_CHUNK_SIZE: usize = 500;
+        let mut existing = HashSet::new();
+        for chunk in ids.chunks(QUERY_CHUNK_SIZE) {
+            let placeholders = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(", ");
+            let sql = format!("SELECT id FROM score_history WHERE id IN ({placeholders})");
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows =
+                stmt.query_map(params_from_iter(chunk.iter()), |row| row.get::<_, i64>(0))?;
+            for row in rows {
+                existing.insert(row?);
+            }
+        }
+        Ok(existing)
     }
 }
 
@@ -1102,6 +1152,195 @@ mod tests {
         assert_eq!(cancelled, 1);
         assert!(net.is_local_score_deleted(history_id).unwrap());
         assert!(score_db.pending_deleted_score_history_ids().unwrap().is_empty());
+        assert!(net.claim_pending_ir_score_jobs(10_000, 10, true).unwrap().is_empty());
+    }
+
+    #[test]
+    fn execute_local_chart_score_deletion_preserves_ir_jobs_and_attempts_when_score_db_fails() {
+        let mut score_db = open_score_db();
+        let mut net = open_network_db();
+        let sha = [0x66u8; 32];
+        let sha_hex = hash_to_hex(&sha);
+        let key = ScoreKey::with_options(
+            sha,
+            LnScorePolicy::AutoLn,
+            DoubleOptionScoreBucket::Off,
+            RuleMode::Beatoraja,
+        );
+        let history_id = insert_bucket_fixture(
+            &score_db,
+            &sha_hex,
+            LnScorePolicy::AutoLn.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            RuleMode::Beatoraja.as_str(),
+            175,
+            "replay/keep.rep",
+            None,
+        );
+        net.conn()
+            .execute(
+                "INSERT INTO ir_score_jobs (
+                    provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                    payload_json, status, attempt_count, next_attempt_at, last_error,
+                    created_at, updated_at, submission_key
+                 ) VALUES (
+                    'bmz', 'acc1', 'score', ?1, ?2, 'AutoLn',
+                    '{\"idempotency_key\":\"keep-me\"}', 'failed', 3, 50, 'timeout',
+                    1, 10, 'keep-me'
+                 )",
+                params![history_id, sha_hex],
+            )
+            .unwrap();
+        // Force score.db deletion to fail after network.db Phase 1 pause succeeds.
+        score_db
+            .conn
+            .execute(
+                "CREATE TRIGGER fail_score_delete BEFORE DELETE ON score_history
+                 BEGIN SELECT RAISE(ABORT, 'simulated score.db delete failure'); END;",
+                [],
+            )
+            .unwrap();
+
+        let err = execute_local_chart_score_deletion(
+            &mut score_db,
+            &mut net,
+            ChartScoreDeleteScope::CurrentBucket(key),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("simulated score.db delete failure"));
+
+        // Pause marker must be rolled back and the original IR job + attempt_count preserved intact.
+        assert!(!net.is_local_score_delete_pending(history_id).unwrap());
+        assert!(!net.is_local_score_deleted(history_id).unwrap());
+        let (status, attempts, payload, last_error): (String, i64, String, String) = net
+            .conn()
+            .query_row(
+                "SELECT status, attempt_count, payload_json, last_error
+                 FROM ir_score_jobs
+                 WHERE local_score_id = ?1",
+                [history_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(status, "failed");
+        assert_eq!(attempts, 3);
+        assert_eq!(payload, "{\"idempotency_key\":\"keep-me\"}");
+        assert_eq!(last_error, "timeout");
+        let claimed = net.claim_pending_ir_score_jobs(100, 10, false).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].local_score_id, history_id);
+        assert_eq!(claimed[0].attempt_count, 3);
+    }
+
+    #[test]
+    fn reconcile_restores_paused_ir_jobs_after_crash_before_score_db_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let score_db_path = dir.path().join("score.db");
+        let score_db = {
+            let mut conn = Connection::open(&score_db_path).unwrap();
+            crate::storage::common::configure_connection(&conn).unwrap();
+            run_migrations(&mut conn, SCORE_MIGRATIONS).unwrap();
+            ScoreDatabase::from_connection(conn)
+        };
+        let mut net = open_network_db();
+        let sha = [0x77u8; 32];
+        let sha_hex = hash_to_hex(&sha);
+        let history_id = insert_bucket_fixture(
+            &score_db,
+            &sha_hex,
+            LnScorePolicy::AutoLn.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            RuleMode::Beatoraja.as_str(),
+            190,
+            "",
+            None,
+        );
+        net.conn()
+            .execute(
+                "INSERT INTO ir_score_jobs (
+                    provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                    payload_json, status, attempt_count, next_attempt_at, last_error,
+                    created_at, updated_at, submission_key
+                 ) VALUES (
+                    'bmz', 'acc1', 'score', ?1, ?2, 'AutoLn',
+                    '{\"idempotency_key\":\"paused-crash\"}', 'failed', 2, 10, '503',
+                    1, 5, 'paused-crash'
+                 )",
+                params![history_id, sha_hex],
+            )
+            .unwrap();
+        drop(score_db);
+
+        // Phase 1 committed in network.db, then process crashed before score.db committed.
+        net.prepare_delete_local_scores(&[history_id]).unwrap();
+        assert!(net.is_local_score_delete_pending(history_id).unwrap());
+        // While paused, claim must NOT touch or delete the job.
+        assert!(net.claim_pending_ir_score_jobs(100, 10, true).unwrap().is_empty());
+
+        // On restart, reconciliation inspects score.db, sees history_id still alive, and restores it.
+        let cancelled =
+            reconcile_deleted_local_scores_with_network_db(&mut net, &score_db_path).unwrap();
+        assert_eq!(cancelled, 0);
+        assert!(net.pending_delete_local_score_ids().unwrap().is_empty());
+        assert!(!net.is_local_score_deleted(history_id).unwrap());
+
+        let claimed = net.claim_pending_ir_score_jobs(100, 10, false).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].local_score_id, history_id);
+        assert_eq!(claimed[0].attempt_count, 2);
+        assert_eq!(claimed[0].payload_json, "{\"idempotency_key\":\"paused-crash\"}");
+    }
+
+    #[test]
+    fn reconcile_confirms_paused_ir_jobs_after_crash_between_score_commit_and_phase3() {
+        let dir = tempfile::tempdir().unwrap();
+        let score_db_path = dir.path().join("score.db");
+        let mut score_db = {
+            let mut conn = Connection::open(&score_db_path).unwrap();
+            crate::storage::common::configure_connection(&conn).unwrap();
+            run_migrations(&mut conn, SCORE_MIGRATIONS).unwrap();
+            ScoreDatabase::from_connection(conn)
+        };
+        let mut net = open_network_db();
+        let sha = [0x88u8; 32];
+        let sha_hex = hash_to_hex(&sha);
+        let key = ScoreKey::with_options(
+            sha,
+            LnScorePolicy::AutoLn,
+            DoubleOptionScoreBucket::Off,
+            RuleMode::Beatoraja,
+        );
+        let history_id = insert_bucket_fixture(
+            &score_db,
+            &sha_hex,
+            LnScorePolicy::AutoLn.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            RuleMode::Beatoraja.as_str(),
+            195,
+            "",
+            None,
+        );
+        net.conn()
+            .execute(
+                "INSERT INTO ir_score_jobs (
+                    provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                    payload_json, status, attempt_count, next_attempt_at, created_at, updated_at,
+                    submission_key
+                 ) VALUES ('bmz', 'acc1', 'score', ?1, ?2, 'ln', '{}', 'pending', 1, 0, 1, 1, 'sub-p2')",
+                params![history_id, sha_hex],
+            )
+            .unwrap();
+
+        // Phase 1 in network.db + Phase 2 in score.db succeeded, then crash before Phase 3.
+        net.prepare_delete_local_scores(&[history_id]).unwrap();
+        score_db.delete_chart_scores(ChartScoreDeleteScope::CurrentBucket(key)).unwrap();
+        drop(score_db);
+
+        let cancelled =
+            reconcile_deleted_local_scores_with_network_db(&mut net, &score_db_path).unwrap();
+        assert_eq!(cancelled, 1);
+        assert!(net.is_local_score_deleted(history_id).unwrap());
+        assert!(net.pending_delete_local_score_ids().unwrap().is_empty());
         assert!(net.claim_pending_ir_score_jobs(10_000, 10, true).unwrap().is_empty());
     }
 }
