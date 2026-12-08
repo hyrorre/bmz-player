@@ -216,26 +216,36 @@ enum EntryRole {
 }
 
 fn name_eq(name: &OsStr, expected: &str) -> bool {
-    name.to_str().is_some_and(|name| name.eq_ignore_ascii_case(expected))
+    name.as_encoded_bytes().eq_ignore_ascii_case(expected.as_bytes())
+}
+
+/// `name`が`base`の後ろに`suffix`を付けた物か。ASCIIの大文字小文字は区別しない。
+/// バイト列で比べるので、日本語などの文字の途中で区切ってもpanicしない。
+fn is_base_with_suffix(name: &[u8], base: &[u8], suffix: &[u8]) -> bool {
+    name.len() == base.len() + suffix.len()
+        && name[..base.len()].eq_ignore_ascii_case(base)
+        && name[base.len()..].eq_ignore_ascii_case(suffix)
+}
+
+fn ends_with_ignore_ascii_case(name: &[u8], suffix: &[u8]) -> bool {
+    name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
 fn is_db_or_companion(name: &OsStr, db: &str) -> bool {
-    let Some(name) = name.to_str() else { return false };
-    if name.eq_ignore_ascii_case(db) {
+    let name = name.as_encoded_bytes();
+    if name.eq_ignore_ascii_case(db.as_bytes()) {
         return true;
     }
-    SQLITE_COMPANION_SUFFIXES.iter().any(|suffix| {
-        name.len() == db.len() + suffix.len()
-            && name[..db.len()].eq_ignore_ascii_case(db)
-            && name[db.len()..].eq_ignore_ascii_case(suffix)
-    })
+    SQLITE_COMPANION_SUFFIXES
+        .iter()
+        .any(|suffix| is_base_with_suffix(name, db.as_bytes(), suffix.as_bytes()))
 }
 
 /// この移行が作ったコピー途中のファイルか。移行IDまで一致する物だけを対象にし、
 /// `.bmz-partial`で終わるだけのユーザーのファイルは普通に移す。
 fn is_own_partial_name(name: &OsStr, partial_suffix: &str) -> bool {
-    name.to_str()
-        .is_some_and(|name| name.len() > partial_suffix.len() && name.ends_with(partial_suffix))
+    let name = name.as_encoded_bytes();
+    name.len() > partial_suffix.len() && name.ends_with(partial_suffix.as_bytes())
 }
 
 fn classify(root: &TransferRoot, rel: &[OsString], is_dir: bool) -> EntryRole {
@@ -407,25 +417,25 @@ fn scan_dir(
 }
 
 /// ヘッダーを読む候補。SQLiteらしい拡張子か、同じ場所に`-wal`などの付随ファイルがある物。
+///
+/// 名前はバイト列で比べ、日本語などの文字の途中で区切ってもpanicしないようにする。
 fn is_sqlite_candidate_name(name: &OsStr, siblings: &[(OsString, Metadata)]) -> bool {
-    let Some(name) = name.to_str() else { return false };
-    if SQLITE_COMPANION_SUFFIXES.iter().any(|suffix| {
-        name.len() > suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-    }) {
+    let name_bytes = name.as_encoded_bytes();
+    if SQLITE_COMPANION_SUFFIXES
+        .iter()
+        .any(|suffix| ends_with_ignore_ascii_case(name_bytes, suffix.as_bytes()))
+    {
         return false;
     }
-    let has_sqlite_extension = Path::new(name)
-        .extension()
-        .and_then(OsStr::to_str)
-        .is_some_and(|ext| SQLITE_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known)));
+    let has_sqlite_extension = Path::new(name).extension().is_some_and(|ext| {
+        SQLITE_EXTENSIONS
+            .iter()
+            .any(|known| ext.as_encoded_bytes().eq_ignore_ascii_case(known.as_bytes()))
+    });
     has_sqlite_extension
         || siblings.iter().any(|(sibling, _)| {
-            sibling.to_str().is_some_and(|sibling| {
-                SQLITE_COMPANION_SUFFIXES.iter().any(|suffix| {
-                    sibling.len() == name.len() + suffix.len()
-                        && sibling[..name.len()].eq_ignore_ascii_case(name)
-                        && sibling[name.len()..].eq_ignore_ascii_case(suffix)
-                })
+            SQLITE_COMPANION_SUFFIXES.iter().any(|suffix| {
+                is_base_with_suffix(sibling.as_encoded_bytes(), name_bytes, suffix.as_bytes())
             })
         })
 }
@@ -483,6 +493,8 @@ pub(super) struct TransferOptions {
     pub simulate_interruption: bool,
     /// 切り替えを記録した後、`data`への`rename`の前で止まった状態を残す。
     pub interrupt_before_switch: bool,
+    /// 切り替え後の後片付けで、作業用ディレクトリを消す前に失敗させる。
+    pub fail_cleanup: bool,
 }
 
 pub(super) struct Mover<'a> {

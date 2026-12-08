@@ -152,12 +152,19 @@ fn retire_legacy_root_files(root: &Path, old: &PackageManifest) {
 /// parent directories, preserving unknown files, aborting before any deletion when the
 /// installation or its data directory is in use, and reporting every genuine deletion failure.
 pub fn purge_installer_data(install_dir: &Path) -> Result<()> {
+    purge_installer_data_with(install_dir, || {})
+}
+
+/// `before_lock`は、最初の確認とロック取得の間に移行が始まって止まる競合をテストで再現するために使う。
+fn purge_installer_data_with(install_dir: &Path, before_lock: impl FnOnce()) -> Result<()> {
     let install_dir = validate_purge_root(install_dir)?;
     let data_dir = install_dir.join("data");
     let updater_dir = install_dir.join("updater");
+    let staging_dir = install_dir.join(DATA_MIGRATION_STAGING_DIR);
     // 旧AppDataからの移行が途中で止まっている間は、移したデータが作業用ディレクトリにある。
     // 移行を終わらせるか巻き戻すまで、このインストールのデータを消さない。
-    ensure_no_unfinished_data_migration(&install_dir.join(DATA_MIGRATION_STAGING_DIR))?;
+    ensure_no_unfinished_data_migration(&staging_dir)?;
+    before_lock();
 
     let mut failures = Vec::new();
     let data_exists = match inspect_optional_purge_dir(&data_dir) {
@@ -202,6 +209,18 @@ pub fn purge_installer_data(install_dir: &Path) -> Result<()> {
         }
     }
 
+    // ロックを取る前に移行が始まり、異常終了してロックが外れていることがある。
+    // 削除の直前にもう一度確かめ、移行が途中なら何も消さない。
+    if let Err(error) = ensure_no_unfinished_data_migration(&staging_dir) {
+        if let Some(guard) = data_lock {
+            release_and_cleanup_lock(guard, false, false);
+        }
+        for guard in updater_locks {
+            release_and_cleanup_lock(guard, false, false);
+        }
+        return Err(error);
+    }
+
     if data_exists {
         purge_managed_data_contents(&data_dir, &mut failures);
     }
@@ -236,12 +255,23 @@ pub fn purge_installer_data(install_dir: &Path) -> Result<()> {
 /// `.bmz-data-migration.lock` and open SQLite/log files so nothing is deleted while another
 /// BMZ Player instance is using or migrating legacy AppData, and preserving unknown files.
 pub fn purge_legacy_appdata(roaming_dir: &Path, local_dir: &Path) -> Result<()> {
+    purge_legacy_appdata_with(roaming_dir, local_dir, || {})
+}
+
+/// `before_lock`は、最初の確認とロック取得の間に移行が始まって止まる競合をテストで再現するために使う。
+fn purge_legacy_appdata_with(
+    roaming_dir: &Path,
+    local_dir: &Path,
+    before_lock: impl FnOnce(),
+) -> Result<()> {
     let roaming_dir = validate_purge_root(roaming_dir)?;
     let local_dir = validate_purge_root(local_dir)?;
+    let marker = roaming_dir.join(DATA_MIGRATION_MARKER_FILE);
     // 移行が途中で止まった旧AppDataは、残りのデータがインストール先の作業用ディレクトリにある。
-    // 移行するインストールが終わらせるまで消さない。移行はAppDataの排他ロックを取ってから
-    // 印を書くので、ここで印が無ければ、以降のロック取得で移行中のプロセスと競合しない。
-    ensure_no_unfinished_data_migration(&roaming_dir.join(DATA_MIGRATION_MARKER_FILE))?;
+    // 移行するインストールが終わらせるまで消さない。ここでは早めに断り、排他ロックを取った後にも
+    // もう一度確かめる。
+    ensure_no_unfinished_data_migration(&marker)?;
+    before_lock();
 
     let roaming_exists = inspect_optional_purge_dir(&roaming_dir)?;
     let local_exists = inspect_optional_purge_dir(&local_dir)?;
@@ -278,6 +308,15 @@ pub fn purge_legacy_appdata(roaming_dir: &Path, local_dir: &Path) -> Result<()> 
             return Err(error);
         }
         roaming_lock = guard;
+    }
+
+    // 最初の確認の後、ロックを取るまでの間に移行が始まって異常終了すると、ロックは外れて印だけが
+    // 残る。移行は排他ロックを取ってから印を書くので、ロックを持った今の確認で漏れはない。
+    if roaming_exists && let Err(error) = ensure_no_unfinished_data_migration(&marker) {
+        if let Some(guard) = roaming_lock {
+            release_and_cleanup_lock(guard, false, false);
+        }
+        return Err(error);
     }
 
     let mut failures = Vec::new();
@@ -1148,6 +1187,58 @@ mod tests {
         assert!(message.contains("config.toml"), "unexpected error: {message}");
         assert!(cfg.exists());
         assert!(!install.join("data").join("library.db").exists());
+    }
+
+    #[test]
+    fn purge_rechecks_unfinished_migration_after_taking_the_lock() {
+        // 既存のロックファイルを使う経路と、新しく作る経路の両方を試す。
+        for existing_lock in [false, true] {
+            let (_temp, root) = test_root("purge-migration-race");
+            let roaming = root.join("roaming").join("BMZ Player");
+            let local = root.join("local").join("BMZ Player");
+            write_file(&roaming.join("config.toml"), b"cfg");
+            write_file(&roaming.join("profiles").join("default").join("score.db"), b"score");
+            write_file(&local.join("cache").join("c.bin"), b"c");
+            if existing_lock {
+                write_file(&roaming.join(APPDATA_MIGRATION_LOCK_FILE), b"");
+            }
+
+            // 最初の確認の後で移行が始まり、印を書いて異常終了した。
+            let err = purge_legacy_appdata_with(&roaming, &local, || {
+                write_file(&roaming.join(DATA_MIGRATION_MARKER_FILE), b"id = \"x\"\n");
+            })
+            .unwrap_err();
+            assert!(format!("{err:#}").contains("unfinished"), "unexpected error: {err:#}");
+            assert_eq!(fs::read(roaming.join("config.toml")).unwrap(), b"cfg");
+            assert_eq!(
+                fs::read(roaming.join("profiles").join("default").join("score.db")).unwrap(),
+                b"score"
+            );
+            assert_eq!(fs::read(local.join("cache").join("c.bin")).unwrap(), b"c");
+        }
+
+        for existing_lock in [false, true] {
+            let (_temp, root) = test_root("purge-install-migration-race");
+            let install = root.join("install");
+            write_file(&install.join("data").join("config.toml"), b"cfg");
+            write_file(&install.join("updater").join("bmz-package.json"), b"{}");
+            if existing_lock {
+                write_file(&install.join("data").join(APPDATA_MIGRATION_LOCK_FILE), b"");
+                write_file(&install.join("updater").join("instance.lock"), b"");
+            }
+
+            let err = purge_installer_data_with(&install, || {
+                write_file(
+                    &install.join(DATA_MIGRATION_STAGING_DIR).join("state.toml"),
+                    b"phase = \"moving\"\n",
+                );
+            })
+            .unwrap_err();
+            assert!(format!("{err:#}").contains("unfinished"), "unexpected error: {err:#}");
+            assert_eq!(fs::read(install.join("data").join("config.toml")).unwrap(), b"cfg");
+            assert_eq!(fs::read(install.join("updater").join("bmz-package.json")).unwrap(), b"{}");
+            assert!(install.join(DATA_MIGRATION_STAGING_DIR).join("state.toml").is_file());
+        }
     }
 
     #[test]
