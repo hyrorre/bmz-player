@@ -1464,3 +1464,6 @@ data-migration-wait = BMZ Player starts when the move finishes. Please wait.
 data-migration-rolling-back = Your saved data could not be moved, so it is being moved back
 data-migration-incomplete = Moving your saved data stopped partway. Your data is now split between these two folders:
 data-migration-incomplete-retry = Start BMZ Player again to continue the move. If this keeps happening, report it with the error below.
+data-migration-in-progress-elsewhere = Your saved data is being moved to BMZ Player in another folder. Until the move finishes, this BMZ Player cannot use the data.
+data-migration-in-progress-elsewhere-action = Start BMZ Player in the following folder to continue the move. If it is on an external drive, connect the drive first.
+data-migration-in-progress-remove-marker = Only if that BMZ Player no longer exists, delete the following file. This BMZ Player then uses the data that has not been moved.

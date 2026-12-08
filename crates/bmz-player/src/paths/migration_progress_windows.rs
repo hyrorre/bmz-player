@@ -175,8 +175,6 @@ pub(super) fn show_incomplete_migration_error(
     appdata_dir: &Path,
     error: &anyhow::Error,
 ) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-
     let locale = AppLocale::system_default();
     let text = format!(
         "{}\n{}\n{}\n\n{}\n\n{error:#}",
@@ -185,6 +183,31 @@ pub(super) fn show_incomplete_migration_error(
         appdata_dir.display(),
         locale.text("data-migration-incomplete-retry"),
     );
+    show_error_box(locale, &text);
+}
+
+/// 旧AppDataを別のインストールへ移している途中のため、起動できないことを知らせる。
+pub(super) fn show_unfinished_migration_error(install_root: Option<&Path>, marker: &Path) {
+    let locale = AppLocale::system_default();
+    let mut text = locale.text("data-migration-in-progress-elsewhere");
+    if let Some(root) = install_root {
+        text.push_str(&format!(
+            "\n\n{}\n{}",
+            locale.text("data-migration-in-progress-elsewhere-action"),
+            root.display()
+        ));
+    }
+    text.push_str(&format!(
+        "\n\n{}\n{}",
+        locale.text("data-migration-in-progress-remove-marker"),
+        marker.display()
+    ));
+    show_error_box(locale, &text);
+}
+
+fn show_error_box(locale: AppLocale, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+
     let title = locale.text("data-migration-title");
     let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();

@@ -1453,3 +1453,6 @@ data-migration-wait = 移動完成後 BMZ Player 將會啟動，請稍候。
 data-migration-rolling-back = 存檔資料無法移動，正在移回原位置
 data-migration-incomplete = 存檔資料的移動中途停止了。資料目前分散在以下兩個位置：
 data-migration-incomplete-retry = 再次啟動 BMZ Player 即可繼續移動。如果反覆出現此問題，請附上以下錯誤訊息匯報。
+data-migration-in-progress-elsewhere = 存檔資料正在移至另一個資料夾中的 BMZ Player。移動完成之前，此 BMZ Player 無法使用這些資料。
+data-migration-in-progress-elsewhere-action = 啟動以下資料夾中的 BMZ Player 即可繼續移動。如果位於外置硬碟，請先連接後再啟動。
+data-migration-in-progress-remove-marker = 僅當該 BMZ Player 已不存在時，才刪除以下檔案。刪除後，此 BMZ Player 將使用尚未移動的剩餘資料。

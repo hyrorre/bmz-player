@@ -15,6 +15,10 @@ use std::{
 pub const APPDATA_MIGRATION_LOCK_FILE: &str = ".bmz-data-migration.lock";
 /// BMZ Playerが旧AppDataからの移行に失敗したときに旧AppDataへ残す記録。
 pub const DATA_MIGRATION_FAILURE_FILE: &str = ".bmz-data-migration-failed.toml";
+/// BMZ Playerが旧AppDataからデータを移している途中であることを示す印。移行元の旧AppDataに置く。
+pub const DATA_MIGRATION_MARKER_FILE: &str = ".bmz-data-migration-in-progress.toml";
+/// BMZ Playerが旧AppDataから移したデータを切り替えまで置く、インストール先の作業用ディレクトリ。
+pub const DATA_MIGRATION_STAGING_DIR: &str = ".bmz-data-migration";
 const BACKUP: &str = "updater/installer-dll-backup";
 const PREVIOUS: &str = "updater/installer-dll-backup/previous-package.json";
 const MANAGED_DATA_FILES: [&str; 6] = [
@@ -151,6 +155,9 @@ pub fn purge_installer_data(install_dir: &Path) -> Result<()> {
     let install_dir = validate_purge_root(install_dir)?;
     let data_dir = install_dir.join("data");
     let updater_dir = install_dir.join("updater");
+    // 旧AppDataからの移行が途中で止まっている間は、移したデータが作業用ディレクトリにある。
+    // 移行を終わらせるか巻き戻すまで、このインストールのデータを消さない。
+    ensure_no_unfinished_data_migration(&install_dir.join(DATA_MIGRATION_STAGING_DIR))?;
 
     let mut failures = Vec::new();
     let data_exists = match inspect_optional_purge_dir(&data_dir) {
@@ -231,6 +238,10 @@ pub fn purge_installer_data(install_dir: &Path) -> Result<()> {
 pub fn purge_legacy_appdata(roaming_dir: &Path, local_dir: &Path) -> Result<()> {
     let roaming_dir = validate_purge_root(roaming_dir)?;
     let local_dir = validate_purge_root(local_dir)?;
+    // 移行が途中で止まった旧AppDataは、残りのデータがインストール先の作業用ディレクトリにある。
+    // 移行するインストールが終わらせるまで消さない。移行はAppDataの排他ロックを取ってから
+    // 印を書くので、ここで印が無ければ、以降のロック取得で移行中のプロセスと競合しない。
+    ensure_no_unfinished_data_migration(&roaming_dir.join(DATA_MIGRATION_MARKER_FILE))?;
 
     let roaming_exists = inspect_optional_purge_dir(&roaming_dir)?;
     let local_exists = inspect_optional_purge_dir(&local_dir)?;
@@ -288,6 +299,16 @@ pub fn purge_legacy_appdata(roaming_dir: &Path, local_dir: &Path) -> Result<()> 
     }
 
     finish_purge(failures)
+}
+
+fn ensure_no_unfinished_data_migration(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        _ => bail!(
+            "BMZ Player data migration is unfinished ({}); start BMZ Player to finish it before deleting data",
+            path.display()
+        ),
+    }
 }
 
 struct ExclusiveLockGuard {
@@ -1127,6 +1148,47 @@ mod tests {
         assert!(message.contains("config.toml"), "unexpected error: {message}");
         assert!(cfg.exists());
         assert!(!install.join("data").join("library.db").exists());
+    }
+
+    #[test]
+    fn purge_refuses_while_a_data_migration_is_unfinished() {
+        let (_temp, root) = test_root("purge-unfinished-migration");
+        let roaming = root.join("roaming").join("BMZ Player");
+        let local = root.join("local").join("BMZ Player");
+        let install = root.join("install");
+        write_file(&roaming.join("config.toml"), b"cfg");
+        write_file(&roaming.join(DATA_MIGRATION_MARKER_FILE), b"id = \"x\"\n");
+        write_file(&local.join("cache").join("c.bin"), b"c");
+        write_file(&install.join("data").join("config.toml"), b"cfg");
+        write_file(
+            &install.join(DATA_MIGRATION_STAGING_DIR).join("data").join("songs").join("a.bms"),
+            b"song",
+        );
+
+        let err = purge_legacy_appdata(&roaming, &local).unwrap_err();
+        assert!(format!("{err:#}").contains("unfinished"), "unexpected error: {err:#}");
+        assert_eq!(fs::read(roaming.join("config.toml")).unwrap(), b"cfg");
+        assert_eq!(fs::read(local.join("cache").join("c.bin")).unwrap(), b"c");
+
+        let err = purge_installer_data(&install).unwrap_err();
+        assert!(format!("{err:#}").contains("unfinished"), "unexpected error: {err:#}");
+        assert_eq!(fs::read(install.join("data").join("config.toml")).unwrap(), b"cfg");
+        assert!(
+            install
+                .join(DATA_MIGRATION_STAGING_DIR)
+                .join("data")
+                .join("songs")
+                .join("a.bms")
+                .is_file()
+        );
+
+        // 移行が終わって印と作業用ディレクトリが消えれば削除できる。
+        fs::remove_file(roaming.join(DATA_MIGRATION_MARKER_FILE)).unwrap();
+        fs::remove_dir_all(install.join(DATA_MIGRATION_STAGING_DIR)).unwrap();
+        purge_legacy_appdata(&roaming, &local).unwrap();
+        purge_installer_data(&install).unwrap();
+        assert!(!roaming.join("config.toml").exists());
+        assert!(!install.join("data").exists());
     }
 
     #[test]

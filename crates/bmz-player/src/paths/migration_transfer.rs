@@ -16,11 +16,14 @@ use anyhow::{Context, Result, bail, ensure};
 use bmz_updater::manifest::reject_link;
 use serde::{Deserialize, Serialize};
 
-pub(super) const STAGING_DIR_NAME: &str = ".bmz-data-migration";
+pub(super) const STAGING_DIR_NAME: &str = bmz_updater::installer::DATA_MIGRATION_STAGING_DIR;
 const STAGING_DATA_DIR: &str = "data";
 const STATE_FILE: &str = "state.toml";
 const STATE_VERSION: u32 = 1;
-const PARTIAL_SUFFIX: &str = ".bmz-partial";
+/// コピー途中の一時ファイルの接尾辞。後ろに移行IDを付け、この移行が作った物だけを見分ける。
+const PARTIAL_SUFFIX_PREFIX: &str = ".bmz-partial-";
+/// 切り替え前のステージングに置き、`data`が今回の移行で切り替えた物かを確かめる。
+pub(super) const MIGRATION_ID_FILE: &str = ".bmz-data-migration-id";
 const COPY_CHUNK_BYTES: usize = 1 << 20;
 const RENAME_RETRIES: u32 = 3;
 const RENAME_RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -42,6 +45,8 @@ pub(super) enum Phase {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct MigrationState {
     pub version: u32,
+    /// この移行を識別するID。旧AppDataの印、`data`の確認、一時ファイル名に使う。
+    pub id: String,
     pub phase: Phase,
     pub appdata: PathBuf,
     /// `%LOCALAPPDATA%\BMZ Player\cache`など、AppDataの外から`data/cache`へ移す元。
@@ -52,13 +57,21 @@ pub(super) struct MigrationState {
 }
 
 impl MigrationState {
+    pub(super) fn partial_suffix(&self) -> String {
+        format!("{PARTIAL_SUFFIX_PREFIX}{}", self.id)
+    }
+
     pub(super) fn new(
         appdata: &Path,
         cache_source: Option<PathBuf>,
         logs_source: Option<PathBuf>,
     ) -> Self {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
         Self {
             version: STATE_VERSION,
+            id: format!("{}-{stamp}", std::process::id()),
             phase: Phase::Moving,
             appdata: appdata.to_path_buf(),
             cache_source,
@@ -69,6 +82,7 @@ impl MigrationState {
 
 /// インストール先に置く作業用ディレクトリの配置。
 pub(super) struct Layout {
+    pub install_root: PathBuf,
     pub staging: PathBuf,
     pub staging_data: PathBuf,
     pub adjacent: PathBuf,
@@ -82,6 +96,7 @@ impl Layout {
             staging_data: staging.join(STAGING_DATA_DIR),
             state_path: staging.join(STATE_FILE),
             adjacent: install_root.join("data"),
+            install_root: install_root.to_path_buf(),
             staging,
         }
     }
@@ -118,6 +133,7 @@ impl Layout {
 
     /// 移動元と移動先の組。AppDataを最初に置く。
     pub(super) fn roots(&self, state: &MigrationState) -> Vec<TransferRoot> {
+        let partial_suffix = state.partial_suffix();
         let mut roots = vec![TransferRoot {
             src: state.appdata.clone(),
             dst: self.staging_data.clone(),
@@ -125,12 +141,14 @@ impl Layout {
                 separate_cache: state.cache_source.is_some(),
                 separate_logs: state.logs_source.is_some(),
             },
+            partial_suffix: partial_suffix.clone(),
         }];
         if let Some(cache) = &state.cache_source {
             roots.push(TransferRoot {
                 src: cache.clone(),
                 dst: self.staging_data.join("cache"),
                 kind: RootKind::Auxiliary,
+                partial_suffix: partial_suffix.clone(),
             });
         }
         if let Some(logs) = &state.logs_source {
@@ -138,6 +156,7 @@ impl Layout {
                 src: logs.clone(),
                 dst: self.staging_data.join("logs"),
                 kind: RootKind::Auxiliary,
+                partial_suffix,
             });
         }
         roots
@@ -148,7 +167,12 @@ impl Layout {
         let mut roots: Vec<TransferRoot> = self
             .roots(state)
             .into_iter()
-            .map(|root| TransferRoot { src: root.dst, dst: root.src, kind: root.kind })
+            .map(|root| TransferRoot {
+                src: root.dst,
+                dst: root.src,
+                kind: root.kind,
+                partial_suffix: root.partial_suffix,
+            })
             .collect();
         roots.reverse();
         roots
@@ -167,6 +191,8 @@ pub(super) struct TransferRoot {
     pub src: PathBuf,
     pub dst: PathBuf,
     pub kind: RootKind,
+    /// この移行が作るコピー途中のファイルの接尾辞（`.bmz-partial-<移行ID>`）。
+    pub partial_suffix: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,13 +205,13 @@ pub(super) enum Direction {
 enum EntryRole {
     /// 移動する。
     Transfer,
-    /// 移行の管理ファイル（ロック・失敗記録）。触らない。
+    /// 移行の管理ファイル（ロック・失敗記録・移行中の印・移行ID）。触らない。
     Bookkeeping,
     /// パスを付け替えた複製をステージングに作るファイル。元は切り替え後に消す。
     Snapshot,
     /// 別の移動元として扱うcache・logs。
     Separate,
-    /// 中断したコピーの残り。消す。
+    /// この移行が作ったコピー途中のファイル。消す。
     Partial,
 }
 
@@ -205,19 +231,19 @@ fn is_db_or_companion(name: &OsStr, db: &str) -> bool {
     })
 }
 
-pub(super) fn is_partial_name(name: &OsStr) -> bool {
-    name.to_str().is_some_and(|name| {
-        name.len() > PARTIAL_SUFFIX.len()
-            && name[name.len() - PARTIAL_SUFFIX.len()..].eq_ignore_ascii_case(PARTIAL_SUFFIX)
-    })
+/// この移行が作ったコピー途中のファイルか。移行IDまで一致する物だけを対象にし、
+/// `.bmz-partial`で終わるだけのユーザーのファイルは普通に移す。
+fn is_own_partial_name(name: &OsStr, partial_suffix: &str) -> bool {
+    name.to_str()
+        .is_some_and(|name| name.len() > partial_suffix.len() && name.ends_with(partial_suffix))
 }
 
-fn classify(kind: RootKind, rel: &[OsString], is_dir: bool) -> EntryRole {
+fn classify(root: &TransferRoot, rel: &[OsString], is_dir: bool) -> EntryRole {
     let name = rel.last().expect("classified entry has a name");
-    if !is_dir && is_partial_name(name) {
+    if !is_dir && is_own_partial_name(name, &root.partial_suffix) {
         return EntryRole::Partial;
     }
-    let RootKind::AppData { separate_cache, separate_logs } = kind else {
+    let RootKind::AppData { separate_cache, separate_logs } = root.kind else {
         return EntryRole::Transfer;
     };
     match rel.len() {
@@ -233,6 +259,8 @@ fn classify(kind: RootKind, rel: &[OsString], is_dir: bool) -> EntryRole {
         1 => {
             if name_eq(name, super::MIGRATION_LOCK_FILE)
                 || name_eq(name, super::FAILURE_RECORD_FILE)
+                || name_eq(name, super::MARKER_FILE)
+                || name_eq(name, MIGRATION_ID_FILE)
             {
                 EntryRole::Bookkeeping
             } else if name_eq(name, "config.toml") || is_db_or_companion(name, "library.db") {
@@ -327,7 +355,7 @@ pub(super) fn scan_roots(roots: &[TransferRoot], detect_sqlite: bool) -> Result<
                     .with_context(|| format!("failed to inspect {}", root.src.display()));
             }
         }
-        let totals = scan_dir(&root.src, root.kind, &mut Vec::new(), detect_sqlite, &mut scan)?;
+        let totals = scan_dir(&root.src, root, &mut Vec::new(), detect_sqlite, &mut scan)?;
         scan.dir_totals.insert(root.src.clone(), totals);
         scan.total += totals;
     }
@@ -336,7 +364,7 @@ pub(super) fn scan_roots(roots: &[TransferRoot], detect_sqlite: bool) -> Result<
 
 fn scan_dir(
     dir: &Path,
-    kind: RootKind,
+    root: &TransferRoot,
     rel: &mut Vec<OsString>,
     detect_sqlite: bool,
     scan: &mut Scan,
@@ -350,10 +378,10 @@ fn scan_dir(
             bail!("symlink/reparse point not allowed in migration source: {}", path.display());
         }
         rel.push(name.clone());
-        let role = classify(kind, rel, meta.is_dir());
+        let role = classify(root, rel, meta.is_dir());
         if role == EntryRole::Transfer {
             if meta.is_dir() {
-                let sub = scan_dir(&path, kind, rel, detect_sqlite, scan)?;
+                let sub = scan_dir(&path, root, rel, detect_sqlite, scan)?;
                 scan.dir_totals.insert(path, sub);
                 totals += sub;
             } else if meta.is_file() {
@@ -453,6 +481,8 @@ pub(super) struct TransferOptions {
     pub fail_after_files: Option<u64>,
     /// `fail_after_files`で失敗させたとき、巻き戻さずに止まった状態を残す。
     pub simulate_interruption: bool,
+    /// 切り替えを記録した後、`data`への`rename`の前で止まった状態を残す。
+    pub interrupt_before_switch: bool,
 }
 
 pub(super) struct Mover<'a> {
@@ -530,7 +560,7 @@ impl<'a> Mover<'a> {
         }
         fs::create_dir_all(&root.dst)
             .with_context(|| format!("failed to create {}", root.dst.display()))?;
-        self.move_dir_contents(&root.src, &root.dst, root.kind, &mut Vec::new())?;
+        self.move_dir_contents(&root.src, &root.dst, root, &mut Vec::new())?;
         if root.kind == RootKind::Auxiliary {
             // 空になった移動元だけを消す。中身が残っていれば消えない。
             let _ = fs::remove_dir(&root.src);
@@ -542,7 +572,7 @@ impl<'a> Mover<'a> {
         &mut self,
         src_dir: &Path,
         dst_dir: &Path,
-        kind: RootKind,
+        root: &TransferRoot,
         rel: &mut Vec<OsString>,
     ) -> Result<()> {
         for (name, meta) in sorted_entries(src_dir)? {
@@ -552,7 +582,7 @@ impl<'a> Mover<'a> {
                 bail!("symlink/reparse point not allowed in migration source: {}", src.display());
             }
             rel.push(name);
-            match classify(kind, rel, meta.is_dir()) {
+            match classify(root, rel, meta.is_dir()) {
                 EntryRole::Bookkeeping | EntryRole::Separate => {}
                 EntryRole::Snapshot => {
                     // 巻き戻しでは、ステージング側の複製を捨てる。元は移動元に残っている。
@@ -568,7 +598,7 @@ impl<'a> Mover<'a> {
                 EntryRole::Transfer if meta.is_dir() => {
                     self.check_injected_failure()?;
                     reject_link(&dst)?;
-                    let renamed = whole_dir_rename_allowed(kind, rel)
+                    let renamed = whole_dir_rename_allowed(root.kind, rel)
                         && !path_exists(&dst)?
                         && self.try_rename(&src, &dst, true)?;
                     if renamed {
@@ -577,14 +607,14 @@ impl<'a> Mover<'a> {
                     } else {
                         fs::create_dir_all(&dst)
                             .with_context(|| format!("failed to create {}", dst.display()))?;
-                        self.move_dir_contents(&src, &dst, kind, rel)?;
+                        self.move_dir_contents(&src, &dst, root, rel)?;
                         // 空になった物だけが消える。`profiles`のように付け替え対象の元が残る物は残る。
                         let _ = fs::remove_dir(&src);
                     }
                 }
                 EntryRole::Transfer if meta.is_file() => {
                     self.check_injected_failure()?;
-                    self.move_file(&src, &dst, meta.len())?;
+                    self.move_file(&src, &dst, meta.len(), &root.partial_suffix)?;
                 }
                 EntryRole::Transfer => {
                     bail!(
@@ -636,16 +666,17 @@ impl<'a> Mover<'a> {
         Ok(())
     }
 
-    fn move_file(&mut self, src: &Path, dst: &Path, len: u64) -> Result<()> {
-        // 前回の中断で残ったコピー途中のファイルは使わずに消す。
-        remove_partial(dst)?;
+    fn move_file(&mut self, src: &Path, dst: &Path, len: u64, partial_suffix: &str) -> Result<()> {
+        // この移行が前回の中断で残したコピー途中のファイルは使わずに消す。
+        remove_partial(dst, partial_suffix)?;
         reject_link(dst)?;
         match fs::symlink_metadata(dst) {
             Ok(meta) => {
-                // コピーと検証を終え、元の削除だけが残っている。
+                // コピーと検証を終え、元の削除だけが残っているはず。大きさが同じでも内容が
+                // 違う別のファイルを消さないよう、中身まで比べる。違えば両方を残して止める。
                 ensure!(
-                    meta.is_file() && meta.len() == len,
-                    "destination {} already exists and differs from {}; refusing to overwrite",
+                    meta.is_file() && meta.len() == len && files_identical(src, dst)?,
+                    "destination {} already exists and differs from {}; keeping both",
                     dst.display(),
                     src.display()
                 );
@@ -663,11 +694,17 @@ impl<'a> Mover<'a> {
             self.advance(Totals { bytes: len, files: 1 });
             return Ok(());
         }
-        self.copy_then_remove(src, dst, len)
+        self.copy_then_remove(src, dst, len, partial_suffix)
     }
 
-    fn copy_then_remove(&mut self, src: &Path, dst: &Path, len: u64) -> Result<()> {
-        let partial = partial_path(dst);
+    fn copy_then_remove(
+        &mut self,
+        src: &Path,
+        dst: &Path,
+        len: u64,
+        partial_suffix: &str,
+    ) -> Result<()> {
+        let partial = partial_path(dst, partial_suffix);
         let copied = (|| -> Result<u64> {
             let mut input =
                 File::open(src).with_context(|| format!("failed to open {}", src.display()))?;
@@ -726,8 +763,8 @@ impl<'a> Mover<'a> {
     }
 }
 
-fn remove_partial(dst: &Path) -> Result<()> {
-    let partial = partial_path(dst);
+fn remove_partial(dst: &Path, partial_suffix: &str) -> Result<()> {
+    let partial = partial_path(dst, partial_suffix);
     match fs::remove_file(&partial) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -735,10 +772,45 @@ fn remove_partial(dst: &Path) -> Result<()> {
     }
 }
 
-fn partial_path(dst: &Path) -> PathBuf {
+fn partial_path(dst: &Path, partial_suffix: &str) -> PathBuf {
     let mut os = dst.as_os_str().to_os_string();
-    os.push(PARTIAL_SUFFIX);
+    os.push(partial_suffix);
     PathBuf::from(os)
+}
+
+/// 2つのファイルの中身が同じか。再開・巻き戻しで両方にあるときだけ使う。
+fn files_identical(left: &Path, right: &Path) -> Result<bool> {
+    let mut left_file =
+        File::open(left).with_context(|| format!("failed to open {}", left.display()))?;
+    let mut right_file =
+        File::open(right).with_context(|| format!("failed to open {}", right.display()))?;
+    let mut left_buf = vec![0u8; COPY_CHUNK_BYTES];
+    let mut right_buf = vec![0u8; COPY_CHUNK_BYTES];
+    loop {
+        let n = read_full(&mut left_file, &mut left_buf)
+            .with_context(|| format!("failed to read {}", left.display()))?;
+        let m = read_full(&mut right_file, &mut right_buf)
+            .with_context(|| format!("failed to read {}", right.display()))?;
+        if n != m || left_buf[..n] != right_buf[..m] {
+            return Ok(false);
+        }
+        if n == 0 {
+            return Ok(true);
+        }
+    }
+}
+
+fn read_full(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match file.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
 }
 
 pub(super) fn path_exists(path: &Path) -> Result<bool> {

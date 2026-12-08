@@ -1452,3 +1452,6 @@ data-migration-wait = 옮기기가 끝나면 BMZ Player가 시작됩니다. 잠�
 data-migration-rolling-back = 저장 데이터를 옮기지 못해 원래 위치로 되돌리고 있습니다
 data-migration-incomplete = 저장 데이터 옮기기가 도중에 멈췄습니다. 데이터가 다음 두 곳에 나뉘어 있습니다.
 data-migration-incomplete-retry = BMZ Player를 다시 시작하면 이어서 옮깁니다. 계속 같은 문제가 생기면 아래 오류 내용과 함께 알려 주십시오.
+data-migration-in-progress-elsewhere = 저장 데이터를 다른 폴더의 BMZ Player로 옮기는 중입니다. 옮기기가 끝날 때까지 이 BMZ Player에서는 이 데이터를 사용할 수 없습니다.
+data-migration-in-progress-elsewhere-action = 다음 폴더의 BMZ Player를 시작하면 이어서 옮깁니다. 외장 드라이브라면 먼저 연결한 뒤 시작하십시오.
+data-migration-in-progress-remove-marker = 그 BMZ Player가 더 이상 없는 경우에만 다음 파일을 삭제하십시오. 삭제하면 옮기지 않은 나머지 데이터를 이 BMZ Player에서 사용합니다.
