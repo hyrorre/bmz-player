@@ -9,6 +9,7 @@
 use super::course_transitions::active_course;
 use super::*;
 use crate::app::input_runtime::ControlInputEvent;
+use crate::app::integrations::{clear_obs_notice_log, obs_notice_log};
 use bmz_core::course::{CourseDefinition, CourseKind};
 use bmz_render::renderer::SurfaceSize;
 use winit::event::ElementState;
@@ -357,6 +358,179 @@ fn case_autoplay_abort_does_not_retry(event_loop: &EventLoop<AppUserEvent>) {
     fixture.cleanup();
 }
 
+/// Holds E1+E2 until the play-exit hold elapses, the way the frame loop fires it.
+fn hold_e1_e2_until_abort(app: &mut WinitApp) {
+    assert!(!route_key(app, KeyCode::KeyQ, true, false));
+    assert!(!route_key(app, KeyCode::KeyW, true, false));
+    assert!(app.play.play_e1_held && app.play.play_e2_held);
+    assert!(app.play.play_exit_hold_started_at.is_some());
+    assert!(!app.stop_play_if_exit_hold_elapsed(), "the hold must not fire immediately");
+    assert!(app.play.play_ending.is_none());
+    let hold = Duration::from_millis(u64::from(app.boot.profile_config.play.play_exit_hold_ms) + 1);
+    app.play.play_exit_hold_started_at = Some(Instant::now() - hold);
+    assert!(app.stop_play_if_exit_hold_elapsed());
+    assert_pre_start_abort_ending(app);
+}
+
+fn release_e1_e2(app: &mut WinitApp) {
+    assert!(!route_key(app, KeyCode::KeyQ, false, false));
+    assert!(!route_key(app, KeyCode::KeyW, false, false));
+}
+
+/// Installs an opened session as `active_play` while `pending_play_start` stays set, as the
+/// loading path does before READY.
+fn install_active_session(app: &mut WinitApp, audio: &AudioRuntime, chart_id: i64) {
+    let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
+        &app.boot.library_db,
+        &app.boot.app_config,
+        &app.boot.profile_config,
+        chart_id,
+        PlayStartOptions::default(),
+    )
+    .unwrap();
+    let started = open_prepared_winit_play_session(&app.boot.score_db, audio, prepared).unwrap();
+    app.play.active_play = Some(started);
+}
+
+/// Waits for the preload that is pending now and keeps it as the loaded session.
+/// Returns the arrangement the preload settled on.
+fn wait_for_preload(app: &mut WinitApp) -> AppliedArrange {
+    let pending = app.play.pending_play_preload.take().expect("a play preload is pending");
+    let preloaded = pending.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap();
+    let arrange = preloaded.preloaded.applied_arrange.clone();
+    app.play.preloaded_play_session = Some(preloaded);
+    arrange
+}
+
+/// Stage 1: E1+E2 held before the start aborts. Releasing both does not retry; a fresh E1
+/// press retries, then the same is repeated and a fresh E2 press retries.
+fn case_hold_abort_then_e1_then_e2_retry(event_loop: &EventLoop<AppUserEvent>) {
+    let mut fixture = new_loading_app(event_loop);
+    let app = &mut fixture.app;
+    clear_obs_notice_log();
+
+    hold_e1_e2_until_abort(app);
+    assert_eq!(obs_notice_log(), ["play_ended"]);
+    release_e1_e2(app);
+    assert_pre_start_abort_ending(app);
+    assert!(app.play.pending_play_start.is_some());
+    assert_eq!(obs_notice_log(), ["play_ended"], "releasing both keys must not retry");
+
+    assert!(!route_key(app, KeyCode::KeyQ, true, false));
+    assert_retry_started(app);
+    assert_eq!(obs_notice_log(), ["play_ended", "retry_play"]);
+
+    // Second attempt: abort again, then E2 retries.
+    assert!(!route_key(app, KeyCode::KeyQ, false, false));
+    hold_e1_e2_until_abort(app);
+    release_e1_e2(app);
+    assert_pre_start_abort_ending(app);
+    assert_eq!(obs_notice_log(), ["play_ended", "retry_play", "play_ended"]);
+    assert!(!route_key(app, KeyCode::KeyW, true, false));
+    assert_retry_started(app);
+    assert_eq!(obs_notice_log(), ["play_ended", "retry_play", "play_ended", "retry_play"]);
+    fixture.cleanup();
+}
+
+/// Stage 2: the abort happens while the READY animation runs with an installed session.
+fn case_abort_during_ready_then_retry(event_loop: &EventLoop<AppUserEvent>) {
+    let mut fixture = new_loading_app(event_loop);
+    let audio = AudioRuntime::open(&fixture.app.boot.app_config.audio).unwrap();
+    let app = &mut fixture.app;
+    let chart_id = app.play.last_started_chart_id.unwrap();
+    install_active_session(app, &audio, chart_id);
+    app.play.play_ready_sound_started_at = Some(Instant::now());
+    assert!(app.play.active_play.is_some());
+    assert!(app.play.play_ready_sound_started_at.is_some());
+    clear_obs_notice_log();
+
+    hold_e1_e2_until_abort(app);
+    release_e1_e2(app);
+    assert_pre_start_abort_ending(app);
+    assert_eq!(obs_notice_log(), ["play_ended"]);
+
+    // E2 retry keeps the running session's arrangement, so the #RANDOM choices are applied.
+    assert!(!route_key(app, KeyCode::KeyW, true, false));
+    assert_retry_started(app);
+    assert!(app.play.active_play.is_none());
+    let options = &app.play.pending_play_start.as_ref().unwrap().options;
+    assert!(options.bms_random_choices.is_some(), "E2 must reproduce the running arrangement");
+    assert_eq!(obs_notice_log(), ["play_ended", "retry_play"]);
+    fixture.cleanup();
+}
+
+/// Stage 3: the arrangement settled by the preload before the abort is kept.
+/// E2 reproduces its seed and #RANDOM choices; E1 keeps the settings and re-rolls the pattern.
+fn case_abort_keeps_settled_arrange_for_e2_and_e1(event_loop: &EventLoop<AppUserEvent>) {
+    let mut fixture = new_loading_app(event_loop);
+    let app = &mut fixture.app;
+    let chart_id = app.play.last_started_chart_id.unwrap();
+
+    // The real preload settles a seeded Random arrangement; no session is installed.
+    app.start_play_preload(
+        chart_id,
+        PlayStartOptions {
+            arrange: ArrangeOption::Random,
+            arrange_seed: Some(0x5EED),
+            ..Default::default()
+        },
+    );
+    let settled = wait_for_preload(app);
+    assert!(settled.seed.is_some(), "the settled arrangement must carry a seed");
+    assert!(app.play.active_play.is_none());
+
+    hold_e1_e2_until_abort(app);
+    release_e1_e2(app);
+    assert_pre_start_abort_ending(app);
+    assert!(app.play.preloaded_play_session.is_none(), "the abort drops the preload");
+    assert_eq!(
+        app.play.play_ending.as_ref().unwrap().pre_start_abort_arrange.as_ref(),
+        Some(&settled),
+        "the abort must keep the settled arrangement with the ending"
+    );
+
+    assert!(!route_key(app, KeyCode::KeyW, true, false));
+    assert_retry_started(app);
+    let options = &app.play.pending_play_start.as_ref().unwrap().options;
+    assert_eq!(options.arrange_seed, settled.seed);
+    assert_eq!(options.bms_random_choices, Some(settled.bms_random_choices.clone()));
+    assert_eq!(options.arrange, settled.arrange);
+
+    // E1 round: the retry's own preload settles again; abort it and retry with E1.
+    assert!(!route_key(app, KeyCode::KeyW, false, false));
+    let settled_again = wait_for_preload(app);
+    hold_e1_e2_until_abort(app);
+    release_e1_e2(app);
+    assert_eq!(
+        app.play.play_ending.as_ref().unwrap().pre_start_abort_arrange.as_ref(),
+        Some(&settled_again)
+    );
+    assert!(!route_key(app, KeyCode::KeyQ, true, false));
+    assert_retry_started(app);
+    let options = &app.play.pending_play_start.as_ref().unwrap().options;
+    assert_eq!(options.arrange, settled_again.arrange);
+    assert!(options.arrange_pattern.is_none(), "E1 re-rolls the pattern");
+    fixture.cleanup();
+}
+
+/// Stage 4: an E3 rearrange before READY sends neither PLAY_ENDED nor a retry notice.
+fn case_pre_ready_e3_rearrange_sends_no_obs_notice(event_loop: &EventLoop<AppUserEvent>) {
+    let mut fixture = new_loading_app(event_loop);
+    enable_e3_shortcut(&mut fixture.app);
+    let audio = AudioRuntime::open(&fixture.app.boot.app_config.audio).unwrap();
+    let app = &mut fixture.app;
+    let chart_id = app.play.last_started_chart_id.unwrap();
+    install_active_session(app, &audio, chart_id);
+    assert!(app.play.play_ready_sound_started_at.is_none());
+    clear_obs_notice_log();
+
+    assert!(!route_key(app, KeyCode::KeyE, true, false));
+    assert!(app.play.active_play.is_none());
+    assert_retry_started(app);
+    assert_eq!(obs_notice_log(), Vec::<&str>::new(), "E3 before READY sends no OBS notice");
+    fixture.cleanup();
+}
+
 /// winit allows only one `EventLoop` per process, so every case shares this one loop.
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
@@ -376,4 +550,8 @@ fn pre_start_rearrange_app_cases() {
     case_abort_without_press_stays_in_the_ending(&event_loop);
     case_course_abort_does_not_retry(&event_loop);
     case_autoplay_abort_does_not_retry(&event_loop);
+    case_hold_abort_then_e1_then_e2_retry(&event_loop);
+    case_abort_during_ready_then_retry(&event_loop);
+    case_abort_keeps_settled_arrange_for_e2_and_e1(&event_loop);
+    case_pre_ready_e3_rearrange_sends_no_obs_notice(&event_loop);
 }
