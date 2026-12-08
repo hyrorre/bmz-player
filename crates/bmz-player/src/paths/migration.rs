@@ -14,7 +14,7 @@ use super::{
 };
 
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
-pub const APPDATA_MIGRATION_LOCK_FILE: &str = ".bmz-data-migration.lock";
+pub const APPDATA_MIGRATION_LOCK_FILE: &str = bmz_updater::installer::APPDATA_MIGRATION_LOCK_FILE;
 const MIGRATION_LOCK_FILE: &str = APPDATA_MIGRATION_LOCK_FILE;
 const SHARED_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const SHARED_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -36,8 +36,18 @@ const SKIN_SLOT_KEYS: [&str; 14] = [
     "course_result",
 ];
 
-/// Holds a shared OS file lock on legacy AppData while this process is actively using it,
-/// so another installation does not attempt to migrate AppData concurrently.
+/// Holds a shared OS file lock on the active data directory (`data/` or legacy AppData) while
+/// this process is running, coordinating with concurrent AppData migration and installer data
+/// purge (`bmz-updater --purge-installer-data` / `--purge-legacy-appdata`).
+///
+/// Startup lock order is always:
+/// 1. `updater/instance.lock` (shared, via `bmz_player::update::startup_guard()`) for packaged
+///    binaries and updater state;
+/// 2. `<data_dir>/.bmz-data-migration.lock` (shared, held by this guard) for user data.
+///
+/// `bmz_updater::installer::purge_installer_data()` acquires exclusive locks in the same order
+/// using non-blocking `try_lock()`, preventing deadlocks while blocking deletion whenever any
+/// BMZ Player process is starting or running against either the installation or its data dir.
 #[derive(Debug)]
 pub struct AppDataUseGuard {
     _file: File,
@@ -84,19 +94,18 @@ pub fn migrate_installer_appdata_if_needed() {
 }
 
 /// Resolve startup `AppPaths`, running automatic legacy AppData migration when applicable,
-/// and acquire a shared AppData lock whenever the resolved `data_dir` is legacy AppData.
+/// and acquire a shared lock (`.bmz-data-migration.lock`) on the resolved `data_dir`
+/// (whether adjacent `data/`, legacy AppData, or an env-overridden directory).
 ///
-/// If another process currently holds an exclusive AppData lock (e.g. an ongoing migration or
-/// legacy AppData cleanup), waits briefly for it to finish and re-resolves `AppPaths` so a
+/// If another process currently holds an exclusive lock (e.g. an ongoing migration or
+/// uninstaller data purge), waits briefly for it to finish and re-resolves `AppPaths` so a
 /// newly created adjacent `data/` directory is picked up cleanly. If the shared lock still
 /// cannot be acquired, returns `Err` so startup aborts *before* opening any config, log, or DB.
 pub fn prepare_startup_app_paths(
     restart_paths: Option<AppPaths>,
 ) -> Result<(AppPaths, Option<AppDataUseGuard>)> {
-    let legacy_appdata = platform_data_dir();
     prepare_startup_app_paths_with(
         restart_paths,
-        legacy_appdata.as_deref(),
         migrate_installer_appdata_if_needed,
         super::resolve_app_paths,
         SHARED_LOCK_WAIT_TIMEOUT,
@@ -105,22 +114,31 @@ pub fn prepare_startup_app_paths(
 
 fn prepare_startup_app_paths_with(
     restart_paths: Option<AppPaths>,
-    legacy_appdata: Option<&Path>,
     mut run_migration: impl FnMut(),
     mut resolve_paths: impl FnMut() -> Result<AppPaths>,
     wait_timeout: Duration,
 ) -> Result<(AppPaths, Option<AppDataUseGuard>)> {
+    let deadline = Instant::now() + wait_timeout;
     if let Some(paths) = restart_paths {
-        let guard = hold_appdata_shared_lock_for_legacy(&paths, legacy_appdata)?;
-        return Ok((paths, guard));
+        loop {
+            match acquire_data_dir_shared_lock_inner(&paths.data_dir) {
+                Ok(guard) => return Ok((paths, Some(guard))),
+                Err(LockAcquireError::WouldBlock(error)) => {
+                    if Instant::now() >= deadline {
+                        return Err(error);
+                    }
+                    std::thread::sleep(SHARED_LOCK_POLL_INTERVAL);
+                }
+                Err(LockAcquireError::Other(error)) => return Err(error),
+            }
+        }
     }
 
     run_migration();
-    let deadline = Instant::now() + wait_timeout;
     loop {
         let paths = resolve_paths()?;
-        match hold_appdata_shared_lock_for_legacy(&paths, legacy_appdata) {
-            Ok(guard) => return Ok((paths, guard)),
+        match acquire_data_dir_shared_lock_inner(&paths.data_dir) {
+            Ok(guard) => return Ok((paths, Some(guard))),
             Err(LockAcquireError::WouldBlock(error)) => {
                 if Instant::now() >= deadline {
                     return Err(error);
@@ -145,6 +163,14 @@ impl From<LockAcquireError> for anyhow::Error {
     }
 }
 
+/// Acquire a shared lock (`.bmz-data-migration.lock`) on `app_paths.data_dir`.
+///
+/// Propagates errors instead of swallowing them so callers never open DBs or configs while
+/// another process holds an exclusive migration or uninstall-purge lock on that data directory.
+pub fn hold_data_dir_shared_lock(app_paths: &AppPaths) -> Result<AppDataUseGuard> {
+    acquire_data_dir_shared_lock_inner(&app_paths.data_dir).map_err(Into::into)
+}
+
 /// Acquire a shared lock on legacy AppData when `app_paths.data_dir` resolves to it.
 ///
 /// Propagates errors instead of swallowing them so callers never open DBs or configs while
@@ -153,58 +179,64 @@ pub fn hold_appdata_shared_lock_if_using_legacy(
     app_paths: &AppPaths,
 ) -> Result<Option<AppDataUseGuard>> {
     let appdata = platform_data_dir();
-    hold_appdata_shared_lock_for_legacy(app_paths, appdata.as_deref()).map_err(Into::into)
-}
-
-fn hold_appdata_shared_lock_for_legacy(
-    app_paths: &AppPaths,
-    legacy_appdata: Option<&Path>,
-) -> std::result::Result<Option<AppDataUseGuard>, LockAcquireError> {
-    let Some(appdata) = legacy_appdata else {
+    let Some(appdata) = appdata.as_deref() else {
         return Ok(None);
     };
     if !same_path(&app_paths.data_dir, appdata) {
         return Ok(None);
     }
-    acquire_appdata_shared_lock_inner(&app_paths.data_dir).map(Some)
+    acquire_data_dir_shared_lock_inner(&app_paths.data_dir).map(Some).map_err(Into::into)
 }
 
 #[cfg(test)]
 pub(crate) fn acquire_appdata_shared_lock(appdata_dir: &Path) -> Result<AppDataUseGuard> {
-    acquire_appdata_shared_lock_inner(appdata_dir).map_err(Into::into)
+    acquire_data_dir_shared_lock_inner(appdata_dir).map_err(Into::into)
 }
 
-fn acquire_appdata_shared_lock_inner(
-    appdata_dir: &Path,
+fn acquire_data_dir_shared_lock_inner(
+    data_dir: &Path,
 ) -> std::result::Result<AppDataUseGuard, LockAcquireError> {
-    if !appdata_dir.exists() {
-        std::fs::create_dir_all(appdata_dir)
-            .with_context(|| {
-                format!("failed to create legacy AppData directory {}", appdata_dir.display())
-            })
+    if !data_dir.exists() {
+        std::fs::create_dir_all(data_dir)
+            .with_context(|| format!("failed to create data directory {}", data_dir.display()))
             .map_err(LockAcquireError::Other)?;
     }
-    if !appdata_dir.is_dir() {
+    if !data_dir.is_dir() {
         return Err(LockAcquireError::Other(anyhow::anyhow!(
-            "legacy AppData path is not a directory: {}",
-            appdata_dir.display()
+            "data path is not a directory: {}",
+            data_dir.display()
         )));
     }
-    let lock_path = appdata_dir.join(MIGRATION_LOCK_FILE);
+    let lock_path = data_dir.join(MIGRATION_LOCK_FILE);
     reject_link(&lock_path).map_err(LockAcquireError::Other)?;
-    let file = OpenOptions::new()
+    let file = match OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(&lock_path)
-        .with_context(|| format!("failed to open AppData lock {}", lock_path.display()))
-        .map_err(LockAcquireError::Other)?;
+    {
+        Ok(file) => file,
+        #[cfg(windows)]
+        Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => {
+            // Transient Windows sharing/lock violation while an uninstaller cleans up an idle lock.
+            return Err(LockAcquireError::WouldBlock(anyhow::anyhow!(
+                "data directory {} is exclusively locked by another migration or cleanup; please retry after it finishes",
+                data_dir.display()
+            )));
+        }
+        Err(error) => {
+            return Err(LockAcquireError::Other(
+                anyhow::Error::from(error)
+                    .context(format!("failed to open data lock {}", lock_path.display())),
+            ));
+        }
+    };
     match file.try_lock_shared() {
         Ok(()) => Ok(AppDataUseGuard { _file: file }),
         Err(TryLockError::WouldBlock) => Err(LockAcquireError::WouldBlock(anyhow::anyhow!(
-            "legacy AppData {} is exclusively locked by another migration or cleanup; please retry after it finishes",
-            appdata_dir.display()
+            "data directory {} is exclusively locked by another migration or cleanup; please retry after it finishes",
+            data_dir.display()
         ))),
         Err(TryLockError::Error(error)) => Err(LockAcquireError::Other(
             anyhow::Error::from(error).context(format!("failed to lock {}", lock_path.display())),
@@ -1642,7 +1674,6 @@ roots = ["{external_norm}/ext-skin"]
 
         let startup_result = prepare_startup_app_paths_with(
             None,
-            Some(&appdata),
             || {
                 let _ = migrate_appdata_to_adjacent_data(&install_root, &appdata, None, None);
             },
@@ -1696,7 +1727,6 @@ roots = ["{external_norm}/ext-skin"]
 
         let (paths, guard) = prepare_startup_app_paths_with(
             None,
-            Some(&appdata),
             || {
                 // First migration attempt sees WouldBlock and falls back to loop.
                 let _ = migrate_appdata_to_adjacent_data(&install_root, &appdata, None, None);
@@ -1725,7 +1755,12 @@ roots = ["{external_norm}/ext-skin"]
         migrator.join().unwrap();
 
         assert_eq!(paths.data_dir, install_root.join("data"));
-        assert!(guard.is_none(), "no legacy AppData lock needed once resolved to adjacent data/");
+        let guard = guard.expect("shared lock must be held on the resolved adjacent data/");
+        // Legacy AppData is no longer locked, while the newly adopted adjacent data/ IS locked.
+        assert!(acquire_appdata_migration_lock(&appdata).is_ok());
+        assert!(acquire_appdata_migration_lock(&install_root.join("data")).is_err());
+        drop(guard);
+        assert!(acquire_appdata_migration_lock(&install_root.join("data")).is_ok());
     }
 
     #[test]
@@ -1737,7 +1772,6 @@ roots = ["{external_norm}/ext-skin"]
 
         let (paths, guard) = prepare_startup_app_paths_with(
             None,
-            Some(&appdata),
             || {},
             || {
                 Ok(AppPaths::from_dirs(
@@ -1759,5 +1793,119 @@ roots = ["{external_norm}/ext-skin"]
 
         drop(guard);
         assert!(acquire_appdata_migration_lock(&appdata).is_ok());
+    }
+
+    #[test]
+    fn adjacent_data_shared_lock_blocks_purge_installer_data_without_deleting_anything() {
+        let (_temp, root) = temporary_path_root("adjacent-lock-blocks-purge");
+        let install_root = root.join("installed");
+        let adjacent = install_root.join("data");
+        std::fs::create_dir_all(adjacent.join("profiles/default")).unwrap();
+        std::fs::create_dir_all(adjacent.join("skins/custom")).unwrap();
+        std::fs::create_dir_all(install_root.join("updater")).unwrap();
+        std::fs::write(adjacent.join("config.toml"), b"version = 1\n").unwrap();
+        std::fs::write(adjacent.join("library.db"), b"lib").unwrap();
+        std::fs::write(adjacent.join("profiles/default/score.db"), b"score").unwrap();
+        std::fs::write(adjacent.join("skins/custom/play.lua"), b"lua").unwrap();
+        std::fs::write(install_root.join("updater/bmz-package.json"), b"{}").unwrap();
+        std::fs::write(install_root.join("updater/instance.lock"), b"").unwrap();
+
+        // Simulate a running player holding the shared lock on adjacent `data/` (even without
+        // holding `updater/instance.lock`, e.g. when another install or dev build shares `data/`).
+        let (paths, guard) = prepare_startup_app_paths_with(
+            None,
+            || {},
+            || {
+                Ok(AppPaths::from_dirs(
+                    install_root.join("resources"),
+                    adjacent.clone(),
+                    adjacent.join("cache"),
+                    adjacent.join("logs"),
+                ))
+            },
+            Duration::from_millis(50),
+        )
+        .unwrap();
+        assert_eq!(paths.data_dir, adjacent);
+        let guard = guard.expect("player startup must hold shared lock on adjacent data/");
+
+        let err = bmz_updater::installer::purge_installer_data(&install_root).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("in use") || format!("{err:#}").contains("migrated"),
+            "unexpected purge error: {err:#}"
+        );
+        // Every managed file under both data/ and updater/ must remain intact.
+        assert_eq!(std::fs::read(adjacent.join("config.toml")).unwrap(), b"version = 1\n");
+        assert_eq!(std::fs::read(adjacent.join("library.db")).unwrap(), b"lib");
+        assert_eq!(std::fs::read(adjacent.join("profiles/default/score.db")).unwrap(), b"score");
+        assert_eq!(std::fs::read(adjacent.join("skins/custom/play.lua")).unwrap(), b"lua");
+        assert_eq!(std::fs::read(install_root.join("updater/bmz-package.json")).unwrap(), b"{}");
+
+        // Also verify lock coordination when updater/instance.lock is held first (matching
+        // main.rs startup order: updater/instance.lock -> data/.bmz-data-migration.lock).
+        let instance_lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(install_root.join("updater/instance.lock"))
+            .unwrap();
+        instance_lock.try_lock_shared().unwrap();
+        let err = bmz_updater::installer::purge_installer_data(&install_root).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("installation lock"),
+            "expected updater instance.lock check first, got: {err:#}"
+        );
+        assert_eq!(std::fs::read(adjacent.join("config.toml")).unwrap(), b"version = 1\n");
+
+        // Releasing both guards allows purge_installer_data to clean up completely.
+        drop(guard);
+        drop(instance_lock);
+        bmz_updater::installer::purge_installer_data(&install_root).unwrap();
+        assert!(!adjacent.exists());
+        assert!(!install_root.join("updater").exists());
+    }
+
+    #[test]
+    fn startup_aborts_without_opening_adjacent_data_when_purge_exclusive_lock_is_held() {
+        let (_temp, root) = temporary_path_root("startup-blocked-by-adjacent-purge");
+        let install_root = root.join("installed");
+        let adjacent = install_root.join("data");
+        std::fs::create_dir_all(&adjacent).unwrap();
+        let config_path = adjacent.join("config.toml");
+        std::fs::write(&config_path, b"version = 1\n").unwrap();
+
+        // Simulate uninstaller holding the exclusive lock on adjacent `data/`.
+        let exclusive_purge_lock = acquire_appdata_migration_lock(&adjacent).unwrap();
+        let mut opened_startup_state = false;
+
+        let startup_result = prepare_startup_app_paths_with(
+            None,
+            || {},
+            || {
+                Ok(AppPaths::from_dirs(
+                    install_root.join("resources"),
+                    adjacent.clone(),
+                    adjacent.join("cache"),
+                    adjacent.join("logs"),
+                ))
+            },
+            Duration::from_millis(40),
+        )
+        .map(|(paths, guard)| {
+            opened_startup_state = true;
+            std::fs::write(&paths.config_toml, b"mutated").unwrap();
+            let _ = Connection::open(&paths.library_db).unwrap();
+            (paths, guard)
+        });
+        drop(exclusive_purge_lock);
+
+        let err = startup_result.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("exclusively locked"),
+            "unexpected startup error: {err:#}"
+        );
+        assert!(!opened_startup_state, "startup proceeded past failed adjacent data/ shared lock");
+        assert_eq!(std::fs::read(&config_path).unwrap(), b"version = 1\n");
+        assert!(!adjacent.join("library.db").exists());
+        assert!(!adjacent.join("logs").exists());
     }
 }
