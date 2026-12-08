@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::common::configure_connection;
@@ -112,26 +112,23 @@ pub fn migrate_score_db(path: &Path) -> Result<()> {
     let mut conn = Connection::open(path)?;
     configure_connection(&conn)?;
     run_score_migrations(&mut conn)?;
-    reserve_history_ids_referenced_by_network_db(&conn, &path.with_file_name("network.db"));
-    Ok(())
+    let network_db = path.with_file_name("network.db");
+    reserve_history_ids_referenced_by_network_db(&conn, &network_db).with_context(|| {
+        format!(
+            "failed to reserve score history ids referenced by {}; \
+             no new score is saved until it can be read",
+            network_db.display()
+        )
+    })
 }
 
 /// network.db keeps IR state (deletion markers, jobs, the success ledger, submissions) by
 /// `score_history.id`. Rows deleted before score.db v47, or by older releases, are not in
 /// `score_history_id_floor`, so raise the floor to every id network.db still refers to
 /// before any new history is stored. Course jobs use course score ids and are left out.
-/// The floor only rises; a failure is retried at the next start.
-fn reserve_history_ids_referenced_by_network_db(score: &Connection, network_db: &Path) {
-    if let Err(error) = try_reserve_history_ids_referenced_by_network_db(score, network_db) {
-        tracing::warn!(
-            path = %network_db.display(),
-            error = %format!("{error:#}"),
-            "could not reserve score history ids referenced by network.db"
-        );
-    }
-}
-
-fn try_reserve_history_ids_referenced_by_network_db(
+/// The floor only rises. A missing network.db refers to nothing; one that exists but
+/// cannot be read fails the migration, so every caller stops before storing a history.
+fn reserve_history_ids_referenced_by_network_db(
     score: &Connection,
     network_db: &Path,
 ) -> Result<()> {
@@ -433,6 +430,45 @@ mod tests {
             migrate_score_db(&score).unwrap();
             let next = insert_play(&score);
             assert!(next > tail, "reused {next} (kept {older}, deleted {tail})");
+        }
+
+        #[test]
+        fn an_unreadable_network_db_fails_the_migration_until_it_can_be_read() {
+            let (dir, score, net) = v46_profile();
+            insert_play(&score);
+            let tail = insert_play(&score);
+            Connection::open(&score)
+                .unwrap()
+                .execute("DELETE FROM score_history WHERE id = ?1", [tail])
+                .unwrap();
+            network(
+                &net,
+                "INSERT INTO ir_deleted_local_scores (local_score_id, state, deleted_at)
+                 VALUES (?1, 'confirmed', 1)",
+                tail,
+            );
+            let saved = dir.path().join("network.db.saved");
+            std::fs::rename(&net, &saved).unwrap();
+            std::fs::write(&net, b"not a database, like a broken or unreadable file").unwrap();
+
+            // v47 is applied, but its floor could not be checked against network.db.
+            let error = migrate_score_db(&score).unwrap_err();
+            assert!(format!("{error:#}").contains("network.db"), "{error:#}");
+
+            std::fs::remove_file(&net).unwrap();
+            std::fs::rename(&saved, &net).unwrap();
+            migrate_score_db(&score).unwrap();
+            let next = insert_play(&score);
+            assert!(next > tail, "reused {next} (deleted {tail})");
+        }
+
+        #[test]
+        fn a_profile_without_network_db_migrates() {
+            let (_dir, score, net) = v46_profile();
+            std::fs::remove_file(&net).unwrap();
+            let first = insert_play(&score);
+            migrate_score_db(&score).unwrap();
+            assert_eq!(insert_play(&score), first + 1);
         }
 
         #[test]
