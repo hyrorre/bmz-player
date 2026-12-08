@@ -146,20 +146,120 @@ if (@(Get-ChildItem -LiteralPath $backups -Recurse -Filter '*.dll' -File).Count 
 if (Test-Path -LiteralPath (Join-Path $target "bmz-player.exe")) {
     throw "Uninstaller did not remove the packaged executable"
 }
-# Reinstall and verify /PURGEDATA removes only BMZ-managed user data while keeping unknown files.
-Run-Installer $newSetup "reinstall-before-purge"
-$purgeLog = Join-Path $testRoot "uninstall-purge.log"
-$purgeProcess = Start-Process -FilePath (Join-Path $target "unins000.exe") -ArgumentList @(
-    "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/PURGEDATA", "/LOG=$purgeLog"
-) -PassThru -Wait
-if ($purgeProcess.ExitCode -ne 0) {
-    throw "uninstall-purge failed with exit code $($purgeProcess.ExitCode). Log: $purgeLog"
-}
-foreach ($removed in @("data\config.toml", "data\profiles\default\score.db", "updater\job-old", "updater\installer-dll-backup")) {
-    if (Test-Path -LiteralPath (Join-Path $target $removed)) {
-        throw "Purge uninstaller did not remove managed data: $removed"
+# Reinstall and verify /PURGEDATA removes only this installation's BMZ-managed data,
+# keeps unknown files and custom resources, never touches shared legacy AppData,
+# rejects junctions/reparse points, and reports locked/failed deletions with non-zero exit codes.
+$testAppName = "BMZ Installer Preservation Test"
+$legacyRoaming = Join-Path $env:APPDATA $testAppName
+$legacyLocal = Join-Path $env:LOCALAPPDATA $testAppName
+$externalSkinTarget = Join-Path $testRoot "external-skin-target"
+$externalDataTarget = Join-Path $testRoot "external-data-target"
+
+function Run-PurgeUninstall([string]$Label) {
+    $log = Join-Path $testRoot "$Label.log"
+    $status = Join-Path $testRoot "$Label.status"
+    $proc = Start-Process -FilePath (Join-Path $target "unins000.exe") -ArgumentList @(
+        "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/PURGEDATA",
+        "/LOG=`"$log`"", "/PURGESTATUS=`"$status`""
+    ) -WindowStyle Hidden -PassThru -Wait
+    $statusText = if (Test-Path -LiteralPath $status -PathType Leaf) {
+        [IO.File]::ReadAllText($status).Trim()
+    } else {
+        ""
     }
+    return @{ ExitCode = $proc.ExitCode; Log = $log; Status = $statusText }
 }
-Assert-Content "unknown.dll" "unknown root DLL"
-Assert-Content "unknown.txt" "unknown root file"
-Write-Host "PASS: Setup safely retires known root DLLs, retries locked files, preserves user files on normal uninstall, and removes only managed data on /PURGEDATA. Logs: $testRoot"
+
+function New-DirectoryJunction([string]$LinkPath, [string]$TargetPath) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $LinkPath) | Out-Null
+    & cmd /C mklink /J "`"$LinkPath`"" "`"$TargetPath`"" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Failed to create directory junction $LinkPath -> $TargetPath" }
+}
+
+try {
+    # Seed isolated legacy AppData fixtures for this test AppName to prove /PURGEDATA leaves shared legacy AppData intact.
+    Write-Fixture $legacyRoaming "config.toml" "shared legacy roaming config"
+    Write-Fixture $legacyLocal "cache\shared.bin" "shared legacy local cache"
+
+    # 1. Clean /PURGEDATA run: status OK, removes managed data/updater, preserves unknown files, custom skin, and legacy AppData.
+    Run-Installer $newSetup "reinstall-before-purge"
+    $cleanPurge = Run-PurgeUninstall "uninstall-purge-clean"
+    if ($cleanPurge.ExitCode -ne 0 -or $cleanPurge.Status -cne "OK") {
+        throw "uninstall-purge-clean failed (exit=$($cleanPurge.ExitCode), status='$($cleanPurge.Status)'). Log: $($cleanPurge.Log)"
+    }
+    if (!(Select-String -LiteralPath $cleanPurge.Log -Pattern 'BMZ_PURGE_STATUS=OK' -SimpleMatch -Quiet)) {
+        throw "Clean purge log missing BMZ_PURGE_STATUS=OK: $($cleanPurge.Log)"
+    }
+    foreach ($removed in @("data\config.toml", "data\profiles\default\score.db", "data\skins\custom\play7.json", "updater\job-old", "updater\installer-dll-backup")) {
+        if (Test-Path -LiteralPath (Join-Path $target $removed)) {
+            throw "Purge uninstaller did not remove managed data: $removed"
+        }
+    }
+    Assert-Content "resources\skins\custom\日本語 skin.lua" "custom skin"
+    Assert-Content "unknown.dll" "unknown root DLL"
+    Assert-Content "unknown.txt" "unknown root file"
+    if ([IO.File]::ReadAllText((Join-Path $legacyRoaming "config.toml")) -cne "shared legacy roaming config" -or
+        [IO.File]::ReadAllText((Join-Path $legacyLocal "cache\shared.bin")) -cne "shared legacy local cache") {
+        throw "/PURGEDATA modified or removed shared legacy AppData"
+    }
+
+    # 2. Nested junction inside data\skins: external target stays untouched and failure is reported via /PURGESTATUS + log.
+    Run-Installer $newSetup "reinstall-nested-junction"
+    Write-Fixture $target "data\config.toml" "user configuration"
+    Write-Fixture $externalSkinTarget "sentinel.txt" "external skin sentinel"
+    New-DirectoryJunction (Join-Path $target "data\skins\linked-skin") $externalSkinTarget
+    $nestedPurge = Run-PurgeUninstall "uninstall-purge-nested-junction"
+    if ($nestedPurge.Status -cne "FAILED") {
+        throw "Expected /PURGESTATUS=FAILED when nested junction blocked purge (got '$($nestedPurge.Status)'). Log: $($nestedPurge.Log)"
+    }
+    if ([IO.File]::ReadAllText((Join-Path $externalSkinTarget "sentinel.txt")) -cne "external skin sentinel") {
+        throw "Purge followed nested junction and modified external target"
+    }
+    if (Test-Path -LiteralPath (Join-Path $target "data\config.toml")) {
+        throw "Non-linked managed file should still have been removed alongside refused junction"
+    }
+    if (!(Select-String -LiteralPath $nestedPurge.Log -Pattern 'BMZ_PURGE_STATUS=FAILED' -SimpleMatch -Quiet) -or
+        !(Select-String -LiteralPath $nestedPurge.Log -Pattern 'reparse point' -SimpleMatch -Quiet)) {
+        throw "Purge log did not report refused nested junction: $($nestedPurge.Log)"
+    }
+    & cmd /C rmdir "`"$(Join-Path $target 'data\skins\linked-skin')`"" | Out-Null
+    Remove-Item -LiteralPath (Join-Path $target "data") -Recurse -Force -ErrorAction SilentlyContinue
+
+    # 3. Junction as data\ root itself: external config stays untouched and failure is reported.
+    Run-Installer $newSetup "reinstall-root-junction"
+    Write-Fixture $externalDataTarget "config.toml" "external data config"
+    New-DirectoryJunction (Join-Path $target "data") $externalDataTarget
+    $rootPurge = Run-PurgeUninstall "uninstall-purge-root-junction"
+    if ($rootPurge.Status -cne "FAILED") {
+        throw "Expected /PURGESTATUS=FAILED when data root junction blocked purge (got '$($rootPurge.Status)'). Log: $($rootPurge.Log)"
+    }
+    if ([IO.File]::ReadAllText((Join-Path $externalDataTarget "config.toml")) -cne "external data config") {
+        throw "Purge followed data root junction and modified external target"
+    }
+    if (!(Select-String -LiteralPath $rootPurge.Log -Pattern 'BMZ_PURGE_STATUS=FAILED' -SimpleMatch -Quiet) -or
+        !(Select-String -LiteralPath $rootPurge.Log -Pattern 'reparse point|symlink not allowed' -Quiet)) {
+        throw "Purge log did not report refused data root junction: $($rootPurge.Log)"
+    }
+    & cmd /C rmdir "`"$(Join-Path $target 'data')`"" | Out-Null
+
+    # 4. Locked managed file: status FAILED and exact failing path recorded in uninstall log.
+    Run-Installer $newSetup "reinstall-locked-purge"
+    Write-Fixture $target "data\config.toml" "locked config"
+    $lockedCfg = [IO.File]::Open((Join-Path $target "data\config.toml"), 'Open', 'ReadWrite', 'None')
+    try {
+        $lockedPurge = Run-PurgeUninstall "uninstall-purge-locked"
+    } finally {
+        $lockedCfg.Dispose()
+    }
+    if ($lockedPurge.Status -cne "FAILED") {
+        throw "Expected /PURGESTATUS=FAILED when locked managed file could not be deleted (got '$($lockedPurge.Status)'). Log: $($lockedPurge.Log)"
+    }
+    if (!(Select-String -LiteralPath $lockedPurge.Log -Pattern 'BMZ_PURGE_STATUS=FAILED' -SimpleMatch -Quiet) -or
+        !(Select-String -LiteralPath $lockedPurge.Log -Pattern 'config.toml' -SimpleMatch -Quiet)) {
+        throw "Purge log did not record failing locked file path: $($lockedPurge.Log)"
+    }
+} finally {
+    if (Test-Path -LiteralPath $legacyRoaming) { Remove-Item -LiteralPath $legacyRoaming -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $legacyLocal) { Remove-Item -LiteralPath $legacyLocal -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Write-Host "PASS: Setup safely retires known root DLLs, retries locked files, preserves user files on normal uninstall, purges only installation-owned managed data on /PURGEDATA, keeps shared legacy AppData intact, rejects junctions, and reports purge failures. Logs: $testRoot"

@@ -22,6 +22,12 @@ fn main() {
         [option, root, version] if option == "--retire-installer-dlls" => {
             bmz_updater::installer::retire_dlls(Path::new(root), &version.to_string_lossy())
         }
+        [option, root] if option == "--purge-installer-data" => {
+            bmz_updater::installer::purge_installer_data(Path::new(root))
+        }
+        [option, roaming, local] if option == "--purge-legacy-appdata" => {
+            bmz_updater::installer::purge_legacy_appdata(Path::new(roaming), Path::new(local))
+        }
         [option] if option == "--help" => {
             println!("bmz-updater --recover INSTALL_DIR\nInternal: --apply REQUEST.json");
             return;
@@ -31,7 +37,10 @@ fn main() {
     if let Err(error) = result {
         eprintln!("{error:#}");
         if args.first().is_some_and(|arg| {
-            arg == "--prepare-installer-dll-cleanup" || arg == "--retire-installer-dlls"
+            arg == "--prepare-installer-dll-cleanup"
+                || arg == "--retire-installer-dlls"
+                || arg == "--purge-installer-data"
+                || arg == "--purge-legacy-appdata"
         }) {
             std::process::exit(1);
         }
