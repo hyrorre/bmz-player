@@ -16,8 +16,15 @@ pub(super) fn wait_for_previous_play_pcm(
 }
 
 pub(super) enum PlayPreloadSource {
-    Import { library_db_path: PathBuf, normalization_output_gain: f32 },
-    Cached { chart: Box<PreparedPlayChart>, normalization_gain: f32 },
+    Import {
+        library_db_path: PathBuf,
+        normalization_output_gain: f32,
+        verified_chart_bytes: Option<Arc<Vec<u8>>>,
+    },
+    Cached {
+        chart: Box<PreparedPlayChart>,
+        normalization_gain: f32,
+    },
 }
 
 impl PendingPlayPreload {
@@ -122,13 +129,14 @@ impl PlayPreloadSource {
             progress.store(resource_load_progress_units(loaded, total), Ordering::Relaxed);
         };
         match self {
-            Self::Import { library_db_path, normalization_output_gain } => {
+            Self::Import { library_db_path, normalization_output_gain, verified_chart_bytes } => {
                 let library = LibraryDatabase::open(&library_db_path)?;
-                crate::screens::play_session::load_play_session_for_chart_with_callbacks(
+                crate::screens::play_session::load_play_session_for_chart_with_verified_bytes_and_callbacks(
                     &library,
                     chart_id,
                     options,
                     normalization_output_gain,
+                    verified_chart_bytes.as_deref().map(Vec::as_slice),
                     |chart| {
                         let _ = prepared.set(chart.clone());
                         skin_chart_state

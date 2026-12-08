@@ -539,8 +539,37 @@ pub(crate) fn load_play_session_for_chart_with_callbacks(
     on_progress: impl FnMut(usize, usize),
     cancelled: impl Fn() -> bool,
 ) -> Result<PreloadedPlaySession> {
+    load_play_session_for_chart_with_verified_bytes_and_callbacks(
+        library_db,
+        chart_id,
+        options,
+        normalization_output_gain,
+        None,
+        on_chart,
+        on_progress,
+        cancelled,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_play_session_for_chart_with_verified_bytes_and_callbacks(
+    library_db: &LibraryDatabase,
+    chart_id: i64,
+    options: &PlaySessionOptions,
+    normalization_output_gain: f32,
+    verified_bytes: Option<&[u8]>,
+    on_chart: impl FnOnce(&PreparedPlayChart),
+    on_progress: impl FnMut(usize, usize),
+    cancelled: impl Fn() -> bool,
+) -> Result<PreloadedPlaySession> {
     let preload_started_at = Instant::now();
-    let chart = prepare_play_chart(library_db, chart_id, options, true)?;
+    let chart = prepare_play_chart_with_verified_bytes(
+        library_db,
+        chart_id,
+        options,
+        true,
+        verified_bytes,
+    )?;
     on_chart(&chart);
     load_prepared_play_chart(
         library_db,
@@ -559,10 +588,26 @@ pub(crate) fn prepare_play_chart(
     options: &PlaySessionOptions,
     prefetch_assets: bool,
 ) -> Result<PreparedPlayChart> {
+    prepare_play_chart_with_verified_bytes(library_db, chart_id, options, prefetch_assets, None)
+}
+
+pub(crate) fn prepare_play_chart_with_verified_bytes(
+    library_db: &LibraryDatabase,
+    chart_id: i64,
+    options: &PlaySessionOptions,
+    prefetch_assets: bool,
+    verified_bytes: Option<&[u8]>,
+) -> Result<PreparedPlayChart> {
     let chart_length_ms =
         library_db.chart_length_ms_by_id(chart_id)?.unwrap_or_default().max(0) as u64;
     let chart_parse_started_at = Instant::now();
-    let imported = load_play_chart(library_db, chart_id, options, prefetch_assets)?;
+    let imported = load_play_chart_with_verified_bytes(
+        library_db,
+        chart_id,
+        options,
+        prefetch_assets,
+        verified_bytes,
+    )?;
     let opponent_chart = if let Some(opponent) = &options.battle_opponent {
         let mut opponent_options = options.clone();
         opponent_options.session_mode = SessionMode::Normal;
@@ -599,7 +644,14 @@ pub(crate) fn prepare_play_chart(
         opponent_options.s_random_scheme_2p = opponent.s_random_scheme_2p;
         opponent_options.h_random_threshold_ms = opponent.h_random_threshold_ms;
         Some(Arc::new(
-            load_play_chart(library_db, chart_id, &opponent_options, prefetch_assets)?.chart,
+            load_play_chart_with_verified_bytes(
+                library_db,
+                chart_id,
+                &opponent_options,
+                prefetch_assets,
+                verified_bytes,
+            )?
+            .chart,
         ))
     } else {
         None
@@ -883,7 +935,23 @@ pub fn load_source_chart_for_chart(
     chart_id: i64,
     random_seed: Option<u64>,
 ) -> Result<PlayableChart> {
-    Ok(library_db.load_chart_source_bytes(chart_id, BmsRandomSource::Seed(random_seed))?.1.chart)
+    load_source_chart_for_chart_with_verified_bytes(library_db, chart_id, random_seed, None)
+}
+
+pub(crate) fn load_source_chart_for_chart_with_verified_bytes(
+    library_db: &LibraryDatabase,
+    chart_id: i64,
+    random_seed: Option<u64>,
+    verified_bytes: Option<&[u8]>,
+) -> Result<PlayableChart> {
+    Ok(library_db
+        .load_chart_source_bytes_with_verified_bytes(
+            chart_id,
+            BmsRandomSource::Seed(random_seed),
+            verified_bytes,
+        )?
+        .1
+        .chart)
 }
 
 /// A chart import for play and, for archive charts, the in-memory entries its assets read.
@@ -897,12 +965,18 @@ fn load_source_chart_import_for_play(
     chart_id: i64,
     options: &PlaySessionOptions,
     prefetch_assets: bool,
+    verified_bytes: Option<&[u8]>,
 ) -> Result<PlayChartImport> {
     let random = bms_random_source_for_chart(options);
     let mut archive_resources = None;
     let (source, import) = if options.read_archive_assets {
-        let (source, resolved, mut import) =
-            library_db.resolve_chart_source_for_play(chart_id, random, prefetch_assets)?;
+        let (source, resolved, mut import) = library_db
+            .resolve_chart_source_for_play_with_verified_bytes(
+                chart_id,
+                random,
+                prefetch_assets,
+                verified_bytes,
+            )?;
         if let Some(resources) = resolved.resources() {
             // Keep DB metadata unchanged, but give this play's metadata assets the virtual
             // paths of the same in-memory archive generation as its sounds and BGA.
@@ -920,7 +994,7 @@ fn load_source_chart_import_for_play(
         }
         (source, import)
     } else {
-        library_db.load_chart_source(chart_id, random)?
+        library_db.load_chart_source_with_verified_bytes(chart_id, random, verified_bytes)?
     };
     // The app resolves the copy before preparing skins and starting the worker.
     // If it disappears during preload, abort rather than mix another folder's assets.
@@ -938,16 +1012,23 @@ pub(super) fn load_transformed_chart_for_play(
     chart_id: i64,
     options: &PlaySessionOptions,
 ) -> Result<TransformedPlayChart> {
-    load_play_chart(library_db, chart_id, options, true)
+    load_play_chart_with_verified_bytes(library_db, chart_id, options, true, None)
 }
 
-fn load_play_chart(
+fn load_play_chart_with_verified_bytes(
     library_db: &LibraryDatabase,
     chart_id: i64,
     options: &PlaySessionOptions,
     prefetch_assets: bool,
+    verified_bytes: Option<&[u8]>,
 ) -> Result<TransformedPlayChart> {
-    let loaded = load_source_chart_import_for_play(library_db, chart_id, options, prefetch_assets)?;
+    let loaded = load_source_chart_import_for_play(
+        library_db,
+        chart_id,
+        options,
+        prefetch_assets,
+        verified_bytes,
+    )?;
     let mut transformed = transform_chart_import(loaded.import, options)?;
     transformed.archive_resources = loaded.archive_resources;
     Ok(transformed)

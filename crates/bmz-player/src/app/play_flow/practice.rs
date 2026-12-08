@@ -282,19 +282,32 @@ impl WinitApp {
         chart_id: i64,
         policy: crate::app::play_flow_launch_preload::ChartPlaySourcePolicy,
     ) {
-        let Some(chart_id) = self.resolve_play_chart_id_with_policy(chart_id, policy) else {
+        let Some(resolved) = self.resolve_play_chart_with_policy(chart_id, policy) else {
             return;
         };
         self.select.autoplay_folder = None;
         let mut options = self.play_start_options();
         if options.session_mode.is_practice() {
-            self.enter_practice_resolved(chart_id, PracticeCliOverrides::default(), None);
+            self.enter_practice_resolved(
+                resolved.chart_id,
+                PracticeCliOverrides::default(),
+                None,
+                resolved.verified_bytes,
+            );
             return;
         }
-        if !self.prepare_session_mode_or_show_error(chart_id, &mut options) {
+        if !self.prepare_session_mode_or_show_error_with_bytes(
+            resolved.chart_id,
+            &mut options,
+            resolved.verified_bytes.as_deref().map(Vec::as_slice),
+        ) {
             return;
         }
-        self.begin_decide_for_resolved_chart(chart_id, options);
+        self.begin_decide_for_resolved_chart_with_bytes(
+            resolved.chart_id,
+            options,
+            resolved.verified_bytes,
+        );
     }
 
     pub(super) fn prepare_session_mode_or_show_error(
@@ -302,8 +315,19 @@ impl WinitApp {
         chart_id: i64,
         options: &mut PlayStartOptions,
     ) -> bool {
+        self.prepare_session_mode_or_show_error_with_bytes(chart_id, options, None)
+    }
+
+    fn prepare_session_mode_or_show_error_with_bytes(
+        &mut self,
+        chart_id: i64,
+        options: &mut PlayStartOptions,
+        verified_bytes: Option<&[u8]>,
+    ) -> bool {
         let has_battle_target = options.battle_target.is_some();
-        if let Err(error) = self.prepare_session_mode_for_chart(chart_id, options) {
+        if let Err(error) =
+            self.prepare_session_mode_for_chart_with_bytes(chart_id, options, verified_bytes)
+        {
             let error_text = format_error_chain(&error);
             tracing::warn!(
                 chart_id,
@@ -323,19 +347,21 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn prepare_session_mode_for_chart(
+    fn prepare_session_mode_for_chart_with_bytes(
         &self,
         chart_id: i64,
         options: &mut PlayStartOptions,
+        verified_bytes: Option<&[u8]>,
     ) -> Result<()> {
         apply_session_mode_start_policy(options);
         let Some(target) = options.battle_target.as_mut() else {
             return Ok(());
         };
-        let chart = crate::screens::play_session::load_source_chart_for_chart(
+        let chart = crate::screens::play_session::load_source_chart_for_chart_with_verified_bytes(
             &self.boot.library_db,
             chart_id,
             None,
+            verified_bytes,
         )?;
         if let crate::screens::play_start::BattleTargetPlayback::Replay(replay) =
             &mut target.playback
@@ -371,10 +397,15 @@ impl WinitApp {
         cli: PracticeCliOverrides,
         battle_target: Option<crate::screens::play_start::BattleTarget>,
     ) {
-        let Some(chart_id) = self.resolve_play_chart_id(chart_id) else {
+        let Some(resolved) = self.resolve_play_chart(chart_id) else {
             return;
         };
-        self.enter_practice_resolved(chart_id, cli, battle_target);
+        self.enter_practice_resolved(
+            resolved.chart_id,
+            cli,
+            battle_target,
+            resolved.verified_bytes,
+        );
     }
 
     fn enter_practice_resolved(
@@ -382,8 +413,13 @@ impl WinitApp {
         chart_id: i64,
         cli: PracticeCliOverrides,
         battle_target: Option<crate::screens::play_start::BattleTarget>,
+        verified_chart_bytes: Option<Arc<Vec<u8>>>,
     ) {
-        let defaults = match self.load_practice_defaults_for_chart(chart_id, &cli) {
+        let defaults = match self.load_practice_defaults_for_chart_with_bytes(
+            chart_id,
+            &cli,
+            verified_chart_bytes.as_deref().map(Vec::as_slice),
+        ) {
             Ok(defaults) => defaults,
             Err(error) => {
                 tracing::error!(%error, chart_id, "failed to load practice configuration");
@@ -428,26 +464,29 @@ impl WinitApp {
             ..Default::default()
         };
         let snapshot = self.decide_snapshot_for_chart(chart_id);
-        self.begin_decide_for_chart_with_snapshot(
+        self.begin_decide_for_chart_with_snapshot_and_bytes(
             chart_id,
             preload_options,
             snapshot,
             None,
             None,
             DecideLaunch::practice(practice_session),
+            verified_chart_bytes,
         );
         tracing::info!(chart_id, "practice decide screen ready");
     }
 
-    pub(super) fn load_practice_defaults_for_chart(
+    fn load_practice_defaults_for_chart_with_bytes(
         &self,
         chart_id: i64,
         cli: &PracticeCliOverrides,
+        verified_bytes: Option<&[u8]>,
     ) -> Result<PracticeChartDefaults> {
-        let (_, import) = self
-            .boot
-            .library_db
-            .load_chart_source_bytes(chart_id, bmz_chart::import::BmsRandomSource::Seed(None))?;
+        let (_, import) = self.boot.library_db.load_chart_source_bytes_with_verified_bytes(
+            chart_id,
+            bmz_chart::import::BmsRandomSource::Seed(None),
+            verified_bytes,
+        )?;
         let rules = crate::screens::practice::PracticeRuleContext {
             rule_mode: self.boot.profile_config.play.rule_mode,
             key_mode: import.chart.metadata.key_mode,

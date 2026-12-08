@@ -194,6 +194,7 @@ impl WinitApp {
                     normalization_output_gain: crate::config::play::chart_normalization_output_gain(
                         &self.boot.profile_config,
                     ),
+                    verified_chart_bytes: None,
                 }
             }
         };

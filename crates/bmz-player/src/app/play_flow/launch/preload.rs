@@ -12,24 +12,107 @@ pub(in crate::app) enum ChartPlaySourcePolicy {
     RequireExactHash,
 }
 
+#[derive(Debug, Clone)]
+pub(in crate::app) struct ResolvedPlayChart {
+    pub chart_id: i64,
+    pub verified_bytes: Option<Arc<Vec<u8>>>,
+}
+
+fn refresh_select_chart_rows_from_db(
+    select_items: &mut [SelectItem],
+    updated_chart: &ChartListItem,
+    library_db: &LibraryDatabase,
+    score_db: &ScoreDatabase,
+    ln_policy: LnPolicySetting,
+    rule_mode: RuleMode,
+) {
+    let score_key = ScoreKey::with_options(
+        updated_chart.sha256,
+        crate::ln_policy::score_ln_policy(ln_policy, updated_chart.ln_profile),
+        crate::select_options::DoubleOptionScoreBucket::Off,
+        rule_mode,
+    );
+    let best_score = score_db
+        .best_score_map_for_charts(&[score_key])
+        .map_err(|error| {
+            tracing::warn!(
+                chart_id = updated_chart.chart_id,
+                %error,
+                "failed to reload best score after chart refresh"
+            );
+            error
+        })
+        .ok()
+        .and_then(|mut map| map.remove(&score_key));
+    let last_played_at = score_db
+        .last_played_times_for_charts(&[score_key])
+        .map_err(|error| {
+            tracing::warn!(
+                chart_id = updated_chart.chart_id,
+                %error,
+                "failed to reload last played time after chart refresh"
+            );
+            error
+        })
+        .ok()
+        .and_then(|mut map| map.remove(&score_key));
+    let replay_slots = score_db
+        .replay_slots_for_charts(&[score_key])
+        .map_err(|error| {
+            tracing::warn!(
+                chart_id = updated_chart.chart_id,
+                %error,
+                "failed to reload replay slots after chart refresh"
+            );
+            error
+        })
+        .ok()
+        .and_then(|mut rows| rows.pop())
+        .map(|summary| summary.replay_slots)
+        .unwrap_or([false; 4]);
+    let chart_analysis = library_db
+        .chart_analysis_summaries_by_chart_ids(&[updated_chart.chart_id])
+        .map_err(|error| {
+            tracing::warn!(
+                chart_id = updated_chart.chart_id,
+                %error,
+                "failed to reload chart analysis after chart refresh"
+            );
+            error
+        })
+        .ok()
+        .and_then(|mut map| map.remove(&updated_chart.chart_id));
+
+    for item in select_items {
+        if let SelectItem::Chart(row) = item
+            && row.chart.as_ref().is_some_and(|chart| chart.chart_id == updated_chart.chart_id)
+        {
+            row.chart = Some(updated_chart.clone());
+            row.has_document = updated_chart.has_document;
+            row.chart_analysis = chart_analysis.clone();
+            row.best_score = best_score.clone();
+            row.last_played_at = last_played_at;
+            row.replay_slots = replay_slots;
+        }
+    }
+}
+
 impl WinitApp {
-    pub(super) fn resolve_play_chart_id(&mut self, chart_id: i64) -> Option<i64> {
-        self.resolve_play_chart_id_with_policy(chart_id, ChartPlaySourcePolicy::RequireExactHash)
+    pub(super) fn resolve_play_chart(&mut self, chart_id: i64) -> Option<ResolvedPlayChart> {
+        self.resolve_play_chart_with_policy(chart_id, ChartPlaySourcePolicy::RequireExactHash)
     }
 
-    pub(super) fn resolve_play_chart_id_with_policy(
+    pub(super) fn resolve_play_chart_with_policy(
         &mut self,
         chart_id: i64,
         policy: ChartPlaySourcePolicy,
-    ) -> Option<i64> {
+    ) -> Option<ResolvedPlayChart> {
         let resolved = match policy {
             ChartPlaySourcePolicy::AutoRefreshOnHashChange => {
                 self.boot.library_db.verify_or_refresh_chart_source(chart_id, now_unix_seconds())
             }
             ChartPlaySourcePolicy::RequireExactHash => {
-                self.boot.library_db.verified_chart_source(chart_id).map(|source| {
-                    crate::storage::library_db::VerifiedChartSource { source, refreshed: false }
-                })
+                self.boot.library_db.verified_chart_source_with_bytes(chart_id)
             }
         };
         match resolved {
@@ -43,7 +126,10 @@ impl WinitApp {
                     );
                     self.on_chart_source_refreshed(&verified.source.chart);
                 }
-                Some(verified.source.chart.chart_id)
+                Some(ResolvedPlayChart {
+                    chart_id: verified.source.chart.chart_id,
+                    verified_bytes: verified.verified_bytes,
+                })
             }
             Err(error) => {
                 tracing::warn!(chart_id, error = %format_error_chain(&error), "chart is unavailable");
@@ -66,41 +152,52 @@ impl WinitApp {
         self.invalidate_difficulty_table_memberships();
         self.select.replay_slot_cache.replace(None);
         *self.select.lr2_select_cache.get_mut() = Default::default();
-        for item in &mut self.select.select_items {
-            if let SelectItem::Chart(row) = item
-                && row.chart.as_ref().is_some_and(|chart| chart.chart_id == updated_chart.chart_id)
-            {
-                row.chart = Some(updated_chart.clone());
-                row.chart_analysis = None;
-                row.best_score = None;
-                row.last_played_at = None;
-                row.replay_slots = [false; 4];
-            }
-        }
+        refresh_select_chart_rows_from_db(
+            &mut self.select.select_items,
+            updated_chart,
+            &self.boot.library_db,
+            &self.boot.score_db,
+            self.boot.profile_config.play.ln_mode_policy,
+            self.boot.profile_config.play.rule_mode,
+        );
         self.reload_select_items();
     }
 
     pub(super) fn begin_decide_for_chart(&mut self, chart_id: i64, options: PlayStartOptions) {
-        let Some(chart_id) = self.resolve_play_chart_id(chart_id) else {
+        let Some(resolved) = self.resolve_play_chart(chart_id) else {
             return;
         };
-        self.begin_decide_for_resolved_chart(chart_id, options);
+        self.begin_decide_for_resolved_chart_with_bytes(
+            resolved.chart_id,
+            options,
+            resolved.verified_bytes,
+        );
     }
 
     pub(super) fn begin_decide_for_resolved_chart(
         &mut self,
         chart_id: i64,
+        options: PlayStartOptions,
+    ) {
+        self.begin_decide_for_resolved_chart_with_bytes(chart_id, options, None);
+    }
+
+    pub(super) fn begin_decide_for_resolved_chart_with_bytes(
+        &mut self,
+        chart_id: i64,
         mut options: PlayStartOptions,
+        verified_chart_bytes: Option<Arc<Vec<u8>>>,
     ) {
         self.prepare_chart_play_options(chart_id, &mut options);
         let snapshot = self.decide_snapshot_for_chart(chart_id);
-        self.begin_decide_for_chart_with_snapshot(
+        self.begin_decide_for_chart_with_snapshot_and_bytes(
             chart_id,
             options,
             snapshot,
             None,
             None,
             DecideLaunch::Play,
+            verified_chart_bytes,
         );
     }
 
@@ -211,10 +308,32 @@ impl WinitApp {
         &mut self,
         chart_id: i64,
         options: PlayStartOptions,
+        snapshot: RenderSnapshot,
+        title_override: Option<DecideTitleOverride>,
+        chart_metadata: Option<ChartListItem>,
+        launch: DecideLaunch,
+    ) {
+        self.begin_decide_for_chart_with_snapshot_and_bytes(
+            chart_id,
+            options,
+            snapshot,
+            title_override,
+            chart_metadata,
+            launch,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn begin_decide_for_chart_with_snapshot_and_bytes(
+        &mut self,
+        chart_id: i64,
+        options: PlayStartOptions,
         mut snapshot: RenderSnapshot,
         title_override: Option<DecideTitleOverride>,
         chart_metadata: Option<ChartListItem>,
         launch: DecideLaunch,
+        verified_chart_bytes: Option<Arc<Vec<u8>>>,
     ) {
         // Pre-import placeholder only: resolve the same AUTO fallback / FORCE
         // priority as preload and account for Battle here. The running session
@@ -256,7 +375,7 @@ impl WinitApp {
         // Begin chart/audio work before waiting for the Decide skin or loading
         // presentation images. The options and source copy are fixed above.
         let preparation_started_at = Instant::now();
-        self.start_play_preload(chart_id, options.clone());
+        self.start_play_preload_with_bytes(chart_id, options.clone(), verified_chart_bytes);
         let play_skin_key_mode = chart_metadata
             .as_ref()
             .and_then(|chart| KeyMode::from_str_opt(&chart.mode))
@@ -335,10 +454,15 @@ impl WinitApp {
         }));
     }
 
-    pub(super) fn start_play_preload(
+    pub(super) fn start_play_preload(&mut self, chart_id: i64, options: PlayStartOptions) -> u64 {
+        self.start_play_preload_with_bytes(chart_id, options, None)
+    }
+
+    pub(super) fn start_play_preload_with_bytes(
         &mut self,
         chart_id: i64,
         mut options: PlayStartOptions,
+        verified_chart_bytes: Option<Arc<Vec<u8>>>,
     ) -> u64 {
         // Every play entry starts here, a frame before the view leaves Select.
         self.jobs.song_scan.pause.set_paused(true);
@@ -349,6 +473,7 @@ impl WinitApp {
             normalization_output_gain: crate::config::play::chart_normalization_output_gain(
                 &self.boot.profile_config,
             ),
+            verified_chart_bytes,
         };
         let generation = self.spawn_play_preload(chart_id, options, source);
         // Wait for the same prepared manifest used by audio before loading BGA.
@@ -1846,5 +1971,134 @@ mod first_play_score_key_tests {
             RuleMode::Beatoraja,
         );
         assert_eq!(presentation_key.double_option, DoubleOptionScoreBucket::Off);
+    }
+
+    #[test]
+    fn refreshed_chart_row_immediately_loads_existing_scores_for_new_sha256() {
+        use crate::bootstrap::profile_tests::ProfileTestDir;
+        use crate::screens::select_model::SelectChartRow;
+        use crate::storage::score_db::{ReplaySlotRecord, ScoreRecord, ScoreSourceKind};
+        use bmz_core::clear::ClearType;
+        use bmz_core::input::InputDeviceKind;
+        use bmz_gameplay::score::ScoreState;
+
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let chart_path = data.paths.data_dir.join("refresh-score.bms");
+        std::fs::write(&chart_path, "#TITLE Before\n#BPM 120\n#00011:01\n").unwrap();
+        let chart_id = crate::storage::import::import_chart_file(
+            &mut boot.library_db,
+            &chart_path,
+            None,
+            None,
+            100,
+        )
+        .unwrap()
+        .chart_id;
+        let old_chart = boot.library_db.list_charts_by_ids(&[chart_id]).unwrap().pop().unwrap();
+
+        let new_bytes = b"#TITLE After\n#BPM 150\n#00011:0101\n";
+        let new_sha256 = bmz_chart::hash::compute_chart_identity(new_bytes).file_sha256;
+        let mut score_state = ScoreState::for_rule_mode(KeyMode::K7, RuleMode::Beatoraja);
+        score_state.judges.fast_pgreat = 2;
+        score_state.past_notes = 2;
+        score_state.max_combo = 2;
+        let ln_policy = crate::ln_policy::score_ln_policy(
+            LnPolicySetting::AutoLn,
+            crate::ln_policy::ChartLnProfile::default(),
+        );
+        boot.score_db
+            .insert_score(&ScoreRecord {
+                chart_sha256: new_sha256,
+                ln_policy,
+                double_option: DoubleOptionScoreBucket::Off,
+                applied_double_option: DoubleOption::Off,
+                played_at: 2_500,
+                clear_type: ClearType::Hard,
+                gauge_type: None,
+                gauge_value: None,
+                total_notes: 2,
+                playtime_seconds: 10,
+                score: score_state,
+                count_unprocessed_notes: false,
+                random_seed: None,
+                seed_scheme: String::new(),
+                arrange: "Normal".into(),
+                arrange_2p: "Normal".into(),
+                gauge_option: "Hard".into(),
+                rule_mode: RuleMode::Beatoraja.as_str().into(),
+                assist_mask: 0,
+                autoplay: false,
+                device_type: InputDeviceKind::Keyboard,
+                replay_path: String::new(),
+                source_kind: ScoreSourceKind::Local,
+                source_min_bp: None,
+            })
+            .unwrap();
+        boot.score_db
+            .upsert_replay_slot(&ReplaySlotRecord {
+                chart_sha256: new_sha256,
+                ln_policy,
+                double_option: DoubleOptionScoreBucket::Off,
+                rule_mode: RuleMode::Beatoraja,
+                slot: 1,
+                rule: crate::config::profile_config::ReplaySlotRule::Always,
+                replay_path: "replays/test.toml".into(),
+                played_at: 2_500,
+                ex_score: Some(4),
+                bp: Some(0),
+                cb: Some(0),
+                max_combo: Some(2),
+                clear_rank: None,
+                source_kind: ScoreSourceKind::Local,
+                source_path: String::new(),
+                source_fingerprint: String::new(),
+            })
+            .unwrap();
+
+        std::fs::write(&chart_path, new_bytes).unwrap();
+        let verified = boot.library_db.verify_or_refresh_chart_source(chart_id, 3_000).unwrap();
+        assert!(verified.refreshed);
+        assert_eq!(verified.source.chart.sha256, new_sha256);
+
+        let mut select_items = vec![SelectItem::Chart(SelectChartRow {
+            chart: Some(old_chart),
+            table_mode: None,
+            chart_analysis: None,
+            has_document: false,
+            fallback_title: String::new(),
+            fallback_artist: String::new(),
+            entry_sha256: None,
+            download_metadata: Default::default(),
+            best_score: None,
+            last_played_at: None,
+            lr2_added_at: None,
+            replay_slots: [false; 4],
+            favorite_chart: false,
+            favorite_song: false,
+            table_level: String::new(),
+            table_text: Default::default(),
+        })];
+
+        refresh_select_chart_rows_from_db(
+            &mut select_items,
+            &verified.source.chart,
+            &boot.library_db,
+            &boot.score_db,
+            LnPolicySetting::AutoLn,
+            RuleMode::Beatoraja,
+        );
+
+        let SelectItem::Chart(row) = &select_items[0] else {
+            panic!("expected chart row");
+        };
+        assert_eq!(row.chart.as_ref().unwrap().sha256, new_sha256);
+        assert_eq!(row.best_score.as_ref().map(|b| b.ex_score), Some(4));
+        assert_eq!(row.last_played_at, Some(2_500));
+        assert_eq!(row.replay_slots, [false, true, false, false]);
+        assert!(row.chart_analysis.is_some());
+
+        let metadata = chart_snapshot_metadata_for_chart(&select_items, chart_id, |_| None);
+        assert_eq!(metadata.as_ref().and_then(|(_, best)| *best), Some(4));
     }
 }

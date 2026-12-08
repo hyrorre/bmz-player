@@ -549,6 +549,8 @@ impl WinitApp {
         tracing::info!(chart_id, "advanced folder autoplay");
     }
 
+    /// Folder continuous AUTOPLAY intentionally requires exact hash matches and skips
+    /// modified charts rather than refreshing entries implicitly in the background.
     fn next_autoplay_folder_chart(&mut self) -> Option<i64> {
         let session = self.select.autoplay_folder.as_mut()?;
         while let Some(&chart_id) = session.chart_ids.get(session.next_index) {

@@ -79,16 +79,29 @@ impl WinitApp {
     }
 
     pub(super) fn start_chart_with_options(&mut self, chart_id: i64, options: PlayStartOptions) {
-        let Some(chart_id) = self.resolve_play_chart_id(chart_id) else {
+        let Some(resolved) = self.resolve_play_chart(chart_id) else {
             return;
         };
-        self.start_resolved_chart_with_options(chart_id, options);
+        self.start_resolved_chart_with_options_and_bytes(
+            resolved.chart_id,
+            options,
+            resolved.verified_bytes,
+        );
     }
 
     pub(super) fn start_resolved_chart_with_options(
         &mut self,
         chart_id: i64,
+        options: PlayStartOptions,
+    ) {
+        self.start_resolved_chart_with_options_and_bytes(chart_id, options, None);
+    }
+
+    fn start_resolved_chart_with_options_and_bytes(
+        &mut self,
+        chart_id: i64,
         mut options: PlayStartOptions,
+        verified_chart_bytes: Option<Arc<Vec<u8>>>,
     ) {
         self.normalize_key_mode_conversion_options(chart_id, &mut options);
         self.resolve_play_target_from_cache(chart_id, &mut options);
@@ -100,7 +113,7 @@ impl WinitApp {
         // course. Lua sees the selected branch without a second parse or waiting
         // for WAV completion, including ordinary (non-archive) charts.
         self.play.play_media_cache = None;
-        self.start_play_preload(chart_id, options.clone());
+        self.start_play_preload_with_bytes(chart_id, options.clone(), verified_chart_bytes);
         self.begin_preloaded_play_scene(chart_id, options);
     }
 

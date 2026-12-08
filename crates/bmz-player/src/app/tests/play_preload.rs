@@ -18,6 +18,7 @@ fn imported_and_cached_workers_preserve_launch_identity_and_prepared_chart() {
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             normalization_output_gain: 1.0,
+            verified_chart_bytes: None,
         },
         Arc::default(),
         None,
@@ -65,6 +66,7 @@ fn superseded_speed_preload_waits_for_the_previous_worker_to_release_pcm() {
     let source = || PlayPreloadSource::Import {
         library_db_path: boot.app_paths.library_db.clone(),
         normalization_output_gain: 1.0,
+        verified_chart_bytes: None,
     };
     // Model a worker still unwinding after its generation was cancelled.
     let worker = Arc::new(std::sync::Mutex::new(()));
@@ -116,6 +118,7 @@ fn speed_retry_preload_waits_for_retired_output_pcm() {
     let import = || PlayPreloadSource::Import {
         library_db_path: boot.app_paths.library_db.clone(),
         normalization_output_gain: 1.0,
+        verified_chart_bytes: None,
     };
     let worker = Arc::new(std::sync::Mutex::new(()));
     let first =
@@ -293,6 +296,7 @@ fn g_battle_retry_keeps_source_mode_lane_settings() {
     let import = || PlayPreloadSource::Import {
         library_db_path: boot.app_paths.library_db.clone(),
         normalization_output_gain: 1.0,
+        verified_chart_bytes: None,
     };
     let load = |generation, source| {
         let options =
@@ -341,6 +345,7 @@ fn failed_preload_keeps_the_request_generation_and_chart_identity() {
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
             normalization_output_gain: 1.0,
+            verified_chart_bytes: None,
         },
         Arc::default(),
         None,

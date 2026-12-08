@@ -504,3 +504,97 @@ fn write_chart_import_repairs_course_entries_for_previous_hash() {
             .unwrap();
     assert_eq!(linked_chart_id, Some(active));
 }
+
+#[test]
+fn verify_or_refresh_verified_bytes_keep_preload_consistent_after_subsequent_edit() {
+    let mut f = Fixture::new();
+    let old = f.id("old");
+    let path = f.dir.join("old/song.bms");
+    let refreshed_bytes = b"#TITLE Refreshed\n#BPM 155\n#00011:0101\n";
+    let refreshed_sha = bmz_chart::hash::compute_chart_identity(refreshed_bytes).file_sha256;
+    std::fs::write(&path, refreshed_bytes).unwrap();
+
+    let verified = f.db.verify_or_refresh_chart_source(old, 4000).unwrap();
+    assert!(verified.refreshed);
+    assert_eq!(verified.source.chart.sha256, refreshed_sha);
+    let bytes = verified.verified_bytes.as_deref().expect("verified bytes must be retained");
+    assert_eq!(bytes.as_slice(), refreshed_bytes);
+
+    // Overwrite the file on disk again before preload consumes the verified bytes.
+    std::fs::write(&path, b"#TITLE ThirdEdit\n#BPM 200\n#00011:010101\n").unwrap();
+
+    // Reusing verified bytes succeeds consistently with the refreshed DB entry instead
+    // of failing or mixing the third edit.
+    let (source, _resolved, import) =
+        f.db.resolve_chart_source_for_play_with_verified_bytes(
+            verified.source.chart.chart_id,
+            BmsRandomSource::Seed(None),
+            false,
+            Some(bytes.as_slice()),
+        )
+        .unwrap();
+    assert_eq!(source.chart.sha256, refreshed_sha);
+    assert_eq!(import.chart.identity.file_sha256, refreshed_sha);
+    assert_eq!(import.chart.metadata.title, "Refreshed");
+}
+
+#[test]
+fn verify_or_refresh_chart_source_refreshes_changed_archive_entry_from_verified_bytes() {
+    use std::io::Write as _;
+
+    let mut f = Fixture::new();
+    let archive_root = f.dir.join("archive_root");
+    std::fs::create_dir_all(&archive_root).unwrap();
+    let archive_path = archive_root.join("pack.zip");
+    let write_pack = |content: &[u8]| {
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file(
+                "song.bms",
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored),
+            )
+            .unwrap();
+        writer.write_all(content).unwrap();
+        writer.finish().unwrap().sync_all().unwrap();
+    };
+    write_pack(b"#TITLE ArchiveV1\n#BPM 120\n#00011:01\n");
+
+    f.roots.push(PathEntry {
+        path: archive_root.to_string_lossy().into_owned(),
+        enabled: true,
+        recursive: true,
+    });
+    f.db.set_configured_song_roots(&f.roots).unwrap();
+    let mut scan_config = AppConfig::default().scan;
+    scan_config.use_everything = false;
+    scan_song_roots(&mut f.db, &f.roots, &scan_config, 10, true).unwrap();
+
+    let virtual_path =
+        ChartLocator::Archive { container: archive_path.clone(), entry: "song.bms".to_owned() }
+            .to_path_buf();
+    let chart_id = f.db.chart_id_by_chart_file_path(&virtual_path).unwrap().unwrap();
+    let v2_bytes = b"#TITLE ArchiveV2\n#BPM 175\n#00011:0101\n";
+    let v2_sha = bmz_chart::hash::compute_chart_identity(v2_bytes).file_sha256;
+    write_pack(v2_bytes);
+
+    let verified = f.db.verify_or_refresh_chart_source(chart_id, 20).unwrap();
+    assert!(verified.refreshed);
+    assert_eq!(verified.source.chart.chart_id, chart_id);
+    assert_eq!(verified.source.chart.title, "ArchiveV2");
+    assert_eq!(verified.source.chart.sha256, v2_sha);
+    let bytes = verified.verified_bytes.as_deref().expect("archive verified bytes");
+    assert_eq!(bytes.as_slice(), v2_bytes);
+
+    let (_, _, import) =
+        f.db.resolve_chart_source_for_play_with_verified_bytes(
+            chart_id,
+            BmsRandomSource::Seed(None),
+            false,
+            Some(bytes.as_slice()),
+        )
+        .unwrap();
+    assert_eq!(import.chart.identity.file_sha256, v2_sha);
+    assert_eq!(import.chart.metadata.title, "ArchiveV2");
+}

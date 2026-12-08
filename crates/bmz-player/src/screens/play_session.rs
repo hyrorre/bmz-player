@@ -555,8 +555,10 @@ pub use preload::{
     scored_chart_metrics_from_prepared, scored_note_count_for_chart,
 };
 pub(crate) use preload::{
-    load_play_session_for_chart_with_callbacks, load_play_session_reloading_audio_with_progress,
-    preload_prepared_play_chart, prepare_play_chart, prepare_preloaded_play_audio,
+    load_play_session_for_chart_with_verified_bytes_and_callbacks,
+    load_play_session_reloading_audio_with_progress,
+    load_source_chart_for_chart_with_verified_bytes, preload_prepared_play_chart,
+    prepare_play_chart, prepare_preloaded_play_audio,
 };
 pub use seven_to_eight::apply_seven_to_eight;
 pub use seven_to_nine::{apply_seven_to_nine, seven_to_nine_replay_lane_projection};
