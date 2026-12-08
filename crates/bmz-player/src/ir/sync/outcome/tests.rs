@@ -44,6 +44,7 @@ fn failures_preserve_retry_after_and_record_each_job_once() {
             report: &mut report,
             logs_dir: &data.paths.logs_dir,
             job: &job,
+            is_bmz_official: true,
             now: 200,
         }
         .fail(error, FailureStage::Submission)
@@ -202,6 +203,7 @@ fn successful_outcomes_keep_distinct_persistence_and_ranking_identity() {
             report: &mut report,
             logs_dir: &data.paths.logs_dir,
             job: &job,
+            is_bmz_official: true,
             now: 200,
         }
         .complete(outcome)
@@ -241,6 +243,7 @@ fn completion_failure_keeps_remote_response_without_counting_success() {
         report: &mut report,
         logs_dir: &data.paths.logs_dir,
         job: &job,
+        is_bmz_official: true,
         now: 200,
     }
     .complete(SubmittedIrJob::Score {
@@ -322,6 +325,7 @@ fn moderated_jobs_keep_local_data_and_leave_automatic_retry() {
         report: &mut report,
         logs_dir: &data.paths.logs_dir,
         job: &job,
+        is_bmz_official: true,
         now: 200,
     }
     .fail(moderation_error("CHART_BLOCKED"), FailureStage::Submission)
@@ -449,11 +453,12 @@ async fn banned_account_stops_the_batch_without_repeating_refresh() {
 }
 
 #[test]
-fn deleted_score_responses_stop_auto_retry_without_touching_local_scores() {
+fn deleted_score_responses_stop_retries_only_for_explicit_bmz_codes() {
     let data = ProfileTestDir::new();
     let mut boot = data.boot();
     let mut report = IrSyncReport::default();
 
+    // 1. BMZ IR explicit 410 SCORE_DELETED -> ineligible (excluded from auto sync and bulk failed resend).
     let score_job = claimed_job(&mut boot.network_db, IrJobKind::Score, "bmz");
     let gone_error = crate::ir::http_error::http_response_error(
         "score submit",
@@ -466,6 +471,7 @@ fn deleted_score_responses_stop_auto_retry_without_touching_local_scores() {
         report: &mut report,
         logs_dir: &data.paths.logs_dir,
         job: &score_job,
+        is_bmz_official: true,
         now: 300,
     }
     .fail(gone_error, FailureStage::Submission)
@@ -476,17 +482,21 @@ fn deleted_score_responses_stop_auto_retry_without_touching_local_scores() {
         .ir_score_jobs_for_local_score(IrJobKind::Score, score_job.local_score_id)
         .unwrap()
         .remove(0);
+    assert_eq!(stored_score_job.status, "ineligible");
     assert_eq!(
         stored_score_job.next_attempt_at,
         crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT
     );
     assert!(stored_score_job.last_error.contains("[SCORE_DELETED]"));
+    // Not re-claimed by background sync or bulk failed-job resend.
+    assert!(boot.network_db.claim_pending_ir_score_jobs(10_000, 10, true).unwrap().is_empty());
 
+    // 2. BMZ IR explicit 404 SCORE_NOT_FOUND for replay/attestation -> ineligible.
     let replay_job = claimed_job(&mut boot.network_db, IrJobKind::Replay, "bmz");
     let not_found_error = crate::ir::http_error::http_response_error(
         "replay upload url",
         reqwest::StatusCode::NOT_FOUND,
-        r#"{"statusMessage":"Score not found"}"#,
+        r#"{"statusMessage":"Score not found","data":{"code":"SCORE_NOT_FOUND"}}"#,
         None,
     );
     JobCompletion {
@@ -494,6 +504,7 @@ fn deleted_score_responses_stop_auto_retry_without_touching_local_scores() {
         report: &mut report,
         logs_dir: &data.paths.logs_dir,
         job: &replay_job,
+        is_bmz_official: true,
         now: 300,
     }
     .fail(not_found_error, FailureStage::Submission)
@@ -504,8 +515,56 @@ fn deleted_score_responses_stop_auto_retry_without_touching_local_scores() {
         .ir_score_jobs_for_local_score(IrJobKind::Replay, replay_job.local_score_id)
         .unwrap()
         .remove(0);
+    assert_eq!(stored_replay_job.status, "ineligible");
     assert_eq!(
         stored_replay_job.next_attempt_at,
         crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT
     );
+    assert!(stored_replay_job.last_error.contains("[SCORE_NOT_FOUND]"));
+
+    // 3. Generic 410 without SCORE_DELETED code or generic 404 without SCORE_NOT_FOUND code
+    // stay normal retryable `failed` jobs (e.g. proxy/endpoint misconfiguration).
+    let uncoded_gone = crate::ir::http_error::http_response_error(
+        "score submit",
+        reqwest::StatusCode::GONE,
+        r#"{"statusMessage":"Gone"}"#,
+        None,
+    );
+    assert!(!is_permanently_deleted_submission_error(true, IrJobKind::Score, &uncoded_gone));
+
+    let uncoded_404 = crate::ir::http_error::http_response_error(
+        "replay upload url",
+        reqwest::StatusCode::NOT_FOUND,
+        r#"{"statusMessage":"Replay upload intent not found"}"#,
+        None,
+    );
+    assert!(!is_permanently_deleted_submission_error(true, IrJobKind::Replay, &uncoded_404));
+
+    // 4. Non-BMZ providers are never treated as permanently deleted even with matching codes.
+    let non_bmz_job = claimed_job(&mut boot.network_db, IrJobKind::Score, "rianir");
+    let non_bmz_gone = crate::ir::http_error::http_response_error(
+        "score submit",
+        reqwest::StatusCode::GONE,
+        r#"{"data":{"code":"SCORE_DELETED"}}"#,
+        None,
+    );
+    JobCompletion {
+        network_db: &mut boot.network_db,
+        report: &mut report,
+        logs_dir: &data.paths.logs_dir,
+        job: &non_bmz_job,
+        is_bmz_official: false,
+        now: 300,
+    }
+    .fail(non_bmz_gone, FailureStage::Submission)
+    .unwrap();
+    let stored_non_bmz = boot
+        .network_db
+        .ir_score_jobs_for_local_score(IrJobKind::Score, non_bmz_job.local_score_id)
+        .unwrap()
+        .into_iter()
+        .find(|job| job.provider == "rianir")
+        .unwrap();
+    assert_eq!(stored_non_bmz.status, "failed");
+    assert_eq!(stored_non_bmz.next_attempt_at, 360);
 }

@@ -960,6 +960,29 @@ impl NetworkDatabase {
         Ok(())
     }
 
+    /// 本人によるリモート削除などで恒久的に再送対象外となったjobを `ineligible` として記録する。
+    ///
+    /// モデレーション解除後の再送対象となる `failed` とは区別し、自動同期・一括手動再送・
+    /// 未送信件数から外す（ローカルスコアは変更しない）。
+    pub fn mark_ir_score_job_ineligible(
+        &mut self,
+        job_id: i64,
+        now: i64,
+        last_error: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE ir_score_jobs
+             SET status = 'ineligible',
+                 attempt_count = attempt_count + 1,
+                 next_attempt_at = ?3,
+                 last_error = ?4,
+                 updated_at = ?2
+             WHERE id = ?1",
+            params![job_id, now, IR_JOB_NO_AUTO_RETRY_AT, last_error],
+        )?;
+        Ok(())
+    }
+
     pub fn insert_ir_score_submission(&mut self, record: &NewIrScoreSubmission) -> Result<i64> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(

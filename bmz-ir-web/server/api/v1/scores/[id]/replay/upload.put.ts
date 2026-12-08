@@ -34,6 +34,17 @@ export default defineEventHandler(async (event) => {
     ),
   })
   if (!replay?.objectPath) {
+    const score = await db.query.scores.findFirst({
+      columns: { id: true },
+      where: and(eq(schema.scores.id, scoreId), eq(schema.scores.playerId, user.id)),
+    })
+    if (!score) {
+      throw createError({
+        statusCode: 404,
+        statusMessage: 'Score not found',
+        data: { code: 'SCORE_NOT_FOUND' },
+      })
+    }
     throw createError({ statusCode: 404, statusMessage: 'Replay upload intent not found' })
   }
 

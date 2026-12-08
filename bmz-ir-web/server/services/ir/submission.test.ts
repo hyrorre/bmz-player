@@ -39,8 +39,14 @@ mock.module('../../utils/rate_limit', () => ({
 Object.assign(globalThis, { defineEventHandler })
 const { default: scoreHandler } = await import('../../api/v1/scores.post')
 const { default: courseHandler } = await import('../../api/v1/course-scores.post')
-const { deleteLocalBackfillScores, deleteSelfChartScores, deleteSelfScoreById, submitScore } =
-  await import('./submission')
+const {
+  deleteLocalBackfillScores,
+  deleteSelfChartScores,
+  deleteSelfScoreById,
+  getSelfChartScoreDeleteSummary,
+  submitScore,
+} = await import('./submission')
+const { isDeletedScoreTriggerError } = await import('../../utils/db_errors')
 const {
   IrDeletedScoreSubmissionError,
   IrScoreNotFoundError,
@@ -1394,6 +1400,111 @@ describe('self score deletion and tombstones', () => {
     ).toEqual([])
     await expect(submitScore(user, validateScoreSubmission(cnPlay), [], 10)).rejects.toBeInstanceOf(
       IrDeletedScoreSubmissionError,
+    )
+  })
+
+  test('isDeletedScoreTriggerError walks nested cause chains', () => {
+    const inner = new Error('SQLITE_CONSTRAINT_TRIGGER: SCORE_DELETED')
+    const wrapped = new Error('Failed query: insert into scores', { cause: inner })
+    const doubleWrapped = new Error('D1 batch error', { cause: wrapped })
+    expect(isDeletedScoreTriggerError(doubleWrapped)).toBe(true)
+    expect(
+      isDeletedScoreTriggerError({
+        message: 'Outer error',
+        cause: { message: 'SQLITE_CONSTRAINT_TRIGGER: SCORE_DELETED' },
+      }),
+    ).toBe(true)
+    expect(
+      isDeletedScoreTriggerError(
+        new Error('Other failure', { cause: new Error('UNIQUE constraint failed') }),
+      ),
+    ).toBe(false)
+  })
+
+  test('concurrent deletion between pre-check and INSERT triggers IrDeletedScoreSubmissionError', async () => {
+    const payload = submission()
+    payload.idempotency_key = 'race-deleted-key'
+    const originalBatch = db.batch.bind(db)
+    let injected = false
+    const batchSpy = spyOn(db, 'batch').mockImplementation((async (
+      queries: Parameters<typeof db.batch>[0],
+    ) => {
+      if (!injected) {
+        injected = true
+        await db.insert(schema.deletedScoreTombstones).values({
+          playerId: user.id,
+          idempotencyKey: payload.idempotency_key,
+          chartSha256: payload.chart.sha256,
+          deletedAt: new Date(),
+        })
+      }
+      return await originalBatch(queries)
+    }) as typeof db.batch)
+
+    try {
+      await expect(
+        submitScore(user, validateScoreSubmission(payload), [], 10),
+      ).rejects.toBeInstanceOf(IrDeletedScoreSubmissionError)
+    } finally {
+      batchSpy.mockRestore()
+    }
+    expect(await db.select().from(schema.scores)).toEqual([])
+  })
+
+  test('getSelfChartScoreDeleteSummary aggregates counts per explicit bucket', async () => {
+    const offPlay1 = submission()
+    offPlay1.idempotency_key = 'sum-off-1'
+    offPlay1.rule.ln_policy = 'AutoLn'
+    offPlay1.rule.rule_mode = 'Beatoraja'
+
+    const offPlay2 = submission()
+    offPlay2.idempotency_key = 'sum-off-2'
+    offPlay2.rule.ln_policy = 'AutoLn'
+    offPlay2.rule.rule_mode = 'Beatoraja'
+
+    const battlePlay = submission()
+    battlePlay.idempotency_key = 'sum-battle-1'
+    battlePlay.rule.ln_policy = 'AutoLn'
+    battlePlay.rule.rule_mode = 'Beatoraja'
+    battlePlay.play_options.double_option = 'battle'
+
+    const cnPlay = submission()
+    cnPlay.idempotency_key = 'sum-cn-1'
+    cnPlay.rule.ln_policy = 'AutoCn'
+    cnPlay.rule.rule_mode = 'Beatoraja'
+
+    await submitScore(user, validateScoreSubmission(offPlay1), [], 10)
+    await submitScore(user, validateScoreSubmission(offPlay2), [], 10)
+    await submitScore(user, validateScoreSubmission(battlePlay), [], 10)
+    await submitScore(user, validateScoreSubmission(cnPlay), [], 10)
+    await submitScore(secondUser, validateScoreSubmission(offPlay1), [], 10)
+
+    const summary = await getSelfChartScoreDeleteSummary(user, offPlay1.chart.sha256)
+    expect(summary.total_count).toBe(4)
+    expect(summary.buckets).toEqual(
+      expect.arrayContaining([
+        {
+          ln_policy: 'AutoLn',
+          double_option: 'off',
+          rule_mode: 'Beatoraja',
+          scoring: 'bms_ex_score_v1',
+          count: 2,
+        },
+        {
+          ln_policy: 'AutoLn',
+          double_option: 'battle',
+          rule_mode: 'Beatoraja',
+          scoring: 'bms_ex_score_v1',
+          count: 1,
+        },
+        {
+          ln_policy: 'AutoCn',
+          double_option: 'off',
+          rule_mode: 'Beatoraja',
+          scoring: 'bms_ex_score_v1',
+          count: 1,
+        },
+      ]),
     )
   })
 })

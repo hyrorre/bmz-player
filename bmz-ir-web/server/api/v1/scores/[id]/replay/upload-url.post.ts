@@ -28,7 +28,11 @@ export default defineEventHandler(async (event) => {
     where: and(eq(schema.scores.id, scoreId), eq(schema.scores.playerId, user.id)),
   })
   if (!score) {
-    throw createError({ statusCode: 404, statusMessage: 'Score not found' })
+    throw createError({
+      statusCode: 404,
+      statusMessage: 'Score not found',
+      data: { code: 'SCORE_NOT_FOUND' },
+    })
   }
   if (!score.replayHash) {
     throw createError({ statusCode: 409, statusMessage: 'Score has no declared replay hash' })

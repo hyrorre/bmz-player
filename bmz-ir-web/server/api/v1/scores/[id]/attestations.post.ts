@@ -24,7 +24,11 @@ export default defineEventHandler(async (event) => {
       throw moderationHttpError(error.code)
     }
     if (error instanceof IrScoreNotFoundError) {
-      throw createError({ statusCode: 404, statusMessage: error.message })
+      throw createError({
+        statusCode: 404,
+        statusMessage: error.message,
+        data: { code: 'SCORE_NOT_FOUND' },
+      })
     }
     if (error instanceof IrEvidenceValidationError) {
       throw createError({ statusCode: 400, statusMessage: error.message })

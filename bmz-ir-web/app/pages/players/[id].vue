@@ -84,10 +84,14 @@ const scoreQuery = computed(() => ({
   )?.value,
   rule_mode: ruleMode.value === 'ALL' ? undefined : ruleMode.value,
 }))
-const { data, pending, error } = await useFetch<PlayerDetail>(
+const { data, pending, error, refresh } = await useFetch<PlayerDetail>(
   () => `/api/v1/players/${playerId.value}`,
   { key: () => `player-detail:${playerId.value}`, query: scoreQuery },
 )
+async function refreshAfterScoreDeletion() {
+  expandedScoreRow.value = null
+  await refresh()
+}
 await correctOutOfRangePage(() => data.value?.pagination)
 const errorDescription = computed(() =>
   error.value ? translateApiError(error.value, 'errors.playerLoadFailed') : '',
@@ -314,6 +318,8 @@ useSeoMeta({ title: () => data.value?.player.display_name ?? t('players.player')
                       :id="scoreDetailsId"
                       :score-id="score.best_ex_score_id ?? score.score_id"
                       :other-score-id="score.best_clear_score_id"
+                      :allow-delete="Boolean(data?.relationship.is_self)"
+                      @deleted="refreshAfterScoreDeletion"
                     />
                   </td>
                 </tr>

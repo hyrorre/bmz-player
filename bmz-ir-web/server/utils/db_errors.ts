@@ -9,12 +9,29 @@ export function isScoreHistoryRevisionMismatch(error: unknown): boolean {
   )
 }
 
+export function isDeletedScoreTriggerError(error: unknown): boolean {
+  return hasConstraintMessage(error, /SCORE_DELETED/)
+}
+
 function hasConstraintMessage(error: unknown, pattern: RegExp): boolean {
-  const seen = new Set<Error>()
-  while (error instanceof Error && !seen.has(error)) {
-    if (pattern.test(error.message)) return true
-    seen.add(error)
-    error = error.cause
+  const seen = new Set<object>()
+  let current: unknown = error
+  while (current !== null && current !== undefined) {
+    if (typeof current === 'string') {
+      return pattern.test(current)
+    }
+    if (typeof current !== 'object') {
+      return false
+    }
+    if (seen.has(current)) {
+      return false
+    }
+    seen.add(current)
+    const message = 'message' in current ? current.message : undefined
+    if (typeof message === 'string' && pattern.test(message)) {
+      return true
+    }
+    current = 'cause' in current ? current.cause : undefined
   }
   return false
 }

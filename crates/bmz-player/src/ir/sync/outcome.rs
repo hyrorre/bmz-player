@@ -81,6 +81,7 @@ pub(super) struct JobCompletion<'a> {
     pub(super) report: &'a mut IrSyncReport,
     pub(super) logs_dir: &'a Path,
     pub(super) job: &'a IrScoreJobRecord,
+    pub(super) is_bmz_official: bool,
     pub(super) now: i64,
 }
 
@@ -122,9 +123,12 @@ impl JobCompletion<'_> {
             response,
             &message,
         );
-        if matches!(class, IrSyncFailureClass::Moderated(_))
-            || is_permanently_deleted_submission_error(self.job.kind, &error)
-        {
+        if is_permanently_deleted_submission_error(self.is_bmz_official, self.job.kind, &error) {
+            // Player-initiated deletion on BMZ IR is terminal and distinct from reversible
+            // moderation holds: mark ineligible so neither background sync nor bulk failed-job
+            // resend re-queues it.
+            self.network_db.mark_ir_score_job_ineligible(self.job.id, self.now, &message)?;
+        } else if matches!(class, IrSyncFailureClass::Moderated(_)) {
             self.network_db.mark_ir_score_job_rejected(self.job.id, self.now, &message)?;
         } else {
             self.network_db.mark_ir_score_job_failed(
@@ -232,18 +236,28 @@ impl JobCompletion<'_> {
 #[cfg(test)]
 mod tests;
 
-/// Web 上で本人により削除済みのスコアに対する再送・遅延リプレイ／attestation は
-/// 自動リトライを停止する（ローカルの score.db は変更しない）。
+/// BMZ 公式 IR 上で本人により削除済みのスコアに対する再送・遅延リプレイ／attestation のみ
+/// 恒久的に停止する（他プロバイダーや明示コードの無い 410/404 には適用しない）。
 pub(super) fn is_permanently_deleted_submission_error(
+    is_bmz_official: bool,
     kind: IrJobKind,
     error: &anyhow::Error,
 ) -> bool {
-    if crate::ir::http_error::is_score_deleted_error(error) {
-        return true;
+    use crate::ir::http_error::IrDeletedScoreErrorCode;
+
+    if !is_bmz_official {
+        return false;
     }
-    matches!(kind, IrJobKind::Replay | IrJobKind::Attestation)
-        && crate::ir::http_error::status_code_from_error(error)
-            == Some(reqwest::StatusCode::NOT_FOUND)
+    matches!(
+        (kind, crate::ir::http_error::deleted_score_error_code(error)),
+        (IrJobKind::Score, Some(IrDeletedScoreErrorCode::ScoreDeleted))
+            | (
+                IrJobKind::Replay | IrJobKind::Attestation,
+                Some(
+                    IrDeletedScoreErrorCode::ScoreDeleted | IrDeletedScoreErrorCode::ScoreNotFound
+                ),
+            )
+    )
 }
 
 /// 送信エラーを、手動一括送信が続行できるかどうかの観点で分類する。
