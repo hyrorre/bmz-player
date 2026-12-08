@@ -140,7 +140,7 @@ fn failed_preparation_removes_owned_stage_and_preserves_existing_backup() {
     std::fs::create_dir(work.join("stage")).unwrap();
     std::fs::write(work.join("stage/partial.dll"), b"partial").unwrap();
     {
-        let _cleanup = DownloadCleanup { directories: vec![work.clone()] };
+        let _cleanup = DownloadCleanup { lease: None, directories: vec![work.clone()] };
         // Preparation can fail or observe cancellation after writing some files.
     }
     assert!(!work.exists());

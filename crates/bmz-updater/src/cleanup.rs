@@ -4,24 +4,48 @@
 //! User-modified files, unknown files, active/incomplete jobs, and recovery inputs are preserved.
 
 use crate::{
-    manifest::{PackageKind, PackageManifest, checked_path, reject_link},
+    manifest::{PackageKind, PackageManifest, checked_path, reject_link, version},
     transaction::{self, Journal},
 };
-use anyhow::Result;
-use serde::Serialize;
-use std::{collections::HashMap, fs, path::Path};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::{self, File, OpenOptions},
+    path::Path,
+};
 
 /// Number of completed log-only job directories to retain for diagnostics.
 pub const MAX_RETAINED_COMPLETED_JOB_LOGS: usize = 5;
+/// Per-download lock file held while an update archive is downloading or awaiting install.
+pub const UPDATE_CACHE_LOCK_FILE: &str = ".bmz-download.lock";
 
 const PRESERVED_MANIFEST: &str = "preserved-manifest.json";
 const INSTALLER_DLL_BACKUP: &str = "updater/installer-dll-backup";
 const INSTALLER_PREVIOUS_MANIFEST: &str = "updater/installer-dll-backup/previous-package.json";
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct PreservedBackupEntry {
     backup: String,
     original_path: String,
+}
+
+/// Acquire an exclusive OS file lock inside a download nonce directory so concurrent
+/// installations sharing the same update cache never prune files in active use.
+pub fn acquire_update_cache_lease(nonce_dir: &Path) -> Result<File> {
+    reject_link(nonce_dir)?;
+    let lock_path = nonce_dir.join(UPDATE_CACHE_LOCK_FILE);
+    reject_link(&lock_path)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("open update cache lock {}", lock_path.display()))?;
+    file.try_lock()
+        .with_context(|| format!("lock update cache directory {}", nonce_dir.display()))?;
+    Ok(file)
 }
 
 /// Prune completed `updater/job-*`, `updater/legacy-backups/job-*`, and `updater/installer-dll-backup/`
@@ -131,8 +155,11 @@ fn prune_completed_job_dir(job_dir: &Path) -> Result<JobPruneOutcome> {
         .map(|manifest| manifest.files.iter().map(|e| (e.path.as_str(), e)).collect())
         .unwrap_or_default();
 
-    let mut preserved = Vec::new();
+    let preserved_manifest_path = backup_dir.join(PRESERVED_MANIFEST);
+    let existing_preserved = read_preserved_manifest(&preserved_manifest_path);
+    let mut preserved_by_backup: BTreeMap<String, PreservedBackupEntry> = BTreeMap::new();
     let mut kept_any = false;
+    let mut any_unmodified_remove_failed = false;
     let mut deferred_manifest_files = Vec::new();
 
     for entry in fs::read_dir(&backup_dir)? {
@@ -164,55 +191,108 @@ fn prune_completed_job_dir(job_dir: &Path) -> Result<JobPruneOutcome> {
                 deferred_manifest_files.push((name_str.to_string(), op.path.clone(), path));
             } else {
                 kept_any = true;
-                preserved.push(PreservedBackupEntry {
-                    backup: name_str.to_string(),
-                    original_path: op.path.clone(),
-                });
+                preserved_by_backup.insert(
+                    name_str.to_string(),
+                    PreservedBackupEntry {
+                        backup: name_str.to_string(),
+                        original_path: op.path.clone(),
+                    },
+                );
             }
             continue;
         }
-        let verified_unmodified = old_entries
-            .get(op.path.as_str())
-            .is_some_and(|file_entry| file_entry.matches(&path, &mut || Ok(())).unwrap_or(false));
-        if verified_unmodified {
+        match old_entries.get(op.path.as_str()) {
+            Some(file_entry) => match file_entry.matches(&path, &mut || Ok(())) {
+                Ok(true) => {
+                    if fs::remove_file(&path).is_err() {
+                        kept_any = true;
+                        any_unmodified_remove_failed = true;
+                    }
+                }
+                Ok(false) => {
+                    kept_any = true;
+                    preserved_by_backup.insert(
+                        name_str.to_string(),
+                        PreservedBackupEntry {
+                            backup: name_str.to_string(),
+                            original_path: op.path.clone(),
+                        },
+                    );
+                }
+                Err(_) => {
+                    // Could not read the backup (e.g. transiently locked without share-read);
+                    // keep both the file and the old manifest so the next startup can retry.
+                    kept_any = true;
+                    any_unmodified_remove_failed = true;
+                }
+            },
+            None => {
+                kept_any = true;
+                preserved_by_backup.insert(
+                    name_str.to_string(),
+                    PreservedBackupEntry {
+                        backup: name_str.to_string(),
+                        original_path: op.path.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    // Retain any prior preserved-manifest mappings for backup files that still exist on disk so
+    // repeated cleanup runs never drop original-path metadata.
+    for prior in existing_preserved {
+        if backup_dir.join(&prior.backup).try_exists().unwrap_or(false) {
+            preserved_by_backup.entry(prior.backup.clone()).or_insert(prior);
+        }
+    }
+
+    let mut preserved: Vec<PreservedBackupEntry> = preserved_by_backup.into_values().collect();
+    preserved.sort_by(|a, b| a.original_path.cmp(&b.original_path).then(a.backup.cmp(&b.backup)));
+
+    let mut preserved_manifest_write_failed = false;
+    if !preserved.is_empty()
+        && transaction::atomic_json(&preserved_manifest_path, &preserved).is_err()
+    {
+        preserved_manifest_write_failed = true;
+        kept_any = true;
+    }
+
+    // Remove the backed-up old manifest ONLY when every verified unmodified file was actually
+    // removed and preserved-manifest persistence succeeded. Otherwise keep the old manifest so
+    // the next startup can retry cleanup once locks clear.
+    if !any_unmodified_remove_failed && !preserved_manifest_write_failed {
+        for (_, _, path) in deferred_manifest_files {
             if fs::remove_file(&path).is_err() {
                 kept_any = true;
             }
-        } else {
-            kept_any = true;
-            preserved.push(PreservedBackupEntry {
-                backup: name_str.to_string(),
-                original_path: op.path.clone(),
-            });
         }
+    } else if !deferred_manifest_files.is_empty() {
+        kept_any = true;
     }
 
-    // Remove the backed-up old manifest only after verifying all other files in the backup.
-    for (_, _, path) in deferred_manifest_files {
-        if fs::remove_file(&path).is_err() {
-            kept_any = true;
-        }
-    }
-
-    if !preserved.is_empty() {
-        preserved.sort_by(|a, b| a.original_path.cmp(&b.original_path));
-        let _ = transaction::atomic_json(&backup_dir.join(PRESERVED_MANIFEST), &preserved);
+    if !preserved.is_empty() || kept_any {
         return Ok(JobPruneOutcome::RetainedWithBackup);
     }
 
-    if kept_any {
-        return Ok(JobPruneOutcome::RetainedWithBackup);
-    }
-
-    let preserved_manifest = backup_dir.join(PRESERVED_MANIFEST);
-    if preserved_manifest.try_exists().unwrap_or(false) {
-        let _ = fs::remove_file(&preserved_manifest);
+    if preserved_manifest_path.try_exists().unwrap_or(false) {
+        let _ = fs::remove_file(&preserved_manifest_path);
     }
     if fs::remove_dir(&backup_dir).is_ok() {
         Ok(JobPruneOutcome::LogOnly)
     } else {
         Ok(JobPruneOutcome::RetainedWithBackup)
     }
+}
+
+fn read_preserved_manifest(path: &Path) -> Vec<PreservedBackupEntry> {
+    if !path.try_exists().unwrap_or(false) || reject_link(path).is_err() {
+        return Vec::new();
+    }
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<PreservedBackupEntry>>(&bytes).ok())
+        .unwrap_or_default()
 }
 
 fn load_old_manifest_from_backup(backup_dir: &Path, journal: &Journal) -> Option<PackageManifest> {
@@ -327,12 +407,16 @@ fn prune_installer_dll_backups(root: &Path) -> Result<()> {
 
 /// Remove stale download caches in `{cache_dir}/updates/` for versions `<= current_version`
 /// and abandoned `.download` files older than 24 hours.
+///
+/// Respects per-nonce `.bmz-download.lock` leases held by other running processes, restricts
+/// deletion to recognized 32-hex nonce directories and known package file extensions (`.zip`,
+/// `.exe`, `.download`), and preserves unknown directories/files.
 pub fn prune_update_cache_dir(cache_dir: &Path, current_version: &str) -> Result<()> {
     let updates_dir = cache_dir.join("updates");
     if !updates_dir.try_exists()? || reject_link(&updates_dir).is_err() {
         return Ok(());
     }
-    let current = parse_semver_key(current_version);
+    let current = version(current_version).ok();
     let stale_cutoff =
         std::time::SystemTime::now().checked_sub(std::time::Duration::from_secs(24 * 60 * 60));
 
@@ -344,79 +428,154 @@ pub fn prune_update_cache_dir(cache_dir: &Path, current_version: &str) -> Result
         }
         let version_name = entry.file_name();
         let Some(version_str) = version_name.to_str() else { continue };
-        let is_obsolete_version = current.as_ref().is_some_and(|cur| {
-            parse_semver_key(version_str).is_some_and(|dir_ver| dir_ver <= *cur)
-        });
+        let Some(dir_ver) = version(version_str).ok() else {
+            // Preserve unknown non-SemVer subdirectories.
+            continue;
+        };
+        let is_obsolete_version = current.as_ref().is_some_and(|cur| dir_ver <= *cur);
         if is_obsolete_version {
-            remove_cache_version_dir(&version_dir);
+            prune_cache_version_dir(&version_dir, stale_cutoff, true);
         } else if let Some(cutoff) = stale_cutoff {
-            prune_stale_partial_downloads(&version_dir, cutoff);
+            prune_cache_version_dir(&version_dir, Some(cutoff), false);
         }
     }
     let _ = fs::remove_dir(&updates_dir);
     Ok(())
 }
 
-fn remove_cache_version_dir(version_dir: &Path) {
-    let Ok(entries) = fs::read_dir(version_dir) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if reject_link(&path).is_err() {
-            continue;
-        }
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-            let _ = fs::remove_dir_all(&path);
-        } else {
-            let _ = fs::remove_file(&path);
-        }
-    }
-    let _ = fs::remove_dir(version_dir);
+fn is_known_nonce_dir_name(name: &str) -> bool {
+    name.len() == 32 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn prune_stale_partial_downloads(version_dir: &Path, cutoff: std::time::SystemTime) {
+fn is_known_cache_package_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("exe"))
+}
+
+fn is_partial_download_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("download"))
+}
+
+fn prune_cache_version_dir(
+    version_dir: &Path,
+    stale_cutoff: Option<std::time::SystemTime>,
+    obsolete_version: bool,
+) {
     let Ok(entries) = fs::read_dir(version_dir) else { return };
     for entry in entries.flatten() {
         let nonce_dir = entry.path();
-        if reject_link(&nonce_dir).is_err()
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else { continue };
+        if !is_known_nonce_dir_name(name_str)
+            || reject_link(&nonce_dir).is_err()
             || !fs::symlink_metadata(&nonce_dir).is_ok_and(|m| m.is_dir())
         {
             continue;
         }
-        let Ok(files) = fs::read_dir(&nonce_dir) else { continue };
-        for file in files.flatten() {
-            let file_path = file.path();
-            let is_download = file_path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("download"));
-            if !is_download || reject_link(&file_path).is_err() {
-                continue;
-            }
-            let modified = fs::symlink_metadata(&file_path).ok().and_then(|m| m.modified().ok());
-            if modified.is_some_and(|t| t <= cutoff) {
-                let _ = fs::remove_file(&file_path);
-            }
-        }
-        let _ = fs::remove_dir(&nonce_dir);
+        prune_cache_nonce_dir(&nonce_dir, stale_cutoff, obsolete_version);
     }
     let _ = fs::remove_dir(version_dir);
 }
 
-fn parse_semver_key(raw: &str) -> Option<(u64, u64, u64, bool, String)> {
-    let trimmed = raw.trim().trim_start_matches('v');
-    let without_build = trimmed.split('+').next()?;
-    let (core, pre) = match without_build.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (without_build, None),
+fn prune_cache_nonce_dir(
+    nonce_dir: &Path,
+    stale_cutoff: Option<std::time::SystemTime>,
+    obsolete_version: bool,
+) {
+    let lock_path = nonce_dir.join(UPDATE_CACHE_LOCK_FILE);
+    let has_lock_file = lock_path.try_exists().unwrap_or(false);
+    let held_lock = if has_lock_file {
+        if reject_link(&lock_path).is_err() {
+            return;
+        }
+        let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
+            return;
+        };
+        if file.try_lock().is_err() {
+            // Another process is actively downloading or holding this package for install.
+            return;
+        }
+        Some(file)
+    } else {
+        None
     };
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next()?.parse::<u64>().ok()?;
-    let patch = parts.next()?.parse::<u64>().ok()?;
-    if parts.next().is_some() {
-        return None;
+
+    let Ok(entries) = fs::read_dir(nonce_dir) else { return };
+    let mut files = Vec::new();
+    let mut has_unknown = false;
+    let mut has_recent_unleased_partial = false;
+
+    for entry in entries.flatten() {
+        let file_path = entry.path();
+        let name = entry.file_name();
+        if name.to_str() == Some(UPDATE_CACHE_LOCK_FILE) {
+            continue;
+        }
+        if reject_link(&file_path).is_err()
+            || !fs::symlink_metadata(&file_path).is_ok_and(|m| m.is_file())
+        {
+            has_unknown = true;
+            continue;
+        }
+        let is_partial = is_partial_download_file(&file_path);
+        let is_pkg = is_known_cache_package_file(&file_path);
+        if !is_partial && !is_pkg {
+            has_unknown = true;
+            continue;
+        }
+        if is_partial && !has_lock_file {
+            // Legacy BMZ versions without `.bmz-download.lock` may still be writing a fresh
+            // `.download` file; leave the nonce directory untouched until it ages out.
+            let is_stale = stale_cutoff.is_some_and(|cutoff| {
+                fs::symlink_metadata(&file_path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .is_some_and(|modified| modified <= cutoff)
+            });
+            if !is_stale {
+                has_recent_unleased_partial = true;
+            }
+        }
+        files.push((file_path, is_partial, is_pkg));
     }
-    Some((major, minor, patch, pre.is_none(), pre.unwrap_or_default().to_string()))
+
+    if has_recent_unleased_partial {
+        return;
+    }
+
+    let mut kept_any = has_unknown;
+    for (file_path, is_partial, is_pkg) in files {
+        let should_remove = if obsolete_version {
+            is_pkg || is_partial
+        } else {
+            is_partial
+                && stale_cutoff.is_some_and(|cutoff| {
+                    fs::symlink_metadata(&file_path)
+                        .ok()
+                        .and_then(|m| m.modified().ok())
+                        .is_some_and(|modified| modified <= cutoff)
+                })
+        };
+        if should_remove {
+            if fs::remove_file(&file_path).is_err() {
+                kept_any = true;
+            }
+        } else {
+            kept_any = true;
+        }
+    }
+
+    // Release the OS lock before removing the lock file (required on Windows).
+    drop(held_lock);
+    if !kept_any && has_lock_file {
+        let _ = fs::remove_file(&lock_path);
+    }
+    if !kept_any {
+        let _ = fs::remove_dir(nonce_dir);
+    }
 }
 
 #[cfg(test)]
@@ -548,14 +707,17 @@ mod tests {
     #[test]
     fn prunes_obsolete_update_cache_versions_and_keeps_newer_versions() {
         let cache = temp_dir("cache");
-        let old_dir = cache.join("updates/0.5.4/nonce1");
-        let cur_dir = cache.join("updates/0.5.5/nonce2");
-        let new_dir = cache.join("updates/0.6.0/nonce3");
+        let n1 = "0123456789abcdef0123456789abcdef";
+        let n2 = "fedcba9876543210fedcba9876543210";
+        let n3 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let old_dir = cache.join("updates/0.5.4").join(n1);
+        let cur_dir = cache.join("updates/0.5.5").join(n2);
+        let new_dir = cache.join("updates/0.6.0").join(n3);
         fs::create_dir_all(&old_dir).unwrap();
         fs::create_dir_all(&cur_dir).unwrap();
         fs::create_dir_all(&new_dir).unwrap();
         fs::write(old_dir.join("old.zip"), b"old").unwrap();
-        fs::write(cur_dir.join("cur.zip"), b"cur").unwrap();
+        fs::write(cur_dir.join("cur.exe"), b"cur").unwrap();
         fs::write(new_dir.join("new.zip"), b"new").unwrap();
 
         prune_update_cache_dir(&cache, "0.5.5").unwrap();
@@ -565,5 +727,158 @@ mod tests {
         assert!(new_dir.join("new.zip").exists());
 
         let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn semver_prerelease_numeric_identifiers_and_stable_releases_order_correctly() {
+        let cache = temp_dir("semver");
+        let nonce = "0123456789abcdef0123456789abcdef";
+        for ver in ["0.5.6-rc.1", "0.5.6-rc.2", "0.5.6-rc.10", "0.5.6", "0.5.7-rc.1"] {
+            let dir = cache.join("updates").join(ver).join(nonce);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("pkg.zip"), b"data").unwrap();
+        }
+
+        // Under 0.5.6-rc.2: rc.1 and rc.2 are obsolete; rc.10, 0.5.6, and 0.5.7-rc.1 are newer.
+        prune_update_cache_dir(&cache, "0.5.6-rc.2").unwrap();
+        assert!(!cache.join("updates/0.5.6-rc.1").exists());
+        assert!(!cache.join("updates/0.5.6-rc.2").exists());
+        assert!(cache.join("updates/0.5.6-rc.10").join(nonce).join("pkg.zip").exists());
+        assert!(cache.join("updates/0.5.6").join(nonce).join("pkg.zip").exists());
+        assert!(cache.join("updates/0.5.7-rc.1").join(nonce).join("pkg.zip").exists());
+
+        // Under stable 0.5.6: rc.10 and 0.5.6 are obsolete; 0.5.7-rc.1 stays.
+        prune_update_cache_dir(&cache, "0.5.6").unwrap();
+        assert!(!cache.join("updates/0.5.6-rc.10").exists());
+        assert!(!cache.join("updates/0.5.6").exists());
+        assert!(cache.join("updates/0.5.7-rc.1").join(nonce).join("pkg.zip").exists());
+
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn shared_update_cache_respects_active_lease_and_preserves_unknown_entries() {
+        let cache = temp_dir("shared-cache");
+        let leased_nonce = "11111111111111111111111111111111";
+        let unknown_file_nonce = "22222222222222222222222222222222";
+        let leased_dir = cache.join("updates/0.5.4").join(leased_nonce);
+        let unknown_file_dir = cache.join("updates/0.5.4").join(unknown_file_nonce);
+        let unknown_subdir = cache.join("updates/0.5.4/not-a-nonce");
+        fs::create_dir_all(&leased_dir).unwrap();
+        fs::create_dir_all(&unknown_file_dir).unwrap();
+        fs::create_dir_all(&unknown_subdir).unwrap();
+        fs::write(leased_dir.join("bmz.zip"), b"active").unwrap();
+        fs::write(unknown_file_dir.join("bmz.zip"), b"old").unwrap();
+        fs::write(unknown_file_dir.join("user-notes.txt"), b"keep me").unwrap();
+        fs::write(unknown_subdir.join("custom.zip"), b"keep me").unwrap();
+
+        let lease = acquire_update_cache_lease(&leased_dir).unwrap();
+
+        prune_update_cache_dir(&cache, "0.5.5").unwrap();
+
+        // Active leased nonce directory is completely untouched.
+        assert!(leased_dir.join("bmz.zip").exists());
+        // Known zip in unlocked nonce is removed, but unknown file and directory survive.
+        assert!(!unknown_file_dir.join("bmz.zip").exists());
+        assert!(unknown_file_dir.join("user-notes.txt").exists());
+        assert!(unknown_subdir.join("custom.zip").exists());
+
+        // Once the lease is released, the obsolete download is cleaned up cleanly.
+        drop(lease);
+        prune_update_cache_dir(&cache, "0.5.5").unwrap();
+        assert!(!leased_dir.exists());
+        assert!(unknown_file_dir.join("user-notes.txt").exists());
+        assert!(unknown_subdir.join("custom.zip").exists());
+
+        let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_unmodified_backup_retains_old_manifest_until_unlock_and_cleans_on_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = temp_dir("locked-backup");
+        let job = root.join("updater/job-0001-1");
+        fs::create_dir_all(job.join("backup")).unwrap();
+
+        let unmodified_dll = b"original-dll-bytes";
+        let edited_skin = b"user-edited-skin";
+        let old_manifest = make_manifest(
+            PackageKind::Portable,
+            "0.5.3",
+            vec![
+                ("bmz-player.exe", b"exe"),
+                (crate::HELPER, b"helper"),
+                ("sample.dll", unmodified_dll),
+                ("resources/skins/default/skin.json", b"original-skin"),
+            ],
+        );
+        let dll_backup = job.join("backup/0");
+        let skin_backup = job.join("backup/1");
+        let manifest_backup = job.join("backup/2");
+        fs::write(&dll_backup, unmodified_dll).unwrap();
+        fs::write(&skin_backup, edited_skin).unwrap();
+        transaction::atomic_json(&manifest_backup, &old_manifest).unwrap();
+        let journal = Journal {
+            schema: 1,
+            directory: "updater/job-0001-1".into(),
+            operations: vec![
+                Operation { path: "sample.dll".into(), existed: true, install: true },
+                Operation {
+                    path: "resources/skins/default/skin.json".into(),
+                    existed: true,
+                    install: true,
+                },
+                Operation { path: crate::MANIFEST.into(), existed: true, install: true },
+            ],
+            complete: true,
+        };
+        transaction::atomic_json(&job.join("result.json"), &journal).unwrap();
+
+        // 1. Hold a share-read handle (no FILE_SHARE_DELETE) so hash verification succeeds
+        //    but `remove_file` fails on Windows.
+        const FILE_SHARE_READ: u32 = 1;
+        let delete_lock =
+            OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&dll_backup).unwrap();
+
+        prune_completed_artifacts(&root).unwrap();
+
+        assert!(dll_backup.exists(), "delete-locked backup remains");
+        assert!(manifest_backup.exists(), "old manifest must remain while remove_file failed");
+        assert!(skin_backup.exists(), "user-edited backup preserved");
+        assert!(job.join("backup").join(PRESERVED_MANIFEST).exists());
+        drop(delete_lock);
+
+        // 2. Also verify exclusive lock (share_mode=0, unreadable during verification) keeps
+        //    both the backup and the old manifest rather than misclassifying it as user-edited.
+        let exclusive_lock = OpenOptions::new().read(true).share_mode(0).open(&dll_backup).unwrap();
+
+        prune_completed_artifacts(&root).unwrap();
+
+        assert!(dll_backup.exists(), "exclusively locked backup remains");
+        assert!(manifest_backup.exists(), "old manifest must remain while read failed");
+
+        // 3. Release lock and retry cleanup: now unmodified backup and old manifest are removed,
+        //    while the user-edited backup and its preserved-manifest entry stay intact.
+        drop(exclusive_lock);
+        prune_completed_artifacts(&root).unwrap();
+
+        assert!(!dll_backup.exists(), "unlocked unmodified backup must be removed on retry");
+        assert!(
+            !manifest_backup.exists(),
+            "old manifest removed once all unmodified files are gone"
+        );
+        assert!(skin_backup.exists(), "user-edited backup must remain");
+        let preserved = read_preserved_manifest(&job.join("backup").join(PRESERVED_MANIFEST));
+        assert_eq!(
+            preserved,
+            vec![PreservedBackupEntry {
+                backup: "1".into(),
+                original_path: "resources/skins/default/skin.json".into(),
+            }]
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
