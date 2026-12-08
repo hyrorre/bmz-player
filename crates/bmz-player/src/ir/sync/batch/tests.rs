@@ -434,6 +434,17 @@ struct MockIr {
 
 impl MockIr {
     fn spawn(mut reply: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
+        Self::spawn_all(move |request| {
+            // 端末の device key 登録は無いサーバーとして扱う（evidence 無しで送る）。
+            if request.path.starts_with("/api/v1/device-keys") {
+                Reply::Json(404, serde_json::json!({}))
+            } else {
+                reply(request)
+            }
+        })
+    }
+
+    fn spawn_all(mut reply: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -443,12 +454,7 @@ impl MockIr {
                 let Ok(mut stream) = stream else { break };
                 let Some(request) = read_request(&mut stream) else { continue };
                 recorded.lock().unwrap().push(request.clone());
-                // 端末の device key 登録は無いサーバーとして扱う（evidence 無しで送る）。
-                let reply = if request.path.starts_with("/api/v1/device-keys") {
-                    Reply::Json(404, serde_json::json!({}))
-                } else {
-                    reply(&request)
-                };
+                let reply = reply(&request);
                 match reply {
                     Reply::Json(status, body) => write_response(&mut stream, status, &body, ""),
                     Reply::RateLimited(seconds) => write_response(
@@ -692,6 +698,7 @@ impl Harness {
     async fn batch(&mut self, retry: IrJobRetryFilter) -> IrBatchStep {
         sync_ir_score_batch(
             &mut self.boot.network_db,
+            &self.boot.profile_paths.score_db,
             &self.boot.profile_paths.root_dir,
             &self.data.paths.logs_dir,
             &self.ir_config,
@@ -1258,4 +1265,498 @@ async fn deleted_scores_become_ineligible_and_are_not_resent() {
     .unwrap();
     assert_eq!(report.targeted, 0);
     assert_eq!(server.requests().len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// ローカルスコア削除（#215）との統合・混在バッチ競合
+// ---------------------------------------------------------------------------
+
+fn seed_score_history_row(
+    score_db: &crate::storage::score_db::ScoreDatabase,
+    sha: [u8; 32],
+) -> i64 {
+    let sha_hex = crate::storage::common::hash_to_hex(&sha);
+    score_db
+        .conn()
+        .execute(
+            "INSERT INTO score_history (
+                chart_sha256, ln_policy, double_option, rule_mode, played_at, clear_type,
+                gauge_type, total_notes, ex_score, bp, cb, max_combo,
+                fast_pgreat, slow_pgreat, fast_great, slow_great, fast_good, slow_good,
+                fast_bad, slow_bad, fast_poor, slow_poor, fast_empty_poor, slow_empty_poor,
+                arrange, arrange_2p, gauge_option, assist_mask, autoplay, replay_path,
+                course_score_id
+             ) VALUES (
+                ?1, 'AutoLn', 'None', 'Standard', 1000, 'Normal', 'Normal', 100, 150, 5, 3, 50,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                'Normal', 'Normal', 'Normal', 0, 0, '', NULL
+             )",
+            rusqlite::params![sha_hex],
+        )
+        .unwrap();
+    score_db.conn().last_insert_rowid()
+}
+
+fn submission_count_for_local_score(db: &NetworkDatabase, local_score_id: i64) -> i64 {
+    db.conn()
+        .query_row(
+            "SELECT COUNT(*) FROM ir_score_submissions WHERE local_score_id = ?1",
+            [local_score_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn batch_reconciles_outbox_and_respects_profile_delete_lock_before_claim() {
+    use crate::storage::score_db::{
+        ChartScoreDeleteScope, LOCAL_SCORE_DELETE_LOCK_FILE, ScoreDatabase,
+    };
+
+    let server = MockIr::spawn(|request| Reply::Json(200, all_created(request)));
+    let mut harness = Harness::new(&server.base_url);
+
+    let sha1 = [0x11; 32];
+    let sha2 = [0x22; 32];
+    let sha3 = [0x33; 32];
+    let sha4 = [0x44; 32];
+    let (h1, h2, h3, h4) = {
+        let mut score_db = ScoreDatabase::open(&harness.boot.profile_paths.score_db).unwrap();
+        let h1 = seed_score_history_row(&score_db, sha1);
+        let h2 = seed_score_history_row(&score_db, sha2);
+        let h3 = seed_score_history_row(&score_db, sha3);
+        let h4 = seed_score_history_row(&score_db, sha4);
+        // Phase 2 コミット直後のクラッシュを模擬: score.db の outbox だけ残り network.db は未反映。
+        let deleted = score_db
+            .delete_chart_scores(ChartScoreDeleteScope::AllBuckets { chart_sha256: sha1 })
+            .unwrap();
+        assert_eq!(deleted.deleted_history_ids, vec![h1]);
+        assert_eq!(score_db.pending_deleted_score_history_ids().unwrap(), vec![h1]);
+        (h1, h2, h3, h4)
+    };
+
+    // 1. バッチ claim 前の outbox 復旧: 削除済み h1 を物理削除して除外し、混在する h2 のみ送る。
+    harness.enqueue(h1, &sample_payload(&format!("key-{h1}"), false), 100);
+    harness.enqueue(h2, &sample_payload(&format!("key-{h2}"), false), 100);
+    let step1 = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+    assert_eq!((step1.report.submitted, step1.report.failed), (1, 0));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].keys(), [format!("key-{h2}")]);
+    assert!(harness.boot.network_db.is_local_score_deleted(h1).unwrap());
+    assert!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Score, h1)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(harness.job(h2).status, "succeeded");
+    let score_db = ScoreDatabase::open(&harness.boot.profile_paths.score_db).unwrap();
+    assert!(score_db.pending_deleted_score_history_ids().unwrap().is_empty());
+    drop(score_db);
+
+    // 2. プロファイル単位の削除ロック保持中は Phase 1 の 'pending' マーカーを戻さず、
+    //    h3 を claim 対象から外して混在する h4 のみバッチ送信する。
+    let h3_job_id = harness.enqueue(h3, &sample_payload(&format!("key-{h3}"), false), 100);
+    harness
+        .boot
+        .network_db
+        .conn()
+        .execute(
+            "UPDATE ir_score_jobs
+             SET status = 'failed', attempt_count = 2, updated_at = 250, next_attempt_at = 500
+             WHERE id = ?1",
+            [h3_job_id],
+        )
+        .unwrap();
+    harness.enqueue(h4, &sample_payload(&format!("key-{h4}"), false), 100);
+
+    let lock_path =
+        harness.boot.profile_paths.score_db.with_file_name(LOCAL_SCORE_DELETE_LOCK_FILE);
+    let external_lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    external_lock.lock().unwrap();
+    harness.boot.network_db.prepare_delete_local_scores(&[h3]).unwrap();
+
+    let step2 = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+    assert_eq!((step2.report.submitted, step2.report.failed), (1, 0));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].keys(), [format!("key-{h4}")]);
+    assert!(harness.boot.network_db.is_local_score_delete_pending(h3).unwrap());
+    let paused_h3 = harness.job(h3);
+    assert_eq!(
+        (paused_h3.status.as_str(), paused_h3.attempt_count, paused_h3.updated_at),
+        ("failed", 2, 250)
+    );
+    assert_eq!(harness.job(h4).status, "succeeded");
+
+    // 3. ロック解放後（score.db コミット前のクラッシュ復旧）は次のバッチ claim 前に 'pending' を
+    //    取り消し、attempt_count 等を保持したまま h3 を再開して送信する。
+    drop(external_lock);
+    let step3 = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+    assert_eq!((step3.report.submitted, step3.report.failed), (1, 0));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].keys(), [format!("key-{h3}")]);
+    assert!(!harness.boot.network_db.is_local_score_delete_pending(h3).unwrap());
+    assert_eq!(harness.job(h3).status, "succeeded");
+}
+
+#[tokio::test]
+async fn mixed_batch_skips_deleted_and_paused_jobs_after_device_key_registration() {
+    let network_db_path: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    let hook_db_path = Arc::clone(&network_db_path);
+    let server = MockIr::spawn_all(move |request| {
+        if request.path == "/api/v1/device-keys" {
+            // device key 登録の非同期準備中に、混在バッチ内の 1 を確定削除、2・3 を一時停止する。
+            let db_path = hook_db_path.lock().unwrap().clone().expect("db path set");
+            let mut other_db = NetworkDatabase::open(&db_path).unwrap();
+            for local_score_id in 1..=4 {
+                let jobs = other_db
+                    .ir_score_jobs_for_local_score(IrJobKind::Score, local_score_id)
+                    .unwrap();
+                assert_eq!(jobs[0].status, "sending", "job {local_score_id} should be claimed");
+            }
+            assert_eq!(other_db.cancel_unsent_ir_jobs_for_local_scores(&[1]).unwrap(), 1);
+            other_db.prepare_delete_local_scores(&[2, 3]).unwrap();
+            Reply::Json(200, serde_json::json!({ "id": "dev-key-1" }))
+        } else if request.is_batch() {
+            Reply::Json(200, all_created(request))
+        } else {
+            panic!("unexpected request: {request:?}");
+        }
+    });
+
+    let mut harness = Harness::new(&server.base_url);
+    *network_db_path.lock().unwrap() = Some(harness.boot.profile_paths.network_db.clone());
+    harness.enqueue_many(4);
+    let job2_id = harness.job(2).id;
+    let job3_id = harness.job(3).id;
+    harness
+        .boot
+        .network_db
+        .conn()
+        .execute(
+            "UPDATE ir_score_jobs
+             SET status = 'failed', attempt_count = 2, updated_at = 123, next_attempt_at = 500
+             WHERE id = ?1",
+            [job2_id],
+        )
+        .unwrap();
+    // 期限切れの sending リースを reclaim したケースも混ぜる。
+    harness
+        .boot
+        .network_db
+        .conn()
+        .execute(
+            "UPDATE ir_score_jobs
+             SET status = 'sending', attempt_count = 1, updated_at = 100, next_attempt_at = 500
+             WHERE id = ?1",
+            [job3_id],
+        )
+        .unwrap();
+
+    let step = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].keys(), ["key-4"]);
+    // 署名（evidence）付与が実際に実行され、生存ジョブ 4 のみに載って送信されていることを確認する。
+    let body: serde_json::Value = serde_json::from_str(&requests[0].body).unwrap();
+    let evidence = &body["scores"][0]["evidence"];
+    assert_eq!(evidence["public_key_id"], "dev-key-1");
+    assert!(evidence["client_signature"].as_str().is_some_and(|sig| !sig.is_empty()));
+    assert_eq!(
+        (step.jobs, step.sent_scores, step.report.submitted, step.report.failed),
+        (1, 1, 1, 0)
+    );
+
+    // 1: 確定削除されジョブは消滅。
+    assert!(harness.boot.network_db.is_local_score_deleted(1).unwrap());
+    assert!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Score, 1)
+            .unwrap()
+            .is_empty()
+    );
+    // 2: 一時停止中は claim 前の状態（failed / attempt_count=2 / updated_at=123）へリース解放。
+    assert!(harness.boot.network_db.is_local_score_delete_pending(2).unwrap());
+    let job2 = harness.job(2);
+    assert_eq!((job2.status.as_str(), job2.attempt_count, job2.updated_at), ("failed", 2, 123));
+    // 3: stale sending から reclaim された一時停止ジョブも sending に残さず failed へリース解放。
+    assert!(harness.boot.network_db.is_local_score_delete_pending(3).unwrap());
+    let job3 = harness.job(3);
+    assert_eq!((job3.status.as_str(), job3.attempt_count), ("failed", 1));
+    // 4: 正常に送信完了。
+    assert_eq!(harness.job(4).status, "succeeded");
+    assert_eq!(harness.remote_for("remote-key-4"), Some(4));
+}
+
+#[tokio::test]
+async fn mixed_batch_rechecks_deletions_before_transient_retry_and_split_groups() {
+    // Part A: 一時障害 (503) の再試行直前に確定削除・一時停止された要素を除外し、残りのみ再送する。
+    let retry_db_path: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    let hook_retry_db = Arc::clone(&retry_db_path);
+    let mut attempts = 0_u32;
+    let server_retry = MockIr::spawn(move |request| {
+        attempts += 1;
+        if attempts == 1 {
+            let db_path = hook_retry_db.lock().unwrap().clone().expect("db path set");
+            let mut other_db = NetworkDatabase::open(&db_path).unwrap();
+            assert_eq!(other_db.cancel_unsent_ir_jobs_for_local_scores(&[1]).unwrap(), 1);
+            other_db.prepare_delete_local_scores(&[2]).unwrap();
+            Reply::Json(503, serde_json::json!({ "statusMessage": "Service Unavailable" }))
+        } else {
+            Reply::Json(200, all_created(request))
+        }
+    });
+    let mut harness = Harness::new(&server_retry.base_url);
+    *retry_db_path.lock().unwrap() = Some(harness.boot.profile_paths.network_db.clone());
+    harness.enqueue_many(3);
+    let job2_id = harness.job(2).id;
+    harness
+        .boot
+        .network_db
+        .conn()
+        .execute(
+            "UPDATE ir_score_jobs
+             SET status = 'failed', attempt_count = 1, updated_at = 200, next_attempt_at = 100
+             WHERE id = ?1",
+            [job2_id],
+        )
+        .unwrap();
+
+    let step = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+    let requests = server_retry.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].keys(), ["key-1", "key-2", "key-3"]);
+    assert_eq!(requests[1].keys(), ["key-3"]);
+    assert_eq!((step.report.submitted, step.report.failed), (1, 0));
+    assert!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Score, 1)
+            .unwrap()
+            .is_empty()
+    );
+    let job2 = harness.job(2);
+    assert_eq!((job2.status.as_str(), job2.attempt_count, job2.updated_at), ("failed", 1, 200));
+    assert_eq!(harness.job(3).status, "succeeded");
+
+    // Part B: 413 分割後の後続グループ送信直前に全要素が削除・一時停止された場合は要求を送らない。
+    let split_db_path: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    let hook_split_db = Arc::clone(&split_db_path);
+    let server_split = MockIr::spawn(move |request| {
+        let keys = request.keys();
+        if keys.len() > 2 {
+            Reply::Json(413, serde_json::json!({ "statusMessage": "Payload Too Large" }))
+        } else {
+            if keys == ["key-1", "key-2"] {
+                let db_path = hook_split_db.lock().unwrap().clone().expect("db path set");
+                let mut other_db = NetworkDatabase::open(&db_path).unwrap();
+                assert_eq!(other_db.cancel_unsent_ir_jobs_for_local_scores(&[3]).unwrap(), 1);
+                other_db.prepare_delete_local_scores(&[4]).unwrap();
+            }
+            Reply::Json(200, all_created(request))
+        }
+    });
+    let mut harness = Harness::new(&server_split.base_url);
+    *split_db_path.lock().unwrap() = Some(harness.boot.profile_paths.network_db.clone());
+    harness.enqueue_many(4);
+
+    let step = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+    let requests = server_split.requests();
+    assert_eq!(requests.len(), 2, "second split group must not be sent after delete/pause");
+    assert_eq!(requests[0].keys(), ["key-1", "key-2", "key-3", "key-4"]);
+    assert_eq!(requests[1].keys(), ["key-1", "key-2"]);
+    assert_eq!((step.report.submitted, step.report.failed), (2, 0));
+    assert_eq!(harness.job(1).status, "succeeded");
+    assert_eq!(harness.job(2).status, "succeeded");
+    assert!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Score, 3)
+            .unwrap()
+            .is_empty()
+    );
+    let job4 = harness.job(4);
+    assert_eq!((job4.status.as_str(), job4.attempt_count, job4.updated_at), ("pending", 0, 100));
+    assert!(harness.boot.network_db.is_local_score_delete_pending(4).unwrap());
+}
+
+#[tokio::test]
+async fn oversized_single_fallback_skips_deleted_and_paused_items_before_send() {
+    let network_db_path: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    let hook_db_path = Arc::clone(&network_db_path);
+    let server = MockIr::spawn(move |request| {
+        if request.is_batch() {
+            // バッチ要求中に、後続の単曲フォールバック対象 2 を削除、3 を一時停止する。
+            let db_path = hook_db_path.lock().unwrap().clone().expect("db path set");
+            let mut other_db = NetworkDatabase::open(&db_path).unwrap();
+            assert_eq!(other_db.cancel_unsent_ir_jobs_for_local_scores(&[2]).unwrap(), 1);
+            other_db.prepare_delete_local_scores(&[3]).unwrap();
+            Reply::Json(200, all_created(request))
+        } else {
+            panic!("oversized deleted/paused items must not be submitted: {request:?}");
+        }
+    });
+    let mut harness = Harness::new(&server.base_url);
+    *network_db_path.lock().unwrap() = Some(harness.boot.profile_paths.network_db.clone());
+    harness.enqueue(1, &sample_payload("key-1", false), 100);
+    for local_score_id in [2, 3] {
+        let mut large = sample_payload(&format!("key-{local_score_id}"), false);
+        large.play_options.insert("padding".into(), serde_json::Value::String(String::new()));
+        let base = serde_json::to_string(&large).unwrap().len();
+        let target = IR_BATCH_MAX_BODY_BYTES - BATCH_PREFIX.len() - BATCH_SUFFIX.len() + 1;
+        large
+            .play_options
+            .insert("padding".into(), serde_json::Value::String("x".repeat(target - base)));
+        harness.enqueue(local_score_id, &large, 100);
+    }
+
+    let step = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].is_batch());
+    assert_eq!(requests[0].keys(), ["key-1"]);
+    assert_eq!((step.report.submitted, step.report.failed), (1, 0));
+    assert_eq!(harness.job(1).status, "succeeded");
+    assert!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Score, 2)
+            .unwrap()
+            .is_empty()
+    );
+    let job3 = harness.job(3);
+    assert_eq!((job3.status.as_str(), job3.attempt_count, job3.updated_at), ("pending", 0, 100));
+    assert!(harness.boot.network_db.is_local_score_delete_pending(3).unwrap());
+}
+
+#[tokio::test]
+async fn in_flight_batch_completion_skips_submissions_replay_and_attestation_for_deleted_items() {
+    let network_db_path: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    let hook_db_path = Arc::clone(&network_db_path);
+    let server = MockIr::spawn(move |request| {
+        assert!(request.is_batch());
+        // バッチ HTTP 送信中（in-flight）に 1 を確定削除、2 を一時停止し、3 は生存のまま残す。
+        let db_path = hook_db_path.lock().unwrap().clone().expect("db path set");
+        let mut other_db = NetworkDatabase::open(&db_path).unwrap();
+        assert_eq!(other_db.cancel_unsent_ir_jobs_for_local_scores(&[1]).unwrap(), 1);
+        other_db.prepare_delete_local_scores(&[2]).unwrap();
+        Reply::Json(200, all_created(request))
+    });
+
+    let mut harness = Harness::new(&server.base_url);
+    *network_db_path.lock().unwrap() = Some(harness.boot.profile_paths.network_db.clone());
+    for local_score_id in 1..=3 {
+        harness.enqueue(
+            local_score_id,
+            &sample_payload(&format!("key-{local_score_id}"), true),
+            100,
+        );
+    }
+
+    let step = harness.batch(IrJobRetryFilter::RespectBackoff).await;
+    assert_eq!(step.report.failed, 0);
+
+    // 後付け署名（attestation）ジョブ投入を実行しても、削除・一時停止分は生成されない。
+    let enqueued_attestations = harness
+        .boot
+        .network_db
+        .enqueue_ir_score_attestation_jobs(&harness.provider_key, ACCOUNT, NOW + 1)
+        .unwrap();
+    assert_eq!(enqueued_attestations, 1);
+
+    // 3（生存）: score 成功・submission・成功台帳・replay job・attestation job がすべて作成される。
+    assert_eq!(harness.job(3).status, "succeeded");
+    assert_eq!(submission_count_for_local_score(&harness.boot.network_db, 3), 1);
+    assert!(
+        harness
+            .boot
+            .network_db
+            .has_successful_ir_score_submission(&harness.provider_key, ACCOUNT, IrJobKind::Score, 3)
+            .unwrap()
+    );
+    assert_eq!(harness.remote_for("remote-key-3"), Some(3));
+    assert_eq!(
+        harness.boot.network_db.ir_score_jobs_for_local_score(IrJobKind::Replay, 3).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Attestation, 3)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 1（確定削除）: score / replay / attestation ジョブ・submission・成功台帳のいずれも作られない。
+    for kind in [IrJobKind::Score, IrJobKind::Replay, IrJobKind::Attestation] {
+        assert!(
+            harness.boot.network_db.ir_score_jobs_for_local_score(kind, 1).unwrap().is_empty(),
+            "deleted score 1 must have no {kind:?} job"
+        );
+    }
+    assert_eq!(submission_count_for_local_score(&harness.boot.network_db, 1), 0);
+    assert!(
+        !harness
+            .boot
+            .network_db
+            .has_successful_ir_score_submission(&harness.provider_key, ACCOUNT, IrJobKind::Score, 1)
+            .unwrap()
+    );
+    assert_eq!(harness.remote_for("remote-key-1"), None);
+
+    // 2（Phase 1 一時停止）: submission・台帳・replay・attestation は作られず、Phase 3 で綺麗に消せる。
+    assert_eq!(submission_count_for_local_score(&harness.boot.network_db, 2), 0);
+    assert!(
+        !harness
+            .boot
+            .network_db
+            .has_successful_ir_score_submission(&harness.provider_key, ACCOUNT, IrJobKind::Score, 2)
+            .unwrap()
+    );
+    assert!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Replay, 2)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Attestation, 2)
+            .unwrap()
+            .is_empty()
+    );
+    assert_ne!(harness.job(2).status, "succeeded");
+    assert_eq!(harness.boot.network_db.cancel_unsent_ir_jobs_for_local_scores(&[2]).unwrap(), 1);
+    assert!(
+        harness
+            .boot
+            .network_db
+            .ir_score_jobs_for_local_score(IrJobKind::Score, 2)
+            .unwrap()
+            .is_empty()
+    );
 }

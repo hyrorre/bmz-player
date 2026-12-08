@@ -197,6 +197,10 @@ pub async fn sync_jobs_with(
         };
         let ignore_retry_backoff = retry_filter != IrJobRetryFilter::RespectBackoff;
         if processed > 0 {
+            crate::storage::score_db::reconcile_deleted_local_scores_with_network_db(
+                network_db,
+                ctx.score_db,
+            )?;
             let now = now_unix_seconds();
             let has_next = match scope {
                 IrManualSyncScope::Kind { provider_key, account_id, kind } => !network_db
@@ -233,6 +237,7 @@ pub async fn sync_jobs_with(
             };
             let step = match sync_ir_score_batch(
                 network_db,
+                ctx.score_db,
                 ctx.profile_root,
                 ctx.logs_dir,
                 ctx.ir_config,

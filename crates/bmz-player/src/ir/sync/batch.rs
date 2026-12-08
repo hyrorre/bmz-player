@@ -175,6 +175,7 @@ struct BatchItem {
 /// （呼び出し側は単曲送信を続ける）。
 pub async fn sync_ir_score_batch(
     network_db: &mut NetworkDatabase,
+    score_db_path: &Path,
     profile_root: &Path,
     logs_dir: &Path,
     ir_config: &IrConfig,
@@ -182,6 +183,12 @@ pub async fn sync_ir_score_batch(
     scope: IrBatchScope<'_>,
 ) -> Result<IrBatchStep> {
     let mut step = IrBatchStep::default();
+    // Reconcile any locally deleted score history IDs persisted in score.db's outbox before
+    // claiming a batch so crashes or active local deletions cannot auto-resend deleted plays.
+    crate::storage::score_db::reconcile_deleted_local_scores_with_network_db(
+        network_db,
+        score_db_path,
+    )?;
     let providers = batch_provider_keys(ir_config)
         .into_iter()
         .filter(|key| scope.account.is_none_or(|(provider, _)| provider == key))
@@ -243,8 +250,10 @@ async fn send_claimed_batch(
     // 削除済みスコアの拒否を `ineligible` にするかは、単曲送信と同じ判定に従う。
     let is_bmz_official = crate::ir::bmz_official::is_bmz_rival_provider(provider);
 
-    let mut prepared = Vec::with_capacity(jobs.len());
-    for job in jobs {
+    let active_jobs =
+        filter_active_claimed_jobs(network_db, jobs, now, job_now(), &mut step.report)?;
+    let mut prepared = Vec::with_capacity(active_jobs.len());
+    for job in active_jobs {
         if mark_legacy_battle_as_ineligible(network_db, &job, job_now(), &mut step.report)? {
             step.jobs += 1;
         } else {
@@ -256,38 +265,44 @@ async fn send_claimed_batch(
     }
 
     // 認証情報と device key は、要求ごとではなくバッチごとに1回だけ確かめる。
-    let credentials =
-        match credentials_for_job(profile_root, provider, &account_id, job_now()).await {
-            Ok(credentials) => credentials,
-            Err(error) => {
-                let message = format!("{error:#}");
-                let class = match crate::ir::http_error::moderation_code_from_error(&error) {
-                    Some(code) => IrSyncFailureClass::Moderated(code),
-                    None => IrSyncFailureClass::Unauthorized,
-                };
-                // 単曲送信と同じく、アカウント制限なら同じアカウントの job をすべて拒否として
-                // 記録する。未ログイン・認証切れは先頭の1件だけ失敗にし、残りは送らずに戻す。
-                let failed = match class {
-                    IrSyncFailureClass::Moderated(_) => prepared.len(),
-                    _ => 1,
-                };
-                let unsent = prepared.split_off(failed);
-                for job in &prepared {
-                    if matches!(class, IrSyncFailureClass::Moderated(_)) {
-                        network_db.mark_ir_score_job_rejected(job.id, job_now(), &message)?;
-                    } else {
-                        network_db.mark_ir_score_job_failed(job.id, job_now(), &message, None)?;
-                    }
-                    step.report.record_failure(job.id, class, format!("job {}: {message}", job.id));
-                    step.outcomes.push(Some(class));
-                    step.jobs += 1;
-                }
-                if !unsent.is_empty() {
-                    network_db.release_claimed_ir_score_jobs(&unsent, now)?;
-                }
+    let credentials = match credentials_for_job(profile_root, provider, &account_id, job_now())
+        .await
+    {
+        Ok(credentials) => credentials,
+        Err(error) => {
+            let mut prepared =
+                filter_active_claimed_jobs(network_db, prepared, now, job_now(), &mut step.report)?;
+            if prepared.is_empty() {
                 return Ok(());
             }
-        };
+            let message = format!("{error:#}");
+            let class = match crate::ir::http_error::moderation_code_from_error(&error) {
+                Some(code) => IrSyncFailureClass::Moderated(code),
+                None => IrSyncFailureClass::Unauthorized,
+            };
+            // 単曲送信と同じく、アカウント制限なら同じアカウントの job をすべて拒否として
+            // 記録する。未ログイン・認証切れは先頭の1件だけ失敗にし、残りは送らずに戻す。
+            let failed = match class {
+                IrSyncFailureClass::Moderated(_) => prepared.len(),
+                _ => 1,
+            };
+            let unsent = prepared.split_off(failed);
+            for job in &prepared {
+                if matches!(class, IrSyncFailureClass::Moderated(_)) {
+                    network_db.mark_ir_score_job_rejected(job.id, job_now(), &message)?;
+                } else {
+                    network_db.mark_ir_score_job_failed(job.id, job_now(), &message, None)?;
+                }
+                step.report.record_failure(job.id, class, format!("job {}: {message}", job.id));
+                step.outcomes.push(Some(class));
+                step.jobs += 1;
+            }
+            if !unsent.is_empty() {
+                network_db.release_claimed_ir_score_jobs(&unsent, now)?;
+            }
+            return Ok(());
+        }
+    };
     let client = BmzOfficialIrClient::new(&provider.base_url, credentials.access_token)?;
     let device_key = match crate::ir::device_key::ensure_registered_device_key(
         profile_root,
@@ -302,6 +317,13 @@ async fn send_claimed_batch(
             None
         }
     };
+
+    // 認証 refresh や device key 登録の非同期準備中にローカル削除・一時停止された job を除外する。
+    let prepared =
+        filter_active_claimed_jobs(network_db, prepared, now, job_now(), &mut step.report)?;
+    if prepared.is_empty() {
+        return Ok(());
+    }
 
     let mut items = Vec::with_capacity(prepared.len());
     for job in prepared {
@@ -341,8 +363,23 @@ async fn send_claimed_batch(
             stopped = true;
             break;
         }
-        match send_batch_request(&client, &group, send_deadline).await {
-            BatchRequestOutcome::Results(text) => {
+        let group = filter_active_batch_items(network_db, group, now, job_now(), &mut step.report)?;
+        if group.is_empty() {
+            continue;
+        }
+        match send_batch_request(
+            network_db,
+            now,
+            started,
+            &mut step.report,
+            &client,
+            group,
+            send_deadline,
+        )
+        .await?
+        {
+            BatchRequestOutcome::AllSkipped => {}
+            BatchRequestOutcome::Results { group, text } => {
                 step.sent_scores += group.len() as u32;
                 apply_batch_results(
                     network_db,
@@ -358,21 +395,21 @@ async fn send_claimed_batch(
                     break;
                 }
             }
-            BatchRequestOutcome::Unsupported => {
+            BatchRequestOutcome::Unsupported(group) => {
                 mark_origin_unsupported(&provider.base_url);
                 step.unsupported = true;
                 pending.push_front(group);
                 stopped = true;
                 break;
             }
-            BatchRequestOutcome::TooLarge if group.len() > 1 => {
+            BatchRequestOutcome::TooLarge(group) if group.len() > 1 => {
                 let mut first = group;
                 let second = first.split_off(first.len() / 2);
                 pending.push_front(second);
                 pending.push_front(first);
             }
-            BatchRequestOutcome::TooLarge => singles.extend(group),
-            BatchRequestOutcome::Failed(error) => {
+            BatchRequestOutcome::TooLarge(group) => singles.extend(group),
+            BatchRequestOutcome::Failed { group, error } => {
                 step.sent_scores += group.len() as u32;
                 let class = classify_submission_error(&error);
                 let message = format!("{error:#}");
@@ -400,7 +437,14 @@ async fn send_claimed_batch(
                     }
                     IrSyncFailureClass::Moderated(code) if code.is_account_level() => {
                         // 単曲送信と同じく、同じアカウントの残りの job は送らずに拒否として記録する。
-                        for item in pending.drain(..).flatten().chain(singles.drain(..)) {
+                        let remaining = filter_active_batch_items(
+                            network_db,
+                            pending.drain(..).flatten().chain(singles.drain(..)).collect(),
+                            now,
+                            job_now(),
+                            &mut step.report,
+                        )?;
+                        for item in remaining {
                             let failures = step.report.failures.len();
                             JobCompletion {
                                 network_db,
@@ -432,6 +476,16 @@ async fn send_claimed_batch(
                 singles.push_front(item);
                 break;
             }
+            let mut active = filter_active_batch_items(
+                network_db,
+                vec![item],
+                now,
+                job_now(),
+                &mut step.report,
+            )?;
+            let Some(item) = active.pop() else {
+                continue;
+            };
             let submitted = client.submit_score(&item.payload, &options).await;
             step.sent_scores += 1;
             let failures = step.report.failures.len();
@@ -465,6 +519,87 @@ async fn send_claimed_batch(
         network_db.release_claimed_ir_score_jobs(&unsent, now)?;
     }
     Ok(())
+}
+
+fn filter_active_claimed_jobs(
+    network_db: &mut NetworkDatabase,
+    jobs: Vec<IrScoreJobRecord>,
+    claimed_at: i64,
+    release_now: i64,
+    report: &mut IrSyncReport,
+) -> Result<Vec<IrScoreJobRecord>> {
+    let mut active = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        if check_and_handle_batch_job_delete_state(
+            network_db,
+            &job,
+            claimed_at,
+            release_now,
+            report,
+        )? {
+            active.push(job);
+        }
+    }
+    Ok(active)
+}
+
+fn filter_active_batch_items(
+    network_db: &mut NetworkDatabase,
+    items: Vec<BatchItem>,
+    claimed_at: i64,
+    release_now: i64,
+    report: &mut IrSyncReport,
+) -> Result<Vec<BatchItem>> {
+    let mut active = Vec::with_capacity(items.len());
+    for item in items {
+        if check_and_handle_batch_job_delete_state(
+            network_db,
+            &item.job,
+            claimed_at,
+            release_now,
+            report,
+        )? {
+            active.push(item);
+        }
+    }
+    Ok(active)
+}
+
+fn check_and_handle_batch_job_delete_state(
+    network_db: &mut NetworkDatabase,
+    job: &IrScoreJobRecord,
+    claimed_at: i64,
+    release_now: i64,
+    report: &mut IrSyncReport,
+) -> Result<bool> {
+    use crate::storage::network_db::ClaimedJobDeleteState;
+
+    match network_db.check_claimed_ir_score_job_delete_state(
+        job.id,
+        job.kind,
+        job.local_score_id,
+    )? {
+        ClaimedJobDeleteState::Active => Ok(true),
+        ClaimedJobDeleteState::PausedPendingDelete => {
+            if job.status == "sending" {
+                network_db.release_paused_sending_ir_score_job(job.id, release_now)?;
+            } else {
+                network_db.release_claimed_ir_score_jobs(std::slice::from_ref(job), claimed_at)?;
+            }
+            report.messages.push(format!(
+                "job {}: skipped before batch submission (local score deletion pending)",
+                job.id
+            ));
+            Ok(false)
+        }
+        ClaimedJobDeleteState::Deleted => {
+            report.messages.push(format!(
+                "job {}: skipped before batch submission (local score deleted)",
+                job.id
+            ));
+            Ok(false)
+        }
+    }
 }
 
 impl IrBatchStep {
@@ -547,25 +682,41 @@ fn batch_body(items: &[BatchItem]) -> Vec<u8> {
 }
 
 enum BatchRequestOutcome {
-    Results(String),
-    Unsupported,
-    TooLarge,
-    Failed(anyhow::Error),
+    AllSkipped,
+    Results { group: Vec<BatchItem>, text: String },
+    Unsupported(Vec<BatchItem>),
+    TooLarge(Vec<BatchItem>),
+    Failed { group: Vec<BatchItem>, error: anyhow::Error },
 }
 
 async fn send_batch_request(
+    network_db: &mut NetworkDatabase,
+    claimed_at: i64,
+    started: Instant,
+    report: &mut IrSyncReport,
     client: &BmzOfficialIrClient,
-    items: &[BatchItem],
+    mut items: Vec<BatchItem>,
     send_deadline: Instant,
-) -> BatchRequestOutcome {
-    let body = batch_body(items);
-    debug_assert!(body.len() <= IR_BATCH_MAX_BODY_BYTES);
+) -> Result<BatchRequestOutcome> {
     let mut attempt = 1;
     loop {
-        match client.submit_score_batch(body.clone()).await {
-            Ok(IrBatchHttpResult::Results(text)) => return BatchRequestOutcome::Results(text),
-            Ok(IrBatchHttpResult::Unsupported) => return BatchRequestOutcome::Unsupported,
-            Ok(IrBatchHttpResult::TooLarge) => return BatchRequestOutcome::TooLarge,
+        if attempt > 1 {
+            let release_now = claimed_at.saturating_add(started.elapsed().as_secs() as i64);
+            items = filter_active_batch_items(network_db, items, claimed_at, release_now, report)?;
+            if items.is_empty() {
+                return Ok(BatchRequestOutcome::AllSkipped);
+            }
+        }
+        let body = batch_body(&items);
+        debug_assert!(body.len() <= IR_BATCH_MAX_BODY_BYTES);
+        match client.submit_score_batch(body).await {
+            Ok(IrBatchHttpResult::Results(text)) => {
+                return Ok(BatchRequestOutcome::Results { group: items, text });
+            }
+            Ok(IrBatchHttpResult::Unsupported) => {
+                return Ok(BatchRequestOutcome::Unsupported(items));
+            }
+            Ok(IrBatchHttpResult::TooLarge) => return Ok(BatchRequestOutcome::TooLarge(items)),
             Err(error) => {
                 // 応答が失われても同じ key と payload なので、送り直すとサーバーは既存として返す。
                 let delay = TRANSIENT_RETRY_DELAY * attempt;
@@ -578,7 +729,7 @@ async fn send_batch_request(
                     attempt += 1;
                     continue;
                 }
-                return BatchRequestOutcome::Failed(error);
+                return Ok(BatchRequestOutcome::Failed { group: items, error });
             }
         }
     }
@@ -746,6 +897,7 @@ pub async fn sync_next_ir_jobs(
 ) -> Result<IrBatchStep> {
     let mut step = sync_ir_score_batch(
         network_db,
+        score_db_path,
         profile_root,
         logs_dir,
         ir_config,

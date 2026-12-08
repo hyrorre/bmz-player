@@ -645,10 +645,12 @@ impl NetworkDatabase {
                AND (?4 IS NULL OR (provider = ?4 AND account_id = ?5))
                AND (?6 IS NULL OR created_at <= ?6)
                AND (?7 IS NULL OR id IN (SELECT value FROM json_each(?7)))
+               AND NOT (local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores))
                AND (({retry_filter})
                     OR (status = 'sending' AND updated_at <= ?1 - ?2))"
         );
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        purge_deleted_local_score_jobs_tx(&tx)?;
         let jobs = {
             let first: Option<(String, String)> = tx
                 .query_row(
@@ -724,7 +726,14 @@ impl NetworkDatabase {
             tx.execute(
                 "UPDATE ir_score_jobs
                  SET status = ?2, updated_at = ?3
-                 WHERE id = ?1 AND status = 'sending' AND updated_at = ?4",
+                 WHERE id = ?1 AND status = 'sending' AND updated_at = ?4
+                   AND NOT (
+                       kind IN ('score', 'replay', 'attestation')
+                       AND local_score_id IN (
+                           SELECT local_score_id FROM ir_deleted_local_scores
+                           WHERE state = 'confirmed'
+                       )
+                   )",
                 params![job.id, job.status, job.updated_at, claimed_at],
             )?;
         }
@@ -866,6 +875,10 @@ impl NetworkDatabase {
              WHERE provider = ?3
                AND account_id = ?4
                AND kind = ?5
+               AND NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )
                AND status NOT IN ('succeeded', 'no_change', 'not_cleared', 'ineligible')"
         );
         let (claimable, leased, total): (i64, i64, i64) = self.conn.query_row(
@@ -1185,7 +1198,11 @@ impl NetworkDatabase {
                  next_attempt_at = ?3,
                  last_error = ?4,
                  updated_at = ?2
-             WHERE id = ?1",
+             WHERE id = ?1
+               AND NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )",
             params![job_id, now, IR_JOB_NO_AUTO_RETRY_AT, last_error],
         )?;
         Ok(())

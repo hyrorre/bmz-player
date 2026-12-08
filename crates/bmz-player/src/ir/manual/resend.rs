@@ -101,6 +101,10 @@ pub async fn resend_failed_jobs(
     progress: IrManualProgressSink<'_>,
     cancel: &IrManualCancel,
 ) -> Result<IrManualResendReport> {
+    crate::storage::score_db::reconcile_deleted_local_scores_with_network_db(
+        network_db,
+        ctx.score_db,
+    )?;
     let failed_count =
         network_db.ir_score_job_status_counts(Some(provider_key), Some(account_id))?.failed;
     let targets = network_db.list_ir_score_jobs(&IrScoreJobListFilter {
@@ -141,6 +145,7 @@ pub async fn resend_failed_jobs(
         let count = u32::try_from(chunk.len()).unwrap_or(u32::MAX);
         let step = match sync_ir_score_batch(
             network_db,
+            ctx.score_db,
             ctx.profile_root,
             ctx.logs_dir,
             ctx.ir_config,
