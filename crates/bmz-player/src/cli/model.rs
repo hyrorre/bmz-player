@@ -20,6 +20,14 @@ pub enum Command {
     Profile(ProfileCommand),
 }
 
+impl Command {
+    /// 起動時に保存先を準備できなかったことを、操作を待つダイアログでも知らせるか。
+    /// 通常のGUI起動だけが知らせ、CLIのサブコマンドとsmoke実行は標準エラー出力と終了コードで返す。
+    pub fn shows_startup_error_dialogs(&self) -> bool {
+        matches!(self, Self::Run(options) if !options.is_smoke_run())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayCommand {
     Import { path: String, overwrite: bool, controller: bool },

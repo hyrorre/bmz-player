@@ -2,6 +2,7 @@
 //!
 //! 移動は起動処理のスレッドで進め、ダイアログは専用のスレッドでCOMを初期化して扱う。
 //! 起動処理のスレッドのCOM状態を変えないので、後で作るwinitのウィンドウに影響しない。
+//! スレッドは最初の進捗が届いたときに起動し、移行の要らない起動ではスレッドもCOMも使わない。
 //! すぐに終わる移動では表示しないよう、始まってから少し待ってから出す。
 
 use std::path::Path;
@@ -20,7 +21,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::HSTRING;
 
 use super::transfer::{ProgressSink, ProgressStage, ProgressUpdate};
-use crate::i18n::AppLocale;
+use crate::i18n::{AppLocale, text};
 
 /// この時間で終わる移動（同じドライブでの`rename`など）ではウィンドウを出さない。
 const SHOW_DELAY: Duration = Duration::from_millis(400);
@@ -38,34 +39,42 @@ impl Texts {
     fn load() -> Self {
         let locale = AppLocale::system_default();
         Self {
-            title: locale.text("data-migration-title"),
-            moving: locale.text("data-migration-moving"),
-            wait: locale.text("data-migration-wait"),
-            rolling_back: locale.text("data-migration-rolling-back"),
+            title: text(locale, "data-migration-title"),
+            moving: text(locale, "data-migration-moving"),
+            wait: text(locale, "data-migration-wait"),
+            rolling_back: text(locale, "data-migration-rolling-back"),
         }
     }
 }
 
+#[derive(Default)]
 pub(super) struct ProgressWindow {
+    /// ダイアログのスレッドを起動しようとしたか。失敗しても起動し直さない。
+    started: bool,
     sender: Option<Sender<ProgressUpdate>>,
     thread: Option<JoinHandle<()>>,
     last_sent: Option<(Instant, ProgressStage)>,
 }
 
 impl ProgressWindow {
-    pub(super) fn new() -> Self {
+    fn start(&mut self) {
+        self.started = true;
         let (sender, receiver) = mpsc::channel();
-        let texts = Texts::load();
-        let thread = std::thread::Builder::new()
+        self.thread = std::thread::Builder::new()
             .name("bmz-data-migration-progress".to_string())
-            .spawn(move || run_dialog_thread(&receiver, &texts))
+            .spawn(move || run_dialog_thread(&receiver, &Texts::load()))
             .ok();
-        Self { sender: thread.as_ref().map(|_| sender), thread, last_sent: None }
+        if self.thread.is_some() {
+            self.sender = Some(sender);
+        }
     }
 }
 
 impl ProgressSink for ProgressWindow {
     fn update(&mut self, update: ProgressUpdate) {
+        if !self.started {
+            self.start();
+        }
         let Some(sender) = &self.sender else { return };
         let now = Instant::now();
         let due = match self.last_sent {
@@ -98,6 +107,8 @@ fn run_dialog_thread(receiver: &Receiver<ProgressUpdate>, texts: &Texts) {
     let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
     let started = Instant::now();
     let mut dialog: Option<IProgressDialog> = None;
+    // ダイアログを作れなかったときは、作り直しを繰り返さずに表示なしで続ける。
+    let mut open_attempted = false;
     let mut latest: Option<ProgressUpdate> = None;
     let mut shown_stage: Option<ProgressStage> = None;
     loop {
@@ -112,7 +123,8 @@ fn run_dialog_thread(receiver: &Receiver<ProgressUpdate>, texts: &Texts) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        if dialog.is_none() && initialized && started.elapsed() >= SHOW_DELAY {
+        if !open_attempted && initialized && started.elapsed() >= SHOW_DELAY {
+            open_attempted = true;
             dialog = open_dialog(texts);
         }
         if let (Some(dialog), Some(update)) = (&dialog, latest) {
@@ -176,43 +188,72 @@ pub(super) fn show_incomplete_migration_error(
     error: &anyhow::Error,
 ) {
     let locale = AppLocale::system_default();
-    let text = format!(
+    let message = format!(
         "{}\n{}\n{}\n\n{}\n\n{error:#}",
-        locale.text("data-migration-incomplete"),
+        text(locale, "data-migration-incomplete"),
         data_dir.display(),
         appdata_dir.display(),
-        locale.text("data-migration-incomplete-retry"),
+        text(locale, "data-migration-incomplete-retry"),
     );
-    show_error_box(locale, &text);
+    show_error_box(locale, &message);
 }
 
 /// 旧AppDataを別のインストールへ移している途中のため、起動できないことを知らせる。
 pub(super) fn show_unfinished_migration_error(install_root: Option<&Path>, marker: &Path) {
     let locale = AppLocale::system_default();
-    let mut text = locale.text("data-migration-in-progress-elsewhere");
+    let mut message = text(locale, "data-migration-in-progress-elsewhere");
     if let Some(root) = install_root {
-        text.push_str(&format!(
+        message.push_str(&format!(
             "\n\n{}\n{}",
-            locale.text("data-migration-in-progress-elsewhere-action"),
+            text(locale, "data-migration-in-progress-elsewhere-action"),
             root.display()
         ));
     }
-    text.push_str(&format!(
+    message.push_str(&format!(
         "\n\n{}\n{}",
-        locale.text("data-migration-in-progress-remove-marker"),
+        text(locale, "data-migration-in-progress-remove-marker"),
         marker.display()
     ));
-    show_error_box(locale, &text);
+    show_error_box(locale, &message);
 }
 
-fn show_error_box(locale: AppLocale, text: &str) {
+fn show_error_box(locale: AppLocale, message: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
-    let title = locale.text("data-migration-title");
-    let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let title = text(locale, "data-migration-title");
+    let message: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
     let title: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: どちらもNUL終端したUTF-16で、呼び出しの間有効。
     unsafe {
-        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+        MessageBoxW(std::ptr::null_mut(), message.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dialog_thread_starts_only_when_progress_arrives() {
+        // 移行の要らない起動では、スレッドもCOMも使わない。
+        let idle = ProgressWindow::default();
+        assert!(idle.thread.is_none());
+        drop(idle);
+
+        let mut window = ProgressWindow::default();
+        let update = ProgressUpdate {
+            stage: ProgressStage::Preparing,
+            done_bytes: 0,
+            total_bytes: 0,
+            done_files: 0,
+            total_files: 0,
+        };
+        window.update(update);
+        assert!(window.thread.is_some());
+        let thread = window.thread.as_ref().map(|thread| thread.thread().id());
+        window.update(ProgressUpdate { stage: ProgressStage::Moving, ..update });
+        // 2回目以降は同じスレッドへ送る。表示前に閉じても待たずに終わる。
+        assert_eq!(window.thread.as_ref().map(|thread| thread.thread().id()), thread);
+        drop(window);
     }
 }

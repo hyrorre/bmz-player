@@ -59,6 +59,15 @@ pub struct AppOptions {
 }
 
 impl AppOptions {
+    /// `--smoke-*`で自動終了する実行か。操作を待つダイアログを出さず、エラーは終了コードで返す。
+    pub fn is_smoke_run(&self) -> bool {
+        self.smoke_exit_after_frames.is_some()
+            || self.smoke_exit_after_play_frames.is_some()
+            || self.smoke_exit_after_result_frames.is_some()
+            || self.smoke_exit_on_result
+            || self.smoke_screenshot_path.is_some()
+    }
+
     pub fn parse_args<I, S>(args: I) -> Result<Self>
     where
         I: IntoIterator<Item = S>,

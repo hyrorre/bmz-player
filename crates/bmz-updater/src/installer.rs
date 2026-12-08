@@ -629,8 +629,13 @@ fn release_and_cleanup_lock(
     }
 }
 
+/// Delete an empty lock file only when no other process has it open.
+///
+/// The file is opened without sharing and deleted through that handle, so a process that opens
+/// the lock file at the same moment either blocks this deletion or gets a sharing violation and
+/// retries; two processes never end up locking different files with the same name.
 #[cfg(windows)]
-fn remove_unused_lock_file_windows(path: &Path) {
+pub fn remove_unused_lock_file_windows(path: &Path) {
     use std::os::windows::{
         fs::{MetadataExt, OpenOptionsExt},
         io::AsRawHandle,

@@ -1063,3 +1063,19 @@ fn legacy_wayland_presentation_is_only_an_explicit_comparison_override() {
     assert!(!options.latency_event_loop_probe);
     assert!(dev_help_text().contains("--latency-legacy-wayland-present"));
 }
+
+#[test]
+fn only_plain_gui_runs_show_startup_error_dialogs() {
+    let dialogs = |args: &[&str]| parse_cli_command(args.iter().copied()).unwrap().command;
+    assert!(dialogs(&[]).shows_startup_error_dialogs());
+    assert!(dialogs(&["--boot-play-sample"]).shows_startup_error_dialogs());
+    for args in [
+        &["--boot-play-sample", "--smoke-exit-after-frames", "3"][..],
+        &["--smoke-exit-on-result"],
+        &["--smoke-screenshot", "capture.png"],
+        &["profile", "list"],
+        &["songs", "list"],
+    ] {
+        assert!(!dialogs(args).shows_startup_error_dialogs(), "{args:?}");
+    }
+}

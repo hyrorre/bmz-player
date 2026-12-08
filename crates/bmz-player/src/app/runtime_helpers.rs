@@ -1,11 +1,7 @@
 use super::*;
 
 pub(super) fn show_surface_error_dialog(options: &AppOptions) -> bool {
-    options.smoke_exit_after_frames.is_none()
-        && options.smoke_exit_after_play_frames.is_none()
-        && options.smoke_exit_after_result_frames.is_none()
-        && !options.smoke_exit_on_result
-        && options.smoke_screenshot_path.is_none()
+    !options.is_smoke_run()
 }
 
 pub(super) fn report_surface_failure(

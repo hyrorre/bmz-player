@@ -183,21 +183,26 @@ async fn main() -> ExitCode {
             }
         }
     }
-    let (app_paths, _appdata_use_guard) =
-        match bmz_player::paths::prepare_startup_app_paths(restart.map(|context| {
+    // CLIのサブコマンドとsmoke実行では、保存先の準備に失敗しても操作を待つダイアログを出さず、
+    // 標準エラー出力と終了コードだけで知らせる。
+    let show_error_dialogs = command.shows_startup_error_dialogs();
+    let (app_paths, _appdata_use_guard) = match bmz_player::paths::prepare_startup_app_paths(
+        restart.map(|context| {
             bmz_player::paths::AppPaths::from_dirs(
                 context.resource_dir,
                 context.data_dir,
                 context.cache_dir,
                 context.logs_dir,
             )
-        })) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                bmz_player::stdio::stderr_line(format_args!("Error: {error:#}"));
-                return ExitCode::FAILURE;
-            }
-        };
+        }),
+        show_error_dialogs,
+    ) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            bmz_player::stdio::stderr_line(format_args!("Error: {error:#}"));
+            return ExitCode::FAILURE;
+        }
+    };
     let (startup_logging, startup_logging_error) =
         match load_startup_logging_config(&app_paths.config_toml) {
             Ok(config) => (config, None),
