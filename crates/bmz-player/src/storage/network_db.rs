@@ -28,6 +28,16 @@ pub enum IrScoreJobStatus {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaimedJobDeleteState {
+    /// Job still exists and is neither paused nor deleted locally.
+    Active,
+    /// Local score deletion is paused in Phase 1 (`state = 'pending'`).
+    PausedPendingDelete,
+    /// Local score deletion is confirmed (`state = 'confirmed'`) or the job row was deleted.
+    Deleted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IrBackfillResendOutcome {
     Enqueued,
     AlreadyPending,

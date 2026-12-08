@@ -69,6 +69,9 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         Vec::new();
     for (index, job) in jobs.into_iter().enumerate() {
         let job_now = now.saturating_add(batch_started.elapsed().as_secs() as i64);
+        if should_skip_deleted_claimed_job(network_db, &job, job_now, &mut report)? {
+            continue;
+        }
         if job.kind == IrJobKind::Score
             && serde_json::from_str::<serde_json::Value>(&job.payload_json).is_ok_and(|payload| {
                 let options = &payload["play_options"];
@@ -191,6 +194,9 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                     continue;
                 }
             };
+        if should_skip_deleted_claimed_job(network_db, &job, job_now, &mut report)? {
+            continue;
+        }
         let include_ranking = job.kind == IrJobKind::Score
             && score_submission_includes_ranking(ir_config, &job.provider);
         let submitted = submit_ir_job(
@@ -239,4 +245,37 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         tracing::debug!(pruned, "pruned succeeded IR score jobs");
     }
     Ok(report)
+}
+
+fn should_skip_deleted_claimed_job(
+    network_db: &mut NetworkDatabase,
+    job: &IrScoreJobRecord,
+    now: i64,
+    report: &mut IrSyncReport,
+) -> Result<bool> {
+    use crate::storage::network_db::ClaimedJobDeleteState;
+
+    match network_db.check_claimed_ir_score_job_delete_state(
+        job.id,
+        job.kind,
+        job.local_score_id,
+    )? {
+        ClaimedJobDeleteState::Active => Ok(false),
+        ClaimedJobDeleteState::PausedPendingDelete => {
+            network_db.release_paused_sending_ir_score_job(job.id, now)?;
+            report.processed = report.processed.saturating_sub(1);
+            report.messages.push(format!(
+                "job {}: skipped before submission (local score deletion pending)",
+                job.id
+            ));
+            Ok(true)
+        }
+        ClaimedJobDeleteState::Deleted => {
+            report.processed = report.processed.saturating_sub(1);
+            report
+                .messages
+                .push(format!("job {}: skipped before submission (local score deleted)", job.id));
+            Ok(true)
+        }
+    }
 }

@@ -1,12 +1,16 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use bmz_core::clear::ClearType;
 use rusqlite::{Connection, TransactionBehavior, params, params_from_iter};
 
 use super::{ScoreDatabase, ScoreKey, hash_to_hex};
 use crate::storage::network_db::NetworkDatabase;
+
+pub(crate) const LOCAL_SCORE_DELETE_LOCK_FILE: &str = ".local-score-delete.lock";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChartScoreDeleteScope {
@@ -67,8 +71,12 @@ pub struct LocalChartScoreDeletionOutcome {
 }
 
 /// Delete local chart scores and cancel corresponding unsent/in-flight IR jobs safely across
-/// `score.db` and `network.db` using a recoverable two-phase commit protocol:
+/// `score.db` and `network.db` using a recoverable two-phase commit protocol coordinated by a
+/// per-profile exclusive lock (`.local-score-delete.lock` + in-process path lock):
 ///
+/// 0. Acquire the per-profile exclusive deletion lock (for on-disk `score.db`) so concurrent
+///    background IR sync or another process sharing the profile cannot misidentify Phase 1
+///    `'pending'` pause markers as an aborted crash and roll them back mid-deletion.
 /// 1. Preview target history IDs without mutating `score.db`.
 /// 2. Phase 1 (`network.db`): insert `'pending'` pause markers into `ir_deleted_local_scores`
 ///    *without* physically deleting any `ir_score_jobs` rows. If `network.db` fails, abort
@@ -85,13 +93,30 @@ pub fn execute_local_chart_score_deletion(
     network_db: &mut NetworkDatabase,
     scope: ChartScoreDeleteScope,
 ) -> Result<LocalChartScoreDeletionOutcome> {
+    execute_local_chart_score_deletion_inner(score_db, network_db, scope, || {}, || {})
+}
+
+fn execute_local_chart_score_deletion_inner(
+    score_db: &mut ScoreDatabase,
+    network_db: &mut NetworkDatabase,
+    scope: ChartScoreDeleteScope,
+    after_phase1: impl FnOnce(),
+    before_phase2_commit: impl FnOnce(),
+) -> Result<LocalChartScoreDeletionOutcome> {
+    let _delete_lock = match score_db.file_path() {
+        Some(path) => Some(LocalScoreDeleteLockGuard::lock_blocking(&path)?),
+        None => None,
+    };
+
     let preview = score_db.preview_chart_score_deletion(scope)?;
     let prepared_ids = preview.normal_history_ids;
     if !prepared_ids.is_empty() {
         network_db.prepare_delete_local_scores(&prepared_ids)?;
     }
+    after_phase1();
 
-    let result = match score_db.delete_chart_scores(scope) {
+    let result = match score_db.delete_chart_scores_with_before_commit(scope, before_phase2_commit)
+    {
         Ok(result) => result,
         Err(error) => {
             if !prepared_ids.is_empty() {
@@ -134,6 +159,10 @@ pub fn execute_local_chart_score_deletion(
 /// Reconcile incomplete two-phase local score deletions between `score.db` and `network.db` before
 /// claiming IR jobs:
 ///
+/// - Coordinates on the per-profile deletion lock (`.local-score-delete.lock` + in-process lock).
+///   If another thread or process is currently executing `execute_local_chart_score_deletion`,
+///   reconciliation is skipped so active Phase 1 `'pending'` pause markers are never rolled back
+///   prematurely; `claim_*` continues to respect those `'pending'` markers.
 /// - Any ID recorded in `score.db`'s `deleted_score_history_ids` outbox was committed in
 ///   `score.db`: confirm it in `network.db`, physically delete unfinished single-chart IR jobs,
 ///   and clear the outbox.
@@ -149,10 +178,44 @@ pub fn reconcile_deleted_local_scores_with_network_db(
     if !score_db_path.is_file() {
         return Ok(0);
     }
-    let mut score_db = ScoreDatabase::open(score_db_path)?;
-    let mut total_cancelled = 0u32;
 
+    let lock_path = lock_path_for_score_db(score_db_path);
+    // If a profile deletion lock file already exists (or another thread in this process holds the
+    // deletion lock), attempt to acquire it *before* opening score.db so an in-flight deletion
+    // never contends on SQLite and its Phase 1 `'pending'` markers are never rolled back.
+    let mut delete_lock = if lock_path.exists() || is_in_process_lock_held(&lock_path) {
+        match LocalScoreDeleteLockGuard::try_lock(score_db_path)? {
+            Some(guard) => Some(guard),
+            None => return Ok(0),
+        }
+    } else {
+        None
+    };
+
+    let mut score_db = ScoreDatabase::open(score_db_path)?;
     let outbox_ids = score_db.pending_deleted_score_history_ids()?;
+    let pending_in_net = network_db.pending_delete_local_score_ids()?;
+    if outbox_ids.is_empty() && pending_in_net.is_empty() {
+        return Ok(0);
+    }
+
+    // If the lock file did not exist on the fast path above, acquire it now and re-read both DBs
+    // so we still serialize against a deletion that started concurrently.
+    let (outbox_ids, pending_in_net) = if delete_lock.is_none() {
+        let Some(guard) = LocalScoreDeleteLockGuard::try_lock(score_db_path)? else {
+            return Ok(0);
+        };
+        delete_lock = Some(guard);
+        (
+            score_db.pending_deleted_score_history_ids()?,
+            network_db.pending_delete_local_score_ids()?,
+        )
+    } else {
+        (outbox_ids, pending_in_net)
+    };
+    let _guard = delete_lock;
+
+    let mut total_cancelled = 0u32;
     if !outbox_ids.is_empty() {
         let cancelled = network_db.cancel_unsent_ir_jobs_for_local_scores(&outbox_ids)?;
         total_cancelled = total_cancelled.saturating_add(cancelled);
@@ -164,7 +227,11 @@ pub fn reconcile_deleted_local_scores_with_network_db(
         }
     }
 
-    let pending_in_net = network_db.pending_delete_local_score_ids()?;
+    let pending_in_net = if !outbox_ids.is_empty() {
+        network_db.pending_delete_local_score_ids()?
+    } else {
+        pending_in_net
+    };
     if !pending_in_net.is_empty() {
         let alive_in_score_db = score_db.existing_score_history_ids(&pending_in_net)?;
         let (still_alive, committed_gone): (Vec<i64>, Vec<i64>) =
@@ -179,6 +246,138 @@ pub fn reconcile_deleted_local_scores_with_network_db(
     }
 
     Ok(total_cancelled)
+}
+
+fn lock_path_for_score_db(score_db_path: &Path) -> PathBuf {
+    score_db_path.with_file_name(LOCAL_SCORE_DELETE_LOCK_FILE)
+}
+
+fn normalize_lock_key(lock_path: &Path) -> PathBuf {
+    let normalized = match lock_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => {
+            let canon_parent = parent.canonicalize().unwrap_or_else(|_| parent.to_path_buf());
+            match lock_path.file_name() {
+                Some(name) => canon_parent.join(name),
+                None => canon_parent,
+            }
+        }
+        _ => lock_path.to_path_buf(),
+    };
+    #[cfg(windows)]
+    {
+        PathBuf::from(normalized.to_string_lossy().to_ascii_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        normalized
+    }
+}
+
+fn in_process_delete_locks() -> &'static (Mutex<HashSet<PathBuf>>, Condvar) {
+    static LOCKS: OnceLock<(Mutex<HashSet<PathBuf>>, Condvar)> = OnceLock::new();
+    LOCKS.get_or_init(|| (Mutex::new(HashSet::new()), Condvar::new()))
+}
+
+fn is_in_process_lock_held(lock_path: &Path) -> bool {
+    let key = normalize_lock_key(lock_path);
+    let (mutex, _) = in_process_delete_locks();
+    let held = mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    held.contains(&key)
+}
+
+struct InProcessLockGuard {
+    key: PathBuf,
+}
+
+impl InProcessLockGuard {
+    fn lock_blocking(key: PathBuf) -> Self {
+        let (mutex, cvar) = in_process_delete_locks();
+        let mut held = mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while held.contains(&key) {
+            held = cvar.wait(held).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        held.insert(key.clone());
+        Self { key }
+    }
+
+    fn try_lock(key: PathBuf) -> Option<Self> {
+        let (mutex, _) = in_process_delete_locks();
+        let mut held = mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if held.insert(key.clone()) { Some(Self { key }) } else { None }
+    }
+}
+
+impl Drop for InProcessLockGuard {
+    fn drop(&mut self) {
+        let (mutex, cvar) = in_process_delete_locks();
+        let mut held = mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        held.remove(&self.key);
+        cvar.notify_all();
+    }
+}
+
+struct LocalScoreDeleteLockGuard {
+    // Drop OS file lock first, then release the in-process path lock.
+    _file: File,
+    _in_process: InProcessLockGuard,
+}
+
+impl LocalScoreDeleteLockGuard {
+    fn lock_blocking(score_db_path: &Path) -> Result<Self> {
+        let lock_path = lock_path_for_score_db(score_db_path);
+        if let Some(parent) = lock_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create profile directory {}", parent.display())
+            })?;
+        }
+        bmz_updater::manifest::reject_link(&lock_path).with_context(|| {
+            format!("refusing to use link/reparse point lock {}", lock_path.display())
+        })?;
+        let in_process = InProcessLockGuard::lock_blocking(normalize_lock_key(&lock_path));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .with_context(|| format!("failed to open local delete lock {}", lock_path.display()))?;
+        file.lock()
+            .with_context(|| format!("failed to lock local delete lock {}", lock_path.display()))?;
+        Ok(Self { _file: file, _in_process: in_process })
+    }
+
+    fn try_lock(score_db_path: &Path) -> Result<Option<Self>> {
+        let lock_path = lock_path_for_score_db(score_db_path);
+        if let Some(parent) = lock_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create profile directory {}", parent.display())
+            })?;
+        }
+        bmz_updater::manifest::reject_link(&lock_path).with_context(|| {
+            format!("refusing to use link/reparse point lock {}", lock_path.display())
+        })?;
+        let Some(in_process) = InProcessLockGuard::try_lock(normalize_lock_key(&lock_path)) else {
+            return Ok(None);
+        };
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .with_context(|| format!("failed to open local delete lock {}", lock_path.display()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file, _in_process: in_process })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error).with_context(|| {
+                format!("failed to lock local delete lock {}", lock_path.display())
+            }),
+        }
+    }
 }
 
 impl ScoreDatabase {
@@ -336,6 +535,14 @@ impl ScoreDatabase {
     pub fn delete_chart_scores(
         &mut self,
         scope: ChartScoreDeleteScope,
+    ) -> Result<ChartScoreDeleteResult> {
+        self.delete_chart_scores_with_before_commit(scope, || {})
+    }
+
+    fn delete_chart_scores_with_before_commit(
+        &mut self,
+        scope: ChartScoreDeleteScope,
+        before_commit: impl FnOnce(),
     ) -> Result<ChartScoreDeleteResult> {
         let sha_hex = hash_to_hex(&scope.chart_sha256());
         let deleted_at = std::time::SystemTime::now()
@@ -518,6 +725,7 @@ impl ScoreDatabase {
             }
         }
 
+        before_commit();
         tx.commit()?;
         Ok(ChartScoreDeleteResult {
             deleted_best_buckets,
@@ -1342,5 +1550,211 @@ mod tests {
         assert!(net.is_local_score_deleted(history_id).unwrap());
         assert!(net.pending_delete_local_score_ids().unwrap().is_empty());
         assert!(net.claim_pending_ir_score_jobs(10_000, 10, true).unwrap().is_empty());
+    }
+
+    fn open_score_db_at(path: &Path) -> ScoreDatabase {
+        let mut conn = Connection::open(path).unwrap();
+        crate::storage::common::configure_connection(&conn).unwrap();
+        run_migrations(&mut conn, SCORE_MIGRATIONS).unwrap();
+        ScoreDatabase::from_connection(conn)
+    }
+
+    fn open_network_db_at(path: &Path) -> NetworkDatabase {
+        let mut conn = Connection::open(path).unwrap();
+        crate::storage::common::configure_connection(&conn).unwrap();
+        run_migrations(&mut conn, NETWORK_MIGRATIONS).unwrap();
+        NetworkDatabase::from_connection(conn)
+    }
+
+    #[test]
+    fn in_flight_deletion_phase1_and_before_phase2_commit_are_not_reverted_by_concurrent_reconcile()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let score_db_path = dir.path().join("score.db");
+        let network_db_path = dir.path().join("network.db");
+
+        let mut score_db = open_score_db_at(&score_db_path);
+        let mut net = open_network_db_at(&network_db_path);
+
+        let target_sha = [0x91u8; 32];
+        let other_sha = [0x92u8; 32];
+        let target_sha_hex = hash_to_hex(&target_sha);
+        let other_sha_hex = hash_to_hex(&other_sha);
+        let target_key = ScoreKey::with_options(
+            target_sha,
+            LnScorePolicy::AutoLn,
+            DoubleOptionScoreBucket::Off,
+            RuleMode::Beatoraja,
+        );
+
+        let target_history_id = insert_bucket_fixture(
+            &score_db,
+            &target_sha_hex,
+            LnScorePolicy::AutoLn.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            RuleMode::Beatoraja.as_str(),
+            200,
+            "",
+            None,
+        );
+        let other_history_id = insert_bucket_fixture(
+            &score_db,
+            &other_sha_hex,
+            LnScorePolicy::AutoLn.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            RuleMode::Beatoraja.as_str(),
+            150,
+            "",
+            None,
+        );
+
+        net.conn()
+            .execute(
+                "INSERT INTO ir_score_jobs (
+                    provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                    payload_json, status, attempt_count, next_attempt_at, created_at, updated_at,
+                    submission_key
+                 ) VALUES
+                    ('bmz', 'acc1', 'score', ?1, ?2, 'AutoLn', '{}', 'pending', 0, 0, 1, 1, 'sub-target'),
+                    ('bmz', 'acc1', 'score', ?3, ?4, 'AutoLn', '{}', 'pending', 0, 0, 1, 1, 'sub-other')",
+                params![target_history_id, target_sha_hex, other_history_id, other_sha_hex],
+            )
+            .unwrap();
+
+        let probe_concurrent_sync =
+            |stage: &str, score_path: PathBuf, net_path: PathBuf, target_id: i64, other_id: i64| {
+                let stage = stage.to_owned();
+                std::thread::spawn(move || {
+                    let mut bg_net = NetworkDatabase::open(&net_path).unwrap();
+                    let cancelled =
+                        reconcile_deleted_local_scores_with_network_db(&mut bg_net, &score_path)
+                            .unwrap();
+                    assert_eq!(cancelled, 0, "{stage}: reconcile must skip active deletion");
+                    assert!(
+                        bg_net.is_local_score_delete_pending(target_id).unwrap(),
+                        "{stage}: pending marker must not be rolled back while deletion is active"
+                    );
+                    let claimed = bg_net.claim_pending_ir_score_jobs(10_000, 10, true).unwrap();
+                    assert!(
+                        claimed.iter().all(|job| job.local_score_id != target_id),
+                        "{stage}: target job must never be claimed during active deletion"
+                    );
+                    // Release unrelated job if claimed so later assertions remain deterministic.
+                    for job in claimed {
+                        assert_eq!(job.local_score_id, other_id);
+                        bg_net.release_paused_sending_ir_score_job(job.id, 10_000).unwrap();
+                    }
+                })
+                .join()
+                .unwrap();
+            };
+
+        let p1_score = score_db_path.clone();
+        let p1_net = network_db_path.clone();
+        let p2_score = score_db_path.clone();
+        let p2_net = network_db_path.clone();
+
+        let outcome = execute_local_chart_score_deletion_inner(
+            &mut score_db,
+            &mut net,
+            ChartScoreDeleteScope::CurrentBucket(target_key),
+            move || {
+                probe_concurrent_sync(
+                    "after_phase1",
+                    p1_score,
+                    p1_net,
+                    target_history_id,
+                    other_history_id,
+                );
+            },
+            move || {
+                probe_concurrent_sync(
+                    "before_phase2_commit",
+                    p2_score,
+                    p2_net,
+                    target_history_id,
+                    other_history_id,
+                );
+            },
+        )
+        .unwrap();
+
+        assert!(outcome.ir_sync_error.is_none());
+        assert_eq!(outcome.result.deleted_history_ids, vec![target_history_id]);
+        assert!(net.is_local_score_deleted(target_history_id).unwrap());
+        assert!(!net.is_local_score_delete_pending(target_history_id).unwrap());
+        let remaining_claimed = net.claim_pending_ir_score_jobs(20_000, 10, true).unwrap();
+        assert_eq!(remaining_claimed.len(), 1);
+        assert_eq!(remaining_claimed[0].local_score_id, other_history_id);
+    }
+
+    #[test]
+    fn external_process_delete_lock_prevents_reconcile_from_reverting_pending_markers() {
+        let dir = tempfile::tempdir().unwrap();
+        let score_db_path = dir.path().join("score.db");
+        let network_db_path = dir.path().join("network.db");
+
+        let score_db = open_score_db_at(&score_db_path);
+        let mut net = open_network_db_at(&network_db_path);
+        let sha = [0x93u8; 32];
+        let sha_hex = hash_to_hex(&sha);
+        let history_id = insert_bucket_fixture(
+            &score_db,
+            &sha_hex,
+            LnScorePolicy::AutoLn.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            RuleMode::Beatoraja.as_str(),
+            210,
+            "",
+            None,
+        );
+        net.conn()
+            .execute(
+                "INSERT INTO ir_score_jobs (
+                    provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                    payload_json, status, attempt_count, next_attempt_at, last_error,
+                    created_at, updated_at, submission_key
+                 ) VALUES (
+                    'bmz', 'acc1', 'score', ?1, ?2, 'AutoLn',
+                    '{\"idempotency_key\":\"cross-proc\"}', 'failed', 2, 10, '503',
+                    1, 5, 'cross-proc'
+                 )",
+                params![history_id, sha_hex],
+            )
+            .unwrap();
+        drop(score_db);
+
+        // Simulate another process holding the OS lock during Phase 1..Phase 2 (bypassing our
+        // in-process lock registry so this exercises the cross-process OS file lock path).
+        let lock_path = lock_path_for_score_db(&score_db_path);
+        let external_lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        external_lock.try_lock().unwrap();
+        net.prepare_delete_local_scores(&[history_id]).unwrap();
+
+        // While the other process holds the OS lock, reconcile must NOT revert `'pending'` and
+        // claim must NOT acquire the paused job.
+        let cancelled =
+            reconcile_deleted_local_scores_with_network_db(&mut net, &score_db_path).unwrap();
+        assert_eq!(cancelled, 0);
+        assert!(net.is_local_score_delete_pending(history_id).unwrap());
+        assert!(net.claim_pending_ir_score_jobs(10_000, 10, true).unwrap().is_empty());
+
+        // Dropping the OS lock simulates process crash before score.db commit: reconcile now
+        // safely restores the paused job with its original attempt_count intact.
+        drop(external_lock);
+        let cancelled =
+            reconcile_deleted_local_scores_with_network_db(&mut net, &score_db_path).unwrap();
+        assert_eq!(cancelled, 0);
+        assert!(!net.is_local_score_delete_pending(history_id).unwrap());
+        let claimed = net.claim_pending_ir_score_jobs(10_000, 10, false).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].local_score_id, history_id);
+        assert_eq!(claimed[0].attempt_count, 2);
     }
 }

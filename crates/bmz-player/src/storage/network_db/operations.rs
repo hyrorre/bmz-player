@@ -1609,6 +1609,57 @@ impl NetworkDatabase {
         Ok(deleted_local_score_state_conn(&self.conn, IrJobKind::Score, local_score_id)?
             == Some(DeletedLocalScoreState::Pending))
     }
+
+    /// Check whether a previously claimed single-chart IR job has been paused (`state = 'pending'`)
+    /// or confirmed/removed by local score deletion before starting an outbound HTTP submission.
+    pub fn check_claimed_ir_score_job_delete_state(
+        &self,
+        job_id: i64,
+        kind: IrJobKind,
+        local_score_id: i64,
+    ) -> Result<ClaimedJobDeleteState> {
+        if !matches!(kind, IrJobKind::Score | IrJobKind::Replay | IrJobKind::Attestation) {
+            return Ok(ClaimedJobDeleteState::Active);
+        }
+        if let Some(state) = deleted_local_score_state_conn(&self.conn, kind, local_score_id)? {
+            return Ok(match state {
+                DeletedLocalScoreState::Pending => ClaimedJobDeleteState::PausedPendingDelete,
+                DeletedLocalScoreState::Confirmed => ClaimedJobDeleteState::Deleted,
+            });
+        }
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ir_score_jobs WHERE id = ?1)",
+            [job_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(ClaimedJobDeleteState::Deleted);
+        }
+        Ok(ClaimedJobDeleteState::Active)
+    }
+
+    /// Release a claimed (`sending`) job back to `pending`/`failed` when local score deletion is
+    /// paused in Phase 1 (`state = 'pending'`), preserving `attempt_count`, `next_attempt_at`,
+    /// `last_error`, and `payload_json`.
+    pub fn release_paused_sending_ir_score_job(&mut self, job_id: i64, now: i64) -> Result<bool> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE ir_score_jobs
+             SET status = CASE WHEN attempt_count > 0 THEN 'failed' ELSE 'pending' END,
+                 updated_at = ?2
+             WHERE id = ?1
+               AND status = 'sending'
+               AND kind IN ('score', 'replay', 'attestation')
+               AND NOT EXISTS (
+                   SELECT 1 FROM ir_deleted_local_scores d
+                   WHERE d.local_score_id = ir_score_jobs.local_score_id
+                     AND d.state = 'confirmed'
+               )",
+            params![job_id, now],
+        )?;
+        tx.commit()?;
+        Ok(updated > 0)
+    }
 }
 use super::rows::{ir_score_job_from_row, ir_score_job_summary_from_row, sql_placeholders};
 use super::*;

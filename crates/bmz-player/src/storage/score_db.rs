@@ -55,6 +55,10 @@ pub struct ScoreDatabase {
 }
 
 impl ScoreDatabase {
+    pub(crate) fn file_path(&self) -> Option<std::path::PathBuf> {
+        self.conn.path().filter(|path| !path.is_empty()).map(std::path::PathBuf::from)
+    }
+
     pub fn store_kaleid_evidence(
         &self,
         history_id: i64,
