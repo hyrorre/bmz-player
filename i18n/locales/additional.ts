@@ -18,6 +18,13 @@ const ja = {
       deletedToast: 'スコアを {count} 件削除しました',
       deletedSingleToast: 'スコア履歴を削除しました',
       deleteFailed: 'スコアの削除に失敗しました。',
+      doubleOptionLabel: 'DOUBLE区分',
+      expectedDeleteCount: '削除予定件数: {count} 件',
+      loadingSummary: '削除対象件数を確認しています...',
+      summaryLoadFailed: '削除対象件数の取得に失敗しました。',
+      noScoresToDelete: '選択した範囲に削除対象のスコアはありません。',
+      allBucketsIncludesDoubleNote:
+        '全区分には通常（off）に加えて BATTLE / BATTLE AS および全 LN・RULE 区分が含まれます。',
     },
     reportShare: {
       saveImage: '画像を保存',
@@ -293,6 +300,13 @@ const en = {
       deletedToast: 'Deleted {count} score entries',
       deletedSingleToast: 'Deleted score entry',
       deleteFailed: 'Failed to delete score.',
+      doubleOptionLabel: 'DOUBLE bucket',
+      expectedDeleteCount: 'Entries to delete: {count}',
+      loadingSummary: 'Checking number of entries to delete...',
+      summaryLoadFailed: 'Failed to load deletion count.',
+      noScoresToDelete: 'There are no score entries to delete in the selected scope.',
+      allBucketsIncludesDoubleNote:
+        'All buckets includes normal (off), BATTLE, BATTLE AS, and all LN / RULE buckets.',
     },
     reportShare: {
       saveImage: 'Save image',
@@ -569,6 +583,13 @@ const ko = {
       deletedToast: '스코어 {count}건을 삭제했습니다',
       deletedSingleToast: '스코어 기록을 삭제했습니다',
       deleteFailed: '스코어 삭제에 실패했습니다.',
+      doubleOptionLabel: 'DOUBLE 구분',
+      expectedDeleteCount: '삭제 예정 건수: {count}건',
+      loadingSummary: '삭제 대상 건수를 확인하는 중...',
+      summaryLoadFailed: '삭제 대상 건수를 불러오지 못했습니다.',
+      noScoresToDelete: '선택한 범위에 삭제할 스코어가 없습니다.',
+      allBucketsIncludesDoubleNote:
+        '모든 구분에는 일반(off), BATTLE, BATTLE AS 및 모든 LN / RULE 구분이 포함됩니다.',
     },
     reportShare: {
       saveImage: '이미지 저장',
@@ -838,6 +859,13 @@ const zhCN = {
       deletedToast: '已删除 {count} 条成绩记录',
       deletedSingleToast: '已删除该条成绩记录',
       deleteFailed: '删除成绩失败。',
+      doubleOptionLabel: 'DOUBLE 区分',
+      expectedDeleteCount: '预计删除条数：{count} 条',
+      loadingSummary: '正在查询预计删除条数...',
+      summaryLoadFailed: '获取预计删除条数失败。',
+      noScoresToDelete: '所选范围内没有可删除的成绩记录。',
+      allBucketsIncludesDoubleNote:
+        '全部区分包含普通（off）、BATTLE、BATTLE AS 以及所有 LN / RULE 区分。',
     },
     reportShare: {
       saveImage: '保存图片',
@@ -1105,6 +1133,13 @@ const zhTW = {
       deletedToast: '已刪除 {count} 筆成績紀錄',
       deletedSingleToast: '已刪除該筆成績紀錄',
       deleteFailed: '刪除成績失敗。',
+      doubleOptionLabel: 'DOUBLE 區分',
+      expectedDeleteCount: '預計刪除筆數：{count} 筆',
+      loadingSummary: '正在查詢預計刪除筆數...',
+      summaryLoadFailed: '取得預計刪除筆數失敗。',
+      noScoresToDelete: '所選範圍內沒有可刪除的成績紀錄。',
+      allBucketsIncludesDoubleNote:
+        '全部區分包含一般（off）、BATTLE、BATTLE AS 以及所有 LN / RULE 區分。',
     },
     reportShare: {
       saveImage: '儲存圖片',

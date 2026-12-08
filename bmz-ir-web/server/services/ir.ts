@@ -34,7 +34,12 @@ export {
   deleteLocalBackfillScores,
   deleteSelfChartScores,
   deleteSelfScoreById,
+  getSelfChartScoreDeleteSummary,
   submitScore,
+} from './ir/submission'
+export type {
+  SelfChartScoreDeleteBucketSummary,
+  SelfChartScoreDeleteSummary,
 } from './ir/submission'
 export { resolveVerification, stableStringify } from './ir/verification'
 

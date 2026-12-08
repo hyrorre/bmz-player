@@ -4,7 +4,11 @@ import type { BatchItem } from 'drizzle-orm/batch'
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { db, schema } from 'hub:db'
 import { deletedScoreTombstones } from '../../db/schema'
-import { isScoreHistoryRevisionMismatch, isUniqueConstraintError } from '../../utils/db_errors'
+import {
+  isDeletedScoreTriggerError,
+  isScoreHistoryRevisionMismatch,
+  isUniqueConstraintError,
+} from '../../utils/db_errors'
 import { assertCanSubmit, assertCanWriteScore } from '../moderation/enforcement'
 import { assertSupportedClientVersion } from './client_version'
 import { assertIdempotentSubmission } from './idempotency'
@@ -808,9 +812,60 @@ async function isDeletedScoreIdempotencyKey(
   return Boolean(row)
 }
 
-function isDeletedScoreTriggerError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? '')
-  return message.includes('SCORE_DELETED')
+export interface SelfChartScoreDeleteBucketSummary {
+  ln_policy: LnScorePolicy
+  double_option: IrDoubleOption
+  rule_mode: IrRuleMode
+  scoring: 'bms_ex_score_v1'
+  count: number
+}
+
+export interface SelfChartScoreDeleteSummary {
+  chart_sha256: string
+  total_count: number
+  buckets: SelfChartScoreDeleteBucketSummary[]
+}
+
+export async function getSelfChartScoreDeleteSummary(
+  user: IrRequestUser,
+  chartSha256: string,
+): Promise<SelfChartScoreDeleteSummary> {
+  const rows = await db
+    .select({
+      ln_policy: schema.scores.lnPolicy,
+      double_option: schema.scores.doubleOption,
+      rule_mode: schema.scores.ruleMode,
+      scoring: schema.scores.scoring,
+      count: sql<number>`count(*)`,
+    })
+    .from(schema.scores)
+    .where(
+      and(
+        eq(schema.scores.playerId, user.id),
+        eq(schema.scores.chartSha256, chartSha256),
+        eq(schema.scores.accepted, true),
+      ),
+    )
+    .groupBy(
+      schema.scores.lnPolicy,
+      schema.scores.doubleOption,
+      schema.scores.ruleMode,
+      schema.scores.scoring,
+    )
+
+  const buckets: SelfChartScoreDeleteBucketSummary[] = rows.map((row) => ({
+    ln_policy: row.ln_policy as LnScorePolicy,
+    double_option: row.double_option as IrDoubleOption,
+    rule_mode: row.rule_mode as IrRuleMode,
+    scoring: row.scoring as 'bms_ex_score_v1',
+    count: Number(row.count ?? 0),
+  }))
+  const totalCount = buckets.reduce((sum, bucket) => sum + bucket.count, 0)
+  return {
+    chart_sha256: chartSha256,
+    total_count: totalCount,
+    buckets,
+  }
 }
 
 export function partitionLocalBackfillRows<

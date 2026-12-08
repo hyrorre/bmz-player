@@ -195,8 +195,14 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             include_ranking,
         )
         .await;
-        let mut completion =
-            JobCompletion { network_db, report: &mut report, logs_dir, job: &job, now: job_now };
+        let mut completion = JobCompletion {
+            network_db,
+            report: &mut report,
+            logs_dir,
+            job: &job,
+            is_bmz_official: crate::ir::bmz_official::is_bmz_rival_provider(provider),
+            now: job_now,
+        };
         match submitted {
             Ok(submitted) => completion.complete(submitted)?,
             Err(error) => {
