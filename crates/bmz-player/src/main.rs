@@ -183,28 +183,21 @@ async fn main() -> ExitCode {
             }
         }
     }
-    if restart.is_none() {
-        bmz_player::paths::migrate_installer_appdata_if_needed();
-    }
-    let app_paths = match restart
-        .map(|context| {
-            Ok(bmz_player::paths::AppPaths::from_dirs(
+    let (app_paths, _appdata_use_guard) =
+        match bmz_player::paths::prepare_startup_app_paths(restart.map(|context| {
+            bmz_player::paths::AppPaths::from_dirs(
                 context.resource_dir,
                 context.data_dir,
                 context.cache_dir,
                 context.logs_dir,
-            ))
-        })
-        .unwrap_or_else(bmz_player::paths::resolve_app_paths)
-    {
-        Ok(paths) => paths,
-        Err(error) => {
-            bmz_player::stdio::stderr_line(format_args!("Error: {error:#}"));
-            return ExitCode::FAILURE;
-        }
-    };
-    let _appdata_use_guard =
-        bmz_player::paths::hold_appdata_shared_lock_if_using_legacy(&app_paths);
+            )
+        })) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                bmz_player::stdio::stderr_line(format_args!("Error: {error:#}"));
+                return ExitCode::FAILURE;
+            }
+        };
     let (startup_logging, startup_logging_error) =
         match load_startup_logging_config(&app_paths.config_toml) {
             Ok(config) => (config, None),

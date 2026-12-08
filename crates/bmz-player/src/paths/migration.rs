@@ -2,18 +2,22 @@ use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use bmz_updater::manifest::reject_link;
 use rusqlite::{Connection, OpenFlags};
 
 use super::{
-    DATA_PATH_PREFIX, has_existing_user_data, is_writable_install_root, normalize_library_path,
-    normalize_path_lexically, platform_data_dir, same_path,
+    AppPaths, DATA_PATH_PREFIX, has_existing_user_data, is_writable_install_root,
+    normalize_library_path, normalize_path_lexically, platform_data_dir, same_path,
 };
 
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
-const MIGRATION_LOCK_FILE: &str = ".bmz-data-migration.lock";
+pub const APPDATA_MIGRATION_LOCK_FILE: &str = ".bmz-data-migration.lock";
+const MIGRATION_LOCK_FILE: &str = APPDATA_MIGRATION_LOCK_FILE;
+const SHARED_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+const SHARED_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const SQLITE_COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 const SKIN_SLOT_KEYS: [&str; 14] = [
     "select",
@@ -34,6 +38,7 @@ const SKIN_SLOT_KEYS: [&str; 14] = [
 
 /// Holds a shared OS file lock on legacy AppData while this process is actively using it,
 /// so another installation does not attempt to migrate AppData concurrently.
+#[derive(Debug)]
 pub struct AppDataUseGuard {
     _file: File,
 }
@@ -78,39 +83,132 @@ pub fn migrate_installer_appdata_if_needed() {
     }
 }
 
-/// Acquire a shared lock on legacy AppData when `app_paths.data_dir` resolves to it.
-pub fn hold_appdata_shared_lock_if_using_legacy(
-    app_paths: &super::AppPaths,
-) -> Option<AppDataUseGuard> {
-    let appdata = platform_data_dir()?;
-    if !same_path(&app_paths.data_dir, &appdata) {
-        return None;
-    }
-    acquire_appdata_shared_lock(&appdata).ok()
+/// Resolve startup `AppPaths`, running automatic legacy AppData migration when applicable,
+/// and acquire a shared AppData lock whenever the resolved `data_dir` is legacy AppData.
+///
+/// If another process currently holds an exclusive AppData lock (e.g. an ongoing migration or
+/// legacy AppData cleanup), waits briefly for it to finish and re-resolves `AppPaths` so a
+/// newly created adjacent `data/` directory is picked up cleanly. If the shared lock still
+/// cannot be acquired, returns `Err` so startup aborts *before* opening any config, log, or DB.
+pub fn prepare_startup_app_paths(
+    restart_paths: Option<AppPaths>,
+) -> Result<(AppPaths, Option<AppDataUseGuard>)> {
+    let legacy_appdata = platform_data_dir();
+    prepare_startup_app_paths_with(
+        restart_paths,
+        legacy_appdata.as_deref(),
+        migrate_installer_appdata_if_needed,
+        super::resolve_app_paths,
+        SHARED_LOCK_WAIT_TIMEOUT,
+    )
 }
 
-pub(crate) fn acquire_appdata_shared_lock(appdata_dir: &Path) -> Result<AppDataUseGuard> {
-    if !appdata_dir.is_dir() {
-        bail!("legacy AppData directory does not exist: {}", appdata_dir.display());
+fn prepare_startup_app_paths_with(
+    restart_paths: Option<AppPaths>,
+    legacy_appdata: Option<&Path>,
+    mut run_migration: impl FnMut(),
+    mut resolve_paths: impl FnMut() -> Result<AppPaths>,
+    wait_timeout: Duration,
+) -> Result<(AppPaths, Option<AppDataUseGuard>)> {
+    if let Some(paths) = restart_paths {
+        let guard = hold_appdata_shared_lock_for_legacy(&paths, legacy_appdata)?;
+        return Ok((paths, guard));
     }
-    reject_link(appdata_dir)?;
+
+    run_migration();
+    let deadline = Instant::now() + wait_timeout;
+    loop {
+        let paths = resolve_paths()?;
+        match hold_appdata_shared_lock_for_legacy(&paths, legacy_appdata) {
+            Ok(guard) => return Ok((paths, guard)),
+            Err(LockAcquireError::WouldBlock(error)) => {
+                if Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(SHARED_LOCK_POLL_INTERVAL);
+            }
+            Err(LockAcquireError::Other(error)) => return Err(error),
+        }
+    }
+}
+
+enum LockAcquireError {
+    WouldBlock(anyhow::Error),
+    Other(anyhow::Error),
+}
+
+impl From<LockAcquireError> for anyhow::Error {
+    fn from(value: LockAcquireError) -> Self {
+        match value {
+            LockAcquireError::WouldBlock(err) | LockAcquireError::Other(err) => err,
+        }
+    }
+}
+
+/// Acquire a shared lock on legacy AppData when `app_paths.data_dir` resolves to it.
+///
+/// Propagates errors instead of swallowing them so callers never open DBs or configs while
+/// another process holds an exclusive AppData migration/cleanup lock.
+pub fn hold_appdata_shared_lock_if_using_legacy(
+    app_paths: &AppPaths,
+) -> Result<Option<AppDataUseGuard>> {
+    let appdata = platform_data_dir();
+    hold_appdata_shared_lock_for_legacy(app_paths, appdata.as_deref()).map_err(Into::into)
+}
+
+fn hold_appdata_shared_lock_for_legacy(
+    app_paths: &AppPaths,
+    legacy_appdata: Option<&Path>,
+) -> std::result::Result<Option<AppDataUseGuard>, LockAcquireError> {
+    let Some(appdata) = legacy_appdata else {
+        return Ok(None);
+    };
+    if !same_path(&app_paths.data_dir, appdata) {
+        return Ok(None);
+    }
+    acquire_appdata_shared_lock_inner(&app_paths.data_dir).map(Some)
+}
+
+#[cfg(test)]
+pub(crate) fn acquire_appdata_shared_lock(appdata_dir: &Path) -> Result<AppDataUseGuard> {
+    acquire_appdata_shared_lock_inner(appdata_dir).map_err(Into::into)
+}
+
+fn acquire_appdata_shared_lock_inner(
+    appdata_dir: &Path,
+) -> std::result::Result<AppDataUseGuard, LockAcquireError> {
+    if !appdata_dir.exists() {
+        std::fs::create_dir_all(appdata_dir)
+            .with_context(|| {
+                format!("failed to create legacy AppData directory {}", appdata_dir.display())
+            })
+            .map_err(LockAcquireError::Other)?;
+    }
+    if !appdata_dir.is_dir() {
+        return Err(LockAcquireError::Other(anyhow::anyhow!(
+            "legacy AppData path is not a directory: {}",
+            appdata_dir.display()
+        )));
+    }
     let lock_path = appdata_dir.join(MIGRATION_LOCK_FILE);
-    reject_link(&lock_path)?;
+    reject_link(&lock_path).map_err(LockAcquireError::Other)?;
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(&lock_path)
-        .with_context(|| format!("failed to open AppData lock {}", lock_path.display()))?;
+        .with_context(|| format!("failed to open AppData lock {}", lock_path.display()))
+        .map_err(LockAcquireError::Other)?;
     match file.try_lock_shared() {
         Ok(()) => Ok(AppDataUseGuard { _file: file }),
-        Err(TryLockError::WouldBlock) => {
-            bail!("legacy AppData is exclusively locked by another migration")
-        }
-        Err(TryLockError::Error(error)) => {
-            Err(error).with_context(|| format!("failed to lock {}", lock_path.display()))
-        }
+        Err(TryLockError::WouldBlock) => Err(LockAcquireError::WouldBlock(anyhow::anyhow!(
+            "legacy AppData {} is exclusively locked by another migration or cleanup; please retry after it finishes",
+            appdata_dir.display()
+        ))),
+        Err(TryLockError::Error(error)) => Err(LockAcquireError::Other(
+            anyhow::Error::from(error).context(format!("failed to lock {}", lock_path.display())),
+        )),
     }
 }
 
@@ -1525,5 +1623,141 @@ roots = ["{external_norm}/ext-skin"]
 
         // Source AppData files were never mutated.
         assert_eq!(std::fs::read_to_string(appdata.join("config.toml")).unwrap(), config_toml);
+    }
+
+    #[test]
+    fn startup_aborts_without_opening_or_writing_config_or_db_when_appdata_is_exclusively_locked() {
+        let (_temp, root) = temporary_path_root("startup-blocked-by-lock");
+        let install_root = root.join("installed");
+        let appdata = root.join("appdata");
+        std::fs::create_dir_all(&install_root).unwrap();
+        std::fs::create_dir_all(&appdata).unwrap();
+        let config_path = appdata.join("config.toml");
+        std::fs::write(&config_path, b"version = 1\n").unwrap();
+        let library_path = appdata.join("library.db");
+
+        // Another process holds the exclusive migration lock on AppData.
+        let exclusive_lock = acquire_appdata_migration_lock(&appdata).unwrap();
+        let mut opened_startup_state = false;
+
+        let startup_result = prepare_startup_app_paths_with(
+            None,
+            Some(&appdata),
+            || {
+                let _ = migrate_appdata_to_adjacent_data(&install_root, &appdata, None, None);
+            },
+            || {
+                Ok(AppPaths::from_dirs(
+                    install_root.join("resources"),
+                    appdata.clone(),
+                    root.join("local/cache"),
+                    root.join("local/logs"),
+                ))
+            },
+            Duration::from_millis(40),
+        )
+        .map(|(paths, guard)| {
+            // Startup must never reach config loading, logging, or DB creation when lock fails.
+            opened_startup_state = true;
+            std::fs::write(&paths.config_toml, b"mutated").unwrap();
+            let _ = Connection::open(&paths.library_db).unwrap();
+            (paths, guard)
+        });
+        drop(exclusive_lock);
+
+        let err = startup_result.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("exclusively locked"),
+            "unexpected startup error: {err:#}"
+        );
+        assert!(!opened_startup_state, "startup proceeded past failed AppData shared lock");
+        assert_eq!(std::fs::read(&config_path).unwrap(), b"version = 1\n");
+        assert!(!library_path.exists(), "library.db must not be opened or created on lock failure");
+        assert!(!root.join("local/logs").exists(), "logs dir must not be created on lock failure");
+    }
+
+    #[test]
+    fn startup_waits_for_concurrent_migration_and_resolves_to_new_adjacent_data() {
+        let (_temp, root) = temporary_path_root("startup-waits-migration");
+        let install_root = root.join("installed");
+        let appdata = root.join("appdata");
+        std::fs::create_dir_all(&install_root).unwrap();
+        std::fs::create_dir_all(&appdata).unwrap();
+        std::fs::write(appdata.join("config.toml"), b"version = 1\n").unwrap();
+
+        let exclusive_lock = acquire_appdata_migration_lock(&appdata).unwrap();
+        let install_for_thread = install_root.clone();
+        let migrator = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            std::fs::create_dir_all(install_for_thread.join("data")).unwrap();
+            std::fs::write(install_for_thread.join("data/config.toml"), b"version = 1\n").unwrap();
+            drop(exclusive_lock);
+        });
+
+        let (paths, guard) = prepare_startup_app_paths_with(
+            None,
+            Some(&appdata),
+            || {
+                // First migration attempt sees WouldBlock and falls back to loop.
+                let _ = migrate_appdata_to_adjacent_data(&install_root, &appdata, None, None);
+            },
+            || {
+                let adjacent = install_root.join("data");
+                if adjacent.is_dir() {
+                    Ok(AppPaths::from_dirs(
+                        install_root.join("resources"),
+                        adjacent.clone(),
+                        adjacent.join("cache"),
+                        adjacent.join("logs"),
+                    ))
+                } else {
+                    Ok(AppPaths::from_dirs(
+                        install_root.join("resources"),
+                        appdata.clone(),
+                        root.join("local/cache"),
+                        root.join("local/logs"),
+                    ))
+                }
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        migrator.join().unwrap();
+
+        assert_eq!(paths.data_dir, install_root.join("data"));
+        assert!(guard.is_none(), "no legacy AppData lock needed once resolved to adjacent data/");
+    }
+
+    #[test]
+    fn first_launch_creates_missing_appdata_dir_and_retains_shared_lock() {
+        let (_temp, root) = temporary_path_root("first-launch-shared-lock");
+        let install_root = root.join("protected-install");
+        let appdata = root.join("missing-appdata");
+        assert!(!appdata.exists());
+
+        let (paths, guard) = prepare_startup_app_paths_with(
+            None,
+            Some(&appdata),
+            || {},
+            || {
+                Ok(AppPaths::from_dirs(
+                    install_root.join("resources"),
+                    appdata.clone(),
+                    root.join("local/cache"),
+                    root.join("local/logs"),
+                ))
+            },
+            Duration::from_millis(50),
+        )
+        .unwrap();
+
+        assert_eq!(paths.data_dir, appdata);
+        assert!(appdata.is_dir(), "first launch must create missing legacy AppData dir");
+        let guard = guard.expect("shared AppData lock must be held for first launch");
+        // While held, no exclusive migration/cleanup lock can be acquired on AppData.
+        assert!(acquire_appdata_migration_lock(&appdata).is_err());
+
+        drop(guard);
+        assert!(acquire_appdata_migration_lock(&appdata).is_ok());
     }
 }

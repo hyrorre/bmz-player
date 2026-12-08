@@ -10,7 +10,8 @@ mod migration;
 mod skin_access;
 
 pub use migration::{
-    AppDataUseGuard, hold_appdata_shared_lock_if_using_legacy, migrate_installer_appdata_if_needed,
+    APPDATA_MIGRATION_LOCK_FILE, AppDataUseGuard, hold_appdata_shared_lock_if_using_legacy,
+    migrate_installer_appdata_if_needed, prepare_startup_app_paths,
 };
 
 pub const RESOURCE_PATH_PREFIX: &str = "resource:";
