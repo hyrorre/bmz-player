@@ -1,10 +1,12 @@
 use std::collections::HashSet;
+use std::path::Path;
 
 use anyhow::Result;
 use bmz_core::clear::ClearType;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, TransactionBehavior, params, params_from_iter};
 
 use super::{ScoreDatabase, ScoreKey, hash_to_hex};
+use crate::storage::network_db::NetworkDatabase;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChartScoreDeleteScope {
@@ -52,6 +54,97 @@ pub struct ChartScoreDeleteResult {
     pub deleted_replay_slots: u32,
     pub deleted_unrecorded_plays: u32,
     pub unreferenced_replay_paths: Vec<String>,
+}
+
+/// Outcome of deleting local chart scores together with cancelling unsent IR jobs.
+#[derive(Debug)]
+pub struct LocalChartScoreDeletionOutcome {
+    pub result: ChartScoreDeleteResult,
+    /// Set if any newly discovered history IDs failed to synchronize into `network.db`.
+    /// Those IDs remain persisted in `score.db`'s `deleted_score_history_ids` outbox and
+    /// will be cancelled before the next IR sync, but the UI must not report clean success.
+    pub ir_sync_error: Option<String>,
+}
+
+/// Delete local chart scores and cancel corresponding unsent/in-flight IR jobs safely across
+/// `score.db` and `network.db`.
+///
+/// 1. Preview target history IDs without mutating `score.db`.
+/// 2. Record those IDs in `network.db` (`ir_deleted_local_scores`) and cancel unfinished IR jobs
+///    *before* mutating `score.db`, so a `network.db` lock/IO failure aborts without touching
+///    local scores.
+/// 3. Delete from `score.db` in a single transaction that also records `deleted_score_history_ids`
+///    as a durable outbox. If `score.db` fails, best-effort unmark `ir_deleted_local_scores`.
+/// 4. If any additional history IDs were deleted, synchronize them into `network.db`; report any
+///    sync failure explicitly instead of swallowing it.
+pub fn execute_local_chart_score_deletion(
+    score_db: &mut ScoreDatabase,
+    network_db: &mut NetworkDatabase,
+    scope: ChartScoreDeleteScope,
+) -> Result<LocalChartScoreDeletionOutcome> {
+    let preview = score_db.preview_chart_score_deletion(scope)?;
+    let pre_cancelled_ids = preview.normal_history_ids;
+    if !pre_cancelled_ids.is_empty() {
+        network_db.cancel_unsent_ir_jobs_for_local_scores(&pre_cancelled_ids)?;
+    }
+
+    let result = match score_db.delete_chart_scores(scope) {
+        Ok(result) => result,
+        Err(error) => {
+            if !pre_cancelled_ids.is_empty() {
+                let _ = network_db.unmark_deleted_local_scores(&pre_cancelled_ids);
+            }
+            return Err(error);
+        }
+    };
+
+    let pre_set: HashSet<i64> = pre_cancelled_ids.iter().copied().collect();
+    let extra_ids: Vec<i64> =
+        result.deleted_history_ids.iter().copied().filter(|id| !pre_set.contains(id)).collect();
+    if !extra_ids.is_empty()
+        && let Err(error) = network_db.cancel_unsent_ir_jobs_for_local_scores(&extra_ids)
+    {
+        return Ok(LocalChartScoreDeletionOutcome {
+            result,
+            ir_sync_error: Some(format!("{error:#}")),
+        });
+    }
+
+    if !result.deleted_history_ids.is_empty()
+        && let Err(error) =
+            score_db.acknowledge_deleted_score_history_ids(&result.deleted_history_ids)
+    {
+        tracing::warn!(
+            %error,
+            "failed to clear acknowledged deleted_score_history_ids outbox rows"
+        );
+    }
+
+    Ok(LocalChartScoreDeletionOutcome { result, ir_sync_error: None })
+}
+
+/// Reconcile any unacknowledged deleted local score IDs from `score.db` into `network.db` before
+/// claiming IR jobs, recovering cleanly from crashes or transient `network.db` failures.
+pub fn reconcile_deleted_local_scores_with_network_db(
+    network_db: &mut NetworkDatabase,
+    score_db_path: &Path,
+) -> Result<u32> {
+    if !score_db_path.is_file() {
+        return Ok(0);
+    }
+    let mut score_db = ScoreDatabase::open(score_db_path)?;
+    let pending_ids = score_db.pending_deleted_score_history_ids()?;
+    if pending_ids.is_empty() {
+        return Ok(0);
+    }
+    let cancelled = network_db.cancel_unsent_ir_jobs_for_local_scores(&pending_ids)?;
+    if let Err(error) = score_db.acknowledge_deleted_score_history_ids(&pending_ids) {
+        tracing::warn!(
+            %error,
+            "reconciled deleted local scores in network.db but failed to clear score.db outbox"
+        );
+    }
+    Ok(cancelled)
 }
 
 impl ScoreDatabase {
@@ -211,7 +304,10 @@ impl ScoreDatabase {
         scope: ChartScoreDeleteScope,
     ) -> Result<ChartScoreDeleteResult> {
         let sha_hex = hash_to_hex(&scope.chart_sha256());
-        let tx = self.conn.transaction()?;
+        let deleted_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs() as i64);
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut replay_candidates = HashSet::new();
         let mut deleted_history_ids = Vec::new();
 
@@ -378,6 +474,16 @@ impl ScoreDatabase {
         }
         unreferenced_replay_paths.sort();
 
+        if !deleted_history_ids.is_empty() {
+            let mut record_deleted = tx.prepare_cached(
+                "INSERT OR IGNORE INTO deleted_score_history_ids (local_score_id, deleted_at)
+                 VALUES (?1, ?2)",
+            )?;
+            for &id in &deleted_history_ids {
+                record_deleted.execute(params![id, deleted_at])?;
+            }
+        }
+
         tx.commit()?;
         Ok(ChartScoreDeleteResult {
             deleted_best_buckets,
@@ -386,6 +492,42 @@ impl ScoreDatabase {
             deleted_unrecorded_plays,
             unreferenced_replay_paths,
         })
+    }
+
+    pub fn pending_deleted_score_history_ids(&self) -> Result<Vec<i64>> {
+        let has_table: bool = self.conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sqlite_master
+                WHERE type = 'table' AND name = 'deleted_score_history_ids'
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_table {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT local_score_id FROM deleted_score_history_ids ORDER BY local_score_id ASC",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, i64>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    }
+
+    pub fn acknowledge_deleted_score_history_ids(&mut self, ids: &[i64]) -> Result<()> {
+        const DELETE_CHUNK_SIZE: usize = 500;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for chunk in ids.chunks(DELETE_CHUNK_SIZE) {
+            let placeholders = std::iter::repeat_n("?", chunk.len()).collect::<Vec<_>>().join(", ");
+            let sql = format!(
+                "DELETE FROM deleted_score_history_ids WHERE local_score_id IN ({placeholders})"
+            );
+            tx.execute(&sql, params_from_iter(chunk.iter()))?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 }
 
@@ -683,5 +825,283 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
         assert_eq!(remaining_statuses, vec![(103, "succeeded".to_string())]);
+    }
+
+    #[test]
+    fn cancel_in_flight_sending_job_blocks_lease_expiry_failure_retry_replay_and_attestation() {
+        use crate::storage::network_db::{
+            IrJobKind, IrJobRetryFilter, NewIrScoreJob, NewIrScoreSubmission,
+        };
+
+        let mut net = open_network_db();
+        let sha = [0x33u8; 32];
+        let sending_job_id = net
+            .enqueue_ir_score_job(&NewIrScoreJob {
+                provider: "bmz".into(),
+                account_id: "acc1".into(),
+                kind: IrJobKind::Score,
+                local_score_id: 201,
+                chart_sha256: sha,
+                ln_policy: LnScorePolicy::AutoLn,
+                payload_json: r#"{"idempotency_key":"sub-201"}"#.into(),
+                now: 100,
+            })
+            .unwrap();
+        // Background sync claims job 201, transitioning it to `sending`.
+        let claimed = net.claim_pending_ir_score_jobs(100, 10, false).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].id, sending_job_id);
+
+        // Score 202 already succeeded and has a ledger entry.
+        let succeeded_job_id = net
+            .enqueue_ir_score_job(&NewIrScoreJob {
+                provider: "bmz".into(),
+                account_id: "acc1".into(),
+                kind: IrJobKind::Score,
+                local_score_id: 202,
+                chart_sha256: sha,
+                ln_policy: LnScorePolicy::AutoLn,
+                payload_json: r#"{"idempotency_key":"sub-202"}"#.into(),
+                now: 100,
+            })
+            .unwrap();
+        net.complete_ir_score_job(
+            &NewIrScoreSubmission {
+                job_id: succeeded_job_id,
+                provider: "bmz".into(),
+                account_id: "acc1".into(),
+                kind: IrJobKind::Score,
+                local_score_id: 202,
+                remote_score_id: "remote-202".into(),
+                status: "succeeded".into(),
+                submitted_at: 110,
+                log_path: String::new(),
+                error: String::new(),
+            },
+            None,
+            "{}",
+        )
+        .unwrap();
+
+        // Course job with the same numeric ID space must stay untouched.
+        let course_job_id = net
+            .enqueue_ir_score_job(&NewIrScoreJob {
+                provider: "bmz".into(),
+                account_id: "acc1".into(),
+                kind: IrJobKind::Course,
+                local_score_id: 201,
+                chart_sha256: sha,
+                ln_policy: LnScorePolicy::AutoLn,
+                payload_json: r#"{"idempotency_key":"course-201"}"#.into(),
+                now: 100,
+            })
+            .unwrap();
+
+        // In-flight `sending` job is counted and cancelled while succeeded/course jobs stay.
+        assert_eq!(net.count_unsent_ir_jobs_for_local_scores(&[201, 202]).unwrap(), 1);
+        assert_eq!(net.cancel_unsent_ir_jobs_for_local_scores(&[201, 202]).unwrap(), 1);
+        assert!(net.is_local_score_deleted(201).unwrap());
+        assert!(net.is_local_score_deleted(202).unwrap());
+
+        // 1. After lease expiration, job 201 must not be re-claimed by any claim method.
+        assert!(
+            net.claim_pending_ir_score_jobs_for_kind(
+                "bmz",
+                "acc1",
+                IrJobKind::Score,
+                10_000,
+                10,
+                IrJobRetryFilter::ExplicitResend,
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            net.claim_pending_ir_score_job_for_local_score(
+                "bmz",
+                "acc1",
+                IrJobKind::Score,
+                201,
+                10_000,
+                true,
+            )
+            .unwrap()
+            .is_empty()
+        );
+
+        // 2. If the in-flight HTTP request later fails, mark_failed / mark_rejected must not
+        // error or resurrect retries.
+        net.mark_ir_score_job_failed(sending_job_id, 120, "network timeout", None).unwrap();
+        net.mark_ir_score_job_rejected(sending_job_id, 125, "rejected").unwrap();
+
+        // 3. If the in-flight HTTP request actually succeeded remotely, completion must not fail
+        // on missing FK and must NEVER enqueue a follow-up replay job.
+        let follow_up_replay = NewIrScoreJob {
+            provider: "bmz".into(),
+            account_id: "acc1".into(),
+            kind: IrJobKind::Replay,
+            local_score_id: 201,
+            chart_sha256: sha,
+            ln_policy: LnScorePolicy::AutoLn,
+            payload_json: r#"{"remote_score_id":"remote-201"}"#.into(),
+            now: 130,
+        };
+        net.complete_ir_score_job(
+            &NewIrScoreSubmission {
+                job_id: sending_job_id,
+                provider: "bmz".into(),
+                account_id: "acc1".into(),
+                kind: IrJobKind::Score,
+                local_score_id: 201,
+                remote_score_id: "remote-201".into(),
+                status: "succeeded".into(),
+                submitted_at: 130,
+                log_path: String::new(),
+                error: String::new(),
+            },
+            Some(&follow_up_replay),
+            "{}",
+        )
+        .unwrap();
+
+        // 4. Follow-up attestation enqueue skips locally deleted scores even though the ledger
+        // row for already-submitted score 202 is preserved.
+        assert_eq!(net.enqueue_ir_score_attestation_jobs("bmz", "acc1", 140).unwrap(), 0);
+        assert!(
+            net.has_successful_ir_score_submission("bmz", "acc1", IrJobKind::Score, 202).unwrap()
+        );
+
+        let remaining_jobs: Vec<(i64, String, String)> = net
+            .conn()
+            .prepare("SELECT id, kind, status FROM ir_score_jobs ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(
+            remaining_jobs,
+            vec![
+                (succeeded_job_id, "score".to_string(), "succeeded".to_string()),
+                (course_job_id, "course".to_string(), "pending".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn execute_local_chart_score_deletion_aborts_before_mutating_score_db_when_network_db_fails() {
+        let mut score_db = open_score_db();
+        let mut net = open_network_db();
+        let sha = [0x44u8; 32];
+        let sha_hex = hash_to_hex(&sha);
+        let key = ScoreKey::with_options(
+            sha,
+            LnScorePolicy::AutoLn,
+            DoubleOptionScoreBucket::Off,
+            RuleMode::Beatoraja,
+        );
+        let history_id = insert_bucket_fixture(
+            &score_db,
+            &sha_hex,
+            LnScorePolicy::AutoLn.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            RuleMode::Beatoraja.as_str(),
+            120,
+            "replay/a.rep",
+            None,
+        );
+        net.conn()
+            .execute(
+                "INSERT INTO ir_score_jobs (
+                    provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                    payload_json, status, attempt_count, next_attempt_at, created_at, updated_at,
+                    submission_key
+                 ) VALUES ('bmz', 'acc1', 'score', ?1, ?2, 'ln', '{}', 'pending', 0, 0, 1, 1, 'sub-1')",
+                params![history_id, sha_hex],
+            )
+            .unwrap();
+        // Force network.db writes to fail.
+        net.conn()
+            .execute(
+                "CREATE TRIGGER fail_deleted_insert BEFORE INSERT ON ir_deleted_local_scores
+                 BEGIN SELECT RAISE(ABORT, 'simulated network.db write failure'); END;",
+                [],
+            )
+            .unwrap();
+
+        let err = execute_local_chart_score_deletion(
+            &mut score_db,
+            &mut net,
+            ChartScoreDeleteScope::CurrentBucket(key),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("simulated network.db write failure"));
+
+        // score.db must remain completely intact because network.db failed first.
+        let remaining_best: i64 = score_db
+            .conn
+            .query_row("SELECT COUNT(*) FROM score_best", [], |row| row.get(0))
+            .unwrap();
+        let remaining_history: i64 = score_db
+            .conn
+            .query_row("SELECT COUNT(*) FROM score_history", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(remaining_best, 1);
+        assert_eq!(remaining_history, 1);
+    }
+
+    #[test]
+    fn reconcile_deleted_local_scores_recovers_after_crash_between_dbs() {
+        let dir = tempfile::tempdir().unwrap();
+        let score_db_path = dir.path().join("score.db");
+        let mut score_db = {
+            let mut conn = Connection::open(&score_db_path).unwrap();
+            crate::storage::common::configure_connection(&conn).unwrap();
+            run_migrations(&mut conn, SCORE_MIGRATIONS).unwrap();
+            ScoreDatabase::from_connection(conn)
+        };
+        let mut net = open_network_db();
+        let sha = [0x55u8; 32];
+        let sha_hex = hash_to_hex(&sha);
+        let key = ScoreKey::with_options(
+            sha,
+            LnScorePolicy::AutoLn,
+            DoubleOptionScoreBucket::Off,
+            RuleMode::Beatoraja,
+        );
+        let history_id = insert_bucket_fixture(
+            &score_db,
+            &sha_hex,
+            LnScorePolicy::AutoLn.as_str(),
+            DoubleOptionScoreBucket::Off.as_str(),
+            RuleMode::Beatoraja.as_str(),
+            150,
+            "",
+            None,
+        );
+        net.conn()
+            .execute(
+                "INSERT INTO ir_score_jobs (
+                    provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                    payload_json, status, attempt_count, next_attempt_at, created_at, updated_at,
+                    submission_key
+                 ) VALUES ('bmz', 'acc1', 'score', ?1, ?2, 'ln', '{}', 'sending', 0, 0, 1, 1, 'sub-crash')",
+                params![history_id, sha_hex],
+            )
+            .unwrap();
+
+        // Simulate score.db committing deletion while the process crashes before updating network.db.
+        let deleted =
+            score_db.delete_chart_scores(ChartScoreDeleteScope::CurrentBucket(key)).unwrap();
+        assert_eq!(deleted.deleted_history_ids, vec![history_id]);
+        assert_eq!(score_db.pending_deleted_score_history_ids().unwrap(), vec![history_id]);
+
+        // Before the next IR sync claims jobs, reconciliation drains score.db's outbox into network.db.
+        let cancelled =
+            reconcile_deleted_local_scores_with_network_db(&mut net, &score_db_path).unwrap();
+        assert_eq!(cancelled, 1);
+        assert!(net.is_local_score_deleted(history_id).unwrap());
+        assert!(score_db.pending_deleted_score_history_ids().unwrap().is_empty());
+        assert!(net.claim_pending_ir_score_jobs(10_000, 10, true).unwrap().is_empty());
     }
 }

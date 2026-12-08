@@ -1440,4 +1440,5 @@ delete-score-irreversible-note = この操作は取り消せません。未送�
 delete-score-confirm-delete = 削除する
 toast-delete-score-chart-required = 譜面を選択してから /deletescore を実行してください
 toast-delete-score-succeeded = 選択中の譜面のローカルスコアを削除しました
+toast-delete-score-ir-sync-warning = ローカルスコアは削除しましたが、一部の未送信IRジョブの取り消しに失敗しました（次回IR同期前に自動で取り消されます）
 toast-delete-score-failed = ローカルスコアの削除に失敗しました

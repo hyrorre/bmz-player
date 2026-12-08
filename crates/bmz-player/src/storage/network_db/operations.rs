@@ -14,6 +14,38 @@ fn job_submission_key(job: &NewIrScoreJob) -> String {
         .unwrap_or_else(|| format!("local:{}", job.local_score_id))
 }
 
+fn unix_timestamp_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs() as i64)
+}
+
+fn is_deleted_local_score_conn(
+    conn: &Connection,
+    kind: IrJobKind,
+    local_score_id: i64,
+) -> Result<bool> {
+    if kind == IrJobKind::Course {
+        return Ok(false);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM ir_deleted_local_scores WHERE local_score_id = ?1)",
+        [local_score_id],
+        |row| row.get(0),
+    )?)
+}
+
+fn purge_deleted_local_score_jobs_tx(tx: &rusqlite::Transaction<'_>) -> Result<u32> {
+    let deleted = tx.execute(
+        "DELETE FROM ir_score_jobs
+         WHERE kind IN ('score', 'replay', 'attestation')
+           AND status IN ('pending', 'failed', 'sending')
+           AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)",
+        [],
+    )?;
+    Ok(deleted as u32)
+}
+
 fn upsert_ir_score_success_ledger(
     tx: &rusqlite::Transaction<'_>,
     record: &NewIrScoreSubmission,
@@ -256,6 +288,10 @@ impl NetworkDatabase {
         preview: bool,
     ) -> Result<IrBackfillResendOutcome> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if is_deleted_local_score_conn(&tx, IrJobKind::Score, local_score_id)? {
+            tx.commit()?;
+            return Ok(IrBackfillResendOutcome::PayloadUnavailable);
+        }
         let active: Option<(String, i64)> = tx.query_row(
             "SELECT status, updated_at FROM ir_score_jobs
              WHERE provider = ?1 AND account_id = ?2 AND kind = 'score' AND local_score_id = ?3
@@ -478,6 +514,7 @@ impl NetworkDatabase {
              LIMIT ?2"
         );
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        purge_deleted_local_score_jobs_tx(&tx)?;
         let jobs = {
             let mut stmt = tx.prepare(&sql)?;
             stmt.query_map(params![now, limit, SENDING_STALE_AFTER_SECONDS], ir_score_job_from_row)?
@@ -520,6 +557,7 @@ impl NetworkDatabase {
              LIMIT ?2"
         );
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        purge_deleted_local_score_jobs_tx(&tx)?;
         let jobs = {
             let mut stmt = tx.prepare(&sql)?;
             stmt.query_map(
@@ -582,6 +620,7 @@ impl NetworkDatabase {
              LIMIT 1"
         );
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        purge_deleted_local_score_jobs_tx(&tx)?;
         let jobs = {
             let mut stmt = tx.prepare(&sql)?;
             stmt.query_map(
@@ -799,6 +838,7 @@ impl NetworkDatabase {
                    AND account_id = ?2
                    AND kind = 'score'
                    AND remote_score_id != ''
+                   AND local_score_id NOT IN (SELECT local_score_id FROM ir_deleted_local_scores)
                  ORDER BY local_score_id ASC",
             )?;
             statement
@@ -900,7 +940,11 @@ impl NetworkDatabase {
                  payload_json = CASE WHEN ?2 = 'succeeded' THEN '' ELSE payload_json END,
                  last_error = ?4,
                  updated_at = ?3
-             WHERE id = ?1",
+             WHERE id = ?1
+               AND NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )",
             params![job_id, status.as_str(), now, last_error],
         )?;
         Ok(())
@@ -931,7 +975,11 @@ impl NetworkDatabase {
                  ),
                  last_error = ?3,
                  updated_at = ?2
-             WHERE id = ?1",
+             WHERE id = ?1
+               AND NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )",
             params![job_id, now, last_error, retry_at],
         )?;
         Ok(())
@@ -954,7 +1002,11 @@ impl NetworkDatabase {
                  next_attempt_at = ?3,
                  last_error = ?4,
                  updated_at = ?2
-             WHERE id = ?1",
+             WHERE id = ?1
+               AND NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )",
             params![job_id, now, IR_JOB_NO_AUTO_RETRY_AT, last_error],
         )?;
         Ok(())
@@ -1016,6 +1068,25 @@ impl NetworkDatabase {
         response_json: &str,
     ) -> Result<()> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let job_exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ir_score_jobs WHERE id = ?1)",
+            [record.job_id],
+            |row| row.get(0),
+        )?;
+        let local_deleted = is_deleted_local_score_conn(&tx, record.kind, record.local_score_id)?;
+        if !job_exists || local_deleted {
+            // An in-flight `sending` job was cancelled by local score deletion while the HTTP
+            // request was already underway. Do not fail on missing FK, and never enqueue
+            // follow-up replay jobs for a locally deleted play.
+            if job_exists && local_deleted {
+                tx.execute(
+                    "DELETE FROM ir_score_jobs WHERE id = ?1 AND status != 'succeeded'",
+                    [record.job_id],
+                )?;
+            }
+            tx.commit()?;
+            return Ok(());
+        }
         tx.execute(
             "INSERT INTO ir_score_submissions (
                 job_id, provider, account_id, kind, local_score_id, remote_score_id,
@@ -1354,8 +1425,8 @@ impl NetworkDatabase {
         Ok(report)
     }
 
-    /// Count unsent (`pending` or `failed`) single-chart IR jobs targeting the given local
-    /// `score_history` IDs across all providers and accounts.
+    /// Count unsent (`pending`, `failed`, or in-flight `sending`) single-chart IR jobs targeting
+    /// the given local `score_history` IDs across all providers and accounts.
     pub fn count_unsent_ir_jobs_for_local_scores(&self, local_score_ids: &[i64]) -> Result<u32> {
         const QUERY_CHUNK_SIZE: usize = 500;
         let mut total = 0u32;
@@ -1365,7 +1436,7 @@ impl NetworkDatabase {
                 "SELECT COUNT(*)
                  FROM ir_score_jobs
                  WHERE kind IN ('score', 'replay', 'attestation')
-                   AND status IN ('pending', 'failed')
+                   AND status IN ('pending', 'failed', 'sending')
                    AND local_score_id IN ({placeholders})"
             );
             let count: i64 =
@@ -1375,10 +1446,13 @@ impl NetworkDatabase {
         Ok(total)
     }
 
-    /// Cancel unsent (`pending` or `failed`) single-chart IR jobs for locally deleted scores.
+    /// Record deleted local `score_history` IDs durably and cancel any unfinished (`pending`,
+    /// `failed`, or in-flight `sending`) single-chart IR jobs targeting them.
     ///
     /// Already-submitted scores (`succeeded` jobs and `ir_score_success_ledger`) are preserved so
-    /// local deletion does not alter remote IR records.
+    /// local deletion does not alter remote IR records. Recording the IDs in
+    /// `ir_deleted_local_scores` prevents in-flight completion, lease expiry, or follow-up
+    /// replay/attestation enqueues from resurrecting retries for deleted plays.
     pub fn cancel_unsent_ir_jobs_for_local_scores(
         &mut self,
         local_score_ids: &[i64],
@@ -1387,14 +1461,24 @@ impl NetworkDatabase {
         if local_score_ids.is_empty() {
             return Ok(0);
         }
+        let deleted_at = unix_timestamp_now();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut insert_deleted = tx.prepare_cached(
+                "INSERT OR IGNORE INTO ir_deleted_local_scores (local_score_id, deleted_at)
+                 VALUES (?1, ?2)",
+            )?;
+            for &id in local_score_ids {
+                insert_deleted.execute(params![id, deleted_at])?;
+            }
+        }
         let mut cancelled = 0u32;
         for ids in local_score_ids.chunks(DELETE_CHUNK_SIZE) {
             let placeholders = sql_placeholders(ids.len());
             let sql = format!(
                 "DELETE FROM ir_score_jobs
                  WHERE kind IN ('score', 'replay', 'attestation')
-                   AND status IN ('pending', 'failed')
+                   AND status IN ('pending', 'failed', 'sending')
                    AND local_score_id IN ({placeholders})"
             );
             cancelled =
@@ -1402,6 +1486,29 @@ impl NetworkDatabase {
         }
         tx.commit()?;
         Ok(cancelled)
+    }
+
+    /// Best-effort rollback of `ir_deleted_local_scores` markers when `score.db` deletion fails
+    /// before committing.
+    pub fn unmark_deleted_local_scores(&mut self, local_score_ids: &[i64]) -> Result<()> {
+        const DELETE_CHUNK_SIZE: usize = 500;
+        if local_score_ids.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for ids in local_score_ids.chunks(DELETE_CHUNK_SIZE) {
+            let placeholders = sql_placeholders(ids.len());
+            let sql = format!(
+                "DELETE FROM ir_deleted_local_scores WHERE local_score_id IN ({placeholders})"
+            );
+            tx.execute(&sql, params_from_iter(ids.iter()))?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn is_local_score_deleted(&self, local_score_id: i64) -> Result<bool> {
+        is_deleted_local_score_conn(&self.conn, IrJobKind::Score, local_score_id)
     }
 }
 use super::rows::{ir_score_job_from_row, ir_score_job_summary_from_row, sql_placeholders};

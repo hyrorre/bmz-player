@@ -40,7 +40,11 @@ mod rows;
 mod write;
 
 pub use codec::{decode_beatoraja_ghost, encode_beatoraja_ghost};
-pub use database_delete::{ChartScoreDeletePreview, ChartScoreDeleteResult, ChartScoreDeleteScope};
+pub use database_delete::{
+    ChartScoreDeletePreview, ChartScoreDeleteResult, ChartScoreDeleteScope,
+    LocalChartScoreDeletionOutcome, execute_local_chart_score_deletion,
+    reconcile_deleted_local_scores_with_network_db,
+};
 use reconcile::*;
 pub(super) use rows::player_stats_from_row;
 use rows::*;

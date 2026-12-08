@@ -13,6 +13,13 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
     filter: Option<IrSyncJobFilter<'_>>,
 ) -> Result<IrSyncReport> {
     let mut report = IrSyncReport::default();
+    // Reconcile any locally deleted score history IDs persisted in score.db's outbox before
+    // claiming jobs so a crash or transient network.db failure during /deletescore cannot
+    // auto-resend deleted plays.
+    crate::storage::score_db::reconcile_deleted_local_scores_with_network_db(
+        network_db,
+        score_db_path,
+    )?;
     let jobs = match filter {
         Some(IrSyncJobFilter {
             provider_key,

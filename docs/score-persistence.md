@@ -660,7 +660,7 @@ assist courseも数値0のattempt行として残し、best scoreとbest lampを�
 - **維持されるデータ**: 累計プレイ統計（`player_stats` 等）・コース成績（`course_scores` 等）・コースステージ履歴（`score_history` の `course_score_id IS NOT NULL` の行）・他譜面・他プロファイル・削除対象外の区分・送信済み IR スコア。
 - **コースステージ履歴と単曲表示の扱い**: コースステージ履歴行はコース記録の整合性維持のため削除しませんが、対象範囲の `score_best` は削除されるため、削除直後の単曲表示（MYBEST・ランプ・曲別回数）は NO PLAY へリセットされます。
 - **リプレイファイル**: 削除後に `score_history`・`score_best`・`replay_slots`・`course_replays` のいずれからも参照されなくなったリプレイファイルのみ実ファイルを削除します。コースリプレイ等と共有しているファイルは残します。
-- **IR キュー**: 削除された通常単曲履歴に対応する未送信ジョブ（`network.db` の `ir_score_jobs` で `status IN ('pending', 'failed')`）を取り消し、削除後の自動再送を防ぎます。既に送信済みの IR スコアや台帳は変更しません。
+- **IR キューと DB 間の整合性**: 削除対象となる通常単曲履歴 ID について、`score.db` を変更する前に `network.db` へ削除マーカー（`ir_deleted_local_scores`）を記録し、未送信および送信中ジョブ（`ir_score_jobs` の `status IN ('pending', 'failed', 'sending')`）を取り消します。`network.db` 側の更新に失敗した場合は `score.db` を変更せずエラーにします。送信中の HTTP リクエスト自体は強制中断できませんが、削除マーカーによりリース期限切れ後の再送・失敗後の再試行・完了時のリプレイ／attestation ジョブ追加を抑止します。また `score.db` の削除トランザクション内でも `deleted_score_history_ids` を永続記録し、途中終了等が起きた場合も次回 IR 同期前に自動で未送信ジョブを取り消します。既に送信済みの IR スコアや台帳は変更しません。
 
 ## レビュー所見と今後の判断
 

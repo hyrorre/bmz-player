@@ -41,6 +41,14 @@ impl NetworkDatabase {
     }
 
     pub(crate) fn save_bokutachi_progress(&self, job_id: i64, progress: &str) -> Result<()> {
+        let exists: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ir_score_jobs WHERE id = ?1)",
+            [job_id],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(());
+        }
         self.conn.execute(
             "INSERT INTO bokutachi_imports (job_id, progress_json) VALUES (?1, ?2)
             ON CONFLICT(job_id) DO UPDATE SET progress_json = excluded.progress_json",

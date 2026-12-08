@@ -1216,18 +1216,13 @@ impl WinitApp {
             crate::ui::DeleteScoreDialogAction::Confirm(scope) => {
                 let locale = self.boot.profile_config.ui.locale();
                 let text = Localizer::new(locale);
-                match self.boot.score_db.delete_chart_scores(scope) {
-                    Ok(result) => {
-                        if let Err(error) = self
-                            .boot
-                            .network_db
-                            .cancel_unsent_ir_jobs_for_local_scores(&result.deleted_history_ids)
-                        {
-                            tracing::warn!(
-                                %error,
-                                "failed to cancel unsent IR jobs after local score deletion"
-                            );
-                        }
+                match crate::storage::score_db::execute_local_chart_score_deletion(
+                    &mut self.boot.score_db,
+                    &mut self.boot.network_db,
+                    scope,
+                ) {
+                    Ok(outcome) => {
+                        let result = outcome.result;
                         self.remove_unreferenced_replay_files(&result.unreferenced_replay_paths);
                         self.select.delete_score_dialog = None;
                         self.invalidate_select_folder_summaries();
@@ -1239,9 +1234,20 @@ impl WinitApp {
                             deleted_history = result.deleted_history_ids.len(),
                             deleted_replay_slots = result.deleted_replay_slots,
                             removed_replay_files = result.unreferenced_replay_paths.len(),
+                            ir_sync_warning = outcome.ir_sync_error.is_some(),
                             "deleted local chart scores"
                         );
-                        self.show_left_overlay_toast(text.text("toast-delete-score-succeeded"));
+                        if let Some(ir_error) = outcome.ir_sync_error {
+                            tracing::warn!(
+                                error = %ir_error,
+                                "deleted local scores, but failed to cancel some IR jobs immediately; deferred to outbox reconciliation"
+                            );
+                            self.show_left_overlay_toast(
+                                text.text("toast-delete-score-ir-sync-warning"),
+                            );
+                        } else {
+                            self.show_left_overlay_toast(text.text("toast-delete-score-succeeded"));
+                        }
                     }
                     Err(error) => {
                         tracing::error!(%error, "failed to delete local chart scores");

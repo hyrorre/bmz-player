@@ -1441,4 +1441,5 @@ delete-score-irreversible-note = 此操作無法復原。對應紀錄的未傳�
 delete-score-confirm-delete = 刪除
 toast-delete-score-chart-required = 請先選擇譜面再執行 /deletescore
 toast-delete-score-succeeded = 已刪除目前譜面的本地成績
+toast-delete-score-ir-sync-warning = 已刪除本地成績，但部分未傳送的 IR 工作取消失敗（將在下次 IR 同步前自動取消）
 toast-delete-score-failed = 刪除本地成績失敗

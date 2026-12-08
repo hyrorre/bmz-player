@@ -1415,4 +1415,13 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
         ],
     },
     Migration { version: 45, statements: &[include_str!("external_score_details.sql")] },
+    Migration {
+        version: 46,
+        statements: &[
+            "CREATE TABLE deleted_score_history_ids (
+                local_score_id INTEGER PRIMARY KEY,
+                deleted_at INTEGER NOT NULL
+            );",
+        ],
+    },
 ];

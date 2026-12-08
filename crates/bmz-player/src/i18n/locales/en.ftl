@@ -1452,4 +1452,5 @@ delete-score-irreversible-note = This action cannot be undone. Unsent IR jobs fo
 delete-score-confirm-delete = Delete
 toast-delete-score-chart-required = Select a chart before running /deletescore
 toast-delete-score-succeeded = Deleted local score for the selected chart
+toast-delete-score-ir-sync-warning = Deleted local score, but failed to cancel some unsent IR jobs; they will be cancelled before the next IR sync
 toast-delete-score-failed = Failed to delete local score
