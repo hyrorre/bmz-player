@@ -963,6 +963,15 @@ mod tests {
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::ChartReplicationMode, -1));
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::ChartReplicationMode, -1));
         assert_eq!(format_settings_value(&profile, SettingsEntryId::ChartReplicationMode), "NONE");
+        // NONE wraps backward to RIVALOPTION and forward again to NONE, like skin event 344.
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::ChartReplicationMode, -1));
+        assert_eq!(profile.rival.chart_replication_mode, ChartReplicationModeConfig::RivalOption);
+        assert_eq!(
+            format_settings_value(&profile, SettingsEntryId::ChartReplicationMode),
+            "RIVALOPTION"
+        );
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::ChartReplicationMode, 1));
+        assert_eq!(profile.rival.chart_replication_mode, ChartReplicationModeConfig::None);
         assert_eq!(format_settings_value(&profile, SettingsEntryId::NoteRetention), "OFF");
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::NoteRetention, 1));
         assert!(profile.play.note_retention);
