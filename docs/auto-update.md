@@ -29,7 +29,7 @@ exe 横 DLL のうち SHA-256 が一致するものを `updater/installer-dll-ba
 対話式アンインストールでユーザーデータ削除オプションを明示的に選択した場合（2段階確認・既定は「いいえ」）、またはサイレント実行で `/PURGEDATA` を指定した場合のみ、
 そのインストール先に属する管理データ（`{app}\data` 配下の設定・DB・プロファイル・スキン・キャッシュ・ログ、および `{app}\updater` 配下の状態・バックアップ）を `bmz-updater.exe` 経由で削除します（外部 BMS フォルダ、環境変数指定フォルダ、BMZ IR 上の記録、未知のファイルは削除しません）。
 他インストールと共有され得る旧 AppData（`%APPDATA%\BMZ Player` / `%LOCALAPPDATA%\BMZ Player`）はサイレント `/PURGEDATA` では削除せず、対話式アンインストールで実パスを明示した別の2段階確認に同意した場合のみ削除します。
-削除時は親ディレクトリを含む全パス構成要素でシンボリックリンク・Windows ジャンクション（reparse point）を拒否し、リンク先の外部ファイルを削除しません。使用中や権限不足・リンク検出で削除できなかったパスはアンインストールログ（`/LOG=...`）に記録し、`BMZ_PURGE_STATUS=OK` / `BMZ_PURGE_STATUS=FAILED` を出力します。対話時は警告ダイアログを表示し、サイレント実行時は `/LOG=...` または `/PURGESTATUS=<ファイル>` で削除成否を判別できます（`bmz-updater.exe --purge-installer-data` / `--purge-legacy-appdata` 単体は失敗時に非ゼロ終了コードを返します）。
+削除時は親ディレクトリを含む全パス構成要素でシンボリックリンク・Windows ジャンクション（reparse point）を拒否し、リンク先の外部ファイルを削除しません。また、削除開始前に `.bmz-data-migration.lock`（およびインストール先の `updater/instance.lock`・`updater/update.lock`）の排他ロックと Windows 上での SQLite DB・ログファイル使用中チェックを行い、他の BMZ Player（ロック非対応の旧版を含む）が使用中または移行中であれば管理データを一切削除せずに中止します。使用中や権限不足・リンク検出で削除できなかったパスはアンインストールログ（`/LOG=...`）に記録し、`BMZ_PURGE_STATUS=OK` / `BMZ_PURGE_STATUS=FAILED` を出力します。対話時は警告ダイアログを表示し、サイレント実行時は `/LOG=...` または `/PURGESTATUS=<ファイル>` で削除成否を判別できます（`bmz-updater.exe --purge-installer-data` / `--purge-legacy-appdata` 単体は失敗時に非ゼロ終了コードを返します）。
 また、Setup は en / ja / ko / zh-CN / zh-TW の多言語に対応し、完了画面から選択言語のマニュアルを開くチェックボックス（サイレント時は実行しない）を提供します。
 配布物と同じパスの編集済みファイルはSetupの上書き対象なので、編集用コピーは`data_dir/skins`へ置きます。
 この仕様は修正版Setupから適用され、旧Setupによって既に消えたファイルを復元するものではありません。
