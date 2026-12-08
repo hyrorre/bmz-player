@@ -1377,7 +1377,8 @@ impl PendingFinishedPlaySession {
     }
 }
 
-#[cfg(test)]
+// Only the Windows-only renderer recovery tests (`app/tests/renderer_recovery.rs`) use this.
+#[cfg(all(test, target_os = "windows"))]
 impl PendingFinishedPlaySession {
     /// A save worker that runs `job`, for tests of what keeps or waits for it.
     pub(crate) fn spawn_for_test(

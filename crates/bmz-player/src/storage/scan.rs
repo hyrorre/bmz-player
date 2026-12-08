@@ -556,6 +556,14 @@ mod tests {
         );
         write_file(&unreadable.join("hidden.bms"), "#TITLE Hidden\n#BPM 120\n#00011:01\n");
         std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root (CAP_DAC_OVERRIDE), as in containers and some CI runners, still opens a
+        // mode-0 directory, so there is no unreadable directory to scan past.
+        if std::fs::read_dir(&unreadable).is_ok() {
+            eprintln!("skipped: this process can read a mode-0 directory (running as root?)");
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
 
         let mut conn = Connection::open_in_memory().unwrap();
         configure_connection(&conn).unwrap();

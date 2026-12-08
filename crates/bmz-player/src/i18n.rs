@@ -97,7 +97,12 @@ impl AppLocale {
     }
 
     /// OS の優先言語順から対応言語を選ぶ。OS の照会はプロセスごとに一度だけ行う。
+    ///
+    /// テストでは OS のロケールに左右されないよう、常に既定の `ja` を返す。
     pub fn system_default() -> Self {
+        if cfg!(test) {
+            return Self::DEFAULT;
+        }
         static LOCALE: LazyLock<AppLocale> =
             LazyLock::new(|| AppLocale::from_preferred_languages(sys_locale::get_locales()));
         *LOCALE

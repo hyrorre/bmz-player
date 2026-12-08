@@ -4,6 +4,10 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use bmz_updater::manifest::PackageKind;
 
+// The automatic AppData migration only runs on Windows installer builds, but its
+// implementation is compiled and tested on every platform. Outside Windows only the
+// tests call it, so its helpers would otherwise be reported as dead code.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[path = "paths/migration.rs"]
 mod migration;
 #[path = "paths/skin_access.rs"]
