@@ -48,11 +48,25 @@ pub enum UpdateAssetKind {
     Other,
 }
 
+#[derive(Debug, Clone)]
+struct UpdateCacheLease {
+    _lock: Arc<File>,
+}
+
+impl PartialEq for UpdateCacheLease {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for UpdateCacheLease {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadedUpdate {
     pub candidate: UpdateCandidate,
     pub path: PathBuf,
     pub work: Option<PathBuf>,
+    _cache_lease: Option<UpdateCacheLease>,
 }
 
 #[derive(Debug, Default)]
@@ -308,11 +322,14 @@ pub async fn download_update(
 /// clean them up too; code after an `.await` is not guaranteed to run.
 #[derive(Default)]
 struct DownloadCleanup {
+    /// Dropped before removing directories so Windows releases the lock file first.
+    lease: Option<File>,
     directories: Vec<PathBuf>,
 }
 
 impl Drop for DownloadCleanup {
     fn drop(&mut self) {
+        self.lease = None;
         for path in self.directories.iter().rev() {
             if let Err(error) = std::fs::remove_dir_all(path) {
                 tracing::warn!(%error, path = %path.display(), "failed to clean incomplete update");
@@ -340,7 +357,8 @@ async fn download_update_with_client(
     std::fs::create_dir_all(&version_dir)?;
     let dir = version_dir.join(format!("{:032x}", u128::from_ne_bytes(nonce)));
     std::fs::create_dir(&dir)?;
-    let mut cleanup = DownloadCleanup { directories: vec![dir.clone()] };
+    let mut cleanup = DownloadCleanup { lease: None, directories: vec![dir.clone()] };
+    cleanup.lease = Some(bmz_updater::cleanup::acquire_update_cache_lease(&dir)?);
     ensure!(
         bmz_updater::process::available_space(&dir)? >= asset.size + 64 * 1024 * 1024,
         "insufficient disk space"
@@ -398,7 +416,8 @@ async fn download_update_with_client(
     // Ownership transfers to the completed update, which still needs the files
     // for installation. Existing update backups are never owned by this guard.
     cleanup.directories.clear();
-    Ok(DownloadedUpdate { candidate, path, work })
+    let cache_lease = cleanup.lease.take().map(|file| UpdateCacheLease { _lock: Arc::new(file) });
+    Ok(DownloadedUpdate { candidate, path, work, _cache_lease: cache_lease })
 }
 
 pub fn current_version() -> &'static str {
