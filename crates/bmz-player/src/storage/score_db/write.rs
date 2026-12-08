@@ -86,6 +86,29 @@ pub(super) fn previous_best_snapshot(
     .map_err(Into::into)
 }
 
+/// The id for a new `score_history` row. SQLite would give `MAX(id) + 1` and so reuse the
+/// ids of deleted rows at the end of the table, but network.db keeps IR state (deletion
+/// markers, the success ledger, jobs) by this id: a reused id makes a new play look deleted
+/// or already submitted. `score_history_id_floor` (score.db v47) keeps the largest deleted id.
+fn next_score_history_id(conn: &Connection) -> Result<i64> {
+    let has_floor: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(
+                SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'score_history_id_floor'
+            )",
+        )?
+        .query_row([], |row| row.get(0))?;
+    let sql = if has_floor {
+        "SELECT MAX(
+            COALESCE((SELECT MAX(id) FROM score_history), 0),
+            COALESCE((SELECT max_deleted_id FROM score_history_id_floor WHERE id = 1), 0)
+        ) + 1"
+    } else {
+        "SELECT COALESCE(MAX(id), 0) + 1 FROM score_history"
+    };
+    Ok(conn.prepare_cached(sql)?.query_row([], |row| row.get(0))?)
+}
+
 pub(super) fn insert_score_history(
     conn: &Connection,
     record: &ScoreRecord,
@@ -94,8 +117,10 @@ pub(super) fn insert_score_history(
     let judges = &record.score.judges;
     let bp = score_record_bp(record);
     let cb = score_record_cb(record);
+    let id = next_score_history_id(conn)?;
     conn.execute(
         "INSERT INTO score_history (
+            id,
             chart_sha256,
             ln_policy,
             double_option,
@@ -138,6 +163,7 @@ pub(super) fn insert_score_history(
             old_cb,
             seed_scheme
         ) VALUES (
+            ?42,
             ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
             ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30,
             ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41
@@ -184,6 +210,7 @@ pub(super) fn insert_score_history(
             previous_best.map(|best| best.bp),
             previous_best.map(|best| best.cb),
             record.seed_scheme.as_str(),
+            id,
         ],
     )?;
     // Only imports carry independent source evidence. Leave ordinary histories

@@ -1757,4 +1757,45 @@ mod tests {
         assert_eq!(claimed[0].local_score_id, history_id);
         assert_eq!(claimed[0].attempt_count, 2);
     }
+
+    #[test]
+    fn a_play_after_deleting_the_newest_scores_gets_a_fresh_id_and_is_sent_to_ir() {
+        let mut score_db = open_score_db();
+        let mut net = open_network_db();
+        let play = crate::storage::score_db::fixture_score_record(120, ClearType::Normal);
+        let older = score_db.insert_score(&play).unwrap();
+        let newest = score_db.insert_score(&play).unwrap();
+
+        execute_local_chart_score_deletion(
+            &mut score_db,
+            &mut net,
+            ChartScoreDeleteScope::AllBuckets { chart_sha256: play.chart_sha256 },
+        )
+        .unwrap();
+        assert!(net.is_local_score_deleted(newest).unwrap());
+
+        // SQLite would hand out `newest` again (MAX(id) + 1 after the delete).
+        let replayed = score_db.insert_score(&play).unwrap();
+        assert!(replayed > newest, "reused deleted id {replayed} (deleted {older}, {newest})");
+        assert!(!net.is_local_score_deleted(replayed).unwrap());
+
+        net.conn()
+            .execute(
+                "INSERT INTO ir_score_jobs (
+                    provider, account_id, kind, local_score_id, chart_sha256, ln_policy,
+                    payload_json, status, attempt_count, next_attempt_at, created_at, updated_at,
+                    submission_key
+                 ) VALUES ('bmz', 'acc1', 'score', ?1, ?2, ?3, '{}', 'pending', 0, 0, 1, 1, 'sub-new')",
+                params![replayed, hash_to_hex(&play.chart_sha256), play.ln_policy.as_str()],
+            )
+            .unwrap();
+        let claimed = net.claim_pending_ir_score_jobs(10_000, 10, true).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].local_score_id, replayed);
+
+        // The floor survives the table becoming empty, and later deletes only raise it.
+        score_db.conn.execute("DELETE FROM score_history", []).unwrap();
+        let after_empty = score_db.insert_score(&play).unwrap();
+        assert!(after_empty > replayed);
+    }
 }
