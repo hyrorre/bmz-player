@@ -165,6 +165,26 @@ fn push_bpm_guide_label(
     apply_draw_command_alpha(&mut commands[start..], line.alpha);
 }
 
+/// beatoraja `JudgeAreaOverlay` の帯の色。内側（PGREAT）から外側（POOR）の順。
+pub(super) const JUDGE_AREA_COLORS: [Color; 5] = [
+    Color::rgba(0.0, 0.0, 1.0, 0.125),
+    Color::rgba(0.0, 1.0, 0.0, 0.125),
+    Color::rgba(1.0, 1.0, 0.0, 0.125),
+    Color::rgba(1.0, 0.5, 0.0, 0.125),
+    Color::rgba(1.0, 0.0, 0.0, 0.125),
+];
+
+/// レーンの判定範囲の外側の端（進捗、0=判定ライン）。スクラッチは別の判定幅を使う。
+pub(super) fn judge_area_edges(snapshot: &RenderSnapshot, lane: Lane) -> [f32; 5] {
+    if matches!(lane, Lane::Scratch | Lane::Scratch2) {
+        snapshot.judge_area_scratch_y
+    } else {
+        snapshot.judge_area_key_y
+    }
+}
+
+/// 内蔵フォールバック描画の JUDGE AREA。内蔵レイアウトの盤面座標を使う。
+/// 外部スキンでは `push_document_judge_area` がスキンのレーン座標で描く。
 pub(super) fn push_judge_area(
     commands: &mut Vec<DrawCommand>,
     snapshot: &RenderSnapshot,
@@ -176,21 +196,9 @@ pub(super) fn push_judge_area(
     if !snapshot.judge_area {
         return;
     }
-    let colors = [
-        Color::rgba(0.0, 0.0, 1.0, 0.125),
-        Color::rgba(0.0, 1.0, 0.0, 0.125),
-        Color::rgba(1.0, 1.0, 0.0, 0.125),
-        Color::rgba(1.0, 0.5, 0.0, 0.125),
-        Color::rgba(1.0, 0.0, 0.0, 0.125),
-    ];
     for (display_index, &lane) in active_lanes.iter().enumerate() {
-        let edges = if matches!(lane, Lane::Scratch | Lane::Scratch2) {
-            snapshot.judge_area_scratch_y
-        } else {
-            snapshot.judge_area_key_y
-        };
         let mut inner = judge_line_y(board, lift);
-        for (edge, color) in edges.into_iter().zip(colors) {
+        for (edge, color) in judge_area_edges(snapshot, lane).into_iter().zip(JUDGE_AREA_COLORS) {
             let outer = play_object_y(board, lift, edge);
             commands.push(DrawCommand::Rect {
                 rect: Rect {

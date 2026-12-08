@@ -53,14 +53,7 @@ pub(super) fn push_document_playfield(
         snapshot.lift,
         &snapshot.skin_offsets,
     );
-    push_judge_area(
-        commands,
-        snapshot,
-        layout.board,
-        snapshot.lift,
-        layout.lane_width,
-        layout.active_lanes,
-    );
+    push_document_judge_area(commands, snapshot, skin, skin_state, &notes, layout.active_lanes);
     push_document_long_notes(commands, snapshot, skin, skin_state, &notes);
     for &lane in layout.active_lanes {
         push_document_lane(commands, snapshot, skin, skin_state, lane, &notes);
@@ -70,6 +63,36 @@ pub(super) fn push_document_playfield(
             commands.pop();
         } else {
             append_document_item(commands, skin, skin_state, SkinRenderItem::PopClip);
+        }
+    }
+}
+
+/// 外部スキンの JUDGE AREA。内蔵レイアウトの盤面ではなく、ノーツと同じ
+/// `PreparedNoteLayout` のレーン座標・判定位置・LIFT で描く。
+/// レーンの描画情報が無いレーンは描かない。
+fn push_document_judge_area(
+    commands: &mut Vec<DrawCommand>,
+    snapshot: &RenderSnapshot,
+    skin: &SkinContext,
+    skin_state: &crate::skin::SkinDrawState,
+    notes: &PreparedNoteLayout<'_>,
+    active_lanes: &[Lane],
+) {
+    if !snapshot.judge_area {
+        return;
+    }
+    for &lane in active_lanes {
+        let mut inner = 0.0;
+        for (edge, color) in judge_area_edges(snapshot, lane).into_iter().zip(JUDGE_AREA_COLORS) {
+            if let Some(rect) = notes.judge_area_rect(lane, inner, edge) {
+                append_document_item(
+                    commands,
+                    skin,
+                    skin_state,
+                    SkinRenderItem::Rect { rect, color, blend: BlendMode::Normal },
+                );
+            }
+            inner = edge;
         }
     }
 }

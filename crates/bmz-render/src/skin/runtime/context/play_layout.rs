@@ -410,4 +410,28 @@ impl PreparedNoteLayout<'_> {
             height: bottom - top - self.offset.h as f32 / self.canvas_h,
         })
     }
+
+    /// beatoraja `LaneRenderer.JudgeAreaOverlay` の1帯。レーン領域の幅で、
+    /// ノーツ下端が進捗 `near`〜`far` にある範囲を覆う。
+    ///
+    /// 上流と同じく `notes` destination の offset（ノーツ画像の位置・大きさ調整）は
+    /// 加えない。LIFT とスクロールはノーツと同じ `scrolling_bottom` で求める。
+    /// レーンの描画情報が無いときは `None` を返し、呼び出し側はその帯を描かない。
+    pub(crate) fn judge_area_rect(&self, lane: Lane, near: f32, far: f32) -> Option<Rect> {
+        let area = self.areas[lane.index()]?;
+        if self.horizontal {
+            let height = self.heights[lane.index()]?;
+            let near = area.x + self.horizontal_scroll_px(lane, near) / self.canvas_w;
+            let far = area.x + self.horizontal_scroll_px(lane, far) / self.canvas_w;
+            return Some(Rect {
+                x: near,
+                y: area.y + area.height - height,
+                width: (far - near).max(0.0),
+                height,
+            });
+        }
+        let near = self.scrolling_bottom(area, near);
+        let far = self.scrolling_bottom(area, far);
+        Some(Rect { x: area.x, y: far, width: area.width, height: (near - far).max(0.0) })
+    }
 }

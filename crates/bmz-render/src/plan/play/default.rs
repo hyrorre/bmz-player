@@ -9,6 +9,10 @@ pub(super) fn push_default_playfield(
     layout: PlayfieldLayout<'_>,
 ) {
     push_board(commands, layout.board);
+    // 不透明なレーン背景の上、キー入力エフェクトとノーツの下に JUDGE AREA を重ねる。
+    for (display_index, &lane) in layout.active_lanes.iter().enumerate() {
+        push_lane_background(commands, snapshot, layout, display_index, lane);
+    }
     push_judge_area(
         commands,
         snapshot,
@@ -65,10 +69,10 @@ fn push_board(commands: &mut Vec<DrawCommand>, board: Rect) {
     }
 }
 
-fn push_lane(
+/// レーン背景とフリーゾーン。
+fn push_lane_background(
     commands: &mut Vec<DrawCommand>,
     snapshot: &RenderSnapshot,
-    manifest: &SkinManifest,
     layout: PlayfieldLayout<'_>,
     display_index: usize,
     lane: Lane,
@@ -91,6 +95,18 @@ fn push_lane(
             color: Color::rgba(59.0 / 255.0, 8.0 / 255.0, 8.0 / 255.0, zone.alpha),
         });
     }
+}
+
+/// キー入力エフェクトとノーツ。
+fn push_lane(
+    commands: &mut Vec<DrawCommand>,
+    snapshot: &RenderSnapshot,
+    manifest: &SkinManifest,
+    layout: PlayfieldLayout<'_>,
+    display_index: usize,
+    lane: Lane,
+) {
+    let x = layout.board.x + display_index as f32 * layout.lane_width;
     if let Some(color) = lane_flash_color(snapshot, lane) {
         commands.push(DrawCommand::Rect {
             rect: Rect {

@@ -92,6 +92,8 @@ mod chart_text;
 mod exit_hold;
 #[path = "tests/hidden_notes.rs"]
 mod hidden_notes;
+#[path = "tests/judge_area.rs"]
+mod judge_area;
 #[path = "tests/judge_regions.rs"]
 mod judge_regions;
 #[path = "tests/missed_notes.rs"]
