@@ -1507,4 +1507,110 @@ describe('self score deletion and tombstones', () => {
       ]),
     )
   })
+
+  test('getSelfChartScoreDeleteSummary matches deleteSelfChartScores when accepted=true and accepted=false coexist', async () => {
+    const acceptedPlay = submission()
+    acceptedPlay.idempotency_key = 'mix-acc-1'
+    acceptedPlay.rule.ln_policy = 'AutoLn'
+    acceptedPlay.rule.rule_mode = 'Beatoraja'
+    acceptedPlay.play_options.double_option = 'battle_auto_scratch'
+    acceptedPlay.play_options.applied_double_option = 'battle_auto_scratch'
+    acceptedPlay.play_options.auto_scratch_scoring = 'unscored'
+
+    const rejectedSameBucket = submission()
+    rejectedSameBucket.idempotency_key = 'mix-rej-same'
+    rejectedSameBucket.rule.ln_policy = 'AutoLn'
+    rejectedSameBucket.rule.rule_mode = 'Beatoraja'
+    rejectedSameBucket.play_options.double_option = 'battle_auto_scratch'
+    rejectedSameBucket.play_options.applied_double_option = 'battle_auto_scratch'
+
+    const rejectedOtherBucket = submission()
+    rejectedOtherBucket.idempotency_key = 'mix-rej-other'
+    rejectedOtherBucket.rule.ln_policy = 'AutoCn'
+    rejectedOtherBucket.rule.rule_mode = 'Beatoraja'
+    rejectedOtherBucket.play_options.double_option = 'battle_auto_scratch'
+    rejectedOtherBucket.play_options.applied_double_option = 'battle_auto_scratch'
+
+    const r1 = await submitScore(user, validateScoreSubmission(acceptedPlay), [], 10)
+    const r2 = await submitScore(user, validateScoreSubmission(rejectedSameBucket), [], 10)
+    const r3 = await submitScore(user, validateScoreSubmission(rejectedOtherBucket), [], 10)
+    expect(r1.accepted).toBe(true)
+    expect(r2.accepted).toBe(false)
+    expect(r3.accepted).toBe(false)
+
+    const summary = await getSelfChartScoreDeleteSummary(user, acceptedPlay.chart.sha256)
+    expect(summary.total_count).toBe(3)
+    const autoLnBucket = summary.buckets.find(
+      (b) => b.ln_policy === 'AutoLn' && b.double_option === 'battle_auto_scratch',
+    )
+    const autoCnBucket = summary.buckets.find(
+      (b) => b.ln_policy === 'AutoCn' && b.double_option === 'battle_auto_scratch',
+    )
+    expect(autoLnBucket?.count).toBe(2)
+    expect(autoCnBucket?.count).toBe(1)
+
+    const bucketDeleted = await deleteSelfChartScores(user, acceptedPlay.chart.sha256, {
+      scope: 'bucket',
+      ln_policy: 'AutoLn',
+      double_option: 'battle_auto_scratch',
+      rule_mode: 'Beatoraja',
+      scoring: 'bms_ex_score_v1',
+    })
+    expect(bucketDeleted.deleted_count).toBe(autoLnBucket!.count)
+
+    const remainingSummary = await getSelfChartScoreDeleteSummary(user, acceptedPlay.chart.sha256)
+    expect(remainingSummary.total_count).toBe(1)
+    const allDeleted = await deleteSelfChartScores(user, acceptedPlay.chart.sha256, {
+      scope: 'all_buckets',
+    })
+    expect(allDeleted.deleted_count).toBe(remainingSummary.total_count)
+  })
+
+  test('getSelfChartScoreDeleteSummary matches deleteSelfChartScores when only accepted=false scores exist', async () => {
+    const rejectedLn = submission()
+    rejectedLn.idempotency_key = 'rej-only-ln'
+    rejectedLn.rule.ln_policy = 'AutoLn'
+    rejectedLn.rule.rule_mode = 'Beatoraja'
+    rejectedLn.play_options.double_option = 'battle_auto_scratch'
+    rejectedLn.play_options.applied_double_option = 'battle_auto_scratch'
+
+    const rejectedCn = submission()
+    rejectedCn.idempotency_key = 'rej-only-cn'
+    rejectedCn.rule.ln_policy = 'AutoCn'
+    rejectedCn.rule.rule_mode = 'Beatoraja'
+    rejectedCn.play_options.double_option = 'battle_auto_scratch'
+    rejectedCn.play_options.applied_double_option = 'battle_auto_scratch'
+
+    const r1 = await submitScore(user, validateScoreSubmission(rejectedLn), [], 10)
+    const r2 = await submitScore(user, validateScoreSubmission(rejectedCn), [], 10)
+    expect(r1.accepted).toBe(false)
+    expect(r2.accepted).toBe(false)
+
+    const summary = await getSelfChartScoreDeleteSummary(user, rejectedLn.chart.sha256)
+    expect(summary.total_count).toBe(2)
+    const lnBucket = summary.buckets.find(
+      (b) => b.ln_policy === 'AutoLn' && b.double_option === 'battle_auto_scratch',
+    )
+    expect(lnBucket?.count).toBe(1)
+
+    const bucketDel = await deleteSelfChartScores(user, rejectedLn.chart.sha256, {
+      scope: 'bucket',
+      ln_policy: 'AutoLn',
+      double_option: 'battle_auto_scratch',
+      rule_mode: 'Beatoraja',
+      scoring: 'bms_ex_score_v1',
+    })
+    expect(bucketDel.deleted_count).toBe(lnBucket!.count)
+
+    const afterBucketSummary = await getSelfChartScoreDeleteSummary(user, rejectedLn.chart.sha256)
+    expect(afterBucketSummary.total_count).toBe(1)
+
+    const allDel = await deleteSelfChartScores(user, rejectedLn.chart.sha256, {
+      scope: 'all_buckets',
+    })
+    expect(allDel.deleted_count).toBe(afterBucketSummary.total_count)
+    expect((await getSelfChartScoreDeleteSummary(user, rejectedLn.chart.sha256)).total_count).toBe(
+      0,
+    )
+  })
 })

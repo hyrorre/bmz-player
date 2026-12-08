@@ -839,13 +839,8 @@ export async function getSelfChartScoreDeleteSummary(
       count: sql<number>`count(*)`,
     })
     .from(schema.scores)
-    .where(
-      and(
-        eq(schema.scores.playerId, user.id),
-        eq(schema.scores.chartSha256, chartSha256),
-        eq(schema.scores.accepted, true),
-      ),
-    )
+    // Match deleteSelfChartScoresSnapshot() exactly, including accepted=false history rows.
+    .where(and(eq(schema.scores.playerId, user.id), eq(schema.scores.chartSha256, chartSha256)))
     .groupBy(
       schema.scores.lnPolicy,
       schema.scores.doubleOption,
