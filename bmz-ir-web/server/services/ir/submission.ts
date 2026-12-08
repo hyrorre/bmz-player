@@ -3,6 +3,7 @@ import { and, desc, eq, inArray, ne, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core'
 import { db, schema } from 'hub:db'
+import { deletedScoreTombstones } from '../../db/schema'
 import { isScoreHistoryRevisionMismatch, isUniqueConstraintError } from '../../utils/db_errors'
 import { assertCanSubmit, assertCanWriteScore } from '../moderation/enforcement'
 import { assertSupportedClientVersion } from './client_version'
@@ -25,13 +26,18 @@ import {
   MAX_LOCAL_BACKFILL_DELETE_BATCH_SIZE,
   type BestScoreCandidate,
   type BestScoreKey,
+  type BestScoreRow,
   IrBackfillCleanupError,
+  IrDeletedScoreSubmissionError,
   IrEvidenceValidationError,
+  IrScoreDeleteConflictError,
   IrScoreNotFoundError,
   type IrRequestUser,
   LEGACY_AUTO_SCRATCH_REJECTION,
   type LocalBackfillDeleteResult,
   type ScoreAttestationPayload,
+  type SelfChartScoreDeleteScope,
+  type SelfScoreDeleteResult,
   isLegacyAutoScratchScore,
   judgeTotal,
   normalizeDoubleOption,
@@ -99,6 +105,11 @@ export async function submitScore(
   // ユーザー・譜面の状態は idempotency key の確認より先に判定する。BAN・ブロック前に
   // 保存済みのスコアを再送しても、成功応答やランキングを返さない。
   await assertCanSubmit(user.id, [payload.chart.sha256])
+
+  // 本人がWebから明示的に削除した投稿キーは再送で復活させない。
+  if (await isDeletedScoreIdempotencyKey(user.id, payload.idempotency_key)) {
+    throw new IrDeletedScoreSubmissionError('This score was previously deleted by the player')
+  }
 
   // 同一 idempotency key の再送は、投稿時のバージョンや evidence 形式が古くても
   // 保存済み score を成功として返す。初回送信の検証・保存には到達させない。
@@ -217,6 +228,9 @@ export async function submitScore(
       updated = after[0]
     }
   } catch (error) {
+    if (isDeletedScoreTriggerError(error)) {
+      throw new IrDeletedScoreSubmissionError('This score was previously deleted by the player')
+    }
     if (!isUniqueConstraintError(error)) {
       throw error
     }
@@ -488,6 +502,315 @@ async function deleteLocalBackfillSnapshot(
     missing_score_ids: scoreIds.filter((id) => !foundIds.has(id)),
     retained_score_ids: retainedScoreIds,
   }
+}
+
+/**
+ * 本人による単一スコア（score_id）の明示的削除。
+ * 削除した投稿キーの tombstone を原子的に記録し、残存 accepted 履歴から独立した各 BEST を再計算する。
+ */
+export async function deleteSelfScoreById(
+  user: IrRequestUser,
+  requestedScoreId: string,
+): Promise<SelfScoreDeleteResult> {
+  const scoreId = requestedScoreId.trim()
+  if (!scoreId) {
+    throw new IrScoreNotFoundError('score not found')
+  }
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const profile = await db.query.profiles.findFirst({
+      columns: { scoreHistoryRevision: true },
+      where: eq(schema.profiles.id, user.id),
+    })
+    if (!profile) {
+      throw new IrScoreDeleteConflictError('profile no longer exists')
+    }
+    try {
+      return await deleteSelfScoreByIdSnapshot(user.id, scoreId, profile.scoreHistoryRevision)
+    } catch (error) {
+      if (!isScoreHistoryRevisionMismatch(error)) throw error
+    }
+  }
+  throw new IrScoreDeleteConflictError('score history changed during deletion; retry the request')
+}
+
+async function deleteSelfScoreByIdSnapshot(
+  playerId: string,
+  scoreId: string,
+  revision: number,
+): Promise<SelfScoreDeleteResult> {
+  const [target] = await db
+    .select({
+      id: schema.scores.id,
+      idempotency_key: schema.scores.idempotencyKey,
+      chart_sha256: schema.scores.chartSha256,
+      ln_policy: schema.scores.lnPolicy,
+      double_option: schema.scores.doubleOption,
+      rule_mode: schema.scores.ruleMode,
+      scoring: schema.scores.scoring,
+    })
+    .from(schema.scores)
+    .where(and(eq(schema.scores.playerId, playerId), eq(schema.scores.id, scoreId)))
+    .limit(1)
+
+  if (!target) {
+    throw new IrScoreNotFoundError('score not found')
+  }
+
+  const key: BestScoreKey = {
+    chartSha256: target.chart_sha256,
+    lnPolicy: target.ln_policy as LnScorePolicy,
+    doubleOption: target.double_option,
+    ruleMode: target.rule_mode,
+    scoring: target.scoring as 'bms_ex_score_v1',
+  }
+  const affectedWhere = and(eq(schema.bestScores.playerId, playerId), bestScoreKeyCondition(key))
+  const remainingWhere = and(
+    eq(schema.scores.playerId, playerId),
+    eq(schema.scores.accepted, true),
+    scoreHistoryKeyCondition(key),
+  )
+
+  const remainingRows = await db
+    .select({
+      id: schema.scores.id,
+      player_id: schema.scores.playerId,
+      chart_sha256: schema.scores.chartSha256,
+      ex_score: schema.scores.exScore,
+      clear_type: schema.scores.clearType,
+      clear_rank: schema.scores.clearRank,
+      max_combo: schema.scores.maxCombo,
+      min_bp: schema.scores.minBp,
+      min_cb: schema.scores.minCb,
+      device_type: schema.scores.deviceType,
+      gauge: schema.scores.gauge,
+      ln_policy: schema.scores.lnPolicy,
+      effective_ln_mode: schema.scores.effectiveLnMode,
+      double_option: schema.scores.doubleOption,
+      rule_mode: schema.scores.ruleMode,
+      scoring: schema.scores.scoring,
+      played_at: schema.scores.playedAt,
+      server_received_at: schema.scores.serverReceivedAt,
+      verification: schema.scores.verification,
+    })
+    .from(schema.scores)
+    .where(remainingWhere)
+
+  const rebuilt = bestRowsFromHistory(
+    remainingRows
+      .filter((row) => row.id !== target.id)
+      .map((row) => ({ ...rowToBestScoreRow({ ...row, score_id: row.id }), id: row.id })),
+  )
+  const now = new Date()
+  const profiles = schema.profiles
+  const statements: BatchItem<'sqlite'>[] = [
+    db
+      .update(profiles)
+      .set({
+        scoreHistoryRevision: sql`case when ${profiles.scoreHistoryRevision} = ${revision}
+          then ${profiles.scoreHistoryRevision} else null end`,
+      })
+      .where(eq(profiles.id, playerId)),
+  ]
+  if (target.idempotency_key) {
+    statements.push(
+      db
+        .insert(deletedScoreTombstones)
+        .values({
+          playerId,
+          idempotencyKey: target.idempotency_key,
+          deletedAt: now,
+        })
+        .onConflictDoNothing(),
+    )
+  }
+  statements.push(
+    db.delete(schema.bestScores).where(affectedWhere),
+    db
+      .delete(schema.scores)
+      .where(and(eq(schema.scores.playerId, playerId), eq(schema.scores.id, target.id))),
+    ...rebuilt.map((row) => buildRebuiltBestScoreInsert(row, now)),
+  )
+
+  await db.batch(statements as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]])
+
+  return {
+    deleted_count: 1,
+    deleted_score_ids: [target.id],
+    chart_sha256: target.chart_sha256,
+  }
+}
+
+/**
+ * 本人による譜面単位（明示的単一区分 or 全区分）のスコア一括削除。
+ * 大量履歴でも D1 の bind 上限（100）を超えないよう、集合単位の SQL で tombstone 記録と削除を原子的に実行する。
+ */
+export async function deleteSelfChartScores(
+  user: IrRequestUser,
+  chartSha256: string,
+  scope: SelfChartScoreDeleteScope,
+): Promise<SelfScoreDeleteResult> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const profile = await db.query.profiles.findFirst({
+      columns: { scoreHistoryRevision: true },
+      where: eq(schema.profiles.id, user.id),
+    })
+    if (!profile) {
+      throw new IrScoreDeleteConflictError('profile no longer exists')
+    }
+    try {
+      return await deleteSelfChartScoresSnapshot(
+        user.id,
+        chartSha256,
+        scope,
+        profile.scoreHistoryRevision,
+      )
+    } catch (error) {
+      if (!isScoreHistoryRevisionMismatch(error)) throw error
+    }
+  }
+  throw new IrScoreDeleteConflictError('score history changed during deletion; retry the request')
+}
+
+async function deleteSelfChartScoresSnapshot(
+  playerId: string,
+  chartSha256: string,
+  scope: SelfChartScoreDeleteScope,
+  revision: number,
+): Promise<SelfScoreDeleteResult> {
+  const scoreWhere =
+    scope.scope === 'all_buckets'
+      ? and(eq(schema.scores.playerId, playerId), eq(schema.scores.chartSha256, chartSha256))
+      : and(
+          eq(schema.scores.playerId, playerId),
+          eq(schema.scores.chartSha256, chartSha256),
+          eq(schema.scores.lnPolicy, scope.ln_policy),
+          eq(schema.scores.doubleOption, scope.double_option),
+          eq(schema.scores.ruleMode, scope.rule_mode),
+          eq(schema.scores.scoring, scope.scoring),
+        )
+
+  const bestWhere =
+    scope.scope === 'all_buckets'
+      ? and(
+          eq(schema.bestScores.playerId, playerId),
+          eq(schema.bestScores.chartSha256, chartSha256),
+        )
+      : and(
+          eq(schema.bestScores.playerId, playerId),
+          eq(schema.bestScores.chartSha256, chartSha256),
+          eq(schema.bestScores.lnPolicy, scope.ln_policy),
+          eq(schema.bestScores.doubleOption, scope.double_option),
+          eq(schema.bestScores.ruleMode, scope.rule_mode),
+          eq(schema.bestScores.scoring, scope.scoring),
+        )
+
+  const [countRow] = await db
+    .select({ total: sql<number>`count(*)` })
+    .from(schema.scores)
+    .where(scoreWhere)
+  const deletedCount = Number(countRow?.total ?? 0)
+  if (deletedCount === 0) {
+    return { deleted_count: 0, chart_sha256: chartSha256 }
+  }
+
+  const deletedAtMs = Date.now()
+  const profiles = schema.profiles
+  const insertTombstones =
+    scope.scope === 'all_buckets'
+      ? db.run(sql`
+          INSERT OR IGNORE INTO deleted_score_tombstones (player_id, idempotency_key, deleted_at)
+          SELECT player_id, idempotency_key, ${deletedAtMs}
+          FROM scores
+          WHERE player_id = ${playerId}
+            AND chart_sha256 = ${chartSha256}
+            AND idempotency_key != ''
+        `)
+      : db.run(sql`
+          INSERT OR IGNORE INTO deleted_score_tombstones (player_id, idempotency_key, deleted_at)
+          SELECT player_id, idempotency_key, ${deletedAtMs}
+          FROM scores
+          WHERE player_id = ${playerId}
+            AND chart_sha256 = ${chartSha256}
+            AND ln_policy = ${scope.ln_policy}
+            AND double_option = ${scope.double_option}
+            AND rule_mode = ${scope.rule_mode}
+            AND scoring = ${scope.scoring}
+            AND idempotency_key != ''
+        `)
+
+  const statements = [
+    db
+      .update(profiles)
+      .set({
+        scoreHistoryRevision: sql`case when ${profiles.scoreHistoryRevision} = ${revision}
+          then ${profiles.scoreHistoryRevision} else null end`,
+      })
+      .where(eq(profiles.id, playerId)),
+    insertTombstones,
+    db.delete(schema.bestScores).where(bestWhere),
+    db.delete(schema.scores).where(scoreWhere),
+  ] as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
+
+  await db.batch(statements)
+  return { deleted_count: deletedCount, chart_sha256: chartSha256 }
+}
+
+function buildRebuiltBestScoreInsert(row: BestScoreRow, updatedAt: Date) {
+  return db.insert(schema.bestScores).values({
+    id: randomUUID(),
+    playerId: row.player_id,
+    chartSha256: row.chart_sha256,
+    scoreId: row.score_id,
+    bestExScoreId: row.best_ex_score_id,
+    bestClearScoreId: row.best_clear_score_id,
+    bestMaxComboScoreId: row.best_max_combo_score_id,
+    bestMinBpScoreId: row.best_min_bp_score_id,
+    bestMinCbScoreId: row.best_min_cb_score_id,
+    exScore: row.ex_score,
+    clearType: row.clear_type,
+    clearRank: row.clear_rank,
+    maxCombo: row.max_combo,
+    minBp: row.min_bp,
+    minCb: row.min_cb,
+    deviceType: row.device_type,
+    doubleOption: row.double_option,
+    gauge: row.gauge,
+    lnPolicy: row.ln_policy,
+    effectiveLnMode: row.effective_ln_mode,
+    ruleMode: row.rule_mode,
+    scoring: row.scoring,
+    playedAt: row.played_at ? new Date(row.played_at) : null,
+    serverReceivedAt: row.server_received_at,
+    // Attestation does not invalidate the history snapshot. Read its latest value here.
+    verification: sql`(${db
+      .select({ verification: schema.scores.verification })
+      .from(schema.scores)
+      .where(eq(schema.scores.id, row.score_id))})`,
+    updatedAt,
+  })
+}
+
+async function isDeletedScoreIdempotencyKey(
+  playerId: string,
+  idempotencyKey: string,
+): Promise<boolean> {
+  if (!idempotencyKey) return false
+  const [row] = await db
+    .select({ idempotencyKey: deletedScoreTombstones.idempotencyKey })
+    .from(deletedScoreTombstones)
+    .where(
+      and(
+        eq(deletedScoreTombstones.playerId, playerId),
+        eq(deletedScoreTombstones.idempotencyKey, idempotencyKey),
+      ),
+    )
+    .limit(1)
+  return Boolean(row)
+}
+
+function isDeletedScoreTriggerError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return message.includes('SCORE_DELETED')
 }
 
 export function partitionLocalBackfillRows<

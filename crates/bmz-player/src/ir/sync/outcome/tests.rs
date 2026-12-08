@@ -447,3 +447,65 @@ async fn banned_account_stops_the_batch_without_repeating_refresh() {
         assert!(job.last_error.ends_with("[ACCOUNT_BANNED]"), "{}", job.last_error);
     }
 }
+
+#[test]
+fn deleted_score_responses_stop_auto_retry_without_touching_local_scores() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let mut report = IrSyncReport::default();
+
+    let score_job = claimed_job(&mut boot.network_db, IrJobKind::Score, "bmz");
+    let gone_error = crate::ir::http_error::http_response_error(
+        "score submit",
+        reqwest::StatusCode::GONE,
+        r#"{"data":{"code":"SCORE_DELETED"}}"#,
+        None,
+    );
+    JobCompletion {
+        network_db: &mut boot.network_db,
+        report: &mut report,
+        logs_dir: &data.paths.logs_dir,
+        job: &score_job,
+        now: 300,
+    }
+    .fail(gone_error, FailureStage::Submission)
+    .unwrap();
+
+    let stored_score_job = boot
+        .network_db
+        .ir_score_jobs_for_local_score(IrJobKind::Score, score_job.local_score_id)
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        stored_score_job.next_attempt_at,
+        crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT
+    );
+    assert!(stored_score_job.last_error.contains("[SCORE_DELETED]"));
+
+    let replay_job = claimed_job(&mut boot.network_db, IrJobKind::Replay, "bmz");
+    let not_found_error = crate::ir::http_error::http_response_error(
+        "replay upload url",
+        reqwest::StatusCode::NOT_FOUND,
+        r#"{"statusMessage":"Score not found"}"#,
+        None,
+    );
+    JobCompletion {
+        network_db: &mut boot.network_db,
+        report: &mut report,
+        logs_dir: &data.paths.logs_dir,
+        job: &replay_job,
+        now: 300,
+    }
+    .fail(not_found_error, FailureStage::Submission)
+    .unwrap();
+
+    let stored_replay_job = boot
+        .network_db
+        .ir_score_jobs_for_local_score(IrJobKind::Replay, replay_job.local_score_id)
+        .unwrap()
+        .remove(0);
+    assert_eq!(
+        stored_replay_job.next_attempt_at,
+        crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT
+    );
+}

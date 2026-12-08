@@ -476,6 +476,20 @@ export const replayBlobDeletions = sqliteTable(
   (table) => [index('idx_replay_blob_deletions_due').on(table.nextAttemptAt, table.objectPath)],
 )
 
+export const deletedScoreTombstones = sqliteTable(
+  'deleted_score_tombstones',
+  {
+    playerId: text('player_id')
+      .notNull()
+      .references(() => profiles.id, { onDelete: 'cascade' }),
+    idempotencyKey: text('idempotency_key').notNull(),
+    deletedAt: integer('deleted_at', { mode: 'timestamp_ms' })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (table) => [primaryKey({ columns: [table.playerId, table.idempotencyKey] })],
+)
+
 export const irCourses = sqliteTable('ir_courses', {
   courseHash: text('course_hash').primaryKey(),
   title: text('title').notNull().default(''),

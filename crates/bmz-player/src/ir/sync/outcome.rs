@@ -122,7 +122,9 @@ impl JobCompletion<'_> {
             response,
             &message,
         );
-        if matches!(class, IrSyncFailureClass::Moderated(_)) {
+        if matches!(class, IrSyncFailureClass::Moderated(_))
+            || is_permanently_deleted_submission_error(self.job.kind, &error)
+        {
             self.network_db.mark_ir_score_job_rejected(self.job.id, self.now, &message)?;
         } else {
             self.network_db.mark_ir_score_job_failed(
@@ -229,6 +231,20 @@ impl JobCompletion<'_> {
 
 #[cfg(test)]
 mod tests;
+
+/// Web 上で本人により削除済みのスコアに対する再送・遅延リプレイ／attestation は
+/// 自動リトライを停止する（ローカルの score.db は変更しない）。
+pub(super) fn is_permanently_deleted_submission_error(
+    kind: IrJobKind,
+    error: &anyhow::Error,
+) -> bool {
+    if crate::ir::http_error::is_score_deleted_error(error) {
+        return true;
+    }
+    matches!(kind, IrJobKind::Replay | IrJobKind::Attestation)
+        && crate::ir::http_error::status_code_from_error(error)
+            == Some(reqwest::StatusCode::NOT_FOUND)
+}
 
 /// 送信エラーを、手動一括送信が続行できるかどうかの観点で分類する。
 pub(super) fn classify_submission_error(error: &anyhow::Error) -> IrSyncFailureClass {
