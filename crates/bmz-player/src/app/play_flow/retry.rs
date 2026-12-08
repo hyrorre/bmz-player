@@ -94,21 +94,14 @@ impl WinitApp {
     pub(super) fn active_play_retry_options(&self, mode: ResultRetryMode) -> PlayStartOptions {
         let mut options = self.play_start_options();
         options.battle_target = self.play.last_battle_target.clone();
-        if let Some(active) = &self.play.active_play {
-            let applied = &active.running.applied_arrange;
-            if mode == ResultRetryMode::SameArrange {
-                apply_arrange_override(&mut options, applied);
-                return options;
-            }
-            options.key_mode_conversion = applied.key_mode_conversion;
-            options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
-            options.seven_to_nine_type = applied.seven_to_nine_type;
-            options.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
-            options.score_save_disabled |= applied.score_persistence_disabled();
-            options.arrange = applied.arrange;
-            options.arrange_2p = applied.arrange_2p;
-            options.double_option = applied.double_option;
-            options.arrange_pattern = None;
+        let saved = self
+            .play
+            .play_ending
+            .as_ref()
+            .and_then(|ending| ending.pre_start_abort_arrange.as_ref());
+        let active = self.play.active_play.as_ref().map(|active| &active.running.applied_arrange);
+        if let Some(applied) = retry_arrange_source(active, saved) {
+            apply_retry_arrange(&mut options, applied, mode);
         }
         options
     }
@@ -236,11 +229,11 @@ impl WinitApp {
             return false;
         };
         // Existing quick retries show no toast, so neither does this one.
-        // A pre-start abort played nothing: helper / OBS get no end or retry notice.
+        // A pre-start abort played nothing: the helper gets no end notice, but OBS gets a retry.
         match kind {
             QuickRetryEnding::Failed => self.quick_retry_active_play(mode),
             QuickRetryEnding::PreStartAbort => {
-                self.quick_retry_active_play_inner(mode, false);
+                self.quick_retry_active_play_inner(mode, QuickRetryOrigin::PreStartAbort);
             }
         }
         true
@@ -310,7 +303,7 @@ impl WinitApp {
     }
 
     pub(super) fn quick_retry_active_play(&mut self, mode: ResultRetryMode) {
-        self.quick_retry_active_play_inner(mode, true);
+        self.quick_retry_active_play_inner(mode, QuickRetryOrigin::Played);
     }
 
     /// Single normal play only: no course, practice, Autoplay / Replay or Viewer.
@@ -363,7 +356,10 @@ impl WinitApp {
 
     fn rearrange_before_play_start(&mut self) {
         self.play.pre_start_rearrange_requested = false;
-        if !self.quick_retry_active_play_inner(ResultRetryMode::DifferentArrange, false) {
+        if !self.quick_retry_active_play_inner(
+            ResultRetryMode::DifferentArrange,
+            QuickRetryOrigin::PreStartRearrange,
+        ) {
             return;
         }
         let text = Localizer::new(self.boot.profile_config.ui.locale());
@@ -371,7 +367,11 @@ impl WinitApp {
     }
 
     /// Returns whether the retry started.
-    fn quick_retry_active_play_inner(&mut self, mode: ResultRetryMode, played: bool) -> bool {
+    fn quick_retry_active_play_inner(
+        &mut self,
+        mode: ResultRetryMode,
+        origin: QuickRetryOrigin,
+    ) -> bool {
         let Some(chart_id) = self.play.last_started_chart_id else {
             tracing::warn!("quick retry ignored without previous chart id");
             return false;
@@ -385,12 +385,13 @@ impl WinitApp {
             options.chart_zero_time = self.play_skin_playstart_offset();
         }
         let media = self.take_play_media_cache_from_active(chart_id, mode);
-        // Nothing was played yet, so helper / OBS must not see a finished attempt.
-        if played {
+        // Helper play-end and the OBS lifecycle are decided separately (see quick_retry_notices).
+        let notices = quick_retry_notices(origin);
+        if notices.helper_play_end {
             self.publish_helper_play_end(true);
         }
-        tracing::info!(chart_id, ?mode, played, "quick retrying chart");
-        if played {
+        tracing::info!(chart_id, ?mode, ?origin, "quick retrying chart");
+        if notices.obs_retry {
             self.notify_obs_retry_play();
         }
         self.save_configs_after_play(

@@ -865,6 +865,64 @@ fn quick_retry_is_refused_outside_single_normal_play() {
 }
 
 #[test]
+fn quick_retry_notices_split_helper_end_from_the_obs_lifecycle() {
+    use QuickRetryOrigin::{Played, PreStartAbort, PreStartRearrange};
+    // Played: both notified. Pre-start abort: nothing played, but PLAY_ENDED was already
+    // sent, so OBS still gets the retry. Pre-start rearrange: nothing was ended at all.
+    for (origin, helper_play_end, obs_retry) in
+        [(Played, true, true), (PreStartAbort, false, true), (PreStartRearrange, false, false)]
+    {
+        assert_eq!(
+            quick_retry_notices(origin),
+            QuickRetryNotices { helper_play_end, obs_retry },
+            "{origin:?}"
+        );
+    }
+}
+
+fn settled_arrange(seed: i64, random: i32) -> AppliedArrange {
+    AppliedArrange {
+        arrange: crate::select_options::ArrangeOption::Random,
+        seed: Some(seed),
+        bms_random_choices: vec![random],
+        bms_switch_choices: vec![3],
+        ..AppliedArrange::default()
+    }
+}
+
+#[test]
+fn retry_arrange_source_prefers_the_active_session() {
+    let active = settled_arrange(1, 1);
+    let saved = settled_arrange(2, 2);
+    assert_eq!(retry_arrange_source(Some(&active), Some(&saved)), Some(&active));
+    assert_eq!(retry_arrange_source(None, Some(&saved)), Some(&saved));
+    assert_eq!(retry_arrange_source(Some(&active), None), Some(&active));
+    assert_eq!(retry_arrange_source(None, None), None);
+}
+
+#[test]
+fn saved_arrange_same_retry_keeps_seed_and_random_choices() {
+    let saved = settled_arrange(4242, 5);
+    let mut options = PlayStartOptions::default();
+    apply_retry_arrange(&mut options, &saved, ResultRetryMode::SameArrange);
+    assert_eq!(options.arrange_seed, Some(4242));
+    assert_eq!(options.bms_random_choices, Some(vec![5]));
+    assert_eq!(options.bms_switch_choices, Some(vec![3]));
+}
+
+#[test]
+fn saved_arrange_different_retry_keeps_options_but_rerolls_the_pattern() {
+    let mut saved = settled_arrange(4242, 5);
+    saved.pattern = Some(vec![1, 2, 3]);
+    let mut options = PlayStartOptions::default();
+    apply_retry_arrange(&mut options, &saved, ResultRetryMode::DifferentArrange);
+    assert_eq!(options.arrange, crate::select_options::ArrangeOption::Random);
+    assert_eq!(options.arrange_pattern, None);
+    assert_eq!(options.arrange_seed, None);
+    assert_eq!(options.bms_random_choices, None);
+}
+
+#[test]
 fn decide_control_action_skips_with_1p_and_2p_decide_keys() {
     let keys = select_keys_with_full_2p_bindings();
 

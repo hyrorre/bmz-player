@@ -457,6 +457,69 @@ pub(in crate::app) const fn quick_retry_ending(
     None
 }
 
+/// Where a quick retry starts from. It decides which helper / OBS notices are sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum QuickRetryOrigin {
+    /// Retry after a played (FAILED) attempt.
+    Played,
+    /// Retry from the exit fade of an abort before the chart started.
+    PreStartAbort,
+    /// E3 re-roll before READY; nothing was aborted.
+    PreStartRearrange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct QuickRetryNotices {
+    pub(in crate::app) helper_play_end: bool,
+    pub(in crate::app) obs_retry: bool,
+}
+
+/// Helper play-end suppression and the OBS lifecycle are separate: a pre-start abort played
+/// nothing, but it already sent PLAY_ENDED, so OBS must be moved on to start recording again.
+pub(in crate::app) const fn quick_retry_notices(origin: QuickRetryOrigin) -> QuickRetryNotices {
+    match origin {
+        QuickRetryOrigin::Played => QuickRetryNotices { helper_play_end: true, obs_retry: true },
+        QuickRetryOrigin::PreStartAbort => {
+            QuickRetryNotices { helper_play_end: false, obs_retry: true }
+        }
+        QuickRetryOrigin::PreStartRearrange => {
+            QuickRetryNotices { helper_play_end: false, obs_retry: false }
+        }
+    }
+}
+
+/// The arrangement a retry reproduces: the running session wins over the one saved at abort.
+pub(in crate::app) const fn retry_arrange_source<'a>(
+    active: Option<&'a AppliedArrange>,
+    saved: Option<&'a AppliedArrange>,
+) -> Option<&'a AppliedArrange> {
+    match active {
+        Some(active) => Some(active),
+        None => saved,
+    }
+}
+
+/// SameArrange reproduces the arrangement; DifferentArrange keeps the settings and re-rolls the pattern.
+pub(in crate::app) fn apply_retry_arrange(
+    options: &mut PlayStartOptions,
+    applied: &AppliedArrange,
+    mode: ResultRetryMode,
+) {
+    if mode == ResultRetryMode::SameArrange {
+        apply_arrange_override(options, applied);
+        return;
+    }
+    options.key_mode_conversion = applied.key_mode_conversion;
+    options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
+    options.seven_to_nine_type = applied.seven_to_nine_type;
+    options.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
+    options.score_save_disabled |= applied.score_persistence_disabled();
+    options.arrange = applied.arrange;
+    options.arrange_2p = applied.arrange_2p;
+    options.double_option = applied.double_option;
+    options.arrange_pattern = None;
+}
+
 pub(in crate::app) fn should_begin_play_fadeout_after_final_notes(
     input: &ResolvedInput,
     ready_started: bool,

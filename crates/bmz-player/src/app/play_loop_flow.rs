@@ -823,6 +823,18 @@ impl WinitApp {
             {
                 tracing::warn!(%error, "failed to pause play audio during exit");
             }
+            // Save the settled arrangement before the preload that holds it is discarded.
+            let settled_arrange =
+                self.play.active_play.as_ref().map(|a| &a.running.applied_arrange);
+            let saved_arrange = retry_arrange_source(
+                settled_arrange,
+                self.play
+                    .last_started_chart_id
+                    .or_else(|| self.play.pending_play_start.as_ref().map(|s| s.chart_id))
+                    .and_then(|chart_id| self.play_preload_applied_arrange(chart_id))
+                    .as_ref(),
+            )
+            .cloned();
             self.invalidate_play_preload();
             self.play.pre_start_rearrange_requested = false;
             self.clear_play_control_holds();
@@ -833,8 +845,9 @@ impl WinitApp {
                 .active_course
                 .as_ref()
                 .is_some_and(|course| !course.entry_results.is_empty());
-            self.play.play_ending =
-                Some(pre_play_abort_ending(Instant::now(), has_completed_course_stage));
+            let mut ending = pre_play_abort_ending(Instant::now(), has_completed_course_stage);
+            ending.pre_start_abort_arrange = saved_arrange;
+            self.play.play_ending = Some(ending);
             self.update_play_ending_snapshot();
             return true;
         }
