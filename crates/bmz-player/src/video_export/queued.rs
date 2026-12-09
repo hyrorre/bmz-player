@@ -34,7 +34,7 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
         let crate::cli::Command::Export(options) = &invocation.command else {
             anyhow::bail!("queued export requires a video export command");
         };
-        let _update_guard = crate::update::startup_guard()?;
+        let _update_guard = crate::update::startup_guard(false)?;
         let paths = crate::paths::resolve_app_paths()?;
         let profile_id = invocation.profile_id.as_deref();
         crate::archive_resources::install_fallback();

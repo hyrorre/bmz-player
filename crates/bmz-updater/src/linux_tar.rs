@@ -1,12 +1,15 @@
 //! Linux tar.gz packages: the build manifest inside the archive, safe extraction, and the
 //! replacement of an extracted package in place, with rollback.
 //!
-//! Linux keeps files that are already open usable after a rename, so the running player
-//! applies the update itself. Top-level entries (`bin`, `lib`, `resources`, ...) are swapped
-//! as a whole, which keeps the window with mixed old and new files to a few renames. Entries
-//! that the old package did not ship, such as files a user added under `resources`, move into
-//! the new tree first; the package's `data/` directory and the work directory are never
-//! touched.
+//! The player downloads and checks the update, then hands it to the helper (`bmz-updater`),
+//! which applies it once every BMZ process of the package has exited. The helper runs from a
+//! copy in `updater/`, outside the files it replaces, so the launcher can also run it to finish
+//! or undo an update that was interrupted, before anything in `bin/` or `lib/` starts.
+//!
+//! Top-level entries (`bin`, `lib`, `resources`, ...) are swapped as a whole; top-level files
+//! such as the launcher are replaced with one rename and never go missing. Entries that the old
+//! package did not ship, such as files a user added under `resources`, move into the new tree
+//! first; the package's `data/` directory and the work directory are never touched.
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::{
@@ -18,12 +21,16 @@ use std::{
 
 mod apply;
 mod extract;
+mod helper;
+mod locks;
 
 pub use apply::{
     Applied, Recovered, WorkDir, apply, new_work_dir, pending_update, prepare, prune_stale_jobs,
     recover,
 };
 pub use extract::{Extracted, extract, package_dir_name};
+pub use helper::{apply_command, check_version, recover_command, restart_command, start};
+pub use locks::{Notice, NoticeKind, Startup, recover_exclusive, startup};
 
 /// The layout and journal version this reader applies. A package that needs more is
 /// refused, and the release page is shown instead.
@@ -31,6 +38,18 @@ pub const PROTOCOL: u32 = 1;
 pub const MANIFEST: &str = "build-manifest.json";
 pub const LAUNCHER: &str = "bmz-player";
 pub const TARGET: &str = "x86_64-unknown-linux-gnu";
+/// The helper that applies updates and recovers interrupted ones.
+pub const HELPER: &str = "bin/bmz-updater";
+/// Libraries in `lib/` that the helper loads besides glibc. They are copied next to the helper
+/// copy in `updater/`, so it runs while `lib/` is being replaced. `installer/linux-tar/verify.py`
+/// checks that the helper needs nothing else.
+pub const HELPER_LIBRARIES: &[&str] = &["libgcc_s.so.1"];
+/// Set for the launcher by the helper itself (the check of the new version), and once by the
+/// launcher after a recovery: the launcher then skips its own recovery step.
+pub const RECOVERED_ENV: &str = "BMZ_UPDATE_RECOVERED";
+/// Set when the player starts the launcher again because the package changed under it, so a
+/// mismatch that persists does not restart it forever.
+pub const RESTARTED_ENV: &str = "BMZ_UPDATE_RESTARTED";
 /// Never part of a package: the update work directory and the portable data directory.
 const RESERVED: &[&str] = &[crate::WORK_DIR, "data"];
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
@@ -239,13 +258,12 @@ pub fn available_space(path: &Path) -> Result<u64> {
     Ok(blocks.saturating_mul(size))
 }
 
-/// The lock every packaged process holds shared, and an update holds exclusively.
-/// `None` when the package directory is read-only and no lock file exists yet: such a
-/// package cannot be updated in place by this user.
-pub fn open_instance_lock(root: &Path) -> Result<Option<File>> {
+/// A lock file in the work directory. `None` when the package directory is read-only and the
+/// file does not exist yet: such a package cannot be updated in place by this user.
+pub(crate) fn open_lock(root: &Path, name: &str) -> Result<Option<File>> {
     let work = root.join(crate::WORK_DIR);
     crate::manifest::reject_link(&work)?;
-    let path = root.join(crate::INSTANCE_LOCK);
+    let path = root.join(name);
     crate::manifest::reject_link(&path)?;
     match File::open(&path) {
         Ok(file) => return Ok(Some(file)),
@@ -270,6 +288,98 @@ pub fn open_instance_lock(root: &Path) -> Result<Option<File>> {
         }
         Err(error) => Err(error).with_context(|| format!("create {}", path.display())),
     }
+}
+
+/// What a directory holds, read without following symlinks.
+#[derive(Debug, Default)]
+pub(crate) struct Tree {
+    pub entries: BTreeMap<String, Entry>,
+    pub directories: BTreeSet<String>,
+}
+
+/// Reads every entry below `root` except those `skip` names, hashing every file. Only
+/// directories, regular files and symlinks are accepted. `strict_modes` also requires the
+/// modes that extraction gives files (0755 and 0644).
+pub(crate) fn scan_tree(
+    root: &Path,
+    skip: &dyn Fn(&str) -> bool,
+    strict_modes: bool,
+    checkpoint: &mut dyn FnMut() -> Result<()>,
+) -> Result<Tree> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut tree = Tree::default();
+    let mut pending = vec![String::new()];
+    while let Some(relative) = pending.pop() {
+        let directory = if relative.is_empty() { root.to_path_buf() } else { root.join(&relative) };
+        for item in fs::read_dir(&directory)? {
+            checkpoint()?;
+            let item = item?;
+            let name = item.file_name().into_string().map_err(|name| {
+                anyhow::anyhow!("unsupported file name: {}", directory.join(name).display())
+            })?;
+            let path =
+                if relative.is_empty() { name.clone() } else { format!("{relative}/{name}") };
+            if skip(&path) {
+                continue;
+            }
+            ensure!(tree.entries.len() <= MAX_ENTRIES, "too many entries in {}", root.display());
+            let meta = fs::symlink_metadata(item.path())?;
+            let kind = meta.file_type();
+            if kind.is_symlink() {
+                let target = fs::read_link(item.path())?
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("unsupported symlink target: {path}"))?;
+                tree.entries.insert(path, Entry::Symlink(SymlinkEntry { symlink: target }));
+            } else if kind.is_dir() {
+                tree.directories.insert(path.clone());
+                pending.push(path);
+            } else if kind.is_file() {
+                let mode = meta.permissions().mode() & 0o7777;
+                ensure!(
+                    !strict_modes || mode == 0o755 || mode == 0o644,
+                    "unexpected mode {mode:o} for {path}"
+                );
+                let sha256 = crate::manifest::hash_file(&item.path())?;
+                let executable = mode & 0o111 != 0;
+                tree.entries
+                    .insert(path, Entry::File(FileEntry { sha256, size: meta.len(), executable }));
+            } else {
+                bail!("unsupported file type: {path}");
+            }
+        }
+    }
+    Ok(tree)
+}
+
+/// Whether `path` is exactly the package entry `expected`: the same symlink target, or a
+/// regular file with the same size, executable bit and content.
+pub(crate) fn same_entry(path: &Path, expected: &Entry) -> Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::symlink_metadata(path)?;
+    Ok(match expected {
+        Entry::Symlink(link) => {
+            meta.file_type().is_symlink()
+                && fs::read_link(path)?.as_os_str() == link.symlink.as_str()
+        }
+        Entry::File(file) => {
+            meta.is_file()
+                && meta.len() == file.size
+                && (meta.permissions().mode() & 0o111 != 0) == file.executable
+                && crate::manifest::hash_file(path)? == file.sha256
+        }
+    })
+}
+
+/// A tree matches its manifest: the same entries and no directory that holds none of them.
+pub(crate) fn verify_tree(root: &Path, manifest: &BuildManifest, what: &str) -> Result<()> {
+    let tree = scan_tree(root, &|path| path == MANIFEST, true, &mut || Ok(()))?;
+    bail_mismatch(&tree.entries, &manifest.files.runtime, what)?;
+    let expected = manifest.directories();
+    if let Some(extra) = tree.directories.iter().find(|dir| !expected.contains(dir.as_str())) {
+        bail!("{what} has a directory that its build manifest does not list: {extra}");
+    }
+    Ok(())
 }
 
 fn first_mismatch(

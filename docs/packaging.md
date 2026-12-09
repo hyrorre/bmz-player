@@ -696,7 +696,7 @@ last_run_version = "0.5.5"
 Windowsは`updater/bmz-package.json`（旧配置は直下）の形式に従ってinstaller/portableを選択します。
 portableは署名付き更新情報とファイル一覧を検証し、専用helperで置換・復旧します。
 Linux tar.gzは署名付き`release.json`の`linux-x64-tar`のサイズ・SHA256と、アーカイブ内の`build-manifest.json`で検証し、
-展開したディレクトリの配布ファイルを本体が置き換えます。書き込めない配置や公開鍵のないビルドは手動更新を案内します。
+本体の終了後に同梱の更新helperが展開したディレクトリの配布ファイルを置き換えます。書き込めない配置や公開鍵のないビルドは手動更新を案内します。
 macOSはSparkleで署名済み`.app.zip`を適用します。いずれも検証後にユーザーが
 「更新して再起動」を選びます。旧版・開発ビルドなど形式不明の環境は手動更新を案内します。
 署名キー、helper自身の更新、橋渡し版、復旧手順は[自動更新](auto-update.md)を参照してください。

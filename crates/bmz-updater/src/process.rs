@@ -270,7 +270,11 @@ pub fn start(request: &Request) -> Result<Handoff> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = command.spawn().context("failed to start update helper")?;
+    handshake(command.spawn().context("failed to start update helper")?)
+}
+
+/// Waits for the helper to report `READY` after its checks, or the error that stopped it.
+pub(crate) fn handshake(mut child: Child) -> Result<Handoff> {
     let stdout = child.stdout.take().context("missing updater stdout")?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -347,7 +351,7 @@ fn restart_after_failure(root: &Path, work: &Path, context: &RestartContext) {
     }
 }
 
-fn report_to_player(error: &anyhow::Error) -> i32 {
+pub(crate) fn report_to_player(error: &anyhow::Error) -> i32 {
     eprintln!("{error:#}");
     println!("ERROR {}", format!("{error:#}").replace(['\n', '\r'], " "));
     1

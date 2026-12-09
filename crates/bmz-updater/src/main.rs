@@ -4,6 +4,21 @@ use std::path::Path;
 fn main() {
     use_display_scale();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    // The Linux tar.gz package has its own update protocol and no windows.
+    #[cfg(target_os = "linux")]
+    match args.as_slice() {
+        [option, path] if option == "--apply" => {
+            std::process::exit(bmz_updater::linux_tar::apply_command(Path::new(path)))
+        }
+        [option, root] if option == "--recover" => {
+            std::process::exit(bmz_updater::linux_tar::recover_command(Path::new(root)))
+        }
+        [option] if option == "--help" => {
+            println!("bmz-updater --recover PACKAGE_DIR\nInternal: --apply REQUEST.json");
+            return;
+        }
+        _ => {}
+    }
     if let [option, path] = args.as_slice()
         && option == "--apply"
     {

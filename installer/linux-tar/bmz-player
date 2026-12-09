@@ -4,6 +4,15 @@ set -eu
 # Resolve the launcher (including symlinks), without changing the caller's cwd.
 launcher=$(readlink -f -- "$0")
 package_dir=${launcher%/*}
+# Finish or undo an interrupted in-app update before anything in bin/ or lib/ runs. The
+# helper copy in updater/ is outside the files that an update replaces.
+if [ -z "${BMZ_UPDATE_RECOVERED:-}" ] && [ -e "$package_dir/updater/active.json" ] &&
+    [ -x "$package_dir/updater/bmz-updater" ]; then
+    "$package_dir/updater/bmz-updater" --recover "$package_dir" || exit 1
+    # The recovery may have put the other version's launcher in place.
+    BMZ_UPDATE_RECOVERED=1 exec "$launcher" "$@"
+fi
+unset BMZ_UPDATE_RECOVERED
 export BMZ_RESOURCE_DIR="${BMZ_RESOURCE_DIR:-$package_dir/resources}"
 # Bundled client modules must match the private client library. These are only
 # search paths; no PipeWire server settings or latency environment are forced.

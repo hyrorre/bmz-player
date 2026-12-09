@@ -505,9 +505,22 @@ pub enum UpdateDialog<'a> {
     Downloading(&'a UpdateCandidate, &'a crate::update::DownloadProgress),
     Ready(&'a UpdateCandidate),
     Preparing(&'a UpdateCandidate),
-    Error { message: &'a str, candidate: Option<&'a UpdateCandidate> },
+    Error {
+        message: &'a str,
+        candidate: Option<&'a UpdateCandidate>,
+    },
     UpToDate,
-    Updated(&'a str),
+    /// This launch runs `version`, newer than the last launch. `warning` says what the update
+    /// left behind.
+    Updated {
+        version: &'a str,
+        warning: Option<&'a str>,
+    },
+    /// The update to `version` was not applied; the previous version runs.
+    UpdateFailed {
+        version: &'a str,
+        message: &'a str,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

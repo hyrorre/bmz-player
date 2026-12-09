@@ -10,7 +10,7 @@ import subprocess
 import select
 import sys
 
-from elf import inspect
+from elf import HOST_GLIBC, inspect
 
 
 def run(*args, **kwargs):
@@ -37,6 +37,27 @@ for required in ("build-manifest.json", "README.md", "resources/licenses/BMZ-GPL
     assert (package / required).is_file(), required
 assert {p.name for p in package.iterdir()} == {"bmz-player", "bin", "lib", "resources", "README.md", "build-manifest.json"}
 elf_result = inspect(package)
+
+# The update helper must run from its copy in updater/ while lib/ is being replaced: it may
+# need only glibc and the libraries the player copies next to it (HELPER_LIBRARIES in
+# crates/bmz-updater/src/linux_tar.rs).
+helper = package / "bin/bmz-updater"
+assert os.access(helper, os.X_OK), helper
+dynamic = run("readelf", "--dynamic", "--wide", str(helper), capture_output=True).stdout
+needed = set(re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", dynamic))
+helper_libraries = {"libgcc_s.so.1"}
+assert all(HOST_GLIBC.fullmatch(name) or name in helper_libraries for name in needed), needed
+copy = Path.home() / "helper-copy"
+(copy / "updater/lib").mkdir(parents=True)
+shutil.copy2(helper, copy / "updater/bmz-updater")
+for name in helper_libraries & needed:
+    shutil.copy2(package / "lib" / name, copy / "updater/lib" / name)
+result = run("ldd", str(copy / "updater/bmz-updater"), capture_output=True).stdout
+for name in helper_libraries & needed:
+    assert f"{name} => {copy}/updater/lib/{name}" in result, result
+run(str(copy / "updater/bmz-updater"), "--help")
+# Nothing to recover in a directory without an update.
+run(str(copy / "updater/bmz-updater"), "--recover", str(copy))
 
 # Negative control: the runtime image must not supply a missing FFmpeg library.
 isolated = Path.home() / "without-libraries/bin"

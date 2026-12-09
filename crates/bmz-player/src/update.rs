@@ -20,6 +20,10 @@ pub mod sparkle;
 const GITHUB_API_REPO: &str = "https://api.github.com/repos/hyrorre/bmz-player";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/hyrorre/bmz-player/releases";
 const PUBLIC_KEY: Option<&str> = option_env!("BMZ_UPDATE_PUBLIC_KEY");
+/// Debug builds send GitHub requests to this local server instead, for the end-to-end update
+/// test (`scripts/e2e-linux-tar-update.sh`). Release builds ignore it.
+#[cfg(debug_assertions)]
+const TEST_SERVER_ENV: &str = "BMZ_TEST_UPDATE_SERVER";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateCandidate {
@@ -91,30 +95,11 @@ impl PartialEq for PreparedLease {
 impl Eq for PreparedLease {}
 
 impl DownloadedUpdate {
-    /// The prepared Linux package update, which is then kept for the update to apply.
+    /// Keeps the prepared Linux package update, which the helper now applies.
     #[cfg(target_os = "linux")]
-    pub fn take_prepared_package(&self) -> Option<PathBuf> {
-        self.prepared.as_ref().map(|prepared| prepared.0.take())
-    }
-}
-
-/// What the player does once the update is handed over: let the Windows helper replace the
-/// files, or start the Linux package that was already replaced.
-pub enum Handoff {
-    Helper(bmz_updater::process::Handoff),
-    #[cfg(target_os = "linux")]
-    Restart(linux_tar::Restart),
-}
-
-impl Handoff {
-    pub fn commit(self) -> Result<()> {
-        match self {
-            Self::Helper(handoff) => handoff.commit(),
-            #[cfg(target_os = "linux")]
-            Self::Restart(restart) => {
-                linux_tar::request_restart(restart);
-                Ok(())
-            }
+    pub fn hand_over_prepared_package(&self) {
+        if let Some(prepared) = &self.prepared {
+            prepared.0.hand_over();
         }
     }
 }
@@ -155,10 +140,28 @@ struct GithubAsset {
     digest: Option<String>,
 }
 
+fn test_server() -> Option<String> {
+    #[cfg(debug_assertions)]
+    if let Some(server) = std::env::var(TEST_SERVER_ENV).ok().filter(|server| !server.is_empty()) {
+        return Some(server);
+    }
+    None
+}
+
+/// The URL to request. Only a debug build with a test server changes it.
+fn request_url(url: &str) -> String {
+    match test_server() {
+        Some(server) => url
+            .replacen("https://api.github.com/", &format!("{server}/api/"), 1)
+            .replacen("https://github.com/", &format!("{server}/web/"), 1),
+        None => url.to_owned(),
+    }
+}
+
 fn client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .user_agent(format!("bmz-player/{}", current_version()))
-        .https_only(true)
+        .https_only(test_server().is_none())
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
         .build()?)
@@ -173,9 +176,14 @@ pub fn installed_package() -> Option<(PathBuf, PackageManifest)> {
     .then_some((root, manifest))
 }
 
-pub fn startup_guard() -> Result<Option<bmz_updater::process::InstanceGuard>> {
+/// Checks the installed package before this process uses it and returns the instance guard to
+/// hold while it runs. `may_restart` lets a Linux package process start the launcher again when
+/// the package changed under it; processes that BMZ Player starts for itself pass false.
+pub fn startup_guard(may_restart: bool) -> Result<Option<bmz_updater::process::InstanceGuard>> {
     #[cfg(target_os = "linux")]
-    linux_tar::startup()?;
+    linux_tar::startup(may_restart)?;
+    #[cfg(not(target_os = "linux"))]
+    let _ = may_restart;
     #[cfg(windows)]
     {
         let exe = std::env::current_exe()?;
@@ -241,7 +249,7 @@ pub async fn check_for_update(channel: UpdateChannelConfig) -> Result<Option<Upd
                     Some(UpdateStep::Bridge(tag)) => tag,
                 };
                 release = client
-                    .get(format!("{GITHUB_API_REPO}/releases/tags/{tag}"))
+                    .get(request_url(&format!("{GITHUB_API_REPO}/releases/tags/{tag}")))
                     .send()
                     .await?
                     .error_for_status()?
@@ -414,7 +422,7 @@ fn asset_from_signed(package: &ReleasePackage) -> UpdateAsset {
 }
 
 async fn bounded_bytes(client: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
-    let mut response = client.get(url).send().await?.error_for_status()?;
+    let mut response = client.get(request_url(url)).send().await?.error_for_status()?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         ensure!(bytes.len().saturating_add(chunk.len()) <= limit, "response exceeds size limit");
@@ -481,7 +489,8 @@ async fn download_update_with_client(
     bmz_updater::manifest::reject_link(&partial)?;
     async {
         let mut output = File::create(&partial)?;
-        let mut response = client.get(&asset.download_url).send().await?.error_for_status()?;
+        let mut response =
+            client.get(request_url(&asset.download_url)).send().await?.error_for_status()?;
         let mut hasher = Sha256::new();
         let mut received = 0u64;
         progress.total.store(asset.size, Ordering::Relaxed);
@@ -582,7 +591,7 @@ async fn fetch_release_for_channel(
     channel: UpdateChannelConfig,
 ) -> Result<Option<GithubRelease>> {
     let releases: Vec<GithubRelease> = client
-        .get(format!("{GITHUB_API_REPO}/releases?per_page=100"))
+        .get(request_url(&format!("{GITHUB_API_REPO}/releases?per_page=100")))
         .send()
         .await?
         .error_for_status()?

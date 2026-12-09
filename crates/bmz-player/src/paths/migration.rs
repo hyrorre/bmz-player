@@ -60,7 +60,7 @@ const SKIN_SLOT_KEYS: [&str; 14] = [
 /// purge (`bmz-updater --purge-installer-data` / `--purge-legacy-appdata`).
 ///
 /// Startup lock order is always:
-/// 1. `updater/instance.lock` (shared, via `bmz_player::update::startup_guard()`) for packaged
+/// 1. `updater/instance.lock` (shared, via `bmz_player::update::startup_guard`) for packaged
 ///    binaries and updater state;
 /// 2. `<data_dir>/.bmz-data-migration.lock` (shared, held by this guard) for user data.
 ///

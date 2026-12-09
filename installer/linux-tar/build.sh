@@ -15,7 +15,7 @@ cargo clippy --workspace --all-targets --locked --features bmz-player/pipewire,b
 LANG=ja_JP.UTF-8 CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER='runuser -u nobody --' \
   cargo test --workspace --locked --features bmz-player/pipewire,bmz-player/linux-evdev --no-fail-fast
 cargo clean --profile dev
-cargo build --locked --release -p bmz-player --no-default-features --features pulseaudio,pipewire,linux-evdev
+cargo build --locked --release -p bmz-player -p bmz-updater --no-default-features --features bmz-player/pulseaudio,bmz-player/pipewire,bmz-player/linux-evdev
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)
 name="bmz-player-v${version}-linux-x64"
 package="/tmp/$name"
@@ -31,7 +31,7 @@ cp installer/linux-tar/pipewire-client.conf "$package/resources/pipewire/client.
 cp /opt/pipewire-source/pipewire-*.tar.bz2 /opt/pipewire-source/configure.txt "$sources/pipewire/"
 cp /opt/pipewire-source/LICENSE "$package/resources/licenses/PipeWire-MIT.txt"
 cp /opt/pipewire-source/configure.txt "$package/resources/licenses/pipewire-build.txt"
-install -m755 target/release/bmz-player "$package/bin/"
+install -m755 target/release/bmz-player target/release/bmz-updater "$package/bin/"
 install -m755 installer/linux-tar/bmz-player "$package/"
 cp -a /source/data/skins /source/data/fonts /source/data/songs "$package/resources/"
 cp LICENSE "$package/resources/licenses/BMZ-GPL-3.0-only.txt"
@@ -63,7 +63,7 @@ cp /opt/ffmpeg-source/COPYING* /opt/ffmpeg-source/LICENSE.md "$package/resources
   clang --version
   ldd --version
   rpm -qa --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort
-  printf '\nBuild command: cargo build --locked --release -p bmz-player --no-default-features --features pulseaudio,pipewire,linux-evdev\n'
+  printf '\nBuild command: cargo build --locked --release -p bmz-player -p bmz-updater --no-default-features --features bmz-player/pulseaudio,bmz-player/pipewire,bmz-player/linux-evdev\n'
   printf '\nFFmpeg source SHA256:\n'
   sha256sum /opt/ffmpeg-source/*.tar.xz
 } > "$package/resources/licenses/build.txt"

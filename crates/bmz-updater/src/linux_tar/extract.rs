@@ -2,7 +2,7 @@ use super::{BuildManifest, Entry, FileEntry, MANIFEST, MAX_ENTRIES, PROTOCOL, Sy
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{BufReader, Read, Write},
     os::unix::fs::OpenOptionsExt,
@@ -23,6 +23,8 @@ pub struct Extracted {
     /// `<stage>/bmz-player-v<version>-linux-x64`
     pub root: PathBuf,
     pub manifest: BuildManifest,
+    /// SHA-256 of the extracted `build-manifest.json`, which ties the staged tree to it.
+    pub manifest_sha256: String,
 }
 
 /// Extracts a runtime archive into the new directory `stage` and checks every file, mode and
@@ -42,6 +44,7 @@ pub fn extract(
     let gzip = flate2::read::GzDecoder::new(BufReader::new(File::open(archive)?));
     let mut tar = tar::Archive::new(gzip);
     let mut found = BTreeMap::new();
+    let mut directories = BTreeSet::new();
     let mut manifest_seen = false;
     let mut extracted = 0u64;
     let mut count = 0usize;
@@ -79,6 +82,7 @@ pub fn extract(
         let path = root.join(&relative);
         if kind.is_dir() {
             fs::create_dir_all(&path)?;
+            directories.insert(relative);
             continue;
         }
         fs::create_dir_all(path.parent().context("missing parent")?)?;
@@ -142,8 +146,14 @@ pub fn extract(
         manifest.min_updater_protocol
     );
     super::bail_mismatch(&found, &manifest.files.runtime, "the update archive")?;
+    // An empty directory would be moved into the package without any manifest entry.
+    let expected = manifest.directories();
+    if let Some(extra) = directories.iter().find(|dir| !expected.contains(dir.as_str())) {
+        bail!("the update archive has a directory that its build manifest does not list: {extra}");
+    }
     sync_filesystem(&root)?;
-    Ok(Extracted { root, manifest })
+    let manifest_sha256 = crate::manifest::hash_file(&root.join(MANIFEST))?;
+    Ok(Extracted { root, manifest, manifest_sha256 })
 }
 
 fn copy_hashing(

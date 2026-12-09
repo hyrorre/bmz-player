@@ -210,6 +210,13 @@ fn extract_checks_every_entry_against_the_manifest() {
     assert!(format!("{error:#}").contains("resources/extra.txt"), "{error:#}");
     fs::remove_file(source.join("resources/extra.txt")).unwrap();
 
+    // An empty directory that the manifest does not imply.
+    fs::create_dir(source.join("resources/empty")).unwrap();
+    let empty = archive_from(temp.path(), "empty");
+    let error = extract(&empty, &temp.path().join("stage-empty"), "1.1.0", || Ok(())).unwrap_err();
+    assert!(format!("{error:#}").contains("resources/empty"), "{error:#}");
+    fs::remove_dir(source.join("resources/empty")).unwrap();
+
     // Changed content and a lost executable bit.
     fs::write(source.join("README.md"), b"tampered").unwrap();
     let tampered = archive_from(temp.path(), "tampered");
@@ -444,8 +451,9 @@ fn a_failed_check_of_the_new_version_restores_the_previous_version() {
 }
 
 #[test]
-fn recovery_after_an_interruption_restores_the_previous_version_at_every_step() {
-    let mut steps = 0;
+fn recovery_after_an_interruption_restores_one_version_at_every_step() {
+    let mut rolled_back = 0;
+    let mut completed = 0;
     for step in 0.. {
         let fixture = fixture();
         let before = snapshot(&fixture.root);
@@ -460,12 +468,111 @@ fn recovery_after_an_interruption_restores_the_previous_version_at_every_step() 
             break;
         }
         assert!(pending_update(&fixture.root).unwrap());
-        assert_eq!(recover(&fixture.root).unwrap(), Some(Recovered::RolledBack));
-        assert_eq!(snapshot(&fixture.root), before, "step {step}");
+        if apply::pending_complete(&fixture.root).unwrap() == Some(true) {
+            // Committed: only the cleanup is left, and the new version stays.
+            let recovered = recover(&fixture.root).unwrap();
+            assert_eq!(recovered, Some(Recovered::Completed { warning: None }), "step {step}");
+            assert_eq!(BuildManifest::read(&fixture.root).unwrap().version, "1.1.0");
+            assert_eq!(read(&fixture.root, "resources/skins/mine/skin.json"), b"user skin");
+            completed += 1;
+        } else {
+            assert_eq!(recover(&fixture.root).unwrap(), Some(Recovered::RolledBack));
+            assert_eq!(snapshot(&fixture.root), before, "step {step}");
+            rolled_back += 1;
+        }
         assert_eq!(recover(&fixture.root).unwrap(), None);
-        steps += 1;
     }
-    assert!(steps > 10, "{steps}");
+    assert!(rolled_back > 10, "{rolled_back}");
+    assert!(completed >= 3, "{completed}");
+}
+
+#[test]
+fn files_changed_after_the_download_stay_in_the_backup() {
+    let fixture = fixture();
+    let work = prepared(&fixture);
+    let root = &fixture.root;
+    // Edits made while the update dialog was open: the same size, another symlink target,
+    // another mode.
+    fs::write(root.join("resources/skins/default/skin.json"), b"OLD SKIN").unwrap();
+    fs::remove_file(root.join("lib/libfoo.so")).unwrap();
+    std::os::unix::fs::symlink("libfoo.so.0", root.join("lib/libfoo.so")).unwrap();
+    fs::set_permissions(root.join("README.md"), fs::Permissions::from_mode(0o755)).unwrap();
+    let applied = apply(root, &work.path, ok_check, |_| Ok(())).unwrap();
+    assert_eq!(applied.warning, None);
+    assert_eq!(
+        applied.kept,
+        [
+            "README.md",
+            "lib/libfoo.so",
+            "resources/fonts/font.ttf",
+            "resources/skins/default/skin.json"
+        ]
+    );
+    let job = applied.job.unwrap();
+    assert_eq!(read(&job, "backup/resources/skins/default/skin.json"), b"OLD SKIN");
+    assert_eq!(fs::read_link(job.join("backup/lib/libfoo.so")).unwrap(), Path::new("libfoo.so.0"));
+    assert!(!job.join("backup/lib/libfoo.so.1").exists());
+    assert!(job.join("backup").join(MANIFEST).is_file());
+}
+
+#[test]
+fn a_staged_tree_changed_after_the_download_is_not_applied() {
+    type Tamper<'a> = (&'a str, &'a dyn Fn(&Path));
+    let top = package_dir_name("1.1.0");
+    let tamper: [Tamper<'_>; 4] = [
+        ("same size", &|stage| fs::write(stage.join("bin/bmz-player"), b"bad app").unwrap()),
+        ("extra file", &|stage| fs::write(stage.join("resources/extra.lua"), b"x").unwrap()),
+        ("extra directory", &|stage| fs::create_dir(stage.join("resources/empty")).unwrap()),
+        ("manifest", &|stage| {
+            // A manifest rewritten to match a changed file.
+            let mut files = NEW.to_vec();
+            files[1] = ("bin/bmz-player", Item::Exec(b"bad app"));
+            fs::write(stage.join("bin/bmz-player"), b"bad app").unwrap();
+            let manifest = manifest_json("1.1.0", &files);
+            fs::write(stage.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        }),
+    ];
+    for (name, change) in tamper {
+        let fixture = fixture();
+        let before = snapshot(&fixture.root);
+        let work = prepared(&fixture);
+        change(&work.path.join("stage").join(&top));
+        let error = apply(&fixture.root, &work.path, ok_check, |_| Ok(())).unwrap_err();
+        assert!(!format!("{error:#}").contains("restored"), "{name}: {error:#}");
+        assert_eq!(snapshot(&fixture.root), before, "{name}");
+        assert!(!pending_update(&fixture.root).unwrap(), "{name}");
+    }
+}
+
+#[test]
+fn a_failed_cleanup_keeps_the_new_version_and_the_journal() {
+    let fixture = fixture();
+    let work = prepared(&fixture);
+    let backup = work.path.join("backup");
+    let mut first = true;
+    let applied = apply(&fixture.root, &work.path, ok_check, |_| {
+        // The first step after the commit: lose the old manifest, so nothing in the backup
+        // can be shown to be unchanged.
+        if first && apply::pending_complete(&fixture.root).unwrap() == Some(true) {
+            first = false;
+            fs::remove_file(backup.join(MANIFEST)).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let warning = applied.warning.expect("a warning");
+    assert!(warning.contains("old build manifest"), "{warning}");
+    assert_eq!(BuildManifest::read(&fixture.root).unwrap().version, "1.1.0");
+    assert!(!pending_update(&fixture.root).unwrap());
+    let job = applied.job.unwrap();
+    assert_eq!(read(&job, "backup/bin/bmz-player"), b"old app");
+    assert!(job.join("journal.json").is_file());
+    let result: serde_json::Value =
+        serde_json::from_slice(&fs::read(job.join("result.json")).unwrap()).unwrap();
+    assert!(!result["cleanup_errors"].as_array().unwrap().is_empty());
+    // Starting the new version is not held up by it.
+    let started = startup(&fixture.root, "1.1.0", false).unwrap();
+    assert!(matches!(started, Startup::Running { lock: Some(_), .. }), "{started:?}");
 }
 
 #[test]
@@ -485,14 +592,69 @@ fn stale_downloads_are_pruned_unless_leased() {
 }
 
 #[test]
-fn instance_lock_is_created_in_the_work_directory() {
+fn startup_waits_for_no_update_and_restarts_an_outdated_process() {
     let fixture = fixture();
-    let lock = open_instance_lock(&fixture.root).unwrap().unwrap();
-    lock.try_lock_shared().unwrap();
-    let other = open_instance_lock(&fixture.root).unwrap().unwrap();
+    let root = &fixture.root;
+    let Startup::Running { lock: Some(lock), notice: None, warning: None } =
+        startup(root, "1.0.0", false).unwrap()
+    else {
+        panic!("not running");
+    };
+    assert!(root.join(crate::INSTANCE_LOCK).is_file());
+    // A second process runs too, and an update cannot start while either does.
+    let Startup::Running { lock: Some(_other), .. } = startup(root, "1.0.0", false).unwrap() else {
+        panic!("not running");
+    };
+    let update = super::open_lock(root, crate::UPDATE_LOCK).unwrap().unwrap();
+    let instance = super::open_lock(root, crate::INSTANCE_LOCK).unwrap().unwrap();
+    assert!(instance.try_lock().is_err());
+    drop(lock);
+
+    // While an update holds its lock, nothing starts.
+    update.try_lock().unwrap();
+    let error = startup(root, "1.0.0", false).unwrap_err();
+    assert!(format!("{error:#}").contains("being updated"), "{error:#}");
+    update.unlock().unwrap();
+
+    // A process of another version starts the launcher again, once.
+    assert!(matches!(startup(root, "0.9.0", false).unwrap(), Startup::Restart));
+    assert!(matches!(startup(root, "0.9.0", true).unwrap(), Startup::Running { .. }));
+}
+
+#[test]
+fn startup_undoes_an_interrupted_update_and_shows_why() {
+    let fixture = fixture();
+    let before = snapshot(&fixture.root);
+    let work = prepared(&fixture);
+    let outcome = std::panic::catch_unwind(|| {
+        apply(&fixture.root, &work.path, ok_check, |step| {
+            assert!(step != 6, "simulated termination");
+            Ok(())
+        })
+    });
+    assert!(outcome.is_err());
+    assert!(pending_update(&fixture.root).unwrap());
+    // Another process of the package still runs: nothing is undone under it.
+    let other = super::open_lock(&fixture.root, crate::INSTANCE_LOCK).unwrap().unwrap();
     other.try_lock_shared().unwrap();
-    assert!(lock.try_lock().is_err());
-    assert!(fixture.root.join(crate::INSTANCE_LOCK).is_file());
+    assert!(startup(&fixture.root, "1.0.0", false).is_err());
+    assert!(pending_update(&fixture.root).unwrap());
+    drop(other);
+
+    assert!(matches!(startup(&fixture.root, "1.1.0", false).unwrap(), Startup::Restart));
+    assert_eq!(snapshot(&fixture.root), before);
+    let Startup::Running { notice: Some(notice), .. } =
+        startup(&fixture.root, "1.0.0", false).unwrap()
+    else {
+        panic!("no notice");
+    };
+    assert_eq!(notice.kind, NoticeKind::Failed);
+    assert_eq!((notice.from.as_str(), notice.to.as_str()), ("1.0.0", "1.1.0"));
+    // The notice is shown once.
+    let Startup::Running { notice: None, .. } = startup(&fixture.root, "1.0.0", false).unwrap()
+    else {
+        panic!("notice shown twice");
+    };
 }
 
 #[test]
@@ -500,4 +662,65 @@ fn package_writability_covers_the_replaced_directories() {
     let fixture = fixture();
     assert!(package_writable(&fixture.root));
     assert!(available_space(&fixture.root).unwrap() > 0);
+}
+
+fn script(dir: &Path, body: &str) -> std::process::Command {
+    let path = dir.join("bmz-player");
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    std::process::Command::new(path)
+}
+
+#[test]
+fn the_new_version_must_start_and_report_its_version() {
+    use std::time::{Duration, Instant};
+    let temp = tempfile::tempdir().unwrap();
+    let timeout = Duration::from_secs(10);
+    let ok = script(temp.path(), r#"echo "bmz-player 1.2.0 (abcdef0)""#);
+    check_version(ok, "1.2.0", timeout).unwrap();
+
+    let old = script(temp.path(), r#"echo "bmz-player 1.1.0 (abcdef0)""#);
+    assert!(check_version(old, "1.2.0", timeout).is_err());
+
+    let broken = script(temp.path(), "echo 'libavcodec.so.62: cannot open' >&2; exit 127");
+    let error = check_version(broken, "1.2.0", timeout).unwrap_err();
+    assert!(format!("{error:#}").contains("libavcodec.so.62"), "{error:#}");
+
+    let hung = script(temp.path(), "exec sleep 30");
+    let started = Instant::now();
+    assert!(check_version(hung, "1.2.0", Duration::from_millis(300)).is_err());
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn the_restarted_player_keeps_storage_and_profile() {
+    use crate::process::RestartContext;
+    use std::ffi::OsStr;
+    let root = Path::new("/opt/bmz-player-v1.2.0-linux-x64");
+    let mut context = RestartContext {
+        data_dir: "/opt/bmz-player-v1.2.0-linux-x64/data".into(),
+        cache_dir: "/home/u/.cache/bmz-player".into(),
+        logs_dir: "/home/u/.local/state/bmz-player/logs".into(),
+        resource_dir: "/opt/bmz-player-v1.2.0-linux-x64/resources".into(),
+        profile: "main-2".into(),
+    };
+    let command = restart_command(root, &context);
+    assert_eq!(command.get_program(), "/opt/bmz-player-v1.2.0-linux-x64/bmz-player");
+    assert_eq!(command.get_args().collect::<Vec<_>>(), ["--profile", "main-2"]);
+    let env: BTreeMap<_, _> = command.get_envs().collect();
+    assert_eq!(
+        env.get(OsStr::new("BMZ_DATA_DIR")).copied().flatten(),
+        Some(OsStr::new("/opt/bmz-player-v1.2.0-linux-x64/data"))
+    );
+    assert_eq!(
+        env.get(OsStr::new("BMZ_LOGS_DIR")).copied().flatten(),
+        Some(OsStr::new("/home/u/.local/state/bmz-player/logs"))
+    );
+    // The restarted launcher runs its own startup checks.
+    assert_eq!(env.get(OsStr::new(RECOVERED_ENV)), Some(&None));
+    assert_eq!(env.get(OsStr::new(RESTARTED_ENV)), Some(&None));
+
+    // A profile name that is not a profile directory name is left out.
+    context.profile = "../other".into();
+    assert_eq!(restart_command(root, &context).get_args().count(), 0);
 }

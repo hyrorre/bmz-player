@@ -45,10 +45,10 @@ pub(super) fn build_update_dialog(
                 ui.separator();
                 ui.horizontal(|ui| {
                     let can_update = candidate.asset.is_some();
-                    if ui
-                        .add_enabled(can_update, egui::Button::new(tr!(text, "update-button")))
-                        .clicked()
-                    {
+                    let update =
+                        ui.add_enabled(can_update, egui::Button::new(tr!(text, "update-button")));
+                    expose_button(ui, "update", &update);
+                    if update.clicked() {
                         action = Some(UpdateDialogAction::Update);
                     }
                     if ui.button(tr!(text, "update-not-now")).clicked() {
@@ -95,7 +95,9 @@ pub(super) fn build_update_dialog(
                 ui.heading(tr!(text, "update-available", "version" => candidate.version.as_str()));
                 ui.label(tr!(text, "update-ready"));
                 portable_restart_note(ui, candidate, text);
-                if ui.button(tr!(text, "update-install-restart")).clicked() {
+                let install = ui.button(tr!(text, "update-install-restart"));
+                expose_button(ui, "install", &install);
+                if install.clicked() {
                     action = Some(UpdateDialogAction::Install);
                 }
                 if ui.button(tr!(text, "common-cancel")).clicked() {
@@ -105,12 +107,8 @@ pub(super) fn build_update_dialog(
             UpdateDialog::Preparing(candidate) => {
                 ui.label(tr!(text, "update-available", "version" => candidate.version.as_str()));
                 ui.spinner();
-                if is_linux_tar(candidate) {
-                    ui.label(tr!(text, "update-applying"));
-                } else {
-                    ui.label(tr!(text, "update-preparing"));
-                    portable_restart_note(ui, candidate, text);
-                }
+                ui.label(tr!(text, "update-preparing"));
+                portable_restart_note(ui, candidate, text);
             }
             UpdateDialog::Error { message, candidate } => {
                 ui.heading(tr!(text, "update-check-failed"));
@@ -130,14 +128,34 @@ pub(super) fn build_update_dialog(
                     }
                 });
             }
-            UpdateDialog::Updated(version) => {
+            UpdateDialog::Updated { version, warning } => {
                 ui.heading(tr!(text, "update-completed", "version" => version));
+                if let Some(warning) = warning {
+                    ui.colored_label(egui::Color32::YELLOW, warning);
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button(tr!(text, "update-open-release-page")).clicked() {
                         action = Some(UpdateDialogAction::OpenReleasePage);
                     }
-                    if ui.button(tr!(text, "common-close")).clicked() {
+                    let close = ui.button(tr!(text, "common-close"));
+                    expose_button(ui, "updated-close", &close);
+                    if close.clicked() {
+                        action = Some(UpdateDialogAction::NotNow);
+                    }
+                });
+            }
+            UpdateDialog::UpdateFailed { version, message } => {
+                ui.heading(tr!(text, "update-not-applied", "version" => version));
+                ui.colored_label(egui::Color32::LIGHT_RED, message);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(tr!(text, "update-open-release-page")).clicked() {
+                        action = Some(UpdateDialogAction::OpenReleasePage);
+                    }
+                    let close = ui.button(tr!(text, "common-close"));
+                    expose_button(ui, "failed-close", &close);
+                    if close.clicked() {
                         action = Some(UpdateDialogAction::NotNow);
                     }
                 });
@@ -157,8 +175,27 @@ pub(super) fn build_update_dialog(
     action
 }
 
-/// The portable update closes BMZ Player before the helper's own window appears. Saying so here
-/// keeps the closing window from looking like a crash. The Linux package restarts by itself.
+/// Debug builds started with `BMZ_TEST_UI_BUTTONS=DIR` write where a button of this dialog is
+/// shown, as `x y` window pixels in `DIR/NAME`, for the end-to-end update test
+/// (`scripts/e2e-linux-tar-update.sh`) to click it. Release builds do nothing.
+fn expose_button(ui: &egui::Ui, name: &str, response: &egui::Response) {
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("BMZ_TEST_UI_BUTTONS") {
+        let center = response.rect.center() * ui.ctx().pixels_per_point();
+        let position = format!("{} {}\n", center.x.round(), center.y.round());
+        let path = Path::new(&dir).join(name);
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(position.as_str()) {
+            let temporary = path.with_extension("tmp");
+            let _ = std::fs::write(&temporary, &position)
+                .and_then(|()| std::fs::rename(&temporary, &path));
+        }
+    }
+    let _ = (ui, name, response);
+}
+
+/// The portable update closes BMZ Player before the helper's own window appears, and the Linux
+/// package update shows no window while it replaces the files. Saying so here keeps the closing
+/// window from looking like a crash.
 fn portable_restart_note(ui: &mut egui::Ui, candidate: &UpdateCandidate, text: Localizer) {
     match candidate.asset.as_ref().map(|asset| asset.kind) {
         Some(UpdateAssetKind::WindowsPortable) => {
@@ -169,10 +206,6 @@ fn portable_restart_note(ui: &mut egui::Ui, candidate: &UpdateCandidate, text: L
         }
         _ => {}
     }
-}
-
-fn is_linux_tar(candidate: &UpdateCandidate) -> bool {
-    candidate.asset.as_ref().is_some_and(|asset| asset.kind == UpdateAssetKind::LinuxTar)
 }
 
 pub(super) fn release_body_excerpt(body: &str) -> Option<String> {

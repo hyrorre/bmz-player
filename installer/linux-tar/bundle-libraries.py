@@ -21,6 +21,9 @@ source_root = Path(sys.argv[2])
 # loaded at runtime also belong to the host; no Mesa/NVIDIA implementation ships.
 glibc = re.compile(r"^(ld-linux-x86-64\.so\.2|lib(c|m|pthread|dl|rt|resolv|util)\.so\.[0-9]+)$")
 listing = output("ldd", str(package / "bin/bmz-player"))
+# The update helper runs from a copy in updater/ while lib/ is replaced, with the few
+# libraries it needs copied next to it (updater/lib); lib/ is the fallback in bin/.
+listing += output("ldd", str(package / "bin/bmz-updater"))
 plugins = list((package / "lib/pipewire-0.3").glob("*.so")) + list((package / "lib/spa-0.2").rglob("*.so"))
 for plugin in plugins:
     listing += output("ldd", str(plugin))
@@ -66,3 +69,5 @@ download_sources(packages, source_root)
 (notices / "packages.json").write_text(json.dumps(packages, indent=2) + "\n")
 (notices / "custom-libraries.json").write_text(json.dumps(custom, indent=2) + "\n")
 subprocess.run(["patchelf", "--set-rpath", "$ORIGIN/../lib", str(package / "bin/bmz-player")], check=True)
+subprocess.run(["patchelf", "--set-rpath", "$ORIGIN/lib:$ORIGIN/../lib", str(package / "bin/bmz-updater")],
+               check=True)

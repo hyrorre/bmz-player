@@ -368,25 +368,34 @@ impl WinitApp {
                 let (tx, rx) = mpsc::channel();
                 self.jobs.updates.prompt = Some(UpdatePrompt::Preparing(downloaded.candidate));
                 thread::Builder::new().name("update-handoff".into()).spawn(move || {
-                    let _ = tx.send(
-                        bmz_updater::process::start(&request).map(crate::update::Handoff::Helper),
-                    );
+                    let _ = tx.send(bmz_updater::process::start(&request));
                 })?;
                 self.jobs.updates.pending_handoff = Some(rx);
                 Ok(())
             }
             #[cfg(target_os = "linux")]
             Some(UpdateAssetKind::LinuxTar) => {
-                let work = downloaded.take_prepared_package().context("missing staged update")?;
-                let text = Localizer::new(self.boot.profile_config.ui.locale());
+                let (root, _) =
+                    crate::update::linux_tar::installed().context("missing package metadata")?;
+                let request = bmz_updater::process::Request {
+                    root,
+                    work: downloaded.work.clone().context("missing staged update")?,
+                    restart: self.update_restart_context(),
+                    texts: update_apply_texts(Localizer::new(self.boot.profile_config.ui.locale())),
+                };
                 let (tx, rx) = mpsc::channel();
-                crate::update::linux_tar::spawn_apply(
-                    work,
-                    self.update_restart_context(),
-                    text.text("update-linux-tar-failed"),
-                    tx,
-                )?;
-                self.jobs.updates.prompt = Some(UpdatePrompt::Preparing(downloaded.candidate));
+                self.jobs.updates.prompt =
+                    Some(UpdatePrompt::Preparing(downloaded.candidate.clone()));
+                thread::Builder::new().name("update-handoff".into()).spawn(move || {
+                    // The prepared update stays leased until the helper holds the update lock,
+                    // and is removed when the helper could not take it over.
+                    let result = crate::update::linux_tar::start(&request);
+                    if result.is_ok() {
+                        downloaded.hand_over_prepared_package();
+                    }
+                    drop(downloaded);
+                    let _ = tx.send(result);
+                })?;
                 self.jobs.updates.pending_handoff = Some(rx);
                 Ok(())
             }
