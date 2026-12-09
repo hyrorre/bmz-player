@@ -1,8 +1,8 @@
 use super::*;
 use crate::config::play::{FREQ_SEMITONES_MAX, FREQ_SEMITONES_MIN, format_freq};
 use crate::config::profile_config::{
-    EXTRA_NOTE_MAX_DEPTH, KeyModeConversionConfig, SRandomCorrectionConfig, SevenToNinePattern,
-    SevenToNineRuleMode, SevenToNineType,
+    EXTRA_NOTE_MAX_DEPTH, KeyModeConversionConfig, PLAY_EXIT_HOLD_MAX_MS, PLAY_EXIT_HOLD_MIN_MS,
+    SRandomCorrectionConfig, SevenToNinePattern, SevenToNineRuleMode, SevenToNineType,
 };
 
 pub(in crate::ui::profile_panel) fn build_profile_play_section(
@@ -492,8 +492,12 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                 tr!(text, "profile-play-hide-misslayer-on-good"),
             );
             ui.add(
-                egui::Slider::new(&mut profile.play.play_exit_hold_ms, 100..=5000)
-                    .text(tr!(text, "profile-play-exit-hold-duration")),
+                egui::Slider::new(
+                    &mut profile.play.play_exit_hold_ms,
+                    PLAY_EXIT_HOLD_MIN_MS..=PLAY_EXIT_HOLD_MAX_MS,
+                )
+                .step_by(1.0)
+                .text(tr!(text, "profile-play-exit-hold-duration")),
             );
             ui.checkbox(
                 &mut profile.play.playback_seek_controls,

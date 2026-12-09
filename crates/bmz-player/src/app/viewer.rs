@@ -696,6 +696,12 @@ impl WinitApp {
         self.play.play_e2_held = e2_held;
         self.play.play_e3_held = e3_held;
         self.update_play_exit_hold_timer();
+        if self.boot.profile_config.play.play_exit_hold_ms == 0
+            && self.stop_play_if_exit_hold_elapsed()
+        {
+            self.clear_play_control_holds();
+            return true;
+        }
         if play_exit_chord_pressed(e2_held, e3_held) {
             return self.begin_viewer_exit_transition("E2+E3 pressed while viewer waiting");
         }

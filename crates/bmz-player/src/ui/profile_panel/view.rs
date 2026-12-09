@@ -250,4 +250,56 @@ mod tests {
         click_checkbox(&mut frame, &mut profile, "profile-display-show-hidden-notes");
         assert!(profile.play.show_hidden_notes);
     }
+
+    #[test]
+    fn play_exit_hold_slider_allows_values_down_to_zero_ms() {
+        let ctx = egui::Context::default();
+        SettingsNavigation::select(&ctx, SettingsPage::Play);
+        let text = Localizer::new(AppLocale::En);
+        let mut app_config = AppConfig::default();
+        let mut show_fps = false;
+        let mut ir_login = IrLoginUiState::default();
+        let mut ir_device_key = IrDeviceKeyUiState::default();
+        let mut ir_manual = IrManualUi::new(Default::default());
+        let mut profile_manager = ProfileManagerUiState::default();
+        let mut key_config = EguiKeyConfigUiState::default();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+
+        for expected_ms in [0_u32, 1, 50, 1_000, 5_000] {
+            let mut profile = ProfileConfig::new_default("test", "Test", 1);
+            profile.play.play_exit_hold_ms = expected_ms;
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 4000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    build_profile_settings_panel(
+                        ui,
+                        ProfileSettingsPanelContext {
+                            app_paths: &data.paths,
+                            profile: &mut profile,
+                            app_config: &mut app_config,
+                            show_fps: &mut show_fps,
+                            ir_login: &mut ir_login,
+                            ir_device_key: &mut ir_device_key,
+                            ir_manual: &mut ir_manual,
+                            profile_manager: &mut profile_manager,
+                            key_config: &mut key_config,
+                            profile_root: std::path::Path::new("."),
+                            unrestricted: true,
+                            text,
+                        },
+                    );
+                },
+            );
+            assert_eq!(
+                profile.play.play_exit_hold_ms, expected_ms,
+                "slider must preserve {expected_ms} ms without clamping up"
+            );
+        }
+    }
 }

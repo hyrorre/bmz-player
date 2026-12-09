@@ -10,11 +10,12 @@ use super::profile_config::{
     GaugeAutoShiftConfig, GaugeTypeConfig, HISPEED_CHANGE_RATIO_MAX, HISPEED_CHANGE_RATIO_MIN,
     HISPEED_CHANGE_RATIO_UNIT, HISPEED_STEP_MAX, HISPEED_TRANSITION_MS_MAX,
     HispeedChangeTypeConfig, HispeedConfigPreset, HispeedDirectionConfig, HsFixConfig,
-    JudgeAlgorithmConfig, KeyModeConversionConfig, LaneConfig, ProfileConfig,
-    RELEASE_BOUNCE_MS_MAX, RandomOptionConfig, ReplaySlotRule, SRandomCorrectionConfig,
-    SelectInputModeConfig, SevenToNinePattern, SevenToNineRuleMode, SevenToNineType,
-    SongPreviewMode, TargetOptionConfig, normalize_classic_hispeed_step,
-    normalize_floating_hispeed_step, normalize_hispeed_change_ratio,
+    JudgeAlgorithmConfig, KeyModeConversionConfig, LaneConfig, PLAY_EXIT_HOLD_MAX_MS,
+    PLAY_EXIT_HOLD_MIN_MS, ProfileConfig, RELEASE_BOUNCE_MS_MAX, RandomOptionConfig,
+    ReplaySlotRule, SRandomCorrectionConfig, SelectInputModeConfig, SevenToNinePattern,
+    SevenToNineRuleMode, SevenToNineType, SongPreviewMode, TargetOptionConfig,
+    normalize_classic_hispeed_step, normalize_floating_hispeed_step,
+    normalize_hispeed_change_ratio,
 };
 use bmz_core::{freq::FreqAudioMode, lane::KeyMode};
 use bmz_gameplay::rule::RuleMode;
@@ -1097,5 +1098,30 @@ mod tests {
 
         assert!(adjust_settings_value(&mut profile, SettingsEntryId::Hispeed8Key1, -1));
         assert!(profile.input.play[KeyMode::K8.play_map_key()].hispeed.is_empty());
+    }
+
+    #[test]
+    fn play_exit_hold_ms_steps_by_1ms_from_zero_to_max() {
+        let mut profile = ProfileConfig::new_default("default", "Default", 0);
+        let step = settings_adjust_step(SettingsEntryId::PlayExitHoldMs);
+        assert_eq!(step, 1);
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::PlayExitHoldMs), "1000 ms");
+
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::PlayExitHoldMs, -step));
+        assert_eq!(profile.play.play_exit_hold_ms, 999);
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::PlayExitHoldMs), "999 ms");
+
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::PlayExitHoldMs, -1_000));
+        assert_eq!(profile.play.play_exit_hold_ms, PLAY_EXIT_HOLD_MIN_MS);
+        assert_eq!(profile.play.play_exit_hold_ms, 0);
+        assert_eq!(format_settings_value(&profile, SettingsEntryId::PlayExitHoldMs), "0 ms");
+        assert!(!adjust_settings_value(&mut profile, SettingsEntryId::PlayExitHoldMs, -step));
+
+        assert!(adjust_settings_value(&mut profile, SettingsEntryId::PlayExitHoldMs, step));
+        assert_eq!(profile.play.play_exit_hold_ms, 1);
+
+        profile.play.play_exit_hold_ms = PLAY_EXIT_HOLD_MAX_MS;
+        assert!(!adjust_settings_value(&mut profile, SettingsEntryId::PlayExitHoldMs, step));
+        assert_eq!(profile.play.play_exit_hold_ms, PLAY_EXIT_HOLD_MAX_MS);
     }
 }

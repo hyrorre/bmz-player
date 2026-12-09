@@ -198,6 +198,12 @@ impl WinitApp {
             Instant::now(),
         );
         if pressed
+            && self.boot.profile_config.play.play_exit_hold_ms == 0
+            && self.cancel_decide_if_exit_hold_elapsed()
+        {
+            return true;
+        }
+        if pressed
             && decide_cancel_chord_pressed(
                 self.play.decide_e1_held,
                 self.play.play_e2_held,

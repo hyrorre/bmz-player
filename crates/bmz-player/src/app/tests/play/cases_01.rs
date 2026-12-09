@@ -752,6 +752,122 @@ fn play_exit_hold_timer_uses_beatoraja_default_duration() {
 }
 
 #[test]
+fn play_exit_hold_timer_allows_zero_ms_and_one_ms_durations() {
+    let start = Instant::now();
+    let mut held_since = None;
+
+    update_play_exit_hold_started_at(&mut held_since, true, false, start);
+    assert!(!play_exit_hold_elapsed(held_since, start, Duration::ZERO));
+
+    update_play_exit_hold_started_at(&mut held_since, true, true, start);
+    assert_eq!(held_since, Some(start));
+    assert!(play_exit_hold_elapsed(held_since, start, Duration::ZERO));
+    assert!(!play_exit_hold_elapsed(held_since, start, Duration::from_millis(1)));
+    assert!(play_exit_hold_elapsed(
+        held_since,
+        start + Duration::from_millis(1),
+        Duration::from_millis(1),
+    ));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "creates a Winit event loop; run alone with --ignored"]
+fn play_exit_hold_zero_ms_exits_immediately_on_e1_e2_chord() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    boot.profile_config.play.play_exit_hold_ms = 0;
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+
+    // プレイ開始待ち中: E1+E2 押下イベント時点でフレーム更新を待たず中断する。
+    let snapshot = RenderSnapshot::default();
+    app.play.pending_play_start = Some(PendingPlayStart::from_snapshot(
+        1,
+        PlayStartOptions::default(),
+        &snapshot,
+        &app.boot.profile_config,
+        KeyMode::K7,
+        KeyMode::K7,
+        Default::default(),
+    ));
+    app.play.last_play_snapshot = Some(snapshot);
+    app.play.play_option_input =
+        Some(play_option_input_for(&app.boot.profile_config.input, KeyMode::K7));
+
+    let e1_press = app.test_device_input(
+        W_KEYBOARD_DEVICE_ID,
+        &PhysicalControl::KeyboardKey("Q".into()),
+        true,
+        false,
+    );
+    assert!(!app.update_play_hold_controls(&e1_press).stopped);
+    let e2_press = app.test_device_input(
+        W_KEYBOARD_DEVICE_ID,
+        &PhysicalControl::KeyboardKey("W".into()),
+        true,
+        false,
+    );
+    assert!(app.update_play_hold_controls(&e2_press).stopped);
+    assert!(app.play.play_ending.is_some());
+    assert!(app.play.play_exit_hold_started_at.is_none());
+
+    // 決定画面: E1+E2 押下イベント時点でフレーム更新を待たずキャンセルする。
+    app.play.play_ending = None;
+    app.play.pending_play_start = None;
+    app.play.pending_decide = Some(Box::new(DecideTransition {
+        chart_id: 1,
+        options: Default::default(),
+        launch: DecideLaunch::Play,
+        started_at: Instant::now(),
+        fadeout_started_at: None,
+        cancel: false,
+        exit: DecideExit::Fadeout,
+        snapshot: Default::default(),
+        title_override: None,
+    }));
+    app.input.start_held = true;
+    app.input.select_held = false;
+    assert!(app.update_decide_cancel_control_state(&e1_press));
+    assert!(!app.play.pending_decide.as_ref().unwrap().cancel);
+
+    app.input.select_held = true;
+    assert!(app.update_decide_cancel_control_state(&e2_press));
+    let decide = app.play.pending_decide.as_ref().unwrap();
+    assert!(decide.cancel);
+    assert!(decide.fadeout_started_at.is_some());
+
+    // Viewer 待機中: E1+E2 同時押しで即座に終了遷移へ入る。
+    app.play.pending_decide = None;
+    app.play.play_ending = None;
+    app.viewer_mode = true;
+    app.viewer_waiting = true;
+    app.input.select_e_action_holds.insert(InputActionConfig::E1);
+    app.input.select_e_action_holds.insert(InputActionConfig::E2);
+    assert!(app.sync_viewer_wait_exit_holds());
+    assert!(app.play.play_exit_hold_started_at.is_none());
+}
+
+#[test]
 fn play_exit_chord_requires_e2_and_e3() {
     assert!(play_exit_chord_pressed(true, true));
     assert!(!play_exit_chord_pressed(true, false));

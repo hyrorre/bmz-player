@@ -538,6 +538,9 @@ impl From<SevenToNineType> for u8 {
     }
 }
 
+pub const PLAY_EXIT_HOLD_MIN_MS: u32 = 0;
+pub const PLAY_EXIT_HOLD_MAX_MS: u32 = 5_000;
+
 pub fn default_play_exit_hold_ms() -> u32 {
     1_000
 }

@@ -1175,7 +1175,14 @@ impl WinitApp {
         input: &ResolvedInput,
     ) -> PlayHoldControlUpdate {
         let e1 = self.update_play_e1_control_state(input);
-        let stopped = self.update_play_exit_control_state(input);
+        let mut stopped = self.update_play_exit_control_state(input);
+        if !stopped
+            && self.boot.profile_config.play.play_exit_hold_ms == 0
+            && self.stop_play_if_exit_hold_elapsed()
+        {
+            self.clear_play_control_holds();
+            stopped = true;
+        }
         PlayHoldControlUpdate { e1, stopped }
     }
 
