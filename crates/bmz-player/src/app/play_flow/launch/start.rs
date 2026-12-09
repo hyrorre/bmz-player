@@ -355,6 +355,12 @@ impl WinitApp {
         // preload 完了で install_active_play がフル snapshot に置き換えるまでの間、
         // 初期ゲージや緑数字が空表示にならないようセッション開始時相当の値を埋める。
         let key_mode = self.activate_play_start_key_mode(chart_id, &mut options);
+        // Decide を経由しない入場 (quick retry / direct boot) や譜面パース完了前でも
+        // double_option / session_mode 等の skin_attempt が欠けないよう補完する。
+        let entry_skin_attempt = self.skin_attempt_for_chart(chart_id, &options);
+        if entry_skin_attempt.source_key_mode.is_some() {
+            snapshot.skin_attempt.merge_known(entry_skin_attempt);
+        }
         let mut session_options =
             play_session_options_from_start(&self.play_session_app_config(), options.clone());
         session_options.play_config_key_mode = Some(key_mode);
@@ -561,10 +567,10 @@ impl WinitApp {
             &active_play.running.render_snapshot_cache,
         );
         self.apply_profile_fast_slow_filter(&mut snapshot);
-        // READY前から実際の配置をスキンへ渡す。arrange名だけでは
-        // RANDOM lane ref (450..469) を解決できないため、確定patternも必要。
-        apply_play_arrange_to_snapshot(&mut snapshot, &active_play.running.applied_arrange);
-        crate::screens::play_loop::apply_running_play_target_to_snapshot(
+        // READY前から実際の配置・ターゲット・モード情報をスキンへ渡す。
+        // arrange名だけでは RANDOM lane ref (450..469) を解決できないため確定patternも必要で、
+        // skin_attempt / practice_mode 等もロード完了〜READY間で欠落させない。
+        crate::screens::play_loop::apply_running_play_metadata_to_snapshot(
             &mut snapshot,
             &active_play.running,
         );
