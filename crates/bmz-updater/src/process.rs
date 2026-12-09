@@ -1,5 +1,6 @@
 use crate::{
     manifest::{PackageManifest, checked_path},
+    progress::{ApplyProgress, ApplyStage, ApplyTexts, MessageKind, ProgressWindow},
     transaction,
 };
 
@@ -30,13 +31,20 @@ pub struct RestartContext {
     pub profile: String,
 }
 
+/// Written by the player and read by the helper of the same installed version.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub root: PathBuf,
     pub work: PathBuf,
     pub restart: RestartContext,
+    /// Texts in the player's language for the progress window and the messages after it.
+    #[serde(default)]
+    pub texts: ApplyTexts,
 }
+
+/// How long the progress window waits for the restarted player before it closes anyway.
+const RESTART_READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 // Windows can take an exclusive byte-range lock on a read-only handle, so locks are opened
 // read-only. That keeps a lock file with the read-only attribute usable.
@@ -284,10 +292,101 @@ pub fn start(request: &Request) -> Result<Handoff> {
     }
 }
 
-/// An applied update can return a warning if BMZ could not be restarted.
-pub fn run_request(path: &Path) -> Result<Option<anyhow::Error>> {
+/// Runs `--apply REQUEST.json` and returns the exit code.
+///
+/// Until the player confirms with `APPLY`, errors go to the player, which shows them in its update
+/// dialog and keeps running. After that the player is closing, so the helper reports the progress
+/// and the outcome in its own windows.
+pub fn apply_command(path: &Path) -> i32 {
+    let request = match read_request(path) {
+        Ok(request) => request,
+        Err(error) => return report_to_player(&error),
+    };
+    let texts = &request.texts;
+    match run_request(&request) {
+        Ok(None) => 0,
+        Ok(Some(warning)) => {
+            let message = texts.restart_failure_message(&warning);
+            crate::progress::show_message(&texts.title, &message, MessageKind::Warning);
+            0
+        }
+        Err(error) if !committed() => report_to_player(&error),
+        Err(error) => {
+            let root = request.root.canonicalize().unwrap_or_else(|_| request.root.clone());
+            // A failed check counts as unfinished: the recovery command is safe to run either way.
+            let recover = transaction::pending_update(&root)
+                .map_or(true, |pending| pending.is_some())
+                .then(|| recovery_command(&root));
+            let message = texts.failure_message(recover.as_deref(), &error);
+            crate::progress::show_message(&texts.title, &message, MessageKind::Error);
+            if recover.is_none() {
+                let work = request.work.canonicalize().unwrap_or_else(|_| request.work.clone());
+                restart_after_failure(&root, &work, &request.restart);
+            }
+            1
+        }
+    }
+}
+
+/// Starts the previous version again once the failure message is closed. Started earlier, its
+/// window takes the focus and the message opens behind it. Nothing starts when BMZ was opened
+/// again meanwhile or recovery is required.
+fn restart_after_failure(root: &Path, work: &Path, context: &RestartContext) {
+    let restarted = transaction::pending_update(root).and_then(|pending| {
+        ensure!(pending.is_none(), "update recovery is required before restarting BMZ");
+        let (_updates, instances) = update_guards(root)?;
+        for instance in &instances {
+            instance.try_lock().context("BMZ is already running")?;
+        }
+        // The player takes the instance lock itself, so it is released before the start.
+        drop(instances);
+        restart(root, context)
+    });
+    if let Err(error) = restarted {
+        write_update_log(work, &format!("BMZ did not restart: {error:#}\n"), true);
+    }
+}
+
+fn report_to_player(error: &anyhow::Error) -> i32 {
+    eprintln!("{error:#}");
+    println!("ERROR {}", format!("{error:#}").replace(['\n', '\r'], " "));
+    1
+}
+
+/// The running helper is a copy inside the update's work directory, so it still exists when the
+/// installed updater was being replaced. The command is for PowerShell, the default Windows shell:
+/// a quoted program path runs there only after `&`.
+fn recovery_command(root: &Path) -> String {
+    let helper = std::env::current_exe().unwrap_or_else(|_| root.join(crate::HELPER));
+    format!(
+        "& {} --recover {}",
+        powershell_literal(&crate::progress::display_path(&helper)),
+        powershell_literal(&crate::progress::display_path(root))
+    )
+}
+
+/// A single-quoted PowerShell string, which expands nothing. PowerShell also ends such a string at
+/// the typographic single quotes, so each of them is doubled like `'`.
+fn powershell_literal(text: &str) -> String {
+    let mut literal = String::with_capacity(text.len() + 2);
+    literal.push('\'');
+    for character in text.chars() {
+        if matches!(character, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            literal.push(character);
+        }
+        literal.push(character);
+    }
+    literal.push('\'');
+    literal
+}
+
+pub fn read_request(path: &Path) -> Result<Request> {
     ensure!(path.metadata()?.len() <= 64 * 1024, "invalid updater request");
-    let request: Request = serde_json::from_reader(File::open(path)?)?;
+    Ok(serde_json::from_reader(File::open(path)?)?)
+}
+
+/// An applied update can return a warning if BMZ could not be restarted.
+pub fn run_request(request: &Request) -> Result<Option<anyhow::Error>> {
     let root = request.root.canonicalize()?;
     let work = request.work.canonicalize()?;
     let (_update_locks, instances) = update_guards(&root)?;
@@ -298,8 +397,29 @@ pub fn run_request(path: &Path) -> Result<Option<anyhow::Error>> {
     std::io::stdin().read_line(&mut answer)?;
     ensure!(answer.trim() == "APPLY", "update was canceled before shutdown");
     COMMITTED.store(true, std::sync::atomic::Ordering::Relaxed);
+    // Closed on return, before any message box, so it never stays behind a message.
+    let window = ProgressWindow::open(&request.texts);
+    window.update(ApplyProgress::at(ApplyStage::Waiting, false));
+    let result = wait_for_instances(&instances).and_then(|()| {
+        transaction::apply_reporting(&root, &work, |progress| window.update(progress))
+    });
+    drop(instances);
+    if result.is_ok() {
+        window.update(ApplyProgress::at(ApplyStage::Starting, true));
+    }
+    match finish_request(&root, &work, &request.restart, result)? {
+        Ok(child) => {
+            wait_until_ready(child, RESTART_READY_TIMEOUT);
+            Ok(None)
+        }
+        Err(warning) => Ok(Some(warning)),
+    }
+}
+
+/// Waits until every other BMZ process has closed. Nothing has changed when this fails.
+fn wait_for_instances(instances: &[File]) -> Result<()> {
     let started = Instant::now();
-    for instance in &instances {
+    for instance in instances {
         while instance.try_lock().is_err() {
             ensure!(
                 started.elapsed() < Duration::from_secs(60),
@@ -308,35 +428,70 @@ pub fn run_request(path: &Path) -> Result<Option<anyhow::Error>> {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    let result = transaction::apply(&root, &work);
-    drop(instances);
-    finish_request(&root, &work, &request.restart, result)
+    Ok(())
 }
 
+/// Writes the outcome to `update.log`. After a successful update it returns the restarted player,
+/// or why it could not be started. After a failure the previous version is started only once the
+/// message is closed (see [`restart_after_failure`]).
 fn finish_request(
     root: &Path,
     work: &Path,
     context: &RestartContext,
     result: Result<()>,
-) -> Result<Option<anyhow::Error>> {
-    // Only launch if the installation is coherent; never run after failed rollback.
-    let restart_error = transaction::pending_update(root)
-        .and_then(|pending| {
-            ensure!(pending.is_none(), "update recovery is required before restarting BMZ");
-            restart(root, context)
-        })
-        .err();
-    let mut log = match &result {
-        Ok(()) => "Update completed.\n".to_owned(),
-        Err(e) => format!("{e:#}\n"),
-    };
-    if let Some(error) = &restart_error {
+) -> Result<Result<Child>> {
+    if let Err(error) = result {
+        write_update_log(work, &format!("{error:#}\n"), false);
+        return Err(error);
+    }
+    // Only launch if the installation is coherent.
+    let restarted = transaction::pending_update(root).and_then(|pending| {
+        ensure!(pending.is_none(), "update recovery is required before restarting BMZ");
+        restart(root, context)
+    });
+    let mut log = "Update completed.\n".to_owned();
+    if let Err(error) = &restarted {
         log.push_str(&format!("BMZ did not restart: {error:#}\n"));
     }
-    if let Err(error) = fs::write(work.join("update.log"), log) {
+    write_update_log(work, &log, false);
+    Ok(restarted)
+}
+
+fn write_update_log(work: &Path, text: &str, append: bool) {
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .append(append)
+        .truncate(!append)
+        .open(work.join("update.log"))
+        .and_then(|mut log| log.write_all(text.as_bytes()));
+    if let Err(error) = written {
         eprintln!("could not write update log: {error}");
     }
-    result.map(|()| restart_error)
+}
+
+/// Keeps the progress window until the restarted player can take input, so no moment passes
+/// without any BMZ window. Gives up when the player exits or after `timeout`.
+fn wait_until_ready(mut child: Child, timeout: Duration) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::WaitForInputIdle};
+        let deadline = Instant::now() + timeout;
+        loop {
+            // SAFETY: the handle belongs to `child`, which outlives the call.
+            let status = unsafe { WaitForInputIdle(child.as_raw_handle(), 200) };
+            // 0 means ready. A console build has no input queue and fails at once.
+            if status != WAIT_TIMEOUT
+                || Instant::now() >= deadline
+                || !matches!(child.try_wait(), Ok(None))
+            {
+                break;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (&mut child, timeout);
 }
 
 fn process_cwd_fits(path: &Path) -> bool {
@@ -569,7 +724,7 @@ mod tests {
         };
 
         let result = transaction::apply(root, &work);
-        let warning = finish_request(root, &work, &context, result).unwrap().unwrap();
+        let warning = finish_request(root, &work, &context, result).unwrap().unwrap_err();
         assert_eq!(warning.to_string(), "invalid restart profile");
         assert_eq!(PackageManifest::read(root).unwrap().version, "0.5.0");
         assert!(transaction::pending_update(root).unwrap().is_none());
@@ -577,6 +732,87 @@ mod tests {
             fs::read_to_string(work.join("update.log")).unwrap(),
             "Update completed.\nBMZ did not restart: invalid restart profile\n"
         );
+    }
+
+    #[test]
+    fn a_failed_update_starts_the_previous_version_only_after_the_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        crate::manifest::write_test_package(
+            root,
+            "0.4.0",
+            &[("bmz-player.exe", b"old app"), (crate::HELPER, b"old helper")],
+        );
+        let work = transaction::new_work_dir(root).unwrap();
+        let context = RestartContext {
+            data_dir: root.join("data"),
+            cache_dir: root.join("cache"),
+            logs_dir: root.join("logs"),
+            resource_dir: root.join("resources"),
+            profile: String::new(),
+        };
+
+        // A start attempt here would log why the invalid profile kept BMZ closed.
+        let error = finish_request(root, &work, &context, Err(anyhow::anyhow!("broken")));
+        assert_eq!(error.unwrap_err().to_string(), "broken");
+        assert_eq!(fs::read_to_string(work.join("update.log")).unwrap(), "broken\n");
+
+        let running = instance_guard(root).unwrap();
+        restart_after_failure(root, &work, &context);
+        drop(running);
+        restart_after_failure(root, &work, &context);
+        let log = fs::read_to_string(work.join("update.log")).unwrap();
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(lines.len(), 3, "{log}");
+        assert_eq!(lines[0], "broken");
+        assert!(lines[1].starts_with("BMZ did not restart: BMZ is already running"), "{log}");
+        assert_eq!(lines[2], "BMZ did not restart: invalid restart profile");
+    }
+
+    #[test]
+    fn a_request_from_a_player_without_texts_still_applies_in_english() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("request.json");
+        fs::write(
+            &path,
+            r#"{"root": "C:/BMZ", "work": "C:/BMZ/updater/job-1", "restart": {
+                "data_dir": "d", "cache_dir": "c", "logs_dir": "l",
+                "resource_dir": "r", "profile": "default"}}"#,
+        )
+        .unwrap();
+        let request = read_request(&path).unwrap();
+        assert_eq!(request.texts, ApplyTexts::default());
+    }
+
+    // Elsewhere the wait does nothing. A spawned child there also shares the other tests' lock
+    // files until it runs its program, which makes their lock checks fail at random.
+    #[cfg(windows)]
+    #[test]
+    fn the_restart_wait_ends_when_the_player_has_no_input_queue() {
+        // A console program never becomes input-idle, so the wait must not run to its timeout.
+        let child = Command::new(std::env::current_exe().unwrap())
+            .arg("--list")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        wait_until_ready(child, Duration::from_secs(20));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn the_recovery_command_names_the_running_helper_and_a_typable_root() {
+        let command = recovery_command(Path::new(r"\\?\C:\Games\BMZ Player"));
+        let helper = crate::progress::display_path(&std::env::current_exe().unwrap());
+        let helper = powershell_literal(&helper);
+        assert_eq!(command, format!(r"& {helper} --recover 'C:\Games\BMZ Player'"));
+    }
+
+    #[test]
+    fn the_recovery_command_keeps_quotes_and_dollar_signs_literal() {
+        let command = recovery_command(Path::new("C:\\Games\\Pat's \u{2019}$BMZ"));
+        let (_, root) = command.rsplit_once(" --recover ").unwrap();
+        assert_eq!(root, "'C:\\Games\\Pat''s \u{2019}\u{2019}$BMZ'");
     }
 
     #[test]

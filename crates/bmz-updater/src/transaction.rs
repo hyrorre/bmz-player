@@ -1,6 +1,7 @@
 use crate::manifest::{
     PackageKind, PackageManifest, checked_path, hash_file, managed_path, reject_link, safe_relative,
 };
+use crate::progress::{ApplyProgress, ApplyStage};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -222,12 +223,27 @@ fn stale_root_dlls(
 }
 
 pub fn apply(root: &Path, work: &Path) -> Result<()> {
-    apply_with_checkpoint(root, work, |_| Ok(()))
+    apply_reporting(root, work, |_| {})
 }
 
+/// Like `apply`, and reports the progress of each stage for the progress window.
+pub fn apply_reporting(root: &Path, work: &Path, report: impl FnMut(ApplyProgress)) -> Result<()> {
+    apply_inner(root, work, report, |_| Ok(()))
+}
+
+#[cfg(test)]
 fn apply_with_checkpoint(
     root: &Path,
     work: &Path,
+    checkpoint: impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
+    apply_inner(root, work, |_| {}, checkpoint)
+}
+
+fn apply_inner(
+    root: &Path,
+    work: &Path,
+    mut report: impl FnMut(ApplyProgress),
     mut checkpoint: impl FnMut(usize) -> Result<()>,
 ) -> Result<()> {
     ensure!(pending_update(root)?.is_none(), "unfinished update; recover it first");
@@ -235,7 +251,21 @@ fn apply_with_checkpoint(
     let old = PackageManifest::read(root)?;
     let new = PackageManifest::read(&work.join("stage"))?;
     // Recheck the prepared payload immediately before mutation, without blocking the UI handshake.
-    new.verify_files(&work.join("stage"), || Ok(()))?;
+    let total_bytes = new.files.iter().map(|entry| entry.size).sum::<u64>();
+    let mut verified_bytes = 0;
+    report(ApplyProgress { stage: ApplyStage::Verifying, done: 0, total: total_bytes });
+    new.verify_files_reporting(
+        &work.join("stage"),
+        || Ok(()),
+        |entry| {
+            verified_bytes += entry.size;
+            report(ApplyProgress {
+                stage: ApplyStage::Verifying,
+                done: verified_bytes,
+                total: total_bytes,
+            });
+        },
+    )?;
     let mut paths: BTreeSet<String> =
         old.files.iter().chain(&new.files).map(|f| f.path.clone()).collect();
     // Retire leftovers of a manual extraction like managed files, so a rollback restores them.
@@ -261,7 +291,9 @@ fn apply_with_checkpoint(
     };
     atomic_json(&active_path(root), &journal)?;
     let result = (|| -> Result<()> {
+        let total = journal.operations.len() as u64;
         for (i, op) in journal.operations.iter().enumerate() {
+            report(ApplyProgress { stage: ApplyStage::Replacing, done: i as u64, total });
             checkpoint(i * 2)?;
             let target = checked_path(root, &op.path)?;
             if op.existed {
@@ -273,7 +305,9 @@ fn apply_with_checkpoint(
                 durable_rename(&checked_path(&work.join("stage"), &op.path)?, &target)?;
             }
         }
+        report(ApplyProgress { stage: ApplyStage::Replacing, done: total, total });
         if new.uses_sxs() {
+            report(ApplyProgress::at(ApplyStage::Checking, false));
             crate::process::verify_player_startup(root, work, &new.version)?;
         }
         journal.complete = true;
@@ -390,6 +424,36 @@ mod tests {
     fn assert_user_data(root: &Path) {
         assert_eq!(fs::read(root.join("data/score.db")).unwrap(), b"scores");
         assert_eq!(fs::read(root.join("resources/user.txt")).unwrap(), b"extra");
+    }
+
+    #[test]
+    fn progress_covers_every_file_and_operation_in_order() {
+        let (root, work) = fixture();
+        let staged = PackageManifest::read(&work.join("stage")).unwrap();
+        let bytes = staged.files.iter().map(|entry| entry.size).sum::<u64>();
+        let mut reports = Vec::new();
+        apply_reporting(root.path(), &work, |progress| reports.push(progress)).unwrap();
+
+        let verifying: Vec<_> =
+            reports.iter().filter(|progress| progress.stage == ApplyStage::Verifying).collect();
+        assert_eq!(verifying.len(), staged.files.len() + 1);
+        assert!(verifying.iter().all(|progress| progress.total == bytes));
+        assert!(verifying.windows(2).all(|pair| pair[0].done < pair[1].done));
+        assert_eq!(verifying.last().unwrap().done, bytes);
+        let replacing: Vec<_> =
+            reports.iter().filter(|progress| progress.stage == ApplyStage::Replacing).collect();
+        let total = replacing[0].total;
+        // Old and new files plus the manifest, each reported before its step and once at the end.
+        assert!(total as usize > staged.files.len());
+        assert_eq!(replacing.len() as u64, total + 1);
+        assert!(replacing.iter().enumerate().all(|(i, progress)| progress.done == i as u64));
+        // The flat test package has no loader check, and verification ends before replacement.
+        assert!(!reports.iter().any(|progress| progress.stage == ApplyStage::Checking));
+        let first_replace =
+            reports.iter().position(|progress| progress.stage == ApplyStage::Replacing).unwrap();
+        assert!(
+            reports[first_replace..].iter().all(|progress| progress.stage == ApplyStage::Replacing)
+        );
     }
 
     #[test]

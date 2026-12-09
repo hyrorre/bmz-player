@@ -68,6 +68,22 @@ impl WinitApp {
         }
     }
 
+    /// Remembers this version as launched, and tells the player once that BMZ Player was updated.
+    /// The update itself ran while no BMZ window was open, so this is the first place to say so.
+    pub(super) fn record_launched_version(&mut self) {
+        let current = crate::update::current_version();
+        let updates = &mut self.boot.app_config.updates;
+        if updates.last_run_version == current {
+            return;
+        }
+        if crate::update::updated_since(&updates.last_run_version, current) {
+            tracing::info!(previous = %updates.last_run_version, current, "first launch after update");
+            self.jobs.updates.prompt = Some(UpdatePrompt::Updated(current.to_owned()));
+        }
+        updates.last_run_version = current.to_owned();
+        self.queue_app_config_save("launched version");
+    }
+
     pub(super) fn poll_update_handoff(&mut self) {
         let Some(rx) = &self.jobs.updates.pending_handoff else {
             return;

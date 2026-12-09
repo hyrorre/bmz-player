@@ -319,15 +319,11 @@ impl WinitApp {
                 self.jobs.updates.prompt = None;
             }
             UpdateDialogAction::OpenReleasePage => {
-                let url = self
-                    .jobs
-                    .updates
-                    .prompt
-                    .as_ref()
-                    .and_then(UpdatePrompt::candidate)
-                    .map(|candidate| candidate.html_url.as_str())
-                    .unwrap_or(crate::update::RELEASES_PAGE_URL);
-                self.open_url_from_window(url.to_owned(), |_, result| {
+                let url = self.jobs.updates.prompt.as_ref().map_or_else(
+                    || crate::update::RELEASES_PAGE_URL.to_owned(),
+                    UpdatePrompt::release_page_url,
+                );
+                self.open_url_from_window(url, |_, result| {
                     if let Err(error) = result {
                         tracing::warn!(%error, "failed to open release page");
                     }
@@ -349,6 +345,7 @@ impl WinitApp {
                     root,
                     work,
                     restart: self.update_restart_context(),
+                    texts: update_apply_texts(Localizer::new(self.boot.profile_config.ui.locale())),
                 };
                 let (tx, rx) = mpsc::channel();
                 self.jobs.updates.prompt = Some(UpdatePrompt::Preparing(downloaded.candidate));
@@ -381,5 +378,24 @@ impl WinitApp {
                 Ok(())
             }
         }
+    }
+}
+
+/// The helper has no message catalog, so it gets its texts in the player's language.
+fn update_apply_texts(text: Localizer) -> bmz_updater::progress::ApplyTexts {
+    bmz_updater::progress::ApplyTexts {
+        title: text.text("update-helper-title"),
+        notice: text.text("update-helper-notice"),
+        keep_closed: text.text("update-helper-keep-closed"),
+        waiting: text.text("update-helper-waiting"),
+        verifying: text.text("update-helper-verifying"),
+        replacing: text.text("update-helper-replacing"),
+        checking: text.text("update-helper-checking"),
+        starting: text.text("update-helper-starting"),
+        failed: text.text("update-helper-failed"),
+        unchanged: text.text("update-helper-unchanged"),
+        recovery: text.text("update-helper-recovery"),
+        restart_failed: text.text("update-helper-restart-failed"),
+        details: text.text("update-helper-details"),
     }
 }

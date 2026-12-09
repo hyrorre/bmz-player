@@ -423,6 +423,16 @@ async fn download_update_with_client(
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
+
+/// Whether this launch is the first one after BMZ Player was updated from `last_run`.
+/// An empty value comes from a version that did not record its launches, so it is older.
+pub fn updated_since(last_run: &str, current: &str) -> bool {
+    last_run.trim().is_empty() || is_newer_version(current, last_run)
+}
+
+pub fn release_page_url(version: &str) -> String {
+    format!("{RELEASES_PAGE_URL}/tag/v{}", version.trim_start_matches('v'))
+}
 pub fn is_newer_version(candidate: &str, current: &str) -> bool {
     match (bmz_updater::manifest::version(candidate), bmz_updater::manifest::version(current)) {
         (Ok(candidate), Ok(current)) => candidate > current,
@@ -562,6 +572,21 @@ mod tests {
                 .is_none()
         );
     }
+    #[test]
+    fn only_a_launch_after_an_older_version_counts_as_updated() {
+        assert!(updated_since("", "0.6.0"));
+        assert!(updated_since("0.5.5", "0.6.0"));
+        assert!(updated_since("0.6.0-rc.1", "0.6.0"));
+        assert!(!updated_since("0.6.0", "0.6.0"));
+        assert!(!updated_since("0.7.0", "0.6.0"));
+        assert!(!updated_since("not a version", "0.6.0"));
+        assert_eq!(
+            release_page_url("0.6.0"),
+            "https://github.com/hyrorre/bmz-player/releases/tag/v0.6.0"
+        );
+        assert_eq!(release_page_url("v0.6.0"), release_page_url("0.6.0"));
+    }
+
     #[test]
     fn sums_match_exact_asset() {
         let hash = "ab".repeat(32);

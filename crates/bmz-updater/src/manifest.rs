@@ -317,10 +317,16 @@ impl PackageManifest {
         }
         Ok(())
     }
-    pub fn verify_files(
+    pub fn verify_files(&self, root: &Path, checkpoint: impl FnMut() -> Result<()>) -> Result<()> {
+        self.verify_files_reporting(root, checkpoint, |_| {})
+    }
+
+    /// Like `verify_files`, and passes each verified file to `verified`.
+    pub fn verify_files_reporting(
         &self,
         root: &Path,
         mut checkpoint: impl FnMut() -> Result<()>,
+        mut verified: impl FnMut(&PackageFile),
     ) -> Result<()> {
         self.validate()?;
         for entry in &self.files {
@@ -329,6 +335,7 @@ impl PackageManifest {
             if !entry.matches(&path, &mut checkpoint)? {
                 bail!("package file verification failed: {}", entry.path);
             }
+            verified(entry);
         }
         Ok(())
     }

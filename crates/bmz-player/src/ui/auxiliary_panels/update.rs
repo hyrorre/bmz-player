@@ -89,6 +89,7 @@ pub(super) fn build_update_dialog(
             UpdateDialog::Ready(candidate) => {
                 ui.heading(tr!(text, "update-available", "version" => candidate.version.as_str()));
                 ui.label(tr!(text, "update-ready"));
+                portable_restart_note(ui, candidate, text);
                 if ui.button(tr!(text, "update-install-restart")).clicked() {
                     action = Some(UpdateDialogAction::Install);
                 }
@@ -100,6 +101,7 @@ pub(super) fn build_update_dialog(
                 ui.label(tr!(text, "update-available", "version" => candidate.version.as_str()));
                 ui.spinner();
                 ui.label(tr!(text, "update-preparing"));
+                portable_restart_note(ui, candidate, text);
             }
             UpdateDialog::Error { message, candidate } => {
                 ui.heading(tr!(text, "update-check-failed"));
@@ -119,6 +121,18 @@ pub(super) fn build_update_dialog(
                     }
                 });
             }
+            UpdateDialog::Updated(version) => {
+                ui.heading(tr!(text, "update-completed", "version" => version));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button(tr!(text, "update-open-release-page")).clicked() {
+                        action = Some(UpdateDialogAction::OpenReleasePage);
+                    }
+                    if ui.button(tr!(text, "common-close")).clicked() {
+                        action = Some(UpdateDialogAction::NotNow);
+                    }
+                });
+            }
             UpdateDialog::UpToDate => {
                 ui.heading(tr!(text, "update-up-to-date"));
                 ui.label(tr!(
@@ -132,6 +146,15 @@ pub(super) fn build_update_dialog(
             }
         });
     action
+}
+
+/// The portable update closes BMZ Player before the helper's own window appears. Saying so here
+/// keeps the closing window from looking like a crash.
+fn portable_restart_note(ui: &mut egui::Ui, candidate: &UpdateCandidate, text: Localizer) {
+    if candidate.asset.as_ref().is_some_and(|asset| asset.kind == UpdateAssetKind::WindowsPortable)
+    {
+        ui.label(tr!(text, "update-portable-restart-note"));
+    }
 }
 
 pub(super) fn release_body_excerpt(body: &str) -> Option<String> {

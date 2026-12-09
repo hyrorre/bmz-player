@@ -780,6 +780,10 @@ pub struct UpdatesConfig {
     pub check_on_startup: bool,
     #[serde(default)]
     pub skipped_version: String,
+    /// The version of the last window launch, to tell the player once after an update.
+    /// Configs from versions without this key read it as empty, which counts as an older version.
+    #[serde(default)]
+    pub last_run_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -805,6 +809,8 @@ impl Default for UpdatesConfig {
             channel: UpdateChannelConfig::Stable,
             check_on_startup: default_update_check_on_startup(),
             skipped_version: String::new(),
+            // A new config belongs to a first launch, not to an update.
+            last_run_version: env!("CARGO_PKG_VERSION").to_owned(),
         }
     }
 }

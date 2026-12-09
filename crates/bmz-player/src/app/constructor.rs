@@ -598,6 +598,9 @@ impl WinitApp {
             app.start_system_sound_load();
         }
         app.sync_discord_presence_config();
+        if !app.viewer_mode {
+            app.record_launched_version();
+        }
         phase.complete();
         tracing::info!(
             before_catalog_ms,

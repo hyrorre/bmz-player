@@ -416,6 +416,19 @@ fn app_config_defaults_update_settings() {
     assert_eq!(config.updates.channel, UpdateChannelConfig::Stable);
     assert_eq!(config.updates.check_on_startup, !cfg!(debug_assertions));
     assert!(config.updates.skipped_version.is_empty());
+    // A new config is a first launch, not an update.
+    assert_eq!(config.updates.last_run_version, crate::update::current_version());
+}
+
+#[test]
+fn a_config_from_before_launch_records_reads_as_an_older_version() {
+    let updates: UpdatesConfig =
+        toml::from_str("enabled = true\nchannel = \"Stable\"\nskipped_version = \"\"\n").unwrap();
+    assert!(updates.last_run_version.is_empty());
+    assert!(crate::update::updated_since(
+        &updates.last_run_version,
+        crate::update::current_version()
+    ));
 }
 
 #[test]

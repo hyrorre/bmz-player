@@ -4,6 +4,7 @@ pub mod cleanup;
 pub mod installer;
 pub mod manifest;
 pub mod process;
+pub mod progress;
 pub mod release;
 pub mod transaction;
 #[cfg(windows)]

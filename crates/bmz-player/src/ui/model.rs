@@ -507,6 +507,7 @@ pub enum UpdateDialog<'a> {
     Preparing(&'a UpdateCandidate),
     Error { message: &'a str, candidate: Option<&'a UpdateCandidate> },
     UpToDate,
+    Updated(&'a str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
