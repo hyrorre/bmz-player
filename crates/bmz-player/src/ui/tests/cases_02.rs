@@ -224,15 +224,16 @@ fn directory_open_targets_show_relative_overrides_as_absolute_paths() {
 
 #[test]
 fn linux_package_update_guidance_follows_the_data_location() {
-    let root = unique_test_dir("bmz-ui-linux-tar-guidance");
+    let temp = unique_test_dir("bmz-ui-linux-tar-guidance");
+    let root = temp.join("bmz-player-v1.0.0-linux-x64");
     std::fs::create_dir_all(root.join("data")).unwrap();
     let text = Localizer::new(AppLocale::En);
     let tar = crate::distribution::Distribution {
         kind: DistributionKind::LinuxTar,
         update: UpdateMethod::ManualArchive,
-        package_root: Some(root.to_path_buf()),
+        package_root: Some(root.clone()),
     };
-    let xdg = root.join("xdg/bmz-player");
+    let xdg = temp.join("xdg/bmz-player");
     assert_eq!(distribution_label(&tar, &xdg, text), "Linux tar.gz");
     assert!(update_guidance(&tar, &xdg, text).unwrap().contains("carries over"));
     assert_eq!(distribution_label(&tar, &root.join("data"), text), "Linux tar.gz (portable)");
@@ -240,13 +241,23 @@ fn linux_package_update_guidance_follows_the_data_location() {
         update_guidance(&tar, &root.join("data"), text).unwrap().contains("move the data folder")
     );
 
+    // BMZ_DATA_DIR=./custom-data を展開先から指定した場合も、展開先の中として案内する。
+    let inside = update_guidance_from(&tar, Path::new("./custom-data"), &root, text).unwrap();
+    assert!(inside.contains("inside the package folder"), "{inside}");
+    assert!(inside.contains(&root.join("custom-data").display().to_string()), "{inside}");
+    assert_eq!(distribution_label(&tar, &root.join("custom-data"), text), "Linux tar.gz");
+    let outside = update_guidance_from(&tar, Path::new("custom-data"), &xdg, text).unwrap();
+    assert!(outside.contains("same absolute path"), "{outside}");
+    assert!(outside.contains("no user data or downloaded charts remain"), "{outside}");
+
     let flatpak = crate::distribution::Distribution {
         kind: DistributionKind::LinuxFlatpak,
         update: UpdateMethod::Flatpak,
         package_root: None,
     };
-    assert!(update_guidance(&flatpak, &xdg, text).unwrap().contains("Flatpak"));
-    assert_eq!(update_method_label(UpdateMethod::Flatpak, text), "Updated by Flatpak");
+    let flatpak_guidance = update_guidance(&flatpak, &xdg, text).unwrap();
+    assert!(flatpak_guidance.contains("flatpak install --reinstall"), "{flatpak_guidance}");
+    assert!(update_method_label(UpdateMethod::Flatpak, text).starts_with("Reinstall"));
 
     let other = crate::distribution::Distribution {
         kind: DistributionKind::Other,

@@ -42,7 +42,7 @@ use crate::config::profile_config::{
     SkinOffsetConfig, TargetOptionConfig, normalize_classic_hispeed_step, normalized_ir_base_url,
 };
 use crate::config::settings_registry::SettingsEntryId;
-use crate::distribution::{Distribution, DistributionKind, UpdateMethod};
+use crate::distribution::{Distribution, DistributionKind, PackageDataLocation, UpdateMethod};
 use crate::i18n::{AppLocale, FluentArgs, Localizer};
 use crate::ln_policy::LnPolicySetting;
 use crate::logging::{LogBuffer, LogEntry, LogLevel as TracingLogLevel};

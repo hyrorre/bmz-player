@@ -103,9 +103,9 @@ Quit BMZ Player before making a backup.
 
 ### Storage and updates on Linux
 
-- **tar.gz version**: User data is stored in `~/.local/share/bmz-player`. To update, extract the new tar.gz into another folder and start `./bmz-player` from it. Your data carries over as is.
+- **tar.gz version**: User data is stored in `~/.local/share/bmz-player`. To update, extract the new tar.gz into another folder and start `./bmz-player` from it. Your data carries over as is. If you set the storage with `BMZ_DATA_DIR` or similar, specify the same absolute path for the new version. Before deleting the old folder, make sure no data or downloaded charts remain in it.
 - **Portable tar.gz**: Create a `data` folder next to `./bmz-player` in the extracted folder to store your data there. Song folders and other locations are saved as absolute paths, so do not change where the `data` folder is. To update, rename the current folder, put the newly extracted folder at the original name and location, and then move the `data` folder into it. If you move it somewhere else, register your song folders again and press **Rescan library**.
-- **Flatpak version**: Updated by Flatpak. Its data is in `~/.var/app/net.hyrorre.BMZPlayer` and is not shared with the tar.gz version. To remove the data as well, run `flatpak uninstall --delete-data net.hyrorre.BMZPlayer`.
+- **Flatpak version**: If you installed the `.flatpak` from GitHub Releases, download the new `.flatpak` and reinstall it for the same installation (`--user` or `--system`), for example `flatpak install --user --reinstall ./file-name.flatpak`. `flatpak update` works only if you installed it from a remote that provides updates. Its data is in `~/.var/app/net.hyrorre.BMZPlayer` and is not shared with the tar.gz version. To remove the data as well, run `flatpak uninstall --delete-data net.hyrorre.BMZPlayer`.
 
 ## Report a problem
 

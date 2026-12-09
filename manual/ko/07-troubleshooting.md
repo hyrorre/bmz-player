@@ -103,9 +103,9 @@
 
 ### Linux의 저장 위치와 업데이트
 
-- **tar.gz 버전**: 사용자 데이터는 `~/.local/share/bmz-player`에 저장됩니다. 업데이트할 때는 새 tar.gz를 다른 폴더에 풀고, 그 안의 `./bmz-player`로 실행하세요. 데이터는 그대로 이어집니다.
+- **tar.gz 버전**: 사용자 데이터는 `~/.local/share/bmz-player`에 저장됩니다. 업데이트할 때는 새 tar.gz를 다른 폴더에 풀고, 그 안의 `./bmz-player`로 실행하세요. 데이터는 그대로 이어집니다. `BMZ_DATA_DIR` 등으로 저장 위치를 지정한 경우에는 새 버전에서도 같은 절대 경로를 지정하세요. 이전 폴더는 데이터나 받은 채보가 남아 있지 않은지 확인한 뒤 삭제하세요.
 - **tar.gz 버전의 포터블 배치**: 압축을 푼 폴더의 `./bmz-player` 옆에 `data` 폴더를 만들면 데이터를 그 안에 저장합니다. 곡 폴더 등은 절대 경로로 기록되므로 `data` 폴더의 위치를 바꾸지 마세요. 업데이트할 때는 지금 폴더의 이름을 바꾸고, 새로 푼 폴더를 원래와 같은 이름·위치에 둔 뒤 `data` 폴더를 옮깁니다. 다른 위치로 옮긴 경우에는 곡 폴더를 다시 등록하고 '라이브러리 다시 스캔'을 누르세요.
-- **Flatpak 버전**: Flatpak으로 업데이트합니다. 데이터는 `~/.var/app/net.hyrorre.BMZPlayer`에 있으며 tar.gz 버전과 공유하지 않습니다. 데이터까지 지우려면 `flatpak uninstall --delete-data net.hyrorre.BMZPlayer`를 실행하세요.
+- **Flatpak 버전**: GitHub Releases의 `.flatpak`으로 설치했다면 새 `.flatpak`을 내려받아, 이전과 같은 설치 범위(`--user` 또는 `--system`)로 `flatpak install --user --reinstall ./파일명.flatpak`처럼 다시 설치해 업데이트합니다. `flatpak update`로 업데이트할 수 있는 것은 업데이트를 제공하는 remote에서 설치한 경우뿐입니다. 데이터는 `~/.var/app/net.hyrorre.BMZPlayer`에 있으며 tar.gz 버전과 공유하지 않습니다. 데이터까지 지우려면 `flatpak uninstall --delete-data net.hyrorre.BMZPlayer`를 실행하세요.
 
 ## 문제 알리기
 

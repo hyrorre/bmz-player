@@ -81,7 +81,10 @@ pub(super) fn distribution_label(
         DistributionKind::WindowsInstaller => tr!(text, "storage-distribution-windows-installer"),
         DistributionKind::MacosApp => tr!(text, "storage-distribution-macos-app"),
         DistributionKind::LinuxFlatpak => tr!(text, "storage-distribution-linux-flatpak"),
-        DistributionKind::LinuxTar if distribution.uses_package_data_dir(data_dir) => {
+        DistributionKind::LinuxTar
+            if distribution.package_data_location(data_dir)
+                == PackageDataLocation::PortableDefault =>
+        {
             tr!(text, "storage-distribution-linux-tar-portable")
         }
         DistributionKind::LinuxTar => tr!(text, "storage-distribution-linux-tar"),
@@ -104,11 +107,34 @@ pub(super) fn update_guidance(
     data_dir: &Path,
     text: Localizer,
 ) -> Option<String> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    update_guidance_from(distribution, data_dir, &cwd, text)
+}
+
+/// 相対の保存先は `cwd` を基準にする（アプリのパス解決と同じ）。
+pub(super) fn update_guidance_from(
+    distribution: &Distribution,
+    data_dir: &Path,
+    cwd: &Path,
+    text: Localizer,
+) -> Option<String> {
     match distribution.kind {
-        DistributionKind::LinuxTar if distribution.uses_package_data_dir(data_dir) => {
-            Some(tr!(text, "update-guidance-linux-tar-portable"))
+        DistributionKind::LinuxTar => {
+            Some(match distribution.package_data_location_from(data_dir, cwd) {
+                PackageDataLocation::PortableDefault => {
+                    tr!(text, "update-guidance-linux-tar-portable")
+                }
+                PackageDataLocation::InsidePackage => {
+                    let path = cwd.join(data_dir).components().collect::<PathBuf>();
+                    tr!(
+                        text,
+                        "update-guidance-linux-tar-inside-package",
+                        "path" => path.display().to_string()
+                    )
+                }
+                PackageDataLocation::Outside => tr!(text, "update-guidance-linux-tar"),
+            })
         }
-        DistributionKind::LinuxTar => Some(tr!(text, "update-guidance-linux-tar")),
         DistributionKind::LinuxFlatpak => Some(tr!(text, "update-guidance-linux-flatpak")),
         _ => None,
     }

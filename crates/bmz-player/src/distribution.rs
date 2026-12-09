@@ -22,7 +22,8 @@ pub enum DistributionKind {
 pub enum UpdateMethod {
     /// Checked, downloaded and applied from the Select screen.
     InApp,
-    /// Updated by Flatpak (`flatpak update` or the software center).
+    /// Reinstall a newer `.flatpak` bundle, or `flatpak update` when installed from a remote.
+    /// The release bundle carries no `--repo-url`, so it is not always updatable by Flatpak.
     Flatpak,
     /// Extract the new tar.gz into a new directory.
     ManualArchive,
@@ -38,14 +39,44 @@ pub struct Distribution {
     pub package_root: Option<PathBuf>,
 }
 
+/// Where Linux tar.gz user data lives relative to the extracted package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageDataLocation {
+    /// XDG, an explicit directory outside the package, or not a tar.gz package.
+    Outside,
+    /// `<package>/data`, chosen by the launcher (portable layout).
+    PortableDefault,
+    /// Another directory inside the package, e.g. `BMZ_DATA_DIR=./custom-data` run from it.
+    InsidePackage,
+}
+
 impl Distribution {
-    /// True when a Linux tar.gz package keeps user data in `<package>/data`.
-    pub fn uses_package_data_dir(&self, data_dir: &Path) -> bool {
-        self.kind == DistributionKind::LinuxTar
-            && self
-                .package_root
-                .as_deref()
-                .is_some_and(|root| same_path(&root.join(LINUX_TAR_PORTABLE_DATA_DIR), data_dir))
+    /// Relative data directories are resolved from the process working directory, as the
+    /// app resolves them.
+    pub fn package_data_location(&self, data_dir: &Path) -> PackageDataLocation {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        self.package_data_location_from(data_dir, &cwd)
+    }
+
+    pub(crate) fn package_data_location_from(
+        &self,
+        data_dir: &Path,
+        cwd: &Path,
+    ) -> PackageDataLocation {
+        let Some(root) =
+            self.package_root.as_deref().filter(|_| self.kind == DistributionKind::LinuxTar)
+        else {
+            return PackageDataLocation::Outside;
+        };
+        let data_dir = resolve(&cwd.join(data_dir));
+        let root = resolve(root);
+        if data_dir == resolve(&root.join(LINUX_TAR_PORTABLE_DATA_DIR)) {
+            PackageDataLocation::PortableDefault
+        } else if data_dir.starts_with(&root) {
+            PackageDataLocation::InsidePackage
+        } else {
+            PackageDataLocation::Outside
+        }
     }
 }
 
@@ -129,11 +160,23 @@ fn is_in_macos_app_bundle(exe: &Path) -> bool {
         && bundle.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
+/// Follows symlinks for the longest existing ancestor, so a data directory that does not
+/// exist yet still compares with a canonical package root (e.g. `/var` -> `/private/var`).
+fn resolve(path: &Path) -> PathBuf {
+    if let Ok(path) = path.canonicalize() {
+        return path;
     }
+    let lexical: PathBuf = path.components().collect();
+    let mut missing = Vec::new();
+    let mut ancestor = lexical.as_path();
+    while let (Some(parent), Some(name)) = (ancestor.parent(), ancestor.file_name()) {
+        missing.push(name);
+        if let Ok(existing) = parent.canonicalize() {
+            return missing.iter().rev().fold(existing, |path, name| path.join(name));
+        }
+        ancestor = parent;
+    }
+    lexical
 }
 
 #[cfg(test)]
@@ -183,9 +226,30 @@ mod tests {
         assert_eq!(detected.update, UpdateMethod::ManualArchive);
         assert_eq!(detected.package_root.as_deref(), Some(root.as_path()));
 
+        let outside = temp.path().join("xdg/bmz-player");
+        let location = |data: &Path, cwd: &Path| detected.package_data_location_from(data, cwd);
+        assert_eq!(location(&outside, &root), PackageDataLocation::Outside);
         std::fs::create_dir(root.join("data")).unwrap();
-        assert!(detected.uses_package_data_dir(&root.join("data")));
-        assert!(!detected.uses_package_data_dir(&temp.path().join("xdg/bmz-player")));
+        assert_eq!(location(&root.join("data"), temp.path()), PackageDataLocation::PortableDefault);
+        assert_eq!(location(Path::new("./data"), &root), PackageDataLocation::PortableDefault);
+        // BMZ_DATA_DIR=./custom-data started from the package directory.
+        assert_eq!(location(Path::new("./custom-data"), &root), PackageDataLocation::InsidePackage);
+        std::fs::create_dir(root.join("custom-data")).unwrap();
+        assert_eq!(location(Path::new("./custom-data"), &root), PackageDataLocation::InsidePackage);
+        assert_eq!(location(Path::new("custom-data"), temp.path()), PackageDataLocation::Outside);
+        // A data directory that does not exist yet, reached through a symlinked parent.
+        let linked = temp.path().join("linked");
+        std::os::unix::fs::symlink(temp.path(), &linked).unwrap();
+        let linked_root = linked.join(root.file_name().unwrap());
+        assert_eq!(
+            location(Path::new("./not-yet"), &linked_root),
+            PackageDataLocation::InsidePackage
+        );
+        // A data/ symlink that points outside still counts as the portable layout.
+        std::fs::remove_dir(root.join("data")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("data")).unwrap();
+        assert_eq!(location(&root.join("data"), temp.path()), PackageDataLocation::PortableDefault);
     }
 
     #[test]
@@ -203,6 +267,9 @@ mod tests {
         let detected = detect(input(Some(Path::new("/work/target/debug/bmz-player"))));
         assert_eq!(detected.kind, DistributionKind::Other);
         assert_eq!(detected.update, UpdateMethod::Manual);
-        assert!(!detected.uses_package_data_dir(Path::new("/work/data")));
+        assert_eq!(
+            detected.package_data_location(Path::new("/work/data")),
+            PackageDataLocation::Outside
+        );
     }
 }
