@@ -831,6 +831,7 @@ fn quick_retry_facts() -> QuickRetryEndingFacts {
         autoplay: false,
         viewer: false,
         autoplay_folder: false,
+        replay: false,
     }
 }
 
@@ -856,6 +857,7 @@ fn quick_retry_is_refused_outside_single_normal_play() {
         QuickRetryEndingFacts { autoplay: true, ..base },
         QuickRetryEndingFacts { viewer: true, ..base },
         QuickRetryEndingFacts { autoplay_folder: true, ..base },
+        QuickRetryEndingFacts { replay: true, ..base },
         QuickRetryEndingFacts { failed: true, pre_start_abort: false, course: true, ..base },
         QuickRetryEndingFacts { failed: true, pre_start_abort: false, practice: true, ..base },
         QuickRetryEndingFacts { failed: true, pre_start_abort: false, autoplay: true, ..base },

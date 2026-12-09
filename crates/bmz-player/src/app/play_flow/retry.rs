@@ -213,6 +213,7 @@ impl WinitApp {
             autoplay: self.result.last_play_session_mode.primary_autoplay(),
             viewer: self.viewer_mode,
             autoplay_folder: self.select.autoplay_folder.is_some(),
+            replay: ending.pre_start_abort_replay,
         }) else {
             return false;
         };
@@ -306,12 +307,28 @@ impl WinitApp {
         self.quick_retry_active_play_inner(mode, QuickRetryOrigin::Played);
     }
 
-    /// Single normal play only: no course, practice, Autoplay / Replay or Viewer.
+    /// Whether the session being loaded or started is a replay playback.
+    pub(super) fn replay_playback_in_progress(&self) -> bool {
+        self.play
+            .pending_play_start
+            .as_ref()
+            .is_some_and(|pending| pending.options.replay_player.is_some())
+            || self
+                .play
+                .active_play
+                .as_ref()
+                .is_some_and(|active| active.running.session.replay_player.is_some())
+    }
+
+    /// Single normal play only: no course, practice, Autoplay, replay playback, Viewer
+    /// or folder Autoplay.
     fn pre_start_rearrange_eligible(&self) -> bool {
         self.play.active_course.is_none()
             && self.play.practice_session.is_none()
             && !self.result.last_play_session_mode.primary_autoplay()
+            && !self.replay_playback_in_progress()
             && !self.viewer_mode
+            && self.select.autoplay_folder.is_none()
     }
 
     fn pre_start_rearrange_scene(&self) -> PreStartRearrangeScene {
@@ -394,10 +411,7 @@ impl WinitApp {
         if notices.obs_retry {
             self.notify_obs_retry_play();
         }
-        self.save_configs_after_play(
-            self.play.active_play.as_ref().map(|active| active.running.session.display_hispeed),
-            "quick retry",
-        );
+        self.save_configs_after_play(self.active_hispeed(), "quick retry");
         if let Some(active) = &mut self.play.active_play
             && let Err(error) = active.running.pause_audio()
         {

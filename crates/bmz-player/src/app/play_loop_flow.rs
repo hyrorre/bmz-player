@@ -835,6 +835,7 @@ impl WinitApp {
                     .as_ref(),
             )
             .cloned();
+            let replay_playback = self.replay_playback_in_progress();
             self.invalidate_play_preload();
             self.play.pre_start_rearrange_requested = false;
             self.clear_play_control_holds();
@@ -847,6 +848,7 @@ impl WinitApp {
                 .is_some_and(|course| !course.entry_results.is_empty());
             let mut ending = pre_play_abort_ending(Instant::now(), has_completed_course_stage);
             ending.pre_start_abort_arrange = saved_arrange;
+            ending.pre_start_abort_replay = replay_playback;
             self.play.play_ending = Some(ending);
             self.update_play_ending_snapshot();
             return true;

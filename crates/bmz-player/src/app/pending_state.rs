@@ -76,6 +76,9 @@ pub(super) struct PlayEndingTransition {
     /// The settled arrangement of the aborted attempt, kept so E2 can reproduce it even
     /// when the preload is discarded. Dropped with the ending.
     pub(super) pre_start_abort_arrange: Option<AppliedArrange>,
+    /// The aborted attempt was a replay playback. It never offers a quick retry, which
+    /// would turn it into a manual play.
+    pub(super) pre_start_abort_replay: bool,
     pub(super) completion: PlayEndingCompletion,
     /// Effect time still outstanding when this transition started.
     pub(super) completion_remaining_ms: i32,
@@ -120,6 +123,7 @@ pub(super) fn viewer_exit_ending(started_at: Instant) -> PlayEndingTransition {
         failed: false,
         pre_start_abort: false,
         pre_start_abort_arrange: None,
+        pre_start_abort_replay: false,
         completion: PlayEndingCompletion::ViewerExit,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -138,6 +142,7 @@ pub(super) fn pre_play_abort_ending(
         failed: false,
         pre_start_abort: true,
         pre_start_abort_arrange: None,
+        pre_start_abort_replay: false,
         completion: if has_completed_course_stage {
             PlayEndingCompletion::RetiredCourse
         } else {
@@ -162,6 +167,7 @@ pub(super) fn result_play_ending(
         failed,
         pre_start_abort: false,
         pre_start_abort_arrange: None,
+        pre_start_abort_replay: false,
         completion,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -177,6 +183,7 @@ pub(super) fn practice_natural_finish_ending(started_at: Instant) -> PlayEndingT
         failed: false,
         pre_start_abort: false,
         pre_start_abort_arrange: None,
+        pre_start_abort_replay: false,
         completion: PlayEndingCompletion::PracticeConfig,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -192,6 +199,7 @@ pub(super) fn practice_requested_finish_ending(started_at: Instant) -> PlayEndin
         failed: false,
         pre_start_abort: false,
         pre_start_abort_arrange: None,
+        pre_start_abort_replay: false,
         completion: PlayEndingCompletion::PracticeConfig,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -207,6 +215,7 @@ pub(super) fn practice_failed_ending(started_at: Instant) -> PlayEndingTransitio
         failed: true,
         pre_start_abort: false,
         pre_start_abort_arrange: None,
+        pre_start_abort_replay: false,
         completion: PlayEndingCompletion::PracticeConfig,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,
@@ -222,6 +231,7 @@ pub(super) fn practice_leave_ending(started_at: Instant) -> PlayEndingTransition
         failed: false,
         pre_start_abort: false,
         pre_start_abort_arrange: None,
+        pre_start_abort_replay: false,
         completion: PlayEndingCompletion::PracticeLeave,
         completion_remaining_ms: 0,
         result_settled_elapsed_at_finish_ms: None,

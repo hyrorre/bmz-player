@@ -1,6 +1,6 @@
 use super::*;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 thread_local! {
     /// Test-only: OBS lifecycle notices (`play_ended` / `retry_play`) in the order they were sent.
     static OBS_NOTICE_LOG: std::cell::RefCell<Vec<&'static str>> =
@@ -8,21 +8,21 @@ thread_local! {
 }
 
 /// Records an OBS lifecycle notice for app-level tests. Production builds keep nothing.
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 fn record_obs_notice(notice: &'static str) {
     OBS_NOTICE_LOG.with(|log| log.borrow_mut().push(notice));
 }
 
-#[cfg(not(test))]
+#[cfg(not(all(test, target_os = "windows")))]
 fn record_obs_notice(_notice: &'static str) {}
 
 /// Test-only view of the notices sent on this thread since the last clear.
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 pub(super) fn obs_notice_log() -> Vec<&'static str> {
     OBS_NOTICE_LOG.with(|log| log.borrow().clone())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "windows"))]
 pub(super) fn clear_obs_notice_log() {
     OBS_NOTICE_LOG.with(|log| log.borrow_mut().clear());
 }

@@ -428,6 +428,8 @@ pub(in crate::app) struct QuickRetryEndingFacts {
     pub(in crate::app) autoplay: bool,
     pub(in crate::app) viewer: bool,
     pub(in crate::app) autoplay_folder: bool,
+    /// The aborted attempt was a replay playback (only meaningful with `pre_start_abort`).
+    pub(in crate::app) replay: bool,
 }
 
 /// Which ending a quick retry starts from. It decides whether the attempt counts as played.
@@ -440,8 +442,8 @@ pub(in crate::app) enum QuickRetryEnding {
 }
 
 /// Accepts quick retry during the FAILED animation, or the exit fade of a pre-start abort
-/// in single normal play. Course (including a retired course), practice, Autoplay / Replay,
-/// Viewer and folder Autoplay are excluded.
+/// in single normal play. Course (including a retired course), practice, Autoplay, replay
+/// playback, Viewer and folder Autoplay are excluded.
 pub(in crate::app) const fn quick_retry_ending(
     facts: QuickRetryEndingFacts,
 ) -> Option<QuickRetryEnding> {
@@ -451,7 +453,7 @@ pub(in crate::app) const fn quick_retry_ending(
     if facts.failed {
         return Some(QuickRetryEnding::Failed);
     }
-    if facts.pre_start_abort && !facts.viewer && !facts.autoplay_folder {
+    if facts.pre_start_abort && !facts.viewer && !facts.autoplay_folder && !facts.replay {
         return Some(QuickRetryEnding::PreStartAbort);
     }
     None

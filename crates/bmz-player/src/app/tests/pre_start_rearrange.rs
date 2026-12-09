@@ -358,6 +358,76 @@ fn case_autoplay_abort_does_not_retry(event_loop: &EventLoop<AppUserEvent>) {
     fixture.cleanup();
 }
 
+fn mark_pending_as_replay(app: &mut WinitApp) {
+    let pending = app.play.pending_play_start.as_mut().expect("pending play start");
+    pending.options.replay_player = Some(bmz_gameplay::replay::ReplayPlayer::default());
+}
+
+fn case_replay_abort_does_not_retry(event_loop: &EventLoop<AppUserEvent>) {
+    let mut fixture = new_loading_app(event_loop);
+    let app = &mut fixture.app;
+    mark_pending_as_replay(app);
+
+    assert!(app.stop_play_like_escape("test escape during replay loading"));
+    assert_pre_start_abort_ending(app);
+    assert!(app.play.play_ending.as_ref().unwrap().pre_start_abort_replay);
+    for key in [KeyCode::KeyQ, KeyCode::KeyW, KeyCode::KeyR] {
+        assert!(!route_key(app, key, true, false));
+        assert!(!route_key(app, key, false, false));
+    }
+    assert!(app.play.play_ending.as_ref().is_some_and(|ending| ending.pre_start_abort));
+    assert!(app.play.pending_play_start.as_ref().unwrap().options.replay_player.is_some());
+    fixture.cleanup();
+}
+
+fn case_e3_is_ignored_for_replay_while_loading(event_loop: &EventLoop<AppUserEvent>) {
+    let mut fixture = new_loading_app(event_loop);
+    enable_e3_shortcut(&mut fixture.app);
+    let app = &mut fixture.app;
+    mark_pending_as_replay(app);
+
+    assert!(!route_key(app, KeyCode::KeyE, true, false));
+    assert!(app.play.play_e3_held);
+    assert!(!app.play.pre_start_rearrange_requested);
+    assert!(app.play.play_ending.is_none());
+    fixture.cleanup();
+}
+
+fn case_e3_is_ignored_in_autoplay_folder_while_loading(event_loop: &EventLoop<AppUserEvent>) {
+    let mut fixture = new_loading_app(event_loop);
+    enable_e3_shortcut(&mut fixture.app);
+    let app = &mut fixture.app;
+    app.select.autoplay_folder = Some(AutoplayFolderSession { chart_ids: vec![], next_index: 0 });
+
+    assert!(!route_key(app, KeyCode::KeyE, true, false));
+    assert!(!app.play.pre_start_rearrange_requested);
+    fixture.cleanup();
+}
+
+/// A loading abort keeps the pending lane's Classic HS in the profile when it is retried.
+fn case_loading_abort_retry_saves_pending_hispeed(event_loop: &EventLoop<AppUserEvent>) {
+    let mut fixture = new_loading_app(event_loop);
+    let app = &mut fixture.app;
+    let pending = app.play.pending_play_start.as_mut().unwrap();
+    pending.lane.hispeed_mode = HispeedMode::Classic;
+    pending.lane.base_hispeed_mode = HispeedMode::Classic;
+    pending.lane.hispeed = 1.75;
+    let expected = pending.lane.display_hispeed();
+    app.boot.profile_config.lane.hispeed = 1.0;
+    app.boot.profile_config.sync_active_play_mode();
+
+    assert!(app.stop_play_like_escape("test escape during loading"));
+    assert!(!route_key(app, KeyCode::KeyQ, true, false));
+    assert_retry_started(app);
+    // The retry may switch the active play mode, so read the K7 entry it saved to.
+    let saved = app.boot.profile_config.play_mode[KeyMode::K7.play_map_key()].hispeed;
+    assert!(
+        (saved - expected).abs() < 0.01,
+        "retry must save the pending HS {expected}, got {saved}"
+    );
+    fixture.cleanup();
+}
+
 /// Holds E1+E2 until the play-exit hold elapses, the way the frame loop fires it.
 fn hold_e1_e2_until_abort(app: &mut WinitApp) {
     assert!(!route_key(app, KeyCode::KeyQ, true, false));
@@ -395,6 +465,14 @@ fn install_active_session(app: &mut WinitApp, audio: &AudioRuntime, chart_id: i6
 /// Waits for the preload that is pending now and keeps it as the loaded session.
 /// Returns the arrangement the preload settled on.
 fn wait_for_preload(app: &mut WinitApp) -> AppliedArrange {
+    // A fast worker may already have been polled into the loaded session (the E2 retry polls
+    // at its end), so only wait when the preload is still pending.
+    if let Some(preloaded) = &app.play.preloaded_play_session {
+        return preloaded.preloaded.applied_arrange.clone();
+    }
+    if let Some(active) = &app.play.active_play {
+        return active.running.applied_arrange.clone();
+    }
     let pending = app.play.pending_play_preload.take().expect("a play preload is pending");
     let preloaded = pending.rx.recv_timeout(Duration::from_secs(15)).unwrap().result.unwrap();
     let arrange = preloaded.preloaded.applied_arrange.clone();
@@ -550,6 +628,10 @@ fn pre_start_rearrange_app_cases() {
     case_abort_without_press_stays_in_the_ending(&event_loop);
     case_course_abort_does_not_retry(&event_loop);
     case_autoplay_abort_does_not_retry(&event_loop);
+    case_replay_abort_does_not_retry(&event_loop);
+    case_e3_is_ignored_for_replay_while_loading(&event_loop);
+    case_e3_is_ignored_in_autoplay_folder_while_loading(&event_loop);
+    case_loading_abort_retry_saves_pending_hispeed(&event_loop);
     case_hold_abort_then_e1_then_e2_retry(&event_loop);
     case_abort_during_ready_then_retry(&event_loop);
     case_abort_keeps_settled_arrange_for_e2_and_e1(&event_loop);
