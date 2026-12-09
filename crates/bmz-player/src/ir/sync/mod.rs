@@ -246,6 +246,8 @@ mod outcome;
 mod payload;
 mod process;
 mod replay;
+#[cfg(test)]
+mod rian_retry_tests;
 
 pub(crate) use batch::merge_sync_report;
 pub use batch::{
@@ -568,7 +570,7 @@ mod tests {
         assert_eq!(payload["rule"]["rule_mode"], "Dx");
     }
 
-    fn sample_score_submission_json(sha_hex: &str, idempotency_key: &str) -> String {
+    pub(super) fn sample_score_submission_json(sha_hex: &str, idempotency_key: &str) -> String {
         serde_json::json!({
             "client": { "name": "BMZ", "version": "test", "platform": "test" },
             "chart": {

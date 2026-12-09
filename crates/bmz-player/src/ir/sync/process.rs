@@ -12,6 +12,7 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
     throttle: IrSyncThrottle,
     filter: Option<IrSyncJobFilter<'_>>,
 ) -> Result<IrSyncReport> {
+    let sync_started = std::time::Instant::now();
     let mut report = IrSyncReport::default();
     // Reconcile any locally deleted score history IDs persisted in score.db's outbox before
     // claiming jobs so a crash or transient network.db failure during /deletescore cannot
@@ -208,13 +209,25 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 completion.complete(submitted)?;
             }
             Err(error) => {
+                // Start the advertised wait when the rejection arrives, not when the request
+                // was started. Leave existing timing unchanged for other providers.
+                let failure_now = if matches!(
+                    crate::ir::rian_ir::RianSubmissionFailure::from_error(&error),
+                    Some(crate::ir::rian_ir::RianSubmissionFailure::Retryable)
+                ) {
+                    // Queue timestamps are whole seconds. Round up so polling on a
+                    // second boundary cannot shave time off Retry-After.
+                    now.saturating_add(sync_started.elapsed().as_secs() as i64).saturating_add(1)
+                } else {
+                    job_now
+                };
                 let mut completion = JobCompletion {
                     network_db,
                     report: &mut report,
                     logs_dir,
                     job: &job,
                     is_bmz_official: crate::ir::bmz_official::is_bmz_rival_provider(provider),
-                    now: job_now,
+                    now: failure_now,
                 };
                 let account_restriction = crate::ir::http_error::moderation_code_from_error(&error)
                     .filter(|code| code.is_account_level())

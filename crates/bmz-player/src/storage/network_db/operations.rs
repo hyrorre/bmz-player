@@ -1125,6 +1125,28 @@ impl NetworkDatabase {
         last_error: &str,
         retry_after_seconds: Option<u64>,
     ) -> Result<()> {
+        self.mark_ir_score_job_failed_impl(job_id, now, last_error, retry_after_seconds, false)
+    }
+
+    /// For rianIR, Retry-After is a minimum, not a substitute for the queue's backoff.
+    pub(crate) fn mark_ir_score_job_failed_with_minimum_delay(
+        &mut self,
+        job_id: i64,
+        now: i64,
+        last_error: &str,
+        retry_after_seconds: Option<u64>,
+    ) -> Result<()> {
+        self.mark_ir_score_job_failed_impl(job_id, now, last_error, retry_after_seconds, true)
+    }
+
+    fn mark_ir_score_job_failed_impl(
+        &mut self,
+        job_id: i64,
+        now: i64,
+        last_error: &str,
+        retry_after_seconds: Option<u64>,
+        minimum_delay: bool,
+    ) -> Result<()> {
         let retry_at = retry_after_seconds
             .map(|seconds| now.saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX)));
         self.conn.execute(
@@ -1132,14 +1154,14 @@ impl NetworkDatabase {
              SET status = 'failed',
                  attempt_count = attempt_count + 1,
                  next_attempt_at = COALESCE(
-                     ?4,
-                     ?2 + CASE
-                         WHEN attempt_count <= 0 THEN 60
-                         WHEN attempt_count = 1 THEN 300
-                         WHEN attempt_count = 2 THEN 1800
-                         WHEN attempt_count = 3 THEN 7200
-                         ELSE 86400
-                     END
+                     CASE WHEN NOT ?5 THEN ?4 END,
+                     MAX(COALESCE(?4, ?2), ?2 + CASE
+                             WHEN attempt_count <= 0 THEN 60
+                             WHEN attempt_count = 1 THEN 300
+                             WHEN attempt_count = 2 THEN 1800
+                             WHEN attempt_count = 3 THEN 7200
+                             ELSE 86400
+                         END)
                  ),
                  last_error = ?3,
                  updated_at = ?2
@@ -1148,7 +1170,7 @@ impl NetworkDatabase {
                    kind IN ('score', 'replay', 'attestation')
                    AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
                )",
-            params![job_id, now, last_error, retry_at],
+            params![job_id, now, last_error, retry_at, minimum_delay],
         )?;
         Ok(())
     }

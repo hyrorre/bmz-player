@@ -1,3 +1,4 @@
+use super::submission::{decode_submission_response, send_submission};
 use super::*;
 
 impl RianIrClient {
@@ -69,17 +70,9 @@ impl RianIrClient {
         let request = score_request(payload, player_id, api_token)?;
         let redacted_request_json = redacted_request_json(&request)?;
         let url = self.score_submit_url(include_ranking)?;
-        let response = self
-            .http
-            .post(url)
-            .json(&request)
-            .send()
-            .await
-            .context("failed to send rianIR score request")?;
-        let response_value: Value = decode_response(response, "rianIR score submission").await?;
-        ensure_success_status(&response_value, "rianIR score submission")?;
-        let decoded: RianScoreSubmitResponse = serde_json::from_value(response_value)
-            .context("rianIR score submission returned an invalid response")?;
+        let label = "rianIR score submission";
+        let response = send_submission(self.http.post(url).json(&request), label).await?;
+        let decoded: RianScoreSubmitResponse = decode_submission_response(response, label).await?;
         let mut rankings = BTreeMap::new();
         if let Some(ranking) = decoded.ranking {
             if ranking.succeeded {
@@ -132,16 +125,10 @@ impl RianIrClient {
     ) -> Result<RianSubmitOutcome> {
         let request = course_request(payload, player_id, api_token)?;
         let redacted_request_json = redacted_request_json(&request)?;
-        let response = self
-            .http
-            .post(self.endpoint("score/course_score.php")?)
-            .json(&request)
-            .send()
-            .await
-            .context("failed to send rianIR course score request")?;
-        let response_value: Value =
-            decode_response(response, "rianIR course score submission").await?;
-        ensure_success_status(&response_value, "rianIR course score submission")?;
+        let label = "rianIR course score submission";
+        let request = self.http.post(self.endpoint("score/course_score.php")?).json(&request);
+        let response = send_submission(request, label).await?;
+        decode_submission_response::<Value>(response, label).await?;
         Ok(RianSubmitOutcome {
             redacted_request_json,
             response_json: serde_json::to_string(&json!({
@@ -335,15 +322,4 @@ pub(super) fn error_detail(body: &str) -> Option<String> {
         })
         .or_else(|| value.get("message").and_then(Value::as_str))
         .map(str::to_string)
-}
-
-pub(super) fn ensure_success_status(value: &Value, context: &str) -> Result<()> {
-    if value.get("status").and_then(Value::as_str) == Some("success") {
-        Ok(())
-    } else {
-        bail!(
-            "{context} was not accepted: {}",
-            error_detail(&value.to_string()).unwrap_or_else(|| value.to_string())
-        )
-    }
 }

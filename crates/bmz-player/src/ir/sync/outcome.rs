@@ -128,6 +128,8 @@ pub(super) async fn submit_ir_job(
 enum FailureDisposition {
     /// backoff の後に自動で送り直す。モデレーションによる拒否だけは自動では送り直さない。
     Retry,
+    /// rianIR はサーバーの待ち時間と通常の backoff の長い方を使う。
+    RetryWithMinimumDelay,
     /// 自動では送り直さない（`IR_JOB_NO_AUTO_RETRY_AT`）。手動の再送では送り直せる。
     NoAutoRetry,
     /// BMZ IR でプレイヤーが削除したスコア。手動の一括再送でも送り直さない。
@@ -164,8 +166,17 @@ impl JobCompletion<'_> {
             FailureStage::Completion(_) => IrSyncFailureClass::Transient,
             FailureStage::Submission => classify_submission_error(&error),
         };
+        use crate::ir::rian_ir::RianSubmissionFailure;
+        let rian_failure = RianSubmissionFailure::from_error(&error);
         let disposition = if self.is_deleted_score_error(&error) {
             FailureDisposition::Deleted
+        } else if matches!(
+            rian_failure,
+            Some(RianSubmissionFailure::Rejected | RianSubmissionFailure::Unknown)
+        ) {
+            FailureDisposition::NoAutoRetry
+        } else if matches!(rian_failure, Some(RianSubmissionFailure::Retryable)) {
+            FailureDisposition::RetryWithMinimumDelay
         } else {
             FailureDisposition::Retry
         };
@@ -263,6 +274,13 @@ impl JobCompletion<'_> {
             self.network_db.mark_ir_score_job_ineligible(self.job.id, self.now, &message)?;
         } else if no_auto_retry {
             self.network_db.mark_ir_score_job_rejected(self.job.id, self.now, &message)?;
+        } else if disposition == FailureDisposition::RetryWithMinimumDelay {
+            self.network_db.mark_ir_score_job_failed_with_minimum_delay(
+                self.job.id,
+                self.now,
+                &message,
+                retry_after_seconds,
+            )?;
         } else {
             self.network_db.mark_ir_score_job_failed(
                 self.job.id,

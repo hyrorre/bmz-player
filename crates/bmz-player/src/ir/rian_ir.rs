@@ -228,6 +228,9 @@ pub struct RianRivalScoresResponse {
 mod client;
 mod ranking;
 mod request;
+mod submission;
+
+pub(super) use submission::RianSubmissionFailure;
 
 pub use request::{
     body_for_rule_mode, body_for_rule_name, course_submission_supported,
