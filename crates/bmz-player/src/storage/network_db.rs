@@ -11,6 +11,10 @@ const SUCCEEDED_IR_SCORE_JOB_RETAIN_RECENT_COUNT: u32 = 500;
 /// 恒久拒否されたjobの `next_attempt_at`（9999-12-31T23:59:59Z）。自動再試行はここに届かない。
 pub const IR_JOB_NO_AUTO_RETRY_AT: i64 = 253_402_300_799;
 pub(crate) const IR_JOB_SENDING_STALE_AFTER_SECONDS: i64 = 300;
+/// rianIR の結果不明ジョブを識別する `last_error` マーカー。
+/// 自動同期・一括再送・期限切れ `sending` 回収から除外し、個別の明示的再送だけを許可する。
+pub(crate) const RIAN_UNKNOWN_OUTCOME_MARKER: &str =
+    "rianIR submission outcome is unknown; automatic retry stopped";
 
 pub struct NetworkDatabase {
     conn: Connection,

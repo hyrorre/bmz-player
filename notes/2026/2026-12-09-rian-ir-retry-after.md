@@ -11,13 +11,16 @@ BMZのrianIRアダプターは単曲とコースのHTTPエラーを文字列へ�
   待機期限へ丸めマージンを加える（`updated_at`自体は未来時刻にしない）。設定のない場合は通常のバックオフへ戻る。
 - オフラインや接続拒否などHTTP送信開始前の接続確立失敗（`reqwest::Error::is_connect()`）は、
   未送信が確実なため通常のバックオフで自動再送する。
-- 送信開始後の通信断・タイムアウト・408・503以外の5xx・成功を確認できない応答を自動再送すると、
-  サーバーが既に保存していた場合に重複し得る。
+- 送信開始後の通信断・タイムアウト・408・503以外の5xx・成功を確認できない応答、
+  およびHTTP成功後のローカルDB完了保存失敗を自動再送すると、サーバーが既に保存していた場合に重複し得る。
   結果不明と恒久拒否ではキューとローカルスコアを残したまま自動再送を止める。
-  結果不明ジョブは一括再送・`bmz ir sync`でも確認なしには送らず、個別の明示的再送のみ許可する。
+  結果不明ジョブは一括claim・期限切れ`sending`回収・失敗分一括再送から除外し、
+  プロバイダー無効化中の一括同期や個別再送時の認証・送信前エラーでも再送禁止状態を保持する。
   rianIRの失敗分一括再送でHTTP 429を受けた場合は、残りジョブへの連打を打ち切る。
   rianIRの送信エラー本文は認証情報を含む可能性があるため読まずに省略しログへ残さない。
 - ランキング照会、他のIR、スコア送信の対象条件、データベースのスキーマは変更しない。
+- 後続課題: 手動再送（`IgnoreBackoff` / 個別再送）でサーバー指定の`Retry-After`期限を
+  クライアント側バックオフと区別して尊重する仕組みは、`network.db`スキーマおよび全IR共通の手動再送仕様に関わるため別PRで検討する。
 
 ## 検証範囲
 
@@ -25,8 +28,10 @@ BMZのrianIRアダプターは単曲とコースのHTTPエラーを文字列へ�
 遅延応答時の再送期限と2回目以降のバックオフ増加、HTTP日付形式の`Retry-After`、
 接続確立前失敗の通常バックオフ維持、再送内容の一致、
 応答なし・502・408・壊れた成功応答・`status != "success"`・401での自動再送停止とログ非漏洩、
-結果不明ジョブの一括再送抑止と個別再送許可、一括再送での429連打停止をテストした。
+結果不明ジョブの一括再送抑止・無効化→同期→再有効化・個別再送時の認証／無効化／接続失敗での禁止状態維持・
+`sending`残留後のlease期限経過での非回収・個別再送許可、
+HTTP成功後のローカルDB完了保存失敗での自動再送停止、一括再送での429連打停止をテストした。
 本番rianIRへの送信は行わない。
 
 - Debian 13（初回実装時）: フォーマットと差分を確認。`cargo test -p bmz-player --locked --lib 'ir::' -- --test-threads=4` は307件成功、1件ignore。既存の `ir_score_job_failure_honors_retry_after` も別途成功。
-- Windows（レビュー修正反映後）: `cargo fmt --check`、`cargo check -p bmz-player --locked`、`cargo clippy -p bmz-player --all-targets --locked -- -D warnings`、`cargo test -p bmz-player --locked`（3,854件成功、0件失敗、135件ignore）を確認。
+- Windows（PRレビュー指摘反映後）: `cargo fmt --check`、`cargo check -p bmz-player --locked`、`cargo clippy -p bmz-player --all-targets --locked -- -D warnings`、`cargo test -p bmz-player --locked`（3,858件成功、0件失敗、135件ignore、うち `ir::sync::rian_retry_tests` 11件成功）を確認。

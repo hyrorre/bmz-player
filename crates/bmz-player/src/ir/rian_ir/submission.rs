@@ -6,11 +6,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::ir::http_error::{http_response_error_without_body, retry_after_header};
-use crate::storage::network_db::{IR_JOB_NO_AUTO_RETRY_AT, IrScoreJobRecord};
+use crate::storage::network_db::{
+    IR_JOB_NO_AUTO_RETRY_AT, IrScoreJobRecord, IrScoreJobSummary, RIAN_UNKNOWN_OUTCOME_MARKER,
+};
 
 const MAX_RETRY_AFTER_SECONDS: u64 = 60 * 60;
-const UNKNOWN_OUTCOME_MESSAGE: &str =
-    "rianIR submission outcome is unknown; automatic retry stopped";
 
 /// rianIR's legacy submission API does not provide BMZ-style idempotency.
 /// Only explicit 429/503 responses carry the provider's no-save retry contract.
@@ -26,7 +26,7 @@ impl fmt::Display for RianSubmissionFailure {
         formatter.write_str(match self {
             Self::Retryable => "rianIR temporarily rejected the submission",
             Self::Rejected => "rianIR rejected the submission; automatic retry stopped",
-            Self::Unknown => UNKNOWN_OUTCOME_MESSAGE,
+            Self::Unknown => RIAN_UNKNOWN_OUTCOME_MARKER,
         })
     }
 }
@@ -37,12 +37,29 @@ impl RianSubmissionFailure {
     }
 }
 
+fn is_unknown_outcome_hold(next_attempt_at: i64, last_error: &str) -> bool {
+    next_attempt_at == IR_JOB_NO_AUTO_RETRY_AT && last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER)
+}
+
 /// Jobs halted with an unknown rianIR outcome may already be saved on the server.
-/// Require individual confirmation and explicit resend rather than bulk retry.
+/// Do not depend on `status == "failed"` so stale `sending` rows after a crash stay held.
 pub(crate) fn requires_explicit_resend(job: &IrScoreJobRecord) -> bool {
-    job.status == "failed"
-        && job.next_attempt_at == IR_JOB_NO_AUTO_RETRY_AT
-        && job.last_error.contains(UNKNOWN_OUTCOME_MESSAGE)
+    is_unknown_outcome_hold(job.next_attempt_at, &job.last_error)
+}
+
+pub(crate) fn requires_explicit_resend_summary(job: &IrScoreJobSummary) -> bool {
+    is_unknown_outcome_hold(job.next_attempt_at, &job.last_error)
+}
+
+/// Keep the unknown-outcome hold marker when a pre-send or preparation error happens.
+pub(crate) fn preserve_unknown_outcome_error(detail: &str) -> String {
+    if detail.contains(RIAN_UNKNOWN_OUTCOME_MARKER) {
+        detail.to_string()
+    } else if detail.trim().is_empty() {
+        RIAN_UNKNOWN_OUTCOME_MARKER.to_string()
+    } else {
+        format!("{RIAN_UNKNOWN_OUTCOME_MARKER}: {detail}")
+    }
 }
 
 pub(super) async fn send_submission(request: RequestBuilder, label: &str) -> Result<Response> {

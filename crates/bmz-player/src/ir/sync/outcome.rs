@@ -304,6 +304,23 @@ impl JobCompletion<'_> {
     }
 
     pub(super) fn complete(&mut self, submitted: SubmittedIrJob) -> Result<()> {
+        self.complete_with_policy(submitted, false)
+    }
+
+    /// For non-idempotent providers (rianIR), once HTTP submission succeeded a local DB
+    /// completion failure must not trigger an automatic HTTP resend.
+    pub(super) fn complete_without_auto_retry_on_failure(
+        &mut self,
+        submitted: SubmittedIrJob,
+    ) -> Result<()> {
+        self.complete_with_policy(submitted, true)
+    }
+
+    fn complete_with_policy(
+        &mut self,
+        submitted: SubmittedIrJob,
+        stop_auto_retry_on_completion_failure: bool,
+    ) -> Result<()> {
         match submitted {
             SubmittedIrJob::SkippedBeforeSend(_) => return Ok(()),
             SubmittedIrJob::Replay => self.mark_succeeded()?,
@@ -342,6 +359,11 @@ impl JobCompletion<'_> {
                 let receipt = SubmissionReceipt { remote_score_id, request_json, response_json };
                 // Completing the score and scheduling its replay stay in one DB transaction.
                 if let Err(error) = self.complete_score(&receipt) {
+                    let error = if stop_auto_retry_on_completion_failure {
+                        error.context(crate::ir::rian_ir::RianSubmissionFailure::Unknown)
+                    } else {
+                        error
+                    };
                     return self.fail(error, FailureStage::Completion(&receipt));
                 }
             }

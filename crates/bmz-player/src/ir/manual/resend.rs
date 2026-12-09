@@ -227,6 +227,15 @@ pub async fn resend_failed_jobs(
             total.cancelled = true;
             break;
         }
+        if crate::ir::rian_ir::requires_explicit_resend_summary(job) {
+            // Never claim unknown-outcome rianIR jobs into `sending` during bulk resend.
+            processed = processed.saturating_add(1);
+            progress(IrManualProgress::JobSyncing { index: processed, limit });
+            progress(IrManualProgress::JobFinished { submitted: 0, failed: 1 });
+            total.failed = total.failed.saturating_add(1);
+            total.messages.push(format!("job {}: {}", job.id, job.last_error));
+            continue;
+        }
         if processed > 0 && sleep_or_cancel(next_delay, cancel).await {
             total.cancelled = true;
             break;

@@ -2,7 +2,7 @@ use super::*;
 use crate::bootstrap::profile_tests::ProfileTestDir;
 use crate::ir::manual::{IrSyncContext, resend_failed_jobs, resend_job};
 use crate::ln_policy::LnScorePolicy;
-use crate::storage::network_db::IR_JOB_NO_AUTO_RETRY_AT;
+use crate::storage::network_db::{IR_JOB_NO_AUTO_RETRY_AT, RIAN_UNKNOWN_OUTCOME_MARKER};
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -447,11 +447,11 @@ async fn rian_unknown_outcome_blocks_bulk_resend_until_explicit_single_resend() 
     // Automatic retry skips it.
     assert_eq!(sync(db, &data, root, score_db, &config, 10000).await.processed, 0);
 
-    // Bulk ignore-backoff sync (e.g. `bmz ir sync`) must not resend an unknown-outcome job.
+    // Bulk ignore-backoff sync (e.g. `bmz ir sync`) must not even claim an unknown-outcome job.
     let bulk_sync = sync_with_backoff_policy(db, &data, root, score_db, &config, 200, true).await;
-    assert_eq!((bulk_sync.submitted, bulk_sync.failed), (0, 1));
+    assert_eq!((bulk_sync.processed, bulk_sync.submitted, bulk_sync.failed), (0, 0, 0));
 
-    // UI bulk "resend all failed" must also refuse to resend an unknown-outcome job.
+    // UI bulk "resend all failed" must also refuse to claim or resend an unknown-outcome job.
     let ctx = IrSyncContext {
         score_db,
         profile_root: root,
@@ -461,7 +461,10 @@ async fn rian_unknown_outcome_blocks_bulk_resend_until_explicit_single_resend() 
     let (_tx, cancel) = tokio::sync::watch::channel(false);
     let bulk_resend =
         resend_failed_jobs(&ctx, db, &provider_key, "account", &mut |_| {}, &cancel).await.unwrap();
-    assert_eq!((bulk_resend.submitted, bulk_resend.failed), (0, 1));
+    assert_eq!((bulk_resend.submitted, bulk_resend.failed, bulk_resend.skipped_busy), (0, 1, 0));
+    let held = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(held.status, "failed");
+    assert_eq!(held.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
 
     // Explicit individual resend after user verification sends the second request.
     let single_resend =
@@ -471,6 +474,252 @@ async fn rian_unknown_outcome_blocks_bulk_resend_until_explicit_single_resend() 
     let sent = server.await.unwrap();
     assert_eq!(sent.len(), 2);
     assert_eq!(sent[0], sent[1]);
+}
+
+#[tokio::test]
+async fn rian_unknown_outcome_survives_provider_disable_sync_and_reenable() {
+    let (base_url, server) = mock_rian(vec![MockReply::drop_connection()]).await;
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let score_db = &boot.profile_paths.score_db;
+    let (mut config, provider_key) = setup_provider(root, base_url);
+    enqueue_job(&mut boot.network_db, &provider_key, IrJobKind::Score, 42);
+    let db = &mut boot.network_db;
+
+    assert_eq!(sync(db, &data, root, score_db, &config, 100).await.failed, 1);
+
+    // Disable rianIR, run ignore-backoff sync and bulk resend, then re-enable.
+    config.providers[0].enabled = false;
+    let disabled_sync =
+        sync_with_backoff_policy(db, &data, root, score_db, &config, 200, true).await;
+    assert_eq!(disabled_sync.processed, 0);
+    let ctx = IrSyncContext {
+        score_db,
+        profile_root: root,
+        logs_dir: &data.paths.logs_dir,
+        ir_config: &config,
+    };
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let disabled_bulk =
+        resend_failed_jobs(&ctx, db, &provider_key, "account", &mut |_| {}, &cancel).await.unwrap();
+    assert_eq!((disabled_bulk.submitted, disabled_bulk.failed), (0, 1));
+
+    config.providers[0].enabled = true;
+    let job = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(job.status, "failed");
+    assert_eq!(job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", job.last_error);
+
+    assert_eq!(sync(db, &data, root, score_db, &config, 10000).await.processed, 0);
+    assert_eq!(
+        sync_with_backoff_policy(db, &data, root, score_db, &config, 10000, true).await.processed,
+        0
+    );
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn rian_unknown_outcome_explicit_resend_preserves_hold_on_pre_send_errors() {
+    let (base_url, server) = mock_rian(vec![
+        MockReply::drop_connection(),
+        MockReply::send(ACCEPTED, "", r#"{"status":"success"}"#),
+    ])
+    .await;
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let score_db = &boot.profile_paths.score_db;
+    let (mut config, provider_key) = setup_provider(root, base_url.clone());
+    enqueue_job(&mut boot.network_db, &provider_key, IrJobKind::Score, 42);
+    let db = &mut boot.network_db;
+
+    assert_eq!(sync(db, &data, root, score_db, &config, 100).await.failed, 1);
+
+    // 1. Explicit resend while logged out (credentials failure) must keep the unknown-outcome hold.
+    crate::ir::credentials::delete_credentials(root, &provider_key, &base_url).unwrap();
+    let ctx = IrSyncContext {
+        score_db,
+        profile_root: root,
+        logs_dir: &data.paths.logs_dir,
+        ir_config: &config,
+    };
+    let auth_fail =
+        resend_job(&ctx, db, &provider_key, "account", IrJobKind::Score, 42).await.unwrap();
+    assert_eq!((auth_fail.submitted, auth_fail.failed), (0, 1));
+    let job = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", job.last_error);
+
+    // Restore credentials, then verify automatic sync still does not resend it.
+    let _ = setup_provider(root, base_url.clone());
+    assert_eq!(sync(db, &data, root, score_db, &config, 10000).await.processed, 0);
+
+    // 2. Explicit resend while provider is disabled must keep the unknown-outcome hold.
+    config.providers[0].enabled = false;
+    let disabled_ctx = IrSyncContext {
+        score_db,
+        profile_root: root,
+        logs_dir: &data.paths.logs_dir,
+        ir_config: &config,
+    };
+    let disabled_fail =
+        resend_job(&disabled_ctx, db, &provider_key, "account", IrJobKind::Score, 42)
+            .await
+            .unwrap();
+    assert_eq!((disabled_fail.submitted, disabled_fail.failed), (0, 1));
+    let job = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", job.last_error);
+
+    // 3. Explicit resend hitting a connect failure must also keep the unknown-outcome hold.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let (closed_config, _) = setup_provider(root, closed_url);
+    let closed_ctx = IrSyncContext {
+        score_db,
+        profile_root: root,
+        logs_dir: &data.paths.logs_dir,
+        ir_config: &closed_config,
+    };
+    let connect_fail =
+        resend_job(&closed_ctx, db, &provider_key, "account", IrJobKind::Score, 42).await.unwrap();
+    assert_eq!((connect_fail.submitted, connect_fail.failed), (0, 1));
+    let job = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", job.last_error);
+
+    // Restore original provider and verify automatic sync still skips, while explicit resend works.
+    let (config, _) = setup_provider(root, base_url);
+    assert_eq!(sync(db, &data, root, score_db, &config, 20000).await.processed, 0);
+    let restored_ctx = IrSyncContext {
+        score_db,
+        profile_root: root,
+        logs_dir: &data.paths.logs_dir,
+        ir_config: &config,
+    };
+    let ok = resend_job(&restored_ctx, db, &provider_key, "account", IrJobKind::Score, 42)
+        .await
+        .unwrap();
+    assert_eq!((ok.submitted, ok.failed), (1, 0));
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn rian_unknown_outcome_stale_sending_after_crash_is_not_auto_retried() {
+    let (base_url, server) = mock_rian(vec![
+        MockReply::drop_connection(),
+        MockReply::send(ACCEPTED, "", r#"{"status":"success"}"#),
+    ])
+    .await;
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let score_db = &boot.profile_paths.score_db;
+    let (config, provider_key) = setup_provider(root, base_url);
+    enqueue_job(&mut boot.network_db, &provider_key, IrJobKind::Score, 42);
+    let db = &mut boot.network_db;
+
+    assert_eq!(sync(db, &data, root, score_db, &config, 100).await.failed, 1);
+
+    // Simulate claiming the unknown-outcome job and crashing before writing a terminal status.
+    let claimed = db
+        .claim_pending_ir_score_job_for_local_score_with_retry(
+            &provider_key,
+            "account",
+            IrJobKind::Score,
+            42,
+            200,
+            IrJobRetryFilter::ExplicitResend,
+        )
+        .unwrap();
+    assert_eq!(claimed.len(), 1);
+    let sending = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(sending.status, "sending");
+
+    // After the 300s sending lease expires, neither automatic sync nor ignore-backoff bulk sync
+    // may reclaim or resend the stale sending job.
+    assert_eq!(sync(db, &data, root, score_db, &config, 600).await.processed, 0);
+    assert_eq!(
+        sync_with_backoff_policy(db, &data, root, score_db, &config, 600, true).await.processed,
+        0
+    );
+    assert!(
+        db.claim_pending_ir_score_jobs_for_kind(
+            &provider_key,
+            "account",
+            IrJobKind::Score,
+            600,
+            10,
+            IrJobRetryFilter::IgnoreBackoff,
+        )
+        .unwrap()
+        .is_empty()
+    );
+
+    // Explicit individual resend after lease expiry can still recover and submit it.
+    let explicit = sync_pending_ir_jobs_filtered(
+        db,
+        score_db,
+        root,
+        &data.paths.logs_dir,
+        &config,
+        IrSyncJobFilter {
+            provider_key: &provider_key,
+            account_id: "account",
+            kind: IrJobKind::Score,
+            local_score_id: Some(42),
+        },
+        600,
+        1,
+        IrJobRetryFilter::ExplicitResend,
+        IrSyncThrottle::none(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((explicit.submitted, explicit.failed), (1, 0));
+    assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn rian_local_completion_failure_after_http_success_stops_auto_retry() {
+    let (base_url, server) =
+        mock_rian(vec![MockReply::send(ACCEPTED, "", r#"{"status":"success"}"#)]).await;
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let score_db = &boot.profile_paths.score_db;
+    let config = enqueue(&mut boot.network_db, root, IrJobKind::Score, base_url);
+    let db = &mut boot.network_db;
+
+    db.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_rian_submission_completion
+             BEFORE INSERT ON ir_score_submissions
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated completion failure');
+             END;",
+        )
+        .unwrap();
+
+    let first = sync(db, &data, root, score_db, &config, 100).await;
+    assert_eq!((first.submitted, first.failed), (0, 1), "{:?}", first.messages);
+    let job = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(job.status, "failed");
+    assert_eq!(job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", job.last_error);
+    assert!(job.last_error.contains("simulated completion failure"), "{}", job.last_error);
+
+    db.conn().execute_batch("DROP TRIGGER fail_rian_submission_completion;").unwrap();
+
+    // The server already accepted the score, so automatic and bulk sync must not send again.
+    assert_eq!(sync(db, &data, root, score_db, &config, 10000).await.processed, 0);
+    assert_eq!(
+        sync_with_backoff_policy(db, &data, root, score_db, &config, 10000, true).await.processed,
+        0
+    );
+    assert_eq!(server.await.unwrap().len(), 1);
 }
 
 #[tokio::test]

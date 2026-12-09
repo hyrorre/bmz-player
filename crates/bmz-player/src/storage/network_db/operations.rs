@@ -494,6 +494,8 @@ impl NetworkDatabase {
     ) -> Result<Vec<IrScoreJobRecord>> {
         const SENDING_STALE_AFTER_SECONDS: i64 = 300;
         let retry_filter = retry.sql_condition();
+        let exclude_unknown =
+            exclude_rian_unknown_outcome_sql(retry == IrJobRetryFilter::ExplicitResend);
         let sql = format!(
             "SELECT id, provider, account_id, local_score_id, chart_sha256, ln_policy,
                 payload_json, status, attempt_count, next_attempt_at, last_error,
@@ -506,6 +508,7 @@ impl NetworkDatabase {
                    kind IN ('score', 'replay', 'attestation')
                    AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
                )
+               {exclude_unknown}
                AND (({retry_filter})
                     OR (status = 'sending' AND updated_at <= ?1 - ?3))
              ORDER BY next_attempt_at ASC, id ASC
@@ -532,6 +535,7 @@ impl NetworkDatabase {
         } else {
             "status IN ('pending', 'failed') AND next_attempt_at <= ?1"
         };
+        let exclude_unknown = exclude_rian_unknown_outcome_sql(false);
         let sql = format!(
             "SELECT id, provider, account_id, local_score_id, chart_sha256, ln_policy,
                 payload_json, status, attempt_count, next_attempt_at, last_error,
@@ -541,6 +545,7 @@ impl NetworkDatabase {
                    kind IN ('score', 'replay', 'attestation')
                    AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
                )
+               {exclude_unknown}
                AND (({retry_filter})
                     OR (status = 'sending' AND updated_at <= ?1 - ?3))
              ORDER BY next_attempt_at ASC, id ASC
@@ -576,6 +581,8 @@ impl NetworkDatabase {
     ) -> Result<Vec<IrScoreJobRecord>> {
         const SENDING_STALE_AFTER_SECONDS: i64 = 300;
         let retry_filter = retry.sql_condition();
+        let exclude_unknown =
+            exclude_rian_unknown_outcome_sql(retry == IrJobRetryFilter::ExplicitResend);
         let sql = format!(
             "SELECT id, provider, account_id, local_score_id, chart_sha256, ln_policy,
                 payload_json, status, attempt_count, next_attempt_at, last_error,
@@ -588,6 +595,7 @@ impl NetworkDatabase {
                    kind IN ('score', 'replay', 'attestation')
                    AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
                )
+               {exclude_unknown}
                AND (({retry_filter})
                     OR (status = 'sending' AND updated_at <= ?1 - ?3))
              ORDER BY next_attempt_at ASC, id ASC
@@ -636,6 +644,8 @@ impl NetworkDatabase {
             return Ok(Vec::new());
         }
         let retry_filter = claim.retry.sql_condition();
+        let exclude_unknown =
+            exclude_rian_unknown_outcome_sql(claim.retry == IrJobRetryFilter::ExplicitResend);
         let providers = serde_json::to_string(claim.providers)?;
         let job_ids = claim.job_ids.map(serde_json::to_string).transpose()?;
         let (account_provider, account_id) = claim.account.unzip();
@@ -646,6 +656,7 @@ impl NetworkDatabase {
                AND (?6 IS NULL OR created_at <= ?6)
                AND (?7 IS NULL OR id IN (SELECT value FROM json_each(?7)))
                AND NOT (local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores))
+               {exclude_unknown}
                AND (({retry_filter})
                     OR (status = 'sending' AND updated_at <= ?1 - ?2))"
         );
@@ -754,11 +765,32 @@ impl NetworkDatabase {
         now: i64,
         ignore_retry_backoff: bool,
     ) -> Result<Vec<IrScoreJobRecord>> {
-        let retry_filter = if ignore_retry_backoff {
+        self.claim_pending_ir_score_job_for_local_score_with_retry(
+            provider,
+            account_id,
+            kind,
+            local_score_id,
+            now,
+            IrJobRetryFilter::from_ignore_backoff(ignore_retry_backoff),
+        )
+    }
+
+    pub(crate) fn claim_pending_ir_score_job_for_local_score_with_retry(
+        &mut self,
+        provider: &str,
+        account_id: &str,
+        kind: IrJobKind,
+        local_score_id: i64,
+        now: i64,
+        retry: IrJobRetryFilter,
+    ) -> Result<Vec<IrScoreJobRecord>> {
+        let retry_filter = if retry != IrJobRetryFilter::RespectBackoff {
             "status IN ('pending', 'failed', 'ineligible')"
         } else {
             "status IN ('pending', 'failed') AND next_attempt_at <= ?1"
         };
+        let exclude_unknown =
+            exclude_rian_unknown_outcome_sql(retry == IrJobRetryFilter::ExplicitResend);
         let sql = format!(
             "SELECT id, provider, account_id, local_score_id, chart_sha256, ln_policy,
                 payload_json, status, attempt_count, next_attempt_at, last_error,
@@ -772,6 +804,7 @@ impl NetworkDatabase {
                    kind IN ('score', 'replay', 'attestation')
                    AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
                )
+               {exclude_unknown}
                AND id = (SELECT MAX(id) FROM ir_score_jobs
                          WHERE provider = ?3 AND account_id = ?4
                            AND kind = ?5 AND local_score_id = ?6)
@@ -863,10 +896,13 @@ impl NetworkDatabase {
         retry: IrJobRetryFilter,
     ) -> Result<IrScoreJobBacklog> {
         let retry_filter = retry.sql_condition();
+        let exclude_unknown =
+            exclude_rian_unknown_outcome_sql(retry == IrJobRetryFilter::ExplicitResend);
         let sql = format!(
             "SELECT
-                COALESCE(SUM(CASE WHEN ({retry_filter})
-                                    OR (status = 'sending' AND updated_at <= ?1 - ?2)
+                COALESCE(SUM(CASE WHEN (({retry_filter})
+                                    OR (status = 'sending' AND updated_at <= ?1 - ?2))
+                                    {exclude_unknown}
                              THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN status = 'sending' AND updated_at > ?1 - ?2
                              THEN 1 ELSE 0 END), 0),
@@ -1062,6 +1098,7 @@ impl NetworkDatabase {
         } else {
             "status IN ('pending', 'failed') AND next_attempt_at <= ?1"
         };
+        let exclude_unknown = exclude_rian_unknown_outcome_sql(false);
         let sql = format!(
             "SELECT id, provider, account_id, local_score_id, chart_sha256, ln_policy,
                 payload_json, status, attempt_count, next_attempt_at, last_error,
@@ -1071,6 +1108,7 @@ impl NetworkDatabase {
                    kind IN ('score', 'replay', 'attestation')
                    AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
                )
+               {exclude_unknown}
                AND (({retry_filter})
                     OR (status = 'sending' AND updated_at <= ?1 - ?3))
              ORDER BY next_attempt_at ASC, id ASC
@@ -1813,6 +1851,17 @@ impl NetworkDatabase {
 }
 use super::rows::{ir_score_job_from_row, ir_score_job_summary_from_row, sql_placeholders};
 use super::*;
+
+fn exclude_rian_unknown_outcome_sql(allow_explicit_resend: bool) -> String {
+    if allow_explicit_resend {
+        String::new()
+    } else {
+        debug_assert!(!RIAN_UNKNOWN_OUTCOME_MARKER.contains('\''));
+        format!(
+            "AND NOT (next_attempt_at = {IR_JOB_NO_AUTO_RETRY_AT} AND instr(last_error, '{RIAN_UNKNOWN_OUTCOME_MARKER}') > 0)"
+        )
+    }
+}
 
 fn ir_score_job_filter_sql(
     filter: &IrScoreJobListFilter<'_>,

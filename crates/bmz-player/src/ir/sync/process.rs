@@ -27,13 +27,13 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             account_id,
             kind,
             local_score_id: Some(local_score_id),
-        }) => network_db.claim_pending_ir_score_job_for_local_score(
+        }) => network_db.claim_pending_ir_score_job_for_local_score_with_retry(
             provider_key,
             account_id,
             kind,
             local_score_id,
             now,
-            retry != IrJobRetryFilter::RespectBackoff,
+            retry,
         )?,
         Some(IrSyncJobFilter { provider_key, account_id, kind, local_score_id: None }) => {
             network_db.claim_pending_ir_score_jobs_for_kind(
@@ -58,7 +58,12 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         Err(error) => {
             let message = format!("failed to resolve replay paths: {error:#}");
             for job in &jobs {
-                network_db.mark_ir_score_job_failed(job.id, now, &message, None)?;
+                if crate::ir::rian_ir::requires_explicit_resend(job) {
+                    let held = crate::ir::rian_ir::preserve_unknown_outcome_error(&message);
+                    network_db.mark_ir_score_job_rejected(job.id, now, &held)?;
+                } else {
+                    network_db.mark_ir_score_job_failed(job.id, now, &message, None)?;
+                }
             }
             return Err(error);
         }
@@ -77,6 +82,16 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         if mark_legacy_battle_as_ineligible(network_db, &job, job_now, &mut report)? {
             continue;
         }
+        let was_unknown_hold = crate::ir::rian_ir::requires_explicit_resend(&job);
+        if was_unknown_hold && !explicit_single_resend {
+            network_db.mark_ir_score_job_rejected(job.id, job_now, &job.last_error)?;
+            report.record_failure(
+                job.id,
+                IrSyncFailureClass::Job,
+                format!("job {}: {}", job.id, job.last_error),
+            );
+            continue;
+        }
         if let Some((_, _, code, message)) =
             restricted_accounts.iter().find(|(provider, account, _, _)| {
                 *provider == job.provider && *account == job.account_id
@@ -91,12 +106,19 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             continue;
         }
         let Some(provider) = provider_config(ir_config, &job.provider) else {
-            network_db.mark_ir_score_job_failed(
-                job.id,
-                job_now,
-                "provider is not configured",
-                None,
-            )?;
+            if was_unknown_hold {
+                let held = crate::ir::rian_ir::preserve_unknown_outcome_error(
+                    "provider is not configured",
+                );
+                network_db.mark_ir_score_job_rejected(job.id, job_now, &held)?;
+            } else {
+                network_db.mark_ir_score_job_failed(
+                    job.id,
+                    job_now,
+                    "provider is not configured",
+                    None,
+                )?;
+            }
             report.record_failure(
                 job.id,
                 IrSyncFailureClass::Unauthorized,
@@ -113,7 +135,12 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 .and_then(|payload| ensure_score_payload_allowed(provider, &payload));
             if let Err(error) = eligibility {
                 let message = format!("{error:#}");
-                network_db.mark_ir_score_job_rejected(job.id, job_now, &message)?;
+                let stored = if was_unknown_hold {
+                    crate::ir::rian_ir::preserve_unknown_outcome_error(&message)
+                } else {
+                    message.clone()
+                };
+                network_db.mark_ir_score_job_rejected(job.id, job_now, &stored)?;
                 report.record_failure(
                     job.id,
                     IrSyncFailureClass::Job,
@@ -128,7 +155,12 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 .and_then(|payload| crate::ir::kaleid::ensure_course_supported(provider, &payload));
             if let Err(error) = eligibility {
                 let message = format!("{error:#}");
-                network_db.mark_ir_score_job_rejected(job.id, job_now, &message)?;
+                let stored = if was_unknown_hold {
+                    crate::ir::rian_ir::preserve_unknown_outcome_error(&message)
+                } else {
+                    message.clone()
+                };
+                network_db.mark_ir_score_job_rejected(job.id, job_now, &stored)?;
                 report.record_failure(
                     job.id,
                     IrSyncFailureClass::Job,
@@ -152,18 +184,6 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             .await?;
             continue;
         }
-        if crate::ir::rian_ir::is_rian_ir_config(provider)
-            && crate::ir::rian_ir::requires_explicit_resend(&job)
-            && !explicit_single_resend
-        {
-            network_db.mark_ir_score_job_rejected(job.id, job_now, &job.last_error)?;
-            report.record_failure(
-                job.id,
-                IrSyncFailureClass::Job,
-                format!("job {}: {}", job.id, job.last_error),
-            );
-            continue;
-        }
         let credentials =
             match credentials_for_job(profile_root, provider, &job.account_id, job_now).await {
                 Ok(credentials) => credentials,
@@ -182,6 +202,9 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                             code,
                             message.clone(),
                         ));
+                    } else if was_unknown_hold {
+                        let held = crate::ir::rian_ir::preserve_unknown_outcome_error(&message);
+                        network_db.mark_ir_score_job_rejected(job.id, job_now, &held)?;
                     } else {
                         network_db.mark_ir_score_job_failed(job.id, job_now, &message, None)?;
                     }
@@ -218,9 +241,22 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                     is_bmz_official: crate::ir::bmz_official::is_bmz_rival_provider(provider),
                     now: job_now,
                 };
-                completion.complete(submitted)?;
+                if crate::ir::rian_ir::is_rian_ir_config(provider) {
+                    completion.complete_without_auto_retry_on_failure(submitted)?;
+                } else {
+                    completion.complete(submitted)?;
+                }
             }
             Err(error) => {
+                // If an unknown-outcome job fails before reaching rianIR (e.g. connect or
+                // request-build error during explicit resend), preserve the no-auto-retry hold.
+                let error = if was_unknown_hold
+                    && crate::ir::rian_ir::RianSubmissionFailure::from_error(&error).is_none()
+                {
+                    error.context(crate::ir::rian_ir::RianSubmissionFailure::Unknown)
+                } else {
+                    error
+                };
                 // Start the advertised wait when the rejection arrives, not when the request
                 // was started. Leave existing timing unchanged for other providers.
                 let (failure_now, retry_after_margin) = if matches!(

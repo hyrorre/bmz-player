@@ -230,7 +230,10 @@ mod ranking;
 mod request;
 mod submission;
 
-pub(super) use submission::{RianSubmissionFailure, requires_explicit_resend};
+pub(super) use submission::{
+    RianSubmissionFailure, preserve_unknown_outcome_error, requires_explicit_resend,
+    requires_explicit_resend_summary,
+};
 
 pub use request::{
     body_for_rule_mode, body_for_rule_name, course_submission_supported,
