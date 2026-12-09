@@ -141,6 +141,23 @@ pub(crate) fn http_response_error(
     })
 }
 
+/// Build an HTTP error without reading or logging the response body.
+pub(crate) fn http_response_error_without_body(
+    label: &str,
+    status: StatusCode,
+    retry_after: Option<&str>,
+) -> anyhow::Error {
+    let mut summary = format!("{label} failed: {status} (response body omitted)");
+    append_retry_after_summary(&mut summary, retry_after);
+    anyhow::Error::new(IrHttpResponseError {
+        summary,
+        status,
+        retry_after_seconds: retry_after.and_then(parse_retry_after_seconds),
+        moderation_code: None,
+        deleted_score_code: None,
+    })
+}
+
 fn error_code_from_body(body: &str) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct ErrorBody {
@@ -188,13 +205,17 @@ pub(crate) fn response_error_summary(
         }
         None => format!("{status} (response body omitted, {} bytes)", body.len()),
     };
+    append_retry_after_summary(&mut summary, retry_after);
+    summary
+}
+
+fn append_retry_after_summary(summary: &mut String, retry_after: Option<&str>) {
     if let Some(retry_after) = retry_after.filter(|value| !value.trim().is_empty()) {
         summary.push_str(" (retry after ");
         summary.push_str(retry_after.trim());
         summary.push('s');
         summary.push(')');
     }
-    summary
 }
 
 pub(crate) fn retry_after_header(response: &reqwest::Response) -> Option<String> {

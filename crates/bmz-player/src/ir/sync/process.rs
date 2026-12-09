@@ -63,13 +63,14 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             return Err(error);
         }
     };
-    let batch_started = std::time::Instant::now();
     // アカウント停止・BANを返したアカウント。同じバッチの残りのjobは送らずに拒否として記録する
     // （送っても同じ理由で拒否され、refreshやログインを繰り返すだけになる）。
     let mut restricted_accounts: Vec<(String, String, crate::ir::IrModerationCode, String)> =
         Vec::new();
+    let explicit_single_resend = retry == IrJobRetryFilter::ExplicitResend
+        && filter.is_some_and(|f| f.local_score_id.is_some());
     for (index, job) in jobs.into_iter().enumerate() {
-        let job_now = now.saturating_add(batch_started.elapsed().as_secs() as i64);
+        let job_now = now.saturating_add(sync_started.elapsed().as_secs() as i64);
         if should_skip_deleted_claimed_job(network_db, &job, job_now, &mut report)? {
             continue;
         }
@@ -145,11 +146,22 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 provider,
                 &job,
                 job_now,
-                retry == IrJobRetryFilter::ExplicitResend
-                    && filter.is_some_and(|f| f.local_score_id.is_some()),
+                explicit_single_resend,
                 &mut report,
             )
             .await?;
+            continue;
+        }
+        if crate::ir::rian_ir::is_rian_ir_config(provider)
+            && crate::ir::rian_ir::requires_explicit_resend(&job)
+            && !explicit_single_resend
+        {
+            network_db.mark_ir_score_job_rejected(job.id, job_now, &job.last_error)?;
+            report.record_failure(
+                job.id,
+                IrSyncFailureClass::Job,
+                format!("job {}: {}", job.id, job.last_error),
+            );
             continue;
         }
         let credentials =
@@ -211,15 +223,19 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             Err(error) => {
                 // Start the advertised wait when the rejection arrives, not when the request
                 // was started. Leave existing timing unchanged for other providers.
-                let failure_now = if matches!(
+                let (failure_now, retry_after_margin) = if matches!(
                     crate::ir::rian_ir::RianSubmissionFailure::from_error(&error),
                     Some(crate::ir::rian_ir::RianSubmissionFailure::Retryable)
                 ) {
-                    // Queue timestamps are whole seconds. Round up so polling on a
-                    // second boundary cannot shave time off Retry-After.
-                    now.saturating_add(sync_started.elapsed().as_secs() as i64).saturating_add(1)
+                    let elapsed = sync_started.elapsed();
+                    // Both `now` and `elapsed.as_secs()` truncate sub-second remainders, so
+                    // the real response time can be up to almost 2 seconds later. Keep
+                    // `updated_at` non-future and add the rounding margin only to the
+                    // Retry-After deadline so second-boundary polling cannot retry early.
+                    let margin = 1_u64 + u64::from(elapsed.subsec_nanos() != 0);
+                    (now.saturating_add(elapsed.as_secs() as i64), margin)
                 } else {
-                    job_now
+                    (job_now, 0)
                 };
                 let mut completion = JobCompletion {
                     network_db,
@@ -232,7 +248,11 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 let account_restriction = crate::ir::http_error::moderation_code_from_error(&error)
                     .filter(|code| code.is_account_level())
                     .map(|code| (code, format!("{error:#}")));
-                completion.fail(error, FailureStage::Submission)?;
+                completion.fail_with_retry_after_margin(
+                    error,
+                    FailureStage::Submission,
+                    retry_after_margin,
+                )?;
                 if let Some((code, message)) = account_restriction {
                     restricted_accounts.push((
                         job.provider.clone(),
@@ -249,7 +269,7 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             tokio::time::sleep(delay).await;
         }
     }
-    let finished_at = now.saturating_add(batch_started.elapsed().as_secs() as i64);
+    let finished_at = now.saturating_add(sync_started.elapsed().as_secs() as i64);
     let pruned = network_db.prune_succeeded_ir_score_jobs(finished_at)?;
     if pruned > 0 {
         tracing::debug!(pruned, "pruned succeeded IR score jobs");

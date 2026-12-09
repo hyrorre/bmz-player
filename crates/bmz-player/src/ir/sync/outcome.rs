@@ -148,6 +148,15 @@ pub(super) struct JobCompletion<'a> {
 
 impl JobCompletion<'_> {
     pub(super) fn fail(&mut self, error: anyhow::Error, stage: FailureStage<'_>) -> Result<()> {
+        self.fail_with_retry_after_margin(error, stage, 0)
+    }
+
+    pub(super) fn fail_with_retry_after_margin(
+        &mut self,
+        error: anyhow::Error,
+        stage: FailureStage<'_>,
+        retry_after_margin_seconds: u64,
+    ) -> Result<()> {
         let (prefix, event, receipt) = match stage {
             FailureStage::Completion(receipt) => {
                 ("failed to complete IR score job: ", "IR score completion failed", Some(receipt))
@@ -180,14 +189,14 @@ impl JobCompletion<'_> {
         } else {
             FailureDisposition::Retry
         };
-        self.record_failure(
-            message,
-            class,
-            retry_after_seconds_from_error(&error),
-            receipt,
-            event,
-            disposition,
-        )
+        let retry_after_seconds = retry_after_seconds_from_error(&error).map(|seconds| {
+            if disposition == FailureDisposition::RetryWithMinimumDelay {
+                seconds.saturating_add(retry_after_margin_seconds)
+            } else {
+                seconds
+            }
+        });
+        self.record_failure(message, class, retry_after_seconds, receipt, event, disposition)
     }
 
     /// バッチ送信でサーバーが恒久的に拒否した要素（`rejected`）を記録する。

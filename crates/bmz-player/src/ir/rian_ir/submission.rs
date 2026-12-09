@@ -5,9 +5,12 @@ use reqwest::{RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::ir::http_error::{http_response_error, retry_after_header};
+use crate::ir::http_error::{http_response_error_without_body, retry_after_header};
+use crate::storage::network_db::{IR_JOB_NO_AUTO_RETRY_AT, IrScoreJobRecord};
 
 const MAX_RETRY_AFTER_SECONDS: u64 = 60 * 60;
+const UNKNOWN_OUTCOME_MESSAGE: &str =
+    "rianIR submission outcome is unknown; automatic retry stopped";
 
 /// rianIR's legacy submission API does not provide BMZ-style idempotency.
 /// Only explicit 429/503 responses carry the provider's no-save retry contract.
@@ -23,7 +26,7 @@ impl fmt::Display for RianSubmissionFailure {
         formatter.write_str(match self {
             Self::Retryable => "rianIR temporarily rejected the submission",
             Self::Rejected => "rianIR rejected the submission; automatic retry stopped",
-            Self::Unknown => "rianIR submission outcome is unknown; automatic retry stopped",
+            Self::Unknown => UNKNOWN_OUTCOME_MESSAGE,
         })
     }
 }
@@ -34,17 +37,30 @@ impl RianSubmissionFailure {
     }
 }
 
+/// Jobs halted with an unknown rianIR outcome may already be saved on the server.
+/// Require individual confirmation and explicit resend rather than bulk retry.
+pub(crate) fn requires_explicit_resend(job: &IrScoreJobRecord) -> bool {
+    job.status == "failed"
+        && job.next_attempt_at == IR_JOB_NO_AUTO_RETRY_AT
+        && job.last_error.contains(UNKNOWN_OUTCOME_MESSAGE)
+}
+
 pub(super) async fn send_submission(request: RequestBuilder, label: &str) -> Result<Response> {
-    // Building the request cannot have reached the server. Once send starts, a missing
-    // response cannot tell us whether the score was persisted.
+    // Building the request or failing to establish a connection (offline, DNS, TCP/TLS
+    // handshake failure) fails before the HTTP request is sent, so normal queue backoff
+    // can safely retry it. Once sending begins, a missing response cannot tell us
+    // whether the score was persisted.
     let (client, request) = request.build_split();
     let request = request.with_context(|| format!("failed to build {label} request"))?;
-    client
-        .execute(request)
-        .await
-        .map_err(|error| error.without_url())
-        .with_context(|| format!("failed to send {label} request"))
-        .context(RianSubmissionFailure::Unknown)
+    match client.execute(request).await {
+        Ok(response) => Ok(response),
+        Err(error) => {
+            let is_connect = error.is_connect();
+            let error = Err::<Response, _>(error.without_url())
+                .with_context(|| format!("failed to send {label} request"));
+            if is_connect { error } else { error.context(RianSubmissionFailure::Unknown) }
+        }
+    }
 }
 
 pub(super) async fn decode_submission_response<T: DeserializeOwned>(
@@ -70,7 +86,9 @@ pub(super) async fn decode_submission_response<T: DeserializeOwned>(
         };
         // Status and Retry-After suffice. Never record the provider's response body:
         // it can contain echoed request data, including the API token.
-        return Err(http_response_error(label, status, "", delay.as_deref()).context(disposition));
+        return Err(
+            http_response_error_without_body(label, status, delay.as_deref()).context(disposition)
+        );
     }
     let response: Value = response
         .json()
