@@ -27,6 +27,49 @@ struct IrCredentialStatus {
     signed_in: bool,
 }
 
+/// `profiles/` のディレクトリ走査と `profile.toml` 読み込みを毎フレーム
+/// 繰り返さないための UI 用キャッシュ。
+#[derive(Default)]
+pub(in crate::ui) struct ProfileSummariesCache {
+    profiles_dir: Option<PathBuf>,
+    result: Option<Result<Vec<crate::storage::profile::ProfileSummary>, String>>,
+    #[cfg(test)]
+    load_count: usize,
+}
+
+impl ProfileSummariesCache {
+    pub(in crate::ui) fn get_or_load(
+        &mut self,
+        app_paths: &AppPaths,
+    ) -> Result<&[crate::storage::profile::ProfileSummary], &str> {
+        if self.profiles_dir.as_deref() != Some(app_paths.profiles_dir.as_path())
+            || self.result.is_none()
+        {
+            self.profiles_dir = Some(app_paths.profiles_dir.clone());
+            self.result = Some(
+                profile_cmd::profile_summaries(app_paths).map_err(|error| format!("{error:#}")),
+            );
+            #[cfg(test)]
+            {
+                self.load_count += 1;
+            }
+        }
+        match self.result.as_ref().expect("profile summaries cached") {
+            Ok(profiles) => Ok(profiles.as_slice()),
+            Err(error) => Err(error.as_str()),
+        }
+    }
+
+    pub(in crate::ui) fn invalidate(&mut self) {
+        self.result = None;
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn load_count(&self) -> usize {
+        self.load_count
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ProfileManagerUiState {
     pub(super) selected_id: String,
@@ -41,6 +84,7 @@ pub(super) struct ProfileManagerUiState {
     pub(super) copy_activate: bool,
     pub(super) message: String,
     pub(super) error: String,
+    pub(in crate::ui) summaries: ProfileSummariesCache,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -76,10 +76,10 @@ pub(in crate::ui) fn build_skin_panel(
     let save_clicked = false;
     let reset_clicked = false;
     let mut reload = SkinReloadRequest::default();
-    let show_bundled_origin = show_bundled_skin_origin(app_paths, skin_catalog);
     if SettingsNavigation::load(ui.ctx()).page != SettingsPage::Skin {
         return SkinPanelActions { save: false, reset: false, reload };
     }
+    let show_bundled_origin = show_bundled_skin_origin_cached(app_paths, skin_catalog, path_cache);
     let mut editor = SkinEditorState::load(ui.ctx());
     let user_root = app_paths.data_dir.join("skins");
     let user_root = std::path::absolute(&user_root).unwrap_or(user_root);
@@ -805,5 +805,61 @@ mod tests {
             }
         }
         assert!(saw_save);
+    }
+
+    #[test]
+    fn build_skin_panel_skips_origin_check_off_skin_page_and_caches_it_on_skin_page() {
+        let ctx = egui::Context::default();
+        let paths =
+            AppPaths::from_dirs("resources".into(), "data".into(), "cache".into(), "logs".into());
+        let mut skin = SkinConfig::default();
+        let mut path_cache = SkinUiPathCache::default();
+        let text = Localizer::new(AppLocale::En);
+
+        SettingsNavigation::select(&ctx, SettingsPage::Select);
+        for _ in 0..3 {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                build_skin_panel(
+                    ui,
+                    &mut skin,
+                    &SkinConfigMeta::default(),
+                    &SkinCatalog::default(),
+                    &paths,
+                    &mut path_cache,
+                    text,
+                );
+            });
+        }
+        assert_eq!(path_cache.bundled_origin_checks(), 0);
+
+        SettingsNavigation::select(&ctx, SettingsPage::Skin);
+        for _ in 0..3 {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                build_skin_panel(
+                    ui,
+                    &mut skin,
+                    &SkinConfigMeta::default(),
+                    &SkinCatalog::default(),
+                    &paths,
+                    &mut path_cache,
+                    text,
+                );
+            });
+        }
+        assert_eq!(path_cache.bundled_origin_checks(), 1);
+
+        path_cache.clear();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            build_skin_panel(
+                ui,
+                &mut skin,
+                &SkinConfigMeta::default(),
+                &SkinCatalog::default(),
+                &paths,
+                &mut path_cache,
+                text,
+            );
+        });
+        assert_eq!(path_cache.bundled_origin_checks(), 2);
     }
 }

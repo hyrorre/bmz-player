@@ -314,6 +314,7 @@ impl VideoExportPanel {
         paths: &AppPaths,
         profile: &ProfileConfig,
         snapshot: &dyn Fn(&ProfileConfig) -> ProfileConfig,
+        profile_summaries: &mut crate::ui::ProfileSummariesCache,
         text: Localizer,
     ) {
         let target = chart.filter(|row| row.chart.is_some());
@@ -343,7 +344,7 @@ impl VideoExportPanel {
                 ui.add_space(GAP);
                 self.video_card(ui, text);
                 ui.add_space(GAP);
-                self.play_card(ui, paths, &profile.id, text);
+                self.play_card(ui, paths, &profile.id, profile_summaries, text);
                 ui.add_space(GAP);
                 ui.add(
                     egui::Label::new(
@@ -519,6 +520,7 @@ impl VideoExportPanel {
         ui: &mut egui::Ui,
         paths: &AppPaths,
         profile_id: &str,
+        profile_summaries: &mut crate::ui::ProfileSummariesCache,
         text: Localizer,
     ) {
         widgets::card(ui, |ui| {
@@ -529,7 +531,7 @@ impl VideoExportPanel {
                 |ui| {
                     let label = text.text("chart-tools-field-profile");
                     field_label(ui, &label, "chart-tools-profile-help", "--profile", false, text);
-                    self.profile_combo(ui, paths, profile_id, text);
+                    self.profile_combo(ui, paths, profile_id, profile_summaries, text);
                     if pairs == 1 {
                         ui.end_row();
                     }
@@ -578,6 +580,7 @@ impl VideoExportPanel {
         ui: &mut egui::Ui,
         paths: &AppPaths,
         profile_id: &str,
+        profile_summaries: &mut crate::ui::ProfileSummariesCache,
         text: Localizer,
     ) {
         let current = tr!(text, "chart-tools-profile", "id" => profile_id);
@@ -586,15 +589,15 @@ impl VideoExportPanel {
             .selected_text(self.profile.as_deref().unwrap_or(&current))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.profile, None, current);
-                match crate::profile_cmd::profile_summaries(paths) {
+                match profile_summaries.get_or_load(paths) {
                     Ok(profiles) => {
                         for profile in profiles {
                             let label = format!("{} ({})", profile.display_name, profile.id);
-                            ui.selectable_value(&mut self.profile, Some(profile.id), label);
+                            ui.selectable_value(&mut self.profile, Some(profile.id.clone()), label);
                         }
                     }
                     Err(error) => {
-                        ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+                        ui.colored_label(ui.visuals().error_fg_color, error);
                     }
                 }
             });
@@ -924,7 +927,15 @@ mod tests {
         let ctx = egui::Context::default();
         let mut frame = || {
             ctx.run_ui(Default::default(), |ui| {
-                panel.show(ui, None, &paths, &profile, &Clone::clone, text);
+                panel.show(
+                    ui,
+                    None,
+                    &paths,
+                    &profile,
+                    &Clone::clone,
+                    &mut crate::ui::ProfileSummariesCache::default(),
+                    text,
+                );
             })
         };
         frame();
@@ -954,5 +965,68 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn video_export_profile_combo_loads_profiles_only_when_open_and_caches_them() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let boot = data.boot();
+        crate::profile_cmd::create_profile(&data.paths, "other", Some("Other"), false).unwrap();
+
+        let mut panel = VideoExportPanel::default();
+        let mut summaries = crate::ui::ProfileSummariesCache::default();
+        let text = Localizer::new(crate::i18n::AppLocale::En);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1200.0));
+        let mut frame = |summaries: &mut crate::ui::ProfileSummariesCache, events| {
+            ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen), events, ..Default::default() },
+                |ui| {
+                    panel.show(
+                        ui,
+                        None,
+                        &data.paths,
+                        &boot.profile_config,
+                        &Clone::clone,
+                        summaries,
+                        text,
+                    );
+                },
+            )
+        };
+
+        let _ = frame(&mut summaries, Vec::new());
+        let output = frame(&mut summaries, Vec::new());
+        assert_eq!(summaries.load_count(), 0);
+
+        let expected = tr!(text, "chart-tools-profile", "id" => boot.profile_config.id.as_str());
+        let combo_pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(label) if label.galley.text() == expected => {
+                    Some(label.galley.rect.translate(label.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+            .expect("profile combo button is visible");
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut summaries,
+                vec![
+                    egui::Event::PointerMoved(combo_pos),
+                    egui::Event::PointerButton {
+                        pos: combo_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        for _ in 0..4 {
+            let _ = frame(&mut summaries, Vec::new());
+        }
+        assert_eq!(summaries.load_count(), 1);
     }
 }

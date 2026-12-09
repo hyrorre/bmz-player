@@ -230,9 +230,112 @@ impl SettingsFeedback {
     }
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct SettingsDiff {
+    pub(super) app: bool,
+    pub(super) obs: bool,
+    pub(super) profile: bool,
+}
+
+/// 設定タブ描画前後の変更検知を、毎フレームの JSON 変換や不要な複製なしで行う。
+#[derive(Default)]
+pub(super) struct SettingsDiffTracker {
+    app: Option<AppConfig>,
+    profile: Option<ProfileConfig>,
+    #[cfg(test)]
+    clone_count: usize,
+}
+
+impl SettingsDiffTracker {
+    pub(super) fn clear(&mut self) {
+        self.app = None;
+        self.profile = None;
+    }
+
+    pub(super) fn sync_before(&mut self, app: &AppConfig, profile: &ProfileConfig) {
+        match &mut self.app {
+            Some(cached) => {
+                if !cached.persisted_eq(app) {
+                    cached.clone_from(app);
+                    #[cfg(test)]
+                    {
+                        self.clone_count += 1;
+                    }
+                }
+            }
+            None => {
+                self.app = Some(app.clone());
+                #[cfg(test)]
+                {
+                    self.clone_count += 1;
+                }
+            }
+        }
+        match &mut self.profile {
+            Some(cached) => {
+                if !cached.persisted_eq(profile) {
+                    cached.clone_from(profile);
+                    #[cfg(test)]
+                    {
+                        self.clone_count += 1;
+                    }
+                }
+            }
+            None => {
+                self.profile = Some(profile.clone());
+                #[cfg(test)]
+                {
+                    self.clone_count += 1;
+                }
+            }
+        }
+    }
+
+    pub(super) fn finish(&mut self, app: &AppConfig, profile: &ProfileConfig) -> SettingsDiff {
+        let (app_changed, obs_changed) = match &mut self.app {
+            Some(before) => {
+                let app_changed = !before.persisted_eq(app);
+                let obs_changed = app_changed && before.obs != app.obs;
+                if app_changed {
+                    before.clone_from(app);
+                    #[cfg(test)]
+                    {
+                        self.clone_count += 1;
+                    }
+                }
+                (app_changed, obs_changed)
+            }
+            None => (false, false),
+        };
+        let profile_changed = match &mut self.profile {
+            Some(before) => {
+                let changed = !before.persisted_eq(profile);
+                if changed {
+                    before.clone_from(profile);
+                    #[cfg(test)]
+                    {
+                        self.clone_count += 1;
+                    }
+                }
+                changed
+            }
+            None => false,
+        };
+        SettingsDiff { app: app_changed, obs: obs_changed, profile: profile_changed }
+    }
+
+    #[cfg(test)]
+    pub(super) fn clone_count(&self) -> usize {
+        self.clone_count
+    }
+}
+
 impl EguiLayer {
     /// 成功した保存先の保留状態を消し、失敗した保存先は再試行できるよう保持する。
     pub(crate) fn settings_save_finished(&mut self, app: bool, result: Result<(), String>) {
+        if !app && result.is_ok() {
+            self.profile_manager.summaries.invalidate();
+        }
         let mut feedback = SettingsFeedback::load(&self.ctx);
         feedback.finish_save(app, result);
         if feedback.error.is_none() {
@@ -1008,5 +1111,104 @@ mod tests {
                 .count();
             assert_eq!(red_rects, 0, "unexpected diagnostic red rectangles on {page:?}");
         }
+    }
+
+    #[test]
+    fn e3_only_edit_requests_profile_save_and_survives_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.toml");
+        let app = AppConfig::default();
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        let mut tracker = SettingsDiffTracker::default();
+        for enabled in [true, false] {
+            tracker.sync_before(&app, &profile);
+            profile.play.pre_start_e3_quick_retry = enabled;
+            assert_eq!(
+                tracker.finish(&app, &profile),
+                SettingsDiff { profile: true, ..Default::default() }
+            );
+            crate::config::save::save_profile_config(&path, &profile).unwrap();
+            profile = crate::config::load::load_profile_config(&path).unwrap();
+            assert_eq!(profile.play.pre_start_e3_quick_retry, enabled);
+        }
+    }
+
+    #[test]
+    fn settings_diff_tracker_avoids_cloning_unchanged_frames_and_matches_persisted_fields() {
+        let mut tracker = SettingsDiffTracker::default();
+        let mut app = AppConfig::default();
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+
+        // Initial frame clones both configs once.
+        tracker.sync_before(&app, &profile);
+        assert_eq!(tracker.finish(&app, &profile), SettingsDiff::default());
+        assert_eq!(tracker.clone_count(), 2);
+
+        // Unchanged frames neither report diffs nor allocate clones.
+        for _ in 0..5 {
+            tracker.sync_before(&app, &profile);
+            assert_eq!(tracker.finish(&app, &profile), SettingsDiff::default());
+        }
+        assert_eq!(tracker.clone_count(), 2);
+
+        // Non-persisted fields are ignored just like serde_json::to_value.
+        tracker.sync_before(&app, &profile);
+        app.input.gamepad_slot_runtime_device_ids = [Some(42), None];
+        app.downloads.legacy_save_dir = "legacy".into();
+        profile.active_play_mode = KeyMode::K14;
+        profile.input.analog_scratch_timeout_ms = 999;
+        profile.skin.legacy_offsets.push(SkinOffsetConfig::default());
+        profile.ui.language = "ja-JP".into();
+        let mut canonical_profile = profile.clone();
+        canonical_profile.ui.language = "ja".into();
+        assert!(profile.persisted_eq(&canonical_profile));
+        assert_eq!(
+            serde_json::to_value(&profile).unwrap(),
+            serde_json::to_value(&canonical_profile).unwrap()
+        );
+        // Reset language so only skipped fields differ from the snapshot.
+        profile.ui.language = AppLocale::system_default().code().to_owned();
+        assert_eq!(tracker.finish(&app, &profile), SettingsDiff::default());
+        assert_eq!(tracker.clone_count(), 2);
+
+        // External changes before sync_before do not trigger UI diff.
+        app.select.scroll_duration_low_ms = 250;
+        tracker.sync_before(&app, &profile);
+        assert_eq!(tracker.finish(&app, &profile), SettingsDiff::default());
+        assert_eq!(tracker.clone_count(), 3);
+
+        // Non-OBS app change sets app=true, obs=false.
+        tracker.sync_before(&app, &profile);
+        app.select.scroll_duration_high_ms = 30;
+        assert_eq!(
+            tracker.finish(&app, &profile),
+            SettingsDiff { app: true, obs: false, profile: false }
+        );
+
+        // OBS change sets app=true and obs=true.
+        tracker.sync_before(&app, &profile);
+        app.obs.enabled = !app.obs.enabled;
+        assert_eq!(
+            tracker.finish(&app, &profile),
+            SettingsDiff { app: true, obs: true, profile: false }
+        );
+
+        // Profile change sets profile=true.
+        tracker.sync_before(&app, &profile);
+        profile.select.random_select = true;
+        assert_eq!(
+            tracker.finish(&app, &profile),
+            SettingsDiff { app: false, obs: false, profile: true }
+        );
+
+        // NaN floats remain stable across unchanged frames.
+        profile.lane.hispeed = f32::NAN;
+        profile.play.assist.scroll_rate = f64::NAN;
+        tracker.sync_before(&app, &profile);
+        assert_eq!(tracker.finish(&app, &profile), SettingsDiff::default());
+        let clones_after_nan_sync = tracker.clone_count();
+        tracker.sync_before(&app, &profile);
+        assert_eq!(tracker.finish(&app, &profile), SettingsDiff::default());
+        assert_eq!(tracker.clone_count(), clones_after_nan_sync);
     }
 }

@@ -77,11 +77,21 @@ pub(in crate::ui) fn skin_candidate_origin_label(
     }
 }
 
+#[cfg(test)]
 pub(in crate::ui) fn show_bundled_skin_origin(
     app_paths: &AppPaths,
     skin_catalog: &SkinCatalog,
 ) -> bool {
     !app_paths.hides_bundled_skin_label() && skin_catalog_has_non_bundled_candidate(skin_catalog)
+}
+
+pub(in crate::ui) fn show_bundled_skin_origin_cached(
+    app_paths: &AppPaths,
+    skin_catalog: &SkinCatalog,
+    path_cache: &mut SkinUiPathCache,
+) -> bool {
+    !path_cache.hides_bundled_skin_label(app_paths)
+        && skin_catalog_has_non_bundled_candidate(skin_catalog)
 }
 
 pub(in crate::ui) fn skin_catalog_has_non_bundled_candidate(skin_catalog: &SkinCatalog) -> bool {

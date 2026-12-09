@@ -550,6 +550,10 @@ pub struct EguiLayer {
     pub(super) font_search_paths: Vec<PathBuf>,
     /// BMZ メニュー（設定・ツールを統合したウィンドウ）の表示状態。F1 でトグルする。
     pub(super) visible: bool,
+    /// 直前フレームに表示していた BMZ メニューのページ。切替時に一覧キャッシュを無効化する。
+    pub(super) last_menu_page: Option<SettingsPage>,
+    /// 設定タブの変更検知に使う直近スナップショット。
+    pub(super) settings_diff: SettingsDiffTracker,
     pub(super) result_panel: ResultPanelState,
     pub(super) merge_folders: Box<super::song_merge::MergeUi>,
     pub(super) download_list: super::download_task_list::DownloadListUi,

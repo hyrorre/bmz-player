@@ -16,11 +16,38 @@ pub(in crate::ui) struct SkinUiPathCache {
     entries: BTreeMap<&'static str, (String, Option<SkinUiPathContext>)>,
     access: BTreeMap<String, crate::config::profile_config::SkinAccessGrant>,
     roots: Vec<PathBuf>,
+    bundled_origin_hidden: Option<(PathBuf, PathBuf, bool)>,
+    #[cfg(test)]
+    bundled_origin_checks: usize,
 }
 
 impl SkinUiPathCache {
     pub(in crate::ui) fn clear(&mut self) {
         self.entries.clear();
+        self.bundled_origin_hidden = None;
+    }
+
+    /// `AppPaths::hides_bundled_skin_label` の `canonicalize` を毎フレーム繰り返さない。
+    pub(in crate::ui) fn hides_bundled_skin_label(&mut self, app_paths: &AppPaths) -> bool {
+        if let Some((resource_dir, data_dir, hidden)) = &self.bundled_origin_hidden
+            && resource_dir == &app_paths.resource_dir
+            && data_dir == &app_paths.data_dir
+        {
+            return *hidden;
+        }
+        let hidden = app_paths.hides_bundled_skin_label();
+        self.bundled_origin_hidden =
+            Some((app_paths.resource_dir.clone(), app_paths.data_dir.clone(), hidden));
+        #[cfg(test)]
+        {
+            self.bundled_origin_checks += 1;
+        }
+        hidden
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn bundled_origin_checks(&self) -> usize {
+        self.bundled_origin_checks
     }
 
     pub(in crate::ui) fn get_or_resolve(

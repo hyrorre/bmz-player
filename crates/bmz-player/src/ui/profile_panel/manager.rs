@@ -15,10 +15,10 @@ pub(in crate::ui) fn build_profile_manager_section(
                 ui.label(tr!(text, "profile-manager-unavailable"));
                 ui.disable();
             }
-            let profiles = match profile_cmd::profile_summaries(app_paths) {
+            let profiles = match state.summaries.get_or_load(app_paths) {
                 Ok(profiles) => profiles,
                 Err(error) => {
-                    ui.colored_label(egui::Color32::RED, format!("{error:#}"));
+                    ui.colored_label(egui::Color32::RED, error);
                     return;
                 }
             };
@@ -37,10 +37,10 @@ pub(in crate::ui) fn build_profile_manager_section(
             ui.horizontal(|ui| {
                 ui.label(tr!(text, "profile-manager-target"));
                 egui::ComboBox::from_id_salt("profile_switch_target")
-                    .selected_text(profile_selection_label(&profiles, &state.selected_id))
+                    .selected_text(profile_selection_label(profiles, &state.selected_id))
                     .show_ui(ui, |ui| {
-                        for summary in &profiles {
-                            let label = profile_selection_label(&profiles, &summary.id);
+                        for summary in profiles {
+                            let label = profile_selection_label(profiles, &summary.id);
                             ui.selectable_value(&mut state.selected_id, summary.id.clone(), label);
                         }
                     });
@@ -82,11 +82,11 @@ pub(in crate::ui) fn build_profile_manager_section(
             ui.horizontal(|ui| {
                 ui.label(tr!(text, "profile-manager-copy-source"));
                 egui::ComboBox::from_id_salt("profile_copy_source")
-                    .selected_text(profile_selection_label(&profiles, &state.copy_source_id))
+                    .selected_text(profile_selection_label(profiles, &state.copy_source_id))
                     .show_ui(ui, |ui| {
-                        for summary in &profiles {
+                        for summary in profiles {
                             let selected = summary.id == state.copy_source_id;
-                            let label = profile_selection_label(&profiles, &summary.id);
+                            let label = profile_selection_label(profiles, &summary.id);
                             if ui.selectable_label(selected, label).clicked() {
                                 state.copy_source_id = summary.id.clone();
                             }
@@ -202,5 +202,30 @@ mod tests {
                 "default"
             );
         }
+    }
+
+    #[test]
+    fn profile_manager_caches_profile_summaries_across_frames() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let boot = data.boot();
+        profile_cmd::create_profile(&data.paths, "other", Some("Other"), false).unwrap();
+        let ctx = egui::Context::default();
+        SettingsNavigation::select(&ctx, SettingsPage::Profile);
+        let text = Localizer::new(AppLocale::En);
+        let mut state = ProfileManagerUiState { available: true, ..Default::default() };
+
+        for _ in 0..5 {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                build_profile_manager_section(
+                    ui,
+                    &data.paths,
+                    &boot.profile_config,
+                    &mut state,
+                    true,
+                    text,
+                );
+            });
+        }
+        assert_eq!(state.summaries.load_count(), 1);
     }
 }

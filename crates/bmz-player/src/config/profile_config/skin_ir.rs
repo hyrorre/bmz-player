@@ -303,6 +303,128 @@ impl SkinConfig {
             }
         }
     }
+
+    pub(super) fn persisted_eq(&self, other: &Self) -> bool {
+        let Self {
+            external_access,
+            select,
+            decide,
+            play5,
+            play4,
+            play6,
+            play7,
+            play8,
+            play10,
+            play14,
+            battle5,
+            battle7,
+            play9,
+            result,
+            course_result,
+            select_offsets,
+            decide_offsets,
+            play4_offsets,
+            play5_offsets,
+            play6_offsets,
+            play7_offsets,
+            play8_offsets,
+            play9_offsets,
+            play10_offsets,
+            play14_offsets,
+            battle5_offsets,
+            battle7_offsets,
+            result_offsets,
+            course_result_offsets,
+            legacy_offsets: _,
+            select_options,
+            decide_options,
+            play5_options,
+            play4_options,
+            play6_options,
+            play7_options,
+            play8_options,
+            play10_options,
+            play14_options,
+            battle5_options,
+            battle7_options,
+            play9_options,
+            result_options,
+            course_result_options,
+            select_files,
+            decide_files,
+            play5_files,
+            play4_files,
+            play6_files,
+            play7_files,
+            play8_files,
+            play10_files,
+            play14_files,
+            battle5_files,
+            battle7_files,
+            play9_files,
+            result_files,
+            course_result_files,
+            history,
+        } = self;
+        *external_access == other.external_access
+            && *select == other.select
+            && *decide == other.decide
+            && *play5 == other.play5
+            && *play4 == other.play4
+            && *play6 == other.play6
+            && *play7 == other.play7
+            && *play8 == other.play8
+            && *play10 == other.play10
+            && *play14 == other.play14
+            && *battle5 == other.battle5
+            && *battle7 == other.battle7
+            && *play9 == other.play9
+            && *result == other.result
+            && *course_result == other.course_result
+            && *select_offsets == other.select_offsets
+            && *decide_offsets == other.decide_offsets
+            && *play4_offsets == other.play4_offsets
+            && *play5_offsets == other.play5_offsets
+            && *play6_offsets == other.play6_offsets
+            && *play7_offsets == other.play7_offsets
+            && *play8_offsets == other.play8_offsets
+            && *play9_offsets == other.play9_offsets
+            && *play10_offsets == other.play10_offsets
+            && *play14_offsets == other.play14_offsets
+            && *battle5_offsets == other.battle5_offsets
+            && *battle7_offsets == other.battle7_offsets
+            && *result_offsets == other.result_offsets
+            && *course_result_offsets == other.course_result_offsets
+            && *select_options == other.select_options
+            && *decide_options == other.decide_options
+            && *play5_options == other.play5_options
+            && *play4_options == other.play4_options
+            && *play6_options == other.play6_options
+            && *play7_options == other.play7_options
+            && *play8_options == other.play8_options
+            && *play10_options == other.play10_options
+            && *play14_options == other.play14_options
+            && *battle5_options == other.battle5_options
+            && *battle7_options == other.battle7_options
+            && *play9_options == other.play9_options
+            && *result_options == other.result_options
+            && *course_result_options == other.course_result_options
+            && *select_files == other.select_files
+            && *decide_files == other.decide_files
+            && *play5_files == other.play5_files
+            && *play4_files == other.play4_files
+            && *play6_files == other.play6_files
+            && *play7_files == other.play7_files
+            && *play8_files == other.play8_files
+            && *play10_files == other.play10_files
+            && *play14_files == other.play14_files
+            && *battle5_files == other.battle5_files
+            && *battle7_files == other.battle7_files
+            && *play9_files == other.play9_files
+            && *result_files == other.result_files
+            && *course_result_files == other.course_result_files
+            && *history == other.history
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
