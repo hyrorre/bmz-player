@@ -306,18 +306,19 @@ fn whole_dir_rename_allowed(kind: RootKind, rel: &[OsString]) -> bool {
 }
 
 fn metadata_is_link(meta: &Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    meta.file_type().is_symlink() || is_reparse_point(meta)
+}
+
+/// Junctions and other reparse points are links for the move, like symlinks.
+#[cfg(windows)]
+fn is_reparse_point(meta: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &Metadata) -> bool {
+    false
 }
 
 fn sorted_entries(dir: &Path) -> Result<Vec<(OsString, Metadata)>> {
