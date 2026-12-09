@@ -8,9 +8,15 @@ pub(super) struct SubmissionReceipt {
 
 pub(super) enum SubmittedIrJob {
     SkippedBeforeSend(crate::storage::network_db::ClaimedJobDeleteState),
+    SkippedLostLease,
     Replay,
     Attestation(SubmissionReceipt),
     Score { request_json: String, response_json: String, include_ranking: bool },
+}
+
+pub(super) enum PreSendSkip {
+    Deleted(crate::storage::network_db::ClaimedJobDeleteState),
+    LostLease,
 }
 
 pub(super) enum FailureStage<'a> {
@@ -26,16 +32,28 @@ pub(super) struct PreSendDeleteCheck<'a> {
     job_id: i64,
     kind: IrJobKind,
     local_score_id: i64,
-    now: i64,
+    sync_base_now: i64,
+    sync_started: std::time::Instant,
+    lease: &'a mut crate::storage::network_db::IrSendingLease,
 }
 
 impl<'a> PreSendDeleteCheck<'a> {
     pub(super) fn new(
         network_db: &'a mut NetworkDatabase,
         job: &IrScoreJobRecord,
-        now: i64,
+        sync_base_now: i64,
+        sync_started: std::time::Instant,
+        lease: &'a mut crate::storage::network_db::IrSendingLease,
     ) -> Self {
-        Self { network_db, job_id: job.id, kind: job.kind, local_score_id: job.local_score_id, now }
+        Self {
+            network_db,
+            job_id: job.id,
+            kind: job.kind,
+            local_score_id: job.local_score_id,
+            sync_base_now,
+            sync_started,
+            lease,
+        }
     }
 
     pub(super) fn check(&mut self) -> Result<crate::storage::network_db::ClaimedJobDeleteState> {
@@ -47,9 +65,20 @@ impl<'a> PreSendDeleteCheck<'a> {
     }
 
     /// Persist rianIR's unknown-outcome auto-retry hold immediately before executing the
-    /// outbound HTTP POST so a mid-request crash or task abort cannot be reclaimed automatically.
-    pub(super) fn mark_rian_in_flight(&mut self) -> Result<()> {
-        self.network_db.mark_ir_score_job_rian_in_flight(self.job_id, self.now)
+    /// outbound HTTP POST, checking sending-lease ownership and advancing the lease timestamp
+    /// to the pre-POST moment. Returns `Ok(false)` when lease ownership has already been lost.
+    pub(super) fn mark_rian_in_flight(&mut self) -> Result<bool> {
+        let in_flight_now =
+            self.sync_base_now.saturating_add(self.sync_started.elapsed().as_secs() as i64);
+        let persisted = self.network_db.mark_ir_score_job_rian_in_flight(
+            self.job_id,
+            *self.lease,
+            in_flight_now,
+        )?;
+        if persisted {
+            self.lease.updated_at = in_flight_now;
+        }
+        Ok(persisted)
     }
 }
 
@@ -118,18 +147,26 @@ pub(super) async fn submit_ir_job(
                     Ok((request_json, response_json)) => {
                         Ok(SubmittedIrJob::Score { request_json, response_json, include_ranking })
                     }
-                    Err(skipped) => Ok(SubmittedIrJob::SkippedBeforeSend(skipped)),
+                    Err(PreSendSkip::Deleted(skipped)) => {
+                        Ok(SubmittedIrJob::SkippedBeforeSend(skipped))
+                    }
+                    Err(PreSendSkip::LostLease) => Ok(SubmittedIrJob::SkippedLostLease),
                 }
             } else {
-                let (request_json, response_json) = submit_course_job_payload(
+                match submit_course_job_payload(
                     profile_root,
                     provider,
                     &job.payload_json,
                     credentials,
                     &mut pre_send_check,
                 )
-                .await?;
-                Ok(SubmittedIrJob::Score { request_json, response_json, include_ranking })
+                .await?
+                {
+                    Some((request_json, response_json)) => {
+                        Ok(SubmittedIrJob::Score { request_json, response_json, include_ranking })
+                    }
+                    None => Ok(SubmittedIrJob::SkippedLostLease),
+                }
             }
         }
     }
@@ -160,14 +197,15 @@ pub(super) struct JobCompletion<'a> {
 
 impl JobCompletion<'_> {
     pub(super) fn fail(&mut self, error: anyhow::Error, stage: FailureStage<'_>) -> Result<()> {
-        self.fail_with_retry_after_margin(error, stage, 0)
+        self.fail_with_retry_after_margin_and_lease(error, stage, 0, None)
     }
 
-    pub(super) fn fail_with_retry_after_margin(
+    pub(super) fn fail_with_retry_after_margin_and_lease(
         &mut self,
         error: anyhow::Error,
         stage: FailureStage<'_>,
         retry_after_margin_seconds: u64,
+        expected_lease: Option<crate::storage::network_db::IrSendingLease>,
     ) -> Result<()> {
         let (prefix, event, receipt) = match stage {
             FailureStage::Completion(receipt) => {
@@ -208,7 +246,15 @@ impl JobCompletion<'_> {
                 seconds
             }
         });
-        self.record_failure(message, class, retry_after_seconds, receipt, event, disposition)
+        self.record_failure(
+            message,
+            class,
+            retry_after_seconds,
+            receipt,
+            event,
+            disposition,
+            expected_lease,
+        )
     }
 
     /// バッチ送信でサーバーが恒久的に拒否した要素（`rejected`）を記録する。
@@ -234,6 +280,7 @@ impl JobCompletion<'_> {
             None,
             "IR score submission rejected",
             disposition,
+            None,
         )
     }
 
@@ -255,10 +302,12 @@ impl JobCompletion<'_> {
             None,
             "IR score submission failed",
             FailureDisposition::Retry,
+            None,
         )
     }
 
     /// 失敗を記録する。次の扱いは `disposition` で決める。
+    #[allow(clippy::too_many_arguments)]
     fn record_failure(
         &mut self,
         message: String,
@@ -267,7 +316,75 @@ impl JobCompletion<'_> {
         receipt: Option<&SubmissionReceipt>,
         event: &str,
         disposition: FailureDisposition,
+        expected_lease: Option<crate::storage::network_db::IrSendingLease>,
     ) -> Result<()> {
+        let no_auto_retry = disposition == FailureDisposition::NoAutoRetry
+            || matches!(class, IrSyncFailureClass::Moderated(_));
+        let updated = if disposition == FailureDisposition::Deleted {
+            // Player-initiated deletion on BMZ IR is terminal and distinct from reversible
+            // moderation holds: mark ineligible so neither background sync nor bulk failed-job
+            // resend re-queues it.
+            self.network_db.mark_ir_score_job_ineligible(self.job.id, self.now, &message)?;
+            true
+        } else if let Some(lease) = expected_lease {
+            if no_auto_retry {
+                self.network_db.mark_ir_score_job_rejected_if_leased(
+                    self.job.id,
+                    lease,
+                    self.now,
+                    &message,
+                )?
+            } else if disposition == FailureDisposition::RetryWithMinimumDelay {
+                self.network_db.mark_ir_score_job_failed_with_minimum_delay_if_leased(
+                    self.job.id,
+                    lease,
+                    self.now,
+                    &message,
+                    retry_after_seconds,
+                )?
+            } else {
+                self.network_db.mark_ir_score_job_failed_if_leased(
+                    self.job.id,
+                    lease,
+                    self.now,
+                    &message,
+                    retry_after_seconds,
+                )?
+            }
+        } else if no_auto_retry {
+            self.network_db.mark_ir_score_job_rejected(self.job.id, self.now, &message)?;
+            true
+        } else if disposition == FailureDisposition::RetryWithMinimumDelay {
+            self.network_db.mark_ir_score_job_failed_with_minimum_delay(
+                self.job.id,
+                self.now,
+                &message,
+                retry_after_seconds,
+            )?;
+            true
+        } else {
+            self.network_db.mark_ir_score_job_failed(
+                self.job.id,
+                self.now,
+                &message,
+                retry_after_seconds,
+            )?;
+            true
+        };
+        if !updated {
+            self.report.processed = self.report.processed.saturating_sub(1);
+            self.report.messages.push(format!(
+                "job {}: skipped failure update (sending lease was lost)",
+                self.job.id
+            ));
+            tracing::warn!(
+                job_id = self.job.id,
+                provider = self.job.provider,
+                %message,
+                "skipped IR score job failure update because sending lease ownership was lost"
+            );
+            return Ok(());
+        }
         let (remote_id, request, response) =
             receipt.map_or(("", self.job.payload_json.as_str(), ""), |receipt| {
                 (
@@ -286,55 +403,35 @@ impl JobCompletion<'_> {
             response,
             &message,
         );
-        let no_auto_retry = disposition == FailureDisposition::NoAutoRetry
-            || matches!(class, IrSyncFailureClass::Moderated(_));
-        if disposition == FailureDisposition::Deleted {
-            // Player-initiated deletion on BMZ IR is terminal and distinct from reversible
-            // moderation holds: mark ineligible so neither background sync nor bulk failed-job
-            // resend re-queues it.
-            self.network_db.mark_ir_score_job_ineligible(self.job.id, self.now, &message)?;
-        } else if no_auto_retry {
-            self.network_db.mark_ir_score_job_rejected(self.job.id, self.now, &message)?;
-        } else if disposition == FailureDisposition::RetryWithMinimumDelay {
-            self.network_db.mark_ir_score_job_failed_with_minimum_delay(
-                self.job.id,
-                self.now,
-                &message,
-                retry_after_seconds,
-            )?;
-        } else {
-            self.network_db.mark_ir_score_job_failed(
-                self.job.id,
-                self.now,
-                &message,
-                retry_after_seconds,
-            )?;
-        }
         self.report.record_failure(self.job.id, class, format!("job {}: {message}", self.job.id));
         tracing::warn!(job_id = self.job.id, provider = self.job.provider, %message, "{event}");
         Ok(())
     }
 
     pub(super) fn complete(&mut self, submitted: SubmittedIrJob) -> Result<()> {
-        self.complete_with_policy(submitted, false)
+        self.complete_with_policy(submitted, false, None)
     }
 
     /// For non-idempotent providers (rianIR), once HTTP submission succeeded a local DB
     /// completion failure must not trigger an automatic HTTP resend.
-    pub(super) fn complete_without_auto_retry_on_failure(
+    pub(super) fn complete_without_auto_retry_on_failure_with_lease(
         &mut self,
         submitted: SubmittedIrJob,
+        expected_lease: crate::storage::network_db::IrSendingLease,
     ) -> Result<()> {
-        self.complete_with_policy(submitted, true)
+        self.complete_with_policy(submitted, true, Some(expected_lease))
     }
 
     fn complete_with_policy(
         &mut self,
         submitted: SubmittedIrJob,
         stop_auto_retry_on_completion_failure: bool,
+        expected_lease: Option<crate::storage::network_db::IrSendingLease>,
     ) -> Result<()> {
         match submitted {
-            SubmittedIrJob::SkippedBeforeSend(_) => return Ok(()),
+            SubmittedIrJob::SkippedBeforeSend(_) | SubmittedIrJob::SkippedLostLease => {
+                return Ok(());
+            }
             SubmittedIrJob::Replay => self.mark_succeeded()?,
             SubmittedIrJob::Attestation(receipt) => {
                 self.log_success(&receipt);
@@ -376,7 +473,12 @@ impl JobCompletion<'_> {
                     } else {
                         error
                     };
-                    return self.fail(error, FailureStage::Completion(&receipt));
+                    return self.fail_with_retry_after_margin_and_lease(
+                        error,
+                        FailureStage::Completion(&receipt),
+                        0,
+                        expected_lease,
+                    );
                 }
             }
         }

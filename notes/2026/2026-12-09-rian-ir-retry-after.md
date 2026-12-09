@@ -14,8 +14,11 @@ BMZのrianIRアダプターは単曲とコースのHTTPエラーを文字列へ�
   HTTP 503でヘッダーが欠落または不正な場合は通常のバックオフへ戻る。
 - オフラインや接続拒否などHTTP送信開始前の接続確立失敗（`reqwest::Error::is_connect()`）は、
   未送信が確実なため通常のバックオフで自動再送する。
-- HTTP POSTを送出する直前に結果不明の自動再試行禁止マーカーをDBへ永続化し、
-  永続化に失敗した場合は送信を行わない（未送信のまま通常バックオフで再試行する）。
+- HTTP POSTを送出する直前に、claim時のlease所有権（`status = 'sending'`・更新時刻・試行回数）を
+  確認しながら結果不明の自動再試行禁止マーカーをDBへ永続化し、lease更新時刻をPOST開始直前の時刻へ進める。
+  所有権を失っていた場合はPOSTも状態更新も行わずスキップし、古いworkerの失敗処理でも新しいworkerの状態や
+  再送禁止マーカーを上書きしない。所有権を保持したまま永続化に失敗した場合も送信を行わず、
+  未送信のまま通常バックオフで再試行する。
   送信開始後の通信断・タイムアウト・プロセス強制終了やタスク中断・408・503以外の5xx・
   成功を確認できない応答、およびHTTP成功後のローカルDB完了保存失敗を自動再送すると、
   サーバーが既に保存していた場合に重複し得る。
@@ -40,6 +43,8 @@ HTTP 429の`Retry-After`欠落・不正時300秒フォールバックと`0`・�
 接続確立前失敗の通常バックオフ維持、再送内容の一致、
 応答なし・502・408・壊れた成功応答・`status != "success"`・401での自動再送停止とログ非漏洩、
 HTTP POST送信途中の中断による結果不明ガード永続化とlease期限切れ後の`failed`収束・キュー表示・個別再送、
+2つのDB接続によるlease期限切れ後の再claim競合での古いworkerからのPOST抑止と状態非上書き、
+待機後のPOST開始直前時刻でのlease更新、
 送信前ガード永続化失敗時のPOST抑止と通常再試行維持、送信前クラッシュの自動回収維持、
 結果不明ジョブの一括再送抑止・無効化→同期→再有効化・個別再送時の認証／無効化／接続失敗での禁止状態維持・
 個別再送での429受信による自動再試行復帰・`sending`残留後のlease期限経過での非回収・個別再送許可、
@@ -47,4 +52,4 @@ HTTP成功後のローカルDB完了保存失敗での自動再送停止、一�
 本番rianIRへの送信は行わない。
 
 - Debian 13（初回実装時）: フォーマットと差分を確認。`cargo test -p bmz-player --locked --lib 'ir::' -- --test-threads=4` は307件成功、1件ignore。既存の `ir_score_job_failure_honors_retry_after` も別途成功。
-- Windows（PRレビュー指摘および429既定300秒反映後）: `cargo fmt --check`、`cargo check -p bmz-player --locked`、`cargo clippy -p bmz-player --all-targets --locked -- -D warnings`、`cargo test -p bmz-player --locked`（3,864件成功、0件失敗、135件ignore、うち `ir::sync::rian_retry_tests` 17件・`ir::rian_ir` 31件すべて成功）を確認。
+- Windows（PRレビュー指摘・429既定300秒・lease所有権検証反映後）: `cargo fmt --check`、`cargo check -p bmz-player --locked`、`cargo clippy -p bmz-player --all-targets --locked -- -D warnings`、`cargo test -p bmz-player --locked`（3,866件成功、0件失敗、135件ignore、うち `ir::sync::rian_retry_tests` 19件・`ir::rian_ir` 31件すべて成功）を確認。

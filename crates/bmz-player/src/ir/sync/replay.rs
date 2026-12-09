@@ -192,8 +192,7 @@ pub(super) async fn submit_job_payload(
     credentials: IrStoredCredentials,
     include_ranking: bool,
     pre_send_check: &mut PreSendDeleteCheck<'_>,
-) -> Result<std::result::Result<(String, String), crate::storage::network_db::ClaimedJobDeleteState>>
-{
+) -> Result<std::result::Result<(String, String), PreSendSkip>> {
     use crate::storage::network_db::ClaimedJobDeleteState;
 
     if crate::ir::bokutachi::is_config(provider) {
@@ -207,7 +206,7 @@ pub(super) async fn submit_job_payload(
         let client = crate::ir::bms_ir::BmsIrClient::new(&provider.base_url)?;
         let delete_state = pre_send_check.check()?;
         if delete_state != ClaimedJobDeleteState::Active {
-            return Ok(Err(delete_state));
+            return Ok(Err(PreSendSkip::Deleted(delete_state)));
         }
         let outcome = client
             .submit_score(
@@ -223,9 +222,9 @@ pub(super) async fn submit_job_payload(
         let client = crate::ir::rian_ir::RianIrClient::new(&provider.base_url)?;
         let delete_state = pre_send_check.check()?;
         if delete_state != ClaimedJobDeleteState::Active {
-            return Ok(Err(delete_state));
+            return Ok(Err(PreSendSkip::Deleted(delete_state)));
         }
-        let outcome = client
+        let Some(outcome) = client
             .submit_score_with_before_send(
                 &payload,
                 &credentials.account_id,
@@ -233,7 +232,10 @@ pub(super) async fn submit_job_payload(
                 include_ranking,
                 || pre_send_check.mark_rian_in_flight(),
             )
-            .await?;
+            .await?
+        else {
+            return Ok(Err(PreSendSkip::LostLease));
+        };
         return Ok(Ok((outcome.redacted_request_json, outcome.response_json)));
     }
     let client = BmzOfficialIrClient::new(&provider.base_url, credentials.access_token)?;
@@ -242,7 +244,7 @@ pub(super) async fn submit_job_payload(
     let options = score_submit_options(include_ranking);
     let delete_state = pre_send_check.check()?;
     if delete_state != ClaimedJobDeleteState::Active {
-        return Ok(Err(delete_state));
+        return Ok(Err(PreSendSkip::Deleted(delete_state)));
     }
     let response = client.submit_score(&payload, &options).await?;
     Ok(Ok((request_json, serde_json::to_string(&response)?)))

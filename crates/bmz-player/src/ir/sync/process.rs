@@ -82,14 +82,28 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         if mark_legacy_battle_as_ineligible(network_db, &job, job_now, &mut report)? {
             continue;
         }
+        let mut active_lease = crate::storage::network_db::IrSendingLease {
+            updated_at: now,
+            attempt_count: job.attempt_count,
+        };
+        let rian_job = is_rian_job(ir_config, &job);
         let was_unknown_hold = crate::ir::rian_ir::requires_explicit_resend(&job);
         if was_unknown_hold && !explicit_single_resend {
-            network_db.mark_ir_score_job_rejected(job.id, job_now, &job.last_error)?;
-            report.record_failure(
-                job.id,
-                IrSyncFailureClass::Job,
-                format!("job {}: {}", job.id, job.last_error),
-            );
+            if mark_job_rejected(
+                network_db,
+                &job,
+                rian_job.then_some(active_lease),
+                job_now,
+                &job.last_error,
+            )? {
+                report.record_failure(
+                    job.id,
+                    IrSyncFailureClass::Job,
+                    format!("job {}: {}", job.id, job.last_error),
+                );
+            } else {
+                record_skipped_lost_lease(&job, &mut report);
+            }
             continue;
         }
         if let Some((_, _, code, message)) =
@@ -97,35 +111,57 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 *provider == job.provider && *account == job.account_id
             })
         {
-            network_db.mark_ir_score_job_rejected(job.id, job_now, message)?;
-            report.record_failure(
-                job.id,
-                IrSyncFailureClass::Moderated(*code),
-                format!("job {}: {message}", job.id),
-            );
+            if mark_job_rejected(
+                network_db,
+                &job,
+                rian_job.then_some(active_lease),
+                job_now,
+                message,
+            )? {
+                report.record_failure(
+                    job.id,
+                    IrSyncFailureClass::Moderated(*code),
+                    format!("job {}: {message}", job.id),
+                );
+            } else {
+                record_skipped_lost_lease(&job, &mut report);
+            }
             continue;
         }
         let Some(provider) = provider_config(ir_config, &job.provider) else {
-            if was_unknown_hold {
+            let updated = if was_unknown_hold {
                 let held = crate::ir::rian_ir::preserve_unknown_outcome_error(
                     "provider is not configured",
                 );
-                network_db.mark_ir_score_job_rejected(job.id, job_now, &held)?;
+                mark_job_rejected(
+                    network_db,
+                    &job,
+                    rian_job.then_some(active_lease),
+                    job_now,
+                    &held,
+                )?
             } else {
-                network_db.mark_ir_score_job_failed(
-                    job.id,
+                mark_job_failed(
+                    network_db,
+                    &job,
+                    rian_job.then_some(active_lease),
                     job_now,
                     "provider is not configured",
-                    None,
-                )?;
+                )?
+            };
+            if updated {
+                report.record_failure(
+                    job.id,
+                    IrSyncFailureClass::Unauthorized,
+                    format!("job {}: provider '{}' not configured", job.id, job.provider),
+                );
+            } else {
+                record_skipped_lost_lease(&job, &mut report);
             }
-            report.record_failure(
-                job.id,
-                IrSyncFailureClass::Unauthorized,
-                format!("job {}: provider '{}' not configured", job.id, job.provider),
-            );
             continue;
         };
+        let rian_provider = rian_job || crate::ir::rian_ir::is_rian_ir_config(provider);
+        let rian_lease = rian_provider.then_some(active_lease);
         if job.kind == IrJobKind::Score
             && (crate::ir::bms_ir::is_bms_ir_config(provider)
                 || crate::ir::rian_ir::is_rian_ir_config(provider))
@@ -140,12 +176,15 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 } else {
                     message.clone()
                 };
-                network_db.mark_ir_score_job_rejected(job.id, job_now, &stored)?;
-                report.record_failure(
-                    job.id,
-                    IrSyncFailureClass::Job,
-                    format!("job {}: {message}", job.id),
-                );
+                if mark_job_rejected(network_db, &job, rian_lease, job_now, &stored)? {
+                    report.record_failure(
+                        job.id,
+                        IrSyncFailureClass::Job,
+                        format!("job {}: {message}", job.id),
+                    );
+                } else {
+                    record_skipped_lost_lease(&job, &mut report);
+                }
                 continue;
             }
         }
@@ -160,12 +199,15 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 } else {
                     message.clone()
                 };
-                network_db.mark_ir_score_job_rejected(job.id, job_now, &stored)?;
-                report.record_failure(
-                    job.id,
-                    IrSyncFailureClass::Job,
-                    format!("job {}: {message}", job.id),
-                );
+                if mark_job_rejected(network_db, &job, rian_lease, job_now, &stored)? {
+                    report.record_failure(
+                        job.id,
+                        IrSyncFailureClass::Job,
+                        format!("job {}: {message}", job.id),
+                    );
+                } else {
+                    record_skipped_lost_lease(&job, &mut report);
+                }
                 continue;
             }
         }
@@ -194,21 +236,29 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                         Some(code) => IrSyncFailureClass::Moderated(code),
                         None => IrSyncFailureClass::Unauthorized,
                     };
-                    if let IrSyncFailureClass::Moderated(code) = class {
-                        network_db.mark_ir_score_job_rejected(job.id, job_now, &message)?;
-                        restricted_accounts.push((
-                            job.provider.clone(),
-                            job.account_id.clone(),
-                            code,
-                            message.clone(),
-                        ));
+                    let updated = if let IrSyncFailureClass::Moderated(code) = class {
+                        let updated =
+                            mark_job_rejected(network_db, &job, rian_lease, job_now, &message)?;
+                        if updated {
+                            restricted_accounts.push((
+                                job.provider.clone(),
+                                job.account_id.clone(),
+                                code,
+                                message.clone(),
+                            ));
+                        }
+                        updated
                     } else if was_unknown_hold {
                         let held = crate::ir::rian_ir::preserve_unknown_outcome_error(&message);
-                        network_db.mark_ir_score_job_rejected(job.id, job_now, &held)?;
+                        mark_job_rejected(network_db, &job, rian_lease, job_now, &held)?
                     } else {
-                        network_db.mark_ir_score_job_failed(job.id, job_now, &message, None)?;
+                        mark_job_failed(network_db, &job, rian_lease, job_now, &message)?
+                    };
+                    if updated {
+                        report.record_failure(job.id, class, format!("job {}: {message}", job.id));
+                    } else {
+                        record_skipped_lost_lease(&job, &mut report);
                     }
-                    report.record_failure(job.id, class, format!("job {}: {message}", job.id));
                     continue;
                 }
             };
@@ -224,12 +274,16 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             replay_paths.get(&job.id).and_then(Option::as_deref),
             credentials,
             include_ranking,
-            PreSendDeleteCheck::new(network_db, &job, job_now),
+            PreSendDeleteCheck::new(network_db, &job, now, sync_started, &mut active_lease),
         )
         .await;
         match submitted {
             Ok(SubmittedIrJob::SkippedBeforeSend(state)) => {
                 record_skipped_deleted_claimed_job(network_db, &job, state, job_now, &mut report)?;
+                continue;
+            }
+            Ok(SubmittedIrJob::SkippedLostLease) => {
+                record_skipped_lost_lease(&job, &mut report);
                 continue;
             }
             Ok(submitted) => {
@@ -241,8 +295,11 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                     is_bmz_official: crate::ir::bmz_official::is_bmz_rival_provider(provider),
                     now: job_now,
                 };
-                if crate::ir::rian_ir::is_rian_ir_config(provider) {
-                    completion.complete_without_auto_retry_on_failure(submitted)?;
+                if rian_provider {
+                    completion.complete_without_auto_retry_on_failure_with_lease(
+                        submitted,
+                        active_lease,
+                    )?;
                 } else {
                     completion.complete(submitted)?;
                 }
@@ -284,10 +341,11 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 let account_restriction = crate::ir::http_error::moderation_code_from_error(&error)
                     .filter(|code| code.is_account_level())
                     .map(|code| (code, format!("{error:#}")));
-                completion.fail_with_retry_after_margin(
+                completion.fail_with_retry_after_margin_and_lease(
                     error,
                     FailureStage::Submission,
                     retry_after_margin,
+                    rian_provider.then_some(active_lease),
                 )?;
                 if let Some((code, message)) = account_restriction {
                     restricted_accounts.push((
@@ -353,6 +411,61 @@ fn should_skip_deleted_claimed_job(
     }
     record_skipped_deleted_claimed_job(network_db, job, state, now, report)?;
     Ok(true)
+}
+
+fn is_rian_job(ir_config: &IrConfig, job: &IrScoreJobRecord) -> bool {
+    crate::ir::rian_ir::is_rian_ir_provider(&job.provider)
+        || ir_config.providers.iter().any(|provider| {
+            crate::ir::rian_ir::is_rian_ir_config(provider)
+                && crate::ir::provider_key::configured_provider_key(provider)
+                    == Some(job.provider.as_str())
+        })
+}
+
+fn mark_job_rejected(
+    network_db: &mut NetworkDatabase,
+    job: &IrScoreJobRecord,
+    expected_lease: Option<crate::storage::network_db::IrSendingLease>,
+    now: i64,
+    message: &str,
+) -> Result<bool> {
+    match expected_lease {
+        Some(lease) => network_db.mark_ir_score_job_rejected_if_leased(job.id, lease, now, message),
+        None => {
+            network_db.mark_ir_score_job_rejected(job.id, now, message)?;
+            Ok(true)
+        }
+    }
+}
+
+fn mark_job_failed(
+    network_db: &mut NetworkDatabase,
+    job: &IrScoreJobRecord,
+    expected_lease: Option<crate::storage::network_db::IrSendingLease>,
+    now: i64,
+    message: &str,
+) -> Result<bool> {
+    match expected_lease {
+        Some(lease) => {
+            network_db.mark_ir_score_job_failed_if_leased(job.id, lease, now, message, None)
+        }
+        None => {
+            network_db.mark_ir_score_job_failed(job.id, now, message, None)?;
+            Ok(true)
+        }
+    }
+}
+
+fn record_skipped_lost_lease(job: &IrScoreJobRecord, report: &mut IrSyncReport) {
+    report.processed = report.processed.saturating_sub(1);
+    report
+        .messages
+        .push(format!("job {}: skipped before submission (sending lease was lost)", job.id));
+    tracing::warn!(
+        job_id = job.id,
+        provider = job.provider,
+        "skipping rianIR job because sending lease ownership was lost"
+    );
 }
 
 fn record_skipped_deleted_claimed_job(

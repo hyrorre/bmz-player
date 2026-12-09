@@ -16,6 +16,16 @@ pub(crate) const IR_JOB_SENDING_STALE_AFTER_SECONDS: i64 = 300;
 pub(crate) const RIAN_UNKNOWN_OUTCOME_MARKER: &str =
     "rianIR submission outcome is unknown; automatic retry stopped";
 
+/// `claim_*` で獲得した `sending` 行の所有権チェック用トークン。
+///
+/// スキーマ変更なしで lease の更新時刻と試行回数を保持し、lease 期限切れ後に
+/// 別 worker が再 claim したジョブへの重複送信や状態上書きを防ぐ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IrSendingLease {
+    pub(crate) updated_at: i64,
+    pub(crate) attempt_count: u32,
+}
+
 pub struct NetworkDatabase {
     conn: Connection,
 }

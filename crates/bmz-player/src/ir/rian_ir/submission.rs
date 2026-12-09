@@ -66,21 +66,24 @@ pub(crate) fn preserve_unknown_outcome_error(detail: &str) -> String {
 pub(super) async fn send_submission(
     request: RequestBuilder,
     label: &str,
-    before_send: impl FnOnce() -> Result<()>,
-) -> Result<Response> {
+    before_send: impl FnOnce() -> Result<bool>,
+) -> Result<Option<Response>> {
     // Building the request, failing `before_send`, or failing to establish a connection
     // (offline, DNS, TCP/TLS handshake failure) fails before the HTTP request is sent, so
     // normal queue backoff can safely retry it. `before_send` persists the unknown-outcome
-    // guard right before `client.execute` so an abort/crash mid-POST cannot be reclaimed
-    // automatically after lease expiry.
+    // guard right before `client.execute` (and verifies lease ownership) so an abort/crash
+    // mid-POST cannot be reclaimed automatically and a stale worker skips sending if another
+    // worker has already taken over the job.
     let (client, request) = request.build_split();
     let request = request.with_context(|| format!("failed to build {label} request"))?;
-    before_send()?;
+    if !before_send()? {
+        return Ok(None);
+    }
     match client.execute(request).await {
-        Ok(response) => Ok(response),
+        Ok(response) => Ok(Some(response)),
         Err(error) => {
             let is_connect = error.is_connect();
-            let error = Err::<Response, _>(error.without_url())
+            let error = Err::<Option<Response>, _>(error.without_url())
                 .with_context(|| format!("failed to send {label} request"));
             if is_connect { error } else { error.context(RianSubmissionFailure::Unknown) }
         }

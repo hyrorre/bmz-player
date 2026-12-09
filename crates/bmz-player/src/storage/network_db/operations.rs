@@ -1196,7 +1196,33 @@ impl NetworkDatabase {
         last_error: &str,
         retry_after_seconds: Option<u64>,
     ) -> Result<()> {
-        self.mark_ir_score_job_failed_impl(job_id, now, last_error, retry_after_seconds, false)
+        self.mark_ir_score_job_failed_impl(
+            job_id,
+            now,
+            last_error,
+            retry_after_seconds,
+            false,
+            None,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn mark_ir_score_job_failed_if_leased(
+        &mut self,
+        job_id: i64,
+        lease: IrSendingLease,
+        now: i64,
+        last_error: &str,
+        retry_after_seconds: Option<u64>,
+    ) -> Result<bool> {
+        self.mark_ir_score_job_failed_impl(
+            job_id,
+            now,
+            last_error,
+            retry_after_seconds,
+            false,
+            Some(lease),
+        )
     }
 
     /// For rianIR, Retry-After is a minimum, not a substitute for the queue's backoff.
@@ -1207,7 +1233,33 @@ impl NetworkDatabase {
         last_error: &str,
         retry_after_seconds: Option<u64>,
     ) -> Result<()> {
-        self.mark_ir_score_job_failed_impl(job_id, now, last_error, retry_after_seconds, true)
+        self.mark_ir_score_job_failed_impl(
+            job_id,
+            now,
+            last_error,
+            retry_after_seconds,
+            true,
+            None,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn mark_ir_score_job_failed_with_minimum_delay_if_leased(
+        &mut self,
+        job_id: i64,
+        lease: IrSendingLease,
+        now: i64,
+        last_error: &str,
+        retry_after_seconds: Option<u64>,
+    ) -> Result<bool> {
+        self.mark_ir_score_job_failed_impl(
+            job_id,
+            now,
+            last_error,
+            retry_after_seconds,
+            true,
+            Some(lease),
+        )
     }
 
     fn mark_ir_score_job_failed_impl(
@@ -1217,10 +1269,13 @@ impl NetworkDatabase {
         last_error: &str,
         retry_after_seconds: Option<u64>,
         minimum_delay: bool,
-    ) -> Result<()> {
+        expected_lease: Option<IrSendingLease>,
+    ) -> Result<bool> {
         let retry_at = retry_after_seconds
             .map(|seconds| now.saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX)));
-        self.conn.execute(
+        let lease_updated_at = expected_lease.map(|lease| lease.updated_at);
+        let lease_attempt_count = expected_lease.map(|lease| i64::from(lease.attempt_count));
+        let updated = self.conn.execute(
             "UPDATE ir_score_jobs
              SET status = 'failed',
                  attempt_count = attempt_count + 1,
@@ -1237,13 +1292,22 @@ impl NetworkDatabase {
                  last_error = ?3,
                  updated_at = ?2
              WHERE id = ?1
+               AND (?6 IS NULL OR (status = 'sending' AND updated_at = ?6 AND attempt_count = ?7))
                AND NOT (
                    kind IN ('score', 'replay', 'attestation')
                    AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
                )",
-            params![job_id, now, last_error, retry_at, minimum_delay],
+            params![
+                job_id,
+                now,
+                last_error,
+                retry_at,
+                minimum_delay,
+                lease_updated_at,
+                lease_attempt_count,
+            ],
         )?;
-        Ok(())
+        Ok(updated > 0)
     }
 
     /// サーバーが恒久的に拒否したjob（アカウント停止・BAN、譜面の非公開・ブロック、
@@ -1257,7 +1321,30 @@ impl NetworkDatabase {
         now: i64,
         last_error: &str,
     ) -> Result<()> {
-        self.conn.execute(
+        self.mark_ir_score_job_rejected_impl(job_id, now, last_error, None)?;
+        Ok(())
+    }
+
+    pub(crate) fn mark_ir_score_job_rejected_if_leased(
+        &mut self,
+        job_id: i64,
+        lease: IrSendingLease,
+        now: i64,
+        last_error: &str,
+    ) -> Result<bool> {
+        self.mark_ir_score_job_rejected_impl(job_id, now, last_error, Some(lease))
+    }
+
+    fn mark_ir_score_job_rejected_impl(
+        &mut self,
+        job_id: i64,
+        now: i64,
+        last_error: &str,
+        expected_lease: Option<IrSendingLease>,
+    ) -> Result<bool> {
+        let lease_updated_at = expected_lease.map(|lease| lease.updated_at);
+        let lease_attempt_count = expected_lease.map(|lease| i64::from(lease.attempt_count));
+        let updated = self.conn.execute(
             "UPDATE ir_score_jobs
              SET status = 'failed',
                  attempt_count = attempt_count + 1,
@@ -1265,20 +1352,35 @@ impl NetworkDatabase {
                  last_error = ?4,
                  updated_at = ?2
              WHERE id = ?1
+               AND (?5 IS NULL OR (status = 'sending' AND updated_at = ?5 AND attempt_count = ?6))
                AND NOT (
                    kind IN ('score', 'replay', 'attestation')
                    AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
                )",
-            params![job_id, now, IR_JOB_NO_AUTO_RETRY_AT, last_error],
+            params![
+                job_id,
+                now,
+                IR_JOB_NO_AUTO_RETRY_AT,
+                last_error,
+                lease_updated_at,
+                lease_attempt_count,
+            ],
         )?;
-        Ok(())
+        Ok(updated > 0)
     }
 
-    /// rianIR の送信リクエストを送出する直前に、結果不明の自動再試行禁止マーカーを永続化する。
+    /// rianIR の送信リクエストを送出する直前に、claim 所有権を検証しつつ結果不明の
+    /// 自動再試行禁止マーカーを永続化する。
     ///
     /// 送信中にクラッシュや中断が起きても、lease 期限切れ後に自動回収・重複送信されるのを防ぐ。
+    /// lease 期限切れ後に別 worker が再 claim していた場合は更新を行わず `Ok(false)` を返す。
     /// 送信前の接続確立失敗や HTTP 429/503・成功応答を受信した場合は通常の状態更新で上書きされる。
-    pub(crate) fn mark_ir_score_job_rian_in_flight(&mut self, job_id: i64, now: i64) -> Result<()> {
+    pub(crate) fn mark_ir_score_job_rian_in_flight(
+        &mut self,
+        job_id: i64,
+        lease: IrSendingLease,
+        in_flight_now: i64,
+    ) -> Result<bool> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let updated = tx.execute(
             "UPDATE ir_score_jobs
@@ -1287,18 +1389,23 @@ impl NetworkDatabase {
                  updated_at = ?2
              WHERE id = ?1
                AND status = 'sending'
+               AND updated_at = ?5
+               AND attempt_count = ?6
                AND NOT (
                    kind IN ('score', 'replay', 'attestation')
                    AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
                )",
-            params![job_id, now, IR_JOB_NO_AUTO_RETRY_AT, RIAN_UNKNOWN_OUTCOME_MARKER],
+            params![
+                job_id,
+                in_flight_now,
+                IR_JOB_NO_AUTO_RETRY_AT,
+                RIAN_UNKNOWN_OUTCOME_MARKER,
+                lease.updated_at,
+                i64::from(lease.attempt_count),
+            ],
         )?;
-        anyhow::ensure!(
-            updated == 1,
-            "failed to persist rianIR in-flight guard for job {job_id}: row is no longer an active sending job"
-        );
         tx.commit()?;
-        Ok(())
+        Ok(updated == 1)
     }
 
     /// lease 期限切れになった rianIR 結果不明の `sending` 行を `failed`（自動再試行禁止のまま）へ

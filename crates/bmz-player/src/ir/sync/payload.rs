@@ -65,7 +65,7 @@ pub(super) async fn submit_course_job_payload(
     payload_json: &str,
     credentials: IrStoredCredentials,
     pre_send_check: &mut PreSendDeleteCheck<'_>,
-) -> Result<(String, String)> {
+) -> Result<Option<(String, String)>> {
     if crate::ir::bokutachi::is_config(provider) {
         return Err(crate::ir::bokutachi::unsupported());
     }
@@ -80,19 +80,22 @@ pub(super) async fn submit_course_job_payload(
         let outcome = client
             .submit_course_score(&payload, &credentials.account_id, &credentials.access_token)
             .await?;
-        return Ok((outcome.redacted_request_json, outcome.response_json));
+        return Ok(Some((outcome.redacted_request_json, outcome.response_json)));
     }
     if crate::ir::rian_ir::is_rian_ir_config(provider) {
         let client = crate::ir::rian_ir::RianIrClient::new(&provider.base_url)?;
-        let outcome = client
+        let Some(outcome) = client
             .submit_course_score_with_before_send(
                 &payload,
                 &credentials.account_id,
                 &credentials.access_token,
                 || pre_send_check.mark_rian_in_flight(),
             )
-            .await?;
-        return Ok((outcome.redacted_request_json, outcome.response_json));
+            .await?
+        else {
+            return Ok(None);
+        };
+        return Ok(Some((outcome.redacted_request_json, outcome.response_json)));
     }
     let client = BmzOfficialIrClient::new(&provider.base_url, credentials.access_token)?;
     let evidence = async {
@@ -121,7 +124,7 @@ pub(super) async fn submit_course_job_payload(
     }
     let request_json = serde_json::to_string(&payload)?;
     let response = client.submit_course_score(&payload).await?;
-    Ok((request_json, serde_json::to_string(&response)?))
+    Ok(Some((request_json, serde_json::to_string(&response)?)))
 }
 
 pub(super) fn normalize_legacy_course_payload(payload: &mut serde_json::Value) {

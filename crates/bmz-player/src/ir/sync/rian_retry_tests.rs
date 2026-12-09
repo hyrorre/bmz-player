@@ -1159,7 +1159,18 @@ async fn rian_load_queue_settles_expired_unknown_sending_into_failed_tab() {
     let stale_at = now_unix_seconds().saturating_sub(400);
     let claimed = boot.network_db.claim_pending_ir_score_jobs(stale_at, 1, false).unwrap();
     assert_eq!(claimed.len(), 1);
-    boot.network_db.mark_ir_score_job_rian_in_flight(job_id, stale_at).unwrap();
+    assert!(
+        boot.network_db
+            .mark_ir_score_job_rian_in_flight(
+                job_id,
+                crate::storage::network_db::IrSendingLease {
+                    updated_at: stale_at,
+                    attempt_count: claimed[0].attempt_count,
+                },
+                stale_at,
+            )
+            .unwrap()
+    );
 
     let env = IrManualEnv {
         library_db: data.paths.library_db.clone(),
@@ -1185,6 +1196,355 @@ async fn rian_load_queue_settles_expired_unknown_sending_into_failed_tab() {
     assert_eq!(view.rows[0].job.attempt_count, 1);
     assert_eq!(view.rows[0].job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
     assert!(view.rows[0].job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
+}
+
+#[tokio::test]
+async fn rian_stale_worker_after_lease_reclaim_does_not_post_or_overwrite_new_worker() {
+    use crate::storage::network_db::IrSendingLease;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    for kind in [IrJobKind::Score, IrJobKind::Course] {
+        // Case 1: Worker A claims at t=100, stalls past 300s, Worker B reclaims at t=500 and is
+        // actively in-flight; when A resumes, A must neither POST nor overwrite B's state.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let received = Arc::new(AtomicUsize::new(0));
+        let received_bg = Arc::clone(&received);
+        let (b_received_tx, b_received_rx) = tokio::sync::oneshot::channel();
+        let (release_b_tx, release_b_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("worker B submission never arrived")
+                .unwrap();
+            received_bg.fetch_add(1, Ordering::SeqCst);
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+            let mut body_len = 0;
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("Content-Length")
+                {
+                    body_len = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; body_len];
+            reader.read_exact(&mut body).await.unwrap();
+            let _ = b_received_tx.send(());
+            let _ = release_b_rx.await;
+            let reply_body = r#"{"status":"success"}"#;
+            let response = format!(
+                "HTTP/1.1 {ACCEPTED}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                reply_body.len()
+            );
+            reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let root = boot.profile_paths.root_dir.clone();
+        let score_db = boot.profile_paths.score_db.clone();
+        let network_db_path = boot.profile_paths.network_db.clone();
+        let logs_dir = data.paths.logs_dir.clone();
+        let (config, provider_key) = setup_provider(&root, base_url);
+        enqueue_job(&mut boot.network_db, &provider_key, kind, 42);
+        drop(boot);
+
+        // Two independent SQLite connections modeling Worker A and Worker B.
+        let mut db_a = NetworkDatabase::open(&network_db_path).unwrap();
+        let job_a = db_a.claim_pending_ir_score_jobs(100, 1, false).unwrap().remove(0);
+        let mut lease_a = IrSendingLease { updated_at: 100, attempt_count: job_a.attempt_count };
+
+        // Worker B reclaims the expired sending job at t=500 and pauses mid-POST.
+        let b_db_path = network_db_path.clone();
+        let b_score_db = score_db.clone();
+        let b_root = root.clone();
+        let b_logs = logs_dir.clone();
+        let b_config = config.clone();
+        let worker_b = tokio::spawn(async move {
+            let mut db_b = NetworkDatabase::open(&b_db_path).unwrap();
+            sync_pending_ir_jobs(
+                &mut db_b,
+                &b_score_db,
+                &b_root,
+                &b_logs,
+                &b_config,
+                500,
+                1,
+                false,
+                IrSyncThrottle::none(),
+            )
+            .await
+            .unwrap()
+        });
+        b_received_rx.await.unwrap();
+
+        // Worker A now resumes with its stale lease and attempts to submit.
+        let creds_a =
+            load_credentials(&root, &provider_key, &config.providers[0].base_url).unwrap().unwrap();
+        let stale_outcome = submit_ir_job(
+            &root,
+            &config.providers[0],
+            &job_a,
+            None,
+            creds_a,
+            false,
+            PreSendDeleteCheck::new(
+                &mut db_a,
+                &job_a,
+                100,
+                std::time::Instant::now(),
+                &mut lease_a,
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(stale_outcome, SubmittedIrJob::SkippedLostLease));
+        assert_eq!(received.load(Ordering::SeqCst), 1, "stale worker A must not POST");
+
+        // Worker B's in-flight row and guard must remain untouched.
+        let during_b = db_a.ir_score_jobs_for_local_score(kind, 42).unwrap().remove(0);
+        assert_eq!(during_b.status, "sending");
+        assert_eq!(during_b.updated_at, 500);
+        assert_eq!(during_b.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+        assert!(during_b.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
+
+        // Let Worker B finish and confirm a single POST succeeded cleanly.
+        let _ = release_b_tx.send(());
+        let b_report = worker_b.await.unwrap();
+        assert_eq!((b_report.submitted, b_report.failed), (1, 0), "{:?}", b_report.messages);
+        server.await.unwrap();
+        assert_eq!(received.load(Ordering::SeqCst), 1);
+
+        // Case 2: Worker B reclaims and ends in unknown-outcome hold; Worker A's guard write
+        // fails with a DB error and falls through to normal failure handling -> A must neither
+        // POST nor overwrite B's unknown-outcome hold.
+        let (base_url_2, server_2) = mock_rian(vec![MockReply::drop_connection()]).await;
+        let data_2 = ProfileTestDir::new();
+        let mut boot_2 = data_2.boot();
+        let root_2 = boot_2.profile_paths.root_dir.clone();
+        let score_db_2 = boot_2.profile_paths.score_db.clone();
+        let network_db_path_2 = boot_2.profile_paths.network_db.clone();
+        let logs_dir_2 = data_2.paths.logs_dir.clone();
+        let (config_2, provider_key_2) = setup_provider(&root_2, base_url_2);
+        enqueue_job(&mut boot_2.network_db, &provider_key_2, kind, 42);
+        drop(boot_2);
+
+        let mut db_a2 = NetworkDatabase::open(&network_db_path_2).unwrap();
+        let job_a2 = db_a2.claim_pending_ir_score_jobs(100, 1, false).unwrap().remove(0);
+        let mut lease_a2 = IrSendingLease { updated_at: 100, attempt_count: job_a2.attempt_count };
+
+        let mut db_b2 = NetworkDatabase::open(&network_db_path_2).unwrap();
+        let b2_report = sync(&mut db_b2, &data_2, &root_2, &score_db_2, &config_2, 500).await;
+        assert_eq!((b2_report.submitted, b2_report.failed), (0, 1));
+        let b2_saved = db_b2.ir_score_jobs_for_local_score(kind, 42).unwrap().remove(0);
+        assert_eq!(b2_saved.status, "failed");
+        assert_eq!(b2_saved.attempt_count, 1);
+        assert_eq!(b2_saved.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+        assert!(b2_saved.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
+
+        // Force A's guard update to fail with an error, then run A's normal failure completion.
+        db_a2
+            .conn()
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER fail_stale_worker_guard
+                 BEFORE UPDATE ON ir_score_jobs
+                 WHEN NEW.last_error = '{RIAN_UNKNOWN_OUTCOME_MARKER}'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'simulated stale guard failure');
+                 END;"
+            ))
+            .unwrap();
+        let creds_a2 = load_credentials(&root_2, &provider_key_2, &config_2.providers[0].base_url)
+            .unwrap()
+            .unwrap();
+        let a2_res = submit_ir_job(
+            &root_2,
+            &config_2.providers[0],
+            &job_a2,
+            None,
+            creds_a2,
+            false,
+            PreSendDeleteCheck::new(
+                &mut db_a2,
+                &job_a2,
+                100,
+                std::time::Instant::now(),
+                &mut lease_a2,
+            ),
+        )
+        .await;
+        db_a2.conn().execute_batch("DROP TRIGGER fail_stale_worker_guard;").unwrap();
+
+        // Whether A saw SkippedLostLease (0 matched rows -> trigger did not fire) or an error
+        // routed through leased failure handling, B's unknown-outcome hold must stay intact.
+        let simulated_error = match a2_res {
+            Ok(SubmittedIrJob::SkippedLostLease) => {
+                anyhow::anyhow!("simulated pre-send failure on stale worker")
+            }
+            Err(error) => error,
+            Ok(_) => panic!("stale worker A unexpectedly succeeded"),
+        };
+        let mut stale_report = IrSyncReport { processed: 1, ..Default::default() };
+        let mut completion = JobCompletion {
+            network_db: &mut db_a2,
+            report: &mut stale_report,
+            logs_dir: &logs_dir_2,
+            job: &job_a2,
+            is_bmz_official: false,
+            now: 510,
+        };
+        completion
+            .fail_with_retry_after_margin_and_lease(
+                simulated_error,
+                FailureStage::Submission,
+                0,
+                Some(lease_a2),
+            )
+            .unwrap();
+        assert_eq!((stale_report.processed, stale_report.failed), (0, 0));
+
+        let after_a2 = db_b2.ir_score_jobs_for_local_score(kind, 42).unwrap().remove(0);
+        assert_eq!(after_a2.status, "failed");
+        assert_eq!(after_a2.attempt_count, b2_saved.attempt_count);
+        assert_eq!(after_a2.updated_at, b2_saved.updated_at);
+        assert_eq!(after_a2.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+        assert_eq!(after_a2.last_error, b2_saved.last_error);
+
+        // Automatic sync must still not resend.
+        assert_eq!(
+            sync(&mut db_b2, &data_2, &root_2, &score_db_2, &config_2, 10000).await.processed,
+            0
+        );
+        assert_eq!(server_2.await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn rian_in_flight_guard_records_pre_post_timestamp_after_wait() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let (second_received_tx, second_received_rx) = tokio::sync::oneshot::channel();
+    let (release_second_tx, release_second_rx) = tokio::sync::oneshot::channel::<()>();
+
+    let server = tokio::spawn(async move {
+        // 1st job: immediate 200 OK.
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("first job never arrived")
+            .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let mut body_len = 0;
+        loop {
+            let mut header = String::new();
+            assert!(reader.read_line(&mut header).await.unwrap() > 0);
+            if header == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("Content-Length")
+            {
+                body_len = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; body_len];
+        reader.read_exact(&mut body).await.unwrap();
+        let ok_body = r#"{"status":"success"}"#;
+        let response = format!(
+            "HTTP/1.1 {ACCEPTED}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
+            ok_body.len()
+        );
+        reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+
+        // 2nd job arrives after the 1.1s throttle wait: hold it mid-POST.
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("second job never arrived")
+            .unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let mut body_len = 0;
+        loop {
+            let mut header = String::new();
+            assert!(reader.read_line(&mut header).await.unwrap() > 0);
+            if header == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("Content-Length")
+            {
+                body_len = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; body_len];
+        reader.read_exact(&mut body).await.unwrap();
+        let _ = second_received_tx.send(());
+        let _ = release_second_rx.await;
+    });
+
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = boot.profile_paths.root_dir.clone();
+    let score_db = boot.profile_paths.score_db.clone();
+    let network_db_path = boot.profile_paths.network_db.clone();
+    let logs_dir = data.paths.logs_dir.clone();
+    let (config, provider_key) = setup_provider(&root, base_url);
+    enqueue_job(&mut boot.network_db, &provider_key, IrJobKind::Score, 42);
+    enqueue_job(&mut boot.network_db, &provider_key, IrJobKind::Score, 43);
+    drop(boot);
+
+    let sync_task = tokio::spawn({
+        let network_db_path = network_db_path.clone();
+        let score_db = score_db.clone();
+        let root = root.clone();
+        let logs_dir = logs_dir.clone();
+        let config = config.clone();
+        async move {
+            let mut db = NetworkDatabase::open(&network_db_path).unwrap();
+            sync_pending_ir_jobs(
+                &mut db,
+                &score_db,
+                &root,
+                &logs_dir,
+                &config,
+                100,
+                2,
+                false,
+                IrSyncThrottle { job_spacing_ms: 1_100 },
+            )
+            .await
+        }
+    });
+
+    second_received_rx.await.unwrap();
+    sync_task.abort();
+    assert!(sync_task.await.unwrap_err().is_cancelled());
+    let _ = release_second_tx.send(());
+    server.await.unwrap();
+
+    let db = NetworkDatabase::open(&network_db_path).unwrap();
+    let second = db.ir_score_jobs_for_local_score(IrJobKind::Score, 43).unwrap().remove(0);
+    assert_eq!(second.status, "sending");
+    assert_eq!(second.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(second.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
+    assert!(
+        second.updated_at >= 101,
+        "expected pre-POST lease timestamp >= 101 after 1.1s wait, got {}",
+        second.updated_at
+    );
 }
 
 #[tokio::test]
