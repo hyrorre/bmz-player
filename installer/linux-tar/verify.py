@@ -163,7 +163,13 @@ portable.mkdir()
 shutil.copy2(launcher, portable / "bmz-player")
 for name in ("bin", "lib", "resources", "build-manifest.json"):
     (portable / name).symlink_to(package / name)
-run(str(portable / "bmz-player"), "songs", "add", "./relative songs", env=xdg)
+# Without data/ the copied launcher still uses XDG. Use fresh XDG directories so
+# the earlier runs' song roots do not make "songs add" fail as already configured.
+no_portable = dict(os.environ, XDG_DATA_HOME=str(home / "no-portable-xdg-data"),
+                   XDG_CACHE_HOME=str(home / "no-portable-xdg-cache"),
+                   XDG_STATE_HOME=str(home / "no-portable-xdg-state"))
+run(str(portable / "bmz-player"), "songs", "add", "./relative songs", env=no_portable)
+assert (home / "no-portable-xdg-data/bmz-player/config.toml").is_file()
 assert not (portable / "data").exists()
 (portable / "data").mkdir()
 portable_xdg = dict(os.environ, XDG_DATA_HOME=str(home / "portable-xdg-data"),
