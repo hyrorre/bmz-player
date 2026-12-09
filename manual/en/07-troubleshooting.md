@@ -104,7 +104,7 @@ Quit BMZ Player before making a backup.
 ### Storage and updates on Linux
 
 - **tar.gz version**: User data is stored in `~/.local/share/bmz-player`. To update, extract the new tar.gz into another folder and start `./bmz-player` from it. Your data carries over as is.
-- **Portable tar.gz**: Create a `data` folder next to `./bmz-player` in the extracted folder to store your data there. When you update, move the `data` folder into the newly extracted folder.
+- **Portable tar.gz**: Create a `data` folder next to `./bmz-player` in the extracted folder to store your data there. Song folders and other locations are saved as absolute paths, so do not change where the `data` folder is. To update, rename the current folder, put the newly extracted folder at the original name and location, and then move the `data` folder into it. If you move it somewhere else, register your song folders again and press **Rescan library**.
 - **Flatpak version**: Updated by Flatpak. Its data is in `~/.var/app/net.hyrorre.BMZPlayer` and is not shared with the tar.gz version. To remove the data as well, run `flatpak uninstall --delete-data net.hyrorre.BMZPlayer`.
 
 ## Report a problem

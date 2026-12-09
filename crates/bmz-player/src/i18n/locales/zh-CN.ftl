@@ -327,7 +327,7 @@ storage-open = 打开
 storage-copy-path = 复制路径
 storage-path-copied = 已复制 { $label } 的路径
 update-guidance-linux-tar = 更新时，请将新的 tar.gz 解压到另一个文件夹，并从其中的 ./bmz-player 启动。用户数据位于解压文件夹之外，会直接沿用。
-update-guidance-linux-tar-portable = 用户数据保存在解压文件夹中的 data 文件夹。更新时，请退出 BMZ Player，将 data 文件夹移到新 tar.gz 的解压文件夹后再启动。
+update-guidance-linux-tar-portable = 用户数据保存在解压文件夹中的 data 文件夹。歌曲文件夹等以绝对路径记录，更新时请不要改变 data 文件夹的位置：退出 BMZ Player，将当前文件夹改名，再把新 tar.gz 的解压文件夹放到原来的名称和位置，然后将 data 文件夹移入其中。如果移到了其他位置，请重新添加歌曲文件夹并点击“重新扫描曲库”。
 update-guidance-linux-flatpak = Flatpak 版通过 Flatpak 更新（flatpak update 或软件中心）。数据保存在 Flatpak 的存储位置，不与 tar.gz 版共享。
 licenses-title = 许可证声明
 

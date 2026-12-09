@@ -327,7 +327,7 @@ storage-open = Open
 storage-copy-path = Copy path
 storage-path-copied = Copied the path of { $label }
 update-guidance-linux-tar = To update, extract the new tar.gz into another folder and start ./bmz-player from it. Your user data is outside the package folder, so it carries over as is.
-update-guidance-linux-tar-portable = User data is stored in the data folder inside the package folder. To update, quit BMZ Player, move the data folder into the folder where you extracted the new tar.gz, and then start it.
+update-guidance-linux-tar-portable = User data is stored in the data folder inside the package folder. Song folders and other locations are saved as absolute paths, so keep the data folder at the same path when you update: quit BMZ Player, rename the current folder, put the newly extracted folder at the original name and location, and move the data folder into it. If the data folder ends up somewhere else, register your song folders again and press Rescan library.
 update-guidance-linux-flatpak = The Flatpak version is updated by Flatpak (flatpak update or your software center). Its data is stored in the Flatpak sandbox and is not shared with the tar.gz version.
 licenses-title = License Notices
 

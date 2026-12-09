@@ -196,6 +196,33 @@ fn directory_open_targets_expose_app_paths_and_current_profile() {
 }
 
 #[test]
+fn directory_open_targets_show_relative_overrides_as_absolute_paths() {
+    // BMZ_DATA_DIR=./custom-data などの相対指定は AppPaths に相対のまま残る。
+    let app_paths = AppPaths::from_dirs(
+        PathBuf::from("./custom resources"),
+        PathBuf::from("./custom-data"),
+        PathBuf::from("custom-cache"),
+        PathBuf::from("custom-logs"),
+    );
+    let profile_root = app_paths.profiles_dir.join("default");
+    let cwd = std::env::current_dir().unwrap();
+
+    let targets = directory_open_targets(&app_paths, &profile_root);
+
+    for target in &targets {
+        assert!(target.path.is_absolute(), "{}: {}", target.label, target.path.display());
+        assert!(target.path.starts_with(&cwd), "{}: {}", target.label, target.path.display());
+        assert!(!target.path.exists(), "test paths must not exist: {}", target.path.display());
+    }
+    assert_eq!(targets[0].path, cwd.join("custom-data"));
+    assert_eq!(targets[1].path, cwd.join("custom-data/profiles/default"));
+    assert_eq!(targets[2].path, cwd.join("custom-data/profiles/default/replay"));
+    assert_eq!(targets[3].path, cwd.join("custom-logs"));
+    assert_eq!(targets[4].path, cwd.join("custom-cache"));
+    assert_eq!(targets[5].path, cwd.join("custom resources"));
+}
+
+#[test]
 fn linux_package_update_guidance_follows_the_data_location() {
     let root = unique_test_dir("bmz-ui-linux-tar-guidance");
     std::fs::create_dir_all(root.join("data")).unwrap();

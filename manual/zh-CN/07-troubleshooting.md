@@ -104,7 +104,7 @@
 ### Linux 的保存位置与更新
 
 - **tar.gz 版**：用户数据保存在 `~/.local/share/bmz-player`。更新时，请将新的 tar.gz 解压到另一个文件夹，并从其中的 `./bmz-player` 启动。数据会直接沿用。
-- **随身携带 tar.gz 版**：在解压文件夹中 `./bmz-player` 旁边创建 `data` 文件夹后，数据会保存在其中。更新时，请将 `data` 文件夹移到新解压的文件夹。
+- **tar.gz 版的便携配置**：在解压文件夹中 `./bmz-player` 旁边创建 `data` 文件夹后，数据会保存在其中。歌曲文件夹等以绝对路径记录，请不要改变 `data` 文件夹的位置。更新时，请将当前文件夹改名，把新解压的文件夹放到原来的名称和位置，再将 `data` 文件夹移入。如果移到了其他位置，请重新添加歌曲文件夹并点击“重新扫描曲库”。
 - **Flatpak 版**：通过 Flatpak 更新。数据位于 `~/.var/app/net.hyrorre.BMZPlayer`，不与 tar.gz 版共享。若要连同数据一起删除，请运行 `flatpak uninstall --delete-data net.hyrorre.BMZPlayer`。
 
 ## 反馈问题

@@ -327,7 +327,7 @@ storage-open = 開く
 storage-copy-path = パスをコピー
 storage-path-copied = { $label } のパスをコピーしました
 update-guidance-linux-tar = 更新するときは、新しい tar.gz を別のフォルダへ展開し、その中の ./bmz-player から起動してください。ユーザーデータは展開先の外にあるので、そのまま引き継がれます。
-update-guidance-linux-tar-portable = 展開先の data フォルダにユーザーデータを保存しています。更新するときは、BMZ Player を終了し、新しい tar.gz を展開したフォルダへ data フォルダを移してから起動してください。
+update-guidance-linux-tar-portable = 展開先の data フォルダにユーザーデータを保存しています。曲フォルダなどは絶対パスで記録されるため、data フォルダの場所を変えずに更新してください。BMZ Player を終了して今のフォルダを別名にし、新しい tar.gz を展開したフォルダを元と同じ名前・場所に置いてから、そこへ data フォルダを移します。別の場所へ移した場合は、曲フォルダを登録し直して「ライブラリを再スキャン」を押してください。
 update-guidance-linux-flatpak = Flatpak 版は Flatpak で更新します（flatpak update やソフトウェアセンター）。データは Flatpak の保存場所にあり、tar.gz 版とは共有しません。
 licenses-title = ライセンス表記
 

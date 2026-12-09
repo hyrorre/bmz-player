@@ -327,7 +327,7 @@ storage-open = 열기
 storage-copy-path = 경로 복사
 storage-path-copied = { $label } 경로를 복사했습니다
 update-guidance-linux-tar = 업데이트할 때는 새 tar.gz를 다른 폴더에 풀고, 그 안의 ./bmz-player로 실행하세요. 사용자 데이터는 압축을 푼 폴더 밖에 있으므로 그대로 이어집니다.
-update-guidance-linux-tar-portable = 압축을 푼 폴더의 data 폴더에 사용자 데이터를 저장하고 있습니다. 업데이트할 때는 BMZ Player를 종료하고, 새 tar.gz를 푼 폴더로 data 폴더를 옮긴 뒤 실행하세요.
+update-guidance-linux-tar-portable = 압축을 푼 폴더의 data 폴더에 사용자 데이터를 저장하고 있습니다. 곡 폴더 등은 절대 경로로 기록되므로, data 폴더의 위치를 바꾸지 말고 업데이트하세요. BMZ Player를 종료하고 지금 폴더의 이름을 바꾼 뒤, 새 tar.gz를 푼 폴더를 원래와 같은 이름·위치에 두고 그 안으로 data 폴더를 옮깁니다. 다른 위치로 옮긴 경우에는 곡 폴더를 다시 등록하고 '라이브러리 다시 스캔'을 누르세요.
 update-guidance-linux-flatpak = Flatpak 버전은 Flatpak으로 업데이트합니다(flatpak update 또는 소프트웨어 센터). 데이터는 Flatpak 저장 위치에 있으며 tar.gz 버전과 공유하지 않습니다.
 licenses-title = 라이선스 고지
 
