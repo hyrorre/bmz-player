@@ -226,11 +226,12 @@ pub(super) async fn submit_job_payload(
             return Ok(Err(delete_state));
         }
         let outcome = client
-            .submit_score(
+            .submit_score_with_before_send(
                 &payload,
                 &credentials.account_id,
                 &credentials.access_token,
                 include_ranking,
+                || pre_send_check.mark_rian_in_flight(),
             )
             .await?;
         return Ok(Ok((outcome.redacted_request_json, outcome.response_json)));

@@ -639,8 +639,13 @@ async fn rian_unknown_outcome_stale_sending_after_crash_is_not_auto_retried() {
     assert_eq!(sending.status, "sending");
 
     // After the 300s sending lease expires, neither automatic sync nor ignore-backoff bulk sync
-    // may reclaim or resend the stale sending job.
+    // may reclaim or resend the stale sending job; instead it settles to `failed` with the hold
+    // intact so the user can inspect and explicitly resend it from the queue UI.
     assert_eq!(sync(db, &data, root, score_db, &config, 600).await.processed, 0);
+    let settled = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(settled.status, "failed");
+    assert_eq!(settled.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(settled.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", settled.last_error);
     assert_eq!(
         sync_with_backoff_policy(db, &data, root, score_db, &config, 600, true).await.processed,
         0
@@ -680,6 +685,506 @@ async fn rian_unknown_outcome_stale_sending_after_crash_is_not_auto_retried() {
     .unwrap();
     assert_eq!((explicit.submitted, explicit.failed), (1, 0));
     assert_eq!(server.await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn rian_mid_post_abort_persists_unknown_hold_and_settles_for_explicit_resend() {
+    use crate::storage::network_db::{IrScoreJobListFilter, IrScoreJobStatus};
+
+    for kind in [IrJobKind::Score, IrJobKind::Course] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let (first_received_tx, first_received_rx) = tokio::sync::oneshot::channel();
+        let (release_first_tx, release_first_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            // 1st request: read full POST, signal the test to abort mid-flight, then hang.
+            let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("first rianIR submission never arrived")
+                .unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+            let mut body_len = 0;
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("Content-Length")
+                {
+                    body_len = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; body_len];
+            reader.read_exact(&mut body).await.unwrap();
+            requests.push((request_line, serde_json::from_slice::<Value>(&body).unwrap()));
+            let _ = first_received_tx.send(());
+            let _ = release_first_rx.await;
+            drop(reader);
+
+            // 2nd request: must arrive only from explicit individual resend.
+            let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .expect("explicit resend never arrived")
+                .unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).await.unwrap();
+            let mut body_len = 0;
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).await.unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = header.split_once(':')
+                    && name.eq_ignore_ascii_case("Content-Length")
+                {
+                    body_len = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; body_len];
+            reader.read_exact(&mut body).await.unwrap();
+            requests.push((request_line, serde_json::from_slice::<Value>(&body).unwrap()));
+            let reply_body = r#"{"status":"success"}"#;
+            let response = format!(
+                "HTTP/1.1 {ACCEPTED}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+                reply_body.len()
+            );
+            reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+            requests
+        });
+
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let root = boot.profile_paths.root_dir.clone();
+        let score_db = boot.profile_paths.score_db.clone();
+        let network_db_path = boot.profile_paths.network_db.clone();
+        let logs_dir = data.paths.logs_dir.clone();
+        let (config, provider_key) = setup_provider(&root, base_url);
+        enqueue_job(&mut boot.network_db, &provider_key, kind, 42);
+        drop(boot);
+
+        // Run sync in a separate task and abort it as soon as the server has received the POST.
+        let aborted_network_path = network_db_path.clone();
+        let aborted_score_db = score_db.clone();
+        let aborted_root = root.clone();
+        let aborted_logs = logs_dir.clone();
+        let aborted_config = config.clone();
+        let sync_task = tokio::spawn(async move {
+            let mut db = NetworkDatabase::open(&aborted_network_path).unwrap();
+            sync_pending_ir_jobs(
+                &mut db,
+                &aborted_score_db,
+                &aborted_root,
+                &aborted_logs,
+                &aborted_config,
+                100,
+                1,
+                false,
+                IrSyncThrottle::none(),
+            )
+            .await
+        });
+        first_received_rx.await.unwrap();
+        sync_task.abort();
+        let join_err = sync_task.await.unwrap_err();
+        assert!(join_err.is_cancelled());
+        let _ = release_first_tx.send(());
+
+        // Reopen DB after the simulated crash: the durable in-flight guard must already be present.
+        let mut db = NetworkDatabase::open(&network_db_path).unwrap();
+        let in_flight = db.ir_score_jobs_for_local_score(kind, 42).unwrap().remove(0);
+        assert_eq!(in_flight.status, "sending");
+        assert_eq!(in_flight.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+        assert!(
+            in_flight.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER),
+            "{}",
+            in_flight.last_error
+        );
+
+        // Before the 300s lease expires, it stays leased (neither settled nor claimed).
+        assert_eq!(db.settle_stale_rian_unknown_sending_jobs(399).unwrap(), 0);
+        assert_eq!(sync(&mut db, &data, &root, &score_db, &config, 399).await.processed, 0);
+        let premature_explicit = sync_pending_ir_jobs_filtered(
+            &mut db,
+            &score_db,
+            &root,
+            &logs_dir,
+            &config,
+            IrSyncJobFilter {
+                provider_key: &provider_key,
+                account_id: "account",
+                kind,
+                local_score_id: Some(42),
+            },
+            399,
+            1,
+            IrJobRetryFilter::ExplicitResend,
+            IrSyncThrottle::none(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(premature_explicit.processed, 0);
+
+        // Once the lease expires, settling (as queue UI load does) surfaces it under `failed`
+        // with the unknown-outcome hold preserved, while automatic and bulk syncs never resend it.
+        if kind == IrJobKind::Score {
+            assert_eq!(db.settle_stale_rian_unknown_sending_jobs(600).unwrap(), 1);
+        } else {
+            // For course, verify claim path itself settles expired unknown-outcome `sending` rows.
+            assert_eq!(sync(&mut db, &data, &root, &score_db, &config, 600).await.processed, 0);
+        }
+        let settled = db.ir_score_jobs_for_local_score(kind, 42).unwrap().remove(0);
+        assert_eq!(settled.status, "failed");
+        assert_eq!(settled.attempt_count, 1);
+        assert_eq!(settled.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+        assert!(settled.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", settled.last_error);
+
+        let failed_list = db
+            .list_ir_score_jobs(&IrScoreJobListFilter {
+                provider: Some(&provider_key),
+                account_id: Some("account"),
+                kinds: &[kind],
+                statuses: &[IrScoreJobStatus::Failed],
+                limit: 10,
+                offset: 0,
+            })
+            .unwrap();
+        assert_eq!(failed_list.len(), 1);
+        assert_eq!(failed_list[0].id, settled.id);
+
+        assert_eq!(sync(&mut db, &data, &root, &score_db, &config, 600).await.processed, 0);
+        assert_eq!(
+            sync_with_backoff_policy(&mut db, &data, &root, &score_db, &config, 600, true)
+                .await
+                .processed,
+            0
+        );
+        let ctx = IrSyncContext {
+            score_db: &score_db,
+            profile_root: &root,
+            logs_dir: &logs_dir,
+            ir_config: &config,
+        };
+        let (_tx, cancel) = tokio::sync::watch::channel(false);
+        let bulk =
+            resend_failed_jobs(&ctx, &mut db, &provider_key, "account", &mut |_| {}, &cancel)
+                .await
+                .unwrap();
+        assert_eq!((bulk.submitted, bulk.failed), (0, 1));
+
+        // Explicit individual resend recovers and submits the second request.
+        let explicit = sync_pending_ir_jobs_filtered(
+            &mut db,
+            &score_db,
+            &root,
+            &logs_dir,
+            &config,
+            IrSyncJobFilter {
+                provider_key: &provider_key,
+                account_id: "account",
+                kind,
+                local_score_id: Some(42),
+            },
+            600,
+            1,
+            IrJobRetryFilter::ExplicitResend,
+            IrSyncThrottle::none(),
+        )
+        .await
+        .unwrap();
+        assert_eq!((explicit.submitted, explicit.failed), (1, 0));
+
+        let sent = server.await.unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0], sent[1]);
+    }
+}
+
+#[tokio::test]
+async fn rian_pre_send_guard_persistence_failure_aborts_before_http_post() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let received = Arc::new(AtomicUsize::new(0));
+    let received_bg = Arc::clone(&received);
+    let server = tokio::spawn(async move {
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("retry submission after guard recovery never arrived")
+            .unwrap();
+        received_bg.fetch_add(1, Ordering::SeqCst);
+        let mut reader = BufReader::new(stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).await.unwrap();
+        let mut body_len = 0;
+        loop {
+            let mut header = String::new();
+            assert!(reader.read_line(&mut header).await.unwrap() > 0);
+            if header == "\r\n" {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("Content-Length")
+            {
+                body_len = value.trim().parse().unwrap();
+            }
+        }
+        let mut body = vec![0; body_len];
+        reader.read_exact(&mut body).await.unwrap();
+        let reply_body = r#"{"status":"success"}"#;
+        let response = format!(
+            "HTTP/1.1 {ACCEPTED}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_body}",
+            reply_body.len()
+        );
+        reader.get_mut().write_all(response.as_bytes()).await.unwrap();
+    });
+
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let score_db = &boot.profile_paths.score_db;
+    let config = enqueue(&mut boot.network_db, root, IrJobKind::Score, base_url);
+    let db = &mut boot.network_db;
+
+    db.conn()
+        .execute_batch(&format!(
+            "CREATE TEMP TRIGGER fail_rian_in_flight_guard
+             BEFORE UPDATE ON ir_score_jobs
+             WHEN NEW.status = 'sending' AND instr(NEW.last_error, '{RIAN_UNKNOWN_OUTCOME_MARKER}') > 0
+             BEGIN
+                 SELECT RAISE(ABORT, 'simulated in-flight guard persistence failure');
+             END;"
+        ))
+        .unwrap();
+
+    let first = sync(db, &data, root, score_db, &config, 100).await;
+    assert_eq!((first.submitted, first.failed), (0, 1), "{:?}", first.messages);
+    assert_eq!(received.load(Ordering::SeqCst), 0, "no HTTP POST may be sent if guard write fails");
+
+    let job = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(job.status, "failed");
+    assert_eq!(job.attempt_count, 1);
+    assert_eq!(job.next_attempt_at, job.updated_at + 60);
+    assert!(!job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", job.last_error);
+
+    db.conn().execute_batch("DROP TRIGGER fail_rian_in_flight_guard;").unwrap();
+
+    let second = sync(db, &data, root, score_db, &config, job.next_attempt_at).await;
+    assert_eq!((second.submitted, second.failed), (1, 0), "{:?}", second.messages);
+    server.await.unwrap();
+    assert_eq!(received.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn rian_pre_send_crash_without_in_flight_marker_still_auto_recovers() {
+    let (base_url, server) =
+        mock_rian(vec![MockReply::send(ACCEPTED, "", r#"{"status":"success"}"#)]).await;
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let score_db = &boot.profile_paths.score_db;
+    let config = enqueue(&mut boot.network_db, root, IrJobKind::Score, base_url);
+    let db = &mut boot.network_db;
+
+    // Simulate crashing right after claiming the job, before reaching the HTTP send guard.
+    let claimed = db.claim_pending_ir_score_jobs(100, 1, false).unwrap();
+    assert_eq!(claimed.len(), 1);
+    let sending = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(sending.status, "sending");
+    assert!(!sending.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
+
+    // After the 300s lease expires, normal sync must still reclaim and submit the unsent job.
+    let recovered = sync(db, &data, root, score_db, &config, 500).await;
+    assert_eq!((recovered.submitted, recovered.failed), (1, 0), "{:?}", recovered.messages);
+    assert_eq!(server.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn rian_unknown_outcome_explicit_resend_resumes_auto_retry_on_429() {
+    let (base_url, server) = mock_rian(vec![
+        MockReply::drop_connection(),
+        MockReply::send("429 Too Many Requests", "Retry-After: 120\r\n", TOKEN),
+        MockReply::send(ACCEPTED, "", r#"{"status":"success"}"#),
+    ])
+    .await;
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let score_db = &boot.profile_paths.score_db;
+    let (config, provider_key) = setup_provider(root, base_url);
+    enqueue_job(&mut boot.network_db, &provider_key, IrJobKind::Score, 42);
+    let db = &mut boot.network_db;
+
+    assert_eq!(sync(db, &data, root, score_db, &config, 100).await.failed, 1);
+
+    // After user verification, an explicit single resend hitting 429 opts back into Retry-After
+    // automatic retries.
+    let explicit = sync_pending_ir_jobs_filtered(
+        db,
+        score_db,
+        root,
+        &data.paths.logs_dir,
+        &config,
+        IrSyncJobFilter {
+            provider_key: &provider_key,
+            account_id: "account",
+            kind: IrJobKind::Score,
+            local_score_id: Some(42),
+        },
+        200,
+        1,
+        IrJobRetryFilter::ExplicitResend,
+        IrSyncThrottle::none(),
+    )
+    .await
+    .unwrap();
+    assert_eq!((explicit.submitted, explicit.failed), (0, 1));
+    let job = db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap().remove(0);
+    assert_eq!(job.status, "failed");
+    assert_eq!(job.attempt_count, 2);
+    assert!(job.next_attempt_at < IR_JOB_NO_AUTO_RETRY_AT);
+    // attempt_count before this failure was 1 -> 300s queue backoff exceeds Retry-After: 120.
+    assert_eq!(job.next_attempt_at - job.updated_at, 300);
+    assert!(!job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER), "{}", job.last_error);
+
+    assert_eq!(
+        sync(db, &data, root, score_db, &config, job.next_attempt_at - 1).await.processed,
+        0
+    );
+    assert_eq!(sync(db, &data, root, score_db, &config, job.next_attempt_at).await.submitted, 1);
+    assert_eq!(server.await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn rian_429_missing_or_invalid_retry_after_defaults_to_300s_while_zero_and_503_use_backoff() {
+    for (kind, status, headers, expected_class, min_delay, max_delay) in [
+        (
+            IrJobKind::Score,
+            "429 Too Many Requests",
+            "",
+            IrSyncFailureClass::RateLimited { retry_after_seconds: Some(300) },
+            301,
+            302,
+        ),
+        (
+            IrJobKind::Course,
+            "429 Too Many Requests",
+            "Retry-After: invalid\r\n",
+            IrSyncFailureClass::RateLimited { retry_after_seconds: Some(300) },
+            301,
+            302,
+        ),
+        (
+            IrJobKind::Score,
+            "429 Too Many Requests",
+            "Retry-After: 0\r\n",
+            IrSyncFailureClass::RateLimited { retry_after_seconds: Some(0) },
+            60,
+            60,
+        ),
+        (
+            IrJobKind::Score,
+            "429 Too Many Requests",
+            "Retry-After: Thu, 01 Jan 1970 00:00:00 GMT\r\n",
+            IrSyncFailureClass::RateLimited { retry_after_seconds: Some(0) },
+            60,
+            60,
+        ),
+        (
+            IrJobKind::Score,
+            "503 Service Unavailable",
+            "Retry-After: invalid\r\n",
+            IrSyncFailureClass::Transient,
+            60,
+            60,
+        ),
+    ] {
+        let (base_url, server) = mock_rian(vec![
+            MockReply::send(status, headers, TOKEN),
+            MockReply::send(ACCEPTED, "", r#"{"status":"success"}"#),
+        ])
+        .await;
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let root = &boot.profile_paths.root_dir;
+        let score_db = &boot.profile_paths.score_db;
+        let config = enqueue(&mut boot.network_db, root, kind, base_url);
+        let db = &mut boot.network_db;
+
+        let first = sync(db, &data, root, score_db, &config, 100).await;
+        assert_eq!((first.submitted, first.failed), (0, 1), "{:?}", first.messages);
+        assert_eq!(first.failures[0].class, expected_class);
+
+        let job = db.ir_score_jobs_for_local_score(kind, 42).unwrap().remove(0);
+        let delay = job.next_attempt_at - job.updated_at;
+        assert!(
+            (min_delay..=max_delay).contains(&delay),
+            "status={status} headers={headers:?}: expected delay in {min_delay}..={max_delay}, got {delay}"
+        );
+        assert_eq!(
+            sync(db, &data, root, score_db, &config, job.next_attempt_at - 1).await.processed,
+            0
+        );
+        assert_eq!(
+            sync(db, &data, root, score_db, &config, job.next_attempt_at).await.submitted,
+            1
+        );
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn rian_load_queue_settles_expired_unknown_sending_into_failed_tab() {
+    use crate::ir::manual::now_unix_seconds;
+    use crate::ir::manual_job::{
+        IrManualEnv, IrQueueQuery, IrQueueStatusFilter, load_queue_for_test,
+    };
+
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = boot.profile_paths.root_dir.clone();
+    let (config, provider_key) = setup_provider(&root, "http://127.0.0.1:9".into());
+    let job_id = enqueue_job(&mut boot.network_db, &provider_key, IrJobKind::Score, 42);
+    let stale_at = now_unix_seconds().saturating_sub(400);
+    let claimed = boot.network_db.claim_pending_ir_score_jobs(stale_at, 1, false).unwrap();
+    assert_eq!(claimed.len(), 1);
+    boot.network_db.mark_ir_score_job_rian_in_flight(job_id, stale_at).unwrap();
+
+    let env = IrManualEnv {
+        library_db: data.paths.library_db.clone(),
+        score_db: boot.profile_paths.score_db.clone(),
+        network_db: boot.profile_paths.network_db.clone(),
+        profile_root: root,
+        logs_dir: data.paths.logs_dir.clone(),
+        ir_config: config,
+    };
+    let view = load_queue_for_test(
+        &env,
+        &IrQueueQuery {
+            provider_key: provider_key.clone(),
+            account_id: "account".into(),
+            status: IrQueueStatusFilter::Failed,
+            page: 0,
+        },
+    )
+    .unwrap();
+    assert_eq!((view.counts.failed, view.counts.sending, view.total), (1, 0, 1));
+    assert_eq!(view.rows.len(), 1);
+    assert_eq!(view.rows[0].job.status, "failed");
+    assert_eq!(view.rows[0].job.attempt_count, 1);
+    assert_eq!(view.rows[0].job.next_attempt_at, IR_JOB_NO_AUTO_RETRY_AT);
+    assert!(view.rows[0].job.last_error.contains(RIAN_UNKNOWN_OUTCOME_MARKER));
 }
 
 #[tokio::test]

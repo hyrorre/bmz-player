@@ -64,6 +64,7 @@ pub(super) async fn submit_course_job_payload(
     provider: &IrProviderConfig,
     payload_json: &str,
     credentials: IrStoredCredentials,
+    pre_send_check: &mut PreSendDeleteCheck<'_>,
 ) -> Result<(String, String)> {
     if crate::ir::bokutachi::is_config(provider) {
         return Err(crate::ir::bokutachi::unsupported());
@@ -84,7 +85,12 @@ pub(super) async fn submit_course_job_payload(
     if crate::ir::rian_ir::is_rian_ir_config(provider) {
         let client = crate::ir::rian_ir::RianIrClient::new(&provider.base_url)?;
         let outcome = client
-            .submit_course_score(&payload, &credentials.account_id, &credentials.access_token)
+            .submit_course_score_with_before_send(
+                &payload,
+                &credentials.account_id,
+                &credentials.access_token,
+                || pre_send_check.mark_rian_in_flight(),
+            )
             .await?;
         return Ok((outcome.redacted_request_json, outcome.response_json));
     }

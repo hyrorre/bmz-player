@@ -593,17 +593,25 @@ fn build_ir_queue(
                             ui.label(truncate_chars(error, 48)).on_hover_text(error);
                         }
                         ui.label(format_optional_timestamp(Some(job.updated_at)));
-                        if matches!(job.status.as_str(), "failed" | "ineligible")
-                            && ui
+                        let can_resend = matches!(job.status.as_str(), "failed" | "ineligible")
+                            || (job.status == "sending"
+                                && crate::ir::rian_ir::requires_explicit_resend_summary(job)
+                                && job.updated_at
+                                    <= crate::ir::manual::now_unix_seconds().saturating_sub(
+                                        crate::storage::network_db::IR_JOB_SENDING_STALE_AFTER_SECONDS,
+                                    ));
+                        if can_resend {
+                            if ui
                                 .add_enabled(!busy, egui::Button::new(tr!(text, "ir-queue-resend")))
                                 .clicked()
-                        {
-                            resend = Some(IrManualOp::ResendJob {
-                                provider_key: job.provider.clone(),
-                                account_id: job.account_id.clone(),
-                                kind: job.kind,
-                                local_score_id: job.local_score_id,
-                            });
+                            {
+                                resend = Some(IrManualOp::ResendJob {
+                                    provider_key: job.provider.clone(),
+                                    account_id: job.account_id.clone(),
+                                    kind: job.kind,
+                                    local_score_id: job.local_score_id,
+                                });
+                            }
                         } else {
                             ui.label("");
                         }

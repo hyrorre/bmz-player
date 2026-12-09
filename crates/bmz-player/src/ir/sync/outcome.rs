@@ -18,19 +18,24 @@ pub(super) enum FailureStage<'a> {
     Completion(&'a SubmissionReceipt),
 }
 
-/// Read-only pre-send deletion check wrapper that borrows `&mut NetworkDatabase` so async
-/// submission futures remain `Send` (`NetworkDatabase` is `Send` but `!Sync`) without exposing
-/// any write methods to network submission helpers.
+/// Narrow pre-send DB guard wrapper that borrows `&mut NetworkDatabase` so async submission
+/// futures remain `Send` (`NetworkDatabase` is `Send` but `!Sync`) without exposing arbitrary
+/// DB operations to network submission helpers.
 pub(super) struct PreSendDeleteCheck<'a> {
     network_db: &'a mut NetworkDatabase,
     job_id: i64,
     kind: IrJobKind,
     local_score_id: i64,
+    now: i64,
 }
 
 impl<'a> PreSendDeleteCheck<'a> {
-    pub(super) fn new(network_db: &'a mut NetworkDatabase, job: &IrScoreJobRecord) -> Self {
-        Self { network_db, job_id: job.id, kind: job.kind, local_score_id: job.local_score_id }
+    pub(super) fn new(
+        network_db: &'a mut NetworkDatabase,
+        job: &IrScoreJobRecord,
+        now: i64,
+    ) -> Self {
+        Self { network_db, job_id: job.id, kind: job.kind, local_score_id: job.local_score_id, now }
     }
 
     pub(super) fn check(&mut self) -> Result<crate::storage::network_db::ClaimedJobDeleteState> {
@@ -39,6 +44,12 @@ impl<'a> PreSendDeleteCheck<'a> {
             self.kind,
             self.local_score_id,
         )
+    }
+
+    /// Persist rianIR's unknown-outcome auto-retry hold immediately before executing the
+    /// outbound HTTP POST so a mid-request crash or task abort cannot be reclaimed automatically.
+    pub(super) fn mark_rian_in_flight(&mut self) -> Result<()> {
+        self.network_db.mark_ir_score_job_rian_in_flight(self.job_id, self.now)
     }
 }
 
@@ -115,6 +126,7 @@ pub(super) async fn submit_ir_job(
                     provider,
                     &job.payload_json,
                     credentials,
+                    &mut pre_send_check,
                 )
                 .await?;
                 Ok(SubmittedIrJob::Score { request_json, response_json, include_ranking })

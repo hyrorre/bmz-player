@@ -877,9 +877,17 @@ fn estimate_upload(env: &IrManualEnv) -> Result<IrUploadEstimate> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn load_queue_for_test(env: &IrManualEnv, query: &IrQueueQuery) -> Result<IrQueueView> {
+    load_queue(env, query)
+}
+
 fn load_queue(env: &IrManualEnv, query: &IrQueueQuery) -> Result<IrQueueView> {
     crate::storage::migration::migrate_network_db(&env.network_db)?;
-    let network_db = NetworkDatabase::open(&env.network_db)?;
+    let mut network_db = NetworkDatabase::open(&env.network_db)?;
+    if let Err(error) = network_db.settle_stale_rian_unknown_sending_jobs(now_unix_seconds()) {
+        tracing::warn!(%error, "failed to settle expired rianIR unknown-outcome sending jobs");
+    }
     let kinds: &[IrJobKind] = &[];
     let filter = IrScoreJobListFilter {
         provider: Some(&query.provider_key),

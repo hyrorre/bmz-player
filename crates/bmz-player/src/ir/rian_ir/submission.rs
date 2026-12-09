@@ -10,6 +10,7 @@ use crate::storage::network_db::{
     IR_JOB_NO_AUTO_RETRY_AT, IrScoreJobRecord, IrScoreJobSummary, RIAN_UNKNOWN_OUTCOME_MARKER,
 };
 
+const DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS: u64 = 300;
 const MAX_RETRY_AFTER_SECONDS: u64 = 60 * 60;
 
 /// rianIR's legacy submission API does not provide BMZ-style idempotency.
@@ -62,13 +63,19 @@ pub(crate) fn preserve_unknown_outcome_error(detail: &str) -> String {
     }
 }
 
-pub(super) async fn send_submission(request: RequestBuilder, label: &str) -> Result<Response> {
-    // Building the request or failing to establish a connection (offline, DNS, TCP/TLS
-    // handshake failure) fails before the HTTP request is sent, so normal queue backoff
-    // can safely retry it. Once sending begins, a missing response cannot tell us
-    // whether the score was persisted.
+pub(super) async fn send_submission(
+    request: RequestBuilder,
+    label: &str,
+    before_send: impl FnOnce() -> Result<()>,
+) -> Result<Response> {
+    // Building the request, failing `before_send`, or failing to establish a connection
+    // (offline, DNS, TCP/TLS handshake failure) fails before the HTTP request is sent, so
+    // normal queue backoff can safely retry it. `before_send` persists the unknown-outcome
+    // guard right before `client.execute` so an abort/crash mid-POST cannot be reclaimed
+    // automatically after lease expiry.
     let (client, request) = request.build_split();
     let request = request.with_context(|| format!("failed to build {label} request"))?;
+    before_send()?;
     match client.execute(request).await {
         Ok(response) => Ok(response),
         Err(error) => {
@@ -96,9 +103,12 @@ pub(super) async fn decode_submission_response<T: DeserializeOwned>(
             _ => RianSubmissionFailure::Unknown,
         };
         let delay = match disposition {
-            RianSubmissionFailure::Retryable => retry_after_header(&response)
-                .and_then(|value| retry_after_seconds(&value, SystemTime::now()))
-                .map(|seconds| seconds.to_string()),
+            RianSubmissionFailure::Retryable => retry_after_delay_seconds(
+                status,
+                retry_after_header(&response).as_deref(),
+                SystemTime::now(),
+            )
+            .map(|seconds| seconds.to_string()),
             _ => None,
         };
         // Status and Retry-After suffice. Never record the provider's response body:
@@ -122,6 +132,21 @@ pub(super) async fn decode_submission_response<T: DeserializeOwned>(
         .context(RianSubmissionFailure::Unknown)
 }
 
+fn retry_after_delay_seconds(
+    status: StatusCode,
+    header: Option<&str>,
+    now: SystemTime,
+) -> Option<u64> {
+    match (status, header.and_then(|value| retry_after_seconds(value, now))) {
+        (_, Some(seconds)) => Some(seconds),
+        // Match rianIR's Java connector: a 429 without a valid Retry-After header
+        // backs off for 300s, while explicit "0" / past HTTP-date stays 0 and 503
+        // falls back to normal queue backoff.
+        (StatusCode::TOO_MANY_REQUESTS, None) => Some(DEFAULT_RATE_LIMIT_RETRY_AFTER_SECONDS),
+        _ => None,
+    }
+}
+
 fn retry_after_seconds(value: &str, now: SystemTime) -> Option<u64> {
     let value = value.trim();
     let delay = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -142,10 +167,38 @@ fn rian_retry_after_accepts_dates_and_bounds_delays() {
 
     let now = UNIX_EPOCH + Duration::from_millis(100_500);
     assert_eq!(retry_after_seconds(" 120 ", now), Some(120));
+    assert_eq!(retry_after_seconds("0", now), Some(0));
     assert_eq!(retry_after_seconds("Thu, 01 Jan 1970 00:03:10 GMT", now), Some(90));
     assert_eq!(retry_after_seconds("Thu, 01 Jan 1970 00:00:00 GMT", now), Some(0));
     assert_eq!(retry_after_seconds("99999999999999999999999999999", now), Some(3600));
     for invalid in ["", "+3", "-1", "invalid"] {
         assert_eq!(retry_after_seconds(invalid, now), None);
+        assert_eq!(
+            retry_after_delay_seconds(StatusCode::TOO_MANY_REQUESTS, Some(invalid), now),
+            Some(300)
+        );
+        assert_eq!(
+            retry_after_delay_seconds(StatusCode::SERVICE_UNAVAILABLE, Some(invalid), now),
+            None
+        );
     }
+    assert_eq!(retry_after_delay_seconds(StatusCode::TOO_MANY_REQUESTS, None, now), Some(300));
+    assert_eq!(retry_after_delay_seconds(StatusCode::TOO_MANY_REQUESTS, Some("0"), now), Some(0));
+    assert_eq!(
+        retry_after_delay_seconds(
+            StatusCode::TOO_MANY_REQUESTS,
+            Some("Thu, 01 Jan 1970 00:00:00 GMT"),
+            now,
+        ),
+        Some(0)
+    );
+    assert_eq!(
+        retry_after_delay_seconds(StatusCode::TOO_MANY_REQUESTS, Some("120"), now),
+        Some(120)
+    );
+    assert_eq!(retry_after_delay_seconds(StatusCode::SERVICE_UNAVAILABLE, None, now), None);
+    assert_eq!(
+        retry_after_delay_seconds(StatusCode::SERVICE_UNAVAILABLE, Some("30"), now),
+        Some(30)
+    );
 }

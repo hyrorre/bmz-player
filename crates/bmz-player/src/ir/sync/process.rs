@@ -224,7 +224,7 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             replay_paths.get(&job.id).and_then(Option::as_deref),
             credentials,
             include_ranking,
-            PreSendDeleteCheck::new(network_db, &job),
+            PreSendDeleteCheck::new(network_db, &job, job_now),
         )
         .await;
         match submitted {

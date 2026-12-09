@@ -230,9 +230,9 @@ mod ranking;
 mod request;
 mod submission;
 
+pub(crate) use submission::requires_explicit_resend_summary;
 pub(super) use submission::{
     RianSubmissionFailure, preserve_unknown_outcome_error, requires_explicit_resend,
-    requires_explicit_resend_summary,
 };
 
 pub use request::{

@@ -71,6 +71,35 @@ fn purge_deleted_local_score_jobs_tx(tx: &rusqlite::Transaction<'_>) -> Result<u
     Ok(deleted as u32)
 }
 
+const RIAN_STALE_IN_FLIGHT_ERROR: &str = "rianIR submission outcome is unknown; automatic retry stopped: submission did not finish before lease expiry";
+
+fn settle_stale_rian_unknown_sending_jobs_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now: i64,
+) -> Result<u32> {
+    let settled = tx.execute(
+        "UPDATE ir_score_jobs
+         SET status = 'failed',
+             attempt_count = attempt_count + 1,
+             last_error = CASE
+                 WHEN last_error = ?4 THEN ?5
+                 ELSE last_error
+             END
+         WHERE status = 'sending'
+           AND updated_at <= ?1 - ?2
+           AND next_attempt_at = ?3
+           AND instr(last_error, ?4) > 0",
+        params![
+            now,
+            IR_JOB_SENDING_STALE_AFTER_SECONDS,
+            IR_JOB_NO_AUTO_RETRY_AT,
+            RIAN_UNKNOWN_OUTCOME_MARKER,
+            RIAN_STALE_IN_FLIGHT_ERROR,
+        ],
+    )?;
+    Ok(settled as u32)
+}
+
 fn upsert_ir_score_success_ledger(
     tx: &rusqlite::Transaction<'_>,
     record: &NewIrScoreSubmission,
@@ -553,6 +582,7 @@ impl NetworkDatabase {
         );
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         purge_deleted_local_score_jobs_tx(&tx)?;
+        settle_stale_rian_unknown_sending_jobs_tx(&tx, now)?;
         let jobs = {
             let mut stmt = tx.prepare(&sql)?;
             stmt.query_map(params![now, limit, SENDING_STALE_AFTER_SECONDS], ir_score_job_from_row)?
@@ -603,6 +633,7 @@ impl NetworkDatabase {
         );
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         purge_deleted_local_score_jobs_tx(&tx)?;
+        settle_stale_rian_unknown_sending_jobs_tx(&tx, now)?;
         let jobs = {
             let mut stmt = tx.prepare(&sql)?;
             stmt.query_map(
@@ -662,6 +693,7 @@ impl NetworkDatabase {
         );
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         purge_deleted_local_score_jobs_tx(&tx)?;
+        settle_stale_rian_unknown_sending_jobs_tx(&tx, now)?;
         let jobs = {
             let first: Option<(String, String)> = tx
                 .query_row(
@@ -814,6 +846,7 @@ impl NetworkDatabase {
         );
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         purge_deleted_local_score_jobs_tx(&tx)?;
+        settle_stale_rian_unknown_sending_jobs_tx(&tx, now)?;
         let jobs = {
             let mut stmt = tx.prepare(&sql)?;
             stmt.query_map(
@@ -1239,6 +1272,42 @@ impl NetworkDatabase {
             params![job_id, now, IR_JOB_NO_AUTO_RETRY_AT, last_error],
         )?;
         Ok(())
+    }
+
+    /// rianIR の送信リクエストを送出する直前に、結果不明の自動再試行禁止マーカーを永続化する。
+    ///
+    /// 送信中にクラッシュや中断が起きても、lease 期限切れ後に自動回収・重複送信されるのを防ぐ。
+    /// 送信前の接続確立失敗や HTTP 429/503・成功応答を受信した場合は通常の状態更新で上書きされる。
+    pub(crate) fn mark_ir_score_job_rian_in_flight(&mut self, job_id: i64, now: i64) -> Result<()> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE ir_score_jobs
+             SET next_attempt_at = ?3,
+                 last_error = ?4,
+                 updated_at = ?2
+             WHERE id = ?1
+               AND status = 'sending'
+               AND NOT (
+                   kind IN ('score', 'replay', 'attestation')
+                   AND local_score_id IN (SELECT local_score_id FROM ir_deleted_local_scores)
+               )",
+            params![job_id, now, IR_JOB_NO_AUTO_RETRY_AT, RIAN_UNKNOWN_OUTCOME_MARKER],
+        )?;
+        anyhow::ensure!(
+            updated == 1,
+            "failed to persist rianIR in-flight guard for job {job_id}: row is no longer an active sending job"
+        );
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// lease 期限切れになった rianIR 結果不明の `sending` 行を `failed`（自動再試行禁止のまま）へ
+    /// 収束させ、送信キュー画面から確認・個別再送できるようにする。
+    pub(crate) fn settle_stale_rian_unknown_sending_jobs(&mut self, now: i64) -> Result<u32> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let settled = settle_stale_rian_unknown_sending_jobs_tx(&tx, now)?;
+        tx.commit()?;
+        Ok(settled)
     }
 
     /// 本人によるリモート削除などで恒久的に再送対象外となったjobを `ineligible` として記録する。
