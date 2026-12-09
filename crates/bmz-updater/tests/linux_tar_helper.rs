@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -25,7 +25,8 @@ fn launcher() -> Vec<u8> {
         .unwrap()
 }
 
-/// Exits like a binary that cannot load its library unless `lib/` has the same version.
+/// Exits like a binary that cannot load its library unless `lib/` has the same version, and
+/// logs its arguments and working directory to `runs.log`.
 fn app(version: &str) -> Vec<u8> {
     format!(
         r#"#!/bin/sh
@@ -38,7 +39,8 @@ if [ "${{1:-}}" = --version ]; then
     echo "bmz-player {version} (test)"
     exit 0
 fi
-echo "{version} $*" >> "$BMZ_DATA_DIR/runs.log"
+cwd=$(pwd -P 2>/dev/null)
+echo "{version} $* (cwd ${{cwd:-gone}})" >> "$BMZ_DATA_DIR/runs.log"
 "#
     )
     .into_bytes()
@@ -139,14 +141,24 @@ impl Fixture {
         fs::read_to_string(self.root.join("data/runs.log")).unwrap_or_default()
     }
 
-    /// Starts the package as a user does.
-    fn launch(&self) -> std::process::Output {
-        Command::new(self.root.join("bmz-player"))
+    /// The canonical path of `relative` in the package, as BMZ sees it as its working directory.
+    fn cwd(&self, relative: &str) -> String {
+        let root = self.root.canonicalize().unwrap();
+        let dir = if relative.is_empty() { root } else { root.join(relative) };
+        dir.to_str().unwrap().to_owned()
+    }
+
+    /// Starts the package as a user does, from `cwd` in the package. Returns the output and the
+    /// working directory BMZ should have.
+    fn launch_from(&self, cwd: &str) -> (std::process::Output, String) {
+        let output = Command::new(self.root.join("bmz-player"))
             .arg("--launch")
+            .current_dir(self.root.join(cwd))
             .env_remove("BMZ_DATA_DIR")
             .env_remove(linux_tar::RECOVERED_ENV)
             .output()
-            .unwrap()
+            .unwrap();
+        (output, self.cwd(cwd))
     }
 
     fn version(&self) -> String {
@@ -155,8 +167,19 @@ impl Fixture {
 }
 
 fn helper_command(kill_at: Option<usize>) -> impl FnOnce(&Path) -> Command {
+    helper_command_from(kill_at, None)
+}
+
+/// The helper as the player starts it: in the player's working directory, `cwd` when given.
+fn helper_command_from(
+    kill_at: Option<usize>,
+    cwd: Option<PathBuf>,
+) -> impl FnOnce(&Path) -> Command {
     move |helper| {
         let mut command = Command::new(helper);
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
         command.env_remove("BMZ_DATA_DIR").env_remove(linux_tar::RECOVERED_ENV);
         if let Some(step) = kill_at {
             command.env("BMZ_UPDATE_TEST_KILL_AT", step.to_string());
@@ -177,6 +200,9 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 fn wait_for_helper(root: &Path) {
     let lock = File::open(root.join("updater/update.lock")).unwrap();
     wait_until("the helper to finish", || lock.try_lock().is_ok());
+    // Not only by closing the file: a process that another test starts at this moment shares
+    // it, and the lock, until it runs its program.
+    lock.unlock().unwrap();
 }
 
 /// Everything except the work directory and the portable data.
@@ -256,16 +282,21 @@ fn a_normal_start_after_sigkill_at_every_step_runs_one_whole_version() {
                 return;
             }
         }
-        let output = fixture.launch();
+        // From a directory that the recovery moves, while the interrupted update left one.
+        let cwd = match fixture.root.join("resources/skins/default").is_dir() {
+            true => "resources/skins/default",
+            false => "",
+        };
+        let (output, cwd) = fixture.launch_from(cwd);
         assert!(output.status.success(), "step {step}: {output:?}");
         let last = fixture.runs().lines().last().unwrap_or_default().to_owned();
         assert!(!linux_tar::pending_update(&fixture.root).unwrap(), "step {step}");
         if fixture.version() == "1.0.0" {
-            assert_eq!(last, "1.0.0 --launch", "step {step}");
+            assert_eq!(last, format!("1.0.0 --launch (cwd {cwd})"), "step {step}");
             assert_eq!(snapshot(&fixture.root), before, "step {step}");
             rolled_back += 1;
         } else {
-            assert_eq!(last, "1.0.1 --launch", "step {step}");
+            assert_eq!(last, format!("1.0.1 --launch (cwd {cwd})"), "step {step}");
             assert_eq!(fs::read(fixture.root.join("README.md")).unwrap(), b"readme 1.0.1");
             finished += 1;
         }
@@ -275,6 +306,40 @@ fn a_normal_start_after_sigkill_at_every_step_runs_one_whole_version() {
             "step {step}"
         );
     }
+}
+
+#[test]
+fn the_restarted_player_starts_where_the_player_was_even_when_that_was_replaced() {
+    let fixture = fixture();
+    let archive = tarball(&fixture.temp.path().join("download"), "1.0.1");
+    let work = fixture.prepare(&archive);
+    // The player runs in a directory of the package that the update replaces.
+    let old_cwd = fixture.root.join("resources/skins/default");
+    let old_inode = fs::metadata(&old_cwd).unwrap().ino();
+    let handoff = linux_tar::start(
+        &fixture.request(&work.path),
+        helper_command_from(None, Some(old_cwd.clone())),
+    )
+    .unwrap();
+    handoff.commit().unwrap();
+    wait_until("the restart", || fixture.runs().contains("1.0.1 --profile p1"));
+    // The old directory went into the backup, which the cleanup removed with the job.
+    assert!(!work.path.exists());
+    assert_ne!(fs::metadata(&old_cwd).unwrap().ino(), old_inode);
+    let cwd = fixture.cwd("resources/skins/default");
+    assert_eq!(fixture.runs().trim_end(), format!("1.0.1 --profile p1 (cwd {cwd})"));
+    assert_eq!(fs::read(old_cwd.join("skin.json")).unwrap(), b"skin 1.0.1");
+}
+
+#[test]
+fn the_restart_falls_back_to_the_package_when_its_directory_is_gone() {
+    let fixture = fixture();
+    let inside = fixture.root.join("resources/skins/mine");
+    assert_eq!(linux_tar::restart_dir(&fixture.root, Some(&inside)), inside);
+    let gone = fixture.root.join("resources/skins/removed");
+    assert_eq!(linux_tar::restart_dir(&fixture.root, Some(&gone)), fixture.root);
+    assert_eq!(linux_tar::restart_dir(&fixture.root, Some(Path::new("resources"))), fixture.root);
+    assert_eq!(linux_tar::restart_dir(&fixture.root, None), fixture.root);
 }
 
 #[test]

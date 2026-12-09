@@ -29,6 +29,19 @@
   - 起動できない0.5.6（`--version`が終了コード127）：helperが0.5.5に戻して起動し、「Could not update to BMZ Player 0.5.6」と理由を表示した。配布ファイルは更新前と同じだった。
 - `cargo test --workspace --locked --features bmz-player/pipewire,bmz-player/linux-evdev --no-fail-fast`：6,660件通過、失敗0（Rust 1.100）。
 
+## 2回目のレビューへの対応
+
+- 後片付けで`result.json`を書けなかった場合、作業ディレクトリは古いリース扱いになり、24時間後の削除で変更されたファイルのバックアップまで消えていた。
+  - `backup`に何か残っている作業ディレクトリは、記録がなくても削除しないようにした。取り消した更新は`backup`を空にして作業ディレクトリごと消すので、区別できる。
+  - `result.json`も`journal.json`も書けなかった場合は`updater/active.json`を残し、次の起動で後片付けをやり直す。
+  - `crates/bmz-updater/src/linux_tar/tests.rs`の`a_backup_without_its_record_is_never_pruned`で、`result.json`（と`journal.json`）の書き込み失敗→リース解放→猶予経過→削除処理の後もバックアップが残ることを確認した。
+- 本体をパッケージ内のディレクトリ（例：`resources/skins/default`）から起動していると、Linuxの作業ディレクトリはinodeで保持されるため、置き換えでバックアップへ移り、後片付けで消える。helperから再起動した本体の作業ディレクトリは、消えたディレクトリかバックアップの中になっていた。
+  - helperは起動時（置き換えの前）に作業ディレクトリのパスを記録し、再起動するランチャーの`current_dir`をそのパスにする。新しい版の同じ位置がなければパッケージのディレクトリにする。`--version`の確認はパッケージのディレクトリで実行する。
+  - ランチャーも、復旧の後に呼び出し元の作業ディレクトリのパスへ戻る（`pwd -P`で保存し、なければパッケージのディレクトリ）。
+  - `linux_tar_helper.rs`の偽の本体は作業ディレクトリ（`pwd -P`）も記録する。`resources/skins/default`から起動したhelperが新しい版を同じパスで起動し、古いディレクトリは消えていることを確認した。SIGKILLの各手順の後に`resources/skins/default`から通常起動したときも、同じパスで起動することを確認した。
+- 負荷をかけて`linux_tar_helper.rs`を繰り返すと、コピーした直後のhelperの起動が`Text file busy`（ETXTBSY）で失敗することがあった。別スレッドが同時にforkした子プロセスが、execするまで書き込み用のファイルを開いたままになるため。本体でも別スレッドがプロセスを起動すると起こり得るので、helperの起動は25ミリ秒間隔で最大40回再試行する。
+- 同じ理由で、テストの`wait_for_helper`が`update.lock`を取得して閉じるだけだと、別のテストが同時にforkした子プロセスにロックが残り、ランチャーの復旧が「更新中」で止まることがあった。テスト側で明示的に`unlock`する（本体の起動時の確認は元から明示的に解放している）。修正後、4並列×40回の繰り返しで失敗なし。
+
 ## 未確認
 
 - 公式ビルド（AlmaLinux 8.10、release）のhelperがAlmaLinux / Ubuntuのコンテナで動くことは、Optional Linux tar.gz workflowの`verify.py`で確認する。

@@ -68,7 +68,25 @@ pub fn start(request: &Request, command: impl FnOnce(&Path) -> Command) -> Resul
             Ok(())
         });
     }
-    handshake(command.spawn().context("failed to start update helper")?)
+    handshake(spawn_copied(&mut command).context("failed to start update helper")?)
+}
+
+/// Starts a program that this process has just written. A process that another thread
+/// starts at the same moment keeps the file open for writing until it runs its own program,
+/// and until then the kernel refuses to run the file (`ETXTBSY`): try again shortly.
+fn spawn_copied(command: &mut Command) -> std::io::Result<std::process::Child> {
+    let mut attempts = 0;
+    loop {
+        match command.spawn() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 40 =>
+            {
+                attempts += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Copies the helper and the libraries it loads from the installed package into `updater/`,
@@ -157,6 +175,9 @@ fn copy_verified(source: &Path, entry: &FileEntry, dest: &Path) -> Result<()> {
 /// itself with the launcher of the version in place, which shows what the helper left in
 /// `updater/notice.json`. Returns the exit code when it cannot start the launcher.
 pub fn apply_command(path: &Path) -> i32 {
+    // The player's working directory, by its path: the directory itself may move into the
+    // backup and be removed with it.
+    let working_dir = std::env::current_dir().ok();
     let checked = read_request(path).and_then(|request| {
         let root = request.root.canonicalize()?;
         let work = request.work.canonicalize()?;
@@ -216,7 +237,9 @@ pub fn apply_command(path: &Path) -> i32 {
         }
     }
     drop(locks);
-    let error = restart_command(root, &request.restart).exec();
+    let error = restart_command(root, &request.restart)
+        .current_dir(restart_dir(root, working_dir.as_deref()))
+        .exec();
     log(&format!("BMZ Player did not restart: {error}\n"));
     1
 }
@@ -283,7 +306,7 @@ fn test_checkpoint(step: usize) -> Result<()> {
 /// The launcher skips its recovery step: the update in progress is this one.
 fn check_new_version(root: &Path, version: &str) -> Result<()> {
     let mut command = Command::new(root.join(LAUNCHER));
-    command.env(RECOVERED_ENV, "1").env_remove(RESTARTED_ENV);
+    command.current_dir(root).env(RECOVERED_ENV, "1").env_remove(RESTARTED_ENV);
     check_version(command, version, CHECK_TIMEOUT)
 }
 
@@ -324,6 +347,16 @@ pub fn check_version(mut command: Command, version: &str, timeout: Duration) -> 
         stdout.lines().next().unwrap_or_default()
     );
     Ok(())
+}
+
+/// Where the restarted player starts: where the player was, now in the updated package when
+/// that was inside it, or the package directory when that place is gone. The storage paths
+/// that the player passes on are absolute and do not depend on it.
+pub fn restart_dir(root: &Path, working_dir: Option<&Path>) -> PathBuf {
+    match working_dir {
+        Some(dir) if dir.is_absolute() && dir.is_dir() => dir.to_path_buf(),
+        _ => root.to_path_buf(),
+    }
 }
 
 /// The launcher of the package with the storage and profile of the player that started the

@@ -29,7 +29,9 @@ pub use apply::{
     recover,
 };
 pub use extract::{Extracted, extract, package_dir_name};
-pub use helper::{apply_command, check_version, recover_command, restart_command, start};
+pub use helper::{
+    apply_command, check_version, recover_command, restart_command, restart_dir, start,
+};
 pub use locks::{Notice, NoticeKind, Startup, recover_exclusive, startup};
 
 /// The layout and journal version this reader applies. A package that needs more is

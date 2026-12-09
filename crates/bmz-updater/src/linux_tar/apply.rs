@@ -508,6 +508,8 @@ fn finalize(
     }
     let _ = checkpoint(0);
     let keep_job = exists(&backup) || !problems.is_empty();
+    // Whether the job says by itself that it is not an unused download, for the pruning.
+    let mut recorded = false;
     if keep_job {
         let result = UpdateResult {
             from: journal.from.clone(),
@@ -516,15 +518,23 @@ fn finalize(
             cleanup_errors: problems.clone(),
         };
         let written = atomic_json(&work.join(RESULT), &result);
+        recorded |= written.is_ok();
         note(&mut problems, "write result.json", written);
         if !problems.is_empty() {
             let written = atomic_json(&work.join(KEPT_JOURNAL), journal);
+            recorded |= written.is_ok();
             note(&mut problems, "keep the journal", written);
         }
     }
     let _ = checkpoint(0);
-    let removed = remove_if_exists(&active_path(root));
-    note(&mut problems, "remove the update journal", removed);
+    if exists(&backup) && !recorded {
+        // Until something in the job records it, the journal in updater/ keeps every job from
+        // being pruned, and the next start finishes this cleanup again.
+        problems.push("the update journal stays until the result can be recorded".into());
+    } else {
+        let removed = remove_if_exists(&active_path(root));
+        note(&mut problems, "remove the update journal", removed);
+    }
     if keep_job {
         let _ = remove_if_exists(&work.join(PREPARED));
         let _ = remove_if_exists(&work.join(LEASE));
@@ -654,7 +664,7 @@ pub fn prune_stale_jobs(root: &Path) -> Result<()> {
             continue;
         }
         let job = item.path();
-        if exists(&job.join(RESULT)) {
+        if applied_job(&job) {
             if exists(&job.join(STAGE)) {
                 let _ = fs::remove_dir_all(job.join(STAGE));
             }
@@ -675,6 +685,17 @@ pub fn prune_stale_jobs(root: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether a work directory belongs to an applied update and is never pruned: it has its
+/// record, or anything in its backup even when no record could be written. A download that
+/// was never applied, or an update that was undone, leaves the backup empty.
+fn applied_job(job: &Path) -> bool {
+    let backup = job.join(BACKUP);
+    exists(&job.join(RESULT))
+        || exists(&job.join(KEPT_JOURNAL))
+        || (exists(&backup)
+            && fs::read_dir(&backup).map_or(true, |mut items| items.next().is_some()))
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {

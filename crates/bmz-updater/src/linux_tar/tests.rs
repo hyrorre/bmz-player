@@ -403,7 +403,7 @@ fn update_refuses_older_versions_and_symlinked_package_directories() {
     let work = new_work_dir(&fixture.root).unwrap();
     assert!(prepare(&fixture.root, &fixture.archive, &work.path, "0.9.0", || Ok(())).is_err());
 
-    let fixture = super::tests::fixture();
+    let fixture = self::fixture();
     let resources = fixture.root.join("resources");
     let elsewhere = fixture._temp.path().join("resources-elsewhere");
     fs::rename(&resources, &elsewhere).unwrap();
@@ -573,6 +573,84 @@ fn a_failed_cleanup_keeps_the_new_version_and_the_journal() {
     // Starting the new version is not held up by it.
     let started = startup(&fixture.root, "1.1.0", false).unwrap();
     assert!(matches!(started, Startup::Running { lock: Some(_), .. }), "{started:?}");
+}
+
+/// Makes a work directory look like one left behind long ago, without a lease.
+fn age(job: &Path) {
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 24 * 60 * 60);
+    File::open(job).unwrap().set_modified(old).unwrap();
+}
+
+#[test]
+fn a_backup_without_its_record_is_never_pruned() {
+    // result.json cannot be written; the kept journal is.
+    let fixture = fixture();
+    let work = prepared(&fixture);
+    let root = &fixture.root;
+    fs::write(root.join("resources/skins/default/skin.json"), b"OLD SKIN").unwrap();
+    let mut first = true;
+    let applied = apply(root, &work.path, ok_check, |_| {
+        if first && apply::pending_complete(root).unwrap() == Some(true) {
+            first = false;
+            // atomic_json writes through `result.new`.
+            fs::create_dir(work.path.join("result.new")).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(applied.warning.unwrap().contains("write result.json"));
+    let job = applied.job.unwrap();
+    assert!(!job.join("result.json").exists());
+    assert!(job.join("journal.json").is_file());
+    assert!(!pending_update(root).unwrap());
+    // The lease is gone with the player; the grace period for new downloads has passed.
+    drop(work.lease);
+    age(&job);
+    prune_stale_jobs(root).unwrap();
+    assert_eq!(read(&job, "backup/resources/skins/default/skin.json"), b"OLD SKIN");
+    // Neither record: the backup itself keeps the job.
+    fs::remove_file(job.join("journal.json")).unwrap();
+    age(&job);
+    prune_stale_jobs(root).unwrap();
+    assert_eq!(read(&job, "backup/resources/skins/default/skin.json"), b"OLD SKIN");
+
+    // Neither record can be written: the update journal stays, so nothing is pruned, and the
+    // next start records the result.
+    let fixture = self::fixture();
+    let work = prepared(&fixture);
+    let root = &fixture.root;
+    fs::write(root.join("resources/skins/default/skin.json"), b"OLD SKIN").unwrap();
+    let mut first = true;
+    let applied = apply(root, &work.path, ok_check, |_| {
+        if first && apply::pending_complete(root).unwrap() == Some(true) {
+            first = false;
+            fs::create_dir(work.path.join("result.new")).unwrap();
+            fs::create_dir(work.path.join("journal.new")).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(applied.warning.unwrap().contains("journal stays"));
+    assert_eq!(BuildManifest::read(root).unwrap().version, "1.1.0");
+    assert!(pending_update(root).unwrap());
+    drop(work.lease);
+    age(&work.path);
+    prune_stale_jobs(root).unwrap();
+    assert_eq!(read(&work.path, "backup/resources/skins/default/skin.json"), b"OLD SKIN");
+    // The new version starts; once the record can be written, the next start finishes.
+    let started = startup(root, "1.1.0", false).unwrap();
+    assert!(matches!(started, Startup::Running { .. }), "{started:?}");
+    drop(started);
+    fs::remove_dir(work.path.join("result.new")).unwrap();
+    fs::remove_dir(work.path.join("journal.new")).unwrap();
+    let Startup::Running { .. } = startup(root, "1.1.0", false).unwrap() else {
+        panic!("not running");
+    };
+    assert!(!pending_update(root).unwrap());
+    assert!(work.path.join("result.json").is_file());
+    age(&work.path);
+    prune_stale_jobs(root).unwrap();
+    assert_eq!(read(&work.path, "backup/resources/skins/default/skin.json"), b"OLD SKIN");
 }
 
 #[test]

@@ -8,7 +8,12 @@ package_dir=${launcher%/*}
 # helper copy in updater/ is outside the files that an update replaces.
 if [ -z "${BMZ_UPDATE_RECOVERED:-}" ] && [ -e "$package_dir/updater/active.json" ] &&
     [ -x "$package_dir/updater/bmz-updater" ]; then
+    # The recovery can move the directory BMZ was started from when that is inside the
+    # package: start from the same place afterwards, or from the package when it is gone.
+    # dash prints nothing for a directory that is already gone.
+    cwd=$(pwd -P 2>/dev/null) || cwd=
     "$package_dir/updater/bmz-updater" --recover "$package_dir" || exit 1
+    { [ -n "$cwd" ] && cd -- "$cwd" 2>/dev/null; } || cd -- "$package_dir"
     # The recovery may have put the other version's launcher in place.
     BMZ_UPDATE_RECOVERED=1 exec "$launcher" "$@"
 fi
