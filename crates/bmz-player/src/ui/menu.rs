@@ -132,6 +132,14 @@ pub(super) fn update_guidance_from(
                         "path" => path.display().to_string()
                     )
                 }
+                PackageDataLocation::OverlapsPackageFiles => {
+                    let path = cwd.join(data_dir).components().collect::<PathBuf>();
+                    tr!(
+                        text,
+                        "update-guidance-linux-tar-overlaps-package",
+                        "path" => path.display().to_string()
+                    )
+                }
                 PackageDataLocation::Outside => tr!(text, "update-guidance-linux-tar"),
             })
         }

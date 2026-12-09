@@ -48,7 +48,15 @@ pub enum PackageDataLocation {
     PortableDefault,
     /// Another directory inside the package, e.g. `BMZ_DATA_DIR=./custom-data` run from it.
     InsidePackage,
+    /// The package directory itself or a distributed entry such as `resources/`, e.g.
+    /// `BMZ_DATA_DIR=.` run from it. User data and package files are mixed, so the
+    /// directory must never be moved as a whole.
+    OverlapsPackageFiles,
 }
+
+/// Top-level entries of the runtime archive (`installer/linux-tar/verify.py`).
+const LINUX_TAR_PACKAGE_ENTRIES: &[&str] =
+    &["bmz-player", "bin", "lib", "resources", "README.md", "build-manifest.json"];
 
 impl Distribution {
     /// Relative data directories are resolved from the process working directory, as the
@@ -72,6 +80,10 @@ impl Distribution {
         let root = resolve(root);
         if data_dir == resolve(&root.join(LINUX_TAR_PORTABLE_DATA_DIR)) {
             PackageDataLocation::PortableDefault
+        } else if data_dir == root
+            || LINUX_TAR_PACKAGE_ENTRIES.iter().any(|entry| data_dir.starts_with(root.join(entry)))
+        {
+            PackageDataLocation::OverlapsPackageFiles
         } else if data_dir.starts_with(&root) {
             PackageDataLocation::InsidePackage
         } else {
@@ -237,6 +249,19 @@ mod tests {
         std::fs::create_dir(root.join("custom-data")).unwrap();
         assert_eq!(location(Path::new("./custom-data"), &root), PackageDataLocation::InsidePackage);
         assert_eq!(location(Path::new("custom-data"), temp.path()), PackageDataLocation::Outside);
+        // BMZ_DATA_DIR=. or a distributed directory mixes user data with package files.
+        for overlapping in [".", "./", "./resources", "resources/user", "./bin", "lib"] {
+            assert_eq!(
+                location(Path::new(overlapping), &root),
+                PackageDataLocation::OverlapsPackageFiles,
+                "{overlapping}"
+            );
+        }
+        assert_eq!(location(&root, temp.path()), PackageDataLocation::OverlapsPackageFiles);
+        assert_eq!(
+            location(Path::new("./resources-copy"), &root),
+            PackageDataLocation::InsidePackage
+        );
         // A data directory that does not exist yet, reached through a symlinked parent.
         let linked = temp.path().join("linked");
         std::os::unix::fs::symlink(temp.path(), &linked).unwrap();

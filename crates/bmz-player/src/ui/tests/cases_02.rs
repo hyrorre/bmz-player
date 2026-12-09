@@ -246,6 +246,13 @@ fn linux_package_update_guidance_follows_the_data_location() {
     assert!(inside.contains("inside the package folder"), "{inside}");
     assert!(inside.contains(&root.join("custom-data").display().to_string()), "{inside}");
     assert_eq!(distribution_label(&tar, &root.join("custom-data"), text), "Linux tar.gz");
+    // BMZ_DATA_DIR=. / ./resources では配布ファイルと混ざるので、フォルダごとの移動を案内しない。
+    for overlapping in [".", "./resources"] {
+        let guidance = update_guidance_from(&tar, Path::new(overlapping), &root, text).unwrap();
+        assert!(guidance.contains("Do not move this folder as a whole"), "{guidance}");
+        assert!(guidance.contains("move only the user data"), "{guidance}");
+        assert!(!guidance.contains("move the storage folder"), "{guidance}");
+    }
     let outside = update_guidance_from(&tar, Path::new("custom-data"), &xdg, text).unwrap();
     assert!(outside.contains("same absolute path"), "{outside}");
     assert!(outside.contains("no user data or downloaded charts remain"), "{outside}");
