@@ -30,7 +30,7 @@ score DB / replay slotでも別条件として扱います。
 | LN start late BAD抑制 | 無効 | 有効 | 有効 |
 | BAD消費 | 消費 (`PMS`だけ非消費) | 消費 | 9Kは非消費、それ以外は消費 |
 | EmptyPoor combo break | 5K / 10K / 9Kだけbreak | 継続 | 9Kはbreak、それ以外は継続 |
-| CN/HCN早離し猶予 | 9Kは200ms、それ以外は0 | 0 | 9Kは116,667μs、それ以外は0 |
+| CN/HCN早離し猶予 | 9Kは200ms、それ以外は0 | 0 | 9Kは165ms、それ以外は0 |
 | score / replay保存 | `rule_mode=Beatoraja` | `rule_mode=Lr2Oraja` | `rule_mode=Dx` |
 
 DX固有のIR抑制はBMZ公式IR / rianIRには適用しません。
