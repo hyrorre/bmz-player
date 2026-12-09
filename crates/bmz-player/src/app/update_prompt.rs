@@ -6,13 +6,8 @@ pub(super) enum UpdatePrompt {
     Downloading(UpdateCandidate, Arc<crate::update::DownloadProgress>),
     Ready(UpdateCandidate),
     Preparing(UpdateCandidate),
-    Error {
-        message: String,
-        candidate: Option<UpdateCandidate>,
-    },
+    Error { message: String, candidate: Option<UpdateCandidate> },
     UpToDate,
-    /// The first launch after an update to this version.
-    Updated(String),
 }
 
 impl UpdatePrompt {
@@ -23,17 +18,7 @@ impl UpdatePrompt {
             | Self::Ready(candidate)
             | Self::Preparing(candidate) => Some(candidate),
             Self::Error { candidate, .. } => candidate.as_ref(),
-            Self::UpToDate | Self::Updated(_) => None,
-        }
-    }
-
-    pub(super) fn release_page_url(&self) -> String {
-        match self {
-            Self::Updated(version) => crate::update::release_page_url(version),
-            _ => self
-                .candidate()
-                .map_or(crate::update::RELEASES_PAGE_URL, |candidate| candidate.html_url.as_str())
-                .to_owned(),
+            Self::UpToDate => None,
         }
     }
 
@@ -53,7 +38,6 @@ impl UpdatePrompt {
                 UpdateDialog::Error { message, candidate: candidate.as_ref() }
             }
             Self::UpToDate => UpdateDialog::UpToDate,
-            Self::Updated(version) => UpdateDialog::Updated(version),
         }
     }
 }

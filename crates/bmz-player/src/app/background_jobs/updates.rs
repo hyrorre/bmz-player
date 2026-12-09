@@ -201,6 +201,14 @@ impl WinitApp {
         if !self.select_maintenance_allowed() {
             return;
         }
+        let action = match self.jobs.updates.route_dialog_action(action) {
+            update_runtime::RoutedUpdateAction::Prompt(action) => action,
+            update_runtime::RoutedUpdateAction::OpenReleasePage(url) => {
+                self.open_release_page(url);
+                return;
+            }
+            update_runtime::RoutedUpdateAction::Handled => return,
+        };
         match action {
             UpdateDialogAction::Cancel => {
                 if let Some(progress) = &self.jobs.updates.progress {
@@ -319,17 +327,25 @@ impl WinitApp {
                 self.jobs.updates.prompt = None;
             }
             UpdateDialogAction::OpenReleasePage => {
-                let url = self.jobs.updates.prompt.as_ref().map_or_else(
-                    || crate::update::RELEASES_PAGE_URL.to_owned(),
-                    UpdatePrompt::release_page_url,
-                );
-                self.open_url_from_window(url, |_, result| {
-                    if let Err(error) = result {
-                        tracing::warn!(%error, "failed to open release page");
-                    }
-                });
+                let url = self
+                    .jobs
+                    .updates
+                    .prompt
+                    .as_ref()
+                    .and_then(UpdatePrompt::candidate)
+                    .map(|candidate| candidate.html_url.as_str())
+                    .unwrap_or(crate::update::RELEASES_PAGE_URL);
+                self.open_release_page(url.to_owned());
             }
         }
+    }
+
+    fn open_release_page(&mut self, url: String) {
+        self.open_url_from_window(url, |_, result| {
+            if let Err(error) = result {
+                tracing::warn!(%error, "failed to open release page");
+            }
+        });
     }
 
     pub(in crate::app) fn apply_downloaded_update(

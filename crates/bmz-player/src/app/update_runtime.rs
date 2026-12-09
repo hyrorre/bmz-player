@@ -10,6 +10,9 @@ pub(super) struct AppUpdateRuntime {
     pub(super) downloaded: Option<DownloadedUpdate>,
     pub(super) pending_handoff: Option<Receiver<Result<bmz_updater::process::Handoff>>>,
     pub(super) prompt: Option<UpdatePrompt>,
+    /// The version this launch was updated to, until the notice is closed. Update checks and
+    /// Sparkle replace `prompt`, so the notice is kept apart and shown in front of it.
+    pub(super) updated_notice: Option<String>,
     pub(super) dismissed_session_version: Option<String>,
 }
 
@@ -18,7 +21,48 @@ pub(super) struct PendingUpdateCheck {
     pub(super) report_up_to_date: bool,
 }
 
+/// Where an update dialog action goes. See [`AppUpdateRuntime::route_dialog_action`].
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RoutedUpdateAction {
+    /// The action is for the update prompt.
+    Prompt(UpdateDialogAction),
+    OpenReleasePage(String),
+    /// The notice took the action.
+    Handled,
+}
+
 impl AppUpdateRuntime {
+    /// The dialog to show: the post-update notice first, then the update prompt behind it.
+    pub(super) fn dialog(&self) -> Option<UpdateDialog<'_>> {
+        match &self.updated_notice {
+            Some(version) => Some(UpdateDialog::Updated(version)),
+            None => self.prompt.as_ref().map(UpdatePrompt::as_dialog),
+        }
+    }
+
+    pub(super) fn has_dialog(&self) -> bool {
+        self.updated_notice.is_some() || self.prompt.is_some()
+    }
+
+    /// While the post-update notice is open, its dialog is the one shown, so the action is its own
+    /// and leaves the prompt behind it unchanged. Closing the notice uncovers that prompt.
+    pub(super) fn route_dialog_action(&mut self, action: UpdateDialogAction) -> RoutedUpdateAction {
+        let Some(version) = &self.updated_notice else {
+            return RoutedUpdateAction::Prompt(action);
+        };
+        match action {
+            UpdateDialogAction::OpenReleasePage => {
+                RoutedUpdateAction::OpenReleasePage(crate::update::release_page_url(version))
+            }
+            UpdateDialogAction::NotNow => {
+                self.updated_notice = None;
+                RoutedUpdateAction::Handled
+            }
+            // The notice has no other buttons.
+            _ => RoutedUpdateAction::Handled,
+        }
+    }
+
     pub(super) fn queue_check(&mut self, label: &'static str, report_up_to_date: bool) {
         match &mut self.queued_check {
             Some((queued_label, queued_report)) => {
@@ -78,7 +122,7 @@ impl WinitApp {
         }
         if crate::update::updated_since(&updates.last_run_version, current) {
             tracing::info!(previous = %updates.last_run_version, current, "first launch after update");
-            self.jobs.updates.prompt = Some(UpdatePrompt::Updated(current.to_owned()));
+            self.jobs.updates.updated_notice = Some(current.to_owned());
         }
         updates.last_run_version = current.to_owned();
         self.queue_app_config_save("launched version");
@@ -177,6 +221,48 @@ impl WinitApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn candidate(version: &str) -> UpdateCandidate {
+        UpdateCandidate {
+            version: version.to_owned(),
+            tag: format!("v{version}"),
+            title: String::new(),
+            html_url: format!("https://example.invalid/releases/v{version}"),
+            body: String::new(),
+            published_at: None,
+            prerelease: false,
+            asset: None,
+        }
+    }
+
+    #[test]
+    fn an_update_found_before_the_notice_is_closed_waits_behind_it() {
+        let mut state =
+            AppUpdateRuntime { updated_notice: Some("0.5.5".to_owned()), ..Default::default() };
+        // The startup check, or Sparkle, finds a newer release while the notice is open.
+        state.prompt = Some(UpdatePrompt::Available(candidate("0.6.0")));
+        assert!(matches!(state.dialog(), Some(UpdateDialog::Updated("0.5.5"))));
+
+        assert_eq!(
+            state.route_dialog_action(UpdateDialogAction::OpenReleasePage),
+            RoutedUpdateAction::OpenReleasePage(crate::update::release_page_url("0.5.5"))
+        );
+        assert_eq!(
+            state.route_dialog_action(UpdateDialogAction::NotNow),
+            RoutedUpdateAction::Handled
+        );
+        // Closing the notice neither dismissed nor replaced the release found meanwhile.
+        assert!(state.updated_notice.is_none());
+        assert!(state.dismissed_session_version.is_none());
+        assert!(matches!(
+            state.dialog(),
+            Some(UpdateDialog::Available(found)) if found.version == "0.6.0"
+        ));
+        assert_eq!(
+            state.route_dialog_action(UpdateDialogAction::NotNow),
+            RoutedUpdateAction::Prompt(UpdateDialogAction::NotNow)
+        );
+    }
 
     #[test]
     fn queued_manual_check_survives_automatic_requests() {

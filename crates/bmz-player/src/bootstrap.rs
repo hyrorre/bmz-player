@@ -439,6 +439,31 @@ mod tests {
     }
 
     #[test]
+    fn only_a_saved_config_without_launch_records_reads_as_an_older_version() {
+        let data = profile_tests::ProfileTestDir::new();
+        let path = &data.paths.config_toml;
+        let current = crate::update::current_version();
+
+        // A new config is a first launch, also once it was saved and loaded again.
+        assert_eq!(
+            load_or_create_app_config(&data.paths).unwrap().updates.last_run_version,
+            current
+        );
+        let saved = load_or_create_app_config(&data.paths).unwrap();
+        assert_eq!(saved.updates.last_run_version, current);
+
+        // Versions before the launch records may have saved no [updates] section at all.
+        let mut legacy = toml::Value::try_from(&saved).unwrap();
+        assert!(legacy.as_table_mut().unwrap().remove("updates").is_some());
+        std::fs::write(path, toml::to_string_pretty(&legacy).unwrap()).unwrap();
+        let updates = load_or_create_app_config(&data.paths).unwrap().updates;
+        assert!(updates.last_run_version.is_empty());
+        assert!(crate::update::updated_since(&updates.last_run_version, current));
+        assert!(updates.enabled);
+        assert_eq!(updates.check_on_startup, AppConfig::default().updates.check_on_startup);
+    }
+
+    #[test]
     fn startup_keeps_deleted_and_disabled_difficulty_tables_saved() {
         let data = profile_tests::ProfileTestDir::new();
         let path = &data.paths.config_toml;

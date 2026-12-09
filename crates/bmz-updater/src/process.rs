@@ -343,7 +343,7 @@ fn restart_after_failure(root: &Path, work: &Path, context: &RestartContext) {
         restart(root, context)
     });
     if let Err(error) = restarted {
-        write_update_log(work, &format!("BMZ did not restart: {error:#}\n"), true);
+        write_update_log(work, &restart_failure_log(&error), true);
     }
 }
 
@@ -385,7 +385,7 @@ pub fn read_request(path: &Path) -> Result<Request> {
     Ok(serde_json::from_reader(File::open(path)?)?)
 }
 
-/// An applied update can return a warning if BMZ could not be restarted.
+/// An applied update can return a warning if BMZ could not be restarted or exited while starting.
 pub fn run_request(request: &Request) -> Result<Option<anyhow::Error>> {
     let root = request.root.canonicalize()?;
     let work = request.work.canonicalize()?;
@@ -408,12 +408,23 @@ pub fn run_request(request: &Request) -> Result<Option<anyhow::Error>> {
         window.update(ApplyProgress::at(ApplyStage::Starting, true));
     }
     match finish_request(&root, &work, &request.restart, result)? {
-        Ok(child) => {
-            wait_until_ready(child, RESTART_READY_TIMEOUT);
-            Ok(None)
-        }
+        Ok(child) => Ok(wait_for_restart(&work, child, RESTART_READY_TIMEOUT)),
         Err(warning) => Ok(Some(warning)),
     }
+}
+
+/// Waits for the restarted player and logs it when the player exited with a failure while
+/// starting. The update stays, since only the start failed; the message is the one for a restart
+/// that failed.
+fn wait_for_restart(work: &Path, child: Child, timeout: Duration) -> Option<anyhow::Error> {
+    let error = wait_until_ready(child, timeout).err()?;
+    write_update_log(work, &restart_failure_log(&error), true);
+    Some(error)
+}
+
+/// The `update.log` line when BMZ was not started, or exited while starting.
+fn restart_failure_log(error: &anyhow::Error) -> String {
+    format!("BMZ did not restart: {error:#}\n")
 }
 
 /// Waits until every other BMZ process has closed. Nothing has changed when this fails.
@@ -451,7 +462,7 @@ fn finish_request(
     });
     let mut log = "Update completed.\n".to_owned();
     if let Err(error) = &restarted {
-        log.push_str(&format!("BMZ did not restart: {error:#}\n"));
+        log.push_str(&restart_failure_log(error));
     }
     write_update_log(work, &log, false);
     Ok(restarted)
@@ -472,7 +483,10 @@ fn write_update_log(work: &Path, text: &str, append: bool) {
 
 /// Keeps the progress window until the restarted player can take input, so no moment passes
 /// without any BMZ window. Gives up when the player exits or after `timeout`.
-fn wait_until_ready(mut child: Child, timeout: Duration) {
+///
+/// Returns an error only when the player has exited with a failure by then. A timeout, or a
+/// player the wait cannot watch, still counts as started: the update itself is complete.
+fn wait_until_ready(mut child: Child, timeout: Duration) -> Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
@@ -491,7 +505,11 @@ fn wait_until_ready(mut child: Child, timeout: Duration) {
         }
     }
     #[cfg(not(windows))]
-    let _ = (&mut child, timeout);
+    let _ = timeout;
+    match child.try_wait() {
+        Ok(Some(status)) if !status.success() => bail!("BMZ exited while starting ({status})"),
+        _ => Ok(()),
+    }
 }
 
 fn process_cwd_fits(path: &Path) -> bool {
@@ -796,8 +814,37 @@ mod tests {
             .spawn()
             .unwrap();
         let started = Instant::now();
-        wait_until_ready(child, Duration::from_secs(20));
+        // An input wait the system cannot do is no failure of the player.
+        assert!(wait_until_ready(child, Duration::from_secs(20)).is_ok());
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_player_that_fails_while_starting_is_reported_after_the_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let work = temp.path();
+        write_update_log(work, "Update completed.\n", false);
+        // The test executable rejects --profile and exits with a failure, like a player that
+        // crashes while starting. A console program ends the input wait at once, so it is waited
+        // for first.
+        let exited = |argument: &str| {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .arg(argument)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            child.wait().unwrap();
+            child
+        };
+
+        assert!(wait_for_restart(work, exited("--list"), Duration::from_secs(20)).is_none());
+        let error = wait_for_restart(work, exited("--profile"), Duration::from_secs(20))
+            .expect("the failed start is reported");
+        assert!(error.to_string().starts_with("BMZ exited while starting ("), "{error}");
+        let log = fs::read_to_string(work.join("update.log")).unwrap();
+        assert_eq!(log, format!("Update completed.\nBMZ did not restart: {error}\n"));
     }
 
     #[test]

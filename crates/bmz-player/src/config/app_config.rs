@@ -27,7 +27,7 @@ pub struct AppConfig {
     pub tables: DifficultyTablesConfig,
     #[serde(default)]
     pub downloads: ChartDownloadsConfig,
-    #[serde(default)]
+    #[serde(default = "UpdatesConfig::before_launch_records")]
     pub updates: UpdatesConfig,
     #[serde(default)]
     pub discord: DiscordConfig,
@@ -812,6 +812,14 @@ impl Default for UpdatesConfig {
             // A new config belongs to a first launch, not to an update.
             last_run_version: env!("CARGO_PKG_VERSION").to_owned(),
         }
+    }
+}
+
+impl UpdatesConfig {
+    /// The settings of a saved config that has no `[updates]` section. It was written by a version
+    /// from before the launch records, like a section without `last_run_version`.
+    fn before_launch_records() -> Self {
+        Self { last_run_version: String::new(), ..Self::default() }
     }
 }
 

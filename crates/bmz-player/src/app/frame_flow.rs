@@ -279,13 +279,7 @@ impl WinitApp {
             practice_default_position,
         );
         let result_ir_panel = self.result.result_ir.as_mut();
-        let update_dialog = self
-            .jobs
-            .updates
-            .prompt
-            .as_ref()
-            .filter(|_| update_allowed)
-            .map(UpdatePrompt::as_dialog);
+        let update_dialog = self.jobs.updates.dialog().filter(|_| update_allowed);
         let obs_connection_status = self
             .integrations
             .obs_controller
@@ -380,7 +374,7 @@ impl WinitApp {
                     scene,
                     practice_overlay,
                     select_course_builder,
-                    self.jobs.updates.prompt.is_some() || self.select.delete_score_dialog.is_some(),
+                    self.jobs.updates.has_dialog() || self.select.delete_score_dialog.is_some(),
                 )
             });
         if !use_idle_frame {
