@@ -857,6 +857,13 @@ jobs:
             echo "BMZ_RIANIR_DEV_CLIENT_HASH must not be set for official releases" >&2
             exit 1
           fi
+      - name: Require the update key for published packages
+        if: ${{ needs.metadata.outputs.should_upload == 'true' }}
+        run: |
+          if [[ -z "${BMZ_UPDATE_PUBLIC_KEY:-}" ]]; then
+            echo "BMZ_UPDATE_PUBLIC_KEY must be configured for in-app updates of the Linux tar.gz" >&2
+            exit 1
+          fi
       - name: Build and verify runtime and corresponding sources
         id: package
         run: scripts/package-linux-tar.sh

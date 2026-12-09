@@ -105,8 +105,12 @@ pub(super) fn build_update_dialog(
             UpdateDialog::Preparing(candidate) => {
                 ui.label(tr!(text, "update-available", "version" => candidate.version.as_str()));
                 ui.spinner();
-                ui.label(tr!(text, "update-preparing"));
-                portable_restart_note(ui, candidate, text);
+                if is_linux_tar(candidate) {
+                    ui.label(tr!(text, "update-applying"));
+                } else {
+                    ui.label(tr!(text, "update-preparing"));
+                    portable_restart_note(ui, candidate, text);
+                }
             }
             UpdateDialog::Error { message, candidate } => {
                 ui.heading(tr!(text, "update-check-failed"));
@@ -154,12 +158,21 @@ pub(super) fn build_update_dialog(
 }
 
 /// The portable update closes BMZ Player before the helper's own window appears. Saying so here
-/// keeps the closing window from looking like a crash.
+/// keeps the closing window from looking like a crash. The Linux package restarts by itself.
 fn portable_restart_note(ui: &mut egui::Ui, candidate: &UpdateCandidate, text: Localizer) {
-    if candidate.asset.as_ref().is_some_and(|asset| asset.kind == UpdateAssetKind::WindowsPortable)
-    {
-        ui.label(tr!(text, "update-portable-restart-note"));
+    match candidate.asset.as_ref().map(|asset| asset.kind) {
+        Some(UpdateAssetKind::WindowsPortable) => {
+            ui.label(tr!(text, "update-portable-restart-note"));
+        }
+        Some(UpdateAssetKind::LinuxTar) => {
+            ui.label(tr!(text, "update-linux-tar-restart-note"));
+        }
+        _ => {}
     }
+}
+
+fn is_linux_tar(candidate: &UpdateCandidate) -> bool {
+    candidate.asset.as_ref().is_some_and(|asset| asset.kind == UpdateAssetKind::LinuxTar)
 }
 
 pub(super) fn release_body_excerpt(body: &str) -> Option<String> {
@@ -188,6 +201,7 @@ pub(super) fn update_asset_kind_label(kind: UpdateAssetKind, text: Localizer) ->
             tr!(text, "update-kind-macos-automatic")
         }
         UpdateAssetKind::MacosAppZip => tr!(text, "update-kind-macos-manual"),
+        UpdateAssetKind::LinuxTar => tr!(text, "update-kind-linux-tar"),
         UpdateAssetKind::Other => tr!(text, "update-kind-manual"),
     }
 }

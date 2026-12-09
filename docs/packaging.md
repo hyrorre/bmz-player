@@ -626,7 +626,7 @@ FFmpegは`ffmpeg-next`経由で音声/動画decodeに使います。Flatpak arti
 正式ReleaseではUbuntu 22.04 / glibc 2.35+ x86_64用の実行用・対応ソースを別々に配布します。
 `scripts/package-linux-tar.sh`と手動**Optional Linux tar.gz** workflowも利用できます。
 通常利用者は実行用だけを展開し、直下の`./bmz-player`を起動します。
-ホスト要件、保存先、手動更新、対応ソースの再ビルドは[Linux tar.gz](linux-tar.md)を参照してください。
+ホスト要件、保存先、更新、対応ソースの再ビルドは[Linux tar.gz](linux-tar.md)を参照してください。
 Flatpakの配布も継続します。
 
 ## GitHub Actionsのリリースビルド
@@ -665,7 +665,7 @@ Release assetには登録しません。
 
 ## アプリの更新確認
 
-WindowsはGitHub Releasesを更新確認先として使い、SemVerで最新版を比較します。
+WindowsとLinux tar.gzはGitHub Releasesを更新確認先として使い、SemVerで最新版を比較します。
 Stableはdraft / prereleaseを除外し、Prereleaseは非draft releaseを対象にします。
 macOSの更新対応bundleはSparkleのチャンネル・CPU別フィードを使います。
 
@@ -695,6 +695,8 @@ last_run_version = "0.5.5"
 
 Windowsは`updater/bmz-package.json`（旧配置は直下）の形式に従ってinstaller/portableを選択します。
 portableは署名付き更新情報とファイル一覧を検証し、専用helperで置換・復旧します。
+Linux tar.gzは署名付き`release.json`の`linux-x64-tar`のサイズ・SHA256と、アーカイブ内の`build-manifest.json`で検証し、
+展開したディレクトリの配布ファイルを本体が置き換えます。書き込めない配置や公開鍵のないビルドは手動更新を案内します。
 macOSはSparkleで署名済み`.app.zip`を適用します。いずれも検証後にユーザーが
 「更新して再起動」を選びます。旧版・開発ビルドなど形式不明の環境は手動更新を案内します。
 署名キー、helper自身の更新、橋渡し版、復旧手順は[自動更新](auto-update.md)を参照してください。

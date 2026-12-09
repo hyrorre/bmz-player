@@ -116,3 +116,22 @@ fn sxs_package_routes_protocols_one_through_three_via_the_flat_bridge() {
         Some(UpdateStep::Package(package)) if package.min_updater_protocol == 4
     ));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_tar_uses_the_signed_archive_size_and_hash_without_update_policy() {
+    let release = bmz_updater::release::verify_release(FIXTURE, KEY).unwrap();
+    let asset = linux_tar_artifact(&release).unwrap();
+    assert_eq!(asset.name, "bmz-player-v0.5.0-linux-x64.tar.gz");
+    assert_eq!(
+        asset.download_url,
+        "https://github.com/hyrorre/bmz-player/releases/download/v0.5.0/bmz-player-v0.5.0-linux-x64.tar.gz"
+    );
+    assert_eq!(asset.size, 123_456_789);
+    assert_eq!(asset.sha256.as_deref(), Some(&*"c".repeat(64)));
+    assert_eq!(asset.kind, UpdateAssetKind::LinuxTar);
+    // The Windows projection of the same release is unchanged.
+    assert!(
+        release.windows_updates().packages.iter().all(|package| package.target == "windows-x64")
+    );
+}

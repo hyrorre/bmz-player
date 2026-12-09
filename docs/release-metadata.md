@@ -23,6 +23,10 @@ v1はWindows x64、macOS arm64/x64、Linux x64 Flatpak/tarの5ビルドと、Win
 macOSの2 ZIP、Flatpak、Linux実行用/ソースtarの7配布物を収録します。Windowsの2配布物は同じ
 実行ファイルを参照し、ソースtarはLinux tarビルドへ対応付けます。manifest自身のハッシュは含めません。
 
+Linux tar.gzのアプリ内更新は、`linux-x64-tar`ビルドの実行用tar（`kind`は`tar`）の`url`・`size`・`sha256`だけを使います。
+既存のWindowsクライアントは`update`がWindows以外の配布物に付くと検証に失敗するため、Linux tarには`update`を付けません。
+必要なupdater protocolは、アーカイブ内の`build-manifest.json`の`min_updater_protocol`で示します（[自動更新](auto-update.md#linux-targz)）。
+
 署名対象はトップレベルの`signature`だけを除いた全JSONです。RFC 8785のJCSで正規化したUTF-8へ
 署名します。v1の数値はJSON整数表記の非負safe integer（最大2^53-1）に限定し、浮動小数点・指数表記を
 必要としません。実際のサイズは2 GiB未満、protocolは正の整数です。未知・重複フィールド、不正なUnicode、

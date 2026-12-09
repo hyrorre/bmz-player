@@ -1,0 +1,298 @@
+//! Linux tar.gz packages: the build manifest inside the archive, safe extraction, and the
+//! replacement of an extracted package in place, with rollback.
+//!
+//! Linux keeps files that are already open usable after a rename, so the running player
+//! applies the update itself. Top-level entries (`bin`, `lib`, `resources`, ...) are swapped
+//! as a whole, which keeps the window with mixed old and new files to a few renames. Entries
+//! that the old package did not ship, such as files a user added under `resources`, move into
+//! the new tree first; the package's `data/` directory and the work directory are never
+//! touched.
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    io::Read,
+    path::Path,
+};
+
+mod apply;
+mod extract;
+
+pub use apply::{
+    Applied, Recovered, WorkDir, apply, new_work_dir, pending_update, prepare, prune_stale_jobs,
+    recover,
+};
+pub use extract::{Extracted, extract, package_dir_name};
+
+/// The layout and journal version this reader applies. A package that needs more is
+/// refused, and the release page is shown instead.
+pub const PROTOCOL: u32 = 1;
+pub const MANIFEST: &str = "build-manifest.json";
+pub const LAUNCHER: &str = "bmz-player";
+pub const TARGET: &str = "x86_64-unknown-linux-gnu";
+/// Never part of a package: the update work directory and the portable data directory.
+const RESERVED: &[&str] = &[crate::WORK_DIR, "data"];
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ENTRIES: usize = 200_000;
+const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// `build-manifest.json` from `installer/linux-tar/manifest.py`. Only the fields the
+/// updater needs are read; the rest describes the build and the corresponding sources.
+#[derive(Debug, Clone, Deserialize)]
+pub struct BuildManifest {
+    pub schema: u32,
+    pub version: String,
+    pub target: String,
+    /// Absent in packages built before in-app updates, which need protocol 1.
+    #[serde(default = "first_protocol")]
+    pub min_updater_protocol: u32,
+    pub files: BuildFiles,
+}
+
+fn first_protocol() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BuildFiles {
+    /// Every file and symlink of the runtime archive except the manifest itself.
+    pub runtime: BTreeMap<String, Entry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Entry {
+    File(FileEntry),
+    Symlink(SymlinkEntry),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileEntry {
+    pub sha256: String,
+    pub size: u64,
+    pub executable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SymlinkEntry {
+    pub symlink: String,
+}
+
+impl BuildManifest {
+    pub fn read(root: &Path) -> Result<Self> {
+        let path = root.join(MANIFEST);
+        crate::manifest::reject_link(&path)?;
+        let file = File::open(&path).with_context(|| format!("open {}", path.display()))?;
+        ensure!(file.metadata()?.len() <= MAX_MANIFEST_BYTES, "build manifest too large");
+        let mut bytes = Vec::new();
+        file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
+        let manifest: Self = serde_json::from_slice(&bytes)
+            .with_context(|| format!("invalid build manifest {}", path.display()))?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.schema == 2, "unsupported build manifest schema {}", self.schema);
+        ensure!(self.target == TARGET, "unsupported package target {}", self.target);
+        let version = crate::manifest::version(&self.version)?;
+        ensure!(version.to_string() == self.version, "noncanonical package version");
+        ensure!(self.min_updater_protocol > 0, "invalid updater protocol");
+        let files = &self.files.runtime;
+        ensure!(!files.is_empty() && files.len() <= MAX_ENTRIES, "invalid package file count");
+        for (path, entry) in files {
+            package_path(path)?;
+            match entry {
+                Entry::File(file) => {
+                    ensure!(lower_hex(&file.sha256), "invalid hash for {path}");
+                    ensure!(file.size <= MAX_FILE_BYTES, "file too large: {path}");
+                }
+                Entry::Symlink(link) => symlink_target(path, &link.symlink)?,
+            }
+        }
+        // A path cannot be both a file and the directory of another file.
+        for path in files.keys() {
+            for ancestor in ancestors(path) {
+                ensure!(!files.contains_key(ancestor), "package path below a file: {path}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Entries directly below the package directory, the manifest included.
+    pub fn top_level(&self) -> BTreeSet<String> {
+        self.files
+            .runtime
+            .keys()
+            .map(|path| path.split('/').next().unwrap_or(path).to_owned())
+            .chain([MANIFEST.to_owned()])
+            .collect()
+    }
+
+    /// Directories that contain package entries.
+    pub fn directories(&self) -> BTreeSet<&str> {
+        self.files.runtime.keys().flat_map(|path| ancestors(path)).collect()
+    }
+
+    pub fn total_size(&self) -> u64 {
+        self.files
+            .runtime
+            .values()
+            .map(|entry| match entry {
+                Entry::File(file) => file.size,
+                Entry::Symlink(_) => 0,
+            })
+            .sum()
+    }
+}
+
+/// `a/b/c` yields `a/b` and `a`.
+pub(crate) fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    let mut rest = path;
+    std::iter::from_fn(move || {
+        let (parent, _) = rest.rsplit_once('/')?;
+        rest = parent;
+        Some(parent)
+    })
+}
+
+fn lower_hex(value: &str) -> bool {
+    value.len() == 64
+        && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// A relative path below the package directory, with `/` separators.
+pub(crate) fn package_path(path: &str) -> Result<()> {
+    ensure!(!path.is_empty() && !path.contains('\0'), "invalid package path {path:?}");
+    let mut components = path.split('/');
+    let first = components.next().unwrap_or_default();
+    ensure!(!RESERVED.contains(&first) && path != MANIFEST, "reserved package path {path:?}");
+    for component in path.split('/') {
+        ensure!(
+            !component.is_empty() && component != "." && component != "..",
+            "invalid package path {path:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Package symlinks are relative and stay inside the package directory.
+pub(crate) fn symlink_target(path: &str, target: &str) -> Result<()> {
+    ensure!(
+        !target.is_empty() && !target.starts_with('/') && !target.contains('\0'),
+        "invalid symlink target for {path}"
+    );
+    let mut depth = path.matches('/').count();
+    for component in target.split('/') {
+        match component {
+            "" | "." => {}
+            ".." => {
+                depth = depth.checked_sub(1).with_context(|| {
+                    format!("symlink leaves the package directory: {path} -> {target}")
+                })?;
+            }
+            _ => depth += 1,
+        }
+    }
+    Ok(())
+}
+
+fn exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Whether this process may rename entries in `path`, a directory.
+pub fn writable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string for the duration of the call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+
+/// Whether the package directory and its top-level directories can be replaced.
+pub fn package_writable(root: &Path) -> bool {
+    writable(root)
+        && BuildManifest::read(root).is_ok_and(|manifest| {
+            manifest.top_level().iter().all(|name| {
+                let path = root.join(name);
+                !fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) || writable(&path)
+            })
+        })
+}
+
+pub fn available_space(path: &Path) -> Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: statvfs fills the zeroed struct; `path` is NUL-terminated.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // The field types are narrower on 32-bit targets.
+    #[allow(clippy::useless_conversion)]
+    let (blocks, size) = (u64::from(stat.f_bavail), u64::from(stat.f_frsize));
+    Ok(blocks.saturating_mul(size))
+}
+
+/// The lock every packaged process holds shared, and an update holds exclusively.
+/// `None` when the package directory is read-only and no lock file exists yet: such a
+/// package cannot be updated in place by this user.
+pub fn open_instance_lock(root: &Path) -> Result<Option<File>> {
+    let work = root.join(crate::WORK_DIR);
+    crate::manifest::reject_link(&work)?;
+    let path = root.join(crate::INSTANCE_LOCK);
+    crate::manifest::reject_link(&path)?;
+    match File::open(&path) {
+        Ok(file) => return Ok(Some(file)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let created = fs::create_dir_all(&work).and_then(|()| {
+        match File::options().read(true).write(true).create_new(true).open(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => File::open(&path),
+            result => result,
+        }
+    });
+    match created {
+        Ok(file) => Ok(Some(file)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error).with_context(|| format!("create {}", path.display())),
+    }
+}
+
+fn first_mismatch(
+    actual: &BTreeMap<String, Entry>,
+    expected: &BTreeMap<String, Entry>,
+) -> Option<String> {
+    expected
+        .iter()
+        .find(|(path, entry)| actual.get(*path) != Some(entry))
+        .map(|(path, _)| path.clone())
+        .or_else(|| actual.keys().find(|path| !expected.contains_key(*path)).cloned())
+}
+
+fn bail_mismatch(
+    actual: &BTreeMap<String, Entry>,
+    expected: &BTreeMap<String, Entry>,
+    what: &str,
+) -> Result<()> {
+    if let Some(path) = first_mismatch(actual, expected) {
+        bail!("{what} does not match its build manifest: {path}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

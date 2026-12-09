@@ -65,10 +65,24 @@ pub(super) fn build_storage_section(
             }
         }
     }
-    if let Some(note) = update_guidance(distribution, &app_paths.data_dir, text) {
+    if let Some(note) = storage_update_note(distribution, &app_paths.data_dir, text) {
         ui.add_space(4.0);
         ui.small(note);
     }
+}
+
+/// 保存先の下に出す更新の案内。アプリ内で更新できる tar.gz では、手動の手順ではなく
+/// 更新で置き換わる範囲を示す。
+pub(super) fn storage_update_note(
+    distribution: &Distribution,
+    data_dir: &Path,
+    text: Localizer,
+) -> Option<String> {
+    if distribution.kind == DistributionKind::LinuxTar && distribution.update == UpdateMethod::InApp
+    {
+        return Some(tr!(text, "update-guidance-linux-tar-in-app"));
+    }
+    update_guidance(distribution, data_dir, text)
 }
 
 pub(super) fn distribution_label(
@@ -101,7 +115,8 @@ pub(super) fn update_method_label(method: UpdateMethod, text: Localizer) -> Stri
     }
 }
 
-/// 自動更新のない配布形式で、更新の手順とデータの引き継ぎを案内する。
+/// 手動で更新するときの手順とデータの引き継ぎを案内する。Linux tar.gz はアプリ内で更新できない
+/// 場合（更新ダイアログに更新ファイルがない場合を含む）に使う。
 pub(super) fn update_guidance(
     distribution: &Distribution,
     data_dir: &Path,

@@ -14,6 +14,8 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+pub mod linux_tar;
 pub mod sparkle;
 const GITHUB_API_REPO: &str = "https://api.github.com/repos/hyrorre/bmz-player";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/hyrorre/bmz-player/releases";
@@ -45,6 +47,8 @@ pub enum UpdateAssetKind {
     WindowsInstaller,
     WindowsPortable,
     MacosAppZip,
+    /// The Linux tar.gz runtime archive, applied to the extracted package in place.
+    LinuxTar,
     Other,
 }
 
@@ -67,6 +71,52 @@ pub struct DownloadedUpdate {
     pub path: PathBuf,
     pub work: Option<PathBuf>,
     _cache_lease: Option<UpdateCacheLease>,
+    #[cfg(target_os = "linux")]
+    prepared: Option<PreparedLease>,
+}
+
+/// Removes a prepared Linux update that is dropped without being applied.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone)]
+struct PreparedLease(Arc<linux_tar::PreparedWork>);
+
+#[cfg(target_os = "linux")]
+impl PartialEq for PreparedLease {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Eq for PreparedLease {}
+
+impl DownloadedUpdate {
+    /// The prepared Linux package update, which is then kept for the update to apply.
+    #[cfg(target_os = "linux")]
+    pub fn take_prepared_package(&self) -> Option<PathBuf> {
+        self.prepared.as_ref().map(|prepared| prepared.0.take())
+    }
+}
+
+/// What the player does once the update is handed over: let the Windows helper replace the
+/// files, or start the Linux package that was already replaced.
+pub enum Handoff {
+    Helper(bmz_updater::process::Handoff),
+    #[cfg(target_os = "linux")]
+    Restart(linux_tar::Restart),
+}
+
+impl Handoff {
+    pub fn commit(self) -> Result<()> {
+        match self {
+            Self::Helper(handoff) => handoff.commit(),
+            #[cfg(target_os = "linux")]
+            Self::Restart(restart) => {
+                linux_tar::request_restart(restart);
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -124,6 +174,8 @@ pub fn installed_package() -> Option<(PathBuf, PackageManifest)> {
 }
 
 pub fn startup_guard() -> Result<Option<bmz_updater::process::InstanceGuard>> {
+    #[cfg(target_os = "linux")]
+    linux_tar::startup()?;
     #[cfg(windows)]
     {
         let exe = std::env::current_exe()?;
@@ -211,6 +263,8 @@ pub async fn check_for_update(channel: UpdateChannelConfig) -> Result<Option<Upd
                 Some(PackageKind::Installer),
             );
         }
+    } else if let Some(asset) = linux_tar_asset(&client, &release).await? {
+        selected = Some(asset);
     } else if cfg!(target_os = "macos") {
         selected = select_asset(&release.assets, &release.tag_name, "macos", target_arch(), None);
     }
@@ -220,6 +274,65 @@ pub async fn check_for_update(channel: UpdateChannelConfig) -> Result<Option<Upd
         asset.sha256 = fetch_sha256(&client, &release.assets, &asset.name).await?;
     }
     Ok(Some(candidate(release, selected)))
+}
+
+/// The Linux tar.gz archive from the signed `release.json`, for a package that can update
+/// itself. `release.json` carries no update policy for it; the archive's own build manifest
+/// says which updater it needs.
+async fn linux_tar_asset(
+    client: &reqwest::Client,
+    release: &GithubRelease,
+) -> Result<Option<UpdateAsset>> {
+    #[cfg(target_os = "linux")]
+    {
+        let Some((root, _)) = linux_tar::installed() else {
+            return Ok(None);
+        };
+        let Some(key) = PUBLIC_KEY.filter(|key| !key.is_empty()) else {
+            return Ok(None);
+        };
+        if !linux_tar::in_app_available(&root) {
+            return Ok(None);
+        }
+        let Some(metadata) = release.assets.iter().find(|asset| asset.name == "release.json")
+        else {
+            return Ok(None);
+        };
+        ensure!(metadata.size <= 1024 * 1024, "update manifest too large");
+        let bytes = bounded_bytes(client, &metadata.browser_download_url, 1024 * 1024).await?;
+        let signed = bmz_updater::release::verify_release(&bytes, key)?;
+        ensure!(
+            signed.version == release.tag_name.trim_start_matches('v'),
+            "release/manifest version mismatch"
+        );
+        Ok(linux_tar_artifact(&signed))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (client, release);
+        Ok(None)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_tar_artifact(release: &bmz_updater::release::Release) -> Option<UpdateAsset> {
+    if target_arch() != "x64" {
+        return None;
+    }
+    let name = format!("bmz-player-v{}-linux-x64.tar.gz", release.version);
+    release
+        .artifacts
+        .iter()
+        .find(|artifact| {
+            artifact.name == name && artifact.build == "linux-x64-tar" && artifact.kind == "tar"
+        })
+        .map(|artifact| UpdateAsset {
+            name: artifact.name.clone(),
+            download_url: artifact.url.clone(),
+            size: artifact.size,
+            sha256: Some(artifact.sha256.clone()),
+            kind: UpdateAssetKind::LinuxTar,
+        })
 }
 
 fn update_metadata_asset(assets: &[GithubAsset]) -> Option<&GithubAsset> {
@@ -395,29 +508,53 @@ async fn download_update_with_client(
     }
     .await?;
     progress.checkpoint()?;
-    let work = if asset.kind == UpdateAssetKind::WindowsPortable {
-        progress.extracting.store(true, Ordering::Relaxed);
-        let (root, installed) =
-            installed_package().context("portable installation metadata missing")?;
-        ensure!(installed.kind == PackageKind::Portable, "not a portable installation");
-        let work = bmz_updater::transaction::new_work_dir(&root)?;
-        cleanup.directories.push(work.clone());
-        let new =
-            bmz_updater::archive::extract(&path, &work.join("stage"), || progress.checkpoint())?;
-        ensure!(
-            new.version == candidate.version && new.target == installed.target,
-            "downloaded package identity mismatch"
-        );
-        bmz_updater::transaction::preflight(&root, &work)?;
-        Some(work)
-    } else {
-        None
+    #[cfg(target_os = "linux")]
+    let mut prepared = None;
+    let work = match asset.kind {
+        UpdateAssetKind::WindowsPortable => {
+            progress.extracting.store(true, Ordering::Relaxed);
+            let (root, installed) =
+                installed_package().context("portable installation metadata missing")?;
+            ensure!(installed.kind == PackageKind::Portable, "not a portable installation");
+            let work = bmz_updater::transaction::new_work_dir(&root)?;
+            cleanup.directories.push(work.clone());
+            let new = bmz_updater::archive::extract(&path, &work.join("stage"), || {
+                progress.checkpoint()
+            })?;
+            ensure!(
+                new.version == candidate.version && new.target == installed.target,
+                "downloaded package identity mismatch"
+            );
+            bmz_updater::transaction::preflight(&root, &work)?;
+            Some(work)
+        }
+        #[cfg(target_os = "linux")]
+        UpdateAssetKind::LinuxTar => {
+            progress.extracting.store(true, Ordering::Relaxed);
+            let (root, _) = linux_tar::installed().context("Linux package metadata missing")?;
+            let work = bmz_updater::linux_tar::new_work_dir(&root)?;
+            cleanup.directories.push(work.path.clone());
+            bmz_updater::linux_tar::prepare(&root, &path, &work.path, &candidate.version, || {
+                progress.checkpoint()
+            })?;
+            let path = work.path.clone();
+            prepared = Some(PreparedLease(Arc::new(linux_tar::PreparedWork::new(work))));
+            Some(path)
+        }
+        _ => None,
     };
     // Ownership transfers to the completed update, which still needs the files
     // for installation. Existing update backups are never owned by this guard.
     cleanup.directories.clear();
     let cache_lease = cleanup.lease.take().map(|file| UpdateCacheLease { _lock: Arc::new(file) });
-    Ok(DownloadedUpdate { candidate, path, work, _cache_lease: cache_lease })
+    Ok(DownloadedUpdate {
+        candidate,
+        path,
+        work,
+        _cache_lease: cache_lease,
+        #[cfg(target_os = "linux")]
+        prepared,
+    })
 }
 
 pub fn current_version() -> &'static str {

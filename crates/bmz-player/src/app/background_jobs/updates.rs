@@ -258,9 +258,11 @@ impl WinitApp {
                     return;
                 };
                 match candidate.asset.as_ref().map(|asset| asset.kind) {
-                    Some(UpdateAssetKind::WindowsInstaller | UpdateAssetKind::WindowsPortable) => {
-                        self.spawn_update_download(candidate)
-                    }
+                    Some(
+                        UpdateAssetKind::WindowsInstaller
+                        | UpdateAssetKind::WindowsPortable
+                        | UpdateAssetKind::LinuxTar,
+                    ) => self.spawn_update_download(candidate),
                     Some(UpdateAssetKind::MacosAppZip) if crate::update::sparkle::available() => {
                         crate::update::sparkle::download();
                     }
@@ -366,8 +368,25 @@ impl WinitApp {
                 let (tx, rx) = mpsc::channel();
                 self.jobs.updates.prompt = Some(UpdatePrompt::Preparing(downloaded.candidate));
                 thread::Builder::new().name("update-handoff".into()).spawn(move || {
-                    let _ = tx.send(bmz_updater::process::start(&request));
+                    let _ = tx.send(
+                        bmz_updater::process::start(&request).map(crate::update::Handoff::Helper),
+                    );
                 })?;
+                self.jobs.updates.pending_handoff = Some(rx);
+                Ok(())
+            }
+            #[cfg(target_os = "linux")]
+            Some(UpdateAssetKind::LinuxTar) => {
+                let work = downloaded.take_prepared_package().context("missing staged update")?;
+                let text = Localizer::new(self.boot.profile_config.ui.locale());
+                let (tx, rx) = mpsc::channel();
+                crate::update::linux_tar::spawn_apply(
+                    work,
+                    self.update_restart_context(),
+                    text.text("update-linux-tar-failed"),
+                    tx,
+                )?;
+                self.jobs.updates.prompt = Some(UpdatePrompt::Preparing(downloaded.candidate));
                 self.jobs.updates.pending_handoff = Some(rx);
                 Ok(())
             }

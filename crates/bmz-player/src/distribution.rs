@@ -25,7 +25,8 @@ pub enum UpdateMethod {
     /// Reinstall a newer `.flatpak` bundle, or `flatpak update` when installed from a remote.
     /// The release bundle carries no `--repo-url`, so it is not always updatable by Flatpak.
     Flatpak,
-    /// Extract the new tar.gz into a new directory.
+    /// Extract the new tar.gz into a new directory. Linux tar.gz packages that cannot update
+    /// themselves: builds without the update key, or a package directory the user cannot change.
     ManualArchive,
     /// No supported update path; download from the release page or rebuild.
     Manual,
@@ -101,12 +102,25 @@ pub fn current() -> &'static Distribution {
     CURRENT.get_or_init(|| {
         let exe = std::env::current_exe().ok().map(|path| path.canonicalize().unwrap_or(path));
         let windows_kind = crate::update::installed_package().map(|(_, manifest)| manifest.kind);
-        detect(DetectInput {
+        let detected = detect(DetectInput {
             exe: exe.as_deref(),
             windows_package: windows_kind,
             flatpak: Path::new("/.flatpak-info").exists(),
             sparkle: crate::update::sparkle::available(),
-        })
+        });
+        #[cfg(target_os = "linux")]
+        let detected = {
+            let mut detected = detected;
+            if detected
+                .package_root
+                .as_deref()
+                .is_some_and(crate::update::linux_tar::in_app_available)
+            {
+                detected.update = UpdateMethod::InApp;
+            }
+            detected
+        };
+        detected
     })
 }
 

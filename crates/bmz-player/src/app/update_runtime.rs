@@ -8,7 +8,7 @@ pub(super) struct AppUpdateRuntime {
     pub(super) pending_download: Option<Receiver<Result<DownloadedUpdate>>>,
     pub(super) progress: Option<Arc<crate::update::DownloadProgress>>,
     pub(super) downloaded: Option<DownloadedUpdate>,
-    pub(super) pending_handoff: Option<Receiver<Result<bmz_updater::process::Handoff>>>,
+    pub(super) pending_handoff: Option<Receiver<Result<crate::update::Handoff>>>,
     pub(super) prompt: Option<UpdatePrompt>,
     /// The version this launch was updated to, until the notice is closed. Update checks and
     /// Sparkle replace `prompt`, so the notice is kept apart and shown in front of it.

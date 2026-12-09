@@ -47,8 +47,13 @@ if [[ -z "$archive" ]]; then
   context="$work/source/installer/linux-tar"
   "$engine" build "${build_args[@]}" --target build -t bmz-linux-tar-build "$context"
   image_id=$("$engine" image inspect --format '{{.Id}}' bmz-linux-tar-build)
-  "$engine" run --rm "${run_args[@]}" \
-    -e "BMZ_BUILD_IMAGE_ID=$image_id" \
+  # The public key lets the player verify release.json for in-app updates.
+  # Builds without it (local or optional runs) offer only the manual update.
+  build_env=(-e "BMZ_BUILD_IMAGE_ID=$image_id")
+  if [[ -n "${BMZ_UPDATE_PUBLIC_KEY:-}" ]]; then
+    build_env+=(-e "BMZ_UPDATE_PUBLIC_KEY=$BMZ_UPDATE_PUBLIC_KEY")
+  fi
+  "$engine" run --rm "${run_args[@]}" "${build_env[@]}" \
     -v "$work/source:/source:ro" -v "$work:/output" \
     bmz-linux-tar-build bash /source/installer/linux-tar/build.sh
   built_archive=$(find "$work" -maxdepth 1 -name 'bmz-player-v*-linux-x64.tar.gz')

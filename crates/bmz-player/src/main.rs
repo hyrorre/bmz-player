@@ -278,6 +278,20 @@ async fn main() -> ExitCode {
         }
     };
 
+    // The window can close while a Linux package update replaces files; let it finish.
+    #[cfg(target_os = "linux")]
+    bmz_player::update::linux_tar::finish_apply();
+    #[cfg(target_os = "linux")]
+    if result.is_ok()
+        && let Some(restart) = bmz_player::update::linux_tar::take_restart()
+    {
+        tracing::info!("restarting the updated Linux package");
+        log_session_end(&logging, true);
+        drop(logging);
+        let error = bmz_player::update::linux_tar::restart(restart);
+        bmz_player::stdio::stderr_line(format_args!("Error: {error:#}"));
+        return ExitCode::FAILURE;
+    }
     match result {
         Ok(()) => {
             log_session_end(&logging, true);

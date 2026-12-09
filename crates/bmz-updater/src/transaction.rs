@@ -80,7 +80,7 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
     durable_rename(&tmp, path)
 }
 
-fn durable_rename(source_path: &Path, path: &Path) -> Result<()> {
+pub(crate) fn durable_rename(source_path: &Path, path: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Storage::FileSystem::{

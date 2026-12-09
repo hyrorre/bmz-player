@@ -44,6 +44,12 @@ and runs:
 cargo build --offline --locked --release -p bmz-player --no-default-features --features pulseaudio,pipewire,linux-evdev
 ```
 
+Official builds embed the release-signing public key that the in-app updater uses
+to check `release.json`. It is recorded as `update_public_key` in the manifest
+(null when the build had none). Export it as `BMZ_UPDATE_PUBLIC_KEY` before the
+rebuild to keep in-app updates; without it, the rebuilt player only offers the
+manual update.
+
 Source hashes and original configure commands are in ffmpeg/ and pipewire/.
 Only the installation prefixes change. The executable is
 `$BMZ_REBUILD_DIR/target/release/bmz-player`; retain the rebuilt FFmpeg/PipeWire

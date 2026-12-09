@@ -257,6 +257,15 @@ fn linux_package_update_guidance_follows_the_data_location() {
     assert!(outside.contains("same absolute path"), "{outside}");
     assert!(outside.contains("no user data or downloaded charts remain"), "{outside}");
 
+    // アプリ内で更新できる tar.gz では、保存先の下に手動の手順ではなく置き換わる範囲を出す。
+    // 更新ファイルがないときの更新ダイアログは、引き続き手動の手順を案内する。
+    assert_eq!(storage_update_note(&tar, &xdg, text), update_guidance(&tar, &xdg, text));
+    let in_app = crate::distribution::Distribution { update: UpdateMethod::InApp, ..tar.clone() };
+    let note = storage_update_note(&in_app, &xdg, text).unwrap();
+    assert!(note.contains("Check for updates"), "{note}");
+    assert!(note.contains("replaces only the package files"), "{note}");
+    assert!(update_guidance(&in_app, &xdg, text).unwrap().contains("carries over"));
+
     let flatpak = crate::distribution::Distribution {
         kind: DistributionKind::LinuxFlatpak,
         update: UpdateMethod::Flatpak,
