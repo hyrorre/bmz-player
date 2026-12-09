@@ -123,6 +123,32 @@ fn prepared_play_visual_offset_change_updates_session_and_snapshot_before_worker
 }
 
 #[test]
+fn realtime_profile_sync_updates_show_hidden_notes_on_session_and_snapshot() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.show_hidden_notes = false;
+    let session = crate::screens::play_session::build_game_session(
+        std::sync::Arc::new(app_test_chart()),
+        &profile,
+        crate::screens::play_session::PlaySessionOptions::default(),
+    );
+    let mut gameplay = crate::gameplay_runtime::GameplayClient::new(session);
+    let applied_arrange = crate::screens::play_session::AppliedArrange::default();
+    let mut last_play_snapshot = Some(RenderSnapshot::default());
+
+    for enabled in [true, false] {
+        profile.play.show_hidden_notes = enabled;
+        sync_play_realtime_profile_settings(
+            Some((&mut gameplay, &applied_arrange)),
+            None,
+            &mut last_play_snapshot,
+            &profile,
+        );
+        assert_eq!(gameplay.prepared_session().unwrap().show_hidden_notes, enabled);
+        assert_eq!(last_play_snapshot.as_ref().unwrap().show_hidden_notes, enabled);
+    }
+}
+
+#[test]
 fn pending_play_uses_preload_input_before_session_install() {
     use bmz_core::input::InputKind;
     use bmz_gameplay::input::backend::InputBackend;

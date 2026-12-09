@@ -115,10 +115,18 @@ impl WinitApp {
         }
         self.sync_changed_gamepad_analog_config_from_profile(&before.input);
         self.sync_changed_select_input_mode_from_profile(&before.input);
-        if profile_lane_settings_changed(&before.lane, &self.boot.profile_config.lane)
-            || before.play.lane_effect != self.boot.profile_config.play.lane_effect
-        {
+        let lane_settings_changed =
+            profile_lane_settings_changed(&before.lane, &self.boot.profile_config.lane)
+                || before.play.lane_effect != self.boot.profile_config.play.lane_effect;
+        if lane_settings_changed {
             self.sync_active_play_lane_settings_from_profile(&before.lane, before.play.lane_effect);
+        }
+        if (lane_settings_changed
+            || before.play.show_hidden_notes != self.boot.profile_config.play.show_hidden_notes)
+            && let Some(practice) = self.play.practice_session.as_mut()
+            && practice.phase == PracticePhase::Config
+        {
+            practice.preview_time_ms = None;
         }
         if select_entry == Some(SettingsEntryId::HispeedMode) {
             self.reload_select_items();

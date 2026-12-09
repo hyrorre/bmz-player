@@ -536,6 +536,7 @@ pub(in crate::app) fn sync_play_realtime_profile_settings(
                 crate::config::play::play_offsets_from_profile_for_mode(&profile, key_mode);
             session.input_offset_auto_adjust_enabled = profile.judge.visual_offset_auto_adjust;
             session.guide_se_enabled = profile.play.guide_se;
+            session.show_hidden_notes = profile.play.show_hidden_notes;
             let auto_adjust_available = session.replay_player.is_none()
                 && !session.autoplay.as_ref().is_some_and(|autoplay| autoplay.is_full());
             if session.input_offset_auto_adjust_enabled && auto_adjust_available {

@@ -600,6 +600,7 @@ pub fn update_render_snapshot_play_options(
         current_scroll_multiplier_for_session(session, lane_render_now),
     );
     snapshot.hidden_cover = session.hidden_cover;
+    snapshot.show_hidden_notes = session.show_hidden_notes;
     snapshot.judge_timing_offset_ms = judge_timing_offset_ms(session);
     snapshot.judge_timing_auto_adjust = session.input_offset_auto_adjust_enabled;
 }

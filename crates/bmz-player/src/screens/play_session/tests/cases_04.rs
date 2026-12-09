@@ -518,6 +518,69 @@ fn practice_displays_source_hidden_notes_without_revealing_masked_notes() {
 }
 
 #[test]
+fn practice_enabling_show_hidden_notes_mid_play_keeps_masked_notes_hidden() {
+    use crate::screens::play_snapshot::{
+        PlayfieldProjection, ProjectionClock,
+        build_render_snapshot_with_target_and_bga_frames_cached,
+    };
+    use bmz_render::snapshot::NoteVisualKind;
+
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.show_hidden_notes = false;
+    let mut source = chart();
+    let mut hidden = note(1, Lane::Key1, 1_750_000);
+    hidden.kind = NoteKind::Invisible;
+    source.lane_notes[Lane::Key1.index()].push(hidden);
+    source.lane_notes[Lane::Key2.index()].push(note(2, Lane::Key2, 1_750_000));
+    source.lane_notes[Lane::Key3.index()].push(note(3, Lane::Key3, 2_200_000));
+    let preloaded = preloaded_play_session(source);
+    let mut prepared = build_practice_prepared_from_preloaded(
+        preloaded,
+        &profile,
+        &PracticeProperty { start_time_ms: 2_000, end_time_ms: 3_000, ..Default::default() },
+        PlaySessionOptions::default(),
+        Box::new(NullInputBackend),
+    );
+    let mut projections =
+        PlayfieldProjection::pool(&prepared.session, &prepared.render_snapshot_cache);
+
+    let now = TimeUs(1_500_000);
+    let initial = build_render_snapshot_with_target_and_bga_frames_cached(
+        &prepared.session,
+        now,
+        &[],
+        None,
+        None,
+        None,
+        &Default::default(),
+        &prepared.render_snapshot_cache,
+    );
+    assert!(initial.visible_notes[Lane::Key1.index()].is_empty());
+    assert!(initial.visible_notes[Lane::Key2.index()].is_empty());
+
+    prepared.session.show_hidden_notes = true;
+    let updated = build_render_snapshot_with_target_and_bga_frames_cached(
+        &prepared.session,
+        now,
+        &[],
+        None,
+        None,
+        None,
+        &Default::default(),
+        &prepared.render_snapshot_cache,
+    );
+    assert_eq!(updated.visible_notes[Lane::Key1.index()][0].kind, NoteVisualKind::Invisible);
+    assert!(updated.visible_notes[Lane::Key2.index()].is_empty());
+    assert_eq!(updated.visible_notes[Lane::Key3.index()][0].kind, NoteVisualKind::Tap);
+
+    let projection = Arc::get_mut(&mut projections[0]).unwrap();
+    projection.update(&prepared.session, now);
+    let mut projected = updated.clone();
+    projection.project(&mut projected, now, &mut ProjectionClock::default());
+    assert_eq!(projected.visible_notes, updated.visible_notes);
+}
+
+#[test]
 fn build_practice_session_preserves_preloaded_hsfix_and_rule_mode() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.lane.target_green_number = 300;
