@@ -85,17 +85,27 @@ Set **Rule** and **LN mode** in Settings → **Gameplay** back to the settings y
 
 ## Where logs and data are stored
 
-Press **F1** to open the BMZ Menu, go to **General**, and use the buttons under **Open directory** to open each folder.
+Press **F1** to open the BMZ Menu, go to **General**, and check where each folder is under **Storage**.
+Use **Open** to open a folder and **Copy path** to copy its location.
+The package type and how it is updated are also shown there.
 
-| Button | Contents |
+| Item | Contents |
 | --- | --- |
-| data_dir | Settings, scores, replays, and skins you added |
-| logs_dir | Logs |
-| cache_dir | Temporary files. They are recreated as needed if you delete them |
-| resource_dir | Files bundled with BMZ Player. They are overwritten by updates |
+| User data | Settings, scores, replays, and skins you added |
+| Current profile | Settings and scores of the profile you are using |
+| Replays | Replays of the profile you are using |
+| Logs | Logs |
+| Cache | Temporary files. They are recreated as needed if you delete them |
+| Bundled resources | Files bundled with BMZ Player. They are overwritten by updates |
 
-Back up data_dir to keep your settings and scores safe.
+Back up the user data folder to keep your settings and scores safe.
 Quit BMZ Player before making a backup.
+
+### Storage and updates on Linux
+
+- **tar.gz version**: User data is stored in `~/.local/share/bmz-player`. To update, extract the new tar.gz into another folder and start `./bmz-player` from it. Your data carries over as is.
+- **Portable tar.gz**: Create a `data` folder next to `./bmz-player` in the extracted folder to store your data there. When you update, move the `data` folder into the newly extracted folder.
+- **Flatpak version**: Updated by Flatpak. Its data is in `~/.var/app/net.hyrorre.BMZPlayer` and is not shared with the tar.gz version. To remove the data as well, run `flatpak uninstall --delete-data net.hyrorre.BMZPlayer`.
 
 ## Report a problem
 
@@ -104,5 +114,5 @@ The following information helps us find the cause:
 
 - Your OS and BMZ Player version
 - What you did and what happened
-- The log files in logs_dir
+- The log files in the Logs folder
 - Screenshots if useful (press **F12** to save one)

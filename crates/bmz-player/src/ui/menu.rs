@@ -1,40 +1,116 @@
-/// 一般ページの「ディレクトリを開く」。各 app path をファイルマネージャで開く。
-pub(super) fn build_directory_buttons(
+/// 一般ページの「保存先」。配布形式・更新方法と、各フォルダーの実パス・開く・コピーを並べる。
+pub(super) fn build_storage_section(
     ui: &mut egui::Ui,
     app_paths: &AppPaths,
+    profile_root: &Path,
     directory_open_status: &mut Option<DirectoryOpenStatus>,
     text: Localizer,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        for target in directory_open_targets(app_paths) {
-            if ui.button(target.label).on_hover_text(target.path.display().to_string()).clicked() {
-                *directory_open_status = Some(open_directory_target(target, text));
+    let distribution = crate::distribution::current();
+    egui::Grid::new("settings_storage_distribution").num_columns(2).spacing([12.0, 4.0]).show(
+        ui,
+        |ui| {
+            ui.label(tr!(text, "storage-distribution"));
+            ui.label(distribution_label(distribution, &app_paths.data_dir, text));
+            ui.end_row();
+            ui.label(tr!(text, "storage-update-method"));
+            ui.label(update_method_label(distribution.update, text));
+            ui.end_row();
+        },
+    );
+    ui.add_space(4.0);
+    // パスは長くなりやすいので、名前とボタンの行の下に折り返して表示する。
+    for target in directory_open_targets(app_paths, profile_root) {
+        let path = target.path.display().to_string();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(text.text(target.label));
+            if ui.small_button(tr!(text, "storage-open")).clicked() {
+                *directory_open_status = Some(open_directory_target(&target, text));
             }
-        }
-    });
+            if ui.small_button(tr!(text, "storage-copy-path")).clicked() {
+                ui.ctx().copy_text(path.clone());
+                *directory_open_status = Some(DirectoryOpenStatus {
+                    label: target.label,
+                    path: target.path.clone(),
+                    action: DirectoryAction::Copied,
+                    error: None,
+                });
+            }
+        });
+        ui.add(egui::Label::new(egui::RichText::new(path).monospace().small()).wrap());
+        ui.add_space(2.0);
+    }
     if let Some(status) = directory_open_status.as_ref() {
-        match status.error.as_deref() {
-            Some(error) => {
+        let label = text.text(status.label);
+        match (status.action, status.error.as_deref()) {
+            (_, Some(error)) => {
                 ui.colored_label(
                     egui::Color32::LIGHT_RED,
                     tr!(
                         text,
                         "menu-directory-open-failed",
-                        "label" => status.label,
+                        "label" => label,
                         "error" => error
                     ),
                 )
                 .on_hover_text(status.path.display().to_string());
             }
-            None => {
-                ui.small(tr!(
-                    text,
-                    "menu-directory-opened",
-                    "label" => status.label
-                ))
-                .on_hover_text(status.path.display().to_string());
+            (DirectoryAction::Opened, None) => {
+                ui.small(tr!(text, "menu-directory-opened", "label" => label))
+                    .on_hover_text(status.path.display().to_string());
+            }
+            (DirectoryAction::Copied, None) => {
+                ui.small(tr!(text, "storage-path-copied", "label" => label))
+                    .on_hover_text(status.path.display().to_string());
             }
         }
+    }
+    if let Some(note) = update_guidance(distribution, &app_paths.data_dir, text) {
+        ui.add_space(4.0);
+        ui.small(note);
+    }
+}
+
+pub(super) fn distribution_label(
+    distribution: &Distribution,
+    data_dir: &Path,
+    text: Localizer,
+) -> String {
+    match distribution.kind {
+        DistributionKind::WindowsPortable => tr!(text, "storage-distribution-windows-portable"),
+        DistributionKind::WindowsInstaller => tr!(text, "storage-distribution-windows-installer"),
+        DistributionKind::MacosApp => tr!(text, "storage-distribution-macos-app"),
+        DistributionKind::LinuxFlatpak => tr!(text, "storage-distribution-linux-flatpak"),
+        DistributionKind::LinuxTar if distribution.uses_package_data_dir(data_dir) => {
+            tr!(text, "storage-distribution-linux-tar-portable")
+        }
+        DistributionKind::LinuxTar => tr!(text, "storage-distribution-linux-tar"),
+        DistributionKind::Other => tr!(text, "storage-distribution-other"),
+    }
+}
+
+pub(super) fn update_method_label(method: UpdateMethod, text: Localizer) -> String {
+    match method {
+        UpdateMethod::InApp => tr!(text, "storage-update-in-app"),
+        UpdateMethod::Flatpak => tr!(text, "storage-update-flatpak"),
+        UpdateMethod::ManualArchive => tr!(text, "storage-update-manual-archive"),
+        UpdateMethod::Manual => tr!(text, "storage-update-manual"),
+    }
+}
+
+/// 自動更新のない配布形式で、更新の手順とデータの引き継ぎを案内する。
+pub(super) fn update_guidance(
+    distribution: &Distribution,
+    data_dir: &Path,
+    text: Localizer,
+) -> Option<String> {
+    match distribution.kind {
+        DistributionKind::LinuxTar if distribution.uses_package_data_dir(data_dir) => {
+            Some(tr!(text, "update-guidance-linux-tar-portable"))
+        }
+        DistributionKind::LinuxTar => Some(tr!(text, "update-guidance-linux-tar")),
+        DistributionKind::LinuxFlatpak => Some(tr!(text, "update-guidance-linux-flatpak")),
+        _ => None,
     }
 }
 

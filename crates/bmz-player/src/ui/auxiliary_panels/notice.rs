@@ -78,21 +78,32 @@ pub(super) fn manual_url(locale: AppLocale) -> String {
     }
 }
 
-pub(super) fn directory_open_targets(app_paths: &AppPaths) -> [DirectoryOpenTarget<'_>; 4] {
+/// 「保存先」に並べるフォルダー。ラベルは翻訳キー。
+pub(super) fn directory_open_targets(
+    app_paths: &AppPaths,
+    profile_root: &Path,
+) -> [DirectoryOpenTarget; 6] {
     [
-        DirectoryOpenTarget { label: "resource_dir", path: &app_paths.resource_dir },
-        DirectoryOpenTarget { label: "data_dir", path: &app_paths.data_dir },
-        DirectoryOpenTarget { label: "cache_dir", path: &app_paths.cache_dir },
-        DirectoryOpenTarget { label: "logs_dir", path: &app_paths.logs_dir },
+        DirectoryOpenTarget { label: "storage-data", path: app_paths.data_dir.clone() },
+        DirectoryOpenTarget { label: "storage-profile", path: profile_root.to_path_buf() },
+        DirectoryOpenTarget { label: "storage-replays", path: profile_root.join("replay") },
+        DirectoryOpenTarget { label: "storage-logs", path: app_paths.logs_dir.clone() },
+        DirectoryOpenTarget { label: "storage-cache", path: app_paths.cache_dir.clone() },
+        DirectoryOpenTarget { label: "storage-resources", path: app_paths.resource_dir.clone() },
     ]
 }
 
 pub(super) fn open_directory_target(
-    target: DirectoryOpenTarget<'_>,
+    target: &DirectoryOpenTarget,
     text: Localizer,
 ) -> DirectoryOpenStatus {
-    let error = open_directory(target.path, text).err();
-    DirectoryOpenStatus { label: target.label, path: target.path.to_path_buf(), error }
+    let error = open_directory(&target.path, text).err();
+    DirectoryOpenStatus {
+        label: target.label,
+        path: target.path.clone(),
+        action: DirectoryAction::Opened,
+        error,
+    }
 }
 
 pub(super) fn open_directory(path: &Path, text: Localizer) -> Result<(), String> {

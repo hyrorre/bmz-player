@@ -17,7 +17,11 @@ export BMZ_BUNDLED_PIPEWIRE=1
 export PIPEWIRE_MODULE_DIR="${PIPEWIRE_MODULE_DIR:-$package_dir/lib/pipewire-0.3}"
 export SPA_PLUGIN_DIR="${SPA_PLUGIN_DIR:-$package_dir/lib/spa-0.2}"
 export PIPEWIRE_CONFIG_DIR="${PIPEWIRE_CONFIG_DIR:-$package_dir/resources/pipewire}"
-if [ -z "${BMZ_DATA_DIR:-}" ]; then
+if [ -z "${BMZ_DATA_DIR:-}" ] && [ -d "$package_dir/data" ]; then
+    # Portable mode is opt-in: the user creates data/ next to this launcher.
+    # Cache and logs then follow the app default (data/cache, data/logs).
+    export BMZ_DATA_DIR="$package_dir/data"
+elif [ -z "${BMZ_DATA_DIR:-}" ]; then
     export BMZ_DATA_DIR="${XDG_DATA_HOME:-${HOME:?HOME or BMZ_DATA_DIR is required}/.local/share}/bmz-player"
     export BMZ_CACHE_DIR="${BMZ_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/bmz-player}"
     export BMZ_LOGS_DIR="${BMZ_LOGS_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/bmz-player/logs}"

@@ -661,14 +661,23 @@ pub enum EguiKeyConfigInput {
 
 #[derive(Debug, Clone)]
 pub(super) struct DirectoryOpenStatus {
+    /// 翻訳キー。
     pub(super) label: &'static str,
     pub(super) path: PathBuf,
+    pub(super) action: DirectoryAction,
     pub(super) error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct DirectoryOpenTarget<'a> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DirectoryAction {
+    Opened,
+    Copied,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DirectoryOpenTarget {
+    /// 翻訳キー。
     pub(super) label: &'static str,
-    pub(super) path: &'a Path,
+    pub(super) path: PathBuf,
 }
 use super::*;

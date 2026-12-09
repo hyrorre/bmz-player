@@ -149,7 +149,7 @@ fn apply_settings_list_action_ignores_invalid_moves() {
 }
 
 #[test]
-fn directory_open_targets_expose_only_app_path_roots() {
+fn directory_open_targets_expose_app_paths_and_current_profile() {
     let root = unique_test_dir("bmz-ui-directory-targets");
     let app_paths = AppPaths::from_dirs(
         root.join("resources"),
@@ -157,21 +157,76 @@ fn directory_open_targets_expose_only_app_path_roots() {
         root.join("cache"),
         root.join("logs"),
     );
+    let profile_root = app_paths.profiles_dir.join("default");
 
-    let targets = directory_open_targets(&app_paths);
+    let targets = directory_open_targets(&app_paths, &profile_root);
     let labels = targets.iter().map(|target| target.label).collect::<Vec<_>>();
-    let paths = targets.iter().map(|target| target.path).collect::<Vec<_>>();
+    let paths = targets.iter().map(|target| target.path.clone()).collect::<Vec<_>>();
 
-    assert_eq!(labels, vec!["resource_dir", "data_dir", "cache_dir", "logs_dir"]);
+    assert_eq!(
+        labels,
+        vec![
+            "storage-data",
+            "storage-profile",
+            "storage-replays",
+            "storage-logs",
+            "storage-cache",
+            "storage-resources",
+        ]
+    );
+    let profile_paths = crate::paths::resolve_profile_paths(&app_paths, "default").unwrap();
     assert_eq!(
         paths,
         vec![
-            app_paths.resource_dir.as_path(),
-            app_paths.data_dir.as_path(),
-            app_paths.cache_dir.as_path(),
-            app_paths.logs_dir.as_path(),
+            app_paths.data_dir.clone(),
+            profile_paths.root_dir.clone(),
+            profile_paths.replay_dir.clone(),
+            app_paths.logs_dir.clone(),
+            app_paths.cache_dir.clone(),
+            app_paths.resource_dir.clone(),
         ]
     );
+    for target in &targets {
+        assert_ne!(
+            Localizer::new(AppLocale::En).text(target.label),
+            target.label,
+            "missing catalog text"
+        );
+    }
+}
+
+#[test]
+fn linux_package_update_guidance_follows_the_data_location() {
+    let root = unique_test_dir("bmz-ui-linux-tar-guidance");
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    let text = Localizer::new(AppLocale::En);
+    let tar = crate::distribution::Distribution {
+        kind: DistributionKind::LinuxTar,
+        update: UpdateMethod::ManualArchive,
+        package_root: Some(root.to_path_buf()),
+    };
+    let xdg = root.join("xdg/bmz-player");
+    assert_eq!(distribution_label(&tar, &xdg, text), "Linux tar.gz");
+    assert!(update_guidance(&tar, &xdg, text).unwrap().contains("carries over"));
+    assert_eq!(distribution_label(&tar, &root.join("data"), text), "Linux tar.gz (portable)");
+    assert!(
+        update_guidance(&tar, &root.join("data"), text).unwrap().contains("move the data folder")
+    );
+
+    let flatpak = crate::distribution::Distribution {
+        kind: DistributionKind::LinuxFlatpak,
+        update: UpdateMethod::Flatpak,
+        package_root: None,
+    };
+    assert!(update_guidance(&flatpak, &xdg, text).unwrap().contains("Flatpak"));
+    assert_eq!(update_method_label(UpdateMethod::Flatpak, text), "Updated by Flatpak");
+
+    let other = crate::distribution::Distribution {
+        kind: DistributionKind::Other,
+        update: UpdateMethod::Manual,
+        package_root: None,
+    };
+    assert_eq!(update_guidance(&other, &xdg, text), None);
 }
 
 #[test]

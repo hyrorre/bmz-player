@@ -35,6 +35,7 @@ mod datetime;
 pub mod difficulty_table;
 mod directory_scan;
 pub mod discord_presence;
+pub mod distribution;
 #[cfg(unix)]
 mod external_process;
 pub mod gameplay_runtime;

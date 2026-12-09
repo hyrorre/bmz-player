@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn build_update_dialog(
     ctx: &egui::Context,
     dialog: UpdateDialog<'_>,
+    data_dir: &Path,
     text: Localizer,
 ) -> Option<UpdateDialogAction> {
     let mut action = None;
@@ -30,6 +31,10 @@ pub(super) fn build_update_dialog(
                 if let Some(asset) = candidate.asset.as_ref() {
                     ui.label(tr!(text, "update-asset", "asset" => asset.name.as_str()));
                     ui.label(update_asset_kind_label(asset.kind, text));
+                } else if let Some(guidance) =
+                    update_guidance(crate::distribution::current(), data_dir, text)
+                {
+                    ui.label(guidance);
                 } else {
                     ui.label(tr!(text, "update-no-compatible-asset"));
                 }

@@ -451,7 +451,8 @@ impl EguiLayer {
                 return;
             }
             if update_dialog_allowed && let Some(dialog) = update_dialog {
-                update_dialog_action = build_update_dialog(ui.ctx(), dialog, text);
+                update_dialog_action =
+                    build_update_dialog(ui.ctx(), dialog, &app_paths.data_dir, text);
             }
             if delete_score_dialog_allowed && let Some(dialog) = delete_score_dialog.as_deref_mut()
             {
@@ -652,14 +653,17 @@ impl EguiLayer {
                                 ui.add_enabled(false, widgets::danger_button(ui, &button_label));
                             }
                         });
-                        SettingsSection::new(
-                            SettingsPage::General,
-                            tr!(text, "menu-open-directory"),
-                        )
-                        .id_salt("settings_general_directories")
-                        .show(ui, |ui| {
-                            build_directory_buttons(ui, app_paths, directory_open_status, text);
-                        });
+                        SettingsSection::new(SettingsPage::General, tr!(text, "menu-storage"))
+                            .id_salt("settings_general_directories")
+                            .show(ui, |ui| {
+                                build_storage_section(
+                                    ui,
+                                    app_paths,
+                                    profile_root,
+                                    directory_open_status,
+                                    text,
+                                );
+                            });
                         build_third_party_notice_page(ui, app_paths, license_notice_text);
                         let skin_actions = build_skin_panel(
                             ui,
