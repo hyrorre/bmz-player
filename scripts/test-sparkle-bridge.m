@@ -80,15 +80,21 @@ static void test_extraction_progress(void) {
     // Progress is coalesced: only the newest one waits to be read.
     NSDictionary *event = poll_progress();
     assert([event[@"received"] unsignedLongLongValue] == 100 && ![event[@"extracting"] boolValue]);
-    assert([event[@"extracted"] doubleValue] == 0.0);
+    assert(event[@"extracted"] == [NSNull null]);
     [driver showDownloadDidStartExtractingUpdate];
-    [driver showExtractionReceivedProgress:0.25];
     event = poll_progress();
-    assert([event[@"extracting"] boolValue] && [event[@"extracted"] doubleValue] == 0.25);
+    assert([event[@"extracting"] boolValue] && [event[@"extracted"] isEqual:@0]);
+    [driver showExtractionReceivedProgress:0.0];
+    assert([poll_progress()[@"extracted"] isEqual:@0]);
+    [driver showExtractionReceivedProgress:0.05];
+    event = poll_progress();
+    assert([event[@"extracting"] boolValue] && [event[@"extracted"] doubleValue] == 0.05);
     [driver showExtractionReceivedProgress:2.0];
     assert([poll_progress()[@"extracted"] doubleValue] == 1.0);
     [driver showExtractionReceivedProgress:NAN];
     assert([poll_progress()[@"extracted"] doubleValue] == 0.0);
+    [driver showDownloadInitiatedWithCancellation:^{}];
+    assert(poll_progress()[@"extracted"] == [NSNull null]);
 }
 
 int main(void) {

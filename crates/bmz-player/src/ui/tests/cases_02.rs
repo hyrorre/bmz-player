@@ -521,9 +521,12 @@ fn the_download_bar_follows_the_extraction_once_it_is_reported() {
     progress.received.store(200, Relaxed);
     progress.extracting.store(true, Relaxed);
     assert_eq!(download_dialog_fraction(&progress), Some(1.0));
-    // Sparkle reports how far it extracted.
-    progress.extracted_permille.store(400, Relaxed);
-    assert_eq!(download_dialog_fraction(&progress), Some(0.4));
-    progress.extracted_permille.store(1500, Relaxed);
+    progress.set_extracted_permille(Some(0));
+    assert_eq!(download_dialog_fraction(&progress), Some(0.0));
+    progress.set_extracted_permille(Some(50));
+    assert_eq!(download_dialog_fraction(&progress), Some(0.05));
+    progress.set_extracted_permille(Some(1500));
+    assert_eq!(download_dialog_fraction(&progress), Some(1.0));
+    progress.set_extracted_permille(None);
     assert_eq!(download_dialog_fraction(&progress), Some(1.0));
 }

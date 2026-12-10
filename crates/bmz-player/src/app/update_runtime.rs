@@ -218,9 +218,9 @@ impl WinitApp {
                         progress.received.store(received, Ordering::Relaxed);
                         progress.total.store(total, Ordering::Relaxed);
                         progress.extracting.store(extracting, Ordering::Relaxed);
-                        progress
-                            .extracted_permille
-                            .store((extracted * 1000.0).round() as u32, Ordering::Relaxed);
+                        progress.set_extracted_permille(
+                            extracted.map(|fraction| (fraction * 1000.0).round() as u32),
+                        );
                         self.jobs.updates.prompt =
                             Some(UpdatePrompt::Downloading(candidate, Arc::clone(progress)));
                     }

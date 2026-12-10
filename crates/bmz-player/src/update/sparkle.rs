@@ -8,12 +8,12 @@ use bmz_updater::process::RestartContext;
 
 pub enum Event {
     Available(Box<UpdateCandidate>),
-    /// `extracted` is how far Sparkle extracted the downloaded update, from 0.0 to 1.0.
+    /// `extracted` is the latest extraction fraction reported by Sparkle, from 0.0 to 1.0.
     Progress {
         received: u64,
         total: u64,
         extracting: bool,
-        extracted: f64,
+        extracted: Option<f64>,
     },
     Ready,
     Error(String),
@@ -185,7 +185,7 @@ fn decode_event(value: serde_json::Value) -> Option<Event> {
             received: value["received"].as_u64().unwrap_or(0),
             total: value["total"].as_u64().unwrap_or(0),
             extracting: value["extracting"].as_bool().unwrap_or(false),
-            extracted: value["extracted"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0),
+            extracted: value["extracted"].as_f64().map(|fraction| fraction.clamp(0.0, 1.0)),
         },
         "ready" => Event::Ready,
         "error" => {
@@ -277,21 +277,27 @@ mod tests {
         };
         assert_eq!(
             progress(serde_json::json!({
-                "event":"progress", "received":10, "total":20, "extracting":false, "extracted":0
+                "event":"progress", "received":10, "total":20, "extracting":false, "extracted":null
             })),
-            (10, 20, false, 0.0)
+            (10, 20, false, None)
         );
         assert_eq!(
             progress(serde_json::json!({
-                "event":"progress", "received":20, "total":20, "extracting":true, "extracted":0.25
+                "event":"progress", "received":20, "total":20, "extracting":true, "extracted":0
             })),
-            (20, 20, true, 0.25)
+            (20, 20, true, Some(0.0))
+        );
+        assert_eq!(
+            progress(serde_json::json!({
+                "event":"progress", "received":20, "total":20, "extracting":true, "extracted":0.05
+            })),
+            (20, 20, true, Some(0.05))
         );
         // A bridge without extraction progress, and values out of range.
         assert_eq!(
             progress(serde_json::json!({"event":"progress", "extracting":true})),
-            (0, 0, true, 0.0)
+            (0, 0, true, None)
         );
-        assert_eq!(progress(serde_json::json!({"event":"progress", "extracted":1.5})).3, 1.0);
+        assert_eq!(progress(serde_json::json!({"event":"progress", "extracted":1.5})).3, Some(1.0));
     }
 }

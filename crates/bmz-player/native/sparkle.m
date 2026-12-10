@@ -30,7 +30,8 @@ static BOOL testInstallHandlerInvoked;
 - (void)progress {
     // Coalesce progress so a long frame cannot accumulate an unbounded queue.
     if ([self.events.lastObject[@"event"] isEqual:@"progress"]) [self.events removeLastObject];
-    [self emit:@{@"event":@"progress", @"received":@(self.received), @"total":@(self.total), @"extracting":@(self.extracting), @"extracted":@(self.extracted)}];
+    id extracted = self.extracting ? @(self.extracted) : [NSNull null];
+    [self emit:@{@"event":@"progress", @"received":@(self.received), @"total":@(self.total), @"extracting":@(self.extracting), @"extracted":extracted}];
 }
 - (void)showUpdatePermissionRequest:(SPUUpdatePermissionRequest *)request reply:(void (^)(SUUpdatePermissionResponse *))reply {
     reply([[SUUpdatePermissionResponse alloc] initWithAutomaticUpdateChecks:NO sendSystemProfile:NO]);

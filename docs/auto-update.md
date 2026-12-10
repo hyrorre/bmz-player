@@ -384,7 +384,8 @@ Developer ID署名・公証を使わない場合も更新ZIPの署名検証は�
 - Feedは`update-feed` prereleaseの`appcast-{stable|prerelease}-{x64|arm64}.xml`です。
 - Sparkleの自動スケジューラー・自動ダウンロード・システム情報送信は無効です。BMZが確認時刻を管理します。
 - Sparkleの表示は独自の`SPUUserDriver`（`crates/bmz-player/native/sparkle.m`）が受け取り、本体の更新ダイアログへ渡します。
-  ダウンロードは受信量と全体のサイズ、展開は`showExtractionReceivedProgress:`の値（0〜1）を進捗バーに使います。展開の報告が届くまでは、ダウンロードのバーを表示したままにします。
+  ダウンロードは受信量と全体のサイズを進捗バーに使います。Sparkleが展開開始を通知すると0%の展開バーに切り替え、以降は`showExtractionReceivedProgress:`の値（0〜1）を使います。
+  展開率を報告しないWindowsとLinuxでは、ダウンロードのバーを表示したままにします。
 - Read-only mount、App Translocation、権限不足などの失敗はSparkleのエラーとReleaseページへの導線で扱います。
 - 再起動時の保存先は`~/Library/Caches/net.hyrorre.bmz-player/update-restart.json`に一時保存します。
   同じインストール先で引数なしに起動した時だけ消費し、10分で失効します。

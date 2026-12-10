@@ -209,9 +209,10 @@ fn restart_note(ui: &mut egui::Ui, candidate: &UpdateCandidate, text: Localizer)
 /// otherwise the download, when its size is known.
 pub(super) fn download_dialog_fraction(progress: &crate::update::DownloadProgress) -> Option<f32> {
     use std::sync::atomic::Ordering::Relaxed;
-    let extracted = progress.extracted_permille.load(Relaxed);
-    if progress.extracting.load(Relaxed) && extracted > 0 {
-        return Some((extracted as f32 / 1000.0).min(1.0));
+    if progress.extracting.load(Relaxed)
+        && let Some(extracted) = progress.extracted_permille()
+    {
+        return Some(extracted as f32 / 1000.0);
     }
     let received = progress.received.load(Relaxed);
     let total = progress.total.load(Relaxed);
