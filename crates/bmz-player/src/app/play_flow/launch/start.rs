@@ -271,15 +271,15 @@ impl WinitApp {
         }
         self.normalize_key_mode_conversion_options(chart_id, &mut options);
         self.resolve_play_target_from_cache(chart_id, &mut options);
-        if let Some(score_key) = self.play_skin_score_key_for_chart_id(chart_id, &options) {
+        let score_key = self.play_skin_score_key_for_chart_id(chart_id, &options);
+        if let Some(score_key) = score_key {
             snapshot.rule_mode_index = crate::skin_extension::rule_mode_index(score_key.rule_mode);
             snapshot.ln_score_policy_index =
                 Some(crate::skin_extension::ln_score_policy_index(score_key.ln_policy));
         }
         // active sessionのinstall前からref 150とFIRST_PLAYを正しいScoreKeyで
         // 評価できるよう、選曲行の集約値を今回のプレイ条件の値で置き換える。
-        let previous_best = self
-            .play_skin_score_key_for_chart_id(chart_id, &options)
+        let previous_best = score_key
             .and_then(|key| self.boot.score_db.best_scores_for_charts(&[key]).ok())
             .and_then(|mut rows| rows.pop());
         let previous_best_ex_score = previous_best.as_ref().map(|best| best.ex_score);
@@ -357,9 +357,11 @@ impl WinitApp {
         let key_mode = self.activate_play_start_key_mode(chart_id, &mut options);
         // Decide を経由しない入場 (quick retry / direct boot) や譜面パース完了前でも
         // double_option / session_mode 等の skin_attempt が欠けないよう補完する。
-        let entry_skin_attempt = self.skin_attempt_for_chart(chart_id, &options);
-        if entry_skin_attempt.source_key_mode.is_some() {
-            snapshot.skin_attempt.merge_known(entry_skin_attempt);
+        if let Some(chart) = self.skin_attempt_chart(chart_id) {
+            let entry_skin_attempt = self.skin_attempt_from_options(&chart, &options);
+            if entry_skin_attempt.source_key_mode.is_some() {
+                snapshot.skin_attempt.merge_known(entry_skin_attempt);
+            }
         }
         let mut session_options =
             play_session_options_from_start(&self.play_session_app_config(), options.clone());
