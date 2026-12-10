@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -109,6 +109,9 @@ pub struct DownloadProgress {
     pub received: AtomicU64,
     pub total: AtomicU64,
     pub extracting: AtomicBool,
+    /// Thousandths of the extraction done while `extracting`, from a source that reports it
+    /// (Sparkle). Zero until then: the dialog keeps showing the download.
+    pub extracted_permille: AtomicU32,
     pub cancel: AtomicBool,
     pub paused: AtomicBool,
 }

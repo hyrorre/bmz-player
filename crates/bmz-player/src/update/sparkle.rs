@@ -8,7 +8,13 @@ use bmz_updater::process::RestartContext;
 
 pub enum Event {
     Available(Box<UpdateCandidate>),
-    Progress { received: u64, total: u64, extracting: bool },
+    /// `extracted` is how far Sparkle extracted the downloaded update, from 0.0 to 1.0.
+    Progress {
+        received: u64,
+        total: u64,
+        extracting: bool,
+        extracted: f64,
+    },
     Ready,
     Error(String),
     UpToDate,
@@ -179,6 +185,7 @@ fn decode_event(value: serde_json::Value) -> Option<Event> {
             received: value["received"].as_u64().unwrap_or(0),
             total: value["total"].as_u64().unwrap_or(0),
             extracting: value["extracting"].as_bool().unwrap_or(false),
+            extracted: value["extracted"].as_f64().unwrap_or(0.0).clamp(0.0, 1.0),
         },
         "ready" => Event::Ready,
         "error" => {
@@ -258,5 +265,33 @@ mod tests {
             panic!()
         };
         assert!(candidate.asset.is_none());
+    }
+
+    #[test]
+    fn progress_carries_how_far_the_extraction_got() {
+        let progress = |value| match decode_event(value) {
+            Some(Event::Progress { received, total, extracting, extracted }) => {
+                (received, total, extracting, extracted)
+            }
+            _ => panic!(),
+        };
+        assert_eq!(
+            progress(serde_json::json!({
+                "event":"progress", "received":10, "total":20, "extracting":false, "extracted":0
+            })),
+            (10, 20, false, 0.0)
+        );
+        assert_eq!(
+            progress(serde_json::json!({
+                "event":"progress", "received":20, "total":20, "extracting":true, "extracted":0.25
+            })),
+            (20, 20, true, 0.25)
+        );
+        // A bridge without extraction progress, and values out of range.
+        assert_eq!(
+            progress(serde_json::json!({"event":"progress", "extracting":true})),
+            (0, 0, true, 0.0)
+        );
+        assert_eq!(progress(serde_json::json!({"event":"progress", "extracted":1.5})).3, 1.0);
     }
 }

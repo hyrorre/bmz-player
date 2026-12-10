@@ -1068,6 +1068,7 @@ update-extracting = Verifying and extracting the update.
 update-retry = Retry
 update-kind-windows-portable = Updates this portable folder in place.
 update-kind-macos-automatic = Updates the app bundle and restarts BMZ Player.
+update-macos-restart-note = Update and restart closes BMZ Player, replaces the app with the new version, and starts it again automatically. No BMZ Player window is shown while the app is replaced. Your settings, scores and other data stay as they are.
 update-portable-restart-note = BMZ Player closes during the update and shows the progress in a separate window. BMZ Player starts again automatically when the update is complete.
 update-kind-linux-tar = Replaces the package files in the extracted folder with the new version. Your data and the files you added stay as they are.
 update-linux-tar-restart-note = Update and restart closes BMZ Player, replaces the files while a separate window shows the progress, and starts it again. If the files cannot be replaced, the previous version is restored and started.

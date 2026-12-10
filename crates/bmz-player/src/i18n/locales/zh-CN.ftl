@@ -1059,6 +1059,7 @@ update-extracting = 正在验证并解压更新。
 update-retry = 重试
 update-kind-windows-portable = 在当前便携版文件夹中更新。
 update-kind-macos-automatic = 更新整个应用并重启。
+update-macos-restart-note = 按下“更新并重启”后，会关闭 BMZ Player，将应用替换为新版本，然后自动重新启动。替换应用期间不会显示 BMZ Player 的窗口。设置、成绩等数据会保留。
 update-portable-restart-note = 更新期间 BMZ Player 会暂时关闭，并在单独的窗口中显示进度。更新完成后，BMZ Player 会自动启动。
 update-kind-linux-tar = 将解压文件夹中的发行文件替换为新版本。保存位置中的数据和你自己添加的文件会保留。
 update-linux-tar-restart-note = 按下“更新并重启”后，会关闭 BMZ Player，在单独的窗口中显示进度并替换文件，然后重新启动。如果无法替换文件，会恢复为之前的版本并启动。

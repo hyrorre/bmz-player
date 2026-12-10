@@ -101,6 +101,11 @@ The package type and how it is updated are also shown there.
 Back up the user data folder to keep your settings and scores safe.
 Quit BMZ Player before making a backup.
 
+### Storage and updates on macOS
+
+- **Storage**: User data is stored in `~/Library/Application Support/BMZ Player`, the cache in `~/Library/Caches/BMZ Player`, and logs in `~/Library/Logs/BMZ Player`. They stay when the app is replaced.
+- **In-app updates**: In the version from GitHub Releases, press **Update** when an update is found. BMZ Player downloads and extracts the update and shows the progress. Then press **Update and restart**. BMZ Player closes, the app is replaced with the new version, and it starts again automatically. No BMZ Player window is shown while the app is replaced.
+
 ### Storage and updates on Linux
 
 - **In-app updates for the tar.gz version**: If you extracted the tar.gz from GitHub Releases into a folder you can write to, press **Update** and then **Update and restart** when an update is found. BMZ Player closes, replaces the files in the extracted folder with the new version, and starts again. A separate window shows the progress while the files are replaced, and closes when BMZ Player is up again. Your user data, the `data` folder and files you added stay as they are. If another BMZ Player started from the same folder is running, close them all first. If the update fails, the previous version is restored and started, and it shows the reason. If the app cannot update itself, for example because the folder is not writable, update manually as described below.

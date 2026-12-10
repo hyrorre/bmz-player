@@ -508,3 +508,22 @@ fn filepath_default_matches_def_with_or_without_extension_case_insensitive() {
     let filepath = SkinFilepathDef { def: "missing".to_string(), ..filepath };
     assert_eq!(filepath_default(&filepath, &candidates).as_deref(), Some("aaa.png"));
 }
+
+#[test]
+fn the_download_bar_follows_the_extraction_once_it_is_reported() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let progress = crate::update::DownloadProgress::default();
+    assert_eq!(download_dialog_fraction(&progress), None);
+    progress.received.store(50, Relaxed);
+    progress.total.store(200, Relaxed);
+    assert_eq!(download_dialog_fraction(&progress), Some(0.25));
+    // Extraction without its own progress (the Windows and Linux updates) keeps the download.
+    progress.received.store(200, Relaxed);
+    progress.extracting.store(true, Relaxed);
+    assert_eq!(download_dialog_fraction(&progress), Some(1.0));
+    // Sparkle reports how far it extracted.
+    progress.extracted_permille.store(400, Relaxed);
+    assert_eq!(download_dialog_fraction(&progress), Some(0.4));
+    progress.extracted_permille.store(1500, Relaxed);
+    assert_eq!(download_dialog_fraction(&progress), Some(1.0));
+}

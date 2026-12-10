@@ -1059,6 +1059,7 @@ update-extracting = 업데이트를 검증하고 압축을 푸는 중입니다.
 update-retry = 다시 시도
 update-kind-windows-portable = 현재 portable 폴더를 업데이트합니다.
 update-kind-macos-automatic = 앱 전체를 업데이트하고 다시 시작합니다.
+update-macos-restart-note = '업데이트 후 다시 시작'을 누르면 BMZ Player를 닫고 앱을 새 버전으로 바꾼 뒤 자동으로 다시 시작합니다. 앱을 바꾸는 동안에는 BMZ Player 창이 표시되지 않습니다. 설정과 점수 등의 데이터는 그대로 남습니다.
 update-portable-restart-note = 업데이트하는 동안 BMZ Player를 잠시 닫고, 진행 상황을 별도의 창에 표시합니다. 업데이트가 끝나면 BMZ Player가 자동으로 시작됩니다.
 update-kind-linux-tar = 압축을 푼 폴더의 배포 파일을 새 버전으로 바꿉니다. 저장 위치의 데이터와 직접 추가한 파일은 그대로 남습니다.
 update-linux-tar-restart-note = '업데이트 후 다시 시작'을 누르면 BMZ Player를 닫고, 진행 상황을 별도 창에 표시하면서 파일을 바꾼 뒤 다시 시작합니다. 파일을 바꾸지 못하면 이전 버전으로 되돌려 시작합니다.

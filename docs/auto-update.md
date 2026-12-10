@@ -8,6 +8,7 @@ BMZ Playerの更新確認・ダウンロード・適用の動作と、更新の�
 
 - Windows portableは現在の配置を更新します。installerへの切替はしません。
 - macOSの配布`.app`はSparkle 2.9.6でbundle全体を更新します。
+  更新ダイアログにダウンロードと展開の進み具合を表示し、「更新して再起動」の前に、本体を閉じてアプリを置き換え、自動で起動し直すことと、置き換えの間はウィンドウを表示しないことを案内します。
 - Linux tar.gzは展開したディレクトリの配布ファイルを置き換えます。保存先と、利用者が追加したファイルはそのまま残します。
 - 更新確認の設定・チャンネル・スキップ版は既存の`config.toml`の`[updates]`を使います。
 - 確認・通知・更新適用は、起動準備が終わった後の選曲画面だけで行います。Viewer、CLIの動画出力、プレイ画面、リザルト画面では適用しません。
@@ -382,6 +383,8 @@ Developer ID署名・公証を使わない場合も更新ZIPの署名検証は�
 - 更新ZIPはコード署名後（公証する場合はstapling後）に最終生成し、SparkleのEdDSA署名を付けます。展開前の署名検証を有効にします。
 - Feedは`update-feed` prereleaseの`appcast-{stable|prerelease}-{x64|arm64}.xml`です。
 - Sparkleの自動スケジューラー・自動ダウンロード・システム情報送信は無効です。BMZが確認時刻を管理します。
+- Sparkleの表示は独自の`SPUUserDriver`（`crates/bmz-player/native/sparkle.m`）が受け取り、本体の更新ダイアログへ渡します。
+  ダウンロードは受信量と全体のサイズ、展開は`showExtractionReceivedProgress:`の値（0〜1）を進捗バーに使います。展開の報告が届くまでは、ダウンロードのバーを表示したままにします。
 - Read-only mount、App Translocation、権限不足などの失敗はSparkleのエラーとReleaseページへの導線で扱います。
 - 再起動時の保存先は`~/Library/Caches/net.hyrorre.bmz-player/update-restart.json`に一時保存します。
   同じインストール先で引数なしに起動した時だけ消費し、10分で失効します。
