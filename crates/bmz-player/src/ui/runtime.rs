@@ -72,6 +72,7 @@ impl EguiLayer {
             ir_manual: IrManualUi::new(ir_manual),
             profile_manager: ProfileManagerUiState::default(),
             directory_open_status: None,
+            cache_cleanup: None,
             textures_lost: false,
         }
     }
@@ -420,6 +421,7 @@ impl EguiLayer {
         let visible_flag = &mut self.visible;
         let ir_login = &mut self.ir_login;
         let directory_open_status = &mut self.directory_open_status;
+        let cache_cleanup = &mut self.cache_cleanup;
         let update_dialog_allowed =
             update_dialog.is_some() && (info.scene == "Select" || *visible_flag);
         self.update_dialog_active = update_dialog_allowed;
@@ -661,6 +663,7 @@ impl EguiLayer {
                                     app_paths,
                                     profile_root,
                                     directory_open_status,
+                                    cache_cleanup,
                                     text,
                                 );
                             });

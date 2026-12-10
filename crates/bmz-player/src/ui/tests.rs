@@ -32,3 +32,5 @@ mod cases_04;
 mod lr2_skin_settings;
 #[path = "tests/qwilight_lane_cover.rs"]
 mod qwilight_lane_cover;
+#[path = "tests/storage_tools.rs"]
+mod storage_tools;

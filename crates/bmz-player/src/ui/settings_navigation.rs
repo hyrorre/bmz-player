@@ -472,14 +472,30 @@ pub(super) fn build_menu_window(
 }
 
 fn build_manual_button(ui: &mut egui::Ui, text: Localizer) {
-    let error_id = egui::Id::new("bmz_menu_manual_open_error");
-    let url = manual_url(text.locale());
-    if ui.button(tr!(text, "menu-open-manual")).on_hover_text(&url).clicked() {
+    manual_link_button(
+        ui,
+        text,
+        tr!(text, "menu-open-manual"),
+        manual_url(text.locale()),
+        "bmz_menu_manual_open_error",
+    );
+}
+
+/// マニュアルのページをブラウザーで開くボタン。開けなかった理由をボタンの後ろに出す。
+pub(super) fn manual_link_button(
+    ui: &mut egui::Ui,
+    text: Localizer,
+    label: String,
+    url: String,
+    error_id: &str,
+) {
+    let error_id = egui::Id::new(error_id);
+    if ui.button(label).on_hover_text(&url).clicked() {
         let error = crate::song_download::open_browser_urls(std::slice::from_ref(&url))
             .err()
             .map(|error| format!("{error:#}"));
         if let Some(error) = &error {
-            tracing::warn!(%error, "failed to open manual");
+            tracing::warn!(%error, %url, "failed to open manual");
         }
         ui.data_mut(|data| data.insert_temp(error_id, error));
     }

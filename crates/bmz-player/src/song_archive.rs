@@ -17,6 +17,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use cache::materialize_entry;
+/// Where `materialize_entry` keeps entries under the cache directory. Everything in it can be
+/// extracted again.
+pub(crate) const ASSET_CACHE_DIR: &str = "song-archive-assets";
 use formats::Backend;
 use safety::{MeteredWriter, validate_entries};
 

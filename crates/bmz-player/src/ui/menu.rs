@@ -4,6 +4,7 @@ pub(super) fn build_storage_section(
     app_paths: &AppPaths,
     profile_root: &Path,
     directory_open_status: &mut Option<DirectoryOpenStatus>,
+    cache_cleanup: &mut Option<Box<CacheCleanupUi>>,
     text: Localizer,
 ) {
     let distribution = crate::distribution::current();
@@ -69,6 +70,122 @@ pub(super) fn build_storage_section(
         ui.add_space(4.0);
         ui.small(note);
     }
+    ui.separator();
+    build_storage_tools(ui, &app_paths.cache_dir, cache_cleanup, text);
+}
+
+/// 「保存先」の下の補助操作: キャッシュの削除と、マニュアルを開くボタン。
+pub(super) fn build_storage_tools(
+    ui: &mut egui::Ui,
+    cache_dir: &Path,
+    cache_cleanup: &mut Option<Box<CacheCleanupUi>>,
+    text: Localizer,
+) {
+    ui.horizontal_wrapped(|ui| {
+        let running = matches!(cache_cleanup.as_deref(), Some(CacheCleanupUi::Running(_)));
+        if ui
+            .add_enabled(!running, egui::Button::new(tr!(text, "storage-clean-cache")))
+            .on_hover_text(tr!(text, "storage-clean-cache-help"))
+            .clicked()
+        {
+            *cache_cleanup = Some(Box::new(CacheCleanupUi::Confirming));
+        }
+        manual_link_button(
+            ui,
+            text,
+            tr!(text, "menu-open-manual"),
+            manual_url(text.locale()),
+            "settings_storage_manual_open_error",
+        );
+        manual_link_button(
+            ui,
+            text,
+            tr!(text, "storage-open-troubleshooting"),
+            troubleshooting_url(text.locale()),
+            "settings_storage_troubleshooting_open_error",
+        );
+    });
+    let next = match cache_cleanup.as_deref() {
+        None => None,
+        Some(CacheCleanupUi::Confirming) => {
+            let mut next = None;
+            ui.label(tr!(text, "storage-clean-cache-confirm"));
+            ui.horizontal(|ui| {
+                let run = text.text("storage-clean-cache-run");
+                if ui.add(widgets::danger_button(ui, &run)).clicked() {
+                    next = Some(start_cache_cleanup(cache_dir));
+                }
+                if ui.button(tr!(text, "common-cancel")).clicked() {
+                    next = Some(None);
+                }
+            });
+            next
+        }
+        Some(CacheCleanupUi::Running(receiver)) => match receiver.try_recv() {
+            Ok(result) => Some(Some(CacheCleanupUi::Done(result))),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tr!(text, "storage-clean-cache-running"));
+                });
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+                None
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Some(Some(CacheCleanupUi::Done(crate::cache_cleanup::CacheCleanup {
+                    removed_bytes: 0,
+                    failures: vec!["cache cleanup stopped unexpectedly".to_string()],
+                })))
+            }
+        },
+        Some(CacheCleanupUi::Done(result)) => {
+            let size = super::song_merge::format_bytes(result.removed_bytes);
+            match result.failures.first() {
+                None => {
+                    ui.small(tr!(text, "storage-clean-cache-done", "size" => size));
+                }
+                Some(first) => {
+                    ui.colored_label(
+                        egui::Color32::LIGHT_RED,
+                        tr!(
+                            text,
+                            "storage-clean-cache-partial",
+                            "size" => size,
+                            "count" => result.failures.len(),
+                            "error" => first.as_str()
+                        ),
+                    )
+                    .on_hover_text(result.failures.join("\n"));
+                }
+            }
+            None
+        }
+    };
+    if let Some(next) = next {
+        *cache_cleanup = next.map(Box::new);
+    }
+}
+
+/// 削除は別スレッドで行う。書庫のアセットが多いと数秒かかることがある。
+pub(super) fn start_cache_cleanup(cache_dir: &Path) -> Option<CacheCleanupUi> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let cache_dir = cache_dir.to_path_buf();
+    let spawned =
+        std::thread::Builder::new().name("bmz-cache-cleanup".to_string()).spawn(move || {
+            let result =
+                crate::cache_cleanup::clean_cache(&cache_dir, crate::update::current_version());
+            if !result.failures.is_empty() {
+                tracing::warn!(failures = ?result.failures, "some caches could not be removed");
+            }
+            let _ = sender.send(result);
+        });
+    Some(match spawned {
+        Ok(_) => CacheCleanupUi::Running(receiver),
+        Err(error) => CacheCleanupUi::Done(crate::cache_cleanup::CacheCleanup {
+            removed_bytes: 0,
+            failures: vec![format!("cache cleanup thread: {error}")],
+        }),
+    })
 }
 
 /// 保存先の下に出す更新の案内。アプリ内で更新できる tar.gz では、手動の手順ではなく

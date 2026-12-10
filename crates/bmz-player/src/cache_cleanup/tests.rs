@@ -1,0 +1,70 @@
+use super::*;
+use std::fs;
+
+fn write(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn only_the_caches_bmz_makes_again_are_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path();
+    write(&cache.join("song-archive-assets/source/generation/banner.png"), &[0; 100]);
+    write(&cache.join("song-archive-assets/source/generation/sub/preview.ogg"), &[0; 20]);
+    write(&cache.join("system-bgm-loudness-v1.json"), &[0; 3]);
+    // A cache folder shared with other apps keeps everything else.
+    write(&cache.join("other-app/data.bin"), b"keep");
+    write(&cache.join("notes.txt"), b"keep");
+    write(&cache.join("updates/not-a-version/file"), b"keep");
+
+    let result = clean_cache(cache, "1.0.0");
+    assert_eq!(result, CacheCleanup { removed_bytes: 123, failures: Vec::new() });
+    assert!(!cache.join("song-archive-assets").exists());
+    assert!(!cache.join("system-bgm-loudness-v1.json").exists());
+    assert_eq!(fs::read(cache.join("other-app/data.bin")).unwrap(), b"keep");
+    assert_eq!(fs::read(cache.join("notes.txt")).unwrap(), b"keep");
+    assert_eq!(fs::read(cache.join("updates/not-a-version/file")).unwrap(), b"keep");
+    let left: Vec<_> = fs::read_dir(cache).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left.len(), 3, "{left:?}");
+
+    // Nothing left to remove.
+    assert_eq!(clean_cache(cache, "1.0.0"), CacheCleanup::default());
+}
+
+#[test]
+fn a_cleanup_that_stopped_half_way_is_finished() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path();
+    write(&cache.join(format!("{DELETING_PREFIX}1-0/source/a.png")), &[0; 7]);
+    let result = clean_cache(cache, "1.0.0");
+    assert_eq!(result.removed_bytes, 7);
+    assert_eq!(fs::read_dir(cache).unwrap().count(), 0);
+}
+
+#[test]
+fn a_missing_cache_folder_is_nothing_to_do() {
+    let temp = tempfile::tempdir().unwrap();
+    assert_eq!(clean_cache(&temp.path().join("missing"), "1.0.0"), CacheCleanup::default());
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_never_followed() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path().join("cache");
+    let elsewhere = temp.path().join("elsewhere");
+    write(&elsewhere.join("song.bms"), b"keep");
+    fs::create_dir_all(&cache).unwrap();
+    // A link in place of the asset folder is not BMZ's to empty.
+    std::os::unix::fs::symlink(&elsewhere, cache.join("song-archive-assets")).unwrap();
+    assert_eq!(clean_cache(&cache, "1.0.0"), CacheCleanup::default());
+    assert_eq!(fs::read(elsewhere.join("song.bms")).unwrap(), b"keep");
+    // A link inside it goes; what it points to stays.
+    fs::remove_file(cache.join("song-archive-assets")).unwrap();
+    write(&cache.join("song-archive-assets/source/a.png"), &[0; 5]);
+    std::os::unix::fs::symlink(&elsewhere, cache.join("song-archive-assets/source/link")).unwrap();
+    assert_eq!(clean_cache(&cache, "1.0.0").removed_bytes, 5);
+    assert!(!cache.join("song-archive-assets").exists());
+    assert_eq!(fs::read(elsewhere.join("song.bms")).unwrap(), b"keep");
+}

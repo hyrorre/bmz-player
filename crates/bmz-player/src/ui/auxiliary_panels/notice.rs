@@ -78,6 +78,11 @@ pub(super) fn manual_url(locale: AppLocale) -> String {
     }
 }
 
+/// マニュアルの「困ったとき」のページ。
+pub(super) fn troubleshooting_url(locale: AppLocale) -> String {
+    format!("{}/troubleshooting", manual_url(locale))
+}
+
 /// 「保存先」に並べるフォルダー。ラベルは翻訳キー。
 ///
 /// `BMZ_*` の相対指定は解決済みの `AppPaths` にも相対のまま残る。表示・コピー・

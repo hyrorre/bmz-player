@@ -24,6 +24,7 @@ pub mod archive_resources;
 pub mod assist;
 pub mod audio;
 pub mod bootstrap;
+pub mod cache_cleanup;
 pub mod chart_asset;
 pub mod chart_preview;
 pub mod chart_source;

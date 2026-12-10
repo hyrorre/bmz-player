@@ -2,7 +2,7 @@ use super::*;
 use batch::Status;
 
 /// "18.3 GiB", "412 MiB" or "512 B".
-pub(super) fn format_bytes(bytes: u64) -> String {
+pub(in crate::ui) fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
     if bytes < 1024 {
         return format!("{bytes} B");

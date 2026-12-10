@@ -174,7 +174,7 @@ pub fn materialize_entry(
         .clone();
     std::fs::create_dir_all(cache_root)?;
     let cache_root = std::fs::canonicalize(cache_root)?;
-    let assets = directory(&cache_root, "song-archive-assets")?;
+    let assets = directory(&cache_root, super::ASSET_CACHE_DIR)?;
     let source_key = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
     let source_root = directory(&assets, &source_key)?;
     let generation_root = directory(&source_root, &expected.fingerprint)?;
