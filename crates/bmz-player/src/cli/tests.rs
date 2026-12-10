@@ -819,6 +819,37 @@ fn parse_command_routes_replay_import() {
 }
 
 #[test]
+fn parse_command_routes_data_rebase_paths() {
+    let rebase = |from: &str, to: Option<&str>, apply: bool| {
+        Command::Data(DataCommand::RebasePaths {
+            from: from.to_string(),
+            to: to.map(str::to_string),
+            apply,
+        })
+    };
+    // 既定は確認だけで書き換えない。
+    assert_eq!(
+        parse_command(["data", "rebase-paths", "/old"]).unwrap(),
+        rebase("/old", None, false)
+    );
+    assert_eq!(
+        parse_command(["data", "rebase-paths", "--apply", "/old", "/new"]).unwrap(),
+        rebase("/old", Some("/new"), true)
+    );
+    assert_eq!(
+        parse_command(["data", "rebase-paths", "/old", "--dry-run"]).unwrap(),
+        rebase("/old", None, false)
+    );
+    assert!(parse_command(["data", "rebase-paths"]).is_err());
+    assert!(parse_command(["data", "rebase-paths", "/a", "/b", "/c"]).is_err());
+    assert!(parse_command(["data", "rebase-paths", "/old", "--apply", "--dry-run"]).is_err());
+    assert!(parse_command(["data", "rebase-paths", "/old", "--force"]).is_err());
+    assert!(parse_command(["data", "rebase-paths", ""]).is_err());
+    assert!(parse_command(["data", "move"]).is_err());
+    assert!(parse_command(["data"]).is_err());
+}
+
+#[test]
 fn parse_command_routes_profile_subcommands() {
     assert_eq!(parse_command(["profile", "list"]).unwrap(), Command::Profile(ProfileCommand::List));
     assert_eq!(

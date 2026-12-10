@@ -130,6 +130,10 @@ Commands:
   profile copy <SRC> <ID> [--name NAME] [--activate]
                                                  Copy an existing profile
 
+  data rebase-paths FROM [TO] [--dry-run|--apply]
+                                                 Preview or rewrite saved paths under FROM to TO
+                                                 (default TO: the current data folder)
+
   ir login --email <EMAIL> [--password PASS] [--base-url URL]
   ir login --provider bms-ir --id <BMS_IR_ID> [--password GAME_TOKEN]
   ir login --provider bokutachi  (prompts for an API key with submit_score permission)
@@ -183,6 +187,7 @@ Examples:
   bmz-player course import /path/to/course.json
   bmz-player replay import /path/to/player
   bmz-player profile create alt --name Alt --activate
+  bmz-player data rebase-paths /old/bmz-player/data --apply
   bmz-player ir upload-local --dry-run
   bmz-player export video /path/to/chart.bms -o out.mp4"
 }

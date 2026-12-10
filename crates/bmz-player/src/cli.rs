@@ -82,8 +82,8 @@ pub use help::{
     version_text,
 };
 pub use model::{
-    Command, CourseCommand, IrCommand, ParsedCommand, ProfileCommand, ReplayCommand, RivalAction,
-    SongsCommand, TableCommand,
+    Command, CourseCommand, DataCommand, IrCommand, ParsedCommand, ProfileCommand, ReplayCommand,
+    RivalAction, SongsCommand, TableCommand,
 };
 pub use options::AppOptions;
 pub use parse::{parse_cli_command, parse_command};

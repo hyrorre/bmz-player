@@ -187,7 +187,8 @@ AppDataを使う古いバージョンからは移行前のデータが見えな�
 移行時の複製では、旧AppData配下を指す絶対パス（自動DLで追加された曲ルート・
 `library.db` / `collection.db`の記録、AppData配下のスキン・システム音等）のみ新しい`data`配下へ
 付け替え、外部BMSフォルダや外部スキン・スクリーンショット保存先などユーザー指定の外部絶対パスは
-変更しません。
+変更しません。付け替えの処理（`paths/rebase.rs`）は、利用者が実行する`bmz-player data rebase-paths`
+（[Linux tar.gz配布](linux-tar.md#保存済みのパスを付け替える)）と共通です。
 
 `BMZ_DATA_DIR`指定時、exe横の`data`使用時、開発実行時は、キャッシュとログの
 既定値も選択した`data_dir/cache`と`data_dir/logs`にまとめます。
