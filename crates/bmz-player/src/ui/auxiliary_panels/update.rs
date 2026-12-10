@@ -177,7 +177,7 @@ pub(super) fn build_update_dialog(
 
 /// Debug builds started with `BMZ_TEST_UI_BUTTONS=DIR` write where a button of this dialog is
 /// shown, as `x y` window pixels in `DIR/NAME`, for the end-to-end update test
-/// (`scripts/e2e-linux-tar-update.sh`) to click it. Release builds do nothing.
+/// (`scripts/e2e-linux-tar-update.py`) to click it. Release builds do nothing.
 fn expose_button(ui: &egui::Ui, name: &str, response: &egui::Response) {
     #[cfg(debug_assertions)]
     if let Some(dir) = std::env::var_os("BMZ_TEST_UI_BUTTONS") {
@@ -193,9 +193,8 @@ fn expose_button(ui: &egui::Ui, name: &str, response: &egui::Response) {
     let _ = (ui, name, response);
 }
 
-/// The portable update closes BMZ Player before the helper's own window appears, and the Linux
-/// package update shows no window while it replaces the files. Saying so here keeps the closing
-/// window from looking like a crash.
+/// The portable and Linux package updates close BMZ Player before the progress window of the
+/// update appears. Saying so here keeps the closing window from looking like a crash.
 fn portable_restart_note(ui: &mut egui::Ui, candidate: &UpdateCandidate, text: Localizer) {
     match candidate.asset.as_ref().map(|asset| asset.kind) {
         Some(UpdateAssetKind::WindowsPortable) => {
