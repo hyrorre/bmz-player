@@ -4,8 +4,9 @@
 //! player closes, it starts this binary again with [`ARG`]: a small window without the
 //! instance lock, the libraries, audio or the skin renderer. It reads the helper's reports
 //! (`bmz_updater::linux_tar::Report`) on stdin and closes when the restarted player says that
-//! its window is up. It loads its fonts before it answers [`SHOWN`], so nothing is read from
-//! the package once the helper starts replacing it.
+//! its window is up. It loads its fonts and paints its first frame before it answers
+//! [`SHOWN`], so nothing is read from the package once the helper starts replacing it. A
+//! window that does not answer in time is stopped, and the update goes on without it.
 use anyhow::{Context, Result};
 use bmz_updater::{
     linux_tar::{Outcome, READY_FD_ENV, Report},
@@ -51,13 +52,16 @@ pub(crate) struct Settings {
 /// window goes on after this process exits; nothing waits for it.
 pub(crate) fn spawn(input: ChildStdout, settings: &Settings) -> Result<()> {
     let mut command = Command::new(std::env::current_exe().context("find the BMZ executable")?);
-    command
-        .arg(ARG)
-        .env(SETTINGS_ENV, serde_json::to_string(settings)?)
-        .env_remove(READY_FD_ENV)
-        .stdin(Stdio::from(input))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    command.arg(ARG).env(SETTINGS_ENV, serde_json::to_string(settings)?);
+    start(command, Stdio::from(input), SHOW_TIMEOUT)
+}
+
+/// Starts `command` and waits up to `timeout` until it answers [`SHOWN`]. Only a window that
+/// answered in time is left running. Any other is killed and reaped before this returns, so a
+/// window that is still starting never reads from the package while the helper replaces it,
+/// and the update goes on without a window.
+fn start(mut command: Command, input: Stdio, timeout: Duration) -> Result<()> {
+    command.env_remove(READY_FD_ENV).stdin(input).stdout(Stdio::piped()).stderr(Stdio::null());
     // SAFETY: setsid is async-signal-safe. Like the helper, the window keeps running when
     // the terminal that started BMZ Player is closed.
     unsafe {
@@ -74,11 +78,15 @@ pub(crate) fn spawn(input: ChildStdout, settings: &Settings) -> Result<()> {
         let _ = BufReader::new(stdout).read_line(&mut line);
         let _ = sender.send(line);
     });
-    match receiver.recv_timeout(SHOW_TIMEOUT) {
-        Ok(line) if line.trim() == SHOWN => Ok(()),
-        Ok(_) => anyhow::bail!("the update progress window could not open"),
-        Err(_) => anyhow::bail!("the update progress window did not open in time"),
-    }
+    let result = match receiver.recv_timeout(timeout) {
+        Ok(line) if line.trim() == SHOWN => return Ok(()),
+        Ok(_) => anyhow::anyhow!("the update progress window could not open"),
+        Err(_) => anyhow::anyhow!("the update progress window did not open in time"),
+    };
+    // The window may still be starting; a late answer is not read any more.
+    let _ = child.kill();
+    let _ = child.wait();
+    Err(result)
 }
 
 /// Runs the window when `args` asks for it.
@@ -99,7 +107,7 @@ fn run() -> ExitCode {
         return ExitCode::FAILURE;
     };
     read_reports(event_loop.create_proxy());
-    let mut app = ProgressApp { settings, tracker: Tracker::default(), view: None };
+    let mut app = ProgressApp { settings, tracker: Tracker::default(), view: None, shown: false };
     match event_loop.run_app(&mut app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
@@ -236,6 +244,17 @@ struct ProgressApp {
     settings: Settings,
     tracker: Tracker,
     view: Option<View>,
+    /// Whether [`SHOWN`] was written.
+    shown: bool,
+}
+
+/// Whether a paint is the first one that reached the screen. The window says that it is up
+/// only then: a window that was created may not be on screen yet (on Wayland, a surface is
+/// mapped by its first frame).
+fn first_paint(drawn: bool, shown: &mut bool) -> bool {
+    let first = drawn && !*shown;
+    *shown |= first;
+    first
 }
 
 impl ProgressApp {
@@ -303,6 +322,10 @@ impl ProgressApp {
         };
         let background = view.ctx.global_style().visuals.panel_fill;
         let drawn = view.surface.paint(&frame, background);
+        if first_paint(drawn, &mut self.shown) {
+            let mut stdout = std::io::stdout();
+            let _ = writeln!(stdout, "{SHOWN}").and_then(|()| stdout.flush());
+        }
         if close {
             event_loop.exit();
         } else if !drawn || output.viewport_output.values().any(|v| v.repaint_delay.is_zero()) {
@@ -325,11 +348,10 @@ impl ApplicationHandler<Option<Report>> for ProgressApp {
             return;
         }
         match self.open(event_loop) {
+            // It says that it is up after its first paint (`draw`).
             Ok(view) => {
                 view.window.request_redraw();
                 self.view = Some(view);
-                let mut stdout = std::io::stdout();
-                let _ = writeln!(stdout, "{SHOWN}").and_then(|()| stdout.flush());
             }
             // Without a window the update goes on; the player stops waiting.
             Err(_) => event_loop.exit(),

@@ -126,9 +126,11 @@ impl WinitApp {
         if play_view && surface_status == Some(RenderSurfaceStatus::Rendered) {
             self.record_viewer_seek_present();
         }
-        if surface_status == Some(RenderSurfaceStatus::Rendered) && !self.smoke.first_present_logged
-        {
-            self.smoke.first_present_logged = true;
+        if first_present(surface_status, &mut self.smoke.first_present_logged) {
+            // The window of an update that started this process can close now that this
+            // window is on screen.
+            #[cfg(target_os = "linux")]
+            crate::update::linux_tar::signal_ready();
             // Start the notice after the first present so slow skin or audio startup cannot hide it.
             if self.renderer.requested_backend() == bmz_render::WgpuBackend::Gl
                 && let Some(effective) = self
@@ -295,9 +297,34 @@ fn frame_profile_sample(
     })
 }
 
+/// Whether `status` is the first frame that reached the screen. A frame that could not be
+/// presented (a lost surface that is being configured again, for example) does not count.
+fn first_present(status: Option<RenderSurfaceStatus>, presented: &mut bool) -> bool {
+    let first = status == Some(RenderSurfaceStatus::Rendered) && !*presented;
+    *presented |= first;
+    first
+}
+
 #[cfg(test)]
 mod presentation_tests {
     use super::*;
+
+    #[test]
+    fn only_the_first_presented_frame_counts() {
+        let mut presented = false;
+        let firsts: Vec<bool> = [
+            Some(RenderSurfaceStatus::Recovering),
+            Some(RenderSurfaceStatus::Reconfigured),
+            None,
+            Some(RenderSurfaceStatus::Rendered),
+            Some(RenderSurfaceStatus::SkippedZeroSize),
+            Some(RenderSurfaceStatus::Rendered),
+        ]
+        .into_iter()
+        .map(|status| first_present(status, &mut presented))
+        .collect();
+        assert_eq!(firsts, [false, false, false, true, false, false]);
+    }
 
     #[test]
     fn only_wayland_fifo_modes_request_frame_callbacks() {

@@ -98,3 +98,89 @@ fn stages_without_a_measure_spin_and_the_last_one_is_full() {
     assert_eq!(at(ApplyStage::Replacing, 9, 4), Some(1.0));
     assert_eq!(at(ApplyStage::Starting, 0, 1), Some(1.0));
 }
+
+#[test]
+fn the_window_says_it_is_up_once_after_its_first_frame_reached_the_screen() {
+    let mut shown = false;
+    // The first paint failed (a lost or outdated surface): not on screen yet.
+    let said: Vec<bool> =
+        [false, true, false, true].map(|drawn| first_paint(drawn, &mut shown)).into();
+    assert_eq!(said, [false, true, false, false]);
+    assert!(shown);
+}
+
+/// A window started by `script`, which writes its process id first.
+struct FakeWindow {
+    dir: tempfile::TempDir,
+}
+
+impl FakeWindow {
+    fn new() -> Self {
+        Self { dir: tempfile::tempdir().unwrap() }
+    }
+
+    fn start(&self, script: &str, timeout: Duration) -> Result<()> {
+        let pid = self.dir.path().join("pid");
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(format!("echo $$ > '{}'; {script}", pid.display()));
+        start(command, Stdio::null(), timeout)
+    }
+
+    fn pid(&self) -> libc::pid_t {
+        let pid = std::fs::read_to_string(self.dir.path().join("pid")).unwrap();
+        pid.trim().parse().unwrap()
+    }
+
+    /// Whether the process is gone, reaped included: a zombie still has its `/proc` entry.
+    fn ended(&self) -> bool {
+        !std::path::Path::new(&format!("/proc/{}", self.pid())).exists()
+    }
+}
+
+#[test]
+fn a_window_that_does_not_answer_in_time_is_stopped() {
+    let window = FakeWindow::new();
+    let started = Instant::now();
+    let error = window.start("exec sleep 30", Duration::from_secs(1)).unwrap_err();
+    assert!(error.to_string().contains("did not open in time"), "{error:#}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(window.ended());
+}
+
+#[test]
+fn a_window_that_answers_after_the_timeout_is_stopped_before_it_does() {
+    let window = FakeWindow::new();
+    let started = Instant::now();
+    let script = "sleep 3; echo SHOWN; exec sleep 30";
+    let error = window.start(script, Duration::from_secs(1)).unwrap_err();
+    assert!(error.to_string().contains("did not open in time"), "{error:#}");
+    // Not left waiting for the late answer.
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(window.ended());
+}
+
+#[test]
+fn a_window_that_could_not_open_or_answered_something_else_is_stopped() {
+    for script in ["exit 1", "echo FAILED; exec sleep 30", "echo; exec sleep 30"] {
+        let window = FakeWindow::new();
+        let started = Instant::now();
+        let error = window.start(script, Duration::from_secs(30)).unwrap_err();
+        assert!(error.to_string().contains("could not open"), "{script}: {error:#}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{script}");
+        assert!(window.ended(), "{script}");
+    }
+}
+
+#[test]
+fn a_window_that_answered_in_time_keeps_running() {
+    let window = FakeWindow::new();
+    window.start("echo SHOWN; exec sleep 30", Duration::from_secs(30)).unwrap();
+    let pid = window.pid();
+    assert!(!window.ended());
+    // SAFETY: `pid` is a child of this process that nothing else waits for.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+        libc::waitpid(pid, std::ptr::null_mut(), 0);
+    }
+    assert!(window.ended());
+}
