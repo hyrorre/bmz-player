@@ -74,6 +74,7 @@ impl EguiLayer {
             ir_manual: IrManualUi::new(ir_manual),
             profile_manager: ProfileManagerUiState::default(),
             directory_open_status: None,
+            storage_description: None,
             textures_lost: false,
         }
     }
@@ -496,6 +497,7 @@ impl EguiLayer {
                 let build_contents = |ui: &mut egui::Ui, page| {
                     if *last_menu_page != Some(page) {
                         *last_menu_page = Some(page);
+                        self.storage_description = None;
                         self.profile_manager.summaries.invalidate();
                     }
                     match page {
@@ -685,6 +687,7 @@ impl EguiLayer {
                                         app_paths,
                                         profile_root,
                                         directory_open_status,
+                                        &mut self.storage_description,
                                         text,
                                     );
                                 });
