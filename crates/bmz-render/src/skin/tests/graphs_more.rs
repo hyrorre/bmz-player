@@ -325,6 +325,62 @@ fn graph_renders_vertical_bar_proportional_to_score() {
 }
 
 #[test]
+fn graph_selects_the_source_grid_cell_before_clipping_the_fill() {
+    let document: SkinDocument = serde_json::from_str(
+        r#"{
+            "w": 1280, "h": 720,
+            "graph": [
+                {"id": "vertical", "src": "atlas", "x": 10, "y": 20, "w": 17, "h": 23,
+                    "divx": 2, "divy": 2, "timer": 41, "cycle": 400, "type": 110},
+                {"id": "horizontal", "src": "atlas", "x": 10, "y": 20, "w": 17, "h": 23,
+                    "divx": 2, "divy": 2, "angle": 0, "cycle": 400, "type": 110},
+                {"id": "static", "src": "atlas", "x": 10, "y": 20, "w": 17, "h": 23,
+                    "divx": 2, "divy": 2, "type": 110}
+            ],
+            "destination": [
+                {"id": "vertical", "dst": [{"x": 0, "y": 0, "w": 100, "h": 400}]},
+                {"id": "horizontal", "dst": [{"x": 200, "y": 0, "w": 100, "h": 400}]},
+                {"id": "static", "dst": [{"x": 400, "y": 0, "w": 100, "h": 400}]}
+            ]
+        }"#,
+    )
+    .unwrap();
+    let sources = mock_source("atlas", 128.0, 128.0);
+    let pixel_bounds = |uv: &TextureRegion| [uv.x, uv.y, uv.width, uv.height].map(|v| v * 128.0);
+    for (elapsed, timer, vertical_cell, horizontal_cell) in [
+        (99, None, (10.0, 20.0), (10.0, 20.0)),
+        (100, Some(-1), (10.0, 20.0), (18.0, 20.0)),
+        (200, Some(100), (18.0, 20.0), (10.0, 31.0)),
+        (399, Some(200), (10.0, 31.0), (18.0, 31.0)),
+        (400, Some(399), (18.0, 31.0), (10.0, 20.0)),
+        (401, Some(400), (10.0, 20.0), (10.0, 20.0)),
+    ] {
+        let state = SkinDrawState {
+            elapsed_ms: elapsed,
+            play_timer_ms: timer,
+            ex_score: 100,
+            total_notes: 100,
+            ..SkinDrawState::default()
+        };
+        let items = document.static_image_render_items(&sources, &state);
+        let [
+            SkinRenderItem::Image { uv: vertical, rect, .. },
+            SkinRenderItem::Image { uv: horizontal, .. },
+            SkinRenderItem::Image { uv: static_uv, .. },
+        ] = items.as_slice()
+        else {
+            panic!("expected all three bars at {elapsed} ms");
+        };
+        let (x, y) = vertical_cell;
+        assert_eq!(pixel_bounds(vertical), [x, y + 6.0, 8.0, 5.0]);
+        assert!(approx_eq(rect.height, 200.0 / 720.0));
+        let (x, y) = horizontal_cell;
+        assert_eq!(pixel_bounds(horizontal), [x, y, 4.0, 11.0]);
+        assert_eq!(pixel_bounds(static_uv), [10.0, 26.0, 8.0, 5.0]);
+    }
+}
+
+#[test]
 fn graph_renders_current_score_rate_against_past_notes() {
     // BARGRAPH_SCORERATE_FINAL (111): ex_score / (past_notes * 2)
     // total_notes=1000, past_notes=9, ex_score=18 → current rate is 100%.

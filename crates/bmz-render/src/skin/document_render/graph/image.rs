@@ -206,22 +206,47 @@ macro_rules! skin_document_render_graph_image_methods {
             let fill_from_right = frame.w < 0;
             let source_w = source.source_size.width.max(1.0);
             let source_h = source.source_size.height.max(1.0);
-            let base_uv = TextureRegion {
-                x: graph.x as f32 / source_w,
-                y: graph.y as f32 / source_h,
-                width: if graph.w == -1 { 1.0 } else { graph.w as f32 / source_w },
-                height: if graph.h == -1 { 1.0 } else { graph.h as f32 / source_h },
+            let graph_w = if graph.w == -1 { source_w.round() as i32 } else { graph.w };
+            let graph_h = if graph.h == -1 { source_h.round() as i32 } else { graph.h };
+            let divx = graph.divx.max(1);
+            let divy = graph.divy.max(1);
+            let cell_w = graph_w / divx;
+            let cell_h = graph_h / divy;
+            let source_elapsed_ms =
+                skin_timer_elapsed_ms(graph.timer.filter(|timer| *timer > 0), state)
+                    .unwrap_or(0)
+                    .max(0);
+            let source_frame = skin_source_image_animation_frame_index(
+                i64::from(divx) * i64::from(divy),
+                graph.cycle,
+                source_elapsed_ms,
+            );
+            let column = (source_frame % i64::from(divx)) as i32;
+            let row = (source_frame / i64::from(divx)) as i32;
+            let base_uv = skin_image_texture_region_for_pixel_bounds(
+                graph.x.saturating_add(column * cell_w) as f32,
+                graph.y.saturating_add(row * cell_h) as f32,
+                cell_w as f32,
+                cell_h as f32,
+                source_w,
+                source_h,
+            );
+            // SkinGraph clips the selected sprite in whole source pixels.
+            // Keep the existing fractional UVs for unsplit graph textures.
+            let source_fill = |cell: i32| {
+                let span = cell as f32 * uv_ratio;
+                if divx > 1 || divy > 1 { span.trunc() } else { span }
             };
             let dst = normalize_skin_frame_rect(frame, self.w, self.h);
             let (rect, uv) = if graph.angle == 1 {
                 // vertical: fill from bottom up
                 let clipped_h = dst.height * fill_multiplier;
-                let uv_offset = base_uv.height * (1.0 - uv_ratio);
+                let source_h_fill = source_fill(cell_h);
                 (
                     Rect { y: dst.y + dst.height - clipped_h, height: clipped_h, ..dst },
                     TextureRegion {
-                        y: base_uv.y + uv_offset,
-                        height: base_uv.height * uv_ratio,
+                        y: base_uv.y + (cell_h as f32 - source_h_fill) / source_h,
+                        height: source_h_fill / source_h,
                         ..base_uv
                     },
                 )
@@ -236,7 +261,7 @@ macro_rules! skin_document_render_graph_image_methods {
                         width: clipped_w,
                         ..dst
                     },
-                    TextureRegion { width: base_uv.width * uv_ratio, ..base_uv },
+                    TextureRegion { width: source_fill(cell_w) / source_w, ..base_uv },
                 )
             };
             if rect.width <= 0.0 || rect.height <= 0.0 {
