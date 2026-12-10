@@ -198,6 +198,8 @@ pub(super) struct PlayRuntimeState {
     pub(super) play_e2_held: bool,
     /// プレイ中の E3 押下状態。E2+E3 即終了に使う。
     pub(super) play_e3_held: bool,
+    /// READY前のE3で別配置の引き直しを、ロード中に1回分だけ記録した要求。
+    pub(super) pre_start_rearrange_requested: bool,
     /// E1+E2 が押され続けている開始時刻。beatoraja 既定 1000ms で途中終了。
     pub(super) play_exit_hold_started_at: Option<Instant>,
     /// CLI または選曲スキンの PRACTICE 操作から入ったプラクティスセッション。

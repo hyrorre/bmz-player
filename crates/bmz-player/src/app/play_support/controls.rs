@@ -354,6 +354,174 @@ pub(in crate::app) const fn play_exit_chord_pressed(e2_held: bool, e3_held: bool
     e2_held && e3_held
 }
 
+/// What a fresh E3 press does before READY starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum PreStartRearrangeAction {
+    /// The press has no pre-start meaning.
+    Ignore,
+    /// Re-read the chart with a new arrangement right now (the session is installed).
+    RetryNow,
+    /// The chart is still loading; remember one request and apply it on install.
+    Defer,
+}
+
+/// Facts about the play scene that decide whether a pre-start E3 press can rearrange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct PreStartRearrangeScene {
+    /// The opt-in profile setting `play.pre_start_e3_quick_retry`. Off leaves E3 alone.
+    pub(in crate::app) e3_shortcut_enabled: bool,
+    /// Single normal play: no course, practice, Autoplay / Replay or Viewer.
+    pub(in crate::app) eligible: bool,
+    pub(in crate::app) ready_started: bool,
+    pub(in crate::app) play_ending: bool,
+    pub(in crate::app) active_play: bool,
+    pub(in crate::app) pending_play_start: bool,
+}
+
+/// A fresh E3 press (not a repeat) before READY re-reads the chart with a new arrangement.
+/// E2+E3 stays the abort chord, so it never rearranges.
+pub(in crate::app) const fn pre_start_rearrange_action(
+    e3_pressed_edge: bool,
+    e2_held: bool,
+    scene: PreStartRearrangeScene,
+) -> PreStartRearrangeAction {
+    if !e3_pressed_edge
+        || e2_held
+        || !scene.e3_shortcut_enabled
+        || !scene.eligible
+        || scene.ready_started
+        || scene.play_ending
+        || !scene.pending_play_start
+    {
+        return PreStartRearrangeAction::Ignore;
+    }
+    if scene.active_play {
+        PreStartRearrangeAction::RetryNow
+    } else {
+        PreStartRearrangeAction::Defer
+    }
+}
+
+/// Whether a request recorded during loading still applies once the session is installed.
+pub(in crate::app) const fn pre_start_rearrange_request_due(
+    requested: bool,
+    scene: PreStartRearrangeScene,
+) -> bool {
+    requested
+        && scene.e3_shortcut_enabled
+        && scene.eligible
+        && scene.active_play
+        && scene.pending_play_start
+        && !scene.ready_started
+        && !scene.play_ending
+}
+
+/// Facts about the play ending that decide whether the quick-retry controls are accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct QuickRetryEndingFacts {
+    pub(in crate::app) failed: bool,
+    /// The ending is the exit fade of an abort made before the chart started.
+    pub(in crate::app) pre_start_abort: bool,
+    pub(in crate::app) course: bool,
+    pub(in crate::app) practice: bool,
+    /// Autoplay / Replay as the primary session mode.
+    pub(in crate::app) autoplay: bool,
+    pub(in crate::app) viewer: bool,
+    pub(in crate::app) autoplay_folder: bool,
+    /// The aborted attempt was a replay playback (only meaningful with `pre_start_abort`).
+    pub(in crate::app) replay: bool,
+}
+
+/// Which ending a quick retry starts from. It decides whether the attempt counts as played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum QuickRetryEnding {
+    /// FAILED animation: an attempt was played, so helper / OBS are told it ended.
+    Failed,
+    /// Abort during loading or READY: nothing was played, so helper / OBS stay silent.
+    PreStartAbort,
+}
+
+/// Accepts quick retry during the FAILED animation, or the exit fade of a pre-start abort
+/// in single normal play. Course (including a retired course), practice, Autoplay, replay
+/// playback, Viewer and folder Autoplay are excluded.
+pub(in crate::app) const fn quick_retry_ending(
+    facts: QuickRetryEndingFacts,
+) -> Option<QuickRetryEnding> {
+    if facts.course || facts.practice || facts.autoplay {
+        return None;
+    }
+    if facts.failed {
+        return Some(QuickRetryEnding::Failed);
+    }
+    if facts.pre_start_abort && !facts.viewer && !facts.autoplay_folder && !facts.replay {
+        return Some(QuickRetryEnding::PreStartAbort);
+    }
+    None
+}
+
+/// Where a quick retry starts from. It decides which helper / OBS notices are sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum QuickRetryOrigin {
+    /// Retry after a played (FAILED) attempt.
+    Played,
+    /// Retry from the exit fade of an abort before the chart started.
+    PreStartAbort,
+    /// E3 re-roll before READY; nothing was aborted.
+    PreStartRearrange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) struct QuickRetryNotices {
+    pub(in crate::app) helper_play_end: bool,
+    pub(in crate::app) obs_retry: bool,
+}
+
+/// Helper play-end suppression and the OBS lifecycle are separate: a pre-start abort played
+/// nothing, but it already sent PLAY_ENDED, so OBS must be moved on to start recording again.
+pub(in crate::app) const fn quick_retry_notices(origin: QuickRetryOrigin) -> QuickRetryNotices {
+    match origin {
+        QuickRetryOrigin::Played => QuickRetryNotices { helper_play_end: true, obs_retry: true },
+        QuickRetryOrigin::PreStartAbort => {
+            QuickRetryNotices { helper_play_end: false, obs_retry: true }
+        }
+        QuickRetryOrigin::PreStartRearrange => {
+            QuickRetryNotices { helper_play_end: false, obs_retry: false }
+        }
+    }
+}
+
+/// The arrangement a retry reproduces: the running session wins over the one saved at abort.
+pub(in crate::app) const fn retry_arrange_source<'a>(
+    active: Option<&'a AppliedArrange>,
+    saved: Option<&'a AppliedArrange>,
+) -> Option<&'a AppliedArrange> {
+    match active {
+        Some(active) => Some(active),
+        None => saved,
+    }
+}
+
+/// SameArrange reproduces the arrangement; DifferentArrange keeps the settings and re-rolls the pattern.
+pub(in crate::app) fn apply_retry_arrange(
+    options: &mut PlayStartOptions,
+    applied: &AppliedArrange,
+    mode: ResultRetryMode,
+) {
+    if mode == ResultRetryMode::SameArrange {
+        apply_arrange_override(options, applied);
+        return;
+    }
+    options.key_mode_conversion = applied.key_mode_conversion;
+    options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
+    options.seven_to_nine_type = applied.seven_to_nine_type;
+    options.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
+    options.score_save_disabled |= applied.score_persistence_disabled();
+    options.arrange = applied.arrange;
+    options.arrange_2p = applied.arrange_2p;
+    options.double_option = applied.double_option;
+    options.arrange_pattern = None;
+}
+
 pub(in crate::app) fn should_begin_play_fadeout_after_final_notes(
     input: &ResolvedInput,
     ready_started: bool,

@@ -292,6 +292,9 @@ pub struct PlayDefaultsConfig {
     pub hide_auto_scratch_notes: bool,
     #[serde(default)]
     pub playback_seek_controls: bool,
+    /// Before READY, a fresh E3 press aborts and rearranges (DifferentArrange quick retry).
+    #[serde(default)]
+    pub pre_start_e3_quick_retry: bool,
 }
 
 impl PlayDefaultsConfig {

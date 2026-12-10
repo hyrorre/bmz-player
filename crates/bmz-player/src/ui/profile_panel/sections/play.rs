@@ -500,5 +500,10 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
                 tr!(text, "profile-playback-seek-controls"),
             );
             ui.small(tr!(text, "profile-playback-seek-controls-help"));
+            ui.checkbox(
+                &mut profile.play.pre_start_e3_quick_retry,
+                tr!(text, "profile-pre-start-e3-quick-retry"),
+            );
+            ui.small(tr!(text, "profile-pre-start-e3-quick-retry-help"));
         });
 }

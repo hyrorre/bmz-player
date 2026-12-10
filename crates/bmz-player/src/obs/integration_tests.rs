@@ -622,6 +622,38 @@ async fn legacy_retry_restarts_recording_when_stop_finishes_after_half_the_selec
 }
 
 #[tokio::test]
+async fn legacy_retry_after_play_ended_resumes_play_and_recording() -> Result<()> {
+    // A pre-start abort sends PLAY_ENDED (StopRecord) and the quick retry then sends RetryPlay.
+    let mut cfg = ObsConfig { record_stop_wait_ms: 0, ..ObsConfig::default() };
+    cfg.scenes.insert("MUSICSELECT".into(), "Select".into());
+    cfg.scenes.insert("PLAY".into(), "Play".into());
+    cfg.actions.insert("PLAY_ENDED".into(), crate::config::app_config::ObsActionConfig::StopRecord);
+    cfg.actions.insert("PLAY".into(), crate::config::app_config::ObsActionConfig::StartRecord);
+    let (tx, worker, mut server) =
+        start(ObsConnectionState::new(cfg), VecDeque::new(), false).await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::Play))?;
+    let play = request(&mut server).await?;
+    assert_eq!(play["d"]["requestData"]["sceneName"], "Play");
+    respond(&mut server, &play, json!({})).await?;
+    expect_record_request(&mut server, "StartRecord").await?;
+    tx.send(ObsCommand::ApplyEvent(ObsEventKey::PlayEnded))?;
+    expect_record_request(&mut server, "StopRecord").await?;
+    record_stopped(&mut server).await?;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    tx.send(ObsCommand::RetryPlay)?;
+    let select = request(&mut server).await?;
+    assert_eq!(select["d"]["requestData"]["sceneName"], "Select");
+    respond(&mut server, &select, json!({})).await?;
+    let play = request(&mut server).await?;
+    assert_eq!(play["d"]["requestData"]["sceneName"], "Play");
+    respond(&mut server, &play, json!({})).await?;
+    expect_record_request(&mut server, "StartRecord").await?;
+    tx.send(ObsCommand::Close)?;
+    worker.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn leaving_play_before_retry_restart_does_not_repeat_play_end() -> Result<()> {
     let mut state = ObsConnectionState::new(config(vec![
         scene_rule(ObsTrigger::PlayStart),

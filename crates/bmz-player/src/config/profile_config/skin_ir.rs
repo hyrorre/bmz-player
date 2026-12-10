@@ -617,6 +617,7 @@ impl ProfileConfig {
                 play_exit_hold_ms: default_play_exit_hold_ms(),
                 show_ln_tail_cap: false,
                 playback_seek_controls: false,
+                pre_start_e3_quick_retry: false,
                 show_hidden_notes: false,
                 hide_auto_scratch_notes: false,
             },
