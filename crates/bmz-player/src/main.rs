@@ -16,6 +16,10 @@ async fn main() -> ExitCode {
     if let Some(exit) = bmz_player::video_export::queued_worker_entry(&args) {
         return exit;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(exit) = bmz_player::update::linux_tar::progress_window_entry(&args) {
+        return exit;
+    }
     #[cfg(windows)]
     if let Some(exit) = bmz_player::video_export::direct_worker_entry(&args) {
         return exit;

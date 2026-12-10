@@ -5,13 +5,15 @@
 #![cfg(target_os = "linux")]
 
 use bmz_updater::{
-    linux_tar::{self, BuildManifest, Startup},
+    linux_tar::{self, BuildManifest, Outcome, Report, Startup},
     process::{Request, RestartContext},
+    progress::ApplyStage,
 };
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
+    io::{BufRead, BufReader},
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::Command,
@@ -26,11 +28,14 @@ fn launcher() -> Vec<u8> {
 }
 
 /// Exits like a binary that cannot load its library unless `lib/` has the same version, and
-/// logs its arguments and working directory to `runs.log`.
-fn app(version: &str) -> Vec<u8> {
+/// logs its arguments and working directory to `runs.log`. Like the player, it says on the
+/// pipe from the helper that its window is up. A version that does not `start` fails even
+/// to print its version.
+fn app(version: &str, start: bool) -> Vec<u8> {
+    let broken = if start { "" } else { "exit 1\n" };
     format!(
         r#"#!/bin/sh
-here=$(dirname "$0")
+{broken}here=$(dirname "$0")
 if [ "$(cat "$here/../lib/libbmz.so.1" 2>/dev/null)" != "{version}" ]; then
     echo "libbmz.so.1: cannot open shared object file" >&2
     exit 127
@@ -41,15 +46,19 @@ if [ "${{1:-}}" = --version ]; then
 fi
 cwd=$(pwd -P 2>/dev/null)
 echo "{version} $* (cwd ${{cwd:-gone}})" >> "$BMZ_DATA_DIR/runs.log"
+# dash cannot name a descriptor above 9 in a redirection; the player inherits one above 9.
+if [ -n "${{BMZ_UPDATE_READY_FD:-}}" ]; then
+    echo READY > "/proc/self/fd/$BMZ_UPDATE_READY_FD"
+fi
 "#
     )
     .into_bytes()
 }
 
-fn files(version: &str) -> Vec<(&'static str, Vec<u8>, bool)> {
+fn files(version: &str, start: bool) -> Vec<(&'static str, Vec<u8>, bool)> {
     vec![
         ("bmz-player", launcher(), true),
-        ("bin/bmz-player", app(version), true),
+        ("bin/bmz-player", app(version, start), true),
         ("bin/bmz-updater", fs::read(HELPER).unwrap(), true),
         ("lib/libbmz.so.1", version.as_bytes().to_vec(), false),
         ("resources/skins/default/skin.json", format!("skin {version}").into_bytes(), false),
@@ -58,8 +67,12 @@ fn files(version: &str) -> Vec<(&'static str, Vec<u8>, bool)> {
 }
 
 fn write_package(root: &Path, version: &str) {
+    write_package_starting(root, version, true);
+}
+
+fn write_package_starting(root: &Path, version: &str, start: bool) {
     let mut runtime = serde_json::Map::new();
-    for (path, bytes, executable) in files(version) {
+    for (path, bytes, executable) in files(version, start) {
         let target = root.join(path);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(&target, &bytes).unwrap();
@@ -85,9 +98,14 @@ fn write_package(root: &Path, version: &str) {
 }
 
 fn tarball(dir: &Path, version: &str) -> PathBuf {
+    tarball_starting(dir, version, true)
+}
+
+/// A release whose new version cannot start when `start` is false.
+fn tarball_starting(dir: &Path, version: &str, start: bool) -> PathBuf {
     let top = linux_tar::package_dir_name(version);
     let source = dir.join("source");
-    write_package(&source.join(&top), version);
+    write_package_starting(&source.join(&top), version, start);
     let output = dir.join(format!("{top}.tar.gz"));
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
         File::create(&output).unwrap(),
@@ -240,7 +258,7 @@ fn the_helper_applies_the_update_after_the_player_and_restarts_it() {
     handoff.commit().unwrap();
     wait_until("the restart", || fixture.runs().contains("1.0.1 --profile p1"));
     assert_eq!(fixture.version(), "1.0.1");
-    assert_eq!(fs::read(fixture.root.join("bin/bmz-player")).unwrap(), app("1.0.1"));
+    assert_eq!(fs::read(fixture.root.join("bin/bmz-player")).unwrap(), app("1.0.1", true));
     assert_eq!(
         fs::read(fixture.root.join("resources/skins/mine/skin.json")).unwrap(),
         b"user skin"
@@ -251,6 +269,94 @@ fn the_helper_applies_the_update_after_the_player_and_restarts_it() {
     assert!(!work.path.exists());
     // A process of the old version that starts only now runs the launcher again.
     assert!(matches!(linux_tar::startup(&fixture.root, "1.0.0", false).unwrap(), Startup::Restart));
+}
+
+/// Everything the helper writes after `APPLY`, until every writer closed the pipe.
+fn reports(output: std::process::ChildStdout) -> Vec<Report> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let lines: Vec<String> = BufReader::new(output).lines().map_while(Result::ok).collect();
+        let _ = sender.send(lines);
+    });
+    let lines = receiver.recv_timeout(Duration::from_secs(60)).expect("the helper output ended");
+    lines.iter().map(|line| Report::parse(line).unwrap_or_else(|| panic!("{line}"))).collect()
+}
+
+/// The stages in the order they come, then the outcome, the restart and the new player.
+fn assert_reports(reports: &[Report], outcome: Outcome) {
+    let order = |stage| {
+        [
+            ApplyStage::Waiting,
+            ApplyStage::Verifying,
+            ApplyStage::Replacing,
+            ApplyStage::Checking,
+            ApplyStage::Cleaning,
+        ]
+        .iter()
+        .position(|known| *known == stage)
+    };
+    let Some((Report::Ready, rest)) = reports.split_last() else { panic!("{reports:?}") };
+    let [work @ .., Report::Outcome(reported), Report::Progress(starting)] = rest else {
+        panic!("{reports:?}");
+    };
+    assert_eq!(*reported, outcome, "{reports:?}");
+    assert_eq!(starting.stage, ApplyStage::Starting, "{reports:?}");
+    let Some(Report::Progress(first)) = work.first() else { panic!("{reports:?}") };
+    assert_eq!(first.stage, ApplyStage::Waiting, "{reports:?}");
+    let mut last = (0, 0);
+    for report in work {
+        let Report::Progress(progress) = report else { panic!("{reports:?}") };
+        let position = (order(progress.stage).expect("a working stage"), progress.done);
+        assert!(position >= last, "{reports:?}");
+        assert!(progress.done <= progress.total, "{reports:?}");
+        last = position;
+    }
+}
+
+#[test]
+fn the_helper_reports_its_progress_and_the_restarted_player_says_when_it_is_up() {
+    let fixture = fixture();
+    let archive = tarball(&fixture.temp.path().join("download"), "1.0.1");
+    let work = fixture.prepare(&archive);
+    let mut handoff = linux_tar::start(&fixture.request(&work.path), helper_command(None)).unwrap();
+    let output = handoff.take_output().unwrap();
+    handoff.commit().unwrap();
+    let reports = reports(output);
+    assert_reports(&reports, Outcome::Updated);
+    assert!(fixture.runs().contains("1.0.1 --profile p1"));
+    // Each stage makes it through, even though only the newest progress of a stage is sent.
+    for stage in [ApplyStage::Verifying, ApplyStage::Replacing] {
+        assert!(
+            reports.iter().any(|report| matches!(report,
+                Report::Progress(progress) if progress.stage == stage)),
+            "{stage:?}: {reports:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_update_reports_it_and_the_previous_version_says_when_it_is_up() {
+    let fixture = fixture();
+    let archive = tarball_starting(&fixture.temp.path().join("download"), "1.0.1", false);
+    let work = fixture.prepare(&archive);
+    let mut handoff = linux_tar::start(&fixture.request(&work.path), helper_command(None)).unwrap();
+    let output = handoff.take_output().unwrap();
+    handoff.commit().unwrap();
+    assert_reports(&reports(output), Outcome::Failed);
+    assert_eq!(fixture.version(), "1.0.0");
+    assert!(fixture.runs().contains("1.0.0 --profile p1"));
+}
+
+#[test]
+fn an_update_without_a_reader_goes_on() {
+    let fixture = fixture();
+    let archive = tarball(&fixture.temp.path().join("download"), "1.0.1");
+    let work = fixture.prepare(&archive);
+    let mut handoff = linux_tar::start(&fixture.request(&work.path), helper_command(None)).unwrap();
+    drop(handoff.take_output());
+    handoff.commit().unwrap();
+    wait_until("the restart", || fixture.runs().contains("1.0.1 --profile p1"));
+    assert_eq!(fixture.version(), "1.0.1");
 }
 
 #[test]

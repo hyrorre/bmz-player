@@ -522,6 +522,9 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 let post_scene_start = Instant::now();
                 if !self.first_frame_startup_completed {
                     self.first_frame_startup_completed = true;
+                    // The window of an update that started this process can close now.
+                    #[cfg(target_os = "linux")]
+                    crate::update::linux_tar::signal_ready();
                     if !self.system_sound_load_blocks_deferred_boot() {
                         self.start_deferred_boot();
                     }

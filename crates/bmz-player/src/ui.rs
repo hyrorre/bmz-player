@@ -149,6 +149,15 @@ pub use model::{
 };
 use runtime::AudioDevicePickerState;
 pub use runtime::MenuEscape;
+
+/// Registers the CJK fonts for `coverage` as egui fallbacks, as the BMZ menu does.
+pub(crate) fn install_egui_cjk_fonts(
+    ctx: &egui::Context,
+    coverage: bmz_render::FontCoverage,
+    font_search_paths: &[std::path::PathBuf],
+) {
+    runtime::install_cjk_fonts(ctx, coverage, font_search_paths);
+}
 #[cfg(test)]
 use runtime::{
     blocks_game_input_for_modal_state, egui_consumed_game_input, egui_frame_needs_full_state,

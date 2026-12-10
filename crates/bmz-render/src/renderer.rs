@@ -80,9 +80,11 @@ use text_styled_fallback::*;
 
 mod ambient;
 mod api;
+mod egui_surface;
 use ambient::{
     AMBIENT_MAX_DESTINATIONS, AmbientResources, ambient_output_rect, ambient_texture_id,
 };
+pub use egui_surface::EguiSurface;
 mod backend_config;
 mod canvas;
 mod device_loss;

@@ -229,9 +229,17 @@ fn update_guards(root: &Path) -> Result<(Vec<File>, Vec<File>)> {
 
 pub struct Handoff {
     child: Option<Child>,
+    /// The helper's stdout after `READY`.
+    output: Option<std::process::ChildStdout>,
 }
 
 impl Handoff {
+    /// What the helper writes after `APPLY`: the Linux helper reports its progress there
+    /// (`linux_tar::Report`). Nothing else reads it.
+    pub fn take_output(&mut self) -> Option<std::process::ChildStdout> {
+        self.output.take()
+    }
+
     /// Only commit when the UI has rechecked that it is still safe to shut down.
     pub fn commit(mut self) -> Result<()> {
         let child = self.child.as_mut().context("missing updater process")?;
@@ -279,12 +287,17 @@ pub(crate) fn handshake(mut child: Child) -> Result<Handoff> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
-        let result = BufReader::new(stdout).read_line(&mut line).map(|_| line);
-        let _ = tx.send(result);
+        let mut reader = BufReader::new(stdout);
+        let result = reader.read_line(&mut line).map(|_| line);
+        // The helper writes nothing more until `APPLY`, so nothing is left in the buffer.
+        let output = reader.buffer().is_empty().then(|| reader.into_inner());
+        let _ = tx.send(result.map(|line| (line, output)));
     });
     match rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(Ok(line)) if line.trim() == "READY" => Ok(Handoff { child: Some(child) }),
-        Ok(Ok(line)) if line.starts_with("ERROR ") => {
+        Ok(Ok((line, output))) if line.trim() == "READY" => {
+            Ok(Handoff { child: Some(child), output })
+        }
+        Ok(Ok((line, _))) if line.starts_with("ERROR ") => {
             let _ = child.wait();
             bail!("{}", line.trim_start_matches("ERROR ").trim());
         }
