@@ -223,6 +223,11 @@ impl<'a> CsvBuilder<'a> {
             "SRC_POTION" | "SRC_AUTO_POTION" => self.add_note_source(line, NoteSlot::Potion),
             "DST_NOTE" => self.add_note_destination(line),
             "HORIZONTAL" => self.note.horizontal = true,
+            "LANETOP" if self.conditional_ops.is_empty() && self.conditional_not_ops.is_empty() => {
+                if let Ok(top) = field(line, 1).trim().parse::<u32>() {
+                    self.note.lane_top = Some(top);
+                }
+            }
             "DST_NOTE2" => self.note.dst2 = Some(parse_i32(line.fields.get(1))),
             "DST_NOTE_EXPANSION_RATE" => {
                 self.note.expansion_rate =

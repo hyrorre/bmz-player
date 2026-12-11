@@ -256,6 +256,7 @@ struct NoteState {
     size: Vec<i32>,
     dst: Vec<JsonValue>,
     dst2: Option<i32>,
+    lane_top: Option<u32>,
     expansion_rate: Option<[i32; 2]>,
     line_sources: Vec<Option<String>>,
     line_destinations: Vec<Option<JsonValue>>,

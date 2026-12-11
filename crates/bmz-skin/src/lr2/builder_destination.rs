@@ -552,6 +552,22 @@ impl<'a> CsvBuilder<'a> {
             })
             .collect::<Vec<_>>();
         let note = (!self.note.note.is_empty() || !self.note.dst.is_empty()).then(|| {
+            let lane_top = self.note.lane_top.filter(|&top| {
+                !self.note.horizontal
+                    && top < self.header.h
+                    && self.note.dst.iter().filter(|frame| !is_empty_note_frame(frame)).all(
+                        |frame| {
+                            i64::from(self.header.h) - frame["y"].as_i64().unwrap_or(0)
+                                > i64::from(top)
+                        },
+                    )
+            });
+            if let Some(top) = lane_top {
+                for frame in self.note.dst.iter_mut().filter(|frame| !is_empty_note_frame(frame)) {
+                    let bottom = i64::from(self.header.h) - frame["y"].as_i64().unwrap_or(0);
+                    frame["h"] = json!(bottom - i64::from(top));
+                }
+            }
             let dst2 = self.note.dst2.map(|y| {
                 if self.note.horizontal {
                     y
@@ -564,6 +580,7 @@ impl<'a> CsvBuilder<'a> {
             json!({
                 "id": "notes",
                 "lr2Horizontal": self.note.horizontal,
+                "lr2LaneTop": lane_top,
                 "auto": self.note.auto.as_ref().map(|auto| json!({
                     "note": auto.note, "lnstart": auto.lnstart, "lnend": auto.lnend,
                     "lnbody": auto.lnbody, "lnbodyActive": auto.lnbody_active, "mine": auto.mine, "potion": auto.potion,

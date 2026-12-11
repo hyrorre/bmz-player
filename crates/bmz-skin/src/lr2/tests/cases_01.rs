@@ -33,6 +33,29 @@ fn horizontal_mode_preserves_missed_note_x_coordinate() {
 }
 
 #[test]
+fn lane_top_ignores_invalid_coordinates_and_horizontal_skins() {
+    let files = BTreeMap::new();
+    for (coordinate, horizontal, expected_top) in
+        [("60", false, Some(60)), ("60", true, None), ("310", false, None), ("oops", false, None)]
+    {
+        let mut builder = CsvBuilder::new(Path::new("play.lr2skin"), Header::default(), &files);
+        let lane_top = format!("#LANETOP,{coordinate}");
+        for line in [lane_top.as_str(), "#DST_NOTE,1,0,100,300,20,10,0,255,255,255,255,1,0,0,0,0,0"]
+        {
+            builder.execute(&parse_csv_line(line).unwrap()).unwrap();
+        }
+        if horizontal {
+            builder.execute(&parse_csv_line("#HORIZONTAL").unwrap()).unwrap();
+        }
+        let value = builder.finish();
+        assert_eq!(value["note"]["lr2LaneTop"], json!(expected_top));
+        assert_eq!(value["note"]["dst"][0]["y"], 170);
+        assert_eq!(value["note"]["dst"][0]["h"], 310 - expected_top.unwrap_or(0));
+        assert_eq!(value["note"]["size"][0], 10);
+    }
+}
+
+#[test]
 fn lr2_auto_note_sources_are_separate_regardless_of_declaration_order() {
     let files = BTreeMap::new();
     for reverse in [false, true] {
