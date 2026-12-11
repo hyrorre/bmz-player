@@ -177,13 +177,18 @@ fn mine_damages(text: &str) -> Vec<f64> {
         .collect()
 }
 
-/// A mine channel value is a base-36 number (case-insensitive) unless `#BASE 62` is set.
+/// A mine channel value is a case-insensitive base-36 number, with or without `#BASE 62`.
 #[test]
-fn mine_damage_is_a_base36_number_unless_base62() {
-    assert_eq!(mine_damages("#BPM 120\n#001D1:ZZ\n#00211:01\n"), [1295.0]);
-    assert_eq!(mine_damages("#BPM 120\n#001D1:zz\n#00211:01\n"), [1295.0]);
-    assert_eq!(mine_damages("#BPM 120\n#001D1:0A\n#00211:01\n"), [10.0]);
-    assert_eq!(mine_damages("#BPM 120\n#BASE 62\n#001D1:zz\n#00211:01\n"), [3843.0]);
+fn mine_damage_is_always_a_case_insensitive_base36_number() {
+    let cases = [("10", 36.0), ("0a", 10.0), ("0A", 10.0), ("ZZ", 1295.0), ("zz", 1295.0)];
+    for header in ["", "#BASE 62\n"] {
+        for channel in ["D1", "E1"] {
+            for (value, expected) in cases {
+                let text = format!("#BPM 120\n{header}#001{channel}:{value}\n#00211:01\n");
+                assert_eq!(mine_damages(&text), [expected], "{header:?} {channel} {value}");
+            }
+        }
+    }
 }
 
 fn import_bms_text(text: &str) -> IntermediateChart {
