@@ -578,8 +578,15 @@ pub(super) fn encode_plan_geometry_into(
                 if !visible_rect(rect) || !visible_alpha(tint.a) {
                     continue;
                 }
-                let sampling =
-                    image_sampling_for_size(*sampling, rect, *uv, *source_size, surface_size);
+                let sampling = image_sampling_for_size(
+                    *sampling,
+                    *blend,
+                    rect,
+                    *uv,
+                    *source_size,
+                    surface_size,
+                    None,
+                );
                 let sampling_uv =
                     sampling_uv_for_filter(*uv, *source_size, sampling == ImageSampling::Linear);
                 encode_image_instance(
@@ -611,8 +618,15 @@ pub(super) fn encode_plan_geometry_into(
                 if !visible_rect(rect) || !visible_alpha(tint.a) {
                     continue;
                 }
-                let sampling =
-                    image_sampling_for_size(*sampling, rect, *uv, *source_size, surface_size);
+                let sampling = image_sampling_for_size(
+                    *sampling,
+                    *blend,
+                    rect,
+                    *uv,
+                    *source_size,
+                    surface_size,
+                    Some((*angle_rad, *post_scale)),
+                );
                 let sampling_uv =
                     sampling_uv_for_filter(*uv, *source_size, sampling == ImageSampling::Linear);
                 encode_image_instance(
@@ -786,19 +800,37 @@ fn append_overlay_rect(
 
 fn image_sampling_for_size(
     sampling: ImageSampling,
+    blend: BlendMode,
     rect: Rect,
     uv: UvRect,
     source_size: Option<SkinImageSize>,
     surface_size: SurfaceSize,
+    rotation_and_scale: Option<(f32, Point)>,
 ) -> ImageSampling {
+    if sampling != ImageSampling::BeatorajaBilinear {
+        return sampling;
+    }
+    // Only the normal blend pipeline supports the beatoraja shader.
+    if blend != BlendMode::Normal {
+        return ImageSampling::Linear;
+    }
+    let Some(source) = source_size else {
+        return sampling;
+    };
+    let mut width = rect.width.abs() * surface_size.width as f32;
+    let mut height = rect.height.abs() * surface_size.height as f32;
+    if let Some((angle, scale)) = rotation_and_scale
+        && scale != (Point { x: 1.0, y: 1.0 })
+    {
+        // The vertex shader scales the rotated axes in surface pixel space.
+        let (sin, cos) = angle.sin_cos();
+        width *= (cos * scale.x).hypot(sin * scale.y);
+        height *= (sin * scale.x).hypot(cos * scale.y);
+    }
     // beatoraja selects its bilinear shader only when the sprite is resized.
     // Allow for round-off from normalized texture and destination coordinates.
-    if sampling == ImageSampling::BeatorajaBilinear
-        && let Some(source) = source_size
-        && (rect.width.abs() * surface_size.width as f32 - uv.width.abs() * source.width).abs()
-            < 0.001
-        && (rect.height.abs() * surface_size.height as f32 - uv.height.abs() * source.height).abs()
-            < 0.001
+    if (width - uv.width.abs() * source.width).abs() < 0.001
+        && (height - uv.height.abs() * source.height).abs() < 0.001
     {
         return ImageSampling::Nearest;
     }

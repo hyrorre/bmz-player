@@ -157,6 +157,7 @@ macro_rules! skin_document_render_play_judge_public_methods {
                 $crate::skin::document_render::play::use_beatoraja_judge_sampling(
                     std::slice::from_mut(&mut item),
                     image_destination,
+                    self.qwilight_layout.is_some(),
                 );
                 items.push(item);
             }
@@ -201,6 +202,7 @@ macro_rules! skin_document_render_play_judge_public_methods {
                 $crate::skin::document_render::play::use_beatoraja_judge_sampling(
                     &mut digits,
                     number_destination,
+                    self.qwilight_layout.is_some(),
                 );
                 items.extend(digits);
             }
@@ -363,10 +365,12 @@ pub(in crate::skin::document_render) use skin_document_render_play_judge_methods
 pub(in crate::skin::document_render) fn use_beatoraja_judge_sampling(
     items: &mut [crate::skin::SkinRenderItem],
     destination: &bmz_skin_document::SkinDestinationDef,
+    is_qwilight: bool,
 ) {
     use crate::{plan::ImageSampling, skin::SkinRenderItem};
 
-    if destination.lr2_timing {
+    // Qwilight uses Win2D image interpolation. LR2 CSV follows native LR2 filtering.
+    if is_qwilight || destination.lr2_timing {
         return;
     }
     for item in items {

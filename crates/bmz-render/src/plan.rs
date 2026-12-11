@@ -109,7 +109,7 @@ pub enum DrawCommand {
         texture: TextureId,
         tint: Color,
         blend: BlendMode,
-        sampling: crate::plan::ImageSampling,
+        sampling: ImageSampling,
     },
     RotatedImage {
         rect: Rect,
@@ -118,7 +118,7 @@ pub enum DrawCommand {
         texture: TextureId,
         tint: Color,
         blend: BlendMode,
-        sampling: crate::plan::ImageSampling,
+        sampling: ImageSampling,
         angle_rad: f32,
         center: Point,
         post_scale: Point,
@@ -505,7 +505,7 @@ fn push_fullscreen_image(commands: &mut Vec<DrawCommand>, texture: TextureId) {
         texture,
         tint: Color::rgb(1.0, 1.0, 1.0),
         blend: BlendMode::Normal,
-        sampling: crate::plan::ImageSampling::Linear,
+        sampling: ImageSampling::Linear,
     });
 }
 
@@ -562,7 +562,7 @@ fn push_bga_fullscreen(
         texture: TextureId(frame.texture_id),
         tint: Color::rgba(frame.tint_r, frame.tint_g, frame.tint_b, frame.tint_a),
         blend,
-        sampling: crate::plan::ImageSampling::Linear,
+        sampling: ImageSampling::Linear,
     });
 }
 
@@ -611,7 +611,7 @@ fn push_select_banner_image(commands: &mut Vec<DrawCommand>) {
         texture: SELECT_BANNER_TEXTURE,
         tint: Color::rgb(1.0, 1.0, 1.0),
         blend: BlendMode::Normal,
-        sampling: crate::plan::ImageSampling::Linear,
+        sampling: ImageSampling::Linear,
     });
 }
 
