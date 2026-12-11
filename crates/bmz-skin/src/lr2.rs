@@ -623,7 +623,7 @@ fn apply_default_play_header_items(header: &mut Header) {
             &["Off", "EARLY/LATE", "+-ms"],
         );
     }
-    add_builtin_offset(header, "All offset(%)", 1, [true, true, true, true, false, false]);
+    add_builtin_offset(header, "All offset(%)", 10, [true, true, true, true, false, false]);
     add_builtin_offset(header, "Notes offset", 31, [false, false, false, true, false, false]);
     add_builtin_offset(header, "Judge offset", 32, [true, true, true, true, false, true]);
     add_builtin_offset(header, "Judge Detail offset", 33, [true, true, true, true, false, true]);

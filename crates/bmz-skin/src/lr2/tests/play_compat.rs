@@ -11,6 +11,32 @@ fn process(commands: &[&str]) -> CsvBuilder<'static> {
 }
 
 #[test]
+fn lr2_play_all_offset_uses_a_separate_id_from_turntable_rotation() {
+    let fixture = unique_test_dir("bmz-lr2-turntable-offset");
+    let path = fixture.join("play.lr2skin");
+    std::fs::write(
+        &path,
+        concat!(
+            "#INFORMATION,0,Turntable,Test,\n",
+            "#IMAGE,atlas.png\n",
+            "#SRC_IMAGE,0,0,0,0,30,30,1,1,0,0\n",
+            "#DST_IMAGE,0,0,50,520,30,30,0,255,255,255,255,1,1,0,0,0,0,0,0,0,1\n",
+        ),
+    )
+    .unwrap();
+
+    let loaded = load_lr2_csv_skin_value(&path, &BTreeMap::new(), &BTreeMap::new()).unwrap();
+    assert!(
+        loaded.value["offset"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|offset| { offset["name"] == "All offset(%)" && offset["id"] == 10 })
+    );
+    assert_eq!(loaded.value["destination"][0]["offset"], 1);
+}
+
+#[test]
 fn destinations_keep_pending_sources_separate_by_kind() {
     let builder = process(&[
         "#IMAGE,atlas.png",

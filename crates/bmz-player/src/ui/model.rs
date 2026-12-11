@@ -90,6 +90,10 @@ impl SceneSkinDefs {
     /// BMZ のスキン設定 UI でも play skin だけ同じ項目を常時出す。
     pub fn from_play_document(document: Option<&SkinDocument>) -> Self {
         let mut defs = Self::from_document(document);
+        // The LR2 header already declares the same All offset as the common settings.
+        if document.is_some_and(|document| document.lr2) {
+            defs.offset.retain(|offset| offset.id != 10 || offset.name != "All offset(%)");
+        }
         defs.append_play_common_offsets();
         defs
     }

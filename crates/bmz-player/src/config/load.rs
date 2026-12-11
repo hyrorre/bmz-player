@@ -64,6 +64,7 @@ fn parse_profile_config(text: &str) -> Result<ProfileConfig> {
     config.normalize_play_mode_configs();
     config.migrate_enabled_zero_lift();
     config.skin.migrate_legacy_offsets();
+    config.skin.migrate_lr2_play_all_offset();
     config.skin.migrate_legacy_ambient_option();
     config.skin.migrate_antique_bga_brightness();
     config.ir.normalize_builtin_providers();
@@ -269,6 +270,47 @@ mod tests {
             toml::to_string(&loaded.input).unwrap(),
             toml::to_string(&config.input).unwrap()
         );
+    }
+
+    #[test]
+    fn parse_profile_config_migrates_lr2_play_all_offset() {
+        use crate::config::profile_config::{SkinHistoryEntryConfig, SkinOffsetConfig};
+
+        let lr2 = "data:skins/WMIX_HD/play/HDPLAY_W.lr2skin";
+        let legacy = SkinOffsetConfig {
+            id: 1,
+            name: Some("All offset(%)".into()),
+            x: 8,
+            y: 6,
+            w: 20,
+            h: 20,
+            ..Default::default()
+        };
+        let migrated = SkinOffsetConfig { id: 10, ..legacy.clone() };
+        let custom = SkinOffsetConfig { name: Some("Custom".into()), ..legacy.clone() };
+        let current = SkinOffsetConfig { x: 5, ..migrated.clone() };
+
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.skin.play7 = lr2.into();
+        profile.skin.play7_offsets = vec![legacy.clone(), custom.clone()];
+        profile.skin.battle7 = lr2.into();
+        profile.skin.battle7_offsets = vec![legacy.clone(), current.clone()];
+        profile.skin.play9 = "play.json".into();
+        profile.skin.play9_offsets = vec![legacy.clone()];
+        let history_key = format!("play7::{lr2}");
+        profile.skin.history.insert(
+            history_key.clone(),
+            SkinHistoryEntryConfig {
+                offsets: vec![SkinOffsetConfig { name: None, ..legacy.clone() }],
+                ..Default::default()
+            },
+        );
+
+        let loaded = parse_profile_config(&toml::to_string(&profile).unwrap()).unwrap();
+        assert_eq!(loaded.skin.play7_offsets, vec![migrated.clone(), custom]);
+        assert_eq!(loaded.skin.battle7_offsets, vec![current]);
+        assert_eq!(loaded.skin.play9_offsets, vec![legacy]);
+        assert_eq!(loaded.skin.history[&history_key].offsets, vec![migrated]);
     }
 
     #[test]

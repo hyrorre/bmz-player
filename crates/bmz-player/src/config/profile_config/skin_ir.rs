@@ -202,6 +202,54 @@ pub struct SkinAccessGrant {
 }
 
 impl SkinConfig {
+    pub(in crate::config) fn migrate_lr2_play_all_offset(&mut self) {
+        fn migrate(path: &str, offsets: &mut Vec<SkinOffsetConfig>) {
+            if !crate::skin_loader::is_lr2_skin_path(std::path::Path::new(path.trim())) {
+                return;
+            }
+
+            const NAME: &str = "All offset(%)";
+            let is_all_offset =
+                |offset: &SkinOffsetConfig| matches!(offset.name.as_deref(), None | Some(NAME));
+            let mut has_current =
+                offsets.iter().any(|offset| offset.id == 10 && is_all_offset(offset));
+            offsets.retain_mut(|offset| {
+                if offset.id != 1 || !is_all_offset(offset) {
+                    return true;
+                }
+                if has_current {
+                    return false;
+                }
+                offset.id = 10;
+                offset.name = Some(NAME.to_string());
+                has_current = true;
+                true
+            });
+        }
+
+        for (path, offsets) in [
+            (&self.play4, &mut self.play4_offsets),
+            (&self.play5, &mut self.play5_offsets),
+            (&self.play6, &mut self.play6_offsets),
+            (&self.play7, &mut self.play7_offsets),
+            (&self.play8, &mut self.play8_offsets),
+            (&self.play9, &mut self.play9_offsets),
+            (&self.play10, &mut self.play10_offsets),
+            (&self.play14, &mut self.play14_offsets),
+            (&self.battle5, &mut self.battle5_offsets),
+            (&self.battle7, &mut self.battle7_offsets),
+        ] {
+            migrate(path, offsets);
+        }
+        for (key, entry) in &mut self.history {
+            if let Some((slot, path)) = key.split_once("::")
+                && (slot.starts_with("play") || matches!(slot, "battle5" | "battle7"))
+            {
+                migrate(path, &mut entry.offsets);
+            }
+        }
+    }
+
     /// Rename only the bundled antique offset; other skins may use the same old label.
     pub fn migrate_antique_bga_brightness(&mut self) {
         fn migrate(path: &str, offsets: &mut Vec<SkinOffsetConfig>) {
