@@ -398,6 +398,7 @@ impl EguiLayer {
         let show_fps = &mut self.show_fps;
         let license_notice_text = &mut self.license_notice_text;
         let mut obs_enabled_changed = false;
+        let mut table_sources_changed = false;
         let mut save_app_config = false;
         let mut save_profile_config = self.ir_login.poll(profile_config, profile_root, text);
         self.ir_device_key.poll(text);
@@ -707,6 +708,7 @@ impl EguiLayer {
                             let diff = self.settings_diff.finish(app_config, profile_config);
                             SettingsFeedback::changed(ctx, diff.app, diff.profile);
                             obs_enabled_changed |= diff.obs;
+                            table_sources_changed |= diff.table_sources;
                         }
                     }
                 };
@@ -775,6 +777,7 @@ impl EguiLayer {
             trigger_full_song_rescan,
             song_scan_requests,
             merged_songs_changed: std::mem::take(&mut self.merge_folders.batch_changed),
+            table_sources_changed,
             table_fetch_urls,
             score_import_request,
             replay_import_request,

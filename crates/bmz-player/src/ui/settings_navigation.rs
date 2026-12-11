@@ -235,6 +235,7 @@ pub(super) struct SettingsDiff {
     pub(super) app: bool,
     pub(super) obs: bool,
     pub(super) profile: bool,
+    pub(super) table_sources: bool,
 }
 
 /// 設定タブ描画前後の変更検知を、毎フレームの JSON 変換や不要な複製なしで行う。
@@ -292,10 +293,12 @@ impl SettingsDiffTracker {
     }
 
     pub(super) fn finish(&mut self, app: &AppConfig, profile: &ProfileConfig) -> SettingsDiff {
-        let (app_changed, obs_changed) = match &mut self.app {
+        let (app_changed, obs_changed, table_sources_changed) = match &mut self.app {
             Some(before) => {
                 let app_changed = !before.persisted_eq(app);
                 let obs_changed = app_changed && before.obs != app.obs;
+                let table_sources_changed =
+                    app_changed && before.tables.sources != app.tables.sources;
                 if app_changed {
                     before.clone_from(app);
                     #[cfg(test)]
@@ -303,9 +306,9 @@ impl SettingsDiffTracker {
                         self.clone_count += 1;
                     }
                 }
-                (app_changed, obs_changed)
+                (app_changed, obs_changed, table_sources_changed)
             }
-            None => (false, false),
+            None => (false, false, false),
         };
         let profile_changed = match &mut self.profile {
             Some(before) => {
@@ -321,7 +324,12 @@ impl SettingsDiffTracker {
             }
             None => false,
         };
-        SettingsDiff { app: app_changed, obs: obs_changed, profile: profile_changed }
+        SettingsDiff {
+            app: app_changed,
+            obs: obs_changed,
+            profile: profile_changed,
+            table_sources: table_sources_changed,
+        }
     }
 
     #[cfg(test)]
@@ -1182,7 +1190,7 @@ mod tests {
         app.select.scroll_duration_high_ms = 30;
         assert_eq!(
             tracker.finish(&app, &profile),
-            SettingsDiff { app: true, obs: false, profile: false }
+            SettingsDiff { app: true, ..Default::default() }
         );
 
         // OBS change sets app=true and obs=true.
@@ -1190,7 +1198,7 @@ mod tests {
         app.obs.enabled = !app.obs.enabled;
         assert_eq!(
             tracker.finish(&app, &profile),
-            SettingsDiff { app: true, obs: true, profile: false }
+            SettingsDiff { app: true, obs: true, ..Default::default() }
         );
 
         // Profile change sets profile=true.
@@ -1198,8 +1206,16 @@ mod tests {
         profile.select.random_select = true;
         assert_eq!(
             tracker.finish(&app, &profile),
-            SettingsDiff { app: false, obs: false, profile: true }
+            SettingsDiff { profile: true, ..Default::default() }
         );
+
+        tracker.sync_before(&app, &profile);
+        app.tables.sources.swap(0, 1);
+        assert_eq!(
+            tracker.finish(&app, &profile),
+            SettingsDiff { app: true, table_sources: true, ..Default::default() }
+        );
+        assert_eq!(tracker.finish(&app, &profile), SettingsDiff::default());
 
         // NaN floats remain stable across unchanged frames.
         profile.lane.hispeed = f32::NAN;

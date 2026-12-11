@@ -15,12 +15,16 @@ fn boot_with_source(data: &ProfileTestDir) -> BootstrappedApp {
 }
 
 fn store_table(boot: &mut BootstrappedApp, levels: &[(u8, &str)]) {
+    store_table_for(boot, SOURCE_URL, "★", levels);
+}
+
+fn store_table_for(boot: &mut BootstrappedApp, source: &str, symbol: &str, levels: &[(u8, &str)]) {
     boot.library_db
         .upsert_difficulty_table(&FetchedDifficultyTable {
-            source_url: SOURCE_URL.into(),
-            head_url: SOURCE_URL.into(),
+            source_url: source.into(),
+            head_url: source.into(),
             name: "Difficulty table".into(),
-            symbol: "★".into(),
+            symbol: symbol.into(),
             level_order: Vec::new(),
             entries: levels
                 .iter()
@@ -34,6 +38,65 @@ fn store_table(boot: &mut BootstrappedApp, levels: &[(u8, &str)]) {
             fetched_at: 1,
         })
         .unwrap();
+}
+
+#[test]
+fn select_and_result_memberships_follow_table_reordering_and_refetch() {
+    const SECOND_SOURCE: &str = "https://example.com/second";
+    let data = ProfileTestDir::new();
+    let mut boot = boot_with_source(&data);
+    boot.app_config
+        .tables
+        .sources
+        .push(DifficultyTableSource { url: SECOND_SOURCE.into(), enabled: true });
+    store_table_for(&mut boot, SECOND_SOURCE, "sl", &[(1, "07")]);
+    store_table(&mut boot, &[(1, "11")]);
+
+    let row = SelectItem::Chart(select_chart_row(1));
+    let chart = ChartTableHashes { sha256: Some([1; 32]), md5: Some([0; 16]) };
+    let mut cache = None;
+    let selected = select_memberships(&boot, &mut cache, Some(&row));
+    assert_eq!(selected.joined(), "★11 sl07");
+
+    let old_stage = PlayDifficultyTables::capture(&boot, chart, 0);
+    boot.app_config.tables.sources.swap(0, 1);
+    assert!(!old_stage.is_current(&boot, chart, 0));
+    assert_eq!(old_stage.for_result(chart, false).joined(), "★11 sl07");
+    assert_eq!(select_memberships(&boot, &mut cache, Some(&row)).joined(), "sl07 ★11");
+
+    store_table_for(&mut boot, SECOND_SOURCE, "sl", &[(1, "08")]);
+    // The refetch handler drops the Select cache and bumps the Play revision.
+    cache = None;
+    let selected = select_memberships(&boot, &mut cache, Some(&row));
+    assert_eq!(selected.joined(), "sl08 ★11");
+    assert_eq!(selected.label(0), "sl08");
+    assert_eq!(selected.label(1), "★11");
+    assert_eq!(selected.label(2), "");
+
+    let sources = table_source_order(&boot.app_config);
+    let folders = crate::screens::select_model::table_folder_items_for_active_sources(
+        &boot.library_db,
+        &sources,
+        Some(&sources),
+    )
+    .unwrap();
+    let paths: Vec<_> = folders
+        .iter()
+        .map(|item| match item {
+            SelectItem::Folder { path, .. } => path.as_str(),
+            _ => panic!("expected a difficulty table folder"),
+        })
+        .collect();
+    assert_eq!(
+        paths,
+        selected
+            .entries()
+            .iter()
+            .map(|entry| format!("{TABLE_ROOT_PATH}{}", entry.source_url))
+            .collect::<Vec<_>>()
+    );
+    let stage = PlayDifficultyTables::capture(&boot, chart, 1);
+    assert_eq!(stage.for_result(chart, false).entries(), selected.entries());
 }
 
 #[test]
