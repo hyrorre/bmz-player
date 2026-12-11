@@ -58,13 +58,21 @@ pub fn load_profile_config(path: &Path) -> Result<ProfileConfig> {
     parse_profile_config(&text)
 }
 
+pub(crate) fn load_profile_config_with_skin_paths(
+    path: &Path,
+    app_paths: &crate::paths::AppPaths,
+) -> Result<ProfileConfig> {
+    let mut config = load_profile_config(path)?;
+    config.skin.migrate_lr2_play_offsets(app_paths);
+    Ok(config)
+}
+
 fn parse_profile_config(text: &str) -> Result<ProfileConfig> {
     let mut config: ProfileConfig = toml::from_str(text)?;
     config.migrate_legacy_key_mode_conversion();
     config.normalize_play_mode_configs();
     config.migrate_enabled_zero_lift();
     config.skin.migrate_legacy_offsets();
-    config.skin.migrate_lr2_play_all_offset();
     config.skin.migrate_legacy_ambient_option();
     config.skin.migrate_antique_bga_brightness();
     config.ir.normalize_builtin_providers();
@@ -274,7 +282,7 @@ mod tests {
 
     #[test]
     fn parse_profile_config_migrates_lr2_play_all_offset() {
-        use crate::config::profile_config::{SkinHistoryEntryConfig, SkinOffsetConfig};
+        use crate::config::profile_config::SkinOffsetConfig;
 
         let lr2 = "data:skins/WMIX_HD/play/HDPLAY_W.lr2skin";
         let legacy = SkinOffsetConfig {
@@ -297,20 +305,65 @@ mod tests {
         profile.skin.battle7_offsets = vec![legacy.clone(), current.clone()];
         profile.skin.play9 = "play.json".into();
         profile.skin.play9_offsets = vec![legacy.clone()];
-        let history_key = format!("play7::{lr2}");
-        profile.skin.history.insert(
-            history_key.clone(),
-            SkinHistoryEntryConfig {
-                offsets: vec![SkinOffsetConfig { name: None, ..legacy.clone() }],
-                ..Default::default()
-            },
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let paths = crate::paths::AppPaths::from_dirs(
+            root.join("resource"),
+            root.join("data"),
+            root.join("cache"),
+            root.join("logs"),
         );
-
-        let loaded = parse_profile_config(&toml::to_string(&profile).unwrap()).unwrap();
+        let path = root.join("profile.toml");
+        std::fs::write(&path, toml::to_string(&profile).unwrap()).unwrap();
+        let loaded = load_profile_config_with_skin_paths(&path, &paths).unwrap();
         assert_eq!(loaded.skin.play7_offsets, vec![migrated.clone(), custom]);
         assert_eq!(loaded.skin.battle7_offsets, vec![current]);
         assert_eq!(loaded.skin.play9_offsets, vec![legacy]);
-        assert_eq!(loaded.skin.history[&history_key].offsets, vec![migrated]);
+    }
+
+    #[test]
+    fn load_profile_migrates_unnamed_lr2_offset_only_when_the_header_confirms_it() {
+        use crate::config::profile_config::SkinOffsetConfig;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let paths = crate::paths::AppPaths::from_dirs(
+            root.join("resource"),
+            root.join("data"),
+            root.join("cache"),
+            root.join("logs"),
+        );
+        let skins = paths.data_dir.join("skins");
+        std::fs::create_dir_all(&skins).unwrap();
+        std::fs::write(skins.join("plain.lr2skin"), "#INFORMATION,0,Plain,Test,\n").unwrap();
+        std::fs::write(
+            skins.join("custom.lr2skin"),
+            "#INFORMATION,1,Custom,Test,\n#CUSTOMOFFSET,Plate,1,1,0,0,0,0,0\n",
+        )
+        .unwrap();
+
+        let legacy = SkinOffsetConfig { id: 1, x: 12, ..Default::default() };
+        let current = SkinOffsetConfig {
+            id: 10,
+            name: Some("All offset(%)".into()),
+            x: 4,
+            ..Default::default()
+        };
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.skin.play7 = "data:skins/plain.lr2skin".into();
+        profile.skin.play7_offsets = vec![legacy.clone()];
+        profile.skin.play5 = "data:skins/custom.lr2skin".into();
+        profile.skin.play5_offsets = vec![legacy.clone(), current.clone()];
+        profile.skin.battle7 = "data:skins/missing.lr2skin".into();
+        profile.skin.battle7_offsets = vec![legacy.clone(), current.clone()];
+
+        let path = root.join("profile.toml");
+        std::fs::write(&path, toml::to_string(&profile).unwrap()).unwrap();
+        let loaded = load_profile_config_with_skin_paths(&path, &paths).unwrap();
+
+        assert_eq!(loaded.skin.play7_offsets, vec![SkinOffsetConfig { x: 12, ..current.clone() }]);
+        assert_eq!(loaded.skin.play5_offsets, vec![legacy.clone(), current.clone()]);
+        assert_eq!(loaded.skin.battle7_offsets, vec![legacy, current]);
     }
 
     #[test]

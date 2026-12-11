@@ -394,6 +394,7 @@ pub struct Lr2SkinInfo {
     pub skin_type: i32,
     pub name: String,
     pub author: String,
+    pub has_legacy_all_offset: bool,
 }
 
 /// Reads only the header commands, for skin lists. The type and name are the ones a full
@@ -406,7 +407,15 @@ pub fn load_lr2_csv_skin_info_with_context(
     context: &crate::SkinPathContext,
 ) -> Result<Lr2SkinInfo> {
     let LoadedHeader { header, .. } = load_header_with_context(context, &BTreeMap::new())?;
-    Ok(Lr2SkinInfo { skin_type: header.skin_type, name: header.name, author: header.author })
+    // Older BMZ added All offset at ID 1 only when the skin did not already use it.
+    let has_legacy_all_offset = matches!(header.skin_type, 0 | 1 | 2 | 3 | 4 | 12 | 13)
+        && !header.offsets.iter().any(|offset| offset.id == 1);
+    Ok(Lr2SkinInfo {
+        skin_type: header.skin_type,
+        name: header.name,
+        author: header.author,
+        has_legacy_all_offset,
+    })
 }
 
 pub fn load_lr2_csv_skin_dependency_option_values(

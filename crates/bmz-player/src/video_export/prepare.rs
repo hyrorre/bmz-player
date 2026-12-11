@@ -147,6 +147,7 @@ pub(super) fn load_inputs_with_profile(
             (profile, prefix)
         }
     };
+    profile.skin.migrate_lr2_play_offsets(paths);
     // Parse/cache writes are isolated in an ephemeral library; the user's DBs never migrate.
     let mut library = export_library()?;
     let chart_path = crate::chart_asset::canonical_chart_path(&options.chart)?;

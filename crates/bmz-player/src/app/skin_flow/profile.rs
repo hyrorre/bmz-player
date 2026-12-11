@@ -130,7 +130,10 @@ impl WinitApp {
 
     pub(super) fn reset_skin_config_from_disk(&mut self) {
         self.jobs.config_saver.flush();
-        match load_profile_config(&self.boot.profile_paths.profile_toml) {
+        match load_profile_config_with_skin_paths(
+            &self.boot.profile_paths.profile_toml,
+            &self.boot.app_paths,
+        ) {
             Ok(profile) => {
                 replace_skin_config_from_loaded_profile(&mut self.boot.profile_config, profile);
                 self.apply_profile_skin_offsets_to_active_play();

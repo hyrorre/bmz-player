@@ -3,6 +3,7 @@ use super::schema::{
     default_floating_policy,
 };
 use super::*;
+use crate::paths::AppPaths;
 
 /// スキン設定。スキンはプロファイルごとに切り替えられる。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -201,32 +202,48 @@ pub struct SkinAccessGrant {
     pub roots: Vec<String>,
 }
 
-impl SkinConfig {
-    pub(in crate::config) fn migrate_lr2_play_all_offset(&mut self) {
-        fn migrate(path: &str, offsets: &mut Vec<SkinOffsetConfig>) {
-            if !crate::skin_loader::is_lr2_skin_path(std::path::Path::new(path.trim())) {
-                return;
-            }
+pub(crate) fn migrate_lr2_play_all_offset(
+    paths: &AppPaths,
+    access: &BTreeMap<String, SkinAccessGrant>,
+    path: &str,
+    offsets: &mut Vec<SkinOffsetConfig>,
+) {
+    let path = path.trim();
+    if !crate::skin_loader::is_lr2_skin_path(std::path::Path::new(path)) {
+        return;
+    }
 
-            const NAME: &str = "All offset(%)";
-            let is_all_offset =
-                |offset: &SkinOffsetConfig| matches!(offset.name.as_deref(), None | Some(NAME));
-            let mut has_current =
-                offsets.iter().any(|offset| offset.id == 10 && is_all_offset(offset));
-            offsets.retain_mut(|offset| {
-                if offset.id != 1 || !is_all_offset(offset) {
-                    return true;
-                }
-                if has_current {
-                    return false;
-                }
-                offset.id = 10;
-                offset.name = Some(NAME.to_string());
-                has_current = true;
-                true
-            });
+    let migrate_unnamed = offsets.iter().any(|offset| offset.id == 1 && offset.name.is_none())
+        && paths
+            .resolve_optional_path_ref(path)
+            .ok()
+            .flatten()
+            .and_then(|entry| paths.skin_path_context_with_access(access, &entry).ok())
+            .and_then(|context| bmz_skin::load_lr2_csv_skin_info_with_context(&context).ok())
+            .is_some_and(|info| info.has_legacy_all_offset);
+
+    const NAME: &str = "All offset(%)";
+    let mut has_current = offsets
+        .iter()
+        .any(|offset| offset.id == 10 && matches!(offset.name.as_deref(), None | Some(NAME)));
+    offsets.retain_mut(|offset| {
+        let is_legacy_all_offset = offset.id == 1
+            && (offset.name.as_deref() == Some(NAME) || (offset.name.is_none() && migrate_unnamed));
+        if !is_legacy_all_offset {
+            return true;
         }
+        if has_current {
+            return false;
+        }
+        offset.id = 10;
+        offset.name = Some(NAME.to_string());
+        has_current = true;
+        true
+    });
+}
 
+impl SkinConfig {
+    pub(crate) fn migrate_lr2_play_offsets(&mut self, paths: &AppPaths) {
         for (path, offsets) in [
             (&self.play4, &mut self.play4_offsets),
             (&self.play5, &mut self.play5_offsets),
@@ -239,14 +256,7 @@ impl SkinConfig {
             (&self.battle5, &mut self.battle5_offsets),
             (&self.battle7, &mut self.battle7_offsets),
         ] {
-            migrate(path, offsets);
-        }
-        for (key, entry) in &mut self.history {
-            if let Some((slot, path)) = key.split_once("::")
-                && (slot.starts_with("play") || matches!(slot, "battle5" | "battle7"))
-            {
-                migrate(path, &mut entry.offsets);
-            }
+            migrate_lr2_play_all_offset(paths, &self.external_access, path, offsets);
         }
     }
 
