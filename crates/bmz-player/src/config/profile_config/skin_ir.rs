@@ -223,6 +223,8 @@ pub(crate) fn migrate_lr2_play_all_offset(
             .is_some_and(|info| info.has_legacy_all_offset);
 
     const NAME: &str = "All offset(%)";
+    let has_named_legacy =
+        offsets.iter().any(|offset| offset.id == 1 && offset.name.as_deref() == Some(NAME));
     let mut has_current = offsets
         .iter()
         .any(|offset| offset.id == 10 && matches!(offset.name.as_deref(), None | Some(NAME)));
@@ -232,7 +234,7 @@ pub(crate) fn migrate_lr2_play_all_offset(
         if !is_legacy_all_offset {
             return true;
         }
-        if has_current {
+        if has_current || (has_named_legacy && offset.name.is_none()) {
             return false;
         }
         offset.id = 10;

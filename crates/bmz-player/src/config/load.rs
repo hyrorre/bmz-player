@@ -367,6 +367,42 @@ mod tests {
     }
 
     #[test]
+    fn load_profile_prefers_named_legacy_lr2_all_offset_in_either_order() {
+        use crate::config::profile_config::SkinOffsetConfig;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let paths = crate::paths::AppPaths::from_dirs(
+            root.join("resource"),
+            root.join("data"),
+            root.join("cache"),
+            root.join("logs"),
+        );
+        let skins = paths.data_dir.join("skins");
+        std::fs::create_dir_all(&skins).unwrap();
+        std::fs::write(skins.join("plain.lr2skin"), "#INFORMATION,0,Plain,Test,\n").unwrap();
+        let unnamed = SkinOffsetConfig { id: 1, x: 12, ..Default::default() };
+        let named = SkinOffsetConfig {
+            id: 1,
+            name: Some("All offset(%)".into()),
+            x: 4,
+            ..Default::default()
+        };
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.skin.play7 = "data:skins/plain.lr2skin".into();
+        let path = root.join("profile.toml");
+        for offsets in [vec![unnamed.clone(), named.clone()], vec![named.clone(), unnamed]] {
+            profile.skin.play7_offsets = offsets;
+            std::fs::write(&path, toml::to_string(&profile).unwrap()).unwrap();
+            let loaded = load_profile_config_with_skin_paths(&path, &paths).unwrap();
+            assert_eq!(
+                loaded.skin.play7_offsets,
+                vec![SkinOffsetConfig { id: 10, ..named.clone() }]
+            );
+        }
+    }
+
+    #[test]
     fn parse_profile_config_migrates_only_antique_bga_brightness_and_preserves_new_choice() {
         use crate::config::profile_config::{SkinHistoryEntryConfig, SkinOffsetConfig};
         let antique = "data/skins/mz-select/play/antique/system/play7main.luaskin";

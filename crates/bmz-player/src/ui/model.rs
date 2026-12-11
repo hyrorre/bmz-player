@@ -90,11 +90,7 @@ impl SceneSkinDefs {
     /// BMZ のスキン設定 UI でも play skin だけ同じ項目を常時出す。
     pub fn from_play_document(document: Option<&SkinDocument>) -> Self {
         let mut defs = Self::from_document(document);
-        // The LR2 header already declares the same All offset as the common settings.
-        if document.is_some_and(|document| document.lr2) {
-            defs.offset.retain(|offset| offset.id != 10 || offset.name != "All offset(%)");
-        }
-        defs.append_play_common_offsets();
+        defs.append_play_common_offsets(document.is_some_and(|document| document.lr2));
         defs
     }
 
@@ -132,11 +128,22 @@ impl SceneSkinDefs {
         self.property.is_empty() && self.filepath.is_empty() && self.offset.is_empty()
     }
 
-    pub(super) fn append_play_common_offsets(&mut self) {
+    pub(super) fn append_play_common_offsets(&mut self, lr2: bool) {
         // beatoraja はスキン定義との ID 重複を除外せず、共通 offset を定義列の
         // 末尾へ追加する。runtime の ID map では後勝ちになる一方、設定値は名前で
         // 独立して保持される。
-        for offset in beatoraja_play_common_offsets() {
+        for mut offset in beatoraja_play_common_offsets() {
+            if lr2 && offset.id == 10 {
+                // The LR2 header can also expose rotation and alpha on this row.
+                self.offset.retain(|declared| {
+                    if declared.id != offset.id || declared.name != offset.name {
+                        return true;
+                    }
+                    offset.r |= declared.r;
+                    offset.a |= declared.a;
+                    false
+                });
+            }
             self.offset.push(offset);
         }
 
