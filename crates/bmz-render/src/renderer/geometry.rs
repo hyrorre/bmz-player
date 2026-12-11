@@ -145,7 +145,7 @@ pub(super) enum DrawStep {
     /// rect instance buffer 内のバイト範囲。
     Rects { range: Range<usize> },
     /// image instance buffer 内のバイト範囲。
-    Image { texture: TextureId, blend: BlendMode, linear: bool, range: Range<usize> },
+    Image { texture: TextureId, blend: BlendMode, sampling: ImageSampling, range: Range<usize> },
     /// text instance buffer 内のバイト範囲。atlas テクスチャは全 text で共有する。
     Text { range: Range<usize> },
 }
@@ -267,6 +267,7 @@ pub(super) struct PlanGeometryDrawResources<'pass> {
     pub(super) rect_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) rect_buffer: Option<&'pass wgpu::Buffer>,
     pub(super) image_pipeline: &'pass wgpu::RenderPipeline,
+    pub(super) image_beatoraja_bilinear_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_add_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_multiply_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_invert_destination_pipeline: &'pass wgpu::RenderPipeline,
@@ -312,7 +313,7 @@ pub(super) fn draw_plan_geometry<'pass>(
                 pass.set_vertex_buffer(0, buffer.slice(range.start as u64..range.end as u64));
                 pass.draw(0..6, 0..instance_count);
             }
-            DrawStep::Image { blend, range, .. } => {
+            DrawStep::Image { blend, sampling, range, .. } => {
                 let bind_group = &resources.image_bind_groups[image_step_index];
                 image_step_index += 1;
                 if !visible {
@@ -326,6 +327,9 @@ pub(super) fn draw_plan_geometry<'pass>(
                     continue;
                 }
                 pass.set_pipeline(match blend {
+                    BlendMode::Normal if *sampling == ImageSampling::BeatorajaBilinear => {
+                        resources.image_beatoraja_bilinear_pipeline
+                    }
                     BlendMode::Normal => resources.image_pipeline,
                     BlendMode::Add => resources.image_add_pipeline,
                     BlendMode::Multiply => resources.image_multiply_pipeline,
@@ -483,7 +487,7 @@ pub(super) fn encode_plan_geometry_into(
                     steps,
                     ambient_texture_id(index),
                     BlendMode::Premultiplied,
-                    true,
+                    ImageSampling::Linear,
                     start..images.len(),
                 );
             }
@@ -544,7 +548,7 @@ pub(super) fn encode_plan_geometry_into(
                         steps,
                         texture,
                         BlendMode::Premultiplied,
-                        false,
+                        ImageSampling::Nearest,
                         start..images.len(),
                     );
                 } else {
@@ -568,13 +572,16 @@ pub(super) fn encode_plan_geometry_into(
                     }
                 }
             }
-            DrawCommand::Image { rect, uv, source_size, texture, tint, blend, linear_filter } => {
+            DrawCommand::Image { rect, uv, source_size, texture, tint, blend, sampling } => {
                 let start = images.len();
                 let rect = canvas_viewport.transform_rect(*rect);
                 if !visible_rect(rect) || !visible_alpha(tint.a) {
                     continue;
                 }
-                let sampling_uv = sampling_uv_for_filter(*uv, *source_size, *linear_filter);
+                let sampling =
+                    image_sampling_for_size(*sampling, rect, *uv, *source_size, surface_size);
+                let sampling_uv =
+                    sampling_uv_for_filter(*uv, *source_size, sampling == ImageSampling::Linear);
                 encode_image_instance(
                     images,
                     &rect,
@@ -585,7 +592,7 @@ pub(super) fn encode_plan_geometry_into(
                     image_rotation_aspect,
                     Point { x: 1.0, y: 1.0 },
                 );
-                push_or_extend_image(steps, *texture, *blend, *linear_filter, start..images.len());
+                push_or_extend_image(steps, *texture, *blend, sampling, start..images.len());
             }
             DrawCommand::RotatedImage {
                 rect,
@@ -594,7 +601,7 @@ pub(super) fn encode_plan_geometry_into(
                 texture,
                 tint,
                 blend,
-                linear_filter,
+                sampling,
                 angle_rad,
                 center,
                 post_scale,
@@ -604,7 +611,10 @@ pub(super) fn encode_plan_geometry_into(
                 if !visible_rect(rect) || !visible_alpha(tint.a) {
                     continue;
                 }
-                let sampling_uv = sampling_uv_for_filter(*uv, *source_size, *linear_filter);
+                let sampling =
+                    image_sampling_for_size(*sampling, rect, *uv, *source_size, surface_size);
+                let sampling_uv =
+                    sampling_uv_for_filter(*uv, *source_size, sampling == ImageSampling::Linear);
                 encode_image_instance(
                     images,
                     &rect,
@@ -615,7 +625,7 @@ pub(super) fn encode_plan_geometry_into(
                     image_rotation_aspect,
                     *post_scale,
                 );
-                push_or_extend_image(steps, *texture, *blend, *linear_filter, start..images.len());
+                push_or_extend_image(steps, *texture, *blend, sampling, start..images.len());
             }
             DrawCommand::Text { .. } => {
                 let quad_count =
@@ -774,6 +784,27 @@ fn append_overlay_rect(
     }
 }
 
+fn image_sampling_for_size(
+    sampling: ImageSampling,
+    rect: Rect,
+    uv: UvRect,
+    source_size: Option<SkinImageSize>,
+    surface_size: SurfaceSize,
+) -> ImageSampling {
+    // beatoraja selects its bilinear shader only when the sprite is resized.
+    // Allow for round-off from normalized texture and destination coordinates.
+    if sampling == ImageSampling::BeatorajaBilinear
+        && let Some(source) = source_size
+        && (rect.width.abs() * surface_size.width as f32 - uv.width.abs() * source.width).abs()
+            < 0.001
+        && (rect.height.abs() * surface_size.height as f32 - uv.height.abs() * source.height).abs()
+            < 0.001
+    {
+        return ImageSampling::Nearest;
+    }
+    sampling
+}
+
 pub(super) fn sampling_uv_for_filter(
     uv: UvRect,
     source_size: Option<SkinImageSize>,
@@ -891,19 +922,19 @@ pub(super) fn push_or_extend_image(
     steps: &mut Vec<DrawStep>,
     texture: TextureId,
     blend: BlendMode,
-    linear: bool,
+    sampling: ImageSampling,
     range: Range<usize>,
 ) {
-    if let Some(DrawStep::Image { texture: t, blend: b, linear: l, range: existing }) =
+    if let Some(DrawStep::Image { texture: t, blend: b, sampling: s, range: existing }) =
         steps.last_mut()
         && *t == texture
         && *b == blend
-        && *l == linear
+        && *s == sampling
     {
         existing.end = range.end;
         return;
     }
-    steps.push(DrawStep::Image { texture, blend, linear, range });
+    steps.push(DrawStep::Image { texture, blend, sampling, range });
 }
 
 /// 新しい atlas で1フレームぶんの文字を組み、検証用に atlas 画素も返す。

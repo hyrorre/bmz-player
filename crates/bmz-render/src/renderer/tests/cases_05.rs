@@ -2,6 +2,39 @@ use super::*;
 
 #[test]
 #[ignore = "requires an offscreen GPU adapter"]
+fn beatoraja_bilinear_rejects_transparent_white_at_a_scaled_edge() {
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(SurfaceSize { width: 8, height: 2 }).unwrap();
+    let texture = TextureId(904);
+    renderer.upsert_rgba_texture_ref(texture, 2, 1, &[255, 255, 255, 0, 0, 200, 0, 255]).unwrap();
+    let image = |y, sampling| DrawCommand::Image {
+        rect: Rect { x: 0.0, y, width: 1.0, height: 0.5 },
+        uv: UvRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
+        source_size: Some(SkinImageSize { width: 2.0, height: 1.0 }),
+        texture,
+        tint: Color::rgb(1.0, 1.0, 1.0),
+        blend: BlendMode::Normal,
+        sampling,
+    };
+    renderer.last_plan = Some(DrawPlan {
+        clear: Color::rgb(0.0, 0.0, 0.0),
+        commands: vec![
+            image(0.0, ImageSampling::Linear),
+            image(0.5, ImageSampling::BeatorajaBilinear),
+        ],
+    });
+    renderer.render_last_plan().unwrap();
+    let rgba = renderer.read_offscreen_rgba().unwrap();
+    let pixel = |x: usize, y: usize| &rgba[(y * 8 + x) * 4..][..4];
+    assert!(pixel(3, 0)[0] > 0);
+    assert_eq!(pixel(3, 1), &[0, 0, 0, 255]);
+    let edge = pixel(4, 1);
+    assert_eq!([edge[0], edge[2], edge[3]], [0, 0, 255]);
+    assert!((124..=126).contains(&edge[1]), "{edge:?}");
+}
+
+#[test]
+#[ignore = "requires an offscreen GPU adapter"]
 fn offscreen_readback_keeps_order_when_buffers_are_reused() {
     let mut renderer = Renderer::default();
     renderer.attach_offscreen(SurfaceSize { width: 3, height: 2 }).unwrap();
@@ -85,7 +118,7 @@ fn potion_rgb_inversion_preserves_source_alpha_on_gpu() {
             tint: Color::rgb(1.0, 1.0, 1.0),
             texture: id,
             blend: BlendMode::InvertRgb,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     });
     renderer.render_last_plan().unwrap();
@@ -117,7 +150,7 @@ fn nearest_sliced_images_match_an_unsliced_image_when_scaled() {
                     texture: id,
                     tint: Color::rgb(1.0, 1.0, 1.0),
                     blend: BlendMode::Normal,
-                    linear_filter: false,
+                    sampling: crate::plan::ImageSampling::Nearest,
                     angle_rad: 0.0,
                     center: Point { x: 0.5, y: 0.5 },
                     post_scale: Point { x: 1.0, y: 1.0 },
@@ -130,7 +163,7 @@ fn nearest_sliced_images_match_an_unsliced_image_when_scaled() {
                     texture: id,
                     tint: Color::rgb(1.0, 1.0, 1.0),
                     blend: BlendMode::Normal,
-                    linear_filter: false,
+                    sampling: crate::plan::ImageSampling::Nearest,
                 }
             }
         };
@@ -172,7 +205,7 @@ fn subtractive_skin_image_darkens_pixels_and_preserves_alpha_on_gpu() {
             tint: Color::rgba(1.0, 1.0, 1.0, 1.0),
             texture: id,
             blend: BlendMode::Subtract,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     });
     renderer.render_last_plan().unwrap();
@@ -202,7 +235,7 @@ fn reusable_texture_uploads_preserve_pixels_order_and_resize() {
             texture: id,
             tint: Color::rgb(1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     });
     // Odd-width rows, slot exhaustion before a draw, subsequent reuse, and

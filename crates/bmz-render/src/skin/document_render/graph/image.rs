@@ -168,7 +168,7 @@ macro_rules! skin_document_render_graph_image_methods {
                 scale: SkinImageScale::Stretch,
                 border: None,
                 source_size: Some(source.source_size),
-                linear_filter: frame.linear_filter(destination.filter != 0),
+                sampling: frame.linear_filter(destination.filter != 0).into(),
             })
         }
 
@@ -281,7 +281,7 @@ macro_rules! skin_document_render_graph_image_methods {
                 scale: SkinImageScale::Stretch,
                 border: None,
                 source_size: Some(source.source_size),
-                linear_filter: frame.linear_filter(false),
+                sampling: frame.linear_filter(false).into(),
             }])
         }
     };

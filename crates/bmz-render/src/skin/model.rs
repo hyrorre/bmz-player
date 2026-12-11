@@ -430,7 +430,7 @@ pub enum SkinRenderItem {
         scale: SkinImageScale,
         border: Option<SkinImageBorder>,
         source_size: Option<SkinImageSize>,
-        linear_filter: bool,
+        sampling: crate::plan::ImageSampling,
     },
     RotatedImage {
         texture: SkinTextureId,
@@ -439,7 +439,7 @@ pub enum SkinRenderItem {
         tint: Color,
         blend: BlendMode,
         source_size: Option<SkinImageSize>,
-        linear_filter: bool,
+        sampling: crate::plan::ImageSampling,
         angle_deg: f32,
         center: Point,
         post_scale: Point,

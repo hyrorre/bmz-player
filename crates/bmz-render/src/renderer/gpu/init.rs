@@ -192,6 +192,15 @@ impl WgpuRenderer {
         let shader = image_quad_shader(&device, IMAGE_SHADER);
         let image = |blend| create_image_pipeline(&device, config.format, &layout, &shader, blend);
         let image_pipeline = image(BlendMode::Normal);
+        let image_beatoraja_bilinear_pipeline = create_image_quad_pipeline(
+            &device,
+            config.format,
+            &layout,
+            &shader,
+            "fs_beatoraja_bilinear",
+            "bmz-render beatoraja bilinear image pipeline",
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
         let image_add_pipeline = image(BlendMode::Add);
         let image_subtract_pipeline = image(BlendMode::Subtract);
         let image_multiply_pipeline = image(BlendMode::Multiply);
@@ -245,6 +254,7 @@ impl WgpuRenderer {
             rect_buffer: None,
             rect_buffer_capacity: 0,
             image_pipeline,
+            image_beatoraja_bilinear_pipeline,
             image_add_pipeline,
             image_multiply_pipeline,
             image_invert_destination_pipeline,

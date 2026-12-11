@@ -16,7 +16,7 @@ fn solid_image(texture: u32) -> DrawCommand {
         texture: TextureId(texture),
         tint: Color::rgb(1.0, 1.0, 1.0),
         blend: BlendMode::Normal,
-        linear_filter: false,
+        sampling: crate::plan::ImageSampling::Nearest,
     }
 }
 
@@ -309,7 +309,7 @@ fn clip_gpu_applies_to_every_draw_kind_and_restores_later_objects() {
             texture: TextureId(901),
             tint: white,
             blend: BlendMode::Normal,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
             angle_rad: std::f32::consts::FRAC_PI_4,
             center: Point { x: 0.5, y: 0.5 },
             post_scale: Point { x: 1.0, y: 1.0 },

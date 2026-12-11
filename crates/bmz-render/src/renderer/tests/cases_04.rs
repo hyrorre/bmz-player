@@ -191,7 +191,7 @@ fn plan_geometry_can_replace_cached_rect_batch_with_image_instance() {
         vec![DrawStep::Image {
             texture,
             blend: BlendMode::Premultiplied,
-            linear: false,
+            sampling: ImageSampling::Nearest,
             range: 0..IMAGE_INSTANCE_BYTES,
         }]
     );
@@ -357,7 +357,7 @@ fn plan_geometry_writes_rotation_instance_data() {
             texture: crate::plan::TextureId(0),
             tint: Color::rgb(1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
             angle_rad: 1.25,
             center: Point { x: 0.0, y: 1.0 },
             post_scale: Point { x: 1.0, y: 1.0 },

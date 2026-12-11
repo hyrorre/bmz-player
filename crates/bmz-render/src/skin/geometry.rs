@@ -144,7 +144,7 @@ pub(super) fn bga_image_item(
         scale: SkinImageScale::Stretch,
         border: None,
         source_size: Some(bga.source_size),
-        linear_filter,
+        sampling: linear_filter.into(),
     }
 }
 

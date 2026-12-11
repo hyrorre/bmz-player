@@ -60,8 +60,8 @@ fn row_specific_textures_follow_the_same_scrolling_origins_and_keep_part_order()
         let images: Vec<_> = items
             .iter()
             .filter_map(|item| {
-                if let SkinRenderItem::Image { texture, rect, linear_filter, .. } = item {
-                    Some((*texture, *rect, *linear_filter))
+                if let SkinRenderItem::Image { texture, rect, sampling, .. } = item {
+                    Some((*texture, *rect, *sampling == crate::plan::ImageSampling::Linear))
                 } else {
                     None
                 }
@@ -149,7 +149,7 @@ fn banner_destinations_preserve_timer_draw_options_animation_filter_clip_and_str
     let items = render(&doc, list, &row, (100, 200), &[], &state);
     assert!(matches!(items.first(), Some(SkinRenderItem::PushClip { .. })), "{items:?}");
     assert!(matches!(items.last(), Some(SkinRenderItem::PopClip)));
-    assert!(items.iter().any(|item| matches!(item,SkinRenderItem::Image { texture, linear_filter:false,.. } if *texture==SkinTextureId(10))));
+    assert!(items.iter().any(|item| matches!(item,SkinRenderItem::Image { texture, sampling: crate::plan::ImageSampling::Nearest,.. } if *texture==SkinTextureId(10))));
     state.start_input_ms = None;
     assert!(render(&doc, list, &row, (0, 0), &[], &state).is_empty());
     state.start_input_ms = Some(50);

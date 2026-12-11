@@ -212,7 +212,7 @@ fn push_document_lane(
                         blend: if potion { BlendMode::InvertRgb } else { BlendMode::Normal },
                         scale: SkinImageScale::Stretch,
                         border: None,
-                        linear_filter: false,
+                        sampling: crate::plan::ImageSampling::Nearest,
                     }),
                 );
                 note.alpha

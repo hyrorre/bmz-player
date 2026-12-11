@@ -203,7 +203,7 @@ fn video_yuv_conversion_preserves_black_white_and_chroma() {
             texture: id,
             tint: Color::rgb(1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     });
     // Two neutral luma levels and one saturated chroma block.

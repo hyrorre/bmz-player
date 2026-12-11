@@ -37,12 +37,12 @@ fn lr2_folder_distribution_uses_source_clock_and_row_major_animation_frames() {
         snapshot.selection_time = TimeUs(selection_time);
         let items = document.select_render_items(&sources, &snapshot);
         assert_eq!(items.len(), 2, "{items:?}");
-        let SkinRenderItem::Image { uv, rect, linear_filter, .. } = &items[0] else {
+        let SkinRenderItem::Image { uv, rect, sampling, .. } = &items[0] else {
             panic!("{:?}", items[0])
         };
         assert!(approx_eq(uv.x, x) && approx_eq(uv.y, y), "{uv:?}");
         assert!(approx_eq(rect.width, 0.6));
-        assert!(*linear_filter);
+        assert_eq!(*sampling, crate::plan::ImageSampling::Linear);
         let SkinRenderItem::Image { rect, .. } = &items[1] else { panic!() };
         assert!(approx_eq(rect.width, 0.2));
     }

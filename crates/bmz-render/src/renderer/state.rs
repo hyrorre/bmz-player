@@ -15,6 +15,7 @@ pub(super) struct WgpuRenderer {
     pub(super) rect_buffer: Option<wgpu::Buffer>,
     pub(super) rect_buffer_capacity: usize,
     pub(super) image_pipeline: wgpu::RenderPipeline,
+    pub(super) image_beatoraja_bilinear_pipeline: wgpu::RenderPipeline,
     pub(super) image_add_pipeline: wgpu::RenderPipeline,
     pub(super) image_multiply_pipeline: wgpu::RenderPipeline,
     pub(super) image_invert_destination_pipeline: wgpu::RenderPipeline,

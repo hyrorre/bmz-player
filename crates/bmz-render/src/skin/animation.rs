@@ -336,7 +336,7 @@ pub(super) fn apply_all_offset_to_render_item(
             scale,
             border,
             source_size,
-            linear_filter,
+            sampling,
         } => SkinRenderItem::Image {
             texture,
             rect: apply_all_offset_to_rect(rect, scale_x, scale_y, translate_x, translate_y),
@@ -346,7 +346,7 @@ pub(super) fn apply_all_offset_to_render_item(
             scale,
             border,
             source_size,
-            linear_filter,
+            sampling,
         },
         SkinRenderItem::RotatedImage {
             texture,
@@ -355,7 +355,7 @@ pub(super) fn apply_all_offset_to_render_item(
             tint,
             blend,
             source_size,
-            linear_filter,
+            sampling,
             angle_deg,
             center,
             post_scale,
@@ -373,7 +373,7 @@ pub(super) fn apply_all_offset_to_render_item(
             tint,
             blend,
             source_size,
-            linear_filter,
+            sampling,
             angle_deg,
             center,
             post_scale: Point { x: post_scale.x * scale_x, y: post_scale.y * scale_y },
@@ -564,7 +564,7 @@ pub(super) fn skin_image_item_for_frame(
             scale: SkinImageScale::Stretch,
             border: None,
             source_size,
-            linear_filter,
+            sampling: linear_filter.into(),
         };
     }
     SkinRenderItem::RotatedImage {
@@ -574,7 +574,7 @@ pub(super) fn skin_image_item_for_frame(
         tint,
         blend,
         source_size,
-        linear_filter,
+        sampling: linear_filter.into(),
         // beatoraja/LibGDX rotates in bottom-origin coordinates, where a
         // positive angle is counter-clockwise. BMZ renders in top-origin
         // coordinates, so negate the destination angle to preserve the same

@@ -48,7 +48,7 @@ fn ambient_gpu_blurs_composited_layers_updates_video_and_releases_targets() {
         texture: TextureId(id),
         tint,
         blend,
-        linear_filter: true,
+        sampling: crate::plan::ImageSampling::Linear,
     };
     let pixels: Vec<u8> = (0..144)
         .flat_map(|_| {

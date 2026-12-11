@@ -73,7 +73,7 @@ macro_rules! skin_document_render_play_value_methods {
                 scale: SkinImageScale::Stretch,
                 border: None,
                 source_size: Some(source.source_size),
-                linear_filter,
+                sampling: linear_filter.into(),
             })
         }
     };

@@ -659,6 +659,27 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fs_beatoraja_bilinear(input: VertexOutput) -> @location(0) vec4<f32> {
+    // Match beatoraja's bilinear.frag using nearest-filtered taps.
+    let alpha = textureSampleLevel(image_texture, image_sampler, input.uv, 0.0).a;
+    if alpha <= 0.0 {
+        return vec4<f32>(0.0);
+    }
+    let size = vec2<f32>(textureDimensions(image_texture));
+    let half_texel = vec2<f32>(0.5) / size;
+    let p00 = textureSampleLevel(image_texture, image_sampler, input.uv - half_texel, 0.0);
+    let p10 = textureSampleLevel(image_texture, image_sampler,
+        input.uv + vec2<f32>(half_texel.x, -half_texel.y), 0.0);
+    let p01 = textureSampleLevel(image_texture, image_sampler,
+        input.uv + vec2<f32>(-half_texel.x, half_texel.y), 0.0);
+    let p11 = textureSampleLevel(image_texture, image_sampler, input.uv + half_texel, 0.0);
+    let weight = fract(input.uv * size + vec2<f32>(0.5));
+    let top = mix(p00.rgb * p00.a, p10.rgb * p10.a, weight.x);
+    let bottom = mix(p01.rgb * p01.a, p11.rgb * p11.a, weight.x);
+    return vec4<f32>(mix(top, bottom, weight.y) / alpha, alpha) * input.tint;
+}
+
+@fragment
 fn fs_invert(input: VertexOutput) -> @location(0) vec4<f32> {
     let pixel = textureSample(image_texture, image_sampler, input.uv);
     return vec4<f32>(vec3<f32>(1.0) - pixel.rgb, pixel.a) * input.tint;

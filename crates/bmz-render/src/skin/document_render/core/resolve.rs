@@ -491,7 +491,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                             scale: SkinImageScale::Stretch,
                             border: None,
                             source_size: Some(source.source_size),
-                            linear_filter: false,
+                            sampling: crate::plan::ImageSampling::Nearest,
                         });
                     }
                 }

@@ -238,8 +238,9 @@ impl WgpuRenderer {
         image_bind_groups.clear();
         image_bind_groups.reserve(geometry_stats.image_steps);
         for step in &geometry.steps {
-            if let DrawStep::Image { texture, linear, .. } = step {
-                image_bind_groups.push(self.image_bind_group(*texture, *linear));
+            if let DrawStep::Image { texture, sampling, .. } = step {
+                image_bind_groups
+                    .push(self.image_bind_group(*texture, *sampling == ImageSampling::Linear));
             }
         }
         let text_bind_group = self.text_bind_group();
@@ -262,6 +263,7 @@ impl WgpuRenderer {
             rect_pipeline: &self.rect_pipeline,
             rect_buffer: self.rect_buffer.as_ref(),
             image_pipeline: &self.image_pipeline,
+            image_beatoraja_bilinear_pipeline: &self.image_beatoraja_bilinear_pipeline,
             image_add_pipeline: &self.image_add_pipeline,
             image_multiply_pipeline: &self.image_multiply_pipeline,
             image_invert_destination_pipeline: &self.image_invert_destination_pipeline,

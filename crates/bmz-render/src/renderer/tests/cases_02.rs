@@ -171,7 +171,7 @@ fn plan_geometry_applies_canvas_viewport_to_images() {
             texture: TextureId(0),
             tint: Color::rgb(1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     };
 
@@ -189,6 +189,31 @@ fn plan_geometry_applies_canvas_viewport_to_images() {
     assert_approx(floats[1], 0.21875);
     assert_approx(floats[2], 1.0);
     assert_approx(floats[3], 0.5625);
+}
+
+#[test]
+fn beatoraja_bilinear_uses_nearest_only_at_native_sprite_size() {
+    let atlas = Some(SkinImageSize { width: 64.0, height: 32.0 });
+    let image = |width| DrawCommand::Image {
+        rect: Rect { x: 0.0, y: 0.0, width, height: 0.5 },
+        uv: UvRect { x: 0.25, y: 0.0, width: 0.25, height: 0.25 },
+        source_size: atlas,
+        texture: TextureId(0),
+        tint: Color::rgb(1.0, 1.0, 1.0),
+        blend: BlendMode::Normal,
+        sampling: ImageSampling::BeatorajaBilinear,
+    };
+    let plan =
+        DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands: vec![image(0.5), image(0.75)] };
+    let geometry =
+        encode_plan_geometry(&plan, &TextFrame::default(), SurfaceSize { width: 32, height: 16 });
+    assert!(matches!(
+        geometry.steps.as_slice(),
+        [
+            DrawStep::Image { sampling: ImageSampling::Nearest, .. },
+            DrawStep::Image { sampling: ImageSampling::BeatorajaBilinear, .. },
+        ]
+    ));
 }
 
 #[test]

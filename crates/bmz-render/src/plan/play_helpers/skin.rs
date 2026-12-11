@@ -29,7 +29,7 @@ pub(super) fn push_receptors(
                 scale: receptor.scale,
                 border: receptor.border,
                 source_size: receptor.source_size,
-                linear_filter: false,
+                sampling: crate::plan::ImageSampling::Nearest,
             }],
         );
     }
@@ -53,7 +53,7 @@ pub(super) fn push_combo_panel(
             scale: image.scale,
             border: image.border,
             source_size: image.source_size,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     );
 }
@@ -207,7 +207,7 @@ pub(super) fn push_note_skin_image(
             scale: note.scale,
             border: note.border,
             source_size: note.source_size,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     );
 }

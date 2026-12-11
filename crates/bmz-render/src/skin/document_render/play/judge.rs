@@ -144,7 +144,7 @@ macro_rules! skin_document_render_play_judge_public_methods {
                     self.w,
                     self.h,
                 );
-                items.push(skin_image_item_for_frame(
+                let mut item = skin_image_item_for_frame(
                     source.texture,
                     rect,
                     uv,
@@ -153,7 +153,12 @@ macro_rules! skin_document_render_play_judge_public_methods {
                     BlendMode::Normal,
                     Some(source.source_size),
                     image_destination.filter != 0,
-                ));
+                );
+                $crate::skin::document_render::play::use_beatoraja_judge_sampling(
+                    std::slice::from_mut(&mut item),
+                    image_destination,
+                );
+                items.push(item);
             }
             if combo > 0
                 && let Some(number_destination) = number_destination
@@ -182,7 +187,7 @@ macro_rules! skin_document_render_play_judge_public_methods {
                 } else {
                     number_elapsed_ms.unwrap_or(elapsed_ms)
                 };
-                items.extend(self.value_number_render_items(
+                let mut digits = self.value_number_render_items(
                     &number_destination.id,
                     combo as i64,
                     image_frame_for_numbers,
@@ -192,7 +197,12 @@ macro_rules! skin_document_render_play_judge_public_methods {
                     number_destination.filter != 0,
                     Some(judge_align),
                     signed_render,
-                ));
+                );
+                $crate::skin::document_render::play::use_beatoraja_judge_sampling(
+                    &mut digits,
+                    number_destination,
+                );
+                items.extend(digits);
             }
             Some(items)
         }
@@ -349,3 +359,22 @@ macro_rules! skin_document_render_play_judge_methods {
 }
 
 pub(in crate::skin::document_render) use skin_document_render_play_judge_methods;
+
+pub(in crate::skin::document_render) fn use_beatoraja_judge_sampling(
+    items: &mut [crate::skin::SkinRenderItem],
+    destination: &bmz_skin_document::SkinDestinationDef,
+) {
+    use crate::{plan::ImageSampling, skin::SkinRenderItem};
+
+    if destination.lr2_timing {
+        return;
+    }
+    for item in items {
+        if let SkinRenderItem::Image { sampling, .. }
+        | SkinRenderItem::RotatedImage { sampling, .. } = item
+            && *sampling == ImageSampling::Linear
+        {
+            *sampling = ImageSampling::BeatorajaBilinear;
+        }
+    }
+}

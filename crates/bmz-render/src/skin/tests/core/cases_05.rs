@@ -49,12 +49,12 @@ fn lr2_source_animation_starts_at_first_destination_with_matching_timer() {
     for (time, x) in [(150, 0.0), (180, 0.0), (210, 0.5), (270, 0.0)] {
         let state = SkinDrawState { elapsed_ms: time, ..Default::default() };
         let items = document.static_image_render_items(&sources, &state);
-        let SkinRenderItem::RotatedImage { uv, blend, linear_filter, center, .. } = items[0] else {
+        let SkinRenderItem::RotatedImage { uv, blend, sampling, center, .. } = items[0] else {
             panic!("image")
         };
         assert_eq!(uv.x, x);
         assert_eq!(blend, BlendMode::Subtract);
-        assert!(linear_filter);
+        assert_eq!(sampling, crate::plan::ImageSampling::Linear);
         assert_eq!(center, Point { x: 1.0, y: 0.0 });
     }
     document.image[0].timer = Some(46);

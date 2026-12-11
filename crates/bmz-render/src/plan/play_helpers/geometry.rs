@@ -56,7 +56,7 @@ pub(super) fn push_judge_line(
             scale: image.scale,
             border: image.border,
             source_size: image.source_size,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     );
 }

@@ -105,7 +105,7 @@ fn sample_image(texture: u32, blend: BlendMode) -> DrawCommand {
         texture: crate::plan::TextureId(texture),
         tint: Color::rgb(1.0, 1.0, 1.0),
         blend,
-        linear_filter: false,
+        sampling: crate::plan::ImageSampling::Nearest,
     }
 }
 
