@@ -372,10 +372,9 @@ pub(super) fn load_lr2_csv_skin_value_with_path_context(
     // the decoded images, but the constructed document is attempt-specific.
     dependencies.opaque |=
         !builder.include_choices.is_empty() || !builder.custom_file_choices.is_empty();
-    let warnings = builder.warnings.clone();
     let internal_enabled_options = builder.internal_enabled_options();
     tracing::debug!(path = %path.display(), "lr2 skin document finalization begin");
-    let value = builder.finish();
+    let (value, warnings) = builder.finish();
     tracing::debug!(path = %path.display(), "lr2 skin document finalization complete");
     Ok(LoadedLuaSkinValue {
         value,

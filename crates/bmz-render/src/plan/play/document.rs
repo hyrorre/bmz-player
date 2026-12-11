@@ -14,11 +14,8 @@ pub(super) fn push_document_playfield(
     let destination_clip = skin.document_playfield_clip(skin_state, skin_text);
     let lane_clip = skin.document().filter(|document| document.lr2).and_then(|document| {
         let note = document.note.as_ref().filter(|note| !note.lr2_horizontal)?;
-        let top = note.lr2_lane_top? as f32;
-        let canvas_h = document.h.max(1) as f32;
-        let lane_h = skin_lane_height_px(skin, snapshot.key_mode, canvas_h);
-        let cover = skin_state.lane_cover.clamp(0.0, 1.0 - skin_state.lift.clamp(0.0, 1.0));
-        let y = ((top + lane_h * cover) / canvas_h).clamp(0.0, 1.0);
+        let top = note.lr2_lane_top.filter(|&top| top > 0)?;
+        let y = (top as f32 / document.h.max(1) as f32).min(1.0);
         Some(Rect { x: 0.0, y, width: 1.0, height: 1.0 - y })
     });
     let clips = [destination_clip, lane_clip];
