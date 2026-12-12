@@ -584,11 +584,12 @@ rank=7, scope_rank=2  ライバル
 1. score submitのpayloadの`replay`に、hash・形式（`bmz-replay-v1`）・`upload_intent`（現在は`later`）を入れます。
 2. 送信が成功してscore IDを受け取ったら、BMZ Playerは`kind=replay`のjobを作ります。scoreの成功履歴の保存とreplay jobの投入は、同じtransactionで確定します。
 3. `POST /api/v1/scores/{id}/replay/upload-url`でupload先を取得します。応答は`upload_url` / `path` / `required_hash`です。submitでhashを申告していないscoreには409を返します。
-4. 応答の`upload_url`（`upload_id` queryを含む）へPUTでリプレイ本体を送ります。URL発行ごとに新しい世代を作り、古いURLは拒否します。
+4. 応答の`upload_url`（`upload_id` queryを含む）へPUTでリプレイ本体を送ります。未検証のときはURL発行ごとに新しい世代を作り、古いURLは拒否します。
 5. `POST /api/v1/scores/{id}/replay/verify`で、保存した実体のSHA-256と申告したhashを比べます。一致すれば`verified`、一致しなければ`rejected`になります。
 
 - リプレイの状態は`replay_objects.status`（`metadata_only` / `pending_upload` / `uploaded` / `verified` / `rejected`）で管理します。スコアの`verification`とは別です。
-- PUTごとに別のblobを保存し、現在のpending世代と一致した要求だけを`uploaded`にします。検証も読み出した保存先・hashとDBの現在値が一致するときだけ反映し、競合時は409を返します。再試行時はupload URLを取得し直します。古い世代・競合で採用されなかったblobは削除を試みます。
+- 検証済みのリプレイを再送するときは、URLを再取得した時点でも公開を続けます。PUTは送信内容のSHA-256が一致した場合だけ保存済みのまま成功し、不一致なら409を返します。保存先に実体がないと確認できたときは新しい世代で再送できます。
+- 未検証のPUTごとに別のblobを保存し、現在のpending世代と一致した要求だけを`uploaded`にします。検証も読み出した保存先・hashとDBの現在値が一致するときだけ反映し、競合時は409を返します。再試行時はupload URLを取得し直します。古い世代・競合で採用されなかったblobは削除を試みます。
 - 本文は4 MiBまでです。Content-Lengthの有無・申告値にかかわらずストリームを読みながら制限し、超過時は読み取りを中止して413を返します。Cloudflare Worker・Nodeの両方で、リプレイアップロード以外の本文は256 KiBまでに制限します。
 - `GET /api/v1/scores/{id}/replay`は、`uploaded` / `verified`のリプレイについて、`download_url` / `expires_in`（300秒） / `hash` / `format` / `size_bytes` / `status`を返します。リプレイはランキングと同じく公開情報として扱います。
 - upload / verifyに失敗した場合は、replay jobだけを再試行し、成功したscoreを未送信には戻しません。

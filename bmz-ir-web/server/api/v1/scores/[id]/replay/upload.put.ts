@@ -1,5 +1,5 @@
-import { and, eq } from 'drizzle-orm'
-import { randomUUID } from 'node:crypto'
+import { and, eq, inArray } from 'drizzle-orm'
+import { createHash, randomUUID } from 'node:crypto'
 import { blob } from 'hub:blob'
 import { db, schema } from 'hub:db'
 import { requireScoreWriteAllowed } from '../../../../../services/moderation/enforcement'
@@ -26,11 +26,11 @@ export default defineEventHandler(async (event) => {
   await requireScoreWriteAllowed(user.id, scoreId)
 
   const replay = await db.query.replayObjects.findFirst({
-    columns: { id: true, objectPath: true },
+    columns: { id: true, objectPath: true, status: true, hash: true },
     where: and(
       eq(schema.replayObjects.scoreId, scoreId),
       eq(schema.replayObjects.playerId, user.id),
-      eq(schema.replayObjects.status, 'pending_upload'),
+      inArray(schema.replayObjects.status, ['pending_upload', 'verified']),
     ),
   })
   if (!replay?.objectPath) {
@@ -54,6 +54,12 @@ export default defineEventHandler(async (event) => {
   const body = await readReplayBody(event)
   if (body.length === 0) {
     throw createError({ statusCode: 400, statusMessage: 'Replay body is required' })
+  }
+  if (replay.status === 'verified') {
+    if (createHash('sha256').update(body).digest('hex') !== replay.hash) {
+      throw createError({ statusCode: 409, statusMessage: 'Replay differs from verified bytes' })
+    }
+    return { uploaded: true, size_bytes: body.length }
   }
   // Concurrent PUTs must never overwrite bytes that verification has already read.
   const objectPath = `${replay.objectPath}/${randomUUID()}`

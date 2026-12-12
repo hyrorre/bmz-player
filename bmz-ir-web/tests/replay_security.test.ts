@@ -19,8 +19,14 @@ const objects = new Map<string, Uint8Array>()
 let onRead: (() => Promise<void>) | undefined
 let onDelete: (() => Promise<void>) | undefined
 let failDelete = false
+let failHead = false
 mock.module('hub:blob', () => ({
   blob: {
+    head: async (path: string) => {
+      if (failHead) throw createError({ statusCode: 503 })
+      if (!objects.has(path)) throw createError({ statusCode: 404 })
+      return { pathname: path }
+    },
     put: async (path: string, bytes: Uint8Array) => {
       objects.set(path, bytes.slice())
     },
@@ -99,6 +105,7 @@ beforeEach(async () => {
   onRead = undefined
   onDelete = undefined
   failDelete = false
+  failHead = false
   objects.clear()
   await db.delete(schema.replayObjects)
 })
@@ -168,6 +175,55 @@ test('stale upload URLs are rejected and the current intent can be uploaded and 
   await upload(event(id))
   expect((await verify(event())).status).toBe('verified')
   expect((await verify(event())).status).toBe('verified')
+})
+
+test('a lost verify response and an interrupted retry preserve the verified replay', async () => {
+  const first = await intent()
+  await upload(event(first))
+  await verify(event())
+  const original = (await current())!
+  const retry = await intent()
+  expect(await current()).toEqual(original)
+  const later = new Date(Date.now() + UNVERIFIED_REPLAY_RETENTION_MS * 2)
+  expect((await cleanupIrStorage(later)).expired_replays).toBe(0)
+  await expect(upload(event(first))).rejects.toMatchObject({ statusCode: 409 })
+  await expect(upload(event(retry, Promise.resolve(bad)))).rejects.toMatchObject({
+    statusCode: 409,
+  })
+  expect(await current()).toEqual(original)
+  expect(await upload(event(retry))).toEqual({ uploaded: true, size_bytes: good.length })
+  expect(await current()).toEqual(original)
+  expect((await verify(event())).status).toBe('verified')
+  expect(objects.size).toBe(1)
+  expect(objects.get(original.objectPath!)).toEqual(good)
+})
+
+test('a stale intent snapshot cannot downgrade a concurrent verification', async () => {
+  await upload(event(await intent()))
+  const uploaded = (await current())!
+  await verify(event())
+  const lookup = spyOn(db.query.replayObjects, 'findFirst').mockResolvedValueOnce(uploaded)
+  try {
+    await expect(intent()).rejects.toMatchObject({ statusCode: 409 })
+  } finally {
+    lookup.mockRestore()
+  }
+  expect((await current())?.status).toBe('verified')
+  expect(objects.get(uploaded.objectPath!)).toEqual(good)
+})
+
+test('only confirmed missing storage allows replacing a verified replay', async () => {
+  await upload(event(await intent()))
+  await verify(event())
+  failHead = true
+  await expect(intent()).rejects.toMatchObject({ statusCode: 503 })
+  expect((await current())?.status).toBe('verified')
+  expect(objects.size).toBe(1)
+  failHead = false
+  objects.clear()
+  await upload(event(await intent()))
+  expect((await verify(event())).status).toBe('verified')
+  expect(objects.size).toBe(1)
 })
 
 test('a mismatching replay is rejected', async () => {

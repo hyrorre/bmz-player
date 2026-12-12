@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
 import { blob } from 'hub:blob'
+import { isError } from 'h3'
 import { requireScoreWriteAllowed } from '../../../../../services/moderation/enforcement'
 import { requireIrUser } from '../../../../../utils/auth'
 import { REPLAY_UPLOAD_RATE_LIMIT, checkUserRateLimit } from '../../../../../utils/rate_limit'
@@ -38,12 +39,32 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 409, statusMessage: 'Score has no declared replay hash' })
   }
 
+  const uploadTarget = (path: string) => {
+    const uploadUrl = new URL(`/api/v1/scores/${score.id}/replay/upload`, getRequestURL(event))
+    uploadUrl.searchParams.set('upload_id', path.split('/').at(-1)!)
+    return { upload_url: uploadUrl.toString(), path, required_hash: score.replayHash }
+  }
+
   const previous = await db.query.replayObjects.findFirst({
-    columns: { id: true, objectPath: true },
+    columns: { id: true, objectPath: true, status: true, hash: true },
     where: eq(schema.replayObjects.scoreId, score.id),
   })
-  const uploadId = randomUUID()
-  const objectPath = `${user.id}/${score.id}/${uploadId}`
+  // A client may retry after losing the verify response. Preserve the published
+  // bytes even if it stops before PUT. Only a confirmed missing blob needs repair.
+  if (
+    previous?.status === 'verified' &&
+    previous.objectPath &&
+    previous.hash === score.replayHash
+  ) {
+    try {
+      await blob.head(previous.objectPath)
+      return uploadTarget(previous.objectPath)
+    } catch (error) {
+      if (!isError(error) || error.statusCode !== 404) throw error
+    }
+  }
+
+  const objectPath = `${user.id}/${score.id}/${randomUUID()}`
   const values = {
     id: randomUUID(),
     scoreId: score.id,
@@ -72,6 +93,7 @@ export default defineEventHandler(async (event) => {
       setWhere: previous
         ? and(
             eq(schema.replayObjects.id, previous.id),
+            eq(schema.replayObjects.status, previous.status),
             previous.objectPath === null
               ? isNull(schema.replayObjects.objectPath)
               : eq(schema.replayObjects.objectPath, previous.objectPath),
@@ -88,11 +110,5 @@ export default defineEventHandler(async (event) => {
     await blob.del(previous.objectPath).catch(() => {})
   }
 
-  const uploadUrl = new URL(`/api/v1/scores/${score.id}/replay/upload`, getRequestURL(event))
-  uploadUrl.searchParams.set('upload_id', uploadId)
-  return {
-    upload_url: uploadUrl.toString(),
-    path: objectPath,
-    required_hash: score.replayHash,
-  }
+  return uploadTarget(objectPath)
 })
