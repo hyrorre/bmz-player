@@ -2303,6 +2303,7 @@ pub(crate) fn session() -> GameSession {
         lane_keyoff_started_at: std::array::from_fn(|_| Default::default()),
         lane_key_hold: std::array::from_fn(|_| Default::default()),
         lane_scratch_angle_delta_ms: std::array::from_fn(|_| Default::default()),
+        scratch_motion: Default::default(),
         scratch_angle_last_render_at: None,
         lane_auto_release_at: std::array::from_fn(|_| Default::default()),
         recent_judgements: Vec::new(),

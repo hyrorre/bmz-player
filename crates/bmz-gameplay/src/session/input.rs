@@ -448,25 +448,13 @@ pub fn update_scratch_angle_phase(session: &mut GameSession, render_now: TimeUs)
         return;
     };
     session.scratch_angle_last_render_at = Some(render_now);
-    let delta_ms = ((render_now.0 - last_render_at.0) / 1_000).max(0);
-    if delta_ms == 0 {
-        return;
-    }
-
-    for &lane in session.chart.metadata.key_mode.active_lanes() {
-        let lane_index = lane.index();
-        if session.lane_keyon_started_at[lane_index].is_none() {
-            continue;
-        }
-        let sign =
-            match session.lane_key_hold[lane_index].direction.unwrap_or(ScratchDirection::Down) {
-                ScratchDirection::Up => 1,
-                ScratchDirection::Down => -1,
-            };
-        session.lane_scratch_angle_delta_ms[lane_index] =
-            (session.lane_scratch_angle_delta_ms[lane_index] + sign * delta_ms.saturating_mul(2))
-                .rem_euclid(SCRATCH_ANGLE_PERIOD_MS);
-    }
+    session.scratch_motion.advance(
+        session.chart.metadata.key_mode,
+        render_now.0.saturating_sub(last_render_at.0),
+        &session.lane_keyon_started_at,
+        &session.lane_key_hold,
+        &mut session.lane_scratch_angle_delta_ms,
+    );
 }
 
 /// 入力バックエンドを drain するだけで、判定にも視覚エフェクト(recent_inputs)にも反映しない。

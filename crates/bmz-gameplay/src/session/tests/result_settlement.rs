@@ -462,6 +462,23 @@ fn opponent_keeps_no_good_after_recalculating_replay_windows() {
 }
 
 #[test]
+fn kaleid_death_point_uses_the_scoring_event_not_the_sampling_time() {
+    let time = TimeUs(1_000_000);
+    let (mut session, _) = dx_human_session(tap_chart(time), 0);
+    let frame = advance_at(&mut session, &mut TestAudio::default(), 2_000_000);
+    let hazard = session
+        .gauge
+        .gauges
+        .iter()
+        .find(|g| g.definition.gauge_type == bmz_core::clear::GaugeType::Hazard)
+        .unwrap();
+    let point = hazard.death_point.unwrap();
+    assert_eq!(point.time, frame.judgements[0].time);
+    assert_eq!(point.past_notes, 1);
+    assert!(session.gauge.current().death_point.is_none());
+}
+
+#[test]
 fn mine_and_tap_at_the_same_time_apply_damage_before_recovery() {
     let time = TimeUs(1_000_000);
     let mut chart = tap_chart(time);

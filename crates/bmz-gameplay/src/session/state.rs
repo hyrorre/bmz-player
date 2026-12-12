@@ -1,5 +1,46 @@
 use super::*;
 
+/// Input phase for skins with independent idle and scratch speeds. Keep
+/// sub-millisecond time and direction across frames, including READY.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ScratchMotion {
+    pub held_us: [i64; 2],
+    pub signed_us: [i64; 2],
+}
+
+impl ScratchMotion {
+    pub fn advance(
+        &mut self,
+        key_mode: KeyMode,
+        elapsed_us: i64,
+        keyon: &[Option<TimeUs>; LANE_COUNT],
+        held: &[LaneKeyHold; LANE_COUNT],
+        legacy_delta_ms: &mut [i64; LANE_COUNT],
+    ) {
+        if elapsed_us <= 0 {
+            return;
+        }
+        for &lane in key_mode.active_lanes() {
+            let i = lane.index();
+            if keyon[i].is_none() {
+                continue;
+            }
+            let sign = match held[i].direction.unwrap_or(ScratchDirection::Down) {
+                ScratchDirection::Up => 1,
+                ScratchDirection::Down => -1,
+            };
+            if lane.is_scratch() {
+                let side = usize::from(lane == Lane::Scratch2);
+                self.held_us[side] = self.held_us[side].saturating_add(elapsed_us);
+                self.signed_us[side] = self.signed_us[side].saturating_add(sign * elapsed_us);
+            }
+            // Preserve beatoraja's integer millisecond phase and wrap period.
+            legacy_delta_ms[i] = (legacy_delta_ms[i] + sign * (elapsed_us / 1_000) * 2)
+                .rem_euclid(SCRATCH_ANGLE_PERIOD_MS);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayState {
     Ready,
@@ -215,6 +256,7 @@ pub struct GameSession {
     pub lane_key_hold: [LaneKeyHold; LANE_COUNT],
     /// Extra turntable phase accumulated by scratch input, in beatoraja scratch-angle ms.
     pub lane_scratch_angle_delta_ms: [i64; LANE_COUNT],
+    pub scratch_motion: ScratchMotion,
     pub scratch_angle_last_render_at: Option<TimeUs>,
     /// オートプレイで Press したレーンの自動 Release 予定時刻。
     /// `audio_now` がこの時刻を超えたら keyon → keyoff へ遷移する。
