@@ -1,11 +1,12 @@
 use bmz_audio::clock::AudioClock;
-use bmz_core::input::{InputDeviceKind, InputEvent, InputSource};
+use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};
+use bmz_core::lane::{LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 
 use crate::session::PlayOffsets;
 
-use super::backend::{DeviceInputEvent, DeviceTimestamp, PhysicalControl};
-use super::binding::LaneBinding;
+use super::backend::{DeviceId, DeviceInputEvent, DeviceTimestamp, PhysicalControl};
+use super::binding::{BindingResolution, LaneBinding};
 
 pub struct InputTimingContext<'a> {
     pub audio_clock: &'a AudioClock,
@@ -25,11 +26,27 @@ pub trait InputTranslator: Send {
         event: DeviceInputEvent,
         ctx: &InputTimingContext<'_>,
     ) -> Option<InputEvent>;
+
+    fn translate_batch(
+        &mut self,
+        events: Vec<DeviceInputEvent>,
+        ctx: &InputTimingContext<'_>,
+    ) -> Vec<InputEvent> {
+        events.into_iter().filter_map(|event| self.translate(event, ctx)).collect()
+    }
+
+    fn reset(&mut self) {}
 }
 
 #[derive(Debug, Clone)]
 pub struct DefaultInputTranslator {
     pub binding: LaneBinding,
+}
+
+impl DefaultInputTranslator {
+    pub fn with_key_lane_merging(self) -> KeyLaneInputTranslator {
+        KeyLaneInputTranslator { binding: self.binding, lanes: Default::default() }
+    }
 }
 
 impl InputTranslator for DefaultInputTranslator {
@@ -39,16 +56,113 @@ impl InputTranslator for DefaultInputTranslator {
         ctx: &InputTimingContext<'_>,
     ) -> Option<InputEvent> {
         let binding = self.binding.resolve_entry(event.device, &event.control)?;
-        let time = estimate_audio_time(&event.timestamp, ctx);
-        let device_kind = device_kind_for_control(&event.control);
-        Some(InputEvent {
-            lane: binding.lane,
-            kind: event.kind,
-            time,
-            source: InputSource::Human,
-            device_kind,
-            scratch_direction: binding.scratch_direction,
-        })
+        Some(translate_bound_event(&event, binding, ctx))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct KeyLaneInputTranslator {
+    binding: LaneBinding,
+    lanes: [KeyLaneState; LANE_COUNT],
+}
+
+type PhysicalKey = (DeviceId, PhysicalControl);
+
+#[derive(Debug, Clone, Default)]
+struct KeyLaneState {
+    held: Vec<PhysicalKey>,
+    last_release: Option<(u128, PhysicalKey)>,
+}
+
+impl InputTranslator for KeyLaneInputTranslator {
+    fn translate(
+        &mut self,
+        event: DeviceInputEvent,
+        ctx: &InputTimingContext<'_>,
+    ) -> Option<InputEvent> {
+        let binding = self.binding.resolve_entry(event.device, &event.control)?;
+        let input = translate_bound_event(&event, binding, ctx);
+        if matches!(binding.lane, Lane::Scratch | Lane::Scratch2) {
+            return Some(input);
+        }
+
+        let lane = &mut self.lanes[binding.lane.index()];
+        let key = (event.device, event.control);
+        let position = lane.held.iter().position(|held| *held == key);
+        let timestamp = match event.timestamp {
+            DeviceTimestamp::MonotonicNs(ns) => Some(ns),
+            DeviceTimestamp::Unknown | DeviceTimestamp::BackendTicks(_) => None,
+        };
+        // LR2 gives a release priority over holds and new presses from other keys.
+        // Keep the timestamp even when the same set of events spans two drains.
+        let other_key_released_at_same_time = lane
+            .last_release
+            .as_ref()
+            .is_some_and(|(time, released)| Some(*time) == timestamp && *released != key);
+        match event.kind {
+            InputKind::Press => {
+                let another_key_held = lane.held.len() > usize::from(position.is_some());
+                if position.is_none() {
+                    lane.held.push(key);
+                }
+                if another_key_held || other_key_released_at_same_time {
+                    return None;
+                }
+            }
+            InputKind::Release => {
+                if let Some(position) = position {
+                    lane.held.swap_remove(position);
+                } else if !lane.held.is_empty() {
+                    return None;
+                }
+                if other_key_released_at_same_time {
+                    return None;
+                }
+                lane.last_release = timestamp.map(|time| (time, key));
+            }
+        }
+        Some(input)
+    }
+
+    fn translate_batch(
+        &mut self,
+        mut events: Vec<DeviceInputEvent>,
+        ctx: &InputTimingContext<'_>,
+    ) -> Vec<InputEvent> {
+        // Events can arrive out of order from different devices. Compare only
+        // successive events whose original timestamps share the monotonic clock.
+        for run in events.chunk_by_mut(|first, second| {
+            matches!(first.timestamp, DeviceTimestamp::MonotonicNs(_))
+                && matches!(second.timestamp, DeviceTimestamp::MonotonicNs(_))
+        }) {
+            run.sort_by_key(|event| match event.timestamp {
+                DeviceTimestamp::MonotonicNs(ns) => ns,
+                _ => 0,
+            });
+        }
+        events.into_iter().filter_map(|event| self.translate(event, ctx)).collect()
+    }
+
+    fn reset(&mut self) {
+        for lane in &mut self.lanes {
+            lane.held.clear();
+            lane.last_release = None;
+        }
+    }
+}
+
+fn translate_bound_event(
+    event: &DeviceInputEvent,
+    binding: BindingResolution,
+    ctx: &InputTimingContext<'_>,
+) -> InputEvent {
+    InputEvent {
+        lane: binding.lane,
+        kind: event.kind,
+        time: estimate_audio_time(&event.timestamp, ctx),
+        source: InputSource::Human,
+        device_kind: device_kind_for_control(&event.control),
+        scratch_direction: binding.scratch_direction,
     }
 }
 
@@ -96,10 +210,8 @@ pub fn keyboard_control(name: impl Into<String>) -> PhysicalControl {
 #[cfg(test)]
 mod tests {
     use bmz_audio::clock::AudioClock;
-    use bmz_core::input::{InputDeviceKind, InputKind};
-    use bmz_core::lane::Lane;
+    use bmz_core::input::ScratchDirection;
 
-    use super::super::backend::{DeviceId, DeviceInputEvent};
     use super::super::binding::{BindingEntry, LaneBinding};
     use super::*;
 
@@ -206,5 +318,179 @@ mod tests {
             .unwrap();
 
         assert_eq!(input.device_kind, InputDeviceKind::Controller);
+    }
+
+    fn press(device: u32, control: PhysicalControl, at: u128) -> DeviceInputEvent {
+        DeviceInputEvent {
+            device: DeviceId(device),
+            control,
+            kind: InputKind::Press,
+            timestamp: DeviceTimestamp::MonotonicNs(at * 1_000),
+            bounce_policy: Default::default(),
+        }
+    }
+
+    fn merge_key_lanes(entries: Vec<BindingEntry>) -> KeyLaneInputTranslator {
+        DefaultInputTranslator { binding: LaneBinding { entries } }.with_key_lane_merging()
+    }
+
+    #[test]
+    fn key_lane_release_wins_over_another_devices_press_at_the_same_time() {
+        let clock = AudioClock::stopped(48_000);
+        let ctx = InputTimingContext {
+            audio_clock: &clock,
+            offsets: PlayOffsets { input_offset_us: 0, visual_offset_us: 0 },
+            timestamp_anchor: Some(InputTimestampAnchor { monotonic_ns: 0, audio_time: TimeUs(0) }),
+        };
+        let button = PhysicalControl::GamepadButton("Button1".into());
+        let translator = merge_key_lanes(vec![BindingEntry {
+            device: None,
+            control: button.clone(),
+            lane: Lane::Key1,
+            scratch_direction: None,
+        }]);
+        let release = DeviceInputEvent { kind: InputKind::Release, ..press(1, button.clone(), 20) };
+        let simultaneous = press(2, button.clone(), 20);
+        for separate_drains in [false, true] {
+            for events in [
+                vec![release.clone(), simultaneous.clone()],
+                vec![simultaneous.clone(), release.clone()],
+            ] {
+                let mut translator = translator.clone();
+                assert!(translator.translate(press(1, button.clone(), 10), &ctx).is_some());
+                let inputs = if separate_drains {
+                    events
+                        .into_iter()
+                        .flat_map(|event| translator.translate_batch(vec![event], &ctx))
+                        .collect()
+                } else {
+                    translator.translate_batch(events, &ctx)
+                };
+                assert_eq!(inputs.len(), 1);
+                assert_eq!(inputs[0].kind, InputKind::Release);
+                assert_eq!(inputs[0].time, TimeUs(20));
+                assert_eq!(inputs[0].device_kind, InputDeviceKind::Controller);
+                // The suppressed physical press still becomes held.
+                assert!(translator.translate(press(1, button.clone(), 30), &ctx).is_none());
+                translator.reset();
+                assert!(translator.translate(press(1, button.clone(), 40), &ctx).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn key_lane_merges_distinct_releases_across_drains_at_the_same_time() {
+        let clock = AudioClock::stopped(48_000);
+        let ctx = InputTimingContext {
+            audio_clock: &clock,
+            offsets: PlayOffsets { input_offset_us: 0, visual_offset_us: 0 },
+            timestamp_anchor: None,
+        };
+        let z = || keyboard_control("Z");
+        let x = || keyboard_control("X");
+        let mut translator = merge_key_lanes(
+            [z(), x()]
+                .into_iter()
+                .map(|control| BindingEntry {
+                    device: None,
+                    control,
+                    lane: Lane::Key1,
+                    scratch_direction: None,
+                })
+                .collect(),
+        );
+        for (control, should_emit) in [(z(), true), (x(), false)] {
+            assert_eq!(translator.translate(press(1, control, 10), &ctx).is_some(), should_emit);
+        }
+        for (control, should_emit) in [(z(), true), (x(), false)] {
+            let release = DeviceInputEvent { kind: InputKind::Release, ..press(1, control, 20) };
+            assert_eq!(translator.translate(release, &ctx).is_some(), should_emit);
+        }
+        assert!(translator.translate(press(1, x(), 30), &ctx).is_some());
+    }
+
+    #[test]
+    fn key_lane_keeps_distinct_timestamps_other_lanes_and_scratch_directions() {
+        let clock = AudioClock::stopped(48_000);
+        let ctx = InputTimingContext {
+            audio_clock: &clock,
+            offsets: PlayOffsets { input_offset_us: 0, visual_offset_us: 0 },
+            timestamp_anchor: Some(InputTimestampAnchor { monotonic_ns: 0, audio_time: TimeUs(0) }),
+        };
+        let mut translator = merge_key_lanes(
+            [
+                ("Z", Lane::Key1, None),
+                ("X", Lane::Key1, None),
+                ("S", Lane::Key2, None),
+                ("Up", Lane::Scratch, Some(ScratchDirection::Up)),
+                ("Down", Lane::Scratch, Some(ScratchDirection::Down)),
+            ]
+            .into_iter()
+            .map(|(control, lane, scratch_direction)| BindingEntry {
+                device: None,
+                control: keyboard_control(control),
+                lane,
+                scratch_direction,
+            })
+            .collect(),
+        );
+        let key_press = |control, at| press(1, keyboard_control(control), at);
+        let inputs = translator.translate_batch(
+            vec![
+                key_press("Z", 10),
+                key_press("S", 10),
+                key_press("X", 10),
+                key_press("Up", 10),
+                key_press("Down", 10),
+                DeviceInputEvent { kind: InputKind::Release, ..key_press("Z", 15) },
+                key_press("Z", 22),
+                DeviceInputEvent { kind: InputKind::Release, ..key_press("X", 17) },
+            ],
+            &ctx,
+        );
+        assert_eq!(
+            inputs
+                .iter()
+                .map(|input| (input.lane, input.kind, input.time, input.scratch_direction))
+                .collect::<Vec<_>>(),
+            [
+                (Lane::Key1, InputKind::Press, TimeUs(10), None),
+                (Lane::Key2, InputKind::Press, TimeUs(10), None),
+                (Lane::Scratch, InputKind::Press, TimeUs(10), Some(ScratchDirection::Up)),
+                (Lane::Scratch, InputKind::Press, TimeUs(10), Some(ScratchDirection::Down)),
+                (Lane::Key1, InputKind::Release, TimeUs(15), None),
+                (Lane::Key1, InputKind::Release, TimeUs(17), None),
+                (Lane::Key1, InputKind::Press, TimeUs(22), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn key_lane_keeps_each_single_control_edge_at_the_same_or_unknown_time() {
+        let clock = AudioClock::stopped(48_000);
+        let ctx = InputTimingContext {
+            audio_clock: &clock,
+            offsets: PlayOffsets { input_offset_us: 0, visual_offset_us: 0 },
+            timestamp_anchor: None,
+        };
+        let translator = merge_key_lanes(vec![BindingEntry {
+            device: None,
+            control: keyboard_control("Z"),
+            lane: Lane::Key1,
+            scratch_direction: None,
+        }]);
+        let kinds = [InputKind::Press, InputKind::Press, InputKind::Release, InputKind::Press];
+        for timestamp in [DeviceTimestamp::Unknown, DeviceTimestamp::MonotonicNs(0)] {
+            let events = kinds
+                .into_iter()
+                .map(|kind| DeviceInputEvent {
+                    kind,
+                    timestamp,
+                    ..press(1, keyboard_control("Z"), 0)
+                })
+                .collect();
+            let inputs = translator.clone().translate_batch(events, &ctx);
+            assert_eq!(inputs.iter().map(|input| input.kind).collect::<Vec<_>>(), kinds);
+        }
     }
 }
