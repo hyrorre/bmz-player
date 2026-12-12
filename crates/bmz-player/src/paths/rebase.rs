@@ -635,12 +635,19 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
     Ok(false)
 }
 
+enum PathRule<'a> {
+    Plain,
+    Unique,
+    ChartFiles(&'a mut Vec<i64>),
+    ChartFolders(&'a HashSet<i64>),
+}
+
 fn rebase_sqlite_id_column(
     conn: &Connection,
     table: &str,
     id_col: &str,
     path_col: &str,
-    unique: bool,
+    mut rule: PathRule<'_>,
     rebaser: &PathRebaser,
     report: &mut RebaseReport,
 ) -> Result<bool> {
@@ -653,11 +660,8 @@ fn rebase_sqlite_id_column(
         .collect::<rusqlite::Result<_>>()?;
     drop(stmt);
 
-    let mut existing: HashSet<String> = if unique {
-        rows.iter().filter_map(|(_, path)| path.clone()).collect()
-    } else {
-        HashSet::new()
-    };
+    let mut existing = matches!(rule, PathRule::Unique | PathRule::ChartFiles(_))
+        .then(|| rows.iter().filter_map(|(_, path)| path.clone()).collect::<HashSet<_>>());
     let mut updates: Vec<(rusqlite::types::Value, String)> = Vec::new();
     for (id, path) in rows {
         let Some(path) = path else {
@@ -669,7 +673,21 @@ fn rebase_sqlite_id_column(
         if updated == path {
             continue;
         }
-        if unique && !existing.insert(updated.clone()) {
+        if let (PathRule::ChartFolders(preserve), rusqlite::types::Value::Integer(id)) =
+            (&rule, &id)
+            && preserve.contains(id)
+        {
+            report.skipped += 1;
+            continue;
+        }
+        if let Some(existing) = &mut existing
+            && !existing.insert(updated.clone())
+        {
+            if let (PathRule::ChartFiles(skipped), rusqlite::types::Value::Integer(id)) =
+                (&mut rule, &id)
+            {
+                skipped.push(*id);
+            }
             report.skipped += 1;
             continue;
         }
@@ -685,6 +703,24 @@ fn rebase_sqlite_id_column(
         update_stmt.execute(rusqlite::params![updated, id])?;
     }
     Ok(true)
+}
+
+// Folder paths are not unique. Another chart in the same directory may move
+// even when this one collides. Use the file links in both preview and apply.
+fn linked_chart_ids(conn: &Connection, file_ids: &[i64]) -> Result<HashSet<i64>> {
+    if file_ids.is_empty()
+        || !table_has_column(conn, "chart_file_links", "chart_file_id")?
+        || !table_has_column(conn, "chart_file_links", "chart_id")?
+    {
+        return Ok(HashSet::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT chart_id FROM chart_file_links
+         WHERE chart_file_id IN (SELECT value FROM json_each(?1))",
+    )?;
+    Ok(stmt
+        .query_map([serde_json::to_string(file_ids)?], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 fn rebase_sqlite_pk_path_table(
@@ -747,13 +783,25 @@ fn rebase_song_scope(
         return Ok(false);
     };
     let mut roots: Vec<serde_json::Value> = serde_json::from_str(&json)?;
+    let mut existing: HashSet<_> =
+        roots.iter().filter_map(|root| root.get("path")?.as_str().map(path_key)).collect();
     let before = report.changed;
     for root in &mut roots {
+        // Preserve the complete scope entry (including its canonical path)
+        // when the configured path would duplicate another song root.
+        let mut preserve = false;
         for key in ["path", "canonical_path"] {
             if let Some(serde_json::Value::String(path)) = root.get_mut(key)
                 && let Some(updated) = rebaser.rebase_absolute(path)
                 && updated != *path
             {
+                if key == "path" && !existing.insert(path_key(&updated)) {
+                    preserve = true;
+                }
+                if preserve {
+                    report.skipped += 1;
+                    continue;
+                }
                 report.record(path, &updated);
                 *path = updated;
             }
@@ -852,12 +900,36 @@ pub(crate) fn rebase_library_db(
 ) -> Result<()> {
     rebase_sqlite_db(path, apply, |conn| {
         let mut changed = false;
-        changed |= rebase_sqlite_id_column(conn, "roots", "id", "path", true, rebaser, report)?;
+        changed |= rebase_sqlite_id_column(
+            conn,
+            "roots",
+            "id",
+            "path",
+            PathRule::Unique,
+            rebaser,
+            report,
+        )?;
         changed |= rebase_song_scope(conn, rebaser, report)?;
-        changed |=
-            rebase_sqlite_id_column(conn, "chart_files", "id", "path", true, rebaser, report)?;
-        changed |=
-            rebase_sqlite_id_column(conn, "charts", "id", "folder_path", false, rebaser, report)?;
+        let mut skipped_files = Vec::new();
+        changed |= rebase_sqlite_id_column(
+            conn,
+            "chart_files",
+            "id",
+            "path",
+            PathRule::ChartFiles(&mut skipped_files),
+            rebaser,
+            report,
+        )?;
+        let skipped_charts = linked_chart_ids(conn, &skipped_files)?;
+        changed |= rebase_sqlite_id_column(
+            conn,
+            "charts",
+            "id",
+            "folder_path",
+            PathRule::ChartFolders(&skipped_charts),
+            rebaser,
+            report,
+        )?;
         changed |=
             rebase_sqlite_pk_path_table(conn, "song_archive_scans", "path", rebaser, report)?;
         changed |= rebase_sqlite_pk_path_table(
@@ -886,8 +958,15 @@ pub(crate) fn rebase_collection_db(
             ("favorite_songs", "representative_sha256", "origin_folder_hint"),
             ("favorite_songs", "representative_sha256", "origin_chart_path_hint"),
         ] {
-            changed |=
-                rebase_sqlite_id_column(conn, table, id_col, path_col, false, rebaser, report)?;
+            changed |= rebase_sqlite_id_column(
+                conn,
+                table,
+                id_col,
+                path_col,
+                PathRule::Plain,
+                rebaser,
+                report,
+            )?;
         }
         Ok(changed)
     })

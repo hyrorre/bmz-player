@@ -357,6 +357,67 @@ fn preview_includes_uncheckpointed_rows_and_leaves_db_and_wal_unchanged() {
 }
 
 #[test]
+fn conflicting_chart_paths_preserve_only_their_linked_folders_and_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("library.db");
+    library_db(&db);
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE chart_file_links (chart_id INTEGER, chart_file_id INTEGER UNIQUE);
+         INSERT INTO chart_files (id, path) VALUES
+            (2, '/new/bmz/data/songs/http/a/a.bms'),
+            (3, '/old/bmz/data/songs/http/a/b.bms'),
+            (4, '/old/bmz/data/songs/http/pack.zip!/song/map.bms'),
+            (5, '/new/bmz/data/songs/http/pack.zip!/song/map.bms');
+         INSERT INTO charts (id, folder_path) VALUES
+            (12, '/new/bmz/data/songs/http/a'),
+            (13, '/old/bmz/data/songs/http/a'),
+            (14, '/old/bmz/data/songs/http/pack.zip!/song'),
+            (15, '/new/bmz/data/songs/http/pack.zip!/song');
+         INSERT INTO chart_file_links VALUES (1, 1), (12, 2), (13, 3), (14, 4), (15, 5);
+         CREATE TABLE library_song_scope (id INTEGER PRIMARY KEY, roots_json TEXT);",
+    )
+    .unwrap();
+    let roots = serde_json::json!([
+        {"path":"/old/bmz/data/songs/http", "canonical_path":"/old/bmz/data/real", "enabled":false},
+        {"path":"/new/bmz/data/songs/http", "enabled":true}
+    ]);
+    conn.execute("INSERT INTO library_song_scope VALUES (1, ?1)", [roots.to_string()]).unwrap();
+    drop(conn);
+
+    let rebaser = rebaser(SkinRefs::DataRelative);
+    let mut preview = RebaseReport::default();
+    rebase_library_db(&db, &rebaser, &mut preview, false).unwrap();
+    assert_eq!(paths(&db, "charts", "folder_path")[2], "/old/bmz/data/songs/http/a");
+    let mut applied = RebaseReport::default();
+    rebase_library_db(&db, &rebaser, &mut applied, true).unwrap();
+    assert_eq!(applied, preview);
+    assert_eq!(
+        paths(&db, "chart_files", "path"),
+        [
+            "/old/bmz/data/songs/http/a/a.bms",
+            "/new/bmz/data/songs/http/a/a.bms",
+            "/new/bmz/data/songs/http/a/b.bms",
+            "/old/bmz/data/songs/http/pack.zip!/song/map.bms",
+            "/new/bmz/data/songs/http/pack.zip!/song/map.bms",
+        ]
+    );
+    assert_eq!(
+        paths(&db, "charts", "folder_path"),
+        [
+            "/old/bmz/data/songs/http/a",
+            "/new/bmz/data/songs/http/a",
+            "/new/bmz/data/songs/http/a",
+            "/old/bmz/data/songs/http/pack.zip!/song",
+            "/new/bmz/data/songs/http/pack.zip!/song",
+        ]
+    );
+    assert_eq!(paths(&db, "library_song_scope", "roots_json"), [roots.to_string()]);
+    assert_eq!(applied.changed, 2);
+    assert_eq!(applied.skipped, 7); // root, two scope paths, two files and their folders
+}
+
+#[test]
 fn preview_and_apply_keep_partial_scan_metadata_and_external_paths() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("library.db");
