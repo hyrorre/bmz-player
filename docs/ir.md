@@ -81,6 +81,8 @@ GET    /api/v1/charts                          # 譜面の一覧（?q=でタイ�
 GET    /api/v1/charts/{sha256}                 # 詳細 + play_count / clear_countの集計
 GET    /api/v1/charts/{sha256}/ranking         # ランキング
 GET    /api/v1/charts/{sha256}/self-scores     # 自分の履歴
+GET    /api/v1/charts/{sha256}/self-scores-summary # 削除前の区分別件数と履歴の版
+DELETE /api/v1/charts/{sha256}/self-scores     # 確認した履歴を譜面単位で削除
 GET    /api/v1/charts/by-md5/{md5}
 GET    /api/v1/charts/lookup?md5=...           # MD5からSHA-256を引く
 GET    /api/v1/difficulty-tables               # 同期済み難易度表と現在のレベル
@@ -376,6 +378,12 @@ KaleidBeat拡張を使った譜面と、拡張に部分対応した結果も、�
 - 実際のプレイのEX・判定数などの整合性検査は、通常の譜面と同じく適用します。
 - `play_options.kaleid`はdevice evidenceとは別に署名の対象へ含めます。
 - サーバーにはSQLite migration 0017が必要です。
+
+### 譜面単位の履歴削除
+
+`self-scores-summary` は本人の履歴の版 `revision` と削除予定件数を同じトランザクションで取得します。
+`DELETE` は対象区分（`bucket` または `all_buckets`）と確認時の `revision` を必須とします。
+確認後に本人の履歴が変わった場合は、削除せずに409を返します。画面では件数を取得し直し、再確認を求めます。
 
 ### idempotency key
 

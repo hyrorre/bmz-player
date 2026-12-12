@@ -22,6 +22,8 @@ const ja = {
       expectedDeleteCount: '削除予定件数: {count} 件',
       loadingSummary: '削除対象件数を確認しています...',
       summaryLoadFailed: '削除対象件数の取得に失敗しました。',
+      historyChanged:
+        '履歴が更新されたため削除を中止しました。削除対象をもう一度確認してください。',
       noScoresToDelete: '選択した範囲に削除対象のスコアはありません。',
       allBucketsIncludesDoubleNote:
         '全区分には通常（off）に加えて BATTLE / BATTLE AS および全 LN・RULE 区分が含まれます。',
@@ -304,6 +306,7 @@ const en = {
       expectedDeleteCount: 'Entries to delete: {count}',
       loadingSummary: 'Checking number of entries to delete...',
       summaryLoadFailed: 'Failed to load deletion count.',
+      historyChanged: 'Your history changed. Nothing was deleted. Review the selection again.',
       noScoresToDelete: 'There are no score entries to delete in the selected scope.',
       allBucketsIncludesDoubleNote:
         'All buckets includes normal (off), BATTLE, BATTLE AS, and all LN / RULE buckets.',
@@ -587,6 +590,7 @@ const ko = {
       expectedDeleteCount: '삭제 예정 건수: {count}건',
       loadingSummary: '삭제 대상 건수를 확인하는 중...',
       summaryLoadFailed: '삭제 대상 건수를 불러오지 못했습니다.',
+      historyChanged: '기록이 변경되어 삭제를 중단했습니다. 삭제 대상을 다시 확인하세요.',
       noScoresToDelete: '선택한 범위에 삭제할 스코어가 없습니다.',
       allBucketsIncludesDoubleNote:
         '모든 구분에는 일반(off), BATTLE, BATTLE AS 및 모든 LN / RULE 구분이 포함됩니다.',
@@ -863,6 +867,7 @@ const zhCN = {
       expectedDeleteCount: '预计删除条数：{count} 条',
       loadingSummary: '正在查询预计删除条数...',
       summaryLoadFailed: '获取预计删除条数失败。',
+      historyChanged: '记录已更新，已取消删除。请重新确认要删除的记录。',
       noScoresToDelete: '所选范围内没有可删除的成绩记录。',
       allBucketsIncludesDoubleNote:
         '全部区分包含普通（off）、BATTLE、BATTLE AS 以及所有 LN / RULE 区分。',
@@ -1137,6 +1142,7 @@ const zhTW = {
       expectedDeleteCount: '預計刪除筆數：{count} 筆',
       loadingSummary: '正在查詢預計刪除筆數...',
       summaryLoadFailed: '取得預計刪除筆數失敗。',
+      historyChanged: '紀錄已更新，已取消刪除。請重新確認要刪除的紀錄。',
       noScoresToDelete: '所選範圍內沒有可刪除的成績紀錄。',
       allBucketsIncludesDoubleNote:
         '全部區分包含一般（off）、BATTLE、BATTLE AS 以及所有 LN / RULE 區分。',

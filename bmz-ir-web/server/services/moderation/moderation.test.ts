@@ -57,7 +57,7 @@ for (const name of (await readdir(migrations)).filter((name) => name.endsWith('.
   await client.executeMultiple(await readFile(new URL(name, migrations), 'utf8'))
 }
 
-const { submitScore } = await import('../ir/submission')
+const { getSelfChartScoreDeleteSummary, submitScore } = await import('../ir/submission')
 const { getRanking, parseRankingQuery } = await import('../ir')
 const { submitCourseScore, computeCourseHash } = await import('../course_ir')
 const { loadDailyReport } = await import('../daily_report')
@@ -242,10 +242,21 @@ test('chart and account DELETE require a body and keep ownership and password ch
   const { accessToken: token } = await createAuthTokens('alice')
   const payload = submission({ key: 'delete-route' })
   await submitScore({ id: 'alice' }, payload, [], 10)
+  const { revision } = await getSelfChartScoreDeleteSummary({ id: 'alice' }, CHART_A)
   await submitScore({ id: 'bob' }, submission({ key: 'other-owner' }), [], 10)
   const options = { token, method: 'DELETE', params: { sha256: CHART_A } }
   await expectHttpError(chartDeleteHandler(event(options)), 400)
-  await chartDeleteHandler(event({ ...options, body: { scope: 'all_buckets' } }))
+  await expectHttpError(
+    chartDeleteHandler(event({ ...options, body: { scope: 'all_buckets' } })),
+    400,
+  )
+  await expectHttpError(
+    chartDeleteHandler(
+      event({ ...options, body: { scope: 'all_buckets', revision: revision - 1 } }),
+    ),
+    409,
+  )
+  await chartDeleteHandler(event({ ...options, body: { scope: 'all_buckets', revision } }))
   expect((await db.select().from(schema.scores)).map((row) => row.playerId)).toEqual(['bob'])
   await expectHttpError(
     scoresPostHandler(event({ token, method: 'POST', body: { ...payload } })),

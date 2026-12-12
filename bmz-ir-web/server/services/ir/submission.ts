@@ -587,6 +587,13 @@ async function deleteSelfScoreByIdSnapshot(
   }
 }
 
+function selectHistoryRevision(playerId: string) {
+  return db
+    .select({ revision: schema.profiles.scoreHistoryRevision })
+    .from(schema.profiles)
+    .where(eq(schema.profiles.id, playerId))
+}
+
 /**
  * 本人による譜面単位（明示的単一区分 or 全区分）のスコア一括削除。
  * 大量履歴でも D1 の bind 上限（100）を超えないよう、集合単位の SQL で tombstone 記録と削除を原子的に実行する。
@@ -595,35 +602,9 @@ export async function deleteSelfChartScores(
   user: IrRequestUser,
   chartSha256: string,
   scope: SelfChartScoreDeleteScope,
-): Promise<SelfScoreDeleteResult> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const profile = await db.query.profiles.findFirst({
-      columns: { scoreHistoryRevision: true },
-      where: eq(schema.profiles.id, user.id),
-    })
-    if (!profile) {
-      throw new IrScoreDeleteConflictError('profile no longer exists')
-    }
-    try {
-      return await deleteSelfChartScoresSnapshot(
-        user.id,
-        chartSha256,
-        scope,
-        profile.scoreHistoryRevision,
-      )
-    } catch (error) {
-      if (!isScoreHistoryRevisionMismatch(error)) throw error
-    }
-  }
-  throw new IrScoreDeleteConflictError('score history changed during deletion; retry the request')
-}
-
-async function deleteSelfChartScoresSnapshot(
-  playerId: string,
-  chartSha256: string,
-  scope: SelfChartScoreDeleteScope,
   revision: number,
 ): Promise<SelfScoreDeleteResult> {
+  const playerId = user.id
   const scoreWhere =
     scope.scope === 'all_buckets'
       ? and(eq(schema.scores.playerId, playerId), eq(schema.scores.chartSha256, chartSha256))
@@ -652,13 +633,17 @@ async function deleteSelfChartScoresSnapshot(
         )
 
   const [countRow] = await db
-    .select({ total: sql<number>`count(*)` })
+    .select({
+      total: sql<number>`count(*)`,
+      revision: sql<number>`(${selectHistoryRevision(playerId)})`,
+    })
     .from(schema.scores)
     .where(scoreWhere)
-  const deletedCount = Number(countRow?.total ?? 0)
-  if (deletedCount === 0) {
-    return { deleted_count: 0, chart_sha256: chartSha256 }
+  if (countRow?.revision !== revision) {
+    throw new IrScoreDeleteConflictError('score history changed since confirmation')
   }
+  const deletedCount = Number(countRow.total)
+  if (deletedCount === 0) return { deleted_count: 0, chart_sha256: chartSha256 }
 
   const profiles = schema.profiles
   // D1 batch requires a bindable query builder. Use the exact deletion predicate
@@ -690,7 +675,13 @@ async function deleteSelfChartScoresSnapshot(
     db.delete(schema.scores).where(scoreWhere),
   ] as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
 
-  await db.batch(statements)
+  try {
+    await db.batch(statements)
+  } catch (error) {
+    if (!isScoreHistoryRevisionMismatch(error)) throw error
+    // Never retry with a revision the player did not confirm.
+    throw new IrScoreDeleteConflictError('score history changed since confirmation')
+  }
   return { deleted_count: deletedCount, chart_sha256: chartSha256 }
 }
 
@@ -757,6 +748,7 @@ export interface SelfChartScoreDeleteBucketSummary {
 
 export interface SelfChartScoreDeleteSummary {
   chart_sha256: string
+  revision: number
   total_count: number
   buckets: SelfChartScoreDeleteBucketSummary[]
 }
@@ -765,23 +757,29 @@ export async function getSelfChartScoreDeleteSummary(
   user: IrRequestUser,
   chartSha256: string,
 ): Promise<SelfChartScoreDeleteSummary> {
-  const rows = await db
-    .select({
-      ln_policy: schema.scores.lnPolicy,
-      double_option: schema.scores.doubleOption,
-      rule_mode: schema.scores.ruleMode,
-      scoring: schema.scores.scoring,
-      count: sql<number>`count(*)`,
-    })
-    .from(schema.scores)
-    // Match deleteSelfChartScoresSnapshot() exactly, including accepted=false history rows.
-    .where(and(eq(schema.scores.playerId, user.id), eq(schema.scores.chartSha256, chartSha256)))
-    .groupBy(
-      schema.scores.lnPolicy,
-      schema.scores.doubleOption,
-      schema.scores.ruleMode,
-      schema.scores.scoring,
-    )
+  // Read the revision and counts in one transaction, including for an empty chart.
+  const [profiles, rows] = await db.batch([
+    selectHistoryRevision(user.id),
+    db
+      .select({
+        ln_policy: schema.scores.lnPolicy,
+        double_option: schema.scores.doubleOption,
+        rule_mode: schema.scores.ruleMode,
+        scoring: schema.scores.scoring,
+        count: sql<number>`count(*)`,
+      })
+      .from(schema.scores)
+      // Match deleteSelfChartScores() exactly, including accepted=false history rows.
+      .where(and(eq(schema.scores.playerId, user.id), eq(schema.scores.chartSha256, chartSha256)))
+      .groupBy(
+        schema.scores.lnPolicy,
+        schema.scores.doubleOption,
+        schema.scores.ruleMode,
+        schema.scores.scoring,
+      ),
+  ])
+  const profile = profiles[0]
+  if (!profile) throw new IrScoreDeleteConflictError('profile no longer exists')
 
   const buckets: SelfChartScoreDeleteBucketSummary[] = rows.map((row) => ({
     ln_policy: row.ln_policy as LnScorePolicy,
@@ -793,6 +791,7 @@ export async function getSelfChartScoreDeleteSummary(
   const totalCount = buckets.reduce((sum, bucket) => sum + bucket.count, 0)
   return {
     chart_sha256: chartSha256,
+    revision: profile.revision,
     total_count: totalCount,
     buckets,
   }

@@ -180,6 +180,7 @@ const {
 
 interface ChartDeleteSummaryResponse {
   chart_sha256: string
+  revision: number
   total_count: number
   buckets: Array<{
     ln_policy: string
@@ -274,6 +275,7 @@ const selectedDeleteCount = computed<number | null>(() => {
 
 const canConfirmChartDelete = computed(() => {
   if (chartDeletePending.value || chartDeleteSummaryPending.value) return false
+  if (chartDeleteSummary.value?.chart_sha256 !== sha256.value) return false
   if (selectedDeleteCount.value === null || selectedDeleteCount.value <= 0) return false
   if (chartDeleteScope.value === 'bucket') {
     return Boolean(explicitBucketTarget.value)
@@ -317,7 +319,8 @@ async function refreshAfterScoreDeletion() {
 }
 
 async function executeChartScoreDelete() {
-  if (!canConfirmChartDelete.value) return
+  const summary = chartDeleteSummary.value
+  if (!summary || !canConfirmChartDelete.value) return
   chartDeletePending.value = true
   chartDeleteError.value = ''
   try {
@@ -326,8 +329,8 @@ async function executeChartScoreDelete() {
         ? { scope: 'bucket', ...explicitBucketTarget.value }
         : { scope: 'all_buckets' }
     const result = await $fetch<{ deleted_count: number }>(
-      `/api/v1/charts/${sha256.value}/self-scores`,
-      { method: 'DELETE', body },
+      `/api/v1/charts/${summary.chart_sha256}/self-scores`,
+      { method: 'DELETE', body: { ...body, revision: summary.revision } },
     )
     chartDeleteModalOpen.value = false
     await refreshAfterScoreDeletion()
@@ -336,6 +339,12 @@ async function executeChartScoreDelete() {
       color: 'success',
     })
   } catch (error) {
+    if ((error as { statusCode?: number })?.statusCode === 409) {
+      confirmAllBucketsDelete.value = false
+      await loadChartDeleteSummary()
+      chartDeleteError.value = t('scoreDelete.historyChanged')
+      return
+    }
     chartDeleteError.value =
       (error as { data?: { message?: string }; statusMessage?: string })?.data?.message ||
       (error as { statusMessage?: string })?.statusMessage ||

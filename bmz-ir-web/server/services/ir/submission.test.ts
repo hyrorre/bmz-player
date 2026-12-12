@@ -50,6 +50,7 @@ const {
 const { isDeletedScoreTriggerError } = await import('../../utils/db_errors')
 const {
   IrDeletedScoreSubmissionError,
+  IrScoreDeleteConflictError,
   IrScoreNotFoundError,
   parseRankingQuery,
   validateScoreSubmission,
@@ -1357,6 +1358,67 @@ describe('self score deletion and tombstones', () => {
     expect(freshRes.accepted).toBe(true)
   })
 
+  test('chart deletion cannot expand beyond the confirmed history revision', async () => {
+    const first = submission()
+    const chart = first.chart.sha256
+    await submitScore(user, validateScoreSubmission(first), [], 10)
+    const preview = await getSelfChartScoreDeleteSummary(user, chart)
+    expect(preview.total_count).toBe(1)
+    const later = { ...first, idempotency_key: 'arrived-after-preview' }
+    const added = await submitScore(user, validateScoreSubmission(later), [], 10)
+    await expect(
+      deleteSelfChartScores(user, chart, { scope: 'all_buckets' }, preview.revision),
+    ).rejects.toBeInstanceOf(IrScoreDeleteConflictError)
+    expect((await getSelfChartScoreDeleteSummary(user, chart)).total_count).toBe(2)
+    expect(await db.select().from(schema.deletedScoreTombstones)).toHaveLength(0)
+    expect(await db.select().from(schema.bestScores)).toHaveLength(1)
+    // Even restoring the same count must not make the old confirmation valid.
+    await deleteSelfScoreById(user, added.score_id)
+    await expect(
+      deleteSelfChartScores(
+        user,
+        chart,
+        {
+          scope: 'bucket',
+          ln_policy: 'ForceLn',
+          double_option: 'off',
+          rule_mode: 'Beatoraja',
+          scoring: 'bms_ex_score_v1',
+        },
+        preview.revision,
+      ),
+    ).rejects.toBeInstanceOf(IrScoreDeleteConflictError)
+    const refreshed = await getSelfChartScoreDeleteSummary(user, chart)
+    expect(refreshed.total_count).toBe(1)
+    expect(
+      (await deleteSelfChartScores(user, chart, { scope: 'all_buckets' }, refreshed.revision))
+        .deleted_count,
+    ).toBe(1)
+  })
+
+  test('a write between the count and the delete batch aborts without retrying', async () => {
+    const first = submission()
+    const chart = first.chart.sha256
+    await submitScore(user, validateScoreSubmission(first), [], 10)
+    const preview = await getSelfChartScoreDeleteSummary(user, chart)
+    const commit = db.batch.bind(db)
+    const batch = spyOn(db, 'batch').mockImplementationOnce(async (statements) => {
+      const later = { ...first, idempotency_key: 'during-delete' }
+      await submitScore(user, validateScoreSubmission(later), [], 10)
+      return commit(statements)
+    })
+    try {
+      await expect(
+        deleteSelfChartScores(user, chart, { scope: 'all_buckets' }, preview.revision),
+      ).rejects.toBeInstanceOf(IrScoreDeleteConflictError)
+    } finally {
+      batch.mockRestore()
+    }
+    expect((await getSelfChartScoreDeleteSummary(user, chart)).total_count).toBe(2)
+    expect(await db.select().from(schema.deletedScoreTombstones)).toHaveLength(0)
+    expect(await db.select().from(schema.bestScores)).toHaveLength(1)
+  })
+
   test('deleteSelfChartScores supports explicit bucket and all_buckets scopes with tombstones', async () => {
     const lnPlay = submission()
     lnPlay.idempotency_key = 'bucket-ln'
@@ -1371,13 +1433,19 @@ describe('self score deletion and tombstones', () => {
     await submitScore(user, validateScoreSubmission(lnPlay), [], 10)
     await submitScore(user, validateScoreSubmission(cnPlay), [], 10)
 
-    const bucketDel = await deleteSelfChartScores(user, lnPlay.chart.sha256, {
-      scope: 'bucket',
-      ln_policy: 'AutoLn',
-      double_option: 'off',
-      rule_mode: 'Beatoraja',
-      scoring: 'bms_ex_score_v1',
-    })
+    const beforeBucket = await getSelfChartScoreDeleteSummary(user, lnPlay.chart.sha256)
+    const bucketDel = await deleteSelfChartScores(
+      user,
+      lnPlay.chart.sha256,
+      {
+        scope: 'bucket',
+        ln_policy: 'AutoLn',
+        double_option: 'off',
+        rule_mode: 'Beatoraja',
+        scoring: 'bms_ex_score_v1',
+      },
+      beforeBucket.revision,
+    )
     expect(bucketDel.deleted_count).toBe(1)
 
     // AutoCn bucket survives; AutoLn retry is blocked.
@@ -1392,9 +1460,15 @@ describe('self score deletion and tombstones', () => {
     )
 
     // Deleting all_buckets removes remaining buckets and blocks their retries too.
-    const allDel = await deleteSelfChartScores(user, lnPlay.chart.sha256, {
-      scope: 'all_buckets',
-    })
+    const beforeAll = await getSelfChartScoreDeleteSummary(user, lnPlay.chart.sha256)
+    const allDel = await deleteSelfChartScores(
+      user,
+      lnPlay.chart.sha256,
+      {
+        scope: 'all_buckets',
+      },
+      beforeAll.revision,
+    )
     expect(allDel.deleted_count).toBe(1)
     expect(
       await db.select().from(schema.bestScores).where(eq(schema.bestScores.playerId, user.id)),
@@ -1550,20 +1624,30 @@ describe('self score deletion and tombstones', () => {
     expect(autoLnBucket?.count).toBe(2)
     expect(autoCnBucket?.count).toBe(1)
 
-    const bucketDeleted = await deleteSelfChartScores(user, acceptedPlay.chart.sha256, {
-      scope: 'bucket',
-      ln_policy: 'AutoLn',
-      double_option: 'battle_auto_scratch',
-      rule_mode: 'Beatoraja',
-      scoring: 'bms_ex_score_v1',
-    })
+    const bucketDeleted = await deleteSelfChartScores(
+      user,
+      acceptedPlay.chart.sha256,
+      {
+        scope: 'bucket',
+        ln_policy: 'AutoLn',
+        double_option: 'battle_auto_scratch',
+        rule_mode: 'Beatoraja',
+        scoring: 'bms_ex_score_v1',
+      },
+      summary.revision,
+    )
     expect(bucketDeleted.deleted_count).toBe(autoLnBucket!.count)
 
     const remainingSummary = await getSelfChartScoreDeleteSummary(user, acceptedPlay.chart.sha256)
     expect(remainingSummary.total_count).toBe(1)
-    const allDeleted = await deleteSelfChartScores(user, acceptedPlay.chart.sha256, {
-      scope: 'all_buckets',
-    })
+    const allDeleted = await deleteSelfChartScores(
+      user,
+      acceptedPlay.chart.sha256,
+      {
+        scope: 'all_buckets',
+      },
+      remainingSummary.revision,
+    )
     expect(allDeleted.deleted_count).toBe(remainingSummary.total_count)
   })
 
@@ -1594,21 +1678,31 @@ describe('self score deletion and tombstones', () => {
     )
     expect(lnBucket?.count).toBe(1)
 
-    const bucketDel = await deleteSelfChartScores(user, rejectedLn.chart.sha256, {
-      scope: 'bucket',
-      ln_policy: 'AutoLn',
-      double_option: 'battle_auto_scratch',
-      rule_mode: 'Beatoraja',
-      scoring: 'bms_ex_score_v1',
-    })
+    const bucketDel = await deleteSelfChartScores(
+      user,
+      rejectedLn.chart.sha256,
+      {
+        scope: 'bucket',
+        ln_policy: 'AutoLn',
+        double_option: 'battle_auto_scratch',
+        rule_mode: 'Beatoraja',
+        scoring: 'bms_ex_score_v1',
+      },
+      summary.revision,
+    )
     expect(bucketDel.deleted_count).toBe(lnBucket!.count)
 
     const afterBucketSummary = await getSelfChartScoreDeleteSummary(user, rejectedLn.chart.sha256)
     expect(afterBucketSummary.total_count).toBe(1)
 
-    const allDel = await deleteSelfChartScores(user, rejectedLn.chart.sha256, {
-      scope: 'all_buckets',
-    })
+    const allDel = await deleteSelfChartScores(
+      user,
+      rejectedLn.chart.sha256,
+      {
+        scope: 'all_buckets',
+      },
+      afterBucketSummary.revision,
+    )
     expect(allDel.deleted_count).toBe(afterBucketSummary.total_count)
     expect((await getSelfChartScoreDeleteSummary(user, rejectedLn.chart.sha256)).total_count).toBe(
       0,
