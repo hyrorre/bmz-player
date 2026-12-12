@@ -461,6 +461,12 @@ impl LibraryDatabase {
         check_encoding_revision(&tx, revision)?;
         let (updated_chart_id, chart_file_id) = Self::write_chart_import(&tx, &record)?;
         Self::write_scan_warnings(&tx, chart_file_id, &import.warnings, scanned_at)?;
+        // This entry no longer belongs to the last complete scan. Neither the old
+        // nor the new fingerprint describes every registered entry until a rescan.
+        tx.execute(
+            "DELETE FROM song_archive_scans WHERE path = ?1",
+            [library_path_key(container)],
+        )?;
         tx.commit()?;
         if let Some(folder) = source.path.parent() {
             self.update_folder_document_flags(&[(

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
@@ -131,6 +131,8 @@ pub struct IrManualSyncOutcome {
     pub cancelled: bool,
     /// `IrFailureBreaker` が送信を打ち切った理由。
     pub stop: Option<IrManualStop>,
+    /// Keep pacing across the 100-job boundary, including time spent enqueueing.
+    pub(super) next_send_at: Option<Instant>,
 }
 
 /// 未送信jobを1件ずつclaimして最大 `limit` 件送る。
@@ -181,7 +183,7 @@ pub async fn sync_jobs_with(
 
     let mut outcome = IrManualSyncOutcome::default();
     let mut processed = 0_u32;
-    let mut next_delay = Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS);
+    let spacing = Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS);
     while processed < limit {
         if is_cancelled(cancel) {
             outcome.cancelled = true;
@@ -196,7 +198,7 @@ pub async fn sync_jobs_with(
             }
         };
         let ignore_retry_backoff = retry_filter != IrJobRetryFilter::RespectBackoff;
-        if processed > 0 {
+        if let Some(deadline) = outcome.next_send_at {
             crate::storage::score_db::reconcile_deleted_local_scores_with_network_db(
                 network_db,
                 ctx.score_db,
@@ -221,12 +223,12 @@ pub async fn sync_jobs_with(
             if !has_next {
                 break;
             }
-            if sleep_or_cancel(next_delay, cancel).await {
+            if sleep_or_cancel(deadline.saturating_duration_since(Instant::now()), cancel).await {
                 outcome.cancelled = true;
                 break;
             }
         }
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         if batch_capable {
             // BMZ IR の score job は、まとめて送れるだけ送る。対象が無ければ単曲送信へ進む。
             let account = match scope {
@@ -275,11 +277,9 @@ pub async fn sync_jobs_with(
                     None if step.should_stop() => IrFailureBreaker::default().record_batch(&step),
                     None => None,
                 };
-                next_delay = step.spacing(
-                    Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS),
-                    IR_BATCH_SCORE_SPACING_MS,
-                    started.elapsed(),
-                );
+                let now = Instant::now();
+                outcome.next_send_at =
+                    Some(now + step.spacing(spacing, IR_BATCH_SCORE_SPACING_MS, now - started));
                 merge_sync_report(&mut outcome.report, step.report);
                 if stop.is_some() {
                     outcome.stop = stop;
@@ -336,7 +336,7 @@ pub async fn sync_jobs_with(
             failed: report.failed,
         });
         processed = processed.saturating_add(1);
-        next_delay = Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS);
+        outcome.next_send_at = Some(Instant::now() + spacing);
         let stop = breaker.as_deref_mut().and_then(|breaker| breaker.record(&report));
         let total = &mut outcome.report;
         total.submitted = total.submitted.saturating_add(report.submitted);

@@ -40,8 +40,8 @@ const { default: scoreHandler } = await import('../../api/v1/scores.post')
 const { BATCH_WRITE_CHUNK_SCORES, submitScoreBatch } = await import('./batch_submission')
 const { attestScore, deleteLocalBackfillScores, deleteSelfScoreById, submitScore } =
   await import('./submission')
-const { validateScoreSubmission } = await import('./common')
-const { bestRowsFromHistory, rowToBestScoreRow } = await import('./ranking')
+const { parseRankingQuery, validateScoreSubmission } = await import('./common')
+const { bestRowsFromHistory, getRanking, rowToBestScoreRow } = await import('./ranking')
 const { canonicalSubmissionJson, stableStringify } = await import('./verification')
 const { SCORE_SUBMIT_BURST_LIMIT, SCORE_SUBMIT_RATE_LIMIT, RATE_LIMIT_WINDOW_MS } =
   await import('../../utils/rate_limit')
@@ -507,6 +507,102 @@ describe('per-score results', () => {
     expect(await db.select().from(schema.bestScores)).toHaveLength(1)
     const retry = await postBatch([legacy])
     expect(retry.body.results[0]).toMatchObject({ status: 'existing', accepted: false })
+  })
+
+  test('breaks EX ties using the actual play before and after deleting a higher score', async () => {
+    for (const [index, order] of ['abc', 'acb', 'bac', 'bca', 'cab', 'cba'].entries()) {
+      const chart = String(index)
+      const plays = [
+        played(chart + 'a', { ex: 160, clear: 'easy_clear', bp: 5 }, chart),
+        played(chart + 'b', { ex: 140, clear: 'hard_clear', bp: 1 }, chart),
+        played(chart + 'c', { ex: 160, clear: 'clear', bp: 4 }, chart),
+      ]
+      const batch = await submitScoreBatch(
+        user,
+        Array.from(order, (id) => plays['abc'.indexOf(id)]),
+      )
+      const winner = batch.results[order.indexOf('c')]!
+      const lamp = batch.results[order.indexOf('b')]!
+      if (winner.status !== 'created' || lamp.status !== 'created')
+        throw new Error('expected scores')
+      const expected = {
+        scoreId: winner.score_id,
+        bestExScoreId: winner.score_id,
+        bestClearScoreId: lamp.score_id,
+        bestMinBpScoreId: lamp.score_id,
+      }
+      const best = async () =>
+        (
+          await db
+            .select()
+            .from(schema.bestScores)
+            .where(eq(schema.bestScores.chartSha256, chart.repeat(64)))
+        )[0]
+      expect(await best()).toMatchObject(expected)
+      const higher = played(chart + 'higher', { ex: 180 }, chart)
+      const saved = await submitScore(user, validateScoreSubmission(higher), [], 10)
+      await deleteSelfScoreById(user, saved.score_id!)
+      expect(await best()).toMatchObject(expected)
+    }
+  })
+
+  test('repairs a legacy EX representative before comparing later tied submissions', async () => {
+    const save = (score: IrScoreSubmission) =>
+      submitScore(user, validateScoreSubmission(score), [], 10)
+    const first = await save(played('first', { ex: 160, clear: 'easy_clear', bp: 8 }))
+    await save(played('lamp', { ex: 140, clear: 'hard_clear', bp: 1 }))
+    const winner = played('winner', { ex: 160, clear: 'clear', bp: 4 })
+    winner.play_options.device_type = 'controller'
+    winner.result.played_at = Number(winner.result.played_at) + 1
+    const saved = await save(winner)
+    const other = played('other', { ex: 160, clear: 'hard_clear', bp: 0 })
+    other.rule.ln_policy = 'ForceCn'
+    other.rule.effective_ln_mode = 'cn'
+    await save(other)
+    const bests = () => db.select().from(schema.bestScores).orderBy(schema.bestScores.lnPolicy)
+    const expected = await bests()
+    // The old upsert retained the first representative after seeing the independent lamp.
+    await db
+      .update(schema.bestScores)
+      .set({
+        scoreId: first.score_id!,
+        bestExScoreId: first.score_id!,
+        deviceType: 'keyboard',
+        playedAt: null,
+        serverReceivedAt: new Date(0),
+      })
+      .where(eq(schema.bestScores.scoreId, saved.score_id!))
+    const repair = await readFile(
+      new URL('0027_repair_best_score_representatives.sql', migrations),
+      'utf8',
+    )
+    await client.executeMultiple(repair)
+    const repaired = await bests()
+    expect(repaired.map(({ updatedAt: _, ...row }) => row)).toEqual(
+      expected.map(({ updatedAt: _, ...row }) => row),
+    )
+    await client.executeMultiple(repair)
+    expect(await bests()).toEqual(repaired)
+    await save(played('later', { ex: 160, clear: 'clear', bp: 6 }))
+    expect(await bests()).toEqual(repaired)
+  })
+
+  test('keeps independent bests out of single submission and cross-rule tie breaks', async () => {
+    const save = (score: IrScoreSubmission) =>
+      submitScore(user, validateScoreSubmission(score), [], 10)
+    await save(played('first', { ex: 160, clear: 'easy_clear', bp: 6 }))
+    const lamp = await save(played('lamp', { ex: 140, clear: 'hard_clear', bp: 1 }))
+    const better = await save(played('better', { ex: 160, clear: 'easy_clear', bp: 4 }))
+    expect((await db.select().from(schema.bestScores))[0]?.scoreId).toBe(better.score_id)
+    const other = played('other', { ex: 160, clear: 'clear', bp: 5 })
+    other.rule.ln_policy = 'ForceCn'
+    other.rule.effective_ln_mode = 'cn'
+    const winner = await save(other)
+    const { ranking } = await getRanking(user, other.chart.sha256, parseRankingQuery({}))
+    expect(ranking.entries[0]?.score).toMatchObject({
+      score_id: winner.score_id,
+      source_score_ids: { ex_score: winner.score_id, clear: lamp.score_id },
+    })
   })
 
   test('matches the final state and results of sequential single submissions', async () => {

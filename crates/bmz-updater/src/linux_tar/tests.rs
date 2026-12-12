@@ -193,7 +193,9 @@ fn extract_checks_every_entry_against_the_manifest() {
     assert_eq!(extracted.manifest.version, "1.1.0");
     assert_eq!(read(&extracted.root, "bin/bmz-player"), b"new app");
     let mode = fs::metadata(extracted.root.join("bin/bmz-player")).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o755);
+    assert_eq!(mode & 0o7777, 0o755);
+    let mode = fs::metadata(extracted.root.join("README.md")).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o644);
     assert_eq!(
         fs::read_link(extracted.root.join("lib/libfoo.so")).unwrap(),
         Path::new("libfoo.so.2")
