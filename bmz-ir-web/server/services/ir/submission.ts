@@ -406,40 +406,7 @@ async function deleteLocalBackfillSnapshot(
     db
       .delete(schema.scores)
       .where(and(eq(schema.scores.playerId, playerId), inArray(schema.scores.id, deletedScoreIds))),
-    ...rebuilt.map((row) =>
-      db.insert(schema.bestScores).values({
-        id: randomUUID(),
-        playerId: row.player_id,
-        chartSha256: row.chart_sha256,
-        scoreId: row.score_id,
-        bestExScoreId: row.best_ex_score_id,
-        bestClearScoreId: row.best_clear_score_id,
-        bestMaxComboScoreId: row.best_max_combo_score_id,
-        bestMinBpScoreId: row.best_min_bp_score_id,
-        bestMinCbScoreId: row.best_min_cb_score_id,
-        exScore: row.ex_score,
-        clearType: row.clear_type,
-        clearRank: row.clear_rank,
-        maxCombo: row.max_combo,
-        minBp: row.min_bp,
-        minCb: row.min_cb,
-        deviceType: row.device_type,
-        doubleOption: row.double_option,
-        gauge: row.gauge,
-        lnPolicy: row.ln_policy,
-        effectiveLnMode: row.effective_ln_mode,
-        ruleMode: row.rule_mode,
-        scoring: row.scoring,
-        playedAt: row.played_at ? new Date(row.played_at) : null,
-        serverReceivedAt: row.server_received_at,
-        // Attestation does not invalidate the history snapshot. Read its latest value here.
-        verification: sql`(${db
-          .select({ verification: schema.scores.verification })
-          .from(schema.scores)
-          .where(eq(schema.scores.id, row.score_id))})`,
-        updatedAt,
-      }),
-    ),
+    ...rebuilt.map((row) => buildRebuiltBestScoreInsert(row, updatedAt)),
   ] as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
   await db.batch(statements)
 
