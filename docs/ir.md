@@ -344,6 +344,8 @@ RANDOMが検出されていない譜面でノーツ数やBPM、譜面フラグ�
 
 ### 入力の上限
 
+単曲送信で入力または署名の検証に失敗して400を返すときは、Workers Logsの `IR score rejected` に理由の分類とクライアントのリリース番号を記録します。バージョンは数値3組に正規化し、解釈できない値とプレリリースは `unknown` とします。要求本文、署名、アカウントID、例外メッセージはこのログに含めません。
+
 通常の要求本文は256 KiB、`PUT /api/v1/scores/{id}/replay/upload`だけは4 MiBまでです。
 Cloudflareでは、退会と譜面別削除の `DELETE` 本文もWorkerで制限し、NitroのCloudflareコンテキストに残るRequestから読み取ります。GETとHEADは本文を再構築せずに渡します。
 Cloudflare WorkerではNitroが本文をbuffer化する前に、Nodeの開発用サーバーではmiddlewareで

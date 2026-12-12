@@ -205,6 +205,34 @@ async function expectHttpError(promise: Promise<unknown>, statusCode: number, co
   throw new Error(`expected HTTP ${statusCode}`)
 }
 
+test('score 400 logs only the rejection category and normalized release', async () => {
+  const { accessToken: token } = await createAuthTokens('alice')
+  const log = spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const payload = submission({ key: 'private-key' })
+    payload.client.version = 'v0.5.4+private-build'
+    payload.result.ex_score -= 1
+    const post = (body: Record<string, unknown>) =>
+      scoresPostHandler(event({ token, method: 'POST', body }))
+    await expectHttpError(post({ ...payload }), 400)
+    await expectHttpError(post({ client: { version: 'private-value' } }), 400)
+    await expectHttpError(
+      post({
+        ...submission({ key: 'bad-evidence' }),
+        evidence: { client_signature: 'private-signature' },
+      }),
+      400,
+    )
+    expect(log.mock.calls).toEqual([
+      ['IR score rejected', { reason: 'ex_score_mismatch', clientVersion: '0.5.4' }],
+      ['IR score rejected', { reason: 'payload', clientVersion: 'unknown' }],
+      ['IR score rejected', { reason: 'evidence', clientVersion: '0.3.0' }],
+    ])
+  } finally {
+    log.mockRestore()
+  }
+})
+
 test('chart and account DELETE require a body and keep ownership and password checks', async () => {
   const { accessToken: token } = await createAuthTokens('alice')
   const payload = submission({ key: 'delete-route' })
