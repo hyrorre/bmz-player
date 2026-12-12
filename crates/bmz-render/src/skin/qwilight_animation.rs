@@ -16,6 +16,17 @@ pub(super) fn frame_index(animation: &SkinQwilightAnimation, elapsed_ms: i32) ->
     }
 }
 
+pub(super) fn number_enlarge(value: &SkinValueDef, elapsed_ms: i32) -> i32 {
+    value.qwilight_animation.as_ref().map_or(0, |a| {
+        (f64::from(a.enlarge)
+            * (1.0
+                - f64::from(elapsed_ms.max(0)) * f64::from(a.fps)
+                    / (a.count.max(1) as f64 * 1000.0))
+                .clamp(0.0, 1.0))
+        .round() as i32
+    })
+}
+
 pub(super) fn image_frame(
     image: &SkinImageDef,
     a: &SkinQwilightAnimation,

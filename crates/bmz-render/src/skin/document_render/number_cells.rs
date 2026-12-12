@@ -54,6 +54,7 @@ pub(super) fn render(
         0
     };
 
+    let enlarge = crate::skin::qwilight_animation::number_enlarge(value, elapsed_ms);
     digits
         .iter()
         .copied()
@@ -72,14 +73,6 @@ pub(super) fn render(
                 divy,
             )?;
             let digit_position = (shiftbase + index) as i32;
-            let enlarge = value.qwilight_animation.as_ref().map_or(0, |a| {
-                (f64::from(a.enlarge)
-                    * (1.0
-                        - f64::from(elapsed_ms.max(0)) * f64::from(a.fps)
-                            / (a.count.max(1) as f64 * 1000.0))
-                        .clamp(0.0, 1.0))
-                .round() as i32
-            });
             let rect = normalize_skin_frame_rect(
                 ResolvedSkinFrame {
                     x: base_frame.x + frame.x + digit_step * digit_position - shift

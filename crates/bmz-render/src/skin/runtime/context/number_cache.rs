@@ -23,6 +23,7 @@ struct NumberRenderKey {
     texture: SkinTextureId,
     source_size: SkinImageSize,
     animation_phase: i32,
+    enlarge: i32,
     signed: SignedNumberRender,
 }
 
@@ -76,11 +77,16 @@ impl NumberRenderCache {
             source_size: source.source_size,
             animation_phase: if value.lr2_number {
                 lr2_number_animation_frame(value, elapsed_ms)
+            } else if let Some(animation) = &value.qwilight_animation {
+                // Reverse playback stops at frame zero even after a full cycle.
+                crate::skin::qwilight_animation::frame_index(animation, elapsed_ms)
+                    .min(value.divy.max(1) as usize - 1) as i32
             } else if value.cycle > 0 {
                 elapsed_ms.rem_euclid(value.cycle)
             } else {
                 0
             },
+            enlarge: crate::skin::qwilight_animation::number_enlarge(value, elapsed_ms),
             signed,
         };
         if entry.key.as_ref() == Some(&key) {

@@ -98,6 +98,7 @@ Select・Decide・Result・G-BATTLE専用表示には対応しません。スキ
   表示対象外の判定では直前の演出を解除・再開せず、元の開始時刻からスキンのフレーム数・FPSに従って0へ戻ります。
 - キー背景とキー画像は`loopingMain` / `loopingInput`の0〜3に従い、押下・解放でフレームを進めたり戻したりします。
   判定線とmode 1のゲージ画像・装飾は拍に連動します。コンボは`band-frame` / FPSの逆再生と`enlargeBand`を使います。
+  コンボが同じ値でも、逆再生の画像フレームまたは拡大量が変わると数字の描画を更新します。
   LNボムは`hit-long-note-loop-frame`ごとに再開し、コンボのLN中の再拡大は`last-enlarged-band-loop-frame`に従います。
   素材名の`_Get*`はフレームごとに評価します。Qwilightには判定文字用の独立した拡大指定はなく、判定画像列の見た目を使います。
 - ゲージの素材番号は、BMZのASSIST EASY / EASY / NORMAL / HARD / EX-HARD / HAZARDを
