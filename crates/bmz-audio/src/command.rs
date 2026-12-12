@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use bmz_core::ids::SoundId;
+use bmz_core::ids::{NoteId, SoundId};
 
 use crate::engine::AudioEngine;
 use crate::queue::{AudioScheduler, ScheduledSound};
@@ -51,6 +51,10 @@ pub enum AudioEngineCommand {
     },
     SetSoundVolume {
         id: SoundId,
+        volume: f32,
+    },
+    SetNoteVolume {
+        id: NoteId,
         volume: f32,
     },
     PlayNow {
@@ -120,6 +124,7 @@ impl AudioEngineCommand {
                 engine.apply_playback_rate_change(change);
             }
             Self::SetSoundVolume { id, volume } => engine.set_sound_volume(id, volume),
+            Self::SetNoteVolume { id, volume } => engine.set_note_volume(id, volume),
             Self::PlayNow { sound_id, volume, loop_playback } => {
                 engine.play_now(sound_id, volume, loop_playback);
             }
@@ -546,6 +551,10 @@ impl AudioEngineHandle {
         self.push_command(AudioEngineCommand::SetSoundVolume { id, volume })
     }
 
+    pub fn set_note_volume(&self, id: NoteId, volume: f32) -> bool {
+        self.push_command(AudioEngineCommand::SetNoteVolume { id, volume })
+    }
+
     pub fn play_now(&self, sound_id: SoundId, volume: f32, loop_playback: bool) -> bool {
         self.push_command(AudioEngineCommand::PlayNow { sound_id, volume, loop_playback })
     }
@@ -818,6 +827,10 @@ fn command_supersedes(incoming: &AudioEngineCommand, pending: &AudioEngineComman
         (
             AudioEngineCommand::SetSoundVolume { id: incoming_id, .. },
             AudioEngineCommand::SetSoundVolume { id: pending_id, .. },
+        ) => incoming_id == pending_id,
+        (
+            AudioEngineCommand::SetNoteVolume { id: incoming_id, .. },
+            AudioEngineCommand::SetNoteVolume { id: pending_id, .. },
         ) => incoming_id == pending_id,
         _ => false,
     }
@@ -1300,6 +1313,41 @@ mod tests {
         assert_eq!(diagnostics.submitted, 1);
         assert_eq!(diagnostics.dropped, 1);
         assert_eq!(diagnostics.max_depth, 1);
+    }
+
+    #[test]
+    fn note_volume_follows_its_layers_in_the_queue_and_mixer() {
+        let handle = AudioEngineHandle::with_capacity(AudioEngine::default(), 16);
+        let mut processor = handle.processor();
+        for (id, value) in [(1, 0.25), (2, 0.125)] {
+            assert!(handle.insert_sample(
+                SoundId(id),
+                DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![value; 8] },
+            ));
+        }
+        let key = |note, sound| ScheduledSound {
+            note_id: Some(NoteId(note)),
+            ..ScheduledSound::one_shot(0, SoundId(sound), 1.0, 0.0)
+        };
+        assert!(handle.schedule_all(vec![
+            key(1, 1),
+            key(1, 2),
+            key(2, 1),
+            ScheduledSound::one_shot(2, SoundId(1), 1.0, 0.0)
+        ]));
+        assert!(handle.set_note_volume(NoteId(1), 0.5));
+        assert!(handle.set_note_volume(NoteId(1), 0.0));
+        let mut output = [0.0; 2];
+        processor.render_stereo(0, &mut output);
+        assert_eq!(output, [0.25; 2]); // the other note alone
+        assert_eq!(handle.diagnostics().coalesced, 1);
+        assert!(handle.set_note_volume(NoteId(1), 1.0));
+        processor.render_stereo(1, &mut output);
+        assert_eq!(output, [0.625; 2]); // both layers restored
+        assert!(handle.set_note_volume(NoteId(2), 0.0));
+        assert!(handle.set_note_volume(NoteId(1), 0.0));
+        processor.render_stereo(2, &mut output);
+        assert_eq!(output, [0.25; 2]); // BGM alone
     }
 
     #[test]

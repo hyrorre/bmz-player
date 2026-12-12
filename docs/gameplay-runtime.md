@@ -130,6 +130,9 @@ safety wakeはHCNや時計の進行を補完するもので、rendererのtickに
 replay recording、autoplay、終了判定を処理します。keysoundとBGMは`ScheduledSound`を
 AudioEngineの有界command queueへ送ります。
 送信できなかったkeysoundとHCN音量更新は次のwakeで再送します（途中FAILED時は破棄）。
+LN・CNの早離しとHCN・HLNの保持による消音・音量復帰は、始点ノートIDが一致する音だけに反映します。
+同じノートに重ねた音も対象にします。同じWAVを使う別のノート、BGM、空打ちの音量は変わりません。
+動画出力でもこの区別を維持します。
 判定ガイド音、既定の地雷SE、失敗SEもgameplayが直接送信します。
 callbackには判定・入力処理を移していません。command scratchと通常再生用queue / voice領域は
 callback接続前に事前確保し、callbackは

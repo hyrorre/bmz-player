@@ -172,7 +172,9 @@ fn apply_untimed_judge_outcome(
             } else {
                 0.0
             };
-            session.pending_keysound_volumes.extend(note.sounds().map(|id| (id, volume)));
+            if note.sounds().next().is_some() {
+                session.pending_keysound_volumes.push((gate.note_id, volume));
+            }
             if let Some(start_at) = gate.start_at {
                 outcome.keysounds.push(KeySoundEvent {
                     note_id: gate.note_id,

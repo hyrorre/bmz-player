@@ -257,7 +257,7 @@ impl Simulation {
             self.prepared.play.audio.schedule_all(self.queue.drain_in_request_order());
         }
         for (id, volume) in frame.keysound_volumes {
-            self.prepared.play.audio.set_sound_volume(id, volume);
+            self.prepared.play.audio.set_note_volume(id, volume);
         }
         self.skin_events.extend(frame.skin_events);
         self.judge_graph.publish(

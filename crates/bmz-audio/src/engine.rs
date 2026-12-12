@@ -253,6 +253,14 @@ impl AudioEngine {
         self.mixer.set_volume_for_sound(id, volume);
     }
 
+    /// Change all layers of the selected note without affecting other uses of the same PCM.
+    pub fn set_note_volume(&mut self, id: bmz_core::ids::NoteId, volume: f32) {
+        let volume = volume.clamp(0.0, 1.0);
+        let matches = |sound: &ScheduledSound| sound.note_id == Some(id);
+        self.queue.set_volume_where(matches, volume);
+        self.mixer.set_volume_where(matches, volume);
+    }
+
     /// 次の出力バッファの先頭で sound_id を 1 ショット再生する。
     /// 必要なら `loop_playback = true` でループ再生も可能。
     pub fn play_now(&mut self, sound_id: bmz_core::ids::SoundId, volume: f32, loop_playback: bool) {
@@ -463,6 +471,7 @@ mod tests {
             sample_offset_frames: 0,
             sample_end_frames: None,
             source_slice: None,
+            note_id: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -513,6 +522,7 @@ mod tests {
             sample_offset_frames: 0,
             sample_end_frames: None,
             source_slice: None,
+            note_id: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -529,6 +539,7 @@ mod tests {
             sample_offset_frames: 0,
             sample_end_frames: None,
             source_slice: None,
+            note_id: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -593,6 +604,7 @@ mod tests {
                 sample_offset_frames: 0,
                 sample_end_frames: None,
                 source_slice: None,
+                note_id: None,
                 sound_id: SoundId(1),
                 volume: 1.0,
                 pan: 0.0,
@@ -609,6 +621,7 @@ mod tests {
                 sample_offset_frames: 0,
                 sample_end_frames: None,
                 source_slice: None,
+                note_id: None,
                 sound_id: SoundId(2),
                 volume: 1.0,
                 pan: 0.0,
@@ -670,6 +683,7 @@ mod tests {
                 sample_offset_frames: 0,
                 sample_end_frames: None,
                 source_slice: None,
+                note_id: None,
                 sound_id: SoundId(2),
                 volume: 1.0,
                 pan: 0.0,
@@ -686,6 +700,7 @@ mod tests {
                 sample_offset_frames: 0,
                 sample_end_frames: None,
                 source_slice: None,
+                note_id: None,
                 sound_id: SoundId(1),
                 volume: 1.0,
                 pan: 0.0,
@@ -743,6 +758,7 @@ mod tests {
             sample_offset_frames: 0,
             sample_end_frames: None,
             source_slice: None,
+            note_id: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -829,6 +845,7 @@ mod tests {
             sample_offset_frames: 0,
             sample_end_frames: None,
             source_slice: None,
+            note_id: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,
@@ -871,6 +888,7 @@ mod tests {
             sample_offset_frames: 0,
             sample_end_frames: None,
             source_slice: None,
+            note_id: None,
             sound_id: SoundId(1),
             volume: 1.0,
             pan: 0.0,

@@ -79,8 +79,9 @@ fn missed_hcn_head_resets_prior_lane_mute_before_muting_new_voice() {
         let mut audio = TestAudio::default();
         schedule_keysounds(&mut session, &mut audio);
         assert_eq!(audio.scheduled.len(), 1);
+        assert_eq!(audio.scheduled[0].note_id, Some(NoteId(1)));
         update_hcn_lane_timers(&mut session, TimeUs(131_000));
         assert_eq!(session.lane_hcn_keysound_muted[Lane::Key1.index()], Some(true));
-        assert_eq!(session.pending_keysound_volumes, [(SoundId(7), 0.0)]);
+        assert_eq!(session.pending_keysound_volumes, [(NoteId(1), 0.0)]);
     }
 }

@@ -241,9 +241,9 @@ pub struct JudgeOutcome {
     /// `JudgementEvent::note_id`: EmptyPoor does not consume a note, and LN mode
     /// scores the start note at the end while beatoraja plays the end note sound.
     pub keysounds: Vec<KeySoundEvent>,
-    /// Per-sound volume changes emitted by judgement side effects.  beatoraja
+    /// Per-note volume changes emitted by judgement side effects.  beatoraja
     /// mutes the held start sound when an LN/CN is released early badly.
-    pub keysound_volumes: Vec<(bmz_core::ids::SoundId, f32)>,
+    pub keysound_volumes: Vec<(NoteId, f32)>,
     pub consumed_input: bool,
 }
 

@@ -2,14 +2,14 @@
 //! Audio callbacks consume commands only; all judgement stays on this owner.
 use bmz_audio::command::AudioEngineHandle;
 use bmz_audio::queue::{AudioScheduler, ScheduledSoundQueue};
-use bmz_core::ids::SoundId;
+use bmz_core::ids::NoteId;
 
 use crate::session::{GameSession, PlayState, SessionFrame, advance_session_frame};
 
 pub struct GameplayRuntime {
     pub session: GameSession,
     pub pending_audio: ScheduledSoundQueue,
-    pub pending_keysound_volumes: Vec<(SoundId, f32)>,
+    pub pending_keysound_volumes: Vec<(NoteId, f32)>,
 }
 
 impl GameplayRuntime {
@@ -172,9 +172,11 @@ impl GameplayRuntime {
                     for sound in sounds {
                         self.pending_audio.schedule(sound);
                     }
+                    // The volume update must not overtake the voice it controls.
+                    return;
                 }
             }
         }
-        self.pending_keysound_volumes.retain(|&(id, volume)| !audio.set_sound_volume(id, volume));
+        self.pending_keysound_volumes.retain(|&(id, volume)| !audio.set_note_volume(id, volume));
     }
 }

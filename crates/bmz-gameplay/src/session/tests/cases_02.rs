@@ -321,7 +321,7 @@ fn hcn_keysound_mutes_on_release_after_early_end_judge() {
     session.judge.judged_notes.insert(NoteId(2), Judge::Bad);
 
     update_hcn_lane_timers(&mut session, TimeUs(500_000));
-    assert_eq!(session.pending_keysound_volumes, vec![(SoundId(7), 0.0)]);
+    assert_eq!(session.pending_keysound_volumes, vec![(NoteId(1), 0.0)]);
 
     // 押し直すと元の音量へ復帰する。同一状態の継続では再送しない。
     session.pending_keysound_volumes.clear();
@@ -330,7 +330,7 @@ fn hcn_keysound_mutes_on_release_after_early_end_judge() {
     session.lane_keyon_started_at[Lane::Key1.index()] = Some(TimeUs(700_000));
     update_hcn_lane_timers(&mut session, TimeUs(700_000));
     assert_eq!(session.pending_keysound_volumes.len(), 1);
-    assert_eq!(session.pending_keysound_volumes[0].0, SoundId(7));
+    assert_eq!(session.pending_keysound_volumes[0].0, NoteId(1));
     assert!(session.pending_keysound_volumes[0].1 > 0.0);
 }
 

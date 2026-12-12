@@ -211,24 +211,24 @@ fn command_audio_flush_keeps_sounds_when_queue_is_full() {
 }
 
 #[test]
-fn queue_keysound_volumes_keeps_latest_volume_per_sound() {
+fn queue_keysound_volumes_keeps_latest_volume_per_note() {
     let mut pending = Vec::new();
 
-    queue_keysound_volumes(&mut pending, &[(SoundId(1), 0.5), (SoundId(1), 0.25)]);
-    queue_keysound_volumes(&mut pending, &[(SoundId(2), 0.75)]);
+    queue_keysound_volumes(&mut pending, &[(NoteId(1), 0.5), (NoteId(1), 0.25)]);
+    queue_keysound_volumes(&mut pending, &[(NoteId(2), 0.75)]);
 
-    assert_eq!(pending, vec![(SoundId(1), 0.25), (SoundId(2), 0.75)]);
+    assert_eq!(pending, vec![(NoteId(1), 0.25), (NoteId(2), 0.75)]);
 }
 
 #[test]
 fn nonblocking_keysound_volume_flush_retries_when_engine_is_busy() {
     let audio: SharedAudioEngine = Arc::new(Mutex::new(AudioEngine::default()));
     let held = audio.lock().unwrap();
-    let mut pending = vec![(SoundId(1), 0.25)];
+    let mut pending = vec![(NoteId(1), 0.25)];
 
     flush_keysound_volumes_nonblocking(&audio, &mut pending).unwrap();
 
-    assert_eq!(pending, vec![(SoundId(1), 0.25)]);
+    assert_eq!(pending, vec![(NoteId(1), 0.25)]);
     drop(held);
     flush_keysound_volumes_nonblocking(&audio, &mut pending).unwrap();
     assert!(pending.is_empty());
@@ -239,11 +239,11 @@ fn command_keysound_volume_flush_retries_when_queue_is_full() {
     let audio = AudioEngineHandle::with_capacity(AudioEngine::default(), 1);
     assert!(audio.set_master_gain(0.5));
     let mut processor = audio.processor();
-    let mut pending = vec![(SoundId(1), 0.25)];
+    let mut pending = vec![(NoteId(1), 0.25)];
 
     flush_keysound_volumes_commands(&audio, &mut pending).unwrap();
 
-    assert_eq!(pending, vec![(SoundId(1), 0.25)]);
+    assert_eq!(pending, vec![(NoteId(1), 0.25)]);
     processor.apply_pending_commands_for_tests();
     flush_keysound_volumes_commands(&audio, &mut pending).unwrap();
     assert!(pending.is_empty());
@@ -541,6 +541,7 @@ fn scheduled_sound(start_frame: u64, sound_id: u32) -> ScheduledSound {
         sample_offset_frames: 0,
         sample_end_frames: None,
         source_slice: None,
+        note_id: None,
         sound_id: SoundId(sound_id),
         volume: 1.0,
         pan: 0.0,

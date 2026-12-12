@@ -11,10 +11,11 @@ pub(super) fn push_early_bad_long_start_mute(
         let Some(pair) = chart.long_notes.get(active.pair_index) else {
             return;
         };
-        if let Some(note) = chart.note_by_id(pair.start_note_id) {
-            outcome.keysound_volumes.extend(note.sounds().map(|sound_id| (sound_id, 0.0)));
-        } else if let Some(sound_id) = pair.sound {
-            outcome.keysound_volumes.push((sound_id, 0.0));
+        if chart
+            .note_by_id(pair.start_note_id)
+            .map_or(pair.sound.is_some(), |note| note.sounds().next().is_some())
+        {
+            outcome.keysound_volumes.push((pair.start_note_id, 0.0));
         }
     }
 }

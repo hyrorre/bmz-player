@@ -82,11 +82,7 @@ pub fn update_hcn_lane_timers(session: &mut GameSession, audio_now: TimeUs) {
                         * chart_volume)
                         .clamp(0.0, 1.0)
                 };
-                if let Some(note) = session.judge.note_by_id(&session.chart, pair.start_note_id) {
-                    session
-                        .pending_keysound_volumes
-                        .extend(note.sounds().map(|sound_id| (sound_id, volume)));
-                }
+                session.pending_keysound_volumes.push((pair.start_note_id, volume));
             }
             next_muted[idx] = Some(muted);
         }

@@ -71,6 +71,7 @@ pub fn schedule_keysounds(session: &mut GameSession, audio: &mut dyn AudioSchedu
         for sound_id in note.sounds() {
             audio.schedule(
                 ScheduledSound {
+                    note_id: (event.trigger != KeySoundTrigger::Fallback).then_some(note_id),
                     // Input offsets belong to scoring, not to output latency.
                     // Never wait for a frame derived from the old song/device anchor.
                     restart_policy: RestartPolicy::StopSameSound,

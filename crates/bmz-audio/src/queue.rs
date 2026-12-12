@@ -29,6 +29,9 @@ pub struct ScheduledSound {
     pub sample_end_frames: Option<u64>,
     /// Original BMSON slice, independent of any elapsed position in the voice.
     pub source_slice: Option<bmz_chart::model::SoundSlice>,
+    /// The chart note whose hold controls this voice. BGM, fallback
+    /// keysounds and UI sounds do not participate in hold volume changes.
+    pub note_id: Option<bmz_core::ids::NoteId>,
     pub sound_id: SoundId,
     pub volume: f32,
     pub pan: f32,
@@ -61,6 +64,7 @@ impl ScheduledSound {
             sample_offset_frames: 0,
             sample_end_frames: None,
             source_slice: None,
+            note_id: None,
             sound_id,
             volume,
             pan,
@@ -249,9 +253,17 @@ impl ScheduledSoundQueue {
     /// 指定 sound_id の再生待ち音量を更新する。ループ BGM や preview の
     /// 設定変更を、次に mixer へ渡る前の queue に反映するために使う。
     pub fn set_volume_for_sound(&mut self, id: SoundId, volume: f32) {
+        self.set_volume_where(|sound| sound.sound_id == id, volume);
+    }
+
+    pub(crate) fn set_volume_where(
+        &mut self,
+        matches: impl Fn(&ScheduledSound) -> bool,
+        volume: f32,
+    ) {
         for queued in &mut self.sounds {
             let sound = &mut queued.sound;
-            if sound.sound_id == id {
+            if matches(sound) {
                 sound.volume = volume;
             }
         }
@@ -361,6 +373,7 @@ mod tests {
             sample_offset_frames: 0,
             sample_end_frames: None,
             source_slice: None,
+            note_id: None,
             sound_id: SoundId(sound_id),
             volume: 1.0,
             pan: 0.0,

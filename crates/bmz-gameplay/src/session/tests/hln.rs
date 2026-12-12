@@ -41,7 +41,7 @@ fn early_hln_changes_body_timer_and_sound_before_the_gauge_starts() {
         if reactive {
             assert_eq!(
                 session.pending_keysound_volumes,
-                [(SoundId(7), if held { 1.0 } else { 0.0 })]
+                [(NoteId(1), if held { 1.0 } else { 0.0 })]
             );
         }
     }

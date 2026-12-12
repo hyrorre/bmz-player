@@ -8,7 +8,7 @@ use bmz_audio::command::AudioEngineHandle;
 #[cfg(test)]
 use bmz_audio::queue::{AudioScheduler, ScheduledSoundQueue};
 #[cfg(test)]
-use bmz_core::ids::SoundId;
+use bmz_core::ids::NoteId;
 use bmz_core::time::TimeUs;
 #[cfg(test)]
 use bmz_gameplay::session::advance_session_frame;
@@ -323,14 +323,14 @@ pub(crate) fn log_audio_scheduling_latency(audio: &AudioEngineHandle) {
 }
 
 #[cfg(test)]
-fn queue_keysound_volumes(pending: &mut Vec<(SoundId, f32)>, volumes: &[(SoundId, f32)]) {
-    for &(sound_id, volume) in volumes {
+fn queue_keysound_volumes(pending: &mut Vec<(NoteId, f32)>, volumes: &[(NoteId, f32)]) {
+    for &(note_id, volume) in volumes {
         if let Some((_, pending_volume)) =
-            pending.iter_mut().find(|(pending_sound_id, _)| *pending_sound_id == sound_id)
+            pending.iter_mut().find(|(pending_note_id, _)| *pending_note_id == note_id)
         {
             *pending_volume = volume;
         } else {
-            pending.push((sound_id, volume));
+            pending.push((note_id, volume));
         }
     }
 }
@@ -340,15 +340,15 @@ fn queue_keysound_volumes(pending: &mut Vec<(SoundId, f32)>, volumes: &[(SoundId
 #[cfg(test)]
 fn flush_keysound_volumes_nonblocking(
     audio: &SharedAudioEngine,
-    pending: &mut Vec<(SoundId, f32)>,
+    pending: &mut Vec<(NoteId, f32)>,
 ) -> Result<()> {
     if pending.is_empty() {
         return Ok(());
     }
     match audio.try_lock() {
         Ok(mut audio) => {
-            for (sound_id, volume) in pending.drain(..) {
-                audio.set_sound_volume(sound_id, volume);
+            for (note_id, volume) in pending.drain(..) {
+                audio.set_note_volume(note_id, volume);
             }
             Ok(())
         }
@@ -360,15 +360,15 @@ fn flush_keysound_volumes_nonblocking(
 #[cfg(test)]
 fn flush_keysound_volumes_commands(
     audio: &AudioEngineHandle,
-    pending: &mut Vec<(SoundId, f32)>,
+    pending: &mut Vec<(NoteId, f32)>,
 ) -> Result<()> {
     if pending.is_empty() {
         return Ok(());
     }
     let mut remaining = Vec::new();
-    for (sound_id, volume) in pending.drain(..) {
-        if !audio.set_sound_volume(sound_id, volume) {
-            remaining.push((sound_id, volume));
+    for (note_id, volume) in pending.drain(..) {
+        if !audio.set_note_volume(note_id, volume) {
+            remaining.push((note_id, volume));
         }
     }
     *pending = remaining;

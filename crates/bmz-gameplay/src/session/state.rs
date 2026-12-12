@@ -316,7 +316,7 @@ pub struct GameSession {
     pub pending_keysounds: Vec<KeySoundEvent>,
     /// 当該フレームで適用するキー音音量変更。`advance_session_frame` の終端で
     /// `SessionFrame.keysound_volumes` に吸い出される (app 層が audio engine に反映)。
-    pub pending_keysound_volumes: Vec<(SoundId, f32)>,
+    pub pending_keysound_volumes: Vec<(NoteId, f32)>,
     /// beatoraja `event_index(BUTTON_HSFIX=55)`。
     pub hsfix_index: i32,
     pub input_timestamp_anchor: Option<InputTimestampAnchor>,
@@ -478,7 +478,7 @@ pub struct FrameOutput<TSnapshot> {
     /// 当該フレームで踏んだ Mine ノーツ。app 層が地雷 SE を鳴らすのに使う。
     pub mine_hits: Vec<MineHitEvent>,
     /// 当該フレームで適用するキー音音量変更 (HCN 早離し時のミュート/復帰)。
-    pub keysound_volumes: Vec<(SoundId, f32)>,
+    pub keysound_volumes: Vec<(NoteId, f32)>,
     /// 当該フレームで発生した、skin runtime 向けの順序付き入力・判定イベント。
     pub skin_events: Vec<SkinRuntimeEvent>,
     pub state: PlayState,
@@ -492,8 +492,8 @@ pub struct SessionFrame {
     /// 副作用処理に使う。`apply_judge_outcome` の中ですでにゲージは削っている。
     pub mine_hits: Vec<MineHitEvent>,
     /// 当該フレームで適用するキー音音量変更 (HCN 早離し時のミュート/復帰)。
-    /// app 層が audio engine の `set_volume_for_sound` に反映する。
-    pub keysound_volumes: Vec<(SoundId, f32)>,
+    /// app 層が audio engine の `set_note_volume` に反映する。
+    pub keysound_volumes: Vec<(NoteId, f32)>,
     /// 当該フレームで発生した、skin runtime 向けの順序付き入力・判定イベント。
     pub skin_events: Vec<SkinRuntimeEvent>,
     pub state: PlayState,
@@ -641,6 +641,7 @@ impl BgmScheduler {
                     sample_offset_frames: 0,
                     sample_end_frames: None,
                     source_slice: None,
+                    note_id: None,
                     sound_id: event.sound,
                     volume: (volume * chart_volume).clamp(0.0, 1.0),
                     pan: 0.0,
@@ -801,6 +802,7 @@ impl AutoKeysoundScheduler {
                             sample_offset_frames: 0,
                             sample_end_frames: None,
                             source_slice: None,
+                            note_id: Some(note.id),
                             sound_id,
                             volume: (volume * chart_volume).clamp(0.0, 1.0),
                             pan: 0.0,

@@ -288,7 +288,7 @@ fn failed_paused_practice_discards_pending_requests_when_command_queue_is_full()
         assert!(audio.play_now(SoundId(1), 0.125, false));
     }
     runtime.pending_audio.schedule(ScheduledSound::one_shot(650, SoundId(3), 1.0, 0.0));
-    runtime.pending_keysound_volumes.push((SoundId(1), 0.5));
+    runtime.pending_keysound_volumes.push((NoteId(1), 0.5));
     runtime.flush_audio(&audio);
     assert!(!runtime.pending_audio.is_empty());
     assert!(!runtime.pending_keysound_volumes.is_empty());
