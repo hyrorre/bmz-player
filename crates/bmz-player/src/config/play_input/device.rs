@@ -49,6 +49,7 @@ pub fn gamepad_player_index(device: &str) -> Option<u32> {
 pub fn control_from_config(device: &str, control: &str) -> PhysicalControl {
     match device.to_ascii_lowercase().as_str() {
         device if is_gamepad_device(device) => PhysicalControl::GamepadButton(control.to_string()),
+        "midi" => PhysicalControl::Midi(control.to_string()),
         "hid" => control
             .parse::<u32>()
             .map(PhysicalControl::HidButton)

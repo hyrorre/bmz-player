@@ -1016,6 +1016,7 @@ fn parse_play_level(value: &str) -> Option<i32> {
 fn device_type_from_str(value: &str) -> InputDeviceKind {
     match value {
         "controller" => InputDeviceKind::Controller,
+        "midi" => InputDeviceKind::Midi,
         _ => InputDeviceKind::Keyboard,
     }
 }

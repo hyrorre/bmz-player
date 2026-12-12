@@ -87,6 +87,13 @@ WSOLAの入力から除く範囲と、加工後に倍率換算位置へ戻す範
 - macOS GameControllerは専用の直列dispatch queueから直接SharedInputBackendへ配送します。
   macOS 14以降は入力履歴を通知時に全件drainし、11〜13は要素別callbackを使います。
   scratch停止は同じqueueの1ms timerで確認します。履歴の軸処理は入力サンプル時刻で進めます。
+- MIDI入力は `midir` の受信コールバックで、ロック取得前に `monotonic_timestamp_ns()` を読みます。
+  バックエンド固有の時刻原点には依存しません。ポートの列挙・接続・切断・再試行は別スレッドで行います。
+  Note On（ベロシティ1〜127）を押下、Note OffとNote Onのベロシティ0を解放として扱います。
+  Pitch Bendは14ビット値から8192を引き、256超で上、-256未満で下、境界を含むその間で中立です。
+  反転時は解放してから新しい向きを押します。同方向の連続通知は押し直しになりません。
+  ポートとチャンネルごとに保持状態を分け、切断・設定変更・フォーカス喪失・入力先交代で旧入力先に解放を送ります。
+  切断済みポートのコールバックや入力先変更前の通知は、新しい入力先には送りません。
 - Gameplayに送る入力と、メニュー・キー設定用のUIコピーは別キューにします。
   UIのコピーが滞留してもgameplayの配送には影響しません。
 - window/event-loopスレッドのUIコピーは、`ControlInputEvent`から`input_resolve::resolve_input`だけを通して

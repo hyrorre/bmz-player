@@ -49,6 +49,7 @@ impl WinitApp {
                         )),
             })
         };
+        self.midi.set_route(route.as_ref(), self.ui.focused);
         if let Some(capture) = &self.gamepad {
             capture.set_route(route);
         }

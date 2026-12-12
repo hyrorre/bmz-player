@@ -169,6 +169,7 @@ fn translate_bound_event(
 fn device_kind_for_control(control: &PhysicalControl) -> InputDeviceKind {
     match control {
         PhysicalControl::KeyboardKey(_) => InputDeviceKind::Keyboard,
+        PhysicalControl::Midi(_) => InputDeviceKind::Midi,
         PhysicalControl::GamepadButton(_) | PhysicalControl::HidButton(_) => {
             InputDeviceKind::Controller
         }
@@ -283,6 +284,44 @@ mod tests {
                 "rate={rate}"
             );
         }
+    }
+
+    #[test]
+    fn midi_keeps_source_and_capture_clock_for_replay() {
+        let clock = AudioClock::stopped(48_000);
+        let ctx = InputTimingContext {
+            audio_clock: &clock,
+            offsets: PlayOffsets { input_offset_us: 0, visual_offset_us: 0 },
+            timestamp_anchor: Some(InputTimestampAnchor {
+                monotonic_ns: 1_000_000,
+                audio_time: TimeUs(12_000),
+            }),
+        };
+        let control = PhysicalControl::Midi("Note60".into());
+        let mut translator = DefaultInputTranslator {
+            binding: LaneBinding {
+                entries: vec![BindingEntry {
+                    device: None,
+                    control: control.clone(),
+                    lane: Lane::Key1,
+                    scratch_direction: None,
+                }],
+            },
+        };
+        let input = translator
+            .translate(
+                DeviceInputEvent {
+                    device: DeviceId(1),
+                    control,
+                    kind: InputKind::Press,
+                    timestamp: DeviceTimestamp::MonotonicNs(3_000_000),
+                    bounce_policy: Default::default(),
+                },
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(input.device_kind, InputDeviceKind::Midi);
+        assert_eq!(input.time, TimeUs(14_000));
     }
 
     #[test]

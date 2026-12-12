@@ -941,6 +941,29 @@ define_settings! {
             profile.input.select_input_mode.display_label().to_string()
         },
     }
+    MidiEnabled(bool) {
+        value: [field input.midi.enabled],
+        adjust: |profile, _delta| {
+            profile.input.midi.enabled = !profile.input.midi.enabled;
+            true
+        },
+        format: |profile| format_bool_on_off(profile.input.midi.enabled),
+    }
+    MidiPort(Option<crate::config::profile_config::MidiPortChoice>) {
+        value: [cloned input.midi.port],
+        // The window thread supplies the current port list. Without a list
+        // only the "all ports" choice is available.
+        adjust: |profile, _delta| profile.input.midi.port.take().is_some(),
+        format: |profile| profile.input.midi.port.as_ref().map_or_else(|| "ALL".into(), |p| p.name.clone()),
+    }
+    MidiChannel(u8) {
+        value: [field input.midi.channel],
+        adjust: |profile, delta| adjust_u8(&mut profile.input.midi.channel, delta, 0, 16),
+        format: |profile| match profile.input.midi.channel {
+            0 => "ALL".to_string(),
+            channel => channel.to_string(),
+        },
+    }
     AnalogScratch1P(bool) {
         value: [field input.gamepad1.analog_scratch],
         adjust: |profile, _delta| {

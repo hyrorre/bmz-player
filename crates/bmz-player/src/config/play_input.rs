@@ -46,6 +46,7 @@ mod tests {
             },
         );
         ProfileInputConfig {
+            midi: Default::default(),
             scratch_mode: crate::config::profile_config::ScratchInputMode::Normal,
             select_input_mode: SelectInputModeConfig::Key7Key14,
             start_key: None,
@@ -94,6 +95,7 @@ mod tests {
             },
         );
         let input = ProfileInputConfig {
+            midi: Default::default(),
             scratch_mode: crate::config::profile_config::ScratchInputMode::Normal,
             select_input_mode: SelectInputModeConfig::Key7Key14,
             start_key: None,
@@ -281,6 +283,7 @@ mod tests {
             },
         );
         let input = ProfileInputConfig {
+            midi: Default::default(),
             scratch_mode: crate::config::profile_config::ScratchInputMode::Normal,
             select_input_mode: SelectInputModeConfig::Key7Key14,
             start_key: None,

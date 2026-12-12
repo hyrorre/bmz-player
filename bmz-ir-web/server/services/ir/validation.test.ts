@@ -34,6 +34,16 @@ function submission(): IrScoreSubmission {
 }
 
 describe('score submission consistency', () => {
+  test('accepts MIDI as an input device and rejects unknown values', () => {
+    const payload = submission()
+    payload.play_options.device_type = 'midi'
+    expect(validateScoreSubmission(payload).play_options.device_type).toBe('midi')
+    for (const device_type of ['mixed', ['midi']]) {
+      const invalid = { ...payload, play_options: { device_type } }
+      expect(() => validateScoreSubmission(invalid)).toThrow('device_type is invalid')
+    }
+  })
+
   test('accepts native HLN, mixed branches and partial interpretation without relaxing score arithmetic', () => {
     const payload = submission()
     payload.rule.ln_policy = 'ForceHln'

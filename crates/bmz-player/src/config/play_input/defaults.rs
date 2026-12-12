@@ -10,6 +10,37 @@ pub fn default_play_bindings(key_mode: KeyMode) -> Vec<BindingConfigEntry> {
     }
 }
 
+/// beatoraja MIDI defaults. For the BMZ-only key counts use the same
+/// starting note as 7K. Existing play modes opt in via Restore defaults.
+pub fn default_midi_play_bindings(key_mode: KeyMode) -> Vec<BindingConfigEntry> {
+    let mut result = Vec::new();
+    let mut key = 0;
+    for &lane in key_mode.active_lanes() {
+        let lane = crate::config::play::lane_to_config(lane);
+        if matches!(lane, LaneConfig::Scratch | LaneConfig::Scratch2) {
+            let first = if lane == LaneConfig::Scratch { 49 } else { 73 };
+            for (note, direction) in
+                [(first, ScratchDirectionConfig::Up), (first + 2, ScratchDirectionConfig::Down)]
+            {
+                let mut entry =
+                    gamepad_play_binding_for_device("midi", &format!("Note{note}"), lane);
+                entry.scratch = Some(direction);
+                result.push(entry);
+            }
+        } else {
+            let note = match key_mode {
+                KeyMode::K9 => 52 + key,
+                KeyMode::K10 if key >= 5 => 65 + key - 5,
+                KeyMode::K14 if key >= 7 => 65 + key - 7,
+                _ => 53 + key,
+            };
+            result.push(gamepad_play_binding_for_device("midi", &format!("Note{note}"), lane));
+            key += 1;
+        }
+    }
+    result
+}
+
 pub fn default_play_7k_bindings() -> Vec<BindingConfigEntry> {
     let mut bindings = default_play_7k_keyboard_bindings();
     bindings.extend(default_play_7k_gamepad_bindings());

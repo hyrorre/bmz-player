@@ -296,6 +296,7 @@ impl WinitApp {
             app_input: self.boot.app_config.input.clone(),
             settings: ProfileSettingsSnapshot::capture(&self.boot.profile_config),
         };
+        egui.sync_midi(&mut self.midi);
         let mut output = egui.run(
             &window,
             EguiRunContext {

@@ -659,6 +659,8 @@ pub(super) struct EguiKeyConfigStatus {
 
 #[derive(Debug)]
 pub(super) struct EguiKeyConfigUiState {
+    pub(super) midi: crate::input::midi::MidiStatus,
+    pub(super) reconnect_midi: bool,
     pub(super) section: EguiKeyConfigSection,
     pub(super) slot: KeyBindingSlot,
     pub(super) listening: Option<EguiKeyConfigListenTarget>,
@@ -668,6 +670,8 @@ pub(super) struct EguiKeyConfigUiState {
 impl Default for EguiKeyConfigUiState {
     fn default() -> Self {
         Self {
+            midi: Default::default(),
+            reconnect_midi: false,
             section: EguiKeyConfigSection::CommonSelect,
             slot: KeyBindingSlot::KeyboardPrimary,
             listening: None,

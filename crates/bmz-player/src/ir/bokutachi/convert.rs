@@ -32,8 +32,8 @@ impl Game {
 
     pub fn for_play(mode: KeyMode, rule: &str, device: &str) -> Result<Self> {
         match (mode, rule, device) {
-            (KeyMode::K7, "Lr2Oraja", "keyboard" | "controller") => Ok(Self::Bms7k),
-            (KeyMode::K14, "Lr2Oraja", "keyboard" | "controller") => Ok(Self::Bms14k),
+            (KeyMode::K7, "Lr2Oraja", "keyboard" | "controller" | "midi") => Ok(Self::Bms7k),
+            (KeyMode::K14, "Lr2Oraja", "keyboard" | "controller" | "midi") => Ok(Self::Bms14k),
             (KeyMode::K9, "Beatoraja", "controller") => Ok(Self::PmsController),
             (KeyMode::K9, "Beatoraja", "keyboard") => Ok(Self::PmsKeyboard),
             _ => bail!(

@@ -900,6 +900,7 @@ struct WinitApp {
     /// 実行中に Raw Input backend を生成し直すための常設 message bridge。
     raw_input_bridge: Option<crate::input::rawinput::RawInputBridge>,
     gamepad: Option<crate::input::capture::InputCapture>,
+    midi: crate::input::midi::MidiCapture,
     /// worker 完了時に main thread の redraw を起こすための winit user event proxy。
     event_proxy: EventLoopProxy<AppUserEvent>,
     event_loop_probe: Option<event_loop_probe::Probe>,

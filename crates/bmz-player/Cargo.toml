@@ -56,6 +56,7 @@ rusqlite.workspace = true
 ctrlc.workspace = true
 winit.workspace = true
 gilrs.workspace = true
+midir.workspace = true
 egui.workspace = true
 egui-winit.workspace = true
 rfd.workspace = true

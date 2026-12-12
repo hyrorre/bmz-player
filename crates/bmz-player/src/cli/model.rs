@@ -31,7 +31,7 @@ impl Command {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayCommand {
-    Import { path: String, overwrite: bool, controller: bool },
+    Import { path: String, overwrite: bool, device: bmz_core::input::InputDeviceKind },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -88,6 +88,28 @@ fn exact_hit_is_persisted_on_the_fast_side_even_with_a_slow_display_side() {
 }
 
 #[test]
+fn midi_score_keeps_device_identity_in_history_and_best() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    configure_connection(&conn).unwrap();
+    run_migrations(&mut conn, SCORE_MIGRATIONS).unwrap();
+    let mut db = ScoreDatabase { conn };
+    let mut score = record(180, ClearType::Normal);
+    score.device_type = InputDeviceKind::Midi;
+    let id = db.insert_score(&score).unwrap();
+    let device = db
+        .conn
+        .query_row("SELECT device_type FROM score_history WHERE id=?1", [id], |row| {
+            super::rows::device_type_from_row(row, 0)
+        })
+        .unwrap();
+    assert_eq!(device, InputDeviceKind::Midi);
+    assert_eq!(
+        db.best_scores_for_charts(&[key([7; 32])]).unwrap()[0].device_type,
+        InputDeviceKind::Midi
+    );
+}
+
+#[test]
 fn bokutachi_pms_device_best_aggregates_independent_metrics_before_current_history() {
     for (own, other) in [
         (InputDeviceKind::Controller, InputDeviceKind::Keyboard),

@@ -627,7 +627,9 @@ fn arrange_from_ir(value: Option<&str>) -> String {
 }
 
 fn device_type_from_ir(value: &str) -> InputDeviceKind {
-    if value.eq_ignore_ascii_case("controller") {
+    if value.eq_ignore_ascii_case("midi") {
+        InputDeviceKind::Midi
+    } else if value.eq_ignore_ascii_case("controller") {
         InputDeviceKind::Controller
     } else {
         InputDeviceKind::Keyboard

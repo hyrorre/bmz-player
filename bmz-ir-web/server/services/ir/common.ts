@@ -1,4 +1,4 @@
-import { IR_RANKING_MAX_OFFSET } from '../../../shared/constants/ir'
+import { IR_DEVICE_TYPES, IR_RANKING_MAX_OFFSET } from '../../../shared/constants/ir'
 import type {
   IrAppliedDoubleOption,
   IrArrangeOptions,
@@ -34,7 +34,9 @@ export const LN_POLICIES = new Set([
   'ForceHln',
 ])
 export const EFFECTIVE_LN_MODES = new Set(['ln', 'cn', 'hcn', 'hln'])
-export const DEVICE_TYPES = new Set(['keyboard', 'controller'])
+export function isDeviceType(value: unknown): value is IrDeviceType {
+  return IR_DEVICE_TYPES.some((device) => device === value)
+}
 export const RULE_MODES = new Set(['Beatoraja', 'Lr2Oraja', 'Dx'])
 export const RANKING_SCOPES = new Set([
   'global',
@@ -282,7 +284,7 @@ export function validateScoreSubmission(value: unknown): IrScoreSubmission {
   if (!isRecord(payload.play_options)) {
     throw new Error('play_options is required')
   }
-  if (!DEVICE_TYPES.has(String(payload.play_options.device_type))) {
+  if (!isDeviceType(payload.play_options.device_type)) {
     throw new Error('play_options.device_type is invalid')
   }
   validateSeedOptions(payload.play_options)

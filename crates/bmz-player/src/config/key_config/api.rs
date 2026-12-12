@@ -45,7 +45,8 @@ pub fn apply_play_binding(
                 }
                 KeyBindingSlot::Controller
                 | KeyBindingSlot::Controller1P
-                | KeyBindingSlot::Controller2P => {
+                | KeyBindingSlot::Controller2P
+                | KeyBindingSlot::Midi => {
                     write_lane_gamepad_bindings_for_device(
                         &mut bindings,
                         lane,
@@ -63,7 +64,8 @@ pub fn apply_play_binding(
             }
             KeyBindingSlot::Controller
             | KeyBindingSlot::Controller1P
-            | KeyBindingSlot::Controller2P => {
+            | KeyBindingSlot::Controller2P
+            | KeyBindingSlot::Midi => {
                 let mut gamepad =
                     read_scratch_gamepad_slots_for_device(&bindings, lane, slot.device());
                 gamepad.set(direction, Some(control.to_string()));
@@ -125,7 +127,8 @@ pub fn clear_play_binding(
                 }
                 KeyBindingSlot::Controller
                 | KeyBindingSlot::Controller1P
-                | KeyBindingSlot::Controller2P => {
+                | KeyBindingSlot::Controller2P
+                | KeyBindingSlot::Midi => {
                     write_lane_gamepad_bindings_for_device(&mut bindings, lane, slot.device(), &[]);
                 }
             }
@@ -138,7 +141,8 @@ pub fn clear_play_binding(
             }
             KeyBindingSlot::Controller
             | KeyBindingSlot::Controller1P
-            | KeyBindingSlot::Controller2P => {
+            | KeyBindingSlot::Controller2P
+            | KeyBindingSlot::Midi => {
                 let mut gamepad =
                     read_scratch_gamepad_slots_for_device(&bindings, lane, slot.device());
                 gamepad.set(direction, None);
@@ -185,7 +189,8 @@ pub fn restore_action_group_defaults(
                 .then(|| entry.control.clone()),
                 KeyBindingSlot::Controller
                 | KeyBindingSlot::Controller1P
-                | KeyBindingSlot::Controller2P => Some(entry.control.clone()),
+                | KeyBindingSlot::Controller2P
+                | KeyBindingSlot::Midi => Some(entry.control.clone()),
             }
         });
         match default_control {
@@ -203,6 +208,12 @@ pub fn restore_key_mode_defaults(
     key_mode: KeyMode,
     slot: KeyBindingSlot,
 ) -> Result<(), crate::config::play_input::InheritError> {
+    if slot == KeyBindingSlot::Midi {
+        let mut bindings = resolve_play_bindings_with_markers(input, key_mode)?;
+        bindings.retain(|entry| entry.device != "midi");
+        bindings.extend(crate::config::play_input::default_midi_play_bindings(key_mode));
+        return persist_bindings(input, key_mode, bindings);
+    }
     let default_input = crate::config::play_input::default_profile_input();
     let defaults = resolve_play_bindings(&default_input, key_mode)?;
     for target in key_mode_binding_targets(key_mode, slot) {

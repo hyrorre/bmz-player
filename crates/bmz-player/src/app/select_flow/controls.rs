@@ -435,11 +435,11 @@ impl WinitApp {
         self.commit_key_config_edit();
     }
 
-    pub(super) fn apply_key_config_gamepad(&mut self, control: &str) {
+    pub(super) fn apply_key_config_button(&mut self, control: &str, midi: bool) {
         let Some(session) = self.select.key_config_edit.as_ref() else {
             return;
         };
-        if !session.listening || !session.target.slot().is_controller() {
+        if !session.listening || !session.target.slot().accepts_button(midi) {
             return;
         }
         let target = session.target;
@@ -488,7 +488,13 @@ impl WinitApp {
             SelectSettingsEditSession::Profile(session) => {
                 let delta = direction
                     * crate::config::settings_registry::settings_adjust_step(session.entry_id());
-                adjust_settings_draft(&mut self.boot.profile_config, session, delta)
+                if session.entry_id() == SettingsEntryId::MidiPort {
+                    self.midi
+                        .status()
+                        .cycle_port(&mut self.boot.profile_config.input.midi.port, delta)
+                } else {
+                    adjust_settings_draft(&mut self.boot.profile_config, session, delta)
+                }
             }
             SelectSettingsEditSession::App(session) => {
                 session.adjust(&mut self.boot.app_config, direction)

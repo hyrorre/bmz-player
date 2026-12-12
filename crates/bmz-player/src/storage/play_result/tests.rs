@@ -1191,6 +1191,29 @@ fn slot_rule_first_record_always_written() {
 }
 
 #[test]
+fn midi_requires_a_strict_plurality_of_presses() {
+    let event = |device_kind, kind| ReplayEvent {
+        applied_after: None,
+        lane: Lane::Key1,
+        kind,
+        time: TimeUs(10),
+        device_kind,
+        scratch_direction: None,
+    };
+    let midi = || event(InputDeviceKind::Midi, InputKind::Press);
+    let mut events = vec![
+        midi(),
+        event(InputDeviceKind::Keyboard, InputKind::Press),
+        event(InputDeviceKind::Midi, InputKind::Release),
+    ];
+    assert_eq!(classify_replay_device_type(&events), InputDeviceKind::Keyboard);
+    events.push(midi());
+    assert_eq!(classify_replay_device_type(&events), InputDeviceKind::Midi);
+    events.extend((0..2).map(|_| event(InputDeviceKind::Controller, InputKind::Press)));
+    assert_eq!(classify_replay_device_type(&events), InputDeviceKind::Controller);
+}
+
+#[test]
 fn classify_replay_device_type_uses_controller_majority() {
     let events = vec![
         ReplayEvent {

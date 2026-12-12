@@ -2,6 +2,9 @@ use super::*;
 use crate::config::profile_config::{GamepadScratchConfig, InputActionConfig};
 
 pub fn normalize_profile_input(input: &mut ProfileInputConfig) {
+    if input.midi.channel > 16 {
+        input.midi.channel = 0;
+    }
     migrate_legacy_analog_scratch_config(input);
     if !input.legacy_bindings.is_empty() {
         let (ui, play) = migrate_legacy_bindings(&input.legacy_bindings);
@@ -48,6 +51,13 @@ fn migrate_configurable_shortcut_bindings(ui: &mut crate::config::profile_config
     if ui.version < 5 {
         let keyboard_defaults = crate::config::profile_config::default_keyboard_bindings();
         normalize_select_digit_defaults(ui, &keyboard_defaults);
+    }
+    if ui.version < 7 {
+        for entry in crate::config::profile_config::default_midi_actions() {
+            if !ui.bindings.iter().any(|e| e.device == "midi" && e.action == entry.action) {
+                ui.bindings.push(entry);
+            }
+        }
     }
     ui.version = UI_INPUT_BINDING_VERSION;
 }
@@ -181,6 +191,7 @@ pub fn default_profile_input() -> ProfileInputConfig {
         },
     );
     ProfileInputConfig {
+        midi: Default::default(),
         scratch_mode: crate::config::profile_config::ScratchInputMode::Normal,
         select_input_mode: crate::config::profile_config::SelectInputModeConfig::Key7Key14,
         start_key: None,

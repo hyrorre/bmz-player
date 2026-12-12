@@ -63,6 +63,7 @@ impl PlayerSide {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BindingDevice {
     Keyboard,
+    Midi,
     AnyController,
     ControllerSlot(PlayerSide),
     Hid,
@@ -73,6 +74,9 @@ impl BindingDevice {
         let trimmed = device.trim();
         if trimmed.eq_ignore_ascii_case("keyboard") {
             return Some(Self::Keyboard);
+        }
+        if trimmed.eq_ignore_ascii_case("midi") {
+            return Some(Self::Midi);
         }
         if trimmed.eq_ignore_ascii_case("gamepad") {
             return Some(Self::AnyController);
@@ -88,6 +92,7 @@ impl BindingDevice {
     fn matches(self, control: &PhysicalControl, slot: Option<PlayerSide>) -> bool {
         match (self, control) {
             (Self::Keyboard, PhysicalControl::KeyboardKey(_)) => true,
+            (Self::Midi, PhysicalControl::Midi(_)) => true,
             (Self::AnyController, PhysicalControl::GamepadButton(_)) => true,
             (Self::ControllerSlot(side), PhysicalControl::GamepadButton(_)) => slot == Some(side),
             (Self::Hid, PhysicalControl::HidButton(_)) => true,
@@ -333,9 +338,9 @@ impl ResolvedControl {
                     return None;
                 }
                 let name = match control {
-                    PhysicalControl::KeyboardKey(name) | PhysicalControl::GamepadButton(name) => {
-                        name.as_str()
-                    }
+                    PhysicalControl::KeyboardKey(name)
+                    | PhysicalControl::GamepadButton(name)
+                    | PhysicalControl::Midi(name) => name.as_str(),
                     PhysicalControl::HidButton(_) => return None,
                 };
                 if crate::config::key_config::is_scratch_up_control(name) {
@@ -361,7 +366,9 @@ impl ResolvedControl {
             slot,
             nine_key: mode == KeyMode::K9,
             lane,
-            e_action: actions.e_action(control, slot),
+            e_action: actions
+                .e_action(control, slot)
+                .filter(|_| lane.is_none() || !matches!(control, PhysicalControl::Midi(_))),
             shortcuts: actions.shortcuts(control, slot),
             standard: match control {
                 PhysicalControl::KeyboardKey(name) => StandardKey::from_keyboard_name(name),
@@ -855,7 +862,9 @@ impl ActionTable {
         if let Some(legacy_start) = input.start_key.as_ref().filter(|key| !key.is_empty()) {
             table.push_keyboard_default(InputActionConfig::E1, legacy_start, true);
         }
-        if !table.entries.iter().any(|entry| entry.action == InputActionConfig::E1) {
+        if !table.entries.iter().any(|entry| {
+            entry.action == InputActionConfig::E1 && entry.device != BindingDevice::Midi
+        }) {
             table.push_keyboard_default(InputActionConfig::E1, "Q", true);
         }
         table
@@ -1144,7 +1153,10 @@ impl SceneInputResolver {
     ) -> ResolvedControl {
         let slot = controller_slot(device, control, slots);
         let lane = self.resolve_lane(control, slot);
-        let e_action = self.actions.e_action(control, slot);
+        let e_action = self
+            .actions
+            .e_action(control, slot)
+            .filter(|_| lane.is_none() || !matches!(control, PhysicalControl::Midi(_)));
         let shortcuts = self.actions.shortcuts(control, slot);
         let standard = match control {
             PhysicalControl::KeyboardKey(name) => StandardKey::from_keyboard_name(name),
@@ -1360,8 +1372,11 @@ impl ResolvedInput {
         matches!(self.physical(), Some(PhysicalControl::KeyboardKey(_)))
     }
 
-    pub(super) fn is_controller(&self) -> bool {
-        matches!(self.physical(), Some(PhysicalControl::GamepadButton(_)))
+    pub(super) fn is_button_input(&self) -> bool {
+        matches!(
+            self.physical(),
+            Some(PhysicalControl::GamepadButton(_) | PhysicalControl::Midi(_))
+        )
     }
 
     pub(super) fn pressed(&self) -> bool {

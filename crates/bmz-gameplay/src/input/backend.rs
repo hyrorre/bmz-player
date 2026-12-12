@@ -12,6 +12,9 @@ pub enum PhysicalControl {
     KeyboardKey(String),
     GamepadButton(String),
     HidButton(u32),
+    /// A MIDI note or one direction of the pitch wheel. The device ID
+    /// distinguishes source ports and channels even with wildcard bindings.
+    Midi(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

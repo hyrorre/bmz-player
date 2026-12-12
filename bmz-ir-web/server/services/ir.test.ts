@@ -308,6 +308,14 @@ describe('database error classification', () => {
 })
 
 describe('course score validation', () => {
+  test('retains MIDI device information in course submissions', () => {
+    const payload = baseCourseSubmission()
+    payload.play_options.device_type = 'midi'
+    expect(validateCourseScoreSubmission(payload).play_options.device_type).toBe('midi')
+    const invalid = { ...payload, play_options: { device_type: 'mixed' } }
+    expect(() => validateCourseScoreSubmission(invalid)).toThrow('device_type is invalid')
+  })
+
   test('accepts a decimal string random seed', () => {
     const payload = baseCourseSubmission()
     payload.play_options.random_seed = '1783820891178268800'

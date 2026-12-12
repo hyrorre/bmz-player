@@ -179,6 +179,13 @@ impl EguiLayer {
         self.replay_import_progress = progress;
     }
 
+    pub(crate) fn sync_midi(&mut self, capture: &mut crate::input::midi::MidiCapture) {
+        if std::mem::take(&mut self.key_config.reconnect_midi) {
+            capture.reconnect();
+        }
+        self.key_config.midi = capture.status();
+    }
+
     pub fn key_config_listening(&self) -> bool {
         self.key_config.listening.is_some()
     }
@@ -195,8 +202,8 @@ impl EguiLayer {
         self.key_config.capture_keyboard(control)
     }
 
-    pub fn capture_key_config_gamepad(&mut self, control: &str) -> EguiKeyConfigInput {
-        self.key_config.capture_gamepad(control)
+    pub fn capture_key_config_button(&mut self, control: &str, midi: bool) -> EguiKeyConfigInput {
+        self.key_config.capture_button(control, midi)
     }
 
     pub fn set_key_config_status(&mut self, message: String, error: bool) {
@@ -898,7 +905,7 @@ impl EguiKeyConfigUiState {
                     target: active.target,
                 })
             }
-            _ if active.target.slot().is_controller() => EguiKeyConfigInput::Consumed,
+            _ if !active.target.slot().is_keyboard() => EguiKeyConfigInput::Consumed,
             _ => {
                 self.listening = None;
                 EguiKeyConfigInput::Action(EguiKeyConfigAction::Bind {
@@ -910,11 +917,11 @@ impl EguiKeyConfigUiState {
         }
     }
 
-    fn capture_gamepad(&mut self, control: &str) -> EguiKeyConfigInput {
+    fn capture_button(&mut self, control: &str, midi: bool) -> EguiKeyConfigInput {
         let Some(active) = self.listening else {
             return EguiKeyConfigInput::NotHandled;
         };
-        if !active.target.slot().is_controller() {
+        if !active.target.slot().accepts_button(midi) {
             return EguiKeyConfigInput::Consumed;
         }
         self.listening = None;
@@ -984,7 +991,7 @@ mod key_config_capture_tests {
     fn keyboard_listener_ignores_gamepad_and_captures_keyboard() {
         let mut state =
             EguiKeyConfigUiState { listening: Some(keyboard_target()), ..Default::default() };
-        assert_eq!(state.capture_gamepad("Button1"), EguiKeyConfigInput::Consumed);
+        assert_eq!(state.capture_button("Button1", false), EguiKeyConfigInput::Consumed);
         assert!(state.listening.is_some());
         assert!(matches!(
             state.capture_keyboard("Q"),
@@ -998,7 +1005,7 @@ mod key_config_capture_tests {
         let mut state =
             EguiKeyConfigUiState { listening: Some(controller_target()), ..Default::default() };
         assert!(matches!(
-            state.capture_gamepad("Axis1+"),
+            state.capture_button("Axis1+", false),
             EguiKeyConfigInput::Action(EguiKeyConfigAction::Bind { control, .. }) if control == "Axis1+"
         ));
 

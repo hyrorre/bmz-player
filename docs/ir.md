@@ -322,7 +322,7 @@ POST /api/v1/scores?include=rankings&ranking_scopes=global,self_and_rivals&ranki
 - EXは`2 × (fast/slowのPGREAT合計) + (fast/slowのGREAT合計)`と一致し、`notes × 2`以下。`max_combo`・任意の`pass_notes`・EMPTY POORを除く判定数合計は`notes`以下
 - `play_options.source_kind=lr2`では、POORに空POORが含まれるため、判定数合計の検証からPOORも除きます。PGREAT・GREAT・GOOD・BADの合計上限、EXとの一致、コンボ・処理済みノーツの上限は維持します
 - Failedの未処理ノーツ、EMPTY POOR、取り込み元が独立して保存した最小BP/CBを許容します。整合性エラーはHTTP 400を返します。コースのEX・最大コンボも`max_ex_score`・`max_ex_score / 2`以下に限定します。これらの検証はプレイの真正性を保証するものではありません
-- `play_options.device_type`（`keyboard` / `controller`）
+- `play_options.device_type`（`keyboard` / `controller` / `midi`）
 
 各項目の扱いは次のとおりです。
 
@@ -642,7 +642,7 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 - EXスコアは`(FAST PGREAT + SLOW PGREAT) * 2 + FAST GREAT + SLOW GREAT`です。
 - 判定数はBMZの`ScoreState`のJudgeCountsと同じで、FAST / SLOWそれぞれの`pgreat` / `great` / `good` / `bad` / `poor` / `empty_poor`です。BMZでは「Miss」という判定名は使わず、見逃しは`poor`、空押しは`empty_poor`です。`empty_poor`にもFAST / SLOWがあるため、丸めずに保存します。
 - APIの`bp`は`bad + poor + empty_poor`、`cb`は`bad + poor`です。BMZはプレイ終了時の処理済みノーツ数を`pass_notes`で送り、途中FAILEDでは未処理ノーツを加えた記録値を`min_bp` / `min_cb`で送ります。単曲のスコア詳細にはそのプレイの`min_bp`と`min_cb`を表示し、自己ベストは項目ごとに各プレイの記録値の最小を取ります。
-- `device_type`は、プレイ中の人による押下入力（`InputSource::Human`の`InputKind::Press`）を数え、コントローラーの押下数がキーボードより多ければ`controller`、それ以外は`keyboard`にします。`mixed`はありません。スクラッチだけをキーボード入力へ変換している環境でも、鍵盤がコントローラーなら`controller`になります。device情報のない古いリプレイは`keyboard`として扱います。
+- `device_type`は、プレイ中の人による押下入力（`InputSource::Human`の`InputKind::Press`）を数え、最も多い入力元を`keyboard` / `controller` / `midi`で記録します。同数のときはキーボード、コントローラー、MIDIの順に優先します。`mixed`はありません。スクラッチだけをキーボード入力へ変換している環境でも、鍵盤がコントローラーなら`controller`になります。device情報のない古いリプレイは`keyboard`として扱います。
 - ローカルのscore DBは、`score_history` / `score_best` / `replay_slots`に`bp` / `cb`を、`score_history` / `score_best`に`device_type`を保存します。IRのpayloadは`score_history`の値から作ります。BMZでは`miss_count`という名前は使いません。
 
 クリアは`ClearType::as_str()`のPascalCaseで送り、保存・応答もこの値にそろえます。`hard_clear`などの別名も受け付けます。

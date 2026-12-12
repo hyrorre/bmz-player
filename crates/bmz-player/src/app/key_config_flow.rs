@@ -24,7 +24,12 @@ impl WinitApp {
         self.apply_egui_key_config_input(result)
     }
 
-    pub(super) fn capture_egui_key_config_gamepad(&mut self, control: &str, pressed: bool) -> bool {
+    pub(super) fn capture_egui_key_config_button(
+        &mut self,
+        control: &str,
+        pressed: bool,
+        midi: bool,
+    ) -> bool {
         let Some(egui) = self.ui.egui.as_mut() else {
             return false;
         };
@@ -32,7 +37,7 @@ impl WinitApp {
             return false;
         }
         let result = if pressed {
-            egui.capture_key_config_gamepad(control)
+            egui.capture_key_config_button(control, midi)
         } else {
             EguiKeyConfigInput::Consumed
         };
@@ -46,7 +51,7 @@ impl WinitApp {
         if !egui.key_config_listening() {
             return false;
         }
-        let result = egui.capture_key_config_gamepad(control);
+        let result = egui.capture_key_config_button(control, false);
         self.apply_egui_key_config_input(result)
     }
 

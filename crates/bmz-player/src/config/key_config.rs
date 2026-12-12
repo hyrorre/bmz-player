@@ -37,6 +37,7 @@ pub enum KeyBindingSlot {
     Controller1P,
     /// 2P 側コントローラ (`device = "gamepad2"`)。10K/14K 用。
     Controller2P,
+    Midi,
 }
 
 /// キー設定 UI のスロット雛形。`Controller` はレーン側に応じて 1P/2P へ解決する。
@@ -44,6 +45,7 @@ pub const KEY_BINDING_SLOTS: &[KeyBindingSlot] = &[
     KeyBindingSlot::KeyboardPrimary,
     KeyBindingSlot::KeyboardSecondary,
     KeyBindingSlot::Controller,
+    KeyBindingSlot::Midi,
 ];
 
 /// 共通操作 (E1〜E4) のスロット。コントローラーは共通設定に加えて 1P / 2P の個別設定を持つ。
@@ -53,6 +55,7 @@ pub const COMMON_KEY_BINDING_SLOTS: &[KeyBindingSlot] = &[
     KeyBindingSlot::Controller,
     KeyBindingSlot::Controller1P,
     KeyBindingSlot::Controller2P,
+    KeyBindingSlot::Midi,
 ];
 
 /// キーコンフィグのグループで編集できるスロット。
@@ -73,6 +76,7 @@ impl KeyBindingSlot {
             Self::Controller => "CONTROLLER",
             Self::Controller1P => "CONTROLLER 1P",
             Self::Controller2P => "CONTROLLER 2P",
+            Self::Midi => "MIDI",
         }
     }
 
@@ -82,7 +86,16 @@ impl KeyBindingSlot {
             Self::Controller => "gamepad",
             Self::Controller1P => "gamepad1",
             Self::Controller2P => "gamepad2",
+            Self::Midi => "midi",
         }
+    }
+
+    pub fn is_keyboard(self) -> bool {
+        matches!(self, Self::KeyboardPrimary | Self::KeyboardSecondary)
+    }
+
+    pub fn accepts_button(self, midi: bool) -> bool {
+        if midi { self == Self::Midi } else { self.is_controller() }
     }
 
     pub fn is_controller(self) -> bool {
@@ -95,6 +108,7 @@ impl KeyBindingSlot {
                 "PRESS KEY  Deleteキーで割り当てを解除"
             }
             Self::Controller | Self::Controller1P | Self::Controller2P => "PRESS BTN",
+            Self::Midi => "MIDI NOTE / PITCH BEND",
         }
     }
 }
@@ -350,7 +364,7 @@ pub fn key_binding_targets_for_group(
         .iter()
         .copied()
         .filter(|action| {
-            !slot.is_controller()
+            slot.is_keyboard()
                 || !crate::config::profile_config::PLAY_KEYBOARD_SHORTCUT_ACTIONS.contains(action)
         })
         .map(|action| KeyBindingTarget::Action { action, slot })
@@ -478,12 +492,11 @@ fn target_controls(
             }
             KeyBindingSlot::Controller
             | KeyBindingSlot::Controller1P
-            | KeyBindingSlot::Controller2P => {
-                action_controls_for_slot(&profile.input, action, slot)
-                    .into_iter()
-                    .map(|control| (slot.device().to_string(), control))
-                    .collect()
-            }
+            | KeyBindingSlot::Controller2P
+            | KeyBindingSlot::Midi => action_controls_for_slot(&profile.input, action, slot)
+                .into_iter()
+                .map(|control| (slot.device().to_string(), control))
+                .collect(),
         },
         KeyBindingTarget::Key { lane, slot } => resolve_play_bindings(&profile.input, key_mode)
             .unwrap_or_default()
@@ -491,7 +504,7 @@ fn target_controls(
             .filter(|entry| {
                 entry.lane == Some(lane)
                     && devices_conflict(&entry.device, slot.device())
-                    && (slot.is_controller()
+                    && (!slot.is_keyboard()
                         || entry.keyboard_slot.is_none()
                         || entry.keyboard_slot
                             == Some(match slot {
@@ -518,7 +531,8 @@ fn target_controls(
                 }
                 KeyBindingSlot::Controller
                 | KeyBindingSlot::Controller1P
-                | KeyBindingSlot::Controller2P => {
+                | KeyBindingSlot::Controller2P
+                | KeyBindingSlot::Midi => {
                     read_scratch_gamepad_slots_for_device(&bindings, lane, slot.device())
                         .get(direction)
                         .into_iter()
@@ -798,7 +812,8 @@ fn format_target_control(bindings: &[BindingConfigEntry], target: KeyBindingTarg
             }
             KeyBindingSlot::Controller
             | KeyBindingSlot::Controller1P
-            | KeyBindingSlot::Controller2P => {
+            | KeyBindingSlot::Controller2P
+            | KeyBindingSlot::Midi => {
                 let controls = gamepad_controls_for_lane_device(bindings, lane, slot.device());
                 if controls.is_empty() { "(none)".to_string() } else { controls.join(" / ") }
             }
@@ -811,7 +826,8 @@ fn format_target_control(bindings: &[BindingConfigEntry], target: KeyBindingTarg
             }
             KeyBindingSlot::Controller
             | KeyBindingSlot::Controller1P
-            | KeyBindingSlot::Controller2P => {
+            | KeyBindingSlot::Controller2P
+            | KeyBindingSlot::Midi => {
                 read_scratch_gamepad_slots_for_device(bindings, lane, slot.device())
                     .get(direction)
                     .unwrap_or_else(|| "(none)".to_string())
@@ -833,7 +849,8 @@ fn format_action_binding(input: &ProfileInputConfig, target: KeyBindingTarget) -
         }
         KeyBindingSlot::Controller
         | KeyBindingSlot::Controller1P
-        | KeyBindingSlot::Controller2P => match action_controller_binding(input, action, slot) {
+        | KeyBindingSlot::Controller2P
+        | KeyBindingSlot::Midi => match action_controller_binding(input, action, slot) {
             ActionControllerBinding::Explicit(controls) if !controls.is_empty() => {
                 controls.join(" / ")
             }

@@ -101,6 +101,20 @@ impl SharedInputBackend {
     pub fn delivery_summary(&self) -> bmz_core::latency::DistributionSummary {
         self.delivery.summary()
     }
+
+    /// Discard stale UI input on a route change. Only controls already seen
+    /// by the consumer need a release. The producer blocks held keys until up.
+    pub(super) fn discard_pending_and_release(&self) {
+        let mut buffer = self.buffer.lock().unwrap_or_else(|e| e.into_inner());
+        buffer.events.clear();
+        buffer.blocked.clear();
+        let timestamp = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
+        for mut event in buffer.delivered.values().cloned().collect::<Vec<_>>() {
+            event.kind = InputKind::Release;
+            event.timestamp = timestamp;
+            buffer.events.push_back((event, None));
+        }
+    }
 }
 
 impl InputBackend for SharedInputBackend {

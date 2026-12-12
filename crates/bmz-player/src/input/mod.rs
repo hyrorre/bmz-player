@@ -18,6 +18,7 @@ pub mod macos;
 mod macos_clock;
 #[cfg(any(target_os = "macos", test))]
 mod macos_keys;
+pub(crate) mod midi;
 #[cfg(windows)]
 mod native_capture;
 pub mod rawinput;

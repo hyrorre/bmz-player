@@ -282,14 +282,24 @@ where
                         bail!("replay import accepts only one PATH, got: {}", paths[1]);
                     }
                     for flag in flags.iter().filter(|arg| arg.starts_with('-')) {
-                        if !matches!(flag.as_str(), "--overwrite" | "--controller") {
+                        if !matches!(flag.as_str(), "--overwrite" | "--controller" | "--midi") {
                             bail!("unknown replay import flag: {flag}");
                         }
                     }
+                    use bmz_core::input::InputDeviceKind;
+                    let device = match (
+                        flags.iter().any(|arg| arg == "--controller"),
+                        flags.iter().any(|arg| arg == "--midi"),
+                    ) {
+                        (false, false) => InputDeviceKind::Keyboard,
+                        (true, false) => InputDeviceKind::Controller,
+                        (false, true) => InputDeviceKind::Midi,
+                        (true, true) => bail!("--controller and --midi are mutually exclusive"),
+                    };
                     Ok(Command::Replay(ReplayCommand::Import {
                         path,
                         overwrite: flags.iter().any(|arg| arg == "--overwrite"),
-                        controller: flags.iter().any(|arg| arg == "--controller"),
+                        device,
                     }))
                 }
                 Some(sub) => bail!("unknown replay subcommand: {sub}. Use: import"),

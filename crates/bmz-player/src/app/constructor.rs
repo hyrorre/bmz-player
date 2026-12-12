@@ -313,6 +313,7 @@ impl WinitApp {
             ),
             raw_input_bridge,
             gamepad,
+            midi: Default::default(),
             event_loop_probe: if options.latency_event_loop_probe {
                 Some(event_loop_probe::Probe::start(event_proxy.clone())?)
             } else {

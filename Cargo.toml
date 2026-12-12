@@ -74,6 +74,7 @@ ffmpeg-next = { version = "9.1", default-features = false, features = [
 wgpu = "29"
 winit = "0.30"
 gilrs = "0.10"
+midir = "0.11.2"
 egui = "0.34"
 egui-winit = "0.34"
 egui-wgpu = "0.34"

@@ -219,13 +219,13 @@ impl AppInputRuntime {
         pressed_buttons: &[GamepadPressedButton],
     ) {
         self.pressed_play_inputs
-            .retain(|(_, control)| matches!(control, PhysicalControl::KeyboardKey(_)));
+            .retain(|(_, control)| !matches!(control, PhysicalControl::GamepadButton(_)));
         for button in pressed_buttons {
             self.pressed_play_inputs
                 .insert((button.device_id, PhysicalControl::GamepadButton(button.name.clone())));
         }
         self.select_navigation_holds.retain(|source| {
-            matches!(source.1, PhysicalControl::KeyboardKey(_))
+            !matches!(source.1, PhysicalControl::GamepadButton(_))
                 || self.pressed_play_inputs.remove(source)
         });
     }

@@ -492,7 +492,7 @@ fn help_text_lists_supported_options() {
     for flag in ["--codec", "--encoder", "--bitrate", "--metadata"] {
         assert!(help.contains(flag), "export help is missing {flag}");
     }
-    assert!(help.contains("replay import <PATH> [--overwrite] [--controller]"));
+    assert!(help.contains("replay import <PATH> [--overwrite] [--controller | --midi]"));
     assert!(help.contains("table add"));
     assert!(help.contains("table list"));
     assert!(help.contains("table fetch"));
@@ -811,9 +811,17 @@ fn parse_command_routes_replay_import() {
         Command::Replay(ReplayCommand::Import {
             path: "/player".to_string(),
             overwrite: true,
-            controller: true,
+            device: bmz_core::input::InputDeviceKind::Controller,
         })
     );
+    assert!(matches!(
+        parse_command(["replay", "import", "/player", "--midi"]).unwrap(),
+        Command::Replay(ReplayCommand::Import {
+            device: bmz_core::input::InputDeviceKind::Midi,
+            ..
+        })
+    ));
+    assert!(parse_command(["replay", "import", "/player", "--midi", "--controller"]).is_err());
     assert!(parse_command(["replay", "import", "/player", "--unknown"]).is_err());
     assert!(parse_command(["replay", "import", "/player", "/other"]).is_err());
 }

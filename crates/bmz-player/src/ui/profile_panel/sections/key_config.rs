@@ -161,7 +161,9 @@ fn build_key_binding_rows(
                     .listening
                     .is_some_and(|active| active.key_mode == key_mode && active.target == target);
                 let value = if listening {
-                    if target.slot().is_controller() {
+                    if target.slot() == KeyBindingSlot::Midi {
+                        tr!(section.text, "profile-key-config-listen-midi")
+                    } else if target.slot().is_controller() {
                         tr!(section.text, "profile-key-config-listen-button")
                     } else {
                         tr!(section.text, "profile-key-config-listen-key")

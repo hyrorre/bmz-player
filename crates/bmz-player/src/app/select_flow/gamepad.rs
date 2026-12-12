@@ -21,6 +21,20 @@ fn select_scratch_is_idle(last_tick_at: Option<Instant>, tick_at: Instant) -> bo
 
 impl WinitApp {
     pub(super) fn consume_captured_gamepad_events(&mut self) {
+        self.midi.configure(&self.boot.profile_config.input.midi);
+        for event in self.midi.poll() {
+            if self.jobs.profile_change.is_none() {
+                let control = ControlInputEvent {
+                    device: event.device,
+                    physical: Some(event.control.clone()),
+                    pressed: event.kind == bmz_core::input::InputKind::Press,
+                    repeat: false,
+                    timestamp: event.timestamp,
+                    synthesized_analog_axis: false,
+                };
+                self.route_captured_control(control, event);
+            }
+        }
         let should_log_raw_input = self.should_log_gamepad_key_config_raw_input();
         let configs = gamepad_scratch_configs(&self.boot.profile_config.input);
         let slots = crate::input::gamepad::GamepadSlotMap::from_device_ids(
@@ -111,12 +125,6 @@ impl WinitApp {
             return;
         }
         let control_event = ControlInputEvent::gamepad_button(event);
-        let navigation_blocked = self.select_navigation_blocks_gamepad_input(event.timestamp);
-        if self.route_select_navigation_control(&control_event, navigation_blocked) {
-            return;
-        }
-        self.input.track_control(&control_event);
-        let input = self.resolve_control_event(control_event);
         let mut device_event = crate::input::gamepad::to_device_input_event(event);
         if should_bypass_analog_scratch_bounce(
             event,
@@ -124,6 +132,28 @@ impl WinitApp {
         ) {
             device_event.bounce_policy = InputBouncePolicy::Bypass;
         }
+        self.route_captured_control(control_event, device_event);
+    }
+
+    fn route_captured_control(
+        &mut self,
+        control_event: ControlInputEvent,
+        device_event: bmz_gameplay::input::backend::DeviceInputEvent,
+    ) {
+        use bmz_gameplay::input::backend::PhysicalControl;
+        let (name, midi) = match &device_event.control {
+            PhysicalControl::GamepadButton(name) => (name, false),
+            PhysicalControl::Midi(name) => (name, true),
+            _ => return,
+        };
+        let pressed = control_event.pressed;
+        let navigation_blocked =
+            self.select_navigation_blocks_gamepad_input(control_event.timestamp);
+        if self.route_select_navigation_control(&control_event, navigation_blocked) {
+            return;
+        }
+        self.input.track_control(&control_event);
+        let input = self.resolve_control_event(control_event);
         let released = self.release_select_ir_battle_hold(&input, Some(device_event.clone()));
         // holdは物理状態を正とする。2回押しなどの単発操作はこの後のフィルターを通す。
         self.sync_select_holds_from_pressed_controls();
@@ -139,10 +169,10 @@ impl WinitApp {
             return;
         }
         // キーコンフィグの入力待ちは解決前の生の名前を使い、通常操作へ流さない。
-        if self.capture_egui_key_config_gamepad(&event.name, event.pressed) {
+        if self.capture_egui_key_config_button(name, pressed, midi) {
             return;
         }
-        if event.pressed
+        if pressed
             && self.select.key_config_edit.is_none()
             && input.scene().has_shortcut(InputActionConfig::OpenRandomTrainer)
         {
@@ -156,8 +186,8 @@ impl WinitApp {
         if in_settings_stack(&self.select.folder_stack)
             && self.select.key_config_edit.as_ref().is_some_and(|session| session.listening)
         {
-            if event.pressed {
-                self.apply_key_config_gamepad(&event.name);
+            if pressed {
+                self.apply_key_config_button(name, midi);
             }
             return;
         }
@@ -245,7 +275,7 @@ impl WinitApp {
             return;
         }
         if self.select.key_config_edit.as_ref().is_some_and(|session| session.listening) {
-            self.apply_key_config_gamepad(&control);
+            self.apply_key_config_button(&control, false);
             return;
         }
         if self.viewer_waiting {

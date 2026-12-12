@@ -5,6 +5,7 @@ import {
   MODERATION_ACTIONS,
   USER_MODERATION_STATUSES,
 } from '../../shared/constants/moderation'
+import { IR_DEVICE_TYPES } from '../../shared/constants/ir'
 import type { IrArrangeOptions } from '../../shared/types/ir'
 
 const jsonText = <T>(name: string, fallback: string) =>
@@ -248,9 +249,7 @@ export const scores = sqliteTable(
     cb: integer('cb').notNull(),
     minBp: integer('min_bp').notNull(),
     minCb: integer('min_cb').notNull(),
-    deviceType: text('device_type', { enum: ['keyboard', 'controller'] })
-      .notNull()
-      .default('keyboard'),
+    deviceType: text('device_type', { enum: IR_DEVICE_TYPES }).notNull().default('keyboard'),
     doubleOption: text('double_option', { enum: ['off', 'battle', 'battle_auto_scratch'] })
       .notNull()
       .default('off'),
@@ -341,9 +340,7 @@ export const bestScores = sqliteTable(
     maxCombo: integer('max_combo').notNull(),
     minBp: integer('min_bp').notNull(),
     minCb: integer('min_cb').notNull(),
-    deviceType: text('device_type', { enum: ['keyboard', 'controller'] })
-      .notNull()
-      .default('keyboard'),
+    deviceType: text('device_type', { enum: IR_DEVICE_TYPES }).notNull().default('keyboard'),
     doubleOption: text('double_option', { enum: ['off', 'battle', 'battle_auto_scratch'] })
       .notNull()
       .default('off'),
@@ -546,7 +543,7 @@ export const courseScores = sqliteTable(
     serverReceivedAt: integer('server_received_at', { mode: 'timestamp_ms' })
       .notNull()
       .default(sql`(unixepoch('subsec') * 1000)`),
-    deviceType: text('device_type', { enum: ['keyboard', 'controller'] }).notNull(),
+    deviceType: text('device_type', { enum: IR_DEVICE_TYPES }).notNull(),
     evidence: jsonText<Record<string, unknown>>('evidence', '{}'),
     verification: text('verification', { enum: ['unverified', 'signed_backfill', 'verified_play'] })
       .notNull()
@@ -580,7 +577,7 @@ export const bestCourseScores = sqliteTable(
     courseClear: integer('course_clear', { mode: 'boolean' }).notNull(),
     maxCombo: integer('max_combo').notNull(),
     bp: integer('bp').notNull(),
-    deviceType: text('device_type', { enum: ['keyboard', 'controller'] }).notNull(),
+    deviceType: text('device_type', { enum: IR_DEVICE_TYPES }).notNull(),
     gauge: text('gauge').notNull(),
     lnPolicy: text('ln_policy').notNull(),
     ruleMode: text('rule_mode', { enum: ['Beatoraja', 'Lr2Oraja', 'Dx'] })

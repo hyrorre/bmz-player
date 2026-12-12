@@ -23,8 +23,27 @@ pub struct PlayModeInputConfig {
     pub hispeed: BTreeMap<LaneConfig, HispeedDirectionConfig>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MidiPortChoice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MidiInputConfig {
+    pub enabled: bool,
+    /// None selects all input ports. A missing selected ID never falls back to all ports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<MidiPortChoice>,
+    /// 0 listens to all channels, 1..=16 select the channel as shown on a keyboard.
+    pub channel: u8,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileInputConfig {
+    #[serde(default)]
+    pub midi: MidiInputConfig,
     /// 旧 profile の読込互換用。入力動作には使用せず、保存時は出力しない。
     #[serde(default, skip_serializing)]
     pub scratch_mode: ScratchInputMode,
@@ -91,6 +110,7 @@ pub struct ProfileInputConfig {
 impl ProfileInputConfig {
     pub(super) fn persisted_eq(&self, other: &Self) -> bool {
         let Self {
+            midi,
             scratch_mode: _,
             select_input_mode,
             start_key,
@@ -111,7 +131,8 @@ impl ProfileInputConfig {
             controller_release_bounce_ms,
             invert_e2_key_green_number,
         } = self;
-        *select_input_mode == other.select_input_mode
+        *midi == other.midi
+            && *select_input_mode == other.select_input_mode
             && *start_key == other.start_key
             && *ui == other.ui
             && *play == other.play

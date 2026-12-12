@@ -29,6 +29,7 @@ pub enum InputDeviceKind {
     #[default]
     Keyboard,
     Controller,
+    Midi,
 }
 
 impl InputDeviceKind {
@@ -36,6 +37,7 @@ impl InputDeviceKind {
         match self {
             Self::Keyboard => "keyboard",
             Self::Controller => "controller",
+            Self::Midi => "midi",
         }
     }
 }

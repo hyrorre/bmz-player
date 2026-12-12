@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { db, schema } from 'hub:db'
 import { isUniqueConstraintError } from '../utils/db_errors'
 import { assertCanSubmit } from './moderation/enforcement'
+import { isDeviceType } from './ir/common'
 import { assertSupportedClientVersion } from './ir/client_version'
 import { IrIdempotencyCollisionError } from './ir/idempotency'
 import { fillMissingMetadata } from './ir/metadata'
@@ -27,7 +28,12 @@ import {
   validateSeedOptions,
   type IrRequestUser,
 } from './ir'
-import type { IrArrangeOptions, IrRuleMode, IrVerificationStatus } from '../../shared/types/ir'
+import type {
+  IrArrangeOptions,
+  IrDeviceType,
+  IrRuleMode,
+  IrVerificationStatus,
+} from '../../shared/types/ir'
 
 const LN_POLICY_ALIASES = new Map([
   ['AutoLn', 'AutoLn'],
@@ -45,8 +51,6 @@ const LN_POLICY_ALIASES = new Map([
   ['force_hcn', 'ForceHcn'],
   ['force_hln', 'ForceHln'],
 ])
-const DEVICE_TYPES = new Set(['keyboard', 'controller'])
-type CourseDeviceType = 'keyboard' | 'controller'
 
 export interface CourseScoreSubmission {
   client: { name: string; version: string; platform: string }
@@ -80,7 +84,7 @@ export interface CourseScoreSubmission {
     entries: Record<string, unknown>[]
     played_at?: string | number | null
   }
-  play_options: { device_type: string } & Record<string, unknown>
+  play_options: { device_type: IrDeviceType } & Record<string, unknown>
   evidence?: Record<string, unknown>
   idempotency_key: string
 }
@@ -188,10 +192,7 @@ export function validateCourseScoreSubmission(value: unknown): CourseScoreSubmis
   if (!payload.idempotency_key || typeof payload.idempotency_key !== 'string') {
     throw new Error('idempotency_key is required')
   }
-  if (
-    !isRecord(payload.play_options) ||
-    !DEVICE_TYPES.has(String(payload.play_options.device_type))
-  ) {
+  if (!isRecord(payload.play_options) || !isDeviceType(payload.play_options.device_type)) {
     throw new Error('play_options.device_type is invalid')
   }
   validateSeedOptions(payload.play_options)
@@ -272,7 +273,7 @@ export async function submitCourseScore(
   const clearRank = CLEAR_RANK[payload.result.clear] ?? 0
   const verification = prior?.verification ?? (await resolveVerification(user.id, payload))
 
-  const deviceType = payload.play_options.device_type as CourseDeviceType
+  const deviceType = payload.play_options.device_type
   // best 更新と同じ値を参照するため、DB default に任せずアプリ側で
   // 受信時刻を確定させる。
   const serverReceivedAt = new Date()
@@ -433,7 +434,7 @@ async function upsertBestCourseScore(
     courseClear: payload.result.course_clear,
     maxCombo: payload.result.max_combo,
     bp: payload.result.bp,
-    deviceType: payload.play_options.device_type as CourseDeviceType,
+    deviceType: payload.play_options.device_type,
     gauge: payload.rule.gauge,
     lnPolicy: payload.rule.ln_policy,
     ruleMode: payload.rule.rule_mode,

@@ -433,14 +433,22 @@ pub fn candidate_metrics(result: &PlayResult) -> CandidateMetrics {
 }
 
 pub fn classify_replay_device_type(events: &[ReplayEvent]) -> InputDeviceKind {
-    let (keyboard, controller) = events.iter().filter(|event| event.kind == InputKind::Press).fold(
-        (0_u32, 0_u32),
-        |(keyboard, controller), event| match event.device_kind {
-            InputDeviceKind::Keyboard => (keyboard + 1, controller),
-            InputDeviceKind::Controller => (keyboard, controller + 1),
-        },
-    );
-    if controller > keyboard { InputDeviceKind::Controller } else { InputDeviceKind::Keyboard }
+    let (mut keyboard, mut controller, mut midi) = (0, 0, 0);
+    for event in events.iter().filter(|event| event.kind == InputKind::Press) {
+        match event.device_kind {
+            InputDeviceKind::Keyboard => keyboard += 1,
+            InputDeviceKind::Controller => controller += 1,
+            InputDeviceKind::Midi => midi += 1,
+        }
+    }
+    // Keep the existing keyboard/controller tie break for mixed recordings.
+    if midi > keyboard.max(controller) {
+        InputDeviceKind::Midi
+    } else if controller > keyboard {
+        InputDeviceKind::Controller
+    } else {
+        InputDeviceKind::Keyboard
+    }
 }
 
 fn evaluate_slot_update(

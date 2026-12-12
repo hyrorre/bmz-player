@@ -203,6 +203,69 @@ pub(in crate::ui::profile_panel) fn build_profile_input_section(
             });
             ui.small(tr!(text, "settings-entry-description-select-input-mode"));
             ui.separator();
+            let midi = &mut profile.input.midi;
+            let status = &section.key_config.midi;
+            ui.checkbox(&mut midi.enabled, tr!(text, "settings-midi-enabled"));
+            ui.small(tr!(text, "settings-midi-help"));
+            ui.add_enabled_ui(midi.enabled, |ui| {
+                let all = tr!(text, "settings-midi-all");
+                ui.horizontal_wrapped(|ui| {
+                    let current =
+                        midi.port.as_ref().map_or_else(|| all.clone(), |p| p.name.clone());
+                    egui::ComboBox::new("midi_port", tr!(text, "settings-midi-port"))
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut midi.port, None, &all);
+                            for port in &status.ports {
+                                ui.selectable_value(
+                                    &mut midi.port,
+                                    Some(port.choice.clone()),
+                                    &port.choice.name,
+                                )
+                                .on_hover_text(&port.choice.id);
+                            }
+                        });
+                    egui::ComboBox::new("midi_channel", tr!(text, "settings-midi-channel"))
+                        .selected_text(if midi.channel == 0 {
+                            all.clone()
+                        } else {
+                            midi.channel.to_string()
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut midi.channel, 0, all);
+                            for ch in 1..=16 {
+                                ui.selectable_value(&mut midi.channel, ch, ch.to_string());
+                            }
+                        });
+                    if ui.button(tr!(text, "settings-midi-reconnect")).clicked() {
+                        section.key_config.reconnect_midi = true;
+                    }
+                });
+                if midi.enabled {
+                    let names: Vec<_> = status
+                        .ports
+                        .iter()
+                        .filter(|p| p.connected)
+                        .map(|p| p.choice.name.as_str())
+                        .collect();
+                    if names.is_empty() {
+                        ui.label(tr!(text, "common-disconnected"));
+                    } else {
+                        ui.label(format!(
+                            "{}  {}",
+                            tr!(text, "common-connected"),
+                            names.join(", ")
+                        ));
+                    }
+                    if !status.pressed.is_empty() {
+                        ui.monospace(status.pressed.join("   "));
+                    }
+                    if let Some(error) = &status.error {
+                        ui.colored_label(ui.visuals().warn_fg_color, error);
+                    }
+                }
+            });
+            ui.separator();
             for (label, config) in [
                 (tr!(text, "settings-input-controller-1p"), &mut profile.input.gamepad1),
                 (tr!(text, "settings-input-controller-2p"), &mut profile.input.gamepad2),

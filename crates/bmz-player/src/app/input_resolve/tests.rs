@@ -34,6 +34,39 @@ fn profile() -> ProfileConfig {
 }
 
 #[test]
+fn midi_input_resolves_separately_from_pads_and_survives_pad_resync() {
+    use crate::config::key_config::restore_key_mode_defaults;
+    let mut input = profile().input;
+    for mode in [KeyMode::K7, KeyMode::K14] {
+        restore_key_mode_defaults(&mut input, mode, KeyBindingSlot::Midi).unwrap();
+    }
+    let mut pipeline = Pipeline::new(input, both_slots());
+    let midi = |note: u8, pressed| ControlInputEvent {
+        physical: Some(PhysicalControl::Midi(format!("Note{note}"))),
+        ..pad(SPARE, "Button9", pressed)
+    };
+    assert_eq!(
+        select_action(&pipeline.event(midi(49, true))),
+        Some(SelectAction::Move(SelectMove::Previous))
+    );
+    assert_eq!(
+        select_action(&pipeline.event(midi(51, true))),
+        Some(SelectAction::Move(SelectMove::Next))
+    );
+    assert_eq!(decide_action(&pipeline.event(midi(53, true))), Some(DecideAction::Confirm));
+    assert_eq!(pipeline.press(midi(65, true)).lane().unwrap().side, PlayerSide::P2);
+    pipeline.event(midi(47, true));
+    pipeline.runtime.replace_gamepad_pressed_controls(&[]);
+    assert!(pipeline.holds().0);
+    pipeline.event(midi(47, false));
+    assert!(!pipeline.holds().0);
+    pipeline.start_play(KeyMode::K14);
+    let event = pipeline.event(midi(71, true));
+    assert_eq!(event.play().unwrap().lane().unwrap().lane, Lane::Key14);
+    assert_eq!(event.play().unwrap().slot, None);
+}
+
+#[test]
 fn random_trainer_resolves_assigned_keyboard_and_controller_shortcuts_during_play() {
     let mut profile = profile();
     let action = InputActionConfig::OpenRandomTrainer;

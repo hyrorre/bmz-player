@@ -26,8 +26,8 @@ pub fn run_replay_command_with_paths_and_profile(
     profile_id: Option<&str>,
 ) -> Result<()> {
     match command {
-        ReplayCommand::Import { path, overwrite, controller } => {
-            import_replays(app_paths, profile_id, &path, overwrite, controller)
+        ReplayCommand::Import { path, overwrite, device } => {
+            import_replays(app_paths, profile_id, &path, overwrite, device)
         }
     }
 }
@@ -37,7 +37,7 @@ fn import_replays(
     profile_id: Option<&str>,
     path: &str,
     overwrite: bool,
-    controller: bool,
+    device: InputDeviceKind,
 ) -> Result<()> {
     app_paths.ensure_dirs()?;
     let app_config = if app_paths.config_toml.exists() {
@@ -59,8 +59,7 @@ fn import_replays(
     let mut score_db = ScoreDatabase::open(&profile_paths.score_db)?;
     let mut request = ImportBeatorajaReplaysRequest::new(path);
     request.overwrite_protected_slots = overwrite;
-    request.device_kind =
-        if controller { InputDeviceKind::Controller } else { InputDeviceKind::Keyboard };
+    request.device_kind = device;
     let mut report =
         import_beatoraja_replays(&library_db, &mut score_db, &profile_paths, &request)?;
     if !report.issues.is_empty() {

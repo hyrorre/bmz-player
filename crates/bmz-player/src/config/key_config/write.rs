@@ -90,7 +90,8 @@ pub(super) fn apply_action_binding(
         // 共通・1P・2P は互いの entry を消さず、編集した側だけを書き換える。
         KeyBindingSlot::Controller
         | KeyBindingSlot::Controller1P
-        | KeyBindingSlot::Controller2P => {
+        | KeyBindingSlot::Controller2P
+        | KeyBindingSlot::Midi => {
             write_action_gamepad_bindings(input, action, slot.device(), &[control.to_string()]);
         }
     }
@@ -112,7 +113,8 @@ pub(super) fn clear_action_binding(
         // 1P / 2P は明示的な未割り当てとして保存し、共通設定へ戻さない。
         KeyBindingSlot::Controller
         | KeyBindingSlot::Controller1P
-        | KeyBindingSlot::Controller2P => {
+        | KeyBindingSlot::Controller2P
+        | KeyBindingSlot::Midi => {
             write_action_gamepad_bindings(input, action, slot.device(), &[]);
         }
     }
@@ -180,7 +182,7 @@ pub(super) fn write_scratch_gamepad_bindings_for_device(
     slots: &ScratchGamepadSlots,
 ) {
     remove_lane_device_bindings(bindings, lane, device);
-    if device != "gamepad" {
+    if is_side_specific_gamepad_device(device) {
         // 番号付きへ書き込むときは wildcard を消して二重マッチを防ぐ。
         bindings.retain(|entry| {
             !(entry.device.eq_ignore_ascii_case("gamepad") && entry.lane == Some(lane))
@@ -198,7 +200,7 @@ pub(super) fn write_scratch_gamepad_bindings_for_device(
             written = true;
         }
     }
-    if !written {
+    if !written && is_gamepad_device(device) {
         bindings.push(gamepad_play_binding_for_device(device, "", lane));
     }
 }
@@ -210,7 +212,7 @@ pub(super) fn write_lane_gamepad_bindings_for_device(
     controls: &[String],
 ) {
     remove_lane_device_bindings(bindings, lane, device);
-    if device != "gamepad" {
+    if is_side_specific_gamepad_device(device) {
         bindings.retain(|entry| {
             !(entry.device.eq_ignore_ascii_case("gamepad") && entry.lane == Some(lane))
         });
@@ -220,7 +222,7 @@ pub(super) fn write_lane_gamepad_bindings_for_device(
         bindings.push(gamepad_play_binding_for_device(device, control, lane));
         written = true;
     }
-    if !written {
+    if !written && is_gamepad_device(device) {
         // コントローラーのレーンを外したときは、`control = ""` の marker で
         // 「明示的な未割り当て」を残す。選曲入力の 7K / 14K 間のフォールバックを止める。
         bindings.push(gamepad_play_binding_for_device(device, "", lane));

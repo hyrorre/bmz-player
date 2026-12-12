@@ -58,7 +58,7 @@ pub(super) fn select_action(event: &ResolvedInput) -> Option<SelectAction> {
     let control = event.scene();
     if event.is_keyboard() {
         keyboard_select_action(control)
-    } else if event.is_controller() {
+    } else if event.is_button_input() {
         controller_select_action(control)
     } else {
         None
@@ -176,7 +176,7 @@ pub(super) fn decide_action(event: &ResolvedInput) -> Option<DecideAction> {
             Some(StandardKey::Escape) => return Some(DecideAction::Cancel),
             _ => {}
         }
-    } else if !event.is_controller() {
+    } else if !event.is_button_input() {
         return None;
     }
     control.is_enter().then_some(DecideAction::Confirm)

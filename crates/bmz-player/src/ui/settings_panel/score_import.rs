@@ -64,6 +64,7 @@ pub(in crate::ui) fn build_score_import_section(
                     InputDeviceKind::Controller,
                     tr!(text, "settings-score-import-controller"),
                 );
+                ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
             });
             if ui.button(tr!(text, "settings-score-import-button")).clicked() {
                 let trimmed = path.trim();
@@ -129,6 +130,7 @@ pub(in crate::ui) fn build_replay_import_section(
                 ui.label("入力デバイス");
                 ui.selectable_value(device_type, InputDeviceKind::Keyboard, "Keyboard");
                 ui.selectable_value(device_type, InputDeviceKind::Controller, "Controller");
+                ui.selectable_value(device_type, InputDeviceKind::Midi, "MIDI");
             });
             ui.checkbox(overwrite, "既存のローカルReplayスロットも上書きする");
             if ui.add_enabled(progress.is_none(), egui::Button::new("Replayをインポート")).clicked()

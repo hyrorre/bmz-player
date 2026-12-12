@@ -13,7 +13,8 @@ impl KeyboardSlots {
             KeyBindingSlot::KeyboardSecondary => self.secondary,
             KeyBindingSlot::Controller
             | KeyBindingSlot::Controller1P
-            | KeyBindingSlot::Controller2P => None,
+            | KeyBindingSlot::Controller2P
+            | KeyBindingSlot::Midi => None,
         }
     }
 }
@@ -86,7 +87,8 @@ impl ScratchKeyboardSlots {
                 _,
                 KeyBindingSlot::Controller
                 | KeyBindingSlot::Controller1P
-                | KeyBindingSlot::Controller2P,
+                | KeyBindingSlot::Controller2P
+                | KeyBindingSlot::Midi,
             ) => None,
         }
     }
@@ -112,7 +114,8 @@ impl ScratchKeyboardSlots {
                 _,
                 KeyBindingSlot::Controller
                 | KeyBindingSlot::Controller1P
-                | KeyBindingSlot::Controller2P,
+                | KeyBindingSlot::Controller2P
+                | KeyBindingSlot::Midi,
             ) => {}
         }
     }
@@ -361,6 +364,9 @@ pub fn action_controller_binding(
     action: InputActionConfig,
     slot: KeyBindingSlot,
 ) -> ActionControllerBinding {
+    if slot == KeyBindingSlot::Midi {
+        return ActionControllerBinding::Explicit(action_controls_for_slot(input, action, slot));
+    }
     let common = action_controls_for_slot(input, action, KeyBindingSlot::Controller);
     if slot == KeyBindingSlot::Controller {
         return ActionControllerBinding::Explicit(common);

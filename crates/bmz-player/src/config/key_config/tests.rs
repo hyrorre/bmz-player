@@ -18,6 +18,85 @@ fn action_target(action: InputActionConfig, slot: KeyBindingSlot) -> KeyBindingT
 }
 
 #[test]
+fn midi_slot_restore_learn_and_clear_only_change_midi_bindings() {
+    use crate::config::play_input::{lane_binding_for_key_mode, normalize_profile_input};
+    use bmz_gameplay::input::backend::{DeviceId, PhysicalControl};
+    let slot = KeyBindingSlot::Midi;
+    for (mode, notes, scratch) in [
+        (KeyMode::K4, (53..=56).collect::<Vec<_>>(), vec![]),
+        (KeyMode::K5, (53..=57).collect(), vec![49, 51]),
+        (KeyMode::K6, (53..=58).collect(), vec![]),
+        (KeyMode::K7, (53..=59).collect(), vec![49, 51]),
+        (KeyMode::K8, (53..=60).collect(), vec![]),
+        (KeyMode::K9, (52..=60).collect(), vec![]),
+        (KeyMode::K10, (53..=57).chain(65..=69).collect(), vec![49, 51, 73, 75]),
+        (KeyMode::K14, (53..=59).chain(65..=71).collect(), vec![49, 51, 73, 75]),
+    ] {
+        let mut profile = ProfileConfig::new_default("midi", "MIDI", 0);
+        let other = |profile: &ProfileConfig| {
+            resolve_play_bindings(&profile.input, mode)
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.device != "midi")
+                .collect::<Vec<_>>()
+        };
+        let before = other(&profile);
+        restore_key_mode_defaults(&mut profile.input, mode, slot).unwrap();
+        let binding = lane_binding_for_key_mode(&profile.input, mode).unwrap();
+        for (lane, note) in key_lanes_for_key_mode(mode).into_iter().zip(notes) {
+            let name = format!("Note{note}");
+            assert_eq!(format_play_binding(&profile, mode, key_target(lane, slot)), name);
+            assert_eq!(
+                binding.resolve(DeviceId(41), &PhysicalControl::Midi(name)),
+                Some(lane_from_config(lane))
+            );
+        }
+        for (lane, pair) in
+            scratch_lanes_for_key_mode(mode).into_iter().zip(scratch.as_chunks::<2>().0)
+        {
+            for (direction, note) in
+                [ScratchDirection::Up, ScratchDirection::Down].into_iter().zip(pair)
+            {
+                assert_eq!(
+                    format_play_binding(&profile, mode, scratch_target(lane, direction, slot)),
+                    format!("Note{note}")
+                );
+            }
+        }
+        let target = key_target(LaneConfig::Key1, slot);
+        apply_play_binding(&mut profile.input, mode, target, "PitchBend+").unwrap();
+        assert_eq!(format_play_binding(&profile, mode, target), "PitchBend+");
+        clear_play_binding(&mut profile.input, mode, target).unwrap();
+        normalize_profile_input(&mut profile.input);
+        assert_eq!(format_play_binding(&profile, mode, target), "(none)");
+        assert_eq!(other(&profile), before, "{mode:?}");
+    }
+}
+
+#[test]
+fn midi_common_defaults_migrate_once_and_keep_explicit_removals() {
+    use crate::config::play_input::normalize_profile_input;
+    let mut profile = ProfileConfig::new_default("midi", "MIDI", 0);
+    profile.input.ui.version = 6;
+    profile.input.ui.bindings.retain(|e| e.device != "midi");
+    normalize_profile_input(&mut profile.input);
+    let start = action_target(InputActionConfig::E1, KeyBindingSlot::Midi);
+    let select = action_target(InputActionConfig::E2, KeyBindingSlot::Midi);
+    assert_eq!(format_play_binding(&profile, KeyMode::K7, start), "Note47");
+    assert_eq!(format_play_binding(&profile, KeyMode::K7, select), "Note48");
+    clear_play_binding(&mut profile.input, KeyMode::K7, start).unwrap();
+    apply_play_binding(&mut profile.input, KeyMode::K7, select, "Note99").unwrap();
+    profile.input.midi.enabled = true;
+    profile.input.midi.channel = 16;
+    profile.input = toml::from_str(&toml::to_string(&profile.input).unwrap()).unwrap();
+    normalize_profile_input(&mut profile.input);
+    assert_eq!(format_play_binding(&profile, KeyMode::K7, start), "(none)");
+    assert_eq!(format_play_binding(&profile, KeyMode::K7, select), "Note99");
+    assert!(profile.input.midi.enabled);
+    assert_eq!(profile.input.midi.channel, 16);
+}
+
+#[test]
 fn random_trainer_is_configurable_and_remains_unassigned_after_normalization() {
     let mut profile = ProfileConfig::new_default("default", "Player", 0);
     let action = InputActionConfig::OpenRandomTrainer;

@@ -1,6 +1,6 @@
 use super::*;
 
-pub const UI_INPUT_BINDING_VERSION: u32 = 6;
+pub const UI_INPUT_BINDING_VERSION: u32 = 7;
 
 pub const PLAY_KEYBOARD_SHORTCUT_ACTIONS: &[InputActionConfig] = &[
     InputActionConfig::PlayHispeedDown,
@@ -84,11 +84,21 @@ pub fn default_bindings() -> Vec<BindingConfigEntry> {
     bindings
 }
 
+pub fn default_midi_actions() -> [BindingConfigEntry; 2] {
+    [("Note47", InputActionConfig::E1), ("Note48", InputActionConfig::E2)].map(
+        |(control, action)| BindingConfigEntry {
+            device: "midi".to_owned(),
+            ..action_binding(control, action)
+        },
+    )
+}
+
 pub fn default_ui_bindings() -> Vec<BindingConfigEntry> {
     default_keyboard_bindings()
         .into_iter()
         .filter(|entry| entry.action.is_some())
         .chain(default_gamepad_bindings().into_iter().filter(|entry| entry.action.is_some()))
+        .chain(default_midi_actions())
         .collect()
 }
 

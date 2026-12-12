@@ -370,6 +370,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     if let Some(capture) = &self.gamepad {
                         capture.set_focused(self.ui.focused);
                     }
+                    self.midi.set_focused(self.ui.focused);
                     let effective_frame_limit = self.current_frame_limit();
                     tracing::info!(
                         previous_effective_focused,

@@ -19,6 +19,7 @@ impl InputBounceConfig {
     pub const fn threshold_for(self, control: &PhysicalControl) -> u64 {
         match control {
             PhysicalControl::KeyboardKey(_) => self.keyboard_threshold_us,
+            PhysicalControl::Midi(_) => 0,
             PhysicalControl::GamepadButton(_) | PhysicalControl::HidButton(_) => {
                 self.controller_threshold_us
             }
@@ -84,6 +85,7 @@ impl InputBounceFilter {
             {
                 let device_kind = match &event.control {
                     PhysicalControl::KeyboardKey(_) => "keyboard",
+                    PhysicalControl::Midi(_) => "midi",
                     PhysicalControl::GamepadButton(_) | PhysicalControl::HidButton(_) => {
                         "controller"
                     }

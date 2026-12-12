@@ -14,6 +14,8 @@ export const MAX_REPLAY_BYTES = 4 * 1024 * 1024
  */
 export const MAX_BATCH_SCORES = 50
 
+export const IR_DEVICE_TYPES = ['keyboard', 'controller', 'midi'] as const
+
 export const IR_RANKING_MAX_OFFSET = 100_000
 export const IR_PLAYER_SCORE_PAGE_SIZE = 50
 export const IR_DISTRIBUTION_PAGE_SIZE = 50

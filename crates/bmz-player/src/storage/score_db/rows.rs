@@ -194,6 +194,7 @@ pub(super) fn device_type_from_row(
     match value.as_str() {
         "keyboard" => Ok(InputDeviceKind::Keyboard),
         "controller" => Ok(InputDeviceKind::Controller),
+        "midi" => Ok(InputDeviceKind::Midi),
         _ => Err(rusqlite::Error::FromSqlConversionFailure(
             index,
             rusqlite::types::Type::Text,
