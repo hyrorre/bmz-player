@@ -264,6 +264,8 @@ beatoraja由来のmode名に合わせ、BMZのkey modeを次の`play_mode`へ変
 | 9K | `popn-9k` |
 | 10K | `beat-10k` |
 | 14K | `beat-14k` |
+| 24K | `keyboard-24k` |
+| 48K | `keyboard-24k-double` |
 
 4K / 6K / 8KはSPとして扱います。rianIR側では保存だけでなく、ランキング、検索、
 ユーザー統計、譜面表示のmode classifierへ追加します。同じSHA-256の

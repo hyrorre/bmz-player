@@ -731,6 +731,11 @@ mod tests {
         assert_eq!(lamp.items[1].name, "2 DAYS AGO");
         let density = folders.iter().find(|folder| folder.id == "density").unwrap();
         assert_eq!(density.items[0].items.len(), 46);
+        let levels = folders.iter().find(|folder| folder.id == "level").unwrap();
+        for id in ["24k", "48k"] {
+            let group = levels.items.iter().find(|item| item.id == id).unwrap();
+            assert_eq!(group.items.len(), 14);
+        }
         let new = folders.iter().find(|folder| folder.id == "new").unwrap();
         assert!(matches!(
             folder_item(new, VIRTUAL_FOLDER_PATH_PREFIX),

@@ -2,11 +2,7 @@ use super::*;
 
 /// beatoraja `BMSPlayerRule.calculateDefaultTotal` 相当。
 pub fn default_gauge_total(total_notes: u32) -> f64 {
-    let notes = total_notes as f64;
-    if notes <= 0.0 {
-        return 260.0;
-    }
-    260.0_f64.max(7.605 * notes / (0.01 * notes + 6.5))
+    bmz_chart::model::beatoraja_default_total(KeyMode::K7, total_notes)
 }
 
 /// LR2oraja endlessdream `BMSPlayerRule.calculateDefaultTotal` 相当。
@@ -39,8 +35,17 @@ pub fn gauge_total_for_play(
     rule_mode: RuleMode,
 ) -> f64 {
     if let Some(percent) = metadata.bmson_total_percent {
-        let base = gauge_total_for_chart_and_rule_mode(None, total_notes, rule_mode);
+        let base = if rule_mode == RuleMode::Beatoraja {
+            bmz_chart::model::beatoraja_default_total(metadata.key_mode, total_notes)
+        } else {
+            gauge_total_for_chart_and_rule_mode(None, total_notes, rule_mode)
+        };
         return if percent > 0.0 { base * (percent / 100.0) } else { base };
+    }
+    if rule_mode == RuleMode::Beatoraja && metadata.key_mode.is_keyboard() {
+        return metadata.total.filter(|total| *total > 0.0).unwrap_or_else(|| {
+            bmz_chart::model::beatoraja_default_total(metadata.key_mode, total_notes)
+        });
     }
     gauge_total_for_chart_and_rule_mode(metadata.total, total_notes, rule_mode)
 }

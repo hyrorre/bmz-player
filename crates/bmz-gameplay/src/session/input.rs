@@ -171,7 +171,8 @@ pub fn update_lane_key_states(session: &mut GameSession, inputs: &[InputEvent]) 
 /// beatoraja の `auto_minduration` (80ms) 経過で `auto_presstime` を MIN_VALUE に戻す挙動に対応。
 /// beatoraja 同様、LN ホールド中 (`state.processing != null`) は release しない。
 pub fn apply_auto_key_release(session: &mut GameSession, audio_now: TimeUs) {
-    for lane_index in 0..LANE_COUNT {
+    for &lane in session.chart.metadata.key_mode.active_lanes() {
+        let lane_index = lane.index();
         if let Some(release_at) = session.lane_auto_release_at[lane_index]
             && audio_now.0 >= release_at.0
             && session.judge.lanes[lane_index].active_long.is_none()
@@ -179,7 +180,7 @@ pub fn apply_auto_key_release(session: &mut GameSession, audio_now: TimeUs) {
             push_skin_runtime_event(
                 session,
                 SkinRuntimeEventKind::Input(InputEvent {
-                    lane: Lane::ALL[lane_index],
+                    lane,
                     kind: InputKind::Release,
                     time: release_at,
                     source: InputSource::Auto,
@@ -422,7 +423,8 @@ pub fn rebase_pre_ready_visual_times(session: &mut GameSession, chart_time: Time
     }
 
     let clock_delta_us = chart_time.0.saturating_sub(wall_clock_now.0);
-    for lane_index in 0..LANE_COUNT {
+    for &lane in session.chart.metadata.key_mode.active_lanes() {
+        let lane_index = lane.index();
         for time in [
             &mut session.lane_keyon_started_at[lane_index],
             &mut session.lane_keyoff_started_at[lane_index],
@@ -451,7 +453,8 @@ pub fn update_scratch_angle_phase(session: &mut GameSession, render_now: TimeUs)
         return;
     }
 
-    for lane_index in 0..LANE_COUNT {
+    for &lane in session.chart.metadata.key_mode.active_lanes() {
+        let lane_index = lane.index();
         if session.lane_keyon_started_at[lane_index].is_none() {
             continue;
         }
@@ -524,7 +527,10 @@ fn closest_pending_scratch_lane(
     time: TimeUs,
     scratch_lane_mask: &[bool; LANE_COUNT],
 ) -> Option<Lane> {
-    Lane::ALL
+    chart
+        .metadata
+        .key_mode
+        .active_lanes()
         .iter()
         .copied()
         .filter(|lane| scratch_lane_mask[lane.index()])
@@ -888,7 +894,7 @@ fn is_processed_long_start(session: &GameSession, note: &NoteEvent) -> bool {
 
 pub fn process_mine_passes(session: &mut GameSession, audio_now: TimeUs) -> Vec<JudgementEvent> {
     let mut lane_keyon_started_at = [None; LANE_COUNT];
-    for lane in Lane::ALL {
+    for &lane in session.chart.metadata.key_mode.active_lanes() {
         let idx = lane.index();
         let Some(keyon_started_at) = session.lane_keyon_started_at[idx] else {
             continue;
@@ -913,9 +919,8 @@ pub fn process_mine_passes(session: &mut GameSession, audio_now: TimeUs) -> Vec<
 }
 
 pub fn process_misses(session: &mut GameSession, audio_now: TimeUs) -> Vec<JudgementEvent> {
-    session.judge.free_zone_autoplay = std::array::from_fn(|i| {
-        session.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(Lane::ALL[i]))
-    });
+    session.judge.free_zone_autoplay =
+        session.autoplay.as_ref().map_or([false; LANE_COUNT], |auto| auto.lane_mask());
     let judge_time = session.timing_map.reflected_judge_time(audio_now);
     let auto_lanes = session.autoplay.as_ref();
     let outcome = session.judge.process_misses_at(

@@ -315,7 +315,13 @@ impl AppliedArrange {
 
 impl AppliedArrange {
     pub fn packed_beatoraja_seed_from_sides(&self) -> Option<i64> {
-        if self.legacy_seed {
+        // A fixed layout on just one side may be impossible to express as a seed.
+        // Never turn an incomplete DP seed into an SP seed in course history or IR.
+        if self.legacy_seed
+            || (self.seed_2p.is_none()
+                && (self.source_key_mode.is_some_and(KeyMode::is_double)
+                    || self.double_option.is_battle()))
+        {
             return None;
         }
         let p1 = RandomOptionSeed::new(u32::try_from(self.seed?).ok()?)?;
@@ -334,7 +340,7 @@ impl AppliedArrange {
         }
         let packed = self.packed_beatoraja_seed_from_sides()?;
         let has_p2 = self.seed_2p.is_some();
-        (has_p2 == matches!(key_mode, KeyMode::K10 | KeyMode::K14)).then_some(packed)
+        (has_p2 == key_mode.is_double()).then_some(packed)
     }
 }
 
@@ -533,9 +539,9 @@ mod seven_to_six;
 mod sp_to_dp;
 
 pub(crate) use arrange_mirror::{CopiedArrangement, mirror_copied_arrangement};
+pub(crate) use arrange_pipeline::preview_arrange_pattern;
 pub(crate) use arrange_pipeline::second_player_lane_mask;
 pub use arrange_pipeline::{apply_arrange, apply_arrange_pair, generate_arrange_seed};
-pub(crate) use arrange_pipeline::{flipped_dp_lane, preview_arrange_pattern};
 pub use build::{
     InitialSessionHispeed, apply_placeholder_session_visuals, build_game_session,
     build_game_session_with_input_backend, initial_session_hispeed,

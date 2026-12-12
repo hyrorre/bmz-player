@@ -15,6 +15,8 @@ pub struct SkinReloadRequest {
     pub play9: bool,
     pub play10: bool,
     pub play14: bool,
+    pub play24: bool,
+    pub play48: bool,
     pub offsets: bool,
 }
 
@@ -32,6 +34,8 @@ impl SkinReloadRequest {
             || self.play9
             || self.play10
             || self.play14
+            || self.play24
+            || self.play48
     }
 
     pub fn any(self) -> bool {
@@ -51,6 +55,8 @@ impl SkinReloadRequest {
         self.play9 |= other.play9;
         self.play10 |= other.play10;
         self.play14 |= other.play14;
+        self.play24 |= other.play24;
+        self.play48 |= other.play48;
         self.offsets |= other.offsets;
     }
 }

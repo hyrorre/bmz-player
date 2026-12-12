@@ -138,6 +138,9 @@ pub(super) struct ResolvedLane {
 impl ResolvedLane {
     /// 各側の KEY 番号。7K/14K は 1..=7、9K は 1..=9。スクラッチは `None`。
     pub(super) fn side_key(self) -> Option<u8> {
+        if self.mode.is_keyboard() {
+            return self.lane.keyboard_pitch().map(|_| self.mode.side_key(self.lane) as u8);
+        }
         let index = match self.lane {
             Lane::Key1 => 1,
             Lane::Key2 => 2,
@@ -153,7 +156,7 @@ impl ResolvedLane {
             Lane::Key12 => 12,
             Lane::Key13 => 13,
             Lane::Key14 => 14,
-            Lane::Scratch | Lane::Scratch2 => return None,
+            _ => return None,
         };
         if self.mode == KeyMode::K9 {
             return Some(index);
@@ -354,7 +357,15 @@ impl ResolvedControl {
             ResolvedLane {
                 lane: binding.lane,
                 mode,
-                side: lane_side(binding.lane),
+                side: if mode.is_keyboard() {
+                    if mode.is_second_player(binding.lane) {
+                        PlayerSide::P2
+                    } else {
+                        PlayerSide::P1
+                    }
+                } else {
+                    lane_side(binding.lane)
+                },
                 scratch,
                 scene_scratch: scratch.map(|direction| match direction {
                     ScratchDirection::Up => SceneScratch::Up,
@@ -837,6 +848,10 @@ struct ActionEntry {
 
 impl ActionTable {
     pub(super) fn from_config(input: &ProfileInputConfig) -> Self {
+        Self::for_play(input, KeyMode::K7)
+    }
+
+    pub(super) fn for_play(input: &ProfileInputConfig, key_mode: KeyMode) -> Self {
         let mut table = Self::default();
         for entry in &input.ui.bindings {
             let Some(action) = entry.action else { continue };
@@ -850,7 +865,10 @@ impl ActionTable {
             if entry.control.is_empty() {
                 continue;
             }
-            let controls = keyboard_aliases(device, &entry.control);
+            let controls = keyboard_aliases(
+                device,
+                crate::config::play_input::play_action_control(key_mode, entry),
+            );
             for control in controls {
                 table.entries.push(ActionEntry {
                     device,

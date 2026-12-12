@@ -287,11 +287,8 @@ fn play_options(
     let mut play_options = crate::app::offline_play_options(profile);
     if options.battle {
         ensure!(
-            matches!(
-                chart.metadata.key_mode,
-                bmz_core::lane::KeyMode::K5 | bmz_core::lane::KeyMode::K7
-            ),
-            "--battle for video export requires a 5K or 7K chart"
+            chart.metadata.key_mode.battle_mode().is_some(),
+            "--battle for video export requires a 5K, 7K or 24K chart"
         );
         play_options.session_mode = crate::select_options::SessionMode::AutoplayBattle;
         play_options.play_config_key_mode = Some(chart.metadata.key_mode);

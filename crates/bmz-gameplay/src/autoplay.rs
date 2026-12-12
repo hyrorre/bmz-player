@@ -32,8 +32,12 @@ impl AutoplayController {
         Self { lanes: enabled, ..Self::default() }
     }
 
+    pub(crate) fn lane_mask(&self) -> [bool; LANE_COUNT] {
+        self.lanes
+    }
+
     pub fn is_full(&self) -> bool {
-        self.lanes.iter().all(|enabled| *enabled)
+        self.lanes == [true; LANE_COUNT]
     }
 
     pub fn is_lane_enabled(&self, lane: Lane) -> bool {
@@ -42,7 +46,7 @@ impl AutoplayController {
 
     pub fn poll_until(&mut self, chart: &PlayableChart, now: TimeUs) -> Vec<InputEvent> {
         let mut out = Vec::new();
-        for lane in Lane::ALL {
+        for &lane in chart.metadata.key_mode.active_lanes() {
             if !self.is_lane_enabled(lane) {
                 continue;
             }
@@ -111,7 +115,7 @@ impl AutoplayController {
 
     /// A conditional branch moves the cursors but retains already played heads.
     pub(crate) fn resume_at(&mut self, chart: &PlayableChart, start_time: TimeUs) {
-        for lane in Lane::ALL {
+        for &lane in chart.metadata.key_mode.active_lanes() {
             self.next_note_index[lane.index()] =
                 chart.notes_for_lane(lane).partition_point(|note| note.time < start_time);
         }

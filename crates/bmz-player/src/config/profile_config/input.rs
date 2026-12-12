@@ -340,24 +340,4 @@ impl SelectInputModeConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub enum LaneConfig {
-    Scratch,
-    Key1,
-    Key2,
-    Key3,
-    Key4,
-    Key5,
-    Key6,
-    Key7,
-    // 2P lanes for 10K/14K
-    Scratch2,
-    Key8,
-    Key9,
-    Key10,
-    Key11,
-    Key12,
-    Key13,
-    Key14,
-}
+pub use bmz_core::lane::Lane as LaneConfig;

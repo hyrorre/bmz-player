@@ -451,7 +451,7 @@ fn select_snapshot_rows_centers_selection_and_copies_score_summary() {
                 key_long_heads: 1,
                 ..Default::default()
             }],
-            lane_note_counts: Default::default(),
+            lane_note_counts: [None; bmz_core::lane::LANE_COUNT],
             end_density: Some(21.6),
             bpm_graph_segments: select_bpm_graph_segments(
                 &[

@@ -54,7 +54,9 @@ fn play_judge_region_count(snapshot: &RenderSnapshot, skin: &SkinContext) -> usi
     if snapshot.opponent.is_some()
         && matches!(
             (snapshot.skin_attempt.source_key_mode, snapshot.key_mode),
-            (None | Some(KeyMode::K5), KeyMode::K10) | (None | Some(KeyMode::K7), KeyMode::K14)
+            (None | Some(KeyMode::K5), KeyMode::K10)
+                | (None | Some(KeyMode::K7), KeyMode::K14)
+                | (None | Some(KeyMode::K24), KeyMode::K48)
         )
     {
         2

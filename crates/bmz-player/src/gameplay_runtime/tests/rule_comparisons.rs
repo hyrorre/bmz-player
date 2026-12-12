@@ -174,7 +174,7 @@ fn measure_dense_chart_rule_scoring() {
     let mut chart = super::result_settlement::single_note_chart();
     let dense = Arc::make_mut(&mut chart);
     let tap = dense.lane_notes[Lane::Key1.index()][0].clone();
-    dense.lane_notes = Default::default();
+    dense.lane_notes = std::array::from_fn(|_| Vec::new());
     dense.total_notes = 1600;
     dense.end_time = TimeUs(10_000_000);
     for chord in 0..400 {

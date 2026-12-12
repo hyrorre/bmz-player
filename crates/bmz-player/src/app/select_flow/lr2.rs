@@ -157,8 +157,7 @@ impl WinitApp {
     pub(super) fn apply_lr2_option_lane(&mut self, lane: Lane) -> bool {
         let lane = self.selected_arrange_option_lane(lane);
         // LR2 key 3 changes FLIP under a DP key filter and BATTLE otherwise.
-        let dp_filter =
-            matches!(self.select.select_mode_filter, SelectModeFilter::K14 | SelectModeFilter::K10);
+        let dp_filter = self.select.select_mode_filter.key_mode().is_some_and(KeyMode::is_double);
         let (button, direction) = match lane {
             Lane::Key1 | Lane::Key8 => (10, 1),
             Lane::Key2 => (42, 1),

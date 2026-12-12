@@ -58,7 +58,7 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
         bar_scroll_progress: 0.0,
         bar_scroll_rows: None,
         selected_chart_id: Some(1),
-        lane_note_counts: Default::default(),
+        lane_note_counts: [None; bmz_core::lane::LANE_COUNT],
         selected_score_date_sec: 0,
         last_played_at: None,
         lr2_skin_settings: None,
@@ -158,7 +158,7 @@ pub fn sample_play_scene() -> AppSceneSnapshot {
         ..Default::default()
     };
 
-    for (index, lane) in Lane::ALL.into_iter().enumerate() {
+    for (index, lane) in snapshot.key_mode.active_lanes().iter().copied().enumerate() {
         snapshot.visible_notes[lane.index()].push(VisibleNote {
             lane,
             time: TimeUs(12_500_000 + index as i64 * 80_000),
@@ -255,7 +255,7 @@ pub fn sample_result_scene() -> AppSceneSnapshot {
         gauge_value: 84.0,
         gauge_type: bmz_core::clear::GaugeType::Normal as i32,
         total_notes: 1000,
-        lane_scores: Default::default(),
+        lane_scores: [None; bmz_core::lane::LANE_COUNT],
         duration_ms: 120_000,
         note_display_duration_ms: None,
         initial_bpm: 150.0,

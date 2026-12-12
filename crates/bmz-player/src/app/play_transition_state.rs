@@ -529,7 +529,7 @@ impl PlayOptionInput {
                 gamepad_slots,
             )
             .unwrap_or_else(|_| LaneBinding { entries: Vec::new() });
-        let actions = super::input_resolve::ActionTable::from_config(profile_input);
+        let actions = super::input_resolve::ActionTable::for_play(profile_input, key_mode);
         Self { key_mode, binding, scratch_binding, actions, gamepad_slots }
     }
 
@@ -545,7 +545,7 @@ impl PlayOptionInput {
             key_mode,
             binding,
             scratch_binding,
-            actions: super::input_resolve::ActionTable::from_config(&profile_input),
+            actions: super::input_resolve::ActionTable::for_play(&profile_input, key_mode),
             gamepad_slots: Default::default(),
         }
     }
@@ -584,6 +584,9 @@ impl PlayOptionInput {
         control: &PhysicalControl,
         action: InputActionConfig,
     ) -> bool {
+        if matches!(control, PhysicalControl::Midi(_)) && self.resolves_lane(device, control) {
+            return false;
+        }
         let slot = self.slot(device, control);
         self.actions.has_action(control, slot, action)
             || (action == InputActionConfig::E1
@@ -626,7 +629,7 @@ impl PendingPlayVisualInput {
             suppress_human_input,
             lane_keyon_started_at: [None; LANE_COUNT],
             lane_keyoff_started_at: [None; LANE_COUNT],
-            held_keys: Default::default(),
+            held_keys: std::array::from_fn(|_| Default::default()),
             lane_scratch_angle_delta_ms: [0; LANE_COUNT],
             scratch_angle_last_render_at: None,
         }

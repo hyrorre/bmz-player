@@ -169,6 +169,34 @@ name = "LEVEL {value}"
 query = "mode == '10K' && level == {value}"
 insert_at = 1
 
+[[folders.items]]
+id = "24k"
+name = "24KEYS"
+items = [
+  { id = "level-0", name = "LEVEL 0", query = "mode == '24K' && level <= 0" },
+  { id = "level-13", name = "LEVEL 13〜", query = "mode == '24K' && level >= 13" },
+]
+[folders.items.generate]
+values = "1..=12"
+id = "level-{value}"
+name = "LEVEL {value}"
+query = "mode == '24K' && level == {value}"
+insert_at = 1
+
+[[folders.items]]
+id = "48k"
+name = "48KEYS"
+items = [
+  { id = "level-0", name = "LEVEL 0", query = "mode == '48K' && level <= 0" },
+  { id = "level-13", name = "LEVEL 13〜", query = "mode == '48K' && level >= 13" },
+]
+[folders.items.generate]
+values = "1..=12"
+id = "level-{value}"
+name = "LEVEL {value}"
+query = "mode == '48K' && level == {value}"
+insert_at = 1
+
 [[folders]]
 id = "new"
 name = "NEW"

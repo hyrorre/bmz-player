@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 use bmz_chart::model::{NoteEvent, NoteKind, PlayableChart, TimingEventKind};
 use bmz_core::ids::{NoteId, SoundId};
-use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
+use bmz_core::lane::{LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
 
 use crate::config::profile_config::EXTRA_NOTE_MAX_DEPTH;
@@ -111,7 +111,7 @@ impl Tempo {
 }
 
 fn is_scratch(lane: Lane) -> bool {
-    matches!(lane, Lane::Scratch | Lane::Scratch2)
+    lane.is_scratch_or_wheel()
 }
 
 fn scored(note: &NoteEvent) -> bool {
@@ -257,15 +257,15 @@ pub(super) fn add_extra_notes(
         .active_lanes()
         .iter()
         .copied()
-        .filter(|lane| !primary_only || lane.index() < 8)
+        .filter(|lane| !primary_only || !chart.metadata.key_mode.is_second_player(*lane))
         .collect();
     let eligible: Vec<_> =
         lanes.iter().copied().filter(|&lane| scratch || !is_scratch(lane)).collect();
     if eligible.is_empty() {
         return false;
     }
-    let dp = !primary_only && matches!(chart.metadata.key_mode, KeyMode::K10 | KeyMode::K14);
-    let side = |lane: Lane| usize::from(dp && lane.index() >= 8);
+    let mode = chart.metadata.key_mode;
+    let side = |lane: Lane| usize::from(mode.is_second_player(lane));
     let tempo = Tempo::new(chart);
     let mut indices: [LaneIndex; LANE_COUNT] =
         std::array::from_fn(|i| LaneIndex::new(chart, Lane::ALL[i], &tempo));
@@ -297,7 +297,7 @@ pub(super) fn add_extra_notes(
     for &lane in &lanes {
         for note in chart.lane_notes[lane.index()].iter().filter(|n| scored(n)) {
             for sound in note.sounds().map(&key).collect::<BTreeSet<_>>() {
-                affinity.entry(sound).or_default()[lane.index()] += 1;
+                affinity.entry(sound).or_insert([0; LANE_COUNT])[lane.index()] += 1;
             }
         }
     }
@@ -340,7 +340,7 @@ pub(super) fn add_extra_notes(
             }
             let event = &chart.bgm_events[event_index];
             let sound = key(event.sound);
-            let counts = affinity.get(&sound).copied().unwrap_or_default();
+            let counts = affinity.get(&sound).copied().unwrap_or([0; LANE_COUNT]);
             let hash = sound.hash();
             let rotation = (hash % eligible.len() as u64) as usize;
             let primary = (0..eligible.len())

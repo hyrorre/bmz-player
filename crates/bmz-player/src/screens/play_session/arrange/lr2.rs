@@ -39,7 +39,7 @@ pub(super) fn lr2_random_arrange_pattern(
         };
         merge_lane_permutation(&mut pattern, &perm);
     }
-    Some(pattern.into_iter().map(|lane| lane as u8).collect())
+    Some(pattern.into_iter().take(key_mode.pattern_len()).map(|lane| lane as u8).collect())
 }
 
 /// One side's LR2 RANDOM lanes. LR2 shuffles the keys only, as

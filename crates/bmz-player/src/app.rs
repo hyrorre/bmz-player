@@ -920,7 +920,8 @@ struct WinitApp {
     viewer_paused_play_elapsed: Option<TimeUs>,
     skip_result: bool,
     select: SelectRuntimeState,
-    play: PlayRuntimeState,
+    // The last play snapshot includes all lane buffers. Box it with the other play state once at startup.
+    play: Box<PlayRuntimeState>,
     result: Box<ResultRuntimeState>,
     jobs: AppJobs,
     integrations: IntegrationRuntimeState,

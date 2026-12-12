@@ -120,8 +120,11 @@ pub(super) fn finalize_playable_chart(
     }
     if draft.total_is_bmson_percent {
         draft.metadata.bmson_total_percent = Some(draft.metadata.total.unwrap_or(100.0));
-        draft.metadata.total =
-            Some(bmson_total_on_bms_scale(draft.metadata.total, beatoraja_total_notes));
+        draft.metadata.total = Some(bmson_total_on_bms_scale(
+            draft.metadata.total,
+            beatoraja_total_notes,
+            draft.metadata.key_mode,
+        ));
     }
     draft.end_time = compute_end_time(&draft);
 
@@ -186,13 +189,12 @@ fn beatoraja_total_note_count(
     })
 }
 
-fn beatoraja_default_total(total_notes: u32) -> f64 {
-    let notes = f64::from(total_notes);
-    260.0_f64.max(7.605 * notes / (0.01 * notes + 6.5))
-}
-
-fn bmson_total_on_bms_scale(raw_total: Option<f64>, total_notes: u32) -> f64 {
-    let default_total = beatoraja_default_total(total_notes);
+fn bmson_total_on_bms_scale(
+    raw_total: Option<f64>,
+    total_notes: u32,
+    key_mode: bmz_core::lane::KeyMode,
+) -> f64 {
+    let default_total = crate::model::beatoraja_default_total(key_mode, total_notes);
     raw_total
         .filter(|total| *total > 0.0)
         .map_or(default_total, |total| total / 100.0 * default_total)
@@ -273,6 +275,7 @@ mod difficulty_tests {
         beatoraja_total_note_count, bmson_total_on_bms_scale, infer_beatoraja_difficulty_name,
     };
     use crate::model::LongNoteMode;
+    use bmz_core::lane::KeyMode;
 
     #[test]
     fn infers_difficulty_with_beatoraja_text_priority() {
@@ -308,12 +311,15 @@ mod difficulty_tests {
 
     #[test]
     fn converts_bmson_total_percent_to_beatoraja_bms_scale() {
-        assert_eq!(bmson_total_on_bms_scale(Some(100.0), 100), 260.0);
-        assert_eq!(bmson_total_on_bms_scale(Some(200.0), 100), 520.0);
-        assert_eq!(bmson_total_on_bms_scale(Some(0.0), 100), 260.0);
+        assert_eq!(bmson_total_on_bms_scale(Some(100.0), 100, KeyMode::K7), 260.0);
+        assert_eq!(bmson_total_on_bms_scale(Some(200.0), 100, KeyMode::K7), 520.0);
+        assert_eq!(bmson_total_on_bms_scale(Some(0.0), 100, KeyMode::K7), 260.0);
 
         let expected = 7.605 * 1_000.0 / (10.0 + 6.5);
-        assert!((bmson_total_on_bms_scale(Some(100.0), 1_000) - expected).abs() < f64::EPSILON);
+        assert!(
+            (bmson_total_on_bms_scale(Some(100.0), 1_000, KeyMode::K7) - expected).abs()
+                < f64::EPSILON
+        );
     }
 
     #[test]

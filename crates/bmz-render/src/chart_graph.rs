@@ -4,7 +4,7 @@ use bmz_chart::model::{
     LongNoteMode, LongNotePair, NoteEvent, NoteKind, PlayableChart, TimingEventKind,
 };
 use bmz_core::ids::NoteId;
-use bmz_core::lane::{KeyMode, Lane};
+use bmz_core::lane::KeyMode;
 use bmz_core::time::TimeUs;
 use bmz_skin_document::ResultNoteGraphBucket;
 
@@ -64,7 +64,7 @@ pub fn build_note_graph_buckets(
     let mut buckets = vec![ResultNoteGraphBucket::default(); seconds];
     for note in sorted_graph_notes(chart) {
         let second = note_graph_second(note.time, seconds);
-        let is_scratch = matches!(note.lane, Lane::Scratch | Lane::Scratch2);
+        let is_scratch = note.lane.is_scratch_or_wheel();
         let body_index = if is_scratch { 1 } else { 4 };
         match note.kind {
             NoteKind::Tap | NoteKind::FreeZoneEnd => {

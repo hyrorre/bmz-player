@@ -143,6 +143,114 @@ fn engine(rule: RuleMode, mode: KeyMode, rank: i32, algorithm: JudgeAlgorithm) -
 }
 
 #[test]
+fn keyboard_keys_and_each_wheel_use_the_reference_judge_boundaries() {
+    use Judge::{Bad, Good, Great, PGreat};
+    for mode in [KeyMode::K24, KeyMode::K48] {
+        for (rule, bands, bad, miss, end_fast, end_slow) in [
+            (
+                RuleMode::Beatoraja,
+                [30_000, 90_000, 200_000],
+                [240_000, 320_000],
+                [650_000, 200_000],
+                [25_000, 75_000, 140_000],
+                [160_000, 200_000, 260_000],
+            ),
+            (
+                RuleMode::Lr2Oraja,
+                [21_000, 60_000, 120_000],
+                [200_000; 2],
+                [1_000_000, 0],
+                [120_000; 3],
+                [120_000; 3],
+            ),
+            (
+                RuleMode::Dx,
+                [16_666, 33_333, 116_666],
+                [200_000; 2],
+                [500_000, 200_000],
+                [116_666; 3],
+                [116_666; 3],
+            ),
+        ] {
+            let e = engine(rule, mode, 100, JudgeAlgorithm::Combo);
+            for &lane in mode.active_lanes() {
+                assert!(!e.scratch_lane_mask[lane.index()]);
+                let press = e.window_set.press_window(lane);
+                assert_eq!([press.empty_poor_fast_us, press.empty_poor_slow_us], miss);
+                assert_eq!(e.window_set.long_release_margin_us(lane), 0);
+                for (sign, bad, end) in [(-1, bad[0], end_fast), (1, bad[1], end_slow)] {
+                    let release = long_end_window(e.window_set, false, sign);
+                    for (window, bands) in [(press, bands), (release, end)] {
+                        assert_eq!(window.bands(sign < 0), bands);
+                        let [pg, gr, gd] = bands;
+                        for (bound, expected) in [(pg, PGreat), (gr, Great), (gd, Good), (bad, Bad)]
+                        {
+                            let at = if bound == pg {
+                                PGreat
+                            } else if bound == gr {
+                                Great
+                            } else {
+                                expected
+                            };
+                            assert_eq!(classify_normal_delta(sign * bound, window), Some(at));
+                            let next = if bound < gr {
+                                Some(Great)
+                            } else if bound < gd {
+                                Some(Good)
+                            } else if bound < bad {
+                                Some(Bad)
+                            } else {
+                                None
+                            };
+                            assert_eq!(
+                                classify_normal_delta(sign * (bound + 1), window),
+                                next,
+                                "{mode:?} {rule:?} {lane:?} {sign} {bound}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn keyboard_wheel_long_notes_release_like_keys_without_a_reverse_press() {
+    for mode in [KeyMode::K24, KeyMode::K48] {
+        for &lane in mode.active_lanes().iter().filter(|lane| lane.is_wheel()) {
+            for ln in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn] {
+                let mut chart =
+                    chart_with_lane_long_start(lane, TimeUs(1_000_000), TimeUs(2_000_000));
+                chart.lane_notes[Lane::Key1.index()].clear();
+                chart.metadata.key_mode = mode;
+                chart.metadata.long_note_mode = ln;
+                for (early, expected) in [
+                    (25_000, Judge::PGreat),
+                    (25_001, Judge::Great),
+                    (75_001, Judge::Good),
+                    (140_001, Judge::Bad),
+                ] {
+                    let mut e = engine(RuleMode::Beatoraja, mode, 100, JudgeAlgorithm::Combo);
+                    e.process_input(&chart, press_lane_at(lane, TimeUs(1_000_000)));
+                    let mut out =
+                        e.process_input(&chart, release_lane_at(lane, TimeUs(2_000_000 - early)));
+                    if out.events.is_empty() && ln == LongNoteMode::Ln {
+                        out = e.process_misses(&chart, TimeUs(2_000_001));
+                    }
+                    assert_eq!(
+                        out.events.last().map(|ev| ev.judge),
+                        Some(expected),
+                        "{mode:?} {lane:?} {ln:?} {early}"
+                    );
+                    assert!(e.lanes[lane.index()].active_long.is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn omitted_rank_on_imported_bms_and_bmson_uses_each_formats_default() {
     use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
     let bms = "#TITLE Rank\n#BPM 120\n#WAV01 note.wav\n#00111:01\n#00219:01\n";

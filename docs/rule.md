@@ -77,10 +77,11 @@ key modeからbeatorajaのplayer ruleに対応する`JudgeProperty`を選びま�
 - 5K / 10K: `FIVEKEYS`
 - 7K / 14K: `SEVENKEYS`
 - 9K: `PMS`
+- 24K / 48K は `KEYBOARD`
 - 4K / 6K / 8K: beatorajaに対応modeが無いため`SEVENKEYS`相当
 
 `#RANK`の倍率は、key modeから選ばれるbeatoraja `JudgeWindowRule`に従います。
-5K / 7K / 10K / 14KとBMZ拡張の4K / 6K / 8Kは`NORMAL`、9Kは`PMS`です。
+5K / 7K / 10K / 14K / 24K / 48KとBMZ拡張の4K / 6K / 8Kは`NORMAL`、9Kは`PMS`です。
 
 `NORMAL`:
 
@@ -113,6 +114,18 @@ BMSON `judge_rank` の整数値が0～4のときは、同じ値の `#RANK` と�
 PGREAT / BAD / MISSが固定、GREAT / GOODだけがrankで変化します。`NORMAL`でも
 PGREAT / GREAT / GOODがBADを超えないようにし、狭い上位判定が広い下位判定を
 逆転した場合は単調化します。
+
+24K / 48Kの鍵盤とホイールには同じ判定窓を使います。次の表は判定ランク100%、倍率変更なしの値です。単位はmsです。
+
+| 対象 | PGREAT | GREAT | GOOD | BAD | 空POOR |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 押下 FAST | 30 | 90 | 200 | 240 | 650 |
+| 押下 SLOW | 30 | 90 | 200 | 320 | 200 |
+| LN終端 FAST | 25 | 75 | 140 | 240 | — |
+| LN終端 SLOW | 160 | 200 | 260 | 320 | — |
+
+離鍵の猶予は0msです。ホイールの上と下は別のレーンで、終端での反転は不要です。
+LR2orajaとDXではそれぞれ通常のLR2判定、IIDX判定を使います。
 
 `PMS`はbeatoraja `judgeVanish[Bad] = false` / `MissCondition.ONE`に従います。
 BADはスコア/ゲージへ反映するがノーツを消費しないため、同じノーツを後続の
@@ -302,6 +315,7 @@ BSSの同方向Release後に吸収した逆方向Pressは、そのPressと同時
 - 5K / 10K: `FiveKeys`
 - 7K / 14K: `SevenKeys`
 - 9K: `Pms`
+- 24K / 48K は `Keyboard`
 - 4K / 6K / 8K: `SevenKeys`
 - course constraintのgauge指定がある場合はそれを優先
 
@@ -310,6 +324,10 @@ BSSの同方向Release後に吸収した逆方向Pressは、そのPressと同時
 ```text
 max(260.0, 7.605 * total_notes / (0.01 * total_notes + 6.5))
 ```
+
+24K / 48K の既定TOTALは `max(300, 7.605 * (total_notes + 100) / (0.01 * total_notes + 6.5))` です。
+通常ゲージは20%で始まり、クリアに70%必要です。BADで2%、POORで4%減ります。
+コース編集で24KEYSを指定すると、コースのゲージ種別にKeyboardを使います。
 
 ### LR2oraja
 

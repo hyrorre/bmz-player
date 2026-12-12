@@ -391,7 +391,7 @@ impl WinitApp {
             lane_note_counts: selected_chart_id
                 .and_then(|id| chart_distributions.get(&id))
                 .map(|chart| chart.lane_note_counts)
-                .unwrap_or_default(),
+                .unwrap_or([None; bmz_core::lane::LANE_COUNT]),
             selected_replay_slot: if self.select.ir_battle.active {
                 None
             } else {

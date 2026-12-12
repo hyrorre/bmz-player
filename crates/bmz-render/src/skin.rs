@@ -199,6 +199,7 @@ fn skin_note_index(document: &SkinDocument, lane: Lane, key_mode: KeyMode) -> us
 /// スキン側の並び順: 1P [Key1..KeyN, Scratch], 2P [Key(N+1)..Key(2N), Scratch2]
 fn beatoraja_note_index(lane: Lane, key_mode: KeyMode) -> usize {
     match key_mode {
+        KeyMode::K24 | KeyMode::K48 => lane.keyboard_index().unwrap_or(0),
         KeyMode::K5 => match lane {
             Lane::Key1 => 0,
             Lane::Key2 => 1,

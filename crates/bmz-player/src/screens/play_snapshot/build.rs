@@ -19,7 +19,7 @@ pub fn apply_prepared_chart_to_render_snapshot(
     let total_notes = if battle {
         bmz_gameplay::score::scored_note_count_excluding_lanes(
             chart,
-            &crate::screens::play_session::second_player_lane_mask(),
+            &crate::screens::play_session::second_player_lane_mask(chart.metadata.key_mode),
         )
     } else {
         scored_note_count(chart)
@@ -439,16 +439,21 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         bpm_graph_segments: Arc::clone(&cache.bpm_graph_segments),
         play_note_graphs: cache.play_note_graphs.clone(),
         autoplay: session.autoplay.as_ref().is_some_and(|autoplay| autoplay.is_full()),
-        battle_ghost_lanes,
+        battle_ghost_lanes: battle_ghost_lanes.into(),
         battle_ghost_misses: ghost.and_then(|ghost| ghost.display_misses.clone()),
         // AUTO SCRATCH lanes stay display-only under full autoplay as well.
-        auto_note_lanes: std::array::from_fn(|index| {
-            !session.display_only_lane_mask[index]
-                && (session.auto_scratch_lanes[index]
-                    || session.autoplay.as_ref().is_some_and(|autoplay| {
-                        !autoplay.is_full() && autoplay.is_lane_enabled(Lane::ALL[index])
-                    }))
-        }),
+        auto_note_lanes: session
+            .chart
+            .metadata
+            .key_mode
+            .map_active_lanes(|index| {
+                !session.display_only_lane_mask[index]
+                    && (session.auto_scratch_lanes[index]
+                        || session.autoplay.as_ref().is_some_and(|autoplay| {
+                            !autoplay.is_full() && autoplay.is_lane_enabled(Lane::ALL[index])
+                        }))
+            })
+            .into(),
         replay_playback: session.replay_player.is_some() && session.replay_lane_mask.is_none(),
         rule_mode_index: crate::skin_extension::rule_mode_index(session.rule_mode),
         ln_score_policy_index: None,
@@ -477,9 +482,9 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         table_text_fallback: String::new(),
         difficulty_tables: Default::default(),
         key_mode: session.chart.metadata.key_mode,
-        visible_notes: std::array::from_fn(|_| Vec::new()),
-        visible_mines: std::array::from_fn(|_| Vec::new()),
-        visible_potions: std::array::from_fn(|_| Vec::new()),
+        visible_notes: Default::default(),
+        visible_mines: Default::default(),
+        visible_potions: Default::default(),
         visible_free_zones: Vec::new(),
         recent_inputs: session
             .recent_inputs
@@ -552,30 +557,47 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         stop_lines: Vec::new(),
         time_lines: Vec::new(),
         visible_long_notes: Vec::new(),
-        keyon_ms: lane_keyon_ms(session, chart_now, play_elapsed_time),
-        keyoff_ms: lane_keyoff_ms(session, chart_now, play_elapsed_time),
-        keyon_started_at: session.lane_keyon_started_at,
-        keyoff_started_at: session.lane_keyoff_started_at,
+        keyon_ms: lane_keyon_ms(session, chart_now, play_elapsed_time).into(),
+        keyoff_ms: lane_keyoff_ms(session, chart_now, play_elapsed_time).into(),
+        keyon_started_at: session.lane_keyon_started_at.into(),
+        keyoff_started_at: session.lane_keyoff_started_at.into(),
         show_ln_tail_cap: session.show_ln_tail_cap,
         show_hidden_notes: session.show_hidden_notes,
         // beatoraja の TIMER_HCN_ACTIVE / TIMER_HCN_DAMAGE: HCN passing 中のみアクティブ。
-        hcn_active_ms: std::array::from_fn(|lane_index| {
-            session.lane_hcn_timer[lane_index].filter(|t| t.inclease).map(|t| {
-                ((chart_now.0 - t.since.0) / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+        hcn_active_ms: session
+            .chart
+            .metadata
+            .key_mode
+            .map_active_lanes(|lane_index| {
+                session.lane_hcn_timer[lane_index].filter(|t| t.inclease).map(|t| {
+                    ((chart_now.0 - t.since.0) / 1_000).clamp(i32::MIN as i64, i32::MAX as i64)
+                        as i32
+                })
             })
-        }),
-        hcn_damage_ms: std::array::from_fn(|lane_index| {
-            session.lane_hcn_timer[lane_index].filter(|t| !t.inclease).map(|t| {
-                ((chart_now.0 - t.since.0) / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32
+            .into(),
+        hcn_damage_ms: session
+            .chart
+            .metadata
+            .key_mode
+            .map_active_lanes(|lane_index| {
+                session.lane_hcn_timer[lane_index].filter(|t| !t.inclease).map(|t| {
+                    ((chart_now.0 - t.since.0) / 1_000).clamp(i32::MIN as i64, i32::MAX as i64)
+                        as i32
+                })
             })
-        }),
+            .into(),
         // beatoraja の TIMER_HOLD: LN ホールド中 (processing != null) のみアクティブ。
-        hold_ms: std::array::from_fn(|lane_index| {
-            session.judge.lanes[lane_index].active_long.map(|active| {
-                ((chart_now.0 - active.started_at.0) / 1_000)
-                    .clamp(i32::MIN as i64, i32::MAX as i64) as i32
+        hold_ms: session
+            .chart
+            .metadata
+            .key_mode
+            .map_active_lanes(|lane_index| {
+                session.judge.lanes[lane_index].active_long.map(|active| {
+                    ((chart_now.0 - active.started_at.0) / 1_000)
+                        .clamp(i32::MIN as i64, i32::MAX as i64) as i32
+                })
             })
-        }),
+            .into(),
         overlay: OverlaySnapshot::default(),
         stagefile_background: false,
         stagefile_image_size: None,

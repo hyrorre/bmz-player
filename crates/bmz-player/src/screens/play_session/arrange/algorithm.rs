@@ -131,11 +131,8 @@ pub(super) fn classify_lm_candidate(
 
 impl NoteArrangeGroup {
     pub(super) fn new(lanes: &[usize]) -> Self {
-        let scratch_lanes: Vec<usize> = lanes
-            .iter()
-            .copied()
-            .filter(|&lane| lane == Lane::Scratch.index() || lane == Lane::Scratch2.index())
-            .collect();
+        let scratch_lanes: Vec<usize> =
+            lanes.iter().copied().filter(|&lane| Lane::ALL[lane].is_scratch_or_wheel()).collect();
         Self {
             lanes: lanes.to_vec(),
             last_note_time: lanes.iter().copied().map(|lane| (lane, TimeUs(-10_000_000))).collect(),

@@ -690,9 +690,9 @@ mod tests {
     #[test]
     fn scan_song_roots_skips_unchanged_failed_files_until_file_or_importer_changes() {
         let root = make_temp_dir("scan-skip-failed");
-        let path = root.join("24key.bmson");
+        let path = root.join("unsupported.bmson");
         let unsupported = r#"{"version":"1.0.0","info":{"title":"Unsupported","artist":"T",
-            "genre":"T","level":1,"init_bpm":120,"resolution":240,"mode_hint":"keyboard-24k"},
+            "genre":"T","level":1,"init_bpm":120,"resolution":240,"mode_hint":"keyboard-36k"},
             "sound_channels":[]}"#;
         write_file(&path, unsupported);
 
@@ -724,7 +724,7 @@ mod tests {
         assert_eq!((retried.summary.failed, retried.summary.skipped), (1, 0));
 
         // A changed file is parsed again and can succeed.
-        write_file(&path, &unsupported.replace("keyboard-24k", "beat-7k"));
+        write_file(&path, &unsupported.replace("keyboard-36k", "beat-7k"));
         let fixed = scan_song_roots(&mut db, &roots, &scan_config(), 1_700_000_063, false).unwrap();
         assert_eq!((fixed.summary.imported, fixed.summary.failed), (1, 0));
         let status: String = db

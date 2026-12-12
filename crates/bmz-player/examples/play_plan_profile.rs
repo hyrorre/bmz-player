@@ -159,7 +159,7 @@ fn main() -> Result<()> {
             };
         }
         // Keep the sample's two LN/HCN bodies and two guide lines in every case.
-        for notes in &mut snapshot.visible_notes {
+        for notes in snapshot.visible_notes.iter_mut() {
             notes.clear();
         }
         for &lane in KeyMode::K7.active_lanes() {

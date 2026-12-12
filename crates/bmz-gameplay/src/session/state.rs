@@ -95,10 +95,16 @@ pub struct BgmScheduler {
 
 /// キー音自動再生用のレーン別カーソル。押下有無に関わらず、譜面の生タイミング
 /// (入力オフセット・表示オフセットの影響を受けない `NoteEvent.time`) でキー音を鳴らす。
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct AutoKeysoundScheduler {
     pub next_note_index: [usize; LANE_COUNT],
     pub(super) skip: std::collections::HashSet<(NoteId, SoundId)>,
+}
+
+impl Default for AutoKeysoundScheduler {
+    fn default() -> Self {
+        Self { next_note_index: [0; LANE_COUNT], skip: Default::default() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -744,7 +750,7 @@ impl AutoKeysoundScheduler {
     /// Skip notes before the seek position while keeping notes exactly on the boundary.
     pub fn starting_at(chart: &PlayableChart, start_time: TimeUs) -> Self {
         let mut scheduler = Self::default();
-        for lane in Lane::ALL {
+        for &lane in chart.metadata.key_mode.active_lanes() {
             scheduler.next_note_index[lane.index()] =
                 chart.notes_for_lane(lane).partition_point(|note| note.time < start_time);
         }
@@ -761,7 +767,7 @@ impl AutoKeysoundScheduler {
         audio: &mut dyn AudioScheduler,
         play_end: &PlayEndSignal,
     ) {
-        for lane in Lane::ALL {
+        for &lane in chart.metadata.key_mode.active_lanes() {
             let lane_index = lane.index();
             if display_only_lane_mask[lane_index] {
                 continue;

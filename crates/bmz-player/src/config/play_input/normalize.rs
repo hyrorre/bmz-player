@@ -254,6 +254,7 @@ pub fn migrate_legacy_bindings(
             | LaneConfig::Key12
             | LaneConfig::Key13
             | LaneConfig::Key14 => play_14k.push(entry.clone()),
+            _ => {} // keyboard lanes did not exist in legacy flat bindings
         }
     }
 

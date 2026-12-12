@@ -998,7 +998,7 @@ fn arrange_option_ir(arrange: ArrangeOption) -> String {
 
 fn play_mode_payload(value: &str) -> String {
     match value {
-        "10K" | "14K" => "double",
+        "10K" | "14K" | "48K" => "double",
         _ => "single",
     }
     .to_string()

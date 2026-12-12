@@ -150,6 +150,8 @@ impl WinitApp {
                     play9: true,
                     play10: true,
                     play14: true,
+                    play24: true,
+                    play48: true,
                     offsets: true,
                 });
                 tracing::info!("skin config reset from profile.toml");

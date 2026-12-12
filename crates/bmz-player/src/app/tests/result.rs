@@ -900,7 +900,9 @@ fn result_lua_load_selects_lane_assets_from_the_finished_score() {
         Some(ResultLaneScore { notes: 0, ex_score: 0, bp: 0, auto_scratch: false });
     scores[Lane::Scratch.index()] =
         Some(ResultLaneScore { notes: 0, ex_score: 0, bp: 0, auto_scratch: true });
-    for (lanes, expected) in [(Default::default(), None), (scores, Some("AA 83.3%"))] {
+    for (lanes, expected) in
+        [([None; bmz_core::lane::LANE_COUNT], None), (scores, Some("AA 83.3%"))]
+    {
         let runtime = lua_runtime_state_for_result(
             false,
             None,
@@ -956,7 +958,7 @@ fn result_lua_next_rank_matches_rendering_before_skin_load() {
             false,
             summary.key_mode,
             values,
-            Default::default(),
+            [None; bmz_core::lane::LANE_COUNT],
             "test",
         );
         assert_eq!(runtime.number_values.get(&154), Some(&expected));
@@ -1129,7 +1131,7 @@ fn result_lr2_red_belt_selects_rank_assets_when_available() {
         false,
         KeyMode::K7,
         BTreeMap::new(),
-        Default::default(),
+        [None; bmz_core::lane::LANE_COUNT],
         "test",
     );
     for (score, rank) in [(800, "AAA"), (700, "AA")] {
@@ -1175,7 +1177,7 @@ fn result_load_state_selects_normal_lr2_bga_layout_includes() {
             false,
             key_mode,
             BTreeMap::new(),
-            Default::default(),
+            [None; bmz_core::lane::LANE_COUNT],
             "test",
         );
         for finished in [false, true] {
@@ -1216,7 +1218,7 @@ fn result_lr2_3r_loads_with_app_state_when_available() {
         false,
         KeyMode::K7,
         BTreeMap::new(),
-        Default::default(),
+        [None; bmz_core::lane::LANE_COUNT],
         "test",
     );
     let decoded = crate::skin_loader::decode_beatoraja_skin_request(
@@ -1254,7 +1256,7 @@ fn result_lua_runtime_state_exposes_scene_options() {
         true,
         KeyMode::K7,
         BTreeMap::new(),
-        Default::default(),
+        [None; bmz_core::lane::LANE_COUNT],
         "Player",
     );
     assert_eq!(online.option_values.get(&50), Some(&false));
@@ -1276,7 +1278,7 @@ fn result_lua_runtime_state_exposes_scene_options() {
         false,
         KeyMode::K5,
         BTreeMap::new(),
-        Default::default(),
+        [None; bmz_core::lane::LANE_COUNT],
         "Player",
     );
     assert_eq!(offline.option_values.get(&50), Some(&true));

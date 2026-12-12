@@ -315,6 +315,8 @@ mod double_battle;
 mod extra_notes;
 #[path = "tests/key_lane_merging.rs"]
 mod key_lane_merging;
+#[path = "tests/keyboard.rs"]
+mod keyboard;
 #[path = "tests/mirror.rs"]
 mod mirror;
 #[path = "tests/optional_play_behaviors.rs"]

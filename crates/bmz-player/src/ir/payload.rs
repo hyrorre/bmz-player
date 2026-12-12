@@ -366,7 +366,7 @@ fn effective_ln_mode_payload(mode: LongNoteMode) -> IrEffectiveLnMode {
 
 fn play_mode_payload(value: &str) -> String {
     match value {
-        "10K" | "14K" => "double",
+        "10K" | "14K" | "48K" => "double",
         _ => "single",
     }
     .to_string()
@@ -423,7 +423,7 @@ mod tests {
                 key_mode: KeyMode::K7,
                 ..ChartMetadata::default()
             },
-            lane_notes: Default::default(),
+            lane_notes: std::array::from_fn(|_| Default::default()),
             long_notes: Vec::new(),
             bgm_events: Vec::new(),
             bga_events: Vec::new(),
@@ -692,7 +692,7 @@ mod tests {
                     kaleid: bmz_chart::kaleid::KaleidProvenance::imported(),
                     ..ChartMetadata::default()
                 },
-                lane_notes: Default::default(),
+                lane_notes: std::array::from_fn(|_| Default::default()),
                 long_notes: Vec::new(),
                 bgm_events: Vec::new(),
                 bga_events: Vec::new(),
@@ -850,7 +850,7 @@ mod tests {
                 key_mode: KeyMode::K7,
                 ..ChartMetadata::default()
             },
-            lane_notes: Default::default(),
+            lane_notes: std::array::from_fn(|_| Default::default()),
             long_notes: Vec::new(),
             bgm_events: Vec::new(),
             bga_events: Vec::new(),

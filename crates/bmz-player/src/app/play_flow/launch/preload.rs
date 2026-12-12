@@ -988,7 +988,7 @@ fn play_skin_score_key(
     rule_mode: RuleMode,
 ) -> ScoreKey {
     let battle_presentation = (options.session_mode.is_battle() || options.battle_target.is_some())
-        && matches!(source_key_mode, KeyMode::K5 | KeyMode::K7);
+        && source_key_mode.battle_mode().is_some();
     let battle_option =
         matches!(options.double_option, DoubleOption::Battle | DoubleOption::BattleAutoScratch);
     let key_mode_conversion = if !battle_presentation
@@ -1018,7 +1018,7 @@ fn play_skin_score_key(
 
 fn decide_total_notes_multiplier(source_key_mode: KeyMode, options: &PlayStartOptions) -> u32 {
     let battle_presentation = (options.session_mode.is_battle() || options.battle_target.is_some())
-        && matches!(source_key_mode, KeyMode::K5 | KeyMode::K7);
+        && source_key_mode.battle_mode().is_some();
     if battle_presentation {
         return 1;
     }
@@ -1080,7 +1080,7 @@ fn apply_rival_score_replication(
     if replication.copies_chart()
         && let Some(packed) = score.play_seed.and_then(|seed| u64::try_from(seed).ok())
     {
-        let is_double = matches!(key_mode, KeyMode::K10 | KeyMode::K14);
+        let is_double = key_mode.is_double();
         // A D-BATTLE score packs both sides like DP on its 5K/7K chart.
         if let Some(seeds) = crate::random_option_seed::RandomOptionSeeds::unpack(
             packed,
@@ -1131,10 +1131,7 @@ fn apply_battle_target_replication(
         copied_chart = true;
     } else if let Some(packed_seed) = arrangement.packed_seed {
         let unpacked = u64::try_from(packed_seed).ok().and_then(|packed| {
-            crate::random_option_seed::RandomOptionSeeds::unpack(
-                packed,
-                matches!(key_mode, KeyMode::K10 | KeyMode::K14),
-            )
+            crate::random_option_seed::RandomOptionSeeds::unpack(packed, key_mode.is_double())
         });
         if let Some(seeds) = unpacked {
             options.arrange_seed = Some(i64::from(seeds.p1.value()));
@@ -1192,11 +1189,11 @@ fn mirror_replicated_chart(options: &mut PlayStartOptions, key_mode: KeyMode, co
     options.arrange = mirrored.arrange;
     options.arrange_2p = mirrored.arrange_2p;
     if copied_chart {
-        // The seeds now reproduce the mirrored lanes on their own.
+        // Keyboard layouts may only be representable by the recorded permutation.
         options.arrange_seed = mirrored.seed;
         options.arrange_seed_2p = mirrored.seed_2p;
         options.legacy_arrange_seed = false;
-        options.arrange_pattern = None;
+        options.arrange_pattern = mirrored.pattern;
     }
 }
 

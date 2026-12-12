@@ -524,7 +524,7 @@ pub(super) fn prepare_viewer_seek_inner(
     apply_viewer_pgreat_prefix(session, start_time);
     if let Some(autoplay) = &mut session.autoplay {
         autoplay.skip_before(&session.chart, start_time);
-        for lane in Lane::ALL {
+        for &lane in session.chart.metadata.key_mode.active_lanes() {
             if autoplay.is_lane_enabled(lane)
                 && session.judge.lanes[lane.index()].active_long.is_some()
             {
@@ -554,7 +554,7 @@ pub(super) fn prepare_viewer_seek_inner(
         opponent.conditional.processed_time = Some(before);
         if let Some(autoplay) = &mut opponent.autoplay {
             autoplay.skip_before(&opponent.chart, start_time);
-            for lane in Lane::ALL {
+            for &lane in opponent.chart.metadata.key_mode.active_lanes() {
                 if autoplay.is_lane_enabled(lane)
                     && opponent.judge.lanes[lane.index()].active_long.is_some()
                 {
@@ -681,7 +681,8 @@ pub(super) fn chart_scoring_events(
             }
         }
     }
-    for lane in Lane::ALL {
+    // Display-only battle lanes can be present on an SP source chart.
+    for &lane in &Lane::ALL[..chart.metadata.key_mode.pattern_len()] {
         if !includes_lane(lane) {
             continue;
         }
@@ -818,8 +819,10 @@ pub(super) fn next_battle_opponent_time(
     }
     let next_tick = TimeUs(previous.0.div_euclid(1_000).saturating_add(1).saturating_mul(1_000));
     let pending = opponent.judge.hln_body_visuals().next().is_some()
-        || opponent.lane_hcn_timer.iter().any(Option::is_some)
-        || Lane::ALL.iter().any(|lane| {
+        || opponent.lane_hcn_timer[..opponent.chart.metadata.key_mode.pattern_len()]
+            .iter()
+            .any(Option::is_some)
+        || opponent.chart.metadata.key_mode.active_lanes().iter().any(|lane| {
             let state = &opponent.judge.lanes[lane.index()];
             state.active_long.is_some()
                 || opponent.chart.notes_for_lane(*lane)[state.next_note_index..]
@@ -901,9 +904,8 @@ fn score_battle_opponent_at(session: &mut GameSession, now: TimeUs, input_limit:
     };
     // The first update may jump directly to a note/zone boundary. Set this
     // before inputs, which can themselves settle a zone at that same timestamp.
-    opponent.judge.free_zone_autoplay = std::array::from_fn(|i| {
-        opponent.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(Lane::ALL[i]))
-    });
+    opponent.judge.free_zone_autoplay =
+        opponent.autoplay.as_ref().map_or([false; LANE_COUNT], |auto| auto.lane_mask());
 
     let inputs: Vec<_> = if let Some(replay) = &mut opponent.replay_player {
         replay.poll_timed_until(now, input_limit).collect()
@@ -931,11 +933,13 @@ fn score_battle_opponent_at(session: &mut GameSession, now: TimeUs, input_limit:
 pub(super) fn battle_display_lane(
     judgement: &JudgementEvent,
     primary: Option<(&JudgeEngine, &PlayableChart)>,
+    key_mode: KeyMode,
 ) -> Lane {
     let source = primary
         .and_then(|(judge, chart)| judge.note_by_id(chart, judgement.note_id?))
         .map_or(judgement.lane, |note| note.lane);
-    second_player_lane(source)
+    let display_mode = if key_mode.is_keyboard() { KeyMode::K48 } else { KeyMode::K14 };
+    if display_mode.is_second_player(source) { source } else { display_mode.flipped_lane(source) }
 }
 
 fn publish_battle_judgements(
@@ -954,6 +958,7 @@ fn publish_battle_judgements(
         display.judgement.lane = battle_display_lane(
             &display.judgement,
             display_uses_primary_arrangement.then_some((&session.judge, &session.chart)),
+            session.chart.metadata.key_mode,
         );
         display.judgement.affects_score = false;
         let lane = display.judgement.lane.index();
@@ -1110,7 +1115,7 @@ fn battle_opponent_misses(opponent: &mut BattleOpponentSession, at: TimeUs) -> J
 fn battle_opponent_passes(opponent: &mut BattleOpponentSession, at: TimeUs) -> JudgeOutcome {
     let mut held = opponent.lane_keyon_started_at;
     if let Some(autoplay) = &opponent.autoplay {
-        for lane in Lane::ALL {
+        for &lane in opponent.chart.metadata.key_mode.active_lanes() {
             if autoplay.is_lane_enabled(lane) {
                 held[lane.index()] = None;
             }
@@ -1251,20 +1256,6 @@ fn update_battle_opponent_skin_timers(
         .find(|display| display.judgement.affects_score && display.judgement.note_id.is_some())
         .map(|display| display.judgement.time)
         .or(Some(TimeUs(now.0.max(0))));
-}
-
-fn second_player_lane(lane: Lane) -> Lane {
-    match lane {
-        Lane::Scratch => Lane::Scratch2,
-        Lane::Key1 => Lane::Key8,
-        Lane::Key2 => Lane::Key9,
-        Lane::Key3 => Lane::Key10,
-        Lane::Key4 => Lane::Key11,
-        Lane::Key5 => Lane::Key12,
-        Lane::Key6 => Lane::Key13,
-        Lane::Key7 => Lane::Key14,
-        lane => lane,
-    }
 }
 
 pub(super) fn update_full_combo_timer(session: &mut GameSession, judgements: &[JudgementEvent]) {
@@ -1474,7 +1465,7 @@ fn schedule_chart_audio(session: &mut GameSession, until: TimeUs, audio: &mut dy
     // 押鍵時のキー音は `schedule_keysounds` 側で抑制する。
     // 部分オートでは、自動演奏のレーンだけを予約する。
     if let Some(lanes) = scheduled_keysound_lanes(session) {
-        let skipped = std::array::from_fn(|i| !lanes[i]);
+        let skipped = lanes.map(|enabled| !enabled);
         session.auto_keysound_scheduler.schedule_until(
             &session.chart,
             &skipped,

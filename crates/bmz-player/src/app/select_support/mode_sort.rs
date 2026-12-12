@@ -16,10 +16,12 @@ pub(in crate::app) enum SelectModeFilter {
     K4,
     K6,
     K8,
+    K24,
+    K48,
 }
 
 impl SelectModeFilter {
-    pub(in crate::app) const ORDER: [Self; 9] = [
+    pub(in crate::app) const ORDER: [Self; 11] = [
         Self::All,
         Self::K7,
         Self::K14,
@@ -29,6 +31,8 @@ impl SelectModeFilter {
         Self::K4,
         Self::K6,
         Self::K8,
+        Self::K24,
+        Self::K48,
     ];
 
     pub(in crate::app) fn next(self) -> Self {
@@ -40,17 +44,7 @@ impl SelectModeFilter {
     }
 
     pub(in crate::app) fn as_str(self) -> &'static str {
-        match self {
-            Self::All => "ALL",
-            Self::K7 => "7K",
-            Self::K14 => "14K",
-            Self::K9 => "9K",
-            Self::K5 => "5K",
-            Self::K10 => "10K",
-            Self::K4 => "4K",
-            Self::K6 => "6K",
-            Self::K8 => "8K",
-        }
+        self.key_mode().map_or("ALL", KeyMode::as_str)
     }
 
     pub(in crate::app) fn key_mode(self) -> Option<KeyMode> {
@@ -64,12 +58,15 @@ impl SelectModeFilter {
             Self::K4 => Some(KeyMode::K4),
             Self::K6 => Some(KeyMode::K6),
             Self::K8 => Some(KeyMode::K8),
+            Self::K24 => Some(KeyMode::K24),
+            Self::K48 => Some(KeyMode::K48),
         }
     }
 
     /// `as_str()` の逆変換。未知の値は `ALL` へフォールバックする。
     pub(in crate::app) fn from_str_or_default(value: &str) -> Self {
-        Self::ORDER.into_iter().find(|mode| mode.as_str() == value).unwrap_or(Self::All)
+        let key_mode = KeyMode::from_str_opt(value);
+        Self::ORDER.into_iter().find(|mode| mode.key_mode() == key_mode).unwrap_or(Self::All)
     }
 }
 

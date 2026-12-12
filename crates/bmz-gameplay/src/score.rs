@@ -30,8 +30,12 @@ pub fn scored_note_count_excluding_lanes(
         // whose relationship to `total_notes` differs by construction path.
         // Count the included resolved notes directly only when lanes are
         // actually excluded.
-        Lane::ALL
-            .into_iter()
+        chart
+            .metadata
+            .key_mode
+            .active_lanes()
+            .iter()
+            .copied()
             .filter(|lane| !excluded_lanes[lane.index()])
             .map(|lane| scored_heads_in_lane(chart, lane))
             .sum()
@@ -46,7 +50,8 @@ pub fn scored_note_count_excluding_lanes(
 
 /// Score denominator by physical lane in an already-resolved chart.
 pub fn scored_notes_by_lane(chart: &PlayableChart) -> [u32; LANE_COUNT] {
-    let mut counts = Lane::ALL.map(|lane| scored_heads_in_lane(chart, lane));
+    let mut counts =
+        chart.metadata.key_mode.map_active_lanes(|i| scored_heads_in_lane(chart, Lane::ALL[i]));
     for lane in scored_long_end_lanes(chart) {
         counts[lane.index()] = counts[lane.index()].saturating_add(1);
     }
@@ -111,7 +116,7 @@ impl ScoreState {
     pub fn for_rule_mode(key_mode: KeyMode, rule_mode: RuleMode) -> Self {
         Self {
             empty_poor_breaks_combo: empty_poor_breaks_combo_for_rule_mode(key_mode, rule_mode),
-            lane_scores: Some(Box::default()),
+            lane_scores: Some(Box::new([LaneScore::default(); LANE_COUNT])),
             ..Default::default()
         }
     }
@@ -121,7 +126,10 @@ impl ScoreState {
     }
 
     pub fn apply(&mut self, event: &JudgementEvent) {
-        let lane = &mut self.lane_scores.get_or_insert_with(Box::default)[event.lane.index()];
+        let lane = &mut self
+            .lane_scores
+            .get_or_insert_with(|| Box::new([LaneScore::default(); LANE_COUNT]))
+            [event.lane.index()];
         if event.advances_score {
             self.past_notes += 1;
             lane.past_notes += 1;

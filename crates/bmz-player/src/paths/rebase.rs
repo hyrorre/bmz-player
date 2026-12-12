@@ -15,7 +15,7 @@ use super::{
     DATA_PATH_PREFIX, normalize_library_path, normalize_path_lexically, sqlite_companion_path,
 };
 
-const SKIN_SLOT_KEYS: [&str; 14] = [
+const SKIN_SLOT_KEYS: [&str; 16] = [
     "select",
     "decide",
     "play4",
@@ -26,6 +26,8 @@ const SKIN_SLOT_KEYS: [&str; 14] = [
     "play9",
     "play10",
     "play14",
+    "play24",
+    "play48",
     "battle5",
     "battle7",
     "result",

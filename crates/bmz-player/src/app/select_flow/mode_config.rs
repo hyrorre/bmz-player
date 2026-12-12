@@ -34,10 +34,7 @@ pub(in crate::app) fn select_arrange_option_lane(
     if input_mode == SelectInputModeConfig::Key9 {
         return lane;
     }
-    if matches!(
-        play_mode,
-        Some(KeyMode::K4 | KeyMode::K5 | KeyMode::K6 | KeyMode::K7 | KeyMode::K8 | KeyMode::K9)
-    ) {
+    if play_mode.is_some_and(|mode| !mode.is_double()) {
         match lane {
             Lane::Key8 => Lane::Key1,
             Lane::Key9 => Lane::Key2,

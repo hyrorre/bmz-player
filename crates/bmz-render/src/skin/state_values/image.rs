@@ -420,6 +420,11 @@ pub(super) fn skin_point_score(state: &SkinDrawState) -> u32 {
                 + 20_000_u64 * u64::from(counts.good)
                 + 50_000_u64 * u64::from(state.max_combo)
         }
+        KeyMode::K24 | KeyMode::K48 => {
+            1_000_000_u64 * u64::from(counts.pgreat)
+                + 700_000_u64 * u64::from(counts.great)
+                + 400_000_u64 * u64::from(counts.good)
+        }
         KeyMode::K9 => {
             100_000_u64 * u64::from(counts.pgreat)
                 + 70_000_u64 * u64::from(counts.great)

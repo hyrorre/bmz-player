@@ -60,7 +60,7 @@ fn clicked_rows_scroll_across_the_near_side_of_the_list() {
 #[test]
 fn select_skin_event_state_cycles_supported_mode_filters() {
     assert_eq!(SelectModeFilter::All.next(), SelectModeFilter::K7);
-    assert_eq!(SelectModeFilter::All.previous(), SelectModeFilter::K8);
+    assert_eq!(SelectModeFilter::All.previous(), SelectModeFilter::K48);
     assert_eq!(SelectDifficultyFilter::All.next(), SelectDifficultyFilter::Beginner);
     assert_eq!(SelectDifficultyFilter::All.previous(), SelectDifficultyFilter::Insane);
     assert_eq!(SelectSort::Title.next(), SelectSort::Artist);
@@ -229,8 +229,8 @@ fn select_mode_filter_advances_for_known_missing_charts() {
     for (table_mode, expected) in [
         ("7K", SelectModeFilter::K7),
         ("14K", SelectModeFilter::K14),
-        ("24K", SelectModeFilter::All),
-        ("48K", SelectModeFilter::All),
+        ("24K", SelectModeFilter::K24),
+        ("48K", SelectModeFilter::K48),
     ] {
         let mut row = missing_select_chart_row("Missing");
         row.table_mode = Some(table_mode.into());
@@ -249,20 +249,26 @@ fn select_mode_filter_roundtrips_through_str() {
     for mode in SelectModeFilter::ORDER {
         assert_eq!(SelectModeFilter::from_str_or_default(mode.as_str()), mode);
     }
-    assert_eq!(SelectModeFilter::from_str_or_default("24K"), SelectModeFilter::All);
-    assert_eq!(SelectModeFilter::from_str_or_default("24K_DOUBLE"), SelectModeFilter::All);
+    assert_eq!(SelectModeFilter::from_str_or_default("24K"), SelectModeFilter::K24);
+    assert_eq!(SelectModeFilter::from_str_or_default("24K_DOUBLE"), SelectModeFilter::K48);
     assert_eq!(SelectModeFilter::from_str_or_default("unknown"), SelectModeFilter::All);
 }
 
 #[test]
 fn select_extended_mode_filters_cycle_filter_and_restore() {
-    let order = ["ALL", "7K", "14K", "9K", "5K", "10K", "4K", "6K", "8K"];
+    let order = ["ALL", "7K", "14K", "9K", "5K", "10K", "4K", "6K", "8K", "24K", "48K"];
     for (index, name) in order.iter().enumerate() {
         let filter = SelectModeFilter::from_str_or_default(name);
         assert_eq!(filter.next().as_str(), order[(index + 1) % order.len()]);
         assert_eq!(filter.previous().as_str(), order[(index + order.len() - 1) % order.len()]);
     }
-    for (name, expected_mode) in [("4K", KeyMode::K4), ("6K", KeyMode::K6), ("8K", KeyMode::K8)] {
+    for (name, expected_mode) in [
+        ("4K", KeyMode::K4),
+        ("6K", KeyMode::K6),
+        ("8K", KeyMode::K8),
+        ("24K", KeyMode::K24),
+        ("48K", KeyMode::K48),
+    ] {
         let config = crate::config::profile_config::SelectStateConfig {
             mode_filter: name.to_string(),
             ..Default::default()
@@ -276,6 +282,8 @@ fn select_extended_mode_filters_cycle_filter_and_restore() {
             chart_row_with_mode(2, "6K"),
             chart_row_with_mode(3, "8K"),
             chart_row_with_mode(4, "7K"),
+            chart_row_with_mode(5, "24K"),
+            chart_row_with_mode(6, "48K"),
         ];
         assert_eq!(resolve_non_empty_mode_filter(&items, filter), filter);
         apply_select_mode_filter(&mut items, filter);

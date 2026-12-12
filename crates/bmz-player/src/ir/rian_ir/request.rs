@@ -287,6 +287,8 @@ pub(super) fn aggregate_judges(judges: IrJudgePayload) -> AggregatedJudges {
 pub(super) fn play_mode(mode: &str) -> String {
     match mode {
         "9K" => "popn-9k".to_string(),
+        "24K" => "keyboard-24k".to_string(),
+        "48K" => "keyboard-24k-double".to_string(),
         other if other.ends_with('K') => format!("beat-{}", other.to_ascii_lowercase()),
         other => other.to_string(),
     }

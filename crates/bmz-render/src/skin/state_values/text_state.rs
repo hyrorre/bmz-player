@@ -482,7 +482,9 @@ pub(super) fn lua_main_state_text_values(
     refs.extend(190..=196);
     refs.extend(200..=219);
     refs.extend(SKIN_TEXT_BMZ_DAILY_RECENT_BASE..=SKIN_TEXT_BMZ_DAILY_RECENT_LAST);
-    for (index, score) in draw_state.result_lane_scores.iter().enumerate() {
+    for (index, score) in
+        draw_state.result_lane_scores.iter().take(bmz_core::lane::LEGACY_LANE_COUNT).enumerate()
+    {
         if score.is_some() {
             refs.push(SKIN_REF_BMZ_LANE_RANK_BASE + index as i32);
             refs.push(SKIN_TEXT_BMZ_LANE_EX_RATE_BASE + index as i32);

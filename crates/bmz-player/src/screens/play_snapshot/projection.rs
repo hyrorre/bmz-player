@@ -252,13 +252,13 @@ impl PlayfieldProjection {
             target_green_number: self.target_green_number,
             practice_source_hidden_notes: self.practice_source_hidden_notes.as_deref(),
         };
-        for notes in &mut snapshot.visible_notes {
+        for notes in snapshot.visible_notes.iter_mut() {
             notes.clear();
         }
-        for mines in &mut snapshot.visible_mines {
+        for mines in snapshot.visible_mines.iter_mut() {
             mines.clear();
         }
-        for potions in &mut snapshot.visible_potions {
+        for potions in snapshot.visible_potions.iter_mut() {
             potions.clear();
         }
         snapshot.visible_free_zones.clear();
@@ -318,13 +318,14 @@ impl PlayfieldProjection {
             lane_now,
         );
         if let Some(opponent) = &self.opponent {
-            for lane in &Lane::ALL[8..] {
+            let mode = self.chart.metadata.key_mode;
+            for lane in mode.active_lanes().iter().filter(|&&lane| mode.is_second_player(lane)) {
                 snapshot.visible_notes[lane.index()].clear();
                 snapshot.visible_mines[lane.index()].clear();
                 snapshot.visible_potions[lane.index()].clear();
             }
-            snapshot.visible_long_notes.retain(|note| note.lane.index() < 8);
-            snapshot.visible_free_zones.retain(|zone| zone.lane.index() < 8);
+            snapshot.visible_long_notes.retain(|note| !mode.is_second_player(note.lane));
+            snapshot.visible_free_zones.retain(|zone| !mode.is_second_player(zone.lane));
             let opponent_view = PlayfieldView {
                 player_two: true,
                 hide_auto_scratch_notes: false,
@@ -402,17 +403,7 @@ impl PlayfieldView<'_> {
         if !self.player_two {
             return lane;
         }
-        match lane {
-            Lane::Scratch => Lane::Scratch2,
-            Lane::Key1 => Lane::Key8,
-            Lane::Key2 => Lane::Key9,
-            Lane::Key3 => Lane::Key10,
-            Lane::Key4 => Lane::Key11,
-            Lane::Key5 => Lane::Key12,
-            Lane::Key6 => Lane::Key13,
-            Lane::Key7 => Lane::Key14,
-            lane => lane,
-        }
+        self.chart.metadata.key_mode.battle_mode().map_or(lane, |mode| mode.flipped_lane(lane))
     }
 }
 

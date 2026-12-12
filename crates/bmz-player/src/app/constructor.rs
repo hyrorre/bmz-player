@@ -248,7 +248,7 @@ impl WinitApp {
                         false,
                         KeyMode::default(),
                         BTreeMap::new(),
-                        Default::default(),
+                        [None; bmz_core::lane::LANE_COUNT],
                         &boot.profile_config.display_name,
                     ),
                     options.lua_skin_runtime_mode,
@@ -394,7 +394,7 @@ impl WinitApp {
                 search: SelectSearchRuntime::new(now),
                 slider_drag: SkinSliderDrag::Idle,
             },
-            play: PlayRuntimeState {
+            play: Box::new(PlayRuntimeState {
                 active_play: None,
                 active_course: None,
                 last_play_snapshot: None,
@@ -446,7 +446,7 @@ impl WinitApp {
                 pending_practice_audio: None,
                 previous_play_pcm: None,
                 practice_chart_zero_time: None,
-            },
+            }),
             result: Box::new(ResultRuntimeState {
                 prepared_course_finish: None,
                 finished_course: None,

@@ -87,6 +87,11 @@ pub(super) fn build(
                 continue;
             };
             let Some(lane) = bmson_lane(x.get(), layout) else {
+                // jbms-parser plays out-of-range keyboard notes as background sounds.
+                // Only sound_channels has this fallback, not mines or invisible keys.
+                if matches!(layout, BmsonLaneLayout::Keyboard(_)) {
+                    push(pulse, IntermediateObjectKind::Bgm { wav_key });
+                }
                 continue;
             };
             if let Some(&first_channel) = seen.get(&(lane, pulse)) {
@@ -154,6 +159,7 @@ pub(super) fn build(
                     let Some(lane) = bmson_lane(x.get(), layout) else { continue };
                     IntermediateObjectKind::InvisibleNote { lane, wav_key: Some(wav_key) }
                 }
+                None if matches!(layout, BmsonLaneLayout::Keyboard(_)) => continue,
                 None => IntermediateObjectKind::Bgm { wav_key },
             };
             push(event.y.0, kind);

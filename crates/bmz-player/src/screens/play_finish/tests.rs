@@ -210,7 +210,9 @@ fn bokutachi_enqueues_only_verified_new_native_scores_and_display_battles() {
                 opponent.id = NoteId(999);
                 chart.lane_notes[Lane::Key8.index()].push(opponent);
                 chart.total_notes = 2;
-                s.display_only_lane_mask = crate::screens::play_session::second_player_lane_mask();
+                s.display_only_lane_mask = crate::screens::play_session::second_player_lane_mask(
+                    s.chart.metadata.key_mode,
+                );
                 s.replay_lane_mask = Some(s.display_only_lane_mask);
                 s.replay_player = Some(bmz_gameplay::replay::ReplayPlayer::default());
                 if rejected == "bad-lanes" {
@@ -2297,12 +2299,12 @@ pub(crate) fn session() -> GameSession {
         display_only_lane_mask: [false; bmz_core::lane::LANE_COUNT],
         autoplay: None,
         recent_inputs: Vec::new(),
-        lane_keyon_started_at: Default::default(),
-        lane_keyoff_started_at: Default::default(),
-        lane_key_hold: Default::default(),
-        lane_scratch_angle_delta_ms: Default::default(),
+        lane_keyon_started_at: std::array::from_fn(|_| Default::default()),
+        lane_keyoff_started_at: std::array::from_fn(|_| Default::default()),
+        lane_key_hold: std::array::from_fn(|_| Default::default()),
+        lane_scratch_angle_delta_ms: std::array::from_fn(|_| Default::default()),
         scratch_angle_last_render_at: None,
-        lane_auto_release_at: Default::default(),
+        lane_auto_release_at: std::array::from_fn(|_| Default::default()),
         recent_judgements: Vec::new(),
         recent_display_judgements: Vec::new(),
         last_miss_judgement_time: None,

@@ -18,7 +18,7 @@ impl ChartAnalysis {
     ) -> Self {
         let seconds = analysis_distribution_seconds(chart);
         let mut distribution = vec![ChartDistributionSecond::default(); seconds.max(1)];
-        let mut lane_notes = Lane::ALL
+        let mut lane_notes = Lane::ALL[..chart.metadata.key_mode.pattern_len()]
             .iter()
             .map(|lane| ChartLaneNotes { lane_index: lane.index() as u8, ..Default::default() })
             .collect::<Vec<_>>();
@@ -137,18 +137,12 @@ impl ChartAnalysis {
         let long_notes = lane_notes.iter().map(|lane| lane.long_notes).sum();
         let scratch_notes = lane_notes
             .iter()
-            .filter(|lane| {
-                lane.lane_index == Lane::Scratch.index() as u8
-                    || lane.lane_index == Lane::Scratch2.index() as u8
-            })
+            .filter(|lane| Lane::ALL[lane.lane_index as usize].is_scratch_or_wheel())
             .map(|lane| lane.normal_notes)
             .sum();
         let long_scratch_notes = lane_notes
             .iter()
-            .filter(|lane| {
-                lane.lane_index == Lane::Scratch.index() as u8
-                    || lane.lane_index == Lane::Scratch2.index() as u8
-            })
+            .filter(|lane| Lane::ALL[lane.lane_index as usize].is_scratch_or_wheel())
             .map(|lane| lane.long_notes)
             .sum();
 

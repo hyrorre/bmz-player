@@ -5,14 +5,9 @@ pub(crate) fn preview_arrange_pattern(
     key_mode: KeyMode,
     arrangement: &crate::screens::play_start::BattleTargetArrangement,
 ) -> Option<Vec<u8>> {
-    let is_double = matches!(key_mode, KeyMode::K10 | KeyMode::K14);
+    let is_double = key_mode.is_double();
     let mut pattern = if let Some(pattern) = &arrangement.arrange_pattern {
-        let mut sorted = pattern.clone();
-        sorted.sort_unstable();
-        if sorted != (0..LANE_COUNT as u8).collect::<Vec<_>>() {
-            return None;
-        }
-        pattern.iter().map(|&lane| usize::from(lane)).collect()
+        checked_lane_pattern(key_mode, pattern)?
     } else if let Some(pattern) = arrangement.lr2_seed.and_then(|seed| {
         // A preview has no chart. Assume it has no `#RANDOM`, so RANDOM continues a
         // fresh LR2 sequence; a chart that draws `#RANDOM` first gets other lanes.
@@ -60,12 +55,12 @@ pub(crate) fn preview_arrange_pattern(
     if is_double && arrangement.double_option == DoubleOption::Flip {
         // FLIP is applied before the per-side arrangement during launch.
         for lane in &mut pattern {
-            *lane = flipped_dp_lane(Lane::ALL[*lane]).index();
+            *lane = key_mode.flipped_lane(Lane::ALL[*lane]).index();
         }
     } else if !matches!(arrangement.double_option, DoubleOption::Off | DoubleOption::Flip) {
         return None;
     }
-    Some(pattern.into_iter().map(|lane| lane as u8).collect())
+    Some(stored_pattern(key_mode, &pattern))
 }
 
 pub fn generate_arrange_seed() -> i64 {
@@ -132,15 +127,23 @@ pub(super) fn apply_arrange_internal(
         );
     }
 
-    if let Some(perm) = pattern {
-        let perm_usize: Vec<usize> = perm.iter().map(|&i| i as usize).collect();
-        apply_lane_permutation(chart, &perm_usize);
+    if !arrange.is_per_note()
+        && let Some(perm) = pattern.and_then(|pattern| checked_lane_pattern(key_mode, pattern))
+    {
+        apply_lane_permutation(chart, &perm);
         return AppliedArrange {
             source_key_mode: None,
             arrange,
             arrange_2p: ArrangeOption::Normal,
             double_option: DoubleOption::Off,
-            seed: Some(used_seed),
+            seed: recorded_side_seed(
+                key_mode,
+                ArrangeSide::P1,
+                arrange,
+                used_seed,
+                legacy_seed,
+                &perm,
+            ),
             seed_2p: None,
             legacy_seed,
             s_random_scheme,
@@ -149,7 +152,7 @@ pub(super) fn apply_arrange_internal(
             lr2_seed: None,
             bms_random_choices: Vec::new(),
             bms_switch_choices: Vec::new(),
-            pattern: Some(perm.to_vec()),
+            pattern: Some(stored_pattern(key_mode, &perm)),
             pattern_is_partial: false,
             key_mode_conversion: KeyModeConversionConfig::Off,
             seven_to_nine_pattern: SevenToNinePattern::default(),
@@ -181,7 +184,7 @@ pub(super) fn apply_arrange_internal(
                 lr2_seed: None,
                 bms_random_choices: Vec::new(),
                 bms_switch_choices: Vec::new(),
-                pattern: Some(perm.iter().map(|&i| i as u8).collect()),
+                pattern: Some(stored_pattern(key_mode, &perm)),
                 pattern_is_partial: false,
                 key_mode_conversion: KeyModeConversionConfig::Off,
                 seven_to_nine_pattern: SevenToNinePattern::default(),
@@ -208,7 +211,7 @@ pub(super) fn apply_arrange_internal(
                 lr2_seed: None,
                 bms_random_choices: Vec::new(),
                 bms_switch_choices: Vec::new(),
-                pattern: Some(perm.iter().map(|&i| i as u8).collect()),
+                pattern: Some(stored_pattern(key_mode, &perm)),
                 pattern_is_partial: false,
                 key_mode_conversion: KeyModeConversionConfig::Off,
                 seven_to_nine_pattern: SevenToNinePattern::default(),
@@ -235,7 +238,7 @@ pub(super) fn apply_arrange_internal(
                 lr2_seed: None,
                 bms_random_choices: Vec::new(),
                 bms_switch_choices: Vec::new(),
-                pattern: Some(perm.iter().map(|&i| i as u8).collect()),
+                pattern: Some(stored_pattern(key_mode, &perm)),
                 pattern_is_partial: false,
                 key_mode_conversion: KeyModeConversionConfig::Off,
                 seven_to_nine_pattern: SevenToNinePattern::default(),
@@ -262,7 +265,7 @@ pub(super) fn apply_arrange_internal(
                 lr2_seed: None,
                 bms_random_choices: Vec::new(),
                 bms_switch_choices: Vec::new(),
-                pattern: Some(perm.iter().map(|&i| i as u8).collect()),
+                pattern: Some(stored_pattern(key_mode, &perm)),
                 pattern_is_partial: false,
                 key_mode_conversion: KeyModeConversionConfig::Off,
                 seven_to_nine_pattern: SevenToNinePattern::default(),
@@ -289,7 +292,7 @@ pub(super) fn apply_arrange_internal(
                 lr2_seed: None,
                 bms_random_choices: Vec::new(),
                 bms_switch_choices: Vec::new(),
-                pattern: Some(perm.iter().map(|&i| i as u8).collect()),
+                pattern: Some(stored_pattern(key_mode, &perm)),
                 pattern_is_partial: false,
                 key_mode_conversion: KeyModeConversionConfig::Off,
                 seven_to_nine_pattern: SevenToNinePattern::default(),
@@ -347,7 +350,7 @@ pub(super) fn arrange_requires_scratch(arrange: ArrangeOption) -> bool {
 }
 
 pub(super) fn key_mode_has_scratch(key_mode: KeyMode) -> bool {
-    key_mode.active_lanes().iter().any(|&lane| matches!(lane, Lane::Scratch | Lane::Scratch2))
+    key_mode.active_lanes().iter().any(|&lane| lane.is_scratch_or_wheel())
 }
 
 pub fn apply_arrange_pair(
@@ -364,7 +367,7 @@ pub fn apply_arrange_pair(
 ) -> AppliedArrange {
     let used_seed = seed.unwrap_or_else(generate_arrange_seed);
     let key_mode = chart.metadata.key_mode;
-    if !matches!(key_mode, KeyMode::K10 | KeyMode::K14) {
+    if !key_mode.is_double() {
         return apply_arrange_internal(
             chart,
             arrange_1p,
@@ -382,57 +385,38 @@ pub fn apply_arrange_pair(
         seed_2p.unwrap_or_else(generate_arrange_seed)
     };
     let used_s_random_scheme_2p = s_random_scheme_2p.unwrap_or(s_random_scheme);
-    if let Some(perm) = pattern {
-        let perm_usize: Vec<usize> = perm.iter().map(|&i| i as usize).collect();
-        apply_lane_permutation(chart, &perm_usize);
-        return AppliedArrange {
-            source_key_mode: None,
-            arrange: arrange_1p,
-            arrange_2p,
-            double_option: DoubleOption::Off,
-            seed: Some(used_seed),
-            seed_2p: Some(used_seed_2p),
-            legacy_seed,
-            s_random_scheme,
-            s_random_scheme_2p: Some(used_s_random_scheme_2p),
-            h_random_threshold_ms,
-            lr2_seed: None,
-            bms_random_choices: Vec::new(),
-            bms_switch_choices: Vec::new(),
-            pattern: Some(perm.to_vec()),
-            pattern_is_partial: false,
-            key_mode_conversion: KeyModeConversionConfig::Off,
-            seven_to_nine_pattern: SevenToNinePattern::default(),
-            seven_to_nine_type: SevenToNineType::default(),
-            seven_to_nine_rule_mode: SevenToNineRuleMode::default(),
-            freq_semitones: 0,
-            freq_audio_mode: Default::default(),
-        };
+    let recorded = pattern.and_then(|pattern| checked_lane_pattern(key_mode, pattern));
+    // Apply the stored mapping in one pass. Legacy 16-entry permutations may
+    // include a side swap. A partial DP recording leaves the dynamic side at
+    // identity and still needs its per-note algorithm below.
+    if let Some(perm) = &recorded {
+        apply_lane_permutation(chart, perm);
     }
-
-    let perm_1p = apply_arrange_side(
-        chart,
-        arrange_1p,
-        Some(used_seed),
-        ArrangeSide::P1,
-        legacy_seed,
-        s_random_scheme,
-        h_random_threshold_ms,
-    );
-    let perm_2p = apply_arrange_side(
-        chart,
-        arrange_2p,
-        Some(used_seed_2p),
-        ArrangeSide::P2,
-        legacy_seed,
-        used_s_random_scheme_2p,
-        h_random_threshold_ms,
-    );
-    let has_perm = perm_1p.is_some() || perm_2p.is_some();
-    let pattern_is_partial = has_perm
-        && ((perm_1p.is_none() && arrange_1p != ArrangeOption::Normal)
-            || (perm_2p.is_none() && arrange_2p != ArrangeOption::Normal));
-    let mut combined_perm: Vec<usize> = (0..LANE_COUNT).collect();
+    let mut apply_side = |side, arrange: ArrangeOption, used_seed, scheme| {
+        if recorded.is_some() && !arrange.is_per_note() {
+            return None;
+        }
+        apply_arrange_side(
+            chart,
+            arrange,
+            Some(used_seed),
+            side,
+            legacy_seed,
+            scheme,
+            h_random_threshold_ms,
+        )
+    };
+    let perm_1p = apply_side(ArrangeSide::P1, arrange_1p, used_seed, s_random_scheme);
+    let perm_2p = apply_side(ArrangeSide::P2, arrange_2p, used_seed_2p, used_s_random_scheme_2p);
+    let seed_for = |side, arrange, seed| match &recorded {
+        Some(perm) => recorded_side_seed(key_mode, side, arrange, seed, legacy_seed, perm),
+        None => Some(seed),
+    };
+    let first_seed = seed_for(ArrangeSide::P1, arrange_1p, used_seed);
+    let second_seed = seed_for(ArrangeSide::P2, arrange_2p, used_seed_2p);
+    let has_perm = recorded.is_some() || perm_1p.is_some() || perm_2p.is_some();
+    let pattern_is_partial = has_perm && (arrange_1p.is_per_note() || arrange_2p.is_per_note());
+    let mut combined_perm = recorded.unwrap_or_else(|| (0..LANE_COUNT).collect());
     for perm in [perm_1p, perm_2p].into_iter().flatten() {
         merge_lane_permutation(&mut combined_perm, &perm);
     }
@@ -442,8 +426,8 @@ pub fn apply_arrange_pair(
         arrange: arrange_1p,
         arrange_2p,
         double_option: DoubleOption::Off,
-        seed: Some(used_seed),
-        seed_2p: Some(used_seed_2p),
+        seed: first_seed,
+        seed_2p: second_seed,
         legacy_seed,
         s_random_scheme,
         s_random_scheme_2p: Some(used_s_random_scheme_2p),
@@ -451,7 +435,7 @@ pub fn apply_arrange_pair(
         lr2_seed: None,
         bms_random_choices: Vec::new(),
         bms_switch_choices: Vec::new(),
-        pattern: has_perm.then(|| combined_perm.iter().map(|&i| i as u8).collect()),
+        pattern: has_perm.then(|| stored_pattern(key_mode, &combined_perm)),
         pattern_is_partial,
         key_mode_conversion: KeyModeConversionConfig::Off,
         seven_to_nine_pattern: SevenToNinePattern::default(),
@@ -466,7 +450,7 @@ pub(super) fn apply_double_option(chart: &mut PlayableChart, double_option: Doub
     match double_option {
         DoubleOption::Off => return,
         DoubleOption::Flip => {
-            if !matches!(chart.metadata.key_mode, KeyMode::K10 | KeyMode::K14) {
+            if !chart.metadata.key_mode.is_double() {
                 return;
             }
         }
@@ -476,51 +460,22 @@ pub(super) fn apply_double_option(chart: &mut PlayableChart, double_option: Doub
         }
     }
 
-    let perm = Lane::ALL.map(|lane| flipped_dp_lane(lane).index());
+    let perm = Lane::ALL.map(|lane| chart.metadata.key_mode.flipped_lane(lane).index());
     apply_lane_permutation(chart, &perm);
 }
 
-pub(crate) fn flipped_dp_lane(lane: Lane) -> Lane {
-    Lane::ALL[match lane.index() {
-        0 => Lane::Scratch2.index(),
-        15 => Lane::Scratch.index(),
-        1..=7 => lane.index() + 7,
-        _ => lane.index() - 7,
-    }]
+fn battle_pairs(source: KeyMode, target: KeyMode) -> impl Iterator<Item = (Lane, Lane)> {
+    source.active_lanes().iter().map(move |&lane| (lane, target.flipped_lane(lane)))
 }
 
 pub(super) fn apply_battle_double_option(chart: &mut PlayableChart) {
-    let (next_mode, pairs): (KeyMode, &[(Lane, Lane)]) = match chart.metadata.key_mode {
-        KeyMode::K5 => (
-            KeyMode::K10,
-            &[
-                (Lane::Scratch, Lane::Scratch2),
-                (Lane::Key1, Lane::Key8),
-                (Lane::Key2, Lane::Key9),
-                (Lane::Key3, Lane::Key10),
-                (Lane::Key4, Lane::Key11),
-                (Lane::Key5, Lane::Key12),
-            ],
-        ),
-        KeyMode::K7 => (
-            KeyMode::K14,
-            &[
-                (Lane::Scratch, Lane::Scratch2),
-                (Lane::Key1, Lane::Key8),
-                (Lane::Key2, Lane::Key9),
-                (Lane::Key3, Lane::Key10),
-                (Lane::Key4, Lane::Key11),
-                (Lane::Key5, Lane::Key12),
-                (Lane::Key6, Lane::Key13),
-                (Lane::Key7, Lane::Key14),
-            ],
-        ),
-        _ => return,
+    let source = chart.metadata.key_mode;
+    let Some(next_mode) = source.battle_mode() else {
+        return;
     };
-
     let mut next_note_id = next_note_id(chart);
     let mut cloned_ids = std::collections::HashMap::new();
-    for &(source, dest) in pairs {
+    for (source, dest) in battle_pairs(source, next_mode) {
         let source_index = source.index();
         let dest_index = dest.index();
         let clones: Vec<NoteEvent> = chart.lane_notes[source_index]
@@ -538,7 +493,7 @@ pub(super) fn apply_battle_double_option(chart: &mut PlayableChart) {
         chart.lane_notes[dest_index].extend(clones);
     }
 
-    let source_to_dest: std::collections::HashMap<_, _> = pairs.iter().copied().collect();
+    let source_to_dest: std::collections::HashMap<_, _> = battle_pairs(source, next_mode).collect();
     let mut cloned_long_notes = Vec::new();
     for pair in &chart.long_notes {
         let Some(&dest) = source_to_dest.get(&pair.lane) else {
@@ -578,37 +533,16 @@ pub(super) fn apply_battle_double_option(chart: &mut PlayableChart) {
 /// The primary chart remains the score source; the opponent chart is judged by
 /// `BattleOpponentSession` and these cloned notes are display-only.
 pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &PlayableChart) {
-    let (next_mode, pairs): (KeyMode, &[(Lane, Lane)]) = match chart.metadata.key_mode {
-        KeyMode::K5 if opponent.metadata.key_mode == KeyMode::K5 => (
-            KeyMode::K10,
-            &[
-                (Lane::Scratch, Lane::Scratch2),
-                (Lane::Key1, Lane::Key8),
-                (Lane::Key2, Lane::Key9),
-                (Lane::Key3, Lane::Key10),
-                (Lane::Key4, Lane::Key11),
-                (Lane::Key5, Lane::Key12),
-            ],
-        ),
-        KeyMode::K7 if opponent.metadata.key_mode == KeyMode::K7 => (
-            KeyMode::K14,
-            &[
-                (Lane::Scratch, Lane::Scratch2),
-                (Lane::Key1, Lane::Key8),
-                (Lane::Key2, Lane::Key9),
-                (Lane::Key3, Lane::Key10),
-                (Lane::Key4, Lane::Key11),
-                (Lane::Key5, Lane::Key12),
-                (Lane::Key6, Lane::Key13),
-                (Lane::Key7, Lane::Key14),
-            ],
-        ),
-        _ => return,
+    let source = chart.metadata.key_mode;
+    let Some(next_mode) = source.battle_mode() else {
+        return;
     };
-
+    if opponent.metadata.key_mode != source {
+        return;
+    }
     let mut next_id = next_note_id(chart);
     let mut cloned_ids = std::collections::HashMap::new();
-    for &(source, destination) in pairs {
+    for (source, destination) in battle_pairs(source, next_mode) {
         let notes = opponent.lane_notes[source.index()]
             .iter()
             .cloned()
@@ -623,7 +557,8 @@ pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &
             .collect();
         chart.lane_notes[destination.index()] = notes;
     }
-    let source_to_destination: std::collections::HashMap<_, _> = pairs.iter().copied().collect();
+    let source_to_destination: std::collections::HashMap<_, _> =
+        battle_pairs(source, next_mode).collect();
     for pair in &opponent.long_notes {
         let Some(&destination) = source_to_destination.get(&pair.lane) else {
             continue;
@@ -658,21 +593,8 @@ pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &
     chart.metadata.key_mode = next_mode;
 }
 
-pub(crate) fn second_player_lane_mask() -> [bool; LANE_COUNT] {
-    let mut mask = [false; LANE_COUNT];
-    for lane in [
-        Lane::Key8,
-        Lane::Key9,
-        Lane::Key10,
-        Lane::Key11,
-        Lane::Key12,
-        Lane::Key13,
-        Lane::Key14,
-        Lane::Scratch2,
-    ] {
-        mask[lane.index()] = true;
-    }
-    mask
+pub(crate) fn second_player_lane_mask(mode: KeyMode) -> [bool; LANE_COUNT] {
+    Lane::ALL.map(|lane| mode.is_second_player(lane))
 }
 
 pub(super) fn next_note_id(chart: &PlayableChart) -> NoteId {

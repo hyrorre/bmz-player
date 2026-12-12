@@ -293,6 +293,16 @@ pub const fn judge_windows_for_keymode_and_rule_mode(
 /// beatoraja `JudgeProperty` NOTE table for the default player rule of a key mode.
 pub const fn beatoraja_note_judge_window_for_keymode(key_mode: KeyMode) -> JudgeWindow {
     match key_mode {
+        KeyMode::K24 | KeyMode::K48 => JudgeWindow {
+            pgreat_us: 30_000,
+            great_us: 90_000,
+            good_us: 200_000,
+            bad_fast_us: 240_000,
+            bad_slow_us: 320_000,
+            empty_poor_fast_us: 650_000,
+            empty_poor_slow_us: 200_000,
+            fast_bands: None,
+        },
         KeyMode::K5 | KeyMode::K10 => JudgeWindow {
             pgreat_us: 20_000,
             great_us: 50_000,
@@ -349,7 +359,9 @@ pub const fn beatoraja_scratch_judge_window_for_keymode(key_mode: KeyMode) -> Ju
             empty_poor_slow_us: 160_000,
             fast_bands: None,
         },
-        KeyMode::K9 => beatoraja_note_judge_window_for_keymode(key_mode),
+        KeyMode::K9 | KeyMode::K24 | KeyMode::K48 => {
+            beatoraja_note_judge_window_for_keymode(key_mode)
+        }
         KeyMode::K7 | KeyMode::K14 | KeyMode::K4 | KeyMode::K6 | KeyMode::K8 => JudgeWindow {
             pgreat_us: 30_000,
             great_us: 70_000,
@@ -365,6 +377,16 @@ pub const fn beatoraja_scratch_judge_window_for_keymode(key_mode: KeyMode) -> Ju
 
 pub const fn beatoraja_long_note_end_judge_window_for_keymode(key_mode: KeyMode) -> JudgeWindow {
     match key_mode {
+        KeyMode::K24 | KeyMode::K48 => JudgeWindow {
+            pgreat_us: 160_000,
+            great_us: 200_000,
+            good_us: 260_000,
+            bad_fast_us: 240_000,
+            bad_slow_us: 320_000,
+            empty_poor_fast_us: 0,
+            empty_poor_slow_us: 0,
+            fast_bands: Some([25_000, 75_000, 140_000]),
+        },
         KeyMode::K5 | KeyMode::K10 => JudgeWindow {
             pgreat_us: 120_000,
             great_us: 150_000,
@@ -410,7 +432,9 @@ pub const fn beatoraja_long_scratch_end_judge_window_for_keymode(key_mode: KeyMo
             empty_poor_slow_us: 0,
             fast_bands: None,
         },
-        KeyMode::K9 => beatoraja_long_note_end_judge_window_for_keymode(key_mode),
+        KeyMode::K9 | KeyMode::K24 | KeyMode::K48 => {
+            beatoraja_long_note_end_judge_window_for_keymode(key_mode)
+        }
         KeyMode::K7 | KeyMode::K14 | KeyMode::K4 | KeyMode::K6 | KeyMode::K8 => JudgeWindow {
             pgreat_us: 130_000,
             great_us: 170_000,

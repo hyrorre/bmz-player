@@ -51,7 +51,9 @@ fn implicit_inherit(child: KeyMode) -> Option<KeyMode> {
     match child {
         KeyMode::K5 | KeyMode::K4 | KeyMode::K6 => Some(KeyMode::K7),
         KeyMode::K10 => Some(KeyMode::K14),
-        KeyMode::K7 | KeyMode::K8 | KeyMode::K14 | KeyMode::K9 => None,
+        KeyMode::K7 | KeyMode::K8 | KeyMode::K14 | KeyMode::K9 | KeyMode::K24 | KeyMode::K48 => {
+            None
+        }
     }
 }
 
@@ -69,7 +71,7 @@ fn inherit_rule(child: KeyMode, parent: KeyMode) -> Option<InheritRule> {
 }
 
 fn is_root_mode(mode: KeyMode) -> bool {
-    matches!(mode, KeyMode::K7 | KeyMode::K14 | KeyMode::K9)
+    matches!(mode, KeyMode::K7 | KeyMode::K14 | KeyMode::K9 | KeyMode::K24 | KeyMode::K48)
 }
 
 /// profile 内の明示 inherit 宣言を検証する。
@@ -226,7 +228,7 @@ pub fn hispeed_direction_for_lane(
     input
         .play
         .get(key_mode.play_map_key())
-        .and_then(|config| config.hispeed.get(&lane_to_config(lane)))
+        .and_then(|config| config.hispeed.get(&lane))
         .copied()
         .or(Some(default))
 }
@@ -243,7 +245,7 @@ pub fn set_eight_key_hispeed_direction(
     let Some(default) = default_hispeed_direction_for_lane(KeyMode::K8, lane) else {
         return false;
     };
-    let lane_config = lane_to_config(lane);
+    let lane_config = lane;
     let current = hispeed_direction_for_lane(input, KeyMode::K8, lane);
     if current == Some(direction) {
         return false;
@@ -308,6 +310,11 @@ pub const fn default_hispeed_direction_for_lane(
             Lane::Key2 | Lane::Key4 | Lane::Key9 | Lane::Key11 => Some(Up),
             _ => None,
         },
+        KeyMode::K24 | KeyMode::K48 => match lane.keyboard_pitch() {
+            Some(_) if lane.is_keyboard_black() => Some(Up),
+            Some(_) => Some(Down),
+            None => None,
+        },
         KeyMode::K14 => match lane {
             Lane::Key1
             | Lane::Key3
@@ -367,7 +374,11 @@ fn resolve_play_bindings_inner(
         resolved
     } else {
         let own = play_config.map(|config| config.bindings.as_slice()).unwrap_or(&[]);
-        if own.is_empty() { default_play_bindings(key_mode) } else { own.to_vec() }
+        if own.is_empty() && !(key_mode.is_keyboard() && play_config.is_some()) {
+            default_play_bindings(key_mode)
+        } else {
+            own.to_vec()
+        }
     };
 
     visiting.remove(&key_mode);
@@ -396,11 +407,10 @@ fn apply_inherit(
             .iter()
             .filter_map(|entry| {
                 let parent_lane = entry.lane?;
-                let &(child_lane, _) = remap
-                    .iter()
-                    .find(|&&(_, candidate)| lane_to_config(candidate) == parent_lane)?;
+                let &(child_lane, _) =
+                    remap.iter().find(|&&(_, candidate)| candidate == parent_lane)?;
                 let mut remapped = entry.clone();
-                remapped.lane = Some(lane_to_config(child_lane));
+                remapped.lane = Some(child_lane);
                 Some(remapped)
             })
             .collect(),
@@ -417,29 +427,4 @@ fn merge_lane_overrides(
     base.retain(|entry| entry.lane.is_none_or(|lane| !overridden_lanes.contains(&lane)));
     base.extend(overrides.iter().filter(|entry| entry.lane.is_some()).cloned());
     base
-}
-
-fn parent_lane_to_config(lane: Lane) -> LaneConfig {
-    match lane {
-        Lane::Scratch => LaneConfig::Scratch,
-        Lane::Key1 => LaneConfig::Key1,
-        Lane::Key2 => LaneConfig::Key2,
-        Lane::Key3 => LaneConfig::Key3,
-        Lane::Key4 => LaneConfig::Key4,
-        Lane::Key5 => LaneConfig::Key5,
-        Lane::Key6 => LaneConfig::Key6,
-        Lane::Key7 => LaneConfig::Key7,
-        Lane::Scratch2 => LaneConfig::Scratch2,
-        Lane::Key8 => LaneConfig::Key8,
-        Lane::Key9 => LaneConfig::Key9,
-        Lane::Key10 => LaneConfig::Key10,
-        Lane::Key11 => LaneConfig::Key11,
-        Lane::Key12 => LaneConfig::Key12,
-        Lane::Key13 => LaneConfig::Key13,
-        Lane::Key14 => LaneConfig::Key14,
-    }
-}
-
-fn lane_to_config(lane: Lane) -> LaneConfig {
-    parent_lane_to_config(lane)
 }

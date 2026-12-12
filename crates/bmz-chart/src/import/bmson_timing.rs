@@ -12,6 +12,7 @@ use bms_rs::bmson::prelude::FinF64;
 use bms_rs::bmson::{BarLine, BgaId, Bmson, SoundChannel};
 
 use crate::model::SoundSlice;
+use bmz_core::lane::KeyMode;
 
 pub(super) const MAX_BMSON_MEASURES: u64 = 10_000;
 
@@ -30,6 +31,7 @@ pub(crate) enum BmsonLaneLayout {
     Beat14,
     Pms5,
     Pms9,
+    Keyboard(KeyMode),
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -193,7 +193,7 @@ async fn table_refetch_updates_mode_and_retains_cached_rows_on_failure() {
                         200,
                         json!([
                             {"level": 1, "md5": "11".repeat(16), "title": "Entry", "mode": "beat-7k"},
-                            {"level": 1, "md5": "22".repeat(16), "title": "Unsupported", "mode": "keyboard-24k-double"}
+                            {"level": 1, "md5": "22".repeat(16), "title": "Keyboard", "mode": "keyboard-24k-double"}
                         ]),
                     ),
                     "/unknown.json" => (
@@ -288,8 +288,12 @@ async fn table_refetch_updates_mode_and_retains_cached_rows_on_failure() {
     request.action = SelectListAction::RefreshDownloads;
     request.mode = SelectModeFilter::K14;
     let list = load(&request).unwrap().prepared.unwrap();
+    assert_eq!(list.mode_filter, SelectModeFilter::K48);
+    assert_eq!(names(&list), ["Keyboard"]);
+    request.mode = SelectModeFilter::All;
+    let list = load(&request).unwrap().prepared.unwrap();
     assert_eq!(list.mode_filter, SelectModeFilter::All);
-    assert_eq!(names(&list), ["Entry", "Unsupported"]);
+    assert_eq!(names(&list), ["Entry", "Keyboard"]);
     assert!(
         matches!(&list.items[1], SelectItem::Chart(row) if row.table_mode.as_deref() == Some("48K"))
     );

@@ -47,7 +47,7 @@ fn random_trainer_compatible_seed_applies_requested_7k_order() {
     assert_eq!(pattern[Lane::Scratch.index()], Lane::Scratch.index() as u8);
     assert_eq!(
         &pattern[Lane::Key8.index()..],
-        &(Lane::Key8.index() as u8..LANE_COUNT as u8).collect::<Vec<_>>()
+        &(Lane::Key8.index() as u8..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect::<Vec<_>>()
     );
 }
 
@@ -73,7 +73,7 @@ fn apply_arrange_random_moves_notes_between_lanes() {
     let applied = apply_arrange(&mut chart, ArrangeOption::Random, Some(42), None);
 
     assert_eq!(applied.arrange, ArrangeOption::Random);
-    assert_ne!(applied.pattern, Some((0u8..LANE_COUNT as u8).collect()));
+    assert_ne!(applied.pattern, Some((0u8..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect()));
     assert!(chart.lane_notes[Lane::Key1.index()].is_empty());
     assert!(
         chart.lane_notes.iter().enumerate().any(|(lane_index, notes)| lane_index
@@ -146,7 +146,7 @@ fn random2_arranges_only_dp_second_player_lanes() {
 fn recorded_sp_pattern_does_not_gain_a_second_player_seed() {
     let mut chart = chart();
     chart.metadata.key_mode = KeyMode::K7;
-    let pattern: Vec<u8> = (0..LANE_COUNT as u8).collect();
+    let pattern: Vec<u8> = (0..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect();
 
     let applied = apply_arrange_pair(
         &mut chart,

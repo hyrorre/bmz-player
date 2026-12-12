@@ -83,7 +83,7 @@ fn populate_visible_notes(
     let missed = keep_missed_notes.then(|| {
         cache.missed_notes.frame(lane_render_now, session.judge.window_set.note.empty_poor_slow_us)
     });
-    for lane in Lane::ALL {
+    for &lane in session.chart.metadata.key_mode.active_lanes() {
         if scratch_notes_hidden(snapshot, session, lane) {
             continue;
         }
@@ -236,7 +236,7 @@ fn scratch_notes_hidden(
     lane: Lane,
 ) -> bool {
     session.hide_auto_scratch_notes
-        && matches!(lane, Lane::Scratch | Lane::Scratch2)
+        && lane.is_scratch_or_wheel()
         && snapshot.auto_note_lanes[lane.index()]
 }
 

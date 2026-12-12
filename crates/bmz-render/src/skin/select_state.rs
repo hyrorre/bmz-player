@@ -374,6 +374,8 @@ pub(super) fn skin_key_mode_number_i64(mode: KeyMode) -> i64 {
         KeyMode::K9 => 9,
         KeyMode::K10 => 10,
         KeyMode::K14 => 14,
+        KeyMode::K24 => 24,
+        KeyMode::K48 => 48,
     }
 }
 
@@ -384,7 +386,8 @@ pub(super) fn key_mode_option_matches(op: i32, mode: KeyMode) -> bool {
         162 => matches!(mode, KeyMode::K14),
         163 => matches!(mode, KeyMode::K10),
         164 => matches!(mode, KeyMode::K9),
-        1160 | 1161 => false,
+        1160 => mode == KeyMode::K24,
+        1161 => mode == KeyMode::K48,
         SKIN_OPTION_BMZ_KEY_MODE_BASE => mode == KeyMode::K4,
         op if op == SKIN_OPTION_BMZ_KEY_MODE_BASE + 1 => mode == KeyMode::K5,
         op if op == SKIN_OPTION_BMZ_KEY_MODE_BASE + 2 => mode == KeyMode::K6,
@@ -396,8 +399,8 @@ pub(super) fn key_mode_option_matches(op: i32, mode: KeyMode) -> bool {
         SKIN_OPTION_BMZ_NO_SCRATCH => {
             matches!(mode, KeyMode::K4 | KeyMode::K6 | KeyMode::K8 | KeyMode::K9)
         }
-        SKIN_OPTION_BMZ_SINGLE_PLAY => matches!(mode, KeyMode::K5 | KeyMode::K7),
-        SKIN_OPTION_BMZ_DOUBLE_PLAY => matches!(mode, KeyMode::K10 | KeyMode::K14),
+        SKIN_OPTION_BMZ_SINGLE_PLAY => matches!(mode, KeyMode::K5 | KeyMode::K7 | KeyMode::K24),
+        SKIN_OPTION_BMZ_DOUBLE_PLAY => mode.is_double(),
         _ => false,
     }
 }

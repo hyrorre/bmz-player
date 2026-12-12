@@ -24,14 +24,16 @@ impl GameSession {
         let Some(ghost) = &mut opponent.ghost else { return };
         let primary =
             opponent.display_uses_primary_arrangement.then_some((&self.judge, self.chart.as_ref()));
+        let key_mode = self.chart.metadata.key_mode;
         let judges = ghost.judges.iter().copied().filter(|&judge| judge != Judge::EmptyPoor);
         let misses = ghost.notes.iter().zip(judges).filter_map(|(event, judge)| {
             if !matches!(judge, Judge::Bad | Judge::Poor) {
                 return None;
             }
             let note = opponent.judge.note_by_id(&opponent.chart, event.note_id?)?;
-            (note.kind == NoteKind::Tap)
-                .then(|| ((super::frame::battle_display_lane(event, primary), event.time), judge))
+            (note.kind == NoteKind::Tap).then(|| {
+                ((super::frame::battle_display_lane(event, primary, key_mode), event.time), judge)
+            })
         });
         ghost.display_misses = Some(Arc::new(misses.collect()));
     }

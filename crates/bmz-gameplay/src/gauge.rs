@@ -14,9 +14,7 @@ pub enum GaugeAutoShiftMode {
     SelectToUnder,
 }
 
-/// beatoraja `GaugeProperty` 相当。キーモード別の段位ゲージ係数を選ぶ。
-/// グルーヴ系ゲージ (AssistEasy..Hazard) は本実装では全プロパティ共通だが、
-/// CLASS / EXCLASS / EXHARDCLASS は beatoraja の各キーモード値を移植する。
+/// beatoraja `GaugeProperty` 相当。キーモード別に通常・段位ゲージの係数を選ぶ。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GaugeProperty {
@@ -26,7 +24,7 @@ pub enum GaugeProperty {
     /// pop'n music 系（9K）。通常は K9 chart から選び、
     /// `CourseGaugeConstraint::Keys9` から明示される場合もある。
     Pms,
-    /// keyboard mania 系（24K）。コース定義側から指定された場合のみ使う。
+    /// keyboard 系（24K / 48K）。コース定義からも指定できる。
     Keyboard,
     /// LR2 互換。コース側で `gauge_lr2` 指定時に明示的に使う。
     Lr2,
@@ -47,12 +45,12 @@ impl GaugeProperty {
     /// - K9 → Pms (POPN_9K)
     /// - K4 / K6 / K8 は beatoraja に対応モードがないため、`Beatoraja_Other`
     ///   と同じ SevenKeys にフォールバック（Qwilight 系の派生キーモード）。
-    ///
-    /// KEYBOARD はチャート由来では選ばれず、コース定義側からのみ来る。
+    /// - K24 / K48 → Keyboard
     pub fn from_keymode(key_mode: KeyMode) -> Self {
         match key_mode {
             KeyMode::K5 | KeyMode::K10 => Self::FiveKeys,
             KeyMode::K9 => Self::Pms,
+            KeyMode::K24 | KeyMode::K48 => Self::Keyboard,
             KeyMode::K4 | KeyMode::K6 | KeyMode::K7 | KeyMode::K8 | KeyMode::K14 => Self::SevenKeys,
         }
     }

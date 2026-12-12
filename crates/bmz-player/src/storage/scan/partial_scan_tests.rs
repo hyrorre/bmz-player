@@ -287,6 +287,76 @@ fn last_scan_at(db: &LibraryDatabase, root: &Path) -> Option<i64> {
 }
 
 #[test]
+fn keyboard_files_and_unchanged_archives_reimport_only_after_failure_invalidation() {
+    use crate::screens::play_session::load_source_chart_for_chart;
+    use bmz_core::lane::KeyMode;
+    for mode in [KeyMode::K24, KeyMode::K48] {
+        for format in ["loose", "zip", "7z"] {
+            let root = temp();
+            let hint = if mode.is_double() { "keyboard-24k-double" } else { "keyboard-24k" };
+            let data = format!(
+                "\u{feff}{}",
+                serde_json::json!({
+                    "version":"1.0.0","info":{"title":"Keys","artist":"T","genre":"T","level":1,
+                        "init_bpm":120,"resolution":240,"mode_hint":hint,"judge_rank":2},
+                    "sound_channels":[{"name":"key.wav","notes":[
+                        {"x":1,"y":240,"l":0,"c":false},
+                        {"x":mode.lane_count(),"y":480,"l":0,"c":false}
+                    ]}]
+                })
+            );
+            let entries = [("song/chart.bmson", data.as_str())];
+            match format {
+                "loose" => std::fs::write(root.path().join("keys.bmson"), &data).unwrap(),
+                "zip" => write_zip(&root.path().join("pack.zip"), &entries),
+                _ => write_7z(&root.path().join("pack.7z"), &entries),
+            }
+            let roots = [entry(root.path(), true)];
+            let mut db = db();
+            configure_and_scan(&mut db, &roots);
+            let rescan = |db: &mut LibraryDatabase| {
+                scan_song_roots(db, &roots, &config(), 2, false).unwrap().summary
+            };
+            let first = rescan(&mut db);
+            assert_eq!((first.imported, first.skipped), (0, 1));
+            // This is the state of a failed, unchanged entry after migration.
+            db.conn()
+                .execute(
+                    "UPDATE chart_files SET parse_status = 'Failed', failed_import_version = -1",
+                    [],
+                )
+                .unwrap();
+            let retried = rescan(&mut db);
+            assert_eq!((retried.imported, retried.failed), (1, 0), "{mode:?} {format}");
+            assert_eq!(rescan(&mut db).skipped, 1);
+            assert_eq!(
+                count(&db, "SELECT COUNT(*) FROM chart_files WHERE parse_status = 'Parsed'"),
+                1
+            );
+            let id = db
+                .conn()
+                .query_row(
+                    "SELECT id FROM charts WHERE mode = ?1 AND total_notes = 2",
+                    [mode.as_str()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let analysis = db.chart_analysis_by_chart_id(id).unwrap().unwrap();
+            assert_eq!(analysis.lane_notes.len(), mode.pattern_len());
+            assert_eq!(analysis.scratch_notes, 1);
+            let imported = load_source_chart_for_chart(&db, id, None).unwrap();
+            assert_eq!(
+                imported.identity.file_sha256,
+                bmz_chart::hash::compute_chart_identity(data.as_bytes()).file_sha256
+            );
+            assert_eq!(imported.metadata.key_mode, mode);
+            assert_eq!(imported.notes_for_lane(*mode.active_lanes().last().unwrap()).len(), 1);
+            assert_consistent(&db);
+        }
+    }
+}
+
+#[test]
 fn partial_and_full_scans_reuse_unchanged_loose_and_archived_files() {
     let base = temp();
     let child = base.path().join("child");

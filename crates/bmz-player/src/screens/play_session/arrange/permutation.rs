@@ -246,15 +246,11 @@ pub(super) fn arrange_lane_groups_for_side(
     include_scratch: bool,
     side: ArrangeSide,
 ) -> Vec<Vec<usize>> {
-    let groups = arrange_lane_groups(key_mode, include_scratch);
-    match (key_mode, side) {
-        (KeyMode::K10 | KeyMode::K14, ArrangeSide::P1) => groups.into_iter().take(1).collect(),
-        (KeyMode::K10 | KeyMode::K14, ArrangeSide::P2) => {
-            groups.into_iter().skip(1).take(1).collect()
-        }
-        (_, ArrangeSide::P1) => groups,
-        (_, ArrangeSide::P2) => Vec::new(),
-    }
+    let index = match side {
+        ArrangeSide::P1 => 0,
+        ArrangeSide::P2 => 1,
+    };
+    arrange_lane_groups(key_mode, include_scratch).into_iter().nth(index).into_iter().collect()
 }
 
 pub(super) fn f_random_lane_groups(key_mode: KeyMode) -> Vec<Vec<usize>> {
@@ -292,58 +288,13 @@ pub(super) fn split_f_random_group(group: Vec<usize>) -> Vec<Vec<usize>> {
 }
 
 pub(super) fn arrange_lane_groups(key_mode: KeyMode, include_scratch: bool) -> Vec<Vec<usize>> {
-    let active = key_mode.active_lanes();
-    match key_mode {
-        KeyMode::K4 | KeyMode::K6 | KeyMode::K9 => {
-            vec![active.iter().map(|&lane| lane as usize).collect()]
-        }
-        KeyMode::K5 | KeyMode::K7 | KeyMode::K8 => {
-            vec![
-                active
-                    .iter()
-                    .filter(|&&lane| include_scratch || lane != Lane::Scratch)
-                    .map(|&lane| lane as usize)
-                    .collect(),
-            ]
-        }
-        KeyMode::K10 | KeyMode::K14 => {
-            let p1 = active
-                .iter()
-                .filter(|&&lane| {
-                    matches!(
-                        lane,
-                        Lane::Scratch
-                            | Lane::Key1
-                            | Lane::Key2
-                            | Lane::Key3
-                            | Lane::Key4
-                            | Lane::Key5
-                            | Lane::Key6
-                            | Lane::Key7
-                    ) && (include_scratch || lane != Lane::Scratch)
-                })
-                .map(|&lane| lane as usize)
-                .collect();
-            let p2 = active
-                .iter()
-                .filter(|&&lane| {
-                    matches!(
-                        lane,
-                        Lane::Key8
-                            | Lane::Key9
-                            | Lane::Key10
-                            | Lane::Key11
-                            | Lane::Key12
-                            | Lane::Key13
-                            | Lane::Key14
-                            | Lane::Scratch2
-                    ) && (include_scratch || lane != Lane::Scratch2)
-                })
-                .map(|&lane| lane as usize)
-                .collect();
-            vec![p1, p2]
+    let mut groups = vec![Vec::new(); if key_mode.is_double() { 2 } else { 1 }];
+    for &lane in key_mode.active_lanes() {
+        if include_scratch || !lane.is_scratch_or_wheel() {
+            groups[usize::from(key_mode.is_second_player(lane))].push(lane.index());
         }
     }
+    groups
 }
 
 pub(super) fn reverse_lane_group(perm: &mut [usize], lanes: &[usize]) {
@@ -354,6 +305,59 @@ pub(super) fn reverse_lane_group(perm: &mut [usize], lanes: &[usize]) {
     for (orig, rev) in lanes.iter().zip(reversed.iter()) {
         perm[*orig] = *rev;
     }
+}
+
+/// Stored patterns map destination to source. Keep the original 16 IDs for
+/// beat/pop'n, even when the working arrays also contain keyboard lanes.
+pub(super) fn stored_pattern(mode: KeyMode, permutation: &[usize]) -> Vec<u8> {
+    permutation[..mode.pattern_len()].iter().map(|&lane| lane as u8).collect()
+}
+
+pub(super) fn checked_lane_pattern(mode: KeyMode, pattern: &[u8]) -> Option<Vec<usize>> {
+    if pattern.len() != mode.pattern_len() {
+        return None;
+    }
+    let mut seen = [false; LANE_COUNT];
+    let mut result: Vec<_> = (0..LANE_COUNT).collect();
+    for (index, &raw) in pattern.iter().enumerate() {
+        let source = usize::from(raw);
+        if source >= pattern.len() || seen[source] {
+            return None;
+        }
+        let dest = Lane::ALL[index];
+        if mode.is_keyboard()
+            && index != source
+            && (!mode.active_lanes().contains(&dest)
+                || mode.is_second_player(dest) != mode.is_second_player(Lane::ALL[source]))
+        {
+            return None;
+        }
+        result[index] = source;
+        seen[source] = true;
+    }
+    Some(result)
+}
+
+/// A keyboard permutation may have no 24-bit seed. Do not publish a
+/// generated seed as a way to reproduce an explicitly supplied layout.
+pub(super) fn recorded_side_seed(
+    mode: KeyMode,
+    side: ArrangeSide,
+    arrange: ArrangeOption,
+    seed: i64,
+    legacy: bool,
+    perm: &[usize],
+) -> Option<i64> {
+    if !mode.is_keyboard() || arrange.is_per_note() {
+        return Some(seed);
+    }
+    let from_seed = fixed_side_permutation(mode, side, arrange, Some(seed), legacy)?;
+    let p2 = side == ArrangeSide::P2;
+    mode.active_lanes()
+        .iter()
+        .filter(|&&lane| mode.is_second_player(lane) == p2)
+        .all(|lane| from_seed[lane.index()] == perm[lane.index()])
+        .then_some(seed)
 }
 
 pub(super) fn apply_lane_permutation(chart: &mut PlayableChart, perm: &[usize]) {

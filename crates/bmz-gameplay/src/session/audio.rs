@@ -14,7 +14,7 @@ pub(crate) fn scheduled_keysound_lanes(session: &GameSession) -> Option<[bool; L
     if autoplay_only && autoplay.is_none() {
         return None;
     }
-    Some(std::array::from_fn(|i| {
+    Some(session.chart.metadata.key_mode.map_active_lanes(|i| {
         !session.display_only_lane_mask[i]
             && (!autoplay_only || autoplay.is_some_and(|auto| auto.is_lane_enabled(Lane::ALL[i])))
     }))

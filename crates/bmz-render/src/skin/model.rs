@@ -228,18 +228,11 @@ pub struct SkinImageManifest {
 impl SkinImageManifest {
     pub fn texture_for_lane(self, lane: Lane) -> u32 {
         match lane {
-            Lane::Scratch | Lane::Scratch2 => self.scratch_texture.unwrap_or(self.texture),
+            lane if lane.is_scratch_or_wheel() => self.scratch_texture.unwrap_or(self.texture),
             Lane::Key2 | Lane::Key4 | Lane::Key6 | Lane::Key9 | Lane::Key11 | Lane::Key13 => {
                 self.key_even_texture.unwrap_or(self.texture)
             }
-            Lane::Key1
-            | Lane::Key3
-            | Lane::Key5
-            | Lane::Key7
-            | Lane::Key8
-            | Lane::Key10
-            | Lane::Key12
-            | Lane::Key14 => self.texture,
+            _ => self.texture,
         }
     }
 }

@@ -756,20 +756,10 @@ impl WinitApp {
             self.course_editor_cache.reload_requirements(visible, &query);
 
         if reload_courses {
-            let courses = self
-                .boot
-                .library_db
-                .list_courses()
-                .unwrap_or_else(|error| {
-                    tracing::error!(%error, "failed to load courses for editor");
-                    Vec::new()
-                })
-                .into_iter()
-                .filter(|course| {
-                    course.definition.constraints.gauge
-                        != bmz_core::course::CourseGaugeConstraint::Keys24
-                })
-                .collect::<Vec<_>>();
+            let courses = self.boot.library_db.list_courses().unwrap_or_else(|error| {
+                tracing::error!(%error, "failed to load courses for editor");
+                Vec::new()
+            });
             let titles = self.boot.library_db.course_chart_titles().unwrap_or_else(|error| {
                 tracing::error!(%error, "failed to load course chart titles for editor");
                 ChartTitles::new()

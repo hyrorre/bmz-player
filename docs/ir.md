@@ -331,7 +331,7 @@ POST /api/v1/scores?include=rankings&ranking_scopes=global,self_and_rivals&ranki
 - `device_type`はスコアを記録した主な入力デバイスです。判定のルールは[判定・EXスコア・クリアランプ](#判定exスコアクリアランプ)を参照してください。ランキングを分ける条件ではなく、表示・検索・検証の補助に使います。
 - `rule.ln_policy`は、プロファイルの設定と譜面のLN情報からBMZが正規化した値で、ランキング・best・集計の単位に使います。`rule.effective_ln_mode`は実際に降らせたLNの種別を示す補助情報です。`chart.ln_profile`はサーバーが譜面情報を補完・検証するための参考情報で、bestを分ける単位にはしません。
 - `play_options.double_option`はランキングを分ける単位で、`off` / `battle` / `battle_auto_scratch`のどれかです（`flip`は`off`として扱います）。実際に適用したDPオプションは`applied_double_option`（`off` / `flip` / `battle` / `battle_auto_scratch`）に入れ、個別のスコアの履歴に残します。
-- D-BATTLE / BATTLE ASの`chart.mode`・`rule.key_mode`は元譜面の5K / 7Kです。`chart.notes`の種別別件数と既定TOTALは、LNポリシーを適用した元のレーン構成から求めます。自動演奏する皿も含みます。`result.notes`は実際の採点対象数です。BATTLE ASでは自動演奏した両側のスクラッチを除き、一括送信でも記録時の採点対象数を送ります（[スコア保存](score-persistence.md#auto-scratchの採点)）。
+- D-BATTLE / BATTLE ASの`chart.mode`・`rule.key_mode`は元譜面の5K / 7K / 24Kです。`chart.notes`の種別別件数と既定TOTALは、LNポリシーを適用した元のレーン構成から求めます。自動演奏する皿やホイールも含みます。`result.notes`は実際の採点対象数です。BATTLE ASでは自動演奏した両側のスクラッチまたはホイールを除き、一括送信でも記録時の採点対象数を送ります（[スコア保存](score-persistence.md#auto-scratchの採点)）。
 - BMZでプレイしたBATTLE ASのスコアには、`play_options.auto_scratch_scoring = "unscored"`を付けます。自動演奏したスクラッチを採点から外したことを示します。サーバーは、この印が無い`battle_auto_scratch`のスコアのうち、`source_kind`が`local`または省略されたものを旧採点として扱います。`accepted = false`（`rejection_reason = "battle_auto_scratch_legacy_scoring"`）で保存し、bestとランキングに含めません。応答も`accepted: false`です。旧クライアントは`accepted`を見ないため、jobは完了し、再送しません。beatorajaなどの取り込み記録は印が無くても受理します。
 - D1 migration 0021は、0020の旧採点判定で除外された取り込み記録を復元し、受理済みのBATTLE ASからbestを指標ごとに再構築します。復元した記録は元のスコアIDを維持し、同じidempotency keyで再送した場合も受理済みとして返ります。
 - BMZ IRの本人スコア取得APIは、印付きの記録に`auto_scratch_scoring`を返します。`download-scores`は、この印を返さない旧サーバーから受け取ったBMZプレイ由来のBATTLE ASを取り込み対象から外します。
@@ -1095,7 +1095,7 @@ payloadと署名は次のとおりです。
 - 単曲・コースのランキングと自己スコア履歴、プレイヤー詳細、ライバル比較では、行の「…」に、送信時のバージョンを`bmz-player 0.5.4`の形式で表示します。単曲ではリプレイダウンロードボタンの下に表示します。ローカル履歴の一括送信では、一括送信に使用したバージョンが表示されます。
 - IR Webの日時は閲覧者のタイムゾーンで表示します。ブラウザのタイムゾーンを`ir-time-zone` Cookieに保存し、SSRもその値で描画します。Cookieがない初回のSSRとhydrationは日本標準時で描画し、表示後にブラウザのタイムゾーンへ切り替えます。譜面・コースのランキング、プレイヤー詳細、自己スコア履歴の日時列では、日付を1行目、時刻を2行目に表示します。画面幅1280px未満では譜面ランキングとプレイヤー詳細の入力・日時列、コースランキングと自己スコア履歴の日時列をたたみます。入力デバイスと日時は行の「…」で表示できます。
 - LNのフィルターと列はLNを含む場合に表示します。定義LNが複数種類ある場合は`AutoLn`、定義LNと未定義LNが共存する場合は`AutoLn`・`AutoCn`・`AutoHcn`を選べます。コースでは構成譜面のLN情報を集約します。IR未登録の構成譜面がある場合は、公開対象のコーススコアに記録されたLN区分も使います。コースのランキングと自己履歴はゲージをまとめて表示します。
-- `OPTION`の配置は10K・14Kのほか、単曲のD-BATTLE・BATTLE ASでも両サイドを表示します。通常の5K・7K・9Kは1P側を表示します。コースは記録された配置を譜面順に表示し、同じ表記をまとめます。配置の保存に対応する前のコーススコアでは`-`を表示します。
+- `OPTION`の配置は10K・14K・48Kのほか、単曲のD-BATTLE・BATTLE ASでも両サイドを表示します。通常の5K・7K・9K・24Kは1P側を表示します。コースは記録された配置を譜面順に表示し、同じ表記をまとめます。配置の保存に対応する前のコーススコアでは`-`を表示します。
 
 ### BMS-IR
 
@@ -1123,7 +1123,7 @@ payloadと署名は次のとおりです。
 ### random seed
 
 - 新しいプレイでは、beatorajaと同じサイド別の24 bitのseedを使います。SPはP1、DPは`P1 + P2 * 2^24`を、`play_options.seed` / `random_seed`に10進数の文字列で送ります。
-- D-BATTLE / BATTLE ASのseedは、`rule.key_mode`が5K / 7KでもDPと同じ`P1 + P2 * 2^24`です。ランキング行やライバルのベストから配置を写すときは、`double_option`がBattle / Battle ASの行をこの形式で展開します。G-BATTLEはP1だけを使い、D-BATTLE同士のライバル複製は両サイドを使います。
+- D-BATTLE / BATTLE ASのseedは、`rule.key_mode`が5K / 7K / 24KでもDPと同じ`P1 + P2 * 2^24`です。ランキング行やライバルのベストから配置を写すときは、`double_option`がBattle / Battle ASの行をこの形式で展開します。G-BATTLEはP1だけを使い、D-BATTLE同士のライバル複製は両サイドを使います。
 - `seed_scheme=beatoraja_24bit_v1`と、BMSの`#RANDOM`の選択列（`bms_random_choices` / `bms_switch_choices`）を、別のmetadataとして送ります。
 - LR2形式のseedを使ったG-BATTLEでは、自分側の鍵盤配置に一致するbeatoraja形式のseedを、読み込み時に求めてスコア保存とIR送信に使います。リプレイにはLR2の分岐用seedも保存します。以前のリプレイにある固定配置を24 bit seedで再現できない場合は、その配置を使い、送信時の配置seedを省略します。
 - F-RANDOM / MF-RANDOMを含むオプションを送るかどうか、外部のIDへどう対応させるかは、共通の層では拒否せず、将来のprovider側の対応状況とユーザーの設定で決めます。

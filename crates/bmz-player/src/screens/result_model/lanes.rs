@@ -6,9 +6,7 @@ use bmz_gameplay::score::scored_notes_by_lane;
 use bmz_render::scene::ResultLaneScore;
 
 use crate::config::profile_config::KeyModeConversionConfig;
-use crate::screens::play_session::{
-    AppliedArrange, flipped_dp_lane, seven_to_nine_replay_lane_projection,
-};
+use crate::screens::play_session::{AppliedArrange, seven_to_nine_replay_lane_projection};
 use crate::select_options::{ArrangeOption, DoubleOption};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,19 +89,16 @@ impl ResultLaneDetails {
 }
 
 fn lane_source(applied: &AppliedArrange, lane: Lane, key_mode: KeyMode) -> ResultLaneSource {
-    let is_double = matches!(key_mode, KeyMode::K10 | KeyMode::K14);
-    let arrange = if is_double && lane.index() >= Lane::Key8.index() {
-        applied.arrange_2p
-    } else {
-        applied.arrange
-    };
+    let is_double = key_mode.is_double();
+    let arrange =
+        if key_mode.is_second_player(lane) { applied.arrange_2p } else { applied.arrange };
     if matches!(
         applied.key_mode_conversion,
         KeyModeConversionConfig::SevenToSix | KeyModeConversionConfig::SevenToEight
     ) {
         return ResultLaneSource::PerNote;
     }
-    let scratch = matches!(lane, Lane::Scratch | Lane::Scratch2);
+    let scratch = lane.is_scratch_or_wheel();
     if (applied.pattern.is_none() || applied.pattern_is_partial)
         && match arrange {
             ArrangeOption::SRandom | ArrangeOption::Spiral | ArrangeOption::HRandom => !scratch,
@@ -123,7 +118,7 @@ fn lane_source(applied: &AppliedArrange, lane: Lane, key_mode: KeyMode) -> Resul
     };
     original.map_or(ResultLaneSource::Unknown, |source| {
         ResultLaneSource::Fixed(if is_double && applied.double_option == DoubleOption::Flip {
-            flipped_dp_lane(source)
+            key_mode.flipped_lane(source)
         } else {
             source
         })
@@ -136,7 +131,7 @@ mod tests {
 
     #[test]
     fn dp_flip_looks_up_fixed_sources_and_marks_only_the_shuffled_side() {
-        let mut pattern: Vec<u8> = (0..LANE_COUNT as u8).collect();
+        let mut pattern: Vec<u8> = (0..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect();
         pattern.swap(Lane::Key1.index(), Lane::Key4.index());
         let applied = AppliedArrange {
             arrange: ArrangeOption::Random,

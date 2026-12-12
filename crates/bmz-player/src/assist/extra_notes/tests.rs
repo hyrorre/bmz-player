@@ -2,6 +2,7 @@ use super::*;
 use crate::config::profile_config::AssistOptionConfig;
 use bmz_chart::model::{SoundAssetRef, SoundEvent, SoundSlice, TimingEvent};
 use bmz_core::ids::NoteId;
+use bmz_core::lane::KeyMode;
 use bmz_core::time::ChartTick;
 use bmz_gameplay::session::{AssistLevel, AssistRuntime};
 

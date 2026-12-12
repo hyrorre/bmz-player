@@ -53,7 +53,7 @@ Play:
   -p, --practice               Start the chart in practice mode
   --practice-start-ms <MS>     Initial practice section start
   --practice-end-ms <MS>       Initial practice section end
-  -B, --battle                 Start 5K/7K with the battle skin (with -a or -P)
+  -B, --battle                 Start 5K/7K/24K with the battle skin (with -a or -P)
   --boot-course <ID>           Start course ID
   --boot-course-replay <ID>    Replay the latest attempt of course ID
   --skip-decide                Enter Play without the Decide screen
@@ -160,7 +160,7 @@ Commands:
     --encoder MODE             auto (default), software, nvenc, qsv, amf, videotoolbox, vaapi
     --bitrate KBPS             Target video bitrate in kbps; optional
     --replay-slot 1..4         Default: autoplay
-    -B, --battle               Use the 5K/7K battle skin and autoplay on both sides
+    -B, --battle               Use the 5K/7K/24K battle skin and autoplay on both sides
     --seed N                   Reproducible autoplay arrangement and BMS branches
     --ffmpeg PATH              FFmpeg with the selected video encoder and AAC (default: ffmpeg)
     --ffmpeg-video-args ARGS   FFmpeg video options, e.g. \"-preset slow -crf 16\" (uses readback)

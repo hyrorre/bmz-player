@@ -142,20 +142,16 @@ pub(crate) const fn effective_key_mode(
     if session_mode.is_battle()
         || matches!(double_option, DoubleOption::Battle | DoubleOption::BattleAutoScratch)
     {
-        return match source {
-            KeyMode::K5 => KeyMode::K10,
-            KeyMode::K7 => KeyMode::K14,
-            _ => source,
-        };
+        return DoubleOption::battle_key_mode(source);
     }
     key_mode_conversion.effective_key_mode(source)
 }
 
 /// Select に公開する実効 key mode。
 ///
-/// SessionMode の battle は 5K/7K の専用 battle skin を選ぶための状態であり、
-/// 選曲中の譜面モード自体は 10K/14K に変換しない。DP OPTION の BATTLE は従来どおり
-/// Normal/Practice/Autoplay で 10K/14K を返す。
+/// SessionMode の battle は 5K/7K/24K の専用 battle skin を選ぶための状態であり、
+/// 選曲中の譜面モード自体は 10K/14K/48K に変換しない。DP OPTION の BATTLE は従来どおり
+/// Normal/Practice/Autoplay で 10K/14K/48K を返す。
 pub(crate) const fn select_effective_key_mode(
     source: KeyMode,
     double_option: DoubleOption,

@@ -71,12 +71,18 @@ fn lane_index(timer_index: usize) -> usize {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(super) struct KeyAnimationRuntime {
     frames: HashMap<String, (f64, bool, i32)>,
     lane_timing: [Option<(i64, i8)>; LANE_COUNT],
     now_us: Option<i64>,
 }
+impl Default for KeyAnimationRuntime {
+    fn default() -> Self {
+        Self { frames: HashMap::new(), lane_timing: [None; LANE_COUNT], now_us: None }
+    }
+}
+
 impl KeyAnimationRuntime {
     pub(super) fn ingest(&mut self, judgements: &[crate::snapshot::DisplayJudgement], now_us: i64) {
         if self.now_us.is_some_and(|previous| now_us < previous) {

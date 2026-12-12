@@ -86,7 +86,9 @@ pub(in crate::app) const fn uses_battle_presentation(
     (session_mode.is_battle() || has_battle_target)
         && matches!(
             (source_key_mode, rendered_key_mode),
-            (KeyMode::K5, KeyMode::K10) | (KeyMode::K7, KeyMode::K14)
+            (KeyMode::K5, KeyMode::K10)
+                | (KeyMode::K7, KeyMode::K14)
+                | (KeyMode::K24, KeyMode::K48)
         )
 }
 
@@ -128,6 +130,8 @@ pub(in crate::app) fn skin_reload_request_includes_key_mode(
         KeyMode::K9 => request.play9,
         KeyMode::K10 => request.play10,
         KeyMode::K14 => request.play14,
+        KeyMode::K24 => request.play24,
+        KeyMode::K48 => request.play48,
     }
 }
 

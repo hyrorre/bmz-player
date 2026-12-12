@@ -74,7 +74,7 @@ pub(super) fn load_initial_skin_textures(
                                 false,
                                 KeyMode::default(),
                                 BTreeMap::new(),
-                                Default::default(),
+                                [None; bmz_core::lane::LANE_COUNT],
                                 frontend.player_name,
                             ),
                             &skin.result_offsets,

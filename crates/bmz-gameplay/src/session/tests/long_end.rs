@@ -53,6 +53,9 @@ fn charge_end_miss_is_silent_with_or_without_a_captured_head() {
 
 fn scratch_hold(lane: Lane, mode: LongNoteMode) -> PlayableChart {
     let mut chart = chart_with_hcn_long_note();
+    if lane == Lane::Scratch2 {
+        chart.metadata.key_mode = KeyMode::K14;
+    }
     let notes = std::mem::take(&mut chart.lane_notes[Lane::Key1.index()]);
     chart.lane_notes[lane.index()] = notes
         .into_iter()

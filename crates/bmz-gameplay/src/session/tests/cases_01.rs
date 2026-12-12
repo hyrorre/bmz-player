@@ -97,9 +97,9 @@ fn independent_battle_opponent_replay_advances_without_taking_primary_lanes() {
         gauge_increase_started_at: None,
         gauge_max_started_at: None,
         full_combo_started_at: None,
-        lane_keyon_started_at: Default::default(),
-        lane_key_hold: Default::default(),
-        lane_hcn_timer: Default::default(),
+        lane_keyon_started_at: std::array::from_fn(|_| Default::default()),
+        lane_key_hold: std::array::from_fn(|_| Default::default()),
+        lane_hcn_timer: std::array::from_fn(|_| Default::default()),
         last_hcn_gauge_at: None,
     });
     session.display_only_lane_mask[Lane::Key8.index()] = true;
@@ -170,9 +170,9 @@ fn independent_battle_opponent_without_replay_uses_autoplay() {
         gauge_increase_started_at: None,
         gauge_max_started_at: None,
         full_combo_started_at: None,
-        lane_keyon_started_at: Default::default(),
-        lane_key_hold: Default::default(),
-        lane_hcn_timer: Default::default(),
+        lane_keyon_started_at: std::array::from_fn(|_| Default::default()),
+        lane_key_hold: std::array::from_fn(|_| Default::default()),
+        lane_hcn_timer: std::array::from_fn(|_| Default::default()),
         last_hcn_gauge_at: None,
     });
     let mut audio = TestAudio::default();
@@ -240,9 +240,9 @@ fn independent_battle_opponent_applies_hcn_hold_and_release_ticks() {
             gauge_increase_started_at: None,
             gauge_max_started_at: None,
             full_combo_started_at: None,
-            lane_keyon_started_at: Default::default(),
-            lane_key_hold: Default::default(),
-            lane_hcn_timer: Default::default(),
+            lane_keyon_started_at: std::array::from_fn(|_| Default::default()),
+            lane_key_hold: std::array::from_fn(|_| Default::default()),
+            lane_hcn_timer: std::array::from_fn(|_| Default::default()),
             last_hcn_gauge_at: None,
         });
         let mut audio = TestAudio::default();

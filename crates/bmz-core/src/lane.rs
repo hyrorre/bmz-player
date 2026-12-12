@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-pub const LANE_COUNT: usize = 16;
+/// Stable width of legacy replay permutations and BMZ lane property blocks.
+pub const LEGACY_LANE_COUNT: usize = 16;
+/// Storage capacity. The two turntables and four wheel directions have distinct IDs.
+pub const LANE_COUNT: usize = 54;
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Lane {
     // 1P (SP / P1 side of DP)
     Scratch = 0,
@@ -24,6 +27,45 @@ pub enum Lane {
     Key13 = 13,
     Key14 = 14,
     Scratch2 = 15,
+    // Append only. Legacy replay indices and lane names must not change.
+    Key15 = 16,
+    Key16 = 17,
+    Key17 = 18,
+    Key18 = 19,
+    Key19 = 20,
+    Key20 = 21,
+    Key21 = 22,
+    Key22 = 23,
+    Key23 = 24,
+    Key24 = 25,
+    Key25 = 26,
+    Key26 = 27,
+    Key27 = 28,
+    Key28 = 29,
+    Key29 = 30,
+    Key30 = 31,
+    Key31 = 32,
+    Key32 = 33,
+    Key33 = 34,
+    Key34 = 35,
+    Key35 = 36,
+    Key36 = 37,
+    Key37 = 38,
+    Key38 = 39,
+    Key39 = 40,
+    Key40 = 41,
+    Key41 = 42,
+    Key42 = 43,
+    Key43 = 44,
+    Key44 = 45,
+    Key45 = 46,
+    Key46 = 47,
+    Key47 = 48,
+    Key48 = 49,
+    WheelUp = 50,
+    WheelDown = 51,
+    WheelUp2 = 52,
+    WheelDown2 = 53,
 }
 
 impl Lane {
@@ -44,10 +86,87 @@ impl Lane {
         Lane::Key13,
         Lane::Key14,
         Lane::Scratch2,
+        Lane::Key15,
+        Lane::Key16,
+        Lane::Key17,
+        Lane::Key18,
+        Lane::Key19,
+        Lane::Key20,
+        Lane::Key21,
+        Lane::Key22,
+        Lane::Key23,
+        Lane::Key24,
+        Lane::Key25,
+        Lane::Key26,
+        Lane::Key27,
+        Lane::Key28,
+        Lane::Key29,
+        Lane::Key30,
+        Lane::Key31,
+        Lane::Key32,
+        Lane::Key33,
+        Lane::Key34,
+        Lane::Key35,
+        Lane::Key36,
+        Lane::Key37,
+        Lane::Key38,
+        Lane::Key39,
+        Lane::Key40,
+        Lane::Key41,
+        Lane::Key42,
+        Lane::Key43,
+        Lane::Key44,
+        Lane::Key45,
+        Lane::Key46,
+        Lane::Key47,
+        Lane::Key48,
+        Lane::WheelUp,
+        Lane::WheelDown,
+        Lane::WheelUp2,
+        Lane::WheelDown2,
     ];
 
     pub const fn index(self) -> usize {
         self as usize
+    }
+
+    pub const fn is_scratch(self) -> bool {
+        matches!(self, Self::Scratch | Self::Scratch2)
+    }
+
+    pub const fn is_wheel(self) -> bool {
+        matches!(self, Self::WheelUp | Self::WheelDown | Self::WheelUp2 | Self::WheelDown2)
+    }
+
+    /// Wheels participate in scratch assists and EX shuffles, never in BSS judgements.
+    pub const fn is_scratch_or_wheel(self) -> bool {
+        self.is_scratch() || self.is_wheel()
+    }
+
+    /// Zero-based BMSON / beatoraja keyboard column. This is not the storage index.
+    pub const fn keyboard_index(self) -> Option<usize> {
+        Some(match self {
+            Self::Scratch | Self::Scratch2 => return None,
+            Self::WheelUp => 24,
+            Self::WheelDown => 25,
+            Self::WheelUp2 => 50,
+            Self::WheelDown2 => 51,
+            _ if self.index() < 15 => self.index() - 1,
+            _ if self.index() < Self::Key25.index() => self.index() - 2,
+            _ => self.index(),
+        })
+    }
+
+    /// Pitch class within the octave, C = 0. Used only for keyboard layouts.
+    pub const fn keyboard_pitch(self) -> Option<usize> {
+        match self.keyboard_index() {
+            Some(i) if i % 26 < 24 => Some((i % 26) % 12),
+            _ => None,
+        }
+    }
+
+    pub const fn is_keyboard_black(self) -> bool {
+        matches!(self.keyboard_pitch(), Some(1 | 3 | 6 | 8 | 10))
     }
 
     pub const fn from_pms_key(key: u8) -> Option<Self> {
@@ -82,6 +201,8 @@ pub enum KeyMode {
     K9,
     K10,
     K14,
+    K24,
+    K48,
 }
 
 /// Beat 系譜面のキーレイアウト。
@@ -183,9 +304,165 @@ const ACTIVE_K10: [Lane; 12] = [
 ];
 
 /// 14K 表示順レーン配列 (P1Scratch, P1Key1-7, P2Key1-7, P2Scratch)
-const ACTIVE_K14: [Lane; 16] = Lane::ALL;
+const ACTIVE_K14: &[Lane] = Lane::ALL.split_at(LEGACY_LANE_COUNT).0;
+
+/// BMSON x=1..52 (one or two sets of 24 keys + two independent wheel lanes).
+const KEYBOARD: [Lane; 52] = [
+    Lane::Key1,
+    Lane::Key2,
+    Lane::Key3,
+    Lane::Key4,
+    Lane::Key5,
+    Lane::Key6,
+    Lane::Key7,
+    Lane::Key8,
+    Lane::Key9,
+    Lane::Key10,
+    Lane::Key11,
+    Lane::Key12,
+    Lane::Key13,
+    Lane::Key14,
+    Lane::Key15,
+    Lane::Key16,
+    Lane::Key17,
+    Lane::Key18,
+    Lane::Key19,
+    Lane::Key20,
+    Lane::Key21,
+    Lane::Key22,
+    Lane::Key23,
+    Lane::Key24,
+    Lane::WheelUp,
+    Lane::WheelDown,
+    Lane::Key25,
+    Lane::Key26,
+    Lane::Key27,
+    Lane::Key28,
+    Lane::Key29,
+    Lane::Key30,
+    Lane::Key31,
+    Lane::Key32,
+    Lane::Key33,
+    Lane::Key34,
+    Lane::Key35,
+    Lane::Key36,
+    Lane::Key37,
+    Lane::Key38,
+    Lane::Key39,
+    Lane::Key40,
+    Lane::Key41,
+    Lane::Key42,
+    Lane::Key43,
+    Lane::Key44,
+    Lane::Key45,
+    Lane::Key46,
+    Lane::Key47,
+    Lane::Key48,
+    Lane::WheelUp2,
+    Lane::WheelDown2,
+];
 
 impl KeyMode {
+    pub const fn is_keyboard(self) -> bool {
+        matches!(self, Self::K24 | Self::K48)
+    }
+
+    pub const fn is_double(self) -> bool {
+        matches!(self, Self::K10 | Self::K14 | Self::K48)
+    }
+
+    pub const fn is_second_player(self, lane: Lane) -> bool {
+        match self {
+            Self::K48 => matches!(lane.keyboard_index(), Some(26..)),
+            Self::K10 | Self::K14 => matches!(lane.index(), 8..=15),
+            _ => false,
+        }
+    }
+
+    pub const fn battle_mode(self) -> Option<Self> {
+        match self {
+            Self::K5 => Some(Self::K10),
+            Self::K7 => Some(Self::K14),
+            Self::K24 => Some(Self::K48),
+            _ => None,
+        }
+    }
+
+    pub const fn battle_source(self) -> Option<Self> {
+        match self {
+            Self::K10 => Some(Self::K5),
+            Self::K14 => Some(Self::K7),
+            Self::K48 => Some(Self::K24),
+            _ => None,
+        }
+    }
+
+    /// Corresponding lane on the opposite DP side (also used to build battles).
+    pub const fn flipped_lane(self, lane: Lane) -> Lane {
+        match self {
+            Self::K48 => match lane.keyboard_index() {
+                Some(x) => KEYBOARD[(x + 26) % 52],
+                None => lane,
+            },
+            Self::K10 | Self::K14 => match lane {
+                Lane::Scratch => Lane::Scratch2,
+                Lane::Scratch2 => Lane::Scratch,
+                _ => match lane.index() {
+                    1..=7 => Lane::ALL[lane.index() + 7],
+                    8..=14 => Lane::ALL[lane.index() - 7],
+                    _ => lane,
+                },
+            },
+            _ => lane,
+        }
+    }
+
+    /// Preserve the legacy two-scratch mask even for SP. An independently
+    /// judged battle opponent must never inherit the primary player's assist.
+    pub const fn auto_scratch_lanes(self, primary_only: bool) -> &'static [Lane] {
+        match self {
+            Self::K48 if !primary_only => {
+                &[Lane::WheelUp, Lane::WheelDown, Lane::WheelUp2, Lane::WheelDown2]
+            }
+            Self::K24 | Self::K48 => &[Lane::WheelUp, Lane::WheelDown],
+            _ if primary_only => &[Lane::Scratch],
+            _ => &[Lane::Scratch, Lane::Scratch2],
+        }
+    }
+
+    /// One-based key on each side (including keyboard wheels 25/26), scratch = 0.
+    pub const fn side_key(self, lane: Lane) -> usize {
+        if self.is_keyboard() {
+            match lane.keyboard_index() {
+                Some(index) => index % 26 + 1,
+                None => 0,
+            }
+        } else if lane.is_scratch() {
+            0
+        } else if self.is_second_player(lane) {
+            lane.index() - 7
+        } else {
+            lane.index()
+        }
+    }
+
+    /// Preserve the original 16-entry order for stored legacy permutations.
+    pub const fn pattern_len(self) -> usize {
+        if self.is_keyboard() { LANE_COUNT } else { LEGACY_LANE_COUNT }
+    }
+
+    /// Compute a sparse lane-indexed table without evaluating inactive lanes.
+    pub fn map_active_lanes<T: Copy + Default>(
+        self,
+        mut value: impl FnMut(usize) -> T,
+    ) -> [T; LANE_COUNT] {
+        let mut table = [T::default(); LANE_COUNT];
+        for lane in self.active_lanes() {
+            table[lane.index()] = value(lane.index());
+        }
+        table
+    }
+
     pub fn lane_count(self) -> usize {
         self.active_lanes().len()
     }
@@ -199,7 +476,9 @@ impl KeyMode {
             KeyMode::K8 => &ACTIVE_K8,
             KeyMode::K9 => &ACTIVE_K9,
             KeyMode::K10 => &ACTIVE_K10,
-            KeyMode::K14 => &ACTIVE_K14,
+            KeyMode::K14 => ACTIVE_K14,
+            KeyMode::K24 => &KEYBOARD[..26],
+            KeyMode::K48 => &KEYBOARD,
         }
     }
 
@@ -213,6 +492,8 @@ impl KeyMode {
             KeyMode::K9 => "9K",
             KeyMode::K10 => "10K",
             KeyMode::K14 => "14K",
+            KeyMode::K24 => "24K",
+            KeyMode::K48 => "48K",
         }
     }
 
@@ -227,6 +508,8 @@ impl KeyMode {
             KeyMode::K9 => "9k",
             KeyMode::K10 => "10k",
             KeyMode::K14 => "14k",
+            KeyMode::K24 => "24k",
+            KeyMode::K48 => "48k",
         }
     }
 
@@ -241,6 +524,8 @@ impl KeyMode {
             "9k" => Some(KeyMode::K9),
             "10k" => Some(KeyMode::K10),
             "14k" => Some(KeyMode::K14),
+            "24k" | "keyboard-24k" => Some(KeyMode::K24),
+            "48k" | "24k_double" | "keyboard-24k-double" => Some(KeyMode::K48),
             _ => None,
         }
     }
@@ -301,6 +586,32 @@ impl KeyMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_storage_indices_and_keyboard_columns_roundtrip() {
+        for (i, lane) in Lane::ALL.into_iter().enumerate() {
+            assert_eq!(lane.index(), i);
+        }
+        assert_eq!(KeyMode::K14.active_lanes(), &Lane::ALL[..16]);
+        assert_eq!(Lane::Scratch2.index(), 15);
+        assert_eq!(KeyMode::K24.active_lanes(), &KEYBOARD[..26]);
+        for mode in [KeyMode::K24, KeyMode::K48] {
+            assert_eq!(KeyMode::from_str_opt(mode.as_str()), Some(mode));
+            assert_eq!(KeyMode::from_play_map_key(mode.play_map_key()), Some(mode));
+            for (i, &lane) in mode.active_lanes().iter().enumerate() {
+                assert_eq!(lane.keyboard_index(), Some(i));
+                assert_eq!(mode.is_second_player(lane), i >= 26);
+                assert_eq!(mode.side_key(lane), i % 26 + 1);
+                assert_eq!(lane.is_wheel(), i % 26 >= 24);
+                assert!(!lane.is_scratch());
+                let black = matches!(i % 26, 1 | 3 | 6 | 8 | 10 | 13 | 15 | 18 | 20 | 22);
+                assert_eq!(lane.is_keyboard_black(), black);
+            }
+        }
+        assert_eq!(KeyMode::K14.side_key(Lane::Key8), 1);
+        assert_eq!(KeyMode::K9.side_key(Lane::Key8), 8);
+        assert_eq!(KeyMode::K24.side_key(Lane::Key8), 8);
+    }
 
     #[test]
     fn k9_active_lanes_are_nine_keys_without_scratch() {

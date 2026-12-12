@@ -195,7 +195,7 @@ pub(super) fn second_index(time_us: i64) -> usize {
 }
 
 pub(super) fn is_scratch_lane(lane: Lane) -> bool {
-    matches!(lane, Lane::Scratch | Lane::Scratch2)
+    lane.is_scratch_or_wheel()
 }
 
 pub(super) fn add_long_head(second: &mut ChartDistributionSecond, lane: Lane) {

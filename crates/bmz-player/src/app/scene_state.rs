@@ -63,8 +63,8 @@ impl WinitApp {
                 .as_ref()
                 .and_then(|play| play.displayed_lanes())
                 .map(|details| details.skin_scores())
-                .unwrap_or_default(),
-            ResultSkinSlot::Course => Default::default(),
+                .unwrap_or([None; bmz_core::lane::LANE_COUNT]),
+            ResultSkinSlot::Course => [None; bmz_core::lane::LANE_COUNT],
         }
     }
 

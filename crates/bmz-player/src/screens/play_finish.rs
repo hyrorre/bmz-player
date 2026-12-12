@@ -351,11 +351,12 @@ impl FinishSessionSnapshot {
         graphs: &[ResultGraphCollector],
     ) -> Self {
         let source_key_mode = match applied_arrange.key_mode_conversion {
-            KeyModeConversionConfig::SpToDp => match session.chart.metadata.key_mode {
-                KeyMode::K10 => KeyMode::K5,
-                KeyMode::K14 => KeyMode::K7,
-                mode => mode,
-            },
+            KeyModeConversionConfig::SpToDp => session
+                .chart
+                .metadata
+                .key_mode
+                .battle_source()
+                .unwrap_or(session.chart.metadata.key_mode),
             KeyModeConversionConfig::SevenToNine
             | KeyModeConversionConfig::SevenToSix
             | KeyModeConversionConfig::SevenToEight => KeyMode::K7,
@@ -366,11 +367,12 @@ impl FinishSessionSnapshot {
                         | crate::select_options::DoubleOption::BattleAutoScratch
                 ) =>
             {
-                match session.chart.metadata.key_mode {
-                    KeyMode::K10 => KeyMode::K5,
-                    KeyMode::K14 => KeyMode::K7,
-                    mode => mode,
-                }
+                session
+                    .chart
+                    .metadata
+                    .key_mode
+                    .battle_source()
+                    .unwrap_or(session.chart.metadata.key_mode)
             }
             KeyModeConversionConfig::Off => session.primary_key_mode,
         };
@@ -509,7 +511,7 @@ impl FinishSessionSnapshot {
                 } else if session.primary_key_mode == KeyMode::K7
                     && applied_arrange.source_key_mode == Some(KeyMode::K7)
                     && session.chart.metadata.key_mode == KeyMode::K14
-                    && mask == crate::screens::play_session::second_player_lane_mask()
+                    && mask == crate::screens::play_session::second_player_lane_mask(KeyMode::K14)
                     && session.replay_lane_mask.is_none_or(|replay_mask| replay_mask == mask)
                 {
                     Some(ScoringScope::DisplayBattle7k)

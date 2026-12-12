@@ -79,15 +79,15 @@ impl PlaySkinTimers {
 
     pub(super) fn apply(&self, snapshot: &mut RenderSnapshot) {
         let now = snapshot.time;
-        snapshot.keyon_started_at = self.keyon;
-        snapshot.keyoff_started_at = self.keyoff;
-        snapshot.keyon_ms =
+        snapshot.keyon_started_at.0 = self.keyon;
+        snapshot.keyoff_started_at.0 = self.keyoff;
+        snapshot.keyon_ms.0 =
             self.keyon.map(|start| lane_key_timer_ms(start, now, snapshot.play_elapsed_time));
-        snapshot.keyoff_ms =
+        snapshot.keyoff_ms.0 =
             self.keyoff.map(|start| lane_key_timer_ms(start, now, snapshot.play_elapsed_time));
-        snapshot.hold_ms = self.hold.map(|start| signed_elapsed_ms(now, start));
-        snapshot.hcn_active_ms = self.hcn_active.map(|start| signed_elapsed_ms(now, start));
-        snapshot.hcn_damage_ms = self.hcn_damage.map(|start| signed_elapsed_ms(now, start));
+        snapshot.hold_ms.0 = self.hold.map(|start| signed_elapsed_ms(now, start));
+        snapshot.hcn_active_ms.0 = self.hcn_active.map(|start| signed_elapsed_ms(now, start));
+        snapshot.hcn_damage_ms.0 = self.hcn_damage.map(|start| signed_elapsed_ms(now, start));
         snapshot.full_combo_elapsed_ms = full_combo_elapsed_ms(now, self.full_combo, false);
         snapshot.result_settled_elapsed_ms =
             result_settled_elapsed_ms(now, self.result_settled, self.playback_rate_percent);

@@ -90,6 +90,20 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
             files: &skin.play14_files,
             offsets: &skin.play14_offsets,
         },
+        KeyMode::K24 => PlaySkinSelection {
+            key_mode,
+            path: skin.play24.as_str(),
+            options: &skin.play24_options,
+            files: &skin.play24_files,
+            offsets: &skin.play24_offsets,
+        },
+        KeyMode::K48 => PlaySkinSelection {
+            key_mode,
+            path: skin.play48.as_str(),
+            options: &skin.play48_options,
+            files: &skin.play48_files,
+            offsets: &skin.play48_offsets,
+        },
         KeyMode::K9 => PlaySkinSelection {
             key_mode,
             path: skin.play9.as_str(),
@@ -197,6 +211,8 @@ pub fn default_play_skin_document_path_from_paths(
         KeyMode::K9 => "play9.json",
         KeyMode::K10 => "play10.json",
         KeyMode::K14 => "play14.json",
+        KeyMode::K24 => "play24.json",
+        KeyMode::K48 => "play48.json",
     };
     default_skin_root_from_paths(app_paths).join(file_name)
 }

@@ -133,6 +133,12 @@ pub(super) fn skin_image_tint(_lane: Lane) -> Color {
     Color::rgb(1.0, 1.0, 1.0)
 }
 
+pub(super) fn keyboard_label(lane: Lane) -> &'static str {
+    lane.keyboard_pitch().map_or("", |pitch| {
+        ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"][pitch]
+    })
+}
+
 pub(super) fn lane_label(lane: Lane) -> &'static str {
     match lane {
         Lane::Scratch => "SC",
@@ -151,6 +157,9 @@ pub(super) fn lane_label(lane: Lane) -> &'static str {
         Lane::Key13 => "6'",
         Lane::Key14 => "7'",
         Lane::Scratch2 => "S2",
+        Lane::WheelUp | Lane::WheelUp2 => "UP",
+        Lane::WheelDown | Lane::WheelDown2 => "DN",
+        _ => keyboard_label(lane),
     }
 }
 
@@ -172,6 +181,7 @@ pub(super) fn lane_key_label(lane: Lane) -> &'static str {
         Lane::Key13 => "F",
         Lane::Key14 => "V",
         Lane::Scratch2 => "LS",
+        _ => keyboard_label(lane),
     }
 }
 

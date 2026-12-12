@@ -540,6 +540,8 @@ mod tests {
         assert_eq!(play_mode("9K"), "popn-9k");
         assert_eq!(play_mode("10K"), "beat-10k");
         assert_eq!(play_mode("14K"), "beat-14k");
+        assert_eq!(play_mode("24K"), "keyboard-24k");
+        assert_eq!(play_mode("48K"), "keyboard-24k-double");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use bmz_core::clear::GaugeType;
 use bmz_core::input::{InputDeviceKind, InputKind, ScratchDirection};
-use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
+use bmz_core::lane::{KeyMode, Lane};
 use bmz_core::replay::ReplayEvent;
 use bmz_core::time::TimeUs;
 use bmz_gameplay::judge::model::JudgeAlgorithm;
@@ -229,13 +229,13 @@ impl BeatorajaReplay {
         ensure_supported_key_mode(event_key_mode)?;
 
         let arrange = beatoraja_arrange_option(self.data.randomoption, event_key_mode)?;
-        let arrange_2p = if matches!(event_key_mode, KeyMode::K10 | KeyMode::K14) {
+        let arrange_2p = if event_key_mode.is_double() {
             beatoraja_arrange_option(self.data.randomoption2, event_key_mode)?
         } else {
             ArrangeOption::Normal
         };
         let arrange_seed = checked_seed(self.data.randomoptionseed, "1P")?;
-        let arrange_seed_2p = if matches!(event_key_mode, KeyMode::K10 | KeyMode::K14) {
+        let arrange_seed_2p = if event_key_mode.is_double() {
             Some(checked_seed(self.data.randomoption2seed, "2P")?)
         } else {
             None
@@ -353,7 +353,14 @@ fn validate_key_input_order(inputs: &[DecodedKeyInput]) -> Result<()> {
 fn ensure_supported_key_mode(key_mode: KeyMode) -> Result<()> {
     if !matches!(
         key_mode,
-        KeyMode::K5 | KeyMode::K6 | KeyMode::K7 | KeyMode::K9 | KeyMode::K10 | KeyMode::K14
+        KeyMode::K5
+            | KeyMode::K6
+            | KeyMode::K7
+            | KeyMode::K9
+            | KeyMode::K10
+            | KeyMode::K14
+            | KeyMode::K24
+            | KeyMode::K48
     ) {
         bail!("beatoraja replay key mode {} is not supported", key_mode.as_str());
     }
@@ -361,11 +368,7 @@ fn ensure_supported_key_mode(key_mode: KeyMode) -> Result<()> {
 }
 
 fn battle_key_mode(key_mode: KeyMode, double_option: DoubleOption) -> KeyMode {
-    match (key_mode, double_option) {
-        (KeyMode::K5, DoubleOption::Battle | DoubleOption::BattleAutoScratch) => KeyMode::K10,
-        (KeyMode::K7, DoubleOption::Battle | DoubleOption::BattleAutoScratch) => KeyMode::K14,
-        _ => key_mode,
-    }
+    if double_option.is_battle() { DoubleOption::battle_key_mode(key_mode) } else { key_mode }
 }
 
 fn beatoraja_double_option(value: i64) -> Result<DoubleOption> {
@@ -449,6 +452,7 @@ fn beatoraja_key_lane(
     keycode: usize,
 ) -> Result<Option<(Lane, Option<ScratchDirection>)>> {
     let mapped = match key_mode {
+        KeyMode::K24 | KeyMode::K48 => (beatoraja_chart_lane(key_mode, keycode)?, None),
         KeyMode::K5 => match keycode {
             0..=4 => (key_lane(1 + keycode)?, None),
             5 => (Lane::Scratch, Some(ScratchDirection::Up)),
@@ -509,9 +513,10 @@ fn replay_lane_shuffle_pattern(
     arrange_2p: ArrangeOption,
     rows: Option<&[Option<Vec<i64>>]>,
 ) -> Result<Option<Vec<u8>>> {
-    let players = if matches!(key_mode, KeyMode::K10 | KeyMode::K14) { 2 } else { 1 };
+    let players = if key_mode.is_double() { 2 } else { 1 };
     let arrangements = [arrange, arrange_2p];
-    if arrangements[..players].iter().any(|option| !is_lane_static(*option)) {
+    if !key_mode.is_keyboard() && arrangements[..players].iter().any(|option| option.is_per_note())
+    {
         return Ok(None);
     }
     if arrangements[..players].iter().all(|option| *option == ArrangeOption::Normal)
@@ -521,20 +526,27 @@ fn replay_lane_shuffle_pattern(
     }
     let side_lanes = beatoraja_side_lane_count(key_mode)?;
 
-    let mut pattern: Vec<u8> = (0..LANE_COUNT as u8).collect();
+    let mut pattern: Vec<u8> = (0..key_mode.pattern_len() as u8).collect();
     let mut copied_recorded_pattern = false;
     for (side, &side_arrange) in arrangements.iter().enumerate().take(players) {
+        if side_arrange.is_per_note() {
+            continue;
+        }
         let row = rows.and_then(|rows| rows.get(side)).and_then(Option::as_deref);
         if let Some(row) = row {
             if row.len() != side_lanes {
                 bail!("beatoraja laneShufflePattern has an invalid side length");
             }
+            let mut seen = vec![false; side_lanes];
             for (local_destination, &source_raw) in row.iter().enumerate() {
                 let destination_raw = side * side_lanes + local_destination;
                 let source_raw = usize::try_from(source_raw)
                     .context("negative beatoraja laneShufflePattern entry")?;
                 if source_raw / side_lanes != side {
                     bail!("beatoraja laneShufflePattern crosses player sides");
+                }
+                if std::mem::replace(&mut seen[source_raw % side_lanes], true) {
+                    bail!("beatoraja laneShufflePattern has a duplicate source lane");
                 }
                 let destination = beatoraja_chart_lane(key_mode, destination_raw)?;
                 let source = beatoraja_chart_lane(key_mode, source_raw)?;
@@ -550,17 +562,6 @@ fn replay_lane_shuffle_pattern(
     Ok(copied_recorded_pattern.then_some(pattern))
 }
 
-fn is_lane_static(option: ArrangeOption) -> bool {
-    matches!(
-        option,
-        ArrangeOption::Normal
-            | ArrangeOption::Mirror
-            | ArrangeOption::Random
-            | ArrangeOption::RRandom
-            | ArrangeOption::RandomEx
-    )
-}
-
 fn beatoraja_side_lane_count(key_mode: KeyMode) -> Result<usize> {
     match key_mode {
         KeyMode::K5 => Ok(6),
@@ -568,12 +569,16 @@ fn beatoraja_side_lane_count(key_mode: KeyMode) -> Result<usize> {
         KeyMode::K9 => Ok(9),
         KeyMode::K10 => Ok(6),
         KeyMode::K14 => Ok(8),
+        KeyMode::K24 | KeyMode::K48 => Ok(26),
         _ => bail!("unsupported beatoraja key mode"),
     }
 }
 
 fn beatoraja_chart_lane(key_mode: KeyMode, raw_lane: usize) -> Result<Lane> {
     let lane = match key_mode {
+        KeyMode::K24 | KeyMode::K48 => {
+            *key_mode.active_lanes().get(raw_lane).context("lane outside keyboard range")?
+        }
         KeyMode::K5 => match raw_lane {
             0..=4 => key_lane(1 + raw_lane)?,
             5 => Lane::Scratch,
@@ -609,8 +614,11 @@ fn beatoraja_chart_lane(key_mode: KeyMode, raw_lane: usize) -> Result<Lane> {
 
 fn apply_mirror_side_to_pattern(pattern: &mut [u8], key_mode: KeyMode, side: usize) -> Result<()> {
     let side_lanes = beatoraja_side_lane_count(key_mode)?;
-    let has_scratch = key_mode != KeyMode::K9;
-    let key_count = side_lanes - usize::from(has_scratch);
+    let key_count = match key_mode {
+        KeyMode::K24 | KeyMode::K48 => 24,
+        KeyMode::K9 => 9,
+        _ => side_lanes - 1,
+    };
     for local_destination in 0..key_count {
         let destination_raw = side * side_lanes + local_destination;
         let source_raw = side * side_lanes + (key_count - 1 - local_destination);
@@ -775,6 +783,37 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_import_maps_every_key_and_keeps_the_wheel_directions_independent() {
+        for mode in [KeyMode::K24, KeyMode::K48] {
+            let mut value = base_json();
+            let events: Vec<_> = (1..=mode.lane_count() as i8)
+                .flat_map(|code| {
+                    [(code, i64::from(code) * 1_000), (-code, i64::from(code) * 1_000 + 500)]
+                })
+                .collect();
+            value["keyinput"] = json!(packed_keyinput(&events));
+            value["randomoption"] = json!(8);
+            value["randomoption2"] = json!(1);
+            let row: Vec<_> = (0..26).rev().collect();
+            value["laneShufflePattern"] = json!([row, null]);
+            let converted = decode_json(value).to_replay_file(conversion(mode)).unwrap();
+            let pattern = converted.lane_shuffle_pattern.unwrap();
+            assert_eq!(pattern.len(), mode.pattern_len());
+            assert_eq!(pattern[Lane::WheelDown.index()], Lane::Key1 as u8);
+            if mode.is_double() {
+                assert_eq!(pattern[Lane::Key25.index()], Lane::Key48 as u8);
+                assert_eq!(pattern[Lane::WheelUp2.index()], Lane::WheelUp2 as u8);
+            }
+            assert_eq!(converted.events.len(), mode.lane_count() * 2);
+            for (pair, &lane) in converted.events.as_chunks::<2>().0.iter().zip(mode.active_lanes())
+            {
+                assert!(pair.iter().all(|e| e.lane == lane && e.scratch_direction.is_none()));
+            }
+            assert!(beatoraja_key_lane(mode, mode.lane_count()).is_err());
+        }
+    }
+
+    #[test]
     fn dp_lane_shuffle_rows_become_one_bmz_permutation() {
         let mut value = base_json();
         value["randomoption"] = json!(2);
@@ -784,6 +823,7 @@ mod tests {
         let converted = decode_json(value).to_replay_file(conversion(KeyMode::K14)).unwrap();
         let pattern = converted.lane_shuffle_pattern.unwrap();
 
+        assert_eq!(pattern.len(), 16);
         assert_eq!(pattern[Lane::Key1.index()], Lane::Key2.index() as u8);
         assert_eq!(pattern[Lane::Key2.index()], Lane::Key1.index() as u8);
         assert_eq!(pattern[Lane::Key14.index()], Lane::Scratch2.index() as u8);

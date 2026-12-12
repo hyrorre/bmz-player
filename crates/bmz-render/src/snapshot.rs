@@ -367,6 +367,36 @@ pub struct PlayNoteGraphs {
     pub judge_revision: u64,
 }
 
+/// Fixed-size lane data with a default for arrays larger than 32 elements.
+/// Keep inline storage and ordinary slice/array access in render snapshots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LaneArray<T>(pub [T; LANE_COUNT]);
+
+impl<T: Default> Default for LaneArray<T> {
+    fn default() -> Self {
+        Self(std::array::from_fn(|_| T::default()))
+    }
+}
+
+impl<T> From<[T; LANE_COUNT]> for LaneArray<T> {
+    fn from(value: [T; LANE_COUNT]) -> Self {
+        Self(value)
+    }
+}
+
+impl<T> std::ops::Deref for LaneArray<T> {
+    type Target = [T; LANE_COUNT];
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for LaneArray<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderSnapshot {
     /// Actual output PCM, 32 logarithmic frequency bands normalized to 0..1.
@@ -522,9 +552,9 @@ pub struct RenderSnapshot {
     /// OPTION_AUTOPLAYON (33) / OPTION_AUTOPLAYOFF (32) 用。
     pub autoplay: bool,
     /// Partial autoplay lanes use LR2 AUTO sprites; full autoplay keeps normal sprites.
-    pub auto_note_lanes: [bool; LANE_COUNT],
+    pub auto_note_lanes: LaneArray<bool>,
     /// 2P判定列から生成したレーン。キー演出と判定はあるが、入力時差は持たない。
-    pub battle_ghost_lanes: [bool; LANE_COUNT],
+    pub battle_ghost_lanes: LaneArray<bool>,
     /// 複製レーンの未入力判定から独立した、ゴーストの見逃し落下用の判定。
     pub battle_ghost_misses: Option<Arc<bmz_gameplay::session::BattleGhostMisses>>,
     /// リプレイ再生中かどうか。プレイ中 FAST/SLOW 表示など、入力由来の表示制御に使う。
@@ -568,10 +598,10 @@ pub struct RenderSnapshot {
     /// beatoraja `TEXT_TABLE3` (1003): 表内レベル + 表名。
     pub table_text_fallback: String,
     pub key_mode: KeyMode,
-    pub visible_notes: [Vec<VisibleNote>; LANE_COUNT],
+    pub visible_notes: LaneArray<Vec<VisibleNote>>,
     /// Mine ノーツ。スコア対象外で、専用のスプライト（赤系）で描く。
-    pub visible_mines: [Vec<VisibleMine>; LANE_COUNT],
-    pub visible_potions: [Vec<VisibleMine>; LANE_COUNT],
+    pub visible_mines: LaneArray<Vec<VisibleMine>>,
+    pub visible_potions: LaneArray<Vec<VisibleMine>>,
     pub visible_free_zones: Vec<VisibleFreeZone>,
     pub visible_long_notes: Vec<VisibleLongNote>,
     pub recent_inputs: Vec<DisplayInput>,
@@ -603,25 +633,25 @@ pub struct RenderSnapshot {
     pub stop_lines: Vec<VisibleBarLine>,
     pub time_lines: Vec<VisibleBarLine>,
     /// 各レーンのキー押下開始からの経過 ms(押下中のみ Some)。skin timer 100..=107 に渡る。
-    pub keyon_ms: [Option<i32>; LANE_COUNT],
+    pub keyon_ms: LaneArray<Option<i32>>,
     /// 各レーンのキー解放からの経過 ms(離した直後のみ Some)。skin timer 120..=127 に渡る。
-    pub keyoff_ms: [Option<i32>; LANE_COUNT],
+    pub keyoff_ms: LaneArray<Option<i32>>,
     /// Input timer identities in their source clock, independent of render/scene time.
-    pub keyon_started_at: [Option<TimeUs>; LANE_COUNT],
-    pub keyoff_started_at: [Option<TimeUs>; LANE_COUNT],
+    pub keyon_started_at: LaneArray<Option<TimeUs>>,
+    pub keyoff_started_at: LaneArray<Option<TimeUs>>,
     /// 各レーンの LN ホールド開始からの経過 ms(ホールド中のみ Some)。
     /// beatoraja の TIMER_HOLD (skin timer 70..=77 / 80..=87) に渡る。
-    pub hold_ms: [Option<i32>; LANE_COUNT],
+    pub hold_ms: LaneArray<Option<i32>>,
     /// LN モードでも終端 (tail) キャップを描画するか。既定 OFF (beatoraja 準拠)。
     pub show_ln_tail_cap: bool,
     /// 不可視ノーツをプレイフィールドへ投影するか。
     pub show_hidden_notes: bool,
     /// 各レーンの HCN ACTIVE(回復中) タイマー経過 ms。
     /// beatoraja の TIMER_HCN_ACTIVE (skin timer 250..=257 / 260..=267) に渡る。
-    pub hcn_active_ms: [Option<i32>; LANE_COUNT],
+    pub hcn_active_ms: LaneArray<Option<i32>>,
     /// 各レーンの HCN DAMAGE(減衰中) タイマー経過 ms。
     /// beatoraja の TIMER_HCN_DAMAGE (skin timer 270..=277 / 280..=287) に渡る。
-    pub hcn_damage_ms: [Option<i32>; LANE_COUNT],
+    pub hcn_damage_ms: LaneArray<Option<i32>>,
     /// 右下に常時表示するオーバーレイ文字列。
     pub overlay: OverlaySnapshot,
     /// `#STAGEFILE` テクスチャがロード済みなら true。

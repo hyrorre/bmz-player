@@ -18,12 +18,13 @@ pub(crate) struct CopiedArrangement<'a> {
     pub(crate) pattern: Option<&'a [u8]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MirroredArrangement {
     pub(crate) arrange: ArrangeOption,
     pub(crate) arrange_2p: ArrangeOption,
     pub(crate) seed: Option<i64>,
     pub(crate) seed_2p: Option<i64>,
+    pub(crate) pattern: Option<Vec<u8>>,
 }
 
 /// Mirrors each side of a copied chart. NORMAL and MIRROR swap, as do F-RANDOM and
@@ -38,14 +39,11 @@ pub(crate) fn mirror_copied_arrangement(
     if !matches!(copied.double_option, DoubleOption::Off | DoubleOption::Flip) {
         return None;
     }
-    let is_double = matches!(key_mode, KeyMode::K10 | KeyMode::K14);
-    let pattern = copied.pattern.filter(|pattern| {
-        let mut sorted = pattern.to_vec();
-        sorted.sort_unstable();
-        sorted == (0..LANE_COUNT as u8).collect::<Vec<_>>()
-    });
-    let pattern: Option<Vec<usize>> =
-        pattern.map(|pattern| pattern.iter().map(|&lane| usize::from(lane)).collect());
+    let is_double = key_mode.is_double();
+    let pattern = copied.pattern.and_then(|p| checked_lane_pattern(key_mode, p));
+    if key_mode.is_keyboard() {
+        return mirror_keyboard(key_mode, copied, pattern.as_deref());
+    }
     // Legacy BMZ seeds derive the 2P seed from the 1P seed.
     let source_seed_2p = if copied.legacy_seed {
         copied.seed.map(|seed| seed.wrapping_add(0x9e37_79b9))
@@ -68,7 +66,70 @@ pub(crate) fn mirror_copied_arrangement(
     }
     let (arrange, seed) = first.unwrap_or((copied.arrange, copied.seed));
     let (arrange_2p, seed_2p) = second.unwrap_or((copied.arrange_2p, copied.seed_2p));
-    Some(MirroredArrangement { arrange, arrange_2p, seed, seed_2p })
+    Some(MirroredArrangement { arrange, arrange_2p, seed, seed_2p, pattern: None })
+}
+
+// The 24-bit seed space cannot cover all 24! orders. Record the actual
+// destinations instead of blocking the launch thread with an inverse search.
+fn mirror_keyboard(
+    mode: KeyMode,
+    copied: &CopiedArrangement<'_>,
+    recorded: Option<&[usize]>,
+) -> Option<MirroredArrangement> {
+    let mut result = MirroredArrangement {
+        arrange: copied.arrange,
+        arrange_2p: copied.arrange_2p,
+        seed: copied.seed,
+        seed_2p: copied.seed_2p,
+        pattern: None,
+    };
+    let mut combined: Vec<_> = (0..LANE_COUNT).collect();
+    let mut changed = false;
+    let mut save_lanes = false;
+    for (side, arrange, seed) in [
+        (ArrangeSide::P1, &mut result.arrange, &mut result.seed),
+        (ArrangeSide::P2, &mut result.arrange_2p, &mut result.seed_2p),
+    ] {
+        if (side == ArrangeSide::P2 && !mode.is_double()) || arrange.is_per_note() {
+            continue;
+        }
+        let from_seed;
+        let original = match recorded {
+            Some(pattern) => pattern,
+            None => {
+                let Some(perm) =
+                    fixed_side_permutation(mode, side, *arrange, *seed, copied.legacy_seed)
+                else {
+                    // An option-only copy must still draw the other side afresh.
+                    continue;
+                };
+                from_seed = perm;
+                &from_seed
+            }
+        };
+        let mirror = mirror_lane_permutation_for_side(mode, side);
+        for &lane in mode.active_lanes() {
+            if mode.is_second_player(lane) == (side == ArrangeSide::P2) {
+                combined[lane.index()] = original[mirror[lane.index()]];
+            }
+        }
+        changed = true;
+        save_lanes |= recorded.is_some() || arrange.uses_seed();
+        *arrange = match *arrange {
+            ArrangeOption::Normal => ArrangeOption::Mirror,
+            ArrangeOption::Mirror => ArrangeOption::Normal,
+            ArrangeOption::FRandom => ArrangeOption::MFRandom,
+            ArrangeOption::MFRandom => ArrangeOption::FRandom,
+            other => other,
+        };
+        if arrange.uses_seed() {
+            *seed = None;
+        }
+    }
+    if save_lanes {
+        result.pattern = Some(stored_pattern(mode, &combined));
+    }
+    changed.then_some(result)
 }
 
 fn mirror_side(
@@ -117,10 +178,10 @@ pub(super) fn seeds_for_lane_pattern(
     arrange_2p: ArrangeOption,
     pattern: &[u8],
 ) -> Option<(Option<i64>, Option<i64>)> {
-    if pattern.len() != LANE_COUNT {
+    if key_mode.is_keyboard() {
         return None;
     }
-    let target: Vec<_> = pattern.iter().map(|&lane| usize::from(lane)).collect();
+    let target = checked_lane_pattern(key_mode, pattern)?;
     let reproduce = |side, arrange| {
         let seed = match arrange {
             ArrangeOption::Normal | ArrangeOption::Mirror => None,
@@ -133,7 +194,7 @@ pub(super) fn seeds_for_lane_pattern(
         Some((seed, fixed_side_permutation(key_mode, side, arrange, seed, false)?))
     };
     let (seed, mut reproduced) = reproduce(ArrangeSide::P1, arrange_1p)?;
-    let seed_2p = if matches!(key_mode, KeyMode::K10 | KeyMode::K14) {
+    let seed_2p = if key_mode.is_double() {
         let (seed_2p, perm) = reproduce(ArrangeSide::P2, arrange_2p)?;
         merge_lane_permutation(&mut reproduced, &perm);
         seed_2p

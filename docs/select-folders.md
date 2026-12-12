@@ -8,13 +8,20 @@ BMZの選曲ルートには、beatorajaの標準フォルダに相当する仮�
 - CLEAR TYPE / SCORE RANK
 - DENSITY（AVERAGE / PEAK / END）
 - FEATURE（皿率 / LN率）
-- LEVEL（5K / 7K / 9K / 10K / 14K）
+- LEVEL（5K / 7K / 9K / 10K / 14K / 24K / 48K）
 - NEW（当日から7日前、および直近7日）
 
 FAVORITEは既存のコレクション機能を使い、登録がある場合はMY BESTの直後に表示します。
 MY BESTを非表示にした場合は、機能フォルダ群の末尾に表示します。INVISIBLEは実装しません。
 FAVORITEと配下のFAVORITE CHART / FAVORITE SONGは、beatoraja系スキンではFEATURE FOLDER系、LR2スキンでは従来のカスタムフォルダとして表示します。
 同一曲フォルダは選択中の曲に対する既存のsame-folder操作を使います。
+
+BMSONの `keyboard-24k` は24鍵とホイール上下の26レーンです。
+`keyboard-24k-double` は左右それぞれに26レーンあり、選曲画面では48Kと表示します。
+UTF-8のBOM付き譜面も、元ファイル全体のハッシュで登録します。
+
+ライブラリの更新時に、読み込みに失敗していたBMSONだけを再試行の対象にします。
+曲フォルダの次のスキャンで再試行できます。成功済みの全譜面を強制再解析する必要はありません。
 
 曲root内のZIP / RAR / 7z / tar.gz / LZHもスキャン対象です。書庫内のBMS / BME / BML / PMS / BMSONを
 通常の曲と同様に選択でき、手動展開は不要です。書庫内のフォルダは`書庫名.zip!/曲フォルダ`
@@ -209,7 +216,7 @@ cuts = [3, 5, 7, 9, 10]
 
 | フィールド | 値 |
 |---|---|
-| `mode` | `"5K"`、`"7K"`、`"9K"`、`"10K"`、`"14K"`など |
+| `mode` | `"5K"`、`"7K"`、`"9K"`、`"10K"`、`"14K"`、`"24K"`、`"48K"`など |
 | `level` | BMSのプレイレベル |
 | `density` | 平均密度 |
 | `peak_density` | 最大密度 |

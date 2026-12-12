@@ -44,6 +44,12 @@ pub struct SkinConfig {
     /// 14K プレイ画面スキンのパス。フォーマットは [`play5`] と同じ。
     #[serde(default)]
     pub play14: String,
+    /// 24K プレイ画面スキンのパス。フォーマットは [`play5`] と同じ。
+    #[serde(default)]
+    pub play24: String,
+    /// 48K プレイ画面スキンのパス。フォーマットは [`play5`] と同じ。
+    #[serde(default)]
+    pub play48: String,
     /// 5K Battle (beatoraja skin type 13) のプレイ画面スキン。
     #[serde(default)]
     pub battle5: String,
@@ -94,6 +100,12 @@ pub struct SkinConfig {
     /// 14K プレイスキンのオフセット設定。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub play14_offsets: Vec<SkinOffsetConfig>,
+    /// 24K プレイスキンのオフセット設定。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub play24_offsets: Vec<SkinOffsetConfig>,
+    /// 48K プレイスキンのオフセット設定。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub play48_offsets: Vec<SkinOffsetConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub battle5_offsets: Vec<SkinOffsetConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -134,6 +146,12 @@ pub struct SkinConfig {
     /// 14K プレイスキンのカスタマイズオプション選択。
     #[serde(default)]
     pub play14_options: BTreeMap<String, String>,
+    /// 24K プレイスキンのカスタマイズオプション選択。
+    #[serde(default)]
+    pub play24_options: BTreeMap<String, String>,
+    /// 48K プレイスキンのカスタマイズオプション選択。
+    #[serde(default)]
+    pub play48_options: BTreeMap<String, String>,
     #[serde(default)]
     pub battle5_options: BTreeMap<String, String>,
     #[serde(default)]
@@ -174,6 +192,12 @@ pub struct SkinConfig {
     /// 14K プレイスキンのファイル選択。
     #[serde(default)]
     pub play14_files: BTreeMap<String, String>,
+    /// 24K プレイスキンのファイル選択。
+    #[serde(default)]
+    pub play24_files: BTreeMap<String, String>,
+    /// 48K プレイスキンのファイル選択。
+    #[serde(default)]
+    pub play48_files: BTreeMap<String, String>,
     #[serde(default)]
     pub battle5_files: BTreeMap<String, String>,
     #[serde(default)]
@@ -255,6 +279,8 @@ impl SkinConfig {
             (&self.play9, &mut self.play9_offsets),
             (&self.play10, &mut self.play10_offsets),
             (&self.play14, &mut self.play14_offsets),
+            (&self.play24, &mut self.play24_offsets),
+            (&self.play48, &mut self.play48_offsets),
             (&self.battle5, &mut self.battle5_offsets),
             (&self.battle7, &mut self.battle7_offsets),
         ] {
@@ -293,6 +319,8 @@ impl SkinConfig {
             (&self.play9, &mut self.play9_offsets),
             (&self.play10, &mut self.play10_offsets),
             (&self.play14, &mut self.play14_offsets),
+            (&self.play24, &mut self.play24_offsets),
+            (&self.play48, &mut self.play48_offsets),
             (&self.battle5, &mut self.battle5_offsets),
             (&self.battle7, &mut self.battle7_offsets),
             (&self.result, &mut self.result_offsets),
@@ -323,6 +351,8 @@ impl SkinConfig {
             &mut self.play9_options,
             &mut self.play10_options,
             &mut self.play14_options,
+            &mut self.play24_options,
+            &mut self.play48_options,
             &mut self.battle5_options,
             &mut self.battle7_options,
             &mut self.result_options,
@@ -353,6 +383,8 @@ impl SkinConfig {
             &mut self.play9_offsets,
             &mut self.play10_offsets,
             &mut self.play14_offsets,
+            &mut self.play24_offsets,
+            &mut self.play48_offsets,
             &mut self.battle5_offsets,
             &mut self.battle7_offsets,
             &mut self.result_offsets,
@@ -376,6 +408,8 @@ impl SkinConfig {
             play8,
             play10,
             play14,
+            play24,
+            play48,
             battle5,
             battle7,
             play9,
@@ -391,6 +425,8 @@ impl SkinConfig {
             play9_offsets,
             play10_offsets,
             play14_offsets,
+            play24_offsets,
+            play48_offsets,
             battle5_offsets,
             battle7_offsets,
             result_offsets,
@@ -405,6 +441,8 @@ impl SkinConfig {
             play8_options,
             play10_options,
             play14_options,
+            play24_options,
+            play48_options,
             battle5_options,
             battle7_options,
             play9_options,
@@ -419,6 +457,8 @@ impl SkinConfig {
             play8_files,
             play10_files,
             play14_files,
+            play24_files,
+            play48_files,
             battle5_files,
             battle7_files,
             play9_files,
@@ -436,6 +476,8 @@ impl SkinConfig {
             && *play8 == other.play8
             && *play10 == other.play10
             && *play14 == other.play14
+            && *play24 == other.play24
+            && *play48 == other.play48
             && *battle5 == other.battle5
             && *battle7 == other.battle7
             && *play9 == other.play9
@@ -451,6 +493,8 @@ impl SkinConfig {
             && *play9_offsets == other.play9_offsets
             && *play10_offsets == other.play10_offsets
             && *play14_offsets == other.play14_offsets
+            && *play24_offsets == other.play24_offsets
+            && *play48_offsets == other.play48_offsets
             && *battle5_offsets == other.battle5_offsets
             && *battle7_offsets == other.battle7_offsets
             && *result_offsets == other.result_offsets
@@ -464,6 +508,8 @@ impl SkinConfig {
             && *play8_options == other.play8_options
             && *play10_options == other.play10_options
             && *play14_options == other.play14_options
+            && *play24_options == other.play24_options
+            && *play48_options == other.play48_options
             && *battle5_options == other.battle5_options
             && *battle7_options == other.battle7_options
             && *play9_options == other.play9_options
@@ -478,6 +524,8 @@ impl SkinConfig {
             && *play8_files == other.play8_files
             && *play10_files == other.play10_files
             && *play14_files == other.play14_files
+            && *play24_files == other.play24_files
+            && *play48_files == other.play48_files
             && *battle5_files == other.battle5_files
             && *battle7_files == other.battle7_files
             && *play9_files == other.play9_files

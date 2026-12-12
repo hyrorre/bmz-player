@@ -4,12 +4,22 @@ use crate::screens::select_model::{SelectCourseRow, SelectFolderSummary};
 /// Shared physical row window for snapshots, chart analysis, and row assets.
 pub(in crate::app) const SELECT_VISIBLE_ROWS: usize = 25;
 
-#[derive(Default)]
 pub(in crate::app) struct CachedSelectChartDistribution {
     pub notes: Vec<ChartDistributionSecond>,
     pub lane_note_counts: [Option<u32>; LANE_COUNT],
     pub end_density: Option<f64>,
     pub bpm_graph_segments: Vec<bmz_render::chart_graph::BpmGraphSegment>,
+}
+
+impl Default for CachedSelectChartDistribution {
+    fn default() -> Self {
+        Self {
+            notes: Vec::new(),
+            lane_note_counts: [None; LANE_COUNT],
+            end_density: None,
+            bpm_graph_segments: Vec::new(),
+        }
+    }
 }
 
 impl CachedSelectChartDistribution {

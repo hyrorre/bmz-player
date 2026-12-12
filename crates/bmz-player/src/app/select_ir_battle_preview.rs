@@ -279,8 +279,7 @@ fn ranking_preview(
         ..Default::default()
     };
     if let Some(arrange) = arrange
-        && (!matches!(key_mode, KeyMode::K10 | KeyMode::K14)
-            || (arrange_2p.is_some() && double_option.is_some()))
+        && (!key_mode.is_double() || (arrange_2p.is_some() && double_option.is_some()))
     {
         let arrangement = BattleTargetPlayback::Seed {
             arrange,

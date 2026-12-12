@@ -27,7 +27,7 @@ pub struct DynamicTimerRuntime {
     qwilight: crate::skin::qwilight_animation::KeyAnimationRuntime,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(in crate::skin) struct KeyLoggerRuntime {
     last_sequence: Option<u64>,
     last_now_us: Option<i64>,
@@ -44,6 +44,26 @@ pub(in crate::skin) struct KeyLoggerRuntime {
     event_judge: [[u8; 16]; LANE_COUNT],
     event_fast_slow: [[u8; 16]; LANE_COUNT],
     next_event_slot: [usize; LANE_COUNT],
+}
+
+impl Default for KeyLoggerRuntime {
+    fn default() -> Self {
+        Self {
+            last_sequence: None,
+            last_now_us: None,
+            press_history_us: VecDeque::new(),
+            cached_nps: 0,
+            last_nps_update_us: None,
+            last_press_us: [None; LANE_COUNT],
+            chattering_started_us: [None; LANE_COUNT],
+            judge_counts: [[0; 4]; LANE_COUNT],
+            fast_slow_counts: [[0; 3]; LANE_COUNT],
+            event_started_us: [[None; 16]; LANE_COUNT],
+            event_judge: [[0; 16]; LANE_COUNT],
+            event_fast_slow: [[0; 16]; LANE_COUNT],
+            next_event_slot: [0; LANE_COUNT],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -316,7 +336,7 @@ impl DynamicTimerRuntime {
     }
 
     fn advance_keybeam(&mut self, state: &mut SkinDrawState) {
-        for lane in 0..LANE_COUNT {
+        for lane in 0..state.key_mode.pattern_len() {
             if keybeam_timer_changed(
                 state.keyon_ms[lane],
                 state.keyon_started_us[lane],
@@ -537,7 +557,7 @@ impl KeyLoggerRuntime {
                 .contains(&elapsed_us)
                 .then_some((elapsed_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32)
         });
-        for lane in 0..LANE_COUNT {
+        for lane in 0..state.key_mode.pattern_len() {
             for slot in 0..16 {
                 state.keylogger_event_ms[lane][slot] =
                     self.event_started_us[lane][slot].and_then(|started| {

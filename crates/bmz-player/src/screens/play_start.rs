@@ -798,14 +798,16 @@ pub fn apply_arrange_override(
     options.bms_switch_choices = Some(arrange.bms_switch_choices.clone());
     options.lr2_seed = arrange.lr2_seed;
     options.mirror_lr2_arrangement = false;
-    // A partial DP pattern would skip the per-note side. Use the applied seeds
-    // for both sides, as for LR2 plays whose layout was converted to side seeds.
-    options.arrange_pattern =
-        if arrange.pattern_is_partial || (arrange.lr2_seed.is_some() && arrange.seed.is_some()) {
-            None
-        } else {
-            arrange.pattern.clone()
-        };
+    // Mixed keyboard DP can have a fixed layout with no inverse seed on
+    // one side. The per-note side is applied independently on retry.
+    options.arrange_pattern = if (arrange.pattern_is_partial
+        && !arrange.source_key_mode.is_some_and(KeyMode::is_keyboard))
+        || (arrange.lr2_seed.is_some() && arrange.seed.is_some())
+    {
+        None
+    } else {
+        arrange.pattern.clone()
+    };
     options.reuse_applied_arrangement = true;
     options.key_mode_conversion = arrange.key_mode_conversion;
     options.seven_to_nine_pattern = arrange.seven_to_nine_pattern;

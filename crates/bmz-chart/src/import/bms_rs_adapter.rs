@@ -489,7 +489,7 @@ pub(crate) fn build_intermediate_from_bms<T: KeyLayoutMapper>(
     build_intermediate_from_bms_with_extra_objects::<T>(bms, layout, sound_objects, &[], warnings)
 }
 
-fn build_intermediate_from_bms_with_extra_objects<T: KeyLayoutMapper>(
+pub(super) fn build_intermediate_from_bms_with_extra_objects<T: KeyLayoutMapper>(
     bms: &Bms,
     layout: ChartKeyLayout,
     extra_objects: &[IntermediateObject],

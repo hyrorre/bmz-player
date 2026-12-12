@@ -162,7 +162,10 @@ pub(super) fn update_battle_opponent_hcn(opponent: &mut BattleOpponentSession, n
         }
     }
     opponent.lane_hcn_timer = next;
-    opponent.last_hcn_gauge_at = next.iter().any(Option::is_some).then_some(now);
+    opponent.last_hcn_gauge_at = next[..opponent.chart.metadata.key_mode.pattern_len()]
+        .iter()
+        .any(Option::is_some)
+        .then_some(now);
 }
 
 /// Merge each lane's 200ms crossings in chart-time order. Gauge caps and depletion
@@ -186,7 +189,7 @@ fn hcn_ticks(
             hln_lanes[pair.lane.index()] = true;
         }
     }
-    for (lane, timer) in timers.iter_mut().enumerate() {
+    for (lane, timer) in timers[..chart.metadata.key_mode.pattern_len()].iter_mut().enumerate() {
         let Some(timer) = timer else { continue };
         if hln_lanes[lane] {
             continue;
@@ -256,7 +259,10 @@ pub(super) fn apply_battle_opponent_hcn_gauge(
 /// 始端を見逃しても途中から押し直せば回復する。
 pub fn apply_hcn_gauge(session: &mut GameSession, audio_now: TimeUs) -> Vec<JudgementEvent> {
     let mut events = Vec::new();
-    if session.lane_hcn_timer.iter().all(Option::is_none) {
+    if session.lane_hcn_timer[..session.chart.metadata.key_mode.pattern_len()]
+        .iter()
+        .all(Option::is_none)
+    {
         session.last_hcn_gauge_at = None;
         return events;
     }

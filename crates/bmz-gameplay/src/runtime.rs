@@ -41,7 +41,7 @@ impl GameplayRuntime {
         if let Some(time) = crate::session::conditional::next_evaluation(session) {
             consider(time.0);
         }
-        for lane in bmz_core::lane::Lane::ALL {
+        for &lane in session.chart.metadata.key_mode.active_lanes() {
             let state = &session.judge.lanes[lane.index()];
             if let Some(note) = session.chart.notes_for_lane(lane).get(state.next_note_index) {
                 consider(note.time.0.saturating_add(delay));
@@ -84,7 +84,7 @@ impl GameplayRuntime {
         }
         if let Some(lanes) = crate::session::scheduled_keysound_lanes(session) {
             // Judgement can already be past a note whose auto keysound is still due.
-            for lane in bmz_core::lane::Lane::ALL {
+            for &lane in session.chart.metadata.key_mode.active_lanes() {
                 let next = session.auto_keysound_scheduler.next_note_index[lane.index()];
                 if lanes[lane.index()]
                     && let Some(note) = session.chart.notes_for_lane(lane).get(next)

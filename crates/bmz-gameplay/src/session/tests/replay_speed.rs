@@ -124,9 +124,9 @@ fn replay_session(mode: LongNoteMode, opponent: bool) -> GameSession {
             gauge_increase_started_at: None,
             gauge_max_started_at: None,
             full_combo_started_at: None,
-            lane_keyon_started_at: Default::default(),
-            lane_key_hold: Default::default(),
-            lane_hcn_timer: Default::default(),
+            lane_keyon_started_at: std::array::from_fn(|_| Default::default()),
+            lane_key_hold: std::array::from_fn(|_| Default::default()),
+            lane_hcn_timer: std::array::from_fn(|_| Default::default()),
             last_hcn_gauge_at: None,
         });
     } else {

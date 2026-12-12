@@ -75,7 +75,7 @@ struct RankedWindowInputs {
 
 impl JudgeEngine {
     pub fn rebind_chart(&mut self, old: &PlayableChart, new: &PlayableChart) {
-        for lane in Lane::ALL {
+        for &lane in new.metadata.key_mode.active_lanes() {
             let state = &mut self.lanes[lane.index()];
             state.next_note_index = 0;
             state.next_mine_index = 0;
@@ -142,7 +142,7 @@ impl JudgeEngine {
             scratch_lane_mask,
             attempted_notes: HashSet::new(),
             bad_judge_vanish: bad_judge_vanish_for_keymode_and_rule_mode(key_mode, rule_mode),
-            orphan_charge_ends: Default::default(),
+            orphan_charge_ends: std::array::from_fn(|_| BTreeSet::new()),
             hln: Default::default(),
             free_zone_scratched: HashSet::new(),
             free_zone_autoplay: [false; LANE_COUNT],
@@ -200,10 +200,10 @@ impl JudgeEngine {
     pub fn skip_before(&mut self, chart: &PlayableChart, start_time: TimeUs) {
         self.judged_notes.clear();
         self.attempted_notes.clear();
-        self.orphan_charge_ends = Default::default();
+        self.orphan_charge_ends.iter_mut().for_each(BTreeSet::clear);
         self.hln = Default::default();
         self.free_zone_scratched.clear();
-        for lane in Lane::ALL {
+        for &lane in chart.metadata.key_mode.active_lanes() {
             let next = chart.notes_for_lane(lane).partition_point(|note| note.time < start_time);
             self.lanes[lane.index()] = LaneJudgeState {
                 next_note_index: next,
@@ -289,7 +289,7 @@ impl JudgeEngine {
     ) -> JudgeOutcome {
         let mut outcome = self.advance_hln(chart, now);
 
-        for lane in Lane::ALL {
+        for &lane in chart.metadata.key_mode.active_lanes() {
             let judge_time = lane_judge_time(lane);
             let lane_state = &mut self.lanes[lane.index()];
 
@@ -457,7 +457,7 @@ impl JudgeEngine {
     /// zones have their own deadlines, so callers check those separately.
     pub(crate) fn next_miss_due(&self, chart: &PlayableChart) -> Option<TimeUs> {
         let mut due = None;
-        for lane in Lane::ALL {
+        for &lane in chart.metadata.key_mode.active_lanes() {
             let late = press_window(self.window_set, self.scratch_lane_mask[lane.index()])
                 .bad_slow_us
                 .saturating_add(1);
@@ -488,7 +488,7 @@ impl JudgeEngine {
         // Bound the scan. Without a Mine or Potion nearby, stop at the last note scanned.
         const SCAN: usize = 64;
         let mut due = None;
-        for lane in Lane::ALL {
+        for &lane in chart.metadata.key_mode.active_lanes() {
             if lane_keyon_started_at[lane.index()].is_none() {
                 continue;
             }
@@ -525,7 +525,7 @@ impl JudgeEngine {
     ) -> JudgeOutcome {
         let mut outcome = JudgeOutcome::default();
 
-        for lane in Lane::ALL {
+        for &lane in chart.metadata.key_mode.active_lanes() {
             let lane_index = lane.index();
             let lane_state = &mut self.lanes[lane.index()];
             let notes = chart.notes_for_lane(lane);
@@ -573,7 +573,7 @@ impl JudgeEngine {
         self.hln.is_exhausted()
             && self.orphan_charge_ends.iter().all(BTreeSet::is_empty)
             && chart.metadata.free_zones.iter().all(|z| self.judged_notes.contains_key(&z.note_id))
-            && Lane::ALL.iter().copied().all(|lane| {
+            && chart.metadata.key_mode.active_lanes().iter().copied().all(|lane| {
                 let state = &self.lanes[lane.index()];
                 state.active_long.is_none()
                     && next_unjudged_press_reference_note(

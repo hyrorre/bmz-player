@@ -6,6 +6,16 @@ pub(crate) const NORMALIZED_TABLE_HASH_VERSION: i32 = 43;
 pub(super) const LNMODE_REIMPORT_VERSION: i32 = 45;
 pub(super) const BASE62_REIMPORT_VERSION: i32 = 46;
 pub(super) const BMSON_SOUND_REIMPORT_VERSION: i32 = 47;
+pub(super) const KEYBOARD_BMSON_REIMPORT_VERSION: i32 = 48;
+
+// Only charts that exhausted the two-digit BMS WAV ID space lost BMSON sounds.
+const RETRY_BMSON_SOUND_IMPORT: &str = "UPDATE charts SET import_version = -1
+    WHERE import_version <> -1 AND id IN (
+        SELECT links.chart_id
+        FROM chart_file_links links
+        JOIN chart_import_warnings warnings ON warnings.chart_file_id = links.chart_file_id
+        WHERE warnings.code = 'BmsonToBmsWavObjIdOutOfRange'
+    );";
 
 // SQLite's default trim handles ASCII spaces only. Match Rust's str::trim.
 pub(crate) const TABLE_HASH_WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\
@@ -1056,15 +1066,17 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
                  WHERE warnings.code = 'ParseOutOfBase62'
              );"],
     },
+    Migration { version: BMSON_SOUND_REIMPORT_VERSION, statements: &[RETRY_BMSON_SOUND_IMPORT] },
     Migration {
-        version: BMSON_SOUND_REIMPORT_VERSION,
-        // Only charts that exhausted the two-digit BMS WAV ID space lost BMSON sounds.
-        statements: &["UPDATE charts SET import_version = -1
-             WHERE id IN (
-                 SELECT links.chart_id
-                 FROM chart_file_links links
-                 JOIN chart_import_warnings warnings ON warnings.chart_file_id = links.chart_file_id
-                 WHERE warnings.code = 'BmsonToBmsWavObjIdOutOfRange'
-             );"],
+        version: KEYBOARD_BMSON_REIMPORT_VERSION,
+        // Retry previously rejected modes and BOM-prefixed charts once. A zero
+        // version can still be skipped by the unchanged archive fast path.
+        statements: &["UPDATE chart_files SET failed_import_version = -1
+                       WHERE parse_status = 'Failed' AND path LIKE '%.bmson';"],
+    },
+    Migration {
+        // Early 24K/48K builds advanced straight from 46 to 48.
+        version: 49,
+        statements: &[RETRY_BMSON_SOUND_IMPORT],
     },
 ];

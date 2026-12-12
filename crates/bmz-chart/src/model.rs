@@ -196,6 +196,17 @@ impl Default for ChartMetadata {
     }
 }
 
+/// beatoraja default #TOTAL for the resolved number of scored notes.
+/// BMSON percentages are relative to this value, including counted CN/HCN ends.
+pub fn beatoraja_default_total(mode: KeyMode, total_notes: u32) -> f64 {
+    let n = f64::from(total_notes);
+    if mode.is_keyboard() {
+        300.0_f64.max(7.605 * (n + 100.0) / (0.01 * n + 6.5))
+    } else {
+        260.0_f64.max(7.605 * n / (0.01 * n + 6.5))
+    }
+}
+
 impl ChartMetadata {
     /// File-level feature, including blocks excluded by the static RANDOM selection.
     pub fn has_conditional(&self) -> bool {

@@ -246,7 +246,9 @@ mod tests {
         for entry_count in 0..crate::course::LOCAL_COURSE_MAX_ENTRIES {
             assert_eq!(validate_select_course_entry(entry_count, Some(KeyMode::K7)), Ok(()));
         }
-        assert_eq!(validate_select_course_entry(1, Some(KeyMode::K14)), Ok(()));
+        for mode in [KeyMode::K14, KeyMode::K24, KeyMode::K48] {
+            assert_eq!(validate_select_course_entry(1, Some(mode)), Ok(()));
+        }
         assert_eq!(
             validate_select_course_entry(
                 crate::course::LOCAL_COURSE_MAX_ENTRIES,

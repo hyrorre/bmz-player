@@ -192,6 +192,13 @@ impl ArrangeOption {
         }
     }
 
+    pub(crate) fn is_per_note(self) -> bool {
+        matches!(
+            self,
+            Self::SRandom | Self::Spiral | Self::HRandom | Self::AllScratch | Self::SRandomEx
+        )
+    }
+
     pub fn uses_seed(self) -> bool {
         !matches!(self, Self::Normal | Self::Mirror)
     }
@@ -456,33 +463,24 @@ impl DoubleOption {
     pub fn normalize_for_key_mode(self, key_mode: KeyMode) -> Self {
         match self {
             Self::Off => Self::Off,
-            Self::Flip if matches!(key_mode, KeyMode::K10 | KeyMode::K14) => Self::Flip,
+            Self::Flip if key_mode.is_double() => Self::Flip,
             Self::Flip => Self::Off,
-            Self::Battle | Self::BattleAutoScratch
-                if matches!(key_mode, KeyMode::K5 | KeyMode::K7) =>
-            {
-                self
-            }
+            Self::Battle | Self::BattleAutoScratch if key_mode.battle_mode().is_some() => self,
             Self::Battle | Self::BattleAutoScratch => Self::Off,
         }
     }
 
-    /// Key mode that BATTLE plays a 5K/7K chart in. Other modes are not doubled.
+    /// Key mode that BATTLE plays a 5K/7K/24K chart in. Other modes are not doubled.
     pub const fn battle_key_mode(source: KeyMode) -> KeyMode {
-        match source {
-            KeyMode::K5 => KeyMode::K10,
-            KeyMode::K7 => KeyMode::K14,
-            _ => source,
+        match source.battle_mode() {
+            Some(mode) => mode,
+            None => source,
         }
     }
 
-    /// Source chart mode of a BATTLE-doubled 10K/14K chart.
+    /// Source chart mode of a BATTLE-doubled 10K/14K/48K chart.
     pub const fn battle_source_key_mode(doubled: KeyMode) -> Option<KeyMode> {
-        match doubled {
-            KeyMode::K10 => Some(KeyMode::K5),
-            KeyMode::K14 => Some(KeyMode::K7),
-            _ => None,
-        }
+        doubled.battle_source()
     }
 
     pub fn score_bucket(self) -> DoubleOptionScoreBucket {

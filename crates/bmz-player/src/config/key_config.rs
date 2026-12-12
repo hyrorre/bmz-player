@@ -15,16 +15,7 @@ use super::profile_config::{
 };
 
 /// 選曲画面のキー設定で編集対象とする KEY モード。
-pub const KEY_CONFIG_MODES: &[KeyMode] = &[
-    KeyMode::K4,
-    KeyMode::K5,
-    KeyMode::K6,
-    KeyMode::K7,
-    KeyMode::K8,
-    KeyMode::K9,
-    KeyMode::K10,
-    KeyMode::K14,
-];
+pub const KEY_CONFIG_MODES: &[KeyMode] = &super::profile_config::PLAY_MODE_CONFIG_MODES;
 
 /// 1 レーンあたりの割り当てスロット。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -113,32 +104,15 @@ impl KeyBindingSlot {
     }
 }
 
-/// 10K/14K ではレーン側に応じて `Controller1P` / `Controller2P` を返す。
+/// DP では各側のレーンとホイールを同じコントローラーにまとめる。
 pub fn controller_slot_for_lane(key_mode: KeyMode, lane: LaneConfig) -> KeyBindingSlot {
-    match key_mode {
-        KeyMode::K10 | KeyMode::K14 => {
-            if is_player2_lane(lane) {
-                KeyBindingSlot::Controller2P
-            } else {
-                KeyBindingSlot::Controller1P
-            }
-        }
-        _ => KeyBindingSlot::Controller,
+    if !key_mode.is_double() {
+        KeyBindingSlot::Controller
+    } else if key_mode.is_second_player(lane) {
+        KeyBindingSlot::Controller2P
+    } else {
+        KeyBindingSlot::Controller1P
     }
-}
-
-pub fn is_player2_lane(lane: LaneConfig) -> bool {
-    matches!(
-        lane,
-        LaneConfig::Scratch2
-            | LaneConfig::Key8
-            | LaneConfig::Key9
-            | LaneConfig::Key10
-            | LaneConfig::Key11
-            | LaneConfig::Key12
-            | LaneConfig::Key13
-            | LaneConfig::Key14
-    )
 }
 
 /// `KEY_BINDING_SLOTS` の `Controller` 雛形をレーン側の実スロットへ解決する。
@@ -280,11 +254,71 @@ pub fn lane_label(lane: LaneConfig) -> &'static str {
         LaneConfig::Key12 => "2P KEY 5",
         LaneConfig::Key13 => "2P KEY 6",
         LaneConfig::Key14 => "2P KEY 7",
+        _ => keyboard_lane_label(lane),
     }
+}
+
+fn keyboard_lane_label(lane: LaneConfig) -> &'static str {
+    const LABELS: [&str; 52] = [
+        "1P C1",
+        "1P C#1",
+        "1P D1",
+        "1P D#1",
+        "1P E1",
+        "1P F1",
+        "1P F#1",
+        "1P G1",
+        "1P G#1",
+        "1P A1",
+        "1P A#1",
+        "1P B1",
+        "1P C2",
+        "1P C#2",
+        "1P D2",
+        "1P D#2",
+        "1P E2",
+        "1P F2",
+        "1P F#2",
+        "1P G2",
+        "1P G#2",
+        "1P A2",
+        "1P A#2",
+        "1P B2",
+        "1P WHEEL UP",
+        "1P WHEEL DOWN",
+        "2P C1",
+        "2P C#1",
+        "2P D1",
+        "2P D#1",
+        "2P E1",
+        "2P F1",
+        "2P F#1",
+        "2P G1",
+        "2P G#1",
+        "2P A1",
+        "2P A#1",
+        "2P B1",
+        "2P C2",
+        "2P C#2",
+        "2P D2",
+        "2P D#2",
+        "2P E2",
+        "2P F2",
+        "2P F#2",
+        "2P G2",
+        "2P G#2",
+        "2P A2",
+        "2P A#2",
+        "2P B2",
+        "2P WHEEL UP",
+        "2P WHEEL DOWN",
+    ];
+    lane.keyboard_index().map_or("", |i| LABELS[i])
 }
 
 pub fn lane_label_for_key_mode(key_mode: KeyMode, lane: LaneConfig) -> &'static str {
     match (key_mode, lane) {
+        (KeyMode::K24 | KeyMode::K48, _) => keyboard_lane_label(lane),
         (KeyMode::K8 | KeyMode::K9, LaneConfig::Key8) => "KEY 8",
         (KeyMode::K9, LaneConfig::Key9) => "KEY 9",
         _ => lane_label(lane),
@@ -567,7 +601,8 @@ pub fn key_binding_conflict_description(
     for (device, control) in target_controls {
         for entry in &profile.input.ui.bindings {
             let Some(action) = entry.action else { continue };
-            if !controls_conflict(&entry.device, &entry.control, &device, &control) {
+            let common = crate::config::play_input::play_action_control(key_mode, entry);
+            if !controls_conflict(&entry.device, common, &device, &control) {
                 continue;
             }
             // 同じアクションの別スロットは競合ではない。アクション行自身の
@@ -591,7 +626,7 @@ pub fn key_binding_conflict_description(
             }
             if contexts_conflict(target_context, BindingContext::KeyMode) {
                 conflicts.push((
-                    lane_label(entry.lane.expect("checked above")),
+                    lane_label_for_key_mode(key_mode, entry.lane.expect("checked above")),
                     binding_priority(BindingContext::KeyMode),
                 ));
             }

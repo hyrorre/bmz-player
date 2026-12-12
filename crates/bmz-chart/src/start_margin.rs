@@ -181,7 +181,7 @@ mod tests {
         PlayableChart {
             identity: ChartIdentity { file_md5: [0; 16], file_sha256: [0; 32] },
             metadata: ChartMetadata { initial_bpm: bpm, ..ChartMetadata::default() },
-            lane_notes: Default::default(),
+            lane_notes: std::array::from_fn(|_| Default::default()),
             long_notes: Vec::new(),
             bgm_events: Vec::new(),
             bga_events: Vec::new(),

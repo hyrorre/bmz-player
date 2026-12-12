@@ -309,7 +309,7 @@ fn secondary_binding_is_preserved_in_every_key_config_mode() {
 
         assert_eq!(
             format_play_binding(&profile, key_mode, primary),
-            "Z",
+            if key_mode.is_keyboard() { "(none)" } else { "Z" },
             "{} primary",
             key_mode.as_str(),
         );
@@ -322,7 +322,11 @@ fn secondary_binding_is_preserved_in_every_key_config_mode() {
         let controller =
             key_target(LaneConfig::Key1, controller_slot_for_lane(key_mode, LaneConfig::Key1));
         let expected_controller =
-            if matches!(key_mode, KeyMode::K8 | KeyMode::K9) { "(none)" } else { "Button1" };
+            if key_mode.is_keyboard() || matches!(key_mode, KeyMode::K8 | KeyMode::K9) {
+                "(none)"
+            } else {
+                "Button1"
+            };
         assert_eq!(
             format_play_binding(&profile, key_mode, controller),
             expected_controller,

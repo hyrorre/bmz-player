@@ -111,10 +111,7 @@ export function formatRankingArrange(
   const second = options?.arrange_2p?.toUpperCase()
   const battle =
     options?.double_option === 'battle' || options?.double_option === 'battle_auto_scratch'
-  if (
-    (battle || mode?.toUpperCase() === '10K' || mode?.toUpperCase() === '14K') &&
-    (first || second)
-  ) {
+  if ((battle || ['10K', '14K', '48K'].includes(mode?.toUpperCase() ?? '')) && (first || second)) {
     return `${first ?? '-'} / ${second ?? '-'}`
   }
   return first ?? '-'

@@ -17,7 +17,7 @@ pub struct AppOptions {
     pub autoplay_on_start: bool,
     /// uBMplay 互換の外部ビューワー起動 (`-P`)。
     pub viewer_play: bool,
-    /// 5K/7Kをbattle skinで起動する (`-B`)。
+    /// 5K/7K/24Kをbattle skinで起動する (`-B`)。
     pub battle_on_start: bool,
     /// 起動済みの外部ビューワーを停止する (`-S`)。
     pub viewer_stop: bool,

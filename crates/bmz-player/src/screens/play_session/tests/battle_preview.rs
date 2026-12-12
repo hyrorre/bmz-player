@@ -12,6 +12,8 @@ fn battle_preview_fixed_patterns_match_the_actual_arrangement_for_each_mode_and_
         KeyMode::K9,
         KeyMode::K10,
         KeyMode::K14,
+        KeyMode::K24,
+        KeyMode::K48,
     ] {
         for arrange in [
             ArrangeOption::Normal,
@@ -63,8 +65,10 @@ fn battle_preview_fixed_patterns_match_the_actual_arrangement_for_each_mode_and_
                         None,
                         None,
                     );
-                    let expected: Vec<u8> =
-                        source.lane_notes.iter().map(|notes| notes[0].id.0 as u8).collect();
+                    let expected: Vec<u8> = source.lane_notes[..mode.pattern_len()]
+                        .iter()
+                        .map(|notes| notes[0].id.0 as u8)
+                        .collect();
                     assert_eq!(
                         preview_arrange_pattern(mode, &arrangement),
                         Some(expected),
@@ -137,7 +141,7 @@ fn battle_preview_draws_lr2_random_lanes_from_a_fresh_sequence() {
 
     let identity = lr2_arrangement(ArrangeOption::Random, ArrangeOption::Normal, 391);
     let pattern = preview_arrange_pattern(KeyMode::K7, &identity).unwrap();
-    assert_eq!(pattern, (0..LANE_COUNT as u8).collect::<Vec<_>>());
+    assert_eq!(pattern, (0..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect::<Vec<_>>());
 
     // DP: 1P draws first and 2P continues the same sequence.
     let double = lr2_arrangement(ArrangeOption::Random, ArrangeOption::Random, 2179);
@@ -176,7 +180,7 @@ fn battle_preview_draws_the_p1_seed_of_a_d_battle_row_on_an_sp_chart() {
     };
     let expected =
         preview_arrange_pattern(KeyMode::K7, &seed_row(DoubleOption::Off, 0x123456)).unwrap();
-    assert_ne!(expected, (0..LANE_COUNT as u8).collect::<Vec<_>>());
+    assert_ne!(expected, (0..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect::<Vec<_>>());
 
     // D-BATTLE packs both sides like DP even though the row's chart is 7K.
     for double_option in [DoubleOption::Battle, DoubleOption::BattleAutoScratch] {

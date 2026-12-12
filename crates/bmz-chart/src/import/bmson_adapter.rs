@@ -42,7 +42,10 @@ pub(super) fn import_bmson_bytes_to_intermediate(
     bytes: &[u8],
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<IntermediateChart, ImportError> {
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| {
+    // Only strip the UTF-8 BOM from the parsing view. Chart and replay
+    // identities always use the original bytes, including the BOM.
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let value: serde_json::Value = serde_json::from_slice(json).map_err(|error| {
         ImportError::Parse { path: source_path.to_path_buf(), message: error.to_string() }
     })?;
     if value.get("conditional_blocks").is_some() {
@@ -60,7 +63,11 @@ pub(super) fn import_bmson_bytes_to_intermediate(
         }
         return Ok(chart);
     }
-    parse_bmson_intermediate(source_path, bytes, warnings, false)
+    let mut chart = parse_bmson_intermediate(source_path, json, warnings, false)?;
+    if json.len() != bytes.len() {
+        chart.identity = compute_chart_identity(bytes);
+    }
+    Ok(chart)
 }
 
 fn parse_bmson_intermediate(
@@ -129,7 +136,8 @@ fn parse_bmson_intermediate(
         resolve_backbmp_path(bmson.info.back_image.as_deref(), bmson.info.title_image.as_deref());
 
     let mut intermediate = match layout {
-        BmsonLaneLayout::Beat5
+        BmsonLaneLayout::Keyboard(_)
+        | BmsonLaneLayout::Beat5
         | BmsonLaneLayout::Beat7
         | BmsonLaneLayout::Beat10
         | BmsonLaneLayout::Beat14 => build_intermediate_from_bms::<KeyLayoutBeat>(
@@ -199,6 +207,8 @@ fn parse_bmson_intermediate(
 fn bmson_layout_for_mode_hint(mode_hint: &str) -> Result<BmsonLaneLayout, ImportError> {
     let normalized = mode_hint.trim().to_ascii_lowercase();
     match normalized.as_str() {
+        "keyboard-24k" => return Ok(BmsonLaneLayout::Keyboard(KeyMode::K24)),
+        "keyboard-24k-double" => return Ok(BmsonLaneLayout::Keyboard(KeyMode::K48)),
         "beat-5k" => return Ok(BmsonLaneLayout::Beat5),
         "beat-7k" => return Ok(BmsonLaneLayout::Beat7),
         "beat-10k" => return Ok(BmsonLaneLayout::Beat10),
@@ -212,6 +222,7 @@ fn bmson_layout_for_mode_hint(mode_hint: &str) -> Result<BmsonLaneLayout, Import
 
 fn bmson_key_mode(layout: BmsonLaneLayout) -> KeyMode {
     match layout {
+        BmsonLaneLayout::Keyboard(mode) => mode,
         BmsonLaneLayout::Beat5 => KeyMode::K5,
         BmsonLaneLayout::Beat7 => KeyMode::K7,
         BmsonLaneLayout::Beat10 => KeyMode::K10,
@@ -437,6 +448,9 @@ fn push_bmson_stop_objects(
 
 fn bmson_lane(value: u8, layout: BmsonLaneLayout) -> Option<Lane> {
     match layout {
+        BmsonLaneLayout::Keyboard(mode) => {
+            mode.active_lanes().get(usize::from(value.checked_sub(1)?)).copied()
+        }
         BmsonLaneLayout::Pms5 if value <= 5 => Lane::from_pms_key(value),
         BmsonLaneLayout::Pms9 => Lane::from_pms_key(value),
         BmsonLaneLayout::Beat5 => match value {
@@ -711,14 +725,14 @@ mod tests {
     }
 
     #[test]
-    fn bmson_keyboard_24k_is_rejected() {
+    fn bmson_unknown_keyboard_hint_is_rejected() {
         let error = import_bmson_text(
-            r#"{"version":"1.0.0","info":{"title":"t","artist":"a","genre":"g","level":1,"init_bpm":120,"resolution":240,"mode_hint":"keyboard-24k"},"sound_channels":[]}"#,
+            r#"{"version":"1.0.0","info":{"title":"t","artist":"a","genre":"g","level":1,"init_bpm":120,"resolution":240,"mode_hint":"keyboard-36k"},"sound_channels":[]}"#,
         )
         .unwrap_err();
 
         assert!(
-            matches!(error, ImportError::UnsupportedMode { ref mode } if mode == "keyboard-24k")
+            matches!(error, ImportError::UnsupportedMode { ref mode } if mode == "keyboard-36k")
         );
     }
 }

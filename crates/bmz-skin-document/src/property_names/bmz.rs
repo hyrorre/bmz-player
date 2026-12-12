@@ -1,6 +1,6 @@
 //! BMZ extension property names. Kept apart from the generated beatoraja tables.
 
-use bmz_core::lane::LANE_COUNT;
+use bmz_core::lane::LEGACY_LANE_COUNT;
 
 use super::PropertyFamily;
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
 
 const INTEGER_NAMES: &[(&str, i32)] = &[("bmz_select_mode_index", SKIN_REF_BMZ_SELECT_MODE_INDEX)];
 
-const LANE_SUFFIXES: [&str; LANE_COUNT] = [
+const LANE_SUFFIXES: [&str; LEGACY_LANE_COUNT] = [
     "scratch", "key1", "key2", "key3", "key4", "key5", "key6", "key7", "key8", "key9", "key10",
     "key11", "key12", "key13", "key14", "scratch2",
 ];

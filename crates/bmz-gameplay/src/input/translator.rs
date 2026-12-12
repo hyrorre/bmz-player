@@ -45,7 +45,10 @@ pub struct DefaultInputTranslator {
 
 impl DefaultInputTranslator {
     pub fn with_key_lane_merging(self) -> KeyLaneInputTranslator {
-        KeyLaneInputTranslator { binding: self.binding, lanes: Default::default() }
+        KeyLaneInputTranslator {
+            binding: self.binding,
+            lanes: std::array::from_fn(|_| KeyLaneState::default()),
+        }
     }
 }
 

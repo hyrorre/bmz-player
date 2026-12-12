@@ -601,7 +601,9 @@ pub(super) fn lua_runtime_state_for_result(
         (1020, ir_name.unwrap_or_default().to_string()),
     ]);
     let count = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
-    for (index, score) in lane_scores.into_iter().enumerate() {
+    for (index, score) in
+        lane_scores.into_iter().take(bmz_core::lane::LEGACY_LANE_COUNT).enumerate()
+    {
         let offset = index as i32;
         let rank = SKIN_REF_BMZ_LANE_RANK_BASE + offset;
         number_values.extend([
@@ -1017,6 +1019,8 @@ pub(super) fn result_key_mode_option_matches(option: i32, key_mode: KeyMode) -> 
         162 => key_mode == KeyMode::K14,
         163 => key_mode == KeyMode::K10,
         164 => key_mode == KeyMode::K9,
+        1160 => key_mode == KeyMode::K24,
+        1161 => key_mode == KeyMode::K48,
         _ => false,
     }
 }
@@ -1050,6 +1054,8 @@ pub(super) fn bmz_key_mode_number(key_mode: KeyMode) -> i32 {
         KeyMode::K9 => 9,
         KeyMode::K10 => 10,
         KeyMode::K14 => 14,
+        KeyMode::K24 => 24,
+        KeyMode::K48 => 48,
     }
 }
 
@@ -1066,10 +1072,10 @@ pub(super) fn bmz_key_mode_option_matches(option: i32, key_mode: KeyMode) -> boo
         _ if option == SKIN_OPTION_BMZ_NO_SCRATCH => {
             matches!(key_mode, KeyMode::K4 | KeyMode::K6 | KeyMode::K8 | KeyMode::K9)
         }
-        _ if option == SKIN_OPTION_BMZ_SINGLE_PLAY => matches!(key_mode, KeyMode::K5 | KeyMode::K7),
-        _ if option == SKIN_OPTION_BMZ_DOUBLE_PLAY => {
-            matches!(key_mode, KeyMode::K10 | KeyMode::K14)
+        _ if option == SKIN_OPTION_BMZ_SINGLE_PLAY => {
+            matches!(key_mode, KeyMode::K5 | KeyMode::K7 | KeyMode::K24)
         }
+        _ if option == SKIN_OPTION_BMZ_DOUBLE_PLAY => key_mode.is_double(),
         _ => false,
     }
 }

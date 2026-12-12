@@ -85,6 +85,21 @@ pub(crate) fn random_lane_refs(
         return refs;
     }
 
+    if key_mode.is_keyboard() {
+        // Legacy random refs only have nine key slots per player.
+        for &lane in key_mode.active_lanes() {
+            let key = key_mode.side_key(lane);
+            if key <= 9
+                && let Some(&source) = pattern.get(lane.index())
+                && let Some(source) = Lane::ALL.get(usize::from(source))
+                && source.keyboard_index().is_some()
+            {
+                let offset = if key_mode.is_second_player(lane) { 10 } else { 0 };
+                refs[offset + key - 1] = key_mode.side_key(*source) as u8;
+            }
+        }
+        return refs;
+    }
     let mut p1_slot = 0;
     let mut p2_slot = 0;
     for &lane in key_mode.active_lanes() {
@@ -212,6 +227,7 @@ pub(super) fn p1_random_side_key_count(key_mode: KeyMode) -> u8 {
         KeyMode::K7 | KeyMode::K8 | KeyMode::K14 => 8,
         KeyMode::K9 => 9,
         KeyMode::K10 => 6,
+        KeyMode::K24 | KeyMode::K48 => 26,
     }
 }
 
@@ -219,6 +235,7 @@ pub(super) fn p2_random_side_key_count(key_mode: KeyMode) -> u8 {
     match key_mode {
         KeyMode::K10 => 6,
         KeyMode::K14 => 8,
+        KeyMode::K48 => 26,
         _ => 0,
     }
 }

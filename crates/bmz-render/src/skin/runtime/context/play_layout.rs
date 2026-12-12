@@ -67,7 +67,7 @@ impl SkinContext {
                 layout.lr2_vertical_scroll_distance =
                     Some(lr2_visible_scroll_distance(lane_height, state));
             }
-            for lane in Lane::ALL {
+            for &lane in key_mode.active_lanes() {
                 if layout.horizontal {
                     layout.scroll_distances_px[lane.index()] = document
                         .note_lane_area(lane, key_mode, &options)

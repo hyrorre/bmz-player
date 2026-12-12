@@ -245,7 +245,7 @@ fn combo_gauge(ui: &mut egui::Ui, current: &mut CourseGaugeConstraint, id: impl 
         CourseGaugeConstraint::Keys5 => "5KEYS",
         CourseGaugeConstraint::Keys7 => "7KEYS",
         CourseGaugeConstraint::Keys9 => "9KEYS",
-        CourseGaugeConstraint::Keys24 => "UNSUPPORTED 24KEYS",
+        CourseGaugeConstraint::Keys24 => "24KEYS",
     };
     egui::ComboBox::from_id_salt(id).width(COMBO_WIDTH).selected_text(selected).show_ui(ui, |ui| {
         ui.selectable_value(current, CourseGaugeConstraint::Default, "DEFAULT");
@@ -253,6 +253,7 @@ fn combo_gauge(ui: &mut egui::Ui, current: &mut CourseGaugeConstraint, id: impl 
         ui.selectable_value(current, CourseGaugeConstraint::Keys5, "5KEYS");
         ui.selectable_value(current, CourseGaugeConstraint::Keys7, "7KEYS");
         ui.selectable_value(current, CourseGaugeConstraint::Keys9, "9KEYS");
+        ui.selectable_value(current, CourseGaugeConstraint::Keys24, "24KEYS");
     });
 }
 

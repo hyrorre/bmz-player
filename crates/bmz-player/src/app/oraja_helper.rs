@@ -204,6 +204,21 @@ fn placement(arrange: &AppliedArrange, mode: KeyMode, side: usize) -> String {
         KeyMode::K6 => 6,
         KeyMode::K8 => 8,
         KeyMode::K9 => 9,
+        KeyMode::K24 | KeyMode::K48 => {
+            let Some(pattern) = &arrange.pattern else { return String::new() };
+            return mode
+                .active_lanes()
+                .iter()
+                .filter(|&&lane| usize::from(mode.is_second_player(lane)) == side)
+                .filter_map(|&lane| {
+                    let source = usize::from(*pattern.get(lane.index())?);
+                    if lane.is_wheel() && source == lane.index() {
+                        return None;
+                    }
+                    Some((bmz_core::lane::Lane::ALL.get(source)?.keyboard_index()? + 1).to_string())
+                })
+                .collect();
+        }
     };
     let start = if side == 0 { 1 } else { 8 };
     let source = |destination: usize| -> usize {
@@ -237,7 +252,7 @@ fn add_options(payload: &mut Value, arrange: &AppliedArrange, mode: KeyMode) {
     payload["optionId"] = json!(id);
     payload["randomSeed"] = json!(arrange.seed);
     payload["randomPlacement"] = json!(placement(arrange, mode, 0));
-    if matches!(mode, KeyMode::K10 | KeyMode::K14) {
+    if mode.is_double() {
         let (name, id) = option(arrange.arrange_2p);
         payload["option2P"] = json!(name);
         payload["option2PId"] = json!(id);

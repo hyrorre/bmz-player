@@ -1,6 +1,6 @@
 use super::*;
 
-pub const PLAY_MODE_CONFIG_MODES: [KeyMode; 8] = [
+pub const PLAY_MODE_CONFIG_MODES: [KeyMode; 10] = [
     KeyMode::K4,
     KeyMode::K5,
     KeyMode::K6,
@@ -9,6 +9,8 @@ pub const PLAY_MODE_CONFIG_MODES: [KeyMode; 8] = [
     KeyMode::K9,
     KeyMode::K10,
     KeyMode::K14,
+    KeyMode::K24,
+    KeyMode::K48,
 ];
 
 impl ProfileConfig {
