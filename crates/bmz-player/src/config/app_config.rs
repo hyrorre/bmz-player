@@ -598,7 +598,7 @@ pub(super) const DEFAULT_DIFFICULTY_TABLE_SOURCES: &[(usize, &str)] = &[
     (1, "https://stellabms.xyz/sn/table.html"),
     (1, "https://mplwtch.github.io/Solomon/"),
     (2, "https://monibms.github.io/Dystopia/dystopia.html"),
-    (1, "https://mocha-repository.info/table/ln_header.json"),
+    (1, crate::difficulty_table::LN_HEADER_URL),
     (1, "https://ladymade-star.github.io/luminous/"),
     (1, "http://minddnim.web.fc2.com/sara/3rd_hard/bms_sara_3rd_hard.html"),
     (1, "https://egret9.github.io/Scramble/"),

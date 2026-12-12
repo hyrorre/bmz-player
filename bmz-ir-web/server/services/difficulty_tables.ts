@@ -20,10 +20,7 @@ const FAILURE_ERROR_MAX_LENGTH = 500
 
 // The existing storage IDs keep synced generations and old links addressable.
 const storageIds = new Map(
-  DIFFICULTY_TABLE_SOURCES.map(({ id, sourceUrl }) => [
-    id,
-    difficultyTableId(normalizeHttpUrl(sourceUrl)),
-  ]),
+  DIFFICULTY_TABLE_SOURCES.map((source) => [source.id, sourceStorageId(source)]),
 )
 const publicIds = new Map([...storageIds].map(([id, storageId]) => [storageId, id]))
 
@@ -37,6 +34,8 @@ export function difficultyTableStorageId(id: string): string {
 
 export interface DifficultyTableSource {
   sourceUrl: string
+  /** Keep the original storage key after a move. Never used as a fetch target. */
+  legacySourceUrl?: string
   /**
    * Header/data JSON may be hosted separately from the table page. Every
    * cross-origin target must be declared here; the source origin is implicit.
@@ -167,7 +166,7 @@ export async function syncDifficultyTable(
     throw new Error(`difficulty table has no valid entries: ${table.headUrl}`)
   }
 
-  const tableId = difficultyTableId(normalizedSourceUrl)
+  const tableId = sourceStorageId(normalizedSource)
   const generation = (options.generation ?? randomUUID)()
   const store = options.store ?? createDrizzleDifficultyTableStore(options.insertBatchSize)
   await persistDifficultyTableGeneration(store, tableId, generation, normalizedSource, table)
@@ -666,6 +665,7 @@ function createDrizzleDifficultyTableStore(
         db
           .update(schema.difficultyTables)
           .set({
+            sourceUrl: table.sourceUrl,
             headUrl: table.headUrl,
             name: table.name,
             symbol: table.symbol,
@@ -955,6 +955,10 @@ function optionalString(value: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function sourceStorageId(source: DifficultyTableSource): string {
+  return difficultyTableId(normalizeHttpUrl(source.legacySourceUrl ?? source.sourceUrl))
 }
 
 function difficultyTableId(sourceUrl: string): string {

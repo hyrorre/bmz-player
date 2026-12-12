@@ -48,8 +48,8 @@ const SOURCE_CONFIGS: readonly DifficultyTableConfig[] = [
   },
   {
     id: 'ln',
-    sourceUrl: 'https://mocha-repository.info/table/ln_header.json',
-    allowedOrigins: ['http://flowermaster.web.fc2.com'],
+    sourceUrl: 'http://flowermaster.web.fc2.com/lrnanido/gla/header.json',
+    legacySourceUrl: 'https://mocha-repository.info/table/ln_header.json',
   },
   {
     id: 'luminous',

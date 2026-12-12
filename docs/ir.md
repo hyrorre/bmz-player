@@ -737,6 +737,7 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 - 両方の分析APIは、指定された`table`が未登録または同期済みでなければ`404 Difficulty table not found`を返します。
 - 難易度表を即時に同期する管理APIは、ログイン済みのユーザーのうち`NUXT_IR_ADMIN_USER_IDS`（カンマ区切り）に含まれるIDだけが実行できます。未設定の場合は全員を拒否します。
 - Cronと管理APIが重なった場合は、D1の期限付きのロックで片方を`already_running`としてスキップします。
+- LN難易度表は配布元の [header.json](http://flowermaster.web.fc2.com/lrnanido/gla/header.json) を取得します。IRの `legacySourceUrl` は従来の保存IDの計算だけに使い、同期が成功した時点で取得元の記録を更新します。Playerも旧Mocha URLを保存済みの場合は取得時だけ読み替え、既存のライブラリやコースの識別子を維持します。
 - 同期の失敗は、Cloudflare LogsへURLと原因を最大10件、各500文字まで記録します。全件が失敗した場合は、最初の原因を管理APIの502エラーにも含めます。
 
 ## クライアントバージョンの制限

@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { DIFFICULTY_TABLE_SOURCES } from '../constants/difficulty_tables'
 import {
   __test,
+  difficultyTableStorageId,
   syncAllowlistedDifficultyTables,
   syncDifficultyTable,
   type FetchedDifficultyTable,
@@ -63,6 +64,37 @@ describe('difficulty table parsing', () => {
 })
 
 describe('difficulty table fetching', () => {
+  test('LN keeps the original storage ID and fetches only from the new origin', async () => {
+    const old = 'https://mocha-repository.info/table/ln_header.json'
+    const header = 'http://flowermaster.web.fc2.com/lrnanido/gla/header.json'
+    const requested: string[] = []
+    const activated: string[] = []
+    const result = await syncDifficultyTable(header, DIFFICULTY_TABLE_SOURCES, {
+      fetchImpl: (async (input: string | URL | Request) => {
+        requested.push(String(input))
+        return new Response(
+          String(input) === header
+            ? '{"name":"LN難易度","symbol":"◆","data_url":"score.json"}'
+            : JSON.stringify([{ level: 1, md5: 'a'.repeat(32) }]),
+        )
+      }) as typeof fetch,
+      store: {
+        async ensureTable() {},
+        async insertEntries() {},
+        async activateGeneration(id) {
+          activated.push(id)
+        },
+      },
+    })
+    expect(result.tableId).toBe('ln')
+    expect(activated).toEqual([__test.difficultyTableId(old)])
+    expect(difficultyTableStorageId('ln')).toBe(activated[0]!)
+    await expect(syncDifficultyTable(old, DIFFICULTY_TABLE_SOURCES)).rejects.toThrow(
+      'not allowlisted',
+    )
+    expect(requested).toEqual([header, new URL('score.json', header).href])
+  })
+
   test('declares the external origins used by the operator allowlist', () => {
     const sources = new Map(
       DIFFICULTY_TABLE_SOURCES.map(({ sourceUrl, allowedOrigins }) => [
