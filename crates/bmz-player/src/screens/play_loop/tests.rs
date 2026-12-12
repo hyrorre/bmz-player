@@ -105,6 +105,51 @@ fn apply_play_arrange_to_snapshot_sets_skin_values() {
 }
 
 #[test]
+fn apply_play_mode_to_snapshot_sets_skin_attempt_and_mode_flags() {
+    use bmz_gameplay::rule::RuleMode;
+    use bmz_render::snapshot::{SkinAttemptState, SkinBestScoreOptions};
+
+    let mut snapshot =
+        RenderSnapshot { autoplay: false, replay_playback: false, ..Default::default() };
+    let skin_attempt = SkinAttemptState {
+        best_score_options: Some(SkinBestScoreOptions {
+            arrange_1p: 2,
+            arrange_2p: 0,
+            double_option: 1,
+        }),
+        session_mode_index: Some(1),
+        double_option_index: Some(1),
+        ..Default::default()
+    };
+    let score_key =
+        crate::storage::score_db::ScoreKey::new([7; 32], crate::ln_policy::LnScorePolicy::ForceHcn)
+            .with_rule_mode(RuleMode::Lr2Oraja);
+
+    apply_play_mode_to_snapshot(&mut snapshot, skin_attempt, score_key, true, false, true);
+
+    assert_eq!(snapshot.skin_attempt, skin_attempt);
+    assert_eq!(
+        snapshot.rule_mode_index,
+        crate::skin_extension::rule_mode_index(RuleMode::Lr2Oraja)
+    );
+    assert_eq!(
+        snapshot.ln_score_policy_index,
+        Some(crate::skin_extension::ln_score_policy_index(
+            crate::ln_policy::LnScorePolicy::ForceHcn,
+        ))
+    );
+    assert!(snapshot.practice_mode);
+    assert!(!snapshot.score_save_enabled);
+
+    apply_play_mode_to_snapshot(&mut snapshot, skin_attempt, score_key, false, false, true);
+    assert!(!snapshot.practice_mode);
+    assert!(snapshot.score_save_enabled);
+
+    apply_play_mode_to_snapshot(&mut snapshot, skin_attempt, score_key, false, true, true);
+    assert!(!snapshot.score_save_enabled);
+}
+
+#[test]
 fn advance_play_screen_with_shared_audio_returns_snapshot() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session =

@@ -90,7 +90,7 @@ impl SceneSkinDefs {
     /// BMZ のスキン設定 UI でも play skin だけ同じ項目を常時出す。
     pub fn from_play_document(document: Option<&SkinDocument>) -> Self {
         let mut defs = Self::from_document(document);
-        defs.append_play_common_offsets();
+        defs.append_play_common_offsets(document.is_some_and(|document| document.lr2));
         defs
     }
 
@@ -128,11 +128,22 @@ impl SceneSkinDefs {
         self.property.is_empty() && self.filepath.is_empty() && self.offset.is_empty()
     }
 
-    pub(super) fn append_play_common_offsets(&mut self) {
+    pub(super) fn append_play_common_offsets(&mut self, lr2: bool) {
         // beatoraja はスキン定義との ID 重複を除外せず、共通 offset を定義列の
         // 末尾へ追加する。runtime の ID map では後勝ちになる一方、設定値は名前で
         // 独立して保持される。
-        for offset in beatoraja_play_common_offsets() {
+        for mut offset in beatoraja_play_common_offsets() {
+            if lr2 && offset.id == 10 {
+                // The LR2 header can also expose rotation and alpha on this row.
+                self.offset.retain(|declared| {
+                    if declared.id != offset.id || declared.name != offset.name {
+                        return true;
+                    }
+                    offset.r |= declared.r;
+                    offset.a |= declared.a;
+                    false
+                });
+            }
             self.offset.push(offset);
         }
 
@@ -371,6 +382,7 @@ pub struct EguiOutput {
     /// 曲フォルダのスキャン要求。
     pub song_scan_requests: Vec<SongScanRequest>,
     pub merged_songs_changed: bool,
+    pub table_sources_changed: bool,
     /// 難易度表の取得要求。空なら取得しない。
     pub table_fetch_urls: Vec<String>,
     pub score_import_request: Option<ScoreImportRequest>,
@@ -550,6 +562,10 @@ pub struct EguiLayer {
     pub(super) font_search_paths: Vec<PathBuf>,
     /// BMZ メニュー（設定・ツールを統合したウィンドウ）の表示状態。F1 でトグルする。
     pub(super) visible: bool,
+    /// 直前フレームに表示していた BMZ メニューのページ。切替時に一覧キャッシュを無効化する。
+    pub(super) last_menu_page: Option<SettingsPage>,
+    /// 設定タブの変更検知に使う直近スナップショット。
+    pub(super) settings_diff: SettingsDiffTracker,
     pub(super) result_panel: ResultPanelState,
     pub(super) merge_folders: Box<super::song_merge::MergeUi>,
     pub(super) download_list: super::download_task_list::DownloadListUi,
@@ -600,6 +616,7 @@ pub struct EguiLayer {
     pub(super) profile_manager: ProfileManagerUiState,
     /// BMZ メニュー: OS のファイルマネージャでディレクトリを開いた直近結果。
     pub(super) directory_open_status: Option<DirectoryOpenStatus>,
+    pub(super) storage_description: Option<StorageDescription>,
     /// BMZ メニュー「保存先」: キャッシュの削除の確認・実行・結果。
     pub(super) cache_cleanup: Option<Box<CacheCleanupUi>>,
     /// renderer を作り直したため、次のフレームで managed texture を全体送信する。

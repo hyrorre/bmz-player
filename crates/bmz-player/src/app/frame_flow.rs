@@ -955,7 +955,7 @@ impl WinitApp {
         for command in output.download_commands {
             self.apply_download_command(command);
         }
-        if output.merged_songs_changed {
+        if output.merged_songs_changed || output.table_sources_changed {
             self.reload_select_items();
         }
         for request in output.song_scan_requests {

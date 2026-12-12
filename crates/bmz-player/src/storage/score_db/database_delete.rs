@@ -636,12 +636,22 @@ impl ScoreDatabase {
                        AND course_score_id IS NULL",
                     params![sha_hex, ln, dbl, rule],
                 )?;
+                // External scorelogs do not distinguish DOUBLE buckets.
                 tx.execute(
                     "DELETE FROM imported_best_updates
                      WHERE target_kind = 'chart'
                        AND target_hash = ?1
                        AND ln_policy = ?2
-                       AND rule_mode = ?3",
+                       AND rule_mode = ?3
+                       AND NOT EXISTS (
+                           SELECT 1 FROM score_best
+                           WHERE chart_sha256 = ?1 AND ln_policy = ?2 AND rule_mode = ?3
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM score_history
+                           WHERE chart_sha256 = ?1 AND ln_policy = ?2 AND rule_mode = ?3
+                             AND course_score_id IS NULL
+                       )",
                     params![sha_hex, ln, rule],
                 )?;
 
@@ -904,6 +914,42 @@ mod tests {
             )
             .unwrap();
         history_id
+    }
+
+    #[test]
+    fn imported_updates_survive_until_the_last_double_bucket_is_deleted() {
+        let mut db = open_score_db();
+        let sha = [0xAC; 32];
+        let hash = hash_to_hex(&sha);
+        let ln = LnScorePolicy::AutoLn;
+        let rule = RuleMode::Beatoraja;
+        let key = |bucket| ScoreKey::with_options(sha, ln, bucket, rule);
+        let off = key(DoubleOptionScoreBucket::Off);
+        let battle = key(DoubleOptionScoreBucket::Battle);
+        for bucket in [off, battle] {
+            insert_bucket_fixture(
+                &db,
+                &hash,
+                ln.as_str(),
+                bucket.double_option.as_str(),
+                rule.as_str(),
+                120,
+                "",
+                None,
+            );
+        }
+        db.conn.execute(
+            "INSERT INTO imported_best_updates VALUES
+             ('chart', ?1, 'Beatoraja', 0, ?2, ?3, 2000, 1, 2, 100, 120, 0, 0, NULL, NULL, NULL, NULL)",
+            params![hash, ln.as_str(), rule.as_str()],
+        ).unwrap();
+
+        db.delete_chart_scores(ChartScoreDeleteScope::CurrentBucket(battle)).unwrap();
+        let updates = db.chart_update_times_since(&[off], 2000).unwrap();
+        assert_eq!(updates[&off].score, [2000]);
+        assert_eq!(updates[&off].lamp, [2000]);
+        db.delete_chart_scores(ChartScoreDeleteScope::CurrentBucket(off)).unwrap();
+        assert!(db.chart_update_times_since(&[off], 2000).unwrap().is_empty());
     }
 
     #[test]

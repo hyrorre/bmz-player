@@ -17,6 +17,11 @@ pub(crate) fn desktop_command(program: impl AsRef<OsStr>) -> Command {
 }
 
 fn restore_launcher_environment(command: &mut Command, var: impl Fn(&str) -> Option<OsString>) {
+    // Only for the player that the update helper started; see `update::linux_tar`.
+    #[cfg(target_os = "linux")]
+    if var(bmz_updater::linux_tar::READY_FD_ENV).is_some() {
+        command.env_remove(bmz_updater::linux_tar::READY_FD_ENV);
+    }
     if var(BUNDLED_MARKER).is_none() {
         return;
     }
@@ -64,6 +69,15 @@ mod tests {
         assert_eq!(envs["SPA_PLUGIN_DIR"], None);
         assert_eq!(envs["PIPEWIRE_CONFIG_DIR"].as_deref(), Some("/home/user/pw"));
         assert_eq!(envs[BUNDLED_MARKER], None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_update_ready_pipe_is_not_passed_on() {
+        let key = bmz_updater::linux_tar::READY_FD_ENV;
+        let mut command = Command::new("xdg-open");
+        restore_launcher_environment(&mut command, |name| (name == key).then(|| "10".into()));
+        assert_eq!(envs(&command), HashMap::from([(key.to_owned(), None)]));
     }
 
     #[test]

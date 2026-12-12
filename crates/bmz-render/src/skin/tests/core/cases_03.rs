@@ -355,7 +355,10 @@ fn filter_nonzero_destination_returns_linear_filter_item() {
     let items = document.static_image_render_items(&sources, &SkinDrawState::default());
 
     assert_eq!(items.len(), 1);
-    assert!(matches!(items[0], SkinRenderItem::Image { linear_filter: true, .. }));
+    assert!(matches!(
+        items[0],
+        SkinRenderItem::Image { sampling: crate::plan::ImageSampling::Linear, .. }
+    ));
 }
 
 #[test]

@@ -128,18 +128,7 @@ impl Processor {
                 continue;
             }
             if line.command == "SETOPTION" {
-                let index = parse_i32(line.fields.get(1));
-                let value = parse_i32(line.fields.get(2)) >= 1;
-                let condition = self.active_runtime_condition();
-                if condition.op.is_empty() && condition.not.is_empty() {
-                    self.assign_option(index, value);
-                    builder.header.selected_ops.insert(index, value);
-                } else {
-                    if value && !self.ops.get(&index.abs()).copied().unwrap_or(false) {
-                        self.runtime_aliases.entry(index.abs()).or_insert(condition.clone());
-                    }
-                    builder.register_runtime_option_alias(index, value, &condition);
-                }
+                self.set_option(line, Some(builder));
                 continue;
             }
             builder.conditional_ops = self.active_runtime_ops();
@@ -200,9 +189,26 @@ impl Processor {
         self.active()
     }
 
-    pub(super) fn assign_option(&mut self, index: i32, value: bool) {
-        self.ops.insert(index, value);
-        self.assigned_options.insert(index);
+    /// Header, canvas inference and conversion share the same static assignments.
+    /// Only conversion has a document to retain deferred branches in.
+    pub(super) fn set_option(&mut self, line: &CsvLine, builder: Option<&mut CsvBuilder<'_>>) {
+        let Some(index) = parse_option_token(field(line, 1)).filter(|&id| id >= 0) else {
+            return;
+        };
+        let value = parse_i32(line.fields.get(2)) != 0;
+        let condition = self.active_runtime_condition();
+        if condition.op.is_empty() && condition.not.is_empty() {
+            self.ops.insert(index, value);
+            self.assigned_options.insert(index);
+            if let Some(builder) = builder {
+                builder.header.selected_ops.insert(index, value);
+            }
+        } else if let Some(builder) = builder {
+            if value && !self.ops.get(&index).copied().unwrap_or(false) {
+                self.runtime_aliases.entry(index).or_insert(condition.clone());
+            }
+            builder.register_runtime_option_alias(index, value, &condition);
+        }
     }
 
     pub(super) fn handle_control(&mut self, line: &CsvLine) -> bool {
@@ -304,7 +310,7 @@ impl Processor {
         let assigned = &self.assigned_options;
         let matches =
             line.fields.iter().skip(1).filter(|field| !field.trim().is_empty()).all(|field| {
-                let option = parse_option_token(field);
+                let Some(option) = parse_option_token(field) else { return false };
                 let option_id = option.abs();
                 if let Some(alias) = self.runtime_aliases.get(&option_id) {
                     if option >= 0 {

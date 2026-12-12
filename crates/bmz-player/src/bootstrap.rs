@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use bmz_core::time::TimeUs;
 
 use crate::config::app_config::{AppConfig, PathEntry};
-use crate::config::load::{load_app_config, load_profile_config};
+use crate::config::load::{load_app_config, load_profile_config_with_skin_paths};
 use crate::config::profile_config::ProfileConfig;
 use crate::config::save::{save_app_config, save_profile_config};
 use crate::paths::{
@@ -53,7 +53,7 @@ pub(crate) mod profile_tests;
 impl PreparedProfile {
     pub(crate) fn load(app_paths: &AppPaths, id: &str) -> Result<Self> {
         let paths = resolve_profile_paths(app_paths, id)?;
-        let config = load_profile_config(&paths.profile_toml)
+        let config = load_profile_config_with_skin_paths(&paths.profile_toml, app_paths)
             .with_context(|| format!("failed to load profile {id}"))?;
         if config.id != id {
             bail!("profile id mismatch: expected {id}, found {}", config.id);
@@ -246,10 +246,10 @@ pub(crate) fn bootstrap_with_paths_mode(
     }
     profile_paths.ensure_dirs()?;
     let profile_config = if profile_id_override.is_some() {
-        load_profile_config(&profile_paths.profile_toml)
+        load_profile_config_with_skin_paths(&profile_paths.profile_toml, &app_paths)
             .with_context(|| format!("failed to load profile {profile_id}"))?
     } else {
-        load_or_create_profile_config(&profile_paths, &profile_id)?
+        load_or_create_profile_config(&profile_paths, &app_paths, &profile_id)?
     };
     tracing::info!(
         profile_id,
@@ -403,9 +403,13 @@ fn bundled_sample_song_root(app_paths: &AppPaths) -> Option<PathBuf> {
     root.is_dir().then_some(root)
 }
 
-fn load_or_create_profile_config(paths: &ProfilePaths, profile_id: &str) -> Result<ProfileConfig> {
+fn load_or_create_profile_config(
+    paths: &ProfilePaths,
+    app_paths: &AppPaths,
+    profile_id: &str,
+) -> Result<ProfileConfig> {
     if paths.profile_toml.exists() {
-        return load_profile_config(&paths.profile_toml);
+        return load_profile_config_with_skin_paths(&paths.profile_toml, app_paths);
     }
 
     let now = now_unix_seconds();

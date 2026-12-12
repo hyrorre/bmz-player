@@ -4,15 +4,18 @@
 //! helper checks the prepared update and answers `READY`; the player then confirms with
 //! `APPLY` and exits, as on Windows. The helper waits for every BMZ process of the package to
 //! exit, applies the update, and starts the launcher of whatever version is in place.
-//! `--recover` is what the launcher runs when it finds an interrupted update.
+//! After `APPLY` it reports its progress on stdout for the player's progress window
+//! ([`Report`]). `--recover` is what the launcher runs when it finds an interrupted update.
 use super::{
     BuildManifest, Entry, FileEntry, HELPER, HELPER_LIBRARIES, LAUNCHER, RECOVERED_ENV,
     RESTARTED_ENV, Recovered, apply,
     locks::{self, Locks, Notice, NoticeKind},
+    report::{Outcome, READY_FD_ENV, Report},
 };
 use crate::{
     manifest::reject_link,
     process::{Handoff, Request, RestartContext, handshake, read_request, report_to_player},
+    progress::{ApplyProgress, ApplyStage},
     transaction::{atomic_json, durable_rename},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -26,6 +29,8 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::mpsc,
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -42,6 +47,9 @@ const INSTANCE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Test builds stop the helper with SIGKILL before this step of the update.
 #[cfg(debug_assertions)]
 const KILL_ENV: &str = "BMZ_UPDATE_TEST_KILL_AT";
+/// Test builds wait this many milliseconds before each step, so that the progress can be seen.
+#[cfg(debug_assertions)]
+const STEP_DELAY_ENV: &str = "BMZ_UPDATE_TEST_STEP_DELAY_MS";
 
 /// Starts the helper of the installed package for the update prepared in `request.work`.
 /// `command` builds the command for the helper path, with the environment the restarted
@@ -49,7 +57,7 @@ const KILL_ENV: &str = "BMZ_UPDATE_TEST_KILL_AT";
 pub fn start(request: &Request, command: impl FnOnce(&Path) -> Command) -> Result<Handoff> {
     let root = request.root.canonicalize()?;
     let work = request.work.canonicalize()?;
-    apply::check_prepared(&root, &work, false)?;
+    apply::check_prepared(&root, &work, None)?;
     let helper = install_helper(&root, &BuildManifest::read(&root)?)?;
     let request_path = work.join(REQUEST);
     atomic_json(&request_path, request)?;
@@ -189,7 +197,7 @@ pub fn apply_command(path: &Path) -> i32 {
             !apply::pending_update(&root)?,
             "an interrupted update must be finished first; start BMZ Player again"
         );
-        let (prepared, _, _) = apply::check_prepared(&root, &work, false)?;
+        let (prepared, _, _) = apply::check_prepared(&root, &work, None)?;
         Ok((Request { root, work, ..request }, locks, prepared))
     });
     let (request, locks, prepared) = match checked {
@@ -205,11 +213,16 @@ pub fn apply_command(path: &Path) -> i32 {
         // Canceled before the player closed; nothing changed.
         return 1;
     }
-    // From here on the player is gone: nothing reads stdout or stderr any more.
+    // From here on the player is gone. Its progress window, if any, reads stdout.
+    let reporter = Reporter::start();
+    reporter.send(Report::Progress(ApplyProgress::at(ApplyStage::Waiting, false)));
     let root = &request.root;
     let log = |text: &str| write_log(&request.work, text);
-    let result = wait_for_instances(&locks.instance)
-        .and_then(|()| apply::apply(root, &request.work, check_new_version, test_checkpoint));
+    let result = wait_for_instances(&locks.instance).and_then(|()| {
+        apply::apply_reporting(root, &request.work, check_new_version, test_checkpoint, &mut |p| {
+            reporter.send(Report::Progress(p));
+        })
+    });
     let notice = |kind, message: String| Notice {
         kind,
         from: prepared.from.clone(),
@@ -226,22 +239,113 @@ pub fn apply_command(path: &Path) -> i32 {
                 log(&format!("Cleanup after the update failed: {warning}\n"));
                 let _ = locks::write_notice(root, &notice(NoticeKind::Cleanup, warning));
             }
+            reporter.send(Report::Outcome(Outcome::Updated));
         }
         Err(error) => {
             log(&format!("{error:#}\n"));
             if apply::pending_update(root).unwrap_or(true) {
                 // The launcher finishes the recovery when BMZ Player is started again.
+                reporter.send(Report::Outcome(Outcome::Interrupted));
+                reporter.finish();
                 return 1;
             }
             let _ = locks::write_notice(root, &notice(NoticeKind::Failed, format!("{error:#}")));
+            reporter.send(Report::Outcome(Outcome::Failed));
         }
     }
+    reporter.send(Report::Progress(ApplyProgress::at(ApplyStage::Starting, false)));
+    reporter.finish();
     drop(locks);
-    let error = restart_command(root, &request.restart)
-        .current_dir(restart_dir(root, working_dir.as_deref()))
-        .exec();
+    let mut restart = restart_command(root, &request.restart);
+    if let Some(fd) = ready_pipe() {
+        // The restarted player says on this pipe when its window is up.
+        restart.env(READY_FD_ENV, fd.to_string());
+    }
+    let error = restart.current_dir(restart_dir(root, working_dir.as_deref())).exec();
     log(&format!("BMZ Player did not restart: {error}\n"));
     1
+}
+
+/// Writes reports to stdout for the player's progress window without ever making the update
+/// wait for it: a thread writes them and keeps only the newest progress while the window
+/// does not read. Without a reader, writes fail and the reports are dropped.
+struct Reporter {
+    sender: Option<mpsc::Sender<Report>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Reporter {
+    /// How often the progress changes on the pipe at most.
+    const INTERVAL: Duration = Duration::from_millis(30);
+
+    fn start() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        let thread = std::thread::Builder::new()
+            .name("bmz-update-report".to_string())
+            .spawn(move || write_reports(&receiver))
+            .ok();
+        Self { sender: thread.is_some().then_some(sender), thread }
+    }
+
+    fn send(&self, report: Report) {
+        if let Some(sender) = &self.sender {
+            let _ = sender.send(report);
+        }
+    }
+
+    /// Lets the thread write what was sent, for a moment. A window that stopped reading does
+    /// not hold up the restart: the thread is left behind and ends with the process.
+    fn finish(mut self) {
+        self.sender.take();
+        if let Some(thread) = self.thread.take() {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !thread.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+fn write_reports(receiver: &mpsc::Receiver<Report>) {
+    let mut stdout = std::io::stdout().lock();
+    let mut next = None;
+    while let Some(mut report) = next.take().or_else(|| receiver.recv().ok()) {
+        // Only the newest progress of a stage matters; every stage and every other report is
+        // written, in order.
+        while let Report::Progress(held) = &report {
+            match receiver.try_recv() {
+                Ok(Report::Progress(newer)) if newer.stage == held.stage => {
+                    report = Report::Progress(newer);
+                }
+                Ok(other) => {
+                    next = Some(other);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        if writeln!(stdout, "{}", report.line()).and_then(|()| stdout.flush()).is_err() {
+            return;
+        }
+        if matches!(report, Report::Progress(_)) {
+            std::thread::sleep(Reporter::INTERVAL);
+        }
+    }
+}
+
+/// A copy of stdout that stays open in the restarted player, when stdout is the pipe from the
+/// progress window.
+fn ready_pipe() -> Option<i32> {
+    // SAFETY: fstat only fills the struct; fcntl duplicates stdout above the standard
+    // descriptors, without close-on-exec, so the launcher and the player inherit it.
+    unsafe {
+        let mut stat: libc::stat = std::mem::zeroed();
+        if libc::fstat(1, &mut stat) != 0 || stat.st_mode & libc::S_IFMT != libc::S_IFIFO {
+            return None;
+        }
+        let fd = libc::fcntl(1, libc::F_DUPFD, 10);
+        (fd >= 0).then_some(fd)
+    }
 }
 
 /// `bmz-updater --recover PACKAGE_DIR`: finishes or undoes an interrupted update. The
@@ -292,10 +396,16 @@ fn wait_for_instances(instance: &File) -> Result<()> {
 
 fn test_checkpoint(step: usize) -> Result<()> {
     #[cfg(debug_assertions)]
-    if std::env::var(KILL_ENV).ok().and_then(|value| value.parse().ok()) == Some(step) {
-        // SAFETY: sends a signal to this process.
-        unsafe {
-            libc::kill(libc::getpid(), libc::SIGKILL);
+    {
+        if let Some(delay) = std::env::var(STEP_DELAY_ENV).ok().and_then(|value| value.parse().ok())
+        {
+            std::thread::sleep(Duration::from_millis(delay));
+        }
+        if std::env::var(KILL_ENV).ok().and_then(|value| value.parse().ok()) == Some(step) {
+            // SAFETY: sends a signal to this process.
+            unsafe {
+                libc::kill(libc::getpid(), libc::SIGKILL);
+            }
         }
     }
     let _ = step;

@@ -1,5 +1,32 @@
 use super::*;
 
+#[cfg(all(test, target_os = "windows"))]
+thread_local! {
+    /// Test-only: OBS lifecycle notices (`play_ended` / `retry_play`) in the order they were sent.
+    static OBS_NOTICE_LOG: std::cell::RefCell<Vec<&'static str>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Records an OBS lifecycle notice for app-level tests. Production builds keep nothing.
+#[cfg(all(test, target_os = "windows"))]
+fn record_obs_notice(notice: &'static str) {
+    OBS_NOTICE_LOG.with(|log| log.borrow_mut().push(notice));
+}
+
+#[cfg(not(all(test, target_os = "windows")))]
+fn record_obs_notice(_notice: &'static str) {}
+
+/// Test-only view of the notices sent on this thread since the last clear.
+#[cfg(all(test, target_os = "windows"))]
+pub(super) fn obs_notice_log() -> Vec<&'static str> {
+    OBS_NOTICE_LOG.with(|log| log.borrow().clone())
+}
+
+#[cfg(all(test, target_os = "windows"))]
+pub(super) fn clear_obs_notice_log() {
+    OBS_NOTICE_LOG.with(|log| log.borrow_mut().clear());
+}
+
 impl WinitApp {
     pub(super) fn update_window_title_for_scene(&mut self, scene_kind: AppSceneKind) {
         // maintenance workerをscene遷移と同じframeで止める。titleが変わらないframeでも
@@ -144,12 +171,14 @@ impl WinitApp {
     }
 
     pub(super) fn notify_obs_play_ended(&self) {
+        record_obs_notice("play_ended");
         if let Some(obs) = &self.integrations.obs_controller {
             obs.play_ended();
         }
     }
 
     pub(super) fn notify_obs_retry_play(&self) {
+        record_obs_notice("retry_play");
         if let Some(obs) = &self.integrations.obs_controller {
             obs.retry_play();
         }

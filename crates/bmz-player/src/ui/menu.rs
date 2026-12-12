@@ -1,18 +1,50 @@
+pub(super) struct StorageDescription {
+    locale: AppLocale,
+    data_dir: PathBuf,
+    label: String,
+    note: Option<String>,
+}
+
+impl StorageDescription {
+    fn cached<'a>(
+        cache: &'a mut Option<Self>,
+        distribution: &Distribution,
+        data_dir: &Path,
+        text: Localizer,
+    ) -> &'a Self {
+        if cache
+            .as_ref()
+            .is_some_and(|entry| entry.locale != text.locale() || entry.data_dir != data_dir)
+        {
+            *cache = None;
+        }
+        cache.get_or_insert_with(|| Self {
+            locale: text.locale(),
+            data_dir: data_dir.to_owned(),
+            label: distribution_label(distribution, data_dir, text),
+            note: storage_update_note(distribution, data_dir, text),
+        })
+    }
+}
+
 /// 一般ページの「保存先」。配布形式・更新方法と、各フォルダーの実パス・開く・コピーを並べる。
 pub(super) fn build_storage_section(
     ui: &mut egui::Ui,
     app_paths: &AppPaths,
     profile_root: &Path,
     directory_open_status: &mut Option<DirectoryOpenStatus>,
+    storage_description: &mut Option<StorageDescription>,
     cache_cleanup: &mut Option<Box<CacheCleanupUi>>,
     text: Localizer,
 ) {
     let distribution = crate::distribution::current();
+    let description =
+        StorageDescription::cached(storage_description, distribution, &app_paths.data_dir, text);
     egui::Grid::new("settings_storage_distribution").num_columns(2).spacing([12.0, 4.0]).show(
         ui,
         |ui| {
             ui.label(tr!(text, "storage-distribution"));
-            ui.label(distribution_label(distribution, &app_paths.data_dir, text));
+            ui.label(&description.label);
             ui.end_row();
             ui.label(tr!(text, "storage-update-method"));
             ui.label(update_method_label(distribution.update, text));
@@ -66,7 +98,7 @@ pub(super) fn build_storage_section(
             }
         }
     }
-    if let Some(note) = storage_update_note(distribution, &app_paths.data_dir, text) {
+    if let Some(note) = &description.note {
         ui.add_space(4.0);
         ui.small(note);
     }
@@ -372,3 +404,33 @@ pub(super) fn build_random_trainer_page(
     });
 }
 use super::*;
+
+#[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn storage_description_reuses_frames_and_refreshes_for_path_and_locale() {
+        let root = tempfile::tempdir().unwrap();
+        let portable = root.path().join("data");
+        let tar = Distribution {
+            kind: DistributionKind::LinuxTar,
+            update: UpdateMethod::ManualArchive,
+            package_root: Some(root.path().to_owned()),
+        };
+        let en = Localizer::new(AppLocale::En);
+        let mut cache = None;
+        let first = StorageDescription::cached(&mut cache, &tar, &portable, en);
+        assert_eq!(first.label, "Linux tar.gz (portable)");
+        // A second frame must keep the cached description.
+        cache.as_mut().unwrap().label = "cached".into();
+        assert_eq!(StorageDescription::cached(&mut cache, &tar, &portable, en).label, "cached");
+        let custom = root.path().join("custom");
+        assert_eq!(StorageDescription::cached(&mut cache, &tar, &custom, en).label, "Linux tar.gz");
+        let ja = Localizer::new(AppLocale::Ja);
+        assert_eq!(
+            StorageDescription::cached(&mut cache, &tar, &custom, ja).note,
+            storage_update_note(&tar, &custom, ja)
+        );
+    }
+}

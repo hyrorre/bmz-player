@@ -60,7 +60,7 @@ impl Panel {
     fn lanes(&self) -> Vec<Vec<u8>> {
         let mut rows: BTreeMap<i32, Vec<(f32, u8)>> = BTreeMap::new();
         for command in &self.renderer.last_plan().unwrap().commands {
-            let DrawCommand::Image { texture, rect, uv, linear_filter, .. } = command else {
+            let DrawCommand::Image { texture, rect, uv, sampling, .. } = command else {
                 continue;
             };
             let (x, y, w, h) =
@@ -77,7 +77,11 @@ impl Panel {
             {
                 // Once, at 17 px 6 px below the tile top so that their top and bottom meet
                 // those of the tiles' digits, and unfiltered to keep their dark edge sharp.
-                assert!((w - 17.0).abs() < 0.01 && (h - 17.0).abs() < 0.01 && !*linear_filter);
+                assert!(
+                    (w - 17.0).abs() < 0.01
+                        && (h - 17.0).abs() < 0.01
+                        && *sampling == bmz_render::plan::ImageSampling::Nearest
+                );
                 let digit = ((uv.x * 1920.0 - 166.0) / 18.0).round() as u8;
                 rows.entry((y - 6.0).round() as i32).or_default().push((x - 7.0, digit));
             }

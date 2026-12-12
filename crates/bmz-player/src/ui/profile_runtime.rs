@@ -24,6 +24,8 @@ impl EguiLayer {
         self.skin_ui_path_cache = SkinUiPathCache::default();
         self.profile_manager.selected_id = profile.id.clone();
         self.profile_manager.copy_source_id = profile.id.clone();
+        self.profile_manager.summaries.invalidate();
+        self.settings_diff.clear();
         self.show_fps = profile.ui.show_fps;
         self.score_import_status.clear();
         self.score_import_error.clear();
@@ -40,6 +42,7 @@ impl EguiLayer {
         locale: crate::i18n::AppLocale,
     ) {
         self.profile_manager.busy = false;
+        self.profile_manager.summaries.invalidate();
         let text = Localizer::new(locale);
         match result {
             Ok(()) => {
@@ -107,6 +110,7 @@ impl EguiLayer {
             None => {
                 self.profile_manager.busy = false;
                 self.profile_manager.message.clear();
+                self.profile_manager.summaries.invalidate();
             }
         }
         let text = Localizer::new(locale);

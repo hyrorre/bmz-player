@@ -51,7 +51,7 @@ function Run-Player([string]$Root, [string[]]$PlayerArgs, [bool]$ExpectSuccess =
 try {
     $layouts = if ($sxs) { @('grouped') } else { @('legacy', 'grouped') }
     foreach ($layout in $layouts) {
-        foreach ($mode in @("portable", "portable-version-mismatch", "installer", "installer-adjacent", "override", "blocked")) {
+        foreach ($mode in @("portable", "portable-version-mismatch", "installer", "installer-adjacent", "installer-rebase", "override", "blocked")) {
             $case = Join-Path $testRoot "$layout-$mode"
             $package = Join-Path $case "日本語 BMZ Player"
             $kind = if ($mode.StartsWith("installer")) { "installer" } else { "portable" }
@@ -75,6 +75,29 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "Package metadata generation failed" }
 
             $data = Join-Path $package "data"
+            if ($mode -eq "installer-rebase") {
+                # A writable install with legacy user data would migrate it on normal startup.
+                $legacy = Join-Path $env:APPDATA "BMZ Player"
+                $config = Join-Path $legacy "config.toml"
+                $from = Join-Path $case "old"
+                $original = "[songs]`nroots = [{ path = `"$($from.Replace('\', '/'))/songs`" }]`n"
+                New-Item -ItemType Directory -Force $legacy | Out-Null
+                Set-Content -LiteralPath $config -Value $original -Encoding utf8NoBOM -NoNewline
+                Run-Player $package @("data", "rebase-paths", $from)
+                Run-Player $package @("data", "rebase-paths", $from, "--dry-run")
+                Run-Player $package @("data", "rebase-paths", $from, $from, "--apply") $false
+                if ((Test-Path -LiteralPath $data) -or (Test-Path -LiteralPath (Join-Path $legacy "backups")) -or
+                    [IO.File]::ReadAllText($config) -cne $original) {
+                    throw "Rebase preview or invalid arguments changed legacy data"
+                }
+                Run-Player $package @("data", "rebase-paths", $from, "--apply")
+                Assert-Path (Join-Path $legacy "backups")
+                $expectedRoot = $legacy.Replace('\', '/') + "/songs"
+                if ((Test-Path -LiteralPath $data) -or ![IO.File]::ReadAllText($config).Contains($expectedRoot)) {
+                    throw "Rebase did not update the selected legacy data in place"
+                }
+                continue
+            }
             if ($mode -eq "installer-adjacent") { New-Item -ItemType Directory -Force $data | Out-Null }
             if ($mode -eq "override") {
                 $data = Join-Path $case "override-data"

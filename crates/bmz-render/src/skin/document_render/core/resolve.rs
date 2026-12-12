@@ -491,7 +491,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                             scale: SkinImageScale::Stretch,
                             border: None,
                             source_size: Some(source.source_size),
-                            linear_filter: false,
+                            sampling: crate::plan::ImageSampling::Nearest,
                         });
                     }
                 }
@@ -528,7 +528,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                 frame.r as f32 / 255.0,
                 frame.g as f32 / 255.0,
                 frame.b as f32 / 255.0,
-                frame.a as f32 / 255.0,
+                frame.destination_alpha(),
             );
             let stretch =
                 if destination.stretch < 0 { state.bga_stretch } else { destination.stretch };

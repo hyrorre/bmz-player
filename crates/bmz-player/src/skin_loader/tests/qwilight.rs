@@ -176,6 +176,8 @@ point:
   noteLength: 20
   noteHeight: 12
   judgmentMainPosition: 500
+  judgmentPaintLength: 34
+  judgmentPaintHeight: 10
   p2Position: 30
   binLength: 10
   binHeight: 20
@@ -252,6 +254,20 @@ point:
                 )
             })
             .collect::<std::collections::HashMap<_, _>>();
+        let judge_image = document.image.iter().find(|v| v.id == "qw-judge-0").unwrap();
+        let judge_texture = sources[&judge_image.src].texture;
+        let mut state = SkinDrawState::default();
+        state.judge_ms[0] = Some(0);
+        state.judge_index[0] = Some(0);
+        let items = document.static_render_items(&sources, &state, &SkinTextState::default());
+        let mut judge_items = items.iter().filter_map(|item| match item {
+            SkinRenderItem::Image { texture, sampling, .. } if *texture == judge_texture => {
+                Some(*sampling)
+            }
+            _ => None,
+        });
+        assert_eq!(judge_items.next(), Some(bmz_render::plan::ImageSampling::Linear));
+        assert!(judge_items.all(|sampling| sampling == bmz_render::plan::ImageSampling::Linear));
         for (hs, displayed_hs, score, past, hs_text, rate_text) in [
             (0.05, None, 0, 0, "0.05", "100.00"),
             (2.299_999_5, None, 7, 100, "2.30", "3.50"),

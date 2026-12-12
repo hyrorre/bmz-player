@@ -138,6 +138,21 @@ pub fn copy_profile(
     Ok(())
 }
 
+#[derive(serde::Deserialize)]
+struct ProfileSummaryToml {
+    id: String,
+    display_name: String,
+}
+
+fn load_profile_summary(path: &std::path::Path) -> Result<crate::storage::profile::ProfileSummary> {
+    let text = fs::read_to_string(path)?;
+    let summary: ProfileSummaryToml = toml::from_str(&text)?;
+    Ok(crate::storage::profile::ProfileSummary {
+        id: summary.id,
+        display_name: summary.display_name,
+    })
+}
+
 pub fn profile_summaries(
     app_paths: &AppPaths,
 ) -> Result<Vec<crate::storage::profile::ProfileSummary>> {
@@ -157,13 +172,10 @@ pub fn profile_summaries(
         if !profile_paths.profile_toml.exists() {
             continue;
         }
-        let profile = load_profile_config(&profile_paths.profile_toml).with_context(|| {
+        let summary = load_profile_summary(&profile_paths.profile_toml).with_context(|| {
             format!("failed to load profile {}", profile_paths.profile_toml.display())
         })?;
-        profiles.push(crate::storage::profile::ProfileSummary {
-            id: profile.id,
-            display_name: profile.display_name,
-        });
+        profiles.push(summary);
     }
 
     profiles.sort_by(|a, b| a.id.cmp(&b.id));
@@ -270,5 +282,24 @@ mod tests {
         assert!(!target_paths.collection_db.exists());
         assert!(!target_paths.score_db.exists());
         assert!(!target_paths.network_db.exists());
+    }
+
+    #[test]
+    fn profile_summaries_reads_identity_and_rejects_invalid_toml() {
+        let (_temp, app_paths) = test_app_paths("summaries");
+        app_paths.ensure_dirs().unwrap();
+        create_profile(&app_paths, "beta", Some("Beta Player"), false).unwrap();
+        create_profile(&app_paths, "alpha", Some("Alpha Player"), false).unwrap();
+
+        let summaries = profile_summaries(&app_paths).unwrap();
+        assert_eq!(
+            summaries.iter().map(|s| (s.id.as_str(), s.display_name.as_str())).collect::<Vec<_>>(),
+            vec![("alpha", "Alpha Player"), ("beta", "Beta Player")]
+        );
+
+        let broken_dir = app_paths.profiles_dir.join("broken");
+        fs::create_dir_all(&broken_dir).unwrap();
+        fs::write(broken_dir.join("profile.toml"), "id = [invalid").unwrap();
+        assert!(profile_summaries(&app_paths).is_err());
     }
 }

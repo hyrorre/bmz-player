@@ -7,6 +7,9 @@ pub struct SkinNoteSetDef {
     pub qwilight_geometry: Vec<QwilightNoteGeometry>,
     #[serde(default, rename = "lr2Horizontal")]
     pub lr2_horizontal: bool,
+    /// Explicit LR2 playfield top in canvas pixels, measured down from the screen top.
+    #[serde(default, rename = "lr2LaneTop")]
+    pub lr2_lane_top: Option<u32>,
     /// BMZ extension: sprites for lanes played automatically for the player
     /// (AUTO SCRATCH / BATTLE AS). Same per-lane image arrays as this note set;
     /// missing parts fall back to the normal note set. LR2 `SRC_AUTO_*` is

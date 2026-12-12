@@ -2,6 +2,105 @@ use super::*;
 
 #[test]
 #[ignore = "requires an offscreen GPU adapter"]
+fn lr2_blends_match_dxlib_pixels_and_keep_black_additive_texels_neutral() {
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(SurfaceSize { width: 100, height: 100 }).unwrap();
+    let clear = Color::rgb(160.0 / 255.0, 120.0 / 255.0, 80.0 / 255.0);
+    // Reference RGB from DxLib (D3D9/9Ex), including non-white source and destination.
+    for (blend, alpha, dst_alpha, expected) in [
+        (BlendMode::Normal, 128, 255u8, [112, 120, 120]),
+        (BlendMode::Add, 128, 255, [192, 180, 160]),
+        (BlendMode::Subtract, 128, 255, [128, 60, 0]),
+        (BlendMode::Multiply, 128, 255, [40, 56, 50]),
+        (BlendMode::InvertDestination, 128, 255, [24, 64, 110]),
+        (BlendMode::InvertRgb, 128, 255, [176, 128, 88]),
+        (BlendMode::InvertRgb, 255, 255, [191, 135, 95]),
+        (BlendMode::MultiplyAlpha, 128, 255, [100, 88, 65]),
+        (BlendMode::MultiplyAlpha, 128, 127, [130, 104, 72]),
+        (BlendMode::MultiplyAlpha, 0, 255, [160, 120, 80]),
+    ] {
+        renderer
+            .upsert_rgba_texture_ref(TextureId(905), 2, 1, &[64, 120, 160, alpha, 0, 0, 0, 255])
+            .unwrap();
+        let mut command = sample_image(905, blend);
+        let DrawCommand::Image { tint, .. } = &mut command else { unreachable!() };
+        tint.a = f32::from(dst_alpha) / 255.0;
+        renderer.last_plan = Some(DrawPlan { clear, commands: vec![command] });
+        renderer.render_last_plan().unwrap();
+        let rgba = renderer.read_offscreen_rgba().unwrap();
+        let pixel = |x: usize| &rgba[(40 * 100 + x) * 4..][..3];
+        let rgb = pixel(17);
+        assert!(
+            rgb.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) <= 1),
+            "{blend:?} {alpha}/{dst_alpha}: {rgb:?} != {expected:?}"
+        );
+        if blend == BlendMode::Add {
+            assert_eq!(pixel(32), &[160, 120, 80]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an offscreen GPU adapter"]
+fn lr2_text_blends_use_the_glyph_coverage() {
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(SurfaceSize { width: 100, height: 100 }).unwrap();
+    let clear = Color::rgb(0.5, 0.5, 0.5);
+    for mode in [BlendMode::Add, BlendMode::Subtract, BlendMode::MultiplyAlpha] {
+        let mut command = sample_text();
+        let DrawCommand::Text { blend, style, .. } = &mut command else { unreachable!() };
+        *blend = mode;
+        style.size = 0.6;
+        style.color = Color::rgb(0.25, 0.25, 0.25);
+        renderer.last_plan = Some(DrawPlan { clear, commands: vec![command] });
+        renderer.render_last_plan().unwrap();
+        let rgba = renderer.read_offscreen_rgba().unwrap();
+        let intensities = rgba.as_chunks::<4>().0.iter().map(|p| p[0]);
+        let min = intensities.clone().min().unwrap();
+        let max = intensities.max().unwrap();
+        if mode == BlendMode::Add {
+            assert!(min == rgba[0] && max > 180, "{mode:?}: {min}..{max}");
+        } else {
+            assert!(max == rgba[0] && min < 80, "{mode:?}: {min}..{max}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an offscreen GPU adapter"]
+fn beatoraja_bilinear_rejects_transparent_white_at_a_scaled_edge() {
+    let mut renderer = Renderer::default();
+    renderer.attach_offscreen(SurfaceSize { width: 8, height: 2 }).unwrap();
+    let texture = TextureId(904);
+    renderer.upsert_rgba_texture_ref(texture, 2, 1, &[255, 255, 255, 0, 0, 200, 0, 255]).unwrap();
+    let image = |y, sampling| DrawCommand::Image {
+        rect: Rect { x: 0.0, y, width: 1.0, height: 0.5 },
+        uv: UvRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
+        source_size: Some(SkinImageSize { width: 2.0, height: 1.0 }),
+        texture,
+        tint: Color::rgb(1.0, 1.0, 1.0),
+        blend: BlendMode::Normal,
+        sampling,
+    };
+    renderer.last_plan = Some(DrawPlan {
+        clear: Color::rgb(0.0, 0.0, 0.0),
+        commands: vec![
+            image(0.0, ImageSampling::Linear),
+            image(0.5, ImageSampling::BeatorajaBilinear),
+        ],
+    });
+    renderer.render_last_plan().unwrap();
+    let rgba = renderer.read_offscreen_rgba().unwrap();
+    let pixel = |x: usize, y: usize| &rgba[(y * 8 + x) * 4..][..4];
+    assert!(pixel(3, 0)[0] > 0);
+    assert_eq!(pixel(3, 1), &[0, 0, 0, 255]);
+    let edge = pixel(4, 1);
+    assert_eq!([edge[0], edge[2], edge[3]], [0, 0, 255]);
+    assert!((124..=126).contains(&edge[1]), "{edge:?}");
+}
+
+#[test]
+#[ignore = "requires an offscreen GPU adapter"]
 fn offscreen_readback_keeps_order_when_buffers_are_reused() {
     let mut renderer = Renderer::default();
     renderer.attach_offscreen(SurfaceSize { width: 3, height: 2 }).unwrap();
@@ -85,7 +184,7 @@ fn potion_rgb_inversion_preserves_source_alpha_on_gpu() {
             tint: Color::rgb(1.0, 1.0, 1.0),
             texture: id,
             blend: BlendMode::InvertRgb,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     });
     renderer.render_last_plan().unwrap();
@@ -117,7 +216,7 @@ fn nearest_sliced_images_match_an_unsliced_image_when_scaled() {
                     texture: id,
                     tint: Color::rgb(1.0, 1.0, 1.0),
                     blend: BlendMode::Normal,
-                    linear_filter: false,
+                    sampling: crate::plan::ImageSampling::Nearest,
                     angle_rad: 0.0,
                     center: Point { x: 0.5, y: 0.5 },
                     post_scale: Point { x: 1.0, y: 1.0 },
@@ -130,7 +229,7 @@ fn nearest_sliced_images_match_an_unsliced_image_when_scaled() {
                     texture: id,
                     tint: Color::rgb(1.0, 1.0, 1.0),
                     blend: BlendMode::Normal,
-                    linear_filter: false,
+                    sampling: crate::plan::ImageSampling::Nearest,
                 }
             }
         };
@@ -172,7 +271,7 @@ fn subtractive_skin_image_darkens_pixels_and_preserves_alpha_on_gpu() {
             tint: Color::rgba(1.0, 1.0, 1.0, 1.0),
             texture: id,
             blend: BlendMode::Subtract,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     });
     renderer.render_last_plan().unwrap();
@@ -202,7 +301,7 @@ fn reusable_texture_uploads_preserve_pixels_order_and_resize() {
             texture: id,
             tint: Color::rgb(1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     });
     // Odd-width rows, slot exhaustion before a draw, subsequent reuse, and

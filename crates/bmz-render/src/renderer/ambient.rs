@@ -124,10 +124,10 @@ fn local_layers(bounds: Rect, layers: &[DrawCommand]) -> DrawPlan {
                 }
                 let mut command = command.clone();
                 match &mut command {
-                    DrawCommand::Image { rect, linear_filter, .. }
-                    | DrawCommand::RotatedImage { rect, linear_filter, .. } => {
+                    DrawCommand::Image { rect, sampling, .. }
+                    | DrawCommand::RotatedImage { rect, sampling, .. } => {
                         *rect = local_rect(*rect);
-                        *linear_filter = true;
+                        *sampling = crate::plan::ImageSampling::Linear;
                     }
                     DrawCommand::Rect { rect, .. } => *rect = local_rect(*rect),
                     _ => return None,
@@ -385,8 +385,10 @@ impl WgpuRenderer {
             );
             target.bindings.clear();
             for step in &target.geometry.steps {
-                if let DrawStep::Image { texture, linear, .. } = step {
-                    target.bindings.push(self.image_bind_group(*texture, *linear));
+                if let DrawStep::Image { texture, sampling, .. } = step {
+                    target
+                        .bindings
+                        .push(self.image_bind_group(*texture, *sampling == ImageSampling::Linear));
                 }
             }
         }
@@ -414,8 +416,10 @@ impl WgpuRenderer {
                         rect_pipeline: &self.rect_pipeline,
                         rect_buffer: target.rect_buffer.as_ref(),
                         image_pipeline: &self.image_pipeline,
+                        image_beatoraja_bilinear_pipeline: &self.image_beatoraja_bilinear_pipeline,
                         image_add_pipeline: &self.image_add_pipeline,
                         image_multiply_pipeline: &self.image_multiply_pipeline,
+                        image_multiply_alpha_pipeline: &self.image_multiply_alpha_pipeline,
                         image_invert_destination_pipeline: &self.image_invert_destination_pipeline,
                         image_composite_pipelines: &self.image_composite_pipelines,
                         image_subtract_pipeline: &self.image_subtract_pipeline,
@@ -424,7 +428,7 @@ impl WgpuRenderer {
                         image_invert_pipeline: &self.image_invert_pipeline,
                         image_bind_groups: &target.bindings,
                         image_buffer: target.image_buffer.as_ref(),
-                        text_pipeline: &self.text_pipeline,
+                        text_pipelines: &self.text_pipelines,
                         text_bind_group: None,
                         text_buffer: None,
                     },

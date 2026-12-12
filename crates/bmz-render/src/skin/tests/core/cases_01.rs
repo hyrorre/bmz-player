@@ -147,7 +147,7 @@ fn append_skin_render_items_emits_image_commands() {
                 scale: SkinImageScale::Stretch,
                 border: None,
                 source_size: None,
-                linear_filter: false,
+                sampling: crate::plan::ImageSampling::Nearest,
             },
         ],
     );
@@ -215,7 +215,7 @@ fn append_skin_render_items_expands_nine_slice_images() {
                 unit: SkinImageBorderUnit::Normalized,
             }),
             source_size: None,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     );
 
@@ -266,7 +266,7 @@ fn append_skin_render_items_expands_pixel_based_nine_slice_images() {
                 unit: SkinImageBorderUnit::Pixels,
             }),
             source_size: Some(SkinImageSize { width: 12.0, height: 48.0 }),
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     );
 

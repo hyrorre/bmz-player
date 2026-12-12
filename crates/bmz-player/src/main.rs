@@ -16,6 +16,10 @@ async fn main() -> ExitCode {
     if let Some(exit) = bmz_player::video_export::queued_worker_entry(&args) {
         return exit;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(exit) = bmz_player::update::linux_tar::progress_window_entry(&args) {
+        return exit;
+    }
     #[cfg(windows)]
     if let Some(exit) = bmz_player::video_export::direct_worker_entry(&args) {
         return exit;
@@ -75,6 +79,17 @@ async fn main() -> ExitCode {
     }
     if matches!(command, Command::Monitors) {
         return match bmz_player::window_config::list_monitors() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                bmz_player::stdio::stderr_line(format_args!("Error: {error:#}"));
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Command::Data(cmd) = &command {
+        // 保存先を書き換えるため、ほかの BMZ が使っていないことを排他ロックで確かめる。
+        // 共有ロックを取る通常の起動準備より前に扱う。
+        return match bmz_player::data_cmd::run_data_command(cmd) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 bmz_player::stdio::stderr_line(format_args!("Error: {error:#}"));
@@ -237,7 +252,9 @@ async fn main() -> ExitCode {
     }
 
     let result = match command {
-        Command::Monitors | Command::AudioProbe(_) => unreachable!("handled before bootstrap"),
+        Command::Monitors | Command::AudioProbe(_) | Command::Data(_) => {
+            unreachable!("handled before bootstrap")
+        }
         Command::Export(options) => {
             bmz_player::video_export::run(options, &app_paths, profile_id.as_deref())
         }

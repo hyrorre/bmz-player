@@ -50,6 +50,11 @@ impl InputSystem {
         self.collect_game_inputs_with_time(ctx).0
     }
 
+    pub(crate) fn reset_device_state(&mut self) {
+        self.bounce_filter.clear();
+        self.translator.reset();
+    }
+
     pub(crate) fn collect_game_inputs_with_time(
         &mut self,
         ctx: &InputTimingContext<'_>,
@@ -70,10 +75,7 @@ impl InputSystem {
             .into_iter()
             .filter_map(|event| self.bounce_filter.accept(event))
             .collect::<Vec<_>>();
-        let inputs = events
-            .into_iter()
-            .filter_map(|event| self.translator.translate(event, ctx))
-            .collect::<Vec<_>>();
+        let inputs = self.translator.translate_batch(events, ctx);
         diagnostics.translated_events = inputs.len();
         diagnostics.dropped_events =
             diagnostics.drained_events.saturating_sub(diagnostics.translated_events);

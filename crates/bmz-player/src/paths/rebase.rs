@@ -1,0 +1,700 @@
+//! 保存済みの絶対パスを、移したデータの場所に合わせて付け替える。
+//!
+//! Windows の旧 AppData からの移行（`migration.rs`）と、利用者が実行する
+//! `bmz-player data rebase-paths`（`data_cmd.rs`）が使う。対象は、設定（`config.toml`）、
+//! ライブラリ DB（`library.db`）、各プロファイルの `profile.toml` と `collection.db` に記録された
+//! 絶対パスのうち、元の場所の下にあるものだけ。ほかの場所を指すパスと相対パスは変えない。
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+
+use super::{DATA_PATH_PREFIX, normalize_library_path, normalize_path_lexically};
+
+const SKIN_SLOT_KEYS: [&str; 14] = [
+    "select",
+    "decide",
+    "play4",
+    "play5",
+    "play6",
+    "play7",
+    "play8",
+    "play9",
+    "play10",
+    "play14",
+    "battle5",
+    "battle7",
+    "result",
+    "course_result",
+];
+
+/// 書き換えの例として残す数。
+const REPORT_EXAMPLES: usize = 5;
+
+/// 付け替えたスキンの場所の書き方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkinRefs {
+    /// 新しい場所がデータの保存先なので、`data:` からの相対で記録する。
+    DataRelative,
+    /// 新しい場所はデータの保存先ではないので、絶対パスのまま付け替える。
+    Absolute,
+}
+
+/// 1 つのファイルで書き換えた（書き換える）値。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct RebaseReport {
+    /// 書き換えた値の数。
+    pub(crate) changed: usize,
+    /// 付け替え先が同じ表に既に記録されていたため、元のまま残した値の数。
+    pub(crate) skipped: usize,
+    /// 書き換えの例（元、先）。最初の数件だけ。
+    pub(crate) examples: Vec<(String, String)>,
+}
+
+impl RebaseReport {
+    fn record(&mut self, old: &str, new: &str) {
+        self.changed += 1;
+        if self.examples.len() < REPORT_EXAMPLES {
+            self.examples.push((old.to_string(), new.to_string()));
+        }
+    }
+}
+
+pub(crate) struct PathRebaser {
+    old_prefixes: Vec<Vec<String>>,
+    new_root: String,
+    /// 新しい場所が元の場所の中にあるとき（`/old` → `/old/data` など）の新しい場所。
+    /// その中のパスは付け替え済みとみなし、二重に付け替えない。
+    nested_new_root: Option<Vec<String>>,
+    skin_refs: SkinRefs,
+}
+
+impl PathRebaser {
+    /// 元の場所は、指定されたパスと、実在すればその正準パスの両方で照合する。
+    pub(crate) fn new(old_root: &Path, new_root: &Path, skin_refs: SkinRefs) -> Self {
+        let mut old_prefixes = Vec::new();
+        for candidate in
+            [Some(old_root.to_path_buf()), old_root.canonicalize().ok()].into_iter().flatten()
+        {
+            let segments = normalized_abs_segments(&candidate.to_string_lossy());
+            if !segments.is_empty() && !old_prefixes.contains(&segments) {
+                old_prefixes.push(segments);
+            }
+        }
+        let new_root =
+            normalize_library_path(&normalize_path_lexically(new_root).to_string_lossy())
+                .trim_end_matches('/')
+                .to_string();
+        let new_segments = normalized_abs_segments(&new_root);
+        let nested_new_root = (!new_segments.is_empty()
+            && old_prefixes.iter().any(|prefix| starts_with_segments(&new_segments, prefix)))
+        .then_some(new_segments);
+        Self { old_prefixes, new_root, nested_new_root, skin_refs }
+    }
+
+    fn relative_under_old(&self, raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let segments = normalized_abs_segments(trimmed);
+        if segments.is_empty() {
+            return None;
+        }
+        if let Some(nested) = &self.nested_new_root
+            && starts_with_segments(&segments, nested)
+        {
+            return None;
+        }
+        for prefix in &self.old_prefixes {
+            if starts_with_segments(&segments, prefix) {
+                let rest = &segments[prefix.len()..];
+                if rest.iter().any(|part| part == "..") {
+                    return None;
+                }
+                return Some(rest.join("/"));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn rebase_absolute(&self, raw: &str) -> Option<String> {
+        let relative = self.relative_under_old(raw)?;
+        if relative.is_empty() {
+            Some(self.new_root.clone())
+        } else {
+            Some(format!("{}/{relative}", self.new_root))
+        }
+    }
+
+    pub(crate) fn rebase_skin_ref(&self, raw: &str) -> Option<String> {
+        match self.skin_refs {
+            SkinRefs::DataRelative => {
+                let relative = self.relative_under_old(raw)?;
+                if relative.is_empty() {
+                    return None;
+                }
+                Some(format!("{DATA_PATH_PREFIX}{relative}"))
+            }
+            SkinRefs::Absolute => self.rebase_absolute(raw),
+        }
+    }
+}
+
+fn starts_with_segments(segments: &[String], prefix: &[String]) -> bool {
+    segments.len() >= prefix.len()
+        && segments.iter().zip(prefix).all(|(left, right)| segment_matches(left, right))
+}
+
+fn normalized_abs_segments(raw: &str) -> Vec<String> {
+    let normalized = normalize_library_path(raw);
+    let unc = normalized.starts_with("//");
+    let drive_abs = normalized.as_bytes().get(1) == Some(&b':')
+        && normalized.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && normalized.as_bytes().get(2).is_none_or(|b| *b == b'/');
+    let posix_abs = normalized.starts_with('/') && !unc;
+    if !unc && !drive_abs && !posix_abs {
+        return Vec::new();
+    }
+
+    let mut stack: Vec<String> = Vec::new();
+    let (prefix_len, body) = if unc {
+        stack.push("//".to_string());
+        (1, &normalized[2..])
+    } else if posix_abs {
+        stack.push("/".to_string());
+        (1, &normalized[1..])
+    } else {
+        stack.push(normalized[..2].to_string());
+        (1, normalized.get(2..).unwrap_or(""))
+    };
+
+    for part in body.split('/') {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." {
+            if stack.len() > prefix_len {
+                stack.pop();
+            } else {
+                return Vec::new();
+            }
+        } else {
+            stack.push(part.to_string());
+        }
+    }
+    stack
+}
+
+fn segment_matches(left: &str, right: &str) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_lowercase() == right.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
+    }
+}
+
+fn rebase_toml_string_field(
+    table: &mut toml::map::Map<String, toml::Value>,
+    key: &str,
+    report: &mut RebaseReport,
+    convert: impl Fn(&str) -> Option<String>,
+) {
+    let Some(toml::Value::String(value)) = table.get_mut(key) else {
+        return;
+    };
+    let Some(updated) = convert(value) else {
+        return;
+    };
+    if *value == updated {
+        return;
+    }
+    report.record(value, &updated);
+    *value = updated;
+}
+
+/// 曲フォルダの一覧のように、同じパスを 2 回記録しない一覧を付け替える。付け替え先が既に
+/// 一覧にあれば、その値は元のまま残す。
+fn rebase_unique_paths<'a>(
+    values: impl Iterator<Item = &'a mut String>,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+) {
+    let mut values: Vec<&mut String> = values.collect();
+    let mut existing: HashSet<String> = values.iter().map(|value| path_key(value)).collect();
+    for value in &mut values {
+        let Some(updated) = rebaser.rebase_absolute(value) else {
+            continue;
+        };
+        if **value == updated {
+            continue;
+        }
+        if !existing.insert(path_key(&updated)) {
+            report.skipped += 1;
+            continue;
+        }
+        report.record(value, &updated);
+        **value = updated;
+    }
+}
+
+fn path_key(value: &str) -> String {
+    let key = normalize_library_path(value.trim());
+    let key = key.trim_end_matches('/');
+    #[cfg(windows)]
+    {
+        key.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        key.to_string()
+    }
+}
+
+/// `config.toml` の本文を付け替える。変わらなければ `None`。
+pub(crate) fn rebase_config_text(
+    text: &str,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+) -> Result<Option<String>> {
+    let mut doc: toml::Table = toml::from_str(text)?;
+    let before = report.changed;
+
+    if let Some(toml::Value::Table(songs)) = doc.get_mut("songs")
+        && let Some(toml::Value::Array(roots)) = songs.get_mut("roots")
+    {
+        let paths = roots.iter_mut().filter_map(|entry| match entry {
+            toml::Value::Table(table) => match table.get_mut("path") {
+                Some(toml::Value::String(path)) => Some(path),
+                _ => None,
+            },
+            _ => None,
+        });
+        rebase_unique_paths(paths, rebaser, report);
+    }
+
+    if let Some(toml::Value::Table(screenshot)) = doc.get_mut("screenshot") {
+        rebase_toml_string_field(screenshot, "dir", report, |v| rebaser.rebase_absolute(v));
+    }
+
+    if let Some(toml::Value::Table(downloads)) = doc.get_mut("downloads") {
+        for key in ["ipfs_save_dir", "http_save_dir", "save_dir"] {
+            rebase_toml_string_field(downloads, key, report, |v| rebaser.rebase_absolute(v));
+        }
+        if let Some(toml::Value::Array(prefer_roots)) = downloads.get_mut("merge_prefer_roots") {
+            let paths = prefer_roots.iter_mut().filter_map(|entry| match entry {
+                toml::Value::String(path) => Some(path),
+                _ => None,
+            });
+            rebase_unique_paths(paths, rebaser, report);
+        }
+    }
+
+    if report.changed == before {
+        return Ok(None);
+    }
+    Ok(Some(toml::to_string_pretty(&doc)?))
+}
+
+/// プロファイルの `profile.toml` の本文を付け替える。変わらなければ `None`。
+pub(crate) fn rebase_profile_text(
+    text: &str,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+) -> Result<Option<String>> {
+    let mut doc: toml::Table = toml::from_str(text)?;
+    let before = report.changed;
+
+    if let Some(toml::Value::Table(system_sound)) = doc.get_mut("system_sound") {
+        for key in ["bgm_dir", "se_dir", "default_sound_dir"] {
+            rebase_toml_string_field(system_sound, key, report, |v| rebaser.rebase_absolute(v));
+        }
+    }
+
+    if let Some(toml::Value::Table(rival)) = doc.get_mut("rival")
+        && let Some(toml::Value::Array(entries)) = rival.get_mut("entries")
+    {
+        for entry in entries {
+            if let toml::Value::Table(table) = entry {
+                rebase_toml_string_field(table, "path", report, |v| rebaser.rebase_absolute(v));
+            }
+        }
+    }
+
+    if let Some(toml::Value::Table(skin)) = doc.get_mut("skin") {
+        for key in SKIN_SLOT_KEYS {
+            rebase_toml_string_field(skin, key, report, |v| rebaser.rebase_skin_ref(v));
+        }
+
+        if let Some(toml::Value::Table(history)) = skin.get_mut("history") {
+            let rewrites: Vec<(String, String)> = history
+                .keys()
+                .filter_map(|key| {
+                    let rewritten = rebase_skin_history_key(key, rebaser)?;
+                    (rewritten != *key).then(|| (key.clone(), rewritten))
+                })
+                .collect();
+            for (old_key, new_key) in rewrites {
+                if let Some(value) = history.remove(&old_key) {
+                    report.record(&old_key, &new_key);
+                    history.entry(new_key).or_insert(value);
+                }
+            }
+        }
+
+        if let Some(toml::Value::Table(access)) = skin.get_mut("external_access") {
+            let mut key_rewrites = Vec::new();
+            for (key, value) in access.iter_mut() {
+                if let toml::Value::Table(grant) = value {
+                    rebase_toml_string_field(grant, "entry", report, |v| {
+                        rebaser.rebase_absolute(v)
+                    });
+                    if let Some(toml::Value::Array(roots)) = grant.get_mut("roots") {
+                        for root in roots {
+                            if let toml::Value::String(root_str) = root
+                                && let Some(updated) = rebaser.rebase_absolute(root_str)
+                                && *root_str != updated
+                            {
+                                report.record(root_str, &updated);
+                                *root_str = updated;
+                            }
+                        }
+                    }
+                }
+                if let Some(new_key) = rebaser.rebase_absolute(key)
+                    && new_key != *key
+                {
+                    key_rewrites.push((key.clone(), new_key));
+                }
+            }
+            for (old_key, new_key) in key_rewrites {
+                if let Some(value) = access.remove(&old_key) {
+                    report.record(&old_key, &new_key);
+                    access.entry(new_key).or_insert(value);
+                }
+            }
+        }
+    }
+
+    if report.changed == before {
+        return Ok(None);
+    }
+    Ok(Some(toml::to_string_pretty(&doc)?))
+}
+
+fn rebase_skin_history_key(key: &str, rebaser: &PathRebaser) -> Option<String> {
+    if let Some((slot, path)) = key.split_once("::") {
+        let rewritten = rebaser.rebase_skin_ref(path)?;
+        Some(format!("{slot}::{rewritten}"))
+    } else {
+        rebaser.rebase_skin_ref(key)
+    }
+}
+
+/// `config.toml` を付け替える。`apply` が false なら数えるだけで書き込まない。
+pub(crate) fn rebase_config_toml(
+    path: &Path,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+    apply: bool,
+) -> Result<()> {
+    rebase_toml_file(path, rebaser, report, apply, rebase_config_text)
+}
+
+/// `profile.toml` を付け替える。`apply` が false なら数えるだけで書き込まない。
+pub(crate) fn rebase_profile_toml(
+    path: &Path,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+    apply: bool,
+) -> Result<()> {
+    rebase_toml_file(path, rebaser, report, apply, rebase_profile_text)
+}
+
+fn rebase_toml_file(
+    path: &Path,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+    apply: bool,
+    rebase: fn(&str, &PathRebaser, &mut RebaseReport) -> Result<Option<String>>,
+) -> Result<()> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let updated = rebase(&text, rebaser, report)
+        .with_context(|| format!("failed to parse {}", path.display()))?;
+    if let Some(updated) = updated
+        && apply
+    {
+        write_replacing(path, updated.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// 書き終えた一時ファイルで置き換える。途中で止まっても元のファイルは壊れない。
+fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let parent = path.parent().context("missing rebase target directory")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("failed to create a temporary file in {}", parent.display()))?;
+    temp.write_all(bytes)?;
+    #[cfg(unix)]
+    temp.as_file().set_permissions(std::fs::metadata(path)?.permissions())?;
+    temp.persist(path).with_context(|| format!("failed to replace {}", path.display()))?;
+    Ok(())
+}
+
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+    for col in cols {
+        if col?.eq_ignore_ascii_case(column) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn rebase_sqlite_id_column(
+    conn: &Connection,
+    table: &str,
+    id_col: &str,
+    path_col: &str,
+    unique: bool,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+) -> Result<bool> {
+    if !table_has_column(conn, table, id_col)? || !table_has_column(conn, table, path_col)? {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare(&format!("SELECT {id_col}, {path_col} FROM {table}"))?;
+    let rows: Vec<(rusqlite::types::Value, Option<String>)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+
+    let mut existing: HashSet<String> = if unique {
+        rows.iter().filter_map(|(_, path)| path.clone()).collect()
+    } else {
+        HashSet::new()
+    };
+    let mut updates: Vec<(rusqlite::types::Value, String)> = Vec::new();
+    for (id, path) in rows {
+        let Some(path) = path else {
+            continue;
+        };
+        let Some(updated) = rebaser.rebase_absolute(&path) else {
+            continue;
+        };
+        if updated == path {
+            continue;
+        }
+        if unique && !existing.insert(updated.clone()) {
+            report.skipped += 1;
+            continue;
+        }
+        report.record(&path, &updated);
+        updates.push((id, updated));
+    }
+    if updates.is_empty() || conn.is_readonly(rusqlite::MAIN_DB)? {
+        return Ok(false);
+    }
+    let mut update_stmt =
+        conn.prepare(&format!("UPDATE {table} SET {path_col} = ?1 WHERE {id_col} = ?2"))?;
+    for (id, updated) in updates {
+        update_stmt.execute(rusqlite::params![updated, id])?;
+    }
+    Ok(true)
+}
+
+fn rebase_sqlite_pk_path_table(
+    conn: &Connection,
+    table: &str,
+    path_col: &str,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+) -> Result<bool> {
+    if !table_has_column(conn, table, path_col)? {
+        return Ok(false);
+    }
+    let mut stmt = conn.prepare(&format!("SELECT {path_col} FROM {table}"))?;
+    let paths: Vec<String> =
+        stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+
+    let mut existing: HashSet<String> = paths.iter().cloned().collect();
+    let mut updates: Vec<(String, String)> = Vec::new();
+    for path in paths {
+        let Some(updated) = rebaser.rebase_absolute(&path) else {
+            continue;
+        };
+        if updated == path {
+            continue;
+        }
+        if !existing.insert(updated.clone()) {
+            report.skipped += 1;
+            continue;
+        }
+        report.record(&path, &updated);
+        updates.push((path, updated));
+    }
+    if updates.is_empty() || conn.is_readonly(rusqlite::MAIN_DB)? {
+        return Ok(false);
+    }
+    let mut update_stmt =
+        conn.prepare(&format!("UPDATE {table} SET {path_col} = ?1 WHERE {path_col} = ?2"))?;
+    for (old, updated) in updates {
+        update_stmt.execute(rusqlite::params![updated, old])?;
+    }
+    Ok(true)
+}
+
+/// 部分スキャンの対象は設定から復元できない。パス以外の情報はそのまま残す。
+fn rebase_song_scope(
+    conn: &Connection,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+) -> Result<bool> {
+    if !table_has_column(conn, "library_song_scope", "roots_json")? {
+        return Ok(false);
+    }
+    let Some(json) = conn
+        .query_row("SELECT roots_json FROM library_song_scope WHERE id = 1", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let mut roots: Vec<serde_json::Value> = serde_json::from_str(&json)?;
+    let before = report.changed;
+    for root in &mut roots {
+        for key in ["path", "canonical_path"] {
+            if let Some(serde_json::Value::String(path)) = root.get_mut(key)
+                && let Some(updated) = rebaser.rebase_absolute(path)
+                && updated != *path
+            {
+                report.record(path, &updated);
+                *path = updated;
+            }
+        }
+    }
+    if report.changed == before || conn.is_readonly(rusqlite::MAIN_DB)? {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE library_song_scope SET roots_json = ?1 WHERE id = 1",
+        [serde_json::to_string(&roots)?],
+    )?;
+    Ok(true)
+}
+
+/// 確認時は読み取り専用で開き、WAL のチェックポイントや更新を行わない。
+fn rebase_sqlite_db(
+    path: &Path,
+    apply: bool,
+    rebase: impl FnOnce(&Connection) -> Result<bool>,
+) -> Result<()> {
+    let (mode, behavior) = if apply {
+        (OpenFlags::SQLITE_OPEN_READ_WRITE, TransactionBehavior::Immediate)
+    } else {
+        (OpenFlags::SQLITE_OPEN_READ_ONLY, TransactionBehavior::Deferred)
+    };
+    let mut conn = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .with_context(|| format!("failed to open SQLite database {}", path.display()))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let tx = conn
+        .transaction_with_behavior(behavior)
+        .with_context(|| format!("failed to lock SQLite database {}", path.display()))?;
+    let changed =
+        rebase(&tx).with_context(|| format!("failed to rebase paths in {}", path.display()))?;
+    if apply && changed {
+        tx.commit().with_context(|| format!("failed to save {}", path.display()))?;
+        drop(conn);
+        verify_sqlite_integrity(path)?;
+    }
+    Ok(())
+}
+
+/// `library.db` の曲フォルダ・譜面ファイル・書庫の記録を付け替える。
+pub(crate) fn rebase_library_db(
+    path: &Path,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+    apply: bool,
+) -> Result<()> {
+    rebase_sqlite_db(path, apply, |conn| {
+        let mut changed = false;
+        changed |= rebase_sqlite_id_column(conn, "roots", "id", "path", true, rebaser, report)?;
+        changed |= rebase_song_scope(conn, rebaser, report)?;
+        changed |=
+            rebase_sqlite_id_column(conn, "chart_files", "id", "path", true, rebaser, report)?;
+        changed |=
+            rebase_sqlite_id_column(conn, "charts", "id", "folder_path", false, rebaser, report)?;
+        changed |=
+            rebase_sqlite_pk_path_table(conn, "song_archive_scans", "path", rebaser, report)?;
+        changed |= rebase_sqlite_pk_path_table(
+            conn,
+            "song_archive_fingerprints",
+            "path",
+            rebaser,
+            report,
+        )?;
+        Ok(changed)
+    })
+}
+
+/// プロファイルの `collection.db`（お気に入り）の場所の手がかりを付け替える。
+pub(crate) fn rebase_collection_db(
+    path: &Path,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+    apply: bool,
+) -> Result<()> {
+    rebase_sqlite_db(path, apply, |conn| {
+        let mut changed = false;
+        for (table, id_col, path_col) in [
+            ("favorite_charts", "chart_sha256", "folder_hint"),
+            ("favorite_charts", "chart_sha256", "chart_path_hint"),
+            ("favorite_songs", "representative_sha256", "origin_folder_hint"),
+            ("favorite_songs", "representative_sha256", "origin_chart_path_hint"),
+        ] {
+            changed |=
+                rebase_sqlite_id_column(conn, table, id_col, path_col, false, rebaser, report)?;
+        }
+        Ok(changed)
+    })
+}
+
+pub(crate) fn verify_sqlite_integrity(path: &Path) -> Result<()> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("failed to reopen SQLite database {}", path.display()))?;
+    let status: String = conn
+        .query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
+        .with_context(|| format!("SQLite integrity check failed for {}", path.display()))?;
+    ensure!(
+        status.eq_ignore_ascii_case("ok"),
+        "SQLite database {} failed integrity check: {status}",
+        path.display()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "rebase_tests.rs"]
+mod tests;

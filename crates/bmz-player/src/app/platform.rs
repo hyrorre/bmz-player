@@ -35,7 +35,7 @@ pub(super) fn window_attributes_from_config(
         .with_inner_size(PhysicalSize::new(video.width.max(1), video.height.max(1)))
 }
 
-pub(super) fn app_window_icon() -> Option<Icon> {
+pub(crate) fn app_window_icon() -> Option<Icon> {
     let image = image::load_from_memory(app_window_icon_png()).ok()?.into_rgba8();
     let (width, height) = image.dimensions();
     Icon::from_rgba(image.into_raw(), width, height).ok()

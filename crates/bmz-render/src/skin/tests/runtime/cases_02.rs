@@ -715,7 +715,7 @@ fn all_offset_transforms_play_skin_render_item() {
         scale: SkinImageScale::Stretch,
         border: None,
         source_size: None,
-        linear_filter: false,
+        sampling: crate::plan::ImageSampling::Nearest,
     };
 
     let item = apply_all_offset_to_render_item(
@@ -777,7 +777,7 @@ fn all_offset_scales_text_and_rotated_images_after_local_layout() {
             tint: Color::rgb(1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
             source_size: None,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
             angle_deg: 45.0,
             center: Point { x: 0.0, y: 1.0 },
             post_scale: Point { x: 1.0, y: 1.0 },

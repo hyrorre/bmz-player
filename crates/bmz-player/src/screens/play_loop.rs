@@ -398,20 +398,47 @@ pub(crate) fn apply_running_play_target_to_snapshot(
     );
 }
 
-fn apply_running_play_mode_to_snapshot(
+pub(crate) fn apply_play_mode_to_snapshot(
+    snapshot: &mut RenderSnapshot,
+    skin_attempt: bmz_render::snapshot::SkinAttemptState,
+    score_key: crate::storage::score_db::ScoreKey,
+    practice_mode: bool,
+    score_save_disabled: bool,
+    assist_score_update_enabled: bool,
+) {
+    snapshot.skin_attempt = skin_attempt;
+    snapshot.rule_mode_index = crate::skin_extension::rule_mode_index(score_key.rule_mode);
+    snapshot.ln_score_policy_index =
+        Some(crate::skin_extension::ln_score_policy_index(score_key.ln_policy));
+    snapshot.practice_mode = practice_mode;
+    snapshot.score_save_enabled = !snapshot.autoplay
+        && !snapshot.replay_playback
+        && !practice_mode
+        && !score_save_disabled
+        && assist_score_update_enabled;
+}
+
+pub(crate) fn apply_running_play_mode_to_snapshot(
     snapshot: &mut RenderSnapshot,
     running: &RunningPlaySession,
 ) {
-    snapshot.skin_attempt = running.skin_attempt;
-    snapshot.rule_mode_index = crate::skin_extension::rule_mode_index(running.score_key.rule_mode);
-    snapshot.ln_score_policy_index =
-        Some(crate::skin_extension::ln_score_policy_index(running.score_key.ln_policy));
-    snapshot.practice_mode = running.practice_mode;
-    snapshot.score_save_enabled = !snapshot.autoplay
-        && !snapshot.replay_playback
-        && !running.practice_mode
-        && !running.score_save_disabled
-        && running.session.assist.score_update_enabled();
+    apply_play_mode_to_snapshot(
+        snapshot,
+        running.skin_attempt,
+        running.score_key,
+        running.practice_mode,
+        running.score_save_disabled,
+        running.session.assist.score_update_enabled(),
+    );
+}
+
+pub(crate) fn apply_running_play_metadata_to_snapshot(
+    snapshot: &mut RenderSnapshot,
+    running: &RunningPlaySession,
+) {
+    apply_play_arrange_to_snapshot(snapshot, &running.applied_arrange);
+    apply_running_play_target_to_snapshot(snapshot, running);
+    apply_running_play_mode_to_snapshot(snapshot, running);
 }
 
 /// `play_ending` 中に skin 側へ渡す壁時計ベースの timer 値。
@@ -454,9 +481,7 @@ pub fn refresh_play_ending_snapshot(
     snapshot.music_end_elapsed_ms = timers.music_end_elapsed_ms;
     snapshot.result_settled_elapsed_ms = timers.result_settled_elapsed_ms;
     snapshot.fadeout_elapsed_ms = timers.fadeout_elapsed_ms;
-    apply_play_arrange_to_snapshot(&mut snapshot, &running.applied_arrange);
-    apply_running_play_target_to_snapshot(&mut snapshot, running);
-    apply_running_play_mode_to_snapshot(&mut snapshot, running);
+    apply_running_play_metadata_to_snapshot(&mut snapshot, running);
     snapshot
 }
 

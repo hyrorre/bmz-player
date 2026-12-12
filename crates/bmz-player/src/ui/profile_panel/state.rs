@@ -33,6 +33,8 @@ pub(in crate::ui) fn restore_restricted_profile_settings(
     readonly.system_sound = profile.system_sound.clone();
     readonly.judge = profile.judge.clone();
     readonly.lane = profile.lane.clone();
+    readonly.play.lane_effect = profile.play.lane_effect;
+    readonly.play.show_hidden_notes = profile.play.show_hidden_notes;
     readonly.input = profile.input.clone();
     *profile = readonly;
 }

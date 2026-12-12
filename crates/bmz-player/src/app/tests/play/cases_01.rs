@@ -123,6 +123,32 @@ fn prepared_play_visual_offset_change_updates_session_and_snapshot_before_worker
 }
 
 #[test]
+fn realtime_profile_sync_updates_show_hidden_notes_on_session_and_snapshot() {
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.show_hidden_notes = false;
+    let session = crate::screens::play_session::build_game_session(
+        std::sync::Arc::new(app_test_chart()),
+        &profile,
+        crate::screens::play_session::PlaySessionOptions::default(),
+    );
+    let mut gameplay = crate::gameplay_runtime::GameplayClient::new(session);
+    let applied_arrange = crate::screens::play_session::AppliedArrange::default();
+    let mut last_play_snapshot = Some(RenderSnapshot::default());
+
+    for enabled in [true, false] {
+        profile.play.show_hidden_notes = enabled;
+        sync_play_realtime_profile_settings(
+            Some((&mut gameplay, &applied_arrange)),
+            None,
+            &mut last_play_snapshot,
+            &profile,
+        );
+        assert_eq!(gameplay.prepared_session().unwrap().show_hidden_notes, enabled);
+        assert_eq!(last_play_snapshot.as_ref().unwrap().show_hidden_notes, enabled);
+    }
+}
+
+#[test]
 fn pending_play_uses_preload_input_before_session_install() {
     use bmz_core::input::InputKind;
     use bmz_gameplay::input::backend::InputBackend;
@@ -726,11 +752,318 @@ fn play_exit_hold_timer_uses_beatoraja_default_duration() {
 }
 
 #[test]
+fn play_exit_hold_timer_allows_zero_ms_and_one_ms_durations() {
+    let start = Instant::now();
+    let mut held_since = None;
+
+    update_play_exit_hold_started_at(&mut held_since, true, false, start);
+    assert!(!play_exit_hold_elapsed(held_since, start, Duration::ZERO));
+
+    update_play_exit_hold_started_at(&mut held_since, true, true, start);
+    assert_eq!(held_since, Some(start));
+    assert!(play_exit_hold_elapsed(held_since, start, Duration::ZERO));
+    assert!(!play_exit_hold_elapsed(held_since, start, Duration::from_millis(1)));
+    assert!(play_exit_hold_elapsed(
+        held_since,
+        start + Duration::from_millis(1),
+        Duration::from_millis(1),
+    ));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "creates a Winit event loop; run alone with --ignored"]
+fn play_exit_hold_zero_ms_exits_immediately_on_e1_e2_chord() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    boot.profile_config.play.play_exit_hold_ms = 0;
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+
+    // プレイ開始待ち中: E1+E2 押下イベント時点でフレーム更新を待たず中断する。
+    let snapshot = RenderSnapshot::default();
+    app.play.pending_play_start = Some(PendingPlayStart::from_snapshot(
+        1,
+        PlayStartOptions::default(),
+        &snapshot,
+        &app.boot.profile_config,
+        KeyMode::K7,
+        KeyMode::K7,
+        Default::default(),
+    ));
+    app.play.last_play_snapshot = Some(snapshot);
+    app.play.play_option_input =
+        Some(play_option_input_for(&app.boot.profile_config.input, KeyMode::K7));
+
+    let e1_press = app.test_device_input(
+        W_KEYBOARD_DEVICE_ID,
+        &PhysicalControl::KeyboardKey("Q".into()),
+        true,
+        false,
+    );
+    assert!(!app.update_play_hold_controls(&e1_press).stopped);
+    let e2_press = app.test_device_input(
+        W_KEYBOARD_DEVICE_ID,
+        &PhysicalControl::KeyboardKey("W".into()),
+        true,
+        false,
+    );
+    assert!(app.update_play_hold_controls(&e2_press).stopped);
+    assert!(app.play.play_ending.is_some());
+    assert!(app.play.play_exit_hold_started_at.is_none());
+
+    // 決定画面: E1+E2 押下イベント時点でフレーム更新を待たずキャンセルする。
+    app.play.play_ending = None;
+    app.play.pending_play_start = None;
+    app.play.pending_decide = Some(Box::new(DecideTransition {
+        chart_id: 1,
+        options: Default::default(),
+        launch: DecideLaunch::Play,
+        started_at: Instant::now(),
+        fadeout_started_at: None,
+        cancel: false,
+        exit: DecideExit::Fadeout,
+        snapshot: Default::default(),
+        title_override: None,
+    }));
+    app.input.start_held = true;
+    app.input.select_held = false;
+    assert!(app.update_decide_cancel_control_state(&e1_press));
+    assert!(!app.play.pending_decide.as_ref().unwrap().cancel);
+
+    app.input.select_held = true;
+    assert!(app.update_decide_cancel_control_state(&e2_press));
+    let decide = app.play.pending_decide.as_ref().unwrap();
+    assert!(decide.cancel);
+    assert!(decide.fadeout_started_at.is_some());
+
+    // Viewer 待機中: E1+E2 同時押しで即座に終了遷移へ入る。
+    app.play.pending_decide = None;
+    app.play.play_ending = None;
+    app.viewer_mode = true;
+    app.viewer_waiting = true;
+    app.input.select_e_action_holds.insert(InputActionConfig::E1);
+    app.input.select_e_action_holds.insert(InputActionConfig::E2);
+    assert!(app.sync_viewer_wait_exit_holds());
+    assert!(app.play.play_exit_hold_started_at.is_none());
+}
+
+#[test]
 fn play_exit_chord_requires_e2_and_e3() {
     assert!(play_exit_chord_pressed(true, true));
     assert!(!play_exit_chord_pressed(true, false));
     assert!(!play_exit_chord_pressed(false, true));
     assert!(!play_exit_chord_pressed(false, false));
+}
+
+fn pre_start_scene() -> PreStartRearrangeScene {
+    PreStartRearrangeScene {
+        e3_shortcut_enabled: true,
+        eligible: true,
+        ready_started: false,
+        play_ending: false,
+        active_play: true,
+        pending_play_start: true,
+    }
+}
+
+#[test]
+fn pre_start_rearrange_retries_now_after_install_and_defers_while_loading() {
+    use PreStartRearrangeAction::{Defer, Ignore, RetryNow};
+    let loaded = pre_start_scene();
+    let loading = PreStartRearrangeScene { active_play: false, ..loaded };
+
+    assert_eq!(pre_start_rearrange_action(true, false, loaded), RetryNow);
+    assert_eq!(pre_start_rearrange_action(true, false, loading), Defer);
+    // No fresh press (held or key repeat): nothing happens.
+    assert_eq!(pre_start_rearrange_action(false, false, loaded), Ignore);
+    assert_eq!(pre_start_rearrange_action(false, false, loading), Ignore);
+}
+
+#[test]
+fn pre_start_rearrange_leaves_e2_e3_abort_alone() {
+    let loaded = pre_start_scene();
+    let loading = PreStartRearrangeScene { active_play: false, ..loaded };
+    for scene in [loaded, loading] {
+        assert_eq!(pre_start_rearrange_action(true, true, scene), PreStartRearrangeAction::Ignore);
+    }
+    // The chord itself is still the abort.
+    assert!(play_exit_chord_pressed(true, true));
+}
+
+#[test]
+fn pre_start_rearrange_ignores_ineligible_or_started_play() {
+    let base = pre_start_scene();
+    for scene in [
+        PreStartRearrangeScene { e3_shortcut_enabled: false, ..base },
+        PreStartRearrangeScene { eligible: false, ..base },
+        PreStartRearrangeScene { ready_started: true, ..base },
+        PreStartRearrangeScene { play_ending: true, ..base },
+        PreStartRearrangeScene { pending_play_start: false, ..base },
+        PreStartRearrangeScene { active_play: false, pending_play_start: false, ..base },
+    ] {
+        assert_eq!(
+            pre_start_rearrange_action(true, false, scene),
+            PreStartRearrangeAction::Ignore,
+            "{scene:?}"
+        );
+    }
+}
+
+#[test]
+fn pre_start_rearrange_request_is_applied_only_once_the_session_is_installed() {
+    let loaded = pre_start_scene();
+    let loading = PreStartRearrangeScene { active_play: false, ..loaded };
+
+    assert!(pre_start_rearrange_request_due(true, loaded));
+    assert!(!pre_start_rearrange_request_due(false, loaded));
+    assert!(!pre_start_rearrange_request_due(true, loading));
+    // Turning the setting off drops a request recorded earlier.
+    assert!(!pre_start_rearrange_request_due(
+        true,
+        PreStartRearrangeScene { e3_shortcut_enabled: false, ..loaded }
+    ));
+    assert!(!pre_start_rearrange_request_due(
+        true,
+        PreStartRearrangeScene { eligible: false, ..loaded }
+    ));
+    assert!(!pre_start_rearrange_request_due(
+        true,
+        PreStartRearrangeScene { ready_started: true, ..loaded }
+    ));
+    assert!(!pre_start_rearrange_request_due(
+        true,
+        PreStartRearrangeScene { play_ending: true, ..loaded }
+    ));
+}
+
+#[test]
+fn pre_start_rearrange_is_off_when_the_setting_is_off() {
+    let off = PreStartRearrangeScene { e3_shortcut_enabled: false, ..pre_start_scene() };
+    for scene in [off, PreStartRearrangeScene { active_play: false, ..off }] {
+        assert_eq!(pre_start_rearrange_action(true, false, scene), PreStartRearrangeAction::Ignore);
+    }
+}
+
+fn quick_retry_facts() -> QuickRetryEndingFacts {
+    QuickRetryEndingFacts {
+        failed: false,
+        pre_start_abort: true,
+        course: false,
+        practice: false,
+        autoplay: false,
+        viewer: false,
+        autoplay_folder: false,
+        replay: false,
+    }
+}
+
+#[test]
+fn quick_retry_is_accepted_for_failed_and_pre_start_abort_endings() {
+    use QuickRetryEnding::{Failed, PreStartAbort};
+    let base = quick_retry_facts();
+    assert_eq!(quick_retry_ending(base), Some(PreStartAbort));
+    assert_eq!(
+        quick_retry_ending(QuickRetryEndingFacts { failed: true, pre_start_abort: false, ..base }),
+        Some(Failed)
+    );
+    // An ending that is neither (a normal finish) never accepts quick retry.
+    assert_eq!(quick_retry_ending(QuickRetryEndingFacts { pre_start_abort: false, ..base }), None);
+}
+
+#[test]
+fn quick_retry_is_refused_outside_single_normal_play() {
+    let base = quick_retry_facts();
+    for facts in [
+        QuickRetryEndingFacts { course: true, ..base },
+        QuickRetryEndingFacts { practice: true, ..base },
+        QuickRetryEndingFacts { autoplay: true, ..base },
+        QuickRetryEndingFacts { viewer: true, ..base },
+        QuickRetryEndingFacts { autoplay_folder: true, ..base },
+        QuickRetryEndingFacts { replay: true, ..base },
+        QuickRetryEndingFacts { failed: true, pre_start_abort: false, course: true, ..base },
+        QuickRetryEndingFacts { failed: true, pre_start_abort: false, practice: true, ..base },
+        QuickRetryEndingFacts { failed: true, pre_start_abort: false, autoplay: true, ..base },
+    ] {
+        assert_eq!(quick_retry_ending(facts), None, "{facts:?}");
+    }
+}
+
+#[test]
+fn quick_retry_notices_split_helper_end_from_the_obs_lifecycle() {
+    use QuickRetryOrigin::{Played, PreStartAbort, PreStartRearrange};
+    // Played: both notified. Pre-start abort: nothing played, but PLAY_ENDED was already
+    // sent, so OBS still gets the retry. Pre-start rearrange: nothing was ended at all.
+    for (origin, helper_play_end, obs_retry) in
+        [(Played, true, true), (PreStartAbort, false, true), (PreStartRearrange, false, false)]
+    {
+        assert_eq!(
+            quick_retry_notices(origin),
+            QuickRetryNotices { helper_play_end, obs_retry },
+            "{origin:?}"
+        );
+    }
+}
+
+fn settled_arrange(seed: i64, random: i32) -> AppliedArrange {
+    AppliedArrange {
+        arrange: crate::select_options::ArrangeOption::Random,
+        seed: Some(seed),
+        bms_random_choices: vec![random],
+        bms_switch_choices: vec![3],
+        ..AppliedArrange::default()
+    }
+}
+
+#[test]
+fn retry_arrange_source_prefers_the_active_session() {
+    let active = settled_arrange(1, 1);
+    let saved = settled_arrange(2, 2);
+    assert_eq!(retry_arrange_source(Some(&active), Some(&saved)), Some(&active));
+    assert_eq!(retry_arrange_source(None, Some(&saved)), Some(&saved));
+    assert_eq!(retry_arrange_source(Some(&active), None), Some(&active));
+    assert_eq!(retry_arrange_source(None, None), None);
+}
+
+#[test]
+fn saved_arrange_same_retry_keeps_seed_and_random_choices() {
+    let saved = settled_arrange(4242, 5);
+    let mut options = PlayStartOptions::default();
+    apply_retry_arrange(&mut options, &saved, ResultRetryMode::SameArrange);
+    assert_eq!(options.arrange_seed, Some(4242));
+    assert_eq!(options.bms_random_choices, Some(vec![5]));
+    assert_eq!(options.bms_switch_choices, Some(vec![3]));
+}
+
+#[test]
+fn saved_arrange_different_retry_keeps_options_but_rerolls_the_pattern() {
+    let mut saved = settled_arrange(4242, 5);
+    saved.pattern = Some(vec![1, 2, 3]);
+    let mut options = PlayStartOptions::default();
+    apply_retry_arrange(&mut options, &saved, ResultRetryMode::DifferentArrange);
+    assert_eq!(options.arrange, crate::select_options::ArrangeOption::Random);
+    assert_eq!(options.arrange_pattern, None);
+    assert_eq!(options.arrange_seed, None);
+    assert_eq!(options.bms_random_choices, None);
 }
 
 #[test]

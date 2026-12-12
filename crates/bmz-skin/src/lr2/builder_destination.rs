@@ -480,7 +480,7 @@ impl<'a> CsvBuilder<'a> {
         self.warnings.push(SkinLoadWarning { message });
     }
 
-    pub(super) fn finish(mut self) -> JsonValue {
+    pub(super) fn finish(mut self) -> (JsonValue, Vec<SkinLoadWarning>) {
         let songlist = self.finish_songlist();
         let result = self.finish_lr2_result();
         self.complete_lr2_note_adjustment_effects();
@@ -551,7 +551,33 @@ impl<'a> CsvBuilder<'a> {
                 })
             })
             .collect::<Vec<_>>();
+        let lane_top = self.note.lane_top.filter(|&top| {
+            let first_judge_y = self
+                .note
+                .dst
+                .iter()
+                .filter(|frame| !is_empty_note_frame(frame))
+                .filter_map(|frame| frame["y"].as_i64())
+                .map(|y| i64::from(self.header.h) - y)
+                .min();
+            let reason = match first_judge_y {
+                _ if self.note.horizontal => "requires a vertical playfield",
+                None => "requires a valid #DST_NOTE",
+                Some(y) if top >= self.header.h || i64::from(top) >= y => {
+                    "must be on the canvas and above every judgment line"
+                }
+                Some(_) => return true,
+            };
+            self.warn(format!("#LANETOP,{top} {reason}"));
+            false
+        });
         let note = (!self.note.note.is_empty() || !self.note.dst.is_empty()).then(|| {
+            if let Some(top) = lane_top.filter(|&top| top > 0) {
+                for frame in self.note.dst.iter_mut().filter(|frame| !is_empty_note_frame(frame)) {
+                    let bottom = i64::from(self.header.h) - frame["y"].as_i64().unwrap_or(0);
+                    frame["h"] = json!(bottom - i64::from(top));
+                }
+            }
             let dst2 = self.note.dst2.map(|y| {
                 if self.note.horizontal {
                     y
@@ -564,6 +590,7 @@ impl<'a> CsvBuilder<'a> {
             json!({
                 "id": "notes",
                 "lr2Horizontal": self.note.horizontal,
+                "lr2LaneTop": lane_top,
                 "auto": self.note.auto.as_ref().map(|auto| json!({
                     "note": auto.note, "lnstart": auto.lnstart, "lnend": auto.lnend,
                     "lnbody": auto.lnbody, "lnbodyActive": auto.lnbody_active, "mine": auto.mine, "potion": auto.potion,
@@ -621,7 +648,7 @@ impl<'a> CsvBuilder<'a> {
                 image
             })
             .collect::<Vec<_>>();
-        json!({
+        let value = json!({
             "type": self.header.skin_type,
             "lr2": true,
             "lr2Result": result,
@@ -663,6 +690,7 @@ impl<'a> CsvBuilder<'a> {
             "judge": judge,
             "bga": self.bga,
             "destination": self.destinations,
-        })
+        });
+        (value, self.warnings)
     }
 }

@@ -57,7 +57,14 @@ fn style(gradient: Option<TextGradient>, decorated: bool) -> TextStyle {
 }
 
 fn command(origin: Point, post_scale: Point, style: TextStyle) -> DrawCommand {
-    DrawCommand::Text { origin, text: "AWAW".to_string(), style, caret: None, post_scale }
+    DrawCommand::Text {
+        blend: BlendMode::Normal,
+        origin,
+        text: "AWAW".to_string(),
+        style,
+        caret: None,
+        post_scale,
+    }
 }
 
 fn render(atlas: &mut TextAtlasCache, commands: Vec<DrawCommand>) -> TextFrame {
@@ -177,6 +184,7 @@ fn color_glyphs_keep_their_own_colors() {
     let mut style = style(vertical(), false);
     style.size = 0.3;
     let frame = fresh(vec![DrawCommand::Text {
+        blend: BlendMode::Normal,
         origin: ORIGIN,
         text: "A😀".to_string(),
         style,
@@ -227,6 +235,7 @@ fn bitmap_font_text_uses_the_same_gradient() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: ORIGIN,
             text: "AA".to_string(),
             style: TextStyle { font_id: Some("bitmap".to_string()), ..style(vertical(), false) },
@@ -269,6 +278,7 @@ fn gradient_text_renders_on_gpu() {
         renderer.last_plan = Some(DrawPlan {
             clear: Color::rgb(0.0, 0.0, 0.0),
             commands: vec![DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: Point { x: 0.02, y: 0.0 },
                 text: "W".to_string(),
                 style,
@@ -375,6 +385,7 @@ fn mirrored_bitmap_and_wrapped_text_carry_their_gradient() {
         let plan = DrawPlan {
             clear: Color::rgb(0.0, 0.0, 0.0),
             commands: vec![DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: ORIGIN,
                 text: "AAA".to_string(),
                 style: TextStyle {
@@ -400,6 +411,7 @@ fn mirrored_bitmap_and_wrapped_text_carry_their_gradient() {
     wrapped_style.max_width = 0.15;
     let wrapped = |scale: Point| {
         fresh(vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: ORIGIN,
             text: "AW AW AW".to_string(),
             style: wrapped_style.clone(),
@@ -471,6 +483,7 @@ fn horizontal_text(text: &str, overflow: TextOverflow) -> Vec<Instance> {
     style.overflow = overflow;
     style.max_width = 0.3;
     instances(&fresh(vec![DrawCommand::Text {
+        blend: BlendMode::Normal,
         origin: ORIGIN,
         text: text.to_string(),
         style,
@@ -510,6 +523,7 @@ fn whitespace_only_text_has_no_gradient_instances() {
         let frame = fresh(vec![
             command(ORIGIN, UNIT, style(angled(90.0), decorated)),
             DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: ORIGIN,
                 text: "   ".to_string(),
                 style: style(angled(90.0), decorated),

@@ -623,6 +623,43 @@ fn ranking_targets_keep_the_live_play_placeholder_in_lua_load_and_frames() {
 }
 
 #[test]
+fn export_play_snapshot_includes_arrange_and_mode_metadata() {
+    use crate::config::profile_config::RandomOptionConfig;
+    use bmz_gameplay::rule::RuleMode;
+
+    let fixture = Fixture::new();
+    let profile_path = fixture.root.join("profiles/default/profile.toml");
+    let mut profile = crate::config::load::load_profile_config(&profile_path).unwrap();
+    profile.play.random = RandomOptionConfig::Random;
+    profile.play.rule_mode = RuleMode::Lr2Oraja;
+    crate::config::save::save_profile_config(&profile_path, &profile).unwrap();
+
+    let mut simulation = fixture.simulation();
+    simulation.advance_to(48_000, |_| Ok(())).unwrap();
+    let snapshot = simulation.snapshot(1_000_000, &Default::default());
+    let play = &simulation.prepared.play;
+
+    assert_eq!(snapshot.arrange, "RANDOM");
+    assert_eq!(snapshot.arrange_2p, play.applied_arrange.arrange_2p.as_str());
+    assert_eq!(
+        snapshot.lane_shuffle_pattern,
+        play.applied_arrange.pattern.clone().unwrap_or_default()
+    );
+    assert!(!snapshot.lane_shuffle_pattern.is_empty());
+    assert_eq!(snapshot.skin_attempt, play.skin_attempt);
+    assert_eq!(
+        snapshot.rule_mode_index,
+        crate::skin_extension::rule_mode_index(RuleMode::Lr2Oraja)
+    );
+    assert_eq!(
+        snapshot.ln_score_policy_index,
+        Some(crate::skin_extension::ln_score_policy_index(play.score_key.ln_policy))
+    );
+    assert_eq!(snapshot.practice_mode, play.practice_mode);
+    assert!(!snapshot.score_save_enabled);
+}
+
+#[test]
 fn fps_and_consumer_stalls_do_not_change_pcm_or_judgements() {
     let simulate = |fps: u64| {
         let fixture = Fixture::new();

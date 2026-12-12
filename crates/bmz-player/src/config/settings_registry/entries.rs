@@ -415,7 +415,12 @@ define_settings! {
     PlayExitHoldMs(u32) {
         value: [field play.play_exit_hold_ms],
         adjust: |profile, delta| {
-            adjust_u32(&mut profile.play.play_exit_hold_ms, delta, 100, 5000)
+            adjust_u32(
+                &mut profile.play.play_exit_hold_ms,
+                delta,
+                PLAY_EXIT_HOLD_MIN_MS,
+                PLAY_EXIT_HOLD_MAX_MS,
+            )
         },
         format: |profile| format!("{} ms", profile.play.play_exit_hold_ms),
     }

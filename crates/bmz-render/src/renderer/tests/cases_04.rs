@@ -50,6 +50,28 @@ fn vector_text_caret_rect_uses_font_advance_without_changing_text() {
 }
 
 #[test]
+fn plan_geometry_groups_only_adjacent_text_with_the_same_blend() {
+    let mut add = sample_text();
+    let DrawCommand::Text { blend, .. } = &mut add else { unreachable!() };
+    *blend = BlendMode::Add;
+    let plan = DrawPlan {
+        clear: Color::rgb(0.0, 0.0, 0.0),
+        commands: vec![sample_text(), add.clone(), add, sample_text()],
+    };
+    let frame = TextFrame { command_quad_counts: vec![1; 4], ..Default::default() };
+    let geometry = encode_plan_geometry(&plan, &frame, test_surface_size());
+    let n = TEXT_INSTANCE_BYTES;
+    assert_eq!(
+        geometry.steps,
+        vec![
+            DrawStep::Text { blend: BlendMode::Normal, range: 0..n },
+            DrawStep::Text { blend: BlendMode::Add, range: n..3 * n },
+            DrawStep::Text { blend: BlendMode::Normal, range: 3 * n..4 * n },
+        ]
+    );
+}
+
+#[test]
 fn plan_geometry_draws_text_caret_after_text() {
     let mut plan = DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands: vec![sample_text()] };
     let DrawCommand::Text { caret, .. } = &mut plan.commands[0] else {
@@ -70,7 +92,7 @@ fn plan_geometry_draws_text_caret_after_text() {
     assert_eq!(
         geometry.steps,
         vec![
-            DrawStep::Text { range: 0..TEXT_INSTANCE_BYTES },
+            DrawStep::Text { blend: BlendMode::Normal, range: 0..TEXT_INSTANCE_BYTES },
             DrawStep::Rects { range: 0..RECT_INSTANCE_BYTES },
         ]
     );
@@ -191,7 +213,7 @@ fn plan_geometry_can_replace_cached_rect_batch_with_image_instance() {
         vec![DrawStep::Image {
             texture,
             blend: BlendMode::Premultiplied,
-            linear: false,
+            sampling: ImageSampling::Nearest,
             range: 0..IMAGE_INSTANCE_BYTES,
         }]
     );
@@ -331,7 +353,10 @@ fn plan_geometry_orders_text_steps_by_command_position() {
     let geometry = encode_plan_geometry(&plan, &text_frame, test_surface_size());
 
     assert_eq!(geometry.steps.len(), 2);
-    assert_eq!(geometry.steps[0], DrawStep::Text { range: 0..TEXT_INSTANCE_BYTES * 2 });
+    assert_eq!(
+        geometry.steps[0],
+        DrawStep::Text { blend: BlendMode::Normal, range: 0..TEXT_INSTANCE_BYTES * 2 }
+    );
     assert!(matches!(geometry.steps[1], DrawStep::Image { .. }));
     assert_eq!(
         geometry.stats(),
@@ -357,7 +382,7 @@ fn plan_geometry_writes_rotation_instance_data() {
             texture: crate::plan::TextureId(0),
             tint: Color::rgb(1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
             angle_rad: 1.25,
             center: Point { x: 0.0, y: 1.0 },
             post_scale: Point { x: 1.0, y: 1.0 },
@@ -419,6 +444,7 @@ fn bitmap_segment_labels_fit_and_rotate_at_fractional_canvas_scale() {
     let surface = SurfaceSize { width: 1600, height: 900 };
     let anchor = Point { x: 0.9, y: 0.8 };
     let command = |max_width, end| DrawCommand::Text {
+        blend: BlendMode::Normal,
         origin: anchor,
         text: "FC".into(),
         caret: None,

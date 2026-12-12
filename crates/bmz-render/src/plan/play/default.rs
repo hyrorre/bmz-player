@@ -153,7 +153,7 @@ fn push_lane(
                 texture: DEFAULT_MINE_NOTE_TEXTURE,
                 tint: Color::rgba(1.0, 1.0, 1.0, note.alpha),
                 blend: if potion { BlendMode::InvertRgb } else { BlendMode::Normal },
-                linear_filter: false,
+                sampling: crate::plan::ImageSampling::Nearest,
             }),
         }
     }

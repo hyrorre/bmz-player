@@ -355,3 +355,122 @@ fn failed_preload_keeps_the_request_generation_and_chart_identity() {
     assert!(result.result.is_err());
     assert!(pending.prepared_chart.get().is_none());
 }
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[test]
+#[ignore = "requires an isolated Winit event loop and a CPAL output device; run alone"]
+fn play_entry_install_and_ready_preserve_arrange_and_skin_attempt() {
+    #[cfg(target_os = "windows")]
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    #[cfg(target_os = "linux")]
+    use winit::platform::x11::EventLoopBuilderExtX11;
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    let path = data.paths.data_dir.join("dp-options.bms");
+    std::fs::write(&path, "#TITLE DP Options\n#BPM 120\n#WAV01 key.wav\n#00111:01\n#00121:01\n")
+        .unwrap();
+    std::fs::write(
+        path.with_file_name("key.wav"),
+        include_bytes!("../../../../../data/songs/sample-playable/key.wav"),
+    )
+    .unwrap();
+    let chart_id =
+        crate::storage::import::import_chart_file(&mut boot.library_db, &path, None, None, 0)
+            .unwrap()
+            .chart_id;
+    let runtime = AudioRuntime::open(&boot.app_config.audio).unwrap();
+    runtime.play().unwrap();
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        Some(runtime.clone()),
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+
+    let options = PlayStartOptions {
+        arrange: ArrangeOption::Random,
+        arrange_2p: ArrangeOption::Mirror,
+        double_option: DoubleOption::Flip,
+        session_mode: SessionMode::Autoplay,
+        autoplay: true,
+        ..Default::default()
+    };
+
+    // 1) Decide を経由しない Play 入場直後 (preload 未開始) でも arrange と skin_attempt が揃うこと。
+    app.enter_play_scene(chart_id, options.clone(), app.decide_snapshot_for_chart(chart_id));
+    let entered = app.play.last_play_snapshot.as_ref().unwrap();
+    assert_eq!(entered.arrange, "RANDOM");
+    assert_eq!(entered.arrange_2p, "MIRROR");
+    assert_eq!(
+        entered.skin_attempt.double_option_index,
+        Some(crate::skin_extension::double_option_index(DoubleOption::Flip))
+    );
+    assert_eq!(
+        entered.skin_attempt.session_mode_index,
+        Some(crate::skin_extension::session_mode_index(SessionMode::Autoplay))
+    );
+
+    // 2) install_active_play 直後 (ロード完了〜READY前) でも skin_attempt / mode が欠けないこと。
+    let prepared = crate::screens::play_start::prepare_play_session_for_chart_with_winit_input(
+        &app.boot.library_db,
+        &app.boot.app_config,
+        &app.boot.profile_config,
+        chart_id,
+        options,
+    )
+    .unwrap();
+    let expected_pattern = prepared.prepared.applied_arrange.pattern.clone().unwrap_or_default();
+    assert!(!expected_pattern.is_empty());
+    let started = open_prepared_winit_play_session(&app.boot.score_db, &runtime, prepared).unwrap();
+    app.install_active_play(chart_id, started);
+    let installed = app.play.last_play_snapshot.as_ref().unwrap();
+    assert_eq!(installed.arrange, "RANDOM");
+    assert_eq!(installed.arrange_2p, "MIRROR");
+    assert_eq!(installed.lane_shuffle_pattern, expected_pattern);
+    assert_eq!(
+        installed.skin_attempt.double_option_index,
+        Some(crate::skin_extension::double_option_index(DoubleOption::Flip))
+    );
+    assert_eq!(
+        installed.skin_attempt.session_mode_index,
+        Some(crate::skin_extension::session_mode_index(SessionMode::Autoplay))
+    );
+    assert!(installed.ln_score_policy_index.is_some());
+    assert!(!installed.score_save_enabled);
+
+    // 3) READY 開始〜直後の consume_active_play (初回フレーム) でも NORMAL/OFF へ戻らないこと。
+    app.consume_active_play();
+    let ready = app.play.last_play_snapshot.as_ref().unwrap();
+    assert!(ready.ready_elapsed_time.is_some());
+    assert_eq!(ready.arrange, "RANDOM");
+    assert_eq!(ready.arrange_2p, "MIRROR");
+    assert_eq!(ready.lane_shuffle_pattern, expected_pattern);
+    assert_eq!(
+        ready.skin_attempt.double_option_index,
+        Some(crate::skin_extension::double_option_index(DoubleOption::Flip))
+    );
+    assert_eq!(
+        ready.skin_attempt.session_mode_index,
+        Some(crate::skin_extension::session_mode_index(SessionMode::Autoplay))
+    );
+    assert!(ready.ln_score_policy_index.is_some());
+    assert!(!ready.score_save_enabled);
+
+    if let Some(active) = &mut app.play.active_play {
+        active.running.gameplay.shutdown();
+    }
+}

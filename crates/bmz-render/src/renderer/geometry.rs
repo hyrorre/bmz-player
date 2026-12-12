@@ -145,9 +145,9 @@ pub(super) enum DrawStep {
     /// rect instance buffer 内のバイト範囲。
     Rects { range: Range<usize> },
     /// image instance buffer 内のバイト範囲。
-    Image { texture: TextureId, blend: BlendMode, linear: bool, range: Range<usize> },
+    Image { texture: TextureId, blend: BlendMode, sampling: ImageSampling, range: Range<usize> },
     /// text instance buffer 内のバイト範囲。atlas テクスチャは全 text で共有する。
-    Text { range: Range<usize> },
+    Text { blend: BlendMode, range: Range<usize> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,7 +252,7 @@ impl PlanGeometry {
                 DrawStep::Image { .. } => {
                     stats.image_steps += 1;
                 }
-                DrawStep::Text { range } => {
+                DrawStep::Text { range, .. } => {
                     stats.text_steps += 1;
                     stats.text_instances += range.len() / TEXT_INSTANCE_BYTES;
                 }
@@ -267,8 +267,10 @@ pub(super) struct PlanGeometryDrawResources<'pass> {
     pub(super) rect_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) rect_buffer: Option<&'pass wgpu::Buffer>,
     pub(super) image_pipeline: &'pass wgpu::RenderPipeline,
+    pub(super) image_beatoraja_bilinear_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_add_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_multiply_pipeline: &'pass wgpu::RenderPipeline,
+    pub(super) image_multiply_alpha_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_invert_destination_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_subtract_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_premultiplied_pipeline: &'pass wgpu::RenderPipeline,
@@ -277,7 +279,7 @@ pub(super) struct PlanGeometryDrawResources<'pass> {
     pub(super) image_composite_pipelines: &'pass [wgpu::RenderPipeline],
     pub(super) image_bind_groups: &'pass [wgpu::BindGroup],
     pub(super) image_buffer: Option<&'pass wgpu::Buffer>,
-    pub(super) text_pipeline: &'pass wgpu::RenderPipeline,
+    pub(super) text_pipelines: &'pass TextPipelines,
     pub(super) text_bind_group: Option<&'pass wgpu::BindGroup>,
     pub(super) text_buffer: Option<&'pass wgpu::Buffer>,
 }
@@ -312,7 +314,7 @@ pub(super) fn draw_plan_geometry<'pass>(
                 pass.set_vertex_buffer(0, buffer.slice(range.start as u64..range.end as u64));
                 pass.draw(0..6, 0..instance_count);
             }
-            DrawStep::Image { blend, range, .. } => {
+            DrawStep::Image { blend, sampling, range, .. } => {
                 let bind_group = &resources.image_bind_groups[image_step_index];
                 image_step_index += 1;
                 if !visible {
@@ -326,9 +328,13 @@ pub(super) fn draw_plan_geometry<'pass>(
                     continue;
                 }
                 pass.set_pipeline(match blend {
+                    BlendMode::Normal if *sampling == ImageSampling::BeatorajaBilinear => {
+                        resources.image_beatoraja_bilinear_pipeline
+                    }
                     BlendMode::Normal => resources.image_pipeline,
                     BlendMode::Add => resources.image_add_pipeline,
                     BlendMode::Multiply => resources.image_multiply_pipeline,
+                    BlendMode::MultiplyAlpha => resources.image_multiply_alpha_pipeline,
                     BlendMode::InvertDestination => resources.image_invert_destination_pipeline,
                     BlendMode::Subtract => resources.image_subtract_pipeline,
                     BlendMode::Premultiplied => resources.image_premultiplied_pipeline,
@@ -342,7 +348,7 @@ pub(super) fn draw_plan_geometry<'pass>(
                 pass.set_vertex_buffer(0, buffer.slice(range.start as u64..range.end as u64));
                 pass.draw(0..6, 0..instance_count);
             }
-            DrawStep::Text { range } => {
+            DrawStep::Text { blend, range } => {
                 if !visible {
                     continue;
                 }
@@ -355,7 +361,7 @@ pub(super) fn draw_plan_geometry<'pass>(
                 if instance_count == 0 {
                     continue;
                 }
-                pass.set_pipeline(resources.text_pipeline);
+                pass.set_pipeline(resources.text_pipelines.get(*blend));
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(range.start as u64..range.end as u64));
                 pass.draw(0..6, 0..instance_count);
@@ -483,7 +489,7 @@ pub(super) fn encode_plan_geometry_into(
                     steps,
                     ambient_texture_id(index),
                     BlendMode::Premultiplied,
-                    true,
+                    ImageSampling::Linear,
                     start..images.len(),
                 );
             }
@@ -544,7 +550,7 @@ pub(super) fn encode_plan_geometry_into(
                         steps,
                         texture,
                         BlendMode::Premultiplied,
-                        false,
+                        ImageSampling::Nearest,
                         start..images.len(),
                     );
                 } else {
@@ -568,13 +574,23 @@ pub(super) fn encode_plan_geometry_into(
                     }
                 }
             }
-            DrawCommand::Image { rect, uv, source_size, texture, tint, blend, linear_filter } => {
+            DrawCommand::Image { rect, uv, source_size, texture, tint, blend, sampling } => {
                 let start = images.len();
                 let rect = canvas_viewport.transform_rect(*rect);
                 if !visible_rect(rect) || !visible_alpha(tint.a) {
                     continue;
                 }
-                let sampling_uv = sampling_uv_for_filter(*uv, *source_size, *linear_filter);
+                let sampling = image_sampling_for_size(
+                    *sampling,
+                    *blend,
+                    rect,
+                    *uv,
+                    *source_size,
+                    surface_size,
+                    None,
+                );
+                let sampling_uv =
+                    sampling_uv_for_filter(*uv, *source_size, sampling == ImageSampling::Linear);
                 encode_image_instance(
                     images,
                     &rect,
@@ -585,7 +601,7 @@ pub(super) fn encode_plan_geometry_into(
                     image_rotation_aspect,
                     Point { x: 1.0, y: 1.0 },
                 );
-                push_or_extend_image(steps, *texture, *blend, *linear_filter, start..images.len());
+                push_or_extend_image(steps, *texture, *blend, sampling, start..images.len());
             }
             DrawCommand::RotatedImage {
                 rect,
@@ -594,7 +610,7 @@ pub(super) fn encode_plan_geometry_into(
                 texture,
                 tint,
                 blend,
-                linear_filter,
+                sampling,
                 angle_rad,
                 center,
                 post_scale,
@@ -604,7 +620,17 @@ pub(super) fn encode_plan_geometry_into(
                 if !visible_rect(rect) || !visible_alpha(tint.a) {
                     continue;
                 }
-                let sampling_uv = sampling_uv_for_filter(*uv, *source_size, *linear_filter);
+                let sampling = image_sampling_for_size(
+                    *sampling,
+                    *blend,
+                    rect,
+                    *uv,
+                    *source_size,
+                    surface_size,
+                    Some((*angle_rad, *post_scale)),
+                );
+                let sampling_uv =
+                    sampling_uv_for_filter(*uv, *source_size, sampling == ImageSampling::Linear);
                 encode_image_instance(
                     images,
                     &rect,
@@ -615,9 +641,9 @@ pub(super) fn encode_plan_geometry_into(
                     image_rotation_aspect,
                     *post_scale,
                 );
-                push_or_extend_image(steps, *texture, *blend, *linear_filter, start..images.len());
+                push_or_extend_image(steps, *texture, *blend, sampling, start..images.len());
             }
-            DrawCommand::Text { .. } => {
+            DrawCommand::Text { blend, .. } => {
                 let quad_count =
                     text_frame.command_quad_counts.get(text_command_index).copied().unwrap_or(0);
                 let caret_rect =
@@ -627,7 +653,7 @@ pub(super) fn encode_plan_geometry_into(
                 text_quad_cursor += quad_count;
                 let end = text_quad_cursor * TEXT_INSTANCE_BYTES;
                 if quad_count > 0 {
-                    push_or_extend_text(steps, start..end);
+                    push_or_extend_text(steps, *blend, start..end);
                 }
                 if let Some(command) = caret_rect {
                     let start = rects.len();
@@ -683,7 +709,7 @@ pub(super) fn append_output_geometry(
             DrawCommand::OverlayRect { rect, color, radius } => {
                 append_overlay_rect(rects, steps, *rect, *color, *radius, surface);
             }
-            DrawCommand::Text { style, .. } => {
+            DrawCommand::Text { style, blend, .. } => {
                 let end = cursor + quad_counts.next().copied().unwrap_or(0) * TEXT_INSTANCE_BYTES;
                 if end > cursor {
                     if style.layer == TextLayer::OverlayPanel {
@@ -698,7 +724,7 @@ pub(super) fn append_output_geometry(
                             surface,
                         );
                     }
-                    push_or_extend_text(steps, cursor..end);
+                    push_or_extend_text(steps, *blend, cursor..end);
                 }
                 cursor = end;
             }
@@ -772,6 +798,45 @@ fn append_overlay_rect(
     if rects.len() > start {
         push_or_extend_rects(steps, start..rects.len());
     }
+}
+
+fn image_sampling_for_size(
+    sampling: ImageSampling,
+    blend: BlendMode,
+    rect: Rect,
+    uv: UvRect,
+    source_size: Option<SkinImageSize>,
+    surface_size: SurfaceSize,
+    rotation_and_scale: Option<(f32, Point)>,
+) -> ImageSampling {
+    if sampling != ImageSampling::BeatorajaBilinear {
+        return sampling;
+    }
+    // Only the normal blend pipeline supports the beatoraja shader.
+    if blend != BlendMode::Normal {
+        return ImageSampling::Linear;
+    }
+    let Some(source) = source_size else {
+        return sampling;
+    };
+    let mut width = rect.width.abs() * surface_size.width as f32;
+    let mut height = rect.height.abs() * surface_size.height as f32;
+    if let Some((angle, scale)) = rotation_and_scale
+        && scale != (Point { x: 1.0, y: 1.0 })
+    {
+        // The vertex shader scales the rotated axes in surface pixel space.
+        let (sin, cos) = angle.sin_cos();
+        width *= (cos * scale.x).hypot(sin * scale.y);
+        height *= (sin * scale.x).hypot(cos * scale.y);
+    }
+    // beatoraja selects its bilinear shader only when the sprite is resized.
+    // Allow for round-off from normalized texture and destination coordinates.
+    if (width - uv.width.abs() * source.width).abs() < 0.001
+        && (height - uv.height.abs() * source.height).abs() < 0.001
+    {
+        return ImageSampling::Nearest;
+    }
+    sampling
 }
 
 pub(super) fn sampling_uv_for_filter(
@@ -880,10 +945,12 @@ pub(super) fn push_or_extend_rects(steps: &mut Vec<DrawStep>, range: Range<usize
     }
 }
 
-pub(super) fn push_or_extend_text(steps: &mut Vec<DrawStep>, range: Range<usize>) {
+fn push_or_extend_text(steps: &mut Vec<DrawStep>, blend: BlendMode, range: Range<usize>) {
     match steps.last_mut() {
-        Some(DrawStep::Text { range: existing }) => existing.end = range.end,
-        _ => steps.push(DrawStep::Text { range }),
+        Some(DrawStep::Text { blend: previous, range: existing }) if *previous == blend => {
+            existing.end = range.end;
+        }
+        _ => steps.push(DrawStep::Text { blend, range }),
     }
 }
 
@@ -891,19 +958,19 @@ pub(super) fn push_or_extend_image(
     steps: &mut Vec<DrawStep>,
     texture: TextureId,
     blend: BlendMode,
-    linear: bool,
+    sampling: ImageSampling,
     range: Range<usize>,
 ) {
-    if let Some(DrawStep::Image { texture: t, blend: b, linear: l, range: existing }) =
+    if let Some(DrawStep::Image { texture: t, blend: b, sampling: s, range: existing }) =
         steps.last_mut()
         && *t == texture
         && *b == blend
-        && *l == linear
+        && *s == sampling
     {
         existing.end = range.end;
         return;
     }
-    steps.push(DrawStep::Image { texture, blend, linear, range });
+    steps.push(DrawStep::Image { texture, blend, sampling, range });
 }
 
 /// 新しい atlas で1フレームぶんの文字を組み、検証用に atlas 画素も返す。

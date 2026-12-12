@@ -33,6 +33,7 @@ pub(super) fn text_style(font_id: Option<&str>) -> TextStyle {
 
 pub(super) fn text_command(text: &str, style: TextStyle) -> DrawCommand {
     DrawCommand::Text {
+        blend: BlendMode::Normal,
         origin: Point { x: 0.1, y: 0.1 },
         text: text.to_string(),
         caret: None,
@@ -457,6 +458,7 @@ fn skin_texts_keep_every_visible_character_across_font_kinds() {
         let plan = DrawPlan {
             clear: Color::rgb(0.0, 0.0, 0.0),
             commands: vec![DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: *origin,
                 text: text.clone(),
                 caret: None,
@@ -1016,6 +1018,7 @@ fn unicode_test_strings_render_visible_pixels() {
         .iter()
         .enumerate()
         .map(|(index, line)| DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.02, y: (index as f32 * 40.0 + 8.0) / surface.height as f32 },
             text: line.to_string(),
             caret: None,

@@ -1,30 +1,32 @@
 use super::*;
 
+/// The last chart takes precedence over numbered stages. Longer courses
+/// keep Play's Stage4 fallback for any further non-final charts.
+fn course_stage_marker(index: usize, total: usize) -> Option<CourseStageMarker> {
+    let last = total.checked_sub(1)?;
+    Some(match index {
+        _ if index >= last => CourseStageMarker::Final,
+        0 => CourseStageMarker::Stage1,
+        1 => CourseStageMarker::Stage2,
+        2 => CourseStageMarker::Stage3,
+        _ => CourseStageMarker::Stage4,
+    })
+}
+
 impl WinitApp {
-    /// Returns the beatoraja-compatible course stage marker for the currently
-    /// playing chart in the active course (1, 2, 3, 4 or Final).  None when no
-    /// course is active.
-    ///
-    /// The final entry always maps to `Final` (OPTION_COURSE_STAGE_FINAL=289);
-    /// earlier entries map to Stage1..4 by their 1-based index, clamped to
-    /// Stage4 for courses longer than 4 + final entry.
     pub(super) fn current_course_stage_marker(&self) -> Option<CourseStageMarker> {
         let course = self.play.active_course.as_ref()?;
-        let total = course.definition.entries.len();
-        if total == 0 {
+        course_stage_marker(course.current_index, course.definition.entries.len())
+    }
+
+    pub(super) fn result_course_stage_marker(&self) -> Option<CourseStageMarker> {
+        if !self.is_course_intermediate_result() {
             return None;
         }
-        let index = course.current_index.min(total - 1);
-        let is_final = index + 1 == total;
-        if is_final {
-            return Some(CourseStageMarker::Final);
-        }
-        Some(match index {
-            0 => CourseStageMarker::Stage1,
-            1 => CourseStageMarker::Stage2,
-            2 => CourseStageMarker::Stage3,
-            _ => CourseStageMarker::Stage4,
-        })
+        let course = self.play.active_course.as_ref()?;
+        // current_index already points at the next chart for preloading.
+        let played = course.entry_results.len().checked_sub(1)?;
+        course_stage_marker(played, course.definition.entries.len())
     }
 
     pub(super) fn current_course_titles(&self) -> [String; 10] {

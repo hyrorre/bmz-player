@@ -1,6 +1,7 @@
 use super::{BuildManifest, MANIFEST, exists, package_dir_name};
 use crate::{
     manifest::reject_link,
+    progress::{ApplyProgress, ApplyStage},
     transaction::{atomic_json, durable_rename},
 };
 use anyhow::{Context, Result, ensure};
@@ -169,11 +170,12 @@ pub fn prepare(
 
 /// The prepared update in `work`, checked again against the installed package: the staged
 /// manifest is the one extracted from the signed archive, and the plan still holds. With
-/// `full`, every staged entry is hashed again and compared with that manifest.
+/// `full`, every staged entry is hashed again and compared with that manifest, and `full`
+/// gets the bytes hashed so far and the total.
 pub(super) fn check_prepared(
     root: &Path,
     work: &Path,
-    full: bool,
+    full: Option<&mut dyn FnMut(u64, u64)>,
 ) -> Result<(Prepared, BuildManifest, BuildManifest)> {
     ensure!(
         work.parent() == Some(root.join(crate::WORK_DIR).as_path())
@@ -204,8 +206,14 @@ pub(super) fn check_prepared(
         "this update needs a newer updater (protocol {}); update from the release page",
         new.min_updater_protocol
     );
-    if full {
-        super::verify_tree(&stage, &new, "the prepared update")?;
+    if let Some(report) = full {
+        let total = new.total_size();
+        let mut done = 0;
+        report(done, total);
+        super::verify_tree(&stage, &new, "the prepared update", &mut |bytes| {
+            done += bytes;
+            report(done, total);
+        })?;
     }
     plan(root, &old, &new)?;
     Ok((prepared, old, new))
@@ -340,10 +348,27 @@ pub fn apply(
     root: &Path,
     work: &Path,
     check: impl FnOnce(&Path, &str) -> Result<()>,
+    checkpoint: impl FnMut(usize) -> Result<()>,
+) -> Result<Applied> {
+    apply_reporting(root, work, check, checkpoint, &mut |_| {})
+}
+
+/// [`apply`], telling `report` how far it got: verifying, replacing, checking and cleaning.
+pub fn apply_reporting(
+    root: &Path,
+    work: &Path,
+    check: impl FnOnce(&Path, &str) -> Result<()>,
     mut checkpoint: impl FnMut(usize) -> Result<()>,
+    report: &mut dyn FnMut(ApplyProgress),
 ) -> Result<Applied> {
     ensure!(!pending_update(root)?, "an interrupted update must be recovered first");
-    let (prepared, old, new) = check_prepared(root, work, true)?;
+    let (prepared, old, new) = check_prepared(
+        root,
+        work,
+        Some(&mut |done, total| {
+            report(ApplyProgress { stage: ApplyStage::Verifying, done, total });
+        }),
+    )?;
     let plan = plan(root, &old, &new)?;
     let directory = work
         .file_name()
@@ -368,7 +393,7 @@ pub fn apply(
         step += 1;
         checkpoint(step - 1)
     };
-    let result = run(root, work, &journal, check, &mut counted).and_then(|()| {
+    let result = run(root, work, &journal, check, &mut counted, report).and_then(|()| {
         journal.complete = true;
         atomic_json(&active_path(root), &journal)
     });
@@ -379,7 +404,7 @@ pub fn apply(
         )?;
         return Err(error.context("the update failed; the previous version was restored"));
     }
-    Ok(finalize(root, work, &journal, &mut counted))
+    Ok(finalize(root, work, &journal, &mut counted, report))
 }
 
 fn run(
@@ -388,10 +413,15 @@ fn run(
     journal: &Journal,
     check: impl FnOnce(&Path, &str) -> Result<()>,
     checkpoint: &mut dyn FnMut(usize) -> Result<()>,
+    report: &mut dyn FnMut(ApplyProgress),
 ) -> Result<()> {
     let stage = work.join(STAGE).join(&journal.top);
     let backup = work.join(BACKUP);
+    let total = (journal.carry.len() + journal.swaps.len()) as u64;
+    let mut replacing =
+        (0..).map(|done| ApplyProgress { stage: ApplyStage::Replacing, done, total });
     for path in &journal.carry {
+        report(replacing.next().unwrap());
         checkpoint(0)?;
         let target = stage.join(path);
         fs::create_dir_all(target.parent().context("missing parent")?)?;
@@ -401,6 +431,7 @@ fn run(
         let live = root.join(&swap.name);
         let saved = backup.join(&swap.name);
         let staged = stage.join(&swap.name);
+        report(replacing.next().unwrap());
         checkpoint(0)?;
         if swap.replace {
             preserve(&live, &saved)?;
@@ -416,7 +447,9 @@ fn run(
             durable_rename(&staged, &live)?;
         }
     }
+    report(replacing.next().unwrap());
     checkpoint(0)?;
+    report(ApplyProgress::at(ApplyStage::Checking, false));
     check(root, &journal.to)?;
     checkpoint(0)
 }
@@ -452,6 +485,7 @@ fn finalize(
     work: &Path,
     journal: &Journal,
     checkpoint: &mut dyn FnMut(usize) -> Result<()>,
+    report: &mut dyn FnMut(ApplyProgress),
 ) -> Applied {
     fn note(problems: &mut Vec<String>, what: &str, result: Result<()>) {
         if let Err(error) = result {
@@ -470,7 +504,9 @@ fn finalize(
     let _ = checkpoint(0);
     match BuildManifest::read(&backup) {
         Ok(old) => {
-            for (path, entry) in &old.files.runtime {
+            let total = old.files.runtime.len() as u64;
+            for (done, (path, entry)) in (0..).zip(&old.files.runtime) {
+                report(ApplyProgress { stage: ApplyStage::Cleaning, done, total });
                 let saved = backup.join(path);
                 if !exists(&saved) {
                     continue;
@@ -495,7 +531,7 @@ fn finalize(
     }
     let mut kept = Vec::new();
     if exists(&backup) {
-        match super::scan_tree(&backup, &|path| path == MANIFEST, false, &mut || Ok(())) {
+        match super::scan_tree(&backup, &|path| path == MANIFEST, false, &mut |_| {}) {
             Ok(tree) => kept = tree.entries.into_keys().collect(),
             Err(error) => note(&mut problems, "list the backup", Err(error)),
         }
@@ -586,7 +622,7 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
     let work = root.join(crate::WORK_DIR).join(&journal.directory);
     reject_link(&work)?;
     if journal.complete {
-        let applied = finalize(root, &work, &journal, &mut |_| Ok(()));
+        let applied = finalize(root, &work, &journal, &mut |_| Ok(()), &mut |_| {});
         return Ok(Some(Recovered::Completed { warning: applied.warning }));
     }
     let stage = work.join(STAGE).join(&journal.top);

@@ -154,6 +154,44 @@ fn play_skin_defs_include_beatoraja_common_offsets() {
 }
 
 #[test]
+fn lr2_play_skin_defs_show_all_offset_once() {
+    let document: SkinDocument = serde_json::from_value(serde_json::json!({
+        "type": 0,
+        "w": 640,
+        "h": 480,
+        "lr2": true,
+        "offset": [{ "category": "LR2", "id": 10, "name": "All offset(%)" }],
+    }))
+    .unwrap();
+    let defs = SceneSkinDefs::from_play_document(Some(&document));
+    let mut all_offsets = defs.offset.iter().filter(|offset| offset.name == "All offset(%)");
+    let offset = all_offsets.next().unwrap();
+    assert_eq!(offset.id, 10);
+    assert!(offset.x && offset.y && offset.w && offset.h);
+    assert!(all_offsets.next().is_none());
+}
+
+#[test]
+fn lr2_play_skin_defs_keep_custom_all_offset_rotation_and_alpha_on_one_row() {
+    let document: SkinDocument = serde_json::from_value(serde_json::json!({
+        "type": 0,
+        "w": 640,
+        "h": 480,
+        "lr2": true,
+        "offset": [{
+            "category": "LR2", "id": 10, "name": "All offset(%)", "r": true, "a": true,
+        }],
+    }))
+    .unwrap();
+    let defs = SceneSkinDefs::from_play_document(Some(&document));
+    let mut all_offsets = defs.offset.iter().filter(|offset| offset.name == "All offset(%)");
+    let offset = all_offsets.next().unwrap();
+    assert_eq!(offset.id, 10);
+    assert!(offset.x && offset.y && offset.w && offset.h && offset.r && offset.a);
+    assert!(all_offsets.next().is_none());
+}
+
+#[test]
 fn play_skin_defs_append_beatoraja_common_offsets_after_same_id_custom_defs() {
     let mut defs = SceneSkinDefs::default();
     defs.offset.push(SkinOffsetDef {
@@ -168,7 +206,7 @@ fn play_skin_defs_append_beatoraja_common_offsets_after_same_id_custom_defs() {
         a: false,
     });
 
-    defs.append_play_common_offsets();
+    defs.append_play_common_offsets(false);
 
     assert_eq!(defs.offset.iter().filter(|offset| offset.id == 10).count(), 2);
     assert_eq!(defs.offset.len(), 6);
@@ -193,7 +231,7 @@ fn play_skin_defs_enable_bar_line_alpha_when_skin_def_disables_it() {
         a: false,
     });
 
-    defs.append_play_common_offsets();
+    defs.append_play_common_offsets(false);
 
     let bar_line = defs
         .offset

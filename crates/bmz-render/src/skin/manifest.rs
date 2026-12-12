@@ -309,9 +309,10 @@ pub fn append_skin_render_item(commands: &mut Vec<DrawCommand>, item: &SkinRende
                 commands.push(DrawCommand::RectBatch { rects: Arc::clone(rects), cache: *cache });
             }
         }
-        SkinRenderItem::Text { origin, text, style, caret, post_scale, .. } => {
+        SkinRenderItem::Text { origin, text, style, caret, blend, post_scale } => {
             if !text.is_empty() || caret.is_some() {
                 commands.push(DrawCommand::Text {
+                    blend: *blend,
                     origin: *origin,
                     text: text.clone(),
                     caret: *caret,
@@ -329,7 +330,7 @@ pub fn append_skin_render_item(commands: &mut Vec<DrawCommand>, item: &SkinRende
             scale,
             border,
             source_size,
-            linear_filter,
+            sampling,
         } => {
             append_skin_image_command(
                 commands,
@@ -341,7 +342,7 @@ pub fn append_skin_render_item(commands: &mut Vec<DrawCommand>, item: &SkinRende
                 *scale,
                 *border,
                 *source_size,
-                *linear_filter,
+                *sampling,
             );
         }
         SkinRenderItem::RotatedImage {
@@ -351,7 +352,7 @@ pub fn append_skin_render_item(commands: &mut Vec<DrawCommand>, item: &SkinRende
             tint,
             blend,
             source_size,
-            linear_filter,
+            sampling,
             angle_deg,
             center,
             post_scale,
@@ -363,7 +364,7 @@ pub fn append_skin_render_item(commands: &mut Vec<DrawCommand>, item: &SkinRende
                 texture: TextureId(texture.0),
                 tint: *tint,
                 blend: *blend,
-                linear_filter: *linear_filter,
+                sampling: *sampling,
                 angle_rad: angle_deg.to_radians(),
                 center: *center,
                 post_scale: *post_scale,
@@ -382,7 +383,7 @@ pub(super) fn append_skin_image_command(
     scale: SkinImageScale,
     border: Option<SkinImageBorder>,
     source_size: Option<SkinImageSize>,
-    linear_filter: bool,
+    sampling: crate::plan::ImageSampling,
 ) {
     match (scale, border) {
         (SkinImageScale::NineSlice, Some(border)) => {
@@ -395,7 +396,7 @@ pub(super) fn append_skin_image_command(
                 blend,
                 border,
                 source_size,
-                linear_filter,
+                sampling,
             );
         }
         _ => commands.push(DrawCommand::Image {
@@ -405,7 +406,7 @@ pub(super) fn append_skin_image_command(
             texture: TextureId(texture.0),
             tint,
             blend,
-            linear_filter,
+            sampling,
         }),
     }
 }
@@ -419,7 +420,7 @@ pub(super) fn append_nine_slice_image_commands(
     blend: BlendMode,
     border: SkinImageBorder,
     source_size: Option<SkinImageSize>,
-    linear_filter: bool,
+    sampling: crate::plan::ImageSampling,
 ) {
     if rect.width <= 0.0 || rect.height <= 0.0 || uv.width <= 0.0 || uv.height <= 0.0 {
         return;
@@ -433,7 +434,7 @@ pub(super) fn append_nine_slice_image_commands(
             texture: TextureId(texture.0),
             tint,
             blend,
-            linear_filter,
+            sampling,
         });
         return;
     };
@@ -449,7 +450,7 @@ pub(super) fn append_nine_slice_image_commands(
             texture: TextureId(texture.0),
             tint,
             blend,
-            linear_filter,
+            sampling,
         });
         return;
     }
@@ -495,7 +496,7 @@ pub(super) fn append_nine_slice_image_commands(
                     texture: TextureId(texture.0),
                     tint,
                     blend,
-                    linear_filter,
+                    sampling,
                 });
             }
         }

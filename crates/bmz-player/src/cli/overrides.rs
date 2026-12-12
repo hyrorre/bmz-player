@@ -265,6 +265,7 @@ pub(crate) fn print_effective_with_profile(
             crate::config::load::load_profile_config(&profile_paths.profile_toml)?
         }
     };
+    profile.skin.migrate_lr2_play_offsets(paths);
     if let Some(path) = &chart {
         use crate::storage::{
             library_db::LibraryDatabase,

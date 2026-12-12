@@ -38,6 +38,8 @@ impl EguiLayer {
             font_coverage,
             font_search_paths,
             visible: false,
+            last_menu_page: None,
+            settings_diff: SettingsDiffTracker::default(),
             result_panel: ResultPanelState::default(),
             merge_folders: Default::default(),
             download_list: Default::default(),
@@ -72,6 +74,7 @@ impl EguiLayer {
             ir_manual: IrManualUi::new(ir_manual),
             profile_manager: ProfileManagerUiState::default(),
             directory_open_status: None,
+            storage_description: None,
             cache_cleanup: None,
             textures_lost: false,
         }
@@ -90,13 +93,26 @@ impl EguiLayer {
         }
     }
 
+    fn open_bmz_menu(&mut self) {
+        open_menu_window(&self.ctx, &mut self.visible);
+        self.last_menu_page = None;
+        self.profile_manager.summaries.invalidate();
+    }
+
+    fn reset_menu_session_caches(&mut self) {
+        self.last_menu_page = None;
+        self.profile_manager.summaries.invalidate();
+        self.settings_diff.clear();
+    }
+
     /// BMZ メニューの表示状態を反転する (F1)。
     pub fn toggle(&mut self) {
         if self.visible {
             self.visible = false;
             self.cancel_key_config_listening();
+            self.reset_menu_session_caches();
         } else {
-            open_menu_window(&self.ctx, &mut self.visible);
+            self.open_bmz_menu();
             self.result_panel.request_raise();
         }
         tracing::info!(visible = self.visible, "egui menu toggled");
@@ -118,19 +134,19 @@ impl EguiLayer {
 
     /// 選曲画面の「詳細設定」から BMZ メニューを開く。表示中のページは維持する。
     pub fn open_advanced_settings(&mut self) {
-        open_menu_window(&self.ctx, &mut self.visible);
+        self.open_bmz_menu();
         tracing::info!("egui advanced settings opened from select");
     }
 
     /// 選曲スキンの beatoraja event 14 からスキン設定を直接開く。
     pub fn open_skin_settings(&mut self) {
-        open_menu_window(&self.ctx, &mut self.visible);
+        self.open_bmz_menu();
         SettingsNavigation::select(&self.ctx, SettingsPage::Skin);
         tracing::info!("egui skin settings opened from select");
     }
 
     pub fn open_random_trainer(&mut self) {
-        open_menu_window(&self.ctx, &mut self.visible);
+        self.open_bmz_menu();
         SettingsNavigation::select(&self.ctx, SettingsPage::RandomTrainer);
     }
 
@@ -321,6 +337,7 @@ impl EguiLayer {
         }
         self.update_dialog_active = false;
         self.delete_score_dialog_active = false;
+        self.reset_menu_session_caches();
         let raw_input = self.state.take_egui_input(window);
         let full_output = self.ctx.run_ui(raw_input, |_| {});
         self.state.handle_platform_output(window, full_output.platform_output);
@@ -382,6 +399,7 @@ impl EguiLayer {
         let show_fps = &mut self.show_fps;
         let license_notice_text = &mut self.license_notice_text;
         let mut obs_enabled_changed = false;
+        let mut table_sources_changed = false;
         let mut save_app_config = false;
         let mut save_profile_config = self.ir_login.poll(profile_config, profile_root, text);
         self.ir_device_key.poll(text);
@@ -421,7 +439,6 @@ impl EguiLayer {
         let visible_flag = &mut self.visible;
         let ir_login = &mut self.ir_login;
         let directory_open_status = &mut self.directory_open_status;
-        let cache_cleanup = &mut self.cache_cleanup;
         let update_dialog_allowed =
             update_dialog.is_some() && (info.scene == "Select" || *visible_flag);
         self.update_dialog_active = update_dialog_allowed;
@@ -478,215 +495,223 @@ impl EguiLayer {
                     build_course_preview_panel(ctx, preview, text);
                 }
                 let profile_name = profile_config.display_name.clone();
-                let build_contents = |ui: &mut egui::Ui, page| match page {
-                    SettingsPage::VideoExport => {
-                        video_export.show(
-                            ui,
-                            chart_tool_target,
-                            app_paths,
-                            profile_config,
-                            chart_tool_profile,
-                            text,
-                        );
+                let last_menu_page = &mut self.last_menu_page;
+                let build_contents = |ui: &mut egui::Ui, page| {
+                    if *last_menu_page != Some(page) {
+                        *last_menu_page = Some(page);
+                        self.storage_description = None;
+                        self.profile_manager.summaries.invalidate();
                     }
-                    SettingsPage::SongMerge => self.merge_folders.show(
-                        ui,
-                        app_paths,
-                        app_config,
-                        info.scene == "Select" && song_scan_status.is_none(),
-                        text,
-                    ),
-                    SettingsPage::Downloads => {
-                        ui.add_enabled_ui(settings_editable, |ui| {
-                            save_app_config |= ui
-                                .checkbox(
-                                    &mut app_config.downloads.merge_existing,
-                                    text.text("merge-download-setting"),
-                                )
-                                .changed();
-                            save_app_config |= downloads::build_archive_setting(
+                    match page {
+                        SettingsPage::VideoExport => {
+                            video_export.show(
                                 ui,
-                                &mut app_config.downloads.http_keep_archive,
-                                text,
-                            );
-                        });
-                        ui.separator();
-                        download_commands.extend(downloads::build_download_page(
-                            ui,
-                            downloads,
-                            &mut self.download_list,
-                            download_preview,
-                            download_scope.as_ref(),
-                            info.scene == "Select",
-                            difficulty_tables,
-                            text,
-                        ));
-                    }
-                    SettingsPage::CourseEditor => {
-                        course_editor_action = build_course_editor_page(
-                            ui,
-                            &mut self.course_editor,
-                            course_editor,
-                            profile_root,
-                            info.scene == "Select",
-                            text,
-                        );
-                    }
-                    SettingsPage::RandomTrainer => {
-                        build_random_trainer_page(ui, random_trainer, text);
-                    }
-                    SettingsPage::Debug => build_debug_page(
-                        ui,
-                        info,
-                        log_buffer,
-                        &mut self.debug_log_filter,
-                        &mut self.debug_log_autoscroll,
-                        text,
-                    ),
-                    _ => {
-                        let before_app = serde_json::to_value(&*app_config).ok();
-                        let before_obs = serde_json::to_value(&app_config.obs).ok();
-                        let before_profile = serde_json::to_value(&*profile_config).ok();
-                        let profile_settings_actions = build_profile_settings_panel(
-                            ui,
-                            ProfileSettingsPanelContext {
+                                chart_tool_target,
                                 app_paths,
-                                profile: profile_config,
-                                app_config,
-                                show_fps,
-                                ir_login,
-                                ir_device_key: &mut self.ir_device_key,
-                                ir_manual: &mut self.ir_manual,
-                                profile_manager: &mut self.profile_manager,
-                                key_config: &mut self.key_config,
-                                profile_root,
-                                unrestricted: settings_editable,
-                                text,
-                            },
-                        );
-                        save_profile_config |= profile_settings_actions.save;
-                        save_app_config |= profile_settings_actions.save_app_config;
-                        key_config_action = profile_settings_actions.key_config_action;
-                        profile_action = profile_settings_actions.profile_action;
-                        // Decide / Play 中は IR 設定と同様に、一括操作・再送信を開かない。
-                        if settings_editable {
-                            build_ir_queue_section(
-                                ui,
-                                &profile_config.ir,
-                                &mut self.ir_manual,
+                                profile_config,
+                                chart_tool_profile,
+                                &mut self.profile_manager.summaries,
                                 text,
                             );
                         }
-                        let settings_actions = build_settings_panel(
+                        SettingsPage::SongMerge => self.merge_folders.show(
                             ui,
-                            window,
+                            app_paths,
                             app_config,
-                            profile_config,
-                            show_fps,
-                            settings_editable,
-                            difficulty_tables,
+                            info.scene == "Select" && song_scan_status.is_none(),
                             text,
-                            SettingsPanelState {
-                                new_root_path: &mut self.settings_new_root_path,
-                                add_root_error: &mut self.settings_add_root_error,
-                                new_table_url: &mut self.settings_new_table_url,
-                                add_table_error: &mut self.settings_add_table_error,
-                                score_import_path: &mut self.score_import_path,
-                                score_import_kind: &mut self.score_import_kind,
-                                score_import_device_type: &mut self.score_import_device_type,
-                                score_import_status: &self.score_import_status,
-                                score_import_error: &self.score_import_error,
-                                replay_import_path: &mut self.replay_import_path,
-                                replay_import_device_type: &mut self.replay_import_device_type,
-                                replay_import_overwrite: &mut self.replay_import_overwrite,
-                                replay_import_status: &self.replay_import_status,
-                                replay_import_error: &self.replay_import_error,
-                                replay_import_progress: self.replay_import_progress,
-                                song_scan_status,
-                                table_fetch_status,
-                                audio_device_picker: &mut self.audio_device_picker,
-                                obs_scene_picker: &mut self.obs_scene_picker,
-                                obs_connection_status,
-                                connected_gamepads,
-                                active_gamepad_backend,
-                                audio_stream_info,
-                                audio_open_error,
-                                data_dir: &app_paths.data_dir,
-                            },
-                        );
-                        obs_enabled_changed |= settings_actions.obs_enabled_changed;
-                        save_app_config |= settings_actions.save;
-                        save_profile_config |= settings_actions.save_profile;
-                        check_for_update |= settings_actions.check_update;
-                        trigger_song_rescan |= settings_actions.rescan;
-                        trigger_full_song_rescan |= settings_actions.full_rescan;
-                        song_scan_requests.extend(settings_actions.song_scan_requests);
-                        table_fetch_urls.extend(settings_actions.table_fetch_urls);
-                        apply_audio_output |= settings_actions.apply_audio;
-                        score_import_request = settings_actions.score_import_request;
-                        replay_import_request = settings_actions.replay_import_request;
-                        cancel_replay_import = settings_actions.cancel_replay_import;
-                        SettingsSection::new(
-                            SettingsPage::Select,
-                            tr!(text, "delete-score-section-title"),
-                        )
-                        .scope(tr!(text, "settings-scope-profile"))
-                        .id_salt("select_delete_local_score")
-                        .show(ui, |ui| {
-                            ui.small(tr!(text, "delete-score-section-help"));
-                            ui.add_space(4.0);
-                            let selected_chart = (info.scene == "Select")
-                                .then_some(chart_tool_target)
-                                .flatten()
-                                .filter(|row| row.score_sha256().is_some());
-                            if let Some(row) = selected_chart {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.strong(tr!(text, "delete-score-target-chart"));
-                                    ui.label(row.display_title());
-                                });
-                                ui.add_space(4.0);
-                                let button_label = text.text("delete-score-open-button");
-                                if ui.add(widgets::danger_button(ui, &button_label)).clicked() {
-                                    request_open_delete_score_dialog = true;
-                                }
-                            } else {
-                                ui.small(tr!(text, "delete-score-chart-required"));
-                                let button_label = text.text("delete-score-open-button");
-                                ui.add_enabled(false, widgets::danger_button(ui, &button_label));
-                            }
-                        });
-                        SettingsSection::new(SettingsPage::General, tr!(text, "menu-storage"))
-                            .id_salt("settings_general_directories")
-                            .show(ui, |ui| {
-                                build_storage_section(
+                        ),
+                        SettingsPage::Downloads => {
+                            ui.add_enabled_ui(settings_editable, |ui| {
+                                save_app_config |= ui
+                                    .checkbox(
+                                        &mut app_config.downloads.merge_existing,
+                                        text.text("merge-download-setting"),
+                                    )
+                                    .changed();
+                                save_app_config |= downloads::build_archive_setting(
                                     ui,
-                                    app_paths,
-                                    profile_root,
-                                    directory_open_status,
-                                    cache_cleanup,
+                                    &mut app_config.downloads.http_keep_archive,
                                     text,
                                 );
                             });
-                        build_third_party_notice_page(ui, app_paths, license_notice_text);
-                        let skin_actions = build_skin_panel(
+                            ui.separator();
+                            download_commands.extend(downloads::build_download_page(
+                                ui,
+                                downloads,
+                                &mut self.download_list,
+                                download_preview,
+                                download_scope.as_ref(),
+                                info.scene == "Select",
+                                difficulty_tables,
+                                text,
+                            ));
+                        }
+                        SettingsPage::CourseEditor => {
+                            course_editor_action = build_course_editor_page(
+                                ui,
+                                &mut self.course_editor,
+                                course_editor,
+                                profile_root,
+                                info.scene == "Select",
+                                text,
+                            );
+                        }
+                        SettingsPage::RandomTrainer => {
+                            build_random_trainer_page(ui, random_trainer, text);
+                        }
+                        SettingsPage::Debug => build_debug_page(
                             ui,
-                            &mut profile_config.skin,
-                            skin_meta,
-                            skin_catalog,
-                            app_paths,
-                            &mut self.skin_ui_path_cache,
+                            info,
+                            log_buffer,
+                            &mut self.debug_log_filter,
+                            &mut self.debug_log_autoscroll,
                             text,
-                        );
-                        save_profile_config |= skin_actions.save;
-                        reset_skin_config |= skin_actions.reset;
-                        skin_reload_request.union(skin_actions.reload);
-                        SettingsFeedback::changed(
-                            ctx,
-                            before_app != serde_json::to_value(&*app_config).ok(),
-                            before_profile != serde_json::to_value(&*profile_config).ok(),
-                        );
-                        obs_enabled_changed |=
-                            before_obs != serde_json::to_value(&app_config.obs).ok();
+                        ),
+                        _ => {
+                            self.settings_diff.sync_before(app_config, profile_config);
+                            let profile_settings_actions = build_profile_settings_panel(
+                                ui,
+                                ProfileSettingsPanelContext {
+                                    app_paths,
+                                    profile: profile_config,
+                                    app_config,
+                                    show_fps,
+                                    ir_login,
+                                    ir_device_key: &mut self.ir_device_key,
+                                    ir_manual: &mut self.ir_manual,
+                                    profile_manager: &mut self.profile_manager,
+                                    key_config: &mut self.key_config,
+                                    profile_root,
+                                    unrestricted: settings_editable,
+                                    text,
+                                },
+                            );
+                            save_profile_config |= profile_settings_actions.save;
+                            save_app_config |= profile_settings_actions.save_app_config;
+                            key_config_action = profile_settings_actions.key_config_action;
+                            profile_action = profile_settings_actions.profile_action;
+                            // Decide / Play 中は IR 設定と同様に、一括操作・再送信を開かない。
+                            if settings_editable {
+                                build_ir_queue_section(
+                                    ui,
+                                    &profile_config.ir,
+                                    &mut self.ir_manual,
+                                    text,
+                                );
+                            }
+                            let settings_actions = build_settings_panel(
+                                ui,
+                                window,
+                                app_config,
+                                profile_config,
+                                show_fps,
+                                settings_editable,
+                                difficulty_tables,
+                                text,
+                                SettingsPanelState {
+                                    new_root_path: &mut self.settings_new_root_path,
+                                    add_root_error: &mut self.settings_add_root_error,
+                                    new_table_url: &mut self.settings_new_table_url,
+                                    add_table_error: &mut self.settings_add_table_error,
+                                    score_import_path: &mut self.score_import_path,
+                                    score_import_kind: &mut self.score_import_kind,
+                                    score_import_device_type: &mut self.score_import_device_type,
+                                    score_import_status: &self.score_import_status,
+                                    score_import_error: &self.score_import_error,
+                                    replay_import_path: &mut self.replay_import_path,
+                                    replay_import_device_type: &mut self.replay_import_device_type,
+                                    replay_import_overwrite: &mut self.replay_import_overwrite,
+                                    replay_import_status: &self.replay_import_status,
+                                    replay_import_error: &self.replay_import_error,
+                                    replay_import_progress: self.replay_import_progress,
+                                    song_scan_status,
+                                    table_fetch_status,
+                                    audio_device_picker: &mut self.audio_device_picker,
+                                    obs_scene_picker: &mut self.obs_scene_picker,
+                                    obs_connection_status,
+                                    connected_gamepads,
+                                    active_gamepad_backend,
+                                    audio_stream_info,
+                                    audio_open_error,
+                                    data_dir: &app_paths.data_dir,
+                                },
+                            );
+                            obs_enabled_changed |= settings_actions.obs_enabled_changed;
+                            save_app_config |= settings_actions.save;
+                            save_profile_config |= settings_actions.save_profile;
+                            check_for_update |= settings_actions.check_update;
+                            trigger_song_rescan |= settings_actions.rescan;
+                            trigger_full_song_rescan |= settings_actions.full_rescan;
+                            song_scan_requests.extend(settings_actions.song_scan_requests);
+                            table_fetch_urls.extend(settings_actions.table_fetch_urls);
+                            apply_audio_output |= settings_actions.apply_audio;
+                            score_import_request = settings_actions.score_import_request;
+                            replay_import_request = settings_actions.replay_import_request;
+                            cancel_replay_import = settings_actions.cancel_replay_import;
+                            SettingsSection::new(
+                                SettingsPage::Select,
+                                tr!(text, "delete-score-section-title"),
+                            )
+                            .scope(tr!(text, "settings-scope-profile"))
+                            .id_salt("select_delete_local_score")
+                            .show(ui, |ui| {
+                                ui.small(tr!(text, "delete-score-section-help"));
+                                ui.add_space(4.0);
+                                let selected_chart = (info.scene == "Select")
+                                    .then_some(chart_tool_target)
+                                    .flatten()
+                                    .filter(|row| row.score_sha256().is_some());
+                                if let Some(row) = selected_chart {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.strong(tr!(text, "delete-score-target-chart"));
+                                        ui.label(row.display_title());
+                                    });
+                                    ui.add_space(4.0);
+                                    let button_label = text.text("delete-score-open-button");
+                                    if ui.add(widgets::danger_button(ui, &button_label)).clicked() {
+                                        request_open_delete_score_dialog = true;
+                                    }
+                                } else {
+                                    ui.small(tr!(text, "delete-score-chart-required"));
+                                    let button_label = text.text("delete-score-open-button");
+                                    ui.add_enabled(
+                                        false,
+                                        widgets::danger_button(ui, &button_label),
+                                    );
+                                }
+                            });
+                            SettingsSection::new(SettingsPage::General, tr!(text, "menu-storage"))
+                                .id_salt("settings_general_directories")
+                                .show(ui, |ui| {
+                                    build_storage_section(
+                                        ui,
+                                        app_paths,
+                                        profile_root,
+                                        directory_open_status,
+                                        &mut self.storage_description,
+                                        &mut self.cache_cleanup,
+                                        text,
+                                    );
+                                });
+                            build_third_party_notice_page(ui, app_paths, license_notice_text);
+                            let skin_actions = build_skin_panel(
+                                ui,
+                                &mut profile_config.skin,
+                                skin_meta,
+                                skin_catalog,
+                                app_paths,
+                                &mut self.skin_ui_path_cache,
+                                text,
+                            );
+                            save_profile_config |= skin_actions.save;
+                            reset_skin_config |= skin_actions.reset;
+                            skin_reload_request.union(skin_actions.reload);
+                            let diff = self.settings_diff.finish(app_config, profile_config);
+                            SettingsFeedback::changed(ctx, diff.app, diff.profile);
+                            obs_enabled_changed |= diff.obs;
+                            table_sources_changed |= diff.table_sources;
+                        }
                     }
                 };
                 let menu_expanded = build_menu_window(
@@ -697,6 +722,11 @@ impl EguiLayer {
                     course_stage_result,
                     build_contents,
                 );
+                if !*visible_flag {
+                    self.last_menu_page = None;
+                    self.profile_manager.summaries.invalidate();
+                    self.settings_diff.clear();
+                }
                 let result_details = course_result.map(ResultPanelDetails::Course).or_else(|| {
                     play_result.map(|play| ResultPanelDetails::Play(play.displayed_lanes()))
                 });
@@ -749,6 +779,7 @@ impl EguiLayer {
             trigger_full_song_rescan,
             song_scan_requests,
             merged_songs_changed: std::mem::take(&mut self.merge_folders.batch_changed),
+            table_sources_changed,
             table_fetch_urls,
             score_import_request,
             replay_import_request,
