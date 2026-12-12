@@ -33,6 +33,7 @@ db.batch = ((statements: Parameters<typeof db.batch>[0]) => {
   return libsqlBatch(statements)
 }) as typeof db.batch
 mock.module('hub:db', () => ({ db, schema }))
+mock.module('hub:blob', () => ({ blob: { delete: mock(async () => {}) } }))
 
 const runtimeConfig = { ir: { adminUserIds: 'admin', providerKey: 'bmz-test' } }
 Object.assign(globalThis, {
@@ -89,6 +90,9 @@ const refreshHandler = (await import('../../api/v1/auth/refresh.post')).default 
 const logoutHandler = (await import('../../api/v1/auth/logout.post')).default as Handler
 const registerHandler = (await import('../../api/v1/auth/register.post')).default as Handler
 const scoresPostHandler = (await import('../../api/v1/scores.post')).default as Handler
+const accountDeleteHandler = (await import('../../api/v1/account/index.delete')).default as Handler
+const chartDeleteHandler = (await import('../../api/v1/charts/[sha256]/self-scores.delete'))
+  .default as Handler
 const courseScoresPostHandler = (await import('../../api/v1/course-scores.post')).default as Handler
 const clientVersionGetHandler = (await import('../../api/v1/admin/client-version.get'))
   .default as Handler
@@ -200,6 +204,31 @@ async function expectHttpError(promise: Promise<unknown>, statusCode: number, co
   }
   throw new Error(`expected HTTP ${statusCode}`)
 }
+
+test('chart and account DELETE require a body and keep ownership and password checks', async () => {
+  const { accessToken: token } = await createAuthTokens('alice')
+  const payload = submission({ key: 'delete-route' })
+  await submitScore({ id: 'alice' }, payload, [], 10)
+  await submitScore({ id: 'bob' }, submission({ key: 'other-owner' }), [], 10)
+  const options = { token, method: 'DELETE', params: { sha256: CHART_A } }
+  await expectHttpError(chartDeleteHandler(event(options)), 400)
+  await chartDeleteHandler(event({ ...options, body: { scope: 'all_buckets' } }))
+  expect((await db.select().from(schema.scores)).map((row) => row.playerId)).toEqual(['bob'])
+  await expectHttpError(
+    scoresPostHandler(event({ token, method: 'POST', body: { ...payload } })),
+    410,
+    'SCORE_DELETED',
+  )
+  await expectHttpError(accountDeleteHandler(event(options)), 400)
+  await expectHttpError(
+    accountDeleteHandler(event({ ...options, body: { current_password: 'wrong' } })),
+    401,
+  )
+  expect(
+    await accountDeleteHandler(event({ ...options, body: { current_password: 'alice-password' } })),
+  ).toEqual({ deleted: true })
+  expect(await db.query.users.findFirst({ where: eq(schema.users.id, 'alice') })).toBeUndefined()
+})
 
 test('rival best scores page through identities, protect visibility, and use the EX best seed', async () => {
   const path = '/api/v1/rivals/alice/scores?rule_mode=Beatoraja&limit=1'

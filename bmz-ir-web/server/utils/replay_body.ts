@@ -9,6 +9,15 @@ function requestStream(event: H3Event): ReadableStream<Uint8Array> | undefined {
   if (event._requestBody) {
     return new Response(event._requestBody).body ?? undefined
   }
+  // Nitro 2 only forwards POST, PUT and PATCH bodies into its mock Node request.
+  // Reading that socket for a nonempty DELETE waits forever for an end event.
+  if (event.method === 'DELETE') {
+    const platform = event.context.cloudflare ?? event.context._platform?.cloudflare
+    const request = platform?.request
+    if (request?.method === 'DELETE' && !request.bodyUsed) {
+      return request.body ?? undefined
+    }
+  }
   if (event.web?.request?.body || '__unenv__' in req) {
     return getRequestWebStream(event)
   }

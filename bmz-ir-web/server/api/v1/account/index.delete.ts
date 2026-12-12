@@ -10,8 +10,8 @@ interface DeleteAccountBody {
 
 export default defineEventHandler(async (event) => {
   const user = await requireIrUser(event)
-  const body = (await readBody(event)) as DeleteAccountBody
-  const currentPassword = readPassword(body.current_password)
+  const body = await readBody<DeleteAccountBody | null>(event)
+  const currentPassword = readPassword(body?.current_password)
 
   if (!currentPassword) {
     throw createError({ statusCode: 400, statusMessage: 'current_password is required' })

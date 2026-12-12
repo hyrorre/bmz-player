@@ -1,4 +1,7 @@
 import { beforeEach, expect, mock, test } from 'bun:test'
+import { createApp, eventHandler, readBody, toNodeListener } from 'h3'
+import { fetchNodeRequestHandler } from 'node-mock-http'
+import requestBodyMiddleware from '../server/middleware/00.request-body'
 import { MAX_REPLAY_BYTES } from '../shared/constants/ir'
 import { MAX_REQUEST_BODY_BYTES } from '../shared/utils/request_body_limit'
 
@@ -10,6 +13,53 @@ mock.module('nitropack/presets/cloudflare/runtime/cloudflare-module', () => ({
 const { default: worker } = await import('../worker')
 const run = (request: Request) => worker.fetch(request as never, {} as never, {} as never)
 beforeEach(() => fetchHandler.mockClear())
+
+test('GET and HEAD with an empty stream are delegated without rebuilding the request', async () => {
+  for (const method of ['HEAD', 'GET']) {
+    const request = new Request('https://ir.example.invalid/manual', {
+      method,
+      headers: { 'content-length': '0' },
+    })
+    Object.defineProperty(request, 'body', { value: new Blob([]).stream() })
+    expect((await run(request)).status).toBe(200)
+    expect(fetchHandler.mock.calls.at(-1)?.[0]).toBe(request)
+  }
+})
+
+test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', async () => {
+  const app = createApp({
+    onRequest(event) {
+      event.context._platform = event.node.req.__unenv__._platform
+    },
+  })
+    .use(requestBodyMiddleware)
+    .use(eventHandler(async (event) => (await readBody(event)) ?? { empty: true }))
+  const handler = toNodeListener(app)
+  for (const [path, payload] of [
+    ['/api/v1/charts/abc/self-scores', { scope: 'all_buckets' }],
+    ['/api/v1/charts/abc/self-scores', { scope: 'bucket', rule_mode: 'bms' }],
+    ['/api/v1/account', { current_password: 'test' }],
+    ['/api/v1/scores/id', undefined],
+  ] as const) {
+    // Nitro passes headers and platform context, but no body, for DELETE.
+    fetchHandler.mockImplementationOnce(async (request) =>
+      fetchNodeRequestHandler(handler, path, {
+        method: request.method,
+        headers: request.headers,
+        context: { _platform: { cloudflare: { request } } },
+      }),
+    )
+    const response = await run(
+      new Request('https://ir.example.invalid' + path, {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(payload ?? { empty: true })
+  }
+})
 
 test('the Worker rejects an oversized stream before Nitro buffers it', async () => {
   let sent = 0
@@ -54,6 +104,7 @@ test('the Worker delegates bounded bodies, GETs and scheduled events', async () 
 test('ordinary bodies accept exactly 256 KiB and reject one more byte on every other route', async () => {
   for (const [method, path] of [
     ['POST', '/api/v1/scores'],
+    ['DELETE', '/api/v1/account'],
     ['POST', '/api/v1/course-scores'],
     ['POST', '/api/v1/scores/id/replay/upload-url'],
     ['POST', '/api/v1/scores/id/replay/upload'],

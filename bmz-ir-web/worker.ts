@@ -9,7 +9,11 @@ export default {
   ...nitroWorker,
   async fetch(...args: Parameters<WorkerFetch>): Promise<Awaited<ReturnType<WorkerFetch>>> {
     const [request, env, context] = args
-    if (!request.body) return nitroWorker.fetch!(request, env, context)
+    // Workers can expose an empty stream even for HEAD with Content-Length: 0.
+    // Fetch forbids constructing a GET/HEAD Request with a body, including zero bytes.
+    if (!request.body || request.method === 'HEAD' || request.method === 'GET') {
+      return nitroWorker.fetch!(request, env, context)
+    }
     try {
       const body = await readLimitedBody(
         request.body as unknown as ReadableStream<Uint8Array>,

@@ -345,6 +345,7 @@ RANDOMが検出されていない譜面でノーツ数やBPM、譜面フラグ�
 ### 入力の上限
 
 通常の要求本文は256 KiB、`PUT /api/v1/scores/{id}/replay/upload`だけは4 MiBまでです。
+Cloudflareでは、退会と譜面別削除の `DELETE` 本文もWorkerで制限し、NitroのCloudflareコンテキストに残るRequestから読み取ります。GETとHEADは本文を再構築せずに渡します。
 Cloudflare WorkerではNitroが本文をbuffer化する前に、Nodeの開発用サーバーではmiddlewareで
 ストリームを制限します。Content-Lengthがない場合や申告値より大きい本文も検査し、超過は413を返します。
 

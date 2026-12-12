@@ -660,30 +660,22 @@ async function deleteSelfChartScoresSnapshot(
     return { deleted_count: 0, chart_sha256: chartSha256 }
   }
 
-  const deletedAtMs = Date.now()
   const profiles = schema.profiles
-  const insertTombstones =
-    scope.scope === 'all_buckets'
-      ? db.run(sql`
-          INSERT OR IGNORE INTO deleted_score_tombstones (player_id, idempotency_key, deleted_at)
-          SELECT player_id, idempotency_key, ${deletedAtMs}
-          FROM scores
-          WHERE player_id = ${playerId}
-            AND chart_sha256 = ${chartSha256}
-            AND idempotency_key != ''
-        `)
-      : db.run(sql`
-          INSERT OR IGNORE INTO deleted_score_tombstones (player_id, idempotency_key, deleted_at)
-          SELECT player_id, idempotency_key, ${deletedAtMs}
-          FROM scores
-          WHERE player_id = ${playerId}
-            AND chart_sha256 = ${chartSha256}
-            AND ln_policy = ${scope.ln_policy}
-            AND double_option = ${scope.double_option}
-            AND rule_mode = ${scope.rule_mode}
-            AND scoring = ${scope.scoring}
-            AND idempotency_key != ''
-        `)
+  // D1 batch requires a bindable query builder. Use the exact deletion predicate
+  // so that only keys belonging to the selected scope are retired.
+  const insertTombstones = db
+    .insert(deletedScoreTombstones)
+    .select(
+      db
+        .select({
+          playerId: schema.scores.playerId,
+          idempotencyKey: schema.scores.idempotencyKey,
+          deletedAt: sql<number>`${Date.now()}`.as('deleted_at'),
+        })
+        .from(schema.scores)
+        .where(and(scoreWhere, ne(schema.scores.idempotencyKey, ''))),
+    )
+    .onConflictDoNothing()
 
   const statements = [
     db
