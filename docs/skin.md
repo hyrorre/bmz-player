@@ -911,6 +911,81 @@ skin.note = {
 - [AUTO SCRATCHのノーツを非表示](settings.md#auto-scratchのノーツ表示)にした場合は描画しません。
 - beatorajaはJSON / Luaとも`note`内の未知のキーを無視するため、beatorajaでの読み込みには影響しません。
 
+## KaleidBeat同梱スキンの互換機能
+
+Lua / JSONの定義を読みます。フォルダ名やファイル名は判定に使いません。
+譜面側の仕様は[KaleidBeat拡張](kaleid.md)、対応範囲は[スキン互換の対応状況](skin-compatibility.md)を参照してください。
+
+### 選曲と画面間の連携
+
+`songlist.text`の各行では、任意のIDでその行の曲名やフォルダ名を表示できます。
+明示した参照、定数、Luaの値があればそちらを使います。
+
+選曲（type 5）で`keysfilter = "owned"`を指定すると、ALLと有効な曲ルートに登録された鍵盤モードを巡回します。
+この指定を使う選曲画面では以下の番号をKaleidBeatの順序で解釈します。
+
+| 定義 | 内容 |
+| --- | --- |
+| `text 60`、`event_index(12)` / `(77)` | 鍵盤フィルター、ソート、ターゲット。対応する項目のないライバル指定はターゲット番号が−1 |
+| `act 1..=3` | PLAY / ASSIST / DETAILの開閉。[選曲での操作](controls.md#kaleidbeatの選曲パネル) |
+| `act` / `event_index` 56、71、73 | BATTLE、GHOST、BGA SIZE。BATTLEにはBMZのAUTOPLAY BATTLEを使用 |
+| `event_index` 301〜307、330〜332 | 各アシスト、LANE COVER / LIFT / HIDDENの有効状態 |
+| `act 92..=96`、`number 45..=49` | 同一フォルダのBEGINNER〜INSANEへの移動と各レベル。現在の一覧に移動先がなければ関連譜面の一覧を開く |
+| `op 500..=519` | 難易度順に5個ずつ、なし / あり / 1譜面 / 複数譜面 |
+| `op 520 + 10 × d + k` | 難易度はd=0〜4。k=0〜7は未プレイ / FAILED / EASY / NORMAL / HARD / FULL COMBO以上 / EX-HARD / ASSIST系 |
+
+GHOSTはスキン向けの表示設定です。この選曲画面とプレイ画面では
+`op 34..=37` がOFF / TYPE A / TYPE B / TYPE Cに対応します。
+[設定の保存](settings.md)も参照してください。
+
+`op 2330`は起動後、最初の選曲画面を離れるまで有効です。
+選曲の`sharedop`に並べた正の番号は通常とコースのリザルトに渡します。
+同梱スキンでは毎回カーテンを開く設定のとき、`sharedop = {2340}`で終了時の閉幕を選びます。
+
+### 動画、カーソル、文字
+
+- 動画の`source.alpha = "bottom"`は上半分のRGBに下半分のグレースケールを不透明度として適用します。
+  切り出し座標には元の動画の寸法を使います。高さが奇数なら変換を省きます。
+- 動画の`source.loop = false`は初回表示から1回再生し、末尾の画像を保ちます。
+  一時的な非表示や再表示では巻き戻さず、画面へ再入場すると再生し直せます。
+- 選曲とリザルトの`image.mouseCursor = true`はマウス座標に対して配置し、スキンの最後に描きます。
+  ホットスポットはdestinationの相対位置で指定します。画面上に描いたときはOSカーソルを隠します。
+- 文字の`gradientTop` / `gradientBottom`は`colorTop` / `colorBottom`と同じです。
+  `gradientStops = {{0,"ffffffff"}, {0.6,"99bbffff"}, {1,"334488ff"}}`は
+  行の上端を0、下端を1として文字本体に縦のグラデーションを掛けます。
+  2〜64個の昇順の位置とRGB / RGBAを指定します。多段指定が有効なら2色指定より優先します。
+
+### プレイとBattle
+
+- `judge.numbers[].fixedGap = true`では先頭の桁を指定X座標から左詰めで描きます。
+  `judge.shift`による判定文字とコンボ全体の移動は有効です。
+- `note.cnstart` / `cnend` / `cnbody` / `cnbodyActive`でCNの画像を指定します。
+  LN / CN / HCNでは始点と終点に`lnstartActive` / `lnendActive`等の押下中画像を使えます。
+  押下中の専用画像がなければ通常画像、CNの専用定義がなければLNの画像を使います。
+  LNの終端表示はプレイ設定に従います。
+- `note.drawOrder`にはノーツ配列の番号を1始まりで奥から手前へ、全レーンを1回ずつ指定します。
+  欠け、重複、範囲外の番号があれば既定の描画順に戻ります。
+- `scratchangle = {idle = 120, scratch = 540}`は通常時と入力中の回転速度を度/秒で指定します。
+  READY中も左右の入力方向を反映します。省略時はbeatorajaの回転周期を使います。
+- `gauge2p`を持つBattleでは、AUTOPLAY BATTLE / G-BATTLEの相手のゲージを描きます。
+  2Pの最大コンボ、ゲージ残量、判定数は`number 125`、`127`、`130..=134`です。
+  `number 15` / `3313`と`offset 3004`には両側共通のカバー量、緑数字、カバー位置を使います。
+
+### リザルト
+
+- `gaugegraph.stage`は1始まりの曲番号です。表示ゲージを選んでから曲境界で切り出します。
+  省略または0は全体、存在しない曲は非表示です。`number 250..=259`は先頭10曲のレベルです。
+- 単曲とコースの途中結果では、各ゲージがプレイ中に初めて0になった地点をLua読み込み時から参照できます。
+  `op 2310+n`は脱落の有無、`number 2310+n`はその時点の判定済みノーツ数、
+  `number 2320+n`は譜面上の小節番号、`number 2302`は最終小節番号です。
+  n=0〜5はASSIST EASY〜HAZARDで、段位では2〜4がCLASS / EX-CLASS / EX-HARD CLASSです。
+  地雷とHCNの減少を含み、引き継いだ0や途中終了後のグラフの0埋めは含みません。
+  `event_index(40)`はグラフに表示中のゲージに追従します。
+- `Gdx.input:isKeyPressed(900001)`は論理SELECT（E2）の押下状態を返します。
+  互換用のLua関数で処理し、JavaやOSのキー状態へのアクセスは提供しません。
+- `timingdistributiongraph.backTexOff = 1`は判定幅の背景だけを省きます。
+  分布、平均、標準偏差の表示は各定義に従います。
+
 ## KaleidBeat拡張のノーツ
 
 KaleidBeat拡張のノーツは、スキンに専用の定義がなくても既存のノーツ画像で描画します。
