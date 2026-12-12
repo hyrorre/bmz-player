@@ -1559,6 +1559,7 @@ pub fn build_practice_prepared_from_preloaded(
             .collect(),
     ));
     let mut skin_attempt = preloaded.skin_attempt;
+    skin_attempt.ghost_display = profile.play.ghost_display.min(3);
     skin_attempt.session_mode_index =
         Some(crate::skin_extension::session_mode_index(SessionMode::Practice));
     skin_attempt.effective_key_mode = Some(session.primary_key_mode);
@@ -1662,6 +1663,7 @@ pub fn build_prepared_play_session_from_preloaded(
     let mut session = session;
     session.audio_mix.chart_normalization_gain = preloaded.chart_normalization_gain;
     let mut skin_attempt = preloaded.skin_attempt;
+    skin_attempt.ghost_display = profile.play.ghost_display.min(3);
     skin_attempt.effective_key_mode = Some(session.primary_key_mode);
     skin_attempt.hsfix_index = usize::try_from(session.hsfix_index).ok();
     skin_attempt.gauge_auto_shift_index =

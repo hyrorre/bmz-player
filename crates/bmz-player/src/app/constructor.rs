@@ -380,6 +380,7 @@ impl WinitApp {
                 select_analog_suppress_until_idle: false,
                 select_scene_timer_armed: false,
                 select_scene_started_at: now,
+                left_first_select: false,
                 select_bar_started_at: now,
                 option_panel_started_at: now,
                 option_panel_off_started_at: [None; 6],

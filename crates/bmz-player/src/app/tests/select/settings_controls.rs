@@ -32,6 +32,117 @@ fn two_controller_app(
 
 #[test]
 #[ignore = "creates a Winit event loop; run alone with --ignored"]
+fn kaleid_owned_select_routes_buttons_and_sibling_jumps_through_the_app() {
+    use bmz_render::skin::{SkinClickHit, SkinClickTarget, SkinContext};
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let (mut app, _, _) = two_controller_app(&event_loop, &data);
+    app.ui.focused = true;
+    app.select.select_items = (1..=5)
+        .map(|difficulty| {
+            let mut row = select_chart_row(difficulty);
+            let chart = row.chart.as_mut().unwrap();
+            chart.folder_path = r"C:\music\same".into();
+            chart.difficulty_name = difficulty.to_string();
+            SelectItem::Chart(row)
+        })
+        .collect();
+    app.select.selected_index = 0;
+    app.select.select_mode_filter = SelectModeFilter::All;
+    let set_skin = |app: &mut WinitApp, filter: &str| {
+        let shared = if filter == "owned" { vec![2340] } else { Vec::new() };
+        app.renderer.set_select_skin_context(SkinContext::from_manifest_and_document(
+            default_skin_manifest(),
+            serde_json::from_value(serde_json::json!({
+                "type": 5, "keysfilter": filter, "sharedop": shared
+            }))
+            .unwrap(),
+            [],
+        ));
+    };
+    let click = |app: &mut WinitApp, event_id, x| {
+        app.handle_select_skin_click(
+            SkinClickHit {
+                target: SkinClickTarget::Event { event_id, click: 2 },
+                rect: bmz_render::plan::Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
+            },
+            MouseButton::Left,
+            x,
+            0.5,
+        );
+    };
+    set_skin(&mut app, "owned");
+    assert!(app.select_snapshot().first_select);
+    app.update_window_title_for_scene(AppSceneKind::Select);
+    app.update_window_title_for_scene(AppSceneKind::Decide);
+    app.update_window_title_for_scene(AppSceneKind::Select);
+    assert!(!app.select_snapshot().first_select);
+    for slot in [ResultSkinSlot::Normal, ResultSkinSlot::Course] {
+        assert!(app.result_lua_runtime_state(slot, false, None).option_values[&2340]);
+    }
+    let key = |app: &WinitApp, index| {
+        ["Z", "S", "X", "D", "C", "F", "V", "G", "B"]
+            .into_iter()
+            .map(|name| {
+                *app.test_input(&PhysicalControl::KeyboardKey(name.into()), true, false).scene()
+            })
+            .find(|control| control.is_ui_key(index))
+            .expect("default select key")
+    };
+    let initial_gauge = app.select.gauge_option;
+    app.select.double_option = DoubleOption::Off;
+    app.apply_play_option_input(&key(&app, 4));
+    assert_eq!(app.select.double_option, DoubleOption::Flip);
+    assert_eq!(app.select.gauge_option, initial_gauge);
+    app.select.double_option = DoubleOption::Off;
+    let arrange = app.select.arrange_option_2p;
+    app.apply_play_option_input(&key(&app, 6));
+    assert_ne!(app.select.arrange_option_2p, arrange);
+    app.apply_play_option_input(&key(&app, 7));
+    assert_eq!(app.select.arrange_option_2p, arrange);
+    let shift = app.select_snapshot().gauge_auto_shift;
+    app.apply_detail_option_control(&key(&app, 2));
+    assert_ne!(app.select_snapshot().gauge_auto_shift, shift);
+    for panel in [1, 2, 3] {
+        click(&mut app, panel, 0.8);
+        app.update_select_option_panel();
+        assert_eq!(i32::from(app.select.select_option_panel), panel);
+    }
+    app.boot.profile_config.play.ghost_display = 0;
+    click(&mut app, 71, 0.2);
+    assert_eq!(app.boot.profile_config.play.ghost_display, 3);
+    click(&mut app, 71, 0.8);
+    assert_eq!(app.select_snapshot().skin_attempt.ghost_display, 0);
+    app.boot.profile_config.play.bga_expand = BgaExpandConfig::KeepAspect;
+    click(&mut app, 73, 0.8);
+    assert!(app.select_snapshot().bga_expanded);
+    click(&mut app, 3, 0.8);
+    assert_eq!(app.select.select_option_panel, 0);
+    for difficulty in [5, 2, 4, 1, 3] {
+        click(&mut app, 91 + difficulty, 0.8);
+        assert_eq!(app.select.selected_index, difficulty as usize - 1);
+    }
+    click(&mut app, 56, 0.8);
+    assert_eq!(app.select.session_mode, SessionMode::AutoplayBattle);
+    click(&mut app, 56, 0.2);
+    assert_eq!(app.select.session_mode, SessionMode::Normal);
+    set_skin(&mut app, "");
+    for slot in [ResultSkinSlot::Normal, ResultSkinSlot::Course] {
+        assert!(!app.result_lua_runtime_state(slot, false, None).option_values[&2340]);
+    }
+    for event in [1, 56, 71, 96] {
+        click(&mut app, event, 0.8);
+    }
+    assert_eq!(app.select.select_option_panel, 0);
+    assert_eq!(app.select.session_mode, SessionMode::Normal);
+    assert_eq!(app.boot.profile_config.play.ghost_display, 0);
+    assert_eq!(app.select.selected_index, 2);
+}
+
+#[test]
+#[ignore = "creates a Winit event loop; run alone with --ignored"]
 fn settings_folder_ignores_e2_while_browsing_editing_and_listening() {
     use crate::config::key_config::{
         KeyBindingSlot, KeyBindingTarget, apply_play_binding, format_play_binding,

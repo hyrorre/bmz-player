@@ -126,6 +126,29 @@ pub(super) fn gaugegraph_sample_ratio(index: usize, sample_count: usize) -> f32 
     if sample_count == 0 { 0.0 } else { index as f32 / sample_count as f32 }
 }
 
+/// A section marker belongs to the first sample of the new song. The first
+/// sample is already the start of stage 1, even if a producer marks it too.
+pub(super) fn gaugegraph_stage_range(
+    points: &[crate::snapshot::ResultGaugeGraphPoint],
+    stage: usize,
+) -> std::ops::Range<usize> {
+    if stage == 0 {
+        return 0..points.len();
+    }
+    let mut start = 0;
+    let mut current = 1;
+    for (index, point) in points.iter().enumerate().skip(1) {
+        if point.course_section_start {
+            if current == stage {
+                return start..index;
+            }
+            current += 1;
+            start = index;
+        }
+    }
+    if current == stage { start..points.len() } else { 0..0 }
+}
+
 pub(super) fn gaugegraph_rect_batch(
     points: &[crate::snapshot::ResultGaugeGraphPoint],
     layout: GaugeGraphLayout,

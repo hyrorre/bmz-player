@@ -109,6 +109,9 @@ pub(in crate::skin) fn test_skin_op(
             let rank = op - LR2_RESULT_RANK_BASE;
             (rank >= 10) == state.lr2_result_flip && result_rank_op_matches(300 + rank % 10, state)
         }
+        34..=37 if state.select_owned_keys || state.play_screen => {
+            op == 34 + i32::from(state.skin_attempt.ghost_display)
+        }
         40 => !state.bga_enabled,
         SKIN_OPTION_BMZ_BEST_SCORE_OPTIONS_AVAILABLE => {
             state.skin_attempt.best_score_options.is_some()
@@ -473,6 +476,9 @@ pub(in crate::skin) fn test_skin_op(
         // Result 画面以外 (result_failed == None) では両方 false。
         90 => state.result_failed == Some(false),
         91 => state.result_failed == Some(true),
+        2310..=2315 if state.result_failed.is_some() => {
+            state.result_gauge_deaths.points[(op - 2310) as usize].is_some()
+        }
         // OPTION_AUTOPLAYOFF / OPTION_AUTOPLAYON
         32 => !state.autoplay,
         33 => state.autoplay,
@@ -513,6 +519,24 @@ pub(in crate::skin) fn test_skin_op(
             state.judge_index[2].is_some_and(|index| index > 0)
                 && state.judge_timing_sign[2] == Some(-1)
         }
+        // These overlap skin-defined options. Only Select skins opting into
+        // the owned key filter use the KaleidBeat difficulty/lamp numbering.
+        500..=519 if state.select_owned_keys => {
+            let slot = (op - 500) as usize % 5;
+            state.select_same_folder.is_some_and(|slots| match op {
+                500..=504 => slots[slot].charts == 0,
+                505..=509 => slots[slot].charts > 0,
+                510..=514 => slots[slot].charts == 1,
+                _ => slots[slot].charts > 1,
+            })
+        }
+        520..=567 if state.select_owned_keys && (op - 520) % 10 <= 7 => {
+            const LAMPS: [i32; 11] = [0, 1, 7, 7, 2, 3, 4, 6, 5, 5, 5];
+            state.select_same_folder.is_some_and(|slots| {
+                let slot = slots[((op - 520) / 10) as usize];
+                slot.charts > 0 && LAMPS.get(slot.clear_index as usize) == Some(&((op - 520) % 10))
+            })
+        }
         // OPTION_COURSE_STAGE1..4 / OPTION_COURSE_STAGE_FINAL
         280 => state.course_stage == Some(CourseStageMarker::Stage1),
         281 => state.course_stage == Some(CourseStageMarker::Stage2),
@@ -521,6 +545,7 @@ pub(in crate::skin) fn test_skin_op(
         289 => state.course_stage == Some(CourseStageMarker::Final),
         // OPTION_MODE_COURSE
         290 => state.course_stage.is_some(),
+        2330 if state.select_screen => state.first_select,
         // beatoraja defines OPTION_MODE_NONSTOP / EXPERT / GRADE (291..293)
         // but does not expose BooleanProperty handlers for them.  Return
         // false here instead of falling through to skin property defaults.

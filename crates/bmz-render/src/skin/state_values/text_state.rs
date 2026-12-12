@@ -140,7 +140,14 @@ pub(super) fn skin_state_text_with_draw_state(
             state.table_text_fallback,
         );
     }
-    if is_select_bar_text_id(&text.id) {
+    // A songlist.text slot supplies its row title even when the skin chose
+    // an arbitrary object id. Keep explicit values and ordinary text refs.
+    if is_select_bar_text_id(&text.id)
+        || (!state.bar_text.is_empty()
+            && text.ref_id == 0
+            && text.value.is_none()
+            && text.value_expr.is_empty())
+    {
         return state.bar_text.to_string();
     }
     match text.id.as_str() {
@@ -221,6 +228,7 @@ pub(super) fn skin_main_state_text(
         1 => state.rival_or_target_name.unwrap_or_default().to_string(),
         2 => state.player_name.to_string(),
         3 => target_setting_name(state.target),
+        60 if draw_state.is_some_and(|s| s.select_owned_keys) => state.select_mode.to_string(),
         10 | 12 => {
             let title = if ref_id == 10 {
                 state.title.to_string()
@@ -445,6 +453,7 @@ pub(super) fn lua_main_state_text_values(
         16,
         17,
         30,
+        60,
         1000,
         1001,
         1002,

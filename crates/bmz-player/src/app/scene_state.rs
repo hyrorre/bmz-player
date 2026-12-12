@@ -188,6 +188,7 @@ impl WinitApp {
                             }
                         },
                     ),
+                    skin_cursor_hidden: self.skin_cursor_hidden(),
                     mouse_position: self
                         .renderer
                         .result_skin_mouse_position(self.cursor_position_normalized()),

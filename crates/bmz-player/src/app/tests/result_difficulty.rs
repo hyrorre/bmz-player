@@ -19,6 +19,23 @@ fn difficulty_runtime(summary: &ResultSummary) -> bmz_skin::LuaLoadRuntimeState 
 }
 
 #[test]
+fn kaleid_result_load_exposes_dead_points_before_lua_builds_the_rows() {
+    let mut summary = debug_boot_result_summary();
+    summary.gauge_type = bmz_core::clear::GaugeType::ExClass;
+    let deaths = &mut std::sync::Arc::make_mut(&mut summary.graph).gauge_deaths;
+    deaths.last_measure = Some(89);
+    deaths.points[3] =
+        Some(bmz_render::snapshot::ResultGaugeDeathPoint { past_notes: 711, measure: 57 });
+    let state = difficulty_runtime(&summary);
+    assert_eq!(state.event_index_values[&40], 7);
+    assert_eq!(state.number_values[&2302], 89);
+    assert!(state.option_values[&2313]);
+    assert_eq!(state.number_values[&2313], 711);
+    assert_eq!(state.number_values[&2323], 57);
+    assert!(!state.option_values[&2314]);
+}
+
+#[test]
 fn result_load_difficulty_conditions_replace_previous_summary() {
     let mut summary = debug_boot_result_summary();
     let mut runtime = difficulty_runtime(&summary);

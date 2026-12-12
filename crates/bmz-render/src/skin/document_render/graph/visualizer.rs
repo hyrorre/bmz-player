@@ -45,6 +45,17 @@ macro_rules! skin_document_render_graph_visualizer_methods {
                     uncached_filtered_points.as_deref().filter(|filtered| !filtered.is_empty())
                 })
                 .unwrap_or(points);
+            let points = if graph.stage == 0 {
+                points
+            } else {
+                let range = state
+                    .result_gauge_graph_type
+                    .and_then(|kind| {
+                        cache.as_deref_mut()?.gauge_stage_range(kind, graph.stage, points)
+                    })
+                    .unwrap_or_else(|| gaugegraph_stage_range(points, graph.stage));
+                &points[range]
+            };
             if points.is_empty() {
                 return Vec::new();
             }
@@ -81,6 +92,7 @@ macro_rules! skin_document_render_graph_visualizer_methods {
             };
             let completed = render_progress >= 1.0;
             let key = graph_revision.map(|graph_revision| ResultGaugeGraphRectBatchCacheKey {
+                stage: graph.stage,
                 destination_index,
                 frame: frame.geometry_cache_frame(),
                 graph_revision,

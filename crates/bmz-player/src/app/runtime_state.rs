@@ -84,6 +84,7 @@ pub(super) struct SelectRuntimeState {
     /// Select の先頭 frame が surface へ正常に描画された後だけ scene 系 timer を進める。
     pub(super) select_scene_timer_armed: bool,
     pub(super) select_scene_started_at: Instant,
+    pub(super) left_first_select: bool,
     pub(super) select_bar_started_at: Instant,
     pub(super) option_panel_started_at: Instant,
     pub(super) option_panel_off_started_at: [Option<Instant>; 6],

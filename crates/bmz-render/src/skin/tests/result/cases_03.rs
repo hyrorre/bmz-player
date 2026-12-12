@@ -111,6 +111,114 @@ fn result_gaugegraph_draws_white_course_section_line_at_stage_boundary() {
 }
 
 #[test]
+fn kaleid_result_refs_report_dead_points_course_levels_and_visible_gauge() {
+    let mut state = SkinDrawState {
+        result_failed: Some(false),
+        result_gauge_graph_type: Some(7),
+        ..Default::default()
+    };
+    state.result_gauge_deaths.last_measure = Some(93);
+    state.result_gauge_deaths.points[3] =
+        Some(crate::snapshot::ResultGaugeDeathPoint { past_notes: 612, measure: 52 });
+    state.select_course_levels[0] = Some(8);
+    state.select_course_levels[9] = Some(11);
+    assert_eq!(skin_state_event_index(40, &state), 7);
+    assert!(test_skin_op(2313, &[], &state));
+    assert!(!test_skin_op(2312, &[], &state));
+    for (id, expected) in [(2302, 93), (2313, 612), (2323, 52), (250, 8), (259, 11)] {
+        assert_eq!(skin_state_number(id, &state), Some(expected), "ref {id}");
+    }
+    assert_eq!(skin_state_number(2324, &state), None);
+}
+
+#[test]
+fn kaleid_back_tex_off_only_removes_timing_bands() {
+    let doc: SkinDocument = serde_json::from_str(r#"{"w":1280,"h":720}"#).unwrap();
+    let destination = serde_json::from_str(r#"{"id":"graph","dst":[]}"#).unwrap();
+    let mut graph: SkinTimingDistributionGraphDef =
+        serde_json::from_str(r#"{"id":"graph","backTexOff":1,"drawAverage":1,"drawDev":0}"#)
+            .unwrap();
+    let mut distribution = crate::snapshot::ResultTimingDistribution::default();
+    distribution.add(10);
+    let frame = ResolvedSkinFrame { w: 400, h: 300, a: 255, ..Default::default() };
+    let draw = |graph: &SkinTimingDistributionGraphDef| {
+        doc.timing_distribution_graph_render_items(
+            graph,
+            &destination,
+            frame,
+            &SkinDrawState::default(),
+            &[],
+            &distribution,
+        )
+    };
+    let without = draw(&graph);
+    assert_eq!(without.len(), 2);
+    graph.back_tex_off = 0;
+    let with = draw(&graph);
+    assert!(with.len() > without.len());
+    assert!(with.ends_with(&without));
+}
+
+#[test]
+fn kaleid_stage_graphs_filter_before_slicing_and_never_reuse_other_stages() {
+    use crate::snapshot::{ResultGaugeGraphPoint, ResultGraphSnapshot};
+
+    let document: SkinDocument = serde_json::from_str(r#"{"w":1280,"h":720}"#).unwrap();
+    let destination: SkinDestinationDef =
+        serde_json::from_str(r#"{"id":"graph","dst":[]}"#).unwrap();
+    let frame = ResolvedSkinFrame { w: 640, h: 360, a: 255, ..Default::default() };
+    let mut graph = ResultGraphSnapshot::default();
+    for i in 0..6 {
+        for kind in [2, 3] {
+            graph.gauge_points.push(ResultGaugeGraphPoint {
+                time_ms: i * 500,
+                value: if kind == 2 { 10.0 + 15.0 * i as f32 } else { 90.0 },
+                max: 100.0,
+                border: 80.0,
+                gauge_type: kind,
+                course_section_start: i > 0 && i % 2 == 0,
+            });
+        }
+    }
+    let graph = Arc::new(graph);
+    let mut cache = ResultRenderCache::default();
+    cache.prepare_gauge_graph(&graph);
+    let render =
+        |stage, cache: Option<&mut ResultRenderCache>, points: &[ResultGaugeGraphPoint]| {
+            let mut def: SkinGaugeGraphDef = serde_json::from_str(r#"{"id":"graph"}"#).unwrap();
+            def.stage = stage;
+            document.gaugegraph_render_items(
+                7,
+                &def,
+                &destination,
+                frame,
+                &SkinDrawState {
+                    elapsed_ms: 2000,
+                    result_gauge_graph_type: Some(2),
+                    ..Default::default()
+                },
+                points,
+                cache,
+            )
+        };
+    let mut last = None;
+    for stage in [1, 2, 3, 1] {
+        let output = render(stage, Some(&mut cache), &graph.gauge_points);
+        let expected = render(0, None, &graph.gauge_points[4 * (stage - 1)..4 * stage]);
+        let [SkinRenderItem::RectBatch { rects, cache: Some(key) }] = output.as_slice() else {
+            panic!("stage missing");
+        };
+        let [SkinRenderItem::RectBatch { rects: expected, .. }] = expected.as_slice() else {
+            panic!("reference graph missing");
+        };
+        assert_eq!(rects, expected);
+        assert_ne!(last, Some(key.key));
+        last = Some(key.key);
+    }
+    assert!(render(4, Some(&mut cache), &graph.gauge_points).is_empty());
+}
+
+#[test]
 fn result_gaugegraph_caches_only_completed_graph_per_type_and_graph_arc() {
     use crate::snapshot::{ResultGaugeGraphPoint, ResultGraphSnapshot};
 

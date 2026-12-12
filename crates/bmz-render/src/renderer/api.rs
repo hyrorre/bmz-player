@@ -631,6 +631,15 @@ impl Renderer {
         self.result_skin_context.timer_animation_duration_ms(timer)
     }
 
+    /// Only suppress the system pointer when the last plan actually emitted cursor artwork.
+    pub fn select_skin_cursor_drawn(&self) -> bool {
+        self.select_skin_context.select_cursor_drawn()
+    }
+
+    pub fn result_skin_cursor_drawn(&self) -> bool {
+        self.result_skin_context.result_cursor_drawn()
+    }
+
     /// 選曲スキンの document (設定 UI が property/offset 定義を読むため公開)。
     pub fn select_skin_document(&self) -> Option<&SkinDocument> {
         self.select_skin_context.document()

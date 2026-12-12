@@ -42,6 +42,7 @@ impl WinitApp {
         let previous = self.integrations.last_scene_kind;
         self.integrations.last_scene_kind = Some(scene_kind);
         if previous == Some(AppSceneKind::Select) && scene_kind != AppSceneKind::Select {
+            self.select.left_first_select = true;
             self.stop_select_preview();
         }
         if should_shuffle_system_sound_sets_on_scene_enter(previous, scene_kind) {

@@ -193,6 +193,7 @@ fn pending_play_input_updates_keybeam_before_session_install() {
         visual.lane_keyon_started_at,
         visual.lane_keyoff_started_at,
         visual.lane_scratch_angle_delta_ms,
+        visual.scratch_motion,
         TimeUs(150_000),
     );
 
@@ -212,6 +213,7 @@ fn pending_play_input_updates_keybeam_before_session_install() {
         visual.lane_keyon_started_at,
         visual.lane_keyoff_started_at,
         visual.lane_scratch_angle_delta_ms,
+        visual.scratch_motion,
         TimeUs(175_000),
     );
     assert_eq!(snapshot.keyon_ms[Lane::Key1.index()], None);

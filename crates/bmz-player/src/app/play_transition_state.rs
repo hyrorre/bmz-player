@@ -618,6 +618,7 @@ pub(super) struct PendingPlayVisualInput {
     pub(super) lane_keyoff_started_at: [Option<TimeUs>; LANE_COUNT],
     held_keys: [bmz_gameplay::session::LaneKeyHold; LANE_COUNT],
     pub(super) lane_scratch_angle_delta_ms: [i64; LANE_COUNT],
+    pub(super) scratch_motion: bmz_gameplay::session::ScratchMotion,
     pub(super) scratch_angle_last_render_at: Option<TimeUs>,
 }
 
@@ -631,6 +632,7 @@ impl PendingPlayVisualInput {
             lane_keyoff_started_at: [None; LANE_COUNT],
             held_keys: std::array::from_fn(|_| Default::default()),
             lane_scratch_angle_delta_ms: [0; LANE_COUNT],
+            scratch_motion: Default::default(),
             scratch_angle_last_render_at: None,
         }
     }
@@ -663,24 +665,13 @@ impl PendingPlayVisualInput {
         let Some(last_render_at) = self.scratch_angle_last_render_at.replace(visual_now) else {
             return;
         };
-        let delta_ms = ((visual_now.0 - last_render_at.0) / 1_000).max(0);
-        if delta_ms == 0 {
-            return;
-        }
-        for lane in [Lane::Scratch, Lane::Scratch2] {
-            let lane_index = lane.index();
-            if self.lane_keyon_started_at[lane_index].is_none() {
-                continue;
-            }
-            let sign = match self.held_keys[lane_index].direction.unwrap_or(ScratchDirection::Down)
-            {
-                ScratchDirection::Up => 1,
-                ScratchDirection::Down => -1,
-            };
-            self.lane_scratch_angle_delta_ms[lane_index] =
-                (self.lane_scratch_angle_delta_ms[lane_index] + sign * delta_ms.saturating_mul(2))
-                    .rem_euclid(2_160);
-        }
+        self.scratch_motion.advance(
+            self.key_mode,
+            visual_now.0.saturating_sub(last_render_at.0),
+            &self.lane_keyon_started_at,
+            &self.held_keys,
+            &mut self.lane_scratch_angle_delta_ms,
+        );
     }
 
     pub(super) fn apply_to_session(&self, session: &mut bmz_gameplay::session::GameSession) {
@@ -688,6 +679,7 @@ impl PendingPlayVisualInput {
         session.lane_keyoff_started_at = self.lane_keyoff_started_at;
         session.lane_key_hold = self.held_keys;
         session.lane_scratch_angle_delta_ms = self.lane_scratch_angle_delta_ms;
+        session.scratch_motion = self.scratch_motion;
         session.scratch_angle_last_render_at = self.scratch_angle_last_render_at;
     }
 }
