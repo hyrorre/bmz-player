@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { readdirSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 export function checkMigrationTarget(source, worker) {
@@ -17,9 +17,22 @@ export function checkMigrationTarget(source, worker) {
   return database.migrations_dir
 }
 
-export function checkMigrationHistory(files, response) {
+function migrationNames(files) {
   const required = files.filter((file) => file.endsWith('.sql')).sort()
   if (!required.length) throw new Error('No IR migrations found')
+  return required
+}
+
+export function checkBuildMigrations(files, manifest) {
+  const required = migrationNames(files)
+  if (JSON.stringify(manifest) !== JSON.stringify(required)) {
+    throw new Error('Worker migrations do not match the checkout. Rebuild before deploying.')
+  }
+  return required
+}
+
+export function checkMigrationHistory(files, response) {
+  const required = migrationNames(files)
   const [query] = response
   if (query?.success !== true || !Array.isArray(query.results)) {
     throw new Error('Cannot verify D1 migration history')
@@ -37,6 +50,14 @@ if (import.meta.main) {
     readConfig({ config: 'wrangler.jsonc' }),
     readConfig({ config }),
   )
+  const manifest = '.output/server/ir-migrations.json'
+  const files = readdirSync(directory)
+  if (process.argv[2] === '--record-build') {
+    // Nuxt creates a fresh server output. Never retag an existing build.
+    writeFileSync(manifest, JSON.stringify(migrationNames(files)), { flag: 'wx' })
+    process.exit(0)
+  }
+  const required = checkBuildMigrations(files, JSON.parse(readFileSync(manifest, 'utf8')))
   // The project applies migrations via root Wrangler, independent of NuxtHub's
   // generated migrations_table. Read the ledger without creating or modifying it.
   const cli = fileURLToPath(
@@ -58,6 +79,6 @@ if (import.meta.main) {
     ],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
   )
-  checkMigrationHistory(readdirSync(directory), JSON.parse(output))
+  checkMigrationHistory(required, JSON.parse(output))
   console.log('D1 migrations verified.')
 }

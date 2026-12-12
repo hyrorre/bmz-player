@@ -1,5 +1,19 @@
 import { expect, test } from 'bun:test'
-import { checkMigrationHistory, checkMigrationTarget } from './check-ir-migrations.mjs'
+import {
+  checkBuildMigrations,
+  checkMigrationHistory,
+  checkMigrationTarget,
+} from './check-ir-migrations.mjs'
+
+test('a Worker cannot be deployed from a checkout with a different migration set', () => {
+  const names = ['0026_delete.sql', '0027_repair.sql']
+  expect(checkBuildMigrations(['meta', ...names.toReversed()], names)).toEqual(names)
+  const older = names.slice(0, 1)
+  expect(() => checkBuildMigrations(older, names)).toThrow('Rebuild')
+  expect(() => checkBuildMigrations(names, older)).toThrow('Rebuild')
+  expect(() => checkBuildMigrations(names, ['0026_other.sql', names[1]])).toThrow('Rebuild')
+  expect(() => checkBuildMigrations(names, undefined)).toThrow('Rebuild')
+})
 
 test('deployment checks the root ledger against the actual Worker DB', () => {
   const db = { binding: 'DB', database_id: 'ir', migrations_dir: 'migrations' }

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "TMPDIR=/tmp nuxt dev",
     "build": "bun run build:nuxt && bun run license:web:bundle",
-    "build:nuxt": "nuxt build",
+    "build:nuxt": "nuxt build && node scripts/check-ir-migrations.mjs --record-build",
     "worker:dry-run": "wrangler deploy --config .output/server/wrangler.json --dry-run --outdir .output/worker-bundle --metafile",
     "license:web": "node scripts/generate-web-license-report.mjs --metafile .output/worker-bundle/bundle-meta.json --sourcemap-root .output/server --output .output/public/licenses/web-dependency-licenses.txt --output bmz-ir-web/public/licenses/web-dependency-licenses.txt",
     "license:web:bundle": "bun run worker:dry-run && bun run license:web",
