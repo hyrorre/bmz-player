@@ -33,7 +33,8 @@ db.batch = ((statements: Parameters<typeof db.batch>[0]) => {
   return libsqlBatch(statements)
 }) as typeof db.batch
 mock.module('hub:db', () => ({ db, schema }))
-mock.module('hub:blob', () => ({ blob: { delete: mock(async () => {}) } }))
+const deleteBlob = mock(async () => {})
+mock.module('hub:blob', () => ({ blob: { delete: deleteBlob, del: deleteBlob } }))
 
 const runtimeConfig = { ir: { adminUserIds: 'admin', providerKey: 'bmz-test' } }
 Object.assign(globalThis, {
@@ -142,6 +143,8 @@ afterAll(() => client.close())
 
 beforeEach(async () => {
   difficultyTest.clearOptionsCache()
+  deleteBlob.mockClear()
+  await db.delete(schema.replayBlobDeletions)
   // 監査ログは追記専用 (DELETE トリガーで拒否) なので、テスト間の初期化は他のテーブルだけ行う。
   await db.delete(schema.replayObjects)
   await db.delete(schema.rivalRelationships)
@@ -258,6 +261,48 @@ test('chart and account DELETE require a body and keep ownership and password ch
     await accountDeleteHandler(event({ ...options, body: { current_password: 'alice-password' } })),
   ).toEqual({ deleted: true })
   expect(await db.query.users.findFirst({ where: eq(schema.users.id, 'alice') })).toBeUndefined()
+})
+
+test('account deletion queues replay cleanup atomically and leaves other players intact', async () => {
+  const { accessToken: token } = await createAuthTokens('alice')
+  for (const [key, playerId] of [
+    ['first', 'alice'],
+    ['second', 'alice'],
+    ['third', 'bob'],
+  ] as const) {
+    const score = await submitScore({ id: playerId }, submission({ key }), [], 10)
+    await db.insert(schema.replayObjects).values({
+      id: key,
+      scoreId: score.score_id,
+      playerId,
+      objectPath: playerId + '/' + key,
+      hash: 'replay-hash',
+      format: 'bmz-replay-v1',
+      status: 'verified',
+    })
+  }
+  const remove = () =>
+    accountDeleteHandler(
+      event({ token, method: 'DELETE', body: { current_password: 'alice-password' } }),
+    )
+  const paths = async () =>
+    (await db.select().from(schema.replayObjects)).map((row) => row.objectPath).sort()
+  await client.execute(`CREATE TRIGGER fail_user_delete BEFORE DELETE ON users
+    BEGIN SELECT RAISE(ABORT, 'simulated account failure'); END`)
+  try {
+    await expect(remove()).rejects.toThrow()
+  } finally {
+    await client.execute('DROP TRIGGER fail_user_delete')
+  }
+  expect(await paths()).toEqual(['alice/first', 'alice/second', 'bob/third'])
+  expect(await db.select().from(schema.replayBlobDeletions)).toHaveLength(0)
+  expect(deleteBlob).not.toHaveBeenCalled()
+
+  expect(await remove()).toEqual({ deleted: true })
+  expect(await paths()).toEqual(['bob/third'])
+  const queued = await db.select().from(schema.replayBlobDeletions)
+  expect(queued.map((row) => row.objectPath).sort()).toEqual(['alice/first', 'alice/second'])
+  expect(deleteBlob).not.toHaveBeenCalled()
 })
 
 test('rival best scores page through identities, protect visibility, and use the EX best seed', async () => {
