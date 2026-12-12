@@ -75,7 +75,7 @@ impl WinitApp {
         *cache = Some((key, defs, snapshot));
     }
 
-    /// Buttons 170..185 choose the skin type to edit.
+    /// Buttons 170..185 and 386..388 choose the skin type to edit.
     pub(super) fn select_lr2_skin_target(&mut self, button: i32) -> bool {
         let Some(target) = Lr2SkinTarget::from_button(button) else {
             return false;

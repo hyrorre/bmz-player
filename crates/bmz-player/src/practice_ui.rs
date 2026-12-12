@@ -56,6 +56,7 @@ pub fn build_practice_panel(
             *practice.cursor,
             practice.is_double,
             increment,
+            false,
             practice.max_end_time_ms,
             practice.rules,
         ) {
@@ -127,7 +128,7 @@ pub fn build_practice_panel(
                 egui::ComboBox::from_id_salt("practice_gauge_category")
                     .selected_text(gauge_category_label(category))
                     .show_ui(ui, |ui| {
-                        for value in practice_gauge_categories() {
+                        for value in crate::screens::practice::PRACTICE_GAUGE_CATEGORIES {
                             if ui
                                 .selectable_label(value == category, gauge_category_label(value))
                                 .clicked()
@@ -302,10 +303,6 @@ fn gauge_label(text: Localizer, gauge: PracticeGaugeType) -> String {
         PracticeGaugeType::ExHardClass => "practice-gauge-ex-hard-class",
         PracticeGaugeType::AutoShift => "practice-gauge-auto-shift",
     })
-}
-
-fn practice_gauge_categories() -> [GaugeProperty; 4] {
-    [GaugeProperty::FiveKeys, GaugeProperty::SevenKeys, GaugeProperty::Pms, GaugeProperty::Lr2]
 }
 
 fn gauge_category_label(category: GaugeProperty) -> &'static str {

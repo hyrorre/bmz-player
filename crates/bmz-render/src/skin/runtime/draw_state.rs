@@ -396,16 +396,8 @@ pub struct SkinDrawState {
     pub fast_slow_counts: Option<crate::snapshot::FastSlowJudgeCounts>,
     /// PeacefulPlay key logger: 直近1秒のPress数。
     pub keylogger_nps: u32,
-    /// display lane別の COOL/GREAT/GOOD/BAD 累積数。
-    pub keylogger_judge_counts: [[u32; 4]; LANE_COUNT],
-    /// display lane別の COOL/FAST/SLOW 累積数。
-    pub keylogger_fast_slow_counts: [[u32; 3]; LANE_COUNT],
-    /// display lane別、直近16 Pressの開始時刻からの経過ms。
-    pub keylogger_event_ms: [[Option<i32>; 16]; LANE_COUNT],
-    pub keylogger_event_judge: [[u8; 16]; LANE_COUNT],
-    pub keylogger_event_fast_slow: [[u8; 16]; LANE_COUNT],
-    /// display lane別のチャタリング警告開始時刻からの経過ms。
-    pub keylogger_chattering_ms: [Option<i32>; LANE_COUNT],
+    /// 表示列ごとの判定数、直近16押下とチャタリングのタイマー。
+    pub keylogger: KeyLoggerFrame,
     pub keylogger_exclude_cool: bool,
     /// 過去ベスト max combo (ref 172)。
     pub best_max_combo: Option<u32>,
@@ -775,12 +767,7 @@ impl Default for SkinDrawState {
             select_cb: None,
             fast_slow_counts: None,
             keylogger_nps: 0,
-            keylogger_judge_counts: [[0; 4]; LANE_COUNT],
-            keylogger_fast_slow_counts: [[0; 3]; LANE_COUNT],
-            keylogger_event_ms: [[None; 16]; LANE_COUNT],
-            keylogger_event_judge: [[0; 16]; LANE_COUNT],
-            keylogger_event_fast_slow: [[0; 16]; LANE_COUNT],
-            keylogger_chattering_ms: [None; LANE_COUNT],
+            keylogger: KeyLoggerFrame::default(),
             keylogger_exclude_cool: false,
             best_max_combo: None,
             target_max_combo: None,

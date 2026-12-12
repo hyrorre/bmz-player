@@ -22,6 +22,8 @@ fn bundled_default_json_skin_documents_decode() {
         (KeyMode::K9, 4),
         (KeyMode::K10, 3),
         (KeyMode::K14, 2),
+        (KeyMode::K24, 16),
+        (KeyMode::K48, 17),
     ] {
         let path = default_play_skin_document_path_from_paths(&app_paths, key_mode);
         let decoded = decode_beatoraja_skin(&path, SkinKind::Play)

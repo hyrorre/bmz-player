@@ -50,9 +50,9 @@ fn keylogger_runtime_consumes_sequences_and_builds_nps_and_lane_counts() {
 
     // PeacefulPlay は初回更新では計測開始時刻だけを記録し、表示値はまだ0。
     assert_eq!(state.keylogger_nps, 0);
-    assert_eq!(state.keylogger_judge_counts[0], [0, 1, 0, 0]);
-    assert_eq!(state.keylogger_fast_slow_counts[0], [0, 1, 0]);
-    assert_eq!(state.keylogger_event_ms[0][0], Some(0));
+    assert_eq!(state.keylogger.events.judge_counts[0], [0, 1, 0, 0]);
+    assert_eq!(state.keylogger.events.fast_slow_counts[0], [0, 1, 0]);
+    assert_eq!(state.keylogger.event_ms(0, 0), Some(0));
     assert!(eval_skin_draw_condition("keylogger_judge(1,1,great)", &state));
     assert!(eval_skin_draw_condition("keylogger_fastslow(1,1,fast)", &state));
     assert!(!eval_skin_draw_condition("keylogger_judge(1,1,bad)", &state));
@@ -87,9 +87,9 @@ fn keylogger_runtime_consumes_sequences_and_builds_nps_and_lane_counts() {
     runtime.write_state(&mut state);
 
     assert_eq!(state.keylogger_nps, 0);
-    assert_eq!(state.keylogger_judge_counts, [[0; 4]; LANE_COUNT]);
-    assert_eq!(state.keylogger_event_ms[0], [None; 16]);
-    assert_eq!(state.keylogger_event_ms[1][0], Some(0));
+    assert_eq!(state.keylogger.events.judge_counts, [[0; 4]; LANE_COUNT]);
+    assert_eq!(std::array::from_fn(|i| state.keylogger.event_ms(0, i)), [None; 16]);
+    assert_eq!(state.keylogger.event_ms(1, 0), Some(0));
 }
 
 #[test]
@@ -106,11 +106,46 @@ fn keylogger_event_timer_uses_chart_time_not_play_scene_elapsed_time() {
         500_000,
     );
     runtime.advance(&document, &mut state, 3_500);
-    assert_eq!(state.keylogger_event_ms[0][0], Some(0));
+    assert_eq!(state.keylogger.event_ms(0, 0), Some(0));
 
     runtime.ingest_skin_events(Some(&document), &[], KeyMode::K9, 800_000);
     runtime.advance(&document, &mut state, 3_800);
-    assert_eq!(state.keylogger_event_ms[0][0], Some(300));
+    assert_eq!(state.keylogger.event_ms(0, 0), Some(300));
+}
+
+#[test]
+fn keylogger_snapshots_preserve_the_last_wheel_and_previous_frame() {
+    let mut runtime = KeyLoggerRuntime::default();
+    let mut state = SkinDrawState::default();
+    let lane = Lane::WheelDown2;
+    runtime.ingest(
+        &[keylogger_input(1, lane, InputKind::Press, 1_000)],
+        KeyMode::K48,
+        &[],
+        4_000,
+        50_000,
+    );
+    runtime.write_state(&mut state);
+    let first = state.keylogger.clone();
+    runtime.ingest(&[], KeyMode::K48, &[], 7_000, 50_000);
+    runtime.write_state(&mut state);
+    assert!(std::sync::Arc::ptr_eq(&state.keylogger.events, &first.events));
+    assert_eq!(state.keylogger.event_ms(51, 0), Some(6));
+    runtime.ingest(
+        &[keylogger_input(2, lane, InputKind::Press, 12_000)],
+        KeyMode::K48,
+        &[],
+        14_000,
+        50_000,
+    );
+    runtime.write_state(&mut state);
+    assert_eq!(first.event_ms(51, 0), Some(3));
+    assert_eq!(first.event_ms(51, 1), None);
+    assert_eq!(first.chattering_ms(51), None);
+    assert_eq!(state.keylogger.event_ms(51, 1), Some(2));
+    assert_eq!(state.keylogger.chattering_ms(51), Some(2));
+    assert_eq!(state.keylogger.event_ms(51, 16), None);
+    assert_eq!(state.keylogger.event_ms(LANE_COUNT, 0), None);
 }
 
 #[test]
@@ -135,11 +170,11 @@ fn keylogger_uses_skin_columns_for_7_to_9_lane_assignment() {
     let mut state = SkinDrawState::default();
     runtime.write_state(&mut state);
 
-    assert_eq!(state.keylogger_event_ms[0][0], Some(1));
-    assert_eq!(state.keylogger_event_ms[1], [None; 16]);
-    assert_eq!(state.keylogger_event_ms[2][0], Some(2));
-    assert_eq!(state.keylogger_event_ms[8][0], Some(0));
-    assert_eq!(state.keylogger_judge_counts[2], [0, 1, 0, 0]);
+    assert_eq!(state.keylogger.event_ms(0, 0), Some(1));
+    assert_eq!(std::array::from_fn(|i| state.keylogger.event_ms(1, i)), [None; 16]);
+    assert_eq!(state.keylogger.event_ms(2, 0), Some(2));
+    assert_eq!(state.keylogger.event_ms(8, 0), Some(0));
+    assert_eq!(state.keylogger.events.judge_counts[2], [0, 1, 0, 0]);
     assert!(eval_skin_draw_condition("keylogger_judge(3,1,great)", &state));
 
     // skin の対応が無い場合は、キーモードのレーン順 (7KEYS は皿が先頭) を使う。
@@ -152,7 +187,7 @@ fn keylogger_uses_skin_columns_for_7_to_9_lane_assignment() {
         50_000,
     );
     fallback.write_state(&mut state);
-    assert_eq!(state.keylogger_event_ms[1][0], Some(0));
+    assert_eq!(state.keylogger.event_ms(1, 0), Some(0));
 }
 
 #[test]
@@ -179,13 +214,13 @@ fn keylogger_count_graph_counts_once_per_press_and_ignores_non_press_judgements(
     let mut state = SkinDrawState::default();
     runtime.write_state(&mut state);
 
-    assert_eq!(state.keylogger_judge_counts[0], [0, 1, 0, 0]);
-    assert_eq!(state.keylogger_fast_slow_counts[0], [0, 1, 0]);
-    assert_eq!(state.keylogger_judge_counts[1], [0, 0, 0, 1]);
-    assert_eq!(state.keylogger_fast_slow_counts[1], [0, 0, 1]);
-    assert_eq!(state.keylogger_event_judge[0][0], 2);
-    assert_eq!(state.keylogger_event_judge[0][1], 0);
-    assert_eq!(state.keylogger_event_judge[1][0], 4);
+    assert_eq!(state.keylogger.events.judge_counts[0], [0, 1, 0, 0]);
+    assert_eq!(state.keylogger.events.fast_slow_counts[0], [0, 1, 0]);
+    assert_eq!(state.keylogger.events.judge_counts[1], [0, 0, 0, 1]);
+    assert_eq!(state.keylogger.events.fast_slow_counts[1], [0, 0, 1]);
+    assert_eq!(state.keylogger.events.event_judge[0][0], 2);
+    assert_eq!(state.keylogger.events.event_judge[0][1], 0);
+    assert_eq!(state.keylogger.events.event_judge[1][0], 4);
 }
 
 #[test]
@@ -222,8 +257,8 @@ fn keylogger_chattering_uses_selected_threshold_and_two_second_timer() {
     );
     let mut state = SkinDrawState::default();
     runtime.write_state(&mut state);
-    assert_eq!(state.keylogger_chattering_ms[0], Some(0));
-    assert_eq!(state.keylogger_chattering_ms[1], None);
+    assert_eq!(state.keylogger.chattering_ms(0), Some(0));
+    assert_eq!(state.keylogger.chattering_ms(1), None);
 
     // 通常間隔の次押下では、発火中の警告を途中解除しない。
     runtime.ingest(
@@ -234,7 +269,7 @@ fn keylogger_chattering_uses_selected_threshold_and_two_second_timer() {
         10_000,
     );
     runtime.write_state(&mut state);
-    assert_eq!(state.keylogger_chattering_ms[0], Some(90));
+    assert_eq!(state.keylogger.chattering_ms(0), Some(90));
 
     // 再び短時間で押すと2秒タイマーを再始動する。
     runtime.ingest(
@@ -270,7 +305,7 @@ fn keylogger_chattering_uses_selected_threshold_and_two_second_timer() {
         10_000,
     );
     boundary.write_state(&mut state);
-    assert_eq!(state.keylogger_chattering_ms[0], None);
+    assert_eq!(state.keylogger.chattering_ms(0), None);
 }
 
 #[test]

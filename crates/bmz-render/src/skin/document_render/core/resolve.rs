@@ -618,7 +618,8 @@ macro_rules! skin_document_render_core_resolve_methods {
             } else if let Some(index) = skin_state_imageset_index(imageset.ref_id, state) {
                 imageset.images.get(index.min(imageset.images.len().saturating_sub(1))).cloned()
             } else {
-                let judge_index = imageset_ref_lane(imageset.ref_id)
+                let judge_index = SkinKeyProperty::Judge
+                    .lane(imageset.ref_id, state.key_mode)
                     .and_then(|lane| state.lane_judge[lane.index()]);
                 imageset_image_for_index(imageset, judge_index)
             };

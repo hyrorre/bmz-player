@@ -192,7 +192,7 @@ pub struct SelectSnapshot {
 /// text 50 / 51 / 100..119, slider 7).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lr2SkinSettingsSnapshot {
-    /// LR2 button of the skin type being edited (170..185).
+    /// LR2 button of the skin type being edited (170..185, 386..388).
     pub target_button: i32,
     pub skin_name: String,
     pub skin_author: String,

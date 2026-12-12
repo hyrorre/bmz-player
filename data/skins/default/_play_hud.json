@@ -1,0 +1,20 @@
+[
+  {"include":"_play_hud_before_judge.json"},
+  {
+    "id": "play_judge_timing",
+    "dst": [{ "x": 334, "y": 342, "w": 250, "h": 20, "a": 255, "r": 72, "g": 176, "b": 255 }]
+  },
+  {
+    "id": "play_recent_judge",
+    "dst": [{ "x": 334, "y": 304, "w": 250, "h": 34, "a": 255, "r": 112, "g": 224, "b": 255 }]
+  },
+  {
+    "id": "play_combo_value",
+    "dst": [{ "x": 604, "y": 300, "w": 82, "h": 42, "a": 255, "r": 255, "g": 220, "b": 128 }]
+  },
+  {
+    "id": "play_combo_label",
+    "dst": [{ "x": 692, "y": 311, "w": 62, "h": 14, "a": 210, "r": 176, "g": 204, "b": 206 }]
+  },
+  {"include":"_play_hud_after_judge.json"}
+]

@@ -1,5 +1,58 @@
 use super::*;
 
+#[test]
+fn keyboard_runtime_resolves_all_timers_and_judges_on_each_side() {
+    for key_mode in [KeyMode::K24, KeyMode::K48] {
+        let mut state = SkinDrawState { key_mode, ..Default::default() };
+        for (column, &lane) in key_mode.active_lanes().iter().enumerate() {
+            let i = lane.index();
+            let ms = (column as i32 + 1) * 10;
+            state.bomb_ms[i] = Some(ms);
+            state.hold_ms[i] = Some(ms + 1);
+            state.keyon_ms[i] = Some(ms + 2);
+            state.keyoff_ms[i] = Some(ms + 3);
+            state.hcn_active_ms[i] = Some(ms + 4);
+            state.hcn_damage_ms[i] = Some(ms + 5);
+            state.lane_judge[i] = Some(column % 6);
+        }
+        for column in 0..52_i32 {
+            let side = column / 26;
+            let key = column % 26 + 1;
+            let id = |legacy, extended| {
+                if key < 10 { legacy + side * 10 + key } else { extended + side * 100 + key }
+            };
+            let active = (column as usize) < key_mode.active_lanes().len();
+            for (offset, timer) in [
+                id(50, 1000),
+                id(70, 1200),
+                id(100, 1400),
+                id(120, 1600),
+                id(250, 1800),
+                id(270, 2000),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let expected = active.then_some((column + 1) * 10 + offset as i32);
+                assert_eq!(
+                    skin_timer_elapsed_ms(Some(timer), &state),
+                    expected,
+                    "{key_mode:?} timer {timer}"
+                );
+            }
+            let judge = id(500, 1500);
+            let expected = [1, 2, 4, 6, 7, 8][column as usize % 6];
+            assert_eq!(skin_state_number(judge, &state), active.then_some(i64::from(expected)));
+            assert_eq!(
+                lua_main_state_event_index(judge, &state),
+                if active { expected } else { 0 }
+            );
+        }
+        assert_eq!(skin_timer_elapsed_ms(Some(100), &state), None);
+        assert_eq!(skin_timer_elapsed_ms(Some(110), &state), None);
+    }
+}
+
 fn split_judgement(
     lane: Lane,
     judge: Judge,
@@ -495,12 +548,30 @@ fn keybeam_new_release_is_identified_even_with_the_same_millisecond_elapsed() {
 
 #[test]
 fn keybeam_timer_lane_mapping_matches_skin_timer_mapping() {
-    assert_eq!(keybeam_lane_for_keyon_timer(108), Some(Lane::Key8.index()));
-    assert_eq!(keybeam_lane_for_keyon_timer(109), Some(Lane::Key9.index()));
-    assert_eq!(keybeam_lane_for_keyon_timer(110), Some(Lane::Scratch2.index()));
-    assert_eq!(keybeam_lane_for_keyoff_timer(128), Some(Lane::Key8.index()));
-    assert_eq!(keybeam_lane_for_keyoff_timer(129), Some(Lane::Key9.index()));
-    assert_eq!(keybeam_lane_for_keyoff_timer(130), Some(Lane::Scratch2.index()));
+    assert_eq!(
+        SkinKeyProperty::KeyOn.lane(108, KeyMode::K9).map(Lane::index),
+        Some(Lane::Key8.index())
+    );
+    assert_eq!(
+        SkinKeyProperty::KeyOn.lane(109, KeyMode::K9).map(Lane::index),
+        Some(Lane::Key9.index())
+    );
+    assert_eq!(
+        SkinKeyProperty::KeyOn.lane(110, KeyMode::K9).map(Lane::index),
+        Some(Lane::Scratch2.index())
+    );
+    assert_eq!(
+        SkinKeyProperty::KeyOff.lane(128, KeyMode::K9).map(Lane::index),
+        Some(Lane::Key8.index())
+    );
+    assert_eq!(
+        SkinKeyProperty::KeyOff.lane(129, KeyMode::K9).map(Lane::index),
+        Some(Lane::Key9.index())
+    );
+    assert_eq!(
+        SkinKeyProperty::KeyOff.lane(130, KeyMode::K9).map(Lane::index),
+        Some(Lane::Scratch2.index())
+    );
 }
 
 #[test]

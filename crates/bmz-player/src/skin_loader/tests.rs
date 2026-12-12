@@ -117,6 +117,8 @@ mod ecfn_extensions;
 mod effective_target;
 #[path = "tests/exit_hold.rs"]
 mod exit_hold;
+#[path = "tests/keyboard.rs"]
+mod keyboard;
 #[path = "tests/lr2.rs"]
 mod lr2;
 #[path = "tests/lua.rs"]

@@ -119,7 +119,7 @@ pub(super) fn skin_offset_definitions_from_header(header: &JsonValue) -> Vec<(St
     }
 
     let skin_type = header.get("type").and_then(json_integer).and_then(|id| i32::try_from(id).ok());
-    if matches!(skin_type, Some(0 | 1 | 2 | 3 | 4 | 12 | 13 | 16 | 17 | 21 | 22 | 23 | 24)) {
+    if matches!(skin_type, Some(0 | 1 | 2 | 3 | 4 | 12 | 13 | 16 | 17 | 18 | 21 | 22 | 23 | 24)) {
         // JSONSkinLoader appends these after custom definitions before
         // SkinLuaAccessor exports skin_config. BMZ offset 34 is intentionally
         // renderer-only and is not part of beatoraja's Lua configuration.

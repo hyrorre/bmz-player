@@ -21,7 +21,7 @@ use bmz_skin_document::{
     SKIN_EXPR_GAUGE_PERCENT_FRACTION, SKIN_EXPR_GAUGE_PERCENT_INTEGER,
     SKIN_EXPR_RESULT_TABLE_TITLE, SKIN_EXPR_SELECT_TOTAL_NOTES_RATIO_FRACTION,
     SKIN_EXPR_SELECT_TOTAL_NOTES_RATIO_INTEGER, SKIN_REF_PLAY_GAUGE_TYPE, SkinAudioActionDef,
-    SkinAudioActionKind, SkinLuaEffect, SkinVolumeChannel, lua_act_event_id,
+    SkinAudioActionKind, SkinKeyProperty, SkinLuaEffect, SkinVolumeChannel, lua_act_event_id,
     resolve_boolean_property_name, resolve_property_name,
 };
 

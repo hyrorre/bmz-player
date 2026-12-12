@@ -473,7 +473,7 @@ pub(in crate::lua) fn keybeam_draw_replacements(
 }
 
 pub(in crate::lua) fn keybeam_judge_draw_from_id(id: &str, keyoff_timer: i32) -> Option<String> {
-    let event_id = keyoff_timer.checked_add(380)?;
+    let event_id = SkinKeyProperty::KeyOff.remap(keyoff_timer, SkinKeyProperty::Judge)?;
     let values: &[i32] = if id.ends_with("-pgreat") {
         &[1]
     } else if id.ends_with("-great") {
@@ -515,14 +515,11 @@ pub(in crate::lua) fn keybeam_keyoff_timer_from_draw(draw: &str) -> Option<i32> 
         .filter_map(|tail| tail.split_once(')')?.0.trim().parse::<i32>().ok())
         .collect::<BTreeSet<_>>();
     let event_id = (event_ids.len() == 1).then(|| *event_ids.first().unwrap())?;
-    (500..=517).contains(&event_id).then_some(event_id - 380)
+    SkinKeyProperty::Judge.remap(event_id, SkinKeyProperty::KeyOff)
 }
 
 pub(in crate::lua) fn keybeam_keyon_timer_for_keyoff_timer(timer_id: i32) -> Option<i32> {
-    match timer_id {
-        120..=137 => Some(timer_id - 20),
-        _ => None,
-    }
+    SkinKeyProperty::KeyOff.remap(timer_id, SkinKeyProperty::KeyOn)
 }
 
 pub(in crate::lua) fn keybeam_hold_draw_from_fade_draw(

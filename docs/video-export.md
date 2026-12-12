@@ -58,7 +58,7 @@ bmz-player export video "chart.bms" -o "out.mp4" --codec h265 --encoder auto --b
 | `--encoder MODE` | 既定は `auto`。`software`、`nvenc`、`qsv`、`amf`、`videotoolbox`、`vaapi` を選択可能 |
 | `--bitrate KBPS` | 映像の目標ビットレートを1〜1,000,000 kbpsで指定します。省略時は選択エンコーダーの既定の画質またはビットレート設定 |
 | `--replay-slot 1..4` | 未指定ならオートプレイです。現在のScoreKeyの保存スロットを使用 |
-| `-B` / `--battle` | 5K・7K譜面をBATTLEスキンでオートプレイ出力します。リプレイスロットとの併用は不可 |
+| `-B` / `--battle` | 5K・7K・24K譜面をBATTLEスキンでオートプレイ出力します。リプレイスロットとの併用は不可 |
 | `--seed N` | オートプレイのBMS分岐・配置の固定です。未指定なら生成して記録 |
 | `--ffmpeg PATH` | `ffmpeg` |
 | `--ffmpeg-video-args ARGS` | 映像エンコードの追加引数。指定すると読み戻し経路を使用 |

@@ -110,7 +110,7 @@ fn build_play_result_content(
         return;
     };
     let lanes = details.key_mode.active_lanes();
-    let is_double = matches!(details.key_mode, KeyMode::K10 | KeyMode::K14);
+    let is_double = details.key_mode.is_double();
     if is_double {
         let (left, right) = lanes.split_at(lanes.len() / 2);
         show_lane_grid(ui, details, left, "1P", details.arrange[0].as_str(), text);
@@ -146,99 +146,117 @@ fn show_lane_grid(
             |ui| ui.label(label),
         );
     };
-    egui::Grid::new(("result_lane_stats", side)).spacing([4.0, 3.0]).striped(true).show(ui, |ui| {
-        ui.strong(tr!(text, "result-panel-lane"));
-        for &lane in lanes {
-            cell(ui, egui::RichText::new(lane_label(lane, is_double)).strong());
+    let mode = details.key_mode;
+    // Keep each half-octave together within the 544 px panel. The last row
+    // contains the two wheel lanes, which share a column on the play field.
+    let columns = if mode.is_keyboard() { 6 } else { lanes.len() };
+    for (row, lanes) in lanes.chunks(columns).enumerate() {
+        if row > 0 {
+            ui.separator();
         }
-        ui.end_row();
-        ui.label(tr!(text, "result-panel-source-lane"));
-        for lane in lanes {
-            let source = stats(lane).source;
-            ui.allocate_ui_with_layout(
-                egui::vec2(46.0, 20.0),
-                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                |ui| match source {
-                    ResultLaneSource::Fixed(source) => {
-                        let label = lane_label(source, is_double);
-                        let cross_side = is_double && (lane.index() < 8) != (source.index() < 8);
-                        let label = if cross_side {
-                            let side = if source.index() < 8 { "1P" } else { "2P" };
-                            format!("{side} {label}")
-                        } else {
-                            label
-                        };
-                        let (fill, fg) = match source {
-                            Lane::Scratch | Lane::Scratch2 => {
-                                (egui::Color32::from_rgb(133, 48, 48), egui::Color32::WHITE)
+        egui::Grid::new(("result_lane_stats", side, row)).spacing([4.0, 3.0]).striped(true).show(
+            ui,
+            |ui| {
+                ui.strong(tr!(text, "result-panel-lane"));
+                for &lane in lanes {
+                    cell(ui, egui::RichText::new(lane_label(lane, mode)).strong());
+                }
+                ui.end_row();
+                ui.label(tr!(text, "result-panel-source-lane"));
+                for lane in lanes {
+                    let source = stats(lane).source;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(46.0, 20.0),
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| match source {
+                            ResultLaneSource::Fixed(source) => {
+                                let label = lane_label(source, mode);
+                                let cross_side =
+                                    mode.is_second_player(*lane) != mode.is_second_player(source);
+                                let label = if cross_side {
+                                    let side =
+                                        if mode.is_second_player(source) { "2P" } else { "1P" };
+                                    format!("{side} {label}")
+                                } else {
+                                    label
+                                };
+                                let dark = if mode.is_keyboard() {
+                                    source.is_keyboard_black()
+                                } else {
+                                    mode.side_key(source).is_multiple_of(2)
+                                };
+                                let (fill, fg) = if source.is_scratch_or_wheel() {
+                                    (egui::Color32::from_rgb(133, 48, 48), egui::Color32::WHITE)
+                                } else if dark {
+                                    (egui::Color32::from_rgb(69, 87, 109), egui::Color32::WHITE)
+                                } else {
+                                    (egui::Color32::from_gray(223), egui::Color32::from_gray(30))
+                                };
+                                egui::Frame::new()
+                                    .fill(fill)
+                                    .corner_radius(3)
+                                    .inner_margin(egui::Margin::symmetric(5, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(egui::RichText::new(label).color(fg).strong());
+                                    });
                             }
-                            _ if (if is_double && source.index() >= 8 {
-                                source.index() - 7
-                            } else {
-                                source.index()
-                            }) % 2
-                                == 0 =>
-                            {
-                                (egui::Color32::from_rgb(69, 87, 109), egui::Color32::WHITE)
+                            ResultLaneSource::PerNote => {
+                                ui.label("↔")
+                                    .on_hover_text(tr!(text, "result-panel-source-per-note"));
                             }
-                            _ => (egui::Color32::from_gray(223), egui::Color32::from_gray(30)),
-                        };
-                        egui::Frame::new()
-                            .fill(fill)
-                            .corner_radius(3)
-                            .inner_margin(egui::Margin::symmetric(5, 1))
-                            .show(ui, |ui| {
-                                ui.label(egui::RichText::new(label).color(fg).strong());
-                            });
+                            ResultLaneSource::Unknown => {
+                                ui.label("—");
+                            }
+                        },
+                    );
+                }
+                ui.end_row();
+                ui.label(tr!(text, "result-panel-lane-rank"));
+                for lane in lanes {
+                    let rank = stats(lane).score.rank_label().unwrap_or("—");
+                    cell(ui, egui::RichText::new(rank).strong());
+                }
+                ui.end_row();
+                ui.label(tr!(text, "result-panel-ex-rate"));
+                for lane in lanes {
+                    let label = stats(lane).score.ex_rate_label().unwrap_or_else(|| "—".into());
+                    cell(ui, egui::RichText::new(label).monospace());
+                }
+                ui.end_row();
+                ui.label("BP");
+                for lane in lanes {
+                    let score = stats(lane).score;
+                    let label =
+                        score.displayed_bp().map_or_else(|| "—".into(), |bp| bp.to_string());
+                    let mut label = egui::RichText::new(label).monospace();
+                    if score.bp > 0 && score.bp == max_bp {
+                        label = label.color(ui.visuals().warn_fg_color).strong();
                     }
-                    ResultLaneSource::PerNote => {
-                        ui.label("↔").on_hover_text(tr!(text, "result-panel-source-per-note"));
-                    }
-                    ResultLaneSource::Unknown => {
-                        ui.label("—");
-                    }
-                },
-            );
-        }
-        ui.end_row();
-        ui.label(tr!(text, "result-panel-lane-rank"));
-        for lane in lanes {
-            let rank = stats(lane).score.rank_label().unwrap_or("—");
-            cell(ui, egui::RichText::new(rank).strong());
-        }
-        ui.end_row();
-        ui.label(tr!(text, "result-panel-ex-rate"));
-        for lane in lanes {
-            let label = stats(lane).score.ex_rate_label().unwrap_or_else(|| "—".into());
-            cell(ui, egui::RichText::new(label).monospace());
-        }
-        ui.end_row();
-        ui.label("BP");
-        for lane in lanes {
-            let score = stats(lane).score;
-            let label = score.displayed_bp().map_or_else(|| "—".into(), |bp| bp.to_string());
-            let mut label = egui::RichText::new(label).monospace();
-            if score.bp > 0 && score.bp == max_bp {
-                label = label.color(ui.visuals().warn_fg_color).strong();
-            }
-            cell(ui, label);
-        }
-        ui.end_row();
-        ui.label(tr!(text, "course-notes"));
-        for lane in lanes {
-            cell(ui, egui::RichText::new(stats(lane).score.notes.to_string()).monospace());
-        }
-        ui.end_row();
-    });
+                    cell(ui, label);
+                }
+                ui.end_row();
+                ui.label(tr!(text, "course-notes"));
+                for lane in lanes {
+                    cell(ui, egui::RichText::new(stats(lane).score.notes.to_string()).monospace());
+                }
+                ui.end_row();
+            },
+        );
+    }
     if lanes.iter().any(|lane| stats(lane).source == ResultLaneSource::PerNote) {
         ui.small(format!("↔ {}", tr!(text, "result-panel-source-per-note")));
     }
 }
 
-fn lane_label(lane: Lane, is_double: bool) -> String {
+fn lane_label(lane: Lane, mode: KeyMode) -> String {
     match lane {
         Lane::Scratch | Lane::Scratch2 => "SCR".into(),
-        _ if is_double && lane.index() >= 8 => (lane.index() - 7).to_string(),
-        _ => lane.index().to_string(),
+        Lane::WheelUp | Lane::WheelUp2 => "W↑".into(),
+        Lane::WheelDown | Lane::WheelDown2 => "W↓".into(),
+        _ if mode.is_keyboard() => crate::config::key_config::lane_label_for_key_mode(mode, lane)
+            .split_once(' ')
+            .map_or("", |(_, pitch)| pitch)
+            .into(),
+        _ => mode.side_key(lane).to_string(),
     }
 }

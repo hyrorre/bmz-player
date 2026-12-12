@@ -490,6 +490,7 @@ pub fn apply_practice_cursor_horizontal(
     cursor: usize,
     is_double: bool,
     increment: bool,
+    turbo: bool,
     max_end_time_ms: u32,
     rules: PracticeRuleContext,
 ) -> PracticeCursorAction {
@@ -500,6 +501,7 @@ pub fn apply_practice_cursor_horizontal(
                 field,
                 is_double,
                 increment,
+                turbo,
                 max_end_time_ms,
                 rules,
             );
@@ -516,6 +518,7 @@ pub fn adjust_practice_selected_field(
     cursor: usize,
     is_double: bool,
     increment: bool,
+    turbo: bool,
     max_end_time_ms: u32,
     rules: PracticeRuleContext,
 ) {
@@ -523,11 +526,12 @@ pub fn adjust_practice_selected_field(
         return;
     }
     let direction = if increment { 1_i32 } else { -1 };
+    let step = |normal, fast| direction * if turbo { fast } else { normal };
     match cursor {
         0 => {
             adjust_u32(
                 &mut property.start_time_ms,
-                direction * 100,
+                step(100, 2500),
                 0,
                 max_end_time_ms.saturating_sub(3000),
             );
@@ -536,7 +540,7 @@ pub fn adjust_practice_selected_field(
         }
         1 => adjust_u32(
             &mut property.end_time_ms,
-            direction * 100,
+            step(100, 2500),
             property.start_time_ms.saturating_add(1000),
             max_end_time_ms,
         ),
@@ -552,19 +556,29 @@ pub fn adjust_practice_selected_field(
         4 => {
             let bounds = rules.gauge_bounds(property);
             let start = bounds.start(property);
-            let adjusted = start.saturating_add_signed(direction).clamp(1, bounds.max);
+            let adjusted = if turbo && increment && start == 1 {
+                10.min(bounds.max)
+            } else {
+                start.saturating_add_signed(step(1, 10)).clamp(1, bounds.max)
+            };
             if adjusted != start {
                 property.start_gauge = adjusted;
             }
         }
-        5 => property.judgerank = (property.judgerank + direction).clamp(1, 400),
+        5 => {
+            property.judgerank = if turbo && increment && property.judgerank == 1 {
+                25
+            } else {
+                (property.judgerank + step(1, 25)).clamp(1, 400)
+            }
+        }
         6 => {
             if let Some(total) = property.total.as_mut() {
-                *total = (*total + f64::from(direction) * 5.0).clamp(10.0, 5000.0);
+                *total = (*total + f64::from(step(5, 25))).clamp(10.0, 5000.0);
             }
         }
         7 => {
-            let value = i32::from(property.playback_rate_percent) + direction * 5;
+            let value = i32::from(property.playback_rate_percent) + step(5, 25);
             property.playback_rate_percent = value
                 .clamp(i32::from(PRACTICE_PLAYBACK_RATE_MIN), i32::from(PRACTICE_PLAYBACK_RATE_MAX))
                 as u16;
@@ -587,9 +601,16 @@ fn cycle_gauge(value: &mut PracticeGaugeType, increment: bool) {
     *value = PracticeGaugeType::VALUES[(index + if increment { 1 } else { len - 1 }) % len];
 }
 
+pub const PRACTICE_GAUGE_CATEGORIES: [GaugeProperty; 5] = [
+    GaugeProperty::FiveKeys,
+    GaugeProperty::SevenKeys,
+    GaugeProperty::Pms,
+    GaugeProperty::Lr2,
+    GaugeProperty::Keyboard,
+];
+
 fn cycle_gauge_category(current: GaugeProperty, increment: bool) -> GaugeProperty {
-    let values =
-        [GaugeProperty::FiveKeys, GaugeProperty::SevenKeys, GaugeProperty::Pms, GaugeProperty::Lr2];
+    let values = PRACTICE_GAUGE_CATEGORIES;
     let index = values.iter().position(|item| *item == current).unwrap_or(0);
     values[(index + if increment { 1 } else { values.len() - 1 }) % values.len()]
 }
@@ -891,9 +912,9 @@ mod tests {
         };
 
         // An increment at the LR2 limit leaves the shared start value alone. A decrement starts from 100.
-        adjust_practice_selected_field(&mut property, 4, false, true, 120_000, lr2);
+        adjust_practice_selected_field(&mut property, 4, false, true, false, 120_000, lr2);
         assert_eq!(property.start_gauge, 117);
-        adjust_practice_selected_field(&mut property, 4, false, false, 120_000, lr2);
+        adjust_practice_selected_field(&mut property, 4, false, false, false, 120_000, lr2);
         assert_eq!(property.start_gauge, 99);
         assert_eq!(lr2.gauge_category(&property), GaugeProperty::Lr2);
 
@@ -903,7 +924,7 @@ mod tests {
         let mut from_panel = property.clone();
         lr2.set_gauge_category(&mut from_panel, GaugeProperty::Pms);
         // One step back from the displayed LR2 selects PMS, which is also the old saved value.
-        adjust_practice_selected_field(&mut property, 3, false, false, 120_000, lr2);
+        adjust_practice_selected_field(&mut property, 3, false, false, false, 120_000, lr2);
         assert_eq!(property, from_panel);
         save_practice_property(&paths, hash, &property).unwrap();
         let loaded = load_practice_property(
@@ -1002,6 +1023,7 @@ mod tests {
                 start,
                 false,
                 true,
+                false,
                 120_000,
                 PracticeRuleContext::default()
             ),
@@ -1011,6 +1033,7 @@ mod tests {
             apply_practice_cursor_horizontal(
                 &mut property,
                 start,
+                false,
                 false,
                 false,
                 120_000,
@@ -1024,6 +1047,7 @@ mod tests {
                 leave,
                 false,
                 true,
+                false,
                 120_000,
                 PracticeRuleContext::default()
             ),
@@ -1033,6 +1057,7 @@ mod tests {
             apply_practice_cursor_horizontal(
                 &mut property,
                 leave,
+                false,
                 false,
                 false,
                 120_000,
@@ -1150,11 +1175,11 @@ mod tests {
             };
             let mut keyboard = selected.clone();
             rules.set_gauge(&mut selected, PracticeGaugeType::Hard);
-            adjust_practice_selected_field(&mut keyboard, 2, false, true, 120_000, rules);
+            adjust_practice_selected_field(&mut keyboard, 2, false, true, false, 120_000, rules);
             assert_eq!(selected, keyboard);
             assert_eq!(selected.start_gauge, expected);
             rules.set_gauge(&mut selected, PracticeGaugeType::Normal);
-            adjust_practice_selected_field(&mut keyboard, 2, false, false, 120_000, rules);
+            adjust_practice_selected_field(&mut keyboard, 2, false, false, false, 120_000, rules);
             assert_eq!(selected, keyboard);
             assert_eq!(selected.start_gauge, expected);
         }
@@ -1181,6 +1206,63 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_practice_turbo_changes_steps_and_preserves_dx_locks() {
+        for mode in [KeyMode::K24, KeyMode::K48] {
+            let rules = PracticeRuleContext { rule_mode: RuleMode::Beatoraja, key_mode: mode };
+            let mut p = PracticeProperty {
+                end_time_ms: 60_000,
+                start_gauge: 1,
+                judgerank: 1,
+                total: Some(300.0),
+                playback_rate_percent: 100,
+                ..Default::default()
+            };
+            assert_eq!(rules.gauge_category(&p), GaugeProperty::Keyboard);
+            for cursor in [0, 1, 4, 5, 6, 7] {
+                let action = apply_practice_cursor_horizontal(
+                    &mut p,
+                    cursor,
+                    mode.is_double(),
+                    true,
+                    true,
+                    120_000,
+                    rules,
+                );
+                assert_eq!(action, PracticeCursorAction::None);
+            }
+            assert_eq!((p.start_time_ms, p.end_time_ms), (2_500, 62_500));
+            assert_eq!((p.start_gauge, p.judgerank), (10, 25));
+            assert_eq!((p.total, p.playback_rate_percent), (Some(325.0), 125));
+            let dx = PracticeRuleContext { rule_mode: RuleMode::Dx, ..rules };
+            let before = p.clone();
+            for cursor in [3, 5, 6] {
+                apply_practice_cursor_horizontal(
+                    &mut p,
+                    cursor,
+                    mode.is_double(),
+                    false,
+                    true,
+                    120_000,
+                    dx,
+                );
+            }
+            assert_eq!(p, before);
+            for cursor in [4, 5] {
+                apply_practice_cursor_horizontal(
+                    &mut p,
+                    cursor,
+                    mode.is_double(),
+                    false,
+                    true,
+                    120_000,
+                    rules,
+                );
+            }
+            assert_eq!((p.start_gauge, p.judgerank), (1, 1));
+        }
+    }
+
+    #[test]
     fn practice_keyboard_uses_actual_maximum_and_keeps_dx_fixed_fields_unchanged() {
         let rules = PracticeRuleContext { rule_mode: RuleMode::Dx, key_mode: KeyMode::K9 };
         let mut property = PracticeProperty {
@@ -1191,10 +1273,10 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..2 {
-            adjust_practice_selected_field(&mut property, 4, false, true, 120_000, rules);
+            adjust_practice_selected_field(&mut property, 4, false, true, false, 120_000, rules);
             assert_eq!(property.start_gauge, 120);
         }
-        adjust_practice_selected_field(&mut property, 4, false, false, 120_000, rules);
+        adjust_practice_selected_field(&mut property, 4, false, false, false, 120_000, rules);
         assert_eq!(property.start_gauge, 119);
         let before = property.clone();
         for field in [3, 5, 6] {
@@ -1204,6 +1286,7 @@ mod tests {
                     field,
                     false,
                     increment,
+                    false,
                     120_000,
                     rules,
                 );

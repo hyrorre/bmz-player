@@ -230,7 +230,7 @@ const LUA_APP_TIMER_ELAPSED_JITTER_MS: i32 = 2;
 /// current time while an input offset holds the elapsed time at 0. Others, such
 /// as TIMER_PLAY and TIMER_RHYTHM, move their start with the playback speed.
 fn is_event_app_timer(id: i32) -> bool {
-    matches!(id, 46 | 47 | 50..=67 | 70..=87 | 100..=117 | 120..=137 | 247 | 250..=287 | 446..=448)
+    matches!(id, 46 | 47 | 247 | 446..=448) || SkinKeyProperty::for_timer(id).is_some()
 }
 
 /// Keeps the reported start within one activation. An event timer's elapsed

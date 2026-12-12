@@ -623,7 +623,7 @@ JSON / Luaスキンのsonglistは目印を持たず、従来どおり1か所で�
 | button | 設定 | LR2の順（BMZ値） |
 |---|---|---|
 | 10 / 91..96 | 難易度フィルター | 10は常に次へです。91..96は直接選択 |
-| 11 | キーフィルター | ALL KEYS / 7KEYS / 5KEYS / 14KEYS / 10KEYS / 9KEYS（常に次へ） |
+| 11 | キーフィルター | [キーフィルター](controls.md)を順に切り替えます |
 | 12 | ソート | LEVEL / TITLE / CLEAR / SCORE（常に次へ） |
 | 40 | ゲージ | NORMAL / HARD / DEATH(HAZARD) / EASY |
 | 42 / 43 | 1P / 2P配置 | NORMAL / MIRROR / RANDOM / S-RANDOM / H-RANDOM / ALL-SCR |
@@ -1046,6 +1046,8 @@ Luxe Flat等が使う標準描画であり、スキン側で密度別の背景�
 | 19271〜19277 | `bmz_lane_notes_key1` 〜 `bmz_lane_notes_key7` | 1Pの鍵盤1〜7 |
 | 19278〜19284 | `bmz_lane_notes_key8` 〜 `bmz_lane_notes_key14` | DPの2P側の鍵盤1〜7。8Kは`key8`まで、9Kは`key9`までを鍵盤の続きとして使用 |
 | 19285 | `bmz_lane_notes_scratch2` | 2Pスクラッチ |
+| 20510〜20543 | `bmz_lane_notes_key15` 〜 `bmz_lane_notes_key48` | 24K / 48Kの鍵盤15〜48。鍵盤1〜14は既存の19271〜19284 |
+| 20544〜20547 | `bmz_lane_notes_wheelup` など | 1P UP、1P DOWN、2P UP、2P DOWNの順 |
 
 - 選曲では、ライブラリ解析が集計した元譜面の通常ノートとロングノートの合計です。譜面定義上のCN / HCN終端を含みます。プレイ設定によるレーン変更やLNモード変更はリザルトの集計に反映されます。
 - リザルトでは、「リザルト → 詳細」のノーツ数と同じです。プレイ時の配置と判定方式で数え、コース曲間では該当ステージの値が入ります。
@@ -1073,6 +1075,10 @@ Luaのruntime callbackでは`main_state.number("bmz_lane_notes_key1")`または`
 | 20230〜20245 | `bmz_lane_rank_key1` | textは`AAA`〜`F`または`AUTO`。number・画像インデックスは`1=AAA`、`2=AA`、`3=A`、`4=B`、`5=C`、`6=D`、`7=E`、`8=F`、`9=AUTO` |
 | 20246〜20261 | `bmz_lane_ex_rate_key1` | textは小数1桁のパーセント（`83.3%`など） |
 | 20262〜20277 | `bmz_lane_bp_key1` | numberはそのレーンのBP。FAILED時は詳細パネルと同じく未処理ノーツを含む |
+
+鍵盤15〜48と4つのホイールは、ランクが20550〜20587、EX RATEが20590〜20627、BPが20630〜20667です。
+各範囲の先頭から `key15` 〜 `key48`、`wheelup`、`wheeldown`、`wheelup2`、`wheeldown2` の順に対応します。
+たとえば `bmz_lane_rank_key25` は48Kの2P最初の鍵盤、`bmz_lane_bp_wheeldown2` は2Pホイール下のBPです。
 
 - プレイ時にAuto Scratchが適用されたレーンのランクは`AUTO`です。EX RATEとBPは空欄になります。
 - Luaスキンのロード時にも同じランク・EX RATE・BPを取得できます。成績に応じて表示列や画像を選べます。
@@ -1872,18 +1878,43 @@ beatorajaには対応するskin typeが無いため、BMZ専用skinとして扱�
 `Key1..Key8`として扱います。つまり`Scratch -> Key1`, `Key1 -> Key2`, ...,
 `Key7 -> Key8`に正規化してからskinへ渡します。
 
+## 24K / 48Kのプレイスキン
+
+| type | 設定 | 標準JSON | noteの要素数 |
+| ---: | --- | --- | ---: |
+| 16 | `skin.play24` | `play24.json` | 26 |
+| 17 | `skin.play48` | `play48.json` | 52 |
+| 18 | `skin.battle24` | `battle24.json` | 52 |
+
+各側は鍵盤1〜24、ホイールUP、DOWNの順です。48Kと24K BATTLEは1Pの26要素に続けて2Pの26要素を指定します。
+標準スキンでは黒鍵を白鍵より細くし、ホイールの上下を同じ列に重ねます。上は幅の広い赤、下は幅の狭い黄です。
+JSONの配列内に `[{"if":[924],"value":…},{"if":[],"value":…}]` のような候補配列があるときは、
+beatorajaと同じく条件に合う最初の1件を使います。通常の配列に直接置いた条件付き要素は個別に判定します。
+
+| timer / ref | 1P KEY1〜9 | 1P KEY10〜26 | 2P KEY1〜9 | 2P KEY10〜26 |
+| --- | ---: | ---: | ---: | ---: |
+| BOMB | 51〜59 | 1010〜1026 | 61〜69 | 1110〜1126 |
+| HOLD | 71〜79 | 1210〜1226 | 81〜89 | 1310〜1326 |
+| KEYON | 101〜109 | 1410〜1426 | 111〜119 | 1510〜1526 |
+| KEYOFF | 121〜129 | 1610〜1626 | 131〜139 | 1710〜1726 |
+| HCN ACTIVE | 251〜259 | 1810〜1826 | 261〜269 | 1910〜1926 |
+| HCN DAMAGE | 271〜279 | 2010〜2026 | 281〜289 | 2110〜2126 |
+| JUDGE（ref） | 501〜509 | 1510〜1526 | 511〜519 | 1610〜1626 |
+
+timerと判定refは別に解決します。たとえば1510はtimerとしては2PのKEY10の押下、判定refとしては1PのKEY10です。
+24K / 48KではKEY0を使いません。ホイールはKEY25、KEY26です。
+従来の配置表示用refは各側9鍵までです。全鍵の配置元と成績はリザルトの詳細パネルで確認できます。
+
 ## Battle Session Skin
 
-`SessionMode::AutoplayBattle` / `SessionMode::GBattle`では、5Kはskin type `13`、7Kは
-skin type `12`の専用スロット (`skin.battle5` / `skin.battle7`)を優先します。
-未設定なら同じ譜面モードの通常スロット (`skin.play5` / `skin.play7`)へフォールバックします。
-5K/7K以外のG-BATTLEは通常play skinを使います。
+`SessionMode::AutoplayBattle` / `SessionMode::GBattle`では、5Kはtype 13、7Kはtype 12、24Kはtype 18の専用スロットを優先します。
+`skin.battle5` / `skin.battle7` が空なら同じ譜面モードの通常スロットを使い、`skin.battle24` が空なら標準の `battle24.json` を使います。
+その他のG-BATTLEでは通常のプレイスキンを使います。
 
-SessionModeのbattleは、Select上のkey modeとスキン選択キーを5K/7Kのまま維持します。
-Play内部ではbattle skinへ2P側レーンと対戦表示を公開するが、通常のDP OPTION `BATTLE`の
-10K/14Kスキン選択とは区別します。
+SessionModeの対戦は選曲上のモードとスキン選択を5K / 7K / 24Kに保ち、Playで2P側の表示用レーンと相手の成績を公開します。
+DP OPTIONのD-BATTLEでは10K / 14K / 48Kのスキンを使い、両側を操作します。
 
-5K/7Kの対戦表示では、判定領域をスキンの表示部品数にかかわらず1P・2Pへ分離します。
+5K / 7K / 24Kの対戦表示では、判定領域をスキンの表示部品数にかかわらず1P・2Pへ分離します。
 通常スキンへフォールバックして`judge.index=0`だけを描く場合も、相手の判定で自分の
 判定文字・コンボ・FAST/SLOWやtimer 46/446を更新しません。専用スキンの
 `judge.index=1`は相手側を表示します。対戦相手のいない通常DPの共通1領域・左右2領域や、
@@ -2208,7 +2239,7 @@ OSに追加したフォントは、次回の起動から使います。
 `data/skins/default/`のデフォルトスキンはJSON skin documentを主経路にします。
 選曲 / 決定 / リザルトは`select.json`, `decide.json`, `result.json`、プレイ画面は
 key modeごとに`play4.json` / `play5.json` / `play6.json` / `play7.json` /
-`play8.json` / `play9.json` / `play10.json` / `play14.json`を読みます。
+`play8.json` / `play9.json` / `play10.json` / `play14.json` / `play24.json` / `play48.json`を読みます。
 
 BMZ default JSONでは、digit atlasを同梱せずに既存フォントで数値を表示するため、
 `text`要素にBMZ拡張の`numberRef`, `judgeRegion`, `judgeColor`, `judgeTimingRegion`,
@@ -2892,7 +2923,7 @@ skin側のスプライト行追加は不要です。
 | `bmz_select_double_option` | DP option |
 | `bmz_select_hs_fix` | hi-speed fix |
 | `bmz_select_assist` | assist |
-| `bmz_select_mode` | key filter (`ALL KEYS` / `7KEYS` / `5KEYS` / `14KEYS` / `10KEYS` / `9KEYS` / `4KEYS` / `6KEYS` / `8KEYS`) |
+| `bmz_select_mode` | key filter (`ALL KEYS` / `7KEYS` / `5KEYS` / `14KEYS` / `10KEYS` / `9KEYS` / `4KEYS` / `6KEYS` / `8KEYS` / `24KEYS` / `48KEYS`) |
 | `bmz_select_sort` | sort |
 | `bmz_select_ln_mode` | LN mode |
 | `bmz_select_bga` | BGA |
@@ -3292,18 +3323,24 @@ select snapshotへ予定配置を設定します。
 
 | ref / option | kind | meaning |
 | ---: | --- | --- |
-| 1903 | number / event_index | key mode (`4`, `5`, `6`, `7`, `8`, `9`, `10`, `14`) |
+| 1903 | number / event_index | key mode (`4`, `5`, `6`, `7`, `8`, `9`, `10`, `14`, `24`, `48`) |
 | 1904 | number | Scratchを含む実レーン数 |
 | 1905..1912 | option | 順に4K / 5K / 6K / 7K / 8K / 9K / 10K / 14K完全一致 |
 | 1913 | option | Scratchなし (4K / 6K / 8K / 9K) |
-| 1914 | option | single play (5K / 7K) |
-| 1915 | option | double play (10K / 14K) |
+| 1914 | option | single play (5K / 7K / 24K) |
+| 1915 | option | double play (10K / 14K / 48K) |
+| 1160 / 1161 | option | 24K / 48Kの実効モード |
+| 20500 / 20501 | option | BMZ拡張の24K / 48Kの実効モード |
+| 20502 / 20503 | option | BMZ拡張の24K / 48Kの元譜面モード |
 
 `1903..1915`は、Selectでは現在の設定を適用した場合、Decide / Play / Resultでは実際に
 開始した試行の**実効key mode**を返します。SelectのSessionMode `AUTO BATTLE` / `G-BATTLE`
-は5K/7Kのまま維持し、7K→6K変換と通常のDP OPTION `BATTLE`だけを反映します。
+は5K/7K/24Kのまま維持し、7K→6K変換と通常のDP OPTION `BATTLE`だけを反映します。
 
 ### BMZ Select Key Filter Index
+
+ED-rian互換の選曲用option 2500〜2507は、ALL / 7K / 14K / 9K / 5K / 10K / 24K / 48Kの順です。
+4K / 6K / 8Kではすべてfalseです。譜面自体のモード判定には1160 / 1161などを使います。
 
 選曲画面のキーフィルターを画像で出し分けるための拡張参照です。beatoraja互換の`ref=11`は
 4K / 6K / 8KをALL KEYS（`0`）として返すため、これらのフィルター用の画像を選べません。

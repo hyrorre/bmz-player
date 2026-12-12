@@ -569,10 +569,7 @@ pub(super) fn lua_runtime_state_for_result(
     lane_scores: [Option<bmz_render::scene::ResultLaneScore>; LANE_COUNT],
     player_name: &str,
 ) -> bmz_skin::LuaLoadRuntimeState {
-    use bmz_render::skin::{
-        SKIN_REF_BMZ_LANE_BP_BASE, SKIN_REF_BMZ_LANE_NOTES_BASE, SKIN_REF_BMZ_LANE_RANK_BASE,
-        SKIN_TEXT_BMZ_LANE_EX_RATE_BASE,
-    };
+    use bmz_render::skin::SkinLaneValue;
 
     let ir_online = ir_name.is_some();
     let mut option_values = BTreeMap::new();
@@ -601,16 +598,13 @@ pub(super) fn lua_runtime_state_for_result(
         (1020, ir_name.unwrap_or_default().to_string()),
     ]);
     let count = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
-    for (index, score) in
-        lane_scores.into_iter().take(bmz_core::lane::LEGACY_LANE_COUNT).enumerate()
-    {
-        let offset = index as i32;
-        let rank = SKIN_REF_BMZ_LANE_RANK_BASE + offset;
+    for (lane, score) in Lane::ALL.into_iter().zip(lane_scores).take(key_mode.pattern_len()) {
+        let rank = SkinLaneValue::Rank.id(lane);
         number_values.extend([
-            (SKIN_REF_BMZ_LANE_NOTES_BASE + offset, score.map_or(i32::MIN, |s| count(s.notes))),
+            (SkinLaneValue::Notes.id(lane), score.map_or(i32::MIN, |s| count(s.notes))),
             (rank, score.and_then(|s| s.rank_index()).map_or(i32::MIN, |n| n as i32)),
             (
-                SKIN_REF_BMZ_LANE_BP_BASE + offset,
+                SkinLaneValue::Bp.id(lane),
                 score.and_then(|s| s.displayed_bp()).map_or(i32::MIN, count),
             ),
         ]);
@@ -618,7 +612,7 @@ pub(super) fn lua_runtime_state_for_result(
             text_values.insert(rank, label.to_string());
         }
         if let Some(rate) = score.and_then(|s| s.ex_rate_label()) {
-            text_values.insert(SKIN_TEXT_BMZ_LANE_EX_RATE_BASE + offset, rate);
+            text_values.insert(SkinLaneValue::ExRate.id(lane), rate);
         }
     }
     bmz_skin::LuaLoadRuntimeState {
@@ -862,6 +856,10 @@ pub(super) fn apply_skin_attempt_lua_load_state(
         let value = bmz_key_mode_number(mode);
         runtime_state.number_values.insert(SKIN_REF_BMZ_SOURCE_KEY_MODE, value);
         runtime_state.event_index_values.insert(SKIN_REF_BMZ_SOURCE_KEY_MODE, value);
+        runtime_state.option_values.extend([
+            (bmz_render::skin::SKIN_OPTION_BMZ_SOURCE_KEY_MODE_24K, mode == KeyMode::K24),
+            (bmz_render::skin::SKIN_OPTION_BMZ_SOURCE_KEY_MODE_48K, mode == KeyMode::K48),
+        ]);
         for option in SKIN_OPTION_BMZ_SOURCE_KEY_MODE_BASE..=SKIN_OPTION_BMZ_SOURCE_KEY_MODE_LAST {
             let effective_option =
                 SKIN_OPTION_BMZ_KEY_MODE_BASE + option - SKIN_OPTION_BMZ_SOURCE_KEY_MODE_BASE;
@@ -1032,6 +1030,12 @@ pub(super) fn extend_bmz_key_mode_lua_state(
 ) {
     number_values.insert(SKIN_REF_BMZ_KEY_MODE, bmz_key_mode_number(key_mode));
     number_values.insert(SKIN_REF_BMZ_ACTIVE_LANE_COUNT, key_mode.lane_count() as i32);
+    option_values.extend([
+        (1160, key_mode == KeyMode::K24),
+        (1161, key_mode == KeyMode::K48),
+        (bmz_render::skin::SKIN_OPTION_BMZ_KEY_MODE_24K, key_mode == KeyMode::K24),
+        (bmz_render::skin::SKIN_OPTION_BMZ_KEY_MODE_48K, key_mode == KeyMode::K48),
+    ]);
     for option in SKIN_OPTION_BMZ_KEY_MODE_BASE
         ..SKIN_OPTION_BMZ_KEY_MODE_BASE + SKIN_OPTION_BMZ_KEY_MODE_COUNT as i32
     {
@@ -1077,6 +1081,44 @@ pub(super) fn bmz_key_mode_option_matches(option: i32, key_mode: KeyMode) -> boo
         }
         _ if option == SKIN_OPTION_BMZ_DOUBLE_PLAY => key_mode.is_double(),
         _ => false,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ResultLaneAction {
+    Confirm,
+    RetryDifferent,
+    RetrySame,
+    Graph,
+    Ignore,
+}
+
+impl ResultLaneAction {
+    /// 24K / 48K はプレイに使った割り当てを優先する。ホイールが選曲側の
+    /// 操作に重なっても、リザルトの決定やリトライには使わない。
+    pub(super) fn keyboard(play: &ResolvedControl) -> Option<Self> {
+        let resolved = play.lane().filter(|lane| lane.mode.is_keyboard())?;
+        Some(match resolved.lane.keyboard_pitch() {
+            Some(1) => Self::RetryDifferent,
+            Some(2) => Self::Graph,
+            Some(3) => Self::RetrySame,
+            Some(_) => Self::Confirm,
+            None => Self::Ignore,
+        })
+    }
+
+    pub(super) fn from_scene(control: &ResolvedControl) -> Self {
+        match control.ui_lane() {
+            Some(Lane::Key5) => Self::RetryDifferent,
+            Some(Lane::Key7) => Self::RetrySame,
+            Some(Lane::Key6) => Self::Graph,
+            Some(lane) if lane_starts_result_exit(lane) => Self::Confirm,
+            _ => Self::Ignore,
+        }
+    }
+
+    pub(super) fn starts_exit(self) -> bool {
+        matches!(self, Self::Confirm | Self::RetryDifferent | Self::RetrySame)
     }
 }
 

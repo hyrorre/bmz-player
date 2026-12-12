@@ -114,8 +114,8 @@ pub fn play_skin_selection_for(skin: &SkinConfig, key_mode: KeyMode) -> PlaySkin
     }
 }
 
-/// Battle SessionMode では source 5K/7K のみ専用スロットを使う。
-/// 専用スロットが未設定なら同じ source key mode の通常スロットへ戻し、
+/// Battle SessionMode では source 5K/7K/24K の専用スロットを使う。
+/// 専用スロットが未設定なら 5K/7K は通常スロット、24K は両側を表示する標準 BATTLE を使う。
 /// それ以外のキーモードも通常スロットを使う。
 pub fn play_skin_selection_for_session(
     skin: &SkinConfig,
@@ -152,6 +152,13 @@ pub fn play_skin_selection_for_session(
                 }
             }
         }
+        KeyMode::K24 => PlaySkinSelection {
+            key_mode,
+            path: &skin.battle24,
+            options: &skin.battle24_options,
+            files: &skin.battle24_files,
+            offsets: &skin.battle24_offsets,
+        },
         _ => play_skin_selection_for(skin, key_mode),
     }
 }
@@ -196,6 +203,17 @@ pub fn default_skin_document_path_from_paths(app_paths: &AppPaths, kind: SkinKin
         SkinKind::Result => "result.json",
     };
     default_skin_root_from_paths(app_paths).join(file_name)
+}
+
+pub(crate) fn default_session_skin_path(
+    paths: &AppPaths,
+    mode: KeyMode,
+    session: SessionMode,
+) -> PathBuf {
+    if mode == KeyMode::K24 && session.uses_battle_skin() {
+        return default_skin_root_from_paths(paths).join("battle24.json");
+    }
+    default_play_skin_document_path_from_paths(paths, mode)
 }
 
 pub fn default_play_skin_document_path_from_paths(

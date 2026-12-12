@@ -1,6 +1,7 @@
 //! CPU-only Play draw-plan probe. No window, GPU, audio, config writes, or score DB.
 //! Usage: cargo run --release -p bmz-player --example play_plan_profile -- SKIN [PROFILE_TOML]
-//! Reports synthetic 7K workloads; these timings are not application FPS.
+//! BMZ_PLAN_PROFILE_MODE selects a synthetic 7K/14K/24K/48K workload (default 7K).
+//! Draw-plan timings exclude window and GPU work.
 //! BMZ_PLAN_PROFILE_FRAMES and BMZ_PLAN_PROFILE_NOTES_PER_LANE can select a
 //! longer, single-workload run for an external sampling profiler.
 //! BMZ_PLAN_PROFILE_GRAPH_SECONDS fills the note distribution graphs.
@@ -62,8 +63,30 @@ fn main() -> Result<()> {
         "notes per lane must be 1..=1024"
     );
     let empty = BTreeMap::new();
-    let options = profile.as_ref().map_or(&empty, |profile| &profile.skin.play7_options);
-    let files = profile.as_ref().map_or(&empty, |profile| &profile.skin.play7_files);
+    let mode = std::env::var("BMZ_PLAN_PROFILE_MODE").unwrap_or_else(|_| "7K".into());
+    let (key_mode, options, files) = match mode.as_str() {
+        "7K" => (
+            KeyMode::K7,
+            profile.as_ref().map_or(&empty, |profile| &profile.skin.play7_options),
+            profile.as_ref().map_or(&empty, |profile| &profile.skin.play7_files),
+        ),
+        "14K" => (
+            KeyMode::K14,
+            profile.as_ref().map_or(&empty, |profile| &profile.skin.play14_options),
+            profile.as_ref().map_or(&empty, |profile| &profile.skin.play14_files),
+        ),
+        "24K" => (
+            KeyMode::K24,
+            profile.as_ref().map_or(&empty, |profile| &profile.skin.play24_options),
+            profile.as_ref().map_or(&empty, |profile| &profile.skin.play24_files),
+        ),
+        "48K" => (
+            KeyMode::K48,
+            profile.as_ref().map_or(&empty, |profile| &profile.skin.play48_options),
+            profile.as_ref().map_or(&empty, |profile| &profile.skin.play48_files),
+        ),
+        _ => anyhow::bail!("unsupported BMZ_PLAN_PROFILE_MODE: {mode}"),
+    };
     let library_root = path
         .ancestors()
         .find(|path| path.file_name().is_some_and(|name| name == "skins"))
@@ -88,6 +111,7 @@ fn main() -> Result<()> {
         "{}",
         serde_json::json!({
             "skin": path,
+            "mode": mode,
             "images": decoded.document.image.len(),
             "destinations": destinations.len(),
             "values": decoded.document.value.len(),
@@ -137,7 +161,7 @@ fn main() -> Result<()> {
         let AppSceneSnapshot::Play(mut snapshot) = bmz_render::sample::sample_play_scene() else {
             unreachable!()
         };
-        snapshot.key_mode = KeyMode::K7;
+        snapshot.key_mode = key_mode;
         snapshot.resources_loaded = true;
         snapshot.resource_load_progress = 1.0;
         snapshot.duration = TimeUs(120_000_000);
@@ -162,7 +186,7 @@ fn main() -> Result<()> {
         for notes in snapshot.visible_notes.iter_mut() {
             notes.clear();
         }
-        for &lane in KeyMode::K7.active_lanes() {
+        for &lane in key_mode.active_lanes() {
             for index in 0..notes_per_lane {
                 snapshot.visible_notes[lane.index()].push(VisibleNote {
                     lane,
@@ -202,7 +226,7 @@ fn main() -> Result<()> {
                 println!(
                     "{}",
                     serde_json::json!({
-                        "visible_taps": notes_per_lane * KeyMode::K7.active_lanes().len(),
+                        "visible_taps": notes_per_lane * key_mode.active_lanes().len(),
                         "frame": frame,
                         "plan": format!("{:?}", renderer.last_plan()),
                     })
@@ -214,7 +238,7 @@ fn main() -> Result<()> {
         println!(
             "{}",
             serde_json::json!({
-                "visible_taps": notes_per_lane * KeyMode::K7.active_lanes().len(),
+                "visible_taps": notes_per_lane * key_mode.active_lanes().len(),
                 "long_notes": snapshot.visible_long_notes.len(),
                 "plan_mean_us": samples.iter().sum::<u64>() as f64 / samples.len() as f64,
                 "plan_p50_us": percentile(50),

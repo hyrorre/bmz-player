@@ -48,6 +48,11 @@ impl WinitApp {
         }
         let has_play_control_context =
             self.play.active_play.is_some() || self.play.pending_play_start.is_some();
+        if input.play().and_then(ResolvedControl::lane).is_some_and(|lane| lane.mode.is_keyboard())
+            && self.route_practice_lane_control(&input)
+        {
+            return;
+        }
         if should_route_quick_retry_input(
             input.pressed(),
             input.repeat(),

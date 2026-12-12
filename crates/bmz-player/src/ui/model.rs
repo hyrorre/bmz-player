@@ -269,8 +269,11 @@ pub struct SkinConfigMeta {
     pub play9: SceneSkinDefs,
     pub play10: SceneSkinDefs,
     pub play14: SceneSkinDefs,
+    pub play24: SceneSkinDefs,
+    pub play48: SceneSkinDefs,
     pub battle5: SceneSkinDefs,
     pub battle7: SceneSkinDefs,
+    pub battle24: SceneSkinDefs,
     pub result: SceneSkinDefs,
     pub course_result: SceneSkinDefs,
 }
@@ -287,8 +290,11 @@ pub struct SkinCatalog {
     pub play9: Vec<SkinCandidate>,
     pub play10: Vec<SkinCandidate>,
     pub play14: Vec<SkinCandidate>,
+    pub play24: Vec<SkinCandidate>,
+    pub play48: Vec<SkinCandidate>,
     pub battle5: Vec<SkinCandidate>,
     pub battle7: Vec<SkinCandidate>,
+    pub battle24: Vec<SkinCandidate>,
     pub result: Vec<SkinCandidate>,
     pub course_result: Vec<SkinCandidate>,
 }

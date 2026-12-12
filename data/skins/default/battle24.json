@@ -1,0 +1,53 @@
+{
+  "type": 18,
+  "name": "BMZ Default Play 24K BATTLE",
+  "author": "BMZ Player",
+  "w": 1280,
+  "h": 720,
+  "source": {"include":"_sources.json"},
+  "image": {"include":"_images.json"},
+  "text": [
+    {"include":"_play_text.json"},
+    {"id":"battle_1p_player","constantText":"1P","size":13},
+    {"id":"battle_1p_timing","judgeTimingRegion":0,"judgeTimingColor":true,"size":16},
+    {"id":"battle_1p_judge","judgeRegion":0,"judgeColor":true,"size":24},
+    {"id":"battle_1p_combo","numberRef":104,"size":27},
+    {"id":"battle_2p_player","constantText":"2P","size":13},
+    {"id":"battle_2p_timing","judgeTimingRegion":1,"judgeTimingColor":true,"size":16},
+    {"id":"battle_2p_judge","judgeRegion":1,"judgeColor":true,"size":24},
+    {"id":"battle_2p_combo","numberRef":19224,"size":27},
+    {"id":"keyboard_mode","constantText":"KEYBOARD  /  24K BATTLE","size":17},
+    {"id":"keyboard_up","constantText":"WHEEL UP","size":13},
+    {"id":"keyboard_down","constantText":"WHEEL DOWN","size":13}
+  ],
+  "bga": {"id":"bga"},
+  "gauges": [
+    {"id":"play_gauge","nodes":["gauge_fill_img"],"parts":50,"type":2,"range":0}
+  ],
+  "note": {"include":"_play48_note.json"},
+  "destination": [
+    {"include":"_play_destination_before_notes.json"},
+    {"include":"_play48_keybeam_destination.json"},
+    {"id":"notes"},
+    {"include":"_play48_bomb_destination.json"},
+    {"include":"_keyboard_after_notes.json"},
+    {"include":"_play_hud_before_judge.json"},
+    {"id":"panel_inactive_img","dst":[{"x":222,"y":300,"w":265,"h":58,"r":72,"g":91,"b":112,"a":168}]},
+    {"id":"battle_1p_player","dst":[{"x":234,"y":336,"w":29,"h":17,"r":150,"g":214,"b":254,"a":255}]},
+    {"id":"battle_1p_timing","dst":[{"x":267,"y":336,"w":199,"h":17,"r":72,"g":176,"b":255,"a":255}]},
+    {"id":"battle_1p_judge","dst":[{"x":234,"y":303,"w":130,"h":28,"r":112,"g":224,"b":255,"a":255}]},
+    {"id":"battle_1p_combo","dst":[{"x":367,"y":302,"w":96,"h":30,"r":255,"g":220,"b":128,"a":255}]},
+    {"id":"panel_inactive_img","dst":[{"x":549,"y":300,"w":265,"h":58,"r":72,"g":91,"b":112,"a":168}]},
+    {"id":"battle_2p_player","dst":[{"x":561,"y":336,"w":29,"h":17,"r":246,"g":204,"b":146,"a":255}]},
+    {"id":"battle_2p_timing","dst":[{"x":594,"y":336,"w":199,"h":17,"r":72,"g":176,"b":255,"a":255}]},
+    {"id":"battle_2p_judge","dst":[{"x":561,"y":303,"w":130,"h":28,"r":112,"g":224,"b":255,"a":255}]},
+    {"id":"battle_2p_combo","dst":[{"x":694,"y":302,"w":96,"h":30,"r":255,"g":220,"b":128,"a":255}]},
+    {"include":"_play_hud_after_judge.json"}
+  ],
+  "liftCover": [
+    {"id":"keyboard_lift","src":"panel_inactive","x":0,"y":0,"w":48,"h":16,"disapearLine":56,"isDisapearLineLinkLift":false}
+  ],
+  "hiddenCover": [
+    {"id":"keyboard_hidden","src":"panel_inactive","x":0,"y":0,"w":48,"h":16,"disapearLine":56,"isDisapearLineLinkLift":true}
+  ]
+}

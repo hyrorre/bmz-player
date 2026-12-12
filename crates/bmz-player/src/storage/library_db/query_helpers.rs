@@ -273,7 +273,8 @@ pub(super) fn insert_chart(
         chart.metadata.banner_file.as_str(),
         chart.metadata.backbmp_file.as_str(),
         chart.metadata.judge_rank,
-        gauge_total_for_chart(
+        gauge_total_for_key_mode(
+            chart.metadata.key_mode,
             chart.metadata.total,
             stats.ln_counts.canonical_total_notes(chart.total_notes),
         ),
@@ -355,7 +356,8 @@ pub(super) fn update_chart(
         chart.metadata.banner_file.as_str(),
         chart.metadata.backbmp_file.as_str(),
         chart.metadata.judge_rank,
-        gauge_total_for_chart(
+        gauge_total_for_key_mode(
+            chart.metadata.key_mode,
             chart.metadata.total,
             stats.ln_counts.canonical_total_notes(chart.total_notes),
         ),

@@ -142,8 +142,8 @@ pub(in crate::skin) fn eval_skin_draw_term(term: &str, state: &SkinDrawState) ->
     }
     if let Some((graph_kind, lane, slot, kind)) = parse_keylogger_draw_predicate(term) {
         let actual = match graph_kind {
-            "judge" => state.keylogger_event_judge.get(lane)?.get(slot).copied()?,
-            "fastslow" => state.keylogger_event_fast_slow.get(lane)?.get(slot).copied()?,
+            "judge" => state.keylogger.events.event_judge.get(lane)?.get(slot).copied()?,
+            "fastslow" => state.keylogger.events.event_fast_slow.get(lane)?.get(slot).copied()?,
             _ => return None,
         };
         return Some(actual == kind);
@@ -384,7 +384,7 @@ pub(in crate::skin) fn destination_timer_elapsed_ms(
     }
     if let Some(rest) = destination.timer_expr.strip_prefix("bmz:keylogger_chattering:") {
         let lane = rest.parse::<usize>().ok()?.checked_sub(1)?;
-        return state.keylogger_chattering_ms.get(lane).copied().flatten();
+        return state.keylogger.chattering_ms(lane);
     }
     if let Some(rest) = destination.timer_expr.strip_prefix("bmz:keylogger_event:") {
         let mut parts = rest.split(':');
@@ -393,7 +393,7 @@ pub(in crate::skin) fn destination_timer_elapsed_ms(
         if parts.next().is_some() {
             return None;
         }
-        return state.keylogger_event_ms.get(lane)?.get(slot).copied().flatten();
+        return state.keylogger.event_ms(lane, slot);
     }
     skin_timer_elapsed_ms(destination.timer, state)
 }

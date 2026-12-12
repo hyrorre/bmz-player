@@ -57,6 +57,9 @@ impl WinitApp {
         if !input.pressed() || input.repeat() {
             return false;
         }
+        if let Some(action) = input.play().and_then(ResultLaneAction::keyboard) {
+            return action.starts_exit() && self.request_result_exit_skip();
+        }
         let control = input.scene();
         let skip_key = matches!(control.standard(), Some(StandardKey::Enter | StandardKey::Escape));
         if skip_key || control.ui_lane().is_some_and(lane_skips_result_exit) {

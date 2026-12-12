@@ -102,14 +102,22 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                             .pressed_play_inputs
                             .contains(&(W_KEYBOARD_DEVICE_ID, control.clone()))
                     });
-                keyboard_input_bypasses_egui(
-                    has_play_context,
-                    self.play.play_e1_held,
-                    self.play.play_e2_held,
-                    app_key_held,
-                    control.as_ref(),
-                    self.play.play_option_input.as_ref(),
-                )
+                let practice_key = practice_overlay
+                    && control.as_ref().is_some_and(|key| {
+                        self.play.play_option_input.as_ref().is_some_and(|play| {
+                            play.key_mode.is_keyboard()
+                                && play.resolves_lane(W_KEYBOARD_DEVICE_ID, key)
+                        })
+                    });
+                practice_key
+                    || keyboard_input_bypasses_egui(
+                        has_play_context,
+                        self.play.play_e1_held,
+                        self.play.play_e2_held,
+                        app_key_held,
+                        control.as_ref(),
+                        self.play.play_option_input.as_ref(),
+                    )
             }
             WindowEvent::Ime(_) => has_play_context && self.play_lane_value_changing(),
             _ => false,

@@ -95,7 +95,7 @@ pub(in crate::ui) fn show_bundled_skin_origin_cached(
 }
 
 pub(in crate::ui) fn skin_catalog_has_non_bundled_candidate(skin_catalog: &SkinCatalog) -> bool {
-    let groups: [&[SkinCandidate]; 14] = [
+    let groups: [&[SkinCandidate]; 17] = [
         &skin_catalog.select,
         &skin_catalog.decide,
         &skin_catalog.play4,
@@ -106,14 +106,39 @@ pub(in crate::ui) fn skin_catalog_has_non_bundled_candidate(skin_catalog: &SkinC
         &skin_catalog.play9,
         &skin_catalog.play10,
         &skin_catalog.play14,
+        &skin_catalog.play24,
+        &skin_catalog.play48,
         &skin_catalog.battle5,
         &skin_catalog.battle7,
+        &skin_catalog.battle24,
         &skin_catalog.result,
         &skin_catalog.course_result,
     ];
     groups.iter().any(|candidates| {
         candidates.iter().any(|candidate| candidate.origin != SkinCandidateOrigin::Bundled)
     })
+}
+
+pub(super) fn slot_candidates(catalog: &SkinCatalog, slot: SkinSlot) -> &[SkinCandidate] {
+    match slot {
+        SkinSlot::Select => &catalog.select,
+        SkinSlot::Decide => &catalog.decide,
+        SkinSlot::Play4 => &catalog.play4,
+        SkinSlot::Play5 => &catalog.play5,
+        SkinSlot::Play6 => &catalog.play6,
+        SkinSlot::Play7 => &catalog.play7,
+        SkinSlot::Play8 => &catalog.play8,
+        SkinSlot::Play9 => &catalog.play9,
+        SkinSlot::Play10 => &catalog.play10,
+        SkinSlot::Play14 => &catalog.play14,
+        SkinSlot::Play24 => &catalog.play24,
+        SkinSlot::Play48 => &catalog.play48,
+        SkinSlot::Battle5 => &catalog.battle5,
+        SkinSlot::Battle7 => &catalog.battle7,
+        SkinSlot::Battle24 => &catalog.battle24,
+        SkinSlot::Result => &catalog.result,
+        SkinSlot::CourseResult => &catalog.course_result,
+    }
 }
 
 pub(in crate::ui) fn skin_slot_path(skin: &SkinConfig, slot: SkinSlot) -> &str {
@@ -128,8 +153,11 @@ pub(in crate::ui) fn skin_slot_path(skin: &SkinConfig, slot: SkinSlot) -> &str {
         SkinSlot::Play9 => &skin.play9,
         SkinSlot::Play10 => &skin.play10,
         SkinSlot::Play14 => &skin.play14,
+        SkinSlot::Play24 => &skin.play24,
+        SkinSlot::Play48 => &skin.play48,
         SkinSlot::Battle5 => &skin.battle5,
         SkinSlot::Battle7 => &skin.battle7,
+        SkinSlot::Battle24 => &skin.battle24,
         SkinSlot::Result => &skin.result,
         SkinSlot::CourseResult => &skin.course_result,
     }
@@ -147,8 +175,11 @@ pub(in crate::ui) fn skin_slot_path_mut(skin: &mut SkinConfig, slot: SkinSlot) -
         SkinSlot::Play9 => &mut skin.play9,
         SkinSlot::Play10 => &mut skin.play10,
         SkinSlot::Play14 => &mut skin.play14,
+        SkinSlot::Play24 => &mut skin.play24,
+        SkinSlot::Play48 => &mut skin.play48,
         SkinSlot::Battle5 => &mut skin.battle5,
         SkinSlot::Battle7 => &mut skin.battle7,
+        SkinSlot::Battle24 => &mut skin.battle24,
         SkinSlot::Result => &mut skin.result,
         SkinSlot::CourseResult => &mut skin.course_result,
     }
@@ -169,8 +200,11 @@ pub(in crate::ui) fn skin_slot_options_mut(
         SkinSlot::Play9 => &mut skin.play9_options,
         SkinSlot::Play10 => &mut skin.play10_options,
         SkinSlot::Play14 => &mut skin.play14_options,
+        SkinSlot::Play24 => &mut skin.play24_options,
+        SkinSlot::Play48 => &mut skin.play48_options,
         SkinSlot::Battle5 => &mut skin.battle5_options,
         SkinSlot::Battle7 => &mut skin.battle7_options,
+        SkinSlot::Battle24 => &mut skin.battle24_options,
         SkinSlot::Result => &mut skin.result_options,
         SkinSlot::CourseResult => &mut skin.course_result_options,
     }
@@ -191,8 +225,11 @@ pub(in crate::ui) fn skin_slot_files_mut(
         SkinSlot::Play9 => &mut skin.play9_files,
         SkinSlot::Play10 => &mut skin.play10_files,
         SkinSlot::Play14 => &mut skin.play14_files,
+        SkinSlot::Play24 => &mut skin.play24_files,
+        SkinSlot::Play48 => &mut skin.play48_files,
         SkinSlot::Battle5 => &mut skin.battle5_files,
         SkinSlot::Battle7 => &mut skin.battle7_files,
+        SkinSlot::Battle24 => &mut skin.battle24_files,
         SkinSlot::Result => &mut skin.result_files,
         SkinSlot::CourseResult => &mut skin.course_result_files,
     }
@@ -213,8 +250,11 @@ pub(in crate::ui) fn skin_slot_offsets_mut(
         SkinSlot::Play9 => &mut skin.play9_offsets,
         SkinSlot::Play10 => &mut skin.play10_offsets,
         SkinSlot::Play14 => &mut skin.play14_offsets,
+        SkinSlot::Play24 => &mut skin.play24_offsets,
+        SkinSlot::Play48 => &mut skin.play48_offsets,
         SkinSlot::Battle5 => &mut skin.battle5_offsets,
         SkinSlot::Battle7 => &mut skin.battle7_offsets,
+        SkinSlot::Battle24 => &mut skin.battle24_offsets,
         SkinSlot::Result => &mut skin.result_offsets,
         SkinSlot::CourseResult => &mut skin.course_result_offsets,
     }
@@ -232,8 +272,11 @@ pub(in crate::ui) fn skin_slot_history_key(slot: SkinSlot, path: &str) -> String
         SkinSlot::Play9 => "play9",
         SkinSlot::Play10 => "play10",
         SkinSlot::Play14 => "play14",
+        SkinSlot::Play24 => "play24",
+        SkinSlot::Play48 => "play48",
         SkinSlot::Battle5 => "battle5",
         SkinSlot::Battle7 => "battle7",
+        SkinSlot::Battle24 => "battle24",
         SkinSlot::Result => "result",
         SkinSlot::CourseResult => "course_result",
     };

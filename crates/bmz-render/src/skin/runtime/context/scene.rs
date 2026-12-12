@@ -149,15 +149,15 @@ impl SkinContext {
             || self.lua_draw_runtime.as_ref().is_some_and(|runtime| runtime.chart_text_read())
     }
 
-    pub(super) fn state_with_lua_runtime(
+    pub(super) fn state_with_lua_runtime<'a>(
         &self,
-        state: &SkinDrawState,
+        state: &'a SkinDrawState,
         text: &SkinTextState<'_>,
-    ) -> SkinDrawState {
-        let mut state = state.clone();
+    ) -> std::borrow::Cow<'a, SkinDrawState> {
         let Some(runtime) = self.lua_draw_runtime.as_ref() else {
-            return state;
+            return std::borrow::Cow::Borrowed(state);
         };
+        let mut state = state.clone();
         let enabled_options: Arc<[i32]> = self
             .document
             .as_ref()
@@ -176,7 +176,7 @@ impl SkinContext {
         {
             *frame = Some(state.clone());
         }
-        state
+        std::borrow::Cow::Owned(state)
     }
 
     /// The Lua `act` under a Play / Decide click, tested against the last drawn

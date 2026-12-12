@@ -82,9 +82,9 @@ use pm_chara::*;
 pub(crate) use runtime::PreparedNoteLayout;
 use runtime::*;
 pub use runtime::{
-    DynamicTimerRuntime, JudgeRegionState, MAX_JUDGE_REGIONS, SkinClickHit, SkinClickTarget,
-    SkinContext, SkinDrawState, SkinLuaDrawRuntime, SkinLuaRuntimeContext, SkinSliderHit,
-    build_judge_region_state, lane_judge_region,
+    DynamicTimerRuntime, JudgeRegionState, KeyLoggerFrame, MAX_JUDGE_REGIONS, SkinClickHit,
+    SkinClickTarget, SkinContext, SkinDrawState, SkinLuaDrawRuntime, SkinLuaRuntimeContext,
+    SkinSliderHit, build_judge_region_state, lane_judge_region,
 };
 use select_state::*;
 pub use select_state::{full_label, target_setting_name};
@@ -292,14 +292,6 @@ fn beatoraja_note_index(lane: Lane, key_mode: KeyMode) -> usize {
     }
 }
 
-fn imageset_ref_lane(ref_id: i32) -> Option<Lane> {
-    match ref_id {
-        500 => Some(Lane::Scratch),
-        501..=509 => Lane::from_pms_key((ref_id - 500) as u8),
-        _ => None,
-    }
-}
-
 fn lr2_gauge_image_index(gauge_type: i32) -> i64 {
     // LR2: NORMAL, HARD, HAZARD, EASY, P-ATTACK, G-ATTACK.
     // Types without a legacy sprite use the closest gauge family.
@@ -315,7 +307,7 @@ fn lr2_gauge_image_index(gauge_type: i32) -> i64 {
 /// value の `skin_state_number` (ValueType) とは ID が重なっても別解決する。
 fn skin_image_index_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
     match ref_id {
-        SKIN_REF_BMZ_LANE_RANK_BASE..=SKIN_REF_BMZ_LANE_RANK_LAST => {
+        id if matches!(SkinLaneValue::decode(id), Some((SkinLaneValue::Rank, _))) => {
             skin_state_number(ref_id, state)
         }
         SKIN_REF_BMZ_LR2_GAUGE_TYPE_1P => Some(lr2_gauge_image_index(state.gauge_type)),

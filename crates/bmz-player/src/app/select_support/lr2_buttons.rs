@@ -56,7 +56,7 @@ pub(in crate::app) fn lr2_select_button_action(button: i32) -> Lr2SelectButtonAc
         56 => Battle,
         75 => JudgeAutoAdjust,
         77 => Target,
-        170..=185 => SkinTarget(button),
+        170..=185 | 386..=388 => SkinTarget(button),
         190 => SkinChange,
         220..=229 => SkinItem((button - 220) as usize),
         // Panels 7..8, FX/EQ, PITCH on/off and type, 2P gauge/HS, score graph, ghost,

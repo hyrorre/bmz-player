@@ -340,6 +340,8 @@ pub fn select_mode_label(mode: &str) -> &str {
         "9K" => "9KEYS",
         "10K" => "10KEYS",
         "14K" => "14KEYS",
+        "24K" => "24KEYS",
+        "48K" | "24K_DOUBLE" => "48KEYS",
         other => other,
     }
 }
@@ -352,7 +354,7 @@ pub(super) fn select_mode_index(mode: &str) -> usize {
         "14K" => 4,
         "9K" => 5,
         "24K" => 6,
-        "24K_DOUBLE" => 7,
+        "24K_DOUBLE" | "48K" => 7,
         _ => 0,
     }
 }

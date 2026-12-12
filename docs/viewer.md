@@ -26,9 +26,9 @@ bmz-player.exe -S
 ```
 
 - `-P` / `--viewer-play`: 指定譜面を外部ビューワーモードで開きます。
-- `-B` / `--battle`: Viewerの5K/7K譜面を`AUTOPLAY BATTLE`で開き、profileの
-  `battle5` / `battle7` skinを使います。専用skinが未設定なら同じkey modeの
-  `play5` / `play7`へフォールバックします。
+- `-B` / `--battle`: Viewerの5K/7K/24K譜面を`AUTOPLAY BATTLE`で開き、profileの
+  `battle5` / `battle7` / `battle24`を使います。専用スキンが未設定なら5K/7Kは
+  `play5` / `play7`、24Kは標準の`battle24.json`を使います。48Kは通常の`-P`で開けます。
 - `--profile <ID>`: `data/config.toml`の`active_profile`を変更せず、このViewer
   プロセスだけで指定profileを使います。存在しないprofileはエラーにします。
 - `-N<N>` / `-N <N>` / `--start-measure <N>`: 元譜面の0始まりの小節番号から

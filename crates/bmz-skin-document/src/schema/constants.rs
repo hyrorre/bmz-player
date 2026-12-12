@@ -298,6 +298,59 @@ pub const SKIN_REF_BMZ_LANE_BP_BASE: i32 = 20_262;
 pub const SKIN_REF_BMZ_LANE_BP_LAST: i32 =
     SKIN_REF_BMZ_LANE_BP_BASE + bmz_core::lane::LEGACY_LANE_COUNT as i32 - 1;
 
+/// The original 16-slot ranges are a public skin ABI. Keep them in place,
+/// including Scratch2 at index 15, and append the other keys in separate blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkinLaneValue {
+    Notes,
+    Rank,
+    ExRate,
+    Bp,
+}
+
+impl SkinLaneValue {
+    const fn bases(self) -> (i32, i32) {
+        match self {
+            Self::Notes => (SKIN_REF_BMZ_LANE_NOTES_BASE, 20_510),
+            Self::Rank => (SKIN_REF_BMZ_LANE_RANK_BASE, 20_550),
+            Self::ExRate => (SKIN_TEXT_BMZ_LANE_EX_RATE_BASE, 20_590),
+            Self::Bp => (SKIN_REF_BMZ_LANE_BP_BASE, 20_630),
+        }
+    }
+
+    pub fn id(self, lane: bmz_core::lane::Lane) -> i32 {
+        let (original, extended) = self.bases();
+        let i = lane.index();
+        if i < bmz_core::lane::LEGACY_LANE_COUNT {
+            original + i as i32
+        } else {
+            extended + (i - bmz_core::lane::LEGACY_LANE_COUNT) as i32
+        }
+    }
+
+    pub fn decode(id: i32) -> Option<(Self, usize)> {
+        use bmz_core::lane::{LANE_COUNT, LEGACY_LANE_COUNT};
+        if !(SKIN_REF_BMZ_LANE_NOTES_BASE..=20_667).contains(&id) {
+            return None;
+        }
+        for property in [Self::Notes, Self::Rank, Self::ExRate, Self::Bp] {
+            let (base, extra) = property.bases();
+            if (base..base + LEGACY_LANE_COUNT as i32).contains(&id) {
+                return Some((property, (id - base) as usize));
+            }
+            if (extra..extra + (LANE_COUNT - LEGACY_LANE_COUNT) as i32).contains(&id) {
+                return Some((property, LEGACY_LANE_COUNT + (id - extra) as usize));
+            }
+        }
+        None
+    }
+}
+
+pub const SKIN_OPTION_BMZ_KEY_MODE_24K: i32 = 20_500;
+pub const SKIN_OPTION_BMZ_KEY_MODE_48K: i32 = 20_501;
+pub const SKIN_OPTION_BMZ_SOURCE_KEY_MODE_24K: i32 = 20_502;
+pub const SKIN_OPTION_BMZ_SOURCE_KEY_MODE_48K: i32 = 20_503;
+
 /// DETAIL OPTIONS v1. Number/text/option are independent namespaces.
 pub const SKIN_REF_DETAIL_OPTIONS_BASE: i32 = 19_300;
 pub const SKIN_REF_DETAIL_OPTIONS_LAST: i32 = 19_312;

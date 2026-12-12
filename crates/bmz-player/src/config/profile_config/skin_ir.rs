@@ -56,6 +56,9 @@ pub struct SkinConfig {
     /// 7K Battle (beatoraja skin type 12) のプレイ画面スキン。
     #[serde(default)]
     pub battle7: String,
+    /// 24K Battle (beatoraja skin type 18) のプレイ画面スキン。
+    #[serde(default)]
+    pub battle24: String,
     /// 9K プレイ画面スキンのパス (PMS / Pop'n)。フォーマットは [`play5`] と同じ。
     /// 空文字列なら内蔵デフォルトスキンを使用。
     #[serde(default)]
@@ -110,6 +113,8 @@ pub struct SkinConfig {
     pub battle5_offsets: Vec<SkinOffsetConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub battle7_offsets: Vec<SkinOffsetConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub battle24_offsets: Vec<SkinOffsetConfig>,
     /// リザルトスキンのオフセット設定。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub result_offsets: Vec<SkinOffsetConfig>,
@@ -156,6 +161,8 @@ pub struct SkinConfig {
     pub battle5_options: BTreeMap<String, String>,
     #[serde(default)]
     pub battle7_options: BTreeMap<String, String>,
+    #[serde(default)]
+    pub battle24_options: BTreeMap<String, String>,
     /// 9K プレイスキンのカスタマイズオプション選択。
     #[serde(default)]
     pub play9_options: BTreeMap<String, String>,
@@ -202,6 +209,8 @@ pub struct SkinConfig {
     pub battle5_files: BTreeMap<String, String>,
     #[serde(default)]
     pub battle7_files: BTreeMap<String, String>,
+    #[serde(default)]
+    pub battle24_files: BTreeMap<String, String>,
     /// 9K プレイスキンのファイル選択。
     #[serde(default)]
     pub play9_files: BTreeMap<String, String>,
@@ -283,6 +292,7 @@ impl SkinConfig {
             (&self.play48, &mut self.play48_offsets),
             (&self.battle5, &mut self.battle5_offsets),
             (&self.battle7, &mut self.battle7_offsets),
+            (&self.battle24, &mut self.battle24_offsets),
         ] {
             migrate_lr2_play_all_offset(paths, &self.external_access, path, offsets);
         }
@@ -323,6 +333,7 @@ impl SkinConfig {
             (&self.play48, &mut self.play48_offsets),
             (&self.battle5, &mut self.battle5_offsets),
             (&self.battle7, &mut self.battle7_offsets),
+            (&self.battle24, &mut self.battle24_offsets),
             (&self.result, &mut self.result_offsets),
             (&self.course_result, &mut self.course_result_offsets),
         ] {
@@ -355,6 +366,7 @@ impl SkinConfig {
             &mut self.play48_options,
             &mut self.battle5_options,
             &mut self.battle7_options,
+            &mut self.battle24_options,
             &mut self.result_options,
             &mut self.course_result_options,
         ] {
@@ -387,6 +399,7 @@ impl SkinConfig {
             &mut self.play48_offsets,
             &mut self.battle5_offsets,
             &mut self.battle7_offsets,
+            &mut self.battle24_offsets,
             &mut self.result_offsets,
             &mut self.course_result_offsets,
         ] {
@@ -412,6 +425,7 @@ impl SkinConfig {
             play48,
             battle5,
             battle7,
+            battle24,
             play9,
             result,
             course_result,
@@ -429,6 +443,7 @@ impl SkinConfig {
             play48_offsets,
             battle5_offsets,
             battle7_offsets,
+            battle24_offsets,
             result_offsets,
             course_result_offsets,
             legacy_offsets: _,
@@ -445,6 +460,7 @@ impl SkinConfig {
             play48_options,
             battle5_options,
             battle7_options,
+            battle24_options,
             play9_options,
             result_options,
             course_result_options,
@@ -461,6 +477,7 @@ impl SkinConfig {
             play48_files,
             battle5_files,
             battle7_files,
+            battle24_files,
             play9_files,
             result_files,
             course_result_files,
@@ -480,6 +497,7 @@ impl SkinConfig {
             && *play48 == other.play48
             && *battle5 == other.battle5
             && *battle7 == other.battle7
+            && *battle24 == other.battle24
             && *play9 == other.play9
             && *result == other.result
             && *course_result == other.course_result
@@ -497,6 +515,7 @@ impl SkinConfig {
             && *play48_offsets == other.play48_offsets
             && *battle5_offsets == other.battle5_offsets
             && *battle7_offsets == other.battle7_offsets
+            && *battle24_offsets == other.battle24_offsets
             && *result_offsets == other.result_offsets
             && *course_result_offsets == other.course_result_offsets
             && *select_options == other.select_options
@@ -512,6 +531,7 @@ impl SkinConfig {
             && *play48_options == other.play48_options
             && *battle5_options == other.battle5_options
             && *battle7_options == other.battle7_options
+            && *battle24_options == other.battle24_options
             && *play9_options == other.play9_options
             && *result_options == other.result_options
             && *course_result_options == other.course_result_options
@@ -528,6 +548,7 @@ impl SkinConfig {
             && *play48_files == other.play48_files
             && *battle5_files == other.battle5_files
             && *battle7_files == other.battle7_files
+            && *battle24_files == other.battle24_files
             && *play9_files == other.play9_files
             && *result_files == other.result_files
             && *course_result_files == other.course_result_files

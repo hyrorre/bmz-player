@@ -141,15 +141,11 @@ pub(in crate::lua) fn call_draw_with_timer_event(
 }
 
 pub(in crate::lua) fn keybeam_hold_timer_for_keyon_timer(timer_id: i32) -> Option<i32> {
-    match timer_id {
-        100..=109 => Some(timer_id - 30),
-        110..=117 => Some(timer_id - 30),
-        _ => None,
-    }
+    SkinKeyProperty::KeyOn.remap(timer_id, SkinKeyProperty::Hold)
 }
 
 pub(in crate::lua) fn is_keybeam_keyoff_timer(timer_id: i32) -> bool {
-    matches!(timer_id, 120..=137)
+    SkinKeyProperty::KeyOff.contains(timer_id)
 }
 
 pub(in crate::lua) fn infer_keybeam_timer_event_draw_condition(

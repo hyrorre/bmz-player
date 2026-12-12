@@ -55,49 +55,8 @@ pub(super) fn skin_timer_elapsed_ms(timer: Option<i32>, state: &SkinDrawState) -
         Some(48) => state.full_combo_ms,
         Some(49) => state.full_combo_2p_ms,
         Some(908) => state.music_end_ms,
-        Some(50..=57) => state.bomb_ms[(timer.unwrap() - 50) as usize],
-        Some(58..=59) => state.bomb_ms[Lane::Key8.index() + (timer.unwrap() - 58) as usize],
-        // 2P bomb: timer 60=Scratch2, 61-67=Key8-14
-        Some(60) => state.bomb_ms[Lane::Scratch2.index()],
-        Some(61..=67) => state.bomb_ms[Lane::Key8.index() + (timer.unwrap() - 61) as usize],
-        // 1P hold: timer 70=Scratch, 71-77=Key1-7
-        Some(70..=77) => state.hold_ms[(timer.unwrap() - 70) as usize],
-        Some(78..=79) => state.hold_ms[Lane::Key8.index() + (timer.unwrap() - 78) as usize],
-        // 2P hold: timer 80=Scratch2, 81-87=Key8-14
-        Some(80) => state.hold_ms[Lane::Scratch2.index()],
-        Some(81..=87) => state.hold_ms[Lane::Key8.index() + (timer.unwrap() - 81) as usize],
-        Some(100..=107) => state.keyon_ms[(timer.unwrap() - 100) as usize],
-        Some(108..=109) => state.keyon_ms[Lane::Key8.index() + (timer.unwrap() - 108) as usize],
-        // 2P keyon: timer 110=Scratch2, 111-117=Key8-14
-        Some(110) => state.keyon_ms[Lane::Scratch2.index()],
-        Some(111..=117) => state.keyon_ms[Lane::Key8.index() + (timer.unwrap() - 111) as usize],
-        Some(120..=127) => state.keyoff_ms[(timer.unwrap() - 120) as usize],
-        Some(128..=129) => state.keyoff_ms[Lane::Key8.index() + (timer.unwrap() - 128) as usize],
-        // 2P keyoff: timer 130=Scratch2, 131-137=Key8-14
-        Some(130) => state.keyoff_ms[Lane::Scratch2.index()],
-        Some(131..=137) => state.keyoff_ms[Lane::Key8.index() + (timer.unwrap() - 131) as usize],
         Some(143) => state.end_of_note_ms,
         Some(144) => state.end_of_note_2p_ms,
-        // 1P HCN active: timer 250=Scratch, 251-257=Key1-7
-        Some(250..=257) => state.hcn_active_ms[(timer.unwrap() - 250) as usize],
-        Some(258..=259) => {
-            state.hcn_active_ms[Lane::Key8.index() + (timer.unwrap() - 258) as usize]
-        }
-        // 2P HCN active: timer 260=Scratch2, 261-267=Key8-14
-        Some(260) => state.hcn_active_ms[Lane::Scratch2.index()],
-        Some(261..=267) => {
-            state.hcn_active_ms[Lane::Key8.index() + (timer.unwrap() - 261) as usize]
-        }
-        // 1P HCN damage: timer 270=Scratch, 271-277=Key1-7
-        Some(270..=277) => state.hcn_damage_ms[(timer.unwrap() - 270) as usize],
-        Some(278..=279) => {
-            state.hcn_damage_ms[Lane::Key8.index() + (timer.unwrap() - 278) as usize]
-        }
-        // 2P HCN damage: timer 280=Scratch2, 281-287=Key8-14
-        Some(280) => state.hcn_damage_ms[Lane::Scratch2.index()],
-        Some(281..=287) => {
-            state.hcn_damage_ms[Lane::Key8.index() + (timer.unwrap() - 281) as usize]
-        }
         Some(id)
             if (SKIN_DYNAMIC_TIMER_BASE
                 ..SKIN_DYNAMIC_TIMER_BASE + SKIN_DYNAMIC_TIMER_COUNT as i32)
@@ -106,7 +65,23 @@ pub(super) fn skin_timer_elapsed_ms(timer: Option<i32>, state: &SkinDrawState) -
             let idx = (id - SKIN_DYNAMIC_TIMER_BASE) as usize;
             state.dynamic_timer_ms[idx]
         }
-        Some(id) => state.fixed_delay_timer_ms.get(&id).copied(),
+        Some(id) => {
+            if let Some(kind) = SkinKeyProperty::for_timer(id)
+                && let Some(lane) = kind.lane(id, state.key_mode)
+            {
+                let i = lane.index();
+                return match kind {
+                    SkinKeyProperty::Bomb => state.bomb_ms[i],
+                    SkinKeyProperty::Hold => state.hold_ms[i],
+                    SkinKeyProperty::KeyOn => state.keyon_ms[i],
+                    SkinKeyProperty::KeyOff => state.keyoff_ms[i],
+                    SkinKeyProperty::HcnActive => state.hcn_active_ms[i],
+                    SkinKeyProperty::HcnDamage => state.hcn_damage_ms[i],
+                    SkinKeyProperty::Judge => None,
+                };
+            }
+            state.fixed_delay_timer_ms.get(&id).copied()
+        }
     }
 }
 

@@ -194,6 +194,12 @@ pub(in crate::skin) fn test_skin_op(
                 )
             })
         }
+        SKIN_OPTION_BMZ_SOURCE_KEY_MODE_24K => {
+            state.skin_attempt.source_key_mode == Some(KeyMode::K24)
+        }
+        SKIN_OPTION_BMZ_SOURCE_KEY_MODE_48K => {
+            state.skin_attempt.source_key_mode == Some(KeyMode::K48)
+        }
         SKIN_OPTION_BMZ_SEVEN_TO_SIX => state.skin_attempt.seven_to_six,
         SKIN_OPTION_BMZ_SEVEN_TO_EIGHT => state.skin_attempt.seven_to_eight,
         SKIN_OPTION_BMZ_SOURCE_LN_UNDEFINED => state
@@ -314,7 +320,13 @@ pub(in crate::skin) fn test_skin_op(
         22 => state.select_option_panel == 2,
         23 => state.select_option_panel == 3,
         160..=164 => select_key_mode_option_matches(op, state),
-        1160 | 1161 => select_key_mode_option_matches(op, state),
+        1160 | 1161 | SKIN_OPTION_BMZ_KEY_MODE_24K | SKIN_OPTION_BMZ_KEY_MODE_48K => {
+            select_key_mode_option_matches(op, state)
+        }
+        // ED-rian uses the filter order here, unlike song options 160..164/1160..1161.
+        2500..=2507 if state.select_screen => {
+            state.select_mode_extended_index == [0, 2, 4, 5, 1, 3, 6, 7][(op - 2500) as usize]
+        }
         SKIN_OPTION_BMZ_KEY_MODE_BASE..=SKIN_OPTION_BMZ_KEY_MODE_LAST => {
             select_key_mode_option_matches(op, state)
         }

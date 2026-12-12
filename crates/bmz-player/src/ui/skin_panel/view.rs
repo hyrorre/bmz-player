@@ -44,22 +44,7 @@ impl EguiLayer {
         if !self.visible || SettingsNavigation::load(&self.ctx).page != SettingsPage::Skin {
             return None;
         }
-        Some(match SkinEditorState::load(&self.ctx).slot {
-            SkinSlot::Select => &skin.select,
-            SkinSlot::Decide => &skin.decide,
-            SkinSlot::Play4 => &skin.play4,
-            SkinSlot::Play5 => &skin.play5,
-            SkinSlot::Play6 => &skin.play6,
-            SkinSlot::Play7 => &skin.play7,
-            SkinSlot::Play8 => &skin.play8,
-            SkinSlot::Play9 => &skin.play9,
-            SkinSlot::Play10 => &skin.play10,
-            SkinSlot::Play14 => &skin.play14,
-            SkinSlot::Battle5 => &skin.battle5,
-            SkinSlot::Battle7 => &skin.battle7,
-            SkinSlot::Result => &skin.result,
-            SkinSlot::CourseResult => &skin.course_result,
-        })
+        Some(skin_slot_path(skin, SkinEditorState::load(&self.ctx).slot))
     }
 }
 
@@ -132,9 +117,11 @@ pub(in crate::ui) fn build_skin_panel(
                 SkinSlot::Play9,
                 SkinSlot::Play10,
                 SkinSlot::Play14,
+                SkinSlot::Play24,
+                SkinSlot::Play48,
             ],
         ),
-        ("skin-target-battle", &[SkinSlot::Battle5, SkinSlot::Battle7]),
+        ("skin-target-battle", &[SkinSlot::Battle5, SkinSlot::Battle7, SkinSlot::Battle24]),
     ];
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("skin_target")
@@ -148,22 +135,7 @@ pub(in crate::ui) fn build_skin_panel(
                     ui.separator();
                 }
             });
-        let candidates = match editor.slot {
-            SkinSlot::Select => &skin_catalog.select,
-            SkinSlot::Decide => &skin_catalog.decide,
-            SkinSlot::Play4 => &skin_catalog.play4,
-            SkinSlot::Play5 => &skin_catalog.play5,
-            SkinSlot::Play6 => &skin_catalog.play6,
-            SkinSlot::Play7 => &skin_catalog.play7,
-            SkinSlot::Play8 => &skin_catalog.play8,
-            SkinSlot::Play9 => &skin_catalog.play9,
-            SkinSlot::Play10 => &skin_catalog.play10,
-            SkinSlot::Play14 => &skin_catalog.play14,
-            SkinSlot::Battle5 => &skin_catalog.battle5,
-            SkinSlot::Battle7 => &skin_catalog.battle7,
-            SkinSlot::Result => &skin_catalog.result,
-            SkinSlot::CourseResult => &skin_catalog.course_result,
-        };
+        let candidates = slot_candidates(skin_catalog, editor.slot);
         if skin_path_combo(ui, skin, editor.slot, app_paths, candidates, show_bundled_origin, text)
         {
             request_skin_reload(&mut reload, editor.slot, true);
@@ -209,230 +181,69 @@ pub(in crate::ui) fn build_skin_panel(
         .id_salt(("skin_details", editor.slot, &editor.search))
         .auto_shrink([false, false])
         .max_height(ui.available_height().max(40.0))
-        .show(ui, |ui| match editor.slot {
-            SkinSlot::Select => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Select,
-                    &skin_meta.select,
-                    &skin.select,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.select_options,
-                    &mut skin.select_files,
-                    &mut skin.select_offsets,
-                    text,
-                );
+        .show(ui, |ui| {
+            // Borrow each slot's independent settings together with its matching definitions.
+            macro_rules! edit_slot {
+                ($path:ident, $options:ident, $files:ident, $offsets:ident) => {
+                    build_scene_skin_defs_with_reload(
+                        &mut reload,
+                        ui,
+                        editor.slot,
+                        &skin_meta.$path,
+                        &skin.$path,
+                        app_paths,
+                        path_cache,
+                        &skin.external_access,
+                        &mut skin.$options,
+                        &mut skin.$files,
+                        &mut skin.$offsets,
+                        text,
+                    )
+                };
             }
-            SkinSlot::Decide => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Decide,
-                    &skin_meta.decide,
-                    &skin.decide,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.decide_options,
-                    &mut skin.decide_files,
-                    &mut skin.decide_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Play4 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Play4,
-                    &skin_meta.play4,
-                    &skin.play4,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.play4_options,
-                    &mut skin.play4_files,
-                    &mut skin.play4_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Play5 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Play5,
-                    &skin_meta.play5,
-                    &skin.play5,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.play5_options,
-                    &mut skin.play5_files,
-                    &mut skin.play5_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Play6 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Play6,
-                    &skin_meta.play6,
-                    &skin.play6,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.play6_options,
-                    &mut skin.play6_files,
-                    &mut skin.play6_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Play7 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Play7,
-                    &skin_meta.play7,
-                    &skin.play7,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.play7_options,
-                    &mut skin.play7_files,
-                    &mut skin.play7_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Play8 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Play8,
-                    &skin_meta.play8,
-                    &skin.play8,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.play8_options,
-                    &mut skin.play8_files,
-                    &mut skin.play8_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Play9 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Play9,
-                    &skin_meta.play9,
-                    &skin.play9,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.play9_options,
-                    &mut skin.play9_files,
-                    &mut skin.play9_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Play10 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Play10,
-                    &skin_meta.play10,
-                    &skin.play10,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.play10_options,
-                    &mut skin.play10_files,
-                    &mut skin.play10_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Play14 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Play14,
-                    &skin_meta.play14,
-                    &skin.play14,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.play14_options,
-                    &mut skin.play14_files,
-                    &mut skin.play14_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Battle5 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Battle5,
-                    &skin_meta.battle5,
-                    &skin.battle5,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.battle5_options,
-                    &mut skin.battle5_files,
-                    &mut skin.battle5_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Battle7 => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Battle7,
-                    &skin_meta.battle7,
-                    &skin.battle7,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.battle7_options,
-                    &mut skin.battle7_files,
-                    &mut skin.battle7_offsets,
-                    text,
-                );
-            }
-            SkinSlot::Result => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::Result,
-                    &skin_meta.result,
-                    &skin.result,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.result_options,
-                    &mut skin.result_files,
-                    &mut skin.result_offsets,
-                    text,
-                );
-            }
-            SkinSlot::CourseResult => {
-                build_scene_skin_defs_with_reload(
-                    &mut reload,
-                    ui,
-                    SkinSlot::CourseResult,
-                    &skin_meta.course_result,
-                    &skin.course_result,
-                    app_paths,
-                    path_cache,
-                    &skin.external_access,
-                    &mut skin.course_result_options,
-                    &mut skin.course_result_files,
-                    &mut skin.course_result_offsets,
-                    text,
-                );
+            match editor.slot {
+                SkinSlot::Select => {
+                    edit_slot!(select, select_options, select_files, select_offsets)
+                }
+                SkinSlot::Decide => {
+                    edit_slot!(decide, decide_options, decide_files, decide_offsets)
+                }
+                SkinSlot::Play4 => edit_slot!(play4, play4_options, play4_files, play4_offsets),
+                SkinSlot::Play5 => edit_slot!(play5, play5_options, play5_files, play5_offsets),
+                SkinSlot::Play6 => edit_slot!(play6, play6_options, play6_files, play6_offsets),
+                SkinSlot::Play7 => edit_slot!(play7, play7_options, play7_files, play7_offsets),
+                SkinSlot::Play8 => edit_slot!(play8, play8_options, play8_files, play8_offsets),
+                SkinSlot::Play9 => edit_slot!(play9, play9_options, play9_files, play9_offsets),
+                SkinSlot::Play10 => {
+                    edit_slot!(play10, play10_options, play10_files, play10_offsets)
+                }
+                SkinSlot::Play14 => {
+                    edit_slot!(play14, play14_options, play14_files, play14_offsets)
+                }
+                SkinSlot::Play24 => {
+                    edit_slot!(play24, play24_options, play24_files, play24_offsets)
+                }
+                SkinSlot::Play48 => {
+                    edit_slot!(play48, play48_options, play48_files, play48_offsets)
+                }
+                SkinSlot::Battle5 => {
+                    edit_slot!(battle5, battle5_options, battle5_files, battle5_offsets)
+                }
+                SkinSlot::Battle7 => {
+                    edit_slot!(battle7, battle7_options, battle7_files, battle7_offsets)
+                }
+                SkinSlot::Battle24 => {
+                    edit_slot!(battle24, battle24_options, battle24_files, battle24_offsets)
+                }
+                SkinSlot::Result => {
+                    edit_slot!(result, result_options, result_files, result_offsets)
+                }
+                SkinSlot::CourseResult => edit_slot!(
+                    course_result,
+                    course_result_options,
+                    course_result_files,
+                    course_result_offsets
+                ),
             }
         });
     SkinPanelActions { save: save_clicked, reset: reset_clicked, reload }

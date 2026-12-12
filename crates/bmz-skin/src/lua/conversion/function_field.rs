@@ -206,8 +206,10 @@ fn record_keylogger_lane_keyon_timer(
     let Some(timers) = collect_timer_refs(function, main_state_probe) else {
         return;
     };
-    let keyon_timers =
-        timers.into_iter().filter(|timer| (100..=117).contains(timer)).collect::<Vec<_>>();
+    let keyon_timers = timers
+        .into_iter()
+        .filter(|timer| SkinKeyProperty::KeyOn.contains(*timer))
+        .collect::<Vec<_>>();
     if let [timer] = keyon_timers.as_slice()
         && let Ok(mut probe) = main_state_probe.lock()
     {

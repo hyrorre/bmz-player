@@ -124,9 +124,25 @@ mod tests {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PracticeGamepadAction {
+    Start,
     Move(bool),
     Adjust(bool),
     Ignore,
+}
+
+/// ED-rian の Practice 入力。各側の低い方のオクターブを使う。
+/// side_key は 1 始まり。ホイールだけは譜面の UP (25) が下移動になる。
+pub(super) fn keyboard_practice_action(side_key: usize, horizontal: bool) -> PracticeGamepadAction {
+    match side_key {
+        1 => PracticeGamepadAction::Start,
+        7 | 11 => PracticeGamepadAction::Move(false),
+        8 | 10 => PracticeGamepadAction::Move(true),
+        6 => PracticeGamepadAction::Adjust(false),
+        12 => PracticeGamepadAction::Adjust(true),
+        25 | 26 if horizontal => PracticeGamepadAction::Adjust(side_key == 26),
+        25 | 26 => PracticeGamepadAction::Move(side_key == 25),
+        _ => PracticeGamepadAction::Ignore,
+    }
 }
 
 pub(super) fn practice_gamepad_action(
@@ -150,13 +166,7 @@ pub(super) fn practice_gamepad_action(
         };
     }
 
-    let lane_index = resolution.lane.index();
-    let key_index = if matches!(input.key_mode, KeyMode::K10 | KeyMode::K14) && lane_index >= 8 {
-        lane_index - 7
-    } else {
-        lane_index
-    };
-    PracticeGamepadAction::Adjust(key_index % 2 == 1)
+    PracticeGamepadAction::Adjust(input.key_mode.side_key(resolution.lane) % 2 == 1)
 }
 
 pub(super) fn practice_analog_cursor_delta(
@@ -193,7 +203,7 @@ pub(super) fn apply_session_mode_start_policy(options: &mut PlayStartOptions) {
 }
 
 impl WinitApp {
-    pub(super) fn route_practice_gamepad_control(&mut self, input: &ResolvedInput) -> bool {
+    pub(super) fn route_practice_lane_control(&mut self, input: &ResolvedInput) -> bool {
         let pressed = input.pressed();
         let is_config = self
             .play
@@ -213,21 +223,42 @@ impl WinitApp {
         if self.play.play_e1_held || self.play.play_e2_held {
             return false;
         }
-        if !pressed {
+        if !pressed || input.repeat() {
             return true;
         }
 
         let (Some(device), Some(control)) = (input.device(), input.physical()) else {
             return true;
         };
-        let action = practice_gamepad_action(
-            device,
-            control,
-            input.synthesized_analog_axis(),
-            self.play.play_option_input.as_ref(),
-        );
+        let mut turbo = false;
+        let action = if let Some(play) =
+            self.play.play_option_input.as_ref().filter(|p| p.key_mode.is_keyboard())
+        {
+            let Some(lane) = input.play().and_then(ResolvedControl::lane) else {
+                return true;
+            };
+            let mut horizontal = false;
+            for (source, key) in self.input.pressed_sources() {
+                if let Some(held) = play.resolve_entry(source, key) {
+                    match play.key_mode.side_key(held.lane) {
+                        2 => horizontal = true,
+                        4 | 9 => turbo = true,
+                        _ => {}
+                    }
+                }
+            }
+            keyboard_practice_action(play.key_mode.side_key(lane.lane), horizontal || turbo)
+        } else {
+            practice_gamepad_action(
+                device,
+                control,
+                input.synthesized_analog_axis(),
+                self.play.play_option_input.as_ref(),
+            )
+        };
 
         match action {
+            PracticeGamepadAction::Start => self.start_practice_round(),
             PracticeGamepadAction::Move(forward) => {
                 if let Some(practice) = &mut self.play.practice_session {
                     crate::screens::practice::move_practice_cursor(
@@ -248,6 +279,7 @@ impl WinitApp {
                             practice.cursor,
                             practice.is_double,
                             increment,
+                            turbo,
                             practice.max_end_time_ms,
                             practice.rules,
                         )
@@ -507,7 +539,7 @@ impl WinitApp {
         let graph = crate::screens::result_model::ResultGraphCollector::default()
             .snapshot_for_result_parts(&import.chart, &Default::default(), None);
         let max_end_time_ms = crate::screens::practice::default_end_time_ms(&import.chart);
-        let is_double = matches!(import.chart.metadata.key_mode, KeyMode::K10 | KeyMode::K14);
+        let is_double = import.chart.metadata.key_mode.is_double();
         Ok(PracticeChartDefaults {
             property,
             rules,

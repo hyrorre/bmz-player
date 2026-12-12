@@ -197,7 +197,7 @@ fn run_attempt(
         prepared.mode,
     );
     let skin_path = if selection.path.is_empty() {
-        crate::skin_loader::default_play_skin_document_path_from_paths(paths, selection.key_mode)
+        crate::skin_loader::default_session_skin_path(paths, selection.key_mode, prepared.mode)
     } else {
         paths.resolve_path_ref(selection.path)?
     };

@@ -61,6 +61,11 @@ See [Timing and latency](06-timing.md).
 - In Settings → **Key Config**, check the bindings for the key mode you are playing (such as 7K). Each key mode has its own bindings.
 - A warning icon next to a binding means the same key is also used by another action.
 
+### My MIDI keyboard does not respond
+
+- Check the MIDI input port and channel in **Input Devices**. If you unplugged the keyboard and plugged it back in, choose **Reconnect**.
+- If you can play a chart but cannot select a song, check the [MIDI bindings](04-controls.md) for the 7K / 14K or 9K layout you use for song select.
+
 ### The turntable is hard to trigger or moves too far
 
 Adjust **Analog scratch** and **Analog sensitivity** in Settings → **Input Devices**.

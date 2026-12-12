@@ -6,6 +6,17 @@ Keys are shown with their default bindings. You can change them in Settings → 
 In the tables, KEY1 to KEY7 are the 7-key keys counted from the left, and E1 to E4 are the extra buttons.
 By default, KEY1 to KEY7 are **Z S X D C F V**, and E1 to E4 are **Q W E R**.
 
+## Playing with a MIDI keyboard
+
+1. In Settings → **Input Devices → Enabled inputs**, turn on **MIDI**. Choose the input port and channel in the **MIDI** section at the bottom.
+2. In **Key Config**, select the key mode you want to play and set **Input Slot** to **MIDI**.
+3. 24K and 48K have bindings ready to use. For other modes such as 7K, choose **Restore defaults** for the standard MIDI layout. To change a binding, select it and press a key or move the pitch bend wheel.
+
+24K uses MIDI notes 48–71. 48K adds notes 72–95.
+For wheel up / down, use positive / negative pitch bend on 1P and notes 99 / 97 on 2P.
+During play, notes 44 / 46 are E1 / E2. Hold E1 and press a white key to lower hi-speed or a black key to raise it.
+Hold E1 and move the wheel to adjust the lane cover. In FLOATING mode, hold E2 and use a key or the wheel to adjust the green number.
+
 ## On any screen
 
 | Key | Action |
@@ -69,9 +80,9 @@ While you hold **E1**, the option panel is shown. Keep holding it and press keys
 | KEY7 | Change the play type (normal, practice, autoplay, and so on) |
 | Turntable, Up / Down | Change the target (the score you compare against) |
 
-In 4K / 5K / 6K / 7K / 8K / 9K SP, you can change your arrangement from either controller.
+In 4K / 5K / 6K / 7K / 8K / 9K / 24K SP, you can change your arrangement from either controller.
 7K→6K / 7K→9K conversions also use the SP controls.
-In 10K / 14K, SP-TO-DP (5K→10K / 7K→14K), and D-BATTLE / BATTLE AS, each controller changes its own side's arrangement.
+In 10K / 14K / 48K, SP-TO-DP (5K→10K / 7K→14K), and D-BATTLE / BATTLE AS, each controller changes its own side's arrangement.
 In SP G-BATTLE / AUTOPLAY BATTLE, either controller changes your arrangement.
 If you use the 9K select input layout, KEY8 / KEY9 control the target.
 
@@ -145,6 +156,12 @@ Use F8 for the song and F9 for the chart. These shortcuts share your song select
 Press KEY5 / KEY7 to advance the result exit, just like KEY1 / KEY3. Keep holding either key until the screen closes to retry; holding both keeps the same arrangement. Release both before the screen closes to return to song select.
 
 With supported skins, **E2** switches between the IR ranking and the graph.
+
+### Results in 24K and 48K
+
+In any octave on either side, press **D** to switch the gauge graph.
+Hold **C♯** until the screen closes to retry with a new arrangement, or **D♯** to keep the same one.
+Other keys confirm. The wheel has no action here.
 
 ## Courses
 

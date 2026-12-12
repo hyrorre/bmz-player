@@ -674,7 +674,7 @@ fn chart_analysis_counts_defined_cn_long_end_independently_of_chart_default() {
     assert_eq!(analysis.long_notes, 2);
     assert_eq!(analysis.lane_notes[Lane::Key1.index()].long_notes, 2);
     assert_eq!(analysis.distribution[2].key_long_heads, 1);
-    assert_eq!(analysis.total_gauge, gauge_total_for_chart(None, 2));
+    assert_eq!(analysis.total_gauge, bmz_gameplay::gauge::gauge_total_for_chart(None, 2));
 }
 
 #[test]

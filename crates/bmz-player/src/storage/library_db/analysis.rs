@@ -156,7 +156,11 @@ impl ChartAnalysis {
             density,
             peak_density,
             end_density,
-            total_gauge: gauge_total_for_chart(chart.metadata.total, canonical_total_notes),
+            total_gauge: gauge_total_for_key_mode(
+                chart.metadata.key_mode,
+                chart.metadata.total,
+                canonical_total_notes,
+            ),
             main_bpm,
             distribution,
             speed_changes: chart_speed_changes(chart),

@@ -589,7 +589,7 @@ impl WinitApp {
             self.request_manual_screenshot();
             return;
         }
-        if self.route_practice_gamepad_control(input) {
+        if self.route_practice_lane_control(input) {
             return;
         }
         if should_route_quick_retry_input(pressed, false, self.play.play_ending.is_some())

@@ -181,6 +181,10 @@ impl WinitApp {
         let pressed = input.pressed();
         let repeat = input.repeat();
         let control = *input.scene();
+        if let Some(action) = input.play().and_then(ResultLaneAction::keyboard) {
+            self.apply_result_lane_action(input, action, self.course_intermediate_exit_action());
+            return true;
+        }
         if self.handle_result_favorite_control(input) {
             return true;
         }

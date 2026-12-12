@@ -10,6 +10,11 @@ BMZ固有のIDや詳細な動作契約は[skin.md](skin.md)、互換修正の方
 
 ## 対応済みの主な範囲
 
+24K / 48K / 24K BATTLEはtype 16 / 17 / 18の独立した設定を使います。
+26 / 52レーンと拡張timer・判定refに対応します。[配列とID](skin.md#24k--48kのプレイスキン)を参照してください。
+[描画テスト](../crates/bmz-player/src/skin_loader/tests/keyboard.rs)ではBMZ標準3種と
+beatoraja標準の `play24.json`、`play24double.json`、`play24.luaskin` を対象にします。
+
 beatoraja 開発版の採点ルール文字列 1011〜1015 に対応します。数値と名前で参照でき、単曲リザルトでは表示ルールを切り替えると 1012 と 1014 が追従します。BMZ 拡張の ref 1987 と option 1988〜1990 も表示ルールに追従します。BMZ 固有のルール名とコースの扱いは [採点ルールの文字列](skin.md#beatoraja-採点ルールの文字列) を参照してください。
 
 現在の譜面が所属する難易度表を、Luaの`main_state.difficulty_tables()`とLua / JSONの
@@ -155,7 +160,7 @@ Resultのお気に入りは、単曲・コース曲間で`act = 89 / 90`とimage
 | LR2のレーン上端 | BMZ拡張の `#LANETOP` で、縦スクロールの固定上端を指定できます。SUDDEN+の透過はスキンのカバー画像が決めます。[仕様](skin.md#lr2のレーン上端)、[回帰テスト](../crates/bmz-player/src/screens/play_snapshot/tests/lr2_lanetop.rs) |
 | PMS見逃しノーツ | `note.dst2` / `DST_NOTE2`による判定ライン上の待機・落下・消滅と、処理済みノーツの即時非表示に対応します。キーモードによらず、`dst2`を持つスキンに適用します。[仕様](skin.md#playの見逃しノーツと判定領域)、[描画テスト](../crates/bmz-render/src/skin/tests/play/cases_04.rs)、[snapshotテスト](../crates/bmz-player/src/screens/play_snapshot/tests/cases_01.rs) |
 | PeacefulPlayのKEY LOGGER | 押下ノーツ・判定数グラフ・NPS・チャタリング警告を、BMZの入力履歴で描きます。表示列はボタン点灯のkey-on timerから求め、7 to 9版のレーン割り当てに従います。[仕様](skin.md#peacefulplay互換のキーロガー)、[runtimeテスト](../crates/bmz-render/src/skin/tests/runtime/cases_01.rs)、[decodeテスト](../crates/bmz-skin/src/tests/cases_06.rs) |
-| 判定領域 | judgeの`index`ごとの領域を、キーモード内のレーン番号から選びます。9KEYSの3領域はKEY1-3 / KEY4-6 / KEY7-9です。5K/7Kの対戦表示は通常スキン使用時も1P/2Pを分離し、通常DPの共通1領域・左右2領域は維持します。[仕様](skin.md#battle-session-skin)、[対戦・通常DPの回帰テスト](../crates/bmz-render/src/plan/tests/judge_regions.rs)、[レーン対応テスト](../crates/bmz-render/src/skin/tests/play/cases_06.rs) |
+| 判定領域 | judgeの`index`ごとの領域を、キーモード内のレーン番号から選びます。9KEYSの3領域はKEY1-3 / KEY4-6 / KEY7-9です。5K/7K/24Kの対戦表示は通常スキン使用時も1P/2Pを分離し、通常DPの共通1領域・左右2領域は維持します。[仕様](skin.md#battle-session-skin)、[対戦・通常DPの回帰テスト](../crates/bmz-render/src/plan/tests/judge_regions.rs)、[レーン対応テスト](../crates/bmz-render/src/skin/tests/play/cases_06.rs) |
 | RANDOM gauge animation | `type=0`のanimationをシーンごとのruntime stateで更新します。[GaugeAnimationRuntime](../crates/bmz-render/src/skin/runtime/gauge_animation.rs)です。parts・flashの一致確認は下記の未検証項目を参照 |
 | text / font | align、overflow、wrapping、shadow/outline、TTF/OTF/TTC、bitmap font等です。beatorajaの`font.fallback`と欠字の代替候補（□ ▢ ☐ ■ ?）に対応します。文字atlas cacheを利用します。[仕様](skin.md#フォントのfallbackと欠字表示)、[text renderer](../crates/bmz-render/src/renderer/text/)、[GPU側cache利用](../crates/bmz-render/src/renderer/gpu/text.rs) |
 | 文字の影 | `shadowOffset`だけの指定でも、beatorajaと同じく文字色の半分の明るさで描きます。[仕様](skin.md#text-opacity) |

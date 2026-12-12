@@ -16,6 +16,7 @@ Terms used in BMS and in this manual.
 | IR | Internet ranking. Lets you compare scores online |
 | SP / DP | Single play with one side of keys, and double play with both sides |
 | 5K / 7K / 10K / 14K / 9K | The number of keys. 10K is 5 keys on both sides and 14K is 7 keys on both sides. 9K is PMS |
+| 24K / 48K | Each side has 24 keys and two wheel directions, up and down. 48K uses both sides |
 | Turntable (scratch) | The disc next to the keys that you spin. On a keyboard it is bound to Shift and Ctrl |
 
 ## Judgements and scores

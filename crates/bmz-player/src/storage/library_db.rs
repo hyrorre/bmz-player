@@ -5,7 +5,7 @@ use anyhow::Result;
 use bmz_chart::import::error::ImportWarning;
 use bmz_chart::model::{LongNoteMode, LongNoteStarts, NoteKind, PlayableChart, TimingEventKind};
 use bmz_core::lane::Lane;
-use bmz_gameplay::gauge::gauge_total_for_chart;
+use bmz_gameplay::gauge::gauge_total_for_key_mode;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 

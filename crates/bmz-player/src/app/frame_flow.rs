@@ -446,8 +446,11 @@ impl WinitApp {
             slot(&skin.play9, true, &skin.play9_options),
             slot(&skin.play10, true, &skin.play10_options),
             slot(&skin.play14, true, &skin.play14_options),
+            slot(&skin.play24, true, &skin.play24_options),
+            slot(&skin.play48, true, &skin.play48_options),
             slot(&skin.battle5, true, &skin.battle5_options),
             slot(&skin.battle7, true, &skin.battle7_options),
+            slot(&skin.battle24, true, &skin.battle24_options),
             slot(&skin.course_result, true, &skin.course_result_options),
         ];
         let [
@@ -462,8 +465,11 @@ impl WinitApp {
             play9,
             play10,
             play14,
+            play24,
+            play48,
             battle5,
             battle7,
+            battle24,
             course_result,
         ] = paths.map(|(path, play, options)| {
             if requested.as_deref() == Some(path.as_str()) {
@@ -511,8 +517,11 @@ impl WinitApp {
             play9,
             play10,
             play14,
+            play24,
+            play48,
             battle5,
             battle7,
+            battle24,
             result,
             course_result,
         }

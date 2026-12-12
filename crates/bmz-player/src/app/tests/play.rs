@@ -14,5 +14,7 @@ mod cases_05;
 mod cases_06;
 #[path = "play/cases_07.rs"]
 mod cases_07;
+#[path = "play/keyboard.rs"]
+mod keyboard;
 #[path = "play/nine_key_lane_cover.rs"]
 mod nine_key_lane_cover;

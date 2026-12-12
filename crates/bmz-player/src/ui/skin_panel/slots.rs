@@ -20,8 +20,11 @@ pub(in crate::ui) enum SkinSlot {
     Play9,
     Play10,
     Play14,
+    Play24,
+    Play48,
     Battle5,
     Battle7,
+    Battle24,
     Result,
     CourseResult,
 }
@@ -41,8 +44,11 @@ impl SkinSlot {
             Self::Play9 => "プレイ (9K)",
             Self::Play10 => "プレイ (10K)",
             Self::Play14 => "プレイ (14K)",
+            Self::Play24 => "プレイ (24K)",
+            Self::Play48 => "プレイ (48K)",
             Self::Battle5 => "プレイ (5K BATTLE)",
             Self::Battle7 => "プレイ (7K BATTLE)",
+            Self::Battle24 => "プレイ (24K BATTLE)",
             Self::Result => "リザルト",
             Self::CourseResult => "コースリザルト",
         }
@@ -60,8 +66,11 @@ impl SkinSlot {
             Self::Play9 => "プレイスキン (9K)",
             Self::Play10 => "プレイスキン (10K)",
             Self::Play14 => "プレイスキン (14K)",
+            Self::Play24 => "プレイスキン (24K)",
+            Self::Play48 => "プレイスキン (48K)",
             Self::Battle5 => "プレイスキン (5K BATTLE)",
             Self::Battle7 => "プレイスキン (7K BATTLE)",
+            Self::Battle24 => "プレイスキン (24K BATTLE)",
             Self::Result => "リザルトスキン",
             Self::CourseResult => "コースリザルトスキン",
         }
@@ -80,8 +89,11 @@ pub(in crate::ui) fn skin_scene_label(slot: SkinSlot, text: Localizer) -> String
         SkinSlot::Play9 => tr!(text, "skin-scene-play", "keys" => "9K"),
         SkinSlot::Play10 => tr!(text, "skin-scene-play", "keys" => "10K"),
         SkinSlot::Play14 => tr!(text, "skin-scene-play", "keys" => "14K"),
+        SkinSlot::Play24 => tr!(text, "skin-scene-play", "keys" => "24K"),
+        SkinSlot::Play48 => tr!(text, "skin-scene-play", "keys" => "48K"),
         SkinSlot::Battle5 => tr!(text, "skin-scene-play", "keys" => "5K BATTLE"),
         SkinSlot::Battle7 => tr!(text, "skin-scene-play", "keys" => "7K BATTLE"),
+        SkinSlot::Battle24 => tr!(text, "skin-scene-play", "keys" => "24K BATTLE"),
         SkinSlot::Result => tr!(text, "skin-scene-result"),
         SkinSlot::CourseResult => tr!(text, "skin-scene-course-result"),
     }
@@ -107,8 +119,11 @@ pub(in crate::ui) fn request_skin_reload(
         SkinSlot::Play9 => request.play9 = true,
         SkinSlot::Play10 => request.play10 = true,
         SkinSlot::Play14 => request.play14 = true,
+        SkinSlot::Play24 => request.play24 = true,
+        SkinSlot::Play48 => request.play48 = true,
         SkinSlot::Battle5 => request.play5 = true,
         SkinSlot::Battle7 => request.play7 = true,
+        SkinSlot::Battle24 => request.play24 = true,
         SkinSlot::Result => request.result = true,
         SkinSlot::CourseResult => request.course_result = true,
     }
@@ -131,8 +146,11 @@ pub(in crate::ui) fn skin_reload_request_from_diff(
     let play9_offsets_changed = before.play9_offsets != after.play9_offsets;
     let play10_offsets_changed = before.play10_offsets != after.play10_offsets;
     let play14_offsets_changed = before.play14_offsets != after.play14_offsets;
+    let play24_offsets_changed = before.play24_offsets != after.play24_offsets;
+    let play48_offsets_changed = before.play48_offsets != after.play48_offsets;
     let battle5_offsets_changed = before.battle5_offsets != after.battle5_offsets;
     let battle7_offsets_changed = before.battle7_offsets != after.battle7_offsets;
+    let battle24_offsets_changed = before.battle24_offsets != after.battle24_offsets;
     let result_offsets_changed = before.result_offsets != after.result_offsets;
     let course_result_offsets_changed = before.course_result_offsets != after.course_result_offsets;
     if before.select != after.select
@@ -205,6 +223,20 @@ pub(in crate::ui) fn skin_reload_request_from_diff(
     {
         request.play14 = true;
     }
+    if before.play24 != after.play24
+        || before.play24_options != after.play24_options
+        || before.play24_files != after.play24_files
+        || play24_offsets_changed
+    {
+        request.play24 = true;
+    }
+    if before.play48 != after.play48
+        || before.play48_options != after.play48_options
+        || before.play48_files != after.play48_files
+        || play48_offsets_changed
+    {
+        request.play48 = true;
+    }
     if before.battle5 != after.battle5
         || before.battle5_options != after.battle5_options
         || before.battle5_files != after.battle5_files
@@ -218,6 +250,13 @@ pub(in crate::ui) fn skin_reload_request_from_diff(
         || battle7_offsets_changed
     {
         request.play7 = true;
+    }
+    if before.battle24 != after.battle24
+        || before.battle24_options != after.battle24_options
+        || before.battle24_files != after.battle24_files
+        || battle24_offsets_changed
+    {
+        request.play24 = true;
     }
     if before.result != after.result
         || before.result_options != after.result_options
@@ -243,8 +282,11 @@ pub(in crate::ui) fn skin_reload_request_from_diff(
         || play9_offsets_changed
         || play10_offsets_changed
         || play14_offsets_changed
+        || play24_offsets_changed
+        || play48_offsets_changed
         || battle5_offsets_changed
         || battle7_offsets_changed
+        || battle24_offsets_changed
         || result_offsets_changed
         || course_result_offsets_changed;
     request

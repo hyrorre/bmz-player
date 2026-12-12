@@ -304,14 +304,14 @@ fn select_chart_snapshot(
         .map(|chart| chart.scored_total_notes_for_setting(context.profile.play.ln_mode_policy))
         .unwrap_or(0);
     let distribution = chart.and_then(|chart| context.chart_distributions.get(&chart.chart_id));
+    let key_mode = chart.and_then(|chart| KeyMode::from_str_opt(&chart.mode));
     let rival_score = context.select_ir.and_then(|(select_ir, double_option)| {
         let chart_sha256 = row.score_sha256()?;
         let ln_profile = chart.map(|chart| chart.ln_profile).unwrap_or_default();
         let policy =
             crate::ln_policy::score_ln_policy(context.profile.play.ln_mode_policy, ln_profile);
         let ln_mode = crate::screens::select_ir::rian_ln_mode_for_chart(ln_profile, policy);
-        let key_mode =
-            chart.and_then(|chart| KeyMode::from_str_opt(&chart.mode)).unwrap_or_default();
+        let key_mode = key_mode.unwrap_or_default();
         let double_option = double_option.normalize_for_key_mode(key_mode).score_bucket();
         let key = ScoreKey::with_options(
             chart_sha256,
@@ -424,7 +424,8 @@ fn select_chart_snapshot(
             .unwrap_or(0.0) as f32,
         chart_total_gauge: chart
             .map(|chart| {
-                bmz_gameplay::gauge::gauge_total_for_chart(
+                bmz_gameplay::gauge::gauge_total_for_key_mode(
+                    key_mode.unwrap_or_default(),
                     (chart.bms_total > 0.0).then_some(chart.bms_total),
                     scored_total_notes,
                 ) as f32
@@ -438,7 +439,7 @@ fn select_chart_snapshot(
             .map(|cached| cached.bpm_graph_segments.clone())
             .unwrap_or_default(),
         in_library: row.in_library(),
-        chart_key_mode: chart.and_then(|chart| KeyMode::from_str_opt(&chart.mode)),
+        chart_key_mode: key_mode,
         ..SelectRowSnapshot::default()
     }
 }

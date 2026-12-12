@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn keyboard_result_refs_include_high_keys_and_all_four_wheel_lanes_in_lua() {
+    let mut state = SkinDrawState { key_mode: KeyMode::K48, ..Default::default() };
+    for &lane in KeyMode::K48.active_lanes() {
+        let n = lane.index() as u32 + 1;
+        state.result_lane_scores[lane.index()] = Some(crate::scene::ResultLaneScore {
+            notes: n,
+            ex_score: n * 2,
+            bp: n - 1,
+            auto_scratch: lane.is_wheel(),
+        });
+    }
+    let text = lua_main_state_text_values(&state, &SkinTextState::default());
+    for &lane in KeyMode::K48.active_lanes() {
+        let n = lane.index() as i64 + 1;
+        let wheel = lane.is_wheel();
+        let rank = SkinLaneValue::Rank.id(lane);
+        let rate = SkinLaneValue::ExRate.id(lane);
+        assert_eq!(skin_state_number(SkinLaneValue::Notes.id(lane), &state), Some(n));
+        assert_eq!(
+            skin_state_number(SkinLaneValue::Bp.id(lane), &state),
+            (!wheel).then_some(n - 1)
+        );
+        assert_eq!(skin_image_index_number(rank, &state), Some(if wheel { 9 } else { 1 }));
+        assert_eq!(text[&rank], if wheel { "AUTO" } else { "AAA" });
+        assert_eq!(text[&rate], if wheel { "" } else { "100.0%" });
+    }
+}
+
+#[test]
 fn result_lane_refs_show_scores_and_distinguish_auto_empty_and_unused_lanes() {
     use crate::scene::ResultLaneScore;
 

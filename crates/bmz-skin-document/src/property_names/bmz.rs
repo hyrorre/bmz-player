@@ -1,22 +1,74 @@
 //! BMZ extension property names. Kept apart from the generated beatoraja tables.
 
-use bmz_core::lane::LEGACY_LANE_COUNT;
+use crate::SkinLaneValue;
+use bmz_core::lane::{LANE_COUNT, Lane};
 
 use super::PropertyFamily;
 use crate::{
     SKIN_OPTION_BMZ_CHART_MISS_TEXT_ACTIVE, SKIN_OPTION_BMZ_CHART_TEXT_VISIBLE,
     SKIN_OPTION_BMZ_DIFFICULTY_TABLES_VISIBLE, SKIN_OPTION_BMZ_SYSTEM_MESSAGE_VISIBLE,
-    SKIN_REF_BMZ_LANE_BP_BASE, SKIN_REF_BMZ_LANE_NOTES_BASE, SKIN_REF_BMZ_LANE_RANK_BASE,
     SKIN_REF_BMZ_SELECT_MODE_INDEX, SKIN_TEXT_BMZ_CHART_MISS_TEXT, SKIN_TEXT_BMZ_CHART_TEXT,
     SKIN_TEXT_BMZ_DIFFICULTY_TABLE_1, SKIN_TEXT_BMZ_DIFFICULTY_TABLES_TEXT,
-    SKIN_TEXT_BMZ_LANE_EX_RATE_BASE, SKIN_TEXT_BMZ_SYSTEM_MESSAGE,
+    SKIN_TEXT_BMZ_SYSTEM_MESSAGE,
 };
 
 const INTEGER_NAMES: &[(&str, i32)] = &[("bmz_select_mode_index", SKIN_REF_BMZ_SELECT_MODE_INDEX)];
 
-const LANE_SUFFIXES: [&str; LEGACY_LANE_COUNT] = [
-    "scratch", "key1", "key2", "key3", "key4", "key5", "key6", "key7", "key8", "key9", "key10",
-    "key11", "key12", "key13", "key14", "scratch2",
+const LANE_SUFFIXES: [&str; LANE_COUNT] = [
+    "scratch",
+    "key1",
+    "key2",
+    "key3",
+    "key4",
+    "key5",
+    "key6",
+    "key7",
+    "key8",
+    "key9",
+    "key10",
+    "key11",
+    "key12",
+    "key13",
+    "key14",
+    "scratch2",
+    "key15",
+    "key16",
+    "key17",
+    "key18",
+    "key19",
+    "key20",
+    "key21",
+    "key22",
+    "key23",
+    "key24",
+    "key25",
+    "key26",
+    "key27",
+    "key28",
+    "key29",
+    "key30",
+    "key31",
+    "key32",
+    "key33",
+    "key34",
+    "key35",
+    "key36",
+    "key37",
+    "key38",
+    "key39",
+    "key40",
+    "key41",
+    "key42",
+    "key43",
+    "key44",
+    "key45",
+    "key46",
+    "key47",
+    "key48",
+    "wheelup",
+    "wheeldown",
+    "wheelup2",
+    "wheeldown2",
 ];
 
 const STRING_NAMES: &[(&str, i32)] = &[
@@ -46,19 +98,17 @@ const BOOLEAN_NAMES: &[(&str, i32)] = &[
 pub(super) fn resolve(family: PropertyFamily, name: &str) -> Option<i32> {
     if let Some(lane_property) = name.strip_prefix("bmz_lane_") {
         let (property, lane) = lane_property.rsplit_once('_')?;
-        let base = match (family, property) {
-            (PropertyFamily::Integer, "notes") => SKIN_REF_BMZ_LANE_NOTES_BASE,
-            (PropertyFamily::Integer | PropertyFamily::String, "rank") => {
-                SKIN_REF_BMZ_LANE_RANK_BASE
-            }
-            (PropertyFamily::String, "ex_rate") => SKIN_TEXT_BMZ_LANE_EX_RATE_BASE,
-            (PropertyFamily::Integer, "bp") => SKIN_REF_BMZ_LANE_BP_BASE,
+        let value = match (family, property) {
+            (PropertyFamily::Integer, "notes") => SkinLaneValue::Notes,
+            (PropertyFamily::Integer | PropertyFamily::String, "rank") => SkinLaneValue::Rank,
+            (PropertyFamily::String, "ex_rate") => SkinLaneValue::ExRate,
+            (PropertyFamily::Integer, "bp") => SkinLaneValue::Bp,
             _ => return None,
         };
         return LANE_SUFFIXES
             .iter()
             .position(|&suffix| suffix == lane)
-            .map(|index| base + index as i32);
+            .map(|index| value.id(Lane::ALL[index]));
     }
     let table = match family {
         PropertyFamily::Integer => INTEGER_NAMES,
@@ -118,7 +168,13 @@ mod tests {
             for (index, suffix) in super::LANE_SUFFIXES.iter().enumerate() {
                 let name = format!("bmz_lane_{property}_{suffix}");
                 assert_eq!(resolve_beatoraja_property_name(family, &name), None);
-                assert_eq!(resolve_property_name(family, &name), Some(base + index as i32));
+                let id = resolve_property_name(family, &name).unwrap();
+                if index < bmz_core::lane::LEGACY_LANE_COUNT {
+                    assert_eq!(id, base + index as i32);
+                }
+                let (value, decoded) = crate::SkinLaneValue::decode(id).unwrap();
+                assert_eq!(decoded, index);
+                assert_eq!(value.id(bmz_core::lane::Lane::Scratch), base);
             }
         }
         assert_eq!(resolve_property_name(PropertyFamily::String, "bmz_chart_text"), Some(20_100));

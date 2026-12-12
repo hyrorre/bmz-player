@@ -12,6 +12,8 @@ use serde::de::{Error as DeError, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value as JsonValue;
 
+mod key_property;
+pub use key_property::SkinKeyProperty;
 mod load;
 mod property_names;
 mod property_value;

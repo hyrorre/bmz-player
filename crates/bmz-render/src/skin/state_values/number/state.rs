@@ -1,6 +1,21 @@
 use super::*;
 
 pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
+    if let Some((value, lane)) = SkinLaneValue::decode(ref_id) {
+        return match value {
+            SkinLaneValue::Notes => state.lane_note_counts[lane]
+                .or_else(|| state.result_lane_scores[lane].map(|score| score.notes))
+                .map(i64::from),
+            SkinLaneValue::Rank => {
+                state.result_lane_scores[lane]?.rank_index().map(|rank| rank as i64)
+            }
+            SkinLaneValue::Bp => state.result_lane_scores[lane]?.displayed_bp().map(i64::from),
+            SkinLaneValue::ExRate => None,
+        };
+    }
+    if state.key_mode.is_keyboard() && SkinKeyProperty::Judge.contains(ref_id) {
+        return skin_state_lane_judge_event_index(ref_id, state).map(i64::from);
+    }
     if let Some(value) =
         crate::scene::detail_options::number(ref_id, state.detail_options.as_deref())
     {
@@ -403,20 +418,6 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
         SKIN_REF_BMZ_BPM_CHANGE_REMAINING_MS..=SKIN_REF_BMZ_BPM_CHANGE_RATIO_PERCENT => {
             bpm_change_number(ref_id, state)
         }
-        SKIN_REF_BMZ_LANE_NOTES_BASE..=SKIN_REF_BMZ_LANE_NOTES_LAST => {
-            let lane = (ref_id - SKIN_REF_BMZ_LANE_NOTES_BASE) as usize;
-            state.lane_note_counts[lane]
-                .or_else(|| state.result_lane_scores[lane].map(|score| score.notes))
-                .map(i64::from)
-        }
-        SKIN_REF_BMZ_LANE_RANK_BASE..=SKIN_REF_BMZ_LANE_RANK_LAST => state.result_lane_scores
-            [(ref_id - SKIN_REF_BMZ_LANE_RANK_BASE) as usize]?
-            .rank_index()
-            .map(|rank| rank as i64),
-        SKIN_REF_BMZ_LANE_BP_BASE..=SKIN_REF_BMZ_LANE_BP_LAST => state.result_lane_scores
-            [(ref_id - SKIN_REF_BMZ_LANE_BP_BASE) as usize]?
-            .displayed_bp()
-            .map(i64::from),
         SKIN_REF_BMZ_EXIT_HOLD_PERCENT => Some((state.exit_hold.progress() * 100.0).floor() as i64),
         SKIN_REF_BMZ_EXIT_HOLD_REMAINING_MS => Some(i64::from(state.exit_hold.remaining_ms())),
         SKIN_REF_BMZ_EXIT_HOLD_DURATION_MS => Some(i64::from(state.exit_hold.duration_ms)),

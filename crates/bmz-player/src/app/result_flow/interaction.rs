@@ -18,14 +18,23 @@ impl ResultControlKind {
 impl WinitApp {
     /// 退出直前の物理入力を参照する。複数の割り当て、focus loss、入力再同期でも
     /// 最後に届いた単一イベントの状態をリトライ判定へ持ち越さない。
-    /// 押下中の入力元をそれぞれ現在の設定で解決し、どれか1つが Key5 / Key7 なら保持中とする。
+    /// 同時押し時は各入力を個別に解決し、C# / D# も Key5 / Key7 と同じリトライ対象にする。
     pub(super) fn sync_result_lane_holds_from_pressed_controls(&mut self) {
         let mut key5_held = false;
         let mut key7_held = false;
-        for control in self.pressed_scene_controls() {
-            match control.ui_lane() {
-                Some(Lane::Key5) => key5_held = true,
-                Some(Lane::Key7) => key7_held = true,
+        let keyboard =
+            self.play.play_option_input.as_ref().filter(|input| input.key_mode.is_keyboard());
+        for (device, control) in self.input.pressed_sources() {
+            let action = keyboard
+                .and_then(|input| {
+                    ResultLaneAction::keyboard(&input.resolve_control(device, control))
+                })
+                .unwrap_or_else(|| {
+                    ResultLaneAction::from_scene(&self.resolve_scene_source(device, control))
+                });
+            match action {
+                ResultLaneAction::RetryDifferent => key5_held = true,
+                ResultLaneAction::RetrySame => key7_held = true,
                 _ => {}
             }
         }
@@ -49,6 +58,10 @@ impl WinitApp {
         let pressed = input.pressed();
         let repeat = input.repeat();
         let control = *input.scene();
+        if let Some(action) = input.play().and_then(ResultLaneAction::keyboard) {
+            self.apply_result_lane_action(input, action, kind.exit_action());
+            return true;
+        }
         if (control.standard() == Some(StandardKey::ResultRule)
             || control.ui_lane() == Some(Lane::Key4))
             && matches!(kind, ResultControlKind::Chart)
@@ -100,27 +113,28 @@ impl WinitApp {
         {
             return true;
         }
-        let Some(lane) = control.ui_lane() else {
-            return false;
-        };
-        match lane {
-            // ゲージグラフ種別の切り替え。
-            Lane::Key6 => {
-                if pressed && !repeat && self.result_input_ready() {
-                    self.cycle_result_gauge_graph_type();
-                }
-                true
+        self.apply_result_lane_action(
+            input,
+            ResultLaneAction::from_scene(&control),
+            kind.exit_action(),
+        )
+    }
+
+    pub(super) fn apply_result_lane_action(
+        &mut self,
+        input: &ResolvedInput,
+        action: ResultLaneAction,
+        exit: ResultExitAction,
+    ) -> bool {
+        if input.pressed() && !input.repeat() && self.result_input_ready() {
+            if action == ResultLaneAction::Graph {
+                self.cycle_result_gauge_graph_type();
+            } else if action.starts_exit() {
+                // フェードアウト終了時の保持状態でリトライの有無・配置を確定する。
+                self.begin_result_exit(exit);
             }
-            // Key1-4 / Key5 / Key7 の押下で終了アニメーションを開始する。
-            // フェードアウト終了時の Key5/Key7 押下状態で retry か選曲へ戻るかを決める。
-            lane if lane_starts_result_exit(lane) => {
-                if pressed && !repeat && self.result_input_ready() {
-                    self.begin_result_exit(kind.exit_action());
-                }
-                true
-            }
-            _ => false,
         }
+        action != ResultLaneAction::Ignore
     }
 
     pub(super) fn handle_result_open_ir_control(

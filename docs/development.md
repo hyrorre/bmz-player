@@ -338,6 +338,8 @@ cargo test -p bmz-render --release --locked --lib profile_styled_fallback -- --i
 ```
 
 実スキンの描画準備には`bmz-player`の`scene_plan_profile` / `play_plan_profile` exampleを使います。
+play_plan_profile では環境変数 `BMZ_PLAN_PROFILE_MODE` に `7K`（既定）、`14K`、`24K`、`48K` を指定します。
+引数のスキンと同じモードにすると、有効レーンごとに指定個数のノートを置き、対応するプロファイルのスキン設定を使います。
 CPU時間とGPU・surface・presentを含む実ウィンドウの時間は別に比較します。
 条件と測定例は[スキン最適化の記録](../notes/2026/2026-10-21-skin-review-optimization.md)を参照します。
 

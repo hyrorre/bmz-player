@@ -500,6 +500,25 @@ fn expand_json_skin_value_inner(
         JsonValue::Array(items) => {
             let mut expanded = Vec::new();
             for item in items {
+                // JsonSkinSerializer treats a nested list of clauses as one object.
+                // Flat conditional array items below can contribute multiple values.
+                let item = match item {
+                    JsonValue::Array(branches)
+                        if !branches.is_empty()
+                            && branches.iter().all(|branch| {
+                                branch.get("if").is_some() && branch.get("value").is_some()
+                            }) =>
+                    {
+                        let Some(mut branch) = branches
+                            .into_iter()
+                            .find(|branch| test_json_option(branch.get("if"), enabled_options))
+                        else {
+                            continue;
+                        };
+                        branch["value"].take()
+                    }
+                    item => item,
+                };
                 if let JsonValue::Object(object) = &item {
                     if let Some(include) = object.get("include") {
                         let included_value = expand_include(
@@ -696,6 +715,32 @@ pub fn default_property_option(property: &JsonValue) -> Option<i32> {
 #[cfg(test)]
 mod include_tests {
     use super::*;
+
+    #[test]
+    fn nested_skin_conditions_pick_one_branch_and_flat_conditions_keep_all_matches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let raw = serde_json::json!({
+            "text": [[
+                {"if":[924], "value":{"id":"wide"}},
+                {"if":[], "value":{"id":"default"}}
+            ]],
+            "destination": [{"id":"bga", "dst":[
+                [{"if":[924], "value":{"x":1000}}, {"if":[], "value":{"x":700}}],
+                [{"if":[950], "value":{"include":"unused.json"}}],
+                {"if":[[920,924]], "value":{"time":1000}},
+                {"if":[], "value":{"time":2000}}
+            ]}]
+        });
+        for (op, id, x) in [(924, "wide", 1000), (920, "default", 700)] {
+            let expanded = expand_json_skin_value(raw.clone(), dir.path(), dir.path(), &[op])?;
+            assert_eq!(expanded["text"], serde_json::json!([{"id":id}]));
+            assert_eq!(
+                expanded["destination"][0]["dst"],
+                serde_json::json!([{"x":x},{"time":1000},{"time":2000}])
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn exponentially_reused_includes_exhaust_the_shared_file_budget() -> Result<()> {

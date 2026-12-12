@@ -65,11 +65,15 @@ pub(in crate::skin) fn eval_skin_draw_atom_operand(
         return Some(skin_timer_elapsed_ms(Some(timer_id), state).unwrap_or(i32::MIN) as f32);
     }
     if let Some(timer_id) = parse_skin_keybeam_operand(operand, "keybeam_hold") {
-        return keybeam_lane_for_keyon_timer(timer_id)
+        return SkinKeyProperty::KeyOn
+            .lane(timer_id, state.key_mode)
+            .map(Lane::index)
             .map(|lane| i32::from(state.keybeam_hold_active[lane]) as f32);
     }
     if let Some(timer_id) = parse_skin_keybeam_operand(operand, "keybeam_fade") {
-        return keybeam_lane_for_keyoff_timer(timer_id)
+        return SkinKeyProperty::KeyOff
+            .lane(timer_id, state.key_mode)
+            .map(Lane::index)
             .map(|lane| i32::from(state.keybeam_fade_active[lane]) as f32);
     }
     match operand {
@@ -109,26 +113,6 @@ pub(in crate::skin) fn parse_skin_event_index_operand(operand: &str) -> Option<i
 pub(in crate::skin) fn parse_skin_keybeam_operand(operand: &str, name: &str) -> Option<i32> {
     let inner = operand.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')')?.trim();
     inner.parse::<i32>().ok()
-}
-
-pub(in crate::skin) fn keybeam_lane_for_keyon_timer(timer: i32) -> Option<usize> {
-    match timer {
-        100..=107 => Some((timer - 100) as usize),
-        108..=109 => Some(Lane::Key8.index() + (timer - 108) as usize),
-        110 => Some(Lane::Scratch2.index()),
-        111..=117 => Some(Lane::Key8.index() + (timer - 111) as usize),
-        _ => None,
-    }
-}
-
-pub(in crate::skin) fn keybeam_lane_for_keyoff_timer(timer: i32) -> Option<usize> {
-    match timer {
-        120..=127 => Some((timer - 120) as usize),
-        128..=129 => Some(Lane::Key8.index() + (timer - 128) as usize),
-        130 => Some(Lane::Scratch2.index()),
-        131..=137 => Some(Lane::Key8.index() + (timer - 131) as usize),
-        _ => None,
-    }
 }
 
 pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawState) -> i32 {
@@ -222,19 +206,7 @@ pub(in crate::skin) fn skin_state_lane_judge_event_index(
     event_id: i32,
     state: &SkinDrawState,
 ) -> Option<i32> {
-    let lane = match event_id {
-        500 => Lane::Scratch,
-        501..=509 => Lane::from_pms_key((event_id - 500) as u8)?,
-        510 => Lane::Scratch2,
-        511 => Lane::Key8,
-        512 => Lane::Key9,
-        513 => Lane::Key10,
-        514 => Lane::Key11,
-        515 => Lane::Key12,
-        516 => Lane::Key13,
-        517 => Lane::Key14,
-        _ => return None,
-    };
+    let lane = SkinKeyProperty::Judge.lane(event_id, state.key_mode)?;
     Some(match state.lane_judge[lane.index()] {
         None => 0,
         Some(0) => 1,

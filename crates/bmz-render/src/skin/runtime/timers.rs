@@ -30,37 +30,75 @@ pub struct DynamicTimerRuntime {
 #[derive(Debug, Clone)]
 pub(in crate::skin) struct KeyLoggerRuntime {
     last_sequence: Option<u64>,
-    last_now_us: Option<i64>,
+    frame: KeyLoggerFrame,
     press_history_us: VecDeque<i64>,
     cached_nps: u32,
     last_nps_update_us: Option<i64>,
     last_press_us: [Option<i64>; LANE_COUNT],
+    next_event_slot: [usize; LANE_COUNT],
+}
+
+/// 同じ履歴を参照するフレームはタイムスタンプだけを更新する。
+/// 全レーン × 16押下分の経過時間は、スキンが参照した要素だけを求める。
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyLoggerFrame {
+    now_us: Option<i64>,
+    pub(in crate::skin) events: Arc<KeyLoggerEvents>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::skin) struct KeyLoggerEvents {
     chattering_started_us: [Option<i64>; LANE_COUNT],
-    judge_counts: [[u32; 4]; LANE_COUNT],
-    fast_slow_counts: [[u32; 3]; LANE_COUNT],
+    pub(in crate::skin) judge_counts: [[u32; 4]; LANE_COUNT],
+    pub(in crate::skin) fast_slow_counts: [[u32; 3]; LANE_COUNT],
     /// 押下の chart time。経過時間も `ingest` の chart time から求める
     /// (`advance` の play scene 経過時間とは READY 前の分だけずれる)。
     event_started_us: [[Option<i64>; 16]; LANE_COUNT],
-    event_judge: [[u8; 16]; LANE_COUNT],
-    event_fast_slow: [[u8; 16]; LANE_COUNT],
-    next_event_slot: [usize; LANE_COUNT],
+    pub(in crate::skin) event_judge: [[u8; 16]; LANE_COUNT],
+    pub(in crate::skin) event_fast_slow: [[u8; 16]; LANE_COUNT],
+}
+
+impl Default for KeyLoggerFrame {
+    fn default() -> Self {
+        static EMPTY: std::sync::LazyLock<Arc<KeyLoggerEvents>> = std::sync::LazyLock::new(|| {
+            Arc::new(KeyLoggerEvents {
+                chattering_started_us: [None; LANE_COUNT],
+                judge_counts: [[0; 4]; LANE_COUNT],
+                fast_slow_counts: [[0; 3]; LANE_COUNT],
+                event_started_us: [[None; 16]; LANE_COUNT],
+                event_judge: [[0; 16]; LANE_COUNT],
+                event_fast_slow: [[0; 16]; LANE_COUNT],
+            })
+        });
+        Self { now_us: None, events: Arc::clone(&EMPTY) }
+    }
+}
+
+impl KeyLoggerFrame {
+    pub fn event_ms(&self, lane: usize, slot: usize) -> Option<i32> {
+        let started = (*self.events.event_started_us.get(lane)?.get(slot)?)?;
+        let elapsed_us = self.now_us?.saturating_sub(started);
+        Some((elapsed_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32)
+    }
+
+    pub fn chattering_ms(&self, lane: usize) -> Option<i32> {
+        let started = (*self.events.chattering_started_us.get(lane)?)?;
+        let elapsed_us = self.now_us?.saturating_sub(started);
+        (0..=KEYLOGGER_CHATTERING_DURATION_US)
+            .contains(&elapsed_us)
+            .then_some((elapsed_us / 1_000) as i32)
+    }
 }
 
 impl Default for KeyLoggerRuntime {
     fn default() -> Self {
         Self {
             last_sequence: None,
-            last_now_us: None,
+            frame: KeyLoggerFrame::default(),
             press_history_us: VecDeque::new(),
             cached_nps: 0,
             last_nps_update_us: None,
             last_press_us: [None; LANE_COUNT],
-            chattering_started_us: [None; LANE_COUNT],
-            judge_counts: [[0; 4]; LANE_COUNT],
-            fast_slow_counts: [[0; 3]; LANE_COUNT],
-            event_started_us: [[None; 16]; LANE_COUNT],
-            event_judge: [[0; 16]; LANE_COUNT],
-            event_fast_slow: [[0; 16]; LANE_COUNT],
             next_event_slot: [0; LANE_COUNT],
         }
     }
@@ -95,7 +133,7 @@ fn keylogger_column(
     }
     skin_lanes
         .iter()
-        .find(|def| keybeam_lane_for_keyon_timer(def.keyon_timer) == Some(lane.index()))
+        .find(|def| SkinKeyProperty::KeyOn.lane(def.keyon_timer, key_mode) == Some(lane))
         .and_then(|def| def.lane.checked_sub(1))
         .filter(|column| *column < LANE_COUNT)
 }
@@ -467,10 +505,10 @@ impl KeyLoggerRuntime {
         now_us: i64,
         chattering_threshold_us: i64,
     ) {
-        if self.last_now_us.is_some_and(|last| now_us < last) {
+        if self.frame.now_us.is_some_and(|last| now_us < last) {
             *self = Self::default();
         }
-        self.last_now_us = Some(now_us);
+        self.frame.now_us = Some(now_us);
         // GameSession は各 Input の直後へ、その入力で生じた Judgement を順序付きで
         // 格納する。この境界ごとに確定して event_index 相当を1回だけ集計する。
         let mut pending_press = None;
@@ -485,18 +523,19 @@ impl KeyLoggerRuntime {
                     let Some(lane) = keylogger_column(input.lane, key_mode, skin_lanes) else {
                         continue;
                     };
+                    let history = Arc::make_mut(&mut self.frame.events);
                     if self.last_press_us[lane].is_some_and(|last| {
                         let interval = input.time.0.saturating_sub(last);
                         interval >= 0 && interval < chattering_threshold_us
                     }) {
-                        self.chattering_started_us[lane] = Some(input.time.0);
+                        history.chattering_started_us[lane] = Some(input.time.0);
                     }
                     self.last_press_us[lane] = Some(input.time.0);
                     self.press_history_us.push_back(input.time.0);
                     let slot = self.next_event_slot[lane];
-                    self.event_started_us[lane][slot] = Some(input.time.0);
-                    self.event_judge[lane][slot] = 0;
-                    self.event_fast_slow[lane][slot] = 0;
+                    history.event_started_us[lane][slot] = Some(input.time.0);
+                    history.event_judge[lane][slot] = 0;
+                    history.event_fast_slow[lane][slot] = 0;
                     self.next_event_slot[lane] = (slot + 1) % 16;
                     pending_press = Some(PendingKeyLoggerPress {
                         lane,
@@ -547,25 +586,7 @@ impl KeyLoggerRuntime {
 
     pub(in crate::skin) fn write_state(&self, state: &mut SkinDrawState) {
         state.keylogger_nps = self.cached_nps;
-        state.keylogger_judge_counts = self.judge_counts;
-        state.keylogger_fast_slow_counts = self.fast_slow_counts;
-        state.keylogger_event_judge = self.event_judge;
-        state.keylogger_event_fast_slow = self.event_fast_slow;
-        state.keylogger_chattering_ms = self.chattering_started_us.map(|started| {
-            let elapsed_us = self.last_now_us?.saturating_sub(started?);
-            (0..=KEYLOGGER_CHATTERING_DURATION_US)
-                .contains(&elapsed_us)
-                .then_some((elapsed_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32)
-        });
-        for lane in 0..state.key_mode.pattern_len() {
-            for slot in 0..16 {
-                state.keylogger_event_ms[lane][slot] =
-                    self.event_started_us[lane][slot].and_then(|started| {
-                        let elapsed_us = self.last_now_us?.saturating_sub(started);
-                        Some((elapsed_us / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32)
-                    });
-            }
-        }
+        state.keylogger = self.frame.clone();
     }
 
     fn commit_pending_press(&mut self, pending: Option<PendingKeyLoggerPress>) {
@@ -575,14 +596,15 @@ impl KeyLoggerRuntime {
         let Some(classification) = pending.classification else {
             return;
         };
-        self.judge_counts[pending.lane][classification.judge] =
-            self.judge_counts[pending.lane][classification.judge].saturating_add(1);
+        let history = Arc::make_mut(&mut self.frame.events);
+        history.judge_counts[pending.lane][classification.judge] =
+            history.judge_counts[pending.lane][classification.judge].saturating_add(1);
         if let Some(side) = classification.side {
-            self.fast_slow_counts[pending.lane][side] =
-                self.fast_slow_counts[pending.lane][side].saturating_add(1);
+            history.fast_slow_counts[pending.lane][side] =
+                history.fast_slow_counts[pending.lane][side].saturating_add(1);
         }
-        self.event_judge[pending.lane][pending.slot] = (classification.judge + 1) as u8;
-        self.event_fast_slow[pending.lane][pending.slot] =
+        history.event_judge[pending.lane][pending.slot] = (classification.judge + 1) as u8;
+        history.event_fast_slow[pending.lane][pending.slot] =
             classification.side.map_or(0, |side| (side + 1) as u8);
     }
 }

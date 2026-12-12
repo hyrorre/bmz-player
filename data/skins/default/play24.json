@@ -1,0 +1,34 @@
+{
+  "type": 16,
+  "name": "BMZ Default Play 24K",
+  "author": "BMZ Player",
+  "w": 1280,
+  "h": 720,
+  "source": {"include":"_sources.json"},
+  "image": {"include":"_images.json"},
+  "text": [
+    {"include":"_play_text.json"},
+    {"id":"keyboard_mode","constantText":"KEYBOARD  /  24K","size":17},
+    {"id":"keyboard_up","constantText":"WHEEL UP","size":13},
+    {"id":"keyboard_down","constantText":"WHEEL DOWN","size":13}
+  ],
+  "bga": {"id":"bga"},
+  "gauges": [
+    {"id":"play_gauge","nodes":["gauge_fill_img"],"parts":50,"type":2,"range":0}
+  ],
+  "note": {"include":"_play24_note.json"},
+  "destination": [
+    {"include":"_play_destination_before_notes.json"},
+    {"include":"_play24_keybeam_destination.json"},
+    {"id":"notes"},
+    {"include":"_play24_bomb_destination.json"},
+    {"include":"_keyboard_after_notes.json"},
+    {"include":"_play_hud.json"}
+  ],
+  "liftCover": [
+    {"id":"keyboard_lift","src":"panel_inactive","x":0,"y":0,"w":48,"h":16,"disapearLine":56,"isDisapearLineLinkLift":false}
+  ],
+  "hiddenCover": [
+    {"id":"keyboard_hidden","src":"panel_inactive","x":0,"y":0,"w":48,"h":16,"disapearLine":56,"isDisapearLineLinkLift":true}
+  ]
+}

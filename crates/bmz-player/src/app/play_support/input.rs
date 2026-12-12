@@ -67,7 +67,13 @@ pub(in crate::app) fn play_option_control_for_input(
         }));
     }
 
-    match (e1_held, resolved.scratch?) {
+    // WHEEL-UP は減少方向。スクラッチとしての判定やレーン配置とは独立。
+    let direction = match resolved.lane {
+        Lane::WheelUp | Lane::WheelUp2 => ScratchDirection::Down,
+        Lane::WheelDown | Lane::WheelDown2 => ScratchDirection::Up,
+        _ => resolved.scratch?,
+    };
+    match (e1_held, direction) {
         (true, ScratchDirection::Up) => Some(PlayOptionControl::LaneCover(LaneCoverChange::Up)),
         (true, ScratchDirection::Down) => Some(PlayOptionControl::LaneCover(LaneCoverChange::Down)),
         (false, ScratchDirection::Up) => {

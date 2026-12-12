@@ -4,7 +4,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use bmz_chart::model::LongNoteMode;
 use bmz_core::input::InputDeviceKind;
-use bmz_gameplay::gauge::gauge_total_for_chart;
+use bmz_gameplay::gauge::gauge_total_for_key_mode;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -908,7 +908,11 @@ fn chart_payload_from_library(
         .unwrap_or_else(|| u32::from(chart.has_mines));
     let (ln, cn, hcn) = long_note_counts_for_policy(chart, ln_policy);
     let metadata_total = if chart.bms_total > 0.0 { Some(chart.bms_total) } else { None };
-    let gauge_total = gauge_total_for_chart(metadata_total, score_total_notes);
+    let gauge_total = gauge_total_for_key_mode(
+        bmz_core::lane::KeyMode::from_str_opt(&chart.mode).unwrap_or_default(),
+        metadata_total,
+        score_total_notes,
+    );
 
     IrChartPayload {
         kaleid: chart.kaleid.clone(),

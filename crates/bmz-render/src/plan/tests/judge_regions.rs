@@ -78,11 +78,7 @@ fn battle_snapshot(key_mode: KeyMode, time: i64, history: Vec<DisplayJudgement>)
     RenderSnapshot {
         key_mode,
         skin_attempt: crate::snapshot::SkinAttemptState {
-            source_key_mode: Some(match key_mode {
-                KeyMode::K10 => KeyMode::K5,
-                KeyMode::K14 => KeyMode::K7,
-                _ => key_mode,
-            }),
+            source_key_mode: key_mode.battle_source().or(Some(key_mode)),
             ..Default::default()
         },
         time: TimeUs(time),
@@ -95,14 +91,15 @@ fn battle_snapshot(key_mode: KeyMode, time: i64, history: Vec<DisplayJudgement>)
 
 #[test]
 fn native_dp_opponent_keeps_a_shared_judge_region() {
-    for key_mode in [KeyMode::K10, KeyMode::K14] {
+    for key_mode in [KeyMode::K10, KeyMode::K14, KeyMode::K48] {
+        let right = if key_mode.is_keyboard() { Lane::WheelDown2 } else { Lane::Scratch2 };
         let skin = judge_skin(1);
         let mut snapshot = battle_snapshot(
             key_mode,
             40_000,
             vec![
                 judgement(Lane::Key1, Judge::Great, 7, 30_000),
-                judgement(Lane::Scratch2, Judge::PGreat, 160, 31_000),
+                judgement(right, Judge::PGreat, 160, 31_000),
             ],
         );
         // A native DP chart with an opponent has no duplicated SP presentation lanes.
@@ -142,9 +139,12 @@ fn rendered_digit_counts(plan: &DrawPlan) -> [usize; 2] {
 
 #[test]
 fn battle_fallback_judge_keeps_combo_break_while_opponent_continues() {
-    for (key_mode, own_lane, other_lane) in
-        [(KeyMode::K10, Lane::Key5, Lane::Scratch2), (KeyMode::K14, Lane::Key7, Lane::Key14)]
-    {
+    for (key_mode, own_lane, other_lane) in [
+        (KeyMode::K10, Lane::Key5, Lane::Scratch2),
+        (KeyMode::K14, Lane::Key7, Lane::Key14),
+        (KeyMode::K48, Lane::Key24, Lane::Key48),
+        (KeyMode::K48, Lane::WheelDown, Lane::WheelUp2),
+    ] {
         let skin = judge_skin(1);
         let mut runtime = DynamicTimerRuntime::default();
         let mut history = vec![
@@ -192,14 +192,20 @@ fn battle_fallback_judge_keeps_combo_break_while_opponent_continues() {
 
 #[test]
 fn battle_dedicated_skin_draws_each_players_judge_and_combo() {
-    for key_mode in [KeyMode::K10, KeyMode::K14] {
+    for key_mode in [KeyMode::K10, KeyMode::K14, KeyMode::K48] {
+        let right = if key_mode.is_keyboard() { Lane::WheelDown2 } else { Lane::Scratch2 };
         let skin = judge_skin(2);
         let snapshot = battle_snapshot(
             key_mode,
             40_000,
             vec![
-                judgement(Lane::Scratch, Judge::Poor, 0, 30_000),
-                judgement(Lane::Scratch2, Judge::PGreat, 160, 31_000),
+                judgement(
+                    if key_mode.is_keyboard() { Lane::WheelUp } else { Lane::Scratch },
+                    Judge::Poor,
+                    0,
+                    30_000,
+                ),
+                judgement(right, Judge::PGreat, 160, 31_000),
             ],
         );
         let mut runtime = DynamicTimerRuntime::default();
@@ -264,6 +270,12 @@ fn play_judge_regions_preserve_sp_dp_and_nine_key_layouts() {
         (KeyMode::K14, 1, true, Lane::Scratch2, 1),
         (KeyMode::K14, 2, true, Lane::Key14, 1),
         (KeyMode::K14, 3, true, Lane::Key14, 1),
+        (KeyMode::K24, 1, false, Lane::WheelDown, 0),
+        (KeyMode::K48, 1, false, Lane::Key48, 0),
+        (KeyMode::K48, 2, false, Lane::Key25, 1),
+        (KeyMode::K48, 2, false, Lane::WheelDown, 0),
+        (KeyMode::K48, 1, true, Lane::WheelUp2, 1),
+        (KeyMode::K48, 2, true, Lane::Key48, 1),
     ] {
         let skin = judge_skin(regions);
         let mut right = judgement(right_lane, Judge::PGreat, 160, 31_000);

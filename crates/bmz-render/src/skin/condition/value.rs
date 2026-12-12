@@ -57,12 +57,14 @@ pub(in crate::skin) fn keylogger_graph_value(expr: &str, state: &SkinDrawState) 
             };
             let denominator_start = usize::from(state.keylogger_exclude_cool);
             let max = state
-                .keylogger_judge_counts
+                .keylogger
+                .events
+                .judge_counts
                 .iter()
                 .map(|counts| counts[denominator_start..].iter().sum::<u32>())
                 .max()
                 .unwrap_or(0);
-            let count = state.keylogger_judge_counts[lane][start..].iter().sum::<u32>();
+            let count = state.keylogger.events.judge_counts[lane][start..].iter().sum::<u32>();
             Some(if max == 0 { 0.0 } else { count as f32 / max as f32 })
         }
         "fastslow" => {
@@ -74,12 +76,14 @@ pub(in crate::skin) fn keylogger_graph_value(expr: &str, state: &SkinDrawState) 
             };
             let denominator_start = usize::from(state.keylogger_exclude_cool);
             let max = state
-                .keylogger_fast_slow_counts
+                .keylogger
+                .events
+                .fast_slow_counts
                 .iter()
                 .map(|counts| counts[denominator_start..].iter().sum::<u32>())
                 .max()
                 .unwrap_or(0);
-            let count = state.keylogger_fast_slow_counts[lane][start..].iter().sum::<u32>();
+            let count = state.keylogger.events.fast_slow_counts[lane][start..].iter().sum::<u32>();
             Some(if max == 0 { 0.0 } else { count as f32 / max as f32 })
         }
         _ => None,

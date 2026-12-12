@@ -1,7 +1,7 @@
 //! Select key filter image indices: beatoraja `ref=11` and BMZ `ref=19250`.
 use super::*;
 
-const ALL_FILTER_MODES: [(&str, usize, usize); 14] = [
+const ALL_FILTER_MODES: [(&str, usize, usize); 15] = [
     // (filter, ref=11, ref=19250)
     ("ALL", 0, 0),
     ("5K", 1, 1),
@@ -11,6 +11,7 @@ const ALL_FILTER_MODES: [(&str, usize, usize); 14] = [
     ("9K", 5, 5),
     ("24K", 6, 6),
     ("24K_DOUBLE", 7, 7),
+    ("48K", 7, 7),
     ("4K", 0, 10),
     ("6K", 0, 11),
     ("8K", 0, 12),
@@ -25,6 +26,31 @@ fn select_state(mode: &str) -> SkinDrawState {
         select_mode_index: select_mode_index(mode),
         select_mode_extended_index: select_mode_index_extended(mode),
         ..SkinDrawState::default()
+    }
+}
+
+#[test]
+fn keyboard_song_options_keep_filter_source_and_effective_mode_distinct() {
+    for (index, filter) in
+        ["ALL", "7K", "14K", "9K", "5K", "10K", "24K", "48K"].into_iter().enumerate()
+    {
+        let mut state = select_state(filter);
+        state.select_row_kind = SelectRowKind::Song;
+        state.select_chart_key_mode = Some(KeyMode::K24);
+        state.skin_attempt.source_key_mode = Some(KeyMode::K24);
+        for op in 2500..=2507 {
+            assert_eq!(
+                test_skin_ops(&[op], &[], &state),
+                op == 2500 + index as i32,
+                "{filter} {op}"
+            );
+        }
+        assert!(test_skin_ops(&[1160, -1161, 20500, -20501, 20502, -20503], &[], &state));
+        state.skin_attempt.effective_key_mode = Some(KeyMode::K48);
+        assert!(test_skin_ops(&[-1160, 1161, -20500, 20501, 20502, -20503], &[], &state));
+        state.select_screen = false;
+        assert!(test_skin_ops(&[1161, 20501, 20502, -20503], &[], &state));
+        assert!(!test_skin_ops(&[2500 + index as i32], &[], &state));
     }
 }
 
