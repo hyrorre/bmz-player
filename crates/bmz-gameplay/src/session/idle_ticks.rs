@@ -22,6 +22,7 @@ impl IdleTicks {
             || session.replay_lane_mask.is_some()
             || session.autoplay.is_some()
             || super::input::uses_ordered_inputs(session)
+            || super::input::uses_legacy_poll(session)
             || !chart.metadata.free_zones.is_empty()
             || chart.metadata.kaleid.effective.hln
             || chart.long_notes.iter().any(|pair| long_mode(pair) == LongNoteMode::Hln)
@@ -63,7 +64,7 @@ impl IdleTicks {
             return None;
         }
         let has_hold = session.lane_hcn_timer.iter().any(Option::is_some)
-            || session.judge.lanes.iter().any(|lane| lane.active_long.is_some());
+            || session.judge.core.lanes.iter().any(|lane| lane.active_long.is_some());
         let mut due = if has_hold { self.hcn_due(session, now)? } else { TimeUs(i64::MAX) };
         let span = self.busy.partition_point(|&(_, end)| end < now);
         if let Some(&(start, _)) = self.busy.get(span) {
@@ -121,7 +122,7 @@ impl IdleTicks {
             let timer = session.lane_hcn_timer[lane]?;
             let key_held = session.lane_keyon_started_at[lane].is_some();
             let muted = session.lane_hcn_keysound_muted[lane];
-            let hold = session.judge.lanes[lane].active_long;
+            let hold = session.judge.core.lanes[lane].active_long;
             let count = if timer.inclease {
                 let hold = hold?;
                 if !key_held
@@ -149,7 +150,7 @@ impl IdleTicks {
             .all(|(lane, &covered)| {
                 covered
                     || (session.lane_hcn_timer[lane].is_none()
-                        && session.judge.lanes[lane].active_long.is_none())
+                        && session.judge.core.lanes[lane].active_long.is_none())
             })
             .then_some(due)
     }

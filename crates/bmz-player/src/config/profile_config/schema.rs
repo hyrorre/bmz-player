@@ -198,7 +198,13 @@ pub const fn default_select_exit_hold_ms() -> u32 {
 pub struct PlayDefaultsConfig {
     #[serde(default)]
     pub rule_mode: RuleMode,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Rules whose scores are compared in the same play. LR2 is never one of them: a stored
+    /// LR2 entry is dropped on load.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_additional_rules"
+    )]
     pub additional_rules: Vec<RuleMode>,
     #[serde(default)]
     pub ln_mode_policy: LnPolicySetting,
@@ -301,7 +307,10 @@ impl PlayDefaultsConfig {
     pub(crate) fn set_primary_rule(&mut self, next: RuleMode) {
         if self.rule_mode != next && self.additional_rules.contains(&next) {
             self.additional_rules.retain(|rule| *rule != next && *rule != self.rule_mode);
-            self.additional_rules.push(self.rule_mode);
+            // LR2 cannot be an additional rule.
+            if self.rule_mode != RuleMode::Lr2 {
+                self.additional_rules.push(self.rule_mode);
+            }
         }
         self.rule_mode = next;
     }
@@ -323,6 +332,15 @@ impl DoubleOptionConfig {
             other => other,
         }
     }
+}
+
+fn deserialize_additional_rules<'de, D>(deserializer: D) -> Result<Vec<RuleMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut rules = Vec::<RuleMode>::deserialize(deserializer)?;
+    rules.retain(|rule| *rule != RuleMode::Lr2);
+    Ok(rules)
 }
 
 fn is_false(value: &bool) -> bool {

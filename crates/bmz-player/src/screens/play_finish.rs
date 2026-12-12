@@ -17,6 +17,7 @@ use bmz_gameplay::judge::model::JudgeAlgorithm;
 #[cfg(test)]
 use bmz_gameplay::judge::model::JudgeWindows;
 use bmz_gameplay::result::PlayResult;
+use bmz_gameplay::rule::RuleMode;
 use bmz_gameplay::session::{
     AssistLevel, AssistRuntime, GameSession, PlayState, ResultJudgementDetail,
 };
@@ -419,7 +420,7 @@ impl FinishSessionSnapshot {
                         &StoredPlayResult::default(),
                         &other.chart,
                     );
-                    summary.note_judge_window = Some(other.judge.window_set.note);
+                    summary.note_judge_window = Some(other.judge.core.window_set.note);
                     summary.key_mode = other.primary_key_mode;
                     summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
                         &other.chart.metadata,
@@ -486,7 +487,7 @@ impl FinishSessionSnapshot {
                     ),
                 ),
                 judge_algorithm_index: Some(crate::skin_extension::judge_algorithm_index(
-                    session.judge.algorithm,
+                    session.judge.core.algorithm,
                 )),
                 ln_mode_index: Some(crate::skin_extension::long_note_mode_index(
                     session.chart.metadata.long_note_mode,
@@ -528,8 +529,8 @@ impl FinishSessionSnapshot {
             auto_scratch_lanes: session.auto_scratch_lanes,
             primary_key_mode: session.primary_key_mode,
             replay_events: session.replay_recorder.events.clone(),
-            judge_algorithm: session.judge.algorithm,
-            judge_window_rates: Some(session.judge.window_rates),
+            judge_algorithm: session.judge.core.algorithm,
+            judge_window_rates: Some(session.judge.core.window_rates),
             branch_decisions: session
                 .chart
                 .metadata
@@ -568,7 +569,7 @@ impl FinishSessionSnapshot {
             replay_playback: session.replay_player.is_some() && session.replay_lane_mask.is_none(),
             replay_lane_mask: session.replay_lane_mask.is_some(),
             rule_mode: session.rule_mode,
-            note_judge_window: session.judge.window_set.note,
+            note_judge_window: session.judge.core.window_set.note,
             gauge_carry: session.gauge.carry_values(),
             course_combo: session.display_combo(),
             course_max_combo: session.display_max_combo(),
@@ -968,7 +969,7 @@ fn enqueue_ir_jobs(
         summary,
         previous_best,
     } = request;
-    if stored.score_history_id <= 0 {
+    if stored.score_history_id <= 0 || snapshot.rule_mode == RuleMode::Lr2 {
         return;
     }
     let result = &snapshot.result;

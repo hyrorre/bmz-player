@@ -1085,7 +1085,7 @@ fn video_export_restores_beatoraja_replay_timing_and_judge_algorithm() {
     fixture.options.replay_slot = Some(0);
     let mut simulation = fixture.simulation();
     let session = &simulation.prepared.play.session;
-    assert_eq!(session.judge.algorithm, JudgeAlgorithm::Duration);
+    assert_eq!(session.judge.core.algorithm, JudgeAlgorithm::Duration);
     assert_eq!(session.chart.metadata.start_note_margin, TimeUs(750_000));
     assert_eq!(session.replay_player.as_ref().unwrap().events[0].time, TimeUs(1_000_000));
     simulation.advance_to(5 * 48_000, |_| Ok(())).unwrap();

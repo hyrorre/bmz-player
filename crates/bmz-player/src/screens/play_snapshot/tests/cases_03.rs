@@ -276,7 +276,7 @@ fn build_render_snapshot_keeps_notes_after_judge_cursor_advances() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session =
         build_game_session(Arc::new(chart()), &profile, PlaySessionOptions::default());
-    session.judge.lanes[Lane::Key1.index()].next_note_index = 1;
+    session.judge.core.lanes[Lane::Key1.index()].next_note_index = 1;
 
     let snapshot = build_render_snapshot(&session, TimeUs(0), &[], None);
 

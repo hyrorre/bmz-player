@@ -16,8 +16,8 @@ fn compare_replay(live: &GameSession, recording: ReplayPlayer, now: i64) {
         assert_eq!(score.max_combo, live.score.max_combo);
         assert_eq!(gauge.carry_values(), live.gauge.carry_values());
     }
-    assert_eq!(own.judge.judged_notes, live.judge.judged_notes);
-    assert_eq!(rival.judge.judged_notes, live.judge.judged_notes);
+    assert_eq!(own.judge.core.judged_notes, live.judge.core.judged_notes);
+    assert_eq!(rival.judge.core.judged_notes, live.judge.core.judged_notes);
 }
 
 fn ordinary_recording(live: &GameSession, times: &[i64]) -> ReplayPlayer {

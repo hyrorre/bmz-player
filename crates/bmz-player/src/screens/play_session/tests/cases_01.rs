@@ -419,7 +419,7 @@ fn build_game_session_applies_judge_algorithm_from_profile() {
     profile.judge.judge_algorithm = JudgeAlgorithmConfig::Duration;
 
     let duration = build_game_session(Arc::new(chart()), &profile, PlaySessionOptions::default());
-    assert_eq!(duration.judge.algorithm, JudgeAlgorithm::Duration);
+    assert_eq!(duration.judge.core.algorithm, JudgeAlgorithm::Duration);
 }
 
 #[test]
@@ -718,8 +718,8 @@ fn course_and_custom_rates_apply_after_rank_on_both_sides() {
     options.assist.scratch_great_rate = 100;
     options.assist.scratch_good_rate = 100;
     let session = build_game_session(chart.clone(), &profile, options.clone());
-    assert_eq!(session.judge.windows.bands(true)[2], 165_000);
-    assert_eq!(session.judge.windows.bands(false)[2], 210_000);
+    assert_eq!(session.judge.core.windows.bands(true)[2], 165_000);
+    assert_eq!(session.judge.core.windows.bands(false)[2], 210_000);
 
     profile.play.rule_mode = RuleMode::Lr2Oraja;
     for (constraint, expected) in [
@@ -728,7 +728,7 @@ fn course_and_custom_rates_apply_after_rank_on_both_sides() {
     ] {
         options.judge_constraint = constraint;
         let session = build_game_session(chart.clone(), &profile, options.clone());
-        let set = session.judge.window_set;
+        let set = session.judge.core.window_set;
         assert_eq!(set.note.bands(false), expected);
         assert_eq!(set.scratch.bands(true), expected);
         assert_eq!(set.long_note_end.bands(false), [100_000; 3]);
@@ -739,10 +739,10 @@ fn course_and_custom_rates_apply_after_rank_on_both_sides() {
         options.assist.key_good_rate = rate;
         options.judge_constraint = CourseJudgeConstraint::Normal;
         let session = build_game_session(chart.clone(), &profile, options.clone());
-        assert_eq!(session.judge.windows.bands(false), [16_666, 33_333, 116_666]);
+        assert_eq!(session.judge.core.windows.bands(false), [16_666, 33_333, 116_666]);
         options.judge_constraint = CourseJudgeConstraint::NoGood;
         let session = build_game_session(chart.clone(), &profile, options.clone());
-        assert_eq!(session.judge.windows.bands(false), [16_666, 33_333, 33_333]);
+        assert_eq!(session.judge.core.windows.bands(false), [16_666, 33_333, 33_333]);
     }
 }
 
@@ -775,7 +775,7 @@ fn build_game_session_applies_dx_rule_mode() {
 
     assert_eq!(session.rule_mode, RuleMode::Dx);
     assert_eq!(session.base_judge_window.pgreat_us, 16_666);
-    assert_eq!(session.judge.windows.pgreat_us, 16_666);
+    assert_eq!(session.judge.core.windows.pgreat_us, 16_666);
     let hard = session
         .gauge
         .gauges

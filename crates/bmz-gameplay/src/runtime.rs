@@ -42,13 +42,13 @@ impl GameplayRuntime {
             consider(time.0);
         }
         for lane in bmz_core::lane::Lane::ALL {
-            let state = &session.judge.lanes[lane.index()];
+            let state = &session.judge.core.lanes[lane.index()];
             if let Some(note) = session.chart.notes_for_lane(lane).get(state.next_note_index) {
                 consider(note.time.0.saturating_add(delay));
                 consider(
                     note.time
                         .0
-                        .saturating_add(session.judge.windows.bad_slow_us)
+                        .saturating_add(session.judge.core.windows.bad_slow_us)
                         .saturating_add(1)
                         .saturating_add(delay),
                 );

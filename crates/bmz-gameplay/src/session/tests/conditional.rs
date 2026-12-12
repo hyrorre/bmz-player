@@ -108,13 +108,13 @@ fn comparison_keeps_an_early_long_head_when_the_primary_branch_replaces_it() {
     primary.comparisons.push(RuleComparison::new(other));
     let other = &mut primary.comparisons[0].session;
     process_session_input(other, human_press(TimeUs(1_990_000)));
-    assert!(other.judge.lanes[Lane::Key1.index()].active_long.is_some());
+    assert!(other.judge.core.lanes[Lane::Key1.index()].active_long.is_some());
     let mut audio = ScheduledSoundQueue::new();
     advance(&mut primary, 2_000_000, &mut audio);
     assert!(primary.chart.long_notes.is_empty());
     let other = &primary.comparisons[0].session;
     assert_eq!(other.chart.long_notes.len(), 1);
-    assert!(other.judge.lanes[Lane::Key1.index()].active_long.is_some());
+    assert!(other.judge.core.lanes[Lane::Key1.index()].active_long.is_some());
     advance(&mut primary, 6_000_000, &mut audio);
     let other = &primary.comparisons[0].session;
     assert_eq!(other.score.past_notes, other.scored_total_notes);
@@ -450,6 +450,7 @@ fn battle_players_select_independently_before_same_time_inputs() {
             lane_key_hold: Default::default(),
             lane_hcn_timer: Default::default(),
             last_hcn_gauge_at: None,
+            lane_hcn_gauge_at: Default::default(),
         });
         let mut audio = ScheduledSoundQueue::new();
         let mut time = 0;

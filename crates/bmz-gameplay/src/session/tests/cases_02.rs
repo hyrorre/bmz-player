@@ -14,7 +14,7 @@ fn measure_hold_gauge_updates() {
         chart.long_notes.push(pair);
     }
     let mut session = session_with_autoplay(chart);
-    session.judge.judged_notes.insert(first.start_note_id, Judge::PGreat);
+    session.judge.core.judged_notes.insert(first.start_note_id, Judge::PGreat);
     update_hcn_lane_timers(&mut session, TimeUs(0));
     assert!(session.lane_hcn_timer[first.lane.index()].is_some());
     let mut times = Vec::new();
@@ -223,7 +223,7 @@ fn auto_shift_hard_zero_falls_back_without_failed_state() {
 fn hcn_gauge_increases_while_passing_and_pressed_until_end() {
     let mut session = session_with_autoplay(chart_with_hcn_long_note());
     session.gauge.set_initial_value(50.0);
-    session.judge.judged_notes.insert(NoteId(1), Judge::PGreat);
+    session.judge.core.judged_notes.insert(NoteId(1), Judge::PGreat);
     session.lane_keyon_started_at[Lane::Key1.index()] = Some(TimeUs(0));
 
     update_hcn_lane_timers(&mut session, TimeUs(0));
@@ -261,7 +261,7 @@ fn overlapping_hcn_recovery_and_damage_follow_their_chart_times() {
 #[test]
 fn hcn_head_miss_uses_the_scratch_window_on_mapped_scratch_lanes() {
     let mut session = session_with_autoplay(chart_with_hcn_long_note());
-    let mut windows = session.judge.window_set;
+    let mut windows = session.judge.core.window_set;
     windows.note.bad_slow_us = 120_000;
     windows.scratch.bad_slow_us = 180_000;
     session.judge.set_window_set(windows);
@@ -283,7 +283,7 @@ fn hcn_passing_waits_until_the_head_is_judged() {
     update_hcn_lane_timers(&mut session, TimeUs(100_000));
     assert!(session.lane_hcn_timer[Lane::Key1.index()].is_none());
 
-    session.judge.judged_notes.insert(NoteId(1), Judge::Poor);
+    session.judge.core.judged_notes.insert(NoteId(1), Judge::Poor);
     update_hcn_lane_timers(&mut session, TimeUs(100_000));
     assert!(session.lane_hcn_timer[Lane::Key1.index()].is_some());
 }
@@ -293,7 +293,7 @@ fn hcn_gauge_recovers_when_pressed_after_missed_start() {
     let mut session = session_with_autoplay(chart_with_hcn_long_note());
     session.gauge.set_initial_value(50.0);
     // 始端を見逃し (POOR) て離している → 減衰。
-    session.judge.judged_notes.insert(NoteId(1), Judge::Poor);
+    session.judge.core.judged_notes.insert(NoteId(1), Judge::Poor);
 
     update_hcn_lane_timers(&mut session, TimeUs(100_000));
     apply_hcn_gauge(&mut session, TimeUs(100_000));
@@ -316,9 +316,9 @@ fn hcn_gauge_recovers_when_pressed_after_missed_start() {
 #[test]
 fn hcn_keysound_mutes_on_release_after_early_end_judge() {
     let mut session = session_with_autoplay(chart_with_hcn_long_note());
-    session.judge.judged_notes.insert(NoteId(1), Judge::PGreat);
+    session.judge.core.judged_notes.insert(NoteId(1), Judge::PGreat);
     // 早離しで終端が BAD 判定済み、キーは離している。
-    session.judge.judged_notes.insert(NoteId(2), Judge::Bad);
+    session.judge.core.judged_notes.insert(NoteId(2), Judge::Bad);
 
     update_hcn_lane_timers(&mut session, TimeUs(500_000));
     assert_eq!(session.pending_keysound_volumes, vec![(SoundId(7), 0.0)]);
@@ -337,7 +337,7 @@ fn hcn_keysound_mutes_on_release_after_early_end_judge() {
 #[test]
 fn hcn_keysound_volume_untouched_while_end_unjudged() {
     let mut session = session_with_autoplay(chart_with_hcn_long_note());
-    session.judge.judged_notes.insert(NoteId(1), Judge::PGreat);
+    session.judge.core.judged_notes.insert(NoteId(1), Judge::PGreat);
     // 終端未判定で離していても音量は触らない (beatoraja: pair state > 3 のみ)。
     update_hcn_lane_timers(&mut session, TimeUs(500_000));
     assert!(session.pending_keysound_volumes.is_empty());

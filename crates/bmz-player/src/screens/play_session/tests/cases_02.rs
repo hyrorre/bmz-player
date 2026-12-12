@@ -70,10 +70,10 @@ fn course_hcn_constraint_suppresses_empty_poor_for_an_undefined_long_note() {
         process_replay_inputs(&mut session, TimeUs(1_000_000));
         let release = process_replay_inputs(&mut session, TimeUs(1_200_000));
         assert_eq!(release[0].judge, Judge::Poor);
-        assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_none());
+        assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_none());
         assert!(process_replay_inputs(&mut session, TimeUs(1_700_000)).is_empty());
         assert_eq!((session.score.bp(), session.score.past_notes), (1, 2));
-        assert!(!session.judge.judged_notes.contains_key(&NoteId(3)));
+        assert!(!session.judge.core.judged_notes.contains_key(&NoteId(3)));
     }
 }
 
@@ -119,12 +119,12 @@ fn build_game_session_applies_dx_9key_pop_rules() {
 
     assert_eq!(session.base_judge_window.pgreat_us, 25_000);
     assert_eq!(session.base_judge_window.good_us, 116_667);
-    assert_eq!(session.judge.window_set.long_note_end.good_us, 116_667);
+    assert_eq!(session.judge.core.window_set.long_note_end.good_us, 116_667);
     assert_eq!(
-        session.judge.window_set.long_note_end_fast.map(|window| window.good_us),
+        session.judge.core.window_set.long_note_end_fast.map(|window| window.good_us),
         Some(281_667)
     );
-    assert_eq!(session.judge.window_set.long_note_release_margin_us, 165_000);
+    assert_eq!(session.judge.core.window_set.long_note_release_margin_us, 165_000);
     assert!(session.score.empty_poor_breaks_combo);
     let normal = session
         .gauge
@@ -206,8 +206,8 @@ fn legacy_dx_pop_replay_uses_its_original_bands_and_margin() {
             ..Default::default()
         },
     );
-    assert_eq!(session.judge.windows.good_us, 87_500);
-    assert_eq!(session.judge.window_set.long_note_release_margin_us, 200_000);
+    assert_eq!(session.judge.core.windows.good_us, 87_500);
+    assert_eq!(session.judge.core.window_set.long_note_release_margin_us, 200_000);
 }
 
 #[test]

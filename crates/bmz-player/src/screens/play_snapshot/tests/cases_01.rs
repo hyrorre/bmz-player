@@ -500,7 +500,7 @@ fn judged_notes_remain_visible_until_their_scheduled_time() {
         },
     );
     assert_eq!(outcome.events.len(), 1);
-    assert_eq!(session.judge.lanes[Lane::Key1.index()].next_note_index, 1);
+    assert_eq!(session.judge.core.lanes[Lane::Key1.index()].next_note_index, 1);
 
     let before_scheduled_time = build_render_snapshot(&session, TimeUs(990_000), &[], None);
     assert_eq!(before_scheduled_time.visible_notes[Lane::Key1.index()].len(), 1);
@@ -528,7 +528,9 @@ fn note_retention_keeps_unjudged_tap_on_judge_line_until_poor() {
     assert_eq!(notes[0].processed_judge, None);
 
     let miss_time = TimeUs(
-        1_000_000_i64.saturating_add(session.judge.window_set.note.bad_slow_us).saturating_add(1),
+        1_000_000_i64
+            .saturating_add(session.judge.core.window_set.note.bad_slow_us)
+            .saturating_add(1),
     );
     let outcome = session.judge.process_misses(&session.chart, miss_time);
     assert_eq!(outcome.events.len(), 1);
@@ -624,7 +626,7 @@ fn build_render_snapshot_keeps_k9_missed_tap_on_judge_line_then_falls() {
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
     assert!(!session.note_retention);
-    let delay_us = session.judge.window_set.note.empty_poor_slow_us;
+    let delay_us = session.judge.core.window_set.note.empty_poor_slow_us;
     assert_eq!(delay_us, 175_000);
 
     // POOR 確定前でも、判定時刻を過ぎた未判定ノーツは判定ライン上に残る。
@@ -634,7 +636,7 @@ fn build_render_snapshot_keeps_k9_missed_tap_on_judge_line_then_falls() {
     assert_eq!(notes[0].pms_miss_fall, Some(0.0));
     assert_eq!(notes[0].y, 0.0);
 
-    session.judge.judged_notes.insert(NoteId(1), Judge::Poor);
+    session.judge.core.judged_notes.insert(NoteId(1), Judge::Poor);
     let falling = build_render_snapshot(&session, TimeUs(delay_us + 500_000), &[], None);
     let notes = &falling.visible_notes[Lane::Key1.index()];
     assert_eq!(notes.len(), 1);
@@ -655,7 +657,7 @@ fn build_render_snapshot_keeps_k7_missed_tap_only_for_dst2_skins() {
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
     assert_eq!(session.chart.metadata.key_mode, KeyMode::K7);
-    let delay_us = session.judge.window_set.note.empty_poor_slow_us;
+    let delay_us = session.judge.core.window_set.note.empty_poor_slow_us;
     assert!(delay_us > 100_000);
 
     let without_dst2 = build_render_snapshot(&session, TimeUs(100_000), &[], None);
@@ -665,7 +667,7 @@ fn build_render_snapshot_keeps_k7_missed_tap_only_for_dst2_skins() {
     let waiting = build_render_snapshot(&session, TimeUs(100_000), &[], None);
     assert_eq!(waiting.visible_notes[Lane::Key1.index()][0].pms_miss_fall, Some(0.0));
 
-    session.judge.judged_notes.insert(NoteId(1), Judge::Poor);
+    session.judge.core.judged_notes.insert(NoteId(1), Judge::Poor);
     let falling = build_render_snapshot(&session, TimeUs(delay_us + 500_000), &[], None);
     let notes = &falling.visible_notes[Lane::Key1.index()];
     assert_eq!(notes.len(), 1);
@@ -679,7 +681,7 @@ fn build_render_snapshot_leaves_k9_hit_notes_to_the_skin() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
-    session.judge.judged_notes.insert(NoteId(1), Judge::Great);
+    session.judge.core.judged_notes.insert(NoteId(1), Judge::Great);
 
     // 早押しのノーツは判定時刻まで通常の位置で渡し、DST_NOTE2 による非表示は描画側で決める。
     let early = build_render_snapshot(&session, TimeUs(990_000), &[], None);

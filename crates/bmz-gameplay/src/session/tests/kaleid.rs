@@ -45,14 +45,14 @@ fn free_zone_waits_for_normal_ln_moved_to_another_lane() {
     session.conditional.pending_inputs.push(human_press(start));
     let mut audio = ScheduledSoundQueue::new();
     advance(&mut session, zone_end.0, &mut audio);
-    assert_eq!(session.judge.judged_notes.get(&start_id), Some(&Judge::PGreat));
+    assert_eq!(session.judge.core.judged_notes.get(&start_id), Some(&Judge::PGreat));
     assert!(!session.result_judgements.contains_key(&zone_id));
     assert_eq!(session.score.past_notes, 0);
 
     let release = TimeUs(2_550_000);
     session.conditional.pending_inputs.push(human_release(release));
     advance(&mut session, release.0, &mut audio);
-    assert_eq!(session.judge.judged_notes.get(&start_id), Some(&Judge::Bad));
+    assert_eq!(session.judge.core.judged_notes.get(&start_id), Some(&Judge::Bad));
     assert_eq!(session.result_judgements[&zone_id].judge, Judge::Good);
     assert_eq!(session.score.past_notes, 1);
     assert_eq!(session.score.ex_score(), 0);

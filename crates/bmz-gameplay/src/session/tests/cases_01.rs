@@ -100,6 +100,7 @@ fn independent_battle_opponent_replay_advances_without_taking_primary_lanes() {
         lane_key_hold: Default::default(),
         lane_hcn_timer: Default::default(),
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: Default::default(),
     });
     session.display_only_lane_mask[Lane::Key8.index()] = true;
     let synthetic = apply_judge_outcome(
@@ -172,6 +173,7 @@ fn independent_battle_opponent_without_replay_uses_autoplay() {
         lane_key_hold: Default::default(),
         lane_hcn_timer: Default::default(),
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: Default::default(),
     });
     let mut audio = TestAudio::default();
 
@@ -241,6 +243,7 @@ fn independent_battle_opponent_applies_hcn_hold_and_release_ticks() {
             lane_key_hold: Default::default(),
             lane_hcn_timer: Default::default(),
             last_hcn_gauge_at: None,
+            lane_hcn_gauge_at: Default::default(),
         });
         let mut audio = TestAudio::default();
         let mut baseline = 0.0;
@@ -538,7 +541,7 @@ fn suppressed_bss_reverse_press_does_not_play_fallback_keysound() {
     chart.lane_notes[Lane::Scratch.index()].push(note);
     let mut session = session_with_autoplay(chart);
     session.autoplay = None;
-    session.judge.lanes[Lane::Scratch.index()].scratch_press_suppression =
+    session.judge.core.lanes[Lane::Scratch.index()].scratch_press_suppression =
         Some(ScratchPressSuppression {
             direction: ScratchDirection::Up,
             started_at: TimeUs(0),

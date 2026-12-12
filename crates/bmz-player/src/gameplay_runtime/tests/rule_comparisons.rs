@@ -80,7 +80,7 @@ fn later_rule_keeps_receiving_inputs_after_primary_settlement() {
     let mut margins = RuleMode::ALL.map(|rule| {
         profile.play.rule_mode = rule;
         let session = prepared_for_rules(SharedInputBackend::default(), chart.clone(), &profile);
-        (session.judge.window_set.result_settle_margin_us(), rule)
+        (session.judge.core.window_set.result_settle_margin_us(), rule)
     });
     margins.sort_by_key(|(margin, _)| *margin);
     let [(short, primary), _, (long, secondary)] = margins;

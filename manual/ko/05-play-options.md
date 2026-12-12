@@ -134,6 +134,7 @@ FLOATING일 때는 **E2를 누른 채 건반이나 스크래치**로 녹색 숫�
 | beatoraja | beatoraja와 같은 규칙입니다(처음 설정) |
 | LR2oraja | LR2에 가까운 규칙입니다. LR2oraja Endless Dream과 같은 동작을 합니다 |
 | DX | LR2oraja Endless Dream의 DX MODE와 같은 규칙입니다 |
+| LR2 | LR2 본체에 가까운 판정입니다(OpenLR2에 맞췄습니다). 점수와 리플레이는 이 컴퓨터에만 저장하며 IR에는 전송하지 않습니다 |
 
 LR2나 beatoraja에서 가져온 점수를 볼 때는 가져올 때의 규칙에 맞추세요.
 

@@ -167,7 +167,7 @@ fn replay_seek_hcn_batch_stops_before_the_miss_after_hard_failure() {
         assert_eq!(actual.scoring_closed_at, expected.scoring_closed_at);
         assert_eq!(actual.last_hcn_gauge_at, expected.last_hcn_gauge_at);
         assert_eq!(actual.gauge, expected.gauge);
-        assert_eq!(actual.judge.judged_notes, expected.judge.judged_notes);
+        assert_eq!(actual.judge.core.judged_notes, expected.judge.core.judged_notes);
         assert_eq!(
             actual.replay_player.as_ref().unwrap().scored_until(),
             expected.replay_player.as_ref().unwrap().scored_until()
@@ -175,7 +175,7 @@ fn replay_seek_hcn_batch_stops_before_the_miss_after_hard_failure() {
         if target.0 >= 11_301_001 {
             assert_eq!(actual.state, PlayState::Failed);
             assert_eq!(actual.scoring_closed_at, Some(TimeUs(11_300_001)));
-            assert!(!actual.judge.judged_notes.contains_key(&NoteId(3)));
+            assert!(!actual.judge.core.judged_notes.contains_key(&NoteId(3)));
         }
     }
 }
@@ -210,7 +210,7 @@ fn replay_seek_does_not_mute_a_missed_hcn_head_again_on_resume() {
         cache.prepare(&mut actual, TimeUs(target));
         assert_eq!(actual.lane_hcn_keysound_muted[lane], Some(true));
         assert!(advance_at(&mut actual, &mut audio, target).keysound_volumes.is_empty());
-        assert_eq!(actual.judge.judged_notes, expected.judge.judged_notes);
+        assert_eq!(actual.judge.core.judged_notes, expected.judge.core.judged_notes);
         assert_eq!(actual.gauge, expected.gauge);
     }
 }
@@ -241,14 +241,14 @@ fn fatal_hcn_tick_stops_before_the_following_miss() {
             assert_eq!(play.state, PlayState::Failed);
             assert_eq!(play.scoring_closed_at, Some(TimeUs(11_300_001)));
             assert_eq!((play.score.past_notes, play.score.bp()), (2, 1));
-            assert!(!play.judge.judged_notes.contains_key(&NoteId(3)));
+            assert!(!play.judge.core.judged_notes.contains_key(&NoteId(3)));
         } else {
             assert_eq!(play.state, PlayState::Playing);
-            assert!(play.judge.judged_notes.contains_key(&NoteId(3)));
+            assert!(play.judge.core.judged_notes.contains_key(&NoteId(3)));
         }
         let rival = play.opponent.independent.unwrap();
         assert!(rival.gauge.current_closes_play_on_zero());
         assert_eq!((rival.score.past_notes, rival.score.bp()), (2, 1));
-        assert!(!rival.judge.judged_notes.contains_key(&NoteId(3)));
+        assert!(!rival.judge.core.judged_notes.contains_key(&NoteId(3)));
     }
 }

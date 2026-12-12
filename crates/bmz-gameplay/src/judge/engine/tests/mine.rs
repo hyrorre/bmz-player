@@ -149,5 +149,5 @@ fn miss_is_reported_after_bad_window() {
     assert_eq!(missed.events[0].judge, Judge::Poor);
     assert_eq!(missed.events[0].side, TimingSide::Slow);
     assert_eq!(missed.events[0].note_id, Some(NoteId(1)));
-    assert_eq!(engine.lanes[Lane::Key1.index()].next_note_index, 1);
+    assert_eq!(engine.core.lanes[Lane::Key1.index()].next_note_index, 1);
 }

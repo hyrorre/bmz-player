@@ -32,10 +32,192 @@ impl Drop for PendingPracticeAudio {
     }
 }
 
+/// The practice defaults of a chart. Under LR2 the play reads the chart again with OpenLR2's
+/// clock, rank and total, so the defaults (judge rank, graph, end time) come from that chart.
+pub(super) fn load_practice_defaults(
+    library_db: &crate::storage::library_db::LibraryDatabase,
+    profile_paths: &crate::paths::ProfilePaths,
+    rule_mode: bmz_gameplay::rule::RuleMode,
+    profile_gauge: GaugeTypeConfig,
+    chart_id: i64,
+    cli: &PracticeCliOverrides,
+    verified_bytes: Option<&[u8]>,
+) -> Result<PracticeChartDefaults> {
+    let lr2 = rule_mode == bmz_gameplay::rule::RuleMode::Lr2;
+    let random = if lr2 {
+        bmz_chart::import::BmsRandomSource::Lr2Seed(0)
+    } else {
+        bmz_chart::import::BmsRandomSource::Seed(None)
+    };
+    let (source, mut import) = library_db.load_chart_source_bytes_with_verified_bytes(
+        chart_id,
+        random.clone(),
+        verified_bytes,
+    )?;
+    if lr2 {
+        let bytes = match verified_bytes {
+            Some(bytes) => bytes.to_vec(),
+            None => source.locator()?.read_bytes()?,
+        };
+        let (_, encoding) = library_db.chart_encoding(&source.chart.sha256)?;
+        bmz_chart::import::openlr2::apply_from_bytes(
+            &mut import.chart,
+            &source.path,
+            &bytes,
+            &random,
+            encoding,
+        )?;
+    }
+    let rules = crate::screens::practice::PracticeRuleContext {
+        rule_mode,
+        key_mode: import.chart.metadata.key_mode,
+    };
+    let property = load_practice_property(
+        profile_paths,
+        &import.chart.identity.file_sha256,
+        &import.chart,
+        profile_gauge,
+        rules,
+        cli,
+    )?;
+    let title = if import.chart.metadata.title.is_empty() {
+        format!("chart {chart_id}")
+    } else {
+        import.chart.metadata.title.clone()
+    };
+    let graph = crate::screens::result_model::ResultGraphCollector::default()
+        .snapshot_for_result_parts(&import.chart, &Default::default(), None);
+    let max_end_time_ms = crate::screens::practice::default_end_time_ms(&import.chart);
+    let is_double = matches!(import.chart.metadata.key_mode, KeyMode::K10 | KeyMode::K14);
+    Ok(PracticeChartDefaults {
+        property,
+        rules,
+        title,
+        sha256: import.chart.identity.file_sha256,
+        graph: std::sync::Arc::new(graph),
+        max_end_time_ms,
+        is_double,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use bmz_core::freq::FreqAudioMode;
+
+    /// The practice defaults of `text` under `rule_mode`, from a library DB holding the chart. `saved`
+    /// is a practice property already saved for the chart.
+    fn defaults_of(
+        text: &str,
+        rule_mode: bmz_gameplay::rule::RuleMode,
+        saved: Option<&PracticeProperty>,
+    ) -> PracticeChartDefaults {
+        use crate::bootstrap::profile_tests::ProfileTestDir;
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let path = boot.app_paths.data_dir.join("practice.bms");
+        std::fs::write(&path, text).unwrap();
+        let imported = bmz_chart::import::import_bms_chart_with_random_source(
+            &path,
+            bmz_chart::import::BmsRandomSource::Seed(None),
+            true,
+        )
+        .unwrap();
+        let id = boot
+            .library_db
+            .upsert_chart_import(&crate::storage::library_db::ChartImportRecord {
+                root_id: None,
+                file_path: &path,
+                file_size: text.len() as u64,
+                modified_at: 1,
+                scanned_at: 1,
+                chart: &imported.chart,
+            })
+            .unwrap();
+        if let Some(saved) = saved {
+            crate::screens::practice::save_practice_property(
+                &boot.profile_paths,
+                &imported.chart.identity.file_sha256,
+                saved,
+            )
+            .unwrap();
+        }
+        load_practice_defaults(
+            &boot.library_db,
+            &boot.profile_paths,
+            rule_mode,
+            GaugeTypeConfig::Normal,
+            id,
+            &PracticeCliOverrides::default(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// The judge rank percent of `#RANK`/`value` of an LR2 play of a 7 key chart.
+    fn lr2_percent(value: i32) -> i32 {
+        bmz_gameplay::judge::window::judge_rank_spec_to_percent_optional_for_keymode_and_rule_mode(
+            Some(bmz_chart::model::JudgeRankSpec {
+                value,
+                kind: bmz_chart::model::JudgeRankKind::BmsRank,
+            }),
+            KeyMode::K7,
+            bmz_gameplay::rule::RuleMode::Lr2,
+        )
+    }
+
+    /// O6-B1a: LR2 reads `#RANK` and not `#DEFEXRANK`: the practice default is EASY (`#RANK 3`),
+    /// as the play without practice.
+    #[test]
+    fn o6_b1a_the_default_rank_of_lr2_is_the_rank_line() {
+        use bmz_gameplay::rule::RuleMode;
+        let text = "#BPM 120\n#WAV01 a.wav\n#RANK 3\n#DEFEXRANK 100\n#00111:01\n";
+        let defaults = defaults_of(text, RuleMode::Lr2, None);
+        assert_eq!(defaults.property.judgerank, lr2_percent(3));
+        assert_ne!(defaults.property.judgerank, lr2_percent(2));
+    }
+
+    /// O6-B1b: only `#DEFEXRANK 67`: LR2 does not read it, so the default is the one of a chart
+    /// without a rank line (what the play of the chart has).
+    #[test]
+    fn o6_b1b_a_defexrank_alone_is_not_read_by_lr2() {
+        use bmz_gameplay::rule::RuleMode;
+        let with =
+            defaults_of("#BPM 120\n#WAV01 a.wav\n#DEFEXRANK 67\n#00111:01\n", RuleMode::Lr2, None);
+        let without = defaults_of("#BPM 120\n#WAV01 a.wav\n#00111:01\n", RuleMode::Lr2, None);
+        assert_eq!(with.property.judgerank, without.property.judgerank);
+    }
+
+    /// O6-B1c: Beatoraja reads `#DEFEXRANK` first, as before.
+    #[test]
+    fn o6_b1c_beatoraja_keeps_the_defexrank() {
+        use bmz_gameplay::rule::RuleMode;
+        let text = "#BPM 120\n#WAV01 a.wav\n#RANK 3\n#DEFEXRANK 100\n#00111:01\n";
+        let beatoraja = defaults_of(text, RuleMode::Beatoraja, None);
+        let lr2 = defaults_of(text, RuleMode::Lr2, None);
+        assert_ne!(beatoraja.property.judgerank, lr2.property.judgerank);
+    }
+
+    /// O6-B1d: a saved practice property is kept.
+    #[test]
+    fn o6_b1d_a_saved_property_keeps_its_rank() {
+        use bmz_gameplay::rule::RuleMode;
+        let text = "#BPM 120\n#WAV01 a.wav\n#RANK 3\n#DEFEXRANK 100\n#00111:01\n";
+        let saved = PracticeProperty { judgerank: 77, ..Default::default() };
+        let defaults = defaults_of(text, RuleMode::Lr2, Some(&saved));
+        assert_eq!(defaults.property.judgerank, 77);
+    }
+
+    /// O6-B1e: a chart whose origin shifts: the end time default and the graph follow the re-read
+    /// chart's times (one measure later, 2000 ms at 120 BPM), not BMZ's.
+    #[test]
+    fn o6_b1e_the_end_time_follows_the_reread_chart() {
+        use bmz_gameplay::rule::RuleMode;
+        let text = "#BPM 120\n#WAV01 a.wav\n#00031:01\n#00211:01\n";
+        let lr2 = defaults_of(text, RuleMode::Lr2, None);
+        let beatoraja = defaults_of(text, RuleMode::Beatoraja, None);
+        assert_eq!(lr2.max_end_time_ms, beatoraja.max_end_time_ms + 2_000);
+    }
 
     #[test]
     fn practice_audio_result_requires_the_current_configuration_and_generation() {
@@ -482,41 +664,15 @@ impl WinitApp {
         cli: &PracticeCliOverrides,
         verified_bytes: Option<&[u8]>,
     ) -> Result<PracticeChartDefaults> {
-        let (_, import) = self.boot.library_db.load_chart_source_bytes_with_verified_bytes(
-            chart_id,
-            bmz_chart::import::BmsRandomSource::Seed(None),
-            verified_bytes,
-        )?;
-        let rules = crate::screens::practice::PracticeRuleContext {
-            rule_mode: self.boot.profile_config.play.rule_mode,
-            key_mode: import.chart.metadata.key_mode,
-        };
-        let property = load_practice_property(
+        load_practice_defaults(
+            &self.boot.library_db,
             &self.boot.profile_paths,
-            &import.chart.identity.file_sha256,
-            &import.chart,
+            self.boot.profile_config.play.rule_mode,
             self.select.gauge_option,
-            rules,
+            chart_id,
             cli,
-        )?;
-        let title = if import.chart.metadata.title.is_empty() {
-            format!("chart {chart_id}")
-        } else {
-            import.chart.metadata.title.clone()
-        };
-        let graph = crate::screens::result_model::ResultGraphCollector::default()
-            .snapshot_for_result_parts(&import.chart, &Default::default(), None);
-        let max_end_time_ms = crate::screens::practice::default_end_time_ms(&import.chart);
-        let is_double = matches!(import.chart.metadata.key_mode, KeyMode::K10 | KeyMode::K14);
-        Ok(PracticeChartDefaults {
-            property,
-            rules,
-            title,
-            sha256: import.chart.identity.file_sha256,
-            graph: std::sync::Arc::new(graph),
-            max_end_time_ms,
-            is_double,
-        })
+            verified_bytes,
+        )
     }
 
     pub(super) fn practice_media_ready(&self) -> bool {

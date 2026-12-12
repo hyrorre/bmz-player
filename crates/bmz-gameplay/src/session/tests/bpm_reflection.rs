@@ -79,7 +79,7 @@ fn reflection_keeps_pending_notes_and_revisits_the_last_forward_deadline() {
     assert_eq!(frame.judgements.len(), 1);
     assert_eq!(frame.judgements[0].note_id, Some(NoteId(1)));
     assert_eq!(frame.judgements[0].time, TimeUs(999_999));
-    assert!(!session.judge.judged_notes.contains_key(&NoteId(2)));
+    assert!(!session.judge.core.judged_notes.contains_key(&NoteId(2)));
     session.audio_clock.pause_at(TimeUs(6_300_000));
     let frame = advance_session_frame(&mut session, &mut audio);
     assert_eq!(frame.state, PlayState::Failed);
@@ -100,7 +100,7 @@ fn reflection_applies_to_long_release_and_mine_passes() {
     let release = process_session_input(&mut session, human_release(TimeUs(1_025_000)));
     // beatoraja keeps an early LN release within GOOD pending until the tail.
     assert!(release.is_empty());
-    let pending = session.judge.lanes[Lane::Key1.index()]
+    let pending = session.judge.core.lanes[Lane::Key1.index()]
         .active_long
         .and_then(|active| active.pending_release)
         .expect("pending LN release");
@@ -114,7 +114,7 @@ fn reflection_applies_to_long_release_and_mine_passes() {
     mine.lane_keyon_started_at[Lane::Key1.index()] = Some(TimeUs(900_000));
     process_mine_passes(&mut mine, TimeUs(1_100_000));
     assert!(mine.pending_mine_hits.is_empty());
-    assert_eq!(mine.judge.lanes[Lane::Key1.index()].next_mine_index, 0);
+    assert_eq!(mine.judge.core.lanes[Lane::Key1.index()].next_mine_index, 0);
 }
 
 #[test]

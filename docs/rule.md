@@ -4,13 +4,14 @@ BMZの`RuleMode`は、判定窓、判定ランク、ゲージ、コンボ、scor
 の保存キーを切り替えるための設定です。profileの`[play].rule_mode`に保存し、
 score DB / replay slotでも別条件として扱います。
 
-画面上のルール名は beatoraja / LR2oraja / DX です。設定や保存データの値はそれぞれ `Beatoraja` / `Lr2Oraja` / `Dx` です。
+画面上のルール名は beatoraja / LR2oraja / DX / LR2 です。設定や保存データの値はそれぞれ `Beatoraja` / `Lr2Oraja` / `Dx` / `Lr2` です。
 
 互換確認の基準は次のコミットです。
 
 - beatoraja `93e704d9eedcb3b52e558f6581c00d6077ceb639`。[JudgeManager](https://github.com/exch-bms2/beatoraja/blob/93e704d9eedcb3b52e558f6581c00d6077ceb639/src/bms/player/beatoraja/play/JudgeManager.java)
 - LR2orajaの `lr2oraja` ブランチ `c1c8e4e0148abd318a9375de1631227cc383d0e4`。[JudgeManager](https://github.com/wcko87/lr2oraja/blob/c1c8e4e0148abd318a9375de1631227cc383d0e4/src/bms/player/beatoraja/play/JudgeManager.java)
 - LR2oraja Endless DreamのDX MODE `3bc4b9b40dc6a44f7ebf0594a6ec1b8ffb7370fe`。[JudgeManager](https://github.com/rian-eimu/lr2oraja-endlessdream/blob/3bc4b9b40dc6a44f7ebf0594a6ec1b8ffb7370fe/core/src/bms/player/beatoraja/play/JudgeManager.java)
+- OpenLR2の公開版 `09b666a`。LR2の読み込み・判定・ゲージの基準です。比較の方法と結果は[legacy-openlr2-parity.md](legacy-openlr2-parity.md)にあります。
 
 ## モードの概要
 
@@ -18,23 +19,93 @@ score DB / replay slotでも別条件として扱います。
 
 コース・Practice・Autoplay・リプレイ視聴・Viewer・対戦相手を持つプレイは単一ルールです。比較成績はそのリザルトでだけ参照できます。
 
-| item | beatoraja | LR2oraja | DX |
-| --- | --- | --- | --- |
-| 主な参照 | beatoraja | LR2oraja | LR2oraja Endless Dream DX MODE |
-| 判定property | key mode別`JudgeProperty` | `JudgeProperty.LR2` | 9K（PMS 5K含む）は`JudgeProperty.POP`、それ以外は`IIDX` |
-| ゲージproperty | key mode別`GaugeProperty` | 既定は`GaugeProperty.LR2`、コース・Practiceの明示指定を優先 | 9K（PMS 5K含む）はPOP用、それ以外はIIDX用gauge |
-| `#RANK`未指定 | 75%（PMSは70%） | 75% (`#RANK 2`相当) | 固定窓のため無視 |
-| `#RANK 4` | 125% (`PMS`は133%) | 75% (`#RANK 2`相当) | 固定窓のため無視 |
-| `#EXRANKxx` / chA0 | importはするがruntimeでは無視 | importはするがruntimeでは無視 | 固定窓のため無視 |
-| MultiBad | 無効 | 有効 | 有効 |
-| LN start late BAD抑制 | 無効 | 有効 | 有効 |
-| BAD消費 | 消費 (`PMS`だけ非消費) | 消費 | 9Kは非消費、それ以外は消費 |
-| EmptyPoor combo break | 5K / 10K / 9Kだけbreak | 継続 | 9Kはbreak、それ以外は継続 |
-| CN/HCN早離し猶予 | 9Kは200ms、それ以外は0 | 0 | 9Kは165ms、それ以外は0 |
-| score / replay保存 | `rule_mode=Beatoraja` | `rule_mode=Lr2Oraja` | `rule_mode=Dx` |
+| item | beatoraja | LR2oraja | DX | LR2 |
+| --- | --- | --- | --- | --- |
+| 主な参照 | beatoraja | LR2oraja | LR2oraja Endless Dream DX MODE | OpenLR2 |
+| 判定property | key mode別`JudgeProperty` | `JudgeProperty.LR2` | 9K（PMS 5K含む）は`JudgeProperty.POP`、それ以外は`IIDX` | OpenLR2のRANK別の4段階（[LR2](#lr2)） |
+| ゲージproperty | key mode別`GaugeProperty` | 既定は`GaugeProperty.LR2`、コース・Practiceの明示指定を優先 | 9K（PMS 5K含む）はPOP用、それ以外はIIDX用gauge | OpenLR2の単曲ゲージ |
+| `#RANK`未指定 | 75%（PMSは70%） | 75% (`#RANK 2`相当) | 固定窓のため無視 | `#RANK 2`相当 |
+| `#RANK 4` | 125% (`PMS`は133%) | 75% (`#RANK 2`相当) | 固定窓のため無視 | `#RANK 2`相当 |
+| `#EXRANKxx` / chA0 | importはするがruntimeでは無視 | importはするがruntimeでは無視 | 固定窓のため無視 | 無視 |
+| MultiBad | 無効 | 有効 | 有効 | 有効（OpenLR2の再帰による連続判定） |
+| LN start late BAD抑制 | 無効 | 有効 | 有効 | 有効 |
+| BAD消費 | 消費 (`PMS`だけ非消費) | 消費 | 9Kは非消費、それ以外は消費 | 消費 |
+| EmptyPoor combo break | 5K / 10K / 9Kだけbreak | 継続 | 9Kはbreak、それ以外は継続 | 継続 |
+| CN/HCN早離し猶予 | 9Kは200ms、それ以外は0 | 0 | 9Kは165ms、それ以外は0 | 0 |
+| score / replay保存 | `rule_mode=Beatoraja` | `rule_mode=Lr2Oraja` | `rule_mode=Dx` | `rule_mode=Lr2`（ローカルだけに保存） |
 
 DX固有のIR抑制はBMZ公式IR / rianIRには適用しません。
 BMS-IRは対応rule modeの制約によりDXを送信対象にしません。
+LR2は比較用の追加ルールにならず、主ルールがLR2のときは追加ルールの採点も行いません。
+
+## LR2
+
+LR2は従来のLR2系に近い単曲判定を選べるモードです。タイミング判定には入力とノートをそれぞれ整数ミリ秒に変換した値を使います。ただし見逃しと地雷の判定は、OpenLR2と同じく整数ミリ秒の時刻と倍精度のノート時刻を比べます。整数ミリ秒のわずかに手前の時刻では、倍精度の引き算の丸めにより、µs単位の時刻で比べた場合より1ミリ秒遅く確定することがあります。キーとスクラッチには同じ判定幅を適用します。
+
+OpenLR2との読み込み・判定・ゲージ・CustomIRの送信値の一致は、[legacy-openlr2-parity.md](legacy-openlr2-parity.md)で検証の方法と結果をまとめています。
+
+判定エンジンの構成、1ミリ秒ポーリングの処理順、入力の種類（手動、リプレイ、AUTO、G-BATTLE）ごとの扱い、譜面の読み込み、閉店、BMZ拡張（CN / HCN / HLN、FREE ZONE、POTION、動的な`#CONDITIONAL`、BPM反転）の判定は、[legacy-judge.md](legacy-judge.md)が定めます。この節は、判定幅、ゲージ、地雷の数値と規則を定めます。
+
+### 読み込みと判定幅
+
+LR2のBMS読み込みは、OpenLR2（`LR2_bmsload.cpp`の`ParseBmsFile`）と同じ手順で譜面の本文を読み直します。時刻の計算、オブジェクトの並び順、LNの組み立て、不要なノートの破棄、キーモードの決め方も、OpenLR2に合わせます。手順は[legacy-judge.md](legacy-judge.md#openlr2の読み込みの手順)を参照してください。
+
+判定幅には`#RANK`を使い、`#DEFEXRANK`は適用しません。LNの種別は、他のルールと同じく譜面の定義とLNの設定（AUTO / FORCE）で決まります。既定のAUTO LNでは、種別を定義していないLNは通常のLNになり、OpenLR2と同じ判定になります。スコアとリプレイも、他のルールと同じくLNの設定に応じたキーで保存・検索します。CN / HCN / HLNなどのBMZ拡張の判定は、[legacy-judge.md](legacy-judge.md#lnとbmz拡張)を参照してください。新規プレイのBMS分岐・対応するRANDOM配置にはLR2乱数を使い、seedをリプレイへ保存します。
+
+| BMSの #RANK | PGREAT | GREAT | GOOD |
+| --- | ---: | ---: | ---: |
+| 0 | 8 ms | 24 ms | 40 ms |
+| 1 | 15 ms | 30 ms | 60 ms |
+| 2、4、未指定 | 18 ms | 40 ms | 100 ms |
+| 3 | 21 ms | 60 ms | 120 ms |
+
+BADは200 ms以内です。早押しでBAD範囲外かつ1,000 ms未満なら空POORとなり、ノートは残ります。タップにBADが付くとそのノートを消費し、同じ押下で次のノートも通常判定に入る場合は続けて判定します。LNは終点よりGOODの幅を超えて早く離すとBADになり、それ以外では始点の判定を使います。早離しかどうかは整数ミリ秒の差で決め、始点のキー音を止めるのも早離しのときだけです。
+
+判定エンジンは、押下を評価する時点で同じレーンの先頭ノートが期限切れなら、そのノート1個をPOORとして押下を消費します。タップBADでの後続判定とは区別します。
+
+### スクラッチの上下方向
+
+スクラッチの上下2方向は、OpenLR2の入力処理（`En_input.cpp`）と同じく、ポーリングごとに1つのキー状態へまとめて判定します。
+
+- そのポーリングに押下があれば、最後の押下を判定します。同じ方向を後で離していても、押下は判定します。
+- 押下を判定した後、どちらの方向も押していなければ、最後の解放も続けて判定します。同じポーリングで押して離した入力は、押下、解放の順に処理します。
+- 押下がなく、どちらかの方向を押している間は、何も判定しません。一方の方向を離しても、もう一方を押している間はLNの早離しになりません。
+- 押下がなく、どちらの方向も離したときは、最後の解放を判定します。LNを始めた方向とは関係なく、早離しの判定をします。
+- 解放の後に別の方向の押下が同じポーリングに届いた場合は、押下だけを判定します。解放は判定しません。
+
+LNを最後まで処理したとき、終点のキー音は鳴らしません。
+
+NO GOOD / NO GREATとLR2を併用した場合は、LNの始点見逃し期限と早離し許容に、有効なPGREAT / GREAT / GOOD帯の最大幅を使います。これはBMZのコース制約との併用仕様です。HLNの見逃しは専用の保持状態処理が担当します。
+
+### 地雷
+
+地雷は、OpenLR2と同じくレーン内のノート列に並べて処理します。
+
+- 地雷がレーンの先頭にある間は、その後ろのノートを判定しません。地雷より前の押下でも後ろのノートの空POORにはならず、キー音も鳴りません。
+- 地雷の時刻よりGREAT幅未満早い押下（`地雷時刻 - 押下時刻 < GREAT`）で被弾します。被弾した押下は消費され、同じ押下で後ろのノートは判定しません。
+- 地雷の時刻を過ぎた最初のポーリングで、押下中または保持中なら被弾します。その時点で離していれば被弾せずに通過します。
+- タップBADの連続判定で、次の地雷がBAD幅内にあれば、同じ押下で地雷も処理します。
+- 被弾すると、ダメージ値をそのままゲージから引きます。POORの件数とBPに1を加えます。コンボ、EXスコア、処理済みノート数、コンボブレイク（CB）は変わりません。
+- ダメージ値はOpenLR2と同じく、`#BASE 62` より後の行では62進数、それより前の行と `#BASE 62` のない譜面では36進数として読みます（例: `#BASE 62` の後の `zz` は3843）。動的`#CONDITIONAL`を含む譜面は、BMZの読み込みと同じく常に36進数です。
+
+### 総ノーツ上限と空きスロット
+
+OpenLR2の処理済みノート数（`note_current`）の上限と、レーン末尾の空きスロットも再現します（`judge/engine/legacy/cap.rs`）。規則は[legacy-judge.md](legacy-judge.md#総ノーツ上限と空きスロット)を参照してください。
+
+### ゲージ
+
+GROOVE / HARD / HAZARD / EASYのゲージは、OpenLR2の単曲ゲージ（`judge_damage`と`ApplyJudgeNote` / `ApplyJudgeMine`）と同じ式・同じ順序で、倍精度で計算します。HAZARDはOpenLR2のDEATHにあたります。ASSIST EASY / EX-HARD / 段位系はOpenLR2にないBMZのゲージで、LR2oraja方式のままです。
+
+- TOTALはOpenLR2と同じく整数です。`#TOTAL`は`atol`と同じ読み方で小数点以下を捨て、1未満または未指定ならOpenLR2の既定式の値を整数に切り捨てて使います。
+- PGREAT〜GOODの増加量は`TOTAL / ノーツ数`を単精度で割った値です（EASYはその1.2倍）。HARDの減少倍率はOpenLR2の式（ノーツ数による値と`100 / int((TOTAL - 80) / 16)`の大きいほう）です。
+- 判定前のHPを整数に切り捨て、さらに偶数に切り下げた値が30以下なら、HARD / HAZARDのBAD・POOR・空POORのダメージは0.6倍です。
+- GROOVE / EASYは2未満になりません。HARD / HAZARDは2未満になると0と表示して閉店し、次の判定でHPが0に固定されます。地雷ではこの0.6倍と固定がありません。
+- 1回のポーリングでは、レーンを処理した順に判定と地雷をゲージへ反映し、全レーンの処理後に閉店を確認します。
+- クリアの判定には倍精度のHPを使います。LR2のスコアとリプレイは`rule_mode=Lr2`のキーでローカルに保存し、IRの送信やランキング照会の対象から外します。OpenLR2との比較では、比較ツールが対象にする範囲で差は見つかっていません。範囲外の条件は確認していません。対象の範囲は[legacy-openlr2-parity.md](legacy-openlr2-parity.md)を参照してください。
+
+### LR2のBAD連続判定で次がLNになる場合
+
+LR2はOpenLR2の`ProcSinglenote`による再帰と同様に、タップのBADで次のノートを連続して判定する場合、次のLNも通常ノートとしてその入力で確定します。LNの保持は始めず、終点で二重に加算することもありません。連続判定されたLNがBADなら、さらに次のノートへ同じ通常ノートの処理を続けます。この経路のLNには通常ノートのBAD幅を使います。通常のLN入力や、ほかのルールのLNの処理は変わりません。
 
 ## 判定幅
 
@@ -411,7 +482,7 @@ Practiceのゲージカテゴリ・判定ランク・TOTALの保存値はDX採�
 ## スコアとリプレイの区別
 
 `RuleMode`はscore DBとreplay slotのキーに含めます。
-同じ譜面でもbeatoraja / LR2oraja / DXは別スコアとして保存します。
+同じ譜面でもbeatoraja / LR2oraja / DX / LR2は別スコアとして保存します。
 
 保存箇所:
 
@@ -423,7 +494,7 @@ Practiceのゲージカテゴリ・判定ランク・TOTALの保存値はDX採�
 - `course_replay_slots.rule_mode`
 
 `RuleMode::Beatoraja`は後方互換のためreplay slot filename suffixを省略します。
-`RuleMode::Lr2Oraja` / `RuleMode::Dx`はsuffixを付けます。
+`RuleMode::Lr2Oraja` / `RuleMode::Dx` / `RuleMode::Lr2`はsuffixを付けます。
 コースリザルトも同じcourse hashでbeatoraja / LR2oraja / DXを別スコアとして保存します。
 コースの集計キーは`(course_hash, ln_policy, rule_mode)`とし、`ln_policy`には
 全譜面の`ChartLnProfile`とコースLN constraintから正規化した`LnScorePolicy`を保存します。

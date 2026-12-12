@@ -366,7 +366,8 @@ pub(super) fn cycle_language(current: AppLocale, forward: bool) -> AppLocale {
 }
 
 pub(super) fn cycle_rule_mode(current: RuleMode, forward: bool) -> RuleMode {
-    const VALUES: [RuleMode; 3] = [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx];
+    const VALUES: [RuleMode; 4] =
+        [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2];
     cycle_in_slice(&VALUES, current, forward)
 }
 

@@ -151,7 +151,7 @@ fn settled_runtime_result_records_final_gauges_and_stays_fixed_until_finished() 
     let presentation_end = modified.end_time.0;
     let mut session = prepared_with_chart(input.clone(), chart);
     session.offsets.input_offset_us = 0;
-    let windows = session.judge.window_set;
+    let windows = session.judge.core.window_set;
     let settle_margin = windows.result_settle_margin_us();
     let empty_poor_ms = windows.note.empty_poor_slow_us / 2_000;
     assert!(empty_poor_ms > 0);

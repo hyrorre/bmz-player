@@ -288,7 +288,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
                 ),
             ),
             judge_algorithm_index: Some(crate::skin_extension::judge_algorithm_index(
-                session.judge.algorithm,
+                session.judge.core.algorithm,
             )),
             ln_mode_index: Some(crate::skin_extension::long_note_mode_index(
                 session.chart.metadata.long_note_mode,
@@ -323,7 +323,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         genre: session.chart.metadata.genre.clone(),
         difficulty_name: session.chart.metadata.difficulty_name.clone(),
         judge_rank: session.chart.metadata.judge_rank,
-        note_judge_window: Some(session.judge.window_set.note),
+        note_judge_window: Some(session.judge.core.window_set.note),
         play_level: session.chart.metadata.play_level.clone(),
         arrange: "NORMAL".to_string(),
         arrange_2p: "NORMAL".to_string(),
@@ -542,7 +542,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         }),
         // beatoraja の TIMER_HOLD: LN ホールド中 (processing != null) のみアクティブ。
         hold_ms: std::array::from_fn(|lane_index| {
-            session.judge.lanes[lane_index].active_long.map(|active| {
+            session.judge.core.lanes[lane_index].active_long.map(|active| {
                 ((chart_now.0 - active.started_at.0) / 1_000)
                     .clamp(i32::MIN as i64, i32::MAX as i64) as i32
             })

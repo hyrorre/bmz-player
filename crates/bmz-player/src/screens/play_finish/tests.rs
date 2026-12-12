@@ -683,7 +683,7 @@ fn finish_session_result_returns_summary() {
         slot_rules: crate::config::profile_config::default_slot_rules(),
     };
     let mut session = session();
-    let mut windows = session.judge.window_set;
+    let mut windows = session.judge.core.window_set;
     Arc::get_mut(&mut session.chart).unwrap().metadata.source_format =
         bmz_chart::model::ChartSourceFormat::Bms;
     windows.note.pgreat_us = 7_000;
@@ -1529,7 +1529,7 @@ fn spawned_settled_session_result_persists_on_background_worker() {
     );
     let settled_at = TimeUs(i64::MAX);
 
-    let frozen_window = session.judge.window_set.note;
+    let frozen_window = session.judge.core.window_set.note;
     let effective_target = crate::select_options::ResolvedTarget::new("IR_TOP", 1);
     let pending = spawn_settled_session_result(
         FinishSessionResultOnceRequest {
@@ -1553,7 +1553,7 @@ fn spawned_settled_session_result_persists_on_background_worker() {
     )
     .unwrap();
 
-    session.judge.window_set.note.pgreat_us = 1;
+    session.judge.core.window_set.note.pgreat_us = 1;
     let deadline = Instant::now() + Duration::from_secs(5);
     let finished = loop {
         if let Some(finished) = pending.try_recv().unwrap() {
@@ -1606,7 +1606,8 @@ fn directly_owned_session_saves_its_settled_gauge_end_points() {
     let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
     session.audio_clock.pause_at(TimeUs(0));
     bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
-    let settled_at = TimeUs(scoring_end.0 + session.judge.window_set.result_settle_margin_us() + 1);
+    let settled_at =
+        TimeUs(scoring_end.0 + session.judge.core.window_set.result_settle_margin_us() + 1);
     session.audio_clock.pause_at(settled_at);
     bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
     // The GameSession itself closed scoring; no gameplay worker is involved.
@@ -2377,6 +2378,7 @@ fn session() -> GameSession {
         scoring_closed_at: None,
         natural_result_settled_at: None,
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: Default::default(),
     }
 }
 

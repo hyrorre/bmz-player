@@ -127,6 +127,7 @@ fn replay_session(mode: LongNoteMode, opponent: bool) -> GameSession {
             lane_key_hold: Default::default(),
             lane_hcn_timer: Default::default(),
             last_hcn_gauge_at: None,
+            lane_hcn_gauge_at: Default::default(),
         });
     } else {
         session.replay_player = Some(replay);
@@ -157,11 +158,11 @@ fn replay_seek_matches_uninterrupted_judgements_gauge_and_held_notes() {
             assert_eq!(seek.lane_keyon_started_at, uninterrupted.lane_keyon_started_at);
             assert_eq!(seek.lane_hcn_timer, uninterrupted.lane_hcn_timer);
             let hold = |session: &GameSession| {
-                format!("{:?}", session.judge.lanes[Lane::Key1.index()].active_long)
+                format!("{:?}", session.judge.core.lanes[Lane::Key1.index()].active_long)
             };
             assert_eq!(hold(&seek), hold(&uninterrupted));
             if target == TimeUs(200_000) {
-                assert!(seek.judge.lanes[Lane::Key1.index()].active_long.is_some());
+                assert!(seek.judge.core.lanes[Lane::Key1.index()].active_long.is_some());
             }
             assert!(seek.pending_keysounds.is_empty());
             assert!(seek.pending_keysound_volumes.is_empty());
@@ -211,7 +212,7 @@ fn playback_trace(
             now = (now + 6_944 * i64::from(rate) / 100).min(checkpoint);
         }
         if let Some(opponent) = &session.opponent.independent {
-            let mut notes: Vec<_> = opponent.judge.judged_notes.iter().collect();
+            let mut notes: Vec<_> = opponent.judge.core.judged_notes.iter().collect();
             notes.sort_by_key(|(id, _)| **id);
             trace.push(format!(
                 "{:?}|{:?}|{}|{}|{}",
@@ -565,6 +566,7 @@ fn seek_fingerprint(session: &GameSession) -> String {
         session.gauge.gauges.iter().map(|g| g.value.to_bits()).collect::<Vec<_>>(),
         session
             .judge
+            .core
             .lanes
             .iter()
             .map(|lane| format!("{:?}", lane.active_long))
@@ -976,10 +978,11 @@ fn random_replay_session(mode: LongNoteMode, seed: u64, hard: bool) -> GameSessi
 
 fn assert_replay_seek_matches_scoring_every_tick(mode: LongNoteMode, seed: u64) {
     let state = |session: &GameSession| {
-        let mut judged: Vec<_> = session.judge.judged_notes.iter().collect();
+        let mut judged: Vec<_> = session.judge.core.judged_notes.iter().collect();
         judged.sort_unstable_by_key(|(id, _)| id.0);
         let cursors: Vec<_> = session
             .judge
+            .core
             .lanes
             .iter()
             .map(|lane| (lane.next_note_index, lane.next_mine_index))

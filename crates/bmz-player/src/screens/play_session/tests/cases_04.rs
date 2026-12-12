@@ -239,19 +239,19 @@ fn build_game_session_scales_judge_windows_to_keep_practice_wall_time_fixed() {
     );
 
     assert_eq!(
-        double_speed.judge.window_set.note.pgreat_us,
-        normal.judge.window_set.note.pgreat_us * 2
+        double_speed.judge.core.window_set.note.pgreat_us,
+        normal.judge.core.window_set.note.pgreat_us * 2
     );
     assert_eq!(
-        double_speed.judge.window_set.note.bad_slow_us,
-        normal.judge.window_set.note.bad_slow_us * 2
+        double_speed.judge.core.window_set.note.bad_slow_us,
+        normal.judge.core.window_set.note.bad_slow_us * 2
     );
     assert_eq!(double_speed.base_judge_windows, normal.base_judge_windows);
 
     bmz_gameplay::session::sync_judge_windows(&mut double_speed, TimeUs(0));
     assert_eq!(
-        double_speed.judge.window_set.note.pgreat_us,
-        normal.judge.window_set.note.pgreat_us * 2
+        double_speed.judge.core.window_set.note.pgreat_us,
+        normal.judge.core.window_set.note.pgreat_us * 2
     );
 }
 

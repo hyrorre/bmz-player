@@ -160,6 +160,7 @@ pub struct IrManualUploadReport {
     pub skipped_missing_chart: u32,
     pub skipped_course_stage: u32,
     pub skipped_autoplay: u32,
+    pub skipped_legacy: u32,
     pub missing_replays: u32,
     /// 読み取り・payload作成に失敗して飛ばした履歴数。詳細は `messages`。
     pub skipped_invalid: u32,

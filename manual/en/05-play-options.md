@@ -134,6 +134,7 @@ The rule sets the timing windows, gauges, and score calculation together. Scores
 | beatoraja | The same rules as beatoraja (the default) |
 | LR2oraja | Rules close to LR2. Behaves the same as LR2oraja Endless Dream |
 | DX | The same rules as DX MODE in LR2oraja Endless Dream |
+| LR2 | Judging close to LR2 itself (matched to OpenLR2). Scores and replays are saved only on this computer and are not sent to any IR |
 
 To see scores imported from LR2 or beatoraja, use the rule they were imported into.
 

@@ -115,8 +115,8 @@ impl Rules {
     fn from_session(session: &GameSession) -> Self {
         Self {
             base_windows: session.base_judge_windows,
-            rates: session.judge.window_rates,
-            algorithm: session.judge.algorithm,
+            rates: session.judge.core.window_rates,
+            algorithm: session.judge.core.algorithm,
             rule_mode: session.rule_mode,
             key_mode: session.primary_key_mode,
             judge_rate: session.replay_judge_rate_percent,
@@ -183,4 +183,5 @@ scoring_state! {
     state: PlayState,
     scoring_closed_at: Option<TimeUs>,
     last_hcn_gauge_at: Option<TimeUs>,
+    lane_hcn_gauge_at: [Option<TimeUs>; LANE_COUNT],
 }

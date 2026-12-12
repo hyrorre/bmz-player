@@ -507,7 +507,9 @@ pub(super) fn lua_main_state_text_values(
 }
 
 fn rule_mode_label(index: usize) -> &'static str {
-    bmz_gameplay::rule::RuleMode::ALL.get(index).map_or("", |rule| rule.display_name())
+    use bmz_gameplay::rule::RuleMode;
+    // The skin's rule index: BMZ's comparison rules, then LR2 (3).
+    RuleMode::ALL.into_iter().chain([RuleMode::Lr2]).nth(index).map_or("", RuleMode::display_name)
 }
 
 /// BMZ has no per-chart rule fallback or separate native scoring scale.
