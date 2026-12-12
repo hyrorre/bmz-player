@@ -1,5 +1,5 @@
 {
-  "browserPackages": ["@zumer/snapdom"],
+  "browserPackages": ["@iconify-json/lucide", "@zumer/snapdom"],
   "accepted": [
     "0BSD",
     "Apache-2.0",
@@ -21,6 +21,7 @@
     "node-forge": "BSD-3-Clause"
   },
   "licenseNotes": {
+    "@iconify-json/lucide": "Lucide and Feather icon notices (ISC and MIT) are bundled at /licenses/lucide.txt. Source: https://github.com/lucide-icons/lucide/blob/main/LICENSE",
     "@nuxthub/blob": "Generated stub package from @nuxthub/core; @nuxthub/core@0.10.7 declares Apache-2.0 in the npm registry.",
     "@nuxthub/db": "Generated stub package from @nuxthub/core; @nuxthub/core@0.10.7 declares Apache-2.0 in the npm registry.",
     "vaul-vue": "npm package metadata omits license; GitHub repository license API reports MIT for unovue/vaul-vue."

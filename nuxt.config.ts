@@ -6,6 +6,8 @@ export default defineNuxtConfig({
   devtools: { enabled: true },
   css: ['~/app.css'],
   modules: ['@nuxt/eslint', '@nuxt/ui', '@nuxtjs/i18n', '@nuxthub/core', 'nuxt-auth-utils'],
+  // The Cloudflare preset otherwise fetches the collection from a CDN during SSR.
+  icon: { serverBundle: { collections: ['lucide'] } },
   srcDir: 'bmz-ir-web/app',
   serverDir: 'bmz-ir-web/server',
   dir: {
@@ -13,7 +15,7 @@ export default defineNuxtConfig({
     shared: 'bmz-ir-web/shared',
   },
   i18n: {
-    baseUrl: process.env.NUXT_PUBLIC_SITE_URL || '',
+    baseUrl: process.env.NUXT_PUBLIC_SITE_URL?.trim() || 'https://bmz-player.hyrorre.workers.dev',
     strategy: 'prefix_except_default',
     defaultLocale: 'ja',
     locales: [

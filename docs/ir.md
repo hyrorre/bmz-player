@@ -1148,6 +1148,7 @@ bun run cf:types
 
 `bun run build`はNuxt buildとWeb依存ライセンス生成を実行します。
 Worker設定が必要な`cf:types`はbuild後に実行します。
+画面のLucideアイコンはインストール済みの `@iconify-json/lucide` をWorkerに同梱し、SSR中に配布元への取得待ちが発生しないようにします。
 開発サーバーは`bun run dev`です。現行scriptは`TMPDIR=/tmp nuxt dev`を使うため、
 実行環境のshellと一時ディレクトリがこの指定に対応していることを確認します。
 

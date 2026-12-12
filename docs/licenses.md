@@ -296,6 +296,9 @@ bundled files back to installed npm packages, applies `web-license-policy.json`,
 and fails when a bundled package has an unaccepted or review-required license.
 The policy's `browserPackages` list includes browser-only dependencies loaded by
 interactive features, such as SnapDOM for report PNG exports.
+It also includes the Lucide icons bundled for server rendering. The icon package
+does not ship a license file, so the site serves the [upstream notices](https://github.com/lucide-icons/lucide/blob/main/LICENSE)
+at [`/licenses/lucide.txt`](../bmz-ir-web/public/licenses/lucide.txt).
 The policy currently chooses the BSD side of
 `node-forge`'s `(BSD-3-Clause OR GPL-2.0)` expression and does not accept GPL /
 LGPL / AGPL-only packages without review.
