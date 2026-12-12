@@ -80,7 +80,10 @@ pub(super) fn update_skin_video_source(
             profile.upload_us += start.elapsed().as_micros();
         }
     }
-    if source.decoder.as_ref().is_some_and(VideoBgaDecoder::is_finished) {
+    if decoder.is_finished() {
+        // Keep the last uploaded texture. Only a fresh skin load should retry
+        // a source whose asynchronous decoder failed.
+        source.failed = decoder.has_failed();
         source.decoder = None;
         source.last_pts = None;
         source.loop_start_us = elapsed_us;

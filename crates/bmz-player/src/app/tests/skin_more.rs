@@ -728,6 +728,66 @@ impl Drop for TempVideo {
 }
 
 #[test]
+fn skin_video_stops_reopening_after_async_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    for missing in [true, false] {
+        let file = TempVideo(dir.path().join(if missing { "gone.y4m" } else { "empty.y4m" }));
+        let header = b"YUV4MPEG2 W2 H2 F10:1 Ip A1:1 C420jpeg\n";
+        let mut movie = header.to_vec();
+        movie.extend_from_slice(b"FRAME\n");
+        movie.extend_from_slice(&[16, 16, 16, 16, 128, 128]);
+        std::fs::write(&file.0, movie).unwrap();
+        bmz_video::decode_first_frame(&file.0).unwrap();
+        // The file changed between preparing the skin texture and showing the video.
+        if missing {
+            std::fs::remove_file(&file.0).unwrap();
+        } else {
+            std::fs::write(&file.0, header).unwrap();
+        }
+        let mut source = ActiveSkinVideoSource {
+            texture: SkinTextureId(800),
+            path: file.0.clone(),
+            decoder: None,
+            last_pts: None,
+            loop_start_us: 0,
+            active: true,
+            gating_op_sets: Vec::new(),
+            enabled_options: Vec::new(),
+            result_ranktime_ms: 0,
+            failed: false,
+        };
+        let mut profile = SkinVideoFrameProfile::default();
+        let mut update = |source: &mut ActiveSkinVideoSource, elapsed, visible| {
+            update_skin_video_source(
+                source,
+                SkinKind::Select,
+                elapsed,
+                visible,
+                false,
+                &mut profile,
+                |_| panic!("a missing or empty movie has no frame to upload"),
+            );
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            update(&mut source, 0, true);
+            if source.decoder.is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "decoder did not terminate");
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(source.failed, "missing={missing}");
+        update(&mut source, 0, false);
+        for frame in 1..=24 {
+            update(&mut source, frame * 16_000, true);
+        }
+        assert!(source.decoder.is_none());
+        assert_eq!(profile.opened, 1);
+    }
+}
+
+#[test]
 fn skin_video_hidden_frames_keep_playback_time_without_uploading_or_reopening() {
     // A small, self-contained 2-second video; no external skin or ffmpeg CLI required.
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();

@@ -153,7 +153,7 @@ fn decoder_with_pending(pending: impl IntoIterator<Item = i64>) -> VideoBgaDecod
         clocked_frames: None,
         pending: pending.into_iter().map(frame).collect(),
         current: Some(frame(0)),
-        finished: false,
+        status: DecodeStatus::Running,
         playback_target_us: Arc::new(AtomicI64::new(0)),
         channel_decode: Arc::new(ChannelDecodeState::default()),
         stop_decode: Arc::new(AtomicBool::new(false)),
@@ -507,7 +507,7 @@ fn decoder_with_channel(
         clocked_frames: None,
         pending: pending.into_iter().map(frame).collect(),
         current: Some(frame(0)),
-        finished: false,
+        status: DecodeStatus::Running,
         playback_target_us: Arc::new(AtomicI64::new(0)),
         channel_decode: Arc::new(ChannelDecodeState::default()),
         stop_decode: Arc::new(AtomicBool::new(false)),
@@ -559,6 +559,25 @@ fn offline_selection_waits_for_a_future_frame_instead_of_reusing_stale_data() {
         decoder.frame_at_blocking(35).is_err(),
         "disconnect is a failure, not a successful EOF"
     );
+    assert!(decoder.has_failed());
+    assert!(decoder.frame_at_blocking(50).is_err());
+}
+
+#[test]
+fn live_channel_distinguishes_eof_from_failure_after_the_last_picture() {
+    for eof in [true, false] {
+        let (sender, mut decoder) = decoder_with_channel([]);
+        sender.send(queued_frame(0, 10)).unwrap();
+        if eof {
+            sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
+        }
+        drop(sender);
+        for time in [10, 20] {
+            assert_eq!(decoder.poll_frame(time).unwrap().pts_us, 10);
+            assert!(decoder.is_finished());
+            assert_eq!(decoder.has_failed(), !eof);
+        }
+    }
 }
 
 #[test]
@@ -705,7 +724,7 @@ fn previous_channel_generation_cannot_finish_a_restart() {
     sender.send(ChannelMessage { generation: 0, frame: None }).unwrap();
 
     assert!(decoder.poll_frame(0).is_none());
-    assert!(!decoder.finished);
+    assert!(!decoder.is_finished());
     sender.send(queued_frame(1, 0)).unwrap();
     sender.send(queued_frame(1, 10)).unwrap();
     assert_eq!(decoder.frame_at_blocking(0).unwrap().unwrap().pts_us, 0);
@@ -721,7 +740,7 @@ fn poll_frame_updates_playback_target_for_clocked_decoder() {
         clocked_frames: Some(Arc::new(Mutex::new(ClockedFrameState::default()))),
         pending: VecDeque::new(),
         current: None,
-        finished: false,
+        status: DecodeStatus::Running,
         playback_target_us: Arc::clone(&target),
         channel_decode: Arc::new(ChannelDecodeState::default()),
         stop_decode: Arc::new(AtomicBool::new(false)),
@@ -746,7 +765,7 @@ fn clocked_poll_accepts_received_frame_without_pts_gate() {
         clocked_frames: Some(Arc::clone(&frames)),
         pending: VecDeque::new(),
         current: None,
-        finished: false,
+        status: DecodeStatus::Running,
         playback_target_us: Arc::clone(&target),
         channel_decode: Arc::new(ChannelDecodeState::default()),
         stop_decode: Arc::new(AtomicBool::new(false)),
@@ -775,15 +794,24 @@ fn clocked_publish_keeps_latest_frame_when_consumer_lags() {
 }
 
 #[test]
-fn mark_clocked_frames_finished_preserves_last_frame() {
-    let frames = Arc::new(Mutex::new(ClockedFrameState::default()));
-    publish_clocked_frame(&frames, frame(10)).unwrap();
-
-    mark_clocked_frames_finished(&frames);
-
-    let state = frames.lock().unwrap();
-    assert!(state.finished);
-    assert_eq!(state.frame.as_ref().unwrap().pts_us, 10);
+fn clocked_completion_preserves_last_frame_and_failure_status() {
+    for status in [DecodeStatus::Finished, DecodeStatus::Failed] {
+        let frames = Arc::new(Mutex::new(ClockedFrameState::default()));
+        let mut decoder = decoder_with_pending([]);
+        decoder.follow_playback_time = true;
+        decoder.receiver = None;
+        decoder.clocked_frames = Some(Arc::clone(&frames));
+        publish_clocked_frame(&frames, frame(10)).unwrap();
+        finish_clocked_frames(&frames, status);
+        for time in [10, 20] {
+            assert_eq!(decoder.poll_frame(time).unwrap().pts_us, 10);
+            assert!(decoder.is_finished());
+            assert_eq!(decoder.has_failed(), status == DecodeStatus::Failed);
+        }
+        decoder.restart();
+        assert!(decoder.is_finished());
+        assert_eq!(decoder.has_failed(), status == DecodeStatus::Failed);
+    }
 }
 
 #[test]

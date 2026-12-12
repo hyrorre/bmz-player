@@ -112,12 +112,10 @@ pub(crate) fn decode_video_following_playback_time(
             rewind_video_decoder(&mut ictx, &mut decoder)?;
             continue;
         }
-        if loop_timing.last_pts_us.is_none() {
+        if drain_status == ClockedDrainStatus::Stop || stop_decode.load(Ordering::Acquire) {
             break;
         }
-        if drain_status == ClockedDrainStatus::Stop {
-            break;
-        }
+        anyhow::ensure!(loop_timing.last_pts_us.is_some(), "no decodable video frames");
         target_us = playback_target_us.load(Ordering::Acquire);
         highest_target_us = highest_target_us.max(target_us);
         loop_base_us = loop_timing
@@ -125,7 +123,6 @@ pub(crate) fn decode_video_following_playback_time(
             .max(target_us);
         rewind_video_decoder(&mut ictx, &mut decoder)?;
     }
-    mark_clocked_frames_finished(&clocked_frames);
     Ok(())
 }
 
@@ -139,13 +136,15 @@ pub(crate) fn publish_clocked_frame(
     if let Some(previous) = state.frame.replace(frame) {
         recycle_clocked_rgba(&mut state, previous.pixels);
     }
-    state.finished = false;
     Ok(())
 }
 
-pub(crate) fn mark_clocked_frames_finished(clocked_frames: &Mutex<ClockedFrameState>) {
+pub(crate) fn finish_clocked_frames(
+    clocked_frames: &Mutex<ClockedFrameState>,
+    status: DecodeStatus,
+) {
     if let Ok(mut state) = clocked_frames.lock() {
-        state.finished = true;
+        state.status = status;
     }
 }
 
