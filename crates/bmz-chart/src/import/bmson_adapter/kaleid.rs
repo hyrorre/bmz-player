@@ -35,7 +35,7 @@ pub(super) fn append(
     layout: BmsonLaneLayout,
     boundaries: &super::super::bmson_timing::MeasureBoundaries,
     resolution: u64,
-) {
+) -> Result<(), ImportError> {
     for key in NOTE_ARRAYS.iter().copied().chain(["free_zone_channels", "speed_events"]) {
         if value.get(key).is_some_and(|items| !items.is_array()) {
             diagnostic(chart, key);
@@ -110,16 +110,19 @@ pub(super) fn append(
             chart.metadata.kaleid.source.dummy |= kind != KaleidNoteKind::Potion;
         }
     }
+    let mut last_key = chart.resources.wavs.iter().map(|w| w.key).max().unwrap_or(0);
     for channel in value["free_zone_channels"].as_array().into_iter().flatten() {
         let name = channel["name"].as_str().unwrap_or("");
         let wav = if name.is_empty() {
             None
         } else {
-            let next = chart.resources.wavs.iter().map(|w| w.key).max().unwrap_or(0).checked_add(1);
-            if let Some(key) = next {
-                chart.resources.wavs.push(WavDef { key, path: PathBuf::from(name), slice: None });
-            }
-            next
+            last_key = last_key.checked_add(1).ok_or(ImportError::TooManyBmsonSounds)?;
+            chart.resources.wavs.push(WavDef {
+                key: last_key,
+                path: PathBuf::from(name),
+                slice: None,
+            });
+            Some(last_key)
         };
         for note in channel["notes"].as_array().into_iter().flatten() {
             let (Some(lane), Some(y)) = (
@@ -165,6 +168,7 @@ pub(super) fn append(
     }
     chart.metadata.kaleid.declared =
         chart.metadata.kaleid.declared.union(chart.metadata.kaleid.source);
+    Ok(())
 }
 
 fn push(

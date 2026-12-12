@@ -483,9 +483,10 @@ fn parse_prepared_with_layout<T: KeyLayoutMapper>(
 pub(crate) fn build_intermediate_from_bms<T: KeyLayoutMapper>(
     bms: &Bms,
     layout: ChartKeyLayout,
+    sound_objects: &[IntermediateObject],
     warnings: &mut Vec<ImportWarning>,
 ) -> Result<IntermediateChart, ImportError> {
-    build_intermediate_from_bms_with_extra_objects::<T>(bms, layout, &[], &[], warnings)
+    build_intermediate_from_bms_with_extra_objects::<T>(bms, layout, sound_objects, &[], warnings)
 }
 
 fn build_intermediate_from_bms_with_extra_objects<T: KeyLayoutMapper>(

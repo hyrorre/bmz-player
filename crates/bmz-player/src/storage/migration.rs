@@ -697,6 +697,67 @@ mod tests {
     }
 
     #[test]
+    fn bmson_sound_migration_reimports_only_charts_with_exhausted_wav_ids() {
+        use crate::config::app_config::{AppConfig, PathEntry};
+        use crate::storage::library_db::LibraryDatabase;
+        let folder = tempfile::tempdir().unwrap();
+        let songs = folder.path().join("songs");
+        std::fs::create_dir(&songs).unwrap();
+        for title in ["affected", "other"] {
+            let json = r#"{"version":"1.0.0","info":{"title":"TITLE","artist":"a","genre":"g",
+                "level":1,"init_bpm":120,"resolution":240,"mode_hint":"beat-7k"},
+                "sound_channels":[{"name":"a.wav","notes":[{"x":1,"y":0,"l":0,"c":false}]}]}"#;
+            std::fs::write(songs.join(format!("{title}.bmson")), json.replace("TITLE", title))
+                .unwrap();
+        }
+        let path = folder.path().join("library.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let before = LIBRARY_MIGRATIONS
+            .partition_point(|m| m.version < library::BMSON_SOUND_REIMPORT_VERSION);
+        run_migrations(&mut conn, &LIBRARY_MIGRATIONS[..before]).unwrap();
+        drop(conn);
+        let roots = [PathEntry {
+            path: songs.to_string_lossy().into_owned(),
+            enabled: true,
+            recursive: true,
+        }];
+        let scan = |db: &mut LibraryDatabase| {
+            crate::storage::scan::scan_song_roots(
+                db,
+                &roots,
+                &AppConfig::default().scan,
+                1_700_000_047,
+                false,
+            )
+            .unwrap()
+            .summary
+        };
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        assert_eq!(scan(&mut db).imported, 2);
+        db.conn().execute_batch("INSERT INTO chart_import_warnings (chart_file_id, code, message, created_at)
+            SELECT links.chart_file_id, CASE charts.title WHEN 'affected' THEN 'BmsonToBmsWavObjIdOutOfRange'
+                ELSE 'BmsonToBmsBgaEventObjIdOutOfRange' END, 'legacy warning', 0
+            FROM chart_file_links links JOIN charts ON charts.id = links.chart_id;").unwrap();
+        assert_eq!(scan(&mut db).skipped, 2);
+        drop(db);
+
+        migrate_library_db(&path).unwrap();
+        let mut db = LibraryDatabase::open(&path).unwrap();
+        let summary = scan(&mut db);
+        assert_eq!((summary.imported, summary.skipped), (1, 1));
+        let remaining: String = db
+            .conn()
+            .query_row(
+                "SELECT code FROM chart_import_warnings WHERE message = 'legacy warning'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(remaining, "BmsonToBmsBgaEventObjIdOutOfRange");
+        assert_eq!(scan(&mut db).skipped, 2);
+    }
+
+    #[test]
     fn pre_merge_kaleid_databases_keep_data_and_gain_main_columns() {
         for (migrations, before, old_version, kaleid_version, table, column) in [
             (LIBRARY_MIGRATIONS, 36, 37, 38, "chart_files", "failed_import_version"),

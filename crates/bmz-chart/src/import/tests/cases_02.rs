@@ -635,6 +635,55 @@ fn bmson_mine_keeps_fractional_damage_and_channel_sound() {
 }
 
 #[test]
+fn bmson_keeps_sound_regions_beyond_two_digit_ids() {
+    for continuous in [false, true] {
+        let notes = (0..4002)
+            .map(|index| {
+                format!(r#"{{"x":1,"y":{},"l":0,"c":{}}}"#, index * 24, continuous && index > 0)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let json = r#"{
+            "version":"1.0.0",
+            "info":{"title":"t","artist":"a","genre":"g","level":1,"init_bpm":120,
+                    "resolution":240,"mode_hint":"beat-7k"},
+            "sound_channels":[
+                {"name":"full.wav","notes":[NOTES]},
+                {"name":"layer.wav","notes":[{"x":1,"y":96024,"l":0,"c":false}]},
+                {"name":"bgm.wav","notes":[{"x":0,"y":96024,"l":0,"c":false}]},
+                {"name":"start.wav","notes":[{"x":2,"y":96024,"l":240,"c":false}]},
+                {"name":"end.wav","notes":[{"x":2,"y":96264,"l":0,"up":true,"c":false}]}
+            ]
+        }"#
+        .replace("NOTES", &notes);
+        let result = import_chart_bytes_with_random_source(
+            Path::new("large.bmson"),
+            json.as_bytes(),
+            BmsRandomSource::Seed(None),
+            false,
+        )
+        .unwrap();
+        let chart = result.chart;
+        let keys = &chart.lane_notes[Lane::Key1.index()];
+        assert_eq!(keys.len(), 4002);
+        for (index, note) in keys.iter().enumerate() {
+            let sound = &chart.sounds[note.sound.expect("missing BMSON sound").0 as usize];
+            assert!(sound.path.ends_with("full.wav"));
+            let slice = sound.slice.unwrap();
+            assert_eq!(slice.start_us, if continuous { index as u64 * 50_000 } else { 0 });
+            assert_eq!(slice.duration_us, (continuous && index < 4001).then_some(50_000));
+        }
+        let last = keys.last().unwrap();
+        assert!(chart.sounds[last.layered_sounds[0].0 as usize].path.ends_with("layer.wav"));
+        assert!(chart.sounds[chart.bgm_events[0].sound.0 as usize].path.ends_with("bgm.wav"));
+        let long = &chart.lane_notes[Lane::Key2.index()];
+        assert!(chart.sounds[long[0].sound.unwrap().0 as usize].path.ends_with("start.wav"));
+        assert!(chart.sounds[long[1].sound.unwrap().0 as usize].path.ends_with("end.wav"));
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings.first());
+    }
+}
+
+#[test]
 fn bmson_sound_channel_c_builds_continuous_file_slices() {
     let json = r#"{
         "version": "1.0.0",

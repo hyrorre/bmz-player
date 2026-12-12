@@ -95,6 +95,7 @@ pub(crate) fn compile_bmson(
             }
             let mut branch = match parse(&input) {
                 Ok(chart) => chart,
+                Err(error @ ImportError::TooManyBmsonSounds) => return Err(error),
                 Err(error) => {
                     diagnostics.push(format!("BMSON branch could not be interpreted: {error}"));
                     let mut empty = common.clone();
@@ -196,15 +197,9 @@ fn remap_sounds(
     all: &mut IntermediateResources,
 ) -> Result<(), ImportError> {
     let mut keys = BTreeMap::new();
+    let mut key = all.wavs.iter().map(|wav| wav.key).max().unwrap_or(0);
     for wav in &chart.resources.wavs {
-        let key = all
-            .wavs
-            .iter()
-            .map(|wav| wav.key)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| invalid("too many BMSON branch sound regions"))?;
+        key = key.checked_add(1).ok_or(ImportError::TooManyBmsonSounds)?;
         keys.insert(wav.key, key);
         all.wavs.push(WavDef { key, ..wav.clone() });
     }

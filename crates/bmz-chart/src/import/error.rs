@@ -21,6 +21,9 @@ pub enum ImportError {
     #[error("invalid chart structure: {message}")]
     InvalidChart { message: String },
 
+    #[error("BMSON sound regions exceed the limit of 65535")]
+    TooManyBmsonSounds,
+
     #[error("unsupported chart mode: {mode}")]
     UnsupportedMode { mode: String },
 

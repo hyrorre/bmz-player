@@ -5,6 +5,7 @@ pub(super) const VIRTUAL_FOLDER_INDEX_VERSION: i32 = 42;
 pub(crate) const NORMALIZED_TABLE_HASH_VERSION: i32 = 43;
 pub(super) const LNMODE_REIMPORT_VERSION: i32 = 45;
 pub(super) const BASE62_REIMPORT_VERSION: i32 = 46;
+pub(super) const BMSON_SOUND_REIMPORT_VERSION: i32 = 47;
 
 // SQLite's default trim handles ASCII spaces only. Match Rust's str::trim.
 pub(crate) const TABLE_HASH_WHITESPACE: &str = "\t\n\u{b}\u{c}\r \u{85}\u{a0}\u{1680}\
@@ -1053,6 +1054,17 @@ pub const LIBRARY_MIGRATIONS: &[Migration] = &[
                  JOIN chart_import_warnings warnings
                      ON warnings.chart_file_id = links.chart_file_id
                  WHERE warnings.code = 'ParseOutOfBase62'
+             );"],
+    },
+    Migration {
+        version: BMSON_SOUND_REIMPORT_VERSION,
+        // Only charts that exhausted the two-digit BMS WAV ID space lost BMSON sounds.
+        statements: &["UPDATE charts SET import_version = -1
+             WHERE id IN (
+                 SELECT links.chart_id
+                 FROM chart_file_links links
+                 JOIN chart_import_warnings warnings ON warnings.chart_file_id = links.chart_file_id
+                 WHERE warnings.code = 'BmsonToBmsWavObjIdOutOfRange'
              );"],
     },
 ];
