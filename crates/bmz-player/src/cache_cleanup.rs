@@ -32,10 +32,9 @@ pub fn clean_cache(cache_dir: &Path, current_version: &str) -> CacheCleanup {
     // 先に別名へ移す。選曲画面が同時に取り出しても、新しいフォルダに作るので混ざらない。
     let assets = cache_dir.join(crate::song_archive::ASSET_CACHE_DIR);
     if is_plain_dir(&assets) {
-        let deleting = cache_dir.join(format!(
-            "{DELETING_PREFIX}{}-{}",
+        let deleting = cache_dir.join(deleting_dir_name(
             std::process::id(),
-            NEXT_DELETING.fetch_add(1, Ordering::Relaxed)
+            NEXT_DELETING.fetch_add(1, Ordering::Relaxed),
         ));
         match std::fs::rename(&assets, &deleting) {
             Ok(()) => {}
@@ -45,7 +44,9 @@ pub fn clean_cache(cache_dir: &Path, current_version: &str) -> CacheCleanup {
     }
     if let Ok(entries) = std::fs::read_dir(cache_dir) {
         for entry in entries.flatten() {
-            if entry.file_name().to_str().is_some_and(|name| name.starts_with(DELETING_PREFIX)) {
+            if entry.file_name().to_str().is_some_and(is_deleting_dir_name)
+                && is_plain_dir(&entry.path())
+            {
                 remove_tree(&entry.path(), &mut result);
             }
         }
@@ -61,6 +62,22 @@ pub fn clean_cache(cache_dir: &Path, current_version: &str) -> CacheCleanup {
     }
     result.removed_bytes += before.saturating_sub(tree_size(&updates));
     result
+}
+
+fn deleting_dir_name(pid: u32, sequence: u64) -> String {
+    format!("{DELETING_PREFIX}{pid}-{sequence}")
+}
+
+fn is_deleting_dir_name(name: &str) -> bool {
+    let Some((pid, sequence)) = name.strip_prefix(DELETING_PREFIX).and_then(|s| s.split_once('-'))
+    else {
+        return false;
+    };
+    let (Ok(pid), Ok(sequence)) = (pid.parse(), sequence.parse()) else {
+        return false;
+    };
+    // 共有先では、符号やゼロ埋めなど BMZ が生成しない表記も除外する。
+    pid != 0 && name == deleting_dir_name(pid, sequence)
 }
 
 fn is_plain_dir(path: &Path) -> bool {
