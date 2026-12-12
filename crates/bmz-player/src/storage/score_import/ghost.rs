@@ -1,4 +1,6 @@
 use super::*;
+use crate::storage::score_db::MAX_BATTLE_GHOST_EVENTS;
+use bmz_core::judge::Judge;
 
 pub(super) fn decode_external_ghost(encoded: &str, total_notes: u32) -> Vec<u8> {
     if encoded.is_empty() {
@@ -13,20 +15,8 @@ pub(super) fn decode_external_ghost(encoded: &str, total_notes: u32) -> Vec<u8> 
     }
 }
 
-/// Decodes LR2's `score.ghost` column into bmz's per-note judge array.
-///
-/// The LR2 format is a run-length encoding of per-note judge symbols
-/// `@ A B C D E` (= judge codes 0..=5), wrapped in two layers of bigram dictionary compression.  We reverse the
-/// dictionaries (layer 2 then layer 1, as LR2 does), expand the run-length runs,
-/// then map LR2 judge codes to bmz's (`5 - code`): E/5=PGreat→0, D/4=Great→1,
-/// C/3=Good→2, B/2=Bad→3, A/1=Poor→4.  Code 0 (`@`) is an empty poor not tied to a
-/// scoreable note and is dropped.  The result is padded with Poor / truncated to
-/// `total_notes`, mirroring [`decode_beatoraja_ghost`].
-pub(super) fn decode_lr2_ghost(encoded: &str, total_notes: u32) -> Vec<u8> {
-    if encoded.is_empty() {
-        return Vec::new();
-    }
-
+/// Undo the two dictionary layers before reading LR2's run-length counts.
+fn expand_lr2_dictionary(encoded: &str) -> String {
     let mut layer2 = String::with_capacity(encoded.len() * 2);
     for c in encoded.chars() {
         match lr2_ghost_layer2_symbol(c) {
@@ -42,6 +32,61 @@ pub(super) fn decode_lr2_ghost(encoded: &str, total_notes: u32) -> Vec<u8> {
         }
     }
 
+    expanded
+}
+
+/// IR ghosts are untrusted. Bound runs before allocating and keep empty POOR
+/// events, which the per-note score import deliberately drops.
+pub(crate) fn decode_lr2_battle_ghost(encoded: &str) -> Result<Vec<Judge>> {
+    // LR2 appends Z padding before compressing its judgement queue.
+    let data = encoded.trim_end_matches('Z');
+    if data.is_empty() || data.len() > MAX_BATTLE_GHOST_EVENTS || encoded.len() - data.len() > 3 {
+        bail!("invalid LR2 battle ghost size");
+    }
+    let expanded = expand_lr2_dictionary(data);
+    let mut symbols = expanded.chars().peekable();
+    let mut judges = Vec::new();
+    while let Some(symbol) = symbols.next() {
+        let judge = match symbol {
+            '@' => Judge::EmptyPoor,
+            'A' => Judge::Poor,
+            'B' => Judge::Bad,
+            'C' => Judge::Good,
+            'D' => Judge::Great,
+            'E' => Judge::PGreat,
+            _ => bail!("invalid LR2 battle ghost symbol"),
+        };
+        let mut count = 1;
+        if symbols.peek().is_some_and(char::is_ascii_digit) {
+            count = 0;
+            while let Some(digit) = symbols.next_if(char::is_ascii_digit) {
+                // Each prior digit has already been checked against the event limit.
+                count = count * 10 + (digit as usize - '0' as usize);
+                if count > MAX_BATTLE_GHOST_EVENTS {
+                    bail!("LR2 battle ghost run exceeds event limit");
+                }
+            }
+        }
+        if count == 0 || judges.len() + count > MAX_BATTLE_GHOST_EVENTS {
+            bail!("invalid LR2 battle ghost event count");
+        }
+        judges.resize(judges.len() + count, judge);
+    }
+    Ok(judges)
+}
+
+/// Decodes LR2's `score.ghost` column into bmz's per-note judge array.
+///
+/// LR2 codes map to bmz's via `5 - code`: E/5=PGreat→0, D/4=Great→1,
+/// C/3=Good→2, B/2=Bad→3, A/1=Poor→4. Code 0 (`@`) is an empty poor not tied to a
+/// scoreable note and is dropped. The result is padded with Poor / truncated to
+/// `total_notes`, mirroring [`decode_beatoraja_ghost`].
+pub(super) fn decode_lr2_ghost(encoded: &str, total_notes: u32) -> Vec<u8> {
+    if encoded.is_empty() {
+        return Vec::new();
+    }
+
+    let expanded = expand_lr2_dictionary(encoded);
     let mut ghost: Vec<u8> = Vec::with_capacity(total_notes as usize);
     let mut current: Option<u8> = None;
     let mut rep: i64 = -1;

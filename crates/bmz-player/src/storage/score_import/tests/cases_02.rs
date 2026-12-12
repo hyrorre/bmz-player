@@ -254,6 +254,19 @@ fn lr2_course_import_resolves_canonical_and_fans_out_ln_variants() {
 }
 
 #[test]
+fn lr2_battle_ghost_keeps_empty_poor_and_rejects_invalid_runs() {
+    use bmz_core::judge::Judge::{EmptyPoor, Great, PGreat};
+
+    assert_eq!(
+        decode_lr2_battle_ghost("@2sZ").unwrap(),
+        [EmptyPoor, EmptyPoor, Great, PGreat, PGreat]
+    );
+    for invalid in ["", "Z", "E0", "2E", "E?D", "E2ZC", "E2000000B", "@2000001"] {
+        assert!(decode_lr2_battle_ghost(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn decode_lr2_ghost_handles_plain_symbols() {
     // No dictionary tokens, no run counts: B A E D -> Bad, Poor, PGreat, Great.
     assert_eq!(decode_lr2_ghost("BAED", 4), vec![3, 4, 0, 1]);

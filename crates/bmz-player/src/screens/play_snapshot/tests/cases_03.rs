@@ -182,6 +182,29 @@ fn build_render_snapshot_reports_gauge_skin_timer_elapsed() {
     assert_eq!(snapshot.gauge_max_elapsed_ms, Some(150));
 }
 
+fn battle_opponent_options() -> BattleOpponentOptions {
+    BattleOpponentOptions {
+        ghost: None,
+        replay_player: None,
+        replay_judge_rate_percent: 100,
+        gauge: None,
+        arrange: ArrangeOption::Normal,
+        arrange_2p: ArrangeOption::Normal,
+        double_option: DoubleOption::Off,
+        arrange_seed: None,
+        arrange_seed_2p: None,
+        legacy_arrange_seed: false,
+        packed_seed: None,
+        lr2_seed: None,
+        bms_random_choices: None,
+        bms_switch_choices: None,
+        arrange_pattern: None,
+        s_random_scheme: SRandomScheme::default(),
+        s_random_scheme_2p: None,
+        h_random_threshold_ms: None,
+    }
+}
+
 #[test]
 fn build_render_snapshot_reports_independent_opponent_skin_timers() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
@@ -190,25 +213,7 @@ fn build_render_snapshot_reports_independent_opponent_skin_timers() {
         &profile,
         PlaySessionOptions {
             session_mode: SessionMode::GBattle,
-            battle_opponent: Some(BattleOpponentOptions {
-                replay_player: None,
-                replay_judge_rate_percent: 100,
-                gauge: None,
-                arrange: ArrangeOption::Normal,
-                arrange_2p: ArrangeOption::Normal,
-                double_option: DoubleOption::Off,
-                arrange_seed: None,
-                arrange_seed_2p: None,
-                legacy_arrange_seed: false,
-                packed_seed: None,
-                lr2_seed: None,
-                bms_random_choices: None,
-                bms_switch_choices: None,
-                arrange_pattern: None,
-                s_random_scheme: SRandomScheme::default(),
-                s_random_scheme_2p: None,
-                h_random_threshold_ms: None,
-            }),
+            battle_opponent: Some(battle_opponent_options()),
             opponent_chart: Some(Arc::new(chart())),
             ..PlaySessionOptions::default()
         },
@@ -245,6 +250,137 @@ fn build_render_snapshot_reports_independent_opponent_skin_timers() {
     assert_eq!(opponent.combo, 999);
     assert_eq!(opponent.total_notes, session.scored_total_notes);
     assert_eq!(opponent.full_combo_elapsed_ms, None);
+}
+
+#[test]
+fn battle_ghost_shares_play_and_result_scores_without_inventing_timing_or_miss_bga() {
+    use crate::config::profile_config::FastSlowDisplayScope;
+
+    let mut opponent = chart();
+    opponent.metadata.key_mode = KeyMode::K7;
+    for (id, lane) in [(2, Lane::Key2), (3, Lane::Key3), (4, Lane::Key4), (5, Lane::Key5)] {
+        opponent.lane_notes[lane.index()].push(tap_note(id, lane, 1920, 1_000_000));
+    }
+    opponent.total_notes = 5;
+    let mut primary = opponent.clone();
+    primary.metadata.key_mode = KeyMode::K14;
+    primary.bga_events.push(BgaEvent {
+        tick: ChartTick(0),
+        time: TimeUs(0),
+        asset: Some(BgaAssetId(0)),
+        kind: BgaEventKind::Poor,
+    });
+    let judges =
+        [Judge::PGreat, Judge::Great, Judge::Good, Judge::Bad, Judge::Poor, Judge::EmptyPoor];
+    let mut session = build_game_session(
+        Arc::new(primary),
+        &ProfileConfig::new_default("default", "Default", 1),
+        PlaySessionOptions {
+            play_config_key_mode: Some(KeyMode::K7),
+            session_mode: SessionMode::GBattle,
+            battle_opponent: Some(BattleOpponentOptions {
+                ghost: Some(Arc::from(judges)),
+                ..battle_opponent_options()
+            }),
+            opponent_chart: Some(Arc::new(opponent)),
+            ..PlaySessionOptions::default()
+        },
+    );
+    let now = TimeUs(1_000_000);
+    session.audio_clock.pause_at(now);
+    bmz_gameplay::session::advance_session_frame(
+        &mut session,
+        &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+    );
+    let frames =
+        BgaFrameCatalog::from([(BgaAssetId(0), display_bga_frame(BgaAssetId(0), 320, 240))]);
+    let snapshot = build_render_snapshot_with_target_and_bga_frames(
+        &session,
+        now,
+        &session.recent_judgements,
+        None,
+        None,
+        Some(9),
+        &frames,
+    );
+    assert_eq!(snapshot.ex_score, 0);
+    assert_eq!(snapshot.target_ex_score, Some(9));
+    assert!(snapshot.bga_poor.is_none());
+    assert_eq!(snapshot.keyon_ms[Lane::Key8.index()], Some(0));
+    assert_eq!(snapshot.keyon_ms[Lane::Key12.index()], None);
+    let play = snapshot.opponent.as_ref().unwrap();
+    let result = final_opponent_render_snapshot(&session).unwrap();
+    assert_eq!((play.ex_score, play.past_notes, play.max_combo), (3, 5, 3));
+    assert_eq!(play.judge_counts.empty_poor, 1);
+    assert_eq!(result.ex_score, play.ex_score);
+    assert_eq!(result.judge_counts, play.judge_counts);
+    assert_eq!(result.gauge, play.gauge);
+    assert_eq!(result.max_combo, play.max_combo);
+
+    for scope in [FastSlowDisplayScope::Auto, FastSlowDisplayScope::ThresholdMs] {
+        let mut filtered = snapshot.clone();
+        apply_fast_slow_display_filter(&mut filtered, 4, scope);
+        assert_eq!(filtered.recent_judgements.len(), judges.len());
+        for (event, judge) in filtered.recent_judgements.iter().zip(judges) {
+            assert_eq!(event.judge, judge);
+            assert_eq!(event.text, judge_text(judge));
+            assert_eq!(event.side, None);
+            assert!(event.timing_ms_suppressed);
+            assert_eq!(event.is_miss, matches!(judge, Judge::Poor | Judge::EmptyPoor));
+        }
+    }
+}
+
+#[test]
+fn ghost_miss_fall_uses_the_display_placement_after_judgement_history_expires() {
+    let mut opponent = chart();
+    opponent.lane_notes[Lane::Key2.index()].push(tap_note(2, Lane::Key2, 1920, 1_000_000));
+    opponent.total_notes = 2;
+    opponent.end_time = TimeUs(4_000_000);
+    let mut primary = opponent.clone();
+    primary.metadata.key_mode = KeyMode::K14;
+    // The first ghost note is a hit on key 1, moved to key 2 on the player's chart.
+    primary.lane_notes[Lane::Key1.index()][0].id = NoteId(2);
+    primary.lane_notes[Lane::Key2.index()][0].id = NoteId(1);
+    primary.lane_notes[Lane::Key8.index()].push(tap_note(3, Lane::Key8, 1920, 1_000_000));
+    primary.lane_notes[Lane::Key9.index()].push(tap_note(4, Lane::Key9, 1920, 1_000_000));
+    let mut session = build_game_session(
+        Arc::new(primary),
+        &ProfileConfig::new_default("default", "Default", 1),
+        PlaySessionOptions {
+            play_config_key_mode: Some(KeyMode::K7),
+            session_mode: SessionMode::GBattle,
+            battle_opponent: Some(BattleOpponentOptions {
+                ghost: Some(Arc::from([Judge::Great, Judge::EmptyPoor, Judge::Bad])),
+                ..battle_opponent_options()
+            }),
+            opponent_chart: Some(Arc::new(opponent)),
+            ..PlaySessionOptions::default()
+        },
+    );
+    session.note_retention = true;
+    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let at_line = build_render_snapshot(&session, TimeUs(1_000_000), &[], None);
+    assert_eq!(at_line.visible_notes[Lane::Key9.index()].len(), 1);
+    for now in [TimeUs(1_001_000), TimeUs(2_000_000)] {
+        session.audio_clock.pause_at(now);
+        bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
+        assert_eq!(
+            session.recent_judgements.iter().any(|event| event.lane == Lane::Key9),
+            now == TimeUs(1_001_000)
+        );
+        for fall in [false, true] {
+            session.missed_note_fall = fall;
+            let snapshot = build_render_snapshot(&session, now, &session.recent_judgements, None);
+            assert!(snapshot.visible_notes[Lane::Key9.index()].is_empty());
+            let missed = &snapshot.visible_notes[Lane::Key8.index()];
+            assert_eq!(missed.len(), usize::from(fall));
+            if fall {
+                assert_eq!(missed[0].processed_judge, Some(Judge::Bad));
+                assert!(missed[0].pms_miss_fall.is_some());
+            }
+        }
+    }
 }
 
 #[test]

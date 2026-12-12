@@ -162,6 +162,16 @@ impl WinitApp {
         let Some(choice) = choices.get(key.cursor) else {
             return;
         };
+        if let SelectBattleChoice::MyBest { available: true } = choice
+            && let Some(target) = self.selected_mybest_ghost()
+        {
+            self.select.ir_battle.preview.ready = Some(Arc::new(arrangement_preview(
+                choice.title(),
+                key_mode,
+                &target.playback.arrangement(),
+            )));
+            return;
+        }
         let path = match choice {
             SelectBattleChoice::MyBest { available: true } => self
                 .selected_chart_row()

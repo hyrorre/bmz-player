@@ -1,5 +1,7 @@
 use super::*;
 use crate::config::profile_config::RivalSourceConfig;
+use crate::screens::play_start::{BattleTarget, BattleTargetPlayback, SeedScheme};
+use crate::storage::score_db::ScoreKey;
 
 use sha2::{Digest, Sha256};
 use std::sync::mpsc::TryRecvError;
@@ -21,11 +23,12 @@ pub(super) struct SelectIrBattleRuntime {
     pub(super) hold_short_action: Option<SelectAction>,
     pub(super) generation: u64,
     pub(super) loading: bool,
-    pub(super) pending: Option<Receiver<SelectIrBattleReplayResult>>,
+    pub(super) pending: Option<Receiver<SelectIrBattleResult>>,
     pub(super) preview: super::select_ir_battle_preview::SelectBattlePreviewRuntime,
+    mybest_ghost: Option<(ScoreKey, BattleTarget)>,
 }
 
-pub(super) struct SelectIrBattleReplayResult {
+pub(super) struct SelectIrBattleResult {
     generation: u64,
     chart_id: i64,
     target: std::result::Result<crate::screens::play_start::BattleTarget, String>,
@@ -41,11 +44,48 @@ pub(in crate::app) enum SelectBattleChoice {
 }
 
 impl WinitApp {
+    fn mybest_ghost_key(&self) -> Option<(ScoreKey, u32)> {
+        let best = self.selected_chart_row()?.best_score.as_ref()?;
+        if !best.replay_path.is_empty()
+            || Some(best.chart_sha256) != self.select.ir_battle.source_sha256
+        {
+            return None;
+        }
+        let key = ScoreKey::with_options(
+            best.chart_sha256,
+            best.ln_policy,
+            best.double_option,
+            best.rule_mode,
+        );
+        Some((key, best.ex_score))
+    }
+
+    pub(super) fn selected_mybest_ghost(&self) -> Option<&BattleTarget> {
+        let (key, target) = self.select.ir_battle.mybest_ghost.as_ref()?;
+        (self.mybest_ghost_key()? == (*key, target.ex_score)).then_some(target)
+    }
+
+    fn load_mybest_battle_ghost(&self) -> Option<(ScoreKey, BattleTarget)> {
+        let (key, ex_score) = self.mybest_ghost_key()?;
+        let record = self
+            .boot
+            .score_db
+            .best_battle_ghost(key)
+            .map_err(|error| {
+                tracing::warn!(%error, "could not read MYBEST ghost");
+            })
+            .ok()??;
+        if record.ex_score != ex_score {
+            return None;
+        }
+        Some((key, mybest_ghost_target(record)?))
+    }
+
     pub(super) fn select_battle_choices(&self) -> Vec<SelectBattleChoice> {
         let row = self.selected_chart_row();
-        let best_available = row
-            .and_then(|row| row.best_score.as_ref())
-            .is_some_and(|score| !score.replay_path.is_empty());
+        let best_available = row.and_then(|row| row.best_score.as_ref()).is_some_and(|score| {
+            !score.replay_path.is_empty() || self.selected_mybest_ghost().is_some()
+        });
         let slots = self.selected_chart_replay_slots();
         let rival_name = self
             .boot
@@ -197,15 +237,19 @@ impl WinitApp {
         }
     }
 
+    fn select_ir_battle_source_matches(&self) -> bool {
+        self.select_ir_battle_source().is_some_and(|(chart_id, sha256, _)| {
+            self.select.ir_battle.source_chart_id == Some(chart_id)
+                && self.select.ir_battle.source_sha256 == Some(sha256)
+        })
+    }
+
     fn select_ir_battle_hold_context_is_valid(&self) -> bool {
         self.select_ir_battle_is_available()
             && self.select.ir_battle.hold_control.as_ref().is_some_and(|source| {
                 self.resolve_scene_source(source.device, &source.control).is_ir_battle_hold()
             })
-            && self.select_ir_battle_source().is_some_and(|(chart_id, sha256, _)| {
-                self.select.ir_battle.source_chart_id == Some(chart_id)
-                    && self.select.ir_battle.source_sha256 == Some(sha256)
-            })
+            && self.select_ir_battle_source_matches()
     }
 
     /// Repair only: never start a hold, execute a short action, or pin a list.
@@ -215,6 +259,7 @@ impl WinitApp {
         if !self.ui.focused
             || !matches!(self.view_state(), AppViewState::Select)
             || !self.select_ir_battle_list_is_available()
+            || (self.select.ir_battle.active && !self.select_ir_battle_source_matches())
         {
             if self.select.ir_battle.active
                 || self.select.ir_battle.hold_started_at.is_some()
@@ -245,6 +290,7 @@ impl WinitApp {
         {
             self.select.ir_battle.active = true;
             self.select.ir_battle.cursor = 0;
+            self.select.ir_battle.mybest_ghost = self.load_mybest_battle_ghost();
             self.restart_select_bar_timer_without_scroll(Instant::now());
             self.play_system_sound(crate::system_sound::SoundType::FolderOpen);
         }
@@ -273,6 +319,7 @@ impl WinitApp {
         self.select.ir_battle.cursor = 0;
         self.select.ir_battle.active = true;
         self.select.ir_battle.pinned = true;
+        self.select.ir_battle.mybest_ghost = self.load_mybest_battle_ghost();
         self.restart_select_bar_timer_without_scroll(Instant::now());
         self.play_system_sound(crate::system_sound::SoundType::FolderOpen);
         true
@@ -300,6 +347,7 @@ impl WinitApp {
         self.select.ir_battle.loading = false;
         self.select.ir_battle.pending = None;
         self.select.ir_battle.preview = Default::default();
+        self.select.ir_battle.mybest_ghost = None;
         self.select.ir_battle.generation = self.select.ir_battle.generation.wrapping_add(1);
         if was_open {
             self.restart_select_bar_timer_without_scroll(Instant::now());
@@ -316,6 +364,9 @@ impl WinitApp {
         rows: i32,
         duration: Duration,
     ) {
+        if self.select.ir_battle.loading {
+            return;
+        }
         let len = self.select_battle_choices().len();
         if len == 0 {
             self.close_select_ir_battle();
@@ -339,6 +390,10 @@ impl WinitApp {
         if self.select.ir_battle.loading {
             return;
         }
+        if !self.select_ir_battle_source_matches() {
+            self.close_select_ir_battle();
+            return;
+        }
         let Some(chart_id) = self.select.ir_battle.source_chart_id else {
             return;
         };
@@ -357,7 +412,7 @@ impl WinitApp {
             }
             SelectBattleChoice::MyBest { available } => {
                 if !available {
-                    self.show_ir_battle_error("MYBEST has no full replay");
+                    self.show_ir_battle_error("MYBEST has no replay or usable ghost");
                     return;
                 }
                 let Some(best) = self.selected_chart_row().and_then(|row| row.best_score.clone())
@@ -365,6 +420,12 @@ impl WinitApp {
                     self.show_ir_battle_error("MYBEST is not available");
                     return;
                 };
+                if best.replay_path.is_empty() {
+                    if let Some(target) = self.selected_mybest_ghost().cloned() {
+                        self.launch_battle_target(chart_id, target);
+                    }
+                    return;
+                }
                 let path = self.boot.profile_paths.root_dir.join(&best.replay_path);
                 self.start_local_battle_target(
                     chart_id,
@@ -405,7 +466,7 @@ impl WinitApp {
                 .is_some_and(crate::ir::bms_ir::is_bms_ir_config);
         let has_score_id = entry.score_id.as_deref().is_some_and(|value| !value.is_empty());
         match ir_ranking_battle_route(is_bms_ir, has_score_id, entry.random_seed.is_some()) {
-            IrRankingBattleRoute::Replay => {}
+            IrRankingBattleRoute::Replay | IrRankingBattleRoute::Ghost => {}
             IrRankingBattleRoute::Seed => {
                 let provider =
                     crate::ir::provider_key::primary_provider_config(&self.boot.profile_config.ir)
@@ -451,6 +512,7 @@ impl WinitApp {
             })
             .unwrap_or(crate::ln_policy::LnScorePolicy::ForceLn);
         let replay_dir = self.boot.profile_paths.replay_dir.clone();
+        let profile_root = self.boot.profile_paths.root_dir.clone();
         let generation = self.select.ir_battle.generation.wrapping_add(1);
         self.select.ir_battle.generation = generation;
         let (sender, receiver) = mpsc::channel();
@@ -460,20 +522,31 @@ impl WinitApp {
         self.show_left_overlay_toast(text.text("toast-ir-battle-loading"));
 
         tokio::spawn(async move {
-            let target = download_ir_battle_target(
-                &provider.base_url,
-                &provider_key,
-                &score_id,
-                chart_id,
-                sha256,
-                key_mode,
-                ln_policy,
-                &replay_dir,
-                entry,
-            )
-            .await
+            let target = if is_bms_ir {
+                let ghost = crate::ir::ranking::fetch_bms_ir_battle_ghost(
+                    &profile_root,
+                    &provider_key,
+                    &provider.base_url,
+                    &score_id,
+                )
+                .await;
+                bms_ir_battle_target(provider_key, entry, ghost)
+            } else {
+                download_ir_battle_target(
+                    &provider.base_url,
+                    &provider_key,
+                    &score_id,
+                    chart_id,
+                    sha256,
+                    key_mode,
+                    ln_policy,
+                    &replay_dir,
+                    entry,
+                )
+                .await
+            }
             .map_err(|error| format!("{error:#}"));
-            let _ = sender.send(SelectIrBattleReplayResult { generation, chart_id, target });
+            let _ = sender.send(SelectIrBattleResult { generation, chart_id, target });
         });
     }
 
@@ -655,19 +728,23 @@ impl WinitApp {
             Some(Err(TryRecvError::Disconnected)) => {
                 self.select.ir_battle.pending = None;
                 self.select.ir_battle.loading = false;
-                self.show_ir_battle_error("IR replay worker stopped unexpectedly");
+                self.show_ir_battle_error("IR battle worker stopped unexpectedly");
                 return;
             }
         };
         self.select.ir_battle.pending = None;
         self.select.ir_battle.loading = false;
-        if result.generation != self.select.ir_battle.generation || !self.select.ir_battle.active {
+        if result.generation != self.select.ir_battle.generation
+            || !self.select.ir_battle.active
+            || Some(result.chart_id) != self.select.ir_battle.source_chart_id
+            || !self.select_ir_battle_source_matches()
+        {
             return;
         }
         let target = match result.target {
             Ok(target) => target,
             Err(error) => {
-                tracing::warn!(%error, "failed to prepare IR battle replay");
+                tracing::warn!(%error, "failed to prepare IR battle opponent");
                 self.show_ir_battle_error(&error);
                 return;
             }
@@ -818,6 +895,53 @@ async fn download_ir_battle_target(
     })
 }
 
+fn mybest_ghost_target(record: crate::storage::score_db::BestBattleGhost) -> Option<BattleTarget> {
+    let judges = crate::storage::score_db::decode_battle_ghost(&record.encoded).ok()?;
+    if judges.len() != record.total_notes as usize {
+        return None;
+    }
+    let playback = BattleTargetPlayback::Seed {
+        arrange: record.arrange,
+        arrange_2p: record.arrange_2p,
+        double_option: record.double_option,
+        packed_seed: record.random_seed,
+        seed_scheme: SeedScheme::from_ir_value(Some(&record.seed_scheme), SeedScheme::Unknown),
+    }
+    .with_ghost(judges, record.ex_score)?;
+    Some(BattleTarget {
+        provider: "local".into(),
+        score_id: String::new(),
+        player_id: String::new(),
+        player_name: "MYBEST".into(),
+        rank: 0,
+        ex_score: record.ex_score,
+        gauge: gauge_type_from_ir(&record.gauge),
+        playback,
+    })
+}
+
+fn bms_ir_battle_target(
+    provider: String,
+    entry: crate::screens::select_ir::SelectIrBattleEntry,
+    ghost: Result<Option<Vec<bmz_core::judge::Judge>>>,
+) -> Result<BattleTarget> {
+    let has_seed = entry.random_seed.is_some();
+    let mut target = seed_battle_target(provider, entry);
+    match ghost {
+        Ok(Some(judges)) => {
+            if let Some(playback) = target.playback.clone().with_ghost(judges, target.ex_score) {
+                target.playback = playback;
+                return Ok(target);
+            }
+            tracing::warn!("BMS-IR battle ghost disagrees with the selected EX score");
+        }
+        Ok(None) => {}
+        Err(error) => tracing::warn!(%error, "BMS-IR battle ghost unavailable"),
+    }
+    anyhow::ensure!(has_seed, "ranking entry has neither a usable ghost nor arrangement seed");
+    Ok(target)
+}
+
 fn seed_battle_target(
     provider: String,
     entry: crate::screens::select_ir::SelectIrBattleEntry,
@@ -855,19 +979,21 @@ fn seed_battle_target(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IrRankingBattleRoute {
     Replay,
+    Ghost,
     Seed,
     Missing,
 }
 
 /// IRランキング行からG-BATTLEの相手を作る経路を選ぶ。
-/// BMS-IRはリプレイAPIを持たないため、score_idがあってもseedから配置を再現する。
+/// BMS-IR uses score_id for judgement histories, never for a full replay.
 fn ir_ranking_battle_route(
     is_bms_ir: bool,
     has_score_id: bool,
     has_seed: bool,
 ) -> IrRankingBattleRoute {
     match (is_bms_ir, has_score_id, has_seed) {
-        (true, _, true) | (false, false, true) => IrRankingBattleRoute::Seed,
+        (true, true, _) => IrRankingBattleRoute::Ghost,
+        (_, false, true) => IrRankingBattleRoute::Seed,
         (false, true, _) => IrRankingBattleRoute::Replay,
         _ => IrRankingBattleRoute::Missing,
     }
@@ -896,6 +1022,69 @@ fn gauge_type_from_ir(value: &str) -> Option<GaugeType> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mybest_ghost_checks_length_and_ex_and_retains_lr2_layout() {
+        use crate::storage::score_db::{BestBattleGhost, encode_beatoraja_ghost};
+        let record = |ex_score, total_notes| BestBattleGhost {
+            ex_score,
+            total_notes,
+            gauge: "Hard".to_string(),
+            arrange: ArrangeOption::Random,
+            arrange_2p: ArrangeOption::Normal,
+            double_option: DoubleOption::Off,
+            random_seed: Some(42),
+            seed_scheme: "lr2".into(),
+            encoded: encode_beatoraja_ghost(&[0, 1, 2, 3, 4]).unwrap(),
+        };
+        let target = mybest_ghost_target(record(3, 5)).unwrap();
+        assert_eq!(target.playback.arrangement().lr2_seed, Some(42));
+        assert_eq!(target.gauge, Some(GaugeType::Hard));
+        assert!(matches!(target.playback, BattleTargetPlayback::Ghost { .. }));
+        assert!(mybest_ghost_target(record(4, 5)).is_none());
+        assert!(mybest_ghost_target(record(3, 6)).is_none());
+        assert!(mybest_ghost_target(record(3, 4)).is_none());
+    }
+
+    #[test]
+    fn bms_ir_ghost_preserves_seed_and_falls_back_only_with_an_arrangement() {
+        use bmz_core::judge::Judge;
+        let entry = |random_seed| crate::screens::select_ir::SelectIrBattleEntry {
+            rank: 1,
+            player_id: "id".to_string(),
+            player_name: "RIVAL".to_string(),
+            score_id: Some("score-id".into()),
+            ex_score: 3,
+            clear: "Hard".into(),
+            bp: 2,
+            max_combo: 2,
+            gauge: Some("Hard".into()),
+            verification: None,
+            arrange_1p: Some("RANDOM".into()),
+            arrange_2p: None,
+            random_seed,
+            seed_scheme: SeedScheme::Beatoraja24,
+            double_option: None,
+        };
+        for seed in [None, Some(77)] {
+            let record = vec![Judge::PGreat, Judge::Great, Judge::EmptyPoor, Judge::Poor];
+            let target =
+                bms_ir_battle_target("bms-ir".into(), entry(seed), Ok(Some(record.clone())))
+                    .unwrap();
+            assert_eq!(target.playback.arrangement().packed_seed, seed);
+            let BattleTargetPlayback::Ghost { judges, .. } = target.playback else { panic!() };
+            assert_eq!(&*judges, &record);
+            for failed in [Ok(None), Ok(Some(vec![Judge::PGreat])), Err(anyhow::anyhow!("offline"))]
+            {
+                let result = bms_ir_battle_target("bms-ir".into(), entry(seed), failed);
+                if seed.is_some() {
+                    assert!(matches!(result.unwrap().playback, BattleTargetPlayback::Seed { .. }));
+                } else {
+                    assert!(result.is_err());
+                }
+            }
+        }
+    }
 
     #[test]
     fn ranking_rows_keep_source_chart_data_and_target_score_identity() {
@@ -981,13 +1170,13 @@ mod tests {
     }
 
     #[test]
-    fn bms_ir_rankings_use_seed_even_with_score_id() {
-        use IrRankingBattleRoute::{Missing, Replay, Seed};
+    fn only_bms_ir_uses_the_score_id_for_a_ghost() {
+        use IrRankingBattleRoute::{Ghost, Missing, Replay, Seed};
 
         for (is_bms_ir, has_score_id, has_seed, expected) in [
-            (true, true, true, Seed),
+            (true, true, true, Ghost),
             (true, false, true, Seed),
-            (true, true, false, Missing),
+            (true, true, false, Ghost),
             (true, false, false, Missing),
             (false, true, true, Replay),
             (false, true, false, Replay),

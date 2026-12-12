@@ -106,6 +106,7 @@ fn replay_session(mode: LongNoteMode, opponent: bool) -> GameSession {
     };
     if opponent {
         session.opponent.independent = Some(BattleOpponentSession {
+            ghost: None,
             conditional: Default::default(),
             chart: Arc::clone(&session.chart),
             key_mode: session.primary_key_mode,

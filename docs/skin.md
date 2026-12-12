@@ -1894,8 +1894,14 @@ Play内部ではbattle skinへ2P側レーンと対戦表示を公開するが、
 
 対戦側の進行中EX score / max combo / BP / judge countsは、beatorajaのrival number
 ref `271`, `275`, `276`, `280..284`に公開し、judge rateは`285..289`に公開します。
-G-BATTLEの相手判定は
-表示専用で、1P側のスコア、ゲージ、キー音、保存用リプレイには混ぜません。
+G-BATTLEの相手判定は表示専用で、1P側のスコア、ゲージ、キー音、保存用リプレイには混ぜません。
+
+相手が[ゴースト](controls.md#g-battle)の場合も、同じ2P用の判定・コンボ・ゲージ・EXを使います。
+判定列を譜面時刻、レーン、ノーツIDの順に割り当てます。LN / HLNは終点で1回、CN / HCNは両端で判定します。
+LR2の空POORは次の採点位置（末尾なら最後の位置）で表示し、ノーツ数を進めません。
+2P側のKEYONはPGREAT〜BADの判定時に開始し、80ms後にKEYOFFへ移ります。
+POOR・空POORでは点灯しません。入力時刻がないためFAST/SLOWと判定の時間差は表示しません。
+ゲージは判定列からの推定値です。保持中のゲージ変化や地雷の被弾は復元せず、ゲージが0になっても判定列を最後まで進めます。
 
 ## Image Sources
 
@@ -2859,7 +2865,7 @@ LR2 CSVでは`#SRC_TEXT`のref欄に`1`を指定します。
 BMZの動的text id `bmz_select_chart_replication`から`NONE` / `RIVALCHART` /
 `RIVALCHART MIRROR` / `RIVALOPTION`として取得できます。`RIVALOPTION`は配置種別だけ、
 `RIVALCHART`は配置種別とライバルのside別24bit seedを適用します。
-BMZ拡張の`RIVALCHART MIRROR`は、その譜面を左右反転した配置種別とseedを使います。ghostは使用しません。
+BMZ拡張の`RIVALCHART MIRROR`は、その譜面を左右反転した配置種別とseedを使います。配置の決定にはghostを使用しません。
 
 ### BMZ Dynamic Select Option Panels
 
