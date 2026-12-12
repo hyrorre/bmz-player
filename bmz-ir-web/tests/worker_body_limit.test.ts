@@ -1,6 +1,6 @@
 import { beforeEach, expect, mock, test } from 'bun:test'
 import { createApp, eventHandler, readBody, toNodeListener } from 'h3'
-import { fetchNodeRequestHandler } from 'node-mock-http'
+import { fetchNodeRequestHandler, type NodeRequestHandler } from 'node-mock-http'
 import requestBodyMiddleware from '../server/middleware/00.request-body'
 import { MAX_REPLAY_BYTES } from '../shared/constants/ir'
 import { MAX_REQUEST_BODY_BYTES } from '../shared/utils/request_body_limit'
@@ -14,27 +14,68 @@ const { default: worker } = await import('../worker')
 const run = (request: Request) => worker.fetch(request as never, {} as never, {} as never)
 beforeEach(() => fetchHandler.mockClear())
 
-test('GET and HEAD with an empty stream are delegated without rebuilding the request', async () => {
+test('GET and HEAD with empty streams are safe to forward to the asset binding', async () => {
   for (const method of ['HEAD', 'GET']) {
-    const request = new Request('https://ir.example.invalid/manual', {
+    const request = new Request('https://ir.example.invalid/table/ln_header.json?v=1', {
       method,
-      headers: { 'content-length': '0' },
+      redirect: 'manual',
+      headers: { 'content-length': '0', 'if-none-match': '"table"' },
     })
     Object.defineProperty(request, 'body', { value: new Blob([]).stream() })
+    fetchHandler.mockImplementationOnce(async (forwarded) => {
+      expect(forwarded).not.toBe(request)
+      expect(forwarded.body).toBeNull()
+      expect(forwarded.headers.has('content-length')).toBe(false)
+      expect(forwarded.headers.get('if-none-match')).toBe('"table"')
+      const asset = new Request(forwarded)
+      expect(asset.method).toBe(method)
+      expect(asset.url).toBe(request.url)
+      expect(asset.redirect).toBe('manual')
+      return new Response(null)
+    })
     expect((await run(request)).status).toBe(200)
-    expect(fetchHandler.mock.calls.at(-1)?.[0]).toBe(request)
+  }
+})
+
+test('GET and HEAD enforce the stream limit even without a declared length', async () => {
+  for (const method of ['GET', 'HEAD']) {
+    for (const extra of [0, 1]) {
+      const request = new Request('https://ir.example.invalid/manual', {
+        method,
+        headers: { 'transfer-encoding': 'chunked' },
+      })
+      const body = new Blob([new Uint8Array(MAX_REQUEST_BODY_BYTES + extra)]).stream()
+      Object.defineProperty(request, 'body', { value: body })
+      const calls = fetchHandler.mock.calls.length
+      expect((await run(request)).status).toBe(extra ? 413 : 200)
+      expect(fetchHandler).toHaveBeenCalledTimes(calls + (extra ? 0 : 1))
+      if (!extra) {
+        const forwarded = fetchHandler.mock.calls.at(-1)?.[0]
+        expect(forwarded?.headers.has('transfer-encoding')).toBe(false)
+        expect(forwarded?.body).toBeNull()
+      }
+    }
   }
 })
 
 test('DELETE keeps its bounded body across Nitro’s bodyless Node adapter', async () => {
   const app = createApp({
     onRequest(event) {
-      event.context._platform = event.node.req.__unenv__._platform
+      const req = event.node.req
+      if (
+        !('__unenv__' in req) ||
+        !req.__unenv__ ||
+        typeof req.__unenv__ !== 'object' ||
+        !('_platform' in req.__unenv__)
+      )
+        throw new Error('missing Nitro platform')
+      event.context._platform = req.__unenv__._platform
     },
   })
     .use(requestBodyMiddleware)
     .use(eventHandler(async (event) => (await readBody(event)) ?? { empty: true }))
-  const handler = toNodeListener(app)
+  // node-mock-http supplies the subset of Node's request/response used by H3.
+  const handler = toNodeListener(app) as unknown as NodeRequestHandler
   for (const [path, payload] of [
     ['/api/v1/charts/abc/self-scores', { scope: 'all_buckets' }],
     ['/api/v1/charts/abc/self-scores', { scope: 'bucket', rule_mode: 'bms' }],
