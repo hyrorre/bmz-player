@@ -19,10 +19,15 @@ use crate::paths::rebase::{
 pub fn run_data_command(cmd: &DataCommand) -> Result<()> {
     match cmd {
         DataCommand::RebasePaths { from, to, apply } => {
-            let (app_paths, shared_lock) = crate::paths::prepare_startup_app_paths(None, false)?;
-            // 書き換えの間は、同じ保存先を使う BMZ が起動しないよう排他ロックへ取り直す。
-            drop(shared_lock);
+            // 通常起動時の AppData 移行は行わず、現在の保存先だけを扱う。
+            let app_paths = crate::paths::resolve_app_paths()?;
+            if !app_paths.data_dir.is_dir() {
+                bail!("data folder not found: {}", app_paths.data_dir.display());
+            }
             let _lock = crate::paths::lock_data_dir_exclusively(&app_paths.data_dir)?;
+            if crate::paths::resolve_app_paths()?.data_dir != app_paths.data_dir {
+                bail!("data folder changed while acquiring the lock; please try again");
+            }
             let cwd = std::env::current_dir().context("failed to resolve current directory")?;
             let outcome = rebase_paths(&app_paths, &cwd, from, to.as_deref(), *apply)?;
             print_outcome(&outcome);

@@ -58,6 +58,16 @@ pub struct AppDataUseGuard {
     _file: File,
 }
 
+impl AppDataUseGuard {
+    fn from_locked_file(data_dir: &Path, file: File) -> Result<Self> {
+        // 移行が途中で止まった旧AppDataは、データがそろっていないので使わない。
+        if let Some(unfinished) = unfinished_migration(data_dir) {
+            return Err(unfinished.into());
+        }
+        Ok(Self { _file: file })
+    }
+}
+
 /// For writable Windows installer installations without env overrides, move existing
 /// legacy AppData (`%APPDATA%\BMZ Player` + `%LOCALAPPDATA%\BMZ Player\{cache,logs}`) into
 /// an adjacent `data/` directory before opening any database.
@@ -253,7 +263,7 @@ pub fn lock_data_dir_exclusively(data_dir: &Path) -> Result<AppDataUseGuard> {
         .open(&lock_path)
         .with_context(|| format!("failed to open data lock {}", lock_path.display()))?;
     match file.try_lock() {
-        Ok(()) => Ok(AppDataUseGuard { _file: file }),
+        Ok(()) => AppDataUseGuard::from_locked_file(data_dir, file),
         Err(TryLockError::WouldBlock) => bail!(
             "BMZ Player is using {}. Close every BMZ Player window and command that uses it, then try again",
             data_dir.display()
@@ -310,11 +320,7 @@ fn acquire_data_dir_shared_lock_inner(
     };
     match file.try_lock_shared() {
         Ok(()) => {
-            // 移行が途中で止まった旧AppDataは、データがそろっていないので使わない。
-            if let Some(unfinished) = unfinished_migration(data_dir) {
-                return Err(LockAcquireError::Other(unfinished.into()));
-            }
-            Ok(AppDataUseGuard { _file: file })
+            AppDataUseGuard::from_locked_file(data_dir, file).map_err(LockAcquireError::Other)
         }
         Err(TryLockError::WouldBlock) => Err(LockAcquireError::WouldBlock(anyhow::anyhow!(
             "data directory {} is exclusively locked by another migration or cleanup; please retry after it finishes",
@@ -2629,6 +2635,7 @@ roots = ["{external_norm}/ext-skin"]
         .unwrap();
         assert!(unfinished_migration(&appdata).is_none());
         assert!(acquire_appdata_shared_lock(&appdata).is_ok());
+        assert!(lock_data_dir_exclusively(&appdata).is_ok());
 
         // 確かめられないインストール先（外したドライブなど）を指す印は止める。
         write_marker(
@@ -2642,6 +2649,7 @@ roots = ["{external_norm}/ext-skin"]
         .unwrap();
         assert!(unfinished_migration(&appdata).is_some());
         assert!(acquire_appdata_shared_lock(&appdata).is_err());
+        assert!(lock_data_dir_exclusively(&appdata).is_err());
         let install_c = root.join("installed-c");
         std::fs::create_dir_all(&install_c).unwrap();
         assert!(matches!(resume(&install_c, &appdata).unwrap_err(), MigrationError::Deferred(_)));
