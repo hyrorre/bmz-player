@@ -98,6 +98,11 @@ The package type and how it is updated are also shown there.
 | Cache | Temporary files. They are recreated as needed if you delete them |
 | Bundled resources | Files bundled with BMZ Player. They are overwritten by updates |
 
+**Clear Cache** asks for confirmation, then deletes images and previews extracted from archives, the measured system BGM volume, and update files no longer in use.
+Use it when the cache has grown large or when Select screen images or previews do not show correctly.
+Deleted files are made again when needed. Settings, scores, replays, and songs are not deleted.
+**Troubleshooting** opens this page in your browser.
+
 Back up the user data folder to keep your settings and scores safe.
 Quit BMZ Player before making a backup.
 

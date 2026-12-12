@@ -1,4 +1,5 @@
 use super::*;
+use crate::paths::is_link_or_reparse_point as is_link;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{OnceLock, Weak, atomic::AtomicU64};
 
@@ -174,7 +175,7 @@ pub fn materialize_entry(
         .clone();
     std::fs::create_dir_all(cache_root)?;
     let cache_root = std::fs::canonicalize(cache_root)?;
-    let assets = directory(&cache_root, "song-archive-assets")?;
+    let assets = directory(&cache_root, super::ASSET_CACHE_DIR)?;
     let source_key = format!("{:x}", Sha256::digest(path.as_os_str().as_encoded_bytes()));
     let source_root = directory(&assets, &source_key)?;
     let generation_root = directory(&source_root, &expected.fingerprint)?;
@@ -281,16 +282,4 @@ fn plain_directory(path: &Path) -> Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
     ensure!(metadata.is_dir() && !is_link(&metadata), "unsafe archive cache directory");
     Ok(())
-}
-
-fn is_link(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
 }

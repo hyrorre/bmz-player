@@ -25,7 +25,8 @@ use std::{
         mpsc,
     },
 };
-use widgets::{format_bytes, group};
+pub(super) use widgets::format_bytes;
+use widgets::group;
 
 enum ResultView {
     /// A previewed or applied batch, with the error that stopped applying it.

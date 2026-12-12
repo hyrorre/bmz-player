@@ -815,6 +815,23 @@ fn save_loudness_cache(path: &Path, updates: &[LoudnessCacheEntry]) {
     }
 }
 
+/// Removes the loudness analysis cache; the next start of the system BGM analyzes it again.
+/// Returns the size of the removed file.
+pub(crate) fn remove_system_bgm_loudness_cache(cache_dir: &Path) -> std::io::Result<Option<u64>> {
+    let _cache_guard = system_bgm_loudness_cache_io_guard();
+    let path = cache_dir.join(SYSTEM_BGM_LOUDNESS_CACHE_FILE);
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || crate::paths::is_link_or_reparse_point(&metadata) {
+        return Ok(None);
+    }
+    std::fs::remove_file(&path)?;
+    Ok(Some(metadata.len()))
+}
+
 fn system_bgm_loudness_cache_io_guard() -> std::sync::MutexGuard<'static, ()> {
     SYSTEM_BGM_LOUDNESS_CACHE_IO
         .get_or_init(|| Mutex::new(()))

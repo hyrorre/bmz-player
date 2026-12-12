@@ -75,6 +75,7 @@ impl EguiLayer {
             profile_manager: ProfileManagerUiState::default(),
             directory_open_status: None,
             storage_description: None,
+            cache_cleanup: None,
             textures_lost: false,
         }
     }
@@ -689,6 +690,7 @@ impl EguiLayer {
                                         profile_root,
                                         directory_open_status,
                                         &mut self.storage_description,
+                                        &mut self.cache_cleanup,
                                         text,
                                     );
                                 });

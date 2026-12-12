@@ -617,6 +617,8 @@ pub struct EguiLayer {
     /// BMZ メニュー: OS のファイルマネージャでディレクトリを開いた直近結果。
     pub(super) directory_open_status: Option<DirectoryOpenStatus>,
     pub(super) storage_description: Option<StorageDescription>,
+    /// BMZ メニュー「保存先」: キャッシュの削除の確認・実行・結果。
+    pub(super) cache_cleanup: Option<Box<CacheCleanupUi>>,
     /// renderer を作り直したため、次のフレームで managed texture を全体送信する。
     pub(super) textures_lost: bool,
 }
@@ -687,6 +689,14 @@ pub enum EguiKeyConfigInput {
     NotHandled,
     Consumed,
     Action(EguiKeyConfigAction),
+}
+
+/// 「キャッシュを削除」の段階。
+#[derive(Debug)]
+pub(super) enum CacheCleanupUi {
+    Confirming,
+    Running(std::sync::mpsc::Receiver<crate::cache_cleanup::CacheCleanup>),
+    Done(crate::cache_cleanup::CacheCleanup),
 }
 
 #[derive(Debug, Clone)]
