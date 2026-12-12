@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::cli::DataCommand;
 use crate::paths::AppPaths;
 use crate::paths::rebase::{
-    PathRebaser, RebaseReport, SkinRefs, open_writable_db, rebase_collection_db,
+    PathRebaser, RebaseReport, SkinRefs, absolute, open_writable_db, rebase_collection_db,
     rebase_config_toml, rebase_library_db, rebase_profile_toml, verify_sqlite_integrity,
 };
 use crate::paths::{SQLITE_COMPANION_SUFFIXES, sqlite_companion_path};
@@ -27,11 +27,13 @@ pub fn run_data_command(cmd: &DataCommand) -> Result<()> {
             }
             let app_paths = canonical_data_paths(app_paths)?;
             let _lock = crate::paths::lock_data_dir_exclusively(&app_paths.data_dir)?;
-            if crate::paths::resolve_app_paths()?.data_dir.canonicalize()? != app_paths.data_dir {
+            let configured = crate::paths::resolve_app_paths()?;
+            if configured.data_dir.canonicalize()? != app_paths.data_dir {
                 bail!("data folder changed while acquiring the lock; please try again");
             }
             let cwd = std::env::current_dir().context("failed to resolve current directory")?;
-            let outcome = rebase_paths(&app_paths, &cwd, from, to.as_deref(), *apply)?;
+            let outcome =
+                rebase_paths_locked(&app_paths, &configured, &cwd, from, to.as_deref(), *apply)?;
             print_outcome(&outcome);
             Ok(())
         }
@@ -80,8 +82,9 @@ impl RebaseOutcome {
     }
 }
 
-fn rebase_paths(
+fn rebase_paths_locked(
     app_paths: &AppPaths,
+    configured: &AppPaths,
     cwd: &Path,
     from: &str,
     to: Option<&str>,
@@ -98,7 +101,7 @@ fn rebase_paths(
     }
     let to_is_data_dir = same_location(&to, data_dir);
     let skin_refs = if to_is_data_dir { SkinRefs::DataRelative } else { SkinRefs::Absolute };
-    let rebaser = PathRebaser::new(&from, &to, skin_refs);
+    let rebaser = PathRebaser::new(&from, &to, skin_refs).with_skin_paths(configured)?;
     let targets = rebase_targets(app_paths)?;
 
     // 先に全部を数える。書き換えるのは、確認の後（`--apply`）に書き換えるものがある場合だけ。
@@ -377,31 +380,6 @@ fn print_outcome(outcome: &RebaseOutcome) {
     } else {
         println!("Nothing was changed. Run again with --apply to rewrite these paths.");
     }
-}
-
-/// 「..」の直前でリンク先を解決する。移動済みで存在しない部分だけは字面で親へ戻る。
-fn absolute(cwd: &Path, path: &Path) -> Result<PathBuf> {
-    use std::path::Component;
-    // Windows の正準パスに join すると、リンクの解決より先に .. が消えることがある。
-    let mut resolved = if path.is_absolute() { PathBuf::new() } else { cwd.to_path_buf() };
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                match resolved.canonicalize() {
-                    Ok(real) => resolved = real,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(error)
-                            .with_context(|| format!("failed to resolve {}", resolved.display()));
-                    }
-                }
-                resolved.pop();
-            }
-            _ => resolved.push(part.as_os_str()),
-        }
-    }
-    Ok(resolved)
 }
 
 fn same_location(left: &Path, right: &Path) -> bool {

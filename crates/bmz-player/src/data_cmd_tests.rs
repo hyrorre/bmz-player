@@ -1,6 +1,17 @@
 use super::*;
 use crate::paths::normalize_library_path;
 
+fn rebase_paths(
+    configured: &AppPaths,
+    cwd: &Path,
+    from: &str,
+    to: Option<&str>,
+    apply: bool,
+) -> Result<RebaseOutcome> {
+    let real = canonical_data_paths(configured.clone())?;
+    rebase_paths_locked(&real, configured, cwd, from, to, apply)
+}
+
 /// 移した後の保存先。設定とDBは、まだ元の場所（`old`）を指している。
 struct MovedData {
     _temp: tempfile::TempDir,
@@ -335,23 +346,23 @@ fn linked_data_root_uses_the_same_real_folder_for_files_and_backup() {
     assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
 }
 
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let status = std::process::Command::new("cmd")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .status()
+            .unwrap();
+        assert!(status.success(), "failed to create {}", link.display());
+    }
+}
+
 #[test]
 fn from_and_to_resolve_links_before_parent_components() {
-    fn link_dir(target: &Path, link: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target, link).unwrap();
-        #[cfg(windows)]
-        {
-            let status = std::process::Command::new("cmd")
-                .args(["/D", "/C", "mklink", "/J"])
-                .arg(link)
-                .arg(target)
-                .status()
-                .unwrap();
-            assert!(status.success(), "failed to create {}", link.display());
-        }
-    }
-
     let data = moved_data();
     let root = data._temp.path();
     let cwd = root.canonicalize().unwrap();
@@ -380,6 +391,196 @@ fn from_and_to_resolve_links_before_parent_components() {
     );
     let same = rebase_paths(&data.app_paths, &cwd, "to-link/..", None, true).unwrap_err();
     assert!(same.to_string().contains("same folder"));
+}
+
+#[test]
+fn linked_data_root_preserves_the_grant_key_used_at_startup() {
+    let data = moved_data();
+    let alias = data._temp.path().join("alias");
+    let target = data._temp.path().join("new").join("bmz-player").join("data");
+    link_dir(&target, &alias);
+    let configured = AppPaths::from_dirs(
+        data.app_paths.resource_dir.clone(),
+        alias.clone(),
+        alias.join("cache"),
+        alias.join("logs"),
+    );
+    let profile = data.new.join("profiles/default/profile.toml");
+    let old = normalize_library_path(&data.old.to_string_lossy());
+    let real = data.new.join("custom/select.lua");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "return {}").unwrap();
+    std::fs::write(
+        &profile,
+        format!(
+            r#"
+[skin]
+select = "{old}/custom/select.lua"
+[skin.external_access."{old}/custom/select.lua"]
+entry = "{old}/custom/select.lua"
+roots = ["{old}/custom"]
+"#
+        ),
+    )
+    .unwrap();
+    let outcome = rebase_paths(&configured, &data.new, &old, None, true).unwrap();
+    assert!(outcome.backup.unwrap().starts_with(data.new.join("backups")));
+    let doc: toml::Table = toml::from_str(&std::fs::read_to_string(&profile).unwrap()).unwrap();
+    assert_eq!(doc["skin"]["select"].as_str(), Some("data:custom/select.lua"));
+    let key = configured.skin_access_key(&alias.join("custom/select.lua")).unwrap();
+    let grant = &doc["skin"]["external_access"][&key];
+    assert_eq!(grant["entry"].as_str().unwrap(), normalize_library_path(&real.to_string_lossy()));
+    assert_eq!(
+        grant["roots"][0].as_str().unwrap(),
+        normalize_library_path(&data.new.join("custom").to_string_lossy())
+    );
+}
+
+#[test]
+fn linked_external_destination_keeps_the_key_logical_and_the_entry_pinned() {
+    let data = moved_data();
+    let alias = data._temp.path().join("alias");
+    let target = data._temp.path().join("external");
+    std::fs::create_dir_all(target.join("skins")).unwrap();
+    link_dir(&target, &alias);
+    let physical = normalize_library_path(&target.canonicalize().unwrap().to_string_lossy());
+    let profile = data.new.join("profiles/default/profile.toml");
+    let old = normalize_library_path(&data.old.to_string_lossy());
+    std::fs::write(
+        &profile,
+        format!(
+            r#"
+[skin]
+select = "{old}/skins/select.lua"
+[skin.select_options]
+mode = "active"
+[skin.history."select::{physical}/skins/select.lua".options]
+mode = "saved"
+[skin.external_access."{old}/skins/select.lua"]
+entry = "{old}/skins/select.lua"
+roots = ["{old}/skins"]
+"#
+        ),
+    )
+    .unwrap();
+    let outcome = rebase_paths(&data.app_paths, &data.new, &old, alias.to_str(), true).unwrap();
+    assert!(!outcome.to_is_data_dir);
+    let doc: toml::Table = toml::from_str(&std::fs::read_to_string(&profile).unwrap()).unwrap();
+    let logical = data.app_paths.skin_access_key(&alias.join("skins/select.lua")).unwrap();
+    assert_eq!(doc["skin"]["select_options"]["mode"].as_str(), Some("saved"));
+    assert_eq!(
+        doc["skin"]["history"][&format!("select::{old}/skins/select.lua")]["options"]["mode"]
+            .as_str(),
+        Some("active")
+    );
+    assert_eq!(doc["skin"]["select"].as_str().unwrap(), logical);
+    let grant = &doc["skin"]["external_access"][&logical];
+    assert_eq!(grant["entry"].as_str().unwrap(), format!("{physical}/skins/select.lua"));
+    assert_eq!(grant["roots"][0].as_str().unwrap(), format!("{physical}/skins"));
+}
+
+#[test]
+fn rebasing_must_not_grant_an_external_skin_the_entire_volume() {
+    let data = moved_data();
+    let profile = data.new.join("profiles/default/profile.toml");
+    let text = format!(
+        "[skin.external_access.'/external/select.lua']\nentry = '/external/select.lua'\nroots = ['/external', '{}']\n",
+        normalize_library_path(&data.old.to_string_lossy())
+    );
+    std::fs::write(&profile, &text).unwrap();
+    let root = data.new.ancestors().last().unwrap();
+    for destination in [root, data.new.parent().unwrap()] {
+        for apply in [false, true] {
+            let error = rebase_paths(
+                &data.app_paths,
+                &data.new,
+                &data.old.to_string_lossy(),
+                destination.to_str(),
+                apply,
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("too broad"), "{error:#}");
+            assert_eq!(std::fs::read_to_string(&profile).unwrap(), text);
+            assert!(!data.new.join("backups").exists());
+        }
+    }
+}
+
+#[test]
+fn ordinary_parent_steps_keep_ancestor_aliases_for_matching() {
+    let data = moved_data();
+    let root = data._temp.path();
+    let real = root.join("real");
+    let alias = root.join("alias");
+    std::fs::create_dir_all(real.join("child")).unwrap();
+    link_dir(&real, &alias);
+    let config = format!(
+        "[screenshot]\ndir = '{}/photos'\n[downloads]\nhttp_save_dir = '{}/songs'\n",
+        normalize_library_path(&alias.to_string_lossy()),
+        normalize_library_path(&real.canonicalize().unwrap().to_string_lossy())
+    );
+    std::fs::write(&data.app_paths.config_toml, config).unwrap();
+    let applied = rebase_paths(&data.app_paths, root, "alias/child/..", None, true).unwrap();
+    assert_eq!(applied.changed(), 2);
+    let saved = std::fs::read_to_string(&data.app_paths.config_toml).unwrap();
+    let dest = normalize_library_path(&data.new.to_string_lossy());
+    assert!(saved.contains(&format!("{dest}/photos")), "{saved}");
+    assert!(saved.contains(&format!("{dest}/songs")), "{saved}");
+}
+
+#[test]
+fn stored_paths_with_link_parent_steps_are_matched_by_their_location() {
+    let data = moved_data();
+    let root = data._temp.path();
+    let from = root.join("from");
+    let other = root.join("other");
+    std::fs::create_dir_all(other.join("child")).unwrap();
+    std::fs::create_dir_all(from.join("child")).unwrap();
+    link_dir(&other.join("child"), &from.join("out"));
+    link_dir(&from.join("child"), &other.join("in"));
+    let outside = format!("{}/out/../outside", normalize_library_path(&from.to_string_lossy()));
+    let inside = format!("{}/in/../inside", normalize_library_path(&other.to_string_lossy()));
+    let text =
+        format!("[screenshot]\ndir = '{outside}'\n[downloads]\nhttp_save_dir = '{inside}'\n");
+    std::fs::write(&data.app_paths.config_toml, text).unwrap();
+    let result = rebase_paths(&data.app_paths, root, "from", None, true).unwrap();
+    assert_eq!(result.changed(), 1);
+    let saved: toml::Table =
+        toml::from_str(&std::fs::read_to_string(&data.app_paths.config_toml).unwrap()).unwrap();
+    assert_eq!(saved["screenshot"]["dir"].as_str(), Some(outside.as_str()));
+    let dest = normalize_library_path(&data.new.to_string_lossy());
+    assert_eq!(saved["downloads"]["http_save_dir"].as_str().unwrap(), format!("{dest}/inside"));
+}
+
+#[test]
+fn a_broken_link_before_parent_must_not_expand_the_rewrite_scope() {
+    let data = moved_data();
+    let root = data._temp.path();
+    let missing = root.join("detached");
+    std::fs::create_dir(&missing).unwrap();
+    link_dir(&missing, &root.join("link"));
+    std::fs::remove_dir(missing).unwrap();
+    let config = std::fs::read(&data.app_paths.config_toml).unwrap();
+    for (from, to) in [("link/..", None), ("old/bmz-player/data", Some("link/.."))] {
+        let error = rebase_paths(&data.app_paths, root, from, to, true).unwrap_err();
+        assert!(format!("{error:#}").contains("link"), "{error:#}");
+        assert!(!data.new.join("backups").exists());
+        assert_eq!(std::fs::read(&data.app_paths.config_toml).unwrap(), config);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn drive_relative_arguments_are_rejected_on_both_sides() {
+    let data = moved_data();
+    for drive in ["C:", "C:photos"] {
+        for (from, to) in [(drive, None), ("old", Some(drive))] {
+            let error =
+                rebase_paths(&data.app_paths, data._temp.path(), from, to, true).unwrap_err();
+            assert!(error.to_string().contains("drive-relative"), "{error:#}");
+        }
+    }
+    assert!(!data.new.join("backups").exists());
 }
 
 #[cfg(unix)]

@@ -257,52 +257,13 @@ pub(in crate::ui) fn switch_skin_slot(
 }
 
 pub(super) fn skin_history_path(app_paths: &AppPaths, skin: &SkinConfig, path: &str) -> String {
-    let path = path.trim();
-    let Some(resolved) = app_paths.resolve_optional_path_ref(path).ok().flatten() else {
-        return path.to_owned();
-    };
-    let grant = if skin.external_access.is_empty() {
-        None
-    } else {
-        app_paths.skin_access_key(&resolved).ok().and_then(|key| skin.external_access.get(&key))
-    };
-    let (entry, fallback) = if let Some(grant) = grant {
-        // Keep the identity pinned to the approved file even when the link is unavailable.
-        let entry = Path::new(&grant.entry);
-        if !entry.is_absolute() {
-            return path.to_owned();
+    app_paths.skin_history_path(path, |resolved| {
+        if skin.external_access.is_empty() {
+            return None;
         }
-        (entry, grant.entry.as_str())
-    } else {
-        (resolved.as_path(), path)
-    };
-    let reference = if path.starts_with(RESOURCE_PATH_PREFIX) {
-        app_paths.resource_path_ref(entry).or_else(|| app_paths.data_path_ref(entry))
-    } else if path.starts_with(DATA_PATH_PREFIX) {
-        app_paths.data_path_ref(entry).or_else(|| app_paths.resource_path_ref(entry))
-    } else {
-        let data = app_paths.data_path_ref(entry);
-        let resource = app_paths.resource_path_ref(entry);
-        match (data, resource) {
-            (Some(data), Some(resource)) => {
-                let data_relative = data.strip_prefix(DATA_PATH_PREFIX).unwrap_or_default();
-                let resource_relative =
-                    resource.strip_prefix(RESOURCE_PATH_PREFIX).unwrap_or_default();
-                // A shared root is listed as bundled. A nested resource root may
-                // also be the only one that lists the skin in its catalog.
-                if data_relative == resource_relative
-                    || (resource_relative.starts_with("skins/")
-                        && !data_relative.starts_with("skins/"))
-                {
-                    Some(resource)
-                } else {
-                    Some(data)
-                }
-            }
-            (data, resource) => data.or(resource),
-        }
-    };
-    reference.unwrap_or_else(|| fallback.to_owned())
+        let key = app_paths.skin_access_key(resolved).ok()?;
+        Some(&skin.external_access.get(&key)?.entry)
+    })
 }
 
 fn save_skin_slot_history(skin: &mut SkinConfig, slot: SkinSlot, path: &str) {
@@ -359,12 +320,70 @@ fn restore_skin_slot_history(skin: &mut SkinConfig, slot: SkinSlot, app_paths: &
     *skin_slot_offsets_mut(skin, slot) = entry.offsets;
 }
 use super::*;
-use crate::paths::{DATA_PATH_PREFIX, RESOURCE_PATH_PREFIX};
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::profile_config::SkinAccessGrant;
+
+    #[test]
+    fn switching_after_rebase_does_not_overwrite_an_existing_destination_history() {
+        use crate::paths::rebase::{PathRebaser, RebaseReport, SkinRefs, rebase_profile_text};
+        let temp = tempfile::tempdir().unwrap();
+        let paths = app_paths(&temp);
+        let old = temp.path().join("old");
+        let path = crate::paths::normalize_library_path(&old.join("skins/a").to_string_lossy());
+        let text = format!(
+            r#"
+[skin]
+select = "{path}"
+play7 = "{path}"
+[skin.select_options]
+mode = "active"
+[skin.select_files]
+notes = "old.png"
+[[skin.select_offsets]]
+id = 20
+x = 10
+[skin.history."select::{path}".options]
+mode = "old"
+[skin.history."select::data:skins/a".options]
+mode = "new"
+[skin.history."select::data:skins/a".files]
+notes = "new.png"
+"#
+        );
+        // 保存するパスは絶対パスでも、画面は data: を履歴のキーに使う。
+        let rebaser =
+            PathRebaser::new(&old.join("skins"), &paths.data_dir.join("skins"), SkinRefs::Absolute)
+                .with_skin_paths(&paths)
+                .unwrap();
+        let updated =
+            rebase_profile_text(&text, &rebaser, &mut RebaseReport::default()).unwrap().unwrap();
+        let doc: toml::Table = toml::from_str(&updated).unwrap();
+        let mut skin: SkinConfig = doc["skin"].clone().try_into().unwrap();
+        assert_eq!(
+            skin.select,
+            crate::paths::normalize_library_path(&paths.data_dir.join("skins/a").to_string_lossy())
+        );
+        assert_eq!(skin.play7, skin.select);
+        assert_eq!(skin.select_options["mode"], "new");
+        assert_eq!(skin.select_files["notes"], "new.png");
+        assert!(skin.select_offsets.is_empty());
+        assert!(switch_skin_slot(
+            &mut skin,
+            SkinSlot::Select,
+            &paths,
+            "resource:skins/default".into()
+        ));
+        let mut skin: SkinConfig = toml::from_str(&toml::to_string(&skin).unwrap()).unwrap();
+        assert!(switch_skin_slot(&mut skin, SkinSlot::Select, &paths, "data:skins/a".into()));
+        assert_eq!(skin.select_options["mode"], "new");
+        let previous = &skin.history[&format!("select::{path}")];
+        assert_eq!(previous.options["mode"], "active");
+        assert_eq!(previous.files["notes"], "old.png");
+        assert_eq!(previous.offsets[0].x, 10);
+    }
 
     #[test]
     fn dotted_roots_restore_options_files_and_offsets_from_legacy_paths() {

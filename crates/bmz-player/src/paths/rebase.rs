@@ -5,7 +5,7 @@
 //! ライブラリ DB（`library.db`）、各プロファイルの `profile.toml` と `collection.db` に記録された
 //! 絶対パスのうち、元の場所の下にあるものだけ。ほかの場所を指すパスと相対パスは変えない。
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
@@ -71,6 +71,8 @@ pub(crate) struct PathRebaser {
     /// その中のパスは付け替え済みとみなし、二重に付け替えない。
     nested_new_root: Option<Vec<String>>,
     skin_refs: SkinRefs,
+    skin_key_root: Option<String>,
+    skin_paths: Option<super::AppPaths>,
 }
 
 impl PathRebaser {
@@ -92,7 +94,24 @@ impl PathRebaser {
         let nested_new_root = (!new_segments.is_empty()
             && old_prefixes.iter().any(|prefix| starts_with_segments(&new_segments, prefix)))
         .then_some(new_segments);
-        Self { old_prefixes, new_root, nested_new_root, skin_refs }
+        Self {
+            old_prefixes,
+            new_root,
+            nested_new_root,
+            skin_refs,
+            skin_key_root: None,
+            skin_paths: None,
+        }
+    }
+
+    /// data: は通常起動時の保存先の表記で解決される。許可キーだけはリンク名を残し、
+    /// 許可先を固定する entry や roots は移動先の実体を使う。
+    pub(crate) fn with_skin_paths(mut self, paths: &super::AppPaths) -> Result<Self> {
+        if self.skin_refs == SkinRefs::DataRelative {
+            self.skin_key_root = Some(paths.skin_access_key(&paths.data_dir)?);
+        }
+        self.skin_paths = Some(paths.clone());
+        Ok(self)
     }
 
     fn relative_under_old(&self, raw: &str) -> Option<String> {
@@ -122,11 +141,15 @@ impl PathRebaser {
     }
 
     pub(crate) fn rebase_absolute(&self, raw: &str) -> Option<String> {
+        self.rebase_under(raw, &self.new_root)
+    }
+
+    fn rebase_under(&self, raw: &str, root: &str) -> Option<String> {
         let relative = self.relative_under_old(raw)?;
         if relative.is_empty() {
-            Some(self.new_root.clone())
+            Some(root.to_owned())
         } else {
-            Some(format!("{}/{relative}", self.new_root.trim_end_matches('/')))
+            Some(format!("{}/{relative}", root.trim_end_matches('/')))
         }
     }
 
@@ -149,12 +172,60 @@ fn starts_with_segments(segments: &[String], prefix: &[String]) -> bool {
         && segments.iter().zip(prefix).all(|(left, right)| segment_matches(left, right))
 }
 
+/// 引数と保存値で同じ規則を使う。通常の親へ戻るときは祖先のリンク名を残し、
+/// リンク自体に続く .. のときだけ、実体の親へ移る。リンク切れを移動済みと誤認しない。
+pub(crate) fn absolute(cwd: &Path, path: &Path) -> Result<PathBuf> {
+    #[cfg(windows)]
+    ensure!(
+        path.has_root() || !matches!(path.components().next(), Some(Component::Prefix(_))),
+        "drive-relative path is ambiguous, specify an absolute path: {}",
+        path.display()
+    );
+    // Windows の正準パスにまとめて join すると、リンクの解決より先に .. が消える。
+    let mut resolved = if path.is_absolute() { PathBuf::new() } else { cwd.to_path_buf() };
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(meta) if super::is_link_or_reparse_point(&meta) => {
+                        resolved = resolved.canonicalize().with_context(|| {
+                            format!("failed to resolve link {}", resolved.display())
+                        })?;
+                        ensure!(resolved.is_dir(), "not a directory: {}", resolved.display());
+                    }
+                    Ok(meta) => ensure!(meta.is_dir(), "not a directory: {}", resolved.display()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("failed to resolve {}", resolved.display()));
+                    }
+                }
+                ensure!(resolved.pop(), "path goes above the root: {}", path.display());
+            }
+            _ => resolved.push(part.as_os_str()),
+        }
+    }
+    Ok(resolved)
+}
+
 fn normalized_abs_segments(raw: &str) -> Vec<String> {
-    let normalized = normalize_library_path(raw);
+    let mut normalized = normalize_library_path(raw);
+    // 他OS由来の絶対パスは従来どおり字面で照合する。実体を判断できない保存値は残す。
+    if normalized.contains("/..")
+        && !(cfg!(unix) && normalized.starts_with("//"))
+        && Path::new(&normalized).is_absolute()
+        && normalized.split('/').any(|component| component == "..")
+    {
+        let Ok(resolved) = absolute(Path::new(""), Path::new(&normalized)) else {
+            return Vec::new();
+        };
+        normalized = normalize_library_path(&resolved.to_string_lossy());
+    }
     let unc = normalized.starts_with("//");
     let drive_abs = normalized.as_bytes().get(1) == Some(&b':')
         && normalized.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && normalized.as_bytes().get(2).is_none_or(|b| *b == b'/');
+        && normalized.as_bytes().get(2) == Some(&b'/');
     let posix_abs = normalized.starts_with('/') && !unc;
     if !unc && !drive_abs && !posix_abs {
         return Vec::new();
@@ -328,41 +399,83 @@ pub(crate) fn rebase_profile_text(
     }
 
     if let Some(toml::Value::Table(skin)) = doc.get_mut("skin") {
+        let mut grants = skin.remove("external_access");
+        if let Some(toml::Value::Table(access)) = grants.as_mut() {
+            let protected = rebaser
+                .skin_paths
+                .as_ref()
+                .map(super::AppPaths::protected_skin_dirs)
+                .unwrap_or_default();
+            // 承認済みの実体を移動したルートだけ解決する。個別の entry が別のリンク先に
+            // 変わっていても、新しい実体を自動承認しない。
+            let real_root = Path::new(&rebaser.new_root)
+                .canonicalize()
+                .ok()
+                .map(|path| normalize_library_path(&path.to_string_lossy()));
+            let grant_root = real_root.as_deref().unwrap_or(&rebaser.new_root);
+            rebase_skin_keys(
+                access,
+                report,
+                |key| {
+                    rebaser.rebase_under(
+                        key,
+                        rebaser.skin_key_root.as_deref().unwrap_or(&rebaser.new_root),
+                    )
+                },
+                |value, report| {
+                    let Some(grant) = value.as_table_mut() else { return Ok(()) };
+                    rebase_toml_string_field(grant, "entry", report, |v| {
+                        rebaser.rebase_under(v, grant_root)
+                    });
+                    if let Some(toml::Value::Array(roots)) = grant.get_mut("roots") {
+                        for root in roots {
+                            if let toml::Value::String(path) = root
+                                && let Some(updated) = rebaser.rebase_under(path, grant_root)
+                                && *path != updated
+                            {
+                                super::skin_access::check_skin_access_root(
+                                    Path::new(&updated),
+                                    &protected,
+                                )?;
+                                report.record(path, &updated);
+                                *path = updated;
+                            }
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        let history_path = |path: &str| {
+            let Some(paths) = &rebaser.skin_paths else { return path.to_owned() };
+            paths.skin_history_path(path, |resolved| {
+                let access = grants.as_ref()?.as_table()?;
+                let key = paths.skin_access_key(resolved).ok()?;
+                access.get(&key)?.get("entry")?.as_str()
+            })
+        };
         for key in SKIN_SLOT_KEYS {
-            rebase_toml_string_field(skin, key, report, |v| rebaser.rebase_skin_ref(v));
+            let Some(path) = skin.get(key).and_then(toml::Value::as_str) else { continue };
+            let Some(next) = rebaser.rebase_skin_ref(path) else { continue };
+            if next == path {
+                continue;
+            }
+            report.record(path, &next);
+            let previous = path.to_owned();
+            switch_rebased_skin_history(skin, key, &previous, &next, &history_path(&next));
+            skin.insert(key.to_owned(), toml::Value::String(next));
         }
 
         if let Some(toml::Value::Table(history)) = skin.get_mut("history") {
             rebase_skin_keys(
                 history,
                 report,
-                |key| rebase_skin_history_key(key, rebaser),
-                |_, _| {},
-            );
+                |key| rebase_skin_history_key(key, rebaser, &history_path),
+                |_, _| Ok(()),
+            )?;
         }
-        if let Some(toml::Value::Table(access)) = skin.get_mut("external_access") {
-            rebase_skin_keys(
-                access,
-                report,
-                |key| rebaser.rebase_absolute(key),
-                |value, report| {
-                    let Some(grant) = value.as_table_mut() else { return };
-                    rebase_toml_string_field(grant, "entry", report, |v| {
-                        rebaser.rebase_absolute(v)
-                    });
-                    if let Some(toml::Value::Array(roots)) = grant.get_mut("roots") {
-                        for root in roots {
-                            if let toml::Value::String(path) = root
-                                && let Some(updated) = rebaser.rebase_absolute(path)
-                                && *path != updated
-                            {
-                                report.record(path, &updated);
-                                *path = updated;
-                            }
-                        }
-                    }
-                },
-            );
+        if let Some(grants) = grants {
+            skin.insert("external_access".to_owned(), grants);
         }
     }
 
@@ -372,13 +485,53 @@ pub(crate) fn rebase_profile_text(
     Ok(Some(toml::to_string_pretty(&doc)?))
 }
 
+/// 移動先に履歴がある場合は通常のスキン切り替えと同様に、元の設定を退避して
+/// 移動先の設定を読み込む。次の切り替えで移動先の履歴を上書きしないため。
+fn switch_rebased_skin_history(
+    skin: &mut toml::Table,
+    slot: &str,
+    old: &str,
+    next: &str,
+    identity: &str,
+) {
+    let Some(history) = skin.get("history").and_then(toml::Value::as_table) else { return };
+    let new_key = format!("{slot}::{identity}");
+    let Some(saved) = history
+        .get(&new_key)
+        .or_else(|| history.get(&format!("{slot}::{next}")))
+        .or_else(|| history.get(next))
+        .or_else(|| history.get(identity))
+        .and_then(toml::Value::as_table)
+        .cloned()
+    else {
+        return;
+    };
+    let mut current = toml::Table::new();
+    for field in ["options", "files", "offsets"] {
+        let name = format!("{slot}_{field}");
+        if let Some(value) = skin.remove(&name) {
+            current.insert(field.to_owned(), value);
+        }
+        if let Some(value) = saved.get(field) {
+            skin.insert(name, value.clone());
+        }
+    }
+    if let Some(toml::Value::Table(history)) = skin.get_mut("history") {
+        // 旧形式のパスだけの履歴もスロット別のキーに復元する。
+        history.entry(new_key).or_insert(toml::Value::Table(saved));
+        if !current.is_empty() {
+            history.insert(format!("{slot}::{old}"), toml::Value::Table(current));
+        }
+    }
+}
+
 /// キーが衝突した場合は元の情報を丸ごと残す。許可の entry と roots だけを変更しない。
 fn rebase_skin_keys(
     table: &mut toml::Table,
     report: &mut RebaseReport,
     rewrite_key: impl Fn(&str) -> Option<String>,
-    rewrite_value: impl Fn(&mut toml::Value, &mut RebaseReport),
-) {
+    rewrite_value: impl Fn(&mut toml::Value, &mut RebaseReport) -> Result<()>,
+) -> Result<()> {
     let keys: Vec<_> = table.keys().cloned().collect();
     for key in keys {
         if let Some(next) = rewrite_key(&key).filter(|next| *next != key) {
@@ -388,21 +541,26 @@ fn rebase_skin_keys(
             }
             if let Some(mut value) = table.remove(&key) {
                 report.record(&key, &next);
-                rewrite_value(&mut value, report);
+                rewrite_value(&mut value, report)?;
                 table.insert(next, value);
             }
         } else if let Some(value) = table.get_mut(&key) {
-            rewrite_value(value, report);
+            rewrite_value(value, report)?;
         }
     }
+    Ok(())
 }
 
-fn rebase_skin_history_key(key: &str, rebaser: &PathRebaser) -> Option<String> {
+fn rebase_skin_history_key(
+    key: &str,
+    rebaser: &PathRebaser,
+    history_path: &impl Fn(&str) -> String,
+) -> Option<String> {
     if let Some((slot, path)) = key.split_once("::") {
-        let rewritten = rebaser.rebase_skin_ref(path)?;
+        let rewritten = history_path(&rebaser.rebase_skin_ref(path)?);
         Some(format!("{slot}::{rewritten}"))
     } else {
-        rebaser.rebase_skin_ref(key)
+        Some(history_path(&rebaser.rebase_skin_ref(key)?))
     }
 }
 

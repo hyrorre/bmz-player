@@ -47,6 +47,24 @@ fn skins_moved_into_the_data_folder_are_saved_relative_to_it() {
 }
 
 #[test]
+#[cfg(unix)]
+fn windows_network_paths_remain_distinct_from_posix_paths_with_the_same_names() {
+    let rebaser =
+        PathRebaser::new(Path::new("/server/share"), Path::new("/new"), SkinRefs::Absolute);
+    for value in ["//server/share/a/../outside", "//server/share/..songs/a"] {
+        assert_eq!(rebaser.rebase_absolute(value), None);
+    }
+}
+
+#[test]
+fn drive_relative_values_never_match_a_drive_root() {
+    let rebaser = PathRebaser::new(Path::new("C:/"), Path::new("/new"), SkinRefs::Absolute);
+    assert_eq!(rebaser.rebase_absolute("C:"), None);
+    assert_eq!(rebaser.rebase_absolute("C:relative"), None);
+    assert_eq!(rebaser.rebase_absolute("C:/file").as_deref(), Some("/new/file"));
+}
+
+#[test]
 fn roots_keep_their_separator_without_doubling_it_for_children() {
     let check = |root: &str| {
         let rebaser = PathRebaser::new(Path::new("/old"), Path::new(root), SkinRefs::Absolute);
@@ -185,6 +203,7 @@ fn conflicting_skin_history_and_grants_are_kept_intact() {
     let text = r#"
 [skin]
 select = "/old/bmz/data/skins/a"
+play7 = "/old/bmz/data/skins/other"
 [skin.history."select::/old/bmz/data/skins/a".options]
 mode = "old"
 [skin.history."select::data:skins/a".options]
@@ -201,9 +220,11 @@ roots = ["/other"]
     let mut report = RebaseReport::default();
     let result = rebase_profile_text(text, &rebaser, &mut report).unwrap().unwrap();
     let updated: toml::Table = toml::from_str(&result).unwrap();
-    assert_eq!(report.changed, 1);
+    assert_eq!(report.changed, 2);
     assert_eq!(report.skipped, 2);
     assert_eq!(updated["skin"]["select"].as_str(), Some("data:skins/a"));
+    assert_eq!(updated["skin"]["select_options"]["mode"].as_str(), Some("new"));
+    assert_eq!(updated["skin"]["play7"].as_str(), Some("data:skins/other"));
     for key in ["history", "external_access"] {
         assert_eq!(updated["skin"][key], original["skin"][key]);
     }

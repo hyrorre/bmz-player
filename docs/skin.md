@@ -1620,6 +1620,7 @@ roots = ["/opt/my-skins/theme", "/opt/my-skins/shared"]
 ```
 
 許可はentryごとに適用します。リンク先が変わった場合は`entry`と`roots`を更新します。
+[`data rebase-paths`](linux-tar.md#保存済みのパスを付け替える)で保存先を移したときも、許可キーは選択したパス、`entry`と`roots`は移動先の実体に対応します。個々のスキンファイルのリンク先変更は自動承認しません。
 取り消す場合は、アプリを終了して対応する`skin.external_access`の項目を削除します。
 アプリ内で許可設定の変更を読み込んだ場合は、読み込み世代、document/資源キャッシュ、
 Luaメモリoverlay、描画用Lua VMを無効化します。
