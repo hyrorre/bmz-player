@@ -644,6 +644,19 @@ fn open_preview_db(path: &Path) -> Result<(Option<tempfile::TempDir>, Connection
     Ok((Some(temp), conn))
 }
 
+/// SQLite は READ_WRITE の要求でも、権限がなければ読み取り専用で開くことがある。
+/// 適用時にプレビューの分岐へ入らないよう、事前確認と実際の更新で同じ検査をする。
+pub(crate) fn open_writable_db(path: &Path) -> Result<Connection> {
+    ensure!(!path.metadata()?.permissions().readonly(), "read-only database: {}", path.display());
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .with_context(|| format!("failed to open {} for writing", path.display()))?;
+    ensure!(!conn.is_readonly(rusqlite::MAIN_DB)?, "read-only database: {}", path.display());
+    Ok(conn)
+}
+
 fn rebase_sqlite_db(
     path: &Path,
     apply: bool,
@@ -651,16 +664,11 @@ fn rebase_sqlite_db(
 ) -> Result<()> {
     // 接続が閉じるまでプレビューの一時フォルダを保持する。
     let (_temp, mut conn) = if apply {
-        Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map(|conn| (None, conn))
-        .map_err(anyhow::Error::from)
+        (None, open_writable_db(path)?)
     } else {
         open_preview_db(path)
-    }
-    .with_context(|| format!("failed to open SQLite database {}", path.display()))?;
+            .with_context(|| format!("failed to open SQLite database {}", path.display()))?
+    };
     let behavior =
         if apply { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred };
     conn.busy_timeout(Duration::from_secs(5))?;

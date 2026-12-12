@@ -176,23 +176,99 @@ fn applying_never_reuses_an_existing_temporary_file() {
     assert_eq!(std::fs::read(temp).unwrap(), b"keep");
 }
 
+fn moved_data_with_collection() -> MovedData {
+    let data = moved_data();
+    let conn = Connection::open(data.new.join("profiles/default/collection.db")).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE favorite_charts (chart_sha256 TEXT PRIMARY KEY, folder_hint TEXT);",
+    )
+    .unwrap();
+    conn.execute("INSERT INTO favorite_charts VALUES ('a', ?1)", [data.old.to_str().unwrap()])
+        .unwrap();
+    data
+}
+
+#[test]
+fn read_only_databases_stop_apply_before_any_file_changes() {
+    for relative in ["library.db", "profiles/default/collection.db"] {
+        let data = moved_data_with_collection();
+        let db = data.new.join(relative);
+        let config = std::fs::read(&data.app_paths.config_toml).unwrap();
+        let profile = data.new.join("profiles/default/profile.toml");
+        let saved_profile = std::fs::read(&profile).unwrap();
+        let library = std::fs::read(&data.app_paths.library_db).unwrap();
+        let before = std::fs::read(&db).unwrap();
+        let original = db.metadata().unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&db, read_only).unwrap();
+        let run = |apply| {
+            rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, apply)
+        };
+        let preview = run(false);
+        let result = run(true);
+        std::fs::set_permissions(&db, original).unwrap();
+        assert_eq!(preview.unwrap().changed(), 5);
+        let message = format!("{:#}", result.unwrap_err());
+        assert!(message.contains(&db.display().to_string()), "{message}");
+        assert_eq!(std::fs::read(&db).unwrap(), before);
+        assert_eq!(std::fs::read(&data.app_paths.library_db).unwrap(), library);
+        assert_eq!(std::fs::read(&data.app_paths.config_toml).unwrap(), config);
+        assert_eq!(std::fs::read(&profile).unwrap(), saved_profile);
+        assert!(!data.new.join("backups").exists());
+        assert!(run(true).unwrap().applied);
+        assert_eq!(run(false).unwrap().changed(), 0);
+    }
+}
+
+#[test]
+fn read_only_sqlite_companions_stop_apply_before_saving_toml() {
+    for suffix in SQLITE_COMPANION_SUFFIXES {
+        let data = moved_data();
+        let db = &data.app_paths.library_db;
+        let source = data._temp.path().join("source.db");
+        std::fs::copy(db, &source).unwrap();
+        let writer = Connection::open(&source).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA wal_autocheckpoint = 0;
+             INSERT INTO chart_files VALUES (2, '/external/b.bms');",
+            )
+            .unwrap();
+        let wal = sqlite_companion_path(db, "-wal");
+        std::fs::copy(sqlite_companion_path(&source, "-wal"), &wal).unwrap();
+        drop(writer);
+        let file = sqlite_companion_path(db, suffix);
+        if file != wal {
+            std::fs::write(&file, []).unwrap();
+        }
+        let pending = std::fs::read(&wal).unwrap();
+        let config = std::fs::read(&data.app_paths.config_toml).unwrap();
+        let original = file.metadata().unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&file, read_only).unwrap();
+        let run = |apply| {
+            rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, apply)
+        };
+        let preview = run(false);
+        let result = run(true);
+        std::fs::set_permissions(&file, original).unwrap();
+        assert_eq!(preview.unwrap().changed(), 4);
+        let message = format!("{:#}", result.unwrap_err());
+        assert!(message.contains(&file.display().to_string()), "{message}");
+        assert!(!data.new.join("backups").exists());
+        assert_eq!(std::fs::read(&data.app_paths.config_toml).unwrap(), config);
+        assert_eq!(std::fs::read(&wal).unwrap(), pending);
+    }
+}
+
 #[test]
 fn hard_linked_databases_stop_apply_before_any_file_changes() {
     for relative in ["library.db", "profiles/default/collection.db"] {
-        let data = moved_data();
+        let data = moved_data_with_collection();
         let db = data.new.join(relative);
-        if relative.ends_with("collection.db") {
-            let conn = Connection::open(&db).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE favorite_charts (chart_sha256 TEXT PRIMARY KEY, folder_hint TEXT);",
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO favorite_charts VALUES ('a', ?1)",
-                [data.old.to_str().unwrap()],
-            )
-            .unwrap();
-        }
         let outside = data._temp.path().join("original.db");
         std::fs::hard_link(&db, &outside).unwrap();
         let before = std::fs::read(&outside).unwrap();
@@ -220,7 +296,7 @@ fn hard_linked_sqlite_companions_are_not_writable_targets() {
         std::fs::write(&outside, b"keep").unwrap();
         std::fs::hard_link(&outside, sqlite_companion_path(&data.app_paths.library_db, suffix))
             .unwrap();
-        assert!(check_db_links(&data.app_paths.library_db).is_err());
+        assert!(check_db_for_update(&data.app_paths.library_db).is_err());
         assert_eq!(std::fs::read(outside).unwrap(), b"keep");
     }
 }

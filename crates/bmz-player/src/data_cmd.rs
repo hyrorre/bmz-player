@@ -12,8 +12,8 @@ use rusqlite::{Connection, OpenFlags};
 use crate::cli::DataCommand;
 use crate::paths::AppPaths;
 use crate::paths::rebase::{
-    PathRebaser, RebaseReport, SkinRefs, rebase_collection_db, rebase_config_toml,
-    rebase_library_db, rebase_profile_toml, verify_sqlite_integrity,
+    PathRebaser, RebaseReport, SkinRefs, open_writable_db, rebase_collection_db,
+    rebase_config_toml, rebase_library_db, rebase_profile_toml, verify_sqlite_integrity,
 };
 use crate::paths::{SQLITE_COMPANION_SUFFIXES, sqlite_companion_path};
 
@@ -122,7 +122,7 @@ fn rebase_paths(
     // SQLite は同じファイルを直接更新する。途中のプロファイルで失敗しないよう全件を先に調べる。
     for target in &changed {
         if matches!(target.kind, TargetKind::Library | TargetKind::Collection) {
-            check_db_links(&target.path)?;
+            check_db_for_update(&target.path)?;
         }
     }
     let backup = create_backup_dir(data_dir)?;
@@ -151,19 +151,35 @@ fn rebase_paths(
     Ok(outcome)
 }
 
-fn check_db_links(db: &Path) -> Result<()> {
+fn check_db_for_update(db: &Path) -> Result<()> {
     for suffix in std::iter::once("").chain(SQLITE_COMPANION_SUFFIXES) {
         let path = sqlite_companion_path(db, suffix);
         bmz_updater::manifest::reject_link(&path)?;
         if !suffix.is_empty() && !path.try_exists()? {
             continue;
         }
+        let metadata = std::fs::symlink_metadata(&path)?;
+        if !metadata.is_file() {
+            bail!("not a regular database file: {}", path.display());
+        }
         let count = file_link_count(&path)
             .with_context(|| format!("failed to check hard links for {}", path.display()))?;
         if count != 1 {
             bail!("refusing to update a database with hard links: {}", path.display());
         }
+        if !suffix.is_empty() {
+            // BEGIN IMMEDIATE で検査すると WAL を書き戻しうる。既存ファイルを開くだけにする。
+            if metadata.permissions().readonly() {
+                bail!("read-only SQLite companion: {}", path.display());
+            }
+            std::fs::File::options()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .with_context(|| format!("cannot update {}", path.display()))?;
+        }
     }
+    open_writable_db(db)?;
     Ok(())
 }
 

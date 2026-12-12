@@ -269,8 +269,15 @@ fn preview_reads_a_read_only_database_without_attempting_updates() {
     let before = std::fs::read(&db).unwrap();
     let mut preview = RebaseReport::default();
     let result = rebase_library_db(&db, &rebaser(SkinRefs::DataRelative), &mut preview, false);
+    let apply = rebase_library_db(
+        &db,
+        &rebaser(SkinRefs::DataRelative),
+        &mut RebaseReport::default(),
+        true,
+    );
     std::fs::set_permissions(&db, original).unwrap();
     result.unwrap();
+    assert!(apply.is_err(), "applying must reject a read-only database");
     assert_eq!(preview.changed, 2);
     assert_eq!(std::fs::read(db).unwrap(), before);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
