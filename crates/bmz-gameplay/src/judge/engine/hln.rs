@@ -334,6 +334,9 @@ impl JudgeEngine {
                     body.active = Some(active);
                     outcome.consumed_input = true;
                 } else if input.kind == InputKind::Release
+                    // advance_hln already closed the automatic tail at its exact
+                    // time. An overlapping body is still held until its own end.
+                    && input.source != InputSource::Auto
                     && (input.scratch_direction.is_none()
                         || active.scratch_direction.is_none()
                         || input.scratch_direction == active.scratch_direction)

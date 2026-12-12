@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bmz_chart::model::{LongNoteMode, NoteEvent, NoteKind, PlayableChart};
 use bmz_core::ids::NoteId;
-use bmz_core::input::{InputEvent, InputKind, ScratchDirection};
+use bmz_core::input::{InputEvent, InputKind, InputSource, ScratchDirection};
 use bmz_core::judge::{Judge, TimingSide};
 use bmz_core::lane::{KeyMode, LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
@@ -794,7 +794,10 @@ impl JudgeEngine {
             lane_state.active_long = Some(active);
             return JudgeOutcome::default();
         }
-        if matches!(input.lane, Lane::Scratch | Lane::Scratch2)
+        // Autoplay emits one edge per chart object, never a physical reverse
+        // edge. Its next press must remain eligible even inside the 30 ms window.
+        if input.source != InputSource::Auto
+            && matches!(input.lane, Lane::Scratch | Lane::Scratch2)
             && matches!(active.mode, LongNoteMode::Cn | LongNoteMode::Hcn)
             && let Some(start_direction) = active.scratch_direction
             && input.scratch_direction == Some(start_direction)

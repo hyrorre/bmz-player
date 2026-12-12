@@ -1,4 +1,5 @@
 use bmz_chart::model::{NoteKind, PlayableChart};
+use bmz_core::ids::NoteId;
 use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource, ScratchDirection};
 use bmz_core::lane::{LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
@@ -8,6 +9,7 @@ pub struct AutoplayController {
     next_note_index: [usize; LANE_COUNT],
     lanes: [bool; LANE_COUNT],
     next_scratch_direction: [ScratchDirection; LANE_COUNT],
+    held_scratches: Vec<(Lane, NoteId, Option<ScratchDirection>)>,
 }
 
 impl Default for AutoplayController {
@@ -16,6 +18,7 @@ impl Default for AutoplayController {
             next_note_index: [0; LANE_COUNT],
             lanes: [true; LANE_COUNT],
             next_scratch_direction: [ScratchDirection::Down; LANE_COUNT],
+            held_scratches: Vec::new(),
         }
     }
 }
@@ -26,11 +29,7 @@ impl AutoplayController {
         for lane in lanes {
             enabled[lane.index()] = true;
         }
-        Self {
-            next_note_index: [0; LANE_COUNT],
-            lanes: enabled,
-            next_scratch_direction: [ScratchDirection::Down; LANE_COUNT],
-        }
+        Self { lanes: enabled, ..Self::default() }
     }
 
     pub fn is_full(&self) -> bool {
@@ -57,6 +56,9 @@ impl AutoplayController {
                 match note.kind {
                     NoteKind::Tap | NoteKind::LongStart => {
                         let scratch_direction = self.next_scratch_direction(lane);
+                        if note.kind == NoteKind::LongStart && scratch_direction.is_some() {
+                            self.held_scratches.push((lane, note.id, scratch_direction));
+                        }
                         out.push(InputEvent {
                             lane,
                             kind: InputKind::Press,
@@ -72,7 +74,7 @@ impl AutoplayController {
                         time: note.time,
                         source: InputSource::Auto,
                         device_kind: InputDeviceKind::Keyboard,
-                        scratch_direction: None,
+                        scratch_direction: self.release_scratch(chart, lane, note.id),
                     }),
                     NoteKind::Invisible
                     | NoteKind::Mine
@@ -92,10 +94,50 @@ impl AutoplayController {
     /// Viewer 再生の開始位置より前にある入力を、判定やキー音を発生させずに飛ばす。
     /// 境界時刻のノートはその位置からの再生対象として残す。
     pub fn skip_before(&mut self, chart: &PlayableChart, start_time: TimeUs) {
+        // A hold restored by a viewer seek has no directional press.
+        self.held_scratches.clear();
+        for pair in &chart.long_notes {
+            if matches!(pair.lane, Lane::Scratch | Lane::Scratch2)
+                && self.is_lane_enabled(pair.lane)
+                && pair.start_time < start_time
+                && start_time <= pair.end_time
+                && !chart.is_dummy_long(pair)
+            {
+                self.held_scratches.push((pair.lane, pair.start_note_id, None));
+            }
+        }
+        self.resume_at(chart, start_time);
+    }
+
+    /// A conditional branch moves the cursors but retains already played heads.
+    pub(crate) fn resume_at(&mut self, chart: &PlayableChart, start_time: TimeUs) {
         for lane in Lane::ALL {
             self.next_note_index[lane.index()] =
                 chart.notes_for_lane(lane).partition_point(|note| note.time < start_time);
         }
+    }
+
+    fn release_scratch(
+        &mut self,
+        chart: &PlayableChart,
+        lane: Lane,
+        end: NoteId,
+    ) -> Option<ScratchDirection> {
+        let mut held = self.held_scratches.iter().enumerate().filter(|(_, (l, ..))| *l == lane);
+        let (mut index, _) = held.next()?;
+        // Only overlapping holds require resolving a particular pair. The
+        // ordinary case never scans the chart, even for very long songs.
+        if held.next().is_some() {
+            let pair = chart
+                .long_notes
+                .iter()
+                .find(|pair| pair.lane == lane && pair.end_note_id == end)?;
+            index = self
+                .held_scratches
+                .iter()
+                .position(|&(l, id, _)| l == lane && id == pair.start_note_id)?;
+        }
+        self.held_scratches.swap_remove(index).2
     }
 
     fn next_scratch_direction(&mut self, lane: Lane) -> Option<ScratchDirection> {

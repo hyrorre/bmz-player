@@ -93,6 +93,26 @@ pub struct LaneKeyHold {
 }
 
 impl LaneKeyHold {
+    pub(super) fn apply_input(
+        &mut self,
+        input: InputEvent,
+        active: Option<&crate::judge::model::ActiveLongNote>,
+    ) {
+        // Autoplay owns one beam per lane. Each edge replaces the previous
+        // state, including any tap whose 80 ms timer has not fired yet.
+        if input.source == InputSource::Auto {
+            *self = Self::default();
+            if input.kind == InputKind::Release
+                && let Some(remaining) = active
+                && remaining.end.end_time > input.time
+            {
+                self.update(InputKind::Press, remaining.scratch_direction);
+                return;
+            }
+        }
+        self.update(input.kind, input.scratch_direction);
+    }
+
     pub fn update(&mut self, kind: InputKind, direction: Option<ScratchDirection>) {
         use ScratchDirection::{Down, Up};
         let index = match direction {
@@ -124,7 +144,7 @@ pub fn update_lane_key_states(session: &mut GameSession, inputs: &[InputEvent]) 
     for input in inputs {
         let lane_index = input.lane.index();
         let held = &mut session.lane_key_hold[lane_index];
-        held.update(input.kind, input.scratch_direction);
+        held.apply_input(*input, session.judge.lanes[lane_index].active_long.as_ref());
         match input.kind {
             InputKind::Press => {
                 session.lane_keyon_started_at[lane_index] = Some(input.time);
@@ -532,7 +552,6 @@ pub fn process_autoplay_inputs(
     let inputs = auto.poll_until(&session.chart, audio_now);
     // オートプレイのキービームはノーツ処理時(=この autoplay 入力)で発火させる。
     update_recent_inputs(session, &inputs, session.audio_clock.now());
-    update_lane_key_states(session, &inputs);
 
     let mut judgements = Vec::new();
     for input in inputs {
@@ -540,6 +559,7 @@ pub fn process_autoplay_inputs(
             break;
         }
         judgements.extend(process_session_input(session, input));
+        update_lane_key_states(session, &[input]);
     }
     judgements
 }
@@ -721,8 +741,9 @@ impl InputScoring for GameSession {
         if !self.comparison_only {
             update_recent_inputs(self, &[input], now);
         }
+        let outcome = evaluate_session_input(self, input);
         update_lane_key_states(self, &[input]);
-        (input, evaluate_session_input(self, input))
+        (input, outcome)
     }
 
     fn pass_mines(&mut self, time: TimeUs) -> Vec<JudgementEvent> {

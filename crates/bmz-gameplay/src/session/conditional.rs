@@ -249,7 +249,7 @@ fn select_chart(
         let next = runtime
             .processed_time
             .map_or(TimeUs(i64::MIN), |time| TimeUs(time.0.saturating_add(1)));
-        auto.skip_before(&chart, next.min(at));
+        auto.resume_at(&chart, next.min(at));
     }
     Some(chart)
 }

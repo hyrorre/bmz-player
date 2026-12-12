@@ -51,6 +51,146 @@ fn charge_end_miss_is_silent_with_or_without_a_captured_head() {
     }
 }
 
+fn scratch_hold(lane: Lane, mode: LongNoteMode) -> PlayableChart {
+    let mut chart = chart_with_hcn_long_note();
+    let notes = std::mem::take(&mut chart.lane_notes[Lane::Key1.index()]);
+    chart.lane_notes[lane.index()] = notes
+        .into_iter()
+        .map(|mut note| {
+            note.lane = lane;
+            note
+        })
+        .collect();
+    chart.long_notes[0].lane = lane;
+    chart.long_notes[0].mode = Some(mode);
+    chart.end_time = TimeUs(2_000_000);
+    chart
+}
+
+#[test]
+fn autoplay_scratch_hold_releases_once_at_the_tail() {
+    for lane in [Lane::Scratch, Lane::Scratch2] {
+        for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn, LongNoteMode::Hln] {
+            let mut session = session_with_autoplay(scratch_hold(lane, mode));
+            let mut audio = TestAudio::default();
+            let mut edges = Vec::new();
+            for t in [0, AUTO_KEYBEAM_DURATION_US, 999_999, 1_000_000, 1_100_000] {
+                session.audio_clock.pause_at(TimeUs(t));
+                let frame = advance_session_frame(&mut session, &mut audio);
+                edges.extend(frame.skin_events.iter().filter_map(|event| match &event.kind {
+                    SkinRuntimeEventKind::Input(input) => {
+                        Some((input.kind, input.time, input.scratch_direction))
+                    }
+                    _ => None,
+                }));
+                if t < 1_000_000 {
+                    assert_eq!(
+                        session.lane_keyon_started_at[lane.index()],
+                        Some(TimeUs(0)),
+                        "{lane:?} {mode:?} {t}"
+                    );
+                }
+            }
+            assert_eq!(
+                edges,
+                [
+                    (InputKind::Press, TimeUs(0), Some(ScratchDirection::Down)),
+                    (InputKind::Release, TimeUs(1_000_000), Some(ScratchDirection::Down)),
+                ],
+                "{lane:?} {mode:?}"
+            );
+            assert_eq!(session.lane_keyoff_started_at[lane.index()], Some(TimeUs(1_000_000)));
+            assert!(session.lane_auto_release_at[lane.index()].is_none());
+            assert!(!session.lane_key_hold[lane.index()].is_held());
+            assert_eq!(session.score.ex_score(), session.scored_total_notes * 2);
+        }
+    }
+}
+
+#[test]
+fn autoplay_scratch_hold_keeps_an_overlapping_hln_pressed_until_its_own_tail() {
+    let lane = Lane::Scratch;
+    let mut chart = scratch_hold(lane, LongNoteMode::Hln);
+    let notes = &mut chart.lane_notes[lane.index()];
+    let mut pair = chart.long_notes[0].clone();
+    pair.start_time = TimeUs(500_000);
+    pair.end_time = TimeUs(1_500_000);
+    pair.start_note_id = NoteId(3);
+    pair.end_note_id = NoteId(4);
+    notes.push(NoteEvent { id: pair.end_note_id, time: pair.end_time, ..notes[1].clone() });
+    notes
+        .insert(1, NoteEvent { id: pair.start_note_id, time: pair.start_time, ..notes[0].clone() });
+    chart.long_notes.push(pair);
+    chart.total_notes = 2;
+
+    // Branch changes preserve the processed prefix. Seeking past a head
+    // restores its hold without inventing a press or taking the next hold's tail.
+    let mut auto = AutoplayController::default();
+    let split = TimeUs(250_000);
+    let end = TimeUs(1_500_000);
+    let first = auto.poll_until(&chart, split)[0].scratch_direction;
+    auto.resume_at(&chart, split);
+    let edges = auto.poll_until(&chart, end);
+    assert_eq!(edges[1].scratch_direction, first);
+    assert_eq!(edges[2].scratch_direction, edges[0].scratch_direction);
+    auto.skip_before(&chart, split);
+    let edges = auto.poll_until(&chart, end);
+    assert_eq!(edges[1].scratch_direction, None);
+    assert_eq!(edges[2].scratch_direction, edges[0].scratch_direction);
+
+    let mut session = session_with_autoplay(chart);
+    let mut audio = TestAudio::default();
+    session.audio_clock.pause_at(TimeUs(1_000_000));
+    advance_session_frame(&mut session, &mut audio);
+    assert_eq!(session.score.ex_score(), 2);
+    assert!(session.lane_key_hold[lane.index()].is_held());
+    session.audio_clock.pause_at(TimeUs(1_500_000));
+    advance_session_frame(&mut session, &mut audio);
+    assert_eq!(session.score.ex_score(), 4);
+    assert_eq!(session.lane_keyoff_started_at[lane.index()], Some(TimeUs(1_500_000)));
+}
+
+#[test]
+fn autoplay_scratch_hold_between_quick_taps_has_no_stale_direction_or_reverse_suppression() {
+    let lane = Lane::Scratch;
+    for mode in [LongNoteMode::Cn, LongNoteMode::Hcn] {
+        let mut chart = scratch_hold(lane, mode);
+        let notes = &mut chart.lane_notes[lane.index()];
+        let tap = NoteEvent { id: NoteId(3), kind: NoteKind::Tap, ..notes[0].clone() };
+        notes[0].time = TimeUs(40_000);
+        notes.insert(0, tap.clone());
+        notes.push(NoteEvent {
+            id: NoteId(4),
+            time: TimeUs(1_020_000),
+            tick: ChartTick(196),
+            ..tap
+        });
+        chart.long_notes[0].start_time = TimeUs(40_000);
+        chart.total_notes = 4;
+        let mut session = session_with_autoplay(chart);
+        session.autoplay = Some(AutoplayController::for_lanes(&[lane]));
+        let mut audio = TestAudio::default();
+        session.audio_clock.pause_at(TimeUs(1_000_000));
+        let frame = advance_session_frame(&mut session, &mut audio);
+        let releases: Vec<_> = frame
+            .skin_events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                SkinRuntimeEventKind::Input(input) if input.kind == InputKind::Release => {
+                    Some((input.time, input.scratch_direction))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(releases, [(TimeUs(1_000_000), Some(ScratchDirection::Up))]);
+        assert_eq!(session.lane_keyoff_started_at[lane.index()], Some(TimeUs(1_000_000)));
+        session.audio_clock.pause_at(TimeUs(1_020_000));
+        advance_session_frame(&mut session, &mut audio);
+        assert_eq!(session.score.ex_score(), 8);
+        assert_eq!(session.lane_key_hold[lane.index()].direction, Some(ScratchDirection::Down));
+    }
+}
+
 #[test]
 fn charge_end_autoplay_and_auto_keysound_play_each_layer_once() {
     for mode in [LongNoteMode::Cn, LongNoteMode::Hcn] {
