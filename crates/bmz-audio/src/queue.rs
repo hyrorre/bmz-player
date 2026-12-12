@@ -7,6 +7,8 @@ pub enum RestartPolicy {
     #[default]
     Overlap,
     StopSameSound,
+    /// Separate restart and volume controls for a voice that shares the same PCM.
+    StopSameVoice(SoundId),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -51,6 +53,13 @@ pub struct ScheduledSound {
 }
 
 impl ScheduledSound {
+    pub(crate) fn voice_id(&self) -> SoundId {
+        match self.restart_policy {
+            RestartPolicy::StopSameVoice(id) => id,
+            _ => self.sound_id,
+        }
+    }
+
     pub fn immediate(sound_id: SoundId, volume: f32, pan: f32) -> Self {
         Self { immediate: true, catch_up: false, ..Self::one_shot(0, sound_id, volume, pan) }
     }
@@ -92,6 +101,12 @@ impl ScheduledSound {
 
 pub trait AudioScheduler {
     fn schedule(&mut self, sound: ScheduledSound);
+
+    /// A chart-timed request can also be immediate when scheduling ahead is disabled.
+    /// Keep its source separate from live input, e.g. for a shared background track.
+    fn schedule_from_chart(&mut self, sound: ScheduledSound) {
+        self.schedule(sound);
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -250,10 +265,10 @@ impl ScheduledSoundQueue {
         self.sounds.retain(|queued| keep(&queued.sound));
     }
 
-    /// 指定 sound_id の再生待ち音量を更新する。ループ BGM や preview の
+    /// 指定 voice_id の再生待ち音量を更新する。ループ BGM や preview の
     /// 設定変更を、次に mixer へ渡る前の queue に反映するために使う。
     pub fn set_volume_for_sound(&mut self, id: SoundId, volume: f32) {
-        self.set_volume_where(|sound| sound.sound_id == id, volume);
+        self.set_volume_where(|sound| sound.voice_id() == id, volume);
     }
 
     pub(crate) fn set_volume_where(

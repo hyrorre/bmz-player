@@ -246,7 +246,8 @@ impl AudioEngine {
         self.mixer.playback_rate = self.sample_playback_rate(change.new_rate_percent);
     }
 
-    /// 指定 sound_id のスケジュール済み音および再生中 voice の音量を更新する。
+    /// 音量の制御IDが一致する予約音と再生中の音を更新する。既定では sound_id、
+    /// StopSameVoice では指定した voice ID を使う。停止操作には常に sound_id を使う。
     pub fn set_sound_volume(&mut self, id: bmz_core::ids::SoundId, volume: f32) {
         let volume = volume.clamp(0.0, 1.0);
         self.queue.set_volume_for_sound(id, volume);
@@ -829,6 +830,66 @@ mod tests {
 
         assert_eq!(output, vec![1.0, 1.0, 0.5, 0.5, 0.0, 0.0]);
         assert!(engine.is_idle());
+    }
+
+    #[test]
+    fn fade_stops_all_uses_of_a_shared_sample_even_with_separate_voice_controls() {
+        let pcm = SoundId(1);
+        for duration in [0, 2] {
+            let mut engine = AudioEngine::default();
+            engine.insert_sample(
+                pcm,
+                DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0; 8] },
+            );
+            for start_frame in [0, 10] {
+                engine.schedule(ScheduledSound {
+                    restart_policy: RestartPolicy::StopSameVoice(SoundId(1001)),
+                    ..ScheduledSound::one_shot(start_frame, pcm, 1.0, 0.0)
+                });
+            }
+            engine.render_stereo(0, &mut [0.0; 2]);
+            engine.stop_sound_with_fade_out(pcm, duration);
+            let mut output = [0.0; 6];
+            engine.render_stereo(1, &mut output);
+            assert_eq!(
+                output,
+                if duration == 0 { [0.0; 6] } else { [1.0, 1.0, 0.5, 0.5, 0.0, 0.0] }
+            );
+            assert!(engine.is_idle());
+        }
+    }
+
+    #[test]
+    fn local_battle_queue_and_mixer_keep_the_same_sample_independent() {
+        let mut engine = AudioEngine::default();
+        let pcm = SoundId(1);
+        let right = SoundId(1001);
+        engine.insert_sample(
+            pcm,
+            DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0; 3] },
+        );
+        let left_note = bmz_core::ids::NoteId(7);
+        let right_note = bmz_core::ids::NoteId((1 << 31) | 7);
+        engine.schedule(ScheduledSound {
+            note_id: Some(left_note),
+            ..ScheduledSound::one_shot(0, pcm, 1.0, -1.0)
+        });
+        engine.schedule(ScheduledSound {
+            note_id: Some(right_note),
+            restart_policy: RestartPolicy::StopSameVoice(right),
+            ..ScheduledSound::one_shot(0, pcm, 1.0, 1.0)
+        });
+        let mut output = [0.0; 2];
+        engine.set_sound_volume(pcm, 0.25);
+        engine.set_sound_volume(right, 0.5);
+        engine.render_stereo(0, &mut output);
+        assert_eq!(output, [0.25, 0.5]);
+        engine.set_note_volume(left_note, 0.0);
+        engine.render_stereo(1, &mut output);
+        assert_eq!(output, [0.0, 0.5]);
+        engine.set_note_volume(right_note, 0.125);
+        engine.render_stereo(2, &mut output);
+        assert_eq!(output, [0.0, 0.125]);
     }
 
     #[test]

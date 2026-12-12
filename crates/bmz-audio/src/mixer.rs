@@ -49,7 +49,9 @@ impl MixerState {
     pub fn push_scheduled(&mut self, sounds: impl IntoIterator<Item = ScheduledSound>) {
         for sound in sounds {
             let stop_at_frame = match sound.restart_policy {
-                RestartPolicy::StopSameSound => restart_sound(&mut self.voices, &sound),
+                RestartPolicy::StopSameSound | RestartPolicy::StopSameVoice(_) => {
+                    restart_sound(&mut self.voices, &sound)
+                }
                 RestartPolicy::Overlap => None,
             };
             self.voices.push(ActiveVoice {
@@ -68,7 +70,7 @@ impl MixerState {
     }
 
     pub fn set_volume_for_sound(&mut self, id: bmz_core::ids::SoundId, volume: f32) {
-        self.set_volume_where(|sound| sound.sound_id == id, volume);
+        self.set_volume_where(|sound| sound.voice_id() == id, volume);
     }
 
     pub(crate) fn set_volume_where(
@@ -246,13 +248,13 @@ impl MixerState {
 fn restart_sound(voices: &mut [ActiveVoice], sound: &ScheduledSound) -> Option<u64> {
     let mut next_restart: Option<u64> = None;
     for voice in voices {
-        if voice.sound.sound_id != sound.sound_id {
+        if voice.sound.voice_id() != sound.voice_id() {
             continue;
         }
         let stop_frame = sound.start_frame;
         if voice.sound.start_frame <= stop_frame {
             voice.stop_at_frame = Some(voice.stop_at_frame.unwrap_or(stop_frame).min(stop_frame));
-        } else if voice.sound.restart_policy == RestartPolicy::StopSameSound {
+        } else if voice.sound.restart_policy != RestartPolicy::Overlap {
             // A late command may arrive in a later buffer than a newer
             // voice. The newer restart still cuts off this older sound.
             let frame = voice.sound.start_frame;
@@ -715,6 +717,26 @@ mod tests {
 
         assert_eq!(output, vec![1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0]);
         assert!(mixer.voices.is_empty());
+    }
+
+    #[test]
+    fn local_battle_mixes_the_same_sample_with_independent_restarts_and_volumes() {
+        let mut bank = SampleBank::default();
+        bank.insert(
+            SoundId(1),
+            DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![1.0, 0.5, 0.25, 0.125] },
+        );
+        let mut mixer = MixerState::default();
+        let right = SoundId((1 << 31) | 1);
+        mixer.push_scheduled([
+            scheduled_sound(0, 1, 1.0, RestartPolicy::StopSameSound),
+            scheduled_sound(0, 1, 1.0, RestartPolicy::StopSameVoice(right)),
+            scheduled_sound(2, 1, 1.0, RestartPolicy::StopSameVoice(right)),
+        ]);
+        mixer.set_volume_for_sound(right, 0.5);
+        let mut output = [0.0; 8];
+        mixer.mix_stereo(&bank, 0, &mut output);
+        assert_eq!(output, [1.5, 1.5, 0.75, 0.75, 0.75, 0.75, 0.375, 0.375]);
     }
 
     #[test]
