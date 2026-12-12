@@ -330,6 +330,28 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn rebasing_preserves_partial_scan_membership_at_the_new_location() {
+        use crate::paths::rebase::{PathRebaser, RebaseReport, SkinRefs, rebase_library_db};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.db");
+        let mut conn = Connection::open(&path).unwrap();
+        configure_connection(&conn).unwrap();
+        run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
+        let db = LibraryDatabase::from_connection(conn);
+        let root = PathEntry { path: "/old/partial".into(), enabled: true, recursive: true };
+        db.set_configured_song_roots(&[]).unwrap();
+        db.register_partial_song_roots(&[root]).unwrap();
+        drop(db);
+        let rebaser =
+            PathRebaser::new(Path::new("/old"), Path::new("/new"), SkinRefs::DataRelative);
+        rebase_library_db(&path, &rebaser, &mut RebaseReport::default(), true).unwrap();
+        let scope = SongRootScope::load(&Connection::open(&path).unwrap()).unwrap();
+        assert!(scope.contains_file_in_partial_scan("/new/partial/song.bms"));
+        assert!(!scope.contains_file_in_partial_scan("/old/partial/song.bms"));
+        assert!(!scope.contains_file("/new/partial/song.bms"));
+    }
+
+    #[test]
     fn scope_membership_respects_boundaries_recursion_and_windows_paths() {
         let mut root = PathEntry { path: "C:/BMS/".into(), enabled: false, recursive: false };
         assert!(song_root_contains_file(&root, "C:/BMS/song.bms"));

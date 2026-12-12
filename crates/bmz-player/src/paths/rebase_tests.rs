@@ -207,6 +207,85 @@ fn a_library_preview_counts_without_writing_and_apply_writes() {
 }
 
 #[test]
+fn preview_reads_a_read_only_database_without_attempting_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("library.db");
+    library_db(&db);
+    let original = std::fs::metadata(&db).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&db, readonly).unwrap();
+    let before = std::fs::read(&db).unwrap();
+    let mut preview = RebaseReport::default();
+    let result = rebase_library_db(&db, &rebaser(SkinRefs::DataRelative), &mut preview, false);
+    std::fs::set_permissions(&db, original).unwrap();
+    result.unwrap();
+    assert_eq!(preview.changed, 2);
+    assert_eq!(std::fs::read(db).unwrap(), before);
+}
+
+#[test]
+fn preview_includes_uncheckpointed_rows_and_leaves_db_and_wal_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.db");
+    library_db(&source);
+    let writer = Connection::open(&source).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA wal_autocheckpoint = 0;
+         INSERT INTO chart_files VALUES (2, '/old/bmz/data/songs/http/b.bms');",
+        )
+        .unwrap();
+    // Copy a quiescent database without closing its last writer first.
+    let db = dir.path().join("library.db");
+    let wal = dir.path().join("library.db-wal");
+    std::fs::copy(&source, &db).unwrap();
+    std::fs::copy(dir.path().join("source.db-wal"), &wal).unwrap();
+    drop(writer);
+    let before = std::fs::read(&db).unwrap();
+    let pending = std::fs::read(&wal).unwrap();
+    let mut preview = RebaseReport::default();
+    rebase_library_db(&db, &rebaser(SkinRefs::DataRelative), &mut preview, false).unwrap();
+    assert_eq!(preview.changed, 3);
+    assert_eq!(std::fs::read(db).unwrap(), before);
+    assert_eq!(std::fs::read(wal).unwrap(), pending);
+}
+
+#[test]
+fn preview_and_apply_keep_partial_scan_metadata_and_external_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("library.db");
+    let original = serde_json::json!([
+        {"path":"/old/bmz/data/song","canonical_path":"/old/bmz/data/real","partial_scan":true,
+         "enabled":true,"recursive":false,"extra":7},
+        {"path":"/other","canonical_path":"/external","partial_scan":false}
+    ]);
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch("CREATE TABLE library_song_scope (id INTEGER PRIMARY KEY, roots_json TEXT)")
+        .unwrap();
+    conn.execute("INSERT INTO library_song_scope VALUES (1, ?1)", [original.to_string()]).unwrap();
+    drop(conn);
+    let read = || {
+        serde_json::from_str::<serde_json::Value>(
+            &paths(&db, "library_song_scope", "roots_json")[0],
+        )
+        .unwrap()
+    };
+    let rebaser = rebaser(SkinRefs::DataRelative);
+    let mut preview = RebaseReport::default();
+    rebase_library_db(&db, &rebaser, &mut preview, false).unwrap();
+    assert_eq!(preview.changed, 2);
+    assert_eq!(read(), original);
+    let mut applied = RebaseReport::default();
+    rebase_library_db(&db, &rebaser, &mut applied, true).unwrap();
+    assert_eq!(applied, preview);
+    let mut expected = original;
+    expected[0]["path"] = "/new/bmz/data/song".into();
+    expected[0]["canonical_path"] = "/new/bmz/data/real".into();
+    assert_eq!(read(), expected);
+}
+
+#[test]
 fn missing_favorite_hints_are_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("collection.db");
@@ -233,6 +312,7 @@ fn every_rebased_column_exists_in_the_current_schema() {
     for (table, column) in [
         ("roots", "id"),
         ("roots", "path"),
+        ("library_song_scope", "roots_json"),
         ("chart_files", "id"),
         ("chart_files", "path"),
         ("charts", "id"),

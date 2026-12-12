@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use super::{DATA_PATH_PREFIX, normalize_library_path, normalize_path_lexically};
 
@@ -508,7 +508,7 @@ fn rebase_sqlite_id_column(
         report.record(&path, &updated);
         updates.push((id, updated));
     }
-    if updates.is_empty() {
+    if updates.is_empty() || conn.is_readonly(rusqlite::MAIN_DB)? {
         return Ok(false);
     }
     let mut update_stmt =
@@ -550,7 +550,7 @@ fn rebase_sqlite_pk_path_table(
         report.record(&path, &updated);
         updates.push((path, updated));
     }
-    if updates.is_empty() {
+    if updates.is_empty() || conn.is_readonly(rusqlite::MAIN_DB)? {
         return Ok(false);
     }
     let mut update_stmt =
@@ -561,36 +561,71 @@ fn rebase_sqlite_pk_path_table(
     Ok(true)
 }
 
-/// 1 つのトランザクションで付け替える。`apply` が false なら数えた後に取り消す。
+/// 部分スキャンの対象は設定から復元できない。パス以外の情報はそのまま残す。
+fn rebase_song_scope(
+    conn: &Connection,
+    rebaser: &PathRebaser,
+    report: &mut RebaseReport,
+) -> Result<bool> {
+    if !table_has_column(conn, "library_song_scope", "roots_json")? {
+        return Ok(false);
+    }
+    let Some(json) = conn
+        .query_row("SELECT roots_json FROM library_song_scope WHERE id = 1", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let mut roots: Vec<serde_json::Value> = serde_json::from_str(&json)?;
+    let before = report.changed;
+    for root in &mut roots {
+        for key in ["path", "canonical_path"] {
+            if let Some(serde_json::Value::String(path)) = root.get_mut(key)
+                && let Some(updated) = rebaser.rebase_absolute(path)
+                && updated != *path
+            {
+                report.record(path, &updated);
+                *path = updated;
+            }
+        }
+    }
+    if report.changed == before || conn.is_readonly(rusqlite::MAIN_DB)? {
+        return Ok(false);
+    }
+    conn.execute(
+        "UPDATE library_song_scope SET roots_json = ?1 WHERE id = 1",
+        [serde_json::to_string(&roots)?],
+    )?;
+    Ok(true)
+}
+
+/// 確認時は読み取り専用で開き、WAL のチェックポイントや更新を行わない。
 fn rebase_sqlite_db(
     path: &Path,
     apply: bool,
     rebase: impl FnOnce(&Connection) -> Result<bool>,
 ) -> Result<()> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("failed to open SQLite database {}", path.display()))?;
+    let (mode, behavior) = if apply {
+        (OpenFlags::SQLITE_OPEN_READ_WRITE, TransactionBehavior::Immediate)
+    } else {
+        (OpenFlags::SQLITE_OPEN_READ_ONLY, TransactionBehavior::Deferred)
+    };
+    let mut conn = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .with_context(|| format!("failed to open SQLite database {}", path.display()))?;
     conn.busy_timeout(Duration::from_secs(5))?;
-    conn.execute_batch("BEGIN IMMEDIATE;")
+    let tx = conn
+        .transaction_with_behavior(behavior)
         .with_context(|| format!("failed to lock SQLite database {}", path.display()))?;
-    match rebase(&conn) {
-        Ok(true) if apply => {
-            conn.execute_batch("COMMIT;")
-                .with_context(|| format!("failed to save {}", path.display()))?;
-            drop(conn);
-            verify_sqlite_integrity(path)
-        }
-        Ok(_) => {
-            let _ = conn.execute_batch("ROLLBACK;");
-            Ok(())
-        }
-        Err(error) => {
-            let _ = conn.execute_batch("ROLLBACK;");
-            Err(error.context(format!("failed to rebase paths in {}", path.display())))
-        }
+    let changed =
+        rebase(&tx).with_context(|| format!("failed to rebase paths in {}", path.display()))?;
+    if apply && changed {
+        tx.commit().with_context(|| format!("failed to save {}", path.display()))?;
+        drop(conn);
+        verify_sqlite_integrity(path)?;
     }
+    Ok(())
 }
 
 /// `library.db` の曲フォルダ・譜面ファイル・書庫の記録を付け替える。
@@ -603,6 +638,7 @@ pub(crate) fn rebase_library_db(
     rebase_sqlite_db(path, apply, |conn| {
         let mut changed = false;
         changed |= rebase_sqlite_id_column(conn, "roots", "id", "path", true, rebaser, report)?;
+        changed |= rebase_song_scope(conn, rebaser, report)?;
         changed |=
             rebase_sqlite_id_column(conn, "chart_files", "id", "path", true, rebaser, report)?;
         changed |=
