@@ -1,0 +1,1657 @@
+//! OpenLR2's BMS clock, long notes and note count, selected only by LR2.
+//! The object pipeline itself is in `openlr2_objects`; this module applies its
+//! times to the BMZ chart and reads the LR2 header values.
+use std::{collections::BTreeMap, path::Path};
+
+use bmz_core::{
+    lane::KeyMode,
+    time::{ChartTick, TimeUs},
+};
+
+use super::{
+    BmsRandomSource, BmsTextEncoding, bms_rs_adapter, error::ImportError,
+    intermediate::IntermediateChart,
+};
+use crate::model::{JudgeRankKind, JudgeRankSpec, PlayableChart};
+
+/// Re-evaluate the same source branches, without changing the import identity,
+/// sounds or random layout. All playback events share the resulting clock.
+pub fn apply_from_bytes(
+    chart: &mut PlayableChart,
+    path: &Path,
+    bytes: &[u8],
+    random_source: &BmsRandomSource,
+    encoding: Option<BmsTextEncoding>,
+) -> Result<(), ImportError> {
+    if !matches!(chart.metadata.source_format, crate::model::ChartSourceFormat::Bms) {
+        return Ok(());
+    }
+    let intermediate = bms_rs_adapter::import_bms_bytes_to_intermediate(
+        path,
+        (bytes, encoding),
+        random_source,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut None,
+        &mut Vec::new(),
+    )?;
+    if intermediate.identity.file_sha256 != chart.identity.file_sha256 {
+        return Err(ImportError::InvalidChart {
+            message: "chart source changed while preparing LR2 timing".into(),
+        });
+    }
+    if keeps_bmz_clock(chart) {
+        return Ok(());
+    }
+    // LR2 reads the file byte by byte with fgets: in UTF-16 every line starts
+    // with a NUL or BOM byte instead of '#', so nothing is loaded.
+    let utf16 = bytes.starts_with(&[0xFF, 0xFE])
+        || bytes.starts_with(&[0xFE, 0xFF])
+        || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF]);
+    let text = if utf16 {
+        String::new()
+    } else {
+        bms_rs_adapter::openlr2_resolved_text(path, bytes, encoding, random_source)?
+    };
+    // LR2 remaps channels for .pms files and #FP/DSC charts; only the plain BMS
+    // channel layout is rebuilt with LR2's lane construction.
+    let pms = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pms"));
+    let dsc = text
+        .lines()
+        .any(|l| l.trim_start().get(..7).is_some_and(|h| h.eq_ignore_ascii_case("#FP/DSC")));
+    apply(chart, &intermediate, &text, pms, !pms && !dsc)?;
+    if !pms && !dsc {
+        chart.metadata.key_mode = lr2_scan_key_mode(bytes);
+    }
+    Ok(())
+}
+
+/// Whether the chart keeps BMZ's clock instead of OpenLR2's. A dynamic
+/// #CONDITIONAL is BMZ's own extension: LR2 has no such branch, and BMZ selects
+/// the branch during play, so the chart keeps BMZ's clock and branches.
+/// (Provisional: the open question is whether the branches get OpenLR2's clock
+/// too; this one function is the place to change.)
+pub fn keeps_bmz_clock(chart: &PlayableChart) -> bool {
+    chart.metadata.conditional.is_some()
+}
+
+/// The key mode LR2 stores in song.db when it scans the file (`ParseBMSMETA`),
+/// which the play loader then uses. LR2 starts at 5 keys and raises the mode by
+/// the channel numbers of any data line, whatever its objects: channels 18 / 19
+/// make 7 keys and P2 channels make a double mode. Lines inside an `#IF` other
+/// than `#IF 1` are skipped. `.pms` and `#FP/DSC` are 9 keys and not handled here.
+fn lr2_scan_key_mode(bytes: &[u8]) -> KeyMode {
+    let mut mode = 5;
+    let mut skip = false;
+    // fgets pieces; a piece of a long line that does not start with '#' is ignored.
+    for line in bytes.split(|&b| b == b'\n').flat_map(|l| l.chunks(LR2_FGETS_LIMIT)) {
+        if line.starts_with(b"#IF") && !line.starts_with(b"#IF 1") {
+            skip = true;
+            continue;
+        }
+        if line.starts_with(b"#ENDIF") {
+            skip = false;
+            continue;
+        }
+        if line.first() != Some(&b'#')
+            || skip
+            || !line.get(1..6).is_some_and(|d| d.iter().all(u8::is_ascii_digit))
+        {
+            continue;
+        }
+        let mut data = i32::from(line[4] - b'0') * 10 + i32::from(line[5] - b'0');
+        if (51..=69).contains(&data) {
+            data -= 40;
+        }
+        if (31..=49).contains(&data) {
+            data -= 20;
+        }
+        if matches!(data, 18 | 19 | 38 | 39 | 58 | 59) {
+            mode = match mode {
+                5 => 7,
+                10 => 14,
+                other => other,
+            };
+        } else if matches!(data, 28 | 29 | 48 | 49 | 68 | 69) {
+            mode = 14;
+        } else if (21..=29).contains(&data)
+            || (41..=49).contains(&data)
+            || (61..=69).contains(&data)
+        {
+            mode = match mode {
+                5 => 10,
+                7 => 14,
+                other => other,
+            };
+        }
+    }
+    match mode {
+        7 => KeyMode::K7,
+        10 => KeyMode::K10,
+        14 => KeyMode::K14,
+        _ => KeyMode::K5,
+    }
+}
+
+/// `fgets(buffer, 102400, ...)` reads at most 102,399 bytes per call.
+const LR2_FGETS_LIMIT: usize = 102_399;
+
+fn apply(
+    chart: &mut PlayableChart,
+    source: &IntermediateChart,
+    text: &str,
+    pms: bool,
+    rebuild_lanes: bool,
+) -> Result<(), ImportError> {
+    let loaded = super::openlr2_objects::load(text, source, pms);
+    let origin_shift = loaded.origin_shift;
+    // BMZ events are timed by tick. Measure entries define their tick; other
+    // ticks take the first object in LR2's final order.
+    let floor_us = |ms: f64| TimeUs((ms * 1000.0).floor() as i64);
+    let mut times = BTreeMap::new();
+    for o in &loaded.objects {
+        if let (super::openlr2_objects::Origin::Measure(_), Some(tick)) = (o.origin, o.tick) {
+            times.insert(tick, floor_us(o.realtime));
+        }
+    }
+    for o in &loaded.objects {
+        if let Some(tick) = o.tick {
+            times.entry(tick).or_insert_with(|| floor_us(o.realtime));
+        }
+    }
+    // A BMZ extension (POTION, FREE ZONE, dummy notes) or an event can sit where LR2 has no
+    // object. It takes LR2's clock there too, not BMZ's time, also for a `#FP/DSC` chart
+    // whose lanes are not rebuilt. Only beyond the measures LR2 reads is the BMZ time kept.
+    let at_ext = |tick: ChartTick, sub_tick: u32, old: TimeUs| {
+        if let Some(time) = times.get(&tick.0) {
+            return *time;
+        }
+        loaded.time_ms_at(source, tick.0, sub_tick).map_or(old, floor_us)
+    };
+    let at = |tick: ChartTick, old: TimeUs| at_ext(tick, 0, old);
+    let shift_ticks = if origin_shift {
+        source.measures.first().map_or(0, |m| m.tick_len / crate::timing::IMPORT_TICK_SCALE)
+    } else {
+        0
+    };
+    for notes in &mut chart.lane_notes {
+        for note in notes {
+            note.time = at_ext(note.tick, note.sub_tick, note.time);
+            note.tick.0 = note.tick.0.saturating_add(shift_ticks);
+        }
+    }
+    for pair in &mut chart.long_notes {
+        pair.start_time = at_ext(pair.start_tick, pair.start_sub_tick, pair.start_time);
+        pair.end_time = at_ext(pair.end_tick, pair.end_sub_tick, pair.end_time);
+        pair.start_tick.0 = pair.start_tick.0.saturating_add(shift_ticks);
+        pair.end_tick.0 = pair.end_tick.0.saturating_add(shift_ticks);
+    }
+    // FREE ZONEs keep their range; the rebuild finds their inner notes again.
+    for zone in &mut chart.metadata.free_zones {
+        zone.start_time = at_ext(zone.start_tick, zone.start_sub_tick, zone.start_time);
+        zone.end_time = at_ext(zone.end_tick, zone.end_sub_tick, zone.end_time);
+        zone.start_tick.0 = zone.start_tick.0.saturating_add(shift_ticks);
+        zone.end_tick.0 = zone.end_tick.0.saturating_add(shift_ticks);
+    }
+    // BPM reflections take LR2's clock at their tick; the rebuild keeps them.
+    for e in chart.timing_events.iter_mut().filter(|e| e.kind.is_bpm_reflection()) {
+        e.time = at(e.tick, e.time);
+    }
+    rebuild_events(chart, source, &loaded.objects, shift_ticks);
+    macro_rules! retime { ($($field:ident),*) => { $(for e in &mut chart.$field { e.time = at(e.tick,e.time); e.tick.0 = e.tick.0.saturating_add(shift_ticks); })* }; }
+    retime!(
+        scroll_events,
+        speed_events,
+        judge_rank_events,
+        bgm_volume_events,
+        key_volume_events,
+        text_events,
+        bga_opacity_events,
+        bga_argb_events,
+        bga_keybound_events,
+        bar_lines
+    );
+    if origin_shift {
+        for bar in &mut chart.bar_lines {
+            bar.measure = bar.measure.saturating_add(1);
+        }
+        chart.bar_lines.insert(
+            0,
+            crate::model::BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) },
+        );
+        chart.metadata.start_note_margin = times.get(&0).copied().unwrap_or(TimeUs(0));
+    }
+    if rebuild_lanes {
+        super::openlr2_objects::rebuild(chart, source, &loaded, shift_ticks);
+    }
+    chart.end_time =
+        chart.lane_notes.iter().flatten().map(|n| n.time).max().unwrap_or(chart.end_time);
+    // LR2 recognizes #RANK here, not beatoraja's #DEFEXRANK.
+    // Like #TOTAL: the first six characters are "#RANK ", the value is read by
+    // atol and a later line overrides.
+    let rank = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let head = line.get(..6)?;
+            head.eq_ignore_ascii_case("#RANK ").then(|| atol(&line[6..]))
+        })
+        .next_back();
+    // LR2 stores #TOTAL as an int read by atol: "160.5" is 160. A missing
+    // value is left for the gauge to replace with LR2's integer default.
+    chart.metadata.total = text
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let head = line.get(..7)?;
+            head.eq_ignore_ascii_case("#TOTAL ").then(|| f64::from(atol(&line[7..])))
+        })
+        .next_back();
+    chart.metadata.judge_rank = rank;
+    chart.metadata.judge_rank_spec =
+        rank.map(|value| JudgeRankSpec { value, kind: JudgeRankKind::BmsRank });
+    chart.judge_rank_events.clear();
+    Ok(())
+}
+
+/// Rebuilds the BGM, BGA, BPM and STOP events from LR2's objects, as the
+/// notes are: the objects LR2 loads, at their own times. Several positions of
+/// a very short measure share one BMZ tick, so the tick cannot give their
+/// times; and BMZ's loader can read objects LR2 does not (or the reverse).
+/// A STOP has LR2's length. Kept from BMZ: a BPM reflection (LR2 plays
+/// such a chart on BMZ's clock) and the implicit #BMP00 POOR image, which LR2
+/// shows from the start without an object. `shift_ticks` is the origin
+/// measure BMZ inserts for LR2's origin shift.
+fn rebuild_events(
+    chart: &mut PlayableChart,
+    source: &IntermediateChart,
+    objects: &[super::openlr2_objects::LrObject],
+    shift_ticks: u64,
+) {
+    use crate::model::{
+        BgaAssetId, BgaEvent, BgaEventKind, SoundEvent, TimingEvent, TimingEventKind,
+    };
+    use bmz_core::ids::SoundId;
+    use std::collections::HashMap;
+    let floor_us = |ms: f64| TimeUs((ms * 1000.0).floor() as i64);
+    let sound_of: HashMap<u16, SoundId> = source
+        .resources
+        .wavs
+        .iter()
+        .enumerate()
+        .map(|(index, wav)| (wav.key, SoundId(index as u32)))
+        .collect();
+    let mut bmp_keys: Vec<u16> = source.resources.bmps.iter().map(|bmp| bmp.key).collect();
+    bmp_keys.sort_unstable();
+    let asset_of =
+        |key: u16| bmp_keys.binary_search(&key).ok().map(|index| BgaAssetId(index as u32));
+    let initial_poor = chart
+        .bga_events
+        .iter()
+        .find(|e| e.kind == BgaEventKind::Poor && e.tick.0 == 0 && e.asset == asset_of(0))
+        .cloned();
+    let reflections = chart
+        .timing_events
+        .iter()
+        .filter(|e| e.kind.is_bpm_reflection())
+        .map(|e| TimingEvent { tick: ChartTick(e.tick.0.saturating_add(shift_ticks)), ..*e });
+    let mut bgm = Vec::new();
+    let mut bga = Vec::new();
+    let mut timing = Vec::new();
+    // LR2's real-time order; stable sorts below keep it for equal times.
+    // Timing events take the real-time loop's order instead: LR2 builds its
+    // BPM timeline there, before the real-time sort can swap two objects at
+    // one time (a #xxx03 and a #xxx08 BPM at one position).
+    for o in objects {
+        let Some(tick) = o.tick.map(|tick| ChartTick(tick.saturating_add(shift_ticks))) else {
+            continue;
+        };
+        let time = floor_us(o.realtime);
+        let bga_kind = match o.op {
+            4 => Some(BgaEventKind::Base),
+            6 => Some(BgaEventKind::Poor),
+            7 => Some(BgaEventKind::Layer),
+            _ => None,
+        };
+        match o.op {
+            1 => {
+                if let Some(&sound) = o.wav_key.and_then(|key| sound_of.get(&key)) {
+                    bgm.push(SoundEvent { tick, sub_tick: o.sub_tick, time, sound });
+                }
+            }
+            3 | 8 if o.bpm > 0.0 => timing.push((
+                o.clock_order,
+                TimingEvent {
+                    tick,
+                    sub_tick: o.sub_tick,
+                    time,
+                    kind: TimingEventKind::BpmChange { bpm: o.bpm },
+                },
+            )),
+            9 => timing.push((
+                o.clock_order,
+                TimingEvent {
+                    tick,
+                    sub_tick: o.sub_tick,
+                    time,
+                    kind: TimingEventKind::Stop {
+                        duration_us: (o.stop_ms * 1000.0).floor() as i64,
+                    },
+                },
+            )),
+            _ => {}
+        }
+        if let Some(kind) = bga_kind {
+            let asset = o.wav_key.and_then(asset_of);
+            bga.push(BgaEvent { tick, time, asset, kind });
+        }
+    }
+    if let Some(poor) = initial_poor
+        && !bga.iter().any(|e| e.kind == BgaEventKind::Poor && e.time.0 <= 0)
+    {
+        bga.insert(0, BgaEvent { tick: ChartTick(0), time: TimeUs(0), ..poor });
+    }
+    timing.extend(reflections.map(|e| (usize::MAX, e)));
+    timing.sort_by_key(|&(order, e)| (e.time, order));
+    let timing = timing.into_iter().map(|(_, e)| e).collect();
+    bgm.sort_by_key(|e| e.time);
+    bga.sort_by_key(|e| e.time);
+    chart.bgm_events = bgm;
+    chart.bga_events = bga;
+    chart.timing_events = timing;
+}
+
+/// C `atol` limited to `int`: leading white space, an optional sign, then
+/// decimal digits up to the first other character. No digits give 0.
+pub(super) fn atol(text: &str) -> i32 {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let mut value: i64 = 0;
+    for byte in digits.bytes().take_while(u8::is_ascii_digit) {
+        value = (value * 10 + i64::from(byte - b'0')).min(i64::from(i32::MAX) + 1);
+    }
+    let value = if negative { -value } else { value };
+    value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+pub(super) fn slot_key(token: &[u8], base62: bool) -> Option<u16> {
+    let digit = |b: u8| -> Option<u16> {
+        let n = match b {
+            b'0'..=b'9' => b - b'0',
+            b'A'..=b'Z' => b - b'A' + 10,
+            b'a'..=b'z' if base62 => b - b'a' + 36,
+            b'a'..=b'z' => b - b'a' + 10,
+            _ => return None,
+        };
+        Some(u16::from(n))
+    };
+    let radix = if base62 { 62 } else { 36 };
+    Some(digit(*token.first()?)? * radix + digit(*token.get(1)?)?)
+}
+
+/// C `atof` for the plain decimal forms: optional sign, digits, an optional
+/// fraction and exponent, up to the first other character. No number gives 0.
+pub(super) fn atof(text: &str) -> f64 {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let bytes = text.as_bytes();
+    let mut end = 0;
+    if matches!(bytes.first(), Some(b'+' | b'-')) {
+        end = 1;
+    }
+    let digits_start = end;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    if bytes.get(end) == Some(&b'.') {
+        end += 1;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+    }
+    if end == digits_start || (end == digits_start + 1 && bytes[digits_start] == b'.') {
+        return 0.0;
+    }
+    if matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let mut exp = end + 1;
+        if matches!(bytes.get(exp), Some(b'+' | b'-')) {
+            exp += 1;
+        }
+        if bytes.get(exp).is_some_and(u8::is_ascii_digit) {
+            while bytes.get(exp).is_some_and(u8::is_ascii_digit) {
+                exp += 1;
+            }
+            end = exp;
+        }
+    }
+    text[..end].parse().unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::{AssetLookup, import_chart_bytes_with_assets};
+    use crate::model::NoteKind;
+    use bmz_core::lane::Lane;
+
+    fn load(text: &str) -> PlayableChart {
+        let path = Path::new("legacy.bms");
+        let source = BmsRandomSource::Lr2Seed(1);
+        let mut imported = import_chart_bytes_with_assets(
+            path,
+            text.as_bytes(),
+            source.clone(),
+            AssetLookup::Declared,
+        )
+        .unwrap();
+        apply_from_bytes(&mut imported.chart, path, text.as_bytes(), &source, None).unwrap();
+        imported.chart
+    }
+
+    #[test]
+    fn key_mode_follows_the_lr2_scan_of_channel_numbers() {
+        use bmz_core::lane::KeyMode;
+        for (text, mode) in [
+            // An all-zero line still counts, as in LR2's song.db.
+            ("#BPM 120\n#00111:01\n#00118:00\n", KeyMode::K7),
+            // Lines inside an #IF other than #IF 1 are skipped.
+            ("#BPM 120\n#00111:01\n#IF 2\n#00118:01\n#ENDIF\n", KeyMode::K5),
+            ("#BPM 120\n#00111:01\n#00121:01\n", KeyMode::K10),
+            ("#BPM 120\n#00111:01\n#00121:01\n#00159:00\n", KeyMode::K14),
+            ("#BPM 120\n#00111:01\n#00128:00\n", KeyMode::K14),
+        ] {
+            assert_eq!(load(text).metadata.key_mode, mode, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_object_before_minus_one_ms_is_a_long_note_even_a_mine() {
+        // An undefined STOP slot stops for -1/192 measure. 400 of them at
+        // 60 BPM move measure 1 (4000 ms) to -4333.33 ms (checked with the
+        // OpenLR2 oracle, which keeps realTiming_ln == -1 for the mine).
+        let text = format!("#BPM 60\n#00009:{}\n#001D1:05\n#00611:01\n", "01".repeat(400));
+        let chart = load(&text);
+        let notes = &chart.lane_notes[Lane::Key1.index()];
+        let kinds: Vec<_> = notes.iter().map(|n| n.kind).collect();
+        assert_eq!(kinds, [NoteKind::LongStart, NoteKind::LongEnd, NoteKind::Tap]);
+        assert_eq!(notes[0].time.0, -4_333_334);
+        assert_eq!(notes[1].time.0, -1_000);
+        assert_eq!(notes[2].time.0, 15_666_666);
+        assert_eq!(chart.long_notes.len(), 1);
+    }
+
+    /// O1-1: two notes less than 1 ms apart are stored in the order OpenLR2's `qsort` of the
+    /// truncated milliseconds leaves them, which is the reverse of their times here.
+    #[test]
+    fn o1_1_notes_within_one_millisecond_are_stored_in_the_reverse_of_their_times() {
+        let chart = load("#BPM 120\n#WAV01 key.wav\n#00102:0.001\n#00111:00000101\n");
+        let notes = &chart.lane_notes[Lane::Key1.index()];
+        assert_eq!(notes.len(), 2);
+        assert!(
+            notes[0].time > notes[1].time,
+            "{:?}",
+            notes.iter().map(|n| n.time).collect::<Vec<_>>()
+        );
+        assert_eq!((notes[0].time.0, notes[1].time.0), (2_001_500, 2_001_000));
+    }
+
+    /// O4-1a: an LN at 2500 to 3000 ms replaces the mine at its start. OpenLR2 takes one off the
+    /// total for the replaced object, a mine or not: 1, with no mine left on the lane.
+    #[test]
+    fn o4_1a_an_ln_that_replaces_a_mine_takes_one_off_the_total() {
+        let chart = load("#BPM 120\n#WAV01 k.wav\n#00151:00010100\n#001D1:00020000\n#00212:01\n");
+        assert_eq!(chart.total_notes, 1);
+        let kinds: Vec<_> =
+            chart.lane_notes[Lane::Key1.index()].iter().map(|note| note.kind).collect();
+        assert_eq!(kinds, vec![NoteKind::LongStart, NoteKind::LongEnd]);
+    }
+
+    #[test]
+    fn song_runtime_follows_the_lr2_endtime_loop() {
+        // Checked with the OpenLR2 oracle. A single note's realTiming_ln is -1,
+        // so the first note raises endtime to 1999 ms, not to its time + 2 s.
+        for (text, runtime) in [
+            ("#BPM 60\n#00111:01\n", 1_999.0),
+            ("#BPM 60\n#00111:0101\n#00201:01\n", 8_000.0),
+            ("#BPM 60\n#00111:0101\n#00201:0001\n", 10_000.0),
+        ] {
+            assert_eq!(load(text).metadata.legacy_song_runtime_ms, Some(runtime), "{text}");
+        }
+    }
+
+    #[test]
+    fn sequential_double_rounding_survives_integer_millisecond_conversion() {
+        let chart = load(
+            "#BPM 180\n#00001:00010101010101000000000000000000\n#00011:00000000000001000000000000000000\n",
+        );
+        // LR2's six increments of 83.333...ms produce 499.99999999999994ms.
+        assert_eq!(chart.lane_notes[Lane::Key1.index()][0].time.0 / 1000, 499);
+    }
+
+    #[test]
+    fn unhandled_channel_objects_still_split_the_lr2_clock() {
+        let chart = load(
+            "#BPM 180\n#00099:00010101010101000000000000000000\n#00011:00000000000001000000000000000000\n",
+        );
+        assert_eq!(chart.lane_notes[Lane::Key1.index()][0].time.0 / 1000, 499);
+    }
+
+    #[test]
+    fn invisible_note_at_origin_adds_a_whole_measure() {
+        let chart = load("#BPM 120\n#00036:01\n#00111:01\n");
+        assert_eq!(chart.lane_notes[Lane::Scratch.index()][0].time.0, 2_000_000);
+        assert_eq!(chart.lane_notes[Lane::Key1.index()][0].time.0, 4_000_000);
+        assert_eq!(
+            chart.lane_notes[Lane::Key1.index()][0].tick.0,
+            u64::from(crate::timing::TICKS_PER_MEASURE) * 2
+        );
+        assert_eq!(chart.bar_lines[0].time, TimeUs(0));
+    }
+
+    #[test]
+    fn events_in_one_tick_of_a_short_measure_keep_their_own_lr2_times() {
+        // Measure 1 is 1/10000 long: its start, its middle and measure 2 share
+        // one BMZ tick. The STOP at measure 1 lasts one 120 BPM measure.
+        let chart = load(
+            "#BPM 120
+#WAV01 key.wav
+#BMP01 image.png
+#STOP01 192
+#00102:0.0001
+             #00109:01
+#00101:0101
+#00104:0101
+#00111:0101
+#00211:01
+",
+        );
+        let ms = |time: TimeUs| time.0 / 1000;
+        let notes: Vec<_> =
+            chart.lane_notes[Lane::Key1.index()].iter().map(|n| ms(n.time)).collect();
+        assert_eq!(notes, [2_000, 4_000, 4_000]);
+        let bgm: Vec<_> = chart.bgm_events.iter().map(|e| ms(e.time)).collect();
+        assert_eq!(bgm, [2_000, 4_000]);
+        let bga: Vec<_> = chart.bga_events.iter().map(|e| ms(e.time)).collect();
+        assert_eq!(bga, [2_000, 4_000]);
+        let stops: Vec<_> = chart
+            .timing_events
+            .iter()
+            .filter_map(|e| match e.kind {
+                crate::model::TimingEventKind::Stop { duration_us } => {
+                    Some((ms(e.time), duration_us))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(stops, [(2_000, 2_000_000)]);
+        // The clock built from these events puts the STOP where LR2 does.
+        let map = crate::timing::TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
+        let tick = chart.bgm_events[0].tick;
+        assert_eq!(ms(map.tick_to_time(tick)), 2_000);
+    }
+
+    #[test]
+    fn a_dynamic_conditional_keeps_the_bmz_chart_and_its_branches() {
+        let text = "#BPM 120
+#WAV01 key.wav
+#00111:01
+#CONDITIONAL 2
+#WHEN RATE>=40
+                    #00312:01
+#DEFAULT
+#00313:01
+#ENDCONDITIONAL
+";
+        let path = Path::new("legacy.bms");
+        let source = BmsRandomSource::Lr2Seed(1);
+        let imported =
+            import_chart_bytes_with_assets(path, text.as_bytes(), source, AssetLookup::Declared)
+                .unwrap()
+                .chart;
+        let legacy = load(text);
+        assert!(legacy.metadata.conditional.is_some());
+        // Only the shared note and the DEFAULT branch, as without LR2.
+        assert_eq!(legacy.total_notes, 2);
+        assert_eq!(legacy.total_notes, imported.total_notes);
+        let notes = |chart: &PlayableChart| {
+            chart.lane_notes.iter().flatten().map(|n| (n.lane, n.time)).collect::<Vec<_>>()
+        };
+        assert_eq!(notes(&legacy), notes(&imported));
+    }
+
+    #[test]
+    fn bpm_changes_at_one_position_keep_the_lr2_clock_order() {
+        // Measure 1's middle has a #xxx03 BPM of 240 (F0) and a #xxx08 BPM of
+        // 180. LR2's clock applies 240 then 180, so 180 BPM follows. The
+        // real-time sort swaps the two objects; the timeline must not.
+        let chart = load(
+            "#BPM 120
+#BPM01 180
+#WAV01 key.wav
+#00103:00F0
+#00108:0001
+#00211:01
+",
+        );
+        let bpms: Vec<_> = chart
+            .timing_events
+            .iter()
+            .filter_map(|e| match e.kind {
+                crate::model::TimingEventKind::BpmChange { bpm } => Some((e.time.0 / 1000, bpm)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bpms, [(3_000, 240.0), (3_000, 180.0)]);
+        let note = &chart.lane_notes[Lane::Key1.index()][0];
+        assert_eq!(note.time.0 / 1000, 3_666);
+        let map = crate::timing::TimingMap::from_chart_timing_events(120.0, &chart.timing_events);
+        assert_eq!(map.bpm_at_time(note.time), 180.0);
+    }
+
+    #[test]
+    fn potion_and_dummy_notes_of_a_plain_bms_survive_the_rebuild() {
+        let chart = load(
+            "#BPM 120
+#WAV01 key.wav
+#001F1:0A
+#001H2:01
+#00211:01
+",
+        );
+        assert_eq!(
+            lane(&chart, Lane::Key1),
+            [(crate::model::NoteKind::Potion, 2_000), (Tap, 4_000)]
+        );
+        assert_eq!(lane(&chart, Lane::Key2), [(crate::model::NoteKind::DummyTap, 2_000)]);
+        assert_eq!(chart.total_notes, 1);
+    }
+
+    #[test]
+    fn dummy_long_notes_of_a_plain_bms_keep_their_pairs() {
+        // A STOP of half a measure moves the LN by 1000 ms in both clocks.
+        let chart = load(
+            "#BPM 120
+#WAV01 key.wav
+#STOP01 96
+#00009:01
+#001J1:01
+#002J1:01
+#00312:01
+",
+        );
+        use crate::model::NoteKind::{DummyLongEnd, DummyLongStart};
+        assert_eq!(lane(&chart, Lane::Key1), [(DummyLongStart, 3_000), (DummyLongEnd, 5_000)]);
+        assert_eq!(lane(&chart, Lane::Key2), [(Tap, 7_000)]);
+        let notes = &chart.lane_notes[Lane::Key1.index()];
+        let [pair] = &chart.long_notes[..] else {
+            panic!("{:?}", chart.long_notes);
+        };
+        assert_eq!(pair.lane, Lane::Key1);
+        assert_eq!((pair.start_note_id, pair.end_note_id), (notes[0].id, notes[1].id));
+        assert_eq!((pair.start_time, pair.end_time), (notes[0].time, notes[1].time));
+        assert_eq!(chart.total_notes, 1);
+    }
+
+    /// Every pair names two notes of its lane at its times, and note IDs are unique.
+    fn assert_pairs_consistent(chart: &PlayableChart) {
+        let notes: Vec<_> = chart.lane_notes.iter().flatten().collect();
+        let mut ids: Vec<_> = notes.iter().map(|n| n.id).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), notes.len(), "duplicate note IDs");
+        for pair in &chart.long_notes {
+            let find = |id| notes.iter().find(|n| n.id == id).copied();
+            let (start, end) = (find(pair.start_note_id).unwrap(), find(pair.end_note_id).unwrap());
+            assert_eq!((start.lane, end.lane), (pair.lane, pair.lane), "{pair:?}");
+            assert_eq!((start.time, end.time), (pair.start_time, pair.end_time), "{pair:?}");
+            assert_eq!(start.kind.is_dummy(), end.kind.is_dummy(), "{pair:?}");
+        }
+    }
+
+    /// The plain BMZ import of `text`, without the LR2 rebuild.
+    fn plain(text: &str) -> PlayableChart {
+        import_chart_bytes_with_assets(
+            Path::new("legacy.bms"),
+            text.as_bytes(),
+            BmsRandomSource::Lr2Seed(1),
+            AssetLookup::Declared,
+        )
+        .unwrap()
+        .chart
+    }
+
+    /// The dummy notes of a chart and the pairs between them: (kind, ms).
+    fn dummy_view(chart: &PlayableChart) -> (Vec<(crate::model::NoteKind, i64)>, usize) {
+        let dummies: Vec<_> =
+            chart.lane_notes.iter().flatten().filter(|n| n.kind.is_dummy()).collect();
+        let pairs = chart
+            .long_notes
+            .iter()
+            .filter(|p| dummies.iter().any(|n| n.id == p.start_note_id))
+            .count();
+        (dummies.iter().map(|n| (n.kind, n.time.0 / 1000)).collect(), pairs)
+    }
+
+    #[test]
+    fn dummy_long_note_over_a_real_note_is_dropped_as_the_import_drops_it() {
+        // The import gives the lane to real notes: a dummy LN inside a real LN,
+        // or one whose end is at a real note, is dropped with its pair. The
+        // rebuild keeps only what the import kept, and the real notes stay.
+        for (body, real) in [
+            // A real LN at 2–6 s and a dummy LN at 3–4 s inside it.
+            (
+                "#00151:01
+#00351:01
+#001J1:0001
+#002J1:01
+",
+                &[(LongStart, 2_000), (LongEnd, 6_000)][..],
+            ),
+            // Taps at 2, 4 and 6 s and a dummy LN at 3–4 s ending on the 4 s tap.
+            (
+                "#00111:01
+#00211:01
+#00311:01
+#001J1:0001
+#002J1:01
+",
+                &[(Tap, 2_000), (Tap, 4_000), (Tap, 6_000)][..],
+            ),
+        ] {
+            let text = format!(
+                "#BPM 120
+#WAV01 key.wav
+{body}"
+            );
+            assert_eq!(dummy_view(&plain(&text)), (Vec::new(), 0), "{body}");
+            let chart = load(&text);
+            assert_pairs_consistent(&chart);
+            assert_eq!(dummy_view(&chart), (Vec::new(), 0), "{body}");
+            assert_eq!(lane(&chart, Lane::Key1), real, "{body}");
+            let real_lns = real.iter().filter(|(kind, _)| *kind == LongStart).count();
+            assert_eq!(chart.long_notes.len(), real_lns, "{body}");
+        }
+        // Alone on the lane, the same dummy LN is kept with its pair.
+        let chart = load(
+            "#BPM 120
+#WAV01 key.wav
+#001J1:0001
+#002J1:01
+",
+        );
+        use crate::model::NoteKind::{DummyLongEnd, DummyLongStart};
+        assert_eq!(dummy_view(&chart), (vec![(DummyLongStart, 3_000), (DummyLongEnd, 4_000)], 1));
+    }
+
+    #[test]
+    fn dummy_long_note_without_an_end_keeps_what_the_import_made() {
+        let text = "#BPM 120\n#WAV01 key.wav\n#001J1:01\n#00211:01\n";
+        let chart = load(text);
+        assert_pairs_consistent(&chart);
+        assert_eq!(dummy_view(&chart), dummy_view(&plain(text)));
+        assert_eq!(chart.total_notes, 1);
+    }
+
+    #[test]
+    fn dummy_long_notes_under_random_and_on_every_lane_keep_consistent_pairs() {
+        let chart = load(
+            "#BPM 120
+#WAV01 key.wav
+#RANDOM 2
+#IF 1
+#001J1:01
+#002J1:01
+#ENDIF
+#IF 2
+#001J2:01
+#002J2:01
+#ENDIF
+#ENDRANDOM
+#001J6:01
+#002J6:01
+#001K1:01
+#002K1:01
+#00311:01
+",
+        );
+        assert_pairs_consistent(&chart);
+        assert!(chart.long_notes.len() >= 3, "{:?}", chart.long_notes);
+        assert_eq!(chart.total_notes, 1);
+    }
+
+    #[test]
+    fn rank_ignores_defexrank_and_keeps_the_original_rank() {
+        let chart = load("#BPM 120\n#RANK 3\n#DEFEXRANK 120\n#00111:01\n");
+        assert_eq!(chart.metadata.judge_rank, Some(3));
+        assert_eq!(chart.metadata.judge_rank_spec.unwrap().kind, JudgeRankKind::BmsRank);
+        assert_eq!(chart.metadata.judge_rank_spec.unwrap().value, 3);
+    }
+
+    #[test]
+    fn total_is_read_like_lr2_atol() {
+        assert_eq!(load("#BPM 120\n#TOTAL 160.9\n#00111:01\n").metadata.total, Some(160.0));
+        assert_eq!(load("#BPM 120\n#total 300\n#00111:01\n").metadata.total, Some(300.0));
+        assert_eq!(load("#BPM 120\n#TOTAL abc\n#00111:01\n").metadata.total, Some(0.0));
+        assert_eq!(load("#BPM 120\n#00111:01\n").metadata.total, None);
+        assert_eq!(super::atol("  -12x"), -12);
+        assert_eq!(super::atol("+7"), 7);
+        assert_eq!(super::atol("99999999999"), i32::MAX);
+    }
+
+    /// S4: `#RANK` is read like `#TOTAL`: the first six characters, atol, the last line wins.
+    #[test]
+    fn rank_is_read_like_lr2_atol() {
+        let rank =
+            |extra: &str| load(&format!("#BPM 120\n{extra}\n#00111:01\n")).metadata.judge_rank;
+        assert_eq!(rank("#RANK 0.5"), Some(0));
+        assert_eq!(rank("#RANK\t3"), None);
+        assert_eq!(rank("#RANK 3\n#RANK x"), Some(0));
+        assert_eq!(rank("#rank 1"), Some(1));
+        assert_eq!(rank("#RANK 3abc"), Some(3));
+        assert_eq!(rank("#RANK  3"), Some(3));
+        assert_eq!(rank("#RANK 2\n#RANK 1"), Some(1));
+    }
+
+    fn load_bytes(bytes: &[u8]) -> PlayableChart {
+        let path = Path::new("legacy.bms");
+        let source = BmsRandomSource::Lr2Seed(1);
+        let mut imported =
+            import_chart_bytes_with_assets(path, bytes, source.clone(), AssetLookup::Declared)
+                .unwrap();
+        apply_from_bytes(&mut imported.chart, path, bytes, &source, None).unwrap();
+        imported.chart
+    }
+
+    fn with_utf8_bom(text: &str) -> Vec<u8> {
+        [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat()
+    }
+
+    /// S7-1: OpenLR2 drops the first line of a file with a UTF-8 BOM.
+    #[test]
+    fn s7_1_utf8_bom_hides_the_first_line() {
+        let text = "#00111:01\n#BPM 120\n#00211:01\n";
+        assert_eq!(load_bytes(&with_utf8_bom(text)).total_notes, 1);
+        assert_eq!(load_bytes(text.as_bytes()).total_notes, 2);
+    }
+
+    /// S7-2: the key mode scan and the re-read both lose the BOM line.
+    #[test]
+    fn s7_2_utf8_bom_line_does_not_count_for_the_key_mode() {
+        let chart = load_bytes(&with_utf8_bom("#00121:01\n#BPM 120\n#00111:01\n"));
+        assert_eq!(chart.metadata.key_mode, lr2_scan_key_mode(b"#BPM 120\n#00111:01\n"));
+        assert_eq!(chart.metadata.key_mode, KeyMode::K5);
+        assert!(chart.lane_notes[Lane::Key1.index() + 8..].iter().all(|notes| notes.is_empty()));
+    }
+
+    /// S7-3: UTF-32BE (BOM `00 00 FE FF`) loads no notes, like UTF-16.
+    #[test]
+    fn s7_3_utf32be_charts_load_no_notes() {
+        let mut bytes = vec![0x00, 0x00, 0xFE, 0xFF];
+        for c in "#BPM 120\r\n#WAV01 a.wav\r\n#00111:01\r\n".chars() {
+            bytes.extend_from_slice(&u32::from(c).to_be_bytes());
+        }
+        let path = Path::new("legacy.bms");
+        let source = BmsRandomSource::Lr2Seed(1);
+        let mut imported =
+            import_chart_bytes_with_assets(path, &bytes, source.clone(), AssetLookup::Declared)
+                .unwrap();
+        apply_from_bytes(&mut imported.chart, path, &bytes, &source, None).unwrap();
+        assert_eq!(imported.chart.total_notes, 0);
+        assert!(imported.chart.timing_events.is_empty());
+    }
+
+    fn objects_of(text: &str, pms: bool) -> Vec<(i32, u32)> {
+        let path = Path::new("legacy.bms");
+        let intermediate = bms_rs_adapter::import_bms_bytes_to_intermediate(
+            path,
+            (text.as_bytes(), None),
+            &BmsRandomSource::Lr2Seed(1),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut None,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let mut found: Vec<(i32, u32)> =
+            super::super::openlr2_objects::load(text, &intermediate, pms)
+                .objects
+                .iter()
+                .filter(|o| (10..30).contains(&o.op))
+                .map(|o| (o.op, o.position as u32))
+                .collect();
+        found.sort();
+        found
+    }
+
+    /// S7-4: `isPMS` follows `is9key` only after a data line, so the line right after
+    /// `#FP/DSC` is converted as DSC alone and the later ones as DSC and PMS.
+    #[test]
+    fn s7_4_fp_dsc_turns_pms_on_after_the_next_data_line() {
+        let objects =
+            objects_of("#BPM 120\n#WAV01 a.wav\n#FP/DSC\n#00117:01\n#00217:01\n#00322:01\n", false);
+        assert_eq!(objects, vec![(16, 3), (19, 2)]);
+    }
+
+    /// S7-5: without `#FP/DSC` the conversion is the extension's, as before.
+    #[test]
+    fn s7_5_pms_state_is_unchanged_without_fp_dsc() {
+        let text = "#BPM 120\n#WAV01 a.wav\n#00117:01\n#00122:01\n#00216:01\n";
+        assert_eq!(objects_of(text, false), vec![(10, 2), (22, 1)]);
+        assert_eq!(objects_of(text, true), vec![(16, 1), (18, 2), (19, 1)]);
+    }
+
+    #[test]
+    fn bpm_stop_and_measure_length_share_the_clock() {
+        let chart = load(
+            "#BPM 120\n#BPM01 240\n#STOP01 192\n#00002:0.5\n#00108:01\n#00109:01\n#00111:01\n#00211:01\n",
+        );
+        let notes = &chart.lane_notes[Lane::Key1.index()];
+        assert_eq!(notes[0].time.0, 1_000_000);
+        assert_eq!(notes[1].time.0, 3_000_000);
+    }
+
+    /// Slot keys are base 36 in a normal chart: `1A` is 46, which bms-rs
+    /// indexes as 72. The extended BPM and STOP must still be found.
+    #[test]
+    fn extended_bpm_and_stop_slots_use_the_chart_base() {
+        let chart =
+            load("#BPM 120\n#BPM1A 240\n#STOP1A 192\n#00108:1A\n#00109:1A\n#00111:01\n#00211:01\n");
+        let notes = &chart.lane_notes[Lane::Key1.index()];
+        // 2 s at 120, then a 1 s stop at 240 (192 / 192 * 240000 / 240).
+        assert_eq!(notes[0].time.0, 2_000_000);
+        assert_eq!(notes[1].time.0, 4_000_000);
+    }
+
+    /// LR2 leaves an unset slot at -1: BPM |-1| = 1, STOP -1 (a negative stop).
+    #[test]
+    fn unset_extended_bpm_and_stop_slots_are_minus_one() {
+        let bpm = load("#BPM 120\n#00108:02\n#00111:01\n#00211:01\n");
+        let notes = &bpm.lane_notes[Lane::Key1.index()];
+        assert_eq!(notes[1].time.0 - notes[0].time.0, 240_000_000);
+        let stop = load("#BPM 120\n#00109:02\n#00111:01\n#00211:01\n");
+        let notes = &stop.lane_notes[Lane::Key1.index()];
+        assert_eq!(notes[1].time.0 - notes[0].time.0, 1_989_583);
+    }
+
+    /// (kind, time ms) of a lane after the LR2 rebuild.
+    fn lane(chart: &PlayableChart, lane: Lane) -> Vec<(crate::model::NoteKind, i64)> {
+        chart.lane_notes[lane.index()]
+            .iter()
+            .filter(|n| n.kind != crate::model::NoteKind::Invisible)
+            .map(|n| (n.kind, n.time.0 / 1000))
+            .collect()
+    }
+
+    use crate::model::NoteKind::{FreeZoneEnd, LongEnd, LongStart, Mine, Tap};
+
+    /// An #LNOBJ note with nothing pending stays a normal note (`//CHECK: haha`).
+    #[test]
+    fn rebuild_keeps_an_orphan_lnobj_as_a_tap() {
+        // 120 BPM: 2 s per measure. 01 @4/12, ZZ @8/12 (end), ZZ @10/12 (orphan).
+        let chart = load("#BPM 120\n#LNOBJ ZZ\n#00111:0000000001000000ZZ00ZZ00\n#00211:01\n");
+        assert_eq!(
+            lane(&chart, Lane::Key1),
+            [(LongStart, 2666), (LongEnd, 3333), (Tap, 3666), (Tap, 4000)]
+        );
+        assert_eq!(chart.total_notes, 3);
+    }
+
+    /// LN channels and #LNOBJ candidates share LR2's pending slot: the first
+    /// LN-channel object closes a normal note waiting for an #LNOBJ end.
+    #[test]
+    fn rebuild_lets_an_ln_channel_close_a_pending_normal_note() {
+        let chart = load("#BPM 120\n#LNOBJ 05\n#00111:01\n#00251:0101\n#00311:01\n");
+        // 01 @2 s becomes an LN to 4 s; the second 51 object starts an LN
+        // with no end, which plays as a single note.
+        assert_eq!(
+            lane(&chart, Lane::Key1),
+            [(LongStart, 2000), (LongEnd, 4000), (Tap, 5000), (Tap, 6000)]
+        );
+        assert_eq!(chart.total_notes, 3);
+    }
+
+    /// Objects inside an LN, including its end time, are dropped; an LN start
+    /// replaces a single note at the same time.
+    #[test]
+    fn rebuild_drops_notes_inside_ln_and_lets_ln_replace_a_tap() {
+        let chart = load("#BPM 120\n#00111:01010101\n#00151:01000001\n#00211:01\n");
+        assert_eq!(lane(&chart, Lane::Key1), [(LongStart, 2000), (LongEnd, 3500), (Tap, 4000)]);
+        assert_eq!(chart.total_notes, 2);
+    }
+
+    /// A mine at the time of a note is dropped; mines are not counted.
+    #[test]
+    fn rebuild_places_mines_after_notes_and_does_not_count_them() {
+        let chart = load("#BPM 120\n#00111:0100\n#001D1:0505\n#00211:01\n");
+        assert_eq!(lane(&chart, Lane::Key1), [(Tap, 2000), (Mine, 3000), (Tap, 4000)]);
+        assert_eq!(chart.total_notes, 2);
+    }
+
+    fn mine_damages(chart: &PlayableChart, lane: Lane) -> Vec<(i64, f64)> {
+        chart.lane_notes[lane.index()]
+            .iter()
+            .filter(|n| n.kind == Mine)
+            .map(|n| (n.time.0 / 1000, n.damage.unwrap()))
+            .collect()
+    }
+
+    /// LR2 reads mine values like OpenLR2 (`Base36or62ToInt` at parse
+    /// time): base 62 on the lines after `#BASE 62`, base 36 before it.
+    /// beatoraja and LR2oraja always read base 36; that is the BMZ loader.
+    #[test]
+    fn mine_values_follow_the_base_declared_before_the_line() {
+        // 120 BPM: 2 s per measure; each line puts mines at 0, 0.5, 1, 1.5, 2 s
+        // into measure 1 on 1P key 1 (D1) and 2P key 1 (E1).
+        let mines = "#001D1:100a0AZZzz\n#001E1:100a0AZZzz\n";
+        let notes = "#00211:01\n#00221:01\n";
+        let base36 = [(2000, 36.0), (2400, 10.0), (2800, 10.0), (3200, 1295.0), (3600, 1295.0)];
+        let base62 = [(2000, 62.0), (2400, 36.0), (2800, 10.0), (3200, 2205.0), (3600, 3843.0)];
+
+        let without = load(&format!("#BPM 120\n{mines}{notes}"));
+        let before = load(&format!("#BPM 120\n#BASE 62\n{mines}{notes}"));
+        let after = load(&format!("#BPM 120\n{mines}#BASE 62\n{notes}"));
+        for lane in [Lane::Key1, Lane::Key8] {
+            assert_eq!(mine_damages(&without, lane), base36, "{lane:?} without #BASE 62");
+            assert_eq!(mine_damages(&before, lane), base62, "{lane:?} #BASE 62 before");
+            assert_eq!(mine_damages(&after, lane), base36, "{lane:?} #BASE 62 after");
+        }
+    }
+
+    /// `channelConvert`: 16 is the scratch, 18/19 are keys 6/7. LR2 has no
+    /// object for 17, but BMZ reads it as a FREE ZONE and the rebuild keeps it;
+    /// the scratch note inside is not scored.
+    #[test]
+    fn rebuild_uses_lr2_channel_mapping() {
+        let chart = load("#BPM 120\n#00116:01\n#00117:01\n#00118:01\n#00119:01\n");
+        assert_eq!(lane(&chart, Lane::Scratch), [(Tap, 2000), (FreeZoneEnd, 2500)]);
+        assert_eq!(chart.metadata.free_zones.len(), 1);
+        assert_eq!(chart.metadata.free_zones[0].inner_notes.len(), 1);
+        assert_eq!(lane(&chart, Lane::Key6), [(Tap, 2000)]);
+        assert_eq!(lane(&chart, Lane::Key7), [(Tap, 2000)]);
+        assert_eq!(chart.total_notes, 2);
+    }
+
+    fn loaded_objects(text: &str) -> super::super::openlr2_objects::Loaded {
+        let path = Path::new("legacy.bms");
+        let source = bms_rs_adapter::import_bms_bytes_to_intermediate(
+            path,
+            (text.as_bytes(), None),
+            &BmsRandomSource::Lr2Seed(1),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut None,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        super::super::openlr2_objects::load(text, &source, false)
+    }
+
+    #[test]
+    fn inconsistent_position_order_matches_openlr2_qsort() {
+        // Two BGM lines split 9789 and 9781 ways put many positions less than
+        // 1/100000 measure apart. OpenLR2 (oracle, v261101) times the notes at
+        // 2399.9999999999864 and 3599.9999999999864 ms; walking the positions
+        // in true order gives 2399.9999999999845 instead.
+        let text = format!(
+            "#BPM 200\n#WAV01 a.wav\n#00101:{}\n#00101:{}\n#00211:01\n#00311:01\n",
+            "01".repeat(9789),
+            "01".repeat(9781)
+        );
+        let loaded = loaded_objects(&text);
+        let notes: Vec<f64> =
+            loaded.objects.iter().filter(|o| o.op == 11).map(|o| o.realtime).collect();
+        assert_eq!(notes, [2399.9999999999864, 3599.9999999999864]);
+    }
+
+    #[test]
+    fn long_lines_are_cut_like_fgets() {
+        // 102,399 characters per read: the first piece keeps (102399 - 7) / 2
+        // objects, the note at the very end of the line is lost.
+        let objects = 60_000;
+        let mut data = "00".repeat(objects - 1);
+        data.push_str("01");
+        let chart = load(&format!("#BPM 120\n#00111:{data}\n#00211:01\n"));
+        assert_eq!(chart.total_notes, 1);
+    }
+
+    #[test]
+    fn utf16_charts_load_no_notes() {
+        let text: Vec<u8> = [0xFF, 0xFE]
+            .into_iter()
+            .chain(
+                "#BPM 120\r\n#WAV01 a.wav\r\n#00111:01\r\n#00101:01\r\n#00103:FF\r\n"
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes),
+            )
+            .collect();
+        let path = Path::new("legacy.bms");
+        let source = BmsRandomSource::Lr2Seed(1);
+        let mut imported =
+            import_chart_bytes_with_assets(path, &text, source.clone(), AssetLookup::Declared)
+                .unwrap();
+        assert!(!imported.chart.bgm_events.is_empty());
+        apply_from_bytes(&mut imported.chart, path, &text, &source, None).unwrap();
+        assert_eq!(imported.chart.total_notes, 0);
+        // Nor any BGM or BPM change.
+        assert!(imported.chart.bgm_events.is_empty());
+        assert!(imported.chart.timing_events.is_empty());
+    }
+
+    /// A plain BMS with a BPM change, a STOP and a measure-length change. The
+    /// helpers below add BMZ extensions to it.
+    const L_BASE: &str = "#BPM 120\n#BPM01 180\n#STOP01 96\n#WAV01 a.wav\n#WAV05 e.wav\n#WAV06 f.wav\n\
+        #00111:01000100\n#00112:0001\n#00116:01\n\
+        #00202:0.75\n#00211:01010000\n#00213:0100\n\
+        #00303:78\n#00311:0101\n#00316:0001\n\
+        #00408:01\n#00411:01\n#00414:01\n\
+        #00509:01\n#00511:01\n#00512:0100\n";
+
+    /// Every note that is not a BMZ extension: `(lane, kind, id, time, tick)`,
+    /// per lane in order, and the `legacy_note_ms` of those notes.
+    fn plain_notes(chart: &PlayableChart) -> Vec<(Lane, NoteKind, u32, i64, u64)> {
+        use crate::model::NoteKind::{Invisible, Potion};
+        Lane::ALL
+            .into_iter()
+            .flat_map(|lane| {
+                chart.lane_notes[lane.index()]
+                    .iter()
+                    .filter(|n| !matches!(n.kind, Potion | FreeZoneEnd | Invisible))
+                    .map(move |n| (lane, n.kind, n.id.0, n.time.0, n.tick.0))
+            })
+            .collect()
+    }
+
+    fn note_ms(chart: &PlayableChart) -> Vec<(u32, f64)> {
+        let mut ms: Vec<_> = chart
+            .metadata
+            .legacy_note_ms
+            .as_ref()
+            .expect("LR2 keeps the exact times")
+            .iter()
+            .map(|(id, ms)| (id.0, *ms))
+            .collect();
+        ms.sort_by_key(|&(id, _)| id);
+        ms
+    }
+
+    /// L1: adding a POTION leaves the notes of the plain BMS as they were: their
+    /// time, `legacy_note_ms`, IDs and order in the lane.
+    #[test]
+    fn l1_a_potion_leaves_the_plain_notes_unchanged() {
+        let base = load(L_BASE);
+        // Each potion sits where no plain note of its lane is.
+        for potion in
+            ["#002F1:00000A00\n", "#001F1:0000000A00000000\n", "#003F2:0A\n", "#005F1:000A\n"]
+        {
+            let extended = load(&format!("{L_BASE}{potion}"));
+            assert!(
+                extended.lane_notes.iter().flatten().any(|n| n.kind == NoteKind::Potion),
+                "{potion}"
+            );
+            assert_eq!(plain_notes(&extended), plain_notes(&base), "{potion}");
+            assert_eq!(note_ms(&extended), note_ms(&base), "{potion}");
+            assert_eq!(extended.total_notes, base.total_notes, "{potion}");
+        }
+    }
+
+    /// L1 (clock): a POTION where LR2 has no object takes LR2's time there, by
+    /// LR2's reading of the BPM, STOP and measure length. BMZ reads an unset
+    /// extended BPM slot differently (LR2 plays it as BPM 1).
+    #[test]
+    fn l1_a_potion_between_objects_takes_the_lr2_clock() {
+        use crate::import::{AssetLookup, import_chart_bytes_with_assets};
+        let potion_time = |text: &str| {
+            let chart = load(text);
+            let potion = chart.lane_notes[Lane::Key2.index()]
+                .iter()
+                .find(|n| n.kind == NoteKind::Potion)
+                .expect("the potion stays");
+            potion.time.0
+        };
+        // Unset BPM slot 02: LR2 plays BPM 1 from measure 1. A half measure at
+        // BPM 1 is 120 s, after the 2 s of measure 0.
+        let bpm = "#BPM 120\n#00108:02\n#00111:01\n#001F2:000A\n#00211:01\n";
+        assert_eq!(potion_time(bpm), 122_000_000);
+        let bmz = import_chart_bytes_with_assets(
+            Path::new("legacy.bms"),
+            bpm.as_bytes(),
+            BmsRandomSource::Lr2Seed(1),
+            AssetLookup::Declared,
+        )
+        .unwrap()
+        .chart;
+        let bmz_time = bmz.lane_notes[Lane::Key2.index()]
+            .iter()
+            .find(|n| n.kind == NoteKind::Potion)
+            .unwrap()
+            .time
+            .0;
+        assert_ne!(bmz_time, 122_000_000, "the case must differ between BMZ and LR2");
+        // A STOP of one beat-measure (2 s at 120) at the start of measure 1.
+        let stop = "#BPM 120\n#STOP01 192\n#00109:01\n#00111:01\n#001F2:000A\n#00211:01\n";
+        assert_eq!(potion_time(stop), 5_000_000);
+        // A shortened measure.
+        let short = "#BPM 120\n#00102:0.5\n#00111:01\n#001F2:000A\n#00211:01\n";
+        assert_eq!(potion_time(short), 2_500_000);
+    }
+
+    /// L2: a FREE ZONE stays, with the IDs of the plain notes inside it.
+    #[test]
+    fn l2_a_free_zone_stays_with_its_inner_notes() {
+        let base = load(L_BASE);
+        // Channel 17 puts a zone on the scratch at measure 1 (a quarter measure
+        // long), which holds the scratch note of measure 1.
+        let extended = load(&format!("{L_BASE}#00117:01\n"));
+        assert_eq!(plain_notes(&extended), plain_notes(&base));
+        assert_eq!(note_ms(&extended), note_ms(&base));
+        let zones = &extended.metadata.free_zones;
+        assert_eq!(zones.len(), 1);
+        let scratch_note = base.lane_notes[Lane::Scratch.index()][0].id;
+        assert_eq!(zones[0].inner_notes, [scratch_note]);
+        assert_eq!(zones[0].start_time, TimeUs(2_000_000));
+        assert_eq!(zones[0].end_time, TimeUs(2_500_000));
+        assert!(
+            extended.lane_notes[Lane::Scratch.index()].iter().any(|n| n.id == zones[0].note_id)
+        );
+        // The notes inside a zone are not scored.
+        assert_eq!(extended.total_notes, base.total_notes - 1);
+    }
+
+    /// L3: the kind of a pair follows the end object that closes it.
+    #[test]
+    fn l3_a_typed_end_object_gives_the_pair_its_kind() {
+        let chart = load(
+            "#BPM 120\n#LNOBJ 05\n#CNOBJ 06\n#WAV01 a.wav\n#WAV05 e.wav\n#WAV06 f.wav\n\
+            #00111:0105\n#00112:0106\n",
+        );
+        assert_eq!(chart.long_notes.len(), 2);
+        let pair = |lane| chart.long_notes.iter().find(|p| p.lane == lane).unwrap();
+        assert_eq!(pair(Lane::Key1).mode, None);
+        assert_eq!(pair(Lane::Key2).mode, Some(crate::model::LongNoteMode::Cn));
+        for lane in [Lane::Key1, Lane::Key2] {
+            assert_eq!(pair(lane).start_time, TimeUs(2_000_000));
+            assert_eq!(pair(lane).end_time, TimeUs(3_000_000));
+        }
+    }
+
+    /// L4 / L6: a long note the chart gives no kind is an LN; `#LNMODE 2` makes
+    /// it a CN, and the count of notes is the same.
+    #[test]
+    fn l4_l6_the_effective_kind_follows_the_chart() {
+        let channel = "#WAV01 a.wav\n#00151:0101\n";
+        let plain = load(&format!("#BPM 120\n{channel}"));
+        let cn = load(&format!("#BPM 120\n#LNMODE 2\n{channel}"));
+        let effective = |chart: &PlayableChart| {
+            chart
+                .long_notes
+                .iter()
+                .map(|p| p.mode.unwrap_or(chart.metadata.long_note_mode))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(effective(&plain), [crate::model::LongNoteMode::Ln]);
+        assert_eq!(effective(&cn), [crate::model::LongNoteMode::Cn]);
+        assert_eq!(plain.total_notes, 1);
+        assert_eq!(cn.total_notes, 1);
+    }
+
+    /// L7: extensions add no margin before the first note.
+    #[test]
+    fn l7_extensions_add_no_start_margin() {
+        let chart = load(&format!("{L_BASE}#001F1:0A\n#00117:01\n"));
+        assert_eq!(chart.metadata.start_note_margin, TimeUs(0));
+    }
+
+    /// L8: adding LR2's dummy-note and potion lines to a plain BMS leaves its normal notes, their
+    /// times and IDs, `legacy_note_ms`, BGM, BGA, BPM/STOP/measure-length events, key mode and note
+    /// count as they were. The added lines appear only as dummy notes and potions.
+    #[test]
+    fn l8_extension_lines_add_only_dummies_and_potions_to_the_plain_bms() {
+        let extension = "#001H8:01\n#001H9:01\n#001H2:02\n#001H3:80\n#001H1:01\n#001H4:01\n\
+            #001J1:0101\n#001G1:01\n";
+        let base = load(L_BASE);
+        let extended = load(&format!("{L_BASE}{extension}"));
+        let is_dummy_or_potion = |kind: NoteKind| kind.is_dummy() || kind == NoteKind::Potion;
+        let non_dummy = |chart: &PlayableChart| {
+            plain_notes(chart).into_iter().filter(|n| !n.1.is_dummy()).collect::<Vec<_>>()
+        };
+        assert_eq!(non_dummy(&extended), non_dummy(&base));
+        assert_eq!(note_ms(&extended), note_ms(&base));
+        assert_eq!(format!("{:?}", extended.bgm_events), format!("{:?}", base.bgm_events));
+        assert_eq!(format!("{:?}", extended.bga_events), format!("{:?}", base.bga_events));
+        assert_eq!(format!("{:?}", extended.timing_events), format!("{:?}", base.timing_events));
+        assert_eq!(extended.metadata.key_mode, base.metadata.key_mode);
+        assert_eq!(extended.total_notes, base.total_notes);
+        let added: Vec<NoteKind> = extended
+            .lane_notes
+            .iter()
+            .flatten()
+            .map(|n| n.kind)
+            .filter(|kind| !base.lane_notes.iter().flatten().any(|b| b.kind == *kind))
+            .collect();
+        assert!(added.iter().all(|kind| is_dummy_or_potion(*kind)), "{added:?}");
+        assert!(added.iter().any(|kind| kind.is_dummy()), "{added:?}");
+        assert!(added.contains(&NoteKind::Potion), "{added:?}");
+    }
+
+    /// L9: a normal note at 3/8 of the first measure keeps its `legacy_note_ms` (bit for bit) and its
+    /// time with or without a POTION at 1/3, and the POTION takes LR2's clock. A note in measure 0
+    /// inserts one measure (1333.33 ms at `#BPM 180`) first, so the note is at 1333.33 + 500.0 ms and
+    /// the POTION at 1333.33 + 444.44 ms.
+    #[test]
+    fn l9_a_note_at_three_eighths_keeps_its_time_beside_a_potion_at_one_third() {
+        let slots = ["00", "00", "00", "01", "00", "00", "00", "00"].concat();
+        let plain = format!("#BPM 180\n#00111:{slots}\n");
+        let base = load(&plain);
+        let extended = load(&format!("{plain}#001F1:000100\n"));
+        let base_ms = note_ms(&base);
+        let extended_ms = note_ms(&extended);
+        assert_eq!(base_ms.len(), 1);
+        assert_eq!(extended_ms.len(), base_ms.len());
+        assert_eq!(extended_ms[0].0, base_ms[0].0);
+        assert_eq!(extended_ms[0].1.to_bits(), base_ms[0].1.to_bits());
+        assert_eq!(plain_notes(&extended), plain_notes(&base));
+        let time_of = |chart: &PlayableChart, kind: NoteKind| {
+            chart.lane_notes.iter().flatten().find(|n| n.kind == kind).map(|n| n.time.0)
+        };
+        let tap = time_of(&base, NoteKind::Tap).expect("the note");
+        assert_eq!(time_of(&extended, NoteKind::Tap), Some(tap));
+        let potion = time_of(&extended, NoteKind::Potion).expect("the potion stays");
+        // The measure is 240 / 180 s = 1333.33 ms. The note is at 3/8 and the POTION at 1/3 of it, after
+        // the inserted measure, so they are 1333.33 * (3/8 - 1/3) = 55.56 ms apart.
+        assert!((tap as f64 - 1_833_333.33).abs() <= 1.0, "note at {tap} µs");
+        assert!(
+            (tap - potion) as f64 - 55_555.56 <= 1.0,
+            "potion at {potion} µs, note at {tap} µs"
+        );
+        assert!(((tap - potion) as f64 - 55_555.56).abs() <= 1.0, "potion at {potion} µs");
+    }
+
+    /// L10: the text handed to the LR2 re-read is not changed by the extension-note removal when the
+    /// chart has no extension notes: `#00117` and `#001SF` are not extension lines.
+    #[test]
+    fn l10_lines_that_are_not_extension_notes_reach_the_reread_unchanged() {
+        use crate::import::bms_rs_adapter::openlr2_resolved_text;
+        let text = format!("{L_BASE}#00117:01\n#001SF:01\n");
+        let path = Path::new("legacy.bms");
+        let source = BmsRandomSource::Lr2Seed(1);
+        let reread = openlr2_resolved_text(path, text.as_bytes(), None, &source).unwrap();
+        assert_eq!(reread, text);
+        // Removing the extension notes again changes nothing either.
+        let again = openlr2_resolved_text(path, reread.as_bytes(), None, &source).unwrap();
+        assert_eq!(again, reread);
+    }
+
+    /// Loads `text` under `name` (the extension picks `.bms` or `.pms`).
+    fn load_at(name: &str, text: &str) -> PlayableChart {
+        let path = Path::new(name);
+        let source = BmsRandomSource::Lr2Seed(1);
+        let mut imported = import_chart_bytes_with_assets(
+            path,
+            text.as_bytes(),
+            source.clone(),
+            AssetLookup::Declared,
+        )
+        .unwrap();
+        apply_from_bytes(&mut imported.chart, path, text.as_bytes(), &source, None).unwrap();
+        imported.chart
+    }
+
+    /// L11: in a `#8K` chart, a normal note (11), an invisible note on the same lane number (31),
+    /// a POTION (F1) and a dummy note (H1) placed at different positions all end up on KEY1, and
+    /// the key mode is 7 keys.
+    #[test]
+    fn l11_8k_keeps_the_normal_invisible_potion_and_dummy_on_key1() {
+        let chart = load_at(
+            "legacy.bms",
+            "#BPM 120\n#8K\n#WAV01 a.wav\n#00111:01\n#00131:01\n#002F1:01\n#003H1:01\n#00118:00\n",
+        );
+        assert_eq!(chart.metadata.key_mode, KeyMode::K7);
+        let kinds: Vec<(Lane, NoteKind)> = chart
+            .lane_notes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, notes)| notes.iter().map(move |n| (Lane::ALL[i], n.kind)))
+            .collect();
+        assert_eq!(kinds.iter().filter(|(lane, _)| *lane == Lane::Key1).count(), 4, "{kinds:?}");
+        assert_eq!(kinds.len(), 4, "{kinds:?}");
+        let key1: Vec<NoteKind> = kinds.iter().map(|(_, kind)| *kind).collect();
+        assert!(key1.contains(&NoteKind::Tap), "{key1:?}");
+        assert!(key1.contains(&NoteKind::Invisible), "{key1:?}");
+        assert!(key1.contains(&NoteKind::Potion), "{key1:?}");
+        assert!(key1.iter().any(|kind| kind.is_dummy()), "{key1:?}");
+    }
+
+    /// L12: in a `#8K` chart, a FREE ZONE and the normal note inside it on the same lane, and an
+    /// LN on channel 51 with `#LNMODE 2`. The zone's lane is the inner note's lane, `inner_notes`
+    /// points at that note, and the LN is on KEY1 with mode CN.
+    #[test]
+    fn l12_8k_free_zone_keeps_its_inner_note_and_the_ln_is_cn_on_key1() {
+        let chart = load_at(
+            "legacy.bms",
+            "#BPM 120\n#8K\n#LNMODE 2\n#WAV01 a.wav\n#00117:01\n#00116:01\n#00151:0101\n",
+        );
+        let zone = chart.metadata.free_zones.first().expect("the zone stays");
+        let inner = chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .find(|n| zone.inner_notes.contains(&n.id))
+            .expect("inner note");
+        assert_eq!(zone.lane, inner.lane);
+        assert!(
+            zone.inner_notes.iter().all(|id| chart
+                .lane_notes
+                .iter()
+                .flatten()
+                .any(|n| n.id == *id))
+        );
+        let pair = chart.long_notes.first().expect("LN");
+        assert_eq!(pair.lane, Lane::Key1);
+        assert_eq!(pair.mode, Some(crate::model::LongNoteMode::Cn));
+    }
+
+    /// L13: the elements carried over from `#8K` keep the lane of the normal note with the same
+    /// lane number (channel 11, KEY1), in `#6K` (with a channel 15 note) and `#4K` (channel 14).
+    #[test]
+    fn l13_6k_and_4k_keep_carried_elements_with_the_normal_notes_lane() {
+        for (header, channel) in [("#6K", "15"), ("#4K", "14")] {
+            let chart = load_at(
+                "legacy.bms",
+                &format!(
+                    "#BPM 120\n{header}\n#WAV01 a.wav\n#00111:01\n#00131:01\n#002F1:01\n#003H1:01\n#001{channel}:01\n"
+                ),
+            );
+            let lanes: Vec<(NoteKind, Lane)> = chart
+                .lane_notes
+                .iter()
+                .enumerate()
+                .flat_map(|(i, notes)| notes.iter().map(move |n| (n.kind, Lane::ALL[i])))
+                .collect();
+            let normal = lanes.iter().find(|(kind, _)| *kind == NoteKind::Tap).expect("normal");
+            assert_eq!(normal.1, Lane::Key1, "{header}: {lanes:?}");
+            for (kind, lane) in &lanes {
+                if matches!(kind, NoteKind::Invisible | NoteKind::Potion | NoteKind::DummyTap) {
+                    assert_eq!(*lane, normal.1, "{header}: {kind:?} in {lanes:?}");
+                }
+            }
+        }
+    }
+
+    /// The lanes of the invisible notes of `text`, in time order.
+    fn invisible_lanes(text: &str) -> Vec<Lane> {
+        let chart = load_at("legacy.bms", text);
+        let mut notes: Vec<_> =
+            chart.lane_notes.iter().flatten().filter(|n| n.kind == NoteKind::Invisible).collect();
+        notes.sort_by_key(|n| n.time);
+        notes.iter().map(|n| n.lane).collect()
+    }
+
+    /// S8-1: in a `#4K` chart the invisible notes of channels 33 and 34, in different measures,
+    /// stay on KEY3 and KEY4 (the lanes OpenLR2 reads), though BMZ's loader moves both to KEY3.
+    #[test]
+    fn s8_1_4k_invisible_notes_keep_their_declared_lanes() {
+        let lanes =
+            invisible_lanes("#BPM 120\n#4K\n#WAV01 a.wav\n#00111:01\n#00233:01\n#00334:01\n");
+        assert_eq!(lanes, vec![Lane::Key3, Lane::Key4]);
+    }
+
+    /// S8-2: the same for `#6K` and channels 34 and 35.
+    #[test]
+    fn s8_2_6k_invisible_notes_keep_their_declared_lanes() {
+        let lanes =
+            invisible_lanes("#BPM 120\n#6K\n#WAV01 a.wav\n#00111:01\n#00234:01\n#00335:01\n");
+        assert_eq!(lanes, vec![Lane::Key4, Lane::Key5]);
+    }
+
+    /// The L14 chart body, without and with the `#FP/DSC` header. The POTION and the FREE ZONE
+    /// start 1000 ms after the normal note (measure 1 starts at 2000 ms).
+    const L14_BODY: &str = "#BPM 120\n#WAV01 a.wav\n#00111:01\n#001F1:0001\n#00117:0001\n";
+
+    /// L14: a `#FP/DSC` chart: the POTION and the FREE ZONE start 1000 ms after the normal note.
+    #[test]
+    fn l14_fp_dsc_potion_and_free_zone_start_1000_ms_after_the_normal_note() {
+        let chart = load_at("legacy.bms", &format!("#FP/DSC\n{L14_BODY}"));
+        let time_of = |kind: NoteKind| {
+            chart.lane_notes.iter().flatten().find(|n| n.kind == kind).map(|n| n.time.0)
+        };
+        let normal = time_of(NoteKind::Tap).expect("normal");
+        assert_eq!(normal, 2_000_000);
+        assert_eq!(time_of(NoteKind::Potion), Some(normal + 1_000_000));
+        let zone = chart.metadata.free_zones.first().expect("zone");
+        assert_eq!(zone.start_time.0, normal + 1_000_000);
+    }
+
+    /// L15: the L14 chart without `#FP/DSC`, and the same chart as `.pms`: every note has the same
+    /// time in both.
+    #[test]
+    fn l15_the_chart_without_fp_dsc_and_the_pms_form_have_the_same_times() {
+        let times = |chart: &PlayableChart| {
+            let mut t: Vec<(String, i64)> = chart
+                .lane_notes
+                .iter()
+                .flatten()
+                .map(|n| (format!("{:?}", n.kind), n.time.0))
+                .collect();
+            t.sort();
+            t
+        };
+        // The FREE ZONE line is left out: in `.pms` channel 17 is a plain note, not a zone.
+        let body = L14_BODY.replace("#00117:0001\n", "");
+        let plain = load_at("legacy.bms", &body);
+        let pms = load_at("legacy.pms", &body);
+        assert_eq!(times(&pms), times(&plain));
+    }
+
+    #[test]
+    fn atof_reads_the_leading_number_like_c() {
+        assert_eq!(super::atof(" 150.5abc"), 150.5);
+        assert_eq!(super::atof("-2e2"), -200.0);
+        assert_eq!(super::atof("1e"), 1.0);
+        assert_eq!(super::atof(".5"), 0.5);
+        assert_eq!(super::atof("x"), 0.0);
+    }
+
+    /// The note times of KEY1 (in order) and the times of the event of `field` of the chart.
+    fn note_times(chart: &PlayableChart) -> Vec<i64> {
+        let mut times: Vec<i64> = chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|note| note.kind == NoteKind::Tap)
+            .map(|note| note.time.0 / 1000)
+            .collect();
+        times.sort();
+        times
+    }
+
+    /// O6-B4a: an object in measure 0 shifts LR2's origin by one measure: the notes of measures 2
+    /// and 3 are at 6000 and 8000 ms. A `#SPEED` event half way through measure 2, where LR2 has
+    /// no object, is at 7000 ms (BMZ's own clock gave 5000).
+    #[test]
+    fn o6_b4a_an_event_without_an_object_takes_the_shifted_clock() {
+        let text =
+            "#BPM 120\n#WAV01 k.wav\n#SPEED01 2.0\n#00031:01\n#002SP:0001\n#00211:01\n#00311:01\n";
+        let chart = load_at("legacy.bms", text);
+        assert_eq!(note_times(&chart), vec![6_000, 8_000]);
+        let times: Vec<i64> = chart.speed_events.iter().map(|event| event.time.0 / 1000).collect();
+        assert_eq!(times, vec![7_000]);
+    }
+
+    /// O6-B4b: the other event kinds half way through measure 2 are at 7000 ms too.
+    #[test]
+    fn o6_b4b_the_other_events_take_the_shifted_clock() {
+        let times = |chart: &PlayableChart| -> Vec<Vec<i64>> {
+            let ms = |times: Vec<TimeUs>| times.into_iter().map(|t| t.0 / 1000).collect::<Vec<_>>();
+            vec![
+                ms(chart.bga_opacity_events.iter().map(|e| e.time).collect()),
+                ms(chart.bga_argb_events.iter().map(|e| e.time).collect()),
+                ms(chart.bga_keybound_events.iter().map(|e| e.time).collect()),
+                ms(chart.scroll_events.iter().map(|e| e.time).collect()),
+            ]
+        };
+        let head = "#BPM 120\n#WAV01 k.wav\n#00031:01\n#00211:01\n#00311:01\n";
+        for (extra, index) in [
+            ("#BMP01 a.bmp\n#ARGB01 255,255,255,255\n#002A1:0001\n", 1),
+            ("#BMP01 a.bmp\n#SWBGA01 100:0:11:0:255,0,0,0 0101\n#002A5:0001\n", 2),
+            ("#BMP01 a.bmp\n#0020B:0001\n", 0),
+            ("#SCROLL01 1.5\n#002SC:0001\n", 3),
+        ] {
+            let chart = load_at("legacy.bms", &format!("{head}{extra}"));
+            // The `00` before it is an event too, at the start of the measure (6000 ms).
+            assert_eq!(times(&chart)[index].last(), Some(&7_000), "{extra} {:?}", times(&chart));
+        }
+    }
+
+    /// O6-B4c: without the object in measure 0 the origin is not shifted: the same event is at
+    /// 5000 ms as before.
+    #[test]
+    fn o6_b4c_an_unshifted_chart_keeps_the_event_time() {
+        let text = "#BPM 120\n#WAV01 k.wav\n#SPEED01 2.0\n#002SP:0001\n#00211:01\n#00311:01\n";
+        let chart = load_at("legacy.bms", text);
+        assert_eq!(note_times(&chart), vec![4_000, 6_000]);
+        let times: Vec<i64> = chart.speed_events.iter().map(|event| event.time.0 / 1000).collect();
+        assert_eq!(times, vec![5_000]);
+    }
+
+    /// O6-B4d: a BPM reversal where LR2 has no object (half way through measure 2, the clock
+    /// shifted by an object in measure 0) is at the time of a note placed at that position.
+    #[test]
+    fn o6_b4d_a_bpm_reversal_takes_the_clock_of_a_note_at_its_position() {
+        let body = |notes: &str| {
+            format!(
+                "#BPM 120\n#BPM01 60\n#BPM02 -60\n#WAV01 k.wav\n#00031:01\n#00208:0002\n{notes}"
+            )
+        };
+        let chart = load_at("legacy.bms", &body("#00211:0001\n"));
+        let reversal: Vec<i64> = chart
+            .timing_events
+            .iter()
+            .filter(|event| event.kind.is_bpm_reflection())
+            .map(|event| event.time.0)
+            .collect();
+        let note = load_at("legacy.bms", &body("#00211:0001\n#00212:0001\n"));
+        let at_position: Vec<i64> = note
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|n| n.kind == NoteKind::Tap && n.lane == Lane::Key2)
+            .map(|n| n.time.0)
+            .collect();
+        assert_eq!(reversal.len(), 1, "{reversal:?}");
+        assert_eq!(at_position.len(), 1);
+        assert_eq!(reversal[0], at_position[0]);
+    }
+
+    /// O6-B4e: an event at the position of a note has the note's time.
+    #[test]
+    fn o6_b4e_an_event_at_a_notes_position_has_the_notes_time() {
+        let text = "#BPM 120\n#WAV01 k.wav\n#SPEED01 2.0\n#00031:01\n#002SP:01\n#00211:01\n";
+        let chart = load_at("legacy.bms", text);
+        assert_eq!(note_times(&chart), vec![6_000]);
+        let times: Vec<i64> = chart.speed_events.iter().map(|event| event.time.0 / 1000).collect();
+        assert_eq!(times, vec![6_000]);
+    }
+}

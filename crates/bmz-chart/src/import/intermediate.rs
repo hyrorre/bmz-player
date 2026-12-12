@@ -19,6 +19,20 @@ pub struct IntermediateChart {
     /// CNOBJ / HCNOBJ / HLNOBJ。種別ごとの最後の有効定義を記述順に保持する。
     pub typed_lnobj: Vec<(u16, LongNoteMode)>,
     pub long_end_sounds: Vec<IntermediateLayeredSound>,
+    /// The lane each invisible note was declared on, before `#4K` / `#6K` / `#8K` moved it
+    /// (in the order of `objects`). Empty for other key modes.
+    pub qwilight_invisible_sources: Vec<QwilightInvisibleSource>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct QwilightInvisibleSource {
+    pub measure: u32,
+    pub position_num: u32,
+    pub position_den: u32,
+    /// The lane after the move.
+    pub moved: Lane,
+    /// The lane the object was declared on.
+    pub declared: Lane,
 }
 
 #[derive(Debug, Clone, Copy)]
