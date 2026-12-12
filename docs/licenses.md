@@ -276,6 +276,12 @@ The BMZ IR web application is built from the repository root `package.json` and
 `bun.lock`. The package is private, but it declares `GPL-3.0-only` so generated
 dependency reports have an explicit first-party license.
 
+The [LN table snapshot](../bmz-ir-web/public/table/ln_header.json) credits
+[奈那樹 and the third LN table](http://flowermaster.web.fc2.com/lrnanido/bmsln.html).
+It contains chart metadata and reconstructed Mocha-compatible course definitions.
+The [source notes](http://flowermaster.web.fc2.com/lrnanido/LNabout.html) do not
+specify a redistribution license for the table. Verify the terms before public release.
+
 For Cloudflare Worker releases, generate the web dependency report from the
 Wrangler dry-run bundle metafile instead of from all installed `node_modules`.
 This avoids treating dev-only or optional native packages as deployed code.

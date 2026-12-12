@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { DIFFICULTY_TABLE_SOURCES } from '../constants/difficulty_tables'
 import {
   __test,
@@ -64,35 +66,73 @@ describe('difficulty table parsing', () => {
 })
 
 describe('difficulty table fetching', () => {
-  test('LN keeps the original storage ID and fetches only from the new origin', async () => {
+  test('LN uses the deployed Mocha-compatible snapshot and retains its original storage ID', async () => {
     const old = 'https://mocha-repository.info/table/ln_header.json'
-    const header = 'http://flowermaster.web.fc2.com/lrnanido/gla/header.json'
+    const header = 'https://bmz-player.hyrorre.workers.dev/table/ln_header.json'
+    const data = new URL('ln_data.json', header).href
+    const raw = await readFile('bmz-ir-web/public/table/ln_header.json', 'utf8')
+    const manifest = JSON.parse(raw)
+    // jbmstable-parser casts both fields to Double, even for integral values.
+    expect(raw.match(/"(?:missrate|scorerate)"\s*:\s*\d+\.\d+/g)).toHaveLength(13 * 3 * 2)
+    expect(manifest.course.flat()).toHaveLength(13)
+    for (const course of manifest.course.flat()) {
+      expect(course.trophy).toEqual([
+        { name: 'bronzemedal', missrate: 7.5, scorerate: 0 },
+        { name: 'silvermedal', missrate: 5, scorerate: 70 },
+        { name: 'goldmedal', missrate: 2.5, scorerate: 85 },
+      ])
+    }
     const requested: string[] = []
     const activated: string[] = []
+    const assets = {
+      async fetch(url: string) {
+        expect(this).toBe(assets)
+        requested.push(url)
+        if (url === header) return new Response(raw)
+        if (url === data)
+          return new Response(await readFile('bmz-ir-web/public/table/ln_data.json'))
+        throw new Error(url)
+      },
+    }
+    const digest = createHash('sha256')
+    __test.clearOptionsCache()
+    const pending = Promise.withResolvers<void>()
+    const stale = __test.cachedOptions(async () => {
+      await pending.promise
+      return []
+    })
     const result = await syncDifficultyTable(header, DIFFICULTY_TABLE_SOURCES, {
-      fetchImpl: (async (input: string | URL | Request) => {
-        requested.push(String(input))
-        return new Response(
-          String(input) === header
-            ? '{"name":"LN難易度","symbol":"◆","data_url":"score.json"}'
-            : JSON.stringify([{ level: 1, md5: 'a'.repeat(32) }]),
-        )
-      }) as typeof fetch,
+      assets,
+      fetchImpl: async () => {
+        throw new Error('unexpected request to public Worker')
+      },
       store: {
         async ensureTable() {},
-        async insertEntries() {},
+        async insertEntries(_id, _generation, entries) {
+          for (const entry of entries) digest.update(entry.level + ':' + entry.md5 + '\n')
+        },
         async activateGeneration(id) {
           activated.push(id)
         },
       },
     })
     expect(result.tableId).toBe('ln')
+    expect(result.entryCount).toBe(485)
+    expect(digest.digest('hex')).toBe(
+      '5786ec8d203aba01dcfffbbc4d306c1f3c5a90dc15993c0f4543dfaeacda0396',
+    )
     expect(activated).toEqual([__test.difficultyTableId(old)])
     expect(difficultyTableStorageId('ln')).toBe(activated[0]!)
     await expect(syncDifficultyTable(old, DIFFICULTY_TABLE_SOURCES)).rejects.toThrow(
       'not allowlisted',
     )
-    expect(requested).toEqual([header, new URL('score.json', header).href])
+    expect(requested).toEqual([header, data])
+    const fresh = [{ id: 'ln', name: 'LN難易度', symbol: '◆', levels: ['1'] }]
+    expect(await __test.cachedOptions(async () => fresh)).toBe(fresh)
+    pending.resolve()
+    await stale
+    expect(await __test.cachedOptions(async () => [])).toBe(fresh)
+    __test.clearOptionsCache()
   })
 
   test('declares the external origins used by the operator allowlist', () => {
@@ -247,7 +287,7 @@ describe('difficulty table fetching', () => {
   })
 
   test('enforces the streaming response size limit', async () => {
-    const fetchImpl = (async () => new Response('123456789')) as typeof fetch
+    const fetchImpl = async () => new Response('123456789')
     await expect(
       __test.fetchDifficultyTable(
         { sourceUrl: 'https://example.com/header.json' },
@@ -266,10 +306,10 @@ describe('difficulty table synchronization', () => {
 
   test('rejects non-allowlisted sources before fetching', async () => {
     let fetched = false
-    const fetchImpl = (async () => {
+    const fetchImpl = async () => {
       fetched = true
       return new Response('{}')
-    }) as typeof fetch
+    }
 
     await expect(
       syncDifficultyTable('https://other.example/header.json', [], { fetchImpl }),
@@ -278,9 +318,9 @@ describe('difficulty table synchronization', () => {
   })
 
   test('preserves the underlying runtime fetch cause', async () => {
-    const fetchImpl = (async () => {
+    const fetchImpl = async () => {
       throw new TypeError('Illegal invocation')
-    }) as typeof fetch
+    }
     const source = { sourceUrl: 'https://example.com/header.json' }
 
     const result = await syncAllowlistedDifficultyTables([source], { fetchImpl })

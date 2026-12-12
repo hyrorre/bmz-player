@@ -13,6 +13,8 @@ const PMS_DATABASE_ORIGINS = [
 
 type DifficultyTableConfig = Omit<DifficultyTableSource, 'priority'> & { id: string }
 
+export const LN_HEADER_URL = 'https://bmz-player.hyrorre.workers.dev/table/ln_header.json'
+
 // id is the public ID used by URLs and API responses.
 const SOURCE_CONFIGS: readonly DifficultyTableConfig[] = [
   { id: 'normal', sourceUrl: 'https://darksabun.club/table/archive/normal1/' },
@@ -48,7 +50,7 @@ const SOURCE_CONFIGS: readonly DifficultyTableConfig[] = [
   },
   {
     id: 'ln',
-    sourceUrl: 'http://flowermaster.web.fc2.com/lrnanido/gla/header.json',
+    sourceUrl: LN_HEADER_URL,
     legacySourceUrl: 'https://mocha-repository.info/table/ln_header.json',
   },
   {

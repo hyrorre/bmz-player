@@ -490,7 +490,7 @@ Windowsでの高速なファイル探索は[Everything連携](everything.md)を�
 
 難易度表は表名を表示し、URLはマウスを重ねたときのツールチップに表示します。
 登録するURLには、難易度表のHTMLページまたはヘッダーJSON（`header.json`など）を指定できます。
-LN難易度表の既定URLは [配布元のヘッダー](http://flowermaster.web.fc2.com/lrnanido/gla/header.json) です。旧URL `https://mocha-repository.info/table/ln_header.json` を登録済みの場合も、設定を変更せずに新しい取得先から更新できます。
+LN難易度表の既定URLは [BMZ IRの旧Mocha互換ヘッダー](https://bmz-player.hyrorre.workers.dev/table/ln_header.json) です。第3期の485譜面と13段位を収録しています。旧URL `https://mocha-repository.info/table/ln_header.json` を登録済みの場合は、そのまま更新すると既存の登録情報を維持して同じ保存版を取得できます。beatorajaでは難易度表のURLにBMZ IRのヘッダーを指定できます。
 難易度表の進捗は、ゲーム画面の左上とBMZ メニューの「難易度表」に処理済み件数／全件数で表示します。取得待ちの表も全件数に含みます。プレイ中と、すべての処理が終わった後は進捗を表示しません。
 
 取得が終わると、ゲーム画面の左上に結果を表示します。

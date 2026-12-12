@@ -5,7 +5,7 @@ import { alias } from 'drizzle-orm/sqlite-core'
 import { db, schema } from 'hub:db'
 import type { IrDifficultyLabel, IrDifficultyTableOption } from '../../shared/types/ir'
 import type { DifficultyFilter } from '../../shared/utils/difficulty_filter'
-import { DIFFICULTY_TABLE_SOURCES } from '../constants/difficulty_tables'
+import { DIFFICULTY_TABLE_SOURCES, LN_HEADER_URL } from '../constants/difficulty_tables'
 import { publicChartCondition } from './moderation/visibility'
 
 const DEFAULT_TIMEOUT_MS = 15_000
@@ -89,8 +89,11 @@ export interface DifficultyTableSyncFailureDiagnostics {
   failures: DifficultyTableSyncFailure[]
 }
 
+type TableFetch = (url: string, init: RequestInit) => Promise<Response>
+
 interface DifficultyTableFetchOptions {
-  fetchImpl?: typeof fetch
+  fetchImpl?: TableFetch
+  assets?: { fetch: TableFetch }
   timeoutMs?: number
   maxResponseBytes?: number
   now?: () => Date
@@ -170,7 +173,7 @@ export async function syncDifficultyTable(
   const generation = (options.generation ?? randomUUID)()
   const store = options.store ?? createDrizzleDifficultyTableStore(options.insertBatchSize)
   await persistDifficultyTableGeneration(store, tableId, generation, normalizedSource, table)
-  optionsCache = undefined
+  clearOptionsCache()
 
   return {
     tableId: difficultyTablePublicId(tableId),
@@ -250,10 +253,28 @@ function activeDifficultyGeneration() {
 // Cache only public catalog metadata. Other Worker isolates see a new generation
 // within a minute. Never share an in-flight D1 promise across requests.
 let optionsCache: { expires: number; tables: IrDifficultyTableOption[] } | undefined
+let optionsRevision = 0
+
+function clearOptionsCache() {
+  optionsRevision++
+  optionsCache = undefined
+}
 
 export async function listDifficultyTableOptions(): Promise<IrDifficultyTableOption[]> {
+  return cachedOptions(readDifficultyTableOptions)
+}
+
+async function cachedOptions(read: () => Promise<IrDifficultyTableOption[]>) {
   const now = Date.now()
   if (optionsCache && optionsCache.expires > now) return optionsCache.tables
+  const revision = optionsRevision
+  const options = await read()
+  // A D1 read started before activation must not repopulate the invalidated cache.
+  if (revision === optionsRevision) optionsCache = { expires: now + 60_000, tables: options }
+  return options
+}
+
+async function readDifficultyTableOptions(): Promise<IrDifficultyTableOption[]> {
   const { difficultyTables: tables, difficultyTableEntries: entries } = schema
   const rows = await db
     .select({
@@ -269,7 +290,7 @@ export async function listDifficultyTableOptions(): Promise<IrDifficultyTableOpt
     .innerJoin(entries, activeDifficultyGeneration())
     .groupBy(tables.id)
     .orderBy(asc(tables.priority), asc(tables.name), asc(tables.id))
-  const options = rows.map(({ id: storageId, levelOrder, levels, ...table }) => {
+  return rows.map(({ id: storageId, levelOrder, levels, ...table }) => {
     const id = difficultyTablePublicId(storageId)
     return {
       ...table,
@@ -278,8 +299,6 @@ export async function listDifficultyTableOptions(): Promise<IrDifficultyTableOpt
       levels: levels.sort(compareDifficultyLevels(levelOrder)),
     }
   })
-  optionsCache = { expires: now + 60_000, tables: options }
-  return options
 }
 
 export function compareDifficultyLevels(levelOrder: string[]) {
@@ -557,8 +576,10 @@ async function fetchDifficultyTable(
   source: DifficultyTableSource,
   options: DifficultyTableFetchOptions,
 ): Promise<FetchedDifficultyTable> {
-  const fetchOptions: Required<Omit<DifficultyTableFetchOptions, 'now'>> = {
-    fetchImpl: options.fetchImpl ?? fetch,
+  // Workers must use their own asset binding instead of fetching their public URL.
+  const assets = source.sourceUrl === LN_HEADER_URL ? options.assets : undefined
+  const fetchOptions: Required<Omit<DifficultyTableFetchOptions, 'now' | 'assets'>> = {
+    fetchImpl: assets ? (url, init) => assets.fetch(url, init) : (options.fetchImpl ?? fetch),
     timeoutMs: difficultyTableRequestTimeoutMs(source, options.timeoutMs),
     maxResponseBytes: options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
   }
@@ -775,7 +796,7 @@ function parseDifficultyTableEntries(body: string, url: string): FetchedDifficul
 async function fetchText(
   url: string,
   allowedOrigins: ReadonlySet<string>,
-  options: Required<Omit<DifficultyTableFetchOptions, 'now'>>,
+  options: Required<Omit<DifficultyTableFetchOptions, 'now' | 'assets'>>,
 ): Promise<string> {
   let currentUrl = assertAllowedResourceUrl(url, allowedOrigins)
 
@@ -1074,9 +1095,8 @@ function compareDifficultyRows(left: DifficultyLabelRow, right: DifficultyLabelR
 }
 
 export const __test = {
-  clearOptionsCache() {
-    optionsCache = undefined
-  },
+  clearOptionsCache,
+  cachedOptions,
   findBmstableMeta,
   parseDifficultyTableHeader,
   parseDifficultyTableEntries,

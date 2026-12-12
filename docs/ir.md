@@ -738,9 +738,24 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 - 両方の分析APIは、指定された`table`が未登録または同期済みでなければ`404 Difficulty table not found`を返します。
 - 難易度表を即時に同期する管理APIは、ログイン済みのユーザーのうち`NUXT_IR_ADMIN_USER_IDS`（カンマ区切り）に含まれるIDだけが実行できます。未設定の場合は全員を拒否します。
 - Cronと管理APIが重なった場合は、D1の期限付きのロックで片方を`already_running`としてスキップします。
-- LN難易度表は配布元の [header.json](http://flowermaster.web.fc2.com/lrnanido/gla/header.json) を取得します。IRの `legacySourceUrl` は従来の保存IDの計算だけに使い、同期が成功した時点で取得元の記録を更新します。Playerも旧Mocha URLを保存済みの場合は取得時だけ読み替え、既存のライブラリやコースの識別子を維持します。
-- 難易度表で絞り込んだ譜面一覧では、選択中の表の有効世代から登録済み譜面を引き、同じ譜面を1件にまとめてから件数とページを計算します。公開の表・レベル選択肢はWorkerごとに最長60秒保持し、同期が成功したWorkerでは直ちに破棄します。
+- 難易度表で絞り込んだ譜面一覧では、選択中の表の有効世代から登録済み譜面を引き、同じ譜面を1件にまとめてから件数とページを計算します。公開の表・レベル選択肢はWorkerごとに最長60秒保持します。同期が成功したWorkerでは直ちに破棄し、同期前に開始した読み取り結果もキャッシュに戻しません。
 - 同期の失敗は、Cloudflare LogsへURLと原因を最大10件、各500文字まで記録します。全件が失敗した場合は、最初の原因を管理APIの502エラーにも含めます。
+
+### 第3期LN難易度表の保存版
+
+BMZ IR は [奈那樹氏の第3期LN難易度表](http://flowermaster.web.fc2.com/lrnanido/bmsln.html) の
+[2018年8月17日更新分](http://flowermaster.web.fc2.com/lrnanido/LNHistory.html) と
+[第3期LN段位認定#1](http://flowermaster.web.fc2.com/lrnanido/LNclass.html) を旧Mocha互換のbmstable形式で配布します。
+[ヘッダー](../bmz-ir-web/public/table/ln_header.json) は `/table/ln_header.json`、
+[485譜面の一覧](../bmz-ir-web/public/table/ln_data.json) は同じディレクトリの `ln_data.json` です。
+原典のURL欄に混入していたHTML断片1件は空欄としました。楽曲・譜面ファイルは含みません。
+
+全13段位の順序、段位名、各4譜面のMD5と曲順、制約 `grade_mirror`・`gauge_lr2`・`ln`、トロフィー3種を維持します。
+BMZ IRのコース識別子は制約、rianIRの識別子は段位名にも依存します。
+beatoraja同梱のjbmstable-parserが達成条件をDoubleとして読むため、`missrate` と `scorerate` は整数値も小数で記述します。
+
+Cron・管理APIからの同期はWorkersの `ASSETS` で同じ保存版を読みます。公開IDは `ln`、保存IDは `legacySourceUrl` の旧Mocha URLから計算します。
+Playerは旧設定の取得先だけを読み替え、ライブラリのキーを維持します。Playerを配布する前に、BMZ IRでヘッダーと一覧の両方を公開してください。
 
 ## クライアントバージョンの制限
 
