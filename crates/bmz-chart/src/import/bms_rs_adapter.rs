@@ -59,8 +59,8 @@ use super::decode::{BmsTextEncoding, decode_bms_source};
 use super::error::{ImportError, ImportWarning};
 use super::intermediate::{
     BmpDef, BpmDef, IntermediateBgaKind, IntermediateChart, IntermediateMetadata,
-    IntermediateObject, IntermediateObjectKind, IntermediateResources, MeasureInfo, StopDef,
-    WavDef,
+    IntermediateObject, IntermediateObjectKind, IntermediateResources, MeasureInfo,
+    QwilightInvisibleSource, StopDef, WavDef,
 };
 
 use crate::model::{JudgeRankKind, JudgeRankSpec, LongNoteMode};
@@ -90,6 +90,32 @@ use text::*;
 use timing::*;
 
 pub(crate) const MAX_SUPPORTED_MEASURE: u32 = 100_000;
+
+pub(crate) fn openlr2_resolved_text(
+    path: &Path,
+    bytes: &[u8],
+    encoding: Option<BmsTextEncoding>,
+    source: &BmsRandomSource,
+) -> Result<String, ImportError> {
+    let mut text = decode_bms_source(path, (bytes, encoding), &mut Vec::new())?.into_owned();
+    // OpenLR2 reads the bytes as they are and drops a line that does not start with '#':
+    // with a UTF-8 BOM the first line is lost (the BMZ decoder removes the BOM).
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        text = text.find('\n').map_or_else(String::new, |end| text[end..].to_string());
+    }
+    let resolved = resolve_kaleid_source(
+        &text,
+        false,
+        source,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .0;
+    // The extension notes are layered on afterwards from the BMZ load; OpenLR2
+    // must not read the same lines as BGM, BPM, STOP, bar length or BGA.
+    Ok(kaleid::blank_extension_note_lines(&resolved))
+}
 const SPARSE_BMS_MESSAGE_OBJECT_THRESHOLD: usize = 8_192;
 const SPARSE_BMS_MARKER_HEADER: &str = "BMZSPARSE";
 
@@ -528,6 +554,7 @@ fn build_intermediate_from_bms_with_extra_objects<T: KeyLayoutMapper>(
         lnobj_wav_key: None, // bms-rs 側で吸収済み
         typed_lnobj: Vec::new(),
         long_end_sounds: Vec::new(),
+        qwilight_invisible_sources: Vec::new(),
     };
 
     intermediate.metadata.has_bga = intermediate
@@ -549,17 +576,56 @@ fn build_intermediate_from_bms_with_extra_objects<T: KeyLayoutMapper>(
     );
     intermediate.metadata.key_mode =
         detect_key_mode_from_bms_headers(bms, layout).unwrap_or(lane_key_mode);
-    normalize_qwilight_lanes(&mut intermediate.objects, intermediate.metadata.key_mode);
+    intermediate.qwilight_invisible_sources =
+        normalize_qwilight_lanes(&mut intermediate.objects, intermediate.metadata.key_mode);
 
     Ok(intermediate)
 }
 
-fn normalize_qwilight_lanes(objects: &mut [IntermediateObject], key_mode: KeyMode) {
+/// The lane `#4K` / `#6K` / `#8K` moves a note of `lane` to, as BMZ's loader does
+/// (`#8K` puts the scratch on KEY1 and KEY1..KEY7 on KEY2..KEY8).
+pub(crate) fn qwilight_lane(key_mode: KeyMode, lane: Lane) -> Lane {
+    match key_mode {
+        KeyMode::K4 => match lane {
+            Lane::Key4 => Lane::Key3,
+            Lane::Key5 => Lane::Key4,
+            lane => lane,
+        },
+        KeyMode::K6 => match lane {
+            Lane::Key5 => Lane::Key4,
+            Lane::Key6 => Lane::Key5,
+            Lane::Key7 => Lane::Key6,
+            lane => lane,
+        },
+        KeyMode::K8 => match lane {
+            Lane::Scratch => Lane::Key1,
+            Lane::Key1 => Lane::Key2,
+            Lane::Key2 => Lane::Key3,
+            Lane::Key3 => Lane::Key4,
+            Lane::Key4 => Lane::Key5,
+            Lane::Key5 => Lane::Key6,
+            Lane::Key6 => Lane::Key7,
+            Lane::Key7 => Lane::Key8,
+            lane => lane,
+        },
+        _ => lane,
+    }
+}
+
+/// Moves the notes as the loader does, and returns where each invisible note was declared.
+fn normalize_qwilight_lanes(
+    objects: &mut [IntermediateObject],
+    key_mode: KeyMode,
+) -> Vec<QwilightInvisibleSource> {
+    let mut sources = Vec::new();
     if !matches!(key_mode, KeyMode::K4 | KeyMode::K6 | KeyMode::K8) {
-        return;
+        return sources;
     }
 
     for object in objects {
+        let (measure, position_num, position_den) =
+            (object.measure, object.position_num, object.position_den);
+        let invisible = matches!(object.kind, IntermediateObjectKind::InvisibleNote { .. });
         let lane = match &mut object.kind {
             IntermediateObjectKind::VisibleNote { lane, .. }
             | IntermediateObjectKind::InvisibleNote { lane, .. }
@@ -567,32 +633,19 @@ fn normalize_qwilight_lanes(objects: &mut [IntermediateObject], key_mode: KeyMod
             | IntermediateObjectKind::MineNote { lane, .. } => lane,
             _ => continue,
         };
-        *lane = match key_mode {
-            KeyMode::K4 => match *lane {
-                Lane::Key4 => Lane::Key3,
-                Lane::Key5 => Lane::Key4,
-                lane => lane,
-            },
-            KeyMode::K6 => match *lane {
-                Lane::Key5 => Lane::Key4,
-                Lane::Key6 => Lane::Key5,
-                Lane::Key7 => Lane::Key6,
-                lane => lane,
-            },
-            KeyMode::K8 => match *lane {
-                Lane::Scratch => Lane::Key1,
-                Lane::Key1 => Lane::Key2,
-                Lane::Key2 => Lane::Key3,
-                Lane::Key3 => Lane::Key4,
-                Lane::Key4 => Lane::Key5,
-                Lane::Key5 => Lane::Key6,
-                Lane::Key6 => Lane::Key7,
-                Lane::Key7 => Lane::Key8,
-                lane => lane,
-            },
-            _ => *lane,
-        };
+        let declared = *lane;
+        *lane = qwilight_lane(key_mode, declared);
+        if invisible {
+            sources.push(QwilightInvisibleSource {
+                measure,
+                position_num,
+                position_den,
+                moved: *lane,
+                declared,
+            });
+        }
     }
+    sources
 }
 
 /// Qwilight / BMSE 拡張ヘッダ (`#4K`, `#6K`, `#8K`) からキーモードを読む。

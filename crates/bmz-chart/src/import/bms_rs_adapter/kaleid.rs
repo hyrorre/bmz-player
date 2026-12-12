@@ -47,6 +47,46 @@ pub(super) fn needs_interpretation(text: &str, layout: ChartKeyLayout) -> bool {
     })
 }
 
+/// The extension note a channel carries (`F1`..`O9`), if any. `extract` and
+/// `blank_extension_note_lines` share this so a line is never read both as an
+/// extension note and as a standard element.
+fn extension_note_kind(channel: &[u8]) -> Option<KaleidNoteKind> {
+    match channel {
+        [b'F' | b'G', b'1'..=b'9'] => Some(KaleidNoteKind::Potion),
+        [b'H' | b'I', b'1'..=b'9'] => Some(KaleidNoteKind::DummyTap),
+        [b'J' | b'K', b'1'..=b'9'] => Some(KaleidNoteKind::DummyLong),
+        [b'L' | b'M', b'1'..=b'9'] => Some(KaleidNoteKind::DummyMine),
+        [b'N' | b'O', b'1'..=b'9'] => Some(KaleidNoteKind::DummyPotion),
+        _ => None,
+    }
+}
+
+/// Replace the data lines `extract` reads as extension notes with empty lines,
+/// keeping every other byte (and the line count) unchanged. Used for the text
+/// handed to the OpenLR2 re-read, which would otherwise read `G1`..`O9` as
+/// channels 1..9 and `F1`..`F9` as channels 151..159.
+pub(super) fn blank_extension_note_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for raw in text.split_inclusive('\n') {
+        let content = raw.strip_suffix('\n').unwrap_or(raw);
+        let content = content.strip_suffix('\r').unwrap_or(content);
+        let is_extension = content
+            .trim()
+            .strip_prefix('#')
+            .and_then(|s| s.split_once(':'))
+            .filter(|(h, _)| h.is_ascii() && h.len() >= 5)
+            .is_some_and(|(h, _)| {
+                extension_note_kind(h[h.len() - 2..].to_ascii_uppercase().as_bytes()).is_some()
+            });
+        if is_extension {
+            out.push_str(&raw[content.len()..]);
+        } else {
+            out.push_str(raw);
+        }
+    }
+    out
+}
+
 /// Extract after static RANDOM and before bms-rs. No filesystem timestamps participate.
 pub(super) fn extract<T: KeyLayoutMapper>(text: &str, layout: ChartKeyLayout) -> Extracted {
     let mut out = Extracted {
@@ -67,14 +107,7 @@ pub(super) fn extract<T: KeyLayoutMapper>(text: &str, layout: ChartKeyLayout) ->
         let ch = channel.to_ascii_uppercase();
         let free =
             !layout.is_pms() && matches!(ch.as_str(), "SF" | "SG" | "SH" | "SI" | "17" | "27");
-        let kind = match ch.as_bytes() {
-            [b'F' | b'G', b'1'..=b'9'] => Some(KaleidNoteKind::Potion),
-            [b'H' | b'I', b'1'..=b'9'] => Some(KaleidNoteKind::DummyTap),
-            [b'J' | b'K', b'1'..=b'9'] => Some(KaleidNoteKind::DummyLong),
-            [b'L' | b'M', b'1'..=b'9'] => Some(KaleidNoteKind::DummyMine),
-            [b'N' | b'O', b'1'..=b'9'] => Some(KaleidNoteKind::DummyPotion),
-            _ => None,
-        };
+        let kind = extension_note_kind(ch.as_bytes());
         if !free && kind.is_none() && ch != "ST" {
             out.text.push_str(line);
             out.text.push('\n');
