@@ -368,6 +368,41 @@ fn enqueue_upload_job(
 }
 
 #[tokio::test]
+async fn upload_local_all_keeps_spacing_when_the_queue_is_refilled() {
+    let fixture = UploadFixture::new("upload-all-spacing");
+    fixture.sign_in();
+    let now = now_unix_seconds();
+    let mut db = NetworkDatabase::open(&fixture.network_db).unwrap();
+    // Invalid payloads finish locally, without contacting an IR server.
+    enqueue_upload_job(&mut db, "target-a", "account-a", IrJobKind::Score, 1, now);
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let mut first_finished = None;
+    let mut elapsed = None;
+    let report = upload_local_all(
+        &fixture.context(),
+        &IrLocalUploadOptions::default(),
+        now,
+        &mut |event| match event {
+            IrManualProgress::JobFinished { .. } if first_finished.is_none() => {
+                first_finished = Some(Instant::now());
+            }
+            IrManualProgress::SyncSummary { .. } if elapsed.is_none() => {
+                enqueue_upload_job(&mut db, "target-a", "account-a", IrJobKind::Score, 2, now);
+            }
+            IrManualProgress::SyncStarted { .. } => {
+                elapsed = first_finished.map(|time| time.elapsed());
+            }
+            _ => {}
+        },
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.failed, 2);
+    assert!(elapsed.unwrap() >= Duration::from_millis(crate::ir::sync::IR_CLI_SYNC_JOB_SPACING_MS));
+}
+
+#[tokio::test]
 async fn upload_local_all_waits_for_its_sending_score_without_touching_other_jobs() {
     let fixture = UploadFixture::new("upload-all-scope");
     let expected = fixture.seed_target_sending_and_unrelated_pending();

@@ -14,7 +14,7 @@ use super::sync::{
 };
 use super::{
     IrManualCancel, IrManualContext, IrManualProgress, IrManualProgressSink, IrManualStop,
-    IrManualUploadReport, is_cancelled, now_unix_seconds,
+    IrManualUploadReport, is_cancelled, now_unix_seconds, sleep_or_cancel,
 };
 
 fn absorb_enqueue(report: &mut IrManualUploadReport, enqueue: &IrLocalUploadReport) {
@@ -220,6 +220,7 @@ pub async fn upload_local_all(
     let retry_filter = IrJobRetryFilter::FailedBefore(run_started_at);
     let mut breaker = IrFailureBreaker::default();
     let mut scan = IrLocalUploadScan::default();
+    let mut next_send_at: Option<std::time::Instant> = None;
 
     loop {
         if is_cancelled(cancel) {
@@ -248,6 +249,13 @@ pub async fn upload_local_all(
                 account_id: account_id.clone(),
                 queued: backlog.claimable,
             });
+            if let Some(deadline) = next_send_at
+                && let Some(wait) = deadline.checked_duration_since(std::time::Instant::now())
+                && sleep_or_cancel(wait, cancel).await
+            {
+                report.stop = IrManualStop::Cancelled;
+                return Ok(report);
+            }
             let outcome = sync_and_summarize(
                 ctx,
                 &mut network_db,
@@ -262,6 +270,7 @@ pub async fn upload_local_all(
                 report.stop = stop;
                 return Ok(report);
             }
+            next_send_at = outcome.next_send_at;
             if outcome.report.submitted.saturating_add(outcome.report.failed) == 0
                 && network_db
                     .ir_score_job_backlog_for_kind(
