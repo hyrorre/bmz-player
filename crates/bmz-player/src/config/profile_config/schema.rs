@@ -272,6 +272,9 @@ pub struct PlayDefaultsConfig {
     pub bga: BgaModeConfig,
     #[serde(default = "default_bga_expand")]
     pub bga_expand: BgaExpandConfig,
+    /// Skin ghost display choice (OFF / A / B / C), independent of score ghosts.
+    #[serde(default)]
+    pub ghost_display: u8,
     #[serde(default = "default_misslayer_duration_ms")]
     pub misslayer_duration_ms: u32,
     /// Wait until five seconds after the last chart BGM/BGA placement.
@@ -1531,6 +1534,7 @@ impl PlayDefaultsConfig {
             auto_play,
             bga,
             bga_expand,
+            ghost_display,
             misslayer_duration_ms,
             wait_all_notes_result,
             hide_misslayer_on_good,
@@ -1569,6 +1573,7 @@ impl PlayDefaultsConfig {
             && *auto_play == other.auto_play
             && *bga == other.bga
             && *bga_expand == other.bga_expand
+            && *ghost_display == other.ghost_display
             && *misslayer_duration_ms == other.misslayer_duration_ms
             && *wait_all_notes_result == other.wait_all_notes_result
             && *hide_misslayer_on_good == other.hide_misslayer_on_good

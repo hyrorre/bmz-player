@@ -93,6 +93,26 @@ pub(in crate::app) fn apply_select_difficulty_filter(
     });
 }
 
+pub(in crate::app) fn sibling_chart_index(
+    items: &[SelectItem],
+    folder: &str,
+    difficulty: u8,
+) -> Option<usize> {
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| {
+            let SelectItem::Chart(row) = item else { return None };
+            let chart = row.chart.as_ref()?;
+            (difficulty_code(&chart.difficulty_name) == difficulty
+                && (chart.folder_path == folder
+                    || chart.folder_path.split(['\\', '/']).eq(folder.split(['\\', '/']))))
+            .then_some((index, chart.play_level.parse::<u32>().unwrap_or_default()))
+        })
+        .max_by_key(|&(index, level)| (level, std::cmp::Reverse(index)))
+        .map(|(index, _)| index)
+}
+
 pub(in crate::app) fn difficulty_code(label: &str) -> u8 {
     match label.trim().to_ascii_uppercase().as_str() {
         "1" | "BEGINNER" => 1,

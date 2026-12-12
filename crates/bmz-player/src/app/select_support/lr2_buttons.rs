@@ -149,6 +149,28 @@ pub(in crate::app) struct Lr2BattleSettings {
 }
 
 impl Lr2BattleSettings {
+    /// KaleidBeat's BATTLE slot uses the BMZ autoplay opponent. LR2 keeps
+    /// its own four-value list because it reserves that slot for local play.
+    pub fn cycle_battle(self, direction: i32, auto_scratch: bool, include_autoplay: bool) -> Self {
+        if include_autoplay {
+            if self.session_mode == SessionMode::AutoplayBattle {
+                return self.with_battle(
+                    if direction >= 0 { Lr2Battle::DBattle } else { Lr2Battle::Off },
+                    auto_scratch,
+                );
+            }
+            if (direction >= 0 && self.battle() == Lr2Battle::Off)
+                || (direction < 0 && self.battle() == Lr2Battle::DBattle)
+            {
+                return Self {
+                    session_mode: SessionMode::AutoplayBattle,
+                    ..self.with_battle(Lr2Battle::Off, auto_scratch)
+                };
+            }
+        }
+        self.with_battle(cycle_lr2_value(LR2_BATTLES, self.battle(), direction), auto_scratch)
+    }
+
     /// G-BATTLE wins over a DP battle, which wins over key conversion, as at play start.
     pub fn battle(self) -> Lr2Battle {
         if self.session_mode == SessionMode::GBattle {

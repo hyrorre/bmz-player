@@ -3,6 +3,8 @@ use super::*;
 #[derive(Debug, Clone)]
 pub(in crate::app) enum SelectListAction {
     Enter(String),
+    EnterDifficulty { path: String, difficulty: u8 },
+    CycleOwnedKeys(bool),
     Refresh,
     RefreshDownloads,
     RefreshSelectedChartFolder(String),
@@ -11,7 +13,10 @@ pub(in crate::app) enum SelectListAction {
 
 impl SelectListAction {
     pub(in crate::app) fn is_navigation(&self) -> bool {
-        matches!(self, Self::Enter(_) | Self::Exit)
+        matches!(
+            self,
+            Self::Enter(_) | Self::EnterDifficulty { .. } | Self::CycleOwnedKeys(_) | Self::Exit
+        )
     }
 }
 
@@ -33,7 +38,8 @@ impl PreparedSelectList {
         titles: &mut Vec<Option<String>>,
     ) {
         titles.resize(self.folder_stack.len(), None);
-        if let SelectListAction::Enter(path) = action
+        if let SelectListAction::Enter(path) | SelectListAction::EnterDifficulty { path, .. } =
+            action
             && let Some(title) = titles.last_mut()
         {
             *title = self
@@ -61,9 +67,13 @@ pub(in crate::app) fn prepare_select_list(
     let mut index = selected_index;
     let mut key = selected_key;
     match action {
-        SelectListAction::Enter(path) => {
-            stack.push(path.clone());
-            indices.push(index);
+        SelectListAction::Enter(path) | SelectListAction::EnterDifficulty { path, .. } => {
+            if !matches!(action, SelectListAction::EnterDifficulty { .. })
+                || stack.last() != Some(path)
+            {
+                stack.push(path.clone());
+                indices.push(index);
+            }
             index = 0;
             if parse_same_folder_path(path).is_none() {
                 key = None;
@@ -79,11 +89,21 @@ pub(in crate::app) fn prepare_select_list(
         SelectListAction::RefreshSelectedChartFolder(folder_path) => {
             key = Some(SelectItemKey::ChartFolder(folder_path.clone()));
         }
-        SelectListAction::Refresh | SelectListAction::RefreshDownloads => {}
+        SelectListAction::Refresh
+        | SelectListAction::RefreshDownloads
+        | SelectListAction::CycleOwnedKeys(_) => {}
     }
     let mut left_empty_folder = false;
     loop {
         let (items, mode_filter) = load(&stack)?;
+        if let SelectListAction::EnterDifficulty { path, difficulty } = action {
+            let Some(folder) = parse_same_folder_path(path) else { return Ok(None) };
+            let Some(target) = sibling_chart_index(&items, folder, *difficulty) else {
+                return Ok(None);
+            };
+            index = target;
+            key = Some(select_item_key(&items[index]));
+        }
         if !items.is_empty()
             || stack.is_empty()
             || matches!(action, SelectListAction::RefreshDownloads)

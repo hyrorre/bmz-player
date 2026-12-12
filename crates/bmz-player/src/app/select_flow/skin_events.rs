@@ -2,6 +2,35 @@ use super::*;
 use crate::config::profile_config::SevenToNinePattern;
 
 impl WinitApp {
+    pub(super) fn owned_key_filter_active(&self) -> bool {
+        self.renderer.select_skin_document().is_some_and(|d| d.uses_owned_key_filter())
+    }
+
+    fn select_sibling_difficulty(&mut self, difficulty: u8) {
+        let Some(chart) = self.selected_chart_row().and_then(|row| row.chart.as_ref()) else {
+            return;
+        };
+        if difficulty_code(&chart.difficulty_name) == difficulty {
+            return;
+        }
+        let folder = &chart.folder_path;
+        if let Some(index) = sibling_chart_index(&self.select.select_items, folder, difficulty) {
+            let rows = select_row_scroll_rows(
+                self.select.selected_index,
+                index,
+                self.select.select_items.len(),
+            );
+            self.move_selection_with_scroll(
+                SelectMove::Next,
+                rows,
+                self.select_scroll_duration_low(),
+            );
+        } else {
+            let path = same_folder_path(folder);
+            self.change_select_list(SelectListAction::EnterDifficulty { path, difficulty });
+        }
+    }
+
     pub(super) fn execute_select_skin_event(&mut self, event_id: i32, arg: i32) {
         if self.select_navigation_pending() {
             return;
@@ -21,6 +50,30 @@ impl WinitApp {
             return;
         }
         match event_id {
+            1..=3 | 56 if self.owned_key_filter_active() => {
+                self.execute_lr2_select_button(event_id, arg);
+            }
+            71 if self.owned_key_filter_active() => {
+                let ghost = &mut self.boot.profile_config.play.ghost_display;
+                *ghost = (i32::from(*ghost) + arg.signum()).rem_euclid(4) as u8;
+                self.boot.profile_config.updated_at = now_unix_seconds();
+                self.invalidate_play_preload();
+                self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+            }
+            73 if self.owned_key_filter_active() => {
+                use crate::config::profile_config::BgaExpandConfig;
+                let expand = &mut self.boot.profile_config.play.bga_expand;
+                *expand = if *expand == BgaExpandConfig::Full {
+                    BgaExpandConfig::KeepAspect
+                } else {
+                    BgaExpandConfig::Full
+                };
+                self.boot.profile_config.updated_at = now_unix_seconds();
+                self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+            }
+            92..=96 if self.owned_key_filter_active() => {
+                self.select_sibling_difficulty((event_id - 91) as u8);
+            }
             // beatoraja EventFactory: difficulty / skin config / documents.
             10 => self.cycle_select_difficulty_filter(arg),
             14 => self.open_skin_settings_from_select(),
@@ -44,7 +97,9 @@ impl WinitApp {
             13 => self.open_key_config_from_select(),
             // beatoraja EventFactory: play / autoplay / practice.
             15 => {
-                self.set_session_mode(SessionMode::Normal);
+                if !self.owned_key_filter_active() || !self.select.session_mode.is_battle() {
+                    self.set_session_mode(SessionMode::Normal);
+                }
                 self.enter_or_play_selected();
             }
             16 => {
@@ -178,6 +233,10 @@ impl WinitApp {
     }
 
     pub(super) fn cycle_select_mode_filter(&mut self, arg: i32) {
+        if self.owned_key_filter_active() {
+            self.change_select_list(SelectListAction::CycleOwnedKeys(arg >= 0));
+            return;
+        }
         self.select.selection_generation = self.select.selection_generation.wrapping_add(1);
         self.select.select_mode_filter = if arg >= 0 {
             self.select.select_mode_filter.next()

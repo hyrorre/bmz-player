@@ -94,7 +94,10 @@ impl SelectListLoader {
     }
 
     pub(super) fn cancel_folder_entry(&mut self) -> bool {
-        if !matches!(self.requested_action, Some(SelectListAction::Enter(_))) {
+        if !matches!(
+            self.requested_action,
+            Some(SelectListAction::Enter(_) | SelectListAction::EnterDifficulty { .. })
+        ) {
             return false;
         }
         self.defer_navigation_refresh();
@@ -121,7 +124,7 @@ impl SelectListLoader {
     /// old list is meaningless after leaving Select.
     pub(super) fn defer(&mut self, action: SelectListAction) {
         let action = match action {
-            SelectListAction::Enter(_) | SelectListAction::Exit => SelectListAction::Refresh,
+            action if action.is_navigation() => SelectListAction::Refresh,
             action => action,
         };
         // RefreshDownloads keeps the current folder even if it is empty.
@@ -230,6 +233,14 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
         collection_db::CollectionDatabase, library_db::LibraryDatabase, score_db::ScoreDatabase,
     };
     let mut databases = None;
+    let mode = if let SelectListAction::CycleOwnedKeys(forward) = request.action {
+        let library = LibraryDatabase::open_read_only(&request.library_path)?;
+        let modes = library.chart_modes_in_song_roots(&enabled_root_paths(&request.app_config))?;
+        request.mode.cycle_owned(forward, &modes)
+    } else {
+        request.mode
+    };
+    let jump = matches!(request.action, SelectListAction::EnterDifficulty { .. });
     let virtual_folders = VirtualFolderCatalog::load(&request.profile_paths.root_dir)
         .map_err(|error| format!("{error:#}"));
     let mut collections = SelectCollectionCache::default();
@@ -245,7 +256,7 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
                 if let Some(items) =
                     virtual_folders.as_ref().ok().and_then(|catalog| catalog.child_folders(path))
                 {
-                    return Ok((items, request.mode));
+                    return Ok((items, mode));
                 }
                 if path == FAVORITE_ROOT_PATH || path == FAVORITE_SONG_PATH {
                     let collection =
@@ -255,7 +266,7 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
                     } else {
                         load_select_items_for_favorite_songs(&collection)?
                     };
-                    return Ok((items, request.mode));
+                    return Ok((items, mode));
                 }
             }
             let (library_db, score_db, collection_db) = match &mut databases {
@@ -280,10 +291,15 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
                 },
                 stack,
                 &request.history,
-                request.mode,
-                request.difficulty,
+                if jump { SelectModeFilter::All } else { mode },
+                if jump { SelectDifficultyFilter::All } else { request.difficulty },
                 request.sort,
             )
+            .map(|(items, resolved)| {
+                // A direct difficulty jump opens a related-song view without
+                // changing the filters saved for the parent list.
+                (items, if jump { mode } else { resolved })
+            })
         },
     )?;
     let mut lr2_select_cache = super::select_same_folder::Lr2SelectCache::default();

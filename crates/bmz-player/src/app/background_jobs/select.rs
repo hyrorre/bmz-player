@@ -299,7 +299,13 @@ impl WinitApp {
             );
         }
         match action {
-            SelectListAction::Enter(_) => self.play_select_folder_feedback(SoundType::FolderOpen),
+            SelectListAction::Enter(_) | SelectListAction::EnterDifficulty { .. } => {
+                self.play_select_folder_feedback(SoundType::FolderOpen)
+            }
+            SelectListAction::CycleOwnedKeys(_) => {
+                self.restart_select_bar_timer_without_scroll(Instant::now());
+                self.play_system_sound(SoundType::OptionChange);
+            }
             SelectListAction::Exit => self.play_select_folder_feedback(SoundType::FolderClose),
             _ => {}
         }
