@@ -296,6 +296,43 @@ fn imports_bmson_into_playable_chart() {
 }
 
 #[test]
+fn bmson_judge_rank_distinguishes_rank_indices_from_percentages() {
+    for (raw, value, kind) in [
+        (Some(-1), -1, JudgeRankKind::BmsonJudgeRank),
+        (Some(0), 0, JudgeRankKind::BmsRank),
+        (Some(1), 1, JudgeRankKind::BmsRank),
+        (Some(2), 2, JudgeRankKind::BmsRank),
+        (Some(3), 3, JudgeRankKind::BmsRank),
+        (Some(4), 4, JudgeRankKind::BmsRank),
+        (Some(5), 5, JudgeRankKind::BmsonJudgeRank),
+        (Some(75), 75, JudgeRankKind::BmsonJudgeRank),
+        (None, 100, JudgeRankKind::BmsonJudgeRank),
+    ] {
+        let mut json = serde_json::json!({
+            "version": "1.0.0",
+            "info": {"title": "Rank", "artist": "", "genre": "", "level": 1, "init_bpm": 120},
+            "sound_channels": []
+        });
+        if let Some(raw) = raw {
+            json["info"]["judge_rank"] = raw.into();
+        }
+        let result = import_chart_bytes_with_random_source(
+            Path::new("rank.bmson"),
+            &serde_json::to_vec(&json).unwrap(),
+            BmsRandomSource::Seed(None),
+            false,
+        )
+        .unwrap();
+        assert_eq!(result.chart.metadata.judge_rank, Some(value));
+        assert_eq!(
+            result.chart.metadata.judge_rank_spec,
+            Some(crate::model::JudgeRankSpec { value, kind }),
+            "{raw:?}"
+        );
+    }
+}
+
+#[test]
 fn bmson_rejects_pulses_past_the_measure_limit() {
     let limit = crate::import::bmson_timing::MAX_BMSON_MEASURES;
     let import_note = |pulse| {

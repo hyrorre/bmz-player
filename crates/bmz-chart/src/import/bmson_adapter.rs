@@ -187,8 +187,12 @@ fn parse_bmson_intermediate(
     )?;
     let judge_rank = bmson.info.judge_rank.as_f64() as i32;
     intermediate.metadata.judge_rank = Some(judge_rank);
-    intermediate.metadata.judge_rank_spec =
-        Some(JudgeRankSpec { value: judge_rank, kind: JudgeRankKind::BmsonJudgeRank });
+    let kind = if (0..=4).contains(&judge_rank) {
+        JudgeRankKind::BmsRank
+    } else {
+        JudgeRankKind::BmsonJudgeRank
+    };
+    intermediate.metadata.judge_rank_spec = Some(JudgeRankSpec { value: judge_rank, kind });
     Ok(intermediate)
 }
 

@@ -293,6 +293,63 @@ fn build_freq_replay_keeps_recorded_windows_after_viewing_speed_changes() {
 }
 
 #[test]
+fn bmson_rank_indices_follow_rule_and_replay_origin() {
+    use crate::storage::replay::{REPLAY_JUDGE_REVISION, ReplayFile};
+    use bmz_chart::model::{ChartSourceFormat, JudgeRankKind, JudgeRankSpec};
+
+    let recording = |revision, imported| {
+        let mut replay =
+            ReplayFile::new([0; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        replay.judge_revision = revision;
+        replay.input_excludes_start_margin = imported;
+        replay.player()
+    };
+    let old = recording(5, false);
+    let new = recording(REPLAY_JUDGE_REVISION, false);
+    let imported = recording(0, true);
+    let mut source = chart();
+    source.metadata.source_format = ChartSourceFormat::Bmson;
+    for (key_mode, rule, expected) in [
+        (KeyMode::K7, RuleMode::Beatoraja, [25, 50, 75, 100, 125]),
+        (KeyMode::K9, RuleMode::Beatoraja, [33, 50, 70, 100, 133]),
+        (KeyMode::K7, RuleMode::Lr2Oraja, [25, 50, 75, 100, 75]),
+        (KeyMode::K7, RuleMode::Dx, [100; 5]),
+    ] {
+        for (value, expected) in (0..=4).zip(expected) {
+            source.metadata.judge_rank_spec =
+                Some(JudgeRankSpec { value, kind: JudgeRankKind::BmsRank });
+            let percent =
+                |replay| judge_percent_for_play(&source, replay, TimeUs(0), key_mode, rule);
+            assert_eq!(percent(None), expected);
+            assert_eq!(percent(Some(&new)), expected);
+            assert_eq!(percent(Some(&imported)), expected);
+            let legacy = if rule == RuleMode::Dx || value == 0 { 100 } else { value };
+            assert_eq!(percent(Some(&old)), legacy);
+        }
+    }
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Beatoraja;
+    let build = |replay_player| {
+        let mut session = build_game_session(
+            Arc::new(source.clone()),
+            &profile,
+            PlaySessionOptions { replay_player, ..Default::default() },
+        );
+        let initial = session.judge.windows;
+        bmz_gameplay::session::sync_judge_windows(&mut session, TimeUs(1_000));
+        assert_eq!(session.judge.windows, initial);
+        initial
+    };
+    assert_eq!(build(None), build(Some(new)));
+    assert_ne!(build(None), build(Some(old.clone())));
+    source.metadata.source_format = ChartSourceFormat::Bms;
+    assert_eq!(
+        judge_percent_for_play(&source, Some(&old), TimeUs(0), KeyMode::K7, RuleMode::Beatoraja),
+        125
+    );
+}
+
+#[test]
 fn dx_pop_replays_use_the_recorded_judge_revision() {
     use crate::storage::replay::{REPLAY_JUDGE_REVISION, ReplayFile};
 

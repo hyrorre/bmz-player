@@ -33,15 +33,14 @@ use bmz_gameplay::input::translator::DefaultInputTranslator;
 use bmz_gameplay::judge::engine::JudgeEngine;
 use bmz_gameplay::judge::model::JudgeAlgorithm;
 use bmz_gameplay::judge::window::{
-    judge_percent_at_time_for_keymode, replay_judge_windows_for_keymode_and_rule_mode,
-    scale_judge_windows_for_playback_rate,
+    replay_judge_windows_for_keymode_and_rule_mode, scale_judge_windows_for_playback_rate,
 };
 use bmz_gameplay::replay::{ReplayPlayer, ReplayRecorder};
 use bmz_gameplay::rule::RuleMode;
 use bmz_gameplay::score::{ScoreState, scored_note_count};
 use bmz_gameplay::session::{
     AssistRuntime, AutoKeysoundScheduler, BgmScheduler, FloatingPolicy, GameSession, HispeedMode,
-    InputOffsetAutoAdjustState, PlaySkinOffset, PlayState,
+    InputOffsetAutoAdjustState, PlaySkinOffset, PlayState, judge_percent_for_play,
 };
 use std::sync::Arc;
 

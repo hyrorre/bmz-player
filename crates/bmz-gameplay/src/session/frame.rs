@@ -4,34 +4,42 @@ pub fn sync_judge_windows(session: &mut GameSession, now: TimeUs) {
     } else {
         session.audio_clock.playback_rate_percent()
     };
-    set_judge_windows(
-        &mut session.judge,
+    let percent = judge_percent_for_play(
         &session.chart,
-        session.base_judge_windows,
+        session.replay_player.as_ref(),
+        now,
         session.primary_key_mode,
         session.rule_mode,
-        now,
+    );
+    session.judge.set_ranked_window_set(
+        session.base_judge_windows,
+        percent,
+        session.rule_mode,
+        session.primary_key_mode,
         rate,
     );
 }
 
-fn set_judge_windows(
-    judge: &mut JudgeEngine,
+/// Use the recording's interpretation for both initial and runtime windows,
+/// including when the active chart is replaced by a conditional branch.
+pub fn judge_percent_for_play(
     chart: &PlayableChart,
-    base: crate::judge::model::JudgeWindows,
+    replay: Option<&ReplayPlayer>,
+    now: TimeUs,
     key_mode: KeyMode,
     rule: RuleMode,
-    now: TimeUs,
-    rate: u16,
-) {
-    let percent = judge_percent_at_time_for_keymode(
-        chart.metadata.judge_rank_spec,
-        &chart.judge_rank_events,
-        now,
-        key_mode,
-        rule,
-    );
-    judge.set_ranked_window_set(base, percent, rule, key_mode, rate);
+) -> i32 {
+    use bmz_chart::model::{ChartSourceFormat, JudgeRankKind};
+
+    let mut rank = chart.metadata.judge_rank_spec;
+    if replay.is_some_and(|player| player.legacy_bmson_rank)
+        && chart.metadata.source_format == ChartSourceFormat::Bmson
+        && let Some(spec) = &mut rank
+        && spec.kind == JudgeRankKind::BmsRank
+    {
+        spec.kind = JudgeRankKind::BmsonJudgeRank;
+    }
+    judge_percent_at_time_for_keymode(rank, &chart.judge_rank_events, now, key_mode, rule)
 }
 use super::judgement::{
     update_failed_state_from_gauge, update_gauge_increase_timer_state, update_gauge_max_timer,
@@ -981,13 +989,18 @@ fn publish_battle_judgements(
 }
 
 fn sync_opponent_judge_windows(opponent: &mut BattleOpponentSession, now: TimeUs, rate: u16) {
-    set_judge_windows(
-        &mut opponent.judge,
+    let percent = judge_percent_for_play(
         &opponent.chart,
-        opponent.base_judge_windows,
+        opponent.replay_player.as_ref(),
+        now,
         opponent.key_mode,
         opponent.rule_mode,
-        now,
+    );
+    opponent.judge.set_ranked_window_set(
+        opponent.base_judge_windows,
+        percent,
+        opponent.rule_mode,
+        opponent.key_mode,
         rate,
     );
 }

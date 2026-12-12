@@ -617,9 +617,9 @@ fn build_rule_session(
                         scale_judge_windows_for_playback_rate(
                             opponent_rates.for_rank(
                                 base_judge_windows,
-                                judge_percent_at_time_for_keymode(
-                                    chart.metadata.judge_rank_spec,
-                                    &chart.judge_rank_events,
+                                judge_percent_for_play(
+                                    &chart,
+                                    opponent.replay_player.as_ref(),
                                     TimeUs(0),
                                     key_mode,
                                     rule_mode,
@@ -675,9 +675,9 @@ fn build_rule_session(
         scale_judge_windows_for_playback_rate(
             window_rates.for_rank(
                 base_judge_windows,
-                judge_percent_at_time_for_keymode(
-                    chart.metadata.judge_rank_spec,
-                    &chart.judge_rank_events,
+                judge_percent_for_play(
+                    &chart,
+                    replay_player.as_ref(),
                     TimeUs(0),
                     primary_key_mode,
                     rule_mode,

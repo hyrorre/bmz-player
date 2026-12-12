@@ -132,7 +132,7 @@ pub struct JudgeRankSpec {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JudgeRankKind {
-    /// BMS `#RANK` index.
+    /// BMS `#RANK` index, also used for BMSON `judge_rank` 0..=4.
     BmsRank,
     /// BMS `#DEFEXRANK` percent, scaled against the mode's normal rank.
     DefExRank,

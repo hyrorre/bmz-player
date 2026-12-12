@@ -69,6 +69,8 @@ pub struct ReplayPlayer {
     pub events: Vec<ReplayEvent>,
     pub judge_algorithm: Option<JudgeAlgorithm>,
     pub dx_pop_judge_revision: DxPopJudgeRevision,
+    /// Older BMZ recordings interpreted BMSON rank indices as percentages.
+    pub legacy_bmson_rank: bool,
     /// The source recorded input relative to the chart before the start-note margin.
     pub input_excludes_start_margin: bool,
     pub next_index: usize,

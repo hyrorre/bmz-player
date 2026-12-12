@@ -106,7 +106,8 @@ BMSの未指定・範囲外は各ruleの `#RANK 2`（NORMALは75%、PMSは70%）
 
 `#DEFEXRANK`はbeatoraja `BMSPlayerRule.validate`と同じく、そのruleの`#RANK 2`
 を基準にします。たとえば`#DEFEXRANK 100`は`NORMAL=75%`, `PMS=70%`です。
-BMSON `judge_rank`はraw percentとして扱い、0以下は100%にフォールバックします。
+BMSON `judge_rank` の整数値が0～4のときは、同じ値の `#RANK` として扱います。
+5以上は指定値をそのまま百分率として使い、負の値は100%にフォールバックします。
 
 判定窓の倍率適用もbeatoraja `JudgeWindowRule.create`に合わせます。`PMS`では
 PGREAT / BAD / MISSが固定、GREAT / GOODだけがrankで変化します。`NORMAL`でも
@@ -163,8 +164,8 @@ LN end / long scratch end:
 `#DEFEXRANK`はLR2orajaの`BMS_DEFEXRANK`と同じくNORMAL 75%を基準にします。
 たとえば`#DEFEXRANK 100`は75%、`#DEFEXRANK 125`は整数除算で93%です。
 
-BMSON `judge_rank`はLR2orajaの`BMSON_JUDGERANK`と同じくraw percentとして扱います。
-0以下は100%にフォールバックします。
+BMSON `judge_rank` の整数値が0～4のときは上表を使うため、4は75%です。
+5以上は指定値をそのまま百分率として使い、未指定・負の値は100%になります。
 
 `#EXRANKxx` / chA0はimportしてもruntimeでは無視します。
 LR2orajaのjbms-parser経路ではchA0がruntimeの判定ランク変更として使われないためです。
