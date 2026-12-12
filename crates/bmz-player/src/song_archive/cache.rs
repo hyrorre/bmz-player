@@ -1,4 +1,5 @@
 use super::*;
+use crate::paths::is_link_or_reparse_point as is_link;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{OnceLock, Weak, atomic::AtomicU64};
 
@@ -281,16 +282,4 @@ fn plain_directory(path: &Path) -> Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
     ensure!(metadata.is_dir() && !is_link(&metadata), "unsafe archive cache directory");
     Ok(())
-}
-
-fn is_link(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        metadata.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    {
-        metadata.file_type().is_symlink()
-    }
 }

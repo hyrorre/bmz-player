@@ -9,8 +9,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::paths::is_link_or_reparse_point;
+
 /// 消している途中の書庫アセットを置く名前の接頭辞。途中で終了して残ったものも次回消す。
 const DELETING_PREFIX: &str = ".song-archive-assets-deleting-";
+/// 専用の子フォルダを目印にする。共有先で外側の名前が偶然一致しても、他の中身は消さない。
+const PENDING_ASSETS: &str = ".bmz-archive-assets-v1";
 
 static NEXT_DELETING: AtomicU64 = AtomicU64::new(0);
 
@@ -26,7 +30,7 @@ pub struct CacheCleanup {
 /// ものなど）は飛ばして続ける。
 pub fn clean_cache(cache_dir: &Path, current_version: &str) -> CacheCleanup {
     let mut result = CacheCleanup::default();
-    if !cache_dir.is_dir() {
+    if !is_plain_dir(cache_dir) {
         return result;
     }
     // 先に別名へ移す。選曲画面が同時に取り出しても、新しいフォルダに作るので混ざらない。
@@ -36,10 +40,12 @@ pub fn clean_cache(cache_dir: &Path, current_version: &str) -> CacheCleanup {
             std::process::id(),
             NEXT_DELETING.fetch_add(1, Ordering::Relaxed),
         ));
-        match std::fs::rename(&assets, &deleting) {
-            Ok(()) => {}
-            // Windows では、開かれているファイルを含むフォルダを移せない。その場で消す。
-            Err(_) => remove_tree(&assets, &mut result),
+        // 既存の同名フォルダには移動しない。移動できない場合は元の場所で削除する。
+        if std::fs::create_dir(&deleting).is_err() {
+            remove_tree(&assets, &mut result);
+        } else if std::fs::rename(&assets, deleting.join(PENDING_ASSETS)).is_err() {
+            let _ = std::fs::remove_dir(&deleting);
+            remove_tree(&assets, &mut result);
         }
     }
     if let Ok(entries) = std::fs::read_dir(cache_dir) {
@@ -47,7 +53,12 @@ pub fn clean_cache(cache_dir: &Path, current_version: &str) -> CacheCleanup {
             if entry.file_name().to_str().is_some_and(is_deleting_dir_name)
                 && is_plain_dir(&entry.path())
             {
-                remove_tree(&entry.path(), &mut result);
+                let pending = entry.path().join(PENDING_ASSETS);
+                if is_plain_dir(&pending) {
+                    remove_tree(&pending, &mut result);
+                    // 空になったときだけ外側も片付ける。
+                    let _ = std::fs::remove_dir(entry.path());
+                }
             }
         }
     }
@@ -81,16 +92,22 @@ fn is_deleting_dir_name(name: &str) -> bool {
 }
 
 fn is_plain_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_dir() && !is_link_or_reparse_point(&metadata))
 }
 
-/// リンクはたどらず、リンク自体を消す。
+/// Unix の内部リンクはリンクだけを消す。Windows の再解析ポイントは種類を問わず残す。
 fn remove_tree(path: &Path, result: &mut CacheCleanup) {
     let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => return result.failures.push(format!("{}: {error}", path.display())),
     };
+    #[cfg(windows)]
+    if is_link_or_reparse_point(&metadata) {
+        result.failures.push(format!("{}: skipped reparse point", path.display()));
+        return;
+    }
     if metadata.is_dir() {
         if let Ok(entries) = std::fs::read_dir(path) {
             let children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
@@ -118,6 +135,9 @@ fn tree_size(path: &Path) -> u64 {
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
         return 0;
     };
+    if is_link_or_reparse_point(&metadata) {
+        return 0;
+    }
     if !metadata.is_dir() {
         return if metadata.is_file() { metadata.len() } else { 0 };
     }
