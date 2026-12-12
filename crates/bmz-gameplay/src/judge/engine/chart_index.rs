@@ -100,17 +100,19 @@ impl JudgeEngine {
     }
 
     pub fn with_shared_chart_index(mut self, index: Arc<ChartIndex>) -> Self {
-        self.judged_notes.reserve(index.note_count.saturating_sub(self.judged_notes.len()));
-        self.chart_index = Some(index);
+        self.core
+            .judged_notes
+            .reserve(index.note_count.saturating_sub(self.core.judged_notes.len()));
+        self.core.chart_index = Some(index);
         self
     }
 
     pub fn chart_index(&self) -> Option<&Arc<ChartIndex>> {
-        self.chart_index.as_ref()
+        self.core.chart_index.as_ref()
     }
 
     fn matching_index(&self, chart: &PlayableChart) -> Option<&ChartIndex> {
-        self.chart_index.as_deref().filter(|index| index.matches(chart))
+        self.core.chart_index.as_deref().filter(|index| index.matches(chart))
     }
 
     pub(crate) fn is_dummy_long(
@@ -180,7 +182,7 @@ impl JudgeEngine {
         now: TimeUs,
     ) -> impl Iterator<Item = (usize, &'a LongNotePair)> + 'a {
         // A captured HLN can already drive its skin timer before its chart head.
-        let through = self.hln.latest_captured_head.map_or(now, |head| now.max(head));
+        let through = self.core.hln.latest_captured_head.map_or(now, |head| now.max(head));
         self.hcn_pairs_between(chart, now, through)
     }
 
@@ -220,8 +222,8 @@ impl JudgeEngine {
             if notes.is_empty() {
                 continue;
             }
-            let scratch = self.scratch_lane_mask[lane.index()];
-            let late = press_window(self.window_set, scratch).bad_slow_us.saturating_add(1);
+            let scratch = self.core.scratch_lane_mask[lane.index()];
+            let late = press_window(self.core.window_set, scratch).bad_slow_us.saturating_add(1);
             let first = notes.partition_point(|n| n.time.0.saturating_add(late) <= previous.0);
             for note in notes[first..].iter().take_while(|n| n.time <= now) {
                 match note.kind {
@@ -238,13 +240,13 @@ impl JudgeEngine {
                 }
             }
             if let Some(release) =
-                self.lanes[lane.index()].active_long.and_then(|l| l.pending_release)
+                self.core.lanes[lane.index()].active_long.and_then(|l| l.pending_release)
             {
                 add(TimeUs(
                     release
                         .released_at
                         .0
-                        .saturating_add(long_release_margin_us(self.window_set, scratch)),
+                        .saturating_add(long_release_margin_us(self.core.window_set, scratch)),
                 ));
             }
         }

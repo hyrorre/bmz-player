@@ -278,6 +278,7 @@ fn session_with_autoplay_chart(chart: Arc<PlayableChart>) -> GameSession {
         scoring_closed_at: None,
         natural_result_settled_at: None,
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: Default::default(),
     }
 }
 
@@ -392,6 +393,26 @@ mod hln_tests;
 mod judgement_display_time;
 #[path = "tests/kaleid.rs"]
 mod kaleid_tests;
+#[path = "tests/legacy.rs"]
+mod legacy;
+#[path = "tests/legacy_auto.rs"]
+mod legacy_auto;
+#[path = "tests/legacy_branch_slots.rs"]
+mod legacy_branch_slots;
+#[path = "tests/legacy_closure.rs"]
+mod legacy_closure;
+#[path = "tests/legacy_hold.rs"]
+mod legacy_hold;
+#[path = "tests/legacy_long_end.rs"]
+mod legacy_long_end;
+#[path = "tests/legacy_progression.rs"]
+mod legacy_progression;
+#[path = "tests/legacy_replay.rs"]
+mod legacy_replay;
+#[path = "tests/legacy_seven_to_nine.rs"]
+mod legacy_seven_to_nine;
+#[path = "tests/legacy_start.rs"]
+mod legacy_start;
 #[path = "tests/long_end.rs"]
 mod long_end_tests;
 #[path = "tests/optional_play_behaviors.rs"]

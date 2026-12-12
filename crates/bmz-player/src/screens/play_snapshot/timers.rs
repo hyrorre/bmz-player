@@ -48,7 +48,11 @@ impl PlaySkinTimers {
         Self {
             keyon: session.lane_keyon_started_at,
             keyoff: session.lane_keyoff_started_at,
-            hold: session.judge.lanes.map(|lane| lane.active_long.map(|active| active.started_at)),
+            hold: session
+                .judge
+                .core
+                .lanes
+                .map(|lane| lane.active_long.map(|active| active.started_at)),
             hcn_active: session
                 .lane_hcn_timer
                 .map(|timer| timer.filter(|timer| timer.inclease).map(|timer| timer.since)),

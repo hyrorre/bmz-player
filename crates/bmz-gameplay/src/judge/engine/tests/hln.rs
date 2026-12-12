@@ -54,7 +54,7 @@ fn hln_scratch_reverse_has_no_bss_judgement_or_suppression() {
     let out = engine.process_input(&chart, release);
     assert_eq!(out.events[0].judge, Judge::Bad);
     assert!(engine.hln_body_state(0, TimeUs(600_000)).unwrap().0);
-    assert!(engine.lanes[Lane::Scratch.index()].scratch_press_suppression.is_none());
+    assert!(engine.core.lanes[Lane::Scratch.index()].scratch_press_suppression.is_none());
 }
 
 #[test]

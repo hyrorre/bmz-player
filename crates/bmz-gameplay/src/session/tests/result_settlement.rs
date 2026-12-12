@@ -165,8 +165,8 @@ fn live_hcn_regrab_does_not_penalize_the_following_tap_or_the_consumed_head() {
         keys.release();
         let tail = advance_at(&mut session, &mut audio, release);
         assert_eq!(tail.judgements[0].judge, Judge::Poor);
-        assert_eq!(session.judge.judged_notes.get(&NoteId(2)), Some(&Judge::Poor));
-        assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_none());
+        assert_eq!(session.judge.core.judged_notes.get(&NoteId(2)), Some(&Judge::Poor));
+        assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_none());
         assert!(!session.lane_hcn_timer[Lane::Key1.index()].unwrap().inclease);
         let release_gauge = session.gauge.current().value;
         advance_at(&mut session, &mut audio, regrab - 1);
@@ -185,7 +185,7 @@ fn live_hcn_regrab_does_not_penalize_the_following_tap_or_the_consumed_head() {
         assert_eq!(session.score.ghost, ghost);
         assert!(session.lane_hcn_timer[Lane::Key1.index()].unwrap().inclease);
         assert_eq!(session.lane_hcn_keysound_muted[Lane::Key1.index()], Some(false));
-        assert!(!session.judge.judged_notes.contains_key(&NoteId(3)));
+        assert!(!session.judge.core.judged_notes.contains_key(&NoteId(3)));
 
         if with_tap {
             advance_at(&mut session, &mut audio, 1_999_999);
@@ -247,7 +247,7 @@ fn hcn_regrab_is_the_same_for_own_and_opponent_replays_across_frame_sizes() {
                         .independent
                         .as_ref()
                         .map_or(&session.judge, |opponent| &opponent.judge);
-                    assert_eq!(judge.judged_notes.get(&NoteId(2)), Some(&Judge::Poor));
+                    assert_eq!(judge.core.judged_notes.get(&NoteId(2)), Some(&Judge::Poor));
                     advance_at(&mut session, &mut audio, 1_700_000);
                 }
                 advance_at(&mut session, &mut audio, 2_100_000);
@@ -287,13 +287,13 @@ fn batched_live_hcn_regrab_suppresses_empty_poor_and_keeps_the_mine_hit() {
             .extend([human_press(TimeUs(1_000_000)), human_release(TimeUs(1_200_000))]);
         if !batched {
             advance_at(&mut session, &mut audio, 1_200_001);
-            assert_eq!(session.judge.judged_notes.get(&NoteId(2)), Some(&Judge::Poor));
+            assert_eq!(session.judge.core.judged_notes.get(&NoteId(2)), Some(&Judge::Poor));
         }
         session.conditional.pending_inputs.push(human_press(TimeUs(1_700_000)));
         let frame = advance_at(&mut session, &mut audio, 1_700_000);
         assert_eq!(frame.mine_hits.len(), 1);
         assert_eq!(frame.mine_hits[0].damage, 8.0);
-        assert_eq!(session.judge.judged_notes.get(&NoteId(2)), Some(&Judge::Poor));
+        assert_eq!(session.judge.core.judged_notes.get(&NoteId(2)), Some(&Judge::Poor));
         assert_eq!(empty_poor_count(&session), 0);
         assert_eq!((session.score.bp(), session.score.past_notes), (1, 2));
         assert_eq!(session.score.ghost, [0, 4]);
@@ -450,7 +450,7 @@ fn opponent_keeps_no_good_after_recalculating_replay_windows() {
     let chart = tap_chart(TimeUs(1_000_000));
     let (mut session, _) = dx_human_session(chart.clone(), 0);
     let (mut rival, _) = dx_human_session(chart, 0);
-    rival.judge.window_rates.keys = [100, 100, 0];
+    rival.judge.core.window_rates.keys = [100, 100, 0];
     let mut recorder = ReplayRecorder::default();
     recorder.record(human_press(TimeUs(1_080_000)));
     session.opponent.independent =
@@ -573,7 +573,7 @@ fn orphan_charge_end_counts_before_clear_without_failed_bp_compensation() {
             let miss_damage = if rule == RuleMode::Lr2Oraja { 10.0 } else { 9.0 };
             assert_eq!(session.gauge.current().value, gauge_before - miss_damage);
             assert_eq!(
-                session.judge.judged_notes[&session.chart.long_notes[0].end_note_id],
+                session.judge.core.judged_notes[&session.chart.long_notes[0].end_note_id],
                 Judge::Poor
             );
             assert!(session.judge.is_exhausted(&session.chart));
@@ -646,7 +646,7 @@ fn dx_negative_input_offset_scores_late_empty_poor_before_settling() {
     let (mut session, keys) =
         dx_human_session(with_trailing_invisible(tap_chart(TimeUs(end))), -20_000);
     let mut audio = TestAudio::default();
-    assert_eq!(session.judge.window_set.result_settle_margin_us(), 200_000);
+    assert_eq!(session.judge.core.window_set.result_settle_margin_us(), 200_000);
 
     // 取得時刻 E+20ms の押鍵は -20ms 補正で E ちょうどの PGREAT。
     keys.press();
@@ -1252,6 +1252,7 @@ fn independent_replay(rival: GameSession, replay: ReplayPlayer) -> BattleOpponen
         lane_key_hold: Default::default(),
         lane_hcn_timer: Default::default(),
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: Default::default(),
     }
 }
 
@@ -1426,7 +1427,7 @@ fn bss_reverse_press_stays_silent_after_the_release_settles_scoring() {
         },
     });
     let mut audio = TestAudio::default();
-    assert_eq!(session.judge.window_set.result_settle_margin_us(), 200_000);
+    assert_eq!(session.judge.core.window_set.result_settle_margin_us(), 200_000);
 
     advance_at(&mut session, &mut audio, 0);
     push_scratch(&keys, "Down", InputKind::Press);
@@ -1435,7 +1436,7 @@ fn bss_reverse_press_stays_silent_after_the_release_settles_scoring() {
     push_scratch(&keys, "Down", InputKind::Release);
     let frame = advance_at(&mut session, &mut audio, end + 190_000);
     assert!(frame.judgements.iter().any(|event| event.note_id == Some(NoteId(3))));
-    assert!(session.judge.lanes[Lane::Scratch.index()].scratch_press_suppression.is_some());
+    assert!(session.judge.core.lanes[Lane::Scratch.index()].scratch_press_suppression.is_some());
     // E+201ms: 最大SLOW窓 200ms を超えて採点を閉じる。
     advance_at(&mut session, &mut audio, end + 201_000);
     assert_eq!(session.scoring_closed_at, Some(TimeUs(end + 201_000)));
@@ -1509,7 +1510,7 @@ fn installed_chart_settles_before_trailing_invisible_notes() {
         .unwrap();
     let mut audio = TestAudio::default();
     let autoplay = session.autoplay.take();
-    let first_miss = first.0 + session.judge.window_set.result_settle_margin_us() + 1;
+    let first_miss = first.0 + session.judge.core.window_set.result_settle_margin_us() + 1;
     advance_at(&mut session, &mut audio, first_miss);
     session.autoplay = autoplay;
     for now in (first_miss + 1000..=session.chart.end_time.0).step_by(1000) {
@@ -1520,7 +1521,7 @@ fn installed_chart_settles_before_trailing_invisible_notes() {
     }
     let settled =
         session.scoring_closed_at.expect("natural result must settle before the invisible notes");
-    let margin = session.judge.window_set.result_settle_margin_us();
+    let margin = session.judge.core.window_set.result_settle_margin_us();
     assert!(settled.0 > scoring_end.0 + margin);
     assert!(settled.0 <= scoring_end.0 + margin + 1000);
     assert!(settled < session.chart.end_time);

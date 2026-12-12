@@ -284,7 +284,10 @@ pub(crate) fn build_game_session_reusing_chart_index(
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
 ) -> GameSession {
     let primary = profile.play.rule_mode;
-    let compare = options.compare_rules
+    // LR2 plays the chart rebuilt by OpenLR2's loader on its own polling
+    // clock; the other rules would judge that chart, not the one they load.
+    let compare = primary != RuleMode::Lr2
+        && options.compare_rules
         && options.session_mode == SessionMode::Normal
         && !options.autoplay
         && !profile.play.auto_play
@@ -430,7 +433,21 @@ fn build_rule_session(
     // `chart` is built from the source file and already has the selected LN
     // policy, course override, and double option applied.  Derive the gameplay
     // denominator here instead of using the policy-independent library count.
-    let scored_total_notes = if battle_presentation {
+    let scored_total_notes = if battle_presentation && rule_mode == RuleMode::Lr2 {
+        // OpenLR2 counts the notes while loading and does not count them again: a note count the
+        // loader adjusted (a long note replacing a mine) is kept. The G-BATTLE copy of the
+        // first player's lanes doubled `total_notes`; an opponent chart's lanes did not.
+        let first_player_total = if battle_opponent_options.is_none() {
+            chart.total_notes / 2
+        } else {
+            chart.total_notes
+        };
+        bmz_gameplay::score::scored_note_count_from_total(
+            &chart,
+            first_player_total,
+            &display_only_lane_mask,
+        )
+    } else if battle_presentation {
         bmz_gameplay::score::scored_note_count_excluding_lanes(&chart, &display_only_lane_mask)
     } else {
         scored_note_count(&chart)
@@ -622,17 +639,39 @@ fn build_rule_session(
                         key_mode,
                     )
                     .with_chart_index(chart.clone());
-                    judge.window_rates = opponent_rates;
+                    judge.core.window_rates = opponent_rates;
                     judge
                 },
-                gauge: GaugeState::new_with_property_and_rule_mode_and_keymode(
-                    gauge_type,
-                    gauge_total,
-                    scored_total_notes,
-                    GaugeProperty::for_rule_mode(key_mode, rule_mode, options.gauge_property),
-                    rule_mode,
-                    key_mode,
-                ),
+                gauge: {
+                    let property =
+                        GaugeProperty::for_rule_mode(key_mode, rule_mode, options.gauge_property);
+                    // An LR2 opponent stops after the poll that closes its
+                    // gauge, so it takes the GAS setting a replay is played
+                    // with: a play that GAS continued is scored to its end.
+                    if rule_mode == RuleMode::Lr2 && gauge_auto_shift != GaugeAutoShiftMode::Off {
+                        let mut gauge =
+                            GaugeState::new_with_auto_shift_property_and_rule_mode_and_keymode(
+                                gauge_type,
+                                gauge_auto_shift,
+                                gauge_total,
+                                scored_total_notes,
+                                property,
+                                rule_mode,
+                                key_mode,
+                            );
+                        gauge.set_bottom_shiftable_gauge(bottom_shiftable_gauge);
+                        gauge
+                    } else {
+                        GaugeState::new_with_property_and_rule_mode_and_keymode(
+                            gauge_type,
+                            gauge_total,
+                            scored_total_notes,
+                            property,
+                            rule_mode,
+                            key_mode,
+                        )
+                    }
+                },
                 chart,
                 key_mode,
                 scored_total_notes,
@@ -651,6 +690,7 @@ fn build_rule_session(
                 lane_key_hold: Default::default(),
                 lane_hcn_timer: Default::default(),
                 last_hcn_gauge_at: None,
+                lane_hcn_gauge_at: Default::default(),
             }
         });
 
@@ -678,7 +718,7 @@ fn build_rule_session(
         primary_key_mode,
     )
     .with_shared_chart_index(chart_index);
-    judge.window_rates = window_rates;
+    judge.core.window_rates = window_rates;
     if let Some(projection) = &replay_lane_projection {
         judge.set_scratch_lane_mask(projection.playback_scratch_lane_mask);
     }
@@ -799,6 +839,7 @@ fn build_rule_session(
         scoring_closed_at: None,
         natural_result_settled_at: None,
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: Default::default(),
     };
     session.hispeed_change_base =
         crate::screens::play_snapshot::display_hispeed_for_session(&session);

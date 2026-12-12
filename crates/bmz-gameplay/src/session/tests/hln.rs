@@ -232,6 +232,7 @@ fn hln_independent_battle_autoplay_matches_primary() {
         lane_key_hold: Default::default(),
         lane_hcn_timer: Default::default(),
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: Default::default(),
     });
     let mut audio = TestAudio::default();
     at(&mut session, 1_000_000);

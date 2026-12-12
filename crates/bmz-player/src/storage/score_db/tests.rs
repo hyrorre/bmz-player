@@ -278,3 +278,18 @@ mod independent_bests;
 mod last_play;
 #[path = "tests/source_min_bp.rs"]
 mod source_min_bp;
+
+#[test]
+fn legacy_score_keys_follow_the_ln_policy_like_other_rules() {
+    use crate::ln_policy::LnScorePolicy;
+    let key = ScoreKey::with_options(
+        [1; 32],
+        LnScorePolicy::ForceCn,
+        DoubleOptionScoreBucket::Off,
+        RuleMode::Lr2,
+    );
+    assert_eq!(key.ln_policy, LnScorePolicy::ForceCn);
+    let key = ScoreKey::new([1; 32], LnScorePolicy::AutoHcn).with_rule_mode(RuleMode::Lr2);
+    assert_eq!(key.ln_policy, LnScorePolicy::AutoHcn);
+    assert_eq!(key.rule_mode, RuleMode::Lr2);
+}

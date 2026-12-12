@@ -42,9 +42,9 @@ impl<'a> From<&'a GameSession> for PlayfieldView<'a> {
             timing_map: &session.timing_map,
             judge: PlayfieldJudgeView {
                 hln_bodies: Cow::Owned(session.judge.hln_body_visuals().collect()),
-                lanes: &session.judge.lanes,
-                judged_notes: &session.judge.judged_notes,
-                window_set: session.judge.window_set,
+                lanes: &session.judge.core.lanes,
+                judged_notes: &session.judge.core.judged_notes,
+                window_set: session.judge.core.window_set,
             },
             lane_hcn_timer: &session.lane_hcn_timer,
             hispeed: session.hispeed,
@@ -103,8 +103,8 @@ impl PlayfieldProjection {
                 cache: cache.clone(),
                 judged_notes: HashMap::with_capacity(capacity),
                 hln_bodies: Vec::new(),
-                lanes: session.judge.lanes,
-                window_set: session.judge.window_set,
+                lanes: session.judge.core.lanes,
+                window_set: session.judge.core.window_set,
                 lane_hcn_timer: session.lane_hcn_timer,
                 hispeed: session.hispeed,
                 hispeed_transition: None,
@@ -146,17 +146,17 @@ impl PlayfieldProjection {
         }
         self.hln_bodies.clear();
         self.hln_bodies.extend(session.judge.hln_body_visuals());
-        if self.judged_notes.capacity() == session.judge.judged_notes.capacity() {
+        if self.judged_notes.capacity() == session.judge.core.judged_notes.capacity() {
             // Equal-sized tables can copy buckets without rehashing. Retain the
             // preallocated pool capacity while the producer's map is growing.
-            self.judged_notes.clone_from(&session.judge.judged_notes);
+            self.judged_notes.clone_from(&session.judge.core.judged_notes);
         } else {
             self.judged_notes.clear();
             self.judged_notes
-                .extend(session.judge.judged_notes.iter().map(|(&id, &judge)| (id, judge)));
+                .extend(session.judge.core.judged_notes.iter().map(|(&id, &judge)| (id, judge)));
         }
-        self.lanes = session.judge.lanes;
-        self.window_set = session.judge.window_set;
+        self.lanes = session.judge.core.lanes;
+        self.window_set = session.judge.core.window_set;
         self.lane_hcn_timer = session.lane_hcn_timer;
         self.hispeed = session.hispeed;
         self.hispeed_transition = None;
@@ -374,8 +374,8 @@ impl OpponentProjection {
             cache: PlayRenderSnapshotCache::from_chart(&opponent.chart),
             judged_notes: HashMap::new(),
             hln_bodies: Vec::new(),
-            lanes: opponent.judge.lanes,
-            window_set: opponent.judge.window_set,
+            lanes: opponent.judge.core.lanes,
+            window_set: opponent.judge.core.window_set,
             lane_hcn_timer: opponent.lane_hcn_timer,
         }
     }
@@ -388,11 +388,11 @@ impl OpponentProjection {
             );
             self.cache = PlayRenderSnapshotCache::from_chart(&opponent.chart);
         }
-        self.judged_notes.clone_from(&opponent.judge.judged_notes);
+        self.judged_notes.clone_from(&opponent.judge.core.judged_notes);
         self.hln_bodies.clear();
         self.hln_bodies.extend(opponent.judge.hln_body_visuals());
-        self.lanes = opponent.judge.lanes;
-        self.window_set = opponent.judge.window_set;
+        self.lanes = opponent.judge.core.lanes;
+        self.window_set = opponent.judge.core.window_set;
         self.lane_hcn_timer = opponent.lane_hcn_timer;
     }
 }

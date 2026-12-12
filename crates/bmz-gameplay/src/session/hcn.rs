@@ -22,25 +22,54 @@ pub struct HcnLaneTimer {
 /// キー音は beatoraja 同様、終端が BAD 以下で判定済み（早離し）の passing HCN
 /// に限り、離している間は音量 0、押し直したら元の音量に戻す。
 pub fn update_hcn_lane_timers(session: &mut GameSession, audio_now: TimeUs) {
+    update_hcn_lane_timers_in(session, audio_now, None);
+}
+
+/// Updates the timer of one lane only, with the key-on time that lane has after an input
+/// (LR2 updates it input by input, within a poll).
+pub(super) fn update_hcn_lane_timer(
+    session: &mut GameSession,
+    lane: Lane,
+    audio_now: TimeUs,
+    keyon: Option<TimeUs>,
+) {
+    update_hcn_lane_timers_in(session, audio_now, Some((lane, keyon)));
+}
+
+fn update_hcn_lane_timers_in(
+    session: &mut GameSession,
+    audio_now: TimeUs,
+    only: Option<(Lane, Option<TimeUs>)>,
+) {
     let mut next: [Option<HcnLaneTimer>; LANE_COUNT] = [None; LANE_COUNT];
     let mut next_muted: [Option<bool>; LANE_COUNT] = [None; LANE_COUNT];
+    if let Some((lane, _)) = only {
+        next = session.lane_hcn_timer;
+        next_muted = session.lane_hcn_keysound_muted;
+        next[lane.index()] = None;
+        next_muted[lane.index()] = None;
+    }
     for (index, pair) in session.judge.hold_timer_pairs_at(&session.chart, audio_now) {
         let idx = pair.lane.index();
+        if only.is_some_and(|(lane, _)| lane != pair.lane) {
+            continue;
+        }
         if next[idx].is_some() {
             continue;
         }
+        let keyon = only.map_or(session.lane_keyon_started_at[idx], |(_, keyon)| keyon);
         let Some(timer) = hcn_timer_for_pair(
             &session.chart,
             &session.judge,
             index,
             pair,
-            session.lane_keyon_started_at[idx],
+            keyon,
             session.lane_hcn_timer[idx],
             audio_now,
         ) else {
             continue;
         };
-        let end_judge = session.judge.judged_notes.get(&pair.end_note_id).copied();
+        let end_judge = session.judge.core.judged_notes.get(&pair.end_note_id).copied();
         let inclease = timer.inclease;
         next[idx] = Some(timer);
 
@@ -117,13 +146,13 @@ fn hcn_timer_for_pair(
     if pair.mode.unwrap_or(chart.metadata.long_note_mode) != LongNoteMode::Hcn
         || now < pair.start_time
         || now >= pair.end_time
-        || !judge.judged_notes.contains_key(&pair.start_note_id)
+        || !judge.core.judged_notes.contains_key(&pair.start_note_id)
     {
         return None;
     }
     let inclease = keyon.is_some()
         || matches!(
-            judge.judged_notes.get(&pair.end_note_id),
+            judge.core.judged_notes.get(&pair.end_note_id),
             Some(Judge::PGreat | Judge::Great | Judge::Good)
         );
     Some(HcnLaneTimer {
@@ -147,18 +176,44 @@ fn advance_hcn_counter(timer: &mut HcnLaneTimer, delta_us: i64) -> i64 {
 }
 
 pub(super) fn update_battle_opponent_hcn(opponent: &mut BattleOpponentSession, now: TimeUs) {
+    update_battle_opponent_hcn_in(opponent, now, None);
+}
+
+/// One lane's timer of the opponent, with its key-on time after an input.
+pub(super) fn update_battle_opponent_hcn_lane(
+    opponent: &mut BattleOpponentSession,
+    lane: Lane,
+    now: TimeUs,
+    keyon: Option<TimeUs>,
+) {
+    update_battle_opponent_hcn_in(opponent, now, Some((lane, keyon)));
+}
+
+fn update_battle_opponent_hcn_in(
+    opponent: &mut BattleOpponentSession,
+    now: TimeUs,
+    only: Option<(Lane, Option<TimeUs>)>,
+) {
     let mut next = [None; LANE_COUNT];
+    if let Some((lane, _)) = only {
+        next = opponent.lane_hcn_timer;
+        next[lane.index()] = None;
+    }
     for (index, pair) in opponent.judge.hold_timer_pairs_at(&opponent.chart, now) {
         let idx = pair.lane.index();
+        if only.is_some_and(|(lane, _)| lane != pair.lane) {
+            continue;
+        }
         if next[idx].is_some() {
             continue;
         }
+        let keyon = only.map_or(opponent.lane_keyon_started_at[idx], |(_, keyon)| keyon);
         if let Some(timer) = hcn_timer_for_pair(
             &opponent.chart,
             &opponent.judge,
             index,
             pair,
-            opponent.lane_keyon_started_at[idx],
+            keyon,
             opponent.lane_hcn_timer[idx],
             now,
         ) {
@@ -166,35 +221,39 @@ pub(super) fn update_battle_opponent_hcn(opponent: &mut BattleOpponentSession, n
         }
     }
     opponent.lane_hcn_timer = next;
-    opponent.last_hcn_gauge_at = next.iter().any(Option::is_some).then_some(now);
+    if only.is_none() {
+        opponent.last_hcn_gauge_at = next.iter().any(Option::is_some).then_some(now);
+    }
 }
 
 /// Merge each lane's 200ms crossings in chart-time order. Gauge caps and depletion
 /// make the order of a recovery and damage on different lanes observable.
+///
+/// `starts` is the time each lane is integrated from; a lane without one, or whose
+/// start is not before `now`, is left as it is. An LR2 poll integrates a lane up to
+/// its own edge, so its lanes can start at different times.
 fn hcn_ticks(
     chart: &PlayableChart,
     judge: &JudgeEngine,
     timers: &mut [Option<HcnLaneTimer>; LANE_COUNT],
-    previous: TimeUs,
+    starts: &[Option<TimeUs>; LANE_COUNT],
     now: TimeUs,
 ) -> impl Iterator<Item = HoldGaugeEvent> + use<> {
     use std::cmp::Reverse;
     let mut next = std::collections::BinaryHeap::new();
-    let delta = now.0.saturating_sub(previous.0).max(0);
-    let mut hln_lanes = [false; LANE_COUNT];
-    for (index, pair) in judge.hold_timer_pairs_at(chart, previous) {
-        if pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln
-            && previous < pair.end_time
-            && (pair.start_time <= previous || judge.hln_body_state(index, previous).is_some())
-        {
-            hln_lanes[pair.lane.index()] = true;
-        }
-    }
     for (lane, timer) in timers.iter_mut().enumerate() {
         let Some(timer) = timer else { continue };
-        if hln_lanes[lane] {
+        let Some(previous) = starts[lane].filter(|&start| start < now) else { continue };
+        let hln = judge.hold_timer_pairs_at(chart, previous).any(|(index, pair)| {
+            pair.lane.index() == lane
+                && pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln
+                && previous < pair.end_time
+                && (pair.start_time <= previous || judge.hln_body_state(index, previous).is_some())
+        });
+        if hln {
             continue;
         }
+        let delta = now.0.saturating_sub(previous.0).max(0);
         let count = timer.passing_count_us;
         if advance_hcn_counter(timer, delta) != 0 {
             let progress = if timer.inclease { count } else { -count };
@@ -217,9 +276,10 @@ fn next_hold_outcome(
     ticks: &mut std::iter::Peekable<impl Iterator<Item = HoldGaugeEvent>>,
     judge: &mut JudgeEngine,
     chart: &PlayableChart,
+    only: Option<Lane>,
 ) -> Option<JudgeOutcome> {
     let time = ticks.peek()?.time;
-    let mut outcome = judge.advance_hln(chart, time);
+    let mut outcome = judge.advance_hln_in(chart, time, only);
     while let Some(tick) = ticks.next_if(|tick| tick.time == time) {
         outcome.hold_ticks.push(tick);
     }
@@ -235,22 +295,101 @@ pub(super) fn apply_battle_opponent_hcn_gauge(
         && now > previous
     {
         opponent.last_hcn_gauge_at = Some(now);
-        let mut ticks = hcn_ticks(
-            &opponent.chart,
-            &opponent.judge,
-            &mut opponent.lane_hcn_timer,
-            previous,
-            now,
-        )
-        .peekable();
-        while !opponent.gauge.current_closes_play_on_zero()
+        let starts = [Some(previous); LANE_COUNT];
+        let mut ticks =
+            hcn_ticks(&opponent.chart, &opponent.judge, &mut opponent.lane_hcn_timer, &starts, now)
+                .peekable();
+        // An LR2 poll finishes all its lanes before the gauge closes play.
+        while (opponent.conditional.legacy_polling || !opponent.gauge.current_closes_play_on_zero())
             && let Some(outcome) =
-                next_hold_outcome(&mut ticks, &mut opponent.judge, &opponent.chart)
+                next_hold_outcome(&mut ticks, &mut opponent.judge, &opponent.chart, None)
         {
             events.extend(super::frame::apply_battle_opponent_outcome(opponent, outcome));
         }
     }
     events
+}
+
+/// The start of each lane's integration up to `now`, for an LR2 poll: a lane that
+/// an edge integrated past the poll's last time starts there, the others at
+/// `previous`. `only` limits it to one lane.
+fn legacy_hcn_starts(
+    timers: &[Option<HcnLaneTimer>; LANE_COUNT],
+    integrated: &[Option<TimeUs>; LANE_COUNT],
+    previous: TimeUs,
+    only: Option<Lane>,
+) -> [Option<TimeUs>; LANE_COUNT] {
+    std::array::from_fn(|lane| {
+        (timers[lane].is_some() && only.is_none_or(|only| only.index() == lane))
+            .then(|| integrated[lane].map_or(previous, |at| at.max(previous)))
+    })
+}
+
+/// LR2, at the start of a poll at `now`: integrates every lane up to `now`.
+/// A lane that an earlier edge of its own integrated beyond `now` waits.
+pub(super) fn apply_legacy_battle_opponent_hcn_gauge(
+    opponent: &mut BattleOpponentSession,
+    now: TimeUs,
+) -> Vec<DisplayJudgementEvent> {
+    legacy_battle_opponent_hcn_gauge(opponent, now, None)
+}
+
+/// LR2, before an edge on `lane` at `now` is judged: integrates that lane only.
+pub(super) fn apply_legacy_battle_opponent_hcn_gauge_lane(
+    opponent: &mut BattleOpponentSession,
+    lane: Lane,
+    now: TimeUs,
+) -> Vec<DisplayJudgementEvent> {
+    legacy_battle_opponent_hcn_gauge(opponent, now, Some(lane))
+}
+
+fn legacy_battle_opponent_hcn_gauge(
+    opponent: &mut BattleOpponentSession,
+    now: TimeUs,
+    only: Option<Lane>,
+) -> Vec<DisplayJudgementEvent> {
+    let mut events = Vec::new();
+    let Some(previous) = opponent.last_hcn_gauge_at else {
+        return events;
+    };
+    let starts =
+        legacy_hcn_starts(&opponent.lane_hcn_timer, &opponent.lane_hcn_gauge_at, previous, only);
+    if only.is_none() && now > previous {
+        opponent.last_hcn_gauge_at = Some(now);
+    }
+    note_legacy_integrated(&mut opponent.lane_hcn_gauge_at, &starts, now, only);
+    let mut ticks =
+        hcn_ticks(&opponent.chart, &opponent.judge, &mut opponent.lane_hcn_timer, &starts, now)
+            .peekable();
+    // An LR2 poll finishes all its lanes before the gauge closes play.
+    while (opponent.conditional.legacy_polling || !opponent.gauge.current_closes_play_on_zero())
+        && let Some(outcome) =
+            next_hold_outcome(&mut ticks, &mut opponent.judge, &opponent.chart, only)
+    {
+        events.extend(super::frame::apply_battle_opponent_outcome(opponent, outcome));
+    }
+    events
+}
+
+/// Records how far each lane was integrated. An edge's lane (`only`) was integrated
+/// to `now`, which can be past the poll's time. A whole poll integrates every lane to
+/// the poll's time, which needs no record, so it drops the records it reached.
+fn note_legacy_integrated(
+    integrated: &mut [Option<TimeUs>; LANE_COUNT],
+    starts: &[Option<TimeUs>; LANE_COUNT],
+    now: TimeUs,
+    only: Option<Lane>,
+) {
+    for (lane, start) in starts.iter().enumerate() {
+        let Some(start) = start else { continue };
+        if only.is_some() {
+            if now > *start {
+                integrated[lane] = Some(now);
+            }
+        } else if integrated[lane].is_some_and(|at| at <= now) {
+            integrated[lane] = None;
+        }
+    }
 }
 
 /// beatoraja の HCN ゲージ増減判定 (passing ベース)。
@@ -272,14 +411,127 @@ pub fn apply_hcn_gauge(session: &mut GameSession, audio_now: TimeUs) -> Vec<Judg
     }
     session.last_hcn_gauge_at = Some(audio_now);
 
+    let starts = [Some(previous); LANE_COUNT];
     let mut ticks =
-        hcn_ticks(&session.chart, &session.judge, &mut session.lane_hcn_timer, previous, audio_now)
+        hcn_ticks(&session.chart, &session.judge, &mut session.lane_hcn_timer, &starts, audio_now)
             .peekable();
     while session.state != PlayState::Failed
-        && let Some(outcome) = next_hold_outcome(&mut ticks, &mut session.judge, &session.chart)
+        && let Some(outcome) =
+            next_hold_outcome(&mut ticks, &mut session.judge, &session.chart, None)
+    {
+        events.extend(apply_judge_outcome(session, outcome));
+    }
+    events
+}
+
+/// Drops the records of lanes without a timer and of lanes the poll's time `time` reached.
+pub(super) fn settle_legacy_lane_integration(
+    timers: &[Option<HcnLaneTimer>; LANE_COUNT],
+    integrated: &mut [Option<TimeUs>; LANE_COUNT],
+    time: TimeUs,
+) {
+    for (lane, at) in integrated.iter_mut().enumerate() {
+        if timers[lane].is_none() || at.is_some_and(|at| at <= time) {
+            *at = None;
+        }
+    }
+}
+
+/// Stamps the lane an LR2 edge gave a new HCN timer: it counts from that edge.
+pub(super) fn stamp_new_legacy_timer(
+    integrated: &mut [Option<TimeUs>; LANE_COUNT],
+    lane: Lane,
+    had_timer: bool,
+    has_timer: bool,
+    time: TimeUs,
+) {
+    if !has_timer {
+        integrated[lane.index()] = None;
+    } else if !had_timer {
+        integrated[lane.index()] = Some(time);
+    }
+}
+
+/// LR2, at the start of a poll at `now`: integrates every lane up to `now`.
+/// A lane that an earlier edge of its own integrated beyond `now` waits.
+pub(super) fn apply_legacy_hcn_gauge(
+    session: &mut GameSession,
+    now: TimeUs,
+) -> Vec<JudgementEvent> {
+    legacy_hcn_gauge(session, now, None)
+}
+
+/// LR2, before an edge on `lane` at `now` is judged: integrates that lane only.
+pub(super) fn apply_legacy_hcn_gauge_lane(
+    session: &mut GameSession,
+    lane: Lane,
+    now: TimeUs,
+) -> Vec<JudgementEvent> {
+    legacy_hcn_gauge(session, now, Some(lane))
+}
+
+fn legacy_hcn_gauge(
+    session: &mut GameSession,
+    now: TimeUs,
+    only: Option<Lane>,
+) -> Vec<JudgementEvent> {
+    let mut events = Vec::new();
+    if session.lane_hcn_timer.iter().all(Option::is_none) {
+        session.last_hcn_gauge_at = None;
+        session.lane_hcn_gauge_at = [None; LANE_COUNT];
+        return events;
+    }
+    let previous = session.last_hcn_gauge_at.unwrap_or(now);
+    let starts =
+        legacy_hcn_starts(&session.lane_hcn_timer, &session.lane_hcn_gauge_at, previous, only);
+    if only.is_none() {
+        session.last_hcn_gauge_at = Some(previous.max(now));
+    }
+    note_legacy_integrated(&mut session.lane_hcn_gauge_at, &starts, now, only);
+    let mut ticks =
+        hcn_ticks(&session.chart, &session.judge, &mut session.lane_hcn_timer, &starts, now)
+            .peekable();
+    while session.state != PlayState::Failed
+        && let Some(outcome) =
+            next_hold_outcome(&mut ticks, &mut session.judge, &session.chart, only)
     {
         events.extend(apply_judge_outcome(session, outcome));
     }
     events
 }
 use super::*;
+
+/// The hold-gauge events a session applied, for the tests: which player, when, on which lane,
+/// and whether it recovered.
+#[cfg(test)]
+pub(super) mod hold_log {
+    use bmz_core::lane::Lane;
+    use std::cell::RefCell;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(in crate::session) enum Owner {
+        Primary,
+        Opponent,
+    }
+
+    pub(in crate::session) type Entry = (i64, Lane, bool);
+
+    thread_local! {
+        static LOG: RefCell<Vec<(Owner, Entry)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(in crate::session) fn push(owner: Owner, event: &crate::judge::model::HoldGaugeEvent) {
+        LOG.with(|log| log.borrow_mut().push((owner, (event.time.0, event.lane, event.increase))));
+    }
+
+    /// Takes the events of `owner` and drops the others.
+    pub(in crate::session) fn take(owner: Owner) -> Vec<Entry> {
+        LOG.with(|log| {
+            std::mem::take(&mut *log.borrow_mut())
+                .into_iter()
+                .filter(|(who, _)| *who == owner)
+                .map(|(_, entry)| entry)
+                .collect()
+        })
+    }
+}

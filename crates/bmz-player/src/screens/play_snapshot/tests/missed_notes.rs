@@ -129,8 +129,8 @@ fn missed_note_snapshot_prunes_history_with_retention_and_practice_rates() {
                 PlaySessionOptions { playback_rate_percent: rate, ..Default::default() },
             );
             session.missed_note_fall = key_mode == KeyMode::K7;
-            session.judge.judged_notes.insert(NoteId(1), Judge::Poor);
-            session.judge.judged_notes.insert(NoteId(2), Judge::Bad);
+            session.judge.core.judged_notes.insert(NoteId(1), Judge::Poor);
+            session.judge.core.judged_notes.insert(NoteId(2), Judge::Bad);
             let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
             for now in [17_000_000, 100_000] {
                 let snapshot = build_render_snapshot_with_target_and_bga_frames_cached(
@@ -150,7 +150,7 @@ fn missed_note_snapshot_prunes_history_with_retention_and_practice_rates() {
                         &session.timing_map,
                         note.tick,
                         note.time,
-                        session.judge.window_set.note.empty_poor_slow_us,
+                        session.judge.core.window_set.note.empty_poor_slow_us,
                         TimeUs(now),
                     );
                     let actual = snapshot.visible_notes[Lane::Key1.index()]
@@ -212,6 +212,7 @@ fn profile_missed_note_snapshot_history() -> anyhow::Result<()> {
     for id in 1..=10_000 {
         session
             .judge
+            .core
             .judged_notes
             .insert(NoteId(id), if id % 10 == 0 { Judge::Poor } else { Judge::PGreat });
     }

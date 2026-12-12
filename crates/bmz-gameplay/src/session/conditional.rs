@@ -14,6 +14,19 @@ pub struct ConditionalRuntime {
     pub pending_inputs: PendingInputs,
     pub error: Option<String>,
     pub(super) processed_time: Option<TimeUs>,
+    /// The last LR2 repoll boundary recorded, so each update's is unique.
+    pub(super) legacy_last_boundary: Option<TimeUs>,
+    /// Set while the step before a branch evaluation is scored: the LR2
+    /// poll then reaches the millisecond of the evaluation (see
+    /// `legacy_last_tick`).
+    pub(super) legacy_poll_through: bool,
+    /// Set while an LR2 poll runs. OpenLR2 checks the gauge only after all
+    /// lanes, so a gauge that reaches 0 mid-poll closes play at the end of the
+    /// poll (see `update_failed_state_from_gauge` and `opponent_hold_failed`).
+    pub(super) legacy_polling: bool,
+    /// The time of the hold event that first brought the gauge to 0 during
+    /// the poll, which becomes `scoring_closed_at` when the poll ends.
+    pub(super) legacy_hold_closed_at: Option<TimeUs>,
     pub(super) bgm_seek_history: Option<Box<BgmSeekHistory>>,
 }
 
@@ -237,18 +250,22 @@ fn select_chart(
     chart.metadata.conditional = Some(program);
     retain_preloaded_sounds(old, &mut chart);
     preserve_history(old, judge, &mut chart, at);
-    let mine_cursors = judge.lanes.each_ref().map(|lane| lane.next_mine_index);
+    let mine_cursors = judge.core.lanes.each_ref().map(|lane| lane.next_mine_index);
+    let potion_cursors = judge.potion_cursors();
     judge.rebind_chart(old, &chart);
+    judge.restore_potion_cursors(&chart, potion_cursors, at);
     // The original prefix is still in order. Resume at the first unprocessed
     // mine there, even if the branch has already scheduled audio beyond it.
     for lane in Lane::ALL {
-        judge.lanes[lane.index()].next_mine_index = mine_cursors[lane.index()]
+        judge.core.lanes[lane.index()].next_mine_index = mine_cursors[lane.index()]
             .min(chart.notes_for_lane(lane).partition_point(|n| n.time < at));
     }
     if let Some(auto) = autoplay {
-        let next = runtime
-            .processed_time
-            .map_or(TimeUs(i64::MIN), |time| TimeUs(time.0.saturating_add(1)));
+        // `processed_time` is the last whole-ms poll under LR2, which can lie
+        // before notes the AUTO already pressed. Resume after whichever of the
+        // two is later so no note is pressed twice.
+        let passed = [runtime.processed_time, auto.polled_until()].into_iter().flatten().max();
+        let next = passed.map_or(TimeUs(i64::MIN), |time| TimeUs(time.0.saturating_add(1)));
         auto.skip_before(&chart, next.min(at));
     }
     Some(chart)
@@ -295,7 +312,8 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
         if other.scoring_closed_at.is_some() {
             continue;
         }
-        let cursors = other.judge.lanes.each_ref().map(|lane| lane.next_mine_index);
+        let cursors = other.judge.core.lanes.each_ref().map(|lane| lane.next_mine_index);
+        let potion_cursors = other.judge.potion_cursors();
         // The branch choice is shared. A wider FAST window may already have
         // consumed a different head or captured a long note with another tail.
         let chart = if !Arc::ptr_eq(&other.chart, &previous_chart)
@@ -313,8 +331,9 @@ pub(super) fn evaluate(session: &mut GameSession, at: TimeUs) {
             session.chart.clone()
         };
         other.judge.rebind_chart(&other.chart, &chart);
+        other.judge.restore_potion_cursors(&chart, potion_cursors, at);
         for lane in Lane::ALL {
-            other.judge.lanes[lane.index()].next_mine_index = cursors[lane.index()]
+            other.judge.core.lanes[lane.index()].next_mine_index = cursors[lane.index()]
                 .min(chart.notes_for_lane(lane).partition_point(|n| n.time < at));
         }
         other.chart = chart;

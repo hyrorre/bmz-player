@@ -36,7 +36,7 @@ fn hcn_empty_poor_uses_the_effective_kind_lane_and_half_open_judge_time() {
             let mut judge = engine(RuleMode::Beatoraja, KeyMode::K7, 100, JudgeAlgorithm::Combo);
             judge.process_input(&chart, press_at(TimeUs(950_000)));
             judge.process_input(&chart, release_at(TimeUs(960_000)));
-            assert!(judge.lanes[Lane::Key1.index()].active_long.is_none());
+            assert!(judge.core.lanes[Lane::Key1.index()].active_long.is_none());
 
             // The dispatch time intentionally sits outside the HCN. Only the
             // corrected judgement time should determine suppression.
@@ -44,6 +44,7 @@ fn hcn_empty_poor_uses_the_effective_kind_lane_and_half_open_judge_time() {
                 &chart,
                 press_lane_at(lane, TimeUs(3_000_000)),
                 TimeUs(time),
+                false,
             );
             if suppressed && mode == LongNoteMode::Hcn && lane == Lane::Key1 {
                 assert!(result.events.is_empty() && result.keysounds.is_empty());
@@ -69,10 +70,10 @@ fn hcn_missed_head_allows_regrab_without_recording_empty_poor_history_in_nine_ke
         assert!(
             missed.events.iter().all(|event| event.judge == Judge::Poor && event.affects_score)
         );
-        assert!(judge.lanes[Lane::Key1.index()].active_long.is_none());
+        assert!(judge.core.lanes[Lane::Key1.index()].active_long.is_none());
         let regrab = judge.process_input(&chart, press_at(TimeUs(1_700_000)));
         assert!(regrab.events.is_empty() && regrab.keysounds.is_empty());
-        assert!(!judge.attempted_notes.contains(&NoteId(3)));
+        assert!(!judge.core.attempted_notes.contains(&NoteId(3)));
         let missed_tap = judge.process_misses(&chart, TimeUs(2_300_000));
         assert!(missed_tap.events[0].affects_score);
         assert_eq!(missed_tap.events[0].note_id, Some(NoteId(3)));
@@ -94,8 +95,8 @@ fn hcn_suppression_does_not_reselect_a_farther_bad() {
     assert_eq!(release.events[0].judge, Judge::Poor);
     let regrab = judge.process_input(&chart, press_at(TimeUs(1_700_000)));
     assert!(regrab.events.is_empty());
-    assert!(!judge.judged_notes.contains_key(&NoteId(3)));
-    assert!(!judge.judged_notes.contains_key(&NoteId(4)));
+    assert!(!judge.core.judged_notes.contains_key(&NoteId(3)));
+    assert!(!judge.core.judged_notes.contains_key(&NoteId(4)));
 }
 
 #[test]
@@ -109,7 +110,7 @@ fn hcn_regrab_still_judges_normal_notes_and_multi_bad() {
         {
             let mut judge = engine(rule, KeyMode::K7, 75, JudgeAlgorithm::Combo);
             let mut chart = chart.clone();
-            let [pg, gr, gd] = judge.windows.bands(true);
+            let [pg, gr, gd] = judge.core.windows.bands(true);
             let delta = [pg, gr, gd, gd + 1][window_band];
             prototype.time = TimeUs(1_500_000 + delta);
             prototype.id = NoteId(3);
@@ -194,7 +195,7 @@ fn asymmetric_custom_good_window_controls_actual_press_judgements() {
     ] {
         let mut judge = engine(rule, KeyMode::K7, 75, JudgeAlgorithm::Combo);
         let rates = JudgeWindowRates { keys: [100, 100, 200], ..Default::default() };
-        judge.set_window_set(rates.apply(judge.window_set));
+        judge.set_window_set(rates.apply(judge.core.window_set));
         let event = judge.process_input(&chart, press_at(TimeUs(1_000_000 + offset)));
         assert_eq!(event.events.first().map(|event| event.judge), expected, "{offset}");
     }
@@ -204,7 +205,7 @@ fn asymmetric_custom_good_window_controls_actual_press_judgements() {
 fn dx_no_good_keeps_both_close_pgreats() {
     let mut judge = engine(RuleMode::Dx, KeyMode::K7, 100, JudgeAlgorithm::Combo);
     let rates = JudgeWindowRates { keys: [100, 100, 0], ..Default::default() };
-    judge.set_window_set(rates.apply(judge.window_set));
+    judge.set_window_set(rates.apply(judge.core.window_set));
     let chart = chart_with_two_taps(TimeUs(990_000), TimeUs(1_000_000));
     for (id, time) in [(NoteId(1), 1_000_000), (NoteId(2), 1_001_000)] {
         let outcome = judge.process_input(&chart, press_at(TimeUs(time)));
@@ -261,7 +262,7 @@ fn nine_key_ln_bad_counts_without_advancing_ghost_then_ln_can_be_recovered() {
         let mut score = ScoreState::for_rule_mode(KeyMode::K9, rule);
         let bad = judge.process_input(&chart, press_at(TimeUs(850_000)));
         assert_eq!(bad.events[0].judge, Judge::Bad);
-        assert!(!judge.judged_notes.contains_key(&NoteId(1)));
+        assert!(!judge.core.judged_notes.contains_key(&NoteId(1)));
         score.combo = 2;
         score.apply(&bad.events[0]);
         assert_eq!((score.bp(), score.combo, score.past_notes), (1, 0, 0));
@@ -332,7 +333,7 @@ fn early_scan_limit_is_exclusive_without_changing_internal_band_boundaries() {
         for lane in [Lane::Key1, Lane::Scratch] {
             let chart = chart_with_lane_tap(lane, TimeUs(2_000_000));
             let mut judge = engine(rule, KeyMode::K7, 75, JudgeAlgorithm::Combo);
-            let (_, limit) = judge.window_set.press_scan_limits();
+            let (_, limit) = judge.core.window_set.press_scan_limits();
             for (offset, count) in [(-1, 0), (0, 0), (1, 1)] {
                 let time = TimeUs(2_000_000 - limit + offset);
                 assert_eq!(
@@ -340,7 +341,7 @@ fn early_scan_limit_is_exclusive_without_changing_internal_band_boundaries() {
                     count
                 );
             }
-            let width = judge.window_set.press_window(lane).bands(true)[0];
+            let width = judge.core.window_set.press_window(lane).bands(true)[0];
             let event = judge.process_input(&chart, press_lane_at(lane, TimeUs(2_000_000 - width)));
             assert_eq!(event.events[0].judge, Judge::PGreat);
         }
@@ -368,7 +369,7 @@ fn beatoraja_ln_good_release_waits_for_the_tail_and_regrab_restores_the_start() 
     let end = judge.process_misses(&chart, TimeUs(2_000_001));
     assert_eq!(end.events.len(), 1);
     assert_eq!((end.events[0].judge, end.events[0].delta), (Judge::PGreat, TimeUs(10_000)));
-    assert!(!judge.judged_notes.contains_key(&NoteId(3)));
+    assert!(!judge.core.judged_notes.contains_key(&NoteId(3)));
 }
 
 #[test]
@@ -414,10 +415,13 @@ fn dx_multi_bad_leaves_an_unfinished_hln_untouched() {
     let press = judge.process_input(&chart, press_at(TimeUs(1_170_000)));
     assert_eq!(press.events.len(), 1);
     assert_eq!((press.events[0].note_id, press.events[0].judge), (Some(NoteId(3)), Judge::Bad));
-    assert!(!judge.judged_notes.contains_key(&NoteId(1)));
+    assert!(!judge.core.judged_notes.contains_key(&NoteId(1)));
     judge.process_input(&chart, release_at(TimeUs(1_180_000)));
     let hit = judge.process_input(&chart, press_at(TimeUs(1_300_000)));
-    assert!(judge.judged_notes.contains_key(&NoteId(1)) || judge.lanes[0].active_long.is_some());
+    assert!(
+        judge.core.judged_notes.contains_key(&NoteId(1))
+            || judge.core.lanes[0].active_long.is_some()
+    );
     assert!(hit.events.iter().all(|event| event.judge != Judge::Bad));
     let end = judge.process_input(&chart, release_at(TimeUs(3_000_000)));
     let finished = end.events.iter().chain(&hit.events).find(|e| e.note_id == Some(NoteId(1)));
@@ -430,10 +434,10 @@ fn lr2oraja_and_dx_drop_a_late_bad_on_hln_heads() {
         let mut chart = chart_with_long_start(TimeUs(1_000_000), TimeUs(3_000_000));
         chart.long_notes[0].mode = Some(LongNoteMode::Hln);
         let mut judge = engine(rule, KeyMode::K7, 100, JudgeAlgorithm::Combo);
-        let good = judge.window_set.note.good_us;
+        let good = judge.core.window_set.note.good_us;
         let late = judge.process_input(&chart, press_at(TimeUs(1_000_000 + good + 1)));
         assert!(late.events.iter().all(|event| event.judge != Judge::Bad), "{rule:?}");
-        assert!(!judge.judged_notes.contains_key(&NoteId(1)), "{rule:?}");
+        assert!(!judge.core.judged_notes.contains_key(&NoteId(1)), "{rule:?}");
     }
 }
 
@@ -442,8 +446,8 @@ fn dx_pop_multi_bad_scores_an_attempted_note_again() {
     let mut chart = chart_with_two_taps(TimeUs(1_000_000), TimeUs(1_300_000));
     chart.total_notes = 2;
     let mut judge = engine(RuleMode::Dx, KeyMode::K9, 100, JudgeAlgorithm::Combo);
-    let bad = judge.window_set.note.bad_slow_us;
-    let good = judge.window_set.note.good_us;
+    let bad = judge.core.window_set.note.bad_slow_us;
+    let good = judge.core.window_set.note.good_us;
     let first_delta = (good + bad) / 2;
     let first = judge.process_input(&chart, press_at(TimeUs(1_000_000 + first_delta)));
     assert_eq!(first.events[0].judge, Judge::Bad);

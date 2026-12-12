@@ -33,13 +33,39 @@ pub(crate) struct TimedInput {
     pub input: InputEvent,
     pub applied_after: Option<TimeUs>,
     pub collected_at: Option<std::time::Instant>,
+    /// An LR2 AUTO input: the note it plays, and the first poll time it is pressed at.
+    pub auto_note: Option<AutoNote>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AutoNote {
+    pub id: bmz_core::ids::NoteId,
+    pub due: TimeUs,
 }
 
 impl TimedInput {
     pub(crate) fn new(input: InputEvent, processed: Option<TimeUs>) -> Self {
-        Self { applied_after: processed.filter(|&at| at >= input.time), input, collected_at: None }
+        Self {
+            applied_after: processed.filter(|&at| at >= input.time),
+            input,
+            collected_at: None,
+            auto_note: None,
+        }
     }
 
+    /// An LR2 AUTO input for the note of `edge`.
+    pub(crate) fn auto(edge: crate::autoplay::AutoEdge) -> Self {
+        Self {
+            auto_note: Some(AutoNote { id: edge.note_id, due: edge.due }),
+            ..Self::new(edge.input, None)
+        }
+    }
+
+    /// The time an AUTO input is polled at: its note's time, or later when a note stored
+    /// before it in its lane is later. Other inputs are polled at their own time.
+    pub(crate) fn auto_due_time(&self) -> TimeUs {
+        self.auto_note.map_or(self.input.time, |auto| self.input.time.max(auto.due))
+    }
     pub(crate) fn order(&self) -> (TimeUs, bool) {
         // Keep recording order for backdated edges delivered after the same boundary.
         (self.delivery_time(), self.applied_after.is_some())
@@ -50,7 +76,7 @@ impl TimedInput {
     }
 
     pub(crate) fn delivery_time(&self) -> TimeUs {
-        self.applied_after.unwrap_or(self.input.time)
+        self.applied_after.unwrap_or(self.input.time).max(self.auto_due_time())
     }
 
     pub(crate) fn before_input(&self) -> TimeUs {
@@ -159,18 +185,20 @@ impl ReplayPlayer {
         let remaining = self.events.get(self.next_index..end).unwrap_or_default();
         let due = remaining.iter().take_while(|event| event.delivery_time() <= now).count();
         self.next_index += due;
-        remaining[..due].iter().map(|event| {
-            TimedInput::new(
-                InputEvent {
-                    lane: event.lane,
-                    kind: event.kind,
-                    time: event.time,
-                    source: bmz_core::input::InputSource::Replay,
-                    device_kind: event.device_kind,
-                    scratch_direction: event.scratch_direction,
-                },
-                event.applied_after,
-            )
+        // The recorded boundary is kept as it is: an LR2 repoll can record a
+        // boundary before the edge's own time in that millisecond.
+        remaining[..due].iter().map(|event| TimedInput {
+            input: InputEvent {
+                lane: event.lane,
+                kind: event.kind,
+                time: event.time,
+                source: bmz_core::input::InputSource::Replay,
+                device_kind: event.device_kind,
+                scratch_direction: event.scratch_direction,
+            },
+            applied_after: event.applied_after,
+            collected_at: None,
+            auto_note: None,
         })
     }
 

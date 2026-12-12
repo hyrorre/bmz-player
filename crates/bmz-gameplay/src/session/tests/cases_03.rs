@@ -185,6 +185,7 @@ fn viewer_seek_prefills_independent_battle_opponent() {
         lane_key_hold: Default::default(),
         lane_hcn_timer: Default::default(),
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: Default::default(),
     });
     let opponent_gauge_before =
         session.opponent.independent.as_ref().unwrap().gauge.current().value;
@@ -209,8 +210,8 @@ fn viewer_seek_prefills_pgreats_and_restores_crossing_hcn() {
     assert_eq!(session.score.past_notes, 1);
     assert_eq!(session.score.combo, 1);
     assert_eq!(session.score.ex_score(), 2);
-    assert_eq!(session.judge.judged_notes.get(&NoteId(1)), Some(&Judge::PGreat));
-    assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_some());
+    assert_eq!(session.judge.core.judged_notes.get(&NoteId(1)), Some(&Judge::PGreat));
+    assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_some());
     assert_eq!(session.lane_keyon_started_at[Lane::Key1.index()], Some(TimeUs(500_000)));
     let gauge_at_seek = session.gauge.carry_values();
     session.audio_clock.pause_at(TimeUs(500_000));
@@ -226,7 +227,7 @@ fn viewer_seek_prefills_pgreats_and_restores_crossing_hcn() {
     assert_eq!(session.score.past_notes, 2);
     assert_eq!(session.score.combo, 2);
     assert_eq!(session.score.ex_score(), 4);
-    assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_none());
+    assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_none());
 }
 
 #[test]
@@ -235,7 +236,7 @@ fn viewer_seek_prefills_completed_ln_only_at_its_end() {
 
     prepare_viewer_seek(&mut session, TimeUs(500_000));
     assert_eq!(session.score.past_notes, 0);
-    assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_some());
+    assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_some());
 
     session.audio_clock =
         AudioClock::with_position(48_000, 0, 1_000_000, Arc::new(AtomicU64::new(0)), true);

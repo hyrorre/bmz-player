@@ -97,7 +97,7 @@ pub(super) fn is_hln_head(chart: &PlayableChart, id: NoteId) -> bool {
     })
 }
 
-impl JudgeEngine {
+impl JudgeCore {
     pub fn hln_body_visuals(
         &self,
     ) -> impl Iterator<Item = crate::judge::model::HlnBodyVisualState> + '_ {
@@ -148,11 +148,23 @@ impl JudgeEngine {
         }
     }
 
-    pub(crate) fn advance_hln(&mut self, chart: &PlayableChart, now: TimeUs) -> JudgeOutcome {
+    /// Moves the HLNs on to `now`: one lane's, or every lane's with `None`. An LR2 poll
+    /// advances the lane of an edge alone, so another lane's edge in the same
+    /// millisecond cannot settle a missed head, a release margin or an end before
+    /// that lane's own edges are applied.
+    pub(crate) fn advance_hln_in(
+        &mut self,
+        chart: &PlayableChart,
+        now: TimeUs,
+        only: Option<Lane>,
+    ) -> JudgeOutcome {
         self.hln.ensure(chart);
         let mut outcome = JudgeOutcome::default();
         for body in &mut self.hln.bodies {
             let pair = &chart.long_notes[body.pair_index];
+            if only.is_some_and(|lane| lane != pair.lane) {
+                continue;
+            }
             let idx = pair.lane.index();
             let missed_at = TimeUs(
                 pair.start_time
@@ -258,6 +270,9 @@ impl JudgeEngine {
         outcome.hold_ticks.sort_by_key(|event| (event.time, event.lane.index()));
         outcome.events.sort_by_key(|event| (event.time, event.lane.index()));
         for lane in Lane::ALL {
+            if only.is_some_and(|only| only != lane) {
+                continue;
+            }
             let idx = lane.index();
             if self.lanes[idx].active_long.is_none_or(|active| active.mode == LongNoteMode::Hln) {
                 self.lanes[idx].active_long = self
@@ -276,6 +291,7 @@ impl JudgeEngine {
         chart: &PlayableChart,
         input: InputEvent,
         outcome: &mut JudgeOutcome,
+        legacy: bool,
     ) {
         let idx = input.lane.index();
         let direction = match input.scratch_direction {
@@ -405,7 +421,8 @@ impl JudgeEngine {
             outcome.consumed_input = true;
         }
         // 短い HLN の終点を過ぎて始点を捕捉した場合も、その入力内で一度だけ確定。
-        append_outcome(outcome, self.advance_hln(chart, input.time));
+        let only = legacy.then_some(input.lane);
+        append_outcome(outcome, self.advance_hln_in(chart, input.time, only));
         // 既存 HOLD timer / Auto keybeam 用のレーン代表。採点状態は pair に保持する。
         if self.lanes[idx].active_long.is_none_or(|active| active.mode == LongNoteMode::Hln) {
             self.lanes[idx].active_long = self

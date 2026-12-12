@@ -887,3 +887,33 @@ fn history_scan_reads_every_row_across_pages_once() {
     assert_eq!(dry_run.candidates as usize, histories);
     assert_eq!(network_db.ir_score_job_status_counts(None, None).unwrap().pending, 0);
 }
+
+#[test]
+fn legacy_scores_are_counted_as_their_own_skip_not_as_invalid() {
+    let (mut score_db, library_db, ir_config, _) = paging_fixture(1);
+    let record = crate::ir::download::score_record_from_ir_entry(&imported_score_entry(
+        test_playable_chart("paged-backfill").identity.file_sha256,
+    ))
+    .unwrap();
+    score_db
+        .insert_score(&ScoreRecord {
+            rule_mode: bmz_gameplay::rule::RuleMode::Lr2.as_str().to_string(),
+            played_at: 5_000,
+            ..record
+        })
+        .unwrap();
+    let mut network_db = test_network_db();
+    let report = enqueue_local_score_jobs(
+        std::path::Path::new("."),
+        &ir_config,
+        &score_db,
+        &library_db,
+        &mut network_db,
+        &IrLocalUploadOptions { dry_run: true, ..IrLocalUploadOptions::default() },
+        1_800_000_000,
+    )
+    .unwrap();
+    assert_eq!((report.scanned, report.candidates), (2, 1));
+    assert_eq!((report.skipped_legacy, report.skipped_invalid), (1, 0));
+    assert!(report.messages.is_empty(), "{:?}", report.messages);
+}

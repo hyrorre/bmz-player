@@ -123,6 +123,7 @@ pub fn apply_chart_assists(
         long_note_mode: config.long_note_mode as i64,
     };
     let mut rng = JavaRandom::new(seed);
+    let scored_before = scored_head_count(chart);
 
     if config.expand_judge
         && [
@@ -183,7 +184,7 @@ pub fn apply_chart_assists(
         mark_effect(&mut runtime, BPM_GUIDE_MASK, AssistLevel::LightAssist);
     }
 
-    refresh_total_notes(chart);
+    apply_scored_note_delta(chart, scored_before);
     runtime
 }
 
@@ -199,6 +200,7 @@ pub fn apply_extra_note_assist(
         return None;
     }
     let first_id = next_note_id(chart);
+    let scored_before = scored_head_count(chart);
     if !extra_notes::add_extra_notes(
         chart,
         config.extra_note_depth,
@@ -208,7 +210,7 @@ pub fn apply_extra_note_assist(
         return None;
     }
     mark_effect(runtime, EXTRA_NOTE_MASK, AssistLevel::Assist);
-    refresh_total_notes(chart);
+    apply_scored_note_delta(chart, scored_before);
     Some(first_id)
 }
 
@@ -236,15 +238,25 @@ pub fn judge_window_rates(
     rates
 }
 
-/// 譜面オプションでノーツを変えた後に、譜面の採点対象ノーツ数を数え直す。
-fn refresh_total_notes(chart: &mut PlayableChart) {
-    chart.total_notes = chart
+/// 採点対象のノート数（レーンのノートを数えた値）。
+fn scored_head_count(chart: &PlayableChart) -> usize {
+    chart
         .lane_notes
         .iter()
         .flatten()
         .filter(|note| note.kind.is_scored_head() && !chart.is_free_zone_inner(note.id))
         .count()
-        .min(u32::MAX as usize) as u32;
+}
+
+/// 譜面オプションでノーツを変えた後に、増減した採点対象ノーツの数だけ`total_notes`を変える。
+///
+/// 数え直さない。読み込みが決めた総ノーツ数は、レーンのノートを数えた値と違うことがある
+/// （LR2は、LNが同時刻の地雷を置き換えたとき、OpenLR2と同じく総ノーツ数を1減らす）。
+/// 採点対象が変わらなければ`total_notes`も変わらない。
+pub(crate) fn apply_scored_note_delta(chart: &mut PlayableChart, scored_before: usize) {
+    let after = scored_head_count(chart) as i64;
+    let total = i64::from(chart.total_notes) + after - scored_before as i64;
+    chart.total_notes = total.clamp(0, i64::from(u32::MAX)) as u32;
 }
 
 fn mark_effect(runtime: &mut AssistRuntime, mask: u32, level: AssistLevel) {
@@ -736,6 +748,43 @@ mod tests {
         assert_eq!(runtime.level, AssistLevel::None);
         assert!(extra.lane_notes.iter().all(Vec::is_empty));
         assert!(extra.long_notes.is_empty());
+    }
+
+    /// O4-1e: on an ordinary chart (the total is the count of the scored notes of the lanes) every
+    /// option that adds or takes off notes leaves the total at that count, as the recount did.
+    #[test]
+    fn o4_1e_the_delta_update_equals_the_recount_on_an_ordinary_chart() {
+        let text = b"#BPM 120\n#WAV01 a.wav\n#00111:01010101\n#00112:0101\n#00116:0101\n#00151:0001\n#001D3:02\n#00001:01010101\n";
+        let imported = || {
+            bmz_chart::import::import_chart_bytes_with_random_source(
+                std::path::Path::new("o4.bms"),
+                text,
+                bmz_chart::import::BmsRandomSource::Seed(Some(1)),
+                false,
+            )
+            .unwrap()
+            .chart
+        };
+        assert_eq!(imported().total_notes as usize, scored_head_count(&imported()));
+        let configs = [
+            AssistOptionConfig { mine_mode: AssistMineMode::Remove, ..Default::default() },
+            AssistOptionConfig { long_note_mode: AssistLongNoteMode::Remove, ..Default::default() },
+            AssistOptionConfig { mine_mode: AssistMineMode::AddRandom, ..Default::default() },
+            AssistOptionConfig { extra_note_depth: 1, ..Default::default() },
+        ];
+        for config in configs {
+            let mut chart = imported();
+            apply_chart_assists(&mut chart, config, 1);
+            assert_eq!(chart.total_notes as usize, scored_head_count(&chart), "{config:?}");
+            let mut runtime = AssistRuntime::default();
+            apply_extra_note_assist(&mut chart, config, &mut runtime, false);
+            assert_eq!(chart.total_notes as usize, scored_head_count(&chart), "{config:?}");
+        }
+        let mut chart = imported();
+        let before = chart.total_notes;
+        move_auto_scratch_notes_to_background(&mut chart, &[Lane::Scratch]);
+        assert_eq!(chart.total_notes as usize, scored_head_count(&chart));
+        assert_eq!(chart.total_notes, before - 2);
     }
 
     #[test]

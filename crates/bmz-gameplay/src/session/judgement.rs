@@ -68,10 +68,13 @@ pub(super) fn apply_judge_outcome_with_display_time(
                     );
                 }
                 Effect::Hold(event) => {
+                    #[cfg(test)]
+                    super::hcn::hold_log::push(super::hcn::hold_log::Owner::Primary, &event);
                     let display_only = session.display_only_lane_mask[event.lane.index()];
                     if display_only && session.opponent.independent.is_some() {
                         continue;
                     }
+                    let closed_before = session.gauge.current_closes_play_on_zero();
                     let gauge = if display_only {
                         session.opponent.gauge.as_mut()
                     } else {
@@ -100,6 +103,12 @@ pub(super) fn apply_judge_outcome_with_display_time(
                     update_failed_state_from_gauge(session);
                     if session.state == PlayState::Failed {
                         session.scoring_closed_at.get_or_insert(event.time);
+                    } else if session.conditional.legacy_polling
+                        && !closed_before
+                        && session.gauge.current_closes_play_on_zero()
+                    {
+                        // The poll goes on; its end closes play at this time.
+                        session.conditional.legacy_hold_closed_at.get_or_insert(event.time);
                     }
                 }
                 Effect::Potion(event) => {
@@ -228,7 +237,12 @@ fn apply_untimed_judge_outcome(
     outcome.mine_hits.retain(|hit| {
         if session.display_only_lane_mask[hit.lane.index()] {
             if let Some(gauge) = &mut session.opponent.gauge {
-                gauge.apply_mine(hit.damage);
+                apply_mine_hit(
+                    gauge,
+                    session.opponent.score.as_mut(),
+                    session.rule_mode,
+                    hit.damage,
+                );
             }
             false
         } else {
@@ -288,7 +302,7 @@ fn apply_untimed_judge_outcome(
     for hit in outcome.mine_hits {
         // Mine はスコア/コンボに影響を与えず、ゲージのみ削る。譜面指定音は通常の
         // keysound scheduler へ渡し、未指定時の既定SE判定はフレーム終端へ運ぶ。
-        session.gauge.apply_mine(hit.damage);
+        apply_mine_hit(&mut session.gauge, Some(&mut session.score), session.rule_mode, hit.damage);
         if session.comparison_only {
             continue;
         }
@@ -307,6 +321,23 @@ fn apply_untimed_judge_outcome(
     }
     update_failed_state_from_gauge(session);
     events
+}
+
+/// A hit mine: the gauge damage and, under LR2, the POOR / BP count. The
+/// primary session, a display-only 2P lane and the G-BATTLE opponent all
+/// reflect a mine through this one function.
+pub(super) fn apply_mine_hit(
+    gauge: &mut GaugeState,
+    score: Option<&mut ScoreState>,
+    rule_mode: RuleMode,
+    damage: f64,
+) {
+    gauge.apply_mine(damage);
+    if rule_mode == RuleMode::Lr2
+        && let Some(score) = score
+    {
+        score.record_legacy_mine_hit();
+    }
 }
 
 pub(super) fn push_skin_runtime_event(session: &mut GameSession, kind: SkinRuntimeEventKind) {
@@ -348,6 +379,10 @@ fn update_course_combo_state(session: &mut GameSession, event: &JudgementEvent) 
 }
 
 pub(super) fn update_failed_state_from_gauge(session: &mut GameSession) {
+    // An LR2 poll checks the gauge once, after all lanes (`finish_legacy_poll`).
+    if session.conditional.legacy_polling {
+        return;
+    }
     if session.state == PlayState::Playing && session.gauge.current_closes_play_on_zero() {
         session.state = PlayState::Failed;
     }

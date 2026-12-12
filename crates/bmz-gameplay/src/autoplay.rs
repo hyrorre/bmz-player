@@ -1,4 +1,5 @@
 use bmz_chart::model::{NoteKind, PlayableChart};
+use bmz_core::ids::NoteId;
 use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource, ScratchDirection};
 use bmz_core::lane::{LANE_COUNT, Lane};
 use bmz_core::time::TimeUs;
@@ -8,6 +9,9 @@ pub struct AutoplayController {
     next_note_index: [usize; LANE_COUNT],
     lanes: [bool; LANE_COUNT],
     next_scratch_direction: [ScratchDirection; LANE_COUNT],
+    /// The last time passed to `poll_until`. Notes at or before it have been
+    /// emitted as inputs.
+    polled_until: Option<TimeUs>,
 }
 
 impl Default for AutoplayController {
@@ -16,8 +20,20 @@ impl Default for AutoplayController {
             next_note_index: [0; LANE_COUNT],
             lanes: [true; LANE_COUNT],
             next_scratch_direction: [ScratchDirection::Down; LANE_COUNT],
+            polled_until: None,
         }
     }
+}
+
+/// An AUTO input with the note it plays, for the LR2 poll.
+#[derive(Debug, Clone, Copy)]
+pub struct AutoEdge {
+    pub input: InputEvent,
+    pub note_id: NoteId,
+    /// The first poll time at which the note is pressed. A note stored after one that is
+    /// later in time waits for it, as it does in OpenLR2's lane cursor, so this is the
+    /// latest time up to the note in its lane's storage order.
+    pub due: TimeUs,
 }
 
 impl AutoplayController {
@@ -30,6 +46,7 @@ impl AutoplayController {
             next_note_index: [0; LANE_COUNT],
             lanes: enabled,
             next_scratch_direction: [ScratchDirection::Down; LANE_COUNT],
+            polled_until: None,
         }
     }
 
@@ -41,7 +58,21 @@ impl AutoplayController {
         self.lanes[lane.index()]
     }
 
+    /// The last time passed to `poll_until` (or just before the `skip_before`
+    /// start position). Notes at or before it are not emitted again.
+    pub fn polled_until(&self) -> Option<TimeUs> {
+        self.polled_until
+    }
+
     pub fn poll_until(&mut self, chart: &PlayableChart, now: TimeUs) -> Vec<InputEvent> {
+        self.poll_edges_until(chart, now).into_iter().map(|edge| edge.input).collect()
+    }
+
+    /// `poll_until` with the note of each input. A lane's inputs come in the order its notes
+    /// are stored, which is not their time order when the notes are less than a millisecond
+    /// apart (OpenLR2 stores them by their truncated milliseconds).
+    pub fn poll_edges_until(&mut self, chart: &PlayableChart, now: TimeUs) -> Vec<AutoEdge> {
+        self.polled_until = Some(self.polled_until.map_or(now, |last| last.max(now)));
         let mut out = Vec::new();
         for lane in Lane::ALL {
             if !self.is_lane_enabled(lane) {
@@ -49,31 +80,34 @@ impl AutoplayController {
             }
             let lane_index = lane.index();
             let notes = chart.notes_for_lane(lane);
+            let mut due = TimeUs(i64::MIN);
             while let Some(note) = notes.get(self.next_note_index[lane_index]) {
                 if note.time > now {
                     break;
                 }
                 self.next_note_index[lane_index] += 1;
+                due = due.max(note.time);
+                let edge = |input| AutoEdge { input, note_id: note.id, due };
                 match note.kind {
                     NoteKind::Tap | NoteKind::LongStart => {
                         let scratch_direction = self.next_scratch_direction(lane);
-                        out.push(InputEvent {
+                        out.push(edge(InputEvent {
                             lane,
                             kind: InputKind::Press,
                             time: note.time,
                             source: InputSource::Auto,
                             device_kind: InputDeviceKind::Keyboard,
                             scratch_direction,
-                        });
+                        }));
                     }
-                    NoteKind::LongEnd => out.push(InputEvent {
+                    NoteKind::LongEnd => out.push(edge(InputEvent {
                         lane,
                         kind: InputKind::Release,
                         time: note.time,
                         source: InputSource::Auto,
                         device_kind: InputDeviceKind::Keyboard,
                         scratch_direction: None,
-                    }),
+                    })),
                     NoteKind::Invisible
                     | NoteKind::Mine
                     | NoteKind::Potion
@@ -92,6 +126,7 @@ impl AutoplayController {
     /// Viewer 再生の開始位置より前にある入力を、判定やキー音を発生させずに飛ばす。
     /// 境界時刻のノートはその位置からの再生対象として残す。
     pub fn skip_before(&mut self, chart: &PlayableChart, start_time: TimeUs) {
+        self.polled_until = Some(TimeUs(start_time.0.saturating_sub(1)));
         for lane in Lane::ALL {
             self.next_note_index[lane.index()] =
                 chart.notes_for_lane(lane).partition_point(|note| note.time < start_time);

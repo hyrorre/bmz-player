@@ -339,6 +339,9 @@ pub struct GameSession {
     pub natural_result_settled_at: Option<TimeUs>,
     /// HCN ゲージ増減の前回更新時刻。
     pub last_hcn_gauge_at: Option<TimeUs>,
+    /// LR2: how far each lane was integrated when an edge of its own took it past the
+    /// poll's time. Lanes without one are integrated to `last_hcn_gauge_at`.
+    pub lane_hcn_gauge_at: [Option<TimeUs>; LANE_COUNT],
 }
 
 /// A silent judge of the same performed chart. Only the primary session owns
@@ -458,6 +461,9 @@ pub struct BattleOpponentSession {
     pub lane_key_hold: [LaneKeyHold; LANE_COUNT],
     pub lane_hcn_timer: [Option<HcnLaneTimer>; LANE_COUNT],
     pub last_hcn_gauge_at: Option<TimeUs>,
+    /// LR2: how far each lane was integrated when an edge of its own took it past the
+    /// poll's time. Lanes without one are integrated to `last_hcn_gauge_at`.
+    pub lane_hcn_gauge_at: [Option<TimeUs>; LANE_COUNT],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

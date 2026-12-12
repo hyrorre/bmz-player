@@ -1339,9 +1339,9 @@ mod tests {
                 session.gauge,
                 format!("{:?}", session.score),
                 format!("{:?}", session.lane_key_hold),
-                format!("{:?}", session.judge.lanes[Lane::Key1.index()].active_long),
+                format!("{:?}", session.judge.core.lanes[Lane::Key1.index()].active_long),
             );
-            assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_some());
+            assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_some());
             match &reference {
                 Some(reference) => assert_eq!(reference, &signature),
                 None => reference = Some(signature),

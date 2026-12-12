@@ -15,6 +15,7 @@ use bmz_core::lane::Lane;
 /// 地雷はダメージを与えず、Kaleidのフリーゾーンは区間ごと外す。見えないノーツは
 /// beatorajaと同じくレーンに残す。譜面を変えた場合だけtrueを返す。
 pub fn move_auto_scratch_notes_to_background(chart: &mut PlayableChart, lanes: &[Lane]) -> bool {
+    let scored_before = super::scored_head_count(chart);
     let zone_ends: BTreeSet<_> = chart
         .metadata
         .free_zones
@@ -53,7 +54,7 @@ pub fn move_auto_scratch_notes_to_background(chart: &mut PlayableChart, lanes: &
         chart.bgm_events.sort_by_key(|event| (event.time, event.tick));
     }
     if changed {
-        super::refresh_total_notes(chart);
+        super::apply_scored_note_delta(chart, scored_before);
     }
     changed
 }
