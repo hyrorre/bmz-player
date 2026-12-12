@@ -1159,6 +1159,16 @@ Worker設定が必要な`cf:types`はbuild後に実行します。
 - `.env`、認証token、production dataはコミットしません。
   production / remoteへの破壊的書き込みは、対象と内容への明示的な承認後に実行します。
 
+### 旧版で選ばれた同点の代表スコアを修復する
+
+旧版で独立したクリアやBPなどを使って同点を比較した場合、新しい投稿だけでは過去の代表を訂正できません。
+[`0027_repair_best_score_representatives.sql`](../server/db/migrations/sqlite/0027_repair_best_score_representatives.sql) は、同じプレイヤー・譜面・LN・DOUBLE・ルール・採点方式で、現在の代表と同じEXの採用済み履歴を再比較します。
+代表自身のクリア、BP、CB、最大コンボを順に比べて上回る記録がある行だけを更新します。各指標の独立ベストと元の投稿履歴は保持します。全指標が同一なら現在の代表を維持します。
+
+1. ローカルでは `bun run db:migrate` で適用します。隔離したDBを使う場合は `bunx wrangler d1 migrations apply DB --local --persist-to <検証用ディレクトリ>` を使います。
+2. 本番は運用担当者が対象DB、復旧用バックアップ、未適用の移行一覧と実行時間を確認し、旧版からの書き込みを止めてから、承認を得た範囲で `bun run db:migrate:remote` を実行します。修正版に切り替えてから投稿を再開します。
+3. 適用済み一覧で0027を確認し、同点の履歴がある譜面で代表の `score_id` と `best_ex_score_id` が正しいプレイを指すことを照合します。再実行時に代表が正しければ更新は発生しません。
+
 ### 検証
 
 変更対象のファイルに対してPrettierを確認し、型検査と関連テストを実行します。
