@@ -309,9 +309,10 @@ pub fn append_skin_render_item(commands: &mut Vec<DrawCommand>, item: &SkinRende
                 commands.push(DrawCommand::RectBatch { rects: Arc::clone(rects), cache: *cache });
             }
         }
-        SkinRenderItem::Text { origin, text, style, caret, post_scale, .. } => {
+        SkinRenderItem::Text { origin, text, style, caret, blend, post_scale } => {
             if !text.is_empty() || caret.is_some() {
                 commands.push(DrawCommand::Text {
+                    blend: *blend,
                     origin: *origin,
                     text: text.clone(),
                     caret: *caret,

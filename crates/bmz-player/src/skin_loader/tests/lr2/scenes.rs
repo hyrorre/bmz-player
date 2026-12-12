@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn lr2_play_cache_uses_chart_keys_for_graph_includes_and_image_indices() {
+    let root = unique_test_dir("bmz-lr2-play-mode-cache");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play.lr2skin");
+    fs::write(root.join("five.csv"), "#IMAGE,five.png\n").unwrap();
+    fs::write(
+        &path,
+        "#INFORMATION,0,test,test\n\
+         #IF,161,39\n#SETOPTION,950,-1\n#ENDIF\n\
+         #IF,950\n#INCLUDE,five.csv\n#ELSEIF,160\n#IMAGE,seven.png\n\
+         #ELSE\n#IMAGE,other.png\n#ENDIF\n\
+         #IMAGE,tail.png\n#SRC_IMAGE,0,1,0,0,10,10,1,1,0,0\n\
+         #DST_IMAGE,0,0,0,0,10,10,0,255,255,255,255,2\n",
+    )
+    .unwrap();
+    let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+    for (keys, graph, expected, status) in [
+        (None, "On", "seven.png", DocumentCacheStatus::Miss),
+        (Some(5), "On", "five.png", DocumentCacheStatus::Miss),
+        (Some(5), "On", "five.png", DocumentCacheStatus::Hit),
+        (Some(5), "Off", "other.png", DocumentCacheStatus::Miss),
+        (Some(7), "On", "seven.png", DocumentCacheStatus::Hit),
+        (Some(6), "On", "seven.png", DocumentCacheStatus::Hit),
+        (Some(4), "On", "seven.png", DocumentCacheStatus::Hit),
+        (Some(8), "On", "seven.png", DocumentCacheStatus::Hit),
+    ] {
+        let mut runtime = LuaLoadRuntimeState::default();
+        if let Some(keys) = keys {
+            runtime.number_values.insert(bmz_render::skin::SKIN_REF_BMZ_KEY_MODE, keys);
+        }
+        let loaded = load_skin_document(
+            &path,
+            SkinKind::Play,
+            &BTreeMap::from([("Score Graph".into(), graph.into())]),
+            &BTreeMap::new(),
+            &runtime,
+            Some(cache.clone()),
+        )
+        .unwrap();
+        assert_eq!(loaded.cache_status, status, "{keys:?} {graph}");
+        assert_eq!(loaded.document.source.len(), 2);
+        assert_eq!(loaded.document.source[0].path, expected, "{keys:?} {graph}");
+        assert_eq!(loaded.document.source[1].path, "tail.png");
+        assert_eq!(loaded.document.image[0].src, "1");
+    }
+}
+
+#[test]
 fn lr2_continue_provider_accepts_single_custom_offset() {
     let root = unique_test_dir("bmz-lr2-continue-single-offset");
     let select_dir = root.join("Select");

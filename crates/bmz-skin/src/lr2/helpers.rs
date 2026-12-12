@@ -618,14 +618,15 @@ pub(super) fn parse_i32_str(value: &str) -> i32 {
     })
 }
 
-pub(super) fn parse_option_token(value: &str) -> i32 {
+pub(super) fn parse_option_token(value: &str) -> Option<i32> {
     let cleaned = value
         .trim()
         .replace('!', "-")
         .chars()
         .filter(|ch| ch.is_ascii_digit() || *ch == '-')
         .collect::<String>();
-    cleaned.parse::<i32>().unwrap_or(0)
+    // A negated option must still have a representable positive ID.
+    cleaned.parse::<i32>().ok().filter(|&id| id != i32::MIN)
 }
 
 pub(super) fn field(line: &CsvLine, index: usize) -> &str {

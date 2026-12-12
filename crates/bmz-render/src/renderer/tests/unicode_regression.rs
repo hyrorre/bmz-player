@@ -70,6 +70,7 @@ fn line_commands(style: &TextStyle, surface: SurfaceSize, line_height: f32) -> V
         .iter()
         .enumerate()
         .map(|(index, line)| DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point {
                 x: 0.02,
                 y: (index as f32 * line_height + 4.0) / surface.height as f32,
@@ -290,6 +291,7 @@ fn regression_lines_render_on_gpu_including_oversized_emoji() {
         let mut huge = style.clone();
         huge.size = 0.6;
         commands.push(DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.6, y: 0.2 },
             text: "😀".to_string(),
             caret: None,

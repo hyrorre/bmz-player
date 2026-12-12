@@ -147,7 +147,7 @@ pub(super) enum DrawStep {
     /// image instance buffer 内のバイト範囲。
     Image { texture: TextureId, blend: BlendMode, sampling: ImageSampling, range: Range<usize> },
     /// text instance buffer 内のバイト範囲。atlas テクスチャは全 text で共有する。
-    Text { range: Range<usize> },
+    Text { blend: BlendMode, range: Range<usize> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,7 +252,7 @@ impl PlanGeometry {
                 DrawStep::Image { .. } => {
                     stats.image_steps += 1;
                 }
-                DrawStep::Text { range } => {
+                DrawStep::Text { range, .. } => {
                     stats.text_steps += 1;
                     stats.text_instances += range.len() / TEXT_INSTANCE_BYTES;
                 }
@@ -270,6 +270,7 @@ pub(super) struct PlanGeometryDrawResources<'pass> {
     pub(super) image_beatoraja_bilinear_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_add_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_multiply_pipeline: &'pass wgpu::RenderPipeline,
+    pub(super) image_multiply_alpha_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_invert_destination_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_subtract_pipeline: &'pass wgpu::RenderPipeline,
     pub(super) image_premultiplied_pipeline: &'pass wgpu::RenderPipeline,
@@ -278,7 +279,7 @@ pub(super) struct PlanGeometryDrawResources<'pass> {
     pub(super) image_composite_pipelines: &'pass [wgpu::RenderPipeline],
     pub(super) image_bind_groups: &'pass [wgpu::BindGroup],
     pub(super) image_buffer: Option<&'pass wgpu::Buffer>,
-    pub(super) text_pipeline: &'pass wgpu::RenderPipeline,
+    pub(super) text_pipelines: &'pass TextPipelines,
     pub(super) text_bind_group: Option<&'pass wgpu::BindGroup>,
     pub(super) text_buffer: Option<&'pass wgpu::Buffer>,
 }
@@ -333,6 +334,7 @@ pub(super) fn draw_plan_geometry<'pass>(
                     BlendMode::Normal => resources.image_pipeline,
                     BlendMode::Add => resources.image_add_pipeline,
                     BlendMode::Multiply => resources.image_multiply_pipeline,
+                    BlendMode::MultiplyAlpha => resources.image_multiply_alpha_pipeline,
                     BlendMode::InvertDestination => resources.image_invert_destination_pipeline,
                     BlendMode::Subtract => resources.image_subtract_pipeline,
                     BlendMode::Premultiplied => resources.image_premultiplied_pipeline,
@@ -346,7 +348,7 @@ pub(super) fn draw_plan_geometry<'pass>(
                 pass.set_vertex_buffer(0, buffer.slice(range.start as u64..range.end as u64));
                 pass.draw(0..6, 0..instance_count);
             }
-            DrawStep::Text { range } => {
+            DrawStep::Text { blend, range } => {
                 if !visible {
                     continue;
                 }
@@ -359,7 +361,7 @@ pub(super) fn draw_plan_geometry<'pass>(
                 if instance_count == 0 {
                     continue;
                 }
-                pass.set_pipeline(resources.text_pipeline);
+                pass.set_pipeline(resources.text_pipelines.get(*blend));
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_vertex_buffer(0, buffer.slice(range.start as u64..range.end as u64));
                 pass.draw(0..6, 0..instance_count);
@@ -641,7 +643,7 @@ pub(super) fn encode_plan_geometry_into(
                 );
                 push_or_extend_image(steps, *texture, *blend, sampling, start..images.len());
             }
-            DrawCommand::Text { .. } => {
+            DrawCommand::Text { blend, .. } => {
                 let quad_count =
                     text_frame.command_quad_counts.get(text_command_index).copied().unwrap_or(0);
                 let caret_rect =
@@ -651,7 +653,7 @@ pub(super) fn encode_plan_geometry_into(
                 text_quad_cursor += quad_count;
                 let end = text_quad_cursor * TEXT_INSTANCE_BYTES;
                 if quad_count > 0 {
-                    push_or_extend_text(steps, start..end);
+                    push_or_extend_text(steps, *blend, start..end);
                 }
                 if let Some(command) = caret_rect {
                     let start = rects.len();
@@ -707,7 +709,7 @@ pub(super) fn append_output_geometry(
             DrawCommand::OverlayRect { rect, color, radius } => {
                 append_overlay_rect(rects, steps, *rect, *color, *radius, surface);
             }
-            DrawCommand::Text { style, .. } => {
+            DrawCommand::Text { style, blend, .. } => {
                 let end = cursor + quad_counts.next().copied().unwrap_or(0) * TEXT_INSTANCE_BYTES;
                 if end > cursor {
                     if style.layer == TextLayer::OverlayPanel {
@@ -722,7 +724,7 @@ pub(super) fn append_output_geometry(
                             surface,
                         );
                     }
-                    push_or_extend_text(steps, cursor..end);
+                    push_or_extend_text(steps, *blend, cursor..end);
                 }
                 cursor = end;
             }
@@ -943,10 +945,12 @@ pub(super) fn push_or_extend_rects(steps: &mut Vec<DrawStep>, range: Range<usize
     }
 }
 
-pub(super) fn push_or_extend_text(steps: &mut Vec<DrawStep>, range: Range<usize>) {
+fn push_or_extend_text(steps: &mut Vec<DrawStep>, blend: BlendMode, range: Range<usize>) {
     match steps.last_mut() {
-        Some(DrawStep::Text { range: existing }) => existing.end = range.end,
-        _ => steps.push(DrawStep::Text { range }),
+        Some(DrawStep::Text { blend: previous, range: existing }) if *previous == blend => {
+            existing.end = range.end;
+        }
+        _ => steps.push(DrawStep::Text { blend, range }),
     }
 }
 

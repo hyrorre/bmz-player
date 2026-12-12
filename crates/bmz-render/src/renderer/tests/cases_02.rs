@@ -358,6 +358,7 @@ fn text_shadow_emits_extra_text_instances() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "A".to_string(),
             caret: None,
@@ -393,6 +394,7 @@ fn cached_text_frame_only_marks_new_glyphs_dirty() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "FPS 20".to_string(),
             caret: None,
@@ -460,6 +462,7 @@ fn cached_text_frame_reuses_static_text_layouts() {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![
             DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: Point { x: 0.1, y: 0.1 },
                 text: "STATIC".to_string(),
                 caret: None,
@@ -467,6 +470,7 @@ fn cached_text_frame_reuses_static_text_layouts() {
                 style: style.clone(),
             },
             DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: Point { x: 0.1, y: 0.1 },
                 text: "STATIC".to_string(),
                 caret: None,

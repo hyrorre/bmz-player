@@ -58,9 +58,10 @@ pub(in crate::skin_loader) fn lr2_document_dependency_fingerprint(
         options,
         dependencies.option_values.keys().copied(),
     )?;
+    let runtime_options = runtime_state.lr2_option_values();
     for (id, value) in &mut option_values {
         if *id < 900
-            && let Some(runtime) = runtime_state.option_values.get(id)
+            && let Some(runtime) = runtime_options.get(id)
         {
             *value = *runtime;
         }

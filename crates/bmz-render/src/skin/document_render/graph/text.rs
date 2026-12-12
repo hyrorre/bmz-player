@@ -36,7 +36,7 @@ macro_rules! skin_document_render_graph_text_methods {
             // beatoraja `STRING_SEARCHWORD` (ref=30) は placeholder 状態で
             // messageFontColor=GRAY (半透明) になる。bmz では state から渡される
             // multiplier を skin 由来の alpha に掛け合わせて同様の見た目を再現する。
-            let mut alpha = frame.a.clamp(0, 255) as f32 / 255.0;
+            let mut alpha = frame.destination_alpha().clamp(0.0, 1.0);
             if text.ref_id == 30 {
                 alpha *= state.search_word_alpha.clamp(0.0, 1.0);
             }
