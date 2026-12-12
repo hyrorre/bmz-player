@@ -141,6 +141,32 @@ fn gauge_dependent_draw_conditions_are_not_folded_at_load() {
     assert!(!runtime.evaluate_draw(id, &TestLuaMainState { gauge: 80.0, ..Default::default() }));
 }
 
+#[test]
+fn kaleid_virtual_select_tracks_current_logical_input_only() {
+    let mut loaded = load(
+        r#"
+        local gdx = require("luajava").bindClass("com.badlogic.gdx.Gdx")
+        local input = gdx.input
+        return {type=7, name=tostring(input:isKeyPressed(900001)), text={{id="poll",value=function()
+            return tostring(input:isKeyPressed(900001)) .. ":" .. tostring(input:isKeyPressed(900000))
+              .. ":" .. tostring(input:isKeyPressed(29))
+        end}}}
+    "#,
+        &LuaLoadRuntimeState::default(),
+    );
+    assert_eq!(loaded.document.name, "false");
+    let runtime = loaded.lua_runtime.as_mut().unwrap();
+    let poll = callback(runtime, "$.text[1].value");
+    for held in [false, true, true, false] {
+        let state = TestLuaMainState {
+            options: BTreeMap::from([(bmz_skin_document::SKIN_OPTION_BMZ_INPUT_BASE + 1, held)]),
+            keys: crate::lua_keyboard_state(["A"]),
+            ..Default::default()
+        };
+        assert_eq!(runtime.evaluate_text(poll, &state).unwrap(), format!("{held}:false:false"));
+    }
+}
+
 /// beatoraja `key_pressed`: libGDX keycodes or `Input.Keys` names, false at load.
 #[test]
 fn key_pressed_reads_the_live_keyboard_by_gdx_code_or_name() {

@@ -212,6 +212,8 @@ pub struct SkinTimingVisualizerDef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkinTimingDistributionGraphDef {
+    #[serde(default, rename = "backTexOff")]
+    pub back_tex_off: i32,
     #[serde(default, deserialize_with = "deserialize_skin_id")]
     pub id: String,
     #[serde(default = "default_timing_width")]

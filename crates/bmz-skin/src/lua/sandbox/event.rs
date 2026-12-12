@@ -155,8 +155,22 @@ pub(super) fn create_luajava_stub(lua: &Lua) -> mlua::Result<Value> {
 pub(super) fn create_luajava_gdx_stub(lua: &Lua) -> mlua::Result<Value> {
     let gdx = lua.create_table()?;
     let input = lua.create_table()?;
-    input
-        .set("isKeyPressed", lua.create_function(|_, (_self, _key): (Value, Value)| Ok(false))?)?;
+    // Only the virtual SELECT key is exposed. Use the same live E2 option
+    // as main_state so keyboard and controller bindings follow the profile.
+    input.set(
+        "isKeyPressed",
+        lua.create_function(|lua, (_self, key): (Value, Value)| {
+            if !matches!(key, Value::Integer(900001) | Value::Number(900001.0)) {
+                return Ok(false);
+            }
+            let Some(state) = lua.globals().raw_get::<Option<Table>>("bmz_main_state")? else {
+                return Ok(false);
+            };
+            state
+                .raw_get::<Function>("option")?
+                .call::<bool>(bmz_skin_document::SKIN_OPTION_BMZ_INPUT_BASE + 1)
+        })?,
+    )?;
     gdx.set("input", input)?;
     let graphics = lua.create_table()?;
     graphics

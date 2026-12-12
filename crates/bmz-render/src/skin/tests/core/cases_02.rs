@@ -1244,6 +1244,7 @@ fn src_zero_with_explicit_crop_keeps_pixel_rect() {
 #[test]
 fn image_negative_crop_size_uses_remaining_source_extent() {
     let image = SkinImageDef {
+        mouse_cursor: false,
         qwilight_animation: None,
         qwilight_frame_cells: Vec::new(),
         lr2_button: false,

@@ -85,6 +85,12 @@ pub struct SkinDocument {
     pub judgetimer: i32,
     #[serde(default)]
     pub finishmargin: i32,
+    /// KaleidBeat Select: cycle the key modes represented in the library.
+    #[serde(default, deserialize_with = "deserialize_skin_string")]
+    pub keysfilter: String,
+    /// Runtime options a Select skin passes to the result screens.
+    #[serde(default)]
+    pub sharedop: Vec<i32>,
     #[serde(default)]
     pub category: Vec<SkinCategoryDef>,
     #[serde(default)]
@@ -144,7 +150,11 @@ pub struct SkinDocument {
     #[serde(default)]
     pub bpmgraph: Vec<SkinBpmGraphDef>,
     pub note: Option<SkinNoteSetDef>,
+    #[serde(default, rename = "scratchangle")]
+    pub scratch_angle: Option<SkinScratchAngleDef>,
     pub gauge: Option<SkinGaugeDef>,
+    #[serde(default, rename = "gauge2p")]
+    pub gauge_2p: Option<SkinGaugeDef>,
     #[serde(default)]
     pub gauges: Vec<SkinGaugeDef>,
     #[serde(default)]
@@ -765,8 +775,20 @@ pub struct SkinOffsetDef {
     pub a: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+fn deserialize_bottom_alpha<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_str() == Some("bottom"))
+}
+
+fn deserialize_play_once<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_bool() == Some(false))
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkinSourceDef {
+    #[serde(default, rename = "alpha", deserialize_with = "deserialize_bottom_alpha")]
+    pub bottom_alpha: bool,
+    #[serde(default, rename = "loop", deserialize_with = "deserialize_play_once")]
+    pub play_once: bool,
     #[serde(default, rename = "lr2ColorKey")]
     pub lr2_color_key: Option<[u8; 3]>,
     #[serde(default, deserialize_with = "deserialize_skin_id")]
@@ -877,6 +899,8 @@ where
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkinImageDef {
+    #[serde(default, rename = "mouseCursor")]
+    pub mouse_cursor: bool,
     #[serde(default, rename = "qwilightAnimation")]
     pub qwilight_animation: Option<SkinQwilightAnimation>,
     /// Qwilight conversion: atlas cell of each logical frame. Sparse frames hold
@@ -1083,11 +1107,14 @@ pub struct SkinTextDef {
     pub shadow_smoothness: f32,
     /// BMZ extension: gradient start color of the text body in RRGGBB or RRGGBBAA form.
     /// With `colorBottom`, the body changes from this color to that color.
-    #[serde(default, rename = "colorTop")]
+    #[serde(default, rename = "colorTop", alias = "gradientTop")]
     pub color_top: String,
     /// BMZ extension: gradient end color of the text body in RRGGBB or RRGGBBAA form.
-    #[serde(default, rename = "colorBottom")]
+    #[serde(default, rename = "colorBottom", alias = "gradientBottom")]
     pub color_bottom: String,
+    /// Vertical stops measured from the top of the line box, in [0, 1].
+    #[serde(default, rename = "gradientStops")]
+    pub gradient_stops: Vec<(f32, String)>,
     /// BMZ extension: gradient direction in degrees. 0 runs from top to bottom and positive
     /// values turn it counter-clockwise like destination `angle` (90 runs left to right).
     #[serde(default, rename = "gradientAngle")]
@@ -1195,6 +1222,9 @@ impl SkinJudgeGraphDef {
 /// beatoraja `gaugegraph[]` 要素。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkinGaugeGraphDef {
+    /// One-based course stage. Zero shows the entire history.
+    #[serde(default)]
+    pub stage: usize,
     #[serde(default, deserialize_with = "deserialize_skin_id")]
     pub id: String,
     #[serde(default)]

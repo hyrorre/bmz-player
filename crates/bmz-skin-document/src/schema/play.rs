@@ -1,7 +1,36 @@
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct SkinScratchAngleDef {
+    pub idle: f32,
+    pub scratch: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SkinNoteSetDef {
+    /// One-based note array positions, back to front.
+    #[serde(default, rename = "drawOrder")]
+    pub draw_order: Vec<i32>,
+    #[serde(default, rename = "lnstartActive", deserialize_with = "deserialize_skin_id_vec")]
+    pub lnstart_active: Vec<String>,
+    #[serde(default, rename = "lnendActive", deserialize_with = "deserialize_skin_id_vec")]
+    pub lnend_active: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_skin_id_vec")]
+    pub cnstart: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_skin_id_vec")]
+    pub cnend: Vec<String>,
+    #[serde(default, rename = "cnstartActive", deserialize_with = "deserialize_skin_id_vec")]
+    pub cnstart_active: Vec<String>,
+    #[serde(default, rename = "cnendActive", deserialize_with = "deserialize_skin_id_vec")]
+    pub cnend_active: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_skin_id_vec")]
+    pub cnbody: Vec<String>,
+    #[serde(default, rename = "cnbodyActive", deserialize_with = "deserialize_skin_id_vec")]
+    pub cnbody_active: Vec<String>,
+    #[serde(default, rename = "hcnstartActive", deserialize_with = "deserialize_skin_id_vec")]
+    pub hcnstart_active: Vec<String>,
+    #[serde(default, rename = "hcnendActive", deserialize_with = "deserialize_skin_id_vec")]
+    pub hcnend_active: Vec<String>,
     /// Qwilight uses signed, independent cap geometry and body overlap per lane.
     #[serde(default, rename = "qwilightGeometry")]
     pub qwilight_geometry: Vec<QwilightNoteGeometry>,
@@ -229,6 +258,8 @@ fn default_ambient_blur() -> f32 {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(remote = "Self")]
 pub struct SkinDestinationDef {
+    #[serde(default, rename = "fixedGap")]
+    pub fixed_gap: bool,
     #[serde(default, deserialize_with = "deserialize_skin_id")]
     pub id: String,
     #[serde(default)]
