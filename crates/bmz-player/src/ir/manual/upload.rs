@@ -211,6 +211,11 @@ pub async fn upload_local_all(
     let (provider_key, account_id) =
         resolve_local_upload_target(ctx.sync.ir_config, options.provider.as_deref())?;
     let (library_db, score_db, mut network_db) = open_dbs(ctx)?;
+    // 削除処理の中断で pending のままの job は、復旧するまで backlog に現れない。
+    crate::storage::score_db::reconcile_deleted_local_scores_with_network_db(
+        &mut network_db,
+        ctx.sync.score_db,
+    )?;
     let mut report = IrManualUploadReport {
         provider_key: provider_key.clone(),
         account_id: account_id.clone(),
