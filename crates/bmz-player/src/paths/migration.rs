@@ -14,7 +14,8 @@ use super::rebase::{
     rebase_library_db, rebase_profile_toml, verify_sqlite_integrity,
 };
 use super::{
-    AppPaths, has_existing_user_data, is_writable_install_root, platform_data_dir, same_path,
+    AppPaths, SQLITE_COMPANION_SUFFIXES, has_existing_user_data, is_writable_install_root,
+    platform_data_dir, same_path, sqlite_companion_path,
 };
 
 #[path = "migration_transfer.rs"]
@@ -25,8 +26,8 @@ mod transfer;
 mod progress_window;
 
 use transfer::{
-    Direction, Layout, MIGRATION_ID_FILE, MigrationState, Mover, Phase, SQLITE_COMPANION_SUFFIXES,
-    Scan, TransferOptions, count_files, path_exists, scan_roots,
+    Direction, Layout, MIGRATION_ID_FILE, MigrationState, Mover, Phase, Scan, TransferOptions,
+    count_files, path_exists, scan_roots,
 };
 pub use transfer::{ProgressSink, ProgressStage, ProgressUpdate};
 
@@ -1194,12 +1195,6 @@ fn copy_small_file(src: &Path, dst: &Path) -> Result<()> {
             .with_context(|| format!("failed to make {} writable", dst.display()))?;
     }
     Ok(())
-}
-
-fn sqlite_companion_path(db_path: &Path, suffix: &str) -> PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(suffix);
-    PathBuf::from(os)
 }
 
 /// On Windows, verify no other process (including older BMZ versions unaware of

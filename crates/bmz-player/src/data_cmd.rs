@@ -15,6 +15,7 @@ use crate::paths::rebase::{
     PathRebaser, RebaseReport, SkinRefs, rebase_collection_db, rebase_config_toml,
     rebase_library_db, rebase_profile_toml, verify_sqlite_integrity,
 };
+use crate::paths::{SQLITE_COMPANION_SUFFIXES, sqlite_companion_path};
 
 pub fn run_data_command(cmd: &DataCommand) -> Result<()> {
     match cmd {
@@ -86,13 +87,16 @@ fn rebase_paths(
     to: Option<&str>,
     apply: bool,
 ) -> Result<RebaseOutcome> {
-    let data_dir = absolute(cwd, &app_paths.data_dir);
-    let from = absolute(cwd, Path::new(from));
-    let to = to.map_or_else(|| data_dir.clone(), |to| absolute(cwd, Path::new(to)));
+    let data_dir = &app_paths.data_dir;
+    let from = absolute(cwd, Path::new(from))?;
+    let to = match to {
+        Some(path) => absolute(cwd, Path::new(path))?,
+        None => data_dir.clone(),
+    };
     if same_location(&from, &to) {
         bail!("FROM and TO are the same folder: {}", from.display());
     }
-    let to_is_data_dir = same_location(&to, &data_dir);
+    let to_is_data_dir = same_location(&to, data_dir);
     let skin_refs = if to_is_data_dir { SkinRefs::DataRelative } else { SkinRefs::Absolute };
     let rebaser = PathRebaser::new(&from, &to, skin_refs);
     let targets = rebase_targets(app_paths)?;
@@ -115,7 +119,13 @@ fn rebase_paths(
         .filter(|(_, (_, report))| report.changed > 0)
         .map(|(target, _)| target)
         .collect();
-    let backup = create_backup_dir(&data_dir)?;
+    // SQLite は同じファイルを直接更新する。途中のプロファイルで失敗しないよう全件を先に調べる。
+    for target in &changed {
+        if matches!(target.kind, TargetKind::Library | TargetKind::Collection) {
+            check_db_links(&target.path)?;
+        }
+    }
+    let backup = create_backup_dir(data_dir)?;
     for target in &changed {
         back_up(target, &backup)?;
     }
@@ -139,6 +149,51 @@ fn rebase_paths(
     outcome.backup = Some(backup);
     outcome.applied = true;
     Ok(outcome)
+}
+
+fn check_db_links(db: &Path) -> Result<()> {
+    for suffix in std::iter::once("").chain(SQLITE_COMPANION_SUFFIXES) {
+        let path = sqlite_companion_path(db, suffix);
+        bmz_updater::manifest::reject_link(&path)?;
+        if !suffix.is_empty() && !path.try_exists()? {
+            continue;
+        }
+        let count = file_link_count(&path)
+            .with_context(|| format!("failed to check hard links for {}", path.display()))?;
+        if count != 1 {
+            bail!("refusing to update a database with hard links: {}", path.display());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn file_link_count(path: &Path) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::symlink_metadata(path)?.nlink())
+}
+
+#[cfg(windows)]
+fn file_link_count(path: &Path) -> std::io::Result<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_STANDARD_INFO, FileStandardInfo, GetFileInformationByHandleEx,
+    };
+    let file = std::fs::File::open(path)?;
+    let mut info = FILE_STANDARD_INFO::default();
+    // SAFETY: file stays open and info is the writable structure for FileStandardInfo.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_STANDARD_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(u64::from(info.NumberOfLinks))
 }
 
 fn target_names(targets: &[&Target]) -> String {
@@ -289,7 +344,11 @@ fn print_outcome(outcome: &RebaseOutcome) {
     }
     println!();
     let changed = outcome.changed();
-    if changed == 0 {
+    if changed == 0 && outcome.reports.iter().any(|(_, report)| report.skipped > 0) {
+        println!(
+            "Nothing was changed. All matching paths have already been recorded at the destination."
+        );
+    } else if changed == 0 {
         println!(
             "No saved path is under {}. If the paths were already rewritten, there is nothing left to do. Otherwise, check that FROM is the folder the data was in (the one that had config.toml).",
             outcome.from.display()
@@ -304,10 +363,29 @@ fn print_outcome(outcome: &RebaseOutcome) {
     }
 }
 
-/// 相対パスは作業ディレクトリを基準にする。元の場所はもう無いこともあるので、実在を問わない。
-fn absolute(cwd: &Path, path: &Path) -> PathBuf {
-    let joined = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
-    crate::paths::normalize_path_lexically(&joined)
+/// 「..」の直前でリンク先を解決する。移動済みで存在しない部分だけは字面で親へ戻る。
+fn absolute(cwd: &Path, path: &Path) -> Result<PathBuf> {
+    use std::path::Component;
+    // Windows の正準パスに join すると、リンクの解決より先に .. が消えることがある。
+    let mut resolved = if path.is_absolute() { PathBuf::new() } else { cwd.to_path_buf() };
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                match resolved.canonicalize() {
+                    Ok(real) => resolved = real,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("failed to resolve {}", resolved.display()));
+                    }
+                }
+                resolved.pop();
+            }
+            _ => resolved.push(part.as_os_str()),
+        }
+    }
+    Ok(resolved)
 }
 
 fn same_location(left: &Path, right: &Path) -> bool {

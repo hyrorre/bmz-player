@@ -20,6 +20,14 @@ pub use migration::{
 pub const RESOURCE_PATH_PREFIX: &str = "resource:";
 pub const DATA_PATH_PREFIX: &str = "data:";
 
+pub(crate) const SQLITE_COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
+
+pub(crate) fn sqlite_companion_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
 /// symlink_metadata で得た情報から、Windows のジャンクション等もリンクとして扱う。
 pub(crate) fn is_link_or_reparse_point(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]

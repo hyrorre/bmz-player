@@ -16,6 +16,8 @@ use anyhow::{Context, Result, bail, ensure};
 use bmz_updater::manifest::reject_link;
 use serde::{Deserialize, Serialize};
 
+use crate::paths::SQLITE_COMPANION_SUFFIXES;
+
 pub(super) const STAGING_DIR_NAME: &str = bmz_updater::installer::DATA_MIGRATION_STAGING_DIR;
 const STAGING_DATA_DIR: &str = "data";
 const STATE_FILE: &str = "state.toml";
@@ -32,7 +34,6 @@ const COPY_CHUNK_BYTES: usize = 1 << 20;
 const RENAME_RETRIES: u32 = 3;
 const RENAME_RETRY_DELAY: Duration = Duration::from_millis(100);
 const SQLITE_EXTENSIONS: [&str; 4] = ["db", "sqlite", "sqlite3", "db3"];
-pub(super) const SQLITE_COMPANION_SUFFIXES: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// 移行の段階。`state.toml`に保存し、次回起動時の再開に使う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

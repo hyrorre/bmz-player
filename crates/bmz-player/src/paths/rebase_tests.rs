@@ -47,6 +47,25 @@ fn skins_moved_into_the_data_folder_are_saved_relative_to_it() {
 }
 
 #[test]
+fn roots_keep_their_separator_without_doubling_it_for_children() {
+    let check = |root: &str| {
+        let rebaser = PathRebaser::new(Path::new("/old"), Path::new(root), SkinRefs::Absolute);
+        assert_eq!(rebaser.rebase_absolute("/old").as_deref(), Some(root));
+        assert_eq!(rebaser.rebase_absolute("/old/a"), Some(format!("{root}a")));
+        let mut report = RebaseReport::default();
+        let text =
+            rebase_config_text("[songs]\nroots = [{ path = '/old' }]\n", &rebaser, &mut report)
+                .unwrap()
+                .unwrap();
+        let doc: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(doc["songs"]["roots"][0]["path"].as_str(), Some(root));
+    };
+    check("/");
+    #[cfg(windows)]
+    check("C:/");
+}
+
+#[test]
 fn paths_already_in_a_new_folder_inside_the_old_one_are_not_moved_twice() {
     let rebaser =
         PathRebaser::new(Path::new("/old/bmz"), Path::new("/old/bmz/data"), SkinRefs::Absolute);
@@ -161,6 +180,38 @@ roots = ["/old/bmz/data/skins/z"]
     assert_eq!(report.changed, 7);
 }
 
+#[test]
+fn conflicting_skin_history_and_grants_are_kept_intact() {
+    let text = r#"
+[skin]
+select = "/old/bmz/data/skins/a"
+[skin.history."select::/old/bmz/data/skins/a".options]
+mode = "old"
+[skin.history."select::data:skins/a".options]
+mode = "new"
+[skin.external_access."/old/bmz/data/skins/a"]
+entry = "/old/bmz/data/skins/a"
+roots = ["/old/bmz/data/skins"]
+[skin.external_access."/new/bmz/data/skins/a"]
+entry = "/new/bmz/data/skins/a"
+roots = ["/other"]
+"#;
+    let original: toml::Table = toml::from_str(text).unwrap();
+    let rebaser = rebaser(SkinRefs::DataRelative);
+    let mut report = RebaseReport::default();
+    let result = rebase_profile_text(text, &rebaser, &mut report).unwrap().unwrap();
+    let updated: toml::Table = toml::from_str(&result).unwrap();
+    assert_eq!(report.changed, 1);
+    assert_eq!(report.skipped, 2);
+    assert_eq!(updated["skin"]["select"].as_str(), Some("data:skins/a"));
+    for key in ["history", "external_access"] {
+        assert_eq!(updated["skin"][key], original["skin"][key]);
+    }
+    let mut again = RebaseReport::default();
+    assert!(rebase_profile_text(&result, &rebaser, &mut again).unwrap().is_none());
+    assert_eq!(again.skipped, 2);
+}
+
 fn library_db(path: &Path) {
     let conn = Connection::open(path).unwrap();
     conn.pragma_update(None, "journal_mode", "WAL").unwrap();
@@ -209,7 +260,7 @@ fn a_library_preview_counts_without_writing_and_apply_writes() {
 #[test]
 fn preview_reads_a_read_only_database_without_attempting_updates() {
     let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("library.db");
+    let db = dir.path().join("library #1 %20 日本語.db");
     library_db(&db);
     let original = std::fs::metadata(&db).unwrap().permissions();
     let mut readonly = original.clone();
@@ -222,6 +273,31 @@ fn preview_reads_a_read_only_database_without_attempting_updates() {
     result.unwrap();
     assert_eq!(preview.changed, 2);
     assert_eq!(std::fs::read(db).unwrap(), before);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_needs_no_write_access_to_the_database_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("collection.db");
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         CREATE TABLE favorite_charts (chart_sha256 TEXT PRIMARY KEY, folder_hint TEXT);
+         INSERT INTO favorite_charts VALUES ('a', '/old/bmz/data/a');",
+    )
+    .unwrap();
+    drop(conn);
+    let original = dir.path().metadata().unwrap().permissions();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let mut preview = RebaseReport::default();
+    let result = rebase_collection_db(&db, &rebaser(SkinRefs::DataRelative), &mut preview, false);
+    std::fs::set_permissions(dir.path(), original).unwrap();
+    result.unwrap();
+    assert_eq!(preview.changed, 1);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[test]
@@ -249,6 +325,7 @@ fn preview_includes_uncheckpointed_rows_and_leaves_db_and_wal_unchanged() {
     assert_eq!(preview.changed, 3);
     assert_eq!(std::fs::read(db).unwrap(), before);
     assert_eq!(std::fs::read(wal).unwrap(), pending);
+    assert!(!dir.path().join("library.db-shm").exists());
 }
 
 #[test]

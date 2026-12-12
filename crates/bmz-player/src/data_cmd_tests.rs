@@ -177,6 +177,55 @@ fn applying_never_reuses_an_existing_temporary_file() {
 }
 
 #[test]
+fn hard_linked_databases_stop_apply_before_any_file_changes() {
+    for relative in ["library.db", "profiles/default/collection.db"] {
+        let data = moved_data();
+        let db = data.new.join(relative);
+        if relative.ends_with("collection.db") {
+            let conn = Connection::open(&db).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE favorite_charts (chart_sha256 TEXT PRIMARY KEY, folder_hint TEXT);",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO favorite_charts VALUES ('a', ?1)",
+                [data.old.to_str().unwrap()],
+            )
+            .unwrap();
+        }
+        let outside = data._temp.path().join("original.db");
+        std::fs::hard_link(&db, &outside).unwrap();
+        let before = std::fs::read(&outside).unwrap();
+        let config = std::fs::read(&data.app_paths.config_toml).unwrap();
+        let paths = library_paths(&data.app_paths.library_db);
+        let run = |apply| {
+            rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, apply)
+        };
+        assert!(run(false).unwrap().changed() > 0);
+        let error = run(true).unwrap_err();
+        assert!(error.to_string().contains("hard links"), "{error:#}");
+        assert!(error.to_string().contains(&db.display().to_string()), "{error:#}");
+        assert_eq!(std::fs::read(&outside).unwrap(), before);
+        assert_eq!(std::fs::read(&data.app_paths.config_toml).unwrap(), config);
+        assert_eq!(library_paths(&data.app_paths.library_db), paths);
+        assert!(!data.new.join("backups").exists());
+    }
+}
+
+#[test]
+fn hard_linked_sqlite_companions_are_not_writable_targets() {
+    for suffix in SQLITE_COMPANION_SUFFIXES {
+        let data = moved_data();
+        let outside = data._temp.path().join("original");
+        std::fs::write(&outside, b"keep").unwrap();
+        std::fs::hard_link(&outside, sqlite_companion_path(&data.app_paths.library_db, suffix))
+            .unwrap();
+        assert!(check_db_links(&data.app_paths.library_db).is_err());
+        assert_eq!(std::fs::read(outside).unwrap(), b"keep");
+    }
+}
+
+#[test]
 fn applying_leaves_hard_links_at_the_old_temp_path_intact() {
     let data = moved_data();
     let outside = data._temp.path().join("outside");
@@ -208,6 +257,53 @@ fn linked_data_root_uses_the_same_real_folder_for_files_and_backup() {
     assert!(outcome.backup.unwrap().starts_with(data.new.join("backups")));
     assert_eq!(std::fs::read_link(temp).unwrap(), outside);
     assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+}
+
+#[test]
+fn from_and_to_resolve_links_before_parent_components() {
+    fn link_dir(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let status = std::process::Command::new("cmd")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .unwrap();
+            assert!(status.success(), "failed to create {}", link.display());
+        }
+    }
+
+    let data = moved_data();
+    let root = data._temp.path();
+    let cwd = root.canonicalize().unwrap();
+    let old_child = root.join("old").join("bmz-player").join("data").join("child");
+    let new_profiles = root.join("new").join("bmz-player").join("data").join("profiles");
+    std::fs::create_dir_all(&old_child).unwrap();
+    link_dir(&old_child, &root.join("from-link"));
+    link_dir(&new_profiles, &root.join("to-link"));
+    let from = "from-link/..";
+    let to = root.join("to-link/..");
+    let run = |apply| rebase_paths(&data.app_paths, &cwd, from, to.to_str(), apply);
+    let preview = run(false).unwrap();
+    assert_eq!(preview.from, data.old);
+    assert_eq!(preview.to, data.new);
+    assert!(preview.to_is_data_dir);
+    let applied = run(true).unwrap();
+    assert_eq!(applied.reports, preview.reports);
+    let new_text = normalize_library_path(&data.new.to_string_lossy());
+    assert_eq!(
+        library_paths(&data.app_paths.library_db),
+        [format!("{new_text}/songs/http/a/a.bms")]
+    );
+    assert_eq!(
+        absolute(&cwd, Path::new("to-link/../missing/sub/../new")).unwrap(),
+        data.new.join("missing/new")
+    );
+    let same = rebase_paths(&data.app_paths, &cwd, "to-link/..", None, true).unwrap_err();
+    assert!(same.to_string().contains("same folder"));
 }
 
 #[cfg(unix)]

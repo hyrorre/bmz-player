@@ -11,7 +11,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
-use super::{DATA_PATH_PREFIX, normalize_library_path, normalize_path_lexically};
+use super::{
+    DATA_PATH_PREFIX, normalize_library_path, normalize_path_lexically, sqlite_companion_path,
+};
 
 const SKIN_SLOT_KEYS: [&str; 14] = [
     "select",
@@ -83,10 +85,9 @@ impl PathRebaser {
                 old_prefixes.push(segments);
             }
         }
+        // components() は末尾の区切りを除き、ルート自身の / や C:/ は残す。
         let new_root =
-            normalize_library_path(&normalize_path_lexically(new_root).to_string_lossy())
-                .trim_end_matches('/')
-                .to_string();
+            normalize_library_path(&normalize_path_lexically(new_root).to_string_lossy());
         let new_segments = normalized_abs_segments(&new_root);
         let nested_new_root = (!new_segments.is_empty()
             && old_prefixes.iter().any(|prefix| starts_with_segments(&new_segments, prefix)))
@@ -125,7 +126,7 @@ impl PathRebaser {
         if relative.is_empty() {
             Some(self.new_root.clone())
         } else {
-            Some(format!("{}/{relative}", self.new_root))
+            Some(format!("{}/{relative}", self.new_root.trim_end_matches('/')))
         }
     }
 
@@ -332,52 +333,36 @@ pub(crate) fn rebase_profile_text(
         }
 
         if let Some(toml::Value::Table(history)) = skin.get_mut("history") {
-            let rewrites: Vec<(String, String)> = history
-                .keys()
-                .filter_map(|key| {
-                    let rewritten = rebase_skin_history_key(key, rebaser)?;
-                    (rewritten != *key).then(|| (key.clone(), rewritten))
-                })
-                .collect();
-            for (old_key, new_key) in rewrites {
-                if let Some(value) = history.remove(&old_key) {
-                    report.record(&old_key, &new_key);
-                    history.entry(new_key).or_insert(value);
-                }
-            }
+            rebase_skin_keys(
+                history,
+                report,
+                |key| rebase_skin_history_key(key, rebaser),
+                |_, _| {},
+            );
         }
-
         if let Some(toml::Value::Table(access)) = skin.get_mut("external_access") {
-            let mut key_rewrites = Vec::new();
-            for (key, value) in access.iter_mut() {
-                if let toml::Value::Table(grant) = value {
+            rebase_skin_keys(
+                access,
+                report,
+                |key| rebaser.rebase_absolute(key),
+                |value, report| {
+                    let Some(grant) = value.as_table_mut() else { return };
                     rebase_toml_string_field(grant, "entry", report, |v| {
                         rebaser.rebase_absolute(v)
                     });
                     if let Some(toml::Value::Array(roots)) = grant.get_mut("roots") {
                         for root in roots {
-                            if let toml::Value::String(root_str) = root
-                                && let Some(updated) = rebaser.rebase_absolute(root_str)
-                                && *root_str != updated
+                            if let toml::Value::String(path) = root
+                                && let Some(updated) = rebaser.rebase_absolute(path)
+                                && *path != updated
                             {
-                                report.record(root_str, &updated);
-                                *root_str = updated;
+                                report.record(path, &updated);
+                                *path = updated;
                             }
                         }
                     }
-                }
-                if let Some(new_key) = rebaser.rebase_absolute(key)
-                    && new_key != *key
-                {
-                    key_rewrites.push((key.clone(), new_key));
-                }
-            }
-            for (old_key, new_key) in key_rewrites {
-                if let Some(value) = access.remove(&old_key) {
-                    report.record(&old_key, &new_key);
-                    access.entry(new_key).or_insert(value);
-                }
-            }
+                },
+            );
         }
     }
 
@@ -385,6 +370,31 @@ pub(crate) fn rebase_profile_text(
         return Ok(None);
     }
     Ok(Some(toml::to_string_pretty(&doc)?))
+}
+
+/// キーが衝突した場合は元の情報を丸ごと残す。許可の entry と roots だけを変更しない。
+fn rebase_skin_keys(
+    table: &mut toml::Table,
+    report: &mut RebaseReport,
+    rewrite_key: impl Fn(&str) -> Option<String>,
+    rewrite_value: impl Fn(&mut toml::Value, &mut RebaseReport),
+) {
+    let keys: Vec<_> = table.keys().cloned().collect();
+    for key in keys {
+        if let Some(next) = rewrite_key(&key).filter(|next| *next != key) {
+            if table.contains_key(&next) {
+                report.skipped += 1;
+                continue;
+            }
+            if let Some(mut value) = table.remove(&key) {
+                report.record(&key, &next);
+                rewrite_value(&mut value, report);
+                table.insert(next, value);
+            }
+        } else if let Some(value) = table.get_mut(&key) {
+            rewrite_value(value, report);
+        }
+    }
 }
 
 fn rebase_skin_history_key(key: &str, rebaser: &PathRebaser) -> Option<String> {
@@ -601,19 +611,58 @@ fn rebase_song_scope(
     Ok(true)
 }
 
-/// 確認時は読み取り専用で開き、WAL のチェックポイントや更新を行わない。
+/// 読み取り専用接続でも SQLite は WAL / SHM を作る。保存先を排他ロックしている間、
+/// 未反映の変更がなければ immutable で直接読み、WAL があるときは一時コピーで読む。
+fn open_preview_db(path: &Path) -> Result<(Option<tempfile::TempDir>, Connection)> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let mut companions = Vec::new();
+    for suffix in ["-wal", "-journal"] {
+        let file = sqlite_companion_path(path, suffix);
+        bmz_updater::manifest::reject_link(&file)?;
+        if file.try_exists()? && file.metadata()?.len() > 0 {
+            companions.push((suffix, file));
+        }
+    }
+    // immutable は WAL を読まない。UNC パスなど SQLite のローカル URI にできない場合もコピーする。
+    if companions.is_empty()
+        && let Ok(mut uri) = reqwest::Url::from_file_path(path)
+        && uri.host().is_none()
+    {
+        uri.set_query(Some("immutable=1"));
+        let conn = Connection::open_with_flags(uri.as_str(), flags | OpenFlags::SQLITE_OPEN_URI)?;
+        return Ok((None, conn));
+    }
+
+    let temp = tempfile::tempdir()?;
+    let copy = temp.path().join("preview.db");
+    std::fs::copy(path, &copy)?;
+    for (suffix, file) in companions {
+        std::fs::copy(file, sqlite_companion_path(&copy, suffix))?;
+    }
+    // SHM はコピーせず、一時フォルダ内で WAL から再構築させる。
+    let conn = Connection::open_with_flags(&copy, flags)?;
+    Ok((Some(temp), conn))
+}
+
 fn rebase_sqlite_db(
     path: &Path,
     apply: bool,
     rebase: impl FnOnce(&Connection) -> Result<bool>,
 ) -> Result<()> {
-    let (mode, behavior) = if apply {
-        (OpenFlags::SQLITE_OPEN_READ_WRITE, TransactionBehavior::Immediate)
+    // 接続が閉じるまでプレビューの一時フォルダを保持する。
+    let (_temp, mut conn) = if apply {
+        Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map(|conn| (None, conn))
+        .map_err(anyhow::Error::from)
     } else {
-        (OpenFlags::SQLITE_OPEN_READ_ONLY, TransactionBehavior::Deferred)
-    };
-    let mut conn = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .with_context(|| format!("failed to open SQLite database {}", path.display()))?;
+        open_preview_db(path)
+    }
+    .with_context(|| format!("failed to open SQLite database {}", path.display()))?;
+    let behavior =
+        if apply { TransactionBehavior::Immediate } else { TransactionBehavior::Deferred };
     conn.busy_timeout(Duration::from_secs(5))?;
     let tx = conn
         .transaction_with_behavior(behavior)
