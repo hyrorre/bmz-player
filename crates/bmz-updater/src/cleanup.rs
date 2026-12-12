@@ -418,8 +418,8 @@ const LEGACY_UNLEASED_RETENTION: std::time::Duration =
 /// and abandoned `.download` files older than 24 hours.
 ///
 /// Respects per-nonce `.bmz-download.lock` leases held by other running processes, restricts
-/// deletion to recognized 32-hex nonce directories and known package file extensions (`.zip`,
-/// `.exe`, `.download`), and preserves unknown directories/files. Legacy unleased nonce
+/// deletion to recognized 32-hex nonce directories and known files (`.zip`, `.exe`, `.download`,
+/// and the Linux runtime tarball for that version), and preserves unknown entries. Legacy unleased nonce
 /// directories (created by older clients without `.bmz-download.lock`) are conservatively
 /// preserved for 7 days (for both completed `.exe`/`.zip` packages and `.download` files) and
 /// while any file inside them is open in another process on Windows.
@@ -468,6 +468,20 @@ fn is_known_nonce_dir_name(name: &str) -> bool {
 }
 
 fn is_known_cache_package_file(path: &Path) -> bool {
+    // updates/<version>/<nonce>/bmz-player-v<version>-linux-x64.tar.gz
+    // Never match arbitrary gzip files or the separately distributed source archive.
+    if let Some(version) = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix("bmz-player-v"))
+        .and_then(|name| name.strip_suffix("-linux-x64.tar.gz"))
+    {
+        return path
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .is_some_and(|dir| dir == version);
+    }
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("exe"))
@@ -768,6 +782,45 @@ mod tests {
         assert!(new_dir.join("new.zip").exists());
 
         let _ = fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn linux_update_cleanup_preserves_leases_other_archives_and_newer_releases() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = temp.path();
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let prepare = |version: &str| {
+            let dir = cache.join("updates").join(version).join(nonce);
+            fs::create_dir_all(&dir).unwrap();
+            let lease = acquire_update_cache_lease(&dir).unwrap();
+            let file = dir.join(format!("bmz-player-v{version}-linux-x64.tar.gz"));
+            fs::write(&file, b"runtime").unwrap();
+            (file, lease)
+        };
+        let (old, active) = prepare("0.5.5");
+        let (current, released) = prepare("0.5.6");
+        let (newer, future) = prepare("0.5.7");
+        drop((released, future));
+        let keep = [
+            old.with_file_name("notes.gz"),
+            old.with_file_name("other.tar.gz"),
+            old.with_file_name("bmz-player-v0.5.5-linux-x64-sources.tar.gz"),
+            old.with_file_name("bmz-player-v0.5.4-linux-x64.tar.gz"),
+        ];
+        for path in &keep {
+            fs::write(path, b"keep").unwrap();
+        }
+
+        prune_update_cache_dir(cache, "0.5.6").unwrap();
+        assert!(old.exists());
+        assert!(!current.parent().unwrap().exists());
+        drop(active);
+        prune_update_cache_dir(cache, "0.5.6").unwrap();
+        assert!(!old.exists());
+        assert!(newer.exists());
+        for path in keep {
+            assert_eq!(fs::read(path).unwrap(), b"keep");
+        }
     }
 
     #[test]
