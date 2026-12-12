@@ -6,12 +6,15 @@ use bmz_updater::manifest::PackageKind;
 
 #[path = "paths/migration.rs"]
 mod migration;
+#[path = "paths/rebase.rs"]
+pub(crate) mod rebase;
 #[path = "paths/skin_access.rs"]
 mod skin_access;
 
 pub use migration::{
     APPDATA_MIGRATION_LOCK_FILE, AppDataUseGuard, hold_appdata_shared_lock_if_using_legacy,
-    hold_data_dir_shared_lock, migrate_installer_appdata_if_needed, prepare_startup_app_paths,
+    hold_data_dir_shared_lock, lock_data_dir_exclusively, migrate_installer_appdata_if_needed,
+    prepare_startup_app_paths,
 };
 
 pub const RESOURCE_PATH_PREFIX: &str = "resource:";
@@ -628,7 +631,7 @@ fn path_to_slash(path: &Path) -> String {
 ///
 /// `..` がルートを越える場合は畳み込まずにそのまま残す。参照キー化の前に
 /// 適用することで、`A/../B` が `A/B` と同一視されるのを防ぐ。
-fn normalize_path_lexically(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path_lexically(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {

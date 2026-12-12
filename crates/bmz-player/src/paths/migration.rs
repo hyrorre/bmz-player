@@ -1,7 +1,6 @@
 // 自動移行はWindowsのinstaller配置だけで動く。他のOSではテストからだけ使う。
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use std::collections::HashSet;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,9 +9,12 @@ use anyhow::{Context, Result, bail, ensure};
 use bmz_updater::manifest::reject_link;
 use rusqlite::{Connection, OpenFlags};
 
+use super::rebase::{
+    PathRebaser, RebaseReport, SkinRefs, rebase_collection_db, rebase_config_toml,
+    rebase_library_db, rebase_profile_toml, verify_sqlite_integrity,
+};
 use super::{
-    AppPaths, DATA_PATH_PREFIX, has_existing_user_data, is_writable_install_root,
-    normalize_library_path, normalize_path_lexically, platform_data_dir, same_path,
+    AppPaths, has_existing_user_data, is_writable_install_root, platform_data_dir, same_path,
 };
 
 #[path = "migration_transfer.rs"]
@@ -38,22 +40,6 @@ const FAILURE_RECORD_FILE: &str = DATA_MIGRATION_FAILURE_FILE;
 const MARKER_FILE: &str = bmz_updater::installer::DATA_MIGRATION_MARKER_FILE;
 const SHARED_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const SHARED_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(25);
-const SKIN_SLOT_KEYS: [&str; 14] = [
-    "select",
-    "decide",
-    "play4",
-    "play5",
-    "play6",
-    "play7",
-    "play8",
-    "play9",
-    "play10",
-    "play14",
-    "battle5",
-    "battle7",
-    "result",
-    "course_result",
-];
 
 /// Holds a shared OS file lock on the active data directory (`data/` or legacy AppData) while
 /// this process is running, coordinating with concurrent AppData migration and installer data
@@ -70,6 +56,16 @@ const SKIN_SLOT_KEYS: [&str; 14] = [
 #[derive(Debug)]
 pub struct AppDataUseGuard {
     _file: File,
+}
+
+impl AppDataUseGuard {
+    fn from_locked_file(data_dir: &Path, file: File) -> Result<Self> {
+        // 移行が途中で止まった旧AppDataは、データがそろっていないので使わない。
+        if let Some(unfinished) = unfinished_migration(data_dir) {
+            return Err(unfinished.into());
+        }
+        Ok(Self { _file: file })
+    }
 }
 
 /// For writable Windows installer installations without env overrides, move existing
@@ -260,6 +256,31 @@ pub fn hold_appdata_shared_lock_if_using_legacy(
     acquire_data_dir_shared_lock_inner(&app_paths.data_dir).map(Some).map_err(Into::into)
 }
 
+/// 保存先のファイルを書き換えるコマンド（`bmz-player data rebase-paths`）用の排他ロック。
+/// 同じ保存先を使う BMZ Player（ウィンドウ・Viewer・動画出力・ほかのコマンド）が動いている間は、
+/// 共有ロックがあるので取れない。待たずにエラーを返す。
+pub fn lock_data_dir_exclusively(data_dir: &Path) -> Result<AppDataUseGuard> {
+    let lock_path = data_dir.join(MIGRATION_LOCK_FILE);
+    reject_link(&lock_path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("failed to open data lock {}", lock_path.display()))?;
+    match file.try_lock() {
+        Ok(()) => AppDataUseGuard::from_locked_file(data_dir, file),
+        Err(TryLockError::WouldBlock) => bail!(
+            "BMZ Player is using {}. Close every BMZ Player window and command that uses it, then try again",
+            data_dir.display()
+        ),
+        Err(TryLockError::Error(error)) => {
+            Err(error).with_context(|| format!("failed to lock {}", lock_path.display()))
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn acquire_appdata_shared_lock(appdata_dir: &Path) -> Result<AppDataUseGuard> {
     acquire_data_dir_shared_lock_inner(appdata_dir).map_err(Into::into)
@@ -306,11 +327,7 @@ fn acquire_data_dir_shared_lock_inner(
     };
     match file.try_lock_shared() {
         Ok(()) => {
-            // 移行が途中で止まった旧AppDataは、データがそろっていないので使わない。
-            if let Some(unfinished) = unfinished_migration(data_dir) {
-                return Err(LockAcquireError::Other(unfinished.into()));
-            }
-            Ok(AppDataUseGuard { _file: file })
+            AppDataUseGuard::from_locked_file(data_dir, file).map_err(LockAcquireError::Other)
         }
         Err(TryLockError::WouldBlock) => Err(LockAcquireError::WouldBlock(anyhow::anyhow!(
             "data directory {} is exclusively locked by another migration or cleanup; please retry after it finishes",
@@ -1095,14 +1112,16 @@ fn prepare_snapshots(
     });
     let appdata = &state.appdata;
     let staging = &layout.staging_data;
-    let rebaser = PathRebaser::new(appdata, &layout.adjacent);
+    let rebaser = PathRebaser::new(appdata, &layout.adjacent, SkinRefs::DataRelative);
+    // 移行先は新しい複製なので、何を書き換えたかは記録しない。
+    let mut report = RebaseReport::default();
 
     let config_toml = appdata.join("config.toml");
     reject_link(&config_toml)?;
     if config_toml.is_file() {
         let dst = staging.join("config.toml");
         copy_small_file(&config_toml, &dst)?;
-        rebase_config_toml(&dst, &rebaser)?;
+        rebase_config_toml(&dst, &rebaser, &mut report, true)?;
     }
 
     let library_db = appdata.join("library.db");
@@ -1110,7 +1129,7 @@ fn prepare_snapshots(
     if library_db.is_file() {
         let dst = staging.join("library.db");
         snapshot_sqlite_database(&library_db, &dst)?;
-        rebase_library_db(&dst, &rebaser)?;
+        rebase_library_db(&dst, &rebaser, &mut report, true)?;
     }
 
     let profiles_dir = appdata.join("profiles");
@@ -1129,14 +1148,14 @@ fn prepare_snapshots(
             if profile_toml.is_file() {
                 let dst = staged_profile.join("profile.toml");
                 copy_small_file(&profile_toml, &dst)?;
-                rebase_profile_toml(&dst, &rebaser)?;
+                rebase_profile_toml(&dst, &rebaser, &mut report, true)?;
             }
             let collection_db = profile_dir.join("collection.db");
             reject_link(&collection_db)?;
             if collection_db.is_file() {
                 let dst = staged_profile.join("collection.db");
                 snapshot_sqlite_database(&collection_db, &dst)?;
-                rebase_collection_db(&dst, &rebaser)?;
+                rebase_collection_db(&dst, &rebaser, &mut report, true)?;
             }
         }
     }
@@ -1280,500 +1299,13 @@ fn snapshot_sqlite_database(src: &Path, dst: &Path) -> Result<()> {
     drop(conn);
     vacuum_result?;
 
-    verify_sqlite_snapshot(dst)?;
+    verify_sqlite_integrity(dst)?;
     Ok(())
-}
-
-fn verify_sqlite_snapshot(path: &Path) -> Result<()> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("failed to reopen migrated SQLite database {}", path.display()))?;
-    let status: String = conn
-        .query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
-        .with_context(|| format!("SQLite integrity check failed for {}", path.display()))?;
-    ensure!(
-        status.eq_ignore_ascii_case("ok"),
-        "migrated SQLite database {} failed integrity check: {status}",
-        path.display()
-    );
-    Ok(())
-}
-
-struct PathRebaser {
-    old_prefixes: Vec<Vec<String>>,
-    new_root: String,
-}
-
-impl PathRebaser {
-    fn new(old_root: &Path, new_root: &Path) -> Self {
-        let mut old_prefixes = Vec::new();
-        for candidate in
-            [Some(old_root.to_path_buf()), old_root.canonicalize().ok()].into_iter().flatten()
-        {
-            let segments = normalized_abs_segments(&candidate.to_string_lossy());
-            if !segments.is_empty() && !old_prefixes.contains(&segments) {
-                old_prefixes.push(segments);
-            }
-        }
-        let new_root =
-            normalize_library_path(&normalize_path_lexically(new_root).to_string_lossy())
-                .trim_end_matches('/')
-                .to_string();
-        Self { old_prefixes, new_root }
-    }
-
-    fn relative_under_old(&self, raw: &str) -> Option<String> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let segments = normalized_abs_segments(trimmed);
-        if segments.is_empty() {
-            return None;
-        }
-        for prefix in &self.old_prefixes {
-            if segments.len() < prefix.len() {
-                continue;
-            }
-            if segments.iter().zip(prefix.iter()).all(|(left, right)| segment_matches(left, right))
-            {
-                let rest = &segments[prefix.len()..];
-                if rest.iter().any(|part| part == "..") {
-                    return None;
-                }
-                return Some(rest.join("/"));
-            }
-        }
-        None
-    }
-
-    fn rebase_absolute(&self, raw: &str) -> Option<String> {
-        let relative = self.relative_under_old(raw)?;
-        if relative.is_empty() {
-            Some(self.new_root.clone())
-        } else {
-            Some(format!("{}/{relative}", self.new_root))
-        }
-    }
-
-    fn rebase_skin_ref(&self, raw: &str) -> Option<String> {
-        let relative = self.relative_under_old(raw)?;
-        if relative.is_empty() {
-            return None;
-        }
-        Some(format!("{DATA_PATH_PREFIX}{relative}"))
-    }
-}
-
-fn normalized_abs_segments(raw: &str) -> Vec<String> {
-    let normalized = normalize_library_path(raw);
-    let unc = normalized.starts_with("//");
-    let drive_abs = normalized.as_bytes().get(1) == Some(&b':')
-        && normalized.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-        && normalized.as_bytes().get(2).is_none_or(|b| *b == b'/');
-    let posix_abs = normalized.starts_with('/') && !unc;
-    if !unc && !drive_abs && !posix_abs {
-        return Vec::new();
-    }
-
-    let mut stack: Vec<String> = Vec::new();
-    let (prefix_len, body) = if unc {
-        stack.push("//".to_string());
-        (1, &normalized[2..])
-    } else if posix_abs {
-        stack.push("/".to_string());
-        (1, &normalized[1..])
-    } else {
-        stack.push(normalized[..2].to_string());
-        (1, normalized.get(2..).unwrap_or(""))
-    };
-
-    for part in body.split('/') {
-        if part.is_empty() || part == "." {
-            continue;
-        }
-        if part == ".." {
-            if stack.len() > prefix_len {
-                stack.pop();
-            } else {
-                return Vec::new();
-            }
-        } else {
-            stack.push(part.to_string());
-        }
-    }
-    stack
-}
-
-fn segment_matches(left: &str, right: &str) -> bool {
-    #[cfg(windows)]
-    {
-        left.to_lowercase() == right.to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        left == right
-    }
-}
-
-fn rebase_toml_string_field(
-    table: &mut toml::map::Map<String, toml::Value>,
-    key: &str,
-    convert: impl Fn(&str) -> Option<String>,
-) -> bool {
-    let Some(toml::Value::String(value)) = table.get_mut(key) else {
-        return false;
-    };
-    let Some(updated) = convert(value) else {
-        return false;
-    };
-    if *value == updated {
-        return false;
-    }
-    *value = updated;
-    true
-}
-
-fn rebase_config_toml(path: &Path, rebaser: &PathRebaser) -> Result<()> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let mut doc: toml::Table =
-        toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))?;
-    let mut changed = false;
-
-    if let Some(toml::Value::Table(songs)) = doc.get_mut("songs")
-        && let Some(toml::Value::Array(roots)) = songs.get_mut("roots")
-    {
-        for entry in roots {
-            if let toml::Value::Table(table) = entry {
-                changed |= rebase_toml_string_field(table, "path", |v| rebaser.rebase_absolute(v));
-            }
-        }
-    }
-
-    if let Some(toml::Value::Table(screenshot)) = doc.get_mut("screenshot") {
-        changed |= rebase_toml_string_field(screenshot, "dir", |v| rebaser.rebase_absolute(v));
-    }
-
-    if let Some(toml::Value::Table(downloads)) = doc.get_mut("downloads") {
-        for key in ["ipfs_save_dir", "http_save_dir", "save_dir"] {
-            changed |= rebase_toml_string_field(downloads, key, |v| rebaser.rebase_absolute(v));
-        }
-        if let Some(toml::Value::Array(prefer_roots)) = downloads.get_mut("merge_prefer_roots") {
-            for entry in prefer_roots {
-                if let toml::Value::String(value) = entry
-                    && let Some(updated) = rebaser.rebase_absolute(value)
-                    && *value != updated
-                {
-                    *value = updated;
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    if changed {
-        let serialized = toml::to_string_pretty(&doc)
-            .with_context(|| format!("failed to serialize {}", path.display()))?;
-        std::fs::write(path, serialized)
-            .with_context(|| format!("failed to write {}", path.display()))?;
-    }
-    Ok(())
-}
-
-fn rebase_profile_toml(path: &Path, rebaser: &PathRebaser) -> Result<()> {
-    let text = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    let mut doc: toml::Table =
-        toml::from_str(&text).with_context(|| format!("failed to parse {}", path.display()))?;
-    let mut changed = false;
-
-    if let Some(toml::Value::Table(system_sound)) = doc.get_mut("system_sound") {
-        for key in ["bgm_dir", "se_dir", "default_sound_dir"] {
-            changed |= rebase_toml_string_field(system_sound, key, |v| rebaser.rebase_absolute(v));
-        }
-    }
-
-    if let Some(toml::Value::Table(rival)) = doc.get_mut("rival")
-        && let Some(toml::Value::Array(entries)) = rival.get_mut("entries")
-    {
-        for entry in entries {
-            if let toml::Value::Table(table) = entry {
-                changed |= rebase_toml_string_field(table, "path", |v| rebaser.rebase_absolute(v));
-            }
-        }
-    }
-
-    if let Some(toml::Value::Table(skin)) = doc.get_mut("skin") {
-        for key in SKIN_SLOT_KEYS {
-            changed |= rebase_toml_string_field(skin, key, |v| rebaser.rebase_skin_ref(v));
-        }
-
-        if let Some(toml::Value::Table(history)) = skin.get_mut("history") {
-            let rewrites: Vec<(String, String)> = history
-                .keys()
-                .filter_map(|key| {
-                    let rewritten = rebase_skin_history_key(key, rebaser)?;
-                    (rewritten != *key).then(|| (key.clone(), rewritten))
-                })
-                .collect();
-            for (old_key, new_key) in rewrites {
-                if let Some(value) = history.remove(&old_key) {
-                    history.entry(new_key).or_insert(value);
-                    changed = true;
-                }
-            }
-        }
-
-        if let Some(toml::Value::Table(access)) = skin.get_mut("external_access") {
-            let mut key_rewrites = Vec::new();
-            for (key, value) in access.iter_mut() {
-                if let toml::Value::Table(grant) = value {
-                    changed |=
-                        rebase_toml_string_field(grant, "entry", |v| rebaser.rebase_absolute(v));
-                    if let Some(toml::Value::Array(roots)) = grant.get_mut("roots") {
-                        for root in roots {
-                            if let toml::Value::String(root_str) = root
-                                && let Some(updated) = rebaser.rebase_absolute(root_str)
-                                && *root_str != updated
-                            {
-                                *root_str = updated;
-                                changed = true;
-                            }
-                        }
-                    }
-                }
-                if let Some(new_key) = rebaser.rebase_absolute(key)
-                    && new_key != *key
-                {
-                    key_rewrites.push((key.clone(), new_key));
-                }
-            }
-            for (old_key, new_key) in key_rewrites {
-                if let Some(value) = access.remove(&old_key) {
-                    access.entry(new_key).or_insert(value);
-                    changed = true;
-                }
-            }
-        }
-    }
-
-    if changed {
-        let serialized = toml::to_string_pretty(&doc)
-            .with_context(|| format!("failed to serialize {}", path.display()))?;
-        std::fs::write(path, serialized)
-            .with_context(|| format!("failed to write {}", path.display()))?;
-    }
-    Ok(())
-}
-
-fn rebase_skin_history_key(key: &str, rebaser: &PathRebaser) -> Option<String> {
-    if let Some((slot, path)) = key.split_once("::") {
-        let rewritten = rebaser.rebase_skin_ref(path)?;
-        Some(format!("{slot}::{rewritten}"))
-    } else {
-        rebaser.rebase_skin_ref(key)
-    }
-}
-
-fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-        [table],
-        |row| row.get(0),
-    )?;
-    if !exists {
-        return Ok(false);
-    }
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
-    for col in cols {
-        if col?.eq_ignore_ascii_case(column) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn rebase_sqlite_id_column(
-    conn: &Connection,
-    table: &str,
-    id_col: &str,
-    path_col: &str,
-    unique: bool,
-    rebaser: &PathRebaser,
-) -> Result<bool> {
-    if !table_has_column(conn, table, id_col)? || !table_has_column(conn, table, path_col)? {
-        return Ok(false);
-    }
-    let mut stmt = conn.prepare(&format!("SELECT {id_col}, {path_col} FROM {table}"))?;
-    let rows: Vec<(rusqlite::types::Value, String)> = stmt
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    drop(stmt);
-
-    let mut existing: HashSet<String> =
-        if unique { rows.iter().map(|(_, path)| path.clone()).collect() } else { HashSet::new() };
-    let mut updates: Vec<(rusqlite::types::Value, String)> = Vec::new();
-    for (id, path) in rows {
-        let Some(updated) = rebaser.rebase_absolute(&path) else {
-            continue;
-        };
-        if updated == path {
-            continue;
-        }
-        if unique && !existing.insert(updated.clone()) {
-            continue;
-        }
-        updates.push((id, updated));
-    }
-    if updates.is_empty() {
-        return Ok(false);
-    }
-    let mut update_stmt =
-        conn.prepare(&format!("UPDATE {table} SET {path_col} = ?1 WHERE {id_col} = ?2"))?;
-    for (id, updated) in updates {
-        update_stmt.execute(rusqlite::params![updated, id])?;
-    }
-    Ok(true)
-}
-
-fn rebase_sqlite_pk_path_table(
-    conn: &Connection,
-    table: &str,
-    path_col: &str,
-    rebaser: &PathRebaser,
-) -> Result<bool> {
-    if !table_has_column(conn, table, path_col)? {
-        return Ok(false);
-    }
-    let mut stmt = conn.prepare(&format!("SELECT {path_col} FROM {table}"))?;
-    let paths: Vec<String> =
-        stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
-    drop(stmt);
-
-    let mut existing: HashSet<String> = paths.iter().cloned().collect();
-    let mut updates: Vec<(String, String)> = Vec::new();
-    for path in paths {
-        let Some(updated) = rebaser.rebase_absolute(&path) else {
-            continue;
-        };
-        if updated == path || !existing.insert(updated.clone()) {
-            continue;
-        }
-        updates.push((path, updated));
-    }
-    if updates.is_empty() {
-        return Ok(false);
-    }
-    let mut update_stmt =
-        conn.prepare(&format!("UPDATE {table} SET {path_col} = ?1 WHERE {path_col} = ?2"))?;
-    for (old, updated) in updates {
-        update_stmt.execute(rusqlite::params![updated, old])?;
-    }
-    Ok(true)
-}
-
-fn rebase_library_db(path: &Path, rebaser: &PathRebaser) -> Result<()> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("failed to open staged library DB {}", path.display()))?;
-    conn.execute_batch("BEGIN IMMEDIATE;")?;
-    let result = (|| -> Result<bool> {
-        let mut changed = false;
-        changed |= rebase_sqlite_id_column(&conn, "roots", "id", "path", true, rebaser)?;
-        changed |= rebase_sqlite_id_column(&conn, "chart_files", "id", "path", true, rebaser)?;
-        changed |= rebase_sqlite_id_column(&conn, "charts", "id", "folder_path", false, rebaser)?;
-        changed |= rebase_sqlite_pk_path_table(&conn, "song_archive_scans", "path", rebaser)?;
-        changed |=
-            rebase_sqlite_pk_path_table(&conn, "song_archive_fingerprints", "path", rebaser)?;
-        Ok(changed)
-    })();
-    match result {
-        Ok(changed) => {
-            if changed {
-                conn.execute_batch("COMMIT;")?;
-                drop(conn);
-                verify_sqlite_snapshot(path)?;
-            } else {
-                let _ = conn.execute_batch("ROLLBACK;");
-            }
-            Ok(())
-        }
-        Err(error) => {
-            let _ = conn.execute_batch("ROLLBACK;");
-            Err(error)
-        }
-    }
-}
-
-fn rebase_collection_db(path: &Path, rebaser: &PathRebaser) -> Result<()> {
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .with_context(|| format!("failed to open staged collection DB {}", path.display()))?;
-    conn.execute_batch("BEGIN IMMEDIATE;")?;
-    let result = (|| -> Result<bool> {
-        let mut changed = false;
-        changed |= rebase_sqlite_id_column(
-            &conn,
-            "favorite_charts",
-            "chart_sha256",
-            "folder_hint",
-            false,
-            rebaser,
-        )?;
-        changed |= rebase_sqlite_id_column(
-            &conn,
-            "favorite_charts",
-            "chart_sha256",
-            "chart_path_hint",
-            false,
-            rebaser,
-        )?;
-        changed |= rebase_sqlite_id_column(
-            &conn,
-            "favorite_songs",
-            "representative_sha256",
-            "origin_folder_hint",
-            false,
-            rebaser,
-        )?;
-        changed |= rebase_sqlite_id_column(
-            &conn,
-            "favorite_songs",
-            "representative_sha256",
-            "origin_chart_path_hint",
-            false,
-            rebaser,
-        )?;
-        Ok(changed)
-    })();
-    match result {
-        Ok(changed) => {
-            if changed {
-                conn.execute_batch("COMMIT;")?;
-                drop(conn);
-                verify_sqlite_snapshot(path)?;
-            } else {
-                let _ = conn.execute_batch("ROLLBACK;");
-            }
-            Ok(())
-        }
-        Err(error) => {
-            let _ = conn.execute_batch("ROLLBACK;");
-            Err(error)
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::normalize_library_path;
     use super::*;
 
     fn temporary_path_root(label: &str) -> (tempfile::TempDir, PathBuf) {
@@ -3145,6 +2677,7 @@ roots = ["{external_norm}/ext-skin"]
         .unwrap();
         assert!(unfinished_migration(&appdata).is_none());
         assert!(acquire_appdata_shared_lock(&appdata).is_ok());
+        assert!(lock_data_dir_exclusively(&appdata).is_ok());
 
         // 確かめられないインストール先（外したドライブなど）を指す印は止める。
         write_marker(
@@ -3158,6 +2691,7 @@ roots = ["{external_norm}/ext-skin"]
         .unwrap();
         assert!(unfinished_migration(&appdata).is_some());
         assert!(acquire_appdata_shared_lock(&appdata).is_err());
+        assert!(lock_data_dir_exclusively(&appdata).is_err());
         let install_c = root.join("installed-c");
         std::fs::create_dir_all(&install_c).unwrap();
         assert!(matches!(resume(&install_c, &appdata).unwrap_err(), MigrationError::Deferred(_)));

@@ -86,6 +86,17 @@ async fn main() -> ExitCode {
             }
         };
     }
+    if let Command::Data(cmd) = &command {
+        // 保存先を書き換えるため、ほかの BMZ が使っていないことを排他ロックで確かめる。
+        // 共有ロックを取る通常の起動準備より前に扱う。
+        return match bmz_player::data_cmd::run_data_command(cmd) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                bmz_player::stdio::stderr_line(format_args!("Error: {error:#}"));
+                ExitCode::FAILURE
+            }
+        };
+    }
     let print = match &command {
         Command::Run(o) => o.print_effective_options,
         Command::Export(o) => o.print_effective_options,
@@ -241,7 +252,9 @@ async fn main() -> ExitCode {
     }
 
     let result = match command {
-        Command::Monitors | Command::AudioProbe(_) => unreachable!("handled before bootstrap"),
+        Command::Monitors | Command::AudioProbe(_) | Command::Data(_) => {
+            unreachable!("handled before bootstrap")
+        }
         Command::Export(options) => {
             bmz_player::video_export::run(options, &app_paths, profile_id.as_deref())
         }

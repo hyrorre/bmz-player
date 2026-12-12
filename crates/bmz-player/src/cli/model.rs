@@ -18,6 +18,7 @@ pub enum Command {
     Replay(ReplayCommand),
     Ir(IrCommand),
     Profile(ProfileCommand),
+    Data(DataCommand),
 }
 
 impl Command {
@@ -155,6 +156,14 @@ pub enum CourseCommand {
     Attempt {
         score_id: i64,
     },
+}
+
+/// `data ...`: 保存先のデータを扱う。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataCommand {
+    /// `data rebase-paths FROM [TO] [--dry-run|--apply]`: 設定とDBに記録された、FROM の下を指す
+    /// 絶対パスを TO（既定は今の保存先）の下へ付け替える。既定は確認だけで書き換えない。
+    RebasePaths { from: String, to: Option<String>, apply: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
