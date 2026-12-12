@@ -1152,6 +1152,13 @@ Worker設定が必要な`cf:types`はbuild後に実行します。
 開発サーバーは`bun run dev`です。現行scriptは`TMPDIR=/tmp nuxt dev`を使うため、
 実行環境のshellと一時ディレクトリがこの指定に対応していることを確認します。
 
+### 本番Workerの配備
+
+1. 公式IR以外で公開する場合は、ビルド前に `NUXT_PUBLIC_SITE_URL` を公開元のURLに設定します。canonicalと各言語のhreflangには既定で `https://bmz-player.hyrorre.workers.dev` を使います。
+2. `bun run build` 後に `bun run deploy:check` で配備先を確認します。ルートと生成済み設定のD1 binding `DB` のIDが一致し、本番の `d1_migrations` に全SQLファイル名があることを読み取り専用で確認します。NuxtHubが生成した設定の `_hub_migrations` はこの手順の履歴には使いません。
+3. 不足時は配備を止め、対象DB、バックアップと適用内容を確認し、承認後に `bun run db:migrate:remote` を実行します。migration用のコマンドではルートの `wrangler.jsonc` を明示します。特に `0026_deleted_score_tombstones.sql` はスコア送信・削除に必要です。
+4. `bun run deploy` は配備直前にも同じ確認を行います。照合不能・未適用時は失敗し、migrationの自動適用は行いません。Wranglerのdeployを直接呼ぶとこの確認を通りません。
+
 ### DB / blob
 
 - schemaの正は[bmz-ir-web/server/db/schema.ts](../bmz-ir-web/server/db/schema.ts)です。
