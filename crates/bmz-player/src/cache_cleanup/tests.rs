@@ -43,6 +43,43 @@ fn a_cleanup_that_stopped_half_way_is_finished() {
 }
 
 #[test]
+fn similar_names_and_regular_files_in_a_shared_cache_survive_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let cache = temp.path();
+    let suffixes = [
+        "",
+        "notes",
+        "1",
+        "1-",
+        "0-0",
+        "+1-0",
+        "01-0",
+        "1-00",
+        "1-+2",
+        "1-2-backup",
+        "4294967296-0",
+        "1-18446744073709551616",
+    ];
+    for suffix in suffixes {
+        write(&cache.join(format!("{DELETING_PREFIX}{suffix}/notes.txt")), b"keep");
+    }
+    let file = cache.join(format!("{DELETING_PREFIX}42-0"));
+    write(&file, b"keep");
+    write(&cache.join(format!("{DELETING_PREFIX}42-1/source/banner.png")), b"old");
+
+    let result = clean_cache(cache, "1.0.0");
+    assert_eq!(result, CacheCleanup { removed_bytes: 3, failures: Vec::new() });
+    assert!(!cache.join(format!("{DELETING_PREFIX}42-1")).exists());
+    assert_eq!(fs::read(file).unwrap(), b"keep");
+    for suffix in suffixes {
+        assert_eq!(
+            fs::read(cache.join(format!("{DELETING_PREFIX}{suffix}/notes.txt"))).unwrap(),
+            b"keep"
+        );
+    }
+}
+
+#[test]
 fn a_missing_cache_folder_is_nothing_to_do() {
     let temp = tempfile::tempdir().unwrap();
     assert_eq!(clean_cache(&temp.path().join("missing"), "1.0.0"), CacheCleanup::default());
@@ -58,7 +95,10 @@ fn links_are_never_followed() {
     fs::create_dir_all(&cache).unwrap();
     // A link in place of the asset folder is not BMZ's to empty.
     std::os::unix::fs::symlink(&elsewhere, cache.join("song-archive-assets")).unwrap();
+    let similar_link = cache.join(format!("{DELETING_PREFIX}1-0"));
+    std::os::unix::fs::symlink(&elsewhere, &similar_link).unwrap();
     assert_eq!(clean_cache(&cache, "1.0.0"), CacheCleanup::default());
+    assert!(similar_link.is_symlink());
     assert_eq!(fs::read(elsewhere.join("song.bms")).unwrap(), b"keep");
     // A link inside it goes; what it points to stays.
     fs::remove_file(cache.join("song-archive-assets")).unwrap();
