@@ -7,7 +7,7 @@ use crate::cli::ProfileCommand;
 use crate::config::app_config::AppConfig;
 use crate::config::load::{load_app_config, load_profile_config};
 use crate::config::profile_config::ProfileConfig;
-use crate::config::save::{save_app_config, save_profile_config};
+use crate::config::save::{create_profile_config, update_app_config};
 use crate::paths::{AppPaths, ProfilePaths, resolve_app_paths, resolve_profile_paths};
 use crate::storage::migration::{migrate_collection_db, migrate_network_db, migrate_score_db};
 
@@ -72,11 +72,7 @@ pub fn activate_profile(app_paths: &AppPaths, id: &str) -> Result<()> {
     let profile_paths = resolve_profile_paths(app_paths, id)?;
     ensure_profile_exists(&profile_paths, id)?;
 
-    let mut app_config = load_or_default_app_config(app_paths)?;
-    app_config.active_profile = id.to_string();
-    save_app_config(&app_paths.config_toml, &app_config)?;
-
-    Ok(())
+    set_active_profile(app_paths, id)
 }
 
 pub fn create_profile(
@@ -91,7 +87,9 @@ pub fn create_profile(
     let now = now_unix_seconds();
     let profile = ProfileConfig::new_default(id, display_name.unwrap_or(id), now);
     profile_paths.ensure_dirs()?;
-    save_profile_config(&profile_paths.profile_toml, &profile)?;
+    if !create_profile_config(&profile_paths.profile_toml, &profile)? {
+        bail!("profile already exists: {id}");
+    }
     migrate_collection_db(&profile_paths.collection_db)?;
     migrate_score_db(&profile_paths.score_db)?;
     migrate_network_db(&profile_paths.network_db)?;
@@ -129,7 +127,9 @@ pub fn copy_profile(
     profile.created_at = now;
     profile.updated_at = now;
     fs::create_dir_all(&target_paths.root_dir)?;
-    save_profile_config(&target_paths.profile_toml, &profile)?;
+    if !create_profile_config(&target_paths.profile_toml, &profile)? {
+        bail!("profile already exists: {target_id}");
+    }
 
     if activate {
         set_active_profile(app_paths, target_id)?;
@@ -197,9 +197,10 @@ fn ensure_profile_can_be_created(profile_paths: &ProfilePaths, id: &str) -> Resu
 }
 
 fn set_active_profile(app_paths: &AppPaths, id: &str) -> Result<()> {
-    let mut app_config = load_or_default_app_config(app_paths)?;
-    app_config.active_profile = id.to_string();
-    save_app_config(&app_paths.config_toml, &app_config)
+    update_app_config(&app_paths.config_toml, |config| {
+        config.active_profile = id.to_string();
+        Ok(())
+    })
 }
 
 fn load_or_default_app_config(app_paths: &AppPaths) -> Result<AppConfig> {

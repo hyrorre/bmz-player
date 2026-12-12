@@ -211,6 +211,23 @@ mod tests {
     }
 
     #[test]
+    fn queued_snapshots_do_not_erase_changes_from_another_process() {
+        use crate::config::load::load_app_config;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        save_app_config(&path, &AppConfig::default()).unwrap();
+        let stale = load_app_config(&path).unwrap();
+        let mut other = load_app_config(&path).unwrap();
+        other.active_profile = "external".into();
+        save_app_config(&path, &other).unwrap();
+        let saver = ConfigSaver::new();
+        saver.queue_app(&path, &stale, "stale");
+        saver.flush();
+        assert_eq!(load_app_config(&path).unwrap().active_profile, "external");
+        assert!(saver.save_app(&path, &stale).is_err());
+    }
+
+    #[test]
     fn queued_profile_saves_land_in_order_before_a_waiting_save_returns() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("profile.toml");

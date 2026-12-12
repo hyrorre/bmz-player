@@ -10,7 +10,9 @@ use super::profile_config::ProfileConfig;
 
 pub fn load_app_config(path: &Path) -> Result<AppConfig> {
     let text = std::fs::read_to_string(path)?;
-    parse_app_config(&text)
+    let mut config = parse_app_config(&text)?;
+    config.disk_revision = super::save::ConfigRevision::loaded(path, &text);
+    Ok(config)
 }
 
 fn parse_app_config(text: &str) -> Result<AppConfig> {
@@ -55,7 +57,9 @@ fn migrate_difficulty_table_defaults(
 
 pub fn load_profile_config(path: &Path) -> Result<ProfileConfig> {
     let text = std::fs::read_to_string(path)?;
-    parse_profile_config(&text)
+    let mut config = parse_profile_config(&text)?;
+    config.disk_revision = super::save::ConfigRevision::loaded(path, &text);
+    Ok(config)
 }
 
 pub(crate) fn load_profile_config_with_skin_paths(

@@ -8,7 +8,9 @@ use bmz_core::time::TimeUs;
 use crate::config::app_config::{AppConfig, PathEntry};
 use crate::config::load::{load_app_config, load_profile_config_with_skin_paths};
 use crate::config::profile_config::ProfileConfig;
-use crate::config::save::{save_app_config, save_profile_config};
+#[cfg(test)]
+use crate::config::save::save_profile_config;
+use crate::config::save::{create_default_app_config, create_profile_config, save_app_config};
 use crate::paths::{
     AppPaths, ProfilePaths, normalize_library_path, resolve_app_paths, resolve_profile_paths,
 };
@@ -372,13 +374,10 @@ fn sqlite_files(path: &Path) -> [PathBuf; 3] {
 }
 
 fn load_or_create_app_config(paths: &AppPaths) -> Result<AppConfig> {
-    if paths.config_toml.exists() {
-        return load_app_config(&paths.config_toml);
+    if !paths.config_toml.try_exists()? {
+        create_default_app_config(&paths.config_toml)?;
     }
-
-    let config = AppConfig::default();
-    save_app_config(&paths.config_toml, &config)?;
-    Ok(config)
+    load_app_config(&paths.config_toml)
 }
 
 fn startup_scan_roots(app_config: &AppConfig, sample_root: Option<&Path>) -> Vec<PathEntry> {
@@ -408,15 +407,13 @@ fn load_or_create_profile_config(
     app_paths: &AppPaths,
     profile_id: &str,
 ) -> Result<ProfileConfig> {
-    if paths.profile_toml.exists() {
-        return load_profile_config_with_skin_paths(&paths.profile_toml, app_paths);
+    if !paths.profile_toml.try_exists()? {
+        let now = now_unix_seconds();
+        let mut config = ProfileConfig::new_default(profile_id, "Default", now);
+        config.normalize_play_mode_configs();
+        create_profile_config(&paths.profile_toml, &config)?;
     }
-
-    let now = now_unix_seconds();
-    let mut config = ProfileConfig::new_default(profile_id, "Default", now);
-    config.normalize_play_mode_configs();
-    save_profile_config(&paths.profile_toml, &config)?;
-    Ok(config)
+    load_profile_config_with_skin_paths(&paths.profile_toml, app_paths)
 }
 
 fn now_unix_seconds() -> i64 {

@@ -7,6 +7,8 @@ use crate::paths::normalize_library_path;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(skip)]
+    pub disk_revision: super::save::ConfigRevision,
+    #[serde(skip)]
     pub cli_window_baseline: Option<Box<(crate::cli::WindowOverrides, VideoConfig)>>,
     pub version: u32,
     pub active_profile: String,
@@ -874,6 +876,7 @@ pub enum LogLevel {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            disk_revision: Default::default(),
             cli_window_baseline: None,
             version: 1,
             active_profile: "default".to_string(),
@@ -935,6 +938,7 @@ impl AppConfig {
     /// `#[serde(skip)]` / `#[serde(skip_serializing)]` フィールドは対象外。
     pub(crate) fn persisted_eq(&self, other: &Self) -> bool {
         let Self {
+            disk_revision: _,
             cli_window_baseline: _,
             version,
             active_profile,

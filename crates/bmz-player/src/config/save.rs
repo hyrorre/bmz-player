@@ -1,14 +1,101 @@
+use std::fs::File;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
+use sha2::{Digest, Sha256};
 
 use super::app_config::{AppConfig, normalize_song_root_paths};
 use super::profile_config::ProfileConfig;
 
+#[derive(Debug)]
+struct SavedFile {
+    path: PathBuf,
+    digest: [u8; 32],
+}
+
+impl SavedFile {
+    fn new(path: &Path, text: &str) -> Self {
+        Self { path: path.to_owned(), digest: Sha256::digest(text).into() }
+    }
+}
+
+/// The ordered snapshots of one loaded config share successful writes. An
+/// independent load has its own baseline, even within the same process.
+#[derive(Clone, Debug, Default)]
+pub struct ConfigRevision(Arc<Mutex<Option<SavedFile>>>);
+
+impl ConfigRevision {
+    pub(super) fn loaded(path: &Path, text: &str) -> Self {
+        Self(Arc::new(Mutex::new(Some(SavedFile::new(path, text)))))
+    }
+
+    fn save(&self, path: &Path, content: &str) -> Result<()> {
+        let _lock = lock_config(path)?;
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(saved) = state.as_ref().filter(|saved| saved.path == path) {
+            let current = std::fs::read(path)
+                .with_context(|| format!("failed to check config {}", path.display()))?;
+            ensure!(
+                <[u8; 32]>::from(Sha256::digest(&current)) == saved.digest,
+                "{} changed on disk, reload before saving",
+                path.display()
+            );
+        }
+        atomic_write(path, content)?;
+        *state = Some(SavedFile::new(path, content));
+        Ok(())
+    }
+}
+
+// Lock a stable sidecar, not the file replaced by atomic_write. Removing the
+// sidecar after unlocking would split concurrent waiters across different files.
+fn lock_config(path: &Path) -> Result<File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_added_extension("lock"))?;
+    file.lock().with_context(|| format!("failed to lock {}", path.display()))?;
+    Ok(file)
+}
+
+// Startup and profile creation may race with another process on the first run.
+fn create_config(path: &Path, text: &str) -> Result<bool> {
+    let _lock = lock_config(path)?;
+    if path.try_exists()? {
+        return Ok(false);
+    }
+    atomic_write(path, text)?;
+    Ok(true)
+}
+
+pub(crate) fn create_default_app_config(path: &Path) -> Result<bool> {
+    create_config(path, &serialize_app_config(&AppConfig::default())?)
+}
+
+pub(crate) fn create_profile_config(path: &Path, profile: &ProfileConfig) -> Result<bool> {
+    create_config(path, &serialize_profile_config(profile)?)
+}
+
+pub(crate) fn update_app_config(
+    path: &Path,
+    edit: impl FnOnce(&mut AppConfig) -> Result<()>,
+) -> Result<()> {
+    let _lock = lock_config(path)?;
+    let mut config =
+        if path.try_exists()? { super::load::load_app_config(path)? } else { AppConfig::default() };
+    edit(&mut config)?;
+    atomic_write(path, &serialize_app_config(&config)?)
+}
+
 pub fn save_app_config(path: &Path, config: &AppConfig) -> Result<()> {
-    atomic_write(path, &serialize_app_config(config)?)?;
-    Ok(())
+    config.disk_revision.save(path, &serialize_app_config(config)?)
 }
 
 fn serialize_app_config(config: &AppConfig) -> Result<String> {
@@ -37,27 +124,28 @@ fn serialize_app_config(config: &AppConfig) -> Result<String> {
 }
 
 pub fn save_profile_config(path: &Path, profile: &ProfileConfig) -> Result<()> {
+    profile.disk_revision.save(path, &serialize_profile_config(profile)?)
+}
+
+fn serialize_profile_config(profile: &ProfileConfig) -> Result<String> {
     let mut profile = profile.clone();
     profile.clear_cli_play();
     profile.migrate_legacy_key_mode_conversion();
     profile.sync_active_play_mode();
     profile.normalize_play_mode_configs();
-    atomic_write(path, &toml::to_string_pretty(&profile)?)?;
-    Ok(())
+    Ok(toml::to_string_pretty(&profile)?)
 }
 
 fn atomic_write(path: &Path, content: &str) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    let parent = path.parent().context("missing config directory")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(content.as_bytes())?;
+    #[cfg(unix)]
+    if let Ok(existing) = std::fs::metadata(path) {
+        temp.as_file().set_permissions(existing.permissions())?;
     }
-
-    let tmp_path = path.with_extension("tmp");
-    {
-        let mut file = std::fs::File::create(&tmp_path)?;
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-    }
-    std::fs::rename(tmp_path, path)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).with_context(|| format!("failed to replace {}", path.display()))?;
     Ok(())
 }
 
@@ -68,6 +156,35 @@ mod profile;
 mod tests {
     use super::*;
     use crate::config::app_config::PathEntry;
+    use crate::config::load::load_profile_config;
+
+    #[test]
+    fn saves_leave_unrelated_temporary_files_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let other = path.with_extension("tmp");
+        std::fs::write(&other, "another writer").unwrap();
+        save_app_config(&path, &AppConfig::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "another writer");
+    }
+
+    #[test]
+    fn snapshots_share_successful_saves_but_reject_external_profile_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.toml");
+        save_profile_config(&path, &ProfileConfig::new_default("one", "First", 1)).unwrap();
+        let mut profile = load_profile_config(&path).unwrap();
+        profile.display_name = "Second".into();
+        save_profile_config(&path, &profile.clone()).unwrap();
+        profile.display_name = "Third".into();
+        save_profile_config(&path, &profile).unwrap();
+        let mut other = load_profile_config(&path).unwrap();
+        other.display_name = "External".into();
+        save_profile_config(&path, &other).unwrap();
+        assert!(save_profile_config(&path, &profile).is_err());
+        assert_eq!(load_profile_config(&path).unwrap().display_name, "External");
+    }
+
     #[test]
     fn gamecontroller_runtime_assignment_is_not_persisted_or_confused_with_gilrs() {
         let mut config = AppConfig::default();

@@ -832,6 +832,7 @@ impl ProfileConfig {
             },
             play_mode: BTreeMap::new(),
             active_play_mode: KeyMode::K7,
+            disk_revision: Default::default(),
             cli_play: None,
             input: crate::config::play_input::default_profile_input(),
             rival: RivalConfig {

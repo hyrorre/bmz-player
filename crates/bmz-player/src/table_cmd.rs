@@ -7,7 +7,7 @@ use futures_util::stream::{self, Stream, StreamExt};
 use crate::cli::TableCommand;
 use crate::config::app_config::DifficultyTableSource;
 use crate::config::load::load_app_config;
-use crate::config::save::save_app_config;
+use crate::config::save::update_app_config;
 use crate::paths::{AppPaths, resolve_app_paths};
 use crate::storage::library_db::LibraryDatabase;
 use crate::storage::migration::migrate_library_db;
@@ -92,17 +92,13 @@ pub async fn run_table_command_with_paths(cmd: TableCommand, app_paths: &AppPath
 async fn add_table(app_paths: &AppPaths, url: &str) -> Result<()> {
     app_paths.ensure_dirs()?;
 
-    let mut app_config = if app_paths.config_toml.exists() {
-        load_app_config(&app_paths.config_toml)?
-    } else {
-        Default::default()
-    };
-
-    if app_config.tables.sources.iter().any(|s| s.url == url) {
-        bail!("already configured: {url}");
-    }
-    app_config.tables.sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
-    save_app_config(&app_paths.config_toml, &app_config)?;
+    update_app_config(&app_paths.config_toml, |config| {
+        if config.tables.sources.iter().any(|s| s.url == url) {
+            bail!("already configured: {url}");
+        }
+        config.tables.sources.push(DifficultyTableSource { url: url.to_string(), enabled: true });
+        Ok(())
+    })?;
     println!("Added {url} to config");
 
     migrate_library_db(&app_paths.library_db)?;

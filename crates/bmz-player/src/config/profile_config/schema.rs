@@ -4,6 +4,8 @@ use super::*;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProfileConfig {
     #[serde(skip)]
+    pub disk_revision: crate::config::save::ConfigRevision,
+    #[serde(skip)]
     pub cli_play: Option<Box<(crate::cli::PlayOverrides, crate::cli::PlayOverrides)>>,
     pub version: u32,
     pub id: String,
@@ -1449,6 +1451,7 @@ impl ProfileConfig {
     /// `#[serde(skip)]` / `#[serde(skip_serializing)]` フィールドは対象外。
     pub(crate) fn persisted_eq(&self, other: &Self) -> bool {
         let Self {
+            disk_revision: _,
             cli_play: _,
             version,
             id,

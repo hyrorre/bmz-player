@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::cli::SongsCommand;
 use crate::config::app_config::{AppConfig, PathEntry};
 use crate::config::load::load_app_config;
-use crate::config::save::save_app_config;
+use crate::config::save::update_app_config;
 use crate::paths::display_library_path as display_path;
 use crate::paths::{AppPaths, normalize_library_path, resolve_app_paths};
 use crate::storage::library_db::LibraryDatabase;
@@ -409,14 +409,9 @@ fn root_folder_name(path: &str) -> &str {
 fn add_song_root(app_paths: &AppPaths, path: &str, recursive: bool, enabled: bool) -> Result<()> {
     app_paths.ensure_dirs()?;
 
-    let mut app_config = if app_paths.config_toml.exists() {
-        load_app_config(&app_paths.config_toml)?
-    } else {
-        Default::default()
-    };
-
-    add_song_root_entry(&mut app_config.songs.roots, path, recursive, enabled)?;
-    save_app_config(&app_paths.config_toml, &app_config)?;
+    update_app_config(&app_paths.config_toml, |config| {
+        add_song_root_entry(&mut config.songs.roots, path, recursive, enabled)
+    })?;
 
     println!("Added {path}");
     if !enabled {
@@ -569,6 +564,26 @@ mod tests {
         let other = root.path().join("plain.gz");
         std::fs::write(&other, b"fixture").unwrap();
         assert!(resolve_song_scan_target(other.to_str(), &[]).is_err());
+    }
+
+    #[test]
+    fn concurrent_song_additions_survive_in_the_same_config() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let barrier = std::sync::Barrier::new(6);
+        std::thread::scope(|scope| {
+            for index in 0..6 {
+                let paths = &data.paths;
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let root = paths.cache_dir.join(format!("songs{index}"));
+                    std::fs::create_dir_all(&root).unwrap();
+                    barrier.wait();
+                    add_song_root(paths, root.to_str().unwrap(), true, true).unwrap();
+                });
+            }
+        });
+        let saved = load_app_config(&data.paths.config_toml).unwrap();
+        assert_eq!(saved.songs.roots.len(), 6);
     }
 
     #[test]
