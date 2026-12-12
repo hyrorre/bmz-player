@@ -32,6 +32,7 @@ mod database_history;
 mod database_import;
 mod database_query;
 mod database_replay;
+pub(super) use database_replay::CourseStageReplay;
 mod database_stats;
 mod device_best;
 mod reconcile;

@@ -2249,7 +2249,7 @@ fn seven_to_nine_7k_rule_keeps_source_mode_for_result_and_ir() {
     );
 }
 
-fn session() -> GameSession {
+pub(crate) fn session() -> GameSession {
     let chart = Arc::new(chart());
     let timing_map = bmz_chart::timing::TimingMap::from_chart_timing_events(
         chart.metadata.initial_bpm,

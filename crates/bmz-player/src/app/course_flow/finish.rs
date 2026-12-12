@@ -180,6 +180,7 @@ impl WinitApp {
                 })
             })
             .collect();
+        let mut stage_replays = Vec::new();
         let replay_records: Vec<crate::storage::score_db::CourseReplayRecord> = course
             .entry_results
             .iter()
@@ -189,6 +190,7 @@ impl WinitApp {
                     return None;
                 }
                 let chart_sha256 = course_identity.as_ref()?.1.chart_sha256s.get(index).copied()?;
+                stage_replays.push(entry.finished.stored.clone());
                 Some(crate::storage::score_db::CourseReplayRecord {
                     position: index as i64,
                     chart_sha256,
@@ -335,7 +337,9 @@ impl WinitApp {
 
                         course_result.course_score_id = Some(course_score_id);
                         course_result.course_played_at = Some(played_at);
-                        let replay_complete = !any_assist
+                        course_result.stage_replays = stage_replays;
+                        let auto_save = !any_assist && self.boot.profile_config.replay.auto_save;
+                        let replay_complete = auto_save
                             && self
                                 .boot
                                 .score_db
@@ -349,7 +353,7 @@ impl WinitApp {
                                     );
                                     false
                                 });
-                        if !any_assist && !replay_complete {
+                        if auto_save && !replay_complete {
                             tracing::warn!(
                                 course_id,
                                 course_score_id,

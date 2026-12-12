@@ -104,7 +104,7 @@ settings-entry-description-random-mix-bpm-range = 随机课程中歌曲之间允
 settings-entry-description-random-mix-max-bpm = 随机课程中谱面 BPM 的上限。
 settings-entry-description-random-mix-min-bpm = 随机课程中谱面 BPM 的下限。
 settings-entry-description-random-mix-stages = 随机课程的歌曲数。
-settings-entry-description-replay-auto-save = 游玩结束时自动保存回放。
+settings-entry-description-replay-auto-save = 游玩结束时自动保存回放。关闭后，仍可在结算画面按数字键 1–4 手动保存。
 settings-entry-description-replay-slot-rule = 自动将回放保存到此槽位的条件。选择 SCORE UPDATE 时，仅在刷新分数时保存。
 settings-key-binding-description = 分配此操作使用的按键或按钮。
 settings-category-seven-to-nine = 7K→9K
@@ -949,6 +949,8 @@ toast-select-detail-menu-fallback = 已切换到旧版 Assist（{ $reason }）�
 toast-select-detail-menu-unknown-field = 已切换到旧版 Assist（{ $path } 中有未知字段“{ $field }”）。
 toast-select-replay-unavailable = 此项目没有可用的回放
 toast-result-replay-save-failed = 成绩已保存，但部分回放数据保存失败
+toast-result-replay-slot-saved = 已将回放保存到槽位 { $slot }
+toast-result-replay-slot-save-failed = 无法将回放保存到槽位
 toast-select-random-mix-empty = 没有符合RANDOM MIX条件的谱面
 toast-select-random-mix-failed = RANDOM MIX创建失败
 

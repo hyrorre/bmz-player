@@ -1,6 +1,79 @@
 use super::*;
+use crate::storage::course_score_db;
+
+pub(in crate::storage) struct CourseStageReplay {
+    pub history_id: i64,
+    pub played_at: i64,
+    pub record: CourseReplayRecord,
+}
+
+/// A manual save can follow a stage save of the same attempt. Never replace
+/// an existing history file or change a best earned by a different play.
+fn link_history_replay(
+    conn: &Connection,
+    history_id: i64,
+    chart_sha256: &[u8; 32],
+    played_at: i64,
+    path: &str,
+) -> Result<()> {
+    let linked = conn.execute(
+        "UPDATE score_history SET replay_path = ?4
+         WHERE id = ?1 AND chart_sha256 = ?2 AND played_at = ?3
+           AND replay_path IN ('', ?4)",
+        params![history_id, hash_to_hex(chart_sha256), played_at, path],
+    )?;
+    if linked != 1 {
+        bail!("play history unavailable or changed for replay save (id={history_id})");
+    }
+    conn.execute(
+        "UPDATE score_best SET replay_path = ?2
+         WHERE best_score_history_id = ?1 AND replay_path = ''",
+        params![history_id, path],
+    )?;
+    Ok(())
+}
 
 impl ScoreDatabase {
+    pub(in crate::storage) fn save_manual_replay_slot(
+        &mut self,
+        history_id: i64,
+        record: &ReplaySlotRecord,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        link_history_replay(
+            &tx,
+            history_id,
+            &record.chart_sha256,
+            record.played_at,
+            &record.replay_path,
+        )?;
+        upsert_replay_slot_on(&tx, record)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(in crate::storage) fn save_manual_course_replay_slot(
+        &mut self,
+        record: &CourseReplaySlotRecord,
+        stages: &[CourseStageReplay],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for stage in stages {
+            link_history_replay(
+                &tx,
+                stage.history_id,
+                &stage.record.chart_sha256,
+                stage.played_at,
+                &stage.record.replay_path,
+            )?;
+            course_score_db::insert_course_replay(&tx, record.course_score_id, &stage.record)?;
+        }
+        // Also validates that every played stage has a matching replay.
+        course_score_db::upsert_course_replay_slot(&tx, record)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn replay_slots_for_charts(&self, keys: &[ScoreKey]) -> Result<Vec<ReplaySlotSummary>> {
         let mut seen = HashSet::with_capacity(keys.len());
         let unique_keys = keys.iter().copied().filter(|key| seen.insert(*key)).collect::<Vec<_>>();

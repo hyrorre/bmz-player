@@ -276,7 +276,11 @@ impl WinitApp {
 
     /// 単曲 / コース（段位）リザルト。Key5/Key7 はフェードアウト後の hold 状態で
     /// retry arrange を決める。Key6 はゲージグラフ切替。
-    fn route_finished_play_keyboard(&mut self, input: &ResolvedInput, course_result: bool) {
+    pub(super) fn route_finished_play_keyboard(
+        &mut self,
+        input: &ResolvedInput,
+        course_result: bool,
+    ) {
         // フェードアウト中でも Key5/Key7 の押下状態は追跡し、
         // アニメーション終了時の retry arrange 判定に使う。
         self.sync_result_lane_holds_from_pressed_controls();

@@ -140,7 +140,7 @@ settings-entry-description-random-mix-bpm-range = ランダムコースの曲ど
 settings-entry-description-random-mix-max-bpm = ランダムコースに入れる譜面の BPM の上限です。
 settings-entry-description-random-mix-min-bpm = ランダムコースに入れる譜面の BPM の下限です。
 settings-entry-description-random-mix-stages = ランダムコースの曲数です。
-settings-entry-description-replay-auto-save = プレイが終わったときに、リプレイを自動で保存します。
+settings-entry-description-replay-auto-save = プレイ終了時にリプレイを保存します。オフでもリザルトで数字キーの1〜4を押すと手動で保存できます。
 settings-entry-description-replay-slot-rule = このスロットにリプレイを自動で保存する条件です。SCORE UPDATE なら、スコアを更新したときだけ保存します。
 settings-entry-description-language = メニューや設定の説明に使う言語です。曲名やスキンの文字は変わりません。
 settings-entry-description-show-fps = 1 秒間に描画している回数（FPS）を画面に表示します。
@@ -949,6 +949,8 @@ toast-select-detail-menu-fallback = 旧Assistに切り替えました（{ $reaso
 toast-select-detail-menu-unknown-field = 旧Assistに切り替えました（{ $path } の「{ $field }」は未定義です）
 toast-select-replay-unavailable = この項目にはリプレイがありません
 toast-result-replay-save-failed = スコアは保存しましたが、一部のリプレイを保存できませんでした
+toast-result-replay-slot-saved = リプレイをスロット { $slot } に保存しました
+toast-result-replay-slot-save-failed = リプレイをスロットに保存できませんでした
 toast-select-random-mix-empty = RANDOM MIXの条件に一致する譜面がありません
 toast-select-random-mix-failed = RANDOM MIXの作成に失敗しました
 

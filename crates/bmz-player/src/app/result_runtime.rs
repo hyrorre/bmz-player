@@ -309,6 +309,7 @@ pub(super) fn debug_boot_finished_play_session() -> FinishedPlaySession {
             replay_path: String::new(),
             replay_sha256: None,
             replay_save_failed: false,
+            pending_replay: None,
             slot_paths: [None, None, None, None],
             device_type: InputDeviceKind::Keyboard,
         },

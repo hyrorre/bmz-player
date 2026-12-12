@@ -272,20 +272,9 @@ fn insert_course_score_rows(
     }
 
     for replay in &record.replays {
-        if replay.replay_path.is_empty() {
-            continue;
+        if !replay.replay_path.is_empty() {
+            insert_course_replay(tx, course_score_id, replay)?;
         }
-        tx.execute(
-            "INSERT INTO course_replays (
-                course_score_id, position, chart_sha256, replay_path
-             ) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                course_score_id,
-                replay.position,
-                hash_to_hex(&replay.chart_sha256),
-                replay.replay_path,
-            ],
-        )?;
     }
 
     for trophy_name in &record.achieved_trophies {
@@ -301,6 +290,25 @@ fn insert_course_score_rows(
     }
 
     Ok(course_score_id)
+}
+
+pub(super) fn insert_course_replay(
+    tx: &Transaction<'_>,
+    course_score_id: i64,
+    replay: &CourseReplayRecord,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO course_replays (
+            course_score_id, position, chart_sha256, replay_path
+         ) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            course_score_id,
+            replay.position,
+            hash_to_hex(&replay.chart_sha256),
+            replay.replay_path,
+        ],
+    )?;
+    Ok(())
 }
 
 pub(super) fn insert_imported_course_replay(
@@ -904,7 +912,7 @@ pub(super) fn course_replay_attempt_is_complete(
 }
 
 pub(super) fn upsert_course_replay_slot(
-    conn: &mut Connection,
+    conn: &Connection,
     record: &CourseReplaySlotRecord,
 ) -> Result<()> {
     if record.slot > 3 {

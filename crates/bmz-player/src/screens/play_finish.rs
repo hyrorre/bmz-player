@@ -705,6 +705,7 @@ fn finish_session_snapshot_result(
                 replay_path: String::new(),
                 replay_sha256: None,
                 replay_save_failed: false,
+                pending_replay: None,
                 slot_paths: [None, None, None, None],
                 device_type: InputDeviceKind::Keyboard,
             }
@@ -1485,3 +1486,5 @@ fn ensure_storable_session(session: &GameSession, readiness: FinishSessionReadin
 #[cfg(test)]
 #[path = "play_finish/tests.rs"]
 mod tests;
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) use tests::session as fixture_finished_session;

@@ -190,6 +190,7 @@ fn course_result_summary_for_skin_uses_aggregate_course_values() {
             entry_summary(200, 120, 90, 2_000),
         ],
         entry_arranges: Vec::new(),
+        stage_replays: Vec::new(),
         total_ex_score: 320,
         max_ex_score: 800,
         // Failed course results keep the full course notes as the rank/rate

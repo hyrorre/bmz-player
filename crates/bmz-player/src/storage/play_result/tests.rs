@@ -193,11 +193,9 @@ fn store_play_result_skips_autoplay_replay_by_default() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-#[test]
-fn save_existing_replay_to_slot_reuses_the_history_file() {
-    let root = make_temp_dir("manual-replay-slot");
+fn manual_replay_fixture(root: &std::path::Path) -> (ProfilePaths, ScoreDatabase) {
     let paths = ProfilePaths {
-        root_dir: root.clone(),
+        root_dir: root.to_owned(),
         profile_toml: root.join("profile.toml"),
         collection_db: root.join("collection.db"),
         score_db: root.join("score.db"),
@@ -207,69 +205,91 @@ fn save_existing_replay_to_slot_reuses_the_history_file() {
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();
     run_migrations(&mut conn, SCORE_MIGRATIONS).unwrap();
-    let mut score_db = ScoreDatabase::from_connection(conn);
+    let score_db = ScoreDatabase::from_connection(conn);
+    (paths, score_db)
+}
+
+fn manual_replay_request(played_at: i64) -> StorePlayResultRequest {
+    StorePlayResultRequest {
+        judge_algorithm: JudgeAlgorithm::Combo,
+        ln_policy: LnScorePolicy::ForceLn,
+        double_option: DoubleOptionScoreBucket::Off,
+        applied_double_option: DoubleOption::Off,
+        played_at,
+        playtime_seconds: 0,
+        random_seed: Some(7),
+        gauge_option: String::new(),
+        rule_mode: String::new(),
+        assist_mask: 0,
+        kaleid: None,
+        judge_window_rates: None,
+        branch_decisions: None,
+        replay_events: vec![ReplayEvent {
+            applied_after: None,
+            lane: Lane::Key1,
+            kind: InputKind::Press,
+            time: TimeUs(10),
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: None,
+        }],
+        arrange: ArrangeOption::Normal,
+        arrange_2p: ArrangeOption::Normal,
+        arrange_seed: None,
+        arrange_seed_2p: None,
+        lr2_seed: None,
+        bms_random_choices: Vec::new(),
+        bms_switch_choices: Vec::new(),
+        seed_scheme: String::new(),
+        s_random_scheme: crate::screens::play_session::SRandomScheme::Lm120HzV1,
+        s_random_scheme_2p: None,
+        h_random_threshold_ms: None,
+        freq_semitones: 0,
+        freq_audio_mode: Default::default(),
+        arrange_pattern: None,
+        update_score: true,
+        mode: StorePlayResultMode::Normal,
+    }
+}
+
+fn save_manual_slot(
+    score_db: &mut ScoreDatabase,
+    paths: &ProfilePaths,
+    result: &PlayResult,
+    stored: &mut StoredPlayResult,
+    slot: u8,
+) -> Result<Option<String>> {
+    save_replay_to_slot(
+        score_db,
+        paths,
+        result,
+        stored,
+        LnScorePolicy::ForceLn,
+        DoubleOptionScoreBucket::Off,
+        bmz_gameplay::rule::RuleMode::Beatoraja,
+        slot,
+    )
+}
+
+#[test]
+fn save_existing_replay_to_slot_reuses_the_history_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let (paths, mut score_db) = manual_replay_fixture(root);
     let config = ReplayConfig { auto_save: true, slot_rules: [ReplaySlotRule::Disabled; 4] };
     let result = play_result(false);
-    let stored = store_play_result(
+    let mut stored = store_play_result(
         &mut score_db,
         &paths,
         &config,
         &result,
-        StorePlayResultRequest {
-            judge_algorithm: JudgeAlgorithm::Combo,
-            ln_policy: LnScorePolicy::ForceLn,
-            double_option: DoubleOptionScoreBucket::Off,
-            applied_double_option: DoubleOption::Off,
-            played_at: 1_700_000_070,
-            playtime_seconds: 0,
-            random_seed: Some(7),
-            gauge_option: String::new(),
-            rule_mode: String::new(),
-            assist_mask: 0,
-            kaleid: None,
-            judge_window_rates: None,
-            branch_decisions: None,
-            replay_events: vec![ReplayEvent {
-                applied_after: None,
-                lane: Lane::Key1,
-                kind: InputKind::Press,
-                time: TimeUs(10),
-                device_kind: InputDeviceKind::Keyboard,
-                scratch_direction: None,
-            }],
-            arrange: ArrangeOption::Normal,
-            arrange_2p: ArrangeOption::Normal,
-            arrange_seed: None,
-            arrange_seed_2p: None,
-            lr2_seed: None,
-            bms_random_choices: Vec::new(),
-            bms_switch_choices: Vec::new(),
-            seed_scheme: String::new(),
-            s_random_scheme: crate::screens::play_session::SRandomScheme::Lm120HzV1,
-            s_random_scheme_2p: None,
-            h_random_threshold_ms: None,
-            freq_semitones: 0,
-            freq_audio_mode: Default::default(),
-            arrange_pattern: None,
-            update_score: true,
-            mode: StorePlayResultMode::Normal,
-        },
+        manual_replay_request(1_700_000_070),
     )
     .unwrap();
-
-    let saved = save_existing_replay_to_slot(
-        &mut score_db,
-        &paths,
-        &result,
-        &stored,
-        LnScorePolicy::ForceLn,
-        DoubleOptionScoreBucket::Off,
-        bmz_gameplay::rule::RuleMode::Beatoraja,
-        2,
-    )
-    .unwrap()
-    .expect("manual slot path");
-
+    let before = stored.replay_path.clone();
+    let saved = save_manual_slot(&mut score_db, &paths, &result, &mut stored, 2)
+        .unwrap()
+        .expect("manual slot path");
+    assert_eq!(saved, before);
     assert_eq!(saved, stored.replay_path);
     assert!(root.join(&saved).is_file());
     assert_eq!(std::fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
@@ -278,8 +298,257 @@ fn save_existing_replay_to_slot_reuses_the_history_file() {
     assert_eq!(slot.rule, ReplaySlotRule::Always);
     assert_eq!(slot.replay_path, saved);
     assert_eq!(slot.played_at, 1_700_000_070);
+}
 
-    std::fs::remove_dir_all(root).unwrap();
+#[test]
+fn manual_save_when_auto_save_is_off_writes_one_history_file_and_reuses_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
+    let config = ReplayConfig { auto_save: false, slot_rules: [ReplaySlotRule::Always; 4] };
+    let result = play_result(false);
+    let request = manual_replay_request(1_700_000_071);
+    let mut stored = store_play_result(&mut db, &paths, &config, &result, request).unwrap();
+    let key = super::super::score_db::ScoreKey::new(result.chart_sha256, LnScorePolicy::ForceLn);
+    assert!(!stored.replay_save_failed);
+    assert!(stored.replay_path.is_empty());
+    assert!(stored.replay_sha256.is_none());
+    assert!(db.replay_path_for_history(stored.score_history_id).unwrap().is_none());
+    assert!(db.replay_slots_for_chart(key).unwrap().iter().all(Option::is_none));
+    assert!(save_manual_slot(&mut db, &paths, &result, &mut stored, 4).unwrap().is_none());
+    assert!(!paths.replay_dir.exists());
+
+    let path =
+        save_manual_slot(&mut db, &paths, &result, &mut stored, 0).unwrap().expect("manual save");
+    assert_eq!(stored.replay_path, path);
+    assert!(stored.replay_sha256.is_some());
+    assert_eq!(db.replay_path_for_history(stored.score_history_id).unwrap().as_ref(), Some(&path));
+    assert_eq!(db.best_scores_for_charts(&[key]).unwrap()[0].replay_path, path);
+    let replay = crate::storage::replay::load_replay_for_chart(
+        &temp.path().join(&path),
+        result.chart_sha256,
+    )
+    .unwrap();
+    assert_eq!(replay.played_at, 1_700_000_071);
+    assert_eq!(replay.random_seed, Some(7));
+    assert_eq!(replay.events.len(), 1);
+    assert_eq!(replay.events[0].time, TimeUs(10));
+    for slot in [1, 2, 3, 0] {
+        let saved = save_manual_slot(&mut db, &paths, &result, &mut stored, slot).unwrap();
+        assert_eq!(saved.as_ref(), Some(&path));
+        let row = db.replay_slot(key, slot).unwrap().unwrap();
+        assert_eq!(row.replay_path, path);
+        assert_eq!(row.played_at, replay.played_at);
+    }
+    assert_eq!(std::fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
+    assert_eq!(db.recent_history(10, 0).unwrap().len(), 1);
+}
+
+#[test]
+fn manual_save_failure_preserves_the_previous_slot_and_allows_a_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
+    let mut config = ReplayConfig { auto_save: true, slot_rules: [ReplaySlotRule::Always; 4] };
+    let result = play_result(false);
+    let old =
+        store_play_result(&mut db, &paths, &config, &result, manual_replay_request(1)).unwrap();
+    config.auto_save = false;
+    let mut stored =
+        store_play_result(&mut db, &paths, &config, &result, manual_replay_request(2)).unwrap();
+    let key = super::super::score_db::ScoreKey::new(result.chart_sha256, LnScorePolicy::ForceLn);
+    let mut blocked = paths.clone();
+    blocked.replay_dir = temp.path().join("blocked");
+    std::fs::write(&blocked.replay_dir, []).unwrap();
+    assert!(save_manual_slot(&mut db, &blocked, &result, &mut stored, 1).is_err());
+    assert!(db.replay_path_for_history(stored.score_history_id).unwrap().is_none());
+    assert_eq!(db.replay_slot(key, 1).unwrap().unwrap().replay_path, old.replay_path);
+    let path = save_manual_slot(&mut db, &paths, &result, &mut stored, 1).unwrap().unwrap();
+    assert_ne!(old.replay_path, path);
+    assert_eq!(db.replay_slot(key, 1).unwrap().unwrap().replay_path, path);
+    assert_eq!(db.replay_slot(key, 0).unwrap().unwrap().replay_path, old.replay_path);
+    assert_eq!(std::fs::read_dir(&paths.replay_dir).unwrap().count(), 2);
+}
+
+#[test]
+fn manual_slot_failure_rolls_back_history_best_and_file_until_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
+    let config = ReplayConfig { auto_save: false, slot_rules: [ReplaySlotRule::Disabled; 4] };
+    let mut result = play_result(false);
+    let mut first =
+        store_play_result(&mut db, &paths, &config, &result, manual_replay_request(1)).unwrap();
+    let key = super::super::score_db::ScoreKey::new(result.chart_sha256, LnScorePolicy::ForceLn);
+    let original = save_manual_slot(&mut db, &paths, &result, &mut first, 1).unwrap().unwrap();
+    result.score.judges.fast_pgreat = 1;
+    let mut best =
+        store_play_result(&mut db, &paths, &config, &result, manual_replay_request(2)).unwrap();
+    db.conn()
+        .execute_batch(
+            "CREATE TRIGGER fail_slot BEFORE UPDATE ON replay_slots
+         BEGIN SELECT RAISE(ABORT, 'test slot failure'); END;",
+        )
+        .unwrap();
+    assert!(save_manual_slot(&mut db, &paths, &result, &mut best, 1).is_err());
+    assert!(db.replay_path_for_history(best.score_history_id).unwrap().is_none());
+    assert!(db.best_scores_for_charts(&[key]).unwrap()[0].replay_path.is_empty());
+    assert_eq!(db.replay_slot(key, 1).unwrap().unwrap().replay_path, original);
+    assert!(best.slot_paths[1].is_none());
+    assert!(best.pending_replay.is_some());
+    assert_eq!(std::fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
+    db.conn().execute_batch("DROP TRIGGER fail_slot").unwrap();
+    let best_path = save_manual_slot(&mut db, &paths, &result, &mut best, 1).unwrap().unwrap();
+    assert!(best.pending_replay.is_none());
+    assert_eq!(best.slot_paths[1].as_ref(), Some(&best_path));
+    assert_eq!(db.best_scores_for_charts(&[key]).unwrap()[0].replay_path, best_path);
+    assert!(paths.root_dir.join(original).is_file());
+
+    result.score.judges.fast_pgreat = 0;
+    let mut other =
+        store_play_result(&mut db, &paths, &config, &result, manual_replay_request(3)).unwrap();
+    let other_path = save_manual_slot(&mut db, &paths, &result, &mut other, 2).unwrap().unwrap();
+    assert_ne!(other_path, best_path);
+    assert_eq!(db.best_scores_for_charts(&[key]).unwrap()[0].replay_path, best_path);
+    assert_eq!(db.recent_history(10, 0).unwrap().len(), 3);
+}
+
+#[test]
+fn manual_course_save_reuses_stage_save_and_rolls_back_incomplete_attempts() {
+    use crate::storage::score_db::{CourseScoreChartRecord, CourseScoreInsert};
+
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
+    let config = ReplayConfig { auto_save: false, slot_rules: [ReplaySlotRule::Always; 4] };
+    let result = play_result(false);
+    // The same chart can appear more than once in a course.
+    let [first, mut last] = [10, 20].map(|played_at| {
+        let mut request = manual_replay_request(played_at);
+        request.mode = StorePlayResultMode::CourseStage;
+        store_play_result(&mut db, &paths, &config, &result, request).unwrap()
+    });
+    let mut plays = vec![first.clone(), last.clone()];
+    let id = db
+        .insert_course_score(&CourseScoreInsert {
+            course_hash: "manual".into(),
+            ln_policy: LnScorePolicy::ForceLn,
+            rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
+            source: "local".into(),
+            course_key: "test".into(),
+            title: "Manual".into(),
+            kind: "dan".into(),
+            constraints_json: "{}".into(),
+            chart_sha256s_json: "[]".into(),
+            ex_score: 0,
+            max_ex_score: 4,
+            clear_type: "Normal".into(),
+            gauge_type: "Normal".into(),
+            gauge_value: 80.0,
+            max_combo: 0,
+            bp: 2,
+            course_failed: false,
+            course_clear: true,
+            arrange: "Normal".into(),
+            trophies_json: "[]".into(),
+            played_at: 20,
+            charts: (0..2)
+                .map(|position| CourseScoreChartRecord {
+                    position,
+                    chart_sha256: result.chart_sha256,
+                    ex_score: 0,
+                    max_combo: 0,
+                    clear_type: "Normal".into(),
+                    gauge_value: 80.0,
+                })
+                .collect(),
+            replays: vec![],
+            achieved_trophies: vec![],
+        })
+        .unwrap();
+    db.tag_score_history_with_course(&[first.score_history_id, last.score_history_id], id).unwrap();
+    let mut record = CourseReplaySlotRecord {
+        course_hash: "manual".into(),
+        ln_policy: LnScorePolicy::ForceLn,
+        rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
+        slot: 2,
+        rule: ReplaySlotRule::Always.as_str().into(),
+        course_score_id: id,
+        played_at: 20,
+        ex_score: 0,
+        bp: 2,
+        max_combo: 0,
+        clear_rank: ClearType::Normal as u8,
+    };
+    assert!(!paths.replay_dir.exists());
+    assert!(!db.course_replay_attempt_is_complete(id).unwrap());
+    let last_path = save_manual_slot(&mut db, &paths, &result, &mut last, 0).unwrap().unwrap();
+    let final_stage = plays.pop().unwrap();
+    assert!(save_course_replay_to_slot(&mut db, &paths, &mut plays, &record).is_err());
+    assert!(db.list_course_replays(id).unwrap().is_empty());
+    assert!(db.replay_path_for_history(first.score_history_id).unwrap().is_none());
+    assert_eq!(std::fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
+    plays.push(final_stage);
+    let stage_file = paths.root_dir.join(&last_path);
+    let original = std::fs::read(&stage_file).unwrap();
+    std::fs::write(&stage_file, b"broken replay").unwrap();
+    assert!(save_course_replay_to_slot(&mut db, &paths, &mut plays, &record).is_err());
+    assert!(save_manual_slot(&mut db, &paths, &result, &mut last, 2).is_err());
+    assert_eq!(std::fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
+    assert!(db.list_course_replays(id).unwrap().is_empty());
+    std::fs::write(&stage_file, &original).unwrap();
+    save_course_replay_to_slot(&mut db, &paths, &mut plays, &record).unwrap();
+    assert!(plays.iter().all(|play| play.pending_replay.is_none()));
+    assert!(db.course_replay_attempt_is_complete(id).unwrap());
+    let stages = db.list_course_replays(id).unwrap();
+    assert_eq!(stages.len(), 2);
+    assert_eq!(stages[1].replay_path, last_path);
+    assert_ne!(stages[0].replay_path, last_path);
+    assert_eq!(
+        db.replay_path_for_history(first.score_history_id).unwrap().as_ref(),
+        Some(&stages[0].replay_path)
+    );
+    for (row, time) in stages.iter().zip([10, 20]) {
+        let file = crate::storage::replay::load_replay_for_chart(
+            &paths.root_dir.join(&row.replay_path),
+            row.chart_sha256,
+        )
+        .unwrap();
+        assert_eq!(file.played_at, time);
+    }
+    record.slot = 3;
+    // A valid replay for the same chart still belongs to a different play.
+    std::fs::copy(paths.root_dir.join(&stages[0].replay_path), &stage_file).unwrap();
+    assert!(save_course_replay_to_slot(&mut db, &paths, &mut plays, &record).is_err());
+    assert!(
+        db.course_replay_slot("manual", record.ln_policy, record.rule_mode, 3).unwrap().is_none()
+    );
+    std::fs::write(&stage_file, original).unwrap();
+    save_course_replay_to_slot(&mut db, &paths, &mut plays, &record).unwrap();
+    assert_eq!(std::fs::read_dir(&paths.replay_dir).unwrap().count(), 2);
+    assert_eq!(
+        db.course_replay_slot_presence("manual", record.ln_policy, record.rule_mode).unwrap(),
+        [false, false, true, true]
+    );
+    std::fs::remove_file(paths.root_dir.join(&last_path)).unwrap();
+    record.slot = 1;
+    assert!(save_course_replay_to_slot(&mut db, &paths, &mut plays, &record).is_err());
+    assert!(
+        db.course_replay_slot("manual", record.ln_policy, record.rule_mode, 1).unwrap().is_none()
+    );
+}
+
+#[test]
+fn no_manual_request_or_ineligible_play_never_creates_a_replay() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
+    let config = ReplayConfig { auto_save: false, slot_rules: [ReplaySlotRule::Always; 4] };
+    let result = play_result(false);
+    drop(store_play_result(&mut db, &paths, &config, &result, manual_replay_request(1)).unwrap());
+    for (autoplay, update_score) in [(true, true), (false, false)] {
+        let mut request = manual_replay_request(2);
+        request.update_score = update_score;
+        let result = play_result(autoplay);
+        let mut stored = store_play_result(&mut db, &paths, &config, &result, request).unwrap();
+        assert!(save_manual_slot(&mut db, &paths, &result, &mut stored, 0).unwrap().is_none());
+    }
+    assert!(!paths.replay_dir.exists());
 }
 
 #[test]

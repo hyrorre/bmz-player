@@ -104,7 +104,7 @@ settings-entry-description-random-mix-bpm-range = 랜덤 코스의 곡끼리 허
 settings-entry-description-random-mix-max-bpm = 랜덤 코스에 넣을 채보 BPM의 상한입니다.
 settings-entry-description-random-mix-min-bpm = 랜덤 코스에 넣을 채보 BPM의 하한입니다.
 settings-entry-description-random-mix-stages = 랜덤 코스의 곡 수입니다.
-settings-entry-description-replay-auto-save = 플레이가 끝나면 리플레이를 자동으로 저장합니다.
+settings-entry-description-replay-auto-save = 플레이가 끝나면 리플레이를 자동으로 저장합니다. 꺼도 결과 화면에서 숫자 키 1~4를 눌러 직접 저장할 수 있습니다.
 settings-entry-description-replay-slot-rule = 이 슬롯에 리플레이를 자동으로 저장하는 조건입니다. SCORE UPDATE라면 점수를 갱신했을 때만 저장합니다.
 settings-key-binding-description = 이 조작에 사용할 키나 버튼을 할당합니다.
 settings-category-seven-to-nine = 7K→9K
@@ -949,6 +949,8 @@ toast-select-detail-menu-fallback = 기존 Assist를 사용합니다({ $reason }
 toast-select-detail-menu-unknown-field = 기존 Assist를 사용합니다({ $path }의 알 수 없는 필드 “{ $field }”).
 toast-select-replay-unavailable = 이 항목에는 리플레이가 없습니다
 toast-result-replay-save-failed = 스코어는 저장했지만 일부 리플레이 데이터를 저장하지 못했습니다
+toast-result-replay-slot-saved = 슬롯 { $slot }에 리플레이를 저장했습니다
+toast-result-replay-slot-save-failed = 리플레이를 슬롯에 저장하지 못했습니다
 toast-select-random-mix-empty = RANDOM MIX 조건에 맞는 채보가 없습니다
 toast-select-random-mix-failed = RANDOM MIX를 만들지 못했습니다
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::screens::play_finish::FinishResultMode;
 use bmz_gameplay::input::backend::DeviceTimestamp;
 use winit::platform::windows::EventLoopBuilderExtWindows;
 
@@ -85,6 +86,162 @@ fn with_result_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
     test(app, chart_id, &path);
 }
 
+fn finish_replay_fixture(
+    app: &mut WinitApp,
+    path: &std::path::Path,
+    played_at: i64,
+    finish_mode: FinishResultMode,
+) -> FinishedPlaySession {
+    use crate::screens::play_finish::{
+        FinishSessionResultRequest, finish_session_result, fixture_finished_session,
+    };
+    use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};
+
+    let mut session = fixture_finished_session();
+    session.chart = Arc::new(bmz_chart::import::import_chart(path, Some(1), false).unwrap().chart);
+    session.replay_recorder.record(InputEvent {
+        lane: Lane::Key1,
+        kind: InputKind::Press,
+        time: bmz_core::time::TimeUs(10),
+        source: InputSource::Human,
+        device_kind: InputDeviceKind::Keyboard,
+        scratch_direction: None,
+    });
+    let key = crate::storage::score_db::ScoreKey::new(
+        session.chart.identity.file_sha256,
+        crate::ln_policy::LnScorePolicy::ForceLn,
+    );
+    app.boot.profile_config.replay.auto_save = false;
+    finish_session_result(
+        &mut app.boot.score_db,
+        &mut app.boot.network_db,
+        FinishSessionResultRequest {
+            profile_paths: &app.boot.profile_paths,
+            replay_config: &app.boot.profile_config.replay,
+            ir_config: &Default::default(),
+            session: &session,
+            played_at,
+            applied_arrange: &Default::default(),
+            source_ln_profile: crate::ln_policy::ChartLnProfile::from_chart(&session.chart),
+            chart_length_ms: None,
+            play_duration_ms: None,
+            target_ex_score: None,
+            score_key: key,
+            practice_mode: false,
+            finish_mode,
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn result_replay_digits_and_skin_save_with_auto_save_off() {
+    with_result_app(|mut app, chart_id, path| {
+        enter_result(&mut app, chart_id);
+        let finished = finish_replay_fixture(&mut app, path, 1234, FinishResultMode::Normal);
+        let key = crate::storage::score_db::ScoreKey::new(
+            finished.result.chart_sha256,
+            finished.ln_policy,
+        );
+        let id = finished.stored.score_history_id;
+        app.result.finished_play = Some(finished);
+        let press = |app: &mut WinitApp, code: KeyCode, repeat| {
+            let control = physical_key_to_control(PhysicalKey::Code(code)).unwrap();
+            app.route_finished_play_keyboard(&app.test_input(&control, true, repeat), false);
+        };
+        assert!(app.result_input_ready());
+        press(&mut app, KeyCode::Digit1, true);
+        assert!(app.boot.score_db.replay_path_for_history(id).unwrap().is_none());
+        app.boot
+            .score_db
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER block_slot BEFORE INSERT ON replay_slots
+             BEGIN SELECT RAISE(ABORT, 'test save failure'); END;",
+            )
+            .unwrap();
+        press(&mut app, KeyCode::Digit1, false);
+        let text = Localizer::new(app.boot.profile_config.ui.locale());
+        assert_eq!(
+            app.build_overlay_snapshot(None).system_message,
+            text.text("toast-result-replay-slot-save-failed")
+        );
+        let AppSceneSnapshot::Result(snapshot) = app.scene_snapshot() else { panic!() };
+        assert!(!snapshot.replay_saved);
+        assert_eq!(snapshot.saved_replay_slots, [false; 4]);
+        app.boot.score_db.conn().execute_batch("DROP TRIGGER block_slot").unwrap();
+        for code in [KeyCode::Digit1, KeyCode::Numpad2, KeyCode::Digit3] {
+            press(&mut app, code, false);
+        }
+        app.execute_result_skin_event(318);
+        let mut args = FluentArgs::new();
+        args.set("slot", 4);
+        assert_eq!(
+            app.build_overlay_snapshot(None).system_message,
+            text.format("toast-result-replay-slot-saved", &args)
+        );
+        let AppSceneSnapshot::Result(snapshot) = app.scene_snapshot() else { panic!() };
+        assert!(snapshot.replay_saved);
+        assert_eq!(snapshot.saved_replay_slots, [true; 4]);
+        assert_eq!(snapshot.replay_slots, [true; 4]);
+        let path = app.boot.score_db.replay_path_for_history(id).unwrap().unwrap();
+        for slot in app.boot.score_db.replay_slots_for_chart(key).unwrap() {
+            assert_eq!(slot.unwrap().replay_path, path);
+        }
+        let file = crate::storage::replay::load_replay_for_chart(
+            &app.boot.profile_paths.root_dir.join(path),
+            key.chart_sha256,
+        )
+        .unwrap();
+        assert_eq!(file.events.len(), 1);
+        assert_eq!(file.events[0].time, bmz_core::time::TimeUs(10));
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn course_replay_manual_save_after_the_last_stage_uses_the_same_history_file() {
+    use crate::app::tests::{course_sources::course_definition, course_transitions::active_course};
+
+    with_result_app(|mut app, chart_id, path| {
+        enter_result(&mut app, chart_id);
+        let first = finish_replay_fixture(&mut app, path, 100, FinishResultMode::CourseStage);
+        let last = finish_replay_fixture(&mut app, path, 200, FinishResultMode::CourseStage);
+        let first_id = first.stored.score_history_id;
+        let last_id = last.stored.score_history_id;
+        let definition = course_definition(chart_id, first.result.chart_sha256);
+        let course_id = app.boot.library_db.upsert_course("test", &definition, 0, 1).unwrap();
+        let mut course = active_course(course_id, &definition, 1);
+        course.entry_results[0].finished = first;
+        app.play.active_course = Some(course);
+        app.prepare_terminal_course_finish(chart_id, &last);
+        assert!(app.result.prepared_course_finish.is_some());
+        app.advance_course_after_finish(last);
+        assert!(app.is_course_intermediate_result());
+        assert!(app.boot.score_db.replay_path_for_history(last_id).unwrap().is_none());
+        app.execute_result_skin_event(19);
+        let last_path = app.boot.score_db.replay_path_for_history(last_id).unwrap().unwrap();
+        app.finish_course_after_intermediate_result();
+        let course = app.result.finished_course.as_ref().unwrap();
+        let id = course.course_score_id.unwrap();
+        assert_eq!(course.saved_replay_slots, [false; 4]);
+        assert!(app.boot.score_db.replay_path_for_history(first_id).unwrap().is_none());
+        let AppSceneSnapshot::Result(snapshot) = app.scene_snapshot() else { panic!() };
+        assert!(!snapshot.replay_saved);
+        app.execute_result_skin_event(316);
+        let AppSceneSnapshot::Result(snapshot) = app.scene_snapshot() else { panic!() };
+        assert!(snapshot.replay_saved);
+        assert_eq!(snapshot.saved_replay_slots, [false, true, false, false]);
+        let files = app.boot.score_db.list_course_replays(id).unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[1].replay_path, last_path);
+        assert_ne!(files[0].replay_path, last_path);
+        assert_eq!(app.boot.score_db.recent_history(10, 0).unwrap().len(), 2);
+        assert_eq!(std::fs::read_dir(&app.boot.profile_paths.replay_dir).unwrap().count(), 2);
+    });
+}
+
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
@@ -121,9 +278,14 @@ fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
         assert!(app.build_overlay_snapshot(None).system_message.is_empty());
         let primary_lua = app.result_lua_runtime_state(ResultSkinSlot::Normal, false, None);
         assert_eq!(primary_lua.text_values[&1987], "beatoraja");
+        app.show_left_overlay_toast("REPLAY 4");
         let f7 = PhysicalControl::KeyboardKey("F7".into());
         assert!(app.handle_result_control(&app.test_input(&f7, true, false)));
         assert_eq!(app.current_result_summary().unwrap().ex_score, 17);
+        let message = app.build_overlay_snapshot(None).system_message;
+        assert!(message.starts_with("DX · "));
+        assert!(message.ends_with(" | REPLAY 4"));
+        app.smoke.left_overlay_toast = None;
         assert!(app.build_overlay_snapshot(None).system_message.starts_with("DX · "));
         let lua = app.result_lua_runtime_state(ResultSkinSlot::Normal, false, None);
         assert_eq!(lua.number_values[&1987], 2);

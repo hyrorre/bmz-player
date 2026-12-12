@@ -156,7 +156,7 @@ impl ScoreDatabase {
     }
 
     pub fn upsert_course_replay_slot(&mut self, record: &CourseReplaySlotRecord) -> Result<()> {
-        super::super::course_score_db::upsert_course_replay_slot(&mut self.conn, record)
+        super::super::course_score_db::upsert_course_replay_slot(&self.conn, record)
     }
 
     pub fn course_replay_slot(

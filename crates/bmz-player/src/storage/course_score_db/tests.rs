@@ -397,8 +397,8 @@ fn replay_slots_are_keyed_by_course_hash() {
     let mut conn = open_conn();
     let score_id =
         insert_course_score(&mut conn, &sample_score("course-a", 500, "Normal", 10)).unwrap();
-    upsert_course_replay_slot(&mut conn, &sample_slot("course-a", 0, score_id, 500)).unwrap();
-    upsert_course_replay_slot(&mut conn, &sample_slot("course-a", 3, score_id, 700)).unwrap();
+    upsert_course_replay_slot(&conn, &sample_slot("course-a", 0, score_id, 500)).unwrap();
+    upsert_course_replay_slot(&conn, &sample_slot("course-a", 3, score_id, 700)).unwrap();
 
     let slot =
         course_replay_slot(&conn, "course-a", LN_POLICY, RuleMode::Beatoraja, 3).unwrap().unwrap();
@@ -571,9 +571,7 @@ fn replay_slots_require_complete_matching_course_replays() {
     missing.replays.clear();
     let missing_id = insert_course_score(&mut conn, &missing).unwrap();
     assert!(!course_replay_attempt_is_complete(&conn, missing_id).unwrap());
-    assert!(
-        upsert_course_replay_slot(&mut conn, &sample_slot("missing", 0, missing_id, 500)).is_err()
-    );
+    assert!(upsert_course_replay_slot(&conn, &sample_slot("missing", 0, missing_id, 500)).is_err());
 
     let mut mismatched = sample_score("mismatched", 500, "Normal", 30);
     mismatched.replays[0].chart_sha256 = [2; 32];
@@ -606,10 +604,10 @@ fn course_replay_slots_are_separate_per_ln_policy() {
     force_cn.ln_policy = LnScorePolicy::ForceCn;
     let force_cn_id = insert_course_score(&mut conn, &force_cn).unwrap();
 
-    upsert_course_replay_slot(&mut conn, &sample_slot("course-a", 0, force_ln_id, 500)).unwrap();
+    upsert_course_replay_slot(&conn, &sample_slot("course-a", 0, force_ln_id, 500)).unwrap();
     let mut force_cn_slot = sample_slot("course-a", 0, force_cn_id, 700);
     force_cn_slot.ln_policy = LnScorePolicy::ForceCn;
-    upsert_course_replay_slot(&mut conn, &force_cn_slot).unwrap();
+    upsert_course_replay_slot(&conn, &force_cn_slot).unwrap();
 
     let force_ln =
         course_replay_slot(&conn, "course-a", LnScorePolicy::ForceLn, RuleMode::Beatoraja, 0)
@@ -679,10 +677,10 @@ fn course_replay_slots_are_separate_per_rule_mode() {
     let mut dx = sample_score("course-a", 700, "Normal", 20);
     dx.rule_mode = RuleMode::Dx;
     let dx_id = insert_course_score(&mut conn, &dx).unwrap();
-    upsert_course_replay_slot(&mut conn, &sample_slot("course-a", 0, beatoraja_id, 500)).unwrap();
+    upsert_course_replay_slot(&conn, &sample_slot("course-a", 0, beatoraja_id, 500)).unwrap();
     let mut dx_slot = sample_slot("course-a", 0, dx_id, 700);
     dx_slot.rule_mode = RuleMode::Dx;
-    upsert_course_replay_slot(&mut conn, &dx_slot).unwrap();
+    upsert_course_replay_slot(&conn, &dx_slot).unwrap();
 
     let beatoraja =
         course_replay_slot(&conn, "course-a", LN_POLICY, RuleMode::Beatoraja, 0).unwrap().unwrap();

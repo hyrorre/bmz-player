@@ -265,7 +265,8 @@ impl WinitApp {
                         as i64,
                     auto_scratch: self.boot.profile_config.play.assist.auto_scratch,
                     score_history_id: summary.score_history_id,
-                    replay_saved: !summary.replay_path.is_empty(),
+                    replay_saved: !summary.replay_path.is_empty()
+                        || summary.saved_replay_slots.iter().any(|saved| *saved),
                     replay_slots: summary.replay_slots,
                     saved_replay_slots: summary.saved_replay_slots,
                     best_ex_score: summary.best_ex_score,
@@ -407,13 +408,36 @@ impl WinitApp {
     pub(super) fn build_overlay_snapshot(&self, song_scan_status: Option<&str>) -> OverlaySnapshot {
         let view = self.view_state();
         let toast = self.visible_overlay_toast();
+        let mut system_message = left_overlay_text(
+            &view,
+            toast.map(|toast| toast.message.as_str()),
+            song_scan_status,
+            || self.background_task_overlay_text(),
+        );
+        // A replay save and a rule switch both have brief feedback. Keep the
+        // rule visible even while a toast takes priority over background work.
+        if view == AppViewState::Result
+            && let Some(play) = &self.result.finished_play
+            && self.result.result_rule_switched_at.is_some_and(|at| {
+                at >= self.result.result_scene_started_at
+                    && at.elapsed() < LEFT_OVERLAY_TOAST_DURATION
+            })
+        {
+            let (rule, status) = match play.comparison() {
+                Some(c) if c.interrupted => (c.rule, "result-rule-interrupted"),
+                Some(c) => (c.rule, "result-rule-comparison"),
+                None => (play.rule_mode, "profile-play-rule"),
+            };
+            let text = Localizer::new(self.boot.profile_config.ui.locale());
+            let mut label = format!("{} · {}", rule.display_name(), text.text(status));
+            if !system_message.is_empty() {
+                label.push_str(" | ");
+                label.push_str(&system_message);
+            }
+            system_message = label;
+        }
         OverlaySnapshot {
-            system_message: left_overlay_text(
-                &view,
-                toast.map(|toast| toast.message.as_str()),
-                song_scan_status,
-                || self.background_task_overlay_text(),
-            ),
+            system_message,
             play_notice: toast
                 .filter(|toast| view == AppViewState::Play && toast.visible_during_play)
                 .map(|toast| toast.message.as_str())
@@ -436,20 +460,6 @@ impl WinitApp {
     fn background_task_overlay_text(&self) -> String {
         let mut tasks = Vec::new();
         let text = Localizer::new(self.boot.profile_config.ui.locale());
-        if self.view_state() == AppViewState::Result
-            && let Some(play) = &self.result.finished_play
-            && self.result.result_rule_switched_at.is_some_and(|at| {
-                at >= self.result.result_scene_started_at
-                    && at.elapsed() < LEFT_OVERLAY_TOAST_DURATION
-            })
-        {
-            let (rule, status) = match play.comparison() {
-                Some(c) if c.interrupted => (c.rule, "result-rule-interrupted"),
-                Some(c) => (c.rule, "result-rule-comparison"),
-                None => (play.rule_mode, "profile-play-rule"),
-            };
-            tasks.push(format!("{} · {}", rule.display_name(), text.text(status)));
-        }
         if let Some(pending) = &self.jobs.pending_replay_import {
             tasks.push(format!(
                 "REPLAY {} / {}",

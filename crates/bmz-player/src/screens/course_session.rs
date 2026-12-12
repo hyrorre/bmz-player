@@ -76,6 +76,9 @@ pub struct CourseResultSummary {
     /// Per-entry applied arrange (seed/pattern) of this attempt, in play order.
     /// Used to retry the whole course with the same arrangement.
     pub entry_arranges: Vec<AppliedArrange>,
+    /// One replay per played stage, including unsaved input logs and the
+    /// hashes of already saved files. Dropped on leaving this course result.
+    pub(crate) stage_replays: Vec<crate::storage::play_result::StoredPlayResult>,
     pub total_ex_score: u32,
     pub max_ex_score: u32,
     pub total_notes: u32,
@@ -292,6 +295,7 @@ impl ActiveCourseSession {
             stage_charts,
             entry_summaries,
             entry_arranges,
+            stage_replays: Vec::new(),
             total_ex_score,
             max_ex_score,
             total_notes,
@@ -493,6 +497,7 @@ mod tests {
                             replay_path: String::new(),
                             replay_sha256: None,
                             replay_save_failed: false,
+                            pending_replay: None,
                             slot_paths: [None, None, None, None],
                             device_type: bmz_core::input::InputDeviceKind::Keyboard,
                         },
@@ -504,6 +509,7 @@ mod tests {
                                 replay_path: String::new(),
                                 replay_sha256: None,
                                 replay_save_failed: false,
+                                pending_replay: None,
                                 slot_paths: [None, None, None, None],
                                 device_type: bmz_core::input::InputDeviceKind::Keyboard,
                             },
@@ -741,6 +747,7 @@ mod tests {
                     replay_path: String::new(),
                     replay_sha256: None,
                     replay_save_failed: false,
+                    pending_replay: None,
                     slot_paths: [None, None, None, None],
                     device_type: bmz_core::input::InputDeviceKind::Keyboard,
                 };

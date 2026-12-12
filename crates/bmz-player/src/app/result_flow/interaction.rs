@@ -261,19 +261,19 @@ impl WinitApp {
         let Some(finished) = self.result.finished_play.as_mut() else {
             return false;
         };
-        let saved = match crate::storage::play_result::save_existing_replay_to_slot(
+        let saved = match crate::storage::play_result::save_replay_to_slot(
             &mut self.boot.score_db,
             &self.boot.profile_paths,
             &finished.result,
-            &finished.stored,
+            &mut finished.stored,
             finished.ln_policy,
             finished.double_option,
             finished.rule_mode,
             slot,
         ) {
             Ok(Some(path)) => {
-                finished.stored.slot_paths[slot as usize] = Some(path);
                 for summary in finished.summaries_mut() {
+                    summary.replay_path.clone_from(&path);
                     summary.saved_replay_slots[slot as usize] = true;
                     summary.replay_slots[slot as usize] = true;
                 }
@@ -287,58 +287,44 @@ impl WinitApp {
         };
         if saved {
             self.select.replay_slot_cache.replace(None);
-            self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);
-            self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+            self.notify_replay_slot_saved(slot);
             tracing::info!(slot, "saved result replay slot");
         } else {
             tracing::info!(slot, "result replay slot was not saved");
+            self.notify_replay_slot_save_failure();
         }
         saved
     }
 
+    fn notify_replay_slot_saved(&mut self, slot: u8) {
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        let mut args = FluentArgs::new();
+        args.set("slot", i64::from(slot) + 1);
+        self.show_left_overlay_toast(text.format("toast-result-replay-slot-saved", &args));
+        self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);
+        self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+    }
+
+    fn notify_replay_slot_save_failure(&mut self) {
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        self.show_left_overlay_toast(text.text("toast-result-replay-slot-save-failed"));
+    }
+
     pub(super) fn save_finished_course_replay_slot(&mut self, slot: u8) -> bool {
-        let Some(course_id) = self.result.finished_course.as_ref().map(|course| course.course_id)
-        else {
+        let Some(course) = self.result.finished_course.as_mut() else {
             return false;
         };
-        let Some(course_hash) = self.result.finished_course_hash.clone() else {
-            tracing::warn!(course_id, slot, "course identity unavailable for replay slot save");
-            return false;
-        };
-        let Some(course_score_id) =
-            self.result.finished_course.as_ref().and_then(|course| course.course_score_id)
+        let course_id = course.course_id;
+        let (Some(course_hash), Some(course_score_id)) =
+            (self.result.finished_course_hash.clone(), course.course_score_id)
         else {
-            tracing::info!(slot, "course replay slot unavailable without persisted course score");
+            tracing::info!(course_id, slot, "course replay unavailable without a course score");
+            self.notify_replay_slot_save_failure();
             return false;
         };
         if slot > 3 {
             return false;
         }
-        match self.boot.score_db.course_replay_attempt_is_complete(course_score_id) {
-            Ok(true) => {}
-            Ok(false) => {
-                tracing::warn!(
-                    course_id,
-                    course_score_id,
-                    slot,
-                    "course replay slot unavailable because the saved replay is incomplete"
-                );
-                return false;
-            }
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    course_id,
-                    course_score_id,
-                    slot,
-                    "failed to validate course replay before slot save"
-                );
-                return false;
-            }
-        }
-        let Some(course) = self.result.finished_course.as_mut() else {
-            return false;
-        };
         let max_combo = course.course_max_combo;
         let clear_rank = course.final_clear_type as u8;
         let played_at = course.course_played_at.unwrap_or(0);
@@ -356,15 +342,19 @@ impl WinitApp {
             max_combo,
             clear_rank,
         };
-        match self.boot.score_db.upsert_course_replay_slot(&record) {
+        match crate::storage::play_result::save_course_replay_to_slot(
+            &mut self.boot.score_db,
+            &self.boot.profile_paths,
+            &mut course.stage_replays,
+            &record,
+        ) {
             Ok(()) => {
                 mark_course_replay_slot_saved(
                     course,
                     self.result.finished_course_skin_summary.as_deref_mut(),
                     slot as usize,
                 );
-                self.notify_obs_save_recording(crate::obs::ObsRecordingSaveReason::OnReplay);
-                self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+                self.notify_replay_slot_saved(slot);
                 tracing::info!(
                     course_id,
                     course_hash = %course_hash,
@@ -382,6 +372,7 @@ impl WinitApp {
                     slot,
                     "failed to save course replay slot from result"
                 );
+                self.notify_replay_slot_save_failure();
                 false
             }
         }
