@@ -26,7 +26,7 @@ pub(super) fn print_progress(event: &IrManualProgress) {
                 println!("enqueued: {}", report.enqueued);
             }
             println!(
-                "skipped: already_submitted={}, already_queued={}, resend_payload_unavailable={}, busy={}, missing_chart={}, course_stage={}, autoplay={}, folder_ir_disabled={}, invalid={}",
+                "skipped: already_submitted={}, already_queued={}, resend_payload_unavailable={}, busy={}, missing_chart={}, course_stage={}, autoplay={}, folder_ir_disabled={}, legacy={}, invalid={}",
                 report.skipped_already_submitted,
                 report.skipped_already_queued,
                 report.skipped_resend_payload_unavailable,
@@ -35,6 +35,7 @@ pub(super) fn print_progress(event: &IrManualProgress) {
                 report.skipped_course_stage,
                 report.skipped_autoplay,
                 report.skipped_folder_ir_disabled,
+                report.skipped_legacy,
                 report.skipped_invalid,
             );
             for message in &report.messages {

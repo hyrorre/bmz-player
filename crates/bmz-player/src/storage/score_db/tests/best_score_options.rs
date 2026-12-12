@@ -32,6 +32,25 @@ fn battle_ghost_uses_the_ex_representative_and_never_replaces_a_full_replay() {
     assert!(db.best_battle_ghost(key).unwrap().is_none());
 }
 
+/// O16-4: the ghost of a score without a full replay is found in every rule, LR2 included.
+#[test]
+fn battle_ghost_is_found_in_every_rule_mode() {
+    for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+        let mut db = database();
+        let mut best = record(20, ClearType::Normal);
+        best.rule_mode = rule.as_str().to_owned();
+        db.insert_score(&best).unwrap();
+        let key = ScoreKey::with_options(
+            best.chart_sha256,
+            LnScorePolicy::ForceLn,
+            DoubleOptionScoreBucket::Off,
+            rule,
+        );
+        let ghost = db.best_battle_ghost(key).unwrap();
+        assert_eq!(ghost.map(|ghost| ghost.ex_score), Some(20), "{rule:?}");
+    }
+}
+
 #[test]
 fn best_score_options_follow_score_history_including_imports_and_flip() {
     let mut db = database();

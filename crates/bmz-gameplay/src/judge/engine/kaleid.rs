@@ -1,6 +1,6 @@
 use super::*;
 
-impl JudgeEngine {
+impl JudgeCore {
     pub(super) fn mark_free_zone_input(&mut self, chart: &PlayableChart, input: InputEvent) {
         if input.kind == InputKind::Press {
             for zone in &chart.metadata.free_zones {
@@ -100,7 +100,7 @@ impl JudgeEngine {
             if pending {
                 continue;
             }
-            let auto = self.free_zone_autoplay[zone.lane.index()];
+            let auto = self.auto_lanes[zone.lane.index()];
             let scratched = auto || self.free_zone_scratched.contains(&zone.note_id);
             let judge = if (grades.is_empty() && auto)
                 || (!grades.is_empty() && grades.iter().all(|j| *j == Judge::PGreat))

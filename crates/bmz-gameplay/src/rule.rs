@@ -7,6 +7,7 @@ pub enum RuleMode {
     Beatoraja,
     Lr2Oraja,
     Dx,
+    Lr2,
 }
 
 impl RuleMode {
@@ -17,6 +18,7 @@ impl RuleMode {
             Self::Beatoraja => "beatoraja",
             Self::Lr2Oraja => "LR2oraja",
             Self::Dx => "DX",
+            Self::Lr2 => "LR2",
         }
     }
 
@@ -25,6 +27,7 @@ impl RuleMode {
             Self::Beatoraja => "Beatoraja",
             Self::Lr2Oraja => "Lr2Oraja",
             Self::Dx => "Dx",
+            Self::Lr2 => "Lr2",
         }
     }
 
@@ -33,6 +36,7 @@ impl RuleMode {
             "Beatoraja" => Some(Self::Beatoraja),
             "Lr2Oraja" => Some(Self::Lr2Oraja),
             "Dx" => Some(Self::Dx),
+            "Lr2" => Some(Self::Lr2),
             _ => None,
         }
     }

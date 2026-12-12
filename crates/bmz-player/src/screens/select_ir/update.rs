@@ -333,7 +333,9 @@ impl SelectIrRanking {
                     }
                 }
                 Err(error) => {
-                    let state = if error.is::<crate::ir::folder_privacy::FolderIrDisabled>() {
+                    let state = if error.is::<crate::ir::folder_privacy::FolderIrDisabled>()
+                        || error.is::<crate::ir::ranking::LocalOnlyRule>()
+                    {
                         SkinIrState::Offline
                     } else {
                         tracing::debug!(%error, "select IR ranking fetch failed");
@@ -396,7 +398,10 @@ impl SelectIrRanking {
                     let ranking = course_ranking_to_result_ir_ranking(&ranking);
                     (result_ir_ranking_to_skin_snapshot(&ranking), Some(ranking))
                 }
-                Err(error) if error.is::<crate::ir::folder_privacy::FolderIrDisabled>() => {
+                Err(error)
+                    if error.is::<crate::ir::folder_privacy::FolderIrDisabled>()
+                        || error.is::<crate::ir::ranking::LocalOnlyRule>() =>
+                {
                     (ResultIrSnapshot::default(), None)
                 }
                 Err(error) => {

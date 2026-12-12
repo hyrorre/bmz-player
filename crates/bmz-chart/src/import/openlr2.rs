@@ -148,27 +148,29 @@ fn apply(
     // BMZ events are timed by tick. Measure entries define their tick; other
     // ticks take the first object in LR2's final order.
     let floor_us = |ms: f64| TimeUs((ms * 1000.0).floor() as i64);
-    let mut times = BTreeMap::new();
+    // The time of each position `(tick, sub_tick)`: several positions of a short measure share a
+    // tick, and each has its own time. Every user of the table has the position it asks for:
+    // an event that keeps only a tick gets its `sub_tick` back from the source (`event_subs`).
+    let mut times_sub = BTreeMap::new();
     for o in &loaded.objects {
         if let (super::openlr2_objects::Origin::Measure(_), Some(tick)) = (o.origin, o.tick) {
-            times.insert(tick, floor_us(o.realtime));
+            times_sub.insert((tick, o.sub_tick), floor_us(o.realtime));
         }
     }
     for o in &loaded.objects {
         if let Some(tick) = o.tick {
-            times.entry(tick).or_insert_with(|| floor_us(o.realtime));
+            times_sub.entry((tick, o.sub_tick)).or_insert_with(|| floor_us(o.realtime));
         }
     }
     // A BMZ extension (POTION, FREE ZONE, dummy notes) or an event can sit where LR2 has no
     // object. It takes LR2's clock there too, not BMZ's time, also for a `#FP/DSC` chart
     // whose lanes are not rebuilt. Only beyond the measures LR2 reads is the BMZ time kept.
     let at_ext = |tick: ChartTick, sub_tick: u32, old: TimeUs| {
-        if let Some(time) = times.get(&tick.0) {
+        if let Some(time) = times_sub.get(&(tick.0, sub_tick)) {
             return *time;
         }
         loaded.time_ms_at(source, tick.0, sub_tick).map_or(old, floor_us)
     };
-    let at = |tick: ChartTick, old: TimeUs| at_ext(tick, 0, old);
     let shift_ticks = if origin_shift {
         source.measures.first().map_or(0, |m| m.tick_len / crate::timing::IMPORT_TICK_SCALE)
     } else {
@@ -195,22 +197,38 @@ fn apply(
     }
     // BPM reflections take LR2's clock at their tick; the rebuild keeps them.
     for e in chart.timing_events.iter_mut().filter(|e| e.kind.is_bpm_reflection()) {
-        e.time = at(e.tick, e.time);
+        e.time = at_ext(e.tick, e.sub_tick, e.time);
     }
     rebuild_events(chart, source, &loaded.objects, shift_ticks);
-    macro_rules! retime { ($($field:ident),*) => { $(for e in &mut chart.$field { e.time = at(e.tick,e.time); e.tick.0 = e.tick.0.saturating_add(shift_ticks); })* }; }
+    // An event keeps only the tick of its position. The source objects of its kind, in order,
+    // give the place inside the tick, so the event is timed where it is written, as the plain
+    // loader times it.
+    macro_rules! retime {
+        ($($field:ident: $kind:pat),*) => { $({
+            let mut subs = event_subs(source, |k| matches!(k, $kind));
+            for e in &mut chart.$field {
+                let sub = subs.get_mut(&e.tick.0).filter(|v| !v.is_empty()).map_or(0, |v| v.remove(0));
+                e.time = at_ext(e.tick, sub, e.time);
+                e.tick.0 = e.tick.0.saturating_add(shift_ticks);
+            }
+        })* };
+    }
+    use super::intermediate::IntermediateObjectKind as K;
     retime!(
-        scroll_events,
-        speed_events,
-        judge_rank_events,
-        bgm_volume_events,
-        key_volume_events,
-        text_events,
-        bga_opacity_events,
-        bga_argb_events,
-        bga_keybound_events,
-        bar_lines
+        scroll_events: K::SetScroll { .. },
+        speed_events: K::SetSpeed { .. },
+        judge_rank_events: K::SetJudgeRank { .. },
+        bgm_volume_events: K::SetBgmVolume { .. },
+        key_volume_events: K::SetKeyVolume { .. },
+        text_events: K::SetText { .. },
+        bga_opacity_events: K::SetBgaOpacity { .. },
+        bga_argb_events: K::SetBgaArgb { .. },
+        bga_keybound_events: K::BgaKeybound { .. }
     );
+    for line in &mut chart.bar_lines {
+        line.time = at_ext(line.tick, line.sub_tick, line.time);
+        line.tick.0 = line.tick.0.saturating_add(shift_ticks);
+    }
     if origin_shift {
         for bar in &mut chart.bar_lines {
             bar.measure = bar.measure.saturating_add(1);
@@ -219,7 +237,7 @@ fn apply(
             0,
             crate::model::BarLine { measure: 0, tick: ChartTick(0), sub_tick: 0, time: TimeUs(0) },
         );
-        chart.metadata.start_note_margin = times.get(&0).copied().unwrap_or(TimeUs(0));
+        chart.metadata.start_note_margin = times_sub.get(&(0, 0)).copied().unwrap_or(TimeUs(0));
     }
     if rebuild_lanes {
         super::openlr2_objects::rebuild(chart, source, &loaded, shift_ticks);
@@ -252,6 +270,24 @@ fn apply(
         rank.map(|value| JudgeRankSpec { value, kind: JudgeRankKind::BmsRank });
     chart.judge_rank_events.clear();
     Ok(())
+}
+
+/// The places inside their ticks of the source objects `kind` selects, by tick, in time order.
+fn event_subs(
+    source: &IntermediateChart,
+    kind: impl Fn(&super::intermediate::IntermediateObjectKind) -> bool,
+) -> std::collections::HashMap<u64, Vec<u32>> {
+    let scale = crate::timing::IMPORT_TICK_SCALE;
+    let mut subs: std::collections::HashMap<u64, Vec<u32>> = std::collections::HashMap::new();
+    for object in source.objects.iter().filter(|o| kind(&o.kind)) {
+        if let Ok(tick) = super::normalize::object_to_tick(object, &source.measures) {
+            subs.entry(tick.0 / scale).or_default().push((tick.0 % scale) as u32);
+        }
+    }
+    for list in subs.values_mut() {
+        list.sort_unstable();
+    }
+    subs
 }
 
 /// Rebuilds the BGM, BGA, BPM and STOP events from LR2's objects, as the
@@ -987,6 +1023,258 @@ mod tests {
 
     use crate::model::NoteKind::{FreeZoneEnd, LongEnd, LongStart, Mine, Tap};
 
+    /// The total the plain loader (not the OpenLR2 rebuild) gives `text`.
+    fn plain_total(text: &str) -> u32 {
+        import_chart_bytes_with_assets(
+            Path::new("legacy.bms"),
+            text.as_bytes(),
+            BmsRandomSource::Lr2Seed(1),
+            AssetLookup::Declared,
+        )
+        .unwrap()
+        .chart
+        .total_notes
+    }
+
+    /// 2 normal notes (KEY1 at 4000 and 6000 ms) and a FREE ZONE on the scratch lane (2000..2500 ms).
+    const Z: &str = "#BPM 120\n#WAV01 k.wav\n#001SF:01\n#00211:01\n#00311:01\n";
+
+    /// O9-5a: the FREE ZONE is one scored note itself.
+    #[test]
+    fn o9_5a_a_free_zone_is_counted_as_a_note() {
+        let chart = load(Z);
+        assert_eq!(chart.metadata.free_zones.len(), 1);
+        assert_eq!(chart.metadata.free_zones[0].lane, Lane::Scratch);
+        assert_eq!(chart.metadata.free_zones[0].inner_notes.len(), 0);
+        assert_eq!(chart.total_notes, 3);
+    }
+
+    /// O9-5c: two zones.
+    #[test]
+    fn o9_5c_every_free_zone_is_counted() {
+        let text = "#BPM 120\n#WAV01 k.wav\n#001SF:01\n#003SF:01\n#00211:01\n#00411:01\n";
+        let chart = load(text);
+        assert_eq!(chart.metadata.free_zones.len(), 2);
+        assert_eq!(chart.total_notes, 4);
+        assert_eq!(plain_total(text), 4);
+    }
+
+    /// O9-5d: a long note of the zone's lane that touches the zone is inside it: neither end is counted.
+    #[test]
+    fn o9_5d_a_long_note_touching_the_zone_is_not_counted() {
+        let text = format!("{Z}#00156:00010100\n");
+        let chart = load(&text);
+        assert_eq!(
+            chart.metadata.free_zones[0].inner_notes.len(),
+            2,
+            "{:?}",
+            chart.metadata.free_zones
+        );
+        assert_eq!(chart.total_notes, 3);
+        assert_eq!(plain_total(&text), 3);
+    }
+
+    /// O9-5e: a mine inside the zone is not a scored note.
+    #[test]
+    fn o9_5e_a_mine_inside_the_zone_is_not_counted() {
+        let text = format!("{Z}#001D6:01\n");
+        let chart = load(&text);
+        assert_eq!(chart.total_notes, 3);
+        assert_eq!(plain_total(&text), 3);
+    }
+
+    /// O9-5f: the LN that replaces a mine still takes one off (OpenLR2), which the plain loader does not.
+    #[test]
+    fn o9_5f_the_replaced_mine_still_takes_one_off() {
+        let text = format!("{Z}#00151:00010100\n#001D1:00020000\n");
+        assert_eq!(load(&text).total_notes, 3);
+        assert_eq!(plain_total(&text), 4);
+    }
+
+    /// O9-5g: the plain loader counts the zone the same way.
+    #[test]
+    fn o9_5g_the_plain_loader_counts_the_zone_too() {
+        assert_eq!(plain_total(Z), 3);
+        assert_eq!(load(Z).total_notes, plain_total(Z));
+    }
+
+    /// The chart `S` of O10-3: bar 1 is 0.001 of a bar (2 ms: 2000 to 2002 ms) with a FREE ZONE
+    /// on the scratch lane from 0 to 1/3 of the bar and a scratch note at 1/2; KEY1 is at the head
+    /// of bar 2 (2002 ms).
+    const S: &str = "#BPM 120\n#WAV01 k.wav\n#00102:0.001\n#001SG:010100\n#00116:0001\n#00211:01\n";
+
+    /// `(kind, tick, sub_tick, time µs)` of a lane, in lane order.
+    fn placed(chart: &PlayableChart, lane: Lane) -> Vec<(crate::model::NoteKind, u64, u32, i64)> {
+        chart.lane_notes[lane.index()]
+            .iter()
+            .map(|n| (n.kind, n.tick.0, n.sub_tick, n.time.0))
+            .collect()
+    }
+
+    /// O10-3a: the scratch note after the end of the zone, in the same tick, is not inside it: the
+    /// zone has no inner note and the note is scored on its own (the total is 3).
+    #[test]
+    fn o10_3a_a_note_after_the_zone_in_the_same_tick_is_not_inside_it() {
+        let chart = load(S);
+        let zone = &chart.metadata.free_zones[0];
+        assert_eq!((zone.end_tick.0, zone.end_sub_tick), (3841, 280_000));
+        assert!(zone.inner_notes.is_empty(), "{zone:?}");
+        let scratch = chart.lane_notes[Lane::Scratch.index()]
+            .iter()
+            .find(|n| n.kind == Tap)
+            .expect("the scratch note");
+        assert_eq!((scratch.tick.0, scratch.sub_tick), (3841, 920_000));
+        assert!(!chart.is_free_zone_inner(scratch.id));
+        assert_eq!(chart.total_notes, 3);
+    }
+
+    /// O10-3b: the zone ends where OpenLR2 puts 1/3 of the bar (2000.666 ms), not at the time of the
+    /// object in the same tick.
+    #[test]
+    fn o10_3b_the_zone_ends_at_its_own_time() {
+        let chart = load(S);
+        let zone = &chart.metadata.free_zones[0];
+        assert_eq!(zone.end_time.0, 2_000_666);
+        let end = chart.lane_notes[Lane::Scratch.index()]
+            .iter()
+            .find(|n| n.kind == FreeZoneEnd)
+            .expect("the end of the zone");
+        assert_eq!(end.time.0, 2_000_666);
+        let scratch = chart.lane_notes[Lane::Scratch.index()]
+            .iter()
+            .find(|n| n.kind == Tap)
+            .expect("the scratch note");
+        assert_eq!(scratch.time.0, 2_001_000);
+    }
+
+    /// O10-3c: the plain loader reads `S` the same way.
+    #[test]
+    fn o10_3c_the_plain_loader_agrees_on_the_zone() {
+        let imported = import_chart_bytes_with_assets(
+            Path::new("legacy.bms"),
+            S.as_bytes(),
+            BmsRandomSource::Lr2Seed(1),
+            AssetLookup::Declared,
+        )
+        .unwrap();
+        assert_eq!(imported.chart.total_notes, 3);
+        assert!(imported.chart.metadata.free_zones[0].inner_notes.is_empty());
+    }
+
+    /// O10-3d: a note at the very start of the zone is inside it, as in the plain loader.
+    #[test]
+    fn o10_3d_a_note_at_the_start_of_the_zone_is_inside_it() {
+        let text = S.replace("#00116:0001", "#00116:010000");
+        let chart = load(&text);
+        assert_eq!(chart.metadata.free_zones[0].inner_notes.len(), 1);
+        assert_eq!(chart.total_notes, 2);
+        assert_eq!(plain_total(&text), 2);
+    }
+
+    /// O10-3e: a note exactly at the end of the zone is inside it, as in the plain loader.
+    #[test]
+    fn o10_3e_a_note_at_the_end_of_the_zone_is_inside_it() {
+        let text = S.replace("#00116:0001", "#00116:000100");
+        let chart = load(&text);
+        assert_eq!(chart.metadata.free_zones[0].inner_notes.len(), 1);
+        assert_eq!(chart.total_notes, 2);
+        assert_eq!(plain_total(&text), 2);
+        let lane = &chart.lane_notes[Lane::Scratch.index()];
+        let end = lane.iter().find(|n| n.kind == FreeZoneEnd).unwrap();
+        let tap = lane.iter().find(|n| n.kind == Tap).unwrap();
+        assert_eq!(end.time, tap.time);
+    }
+
+    /// O10-3f: a note inside the zone in the tick of its end, before the end, is inside.
+    #[test]
+    fn o10_3f_a_note_before_the_end_in_the_tick_of_the_end_is_inside_it() {
+        // 7/24 of the bar: tick 3841, before the end at 1/3.
+        let text =
+            S.replace("#00116:0001", &format!("#00116:{}01{}", "00".repeat(7), "00".repeat(16)));
+        let chart = load(&text);
+        let tap = chart.lane_notes[Lane::Scratch.index()].iter().find(|n| n.kind == Tap).unwrap();
+        assert_eq!(tap.tick.0, 3841);
+        assert!(tap.sub_tick < 280_000, "{tap:?}");
+        assert_eq!(chart.metadata.free_zones[0].inner_notes.len(), 1);
+        assert_eq!(chart.total_notes, 2);
+        assert_eq!(plain_total(&text), 2);
+    }
+
+    /// O10-3h: dummy / invisible notes of the same tick as a normal note keep their own times, and the
+    /// lane stays in time order.
+    #[test]
+    fn o10_3h_notes_kept_from_bmz_are_timed_by_their_position_in_the_tick() {
+        // KEY1 at the head of bar 1 (2000 ms), an invisible note at 1/4 (2000.5 ms): one tick.
+        let text = "#BPM 120\n#WAV01 k.wav\n#00102:0.001\n#00111:01\n#00131:00010000\n#00211:01\n";
+        let chart = load(text);
+        let lane = placed(&chart, Lane::Key1);
+        let normal = lane.iter().find(|n| n.0 == Tap).unwrap();
+        let invisible = lane.iter().find(|n| n.0 == crate::model::NoteKind::Invisible).unwrap();
+        assert_eq!((normal.1, invisible.1), (invisible.1, normal.1), "one tick: {lane:?}");
+        assert_eq!(normal.3, 2_000_000);
+        assert_eq!(invisible.3, 2_000_500);
+        assert!(lane.windows(2).all(|w| w[0].3 <= w[1].3), "{lane:?}");
+    }
+
+    /// The chart of the owner's third review: bar 1 is 0.000390625 of a bar (0.78125 ms, inside one tick),
+    /// a STOP of 192 at its last position, a FREE ZONE on the scratch lane from its head to its last
+    /// position, and KEY1 at the head of bar 2.
+    const ST: &str = "#BPM 120\n#WAV01 k.wav\n#STOP01 192\n#00102:0.000390625\n#001SG:010001\n#00109:00000001\n#00211:01\n";
+
+    /// O10-3k: the measure objects have their own place in a tick too: the zone ends before the
+    /// STOP at its tick, and the STOP and bar 2 follow at their own times.
+    #[test]
+    fn o10_3k_a_measure_starting_inside_a_tick_does_not_time_the_notes_before_it() {
+        let chart = load(ST);
+        let zone = &chart.metadata.free_zones[0];
+        assert_eq!((zone.end_tick.0, zone.end_sub_tick), (3841, 0));
+        assert_eq!(zone.end_time.0, 2_000_520);
+        let end = chart.lane_notes[Lane::Scratch.index()]
+            .iter()
+            .find(|n| n.kind == FreeZoneEnd)
+            .expect("the end of the zone");
+        assert_eq!(end.time.0, 2_000_520);
+        let stop = chart
+            .timing_events
+            .iter()
+            .find(|e| matches!(e.kind, crate::model::TimingEventKind::Stop { .. }))
+            .expect("the STOP");
+        assert_eq!(stop.time.0, 2_000_585);
+        let key1 = chart.lane_notes[Lane::Key1.index()].iter().find(|n| n.kind == Tap).unwrap();
+        assert_eq!(key1.time.0, 4_000_781);
+        assert_eq!(chart.bar_lines.iter().find(|b| b.measure == 2).unwrap().time.0, 4_000_781);
+        assert_eq!(chart.total_notes, 2);
+    }
+
+    /// O10-3n: the events of a tick that keeps only the tick are timed where they are written: at the
+    /// head of bar 1, at the STOP of its last position (before the STOP) and at the head of bar 2
+    /// (after it), as the plain loader times them.
+    #[test]
+    fn o10_3n_events_in_a_tick_with_a_stop_keep_their_own_positions() {
+        let text = format!(
+            "{ST}#SCROLL01 2\n#SCROLL02 3\n#SCROLL03 4\n#001SC:01000003\n#002SC:0200\n\
+             #SPEED01 2\n#SPEED02 3\n#001SP:00000001\n#002SP:02\n"
+        );
+        let chart = load(&text);
+        let at: Vec<_> =
+            chart.scroll_events.iter().map(|e| (e.tick.0, e.time.0, e.factor)).collect();
+        assert_eq!(at, [(3840, 2_000_000, 2.0), (3841, 2_000_585, 4.0), (3841, 4_000_781, 3.0)]);
+        let at: Vec<_> =
+            chart.speed_events.iter().map(|e| (e.tick.0, e.time.0, e.factor)).collect();
+        assert_eq!(at, [(3841, 2_000_585, 2.0), (3841, 4_000_781, 3.0)]);
+        let bars: Vec<_> = chart.bar_lines.iter().map(|b| (b.measure, b.time.0)).collect();
+        assert_eq!(bars, [(0, 0), (1, 2_000_000), (2, 4_000_781)]);
+    }
+
+    /// O10-3i: an event at the tick of such a note keeps the time of the tick.
+    #[test]
+    fn o10_3i_an_event_keeps_the_time_of_its_tick() {
+        let text = "#BPM 120\n#WAV01 k.wav\n#SCROLL01 2\n#00102:0.001\n#001SC:01\n#00111:00010000\n#00211:01\n";
+        let chart = load(text);
+        assert_eq!(chart.scroll_events.len(), 1);
+        assert_eq!(chart.scroll_events[0].time.0, 2_000_000);
+    }
+
     /// An #LNOBJ note with nothing pending stays a normal note (`//CHECK: haha`).
     #[test]
     fn rebuild_keeps_an_orphan_lnobj_as_a_tap() {
@@ -1071,7 +1359,8 @@ mod tests {
         assert_eq!(chart.metadata.free_zones[0].inner_notes.len(), 1);
         assert_eq!(lane(&chart, Lane::Key6), [(Tap, 2000)]);
         assert_eq!(lane(&chart, Lane::Key7), [(Tap, 2000)]);
-        assert_eq!(chart.total_notes, 2);
+        // The FREE ZONE itself is one scored note, with KEY6 and KEY7.
+        assert_eq!(chart.total_notes, 3);
     }
 
     fn loaded_objects(text: &str) -> super::super::openlr2_objects::Loaded {
@@ -1256,8 +1545,8 @@ mod tests {
         assert!(
             extended.lane_notes[Lane::Scratch.index()].iter().any(|n| n.id == zones[0].note_id)
         );
-        // The notes inside a zone are not scored.
-        assert_eq!(extended.total_notes, base.total_notes - 1);
+        // The notes inside a zone are not scored; the zone itself is one scored note.
+        assert_eq!(extended.total_notes, base.total_notes - 1 + 1);
     }
 
     /// L3: the kind of a pair follows the end object that closes it.

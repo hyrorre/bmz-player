@@ -15,7 +15,7 @@ BMZ固有のIDや詳細な動作契約は[skin.md](skin.md)、互換修正の方
 [描画テスト](../crates/bmz-player/src/skin_loader/tests/keyboard.rs)ではBMZ標準3種と
 beatoraja標準の `play24.json`、`play24double.json`、`play24.luaskin` を対象にします。
 
-beatoraja 開発版の採点ルール文字列 1011〜1015 に対応します。数値と名前で参照でき、単曲リザルトでは表示ルールを切り替えると 1012 と 1014 が追従します。BMZ 拡張の ref 1987 と option 1988〜1990 も表示ルールに追従します。BMZ 固有のルール名とコースの扱いは [採点ルールの文字列](skin.md#beatoraja-採点ルールの文字列) を参照してください。
+beatoraja 開発版の採点ルール文字列 1011〜1015 に対応します。数値と名前で参照でき、単曲リザルトでは表示ルールを切り替えると 1012 と 1014 が追従します。BMZ 拡張の ref 1987 と option 1988〜1991 も表示ルールに追従します。BMZ 固有のルール名とコースの扱いは [採点ルールの文字列](skin.md#beatoraja-採点ルールの文字列) を参照してください。
 
 現在の譜面が所属する難易度表を、Luaの`main_state.difficulty_tables()`とLua / JSONの
 text・option `20400..=20411`から参照できます。BMZ独自拡張です。

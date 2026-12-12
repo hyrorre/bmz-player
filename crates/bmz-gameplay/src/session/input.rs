@@ -22,6 +22,9 @@ pub(super) fn apply_input_offset_auto_adjust(session: &mut GameSession, error: T
 }
 
 use super::judgement::{apply_judge_outcome_with_display_time, push_skin_runtime_event};
+use super::legacy_poll::{
+    legacy_auto_until, legacy_before_first_poll, legacy_replay_now, process_legacy_timed_inputs,
+};
 use crate::replay::TimedInput;
 
 pub fn update_recent_judgements(session: &mut GameSession, events: &[JudgementEvent], now: TimeUs) {
@@ -167,21 +170,45 @@ impl GameSession {
         // Viewer/autoplay can seed a timer without a physical hold.
         (!hold.is_held() || hold.scoring.contains(&true)).then_some(start)
     }
+
+    /// Whether the lane's key is down for scoring: the last edge of a direction decides, as in
+    /// `scoring_keyon`, so a live analog hold the replay does not share does not count.
+    pub(super) fn scoring_held(&self, lane: usize) -> bool {
+        let hold = self.lane_key_hold[lane];
+        hold.is_held() && hold.scoring.contains(&true)
+    }
 }
 
 /// レーンごとのキー押下/解放状態を更新する。beatoraja の KEYON/KEYOFF タイマー相当。
 /// Press → keyon を新しい時刻にセット、keyoff をクリア(autoplay 入力なら 80ms 後の自動 release も予約)。
 /// Release → 押下中だった場合のみ keyoff をセット、keyon と auto_release_at をクリア。
 pub fn update_lane_key_states(session: &mut GameSession, inputs: &[InputEvent]) {
+    update_lane_key_states_with(session, inputs, true);
+}
+
+/// `judged` は、この入力の判定が済んだ後の状態で呼ぶかどうか。LR2 のポーリングは判定の前に
+/// 押下状態を更新するので、その時点の保持中の LN は、この入力が終わらせるものかもしれない。
+/// そのときは AUTO の解放を、重なる次の LN の保持として扱わない。
+pub(super) fn update_lane_key_states_with(
+    session: &mut GameSession,
+    inputs: &[InputEvent],
+    judged: bool,
+) {
     for input in inputs {
-        update_lane_edge(session, *input, false);
+        update_lane_edge(session, *input, false, judged);
     }
 }
 
-fn update_lane_edge(session: &mut GameSession, input: InputEvent, analog: bool) {
+pub(super) fn update_lane_edge(
+    session: &mut GameSession,
+    input: InputEvent,
+    analog: bool,
+    judged: bool,
+) {
     let lane_index = input.lane.index();
     let held = &mut session.lane_key_hold[lane_index];
-    held.apply_input(input, session.judge.lanes[lane_index].active_long.as_ref(), analog);
+    let active = session.judge.core.lanes[lane_index].active_long.as_ref().filter(|_| judged);
+    held.apply_input(input, active, analog);
     match input.kind {
         InputKind::Press => {
             session.lane_keyon_started_at[lane_index] = Some(input.time);
@@ -211,7 +238,7 @@ pub fn apply_auto_key_release(session: &mut GameSession, audio_now: TimeUs) {
         let lane_index = lane.index();
         if let Some(release_at) = session.lane_auto_release_at[lane_index]
             && audio_now.0 >= release_at.0
-            && session.judge.lanes[lane_index].active_long.is_none()
+            && session.judge.core.lanes[lane_index].active_long.is_none()
         {
             push_skin_runtime_event(
                 session,
@@ -308,7 +335,7 @@ fn take_due_player_inputs(session: &mut GameSession, now: TimeUs) -> Vec<InputEv
         .take_due(now, None)
         .into_iter()
         .map(|edge| {
-            update_lane_edge(session, edge.input, edge.analog);
+            update_lane_edge(session, edge.input, edge.analog, true);
             edge.input
         })
         .collect();
@@ -330,9 +357,16 @@ pub fn process_human_inputs(session: &mut GameSession) -> Vec<JudgementEvent> {
     apply_timed_inputs(session, inputs, now)
 }
 
+/// Whether the non-LR2 rules need inputs and passage in time order.
 pub(super) fn uses_ordered_inputs(session: &GameSession) -> bool {
     super::conditional::uses_ordered_timeline(&session.chart)
         || !session.timing_map.bpm_reflections().is_empty()
+}
+
+/// Whether the session advances on OpenLR2's polling clock
+/// ([`JudgeEngine::progression`]).
+pub(super) fn uses_legacy_poll(session: &GameSession) -> bool {
+    session.judge.is_legacy()
 }
 
 /// 採点を閉じた後の入力を、判定・リプレイ記録・ゲージへ渡さずに表示とキー音へ反映する。
@@ -439,7 +473,7 @@ pub fn drain_pre_ready_visual_inputs(session: &mut GameSession, visual_now: Time
             if !restored_replay
                 || session.replay_lane_mask.is_some_and(|mask| !mask[input.lane.index()])
             {
-                update_lane_edge(session, input, analog);
+                update_lane_edge(session, input, analog, true);
             }
             input
         })
@@ -560,6 +594,91 @@ pub fn process_replay_inputs(session: &mut GameSession, audio_now: TimeUs) -> Ve
     apply_timed_inputs(session, inputs, audio_now)
 }
 
+pub(super) fn project_replay_input(session: &mut GameSession, input: InputEvent) -> InputEvent {
+    project_replay_input_in(session, input, None)
+}
+
+/// Projects a replay input onto the chart's lanes. `legacy_held` is LR2's poll, which projects all
+/// the inputs of a poll before judging any of them. It holds which projected scratch lanes are
+/// pressed, counting the presses projected earlier in the poll. A scratch press then leaves out the
+/// lane whose button is still held (`active_playback_scratch_lane`), unless no other lane is left.
+/// A release goes to the one pressed lane with a long note in progress whose end judgement range has
+/// begun by the release time, since the recording cannot tell the buttons apart; otherwise to the
+/// active lane.
+pub(super) fn project_replay_input_in(
+    session: &mut GameSession,
+    mut input: InputEvent,
+    legacy_held: Option<&mut [bool; LANE_COUNT]>,
+) -> InputEvent {
+    let legacy = legacy_held.is_some();
+    let Some(projection) = session.replay_lane_projection.as_ref() else {
+        return input;
+    };
+    if input.lane != Lane::Scratch {
+        input.lane = projection.playback_to_chart[input.lane.index()];
+        return input;
+    }
+
+    let fallback = projection.playback_to_chart[Lane::Scratch.index()];
+    let scratch_lane_mask = projection.playback_scratch_lane_mask;
+    let active_lane = projection.active_playback_scratch_lane;
+    let projected_lane = match input.kind {
+        InputKind::Press => {
+            let time = session.timing_map.reflected_judge_time(input.time);
+            let held = active_lane.filter(|_| legacy);
+            held.and_then(|held| {
+                closest_pending_scratch_lane(
+                    &session.chart,
+                    &session.judge,
+                    time,
+                    &scratch_lane_mask,
+                    Some(held),
+                )
+            })
+            .or_else(|| {
+                closest_pending_scratch_lane(
+                    &session.chart,
+                    &session.judge,
+                    time,
+                    &scratch_lane_mask,
+                    None,
+                )
+            })
+            .unwrap_or(fallback)
+        }
+        InputKind::Release => {
+            let time = session.timing_map.reflected_judge_time(input.time);
+            let in_progress = legacy_held.as_deref().and_then(|held| {
+                let mut lanes = Lane::ALL.into_iter().filter(|lane| {
+                    held[lane.index()]
+                        && scratch_lane_mask[lane.index()]
+                        && session.judge.legacy_release_reaches_end_range(*lane, time)
+                });
+                lanes.next().filter(|_| lanes.next().is_none())
+            });
+            in_progress.or(active_lane).unwrap_or(fallback)
+        }
+    };
+    let mut next_active = match input.kind {
+        InputKind::Press => Some(projected_lane),
+        InputKind::Release => None,
+    };
+    if let Some(held) = legacy_held {
+        held[projected_lane.index()] = input.kind == InputKind::Press;
+        if input.kind == InputKind::Release {
+            // The button of the other lane may still be down.
+            next_active = Lane::ALL
+                .into_iter()
+                .find(|lane| held[lane.index()] && scratch_lane_mask[lane.index()]);
+        }
+    }
+    if let Some(projection) = &mut session.replay_lane_projection {
+        projection.active_playback_scratch_lane = next_active;
+    }
+    input.lane = projected_lane;
+    input
+}
+
 // After settlement no press can change the source-to-chart mapping. Resolve
 // releases against the direction still held, including alternating 7→9 keys.
 fn settled_replay_lane(
@@ -625,59 +744,12 @@ pub(super) fn release_unpaired_replay_keys(session: &mut GameSession, end: TimeU
     }
 }
 
-fn project_replay_input(session: &mut GameSession, mut input: InputEvent) -> InputEvent {
-    if let Some(projection) = &mut session.replay_lane_projection {
-        input.lane = projected_lane(
-            projection,
-            &session.chart,
-            &session.judge,
-            &session.timing_map,
-            input.lane,
-            input.kind,
-            input.time,
-        );
-    }
-    input
-}
-
-fn projected_lane(
-    projection: &mut ReplayLaneProjection,
-    chart: &PlayableChart,
-    judge: &JudgeEngine,
-    timing_map: &TimingMap,
-    lane: Lane,
-    kind: InputKind,
-    time: TimeUs,
-) -> Lane {
-    if lane != Lane::Scratch {
-        return projection.playback_to_chart[lane.index()];
-    }
-
-    let fallback = projection.playback_to_chart[Lane::Scratch.index()];
-    let scratch_lane_mask = projection.playback_scratch_lane_mask;
-    let active_lane = projection.active_playback_scratch_lane;
-    let projected_lane = match kind {
-        InputKind::Press => closest_pending_scratch_lane(
-            chart,
-            judge,
-            timing_map.reflected_judge_time(time),
-            &scratch_lane_mask,
-        )
-        .unwrap_or(fallback),
-        InputKind::Release => active_lane.unwrap_or(fallback),
-    };
-    projection.active_playback_scratch_lane = match kind {
-        InputKind::Press => Some(projected_lane),
-        InputKind::Release => None,
-    };
-    projected_lane
-}
-
 fn closest_pending_scratch_lane(
     chart: &PlayableChart,
     judge: &JudgeEngine,
     time: TimeUs,
     scratch_lane_mask: &[bool; LANE_COUNT],
+    exclude: Option<Lane>,
 ) -> Option<Lane> {
     chart
         .metadata
@@ -685,11 +757,11 @@ fn closest_pending_scratch_lane(
         .active_lanes()
         .iter()
         .copied()
-        .filter(|lane| scratch_lane_mask[lane.index()])
+        .filter(|lane| scratch_lane_mask[lane.index()] && Some(*lane) != exclude)
         .flat_map(|lane| chart.notes_for_lane(lane).iter().enumerate())
         .filter(|(index, note)| match note.kind {
-            NoteKind::Mine => *index >= judge.lanes[note.lane.index()].next_mine_index,
-            NoteKind::Tap | NoteKind::LongStart => !judge.judged_notes.contains_key(&note.id),
+            NoteKind::Mine => *index >= judge.core.lanes[note.lane.index()].next_mine_index,
+            NoteKind::Tap | NoteKind::LongStart => !judge.core.judged_notes.contains_key(&note.id),
             _ => false,
         })
         .min_by_key(|(_, note)| note.time.0.abs_diff(time.0))
@@ -753,7 +825,11 @@ pub(super) fn process_timed_inputs(
     now: TimeUs,
     input_limit: usize,
 ) -> Vec<JudgementEvent> {
-    if session.autoplay.is_none()
+    let legacy = matches!(session.judge.progression(), Progression::LegacyPoll(_));
+    // The LR2 clock polls every lane each millisecond, misses and mines
+    // included, so it runs even without an input.
+    if !legacy
+        && session.autoplay.is_none()
         && session.conditional.pending_inputs.is_empty()
         && session.replay_player.as_ref().is_none_or(|replay| {
             replay.next_index >= input_limit
@@ -765,20 +841,54 @@ pub(super) fn process_timed_inputs(
     {
         return Vec::new();
     }
-    let mut inputs = take_human_scoring_inputs(session, now);
-    append_replay_inputs(session, now, input_limit, &mut inputs);
-    if let Some(auto) = &mut session.autoplay {
-        inputs.extend(
-            auto.poll_until(&session.chart, now)
-                .into_iter()
-                .map(|input| TimedInput::new(input, None)),
-        );
+    if legacy && legacy_before_first_poll(session, now) {
+        return Vec::new();
     }
-    let events = apply_timed_inputs(session, inputs, now);
+    let mut inputs = take_human_scoring_inputs(session, now);
+    // An LR2 replay delivers the edges of the milliseconds it polls now.
+    let replay_now = if legacy { legacy_replay_now(session, now, input_limit) } else { now };
+    append_replay_inputs(session, replay_now, input_limit, &mut inputs);
+    let auto_until = if legacy { legacy_auto_until(session, now) } else { now };
+    if let Some(auto) = &mut session.autoplay {
+        if legacy {
+            inputs.extend(
+                auto.poll_edges_until(&session.chart, auto_until).into_iter().map(TimedInput::auto),
+            );
+        } else {
+            inputs.extend(
+                auto.poll_until(&session.chart, auto_until)
+                    .into_iter()
+                    .map(|input| TimedInput::new(input, None)),
+            );
+        }
+    }
+    let events = if legacy {
+        process_legacy_timed_inputs(session, inputs, now)
+    } else {
+        apply_timed_inputs(session, inputs, now)
+    };
     if session.autoplay.is_some() {
         apply_auto_key_release(session, now);
     }
     events
+}
+
+/// Writes a human edge to the replay with the boundary it was applied after.
+pub(super) fn record_human_edge(session: &mut GameSession, timed: TimedInput) {
+    let input = timed.input;
+    if session.comparison_only
+        || input.source != InputSource::Human
+        || session.display_only_lane_mask[input.lane.index()]
+    {
+        return;
+    }
+    let lane = session
+        .replay_lane_projection
+        .as_ref()
+        .map_or(Some(input.lane), |p| p.record_to_source[input.lane.index()]);
+    if let Some(lane) = lane {
+        session.replay_recorder.record_after(InputEvent { lane, ..input }, timed.applied_after);
+    }
 }
 
 /// Player-specific effects of an input. The order in which passage, key state,
@@ -879,28 +989,16 @@ impl InputScoring for GameSession {
 
     fn judge_edge(&mut self, timed: TimedInput, now: TimeUs) -> (InputEvent, JudgeOutcome) {
         queue_comparison_input(self, timed);
+        record_human_edge(self, timed);
         let mut input = timed.input;
-        if !self.comparison_only
-            && input.source == InputSource::Human
-            && !self.display_only_lane_mask[input.lane.index()]
-        {
-            let lane = self
-                .replay_lane_projection
-                .as_ref()
-                .map_or(Some(input.lane), |p| p.record_to_source[input.lane.index()]);
-            if let Some(lane) = lane {
-                self.replay_recorder
-                    .record_after(InputEvent { lane, ..input }, timed.applied_after);
-            }
-        }
         if input.source == InputSource::Replay {
             input = project_replay_input(self, input);
         }
         if !self.comparison_only {
             update_recent_inputs(self, &[input], now);
         }
-        let outcome = evaluate_session_input(self, input);
-        update_lane_edge(self, input, timed.analog);
+        let outcome = evaluate_session_input(self, input, None);
+        update_lane_edge(self, input, timed.analog, true);
         (input, outcome)
     }
 
@@ -933,11 +1031,15 @@ pub(super) fn process_session_input(
     session: &mut GameSession,
     input: InputEvent,
 ) -> Vec<JudgementEvent> {
-    let outcome = evaluate_session_input(session, input);
+    let outcome = evaluate_session_input(session, input, None);
     apply_input_outcome(session, input, outcome)
 }
 
-fn evaluate_session_input(session: &mut GameSession, input: InputEvent) -> JudgeOutcome {
+pub(super) fn evaluate_session_input(
+    session: &mut GameSession,
+    input: InputEvent,
+    auto_note: Option<NoteId>,
+) -> JudgeOutcome {
     if !session.comparison_only {
         push_skin_runtime_event(session, SkinRuntimeEventKind::Input(input));
     }
@@ -946,7 +1048,13 @@ fn evaluate_session_input(session: &mut GameSession, input: InputEvent) -> Judge
     } else {
         session.timing_map.reflected_judge_time(input.time)
     };
-    let mut outcome = session.judge.process_input_at(&session.chart, input, judge_time);
+    let mut outcome = session.judge.process_input_with_auto_note(
+        &session.chart,
+        input,
+        judge_time,
+        auto_note,
+        session.play_keysound_on_miss,
+    );
     if !session.comparison_only
         && input.kind == InputKind::Press
         && outcome.events.is_empty()
@@ -967,7 +1075,7 @@ fn evaluate_session_input(session: &mut GameSession, input: InputEvent) -> Judge
     outcome
 }
 
-fn apply_input_outcome(
+pub(super) fn apply_input_outcome(
     session: &mut GameSession,
     input: InputEvent,
     outcome: JudgeOutcome,
@@ -1006,7 +1114,7 @@ fn hold_note_passing_at(session: &GameSession, lane: Lane, time: TimeUs) -> bool
 }
 
 fn fallback_keysound_note_id(session: &GameSession, lane: Lane, time: TimeUs) -> Option<NoteId> {
-    if session.judge.lanes[lane.index()].active_long.is_some() {
+    if session.judge.core.lanes[lane.index()].active_long.is_some() {
         return None;
     }
 
@@ -1048,7 +1156,7 @@ fn is_fallback_playable_note(note: &NoteEvent) -> bool {
 }
 
 fn is_processed_long_start(session: &GameSession, note: &NoteEvent) -> bool {
-    note.kind == NoteKind::LongStart && session.judge.judged_notes.contains_key(&note.id)
+    note.kind == NoteKind::LongStart && session.judge.core.judged_notes.contains_key(&note.id)
 }
 
 pub fn process_mine_passes(session: &mut GameSession, audio_now: TimeUs) -> Vec<JudgementEvent> {
@@ -1078,7 +1186,7 @@ pub fn process_mine_passes(session: &mut GameSession, audio_now: TimeUs) -> Vec<
 }
 
 pub fn process_misses(session: &mut GameSession, audio_now: TimeUs) -> Vec<JudgementEvent> {
-    session.judge.free_zone_autoplay =
+    session.judge.core.auto_lanes =
         session.autoplay.as_ref().map_or([false; LANE_COUNT], |auto| auto.lane_mask());
     let judge_time = session.timing_map.reflected_judge_time(audio_now);
     let auto_lanes = session.autoplay.as_ref();

@@ -506,7 +506,11 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                 .measures
                 .get(measure as usize)
                 .map(|m| m.start_tick.0 / crate::timing::IMPORT_TICK_SCALE),
-            sub_tick: 0,
+            // The measure's own place in its tick: a short measure starts inside a tick.
+            sub_tick: source
+                .measures
+                .get(measure as usize)
+                .map_or(0, |m| (m.start_tick.0 % crate::timing::IMPORT_TICK_SCALE) as u32),
             wav_key: None,
             realtime: -1.0,
             realtime_ln: -1.0,
@@ -797,11 +801,11 @@ pub(super) fn rebuild(
         .collect();
     // The kind BMZ's loader decided for each long note, by lane and start tick.
     // BMZ's lane is the one `#4K` / `#6K` / `#8K` moved the note to, so the lookup moves the same way.
-    let bmz_modes: HashMap<(Lane, u64), Option<LongNoteMode>> = chart
+    let bmz_modes: HashMap<(Lane, u64, u32), Option<LongNoteMode>> = chart
         .long_notes
         .iter()
         .filter(|p| !kept_ids.contains(&p.start_note_id))
-        .map(|p| ((p.lane, p.start_tick.0), p.mode))
+        .map(|p| ((p.lane, p.start_tick.0, p.start_sub_tick), p.mode))
         .collect();
     let mut lane_notes: [Vec<NoteEvent>; bmz_core::lane::LANE_COUNT] =
         std::array::from_fn(|_| Vec::new());
@@ -869,7 +873,7 @@ pub(super) fn rebuild(
                     // same pair decides, and none leaves the kind undefined.
                     mode: o.end_mode.or_else(|| {
                         let bmz_lane = super::bms_rs_adapter::qwilight_lane(key_mode, lane);
-                        bmz_modes.get(&(bmz_lane, tick.0)).copied().flatten()
+                        bmz_modes.get(&(bmz_lane, tick.0, o.sub_tick)).copied().flatten()
                     }),
                     start_note_id: start_id,
                     end_note_id: end_id,
@@ -914,7 +918,9 @@ pub(super) fn rebuild(
     // go in by time.
     for (notes, kept) in lane_notes.iter_mut().zip(kept) {
         for note in kept {
-            let at = notes.partition_point(|n| (n.time, n.tick) <= (note.time, note.tick));
+            let at = notes.partition_point(|n| {
+                (n.time, n.tick, n.sub_tick) <= (note.time, note.tick, note.sub_tick)
+            });
             notes.insert(at, note);
         }
     }
@@ -926,16 +932,21 @@ pub(super) fn rebuild(
     chart.metadata.legacy_song_runtime_ms = Some(song_runtime(objects));
     // FREE ZONEs stay, with the rebuilt notes' IDs as their inner notes. The
     // kind of each long note and `long_note_mode` stay as BMZ decided them.
-    let mut inner_heads = 0i64;
+    // The inner heads are counted once each, as the plain loader counts them. Each FREE ZONE is one
+    // scored note itself, which OpenLR2's object count does not contain.
+    let mut inner_head_ids = std::collections::HashSet::new();
+    let mut zone_count = 0i64;
     for zone in &mut chart.metadata.free_zones {
         zone.note_id = mapped(zone.note_id);
         let notes = &chart.lane_notes[zone.lane.index()];
         let mut inner: Vec<NoteId> = notes
             .iter()
             .filter(|n| {
+                // The same range as the plain loader's: both ends are inside, by position in the
+                // tick (`sub_tick`) too.
                 matches!(n.kind, NoteKind::Tap | NoteKind::LongStart | NoteKind::LongEnd)
-                    && n.tick >= zone.start_tick
-                    && n.tick <= zone.end_tick
+                    && (n.tick, n.sub_tick) >= (zone.start_tick, zone.start_sub_tick)
+                    && (n.tick, n.sub_tick) <= (zone.end_tick, zone.end_sub_tick)
             })
             .map(|n| n.id)
             .collect();
@@ -947,15 +958,20 @@ pub(super) fn rebuild(
         }
         inner.sort_unstable_by_key(|id| id.0);
         inner.dedup();
-        inner_heads += notes
-            .iter()
-            .filter(|n| {
-                matches!(n.kind, NoteKind::Tap | NoteKind::LongStart) && inner.contains(&n.id)
-            })
-            .count() as i64;
+        inner_head_ids.extend(
+            notes
+                .iter()
+                .filter(|n| {
+                    matches!(n.kind, NoteKind::Tap | NoteKind::LongStart) && inner.contains(&n.id)
+                })
+                .map(|n| n.id),
+        );
+        if notes.iter().any(|n| n.id == zone.note_id && n.kind == NoteKind::FreeZoneEnd) {
+            zone_count += 1;
+        }
         zone.inner_notes = inner;
     }
-    chart.total_notes = (note_count - inner_heads).max(0) as u32;
+    chart.total_notes = (note_count - inner_head_ids.len() as i64 + zone_count).max(0) as u32;
 }
 
 #[cfg(test)]

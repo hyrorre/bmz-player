@@ -108,7 +108,7 @@ mod lr2_tests {
             false,
         )
         .unwrap();
-        transform_chart_import(import, options).unwrap()
+        transform_chart_import_with_source(import, LegacySource::NotLegacy, options).unwrap()
     }
 
     /// `table[source key] = destination key`, as LR2 writes its RANDOM table.
@@ -130,6 +130,20 @@ mod lr2_tests {
 
     fn opponent_options(arrange: ArrangeOption) -> PlaySessionOptions {
         PlaySessionOptions { arrange, lr2_seed: Some(2179), ..Default::default() }
+    }
+
+    #[test]
+    fn fresh_legacy_play_uses_the_lr2_branch_rng_and_saves_its_seed() {
+        let options = PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            arrange: ArrangeOption::Random,
+            bms_random_seed: Some(2179),
+            ..Default::default()
+        };
+        assert_eq!(bms_random_source_for_chart(&options), BmsRandomSource::Lr2Seed(2179));
+        let result = transform("", &options);
+        assert_eq!(lr2_table(&result.chart), [1, 5, 2, 6, 3, 7, 4]);
+        assert_eq!(result.applied_arrange.lr2_seed, Some(2179));
     }
 
     #[test]
@@ -218,7 +232,7 @@ mod lr2_tests {
                 false,
             )
             .unwrap();
-            transform_chart_import(import, options).unwrap()
+            transform_chart_import_with_source(import, LegacySource::NotLegacy, options).unwrap()
         };
         let chart = load(&options);
         assert_eq!(chart.source_key_mode, KeyMode::K14);
@@ -309,6 +323,85 @@ mod lr2_tests {
         assert_eq!(retraced.applied_arrange.lr2_seed, Some(2179));
         assert_eq!(lr2_table(&retraced.chart), lr2_table(&original.chart));
     }
+    #[test]
+    fn legacy_keeps_the_random_trainer_layout() {
+        let trainer = |rule_mode| PlaySessionOptions {
+            rule_mode,
+            arrange: ArrangeOption::Random,
+            bms_random_seed: Some(2179),
+            random_trainer_seed: Some(4321),
+            ..Default::default()
+        };
+        let legacy = transform("", &trainer(RuleMode::Lr2));
+        let beatoraja = transform("", &trainer(RuleMode::Beatoraja));
+        assert_eq!(lr2_table(&legacy.chart), lr2_table(&beatoraja.chart));
+        // The LR2 lane draw would give this table instead.
+        assert_ne!(lr2_table(&legacy.chart), [1, 5, 2, 6, 3, 7, 4]);
+    }
+
+    /// L4 / L6: LR2 keys its scores and plays its long notes by the LN setting, as
+    /// every rule does. A long note the chart gives no kind follows the setting (AUTO LN
+    /// is a standard LN, as OpenLR2 plays it); a kind the chart defines is kept.
+    #[test]
+    fn legacy_keys_scores_and_plays_long_notes_by_the_ln_setting() {
+        use crate::ln_policy::LnPolicySetting;
+        let options = |setting| PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            ln_policy_setting: setting,
+            ..Default::default()
+        };
+        let mode_of = |result: &TransformedPlayChart| {
+            result
+                .chart
+                .long_notes
+                .iter()
+                .map(|pair| pair.mode.unwrap_or(result.chart.metadata.long_note_mode))
+                .collect::<Vec<_>>()
+        };
+        let undefined = transform("#00851:0101\n", &options(LnPolicySetting::AutoLn));
+        let other = PlaySessionOptions {
+            rule_mode: RuleMode::Lr2Oraja,
+            ln_policy_setting: LnPolicySetting::AutoLn,
+            ..Default::default()
+        };
+        assert_eq!(
+            undefined.score_key.ln_policy,
+            transform("#00851:0101\n", &other).score_key.ln_policy
+        );
+        assert!(!undefined.chart.long_notes.is_empty());
+        assert!(mode_of(&undefined).iter().all(|mode| *mode == LongNoteMode::Ln));
+        let defined = transform("#LNMODE 2\n#00851:0101\n", &options(LnPolicySetting::AutoLn));
+        assert!(!defined.chart.long_notes.is_empty());
+        assert!(mode_of(&defined).iter().all(|mode| *mode == LongNoteMode::Cn));
+    }
+
+    /// L5: FORCE CN makes a long note that has no kind a CN, counts its start and end
+    /// separately, and the select screen's count agrees with the play's.
+    #[test]
+    fn legacy_force_cn_makes_an_undefined_long_note_a_cn_and_counts_both_ends() {
+        use crate::ln_policy::{
+            LnPolicySetting, LnScorePolicy, expected_scored_note_count_for_policy,
+        };
+        let options = |setting| PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            ln_policy_setting: setting,
+            ..Default::default()
+        };
+        let text = "#00851:0101\n";
+        let auto = transform(text, &options(LnPolicySetting::AutoLn));
+        let forced = transform(text, &options(LnPolicySetting::ForceCn));
+        assert_eq!(forced.score_key.ln_policy, LnScorePolicy::ForceCn);
+        assert!(!forced.chart.long_notes.is_empty());
+        assert!(forced.chart.long_notes.iter().all(|pair| {
+            pair.mode.unwrap_or(forced.chart.metadata.long_note_mode) == LongNoteMode::Cn
+        }));
+        let played = bmz_gameplay::score::scored_note_count(&forced.chart);
+        assert_eq!(played, bmz_gameplay::score::scored_note_count(&auto.chart) + 1);
+        assert_eq!(
+            expected_scored_note_count_for_policy(&forced.chart, LnScorePolicy::ForceCn),
+            played
+        );
+    }
 }
 
 /// 音源 preload の入力規模。source は宣言パス単位、region は `SoundId` 単位で数える。
@@ -350,8 +443,9 @@ pub fn load_game_session_for_chart_with_input_backend(
     options: PlaySessionOptions,
     input_backend: Box<dyn InputBackend>,
 ) -> Result<GameSession> {
-    let (_, import) =
+    let (source, mut import) =
         library_db.load_chart_source_bytes(chart_id, bms_random_source_for_chart(&options))?;
+    let _ = apply_legacy_source_timing(library_db, &source, &mut import, &options)?;
     Ok(build_game_session_with_input_backend(
         Arc::new(import.chart),
         profile,
@@ -369,6 +463,11 @@ pub(super) fn bms_random_source_for_chart(options: &PlaySessionOptions) -> BmsRa
             random: options.bms_random_choices.clone().unwrap_or_default(),
             switches: options.bms_switch_choices.clone().unwrap_or_default(),
         }
+    } else if options.rule_mode == RuleMode::Lr2 && !options.legacy_arrange_seed {
+        BmsRandomSource::Lr2Seed(
+            (options.bms_random_seed.unwrap_or(0)
+                % (u64::from(bmz_chart::lr2_random::LR2_SEED_MAX) + 1)) as u32,
+        )
     } else if options.legacy_arrange_seed {
         // Replay v3 and older derived `#RANDOM` from the shared arrange seed.
         BmsRandomSource::Seed(options.arrange_seed.map(|seed| seed as u64))
@@ -963,7 +1062,56 @@ pub(crate) fn load_source_chart_for_chart_with_verified_bytes(
 struct PlayChartImport {
     source: std::path::PathBuf,
     import: ImportResult,
+    legacy_source: LegacySource,
     archive_resources: Option<Arc<bmz_song_resource::SongResourceSet>>,
+}
+
+/// The values of a chart before the LR2 re-read, which the score key is made from. The library
+/// DB (and so the select screen) keys scores by the chart as the ordinary load reads it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LegacySourceKeys {
+    key_mode: KeyMode,
+    ln_profile: ChartLnProfile,
+}
+
+/// What `apply_legacy_source_timing` did to a chart.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum LegacySource {
+    /// Not LR2: the chart is as the ordinary load reads it.
+    NotLegacy,
+    /// LR2, but the chart keeps BMZ's clock (a dynamic `#CONDITIONAL`) and was not re-read.
+    KeepsBmzClock,
+    /// LR2, re-read with OpenLR2's clock, with the values of the chart before the re-read.
+    Reread(LegacySourceKeys),
+}
+
+/// Re-reads the chart with OpenLR2's clock under LR2. Returns what was done, and the
+/// pre-re-read key values when the chart was re-read.
+fn apply_legacy_source_timing(
+    library_db: &LibraryDatabase,
+    source: &crate::storage::library_db::ChartSource,
+    import: &mut ImportResult,
+    options: &PlaySessionOptions,
+) -> Result<LegacySource> {
+    if options.rule_mode == RuleMode::Lr2 {
+        let keys = (!bmz_chart::import::openlr2::keeps_bmz_clock(&import.chart)).then(|| {
+            LegacySourceKeys {
+                key_mode: import.chart.metadata.key_mode,
+                ln_profile: ChartLnProfile::from_chart(&import.chart),
+            }
+        });
+        let bytes = source.locator()?.read_bytes()?;
+        let (_, encoding) = library_db.chart_encoding(&source.chart.sha256)?;
+        bmz_chart::import::openlr2::apply_from_bytes(
+            &mut import.chart,
+            &source.path,
+            &bytes,
+            &bms_random_source_for_chart(options),
+            encoding,
+        )?;
+        return Ok(keys.map_or(LegacySource::KeepsBmzClock, LegacySource::Reread));
+    }
+    Ok(LegacySource::NotLegacy)
 }
 
 fn load_source_chart_import_for_play(
@@ -975,7 +1123,7 @@ fn load_source_chart_import_for_play(
 ) -> Result<PlayChartImport> {
     let random = bms_random_source_for_chart(options);
     let mut archive_resources = None;
-    let (source, import) = if options.read_archive_assets {
+    let (source, mut import) = if options.read_archive_assets {
         let (source, resolved, mut import) = library_db
             .resolve_chart_source_for_play_with_verified_bytes(
                 chart_id,
@@ -1009,7 +1157,8 @@ fn load_source_chart_import_for_play(
         "chart source changed during preload; retry to use {}",
         source.path.display()
     );
-    Ok(PlayChartImport { source: source.path, import, archive_resources })
+    let legacy_source = apply_legacy_source_timing(library_db, &source, &mut import, options)?;
+    Ok(PlayChartImport { source: source.path, import, legacy_source, archive_resources })
 }
 
 #[cfg(test)]
@@ -1035,18 +1184,23 @@ fn load_play_chart_with_verified_bytes(
         prefetch_assets,
         verified_bytes,
     )?;
-    let mut transformed = transform_chart_import(loaded.import, options)?;
+    let mut transformed =
+        transform_chart_import_with_source(loaded.import, loaded.legacy_source, options)?;
     transformed.archive_resources = loaded.archive_resources;
     transformed.ir_source = Some(loaded.source);
     Ok(transformed)
 }
 
-fn transform_chart_import(
+fn transform_chart_import_with_source(
     import: ImportResult,
+    legacy_source: LegacySource,
     options: &PlaySessionOptions,
 ) -> Result<TransformedPlayChart> {
     let mut import = import;
-    let lr2_seed = options.lr2_seed.filter(|_| import.lr2_random_state.is_some());
+    let lr2_seed = match bms_random_source_for_chart(options) {
+        BmsRandomSource::Lr2Seed(seed) if import.lr2_random_state.is_some() => Some(seed),
+        _ => None,
+    };
     let lr2_options = resolve_lr2_arrangement(&mut import, options);
     let options = lr2_options.as_ref().unwrap_or(options);
     if import.chart.metadata.conditional.is_some()
@@ -1099,7 +1253,7 @@ fn transform_chart_import(
             });
         }
     }
-    let mut result = transform_chart_for_play(import, options, true);
+    let mut result = transform_chart_for_play(import, options, true, legacy_source);
     result.applied_arrange.lr2_seed = lr2_seed;
     // An explicit LR2-derived pattern that could not be converted overrides all side seeds.
     if lr2_seed.is_some() && options.arrange_pattern.is_some() {
@@ -1119,7 +1273,9 @@ fn transform_chart_import(
                 bms_switch_choices: Vec::new(),
                 lr2_random_state: None,
             };
-            *chart = transform_chart_for_play(import, &branch_options, false).chart;
+            *chart =
+                transform_chart_for_play(import, &branch_options, false, LegacySource::NotLegacy)
+                    .chart;
         }));
         result.chart.metadata.conditional = Some(Arc::new(program));
     }
@@ -1133,6 +1289,12 @@ fn resolve_lr2_arrangement(
     options: &PlaySessionOptions,
 ) -> Option<PlaySessionOptions> {
     if options.reuse_applied_arrangement {
+        return None;
+    }
+    // A layout chosen in the Random Trainer wins over LR2's lane draw, as in
+    // the other rule modes. The LR2 seed still decides `#RANDOM`, and the
+    // applied layout is saved with the replay.
+    if options.random_trainer_seed.is_some() && options.arrange_pattern.is_none() {
         return None;
     }
     let mut rng = import.lr2_random_state.take()?;
@@ -1199,16 +1361,58 @@ fn resolve_lr2_arrangement(
     Some(resolved)
 }
 
+/// Takes the invisible notes off every lane, to keep them where they are written while a placement
+/// option moves the other notes.
+fn take_invisible_notes(chart: &mut PlayableChart) -> Vec<Vec<NoteEvent>> {
+    chart
+        .lane_notes
+        .iter_mut()
+        .map(|notes| {
+            let (invisible, kept) = std::mem::take(notes)
+                .into_iter()
+                .partition(|note| note.kind == NoteKind::Invisible);
+            *notes = kept;
+            invisible
+        })
+        .collect()
+}
+
+/// Puts the invisible notes of [`take_invisible_notes`] back on their lanes, after the notes of the
+/// same lane that are not later than them.
+fn restore_invisible_notes(chart: &mut PlayableChart, taken: Vec<Vec<NoteEvent>>) {
+    for (notes, invisible) in chart.lane_notes.iter_mut().zip(taken) {
+        for note in invisible {
+            let at = notes.iter().position(|other| other.time > note.time).unwrap_or(notes.len());
+            notes.insert(at, note);
+        }
+    }
+}
+
+/// Whether no two notes of the lanes share an id.
+fn note_ids_are_unique(chart: &PlayableChart) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    chart.lane_notes.iter().flatten().all(|note| seen.insert(note.id))
+}
+
 fn transform_chart_for_play(
     import: ImportResult,
     options: &PlaySessionOptions,
     add_margin: bool,
+    legacy_source: LegacySource,
 ) -> TransformedPlayChart {
     let mut chart = import.chart;
-    let source_ln_profile = ChartLnProfile::from_chart(&chart);
+    // The score key and the LN policy come from the chart before the LR2 re-read.
+    let source_ln_profile = match legacy_source {
+        LegacySource::Reread(keys) => keys.ln_profile,
+        _ => ChartLnProfile::from_chart(&chart),
+    };
     // beatoraja BMSModelUtils.setStartNoteTime(model, 1000) 相当。
     // LN / arrange より前に適用し、practice 切出しもシフト後時刻を使う。
-    if add_margin {
+    // LR2's re-read of a BMS chart has OpenLR2's clock and no margin.
+    if add_margin
+        && !(matches!(legacy_source, LegacySource::Reread(_))
+            && chart.metadata.source_format == bmz_chart::model::ChartSourceFormat::Bms)
+    {
         apply_start_note_margin(&mut chart);
     }
     let conditional_audio = (chart.metadata.conditional.is_some()
@@ -1247,6 +1451,37 @@ fn transform_chart_for_play(
     if options.assist.auto_scratch && options.replay_player.is_none() {
         applied_double_option = applied_double_option.with_auto_scratch(true);
     }
+    // The key's DOUBLE option is worked out from the key mode before the LR2 re-read, as the select
+    // screen does. A result is not saved when the option applied to the chart is in another bucket.
+    let key_double_option = match legacy_source {
+        LegacySource::Reread(keys) if keys.key_mode != source_key_mode => {
+            let mode = keys.key_mode;
+            let battle_presentation = (options.session_mode.is_battle()
+                || options.battle_opponent.is_some())
+                && matches!(mode, KeyMode::K5 | KeyMode::K7);
+            let conversion = if !battle_presentation
+                && !battle_option
+                && options.key_mode_conversion.applies_to(mode)
+            {
+                options.key_mode_conversion
+            } else {
+                KeyModeConversionConfig::Off
+            };
+            let mut double_option =
+                if conversion != KeyModeConversionConfig::Off || battle_presentation {
+                    DoubleOption::Off
+                } else {
+                    options.double_option.normalize_for_key_mode(mode)
+                };
+            if options.assist.auto_scratch && options.replay_player.is_none() {
+                double_option = double_option.with_auto_scratch(true);
+            }
+            double_option
+        }
+        _ => applied_double_option,
+    };
+    let key_bucket_differs =
+        key_double_option.score_bucket() != applied_double_option.score_bucket();
     let ln_policy = course_score_ln_policy(
         options.ln_policy_setting,
         options.ln_mode_override,
@@ -1255,7 +1490,7 @@ fn transform_chart_for_play(
     let score_key = ScoreKey::with_options(
         chart.identity.file_sha256,
         ln_policy,
-        applied_double_option.score_bucket(),
+        key_double_option.score_bucket(),
         options.rule_mode,
     );
     apply_score_ln_policy_to_chart(ln_policy, &mut chart);
@@ -1310,7 +1545,19 @@ fn transform_chart_for_play(
     } else {
         None
     };
-    apply_double_option(&mut chart, applied_double_option);
+    // OpenLR2's placement moves only the notes, LNs and mines: an invisible note stays on the lane
+    // it is written on, where it sets the lane's last keysound.
+    // D-BATTLE and BATTLE AS copy the first side to the second with the ordinary copy, invisible
+    // notes included, so the copy comes before the invisible notes are taken off.
+    let lr2 = options.rule_mode == RuleMode::Lr2;
+    let copy_before_take = lr2 && applied_double_option.is_battle();
+    if copy_before_take {
+        apply_double_option(&mut chart, applied_double_option);
+    }
+    let kept_invisible = lr2.then(|| take_invisible_notes(&mut chart));
+    if !copy_before_take {
+        apply_double_option(&mut chart, applied_double_option);
+    }
     let duplicate_primary_for_battle = key_mode_conversion == KeyModeConversionConfig::Off
         && battle_presentation
         && options.battle_opponent.is_none();
@@ -1337,7 +1584,18 @@ fn transform_chart_for_play(
         options.arrange_pattern.as_deref(),
     );
     applied_arrange.source_key_mode = Some(source_key_mode);
+    if let Some(taken) = kept_invisible {
+        restore_invisible_notes(&mut chart, taken);
+    }
+    let mut first_player_before_copy = None;
     if duplicate_primary_for_battle {
+        first_player_before_copy = Some((
+            chart.total_notes,
+            bmz_gameplay::score::scored_head_count_excluding_lanes(
+                &chart,
+                &second_player_lane_mask(chart.metadata.key_mode),
+            ),
+        ));
         // Arrange the 1P chart first, then clone that resolved placement to
         // 2P. Applying arrange_2p independently made G-BATTLE's opponent fall
         // in NORMAL while the player used RANDOM/MIRROR.
@@ -1395,6 +1653,17 @@ fn transform_chart_for_play(
     chart.metadata.kaleid.effective = bmz_chart::kaleid::features_for_chart(&chart);
     // Kaleidの実効機能は譜面の内容で決め、自動演奏用のダミー化を含めない。
     crate::assist::move_auto_scratch_notes_to_background(&mut chart, auto_scratch_lanes);
+    if let Some((total, heads)) = first_player_before_copy {
+        // The copy is not the first player's: its count is the one before the copy plus what the
+        // assists added to or took from the first player's lanes.
+        let heads_now = bmz_gameplay::score::scored_head_count_excluding_lanes(
+            &chart,
+            &second_player_lane_mask(chart.metadata.key_mode),
+        );
+        chart.metadata.battle_first_player_total =
+            Some((i64::from(total) + i64::from(heads_now) - i64::from(heads)).max(0) as u32);
+    }
+    debug_assert!(note_ids_are_unique(&chart), "a play preparation made two notes with one id");
     if let Some(keys) = conditional_audio {
         keys.apply(&mut chart);
     }
@@ -1410,6 +1679,7 @@ fn transform_chart_for_play(
         extra_note_start_id,
         score_save_disabled: options.score_save_disabled
             || conversion_persistence_disabled
+            || key_bucket_differs
             || crate::cli::latency_validation_enabled(),
         source_key_mode,
     }
@@ -1478,14 +1748,15 @@ pub fn scored_chart_metrics_for_chart(
     chart_id: i64,
     options: &PlaySessionOptions,
 ) -> Result<ScoredChartMetrics> {
-    let (source, import) =
+    let (source, mut import) =
         library_db.load_chart_source_bytes(chart_id, bms_random_source_for_chart(options))?;
     anyhow::ensure!(
         source.chart.chart_id == chart_id,
         "chart source changed during metrics load; retry to use {}",
         source.path.display()
     );
-    let imported = transform_chart_import(import, options)?;
+    let legacy_source = apply_legacy_source_timing(library_db, &source, &mut import, options)?;
+    let imported = transform_chart_import_with_source(import, legacy_source, options)?;
     Ok(ScoredChartMetrics {
         total_notes: scored_note_count(&imported.chart),
         ln_mode: played_ln_mode(imported.source_ln_profile, imported.score_key.ln_policy),
@@ -1504,6 +1775,8 @@ pub fn build_practice_prepared_from_preloaded(
     let mut chart = (*preloaded.chart).clone();
     apply_practice_property(&mut chart, property);
     let double_option = if property.dp_flip { DoubleOption::Flip } else { DoubleOption::Off };
+    let kept_invisible =
+        (options.rule_mode == RuleMode::Lr2).then(|| take_invisible_notes(&mut chart));
     apply_double_option(&mut chart, double_option);
     let mut applied_arrange = apply_arrange_pair(
         &mut chart,
@@ -1517,6 +1790,9 @@ pub fn build_practice_prepared_from_preloaded(
         options.h_random_threshold_ms,
         None,
     );
+    if let Some(taken) = kept_invisible {
+        restore_invisible_notes(&mut chart, taken);
+    }
     applied_arrange.double_option = double_option;
     applied_arrange.key_mode_conversion = preloaded.applied_arrange.key_mode_conversion;
     applied_arrange.seven_to_nine_pattern = preloaded.applied_arrange.seven_to_nine_pattern;
@@ -1580,7 +1856,7 @@ pub fn build_practice_prepared_from_preloaded(
         crate::skin_extension::bottom_shiftable_gauge_index(session.gauge.bottom_shiftable_gauge),
     );
     skin_attempt.judge_algorithm_index =
-        Some(crate::skin_extension::judge_algorithm_index(session.judge.algorithm));
+        Some(crate::skin_extension::judge_algorithm_index(session.judge.core.algorithm));
     skin_attempt.ln_mode_index =
         Some(crate::skin_extension::long_note_mode_index(session.chart.metadata.long_note_mode));
     PreparedPlaySession {
@@ -1681,7 +1957,7 @@ pub fn build_prepared_play_session_from_preloaded(
         crate::skin_extension::bottom_shiftable_gauge_index(session.gauge.bottom_shiftable_gauge),
     );
     skin_attempt.judge_algorithm_index =
-        Some(crate::skin_extension::judge_algorithm_index(session.judge.algorithm));
+        Some(crate::skin_extension::judge_algorithm_index(session.judge.core.algorithm));
     skin_attempt.ln_mode_index =
         Some(crate::skin_extension::long_note_mode_index(session.chart.metadata.long_note_mode));
     PreparedPlaySession {
@@ -1769,4 +2045,1799 @@ pub(super) fn load_or_compute_chart_normalization_gain(
         "computed chart volume normalization analysis"
     );
     Ok(play_gain)
+}
+
+#[cfg(test)]
+mod legacy_reread_tests {
+    //! L16 / L17 and K1〜K5: the chart as the play loader reads it under LR2 (re-read with
+    //! OpenLR2's clock) and its score key, against the key the select screen makes from the
+    //! library DB (`score_ln_policy` of the chart's pre-re-read LN profile).
+    use super::*;
+    use crate::ln_policy::{LnPolicySetting, LnScorePolicy, score_ln_policy};
+    use crate::select_options::DoubleOptionScoreBucket;
+    use crate::storage::library_db::ChartListItem;
+    use bmz_core::judge::Judge;
+
+    /// The chart as the play loader reads it. The chart is imported into a library DB and read
+    /// back with `load_chart_source_bytes`, then the production `apply_legacy_source_timing`
+    /// (LR2 re-read) and `transform_chart_import_with_source` run on it.
+    fn read(text: &str, options: &PlaySessionOptions) -> TransformedPlayChart {
+        use crate::storage::import::import_chart_file;
+        use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.bms");
+        std::fs::write(&path, text).unwrap();
+        let mut library = LibraryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        let chart_id = import_chart_file(&mut library, &path, None, None, 0).unwrap().chart_id;
+        let (source, mut import) = library
+            .load_chart_source_bytes(chart_id, bms_random_source_for_chart(options))
+            .unwrap();
+        let legacy_source =
+            apply_legacy_source_timing(&library, &source, &mut import, options).unwrap();
+        transform_chart_import_with_source(import, legacy_source, options).unwrap()
+    }
+
+    /// The library DB row of `text`, as the select screen reads it (`chart.mode`, `chart.ln_profile`).
+    fn library_chart(text: &str) -> ChartListItem {
+        use crate::storage::import::import_chart_file;
+        use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.bms");
+        std::fs::write(&path, text).unwrap();
+        let mut library = LibraryDatabase::open(std::path::Path::new(":memory:")).unwrap();
+        run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        let chart_id = import_chart_file(&mut library, &path, None, None, 0).unwrap().chart_id;
+        library.list_charts_by_ids(&[chart_id]).unwrap().pop().expect("imported chart row")
+    }
+
+    /// The key the select screen makes for the chart row: the LN policy of the row's
+    /// `ln_profile`, the selected double option normalized for the row's key mode, and the rule
+    /// (the expression of `select_support::snapshot` and `select_flow::navigation`).
+    fn select_key(text: &str, options: &PlaySessionOptions) -> ScoreKey {
+        let chart = library_chart(text);
+        let key_mode = KeyMode::from_str_opt(&chart.mode).unwrap_or_default();
+        ScoreKey::with_options(
+            chart.sha256,
+            score_ln_policy(options.ln_policy_setting, chart.ln_profile),
+            options.double_option.normalize_for_key_mode(key_mode).score_bucket(),
+            options.rule_mode,
+        )
+    }
+
+    fn legacy(setting: LnPolicySetting, double_option: DoubleOption) -> PlaySessionOptions {
+        PlaySessionOptions {
+            rule_mode: RuleMode::Lr2,
+            ln_policy_setting: setting,
+            double_option,
+            ..Default::default()
+        }
+    }
+
+    /// A 7-key chart with a beginning-of-measure note at each key, and a data line with no notes
+    /// in channel 21 (LR2 counts it as 14 keys).
+    const K1_TEXT: &str =
+        "#BPM 120\n#WAV01 a.wav\n#00111:01\n#00115:01\n#00118:01\n#00119:01\n#00121:00\n";
+
+    /// K1: a 7-key chart with `#00121:00` added: the keys match, and under BATTLE the score is not saved.
+    #[test]
+    fn k1_a_14_key_scan_keeps_the_key_and_disables_battle_scores() {
+        let options = legacy(LnPolicySetting::AutoLn, DoubleOption::Battle);
+        let read = read(K1_TEXT, &options);
+        assert_eq!(read.score_key, select_key(K1_TEXT, &options));
+        assert_eq!(read.chart.metadata.key_mode, KeyMode::K14);
+        assert!(read.score_save_disabled);
+    }
+
+    /// K2: `#8K`, `#6K` and `#4K` charts: the keys match, the division is ordinary, and under
+    /// BATTLE the score is not saved.
+    #[test]
+    fn k2_key_mode_conversions_keep_the_key_and_disable_battle_scores() {
+        for header in ["#8K", "#6K", "#4K"] {
+            let text = format!("#BPM 120\n{header}\n#WAV01 a.wav\n#00111:01\n#00112:01\n");
+            let options = legacy(LnPolicySetting::AutoLn, DoubleOption::Battle);
+            let read = read(&text, &options);
+            assert_eq!(read.score_key, select_key(&text, &options), "{header}");
+            assert!(read.score_save_disabled, "{header}");
+            let plain = legacy(LnPolicySetting::AutoLn, DoubleOption::Off);
+            assert_eq!(read.score_key.double_option, DoubleOption::Off.score_bucket(), "{header}");
+            let off = read_plain_bucket(&text, &plain);
+            assert_eq!(off, select_key(&text, &plain).double_option, "{header}");
+        }
+    }
+
+    fn read_plain_bucket(text: &str, options: &PlaySessionOptions) -> DoubleOptionScoreBucket {
+        read(text, options).score_key.double_option
+    }
+
+    /// The chart text of K3 and K4: LN objects on channel 51 and `#LNOBJ`/`#CNOBJ` pairs.
+    const K4_TEXT: &str = "#BPM 120\n#WAV01 a.wav\n#00151:0101\n#00111:01\n";
+
+    /// K3: a negative STOP that puts the end object 1 ms before the start (`#LNOBJ`): under
+    /// AUTO LN, FORCE CN and FORCE HCN the keys match the select screen's (`ForceLn` for AUTO
+    /// LN when the LN is undefined), and the LN of the re-read chart is a standard LN.
+    #[test]
+    fn k3_a_negative_stop_before_an_lnobj_end_keeps_the_key_and_reads_an_ln() {
+        let text = "#BPM 120\n#LNOBJ 05\n#STOP01 -1\n#WAV01 a.wav\n#00111:01\n#00112:0105\n#00211:01\n#00212:05\n";
+        for setting in
+            [LnPolicySetting::AutoLn, LnPolicySetting::ForceCn, LnPolicySetting::ForceHcn]
+        {
+            let options = legacy(setting, DoubleOption::Off);
+            let read = read(text, &options);
+            assert_eq!(read.score_key, select_key(text, &options), "{setting:?}");
+        }
+        let auto = read(text, &legacy(LnPolicySetting::AutoLn, DoubleOption::Off));
+        assert_eq!(auto.score_key.ln_policy, LnScorePolicy::ForceLn);
+        assert!(
+            auto.chart
+                .long_notes
+                .iter()
+                .all(|pair| pair.mode.is_none() || pair.mode == Some(LongNoteMode::Ln))
+        );
+    }
+
+    /// K4: a 7-key chart with an LN on channel 51: the keys match, and the same as before the fix;
+    /// FORCE CN gives `ForceCn`.
+    #[test]
+    fn k4_an_ln_channel_keeps_the_key_under_auto_ln_and_force_cn() {
+        for (setting, expected) in [
+            (LnPolicySetting::AutoLn, None),
+            (LnPolicySetting::ForceCn, Some(LnScorePolicy::ForceCn)),
+        ] {
+            let options = legacy(setting, DoubleOption::Off);
+            let read = read(K4_TEXT, &options);
+            assert_eq!(read.score_key, select_key(K4_TEXT, &options), "{setting:?}");
+            if let Some(expected) = expected {
+                assert_eq!(read.score_key.ln_policy, expected, "{setting:?}");
+            }
+        }
+    }
+
+    /// K5: K1 to K3 under Beatoraja: the key, `source_key_mode`, `source_ln_profile` and
+    /// `score_save_disabled` are the same as before the fix (the LR2 re-read is not run).
+    #[test]
+    fn k5_beatoraja_keeps_the_key_source_values_and_save_flag_of_k1_to_k3() {
+        let k3 = "#BPM 120\n#LNOBJ 05\n#STOP01 -1\n#WAV01 a.wav\n#00111:01\n#00112:0105\n";
+        for text in [K1_TEXT, "#BPM 120\n#8K\n#WAV01 a.wav\n#00111:01\n", k3] {
+            let options = PlaySessionOptions {
+                rule_mode: RuleMode::Beatoraja,
+                ln_policy_setting: LnPolicySetting::AutoLn,
+                double_option: DoubleOption::Battle,
+                ..Default::default()
+            };
+            let read = read(text, &options);
+            let row = library_chart(text);
+            assert_eq!(read.score_key, select_key(text, &options), "{text}");
+            assert_eq!(read.source_ln_profile, row.ln_profile, "{text}");
+            assert_eq!(
+                read.source_key_mode,
+                KeyMode::from_str_opt(&row.mode).unwrap_or_default(),
+                "{text}"
+            );
+        }
+    }
+
+    /// L16: a dynamic `#CONDITIONAL` chart whose first note is at 0.5 s (measure 0, 2 s at 120 BPM), read by LR2 and by
+    /// Beatoraja: the start margin is 500 ms in both, and every note time, the margin of the
+    /// conditional program and the notes after the branch is chosen are the same.
+    #[test]
+    fn l16_conditional_chart_has_the_same_start_margin_and_times_in_legacy_and_beatoraja() {
+        let text = "#BPM 120\n#WAV01 a.wav\n#00011:00010000\n\
+            #CONDITIONAL 1\n#WHEN AUTO==0\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n";
+        let legacy_read = read(text, &legacy(LnPolicySetting::AutoLn, DoubleOption::Off));
+        let beatoraja = read(
+            text,
+            &PlaySessionOptions {
+                rule_mode: RuleMode::Beatoraja,
+                ln_policy_setting: LnPolicySetting::AutoLn,
+                ..Default::default()
+            },
+        );
+        assert_eq!(legacy_read.chart.metadata.start_note_margin, TimeUs(500_000));
+        assert_eq!(beatoraja.chart.metadata.start_note_margin, TimeUs(500_000));
+        let times = |chart: &PlayableChart| {
+            let mut t: Vec<i64> = chart.lane_notes.iter().flatten().map(|n| n.time.0).collect();
+            t.sort();
+            t
+        };
+        assert_eq!(times(&legacy_read.chart), times(&beatoraja.chart));
+        let margin = |chart: &PlayableChart| chart.metadata.conditional.as_ref().map(|p| p.margin);
+        assert_eq!(margin(&legacy_read.chart), margin(&beatoraja.chart));
+    }
+
+    /// S3-1: the L16 chart in practice mode (which drops the branches before the transform): the
+    /// start margin and every note time are the same in LR2 and Beatoraja.
+    #[test]
+    fn s3_practice_mode_keeps_the_conditional_start_margin_in_legacy() {
+        let text = "#BPM 120\n#WAV01 a.wav\n#00011:00010000\n\
+            #CONDITIONAL 1\n#WHEN AUTO==0\n#00111:01\n#DEFAULT\n#ENDCONDITIONAL\n";
+        let mut legacy_options = legacy(LnPolicySetting::AutoLn, DoubleOption::Off);
+        legacy_options.session_mode = SessionMode::Practice;
+        let legacy_read = read(text, &legacy_options);
+        let beatoraja = read(
+            text,
+            &PlaySessionOptions {
+                rule_mode: RuleMode::Beatoraja,
+                ln_policy_setting: LnPolicySetting::AutoLn,
+                session_mode: SessionMode::Practice,
+                ..Default::default()
+            },
+        );
+        assert_eq!(legacy_read.chart.metadata.start_note_margin, TimeUs(500_000));
+        assert_eq!(beatoraja.chart.metadata.start_note_margin, TimeUs(500_000));
+        let times = |chart: &PlayableChart| {
+            let mut t: Vec<i64> = chart.lane_notes.iter().flatten().map(|n| n.time.0).collect();
+            t.sort();
+            t
+        };
+        assert_eq!(times(&legacy_read.chart), times(&beatoraja.chart));
+    }
+
+    /// L17: the L16 chart without `#CONDITIONAL`, read by LR2: the start margin is 0 (as L7).
+    #[test]
+    fn l17_without_the_conditional_the_legacy_start_margin_is_zero() {
+        let text = "#BPM 120\n#WAV01 a.wav\n#00011:00010000\n";
+        let read = read(text, &legacy(LnPolicySetting::AutoLn, DoubleOption::Off));
+        assert_eq!(read.chart.metadata.start_note_margin, TimeUs(0));
+    }
+
+    /// The chart `M` of O4-1: an LN at 2500 to 3000 ms on KEY1 with a mine at its start, and a note at 4000 ms
+    /// on KEY2. OpenLR2 counts the mine the LN replaced as a note taken off the total: 1.
+    const M_TEXT: &str = "#BPM 120\n#WAV01 k.wav\n#00151:00010100\n#001D1:00020000\n#00212:01\n";
+
+    fn no_assist_options(rule_mode: RuleMode) -> PlaySessionOptions {
+        PlaySessionOptions {
+            rule_mode,
+            ln_policy_setting: LnPolicySetting::AutoLn,
+            ..Default::default()
+        }
+    }
+
+    /// O4-1b: `M` through the play preparation with every assist OFF: the preparation keeps the total
+    /// of the load (1), and so does the score denominator.
+    #[test]
+    fn o4_1b_the_preparation_keeps_the_load_total_of_an_ln_that_replaced_a_mine() {
+        let read = read(M_TEXT, &no_assist_options(RuleMode::Lr2));
+        assert_eq!(read.chart.total_notes, 1);
+        assert_eq!(bmz_gameplay::score::scored_note_count(&read.chart), 1);
+    }
+
+    /// O4-1c: the session built from `M` after the preparation: the LN is a PGREAT and the KEY2 note,
+    /// past the total, has no judgement. PGREAT 1, EX 2, BP 0, in three update styles.
+    #[test]
+    fn o4_1c_a_session_after_the_preparation_stops_at_the_load_total() {
+        use bmz_core::input::InputKind;
+        use bmz_core::replay::ReplayEvent;
+        let read = read(M_TEXT, &no_assist_options(RuleMode::Lr2));
+        let mut profile =
+            crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = RuleMode::Lr2;
+        let chart = Arc::new(read.chart);
+        let edge = |lane, kind, time| ReplayEvent {
+            applied_after: None,
+            lane,
+            kind,
+            time: TimeUs(time),
+            device_kind: Default::default(),
+            scratch_direction: None,
+        };
+        for step in [1_000_i64, 16_667, 33_333] {
+            let mut session = build_game_session(
+                Arc::clone(&chart),
+                &profile,
+                PlaySessionOptions { rule_mode: RuleMode::Lr2, ..Default::default() },
+            );
+            session.replay_player = Some(bmz_gameplay::replay::ReplayPlayer {
+                events: vec![
+                    edge(Lane::Key1, InputKind::Press, 2_500_000),
+                    edge(Lane::Key1, InputKind::Release, 3_000_000),
+                    edge(Lane::Key2, InputKind::Press, 4_000_000),
+                ],
+                ..Default::default()
+            });
+            let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+            let mut now = 2_000_000;
+            while now <= 4_500_000 {
+                session.audio_clock.pause_at(TimeUs(now));
+                bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
+                now += step;
+            }
+            let judges = &session.score.judges;
+            assert_eq!(judges.fast_pgreat + judges.slow_pgreat, 1, "step {step}");
+            assert_eq!(session.score.ex_score(), 2, "step {step}");
+            assert_eq!(session.score.bp(), 0, "step {step}");
+            assert_eq!(session.scored_total_notes, 1, "step {step}");
+        }
+    }
+
+    /// O4-1d: `M` under Beatoraja: the total is the same after the preparation as the load's count of the lanes (2).
+    #[test]
+    fn o4_1d_beatoraja_keeps_the_total_of_the_chart_lanes() {
+        let read = read(M_TEXT, &no_assist_options(RuleMode::Beatoraja));
+        assert_eq!(read.chart.total_notes, 2);
+    }
+
+    /// O4-1f: `M` with the KEY2 note on the scratch lane, with AUTO SCRATCH: the scratch note is taken
+    /// off the total, and the load's 1 goes to 0.
+    #[test]
+    fn o4_1f_auto_scratch_takes_the_scratch_note_off_the_load_total() {
+        let text = "#BPM 120\n#WAV01 k.wav\n#00151:00010100\n#001D1:00020000\n#00216:01\n";
+        let mut options = no_assist_options(RuleMode::Lr2);
+        options.assist.auto_scratch = true;
+        let read = read(text, &options);
+        assert_eq!(read.chart.total_notes, 0);
+    }
+
+    /// The chart `V` of O5-1 (5 keys): an invisible note at 2000 ms on `invisible`, a mine on KEY1 at
+    /// 4000 ms and a note on KEY2 at 6000 ms.
+    fn v_text(invisible: &str) -> String {
+        format!(
+            "#PLAYER 1\n#BPM 120\n#RANK 2\n#WAV01 k.wav\n#WAV02 a.wav\n#001{invisible}:01\n#002D1:02\n#00312:01\n"
+        )
+    }
+
+    fn arranged(
+        rule_mode: RuleMode,
+        arrange: ArrangeOption,
+        pattern: Option<Vec<u8>>,
+    ) -> PlaySessionOptions {
+        PlaySessionOptions {
+            arrange,
+            arrange_seed: Some(1),
+            arrange_pattern: pattern,
+            ..no_assist_options(rule_mode)
+        }
+    }
+
+    /// The lane of the first note of `kind` of the chart.
+    fn lane_of(chart: &PlayableChart, kind: NoteKind) -> Vec<Lane> {
+        chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|note| note.kind == kind)
+            .map(|note| note.lane)
+            .collect()
+    }
+
+    /// A pattern that swaps the two lanes and leaves the others.
+    fn swap_pattern(a: Lane, b: Lane) -> Vec<u8> {
+        let mut pattern: Vec<u8> = (0..bmz_core::lane::LEGACY_LANE_COUNT as u8).collect();
+        pattern.swap(a.index(), b.index());
+        pattern
+    }
+
+    /// (lane, judge, has a note id, time) of what a session plays from `chart`: `presses` are
+    /// (lane, µs) presses, updated every `step` µs. Returns the judgements, EX and BP.
+    fn play_v(
+        chart: &PlayableChart,
+        presses: &[(Lane, i64)],
+        step: i64,
+    ) -> (Vec<(Lane, Judge, bool, i64)>, u32, u32) {
+        let edges: Vec<_> =
+            presses.iter().map(|&(lane, time)| (lane, time, time + 10_000)).collect();
+        play_edges(chart, &edges, step)
+    }
+
+    /// `play_v` with the (lane, press, release) of each stroke.
+    fn play_edges(
+        chart: &PlayableChart,
+        edges: &[(Lane, i64, i64)],
+        step: i64,
+    ) -> (Vec<(Lane, Judge, bool, i64)>, u32, u32) {
+        use bmz_core::input::InputKind;
+        use bmz_core::replay::ReplayEvent;
+        let mut profile =
+            crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = RuleMode::Lr2;
+        let mut session = build_game_session(
+            Arc::new(chart.clone()),
+            &profile,
+            PlaySessionOptions { rule_mode: RuleMode::Lr2, ..Default::default() },
+        );
+        session.gauge = bmz_gameplay::gauge::GaugeState::new(
+            bmz_core::clear::GaugeType::Normal,
+            160.0,
+            chart.total_notes,
+        );
+        session.replay_player = Some(bmz_gameplay::replay::ReplayPlayer {
+            events: {
+                let mut events: Vec<_> = edges
+                    .iter()
+                    .flat_map(|&(lane, press, release)| {
+                        [(InputKind::Press, press), (InputKind::Release, release)].into_iter().map(
+                            move |(kind, time)| ReplayEvent {
+                                applied_after: None,
+                                lane,
+                                kind,
+                                time: TimeUs(time),
+                                device_kind: Default::default(),
+                                scratch_direction: None,
+                            },
+                        )
+                    })
+                    .collect();
+                events.sort_by_key(|event| event.time);
+                events
+            },
+            ..Default::default()
+        });
+        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        let mut judgements = Vec::new();
+        let mut now = 0;
+        while now <= 14_000_000 {
+            session.audio_clock.pause_at(TimeUs(now));
+            let frame = bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
+            judgements.extend(
+                frame.judgements.iter().map(|e| (e.lane, e.judge, e.note_id.is_some(), e.time.0)),
+            );
+            now += step;
+        }
+        assert_eq!(session.scored_total_notes, chart.total_notes);
+        (judgements, session.score.ex_score(), session.score.bp())
+    }
+
+    fn play_edges_in_three_updates(
+        chart: &PlayableChart,
+        edges: &[(Lane, i64, i64)],
+    ) -> (Vec<(Lane, Judge, bool, i64)>, u32, u32) {
+        let first = play_edges(chart, edges, 1_000);
+        assert_eq!(play_edges(chart, edges, 16_667), first);
+        assert_eq!(play_edges(chart, edges, 400), first);
+        first
+    }
+
+    fn play_v_in_three_updates(
+        chart: &PlayableChart,
+        presses: &[(Lane, i64)],
+    ) -> (Vec<(Lane, Judge, bool, i64)>, u32, u32) {
+        let first = play_v(chart, presses, 1_000);
+        assert_eq!(play_v(chart, presses, 16_667), first);
+        assert_eq!(play_v(chart, presses, 400), first);
+        first
+    }
+
+    /// O5-1a: MIRROR under LR2 moves the mine and the note and leaves the invisible note.
+    #[test]
+    fn o5_1a_mirror_keeps_the_invisible_note_where_it_is_written() {
+        let read = read(&v_text("35"), &arranged(RuleMode::Lr2, ArrangeOption::Mirror, None));
+        assert_eq!(lane_of(&read.chart, NoteKind::Mine), vec![Lane::Key5]);
+        assert_eq!(lane_of(&read.chart, NoteKind::Invisible), vec![Lane::Key5]);
+        assert_eq!(lane_of(&read.chart, NoteKind::Tap), vec![Lane::Key4]);
+    }
+
+    /// O5-1b: with it, the mine's lane has an invisible note: no POOR. KEY4 is a PGREAT.
+    #[test]
+    fn o5_1b_a_mirrored_mine_lane_with_the_invisible_note_has_no_free_slot_poor() {
+        let read = read(&v_text("35"), &arranged(RuleMode::Lr2, ArrangeOption::Mirror, None));
+        let (judgements, ex, bp) = play_v_in_three_updates(&read.chart, &[(Lane::Key4, 6_000_000)]);
+        assert_eq!(
+            judgements.iter().map(|j| (j.0, j.1)).collect::<Vec<_>>(),
+            vec![(Lane::Key4, Judge::PGreat)]
+        );
+        assert_eq!((ex, bp), (2, 0));
+    }
+
+    /// O5-1c: NORMAL: the mine's lane (KEY1) has no invisible note: a POOR at 4002 ms, KEY2 not judged.
+    #[test]
+    fn o5_1c_a_normal_placement_has_the_free_slot_poor() {
+        let read = read(&v_text("35"), &arranged(RuleMode::Lr2, ArrangeOption::Normal, None));
+        let (judgements, ex, bp) = play_v_in_three_updates(&read.chart, &[(Lane::Key2, 6_000_000)]);
+        assert_eq!(judgements, vec![(Lane::Key1, Judge::Poor, false, 4_002_000)]);
+        assert_eq!((ex, bp), (0, 1));
+    }
+
+    /// O5-1d: RANDOM with KEY1 and KEY5 swapped: the mine goes to KEY5, the invisible note stays: no POOR.
+    #[test]
+    fn o5_1d_a_random_that_moves_the_mine_to_the_invisible_lane_has_no_poor() {
+        let pattern = swap_pattern(Lane::Key1, Lane::Key5);
+        let read =
+            read(&v_text("35"), &arranged(RuleMode::Lr2, ArrangeOption::Random, Some(pattern)));
+        assert_eq!(lane_of(&read.chart, NoteKind::Mine), vec![Lane::Key5]);
+        let (judgements, ex, bp) = play_v_in_three_updates(&read.chart, &[(Lane::Key2, 6_000_000)]);
+        assert_eq!(
+            judgements.iter().map(|j| (j.0, j.1)).collect::<Vec<_>>(),
+            vec![(Lane::Key2, Judge::PGreat)]
+        );
+        assert_eq!((ex, bp), (2, 0));
+    }
+
+    /// O5-1e: RANDOM with KEY1 and KEY3 swapped: the mine goes to KEY3, which has no invisible note: a POOR at 4002 ms.
+    #[test]
+    fn o5_1e_a_random_that_moves_the_mine_away_from_the_invisible_lane_has_the_poor() {
+        let pattern = swap_pattern(Lane::Key1, Lane::Key3);
+        let read =
+            read(&v_text("35"), &arranged(RuleMode::Lr2, ArrangeOption::Random, Some(pattern)));
+        assert_eq!(lane_of(&read.chart, NoteKind::Mine), vec![Lane::Key3]);
+        assert_eq!(lane_of(&read.chart, NoteKind::Invisible), vec![Lane::Key5]);
+        let (judgements, ex, bp) = play_v_in_three_updates(&read.chart, &[(Lane::Key2, 6_000_000)]);
+        assert_eq!(judgements, vec![(Lane::Key3, Judge::Poor, false, 4_002_000)]);
+        assert_eq!((ex, bp), (0, 1));
+    }
+
+    /// O5-1f: MIRROR under Beatoraja moves the invisible note too (to KEY1).
+    #[test]
+    fn o5_1f_other_rules_move_the_invisible_note() {
+        let read = read(&v_text("35"), &arranged(RuleMode::Beatoraja, ArrangeOption::Mirror, None));
+        assert_eq!(lane_of(&read.chart, NoteKind::Invisible), vec![Lane::Key1]);
+    }
+
+    /// O5-1g: the invisible note on KEY1, MIRROR: the mine on KEY5 has none: a POOR at 4002 ms.
+    #[test]
+    fn o5_1g_an_invisible_note_on_another_lane_leaves_the_mirrored_mine_lane_with_a_poor() {
+        let read = read(&v_text("31"), &arranged(RuleMode::Lr2, ArrangeOption::Mirror, None));
+        assert_eq!(lane_of(&read.chart, NoteKind::Invisible), vec![Lane::Key1]);
+        let (judgements, ex, bp) = play_v_in_three_updates(&read.chart, &[(Lane::Key4, 6_000_000)]);
+        assert_eq!(judgements, vec![(Lane::Key5, Judge::Poor, false, 4_002_000)]);
+        assert_eq!((ex, bp), (0, 1));
+    }
+
+    /// The ids of all lane notes are distinct.
+    fn assert_unique_note_ids(chart: &PlayableChart) {
+        let mut ids: Vec<_> = chart.lane_notes.iter().flatten().map(|note| note.id).collect();
+        let count = ids.len();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), count, "two notes share an id");
+    }
+
+    fn double_options(
+        rule_mode: RuleMode,
+        double_option: DoubleOption,
+        arrange: ArrangeOption,
+        arrange_2p: ArrangeOption,
+    ) -> PlaySessionOptions {
+        PlaySessionOptions {
+            double_option,
+            arrange,
+            arrange_2p,
+            arrange_seed: Some(1),
+            arrange_seed_2p: Some(1),
+            ..no_assist_options(rule_mode)
+        }
+    }
+
+    const BATTLES: [DoubleOption; 2] = [DoubleOption::Battle, DoubleOption::BattleAutoScratch];
+
+    /// O9-1a: D-BATTLE and BATTLE AS copy the first side to the second with the ordinary copy: the
+    /// notes, the mine and the invisible note. Every note has its own id.
+    #[test]
+    fn o9_1a_the_battle_copy_has_every_kind_of_note_and_distinct_ids() {
+        for double in BATTLES {
+            let options =
+                double_options(RuleMode::Lr2, double, ArrangeOption::Normal, ArrangeOption::Normal);
+            let read = read(&v_text("31"), &options);
+            assert_eq!(read.chart.total_notes, 2, "{double:?}");
+            assert_eq!(
+                lane_of(&read.chart, NoteKind::Invisible),
+                vec![Lane::Key1, Lane::Key8],
+                "{double:?}"
+            );
+            assert_eq!(lane_of(&read.chart, NoteKind::Mine), vec![Lane::Key1, Lane::Key8]);
+            assert_eq!(lane_of(&read.chart, NoteKind::Tap), vec![Lane::Key2, Lane::Key9]);
+            assert_unique_note_ids(&read.chart);
+        }
+    }
+
+    /// O9-1b: both sides have an invisible note on their mine lane: no free slot POOR on either.
+    #[test]
+    fn o9_1b_the_second_side_has_no_free_slot_poor_either() {
+        for double in BATTLES {
+            let options =
+                double_options(RuleMode::Lr2, double, ArrangeOption::Normal, ArrangeOption::Normal);
+            let read = read(&v_text("31"), &options);
+            let (judgements, ex, bp) = play_v_in_three_updates(
+                &read.chart,
+                &[(Lane::Key2, 6_000_000), (Lane::Key9, 6_000_000)],
+            );
+            let lanes: Vec<_> = judgements.iter().map(|j| (j.0, j.1)).collect();
+            assert!(lanes.contains(&(Lane::Key2, Judge::PGreat)), "{double:?} {lanes:?}");
+            assert!(lanes.contains(&(Lane::Key9, Judge::PGreat)), "{double:?} {lanes:?}");
+            assert!(judgements.iter().all(|j| j.0 != Lane::Key8), "{double:?} {lanes:?}");
+            assert_eq!((ex, bp), (4, 0), "{double:?} {lanes:?}");
+        }
+    }
+
+    /// O9-1c: 1P NORMAL, 2P MIRROR: the second side's mine moves to KEY12, off its invisible note's lane;
+    /// the lane has the free slot POORs (4002 and 4003 ms), which fill the total of 2.
+    #[test]
+    fn o9_1c_a_mirrored_second_side_moves_its_mine_off_the_invisible_note() {
+        for double in BATTLES {
+            let options =
+                double_options(RuleMode::Lr2, double, ArrangeOption::Normal, ArrangeOption::Mirror);
+            let read = read(&v_text("31"), &options);
+            assert_eq!(
+                lane_of(&read.chart, NoteKind::Invisible),
+                vec![Lane::Key1, Lane::Key8],
+                "{double:?}"
+            );
+            assert_eq!(lane_of(&read.chart, NoteKind::Mine), vec![Lane::Key1, Lane::Key12]);
+            assert_unique_note_ids(&read.chart);
+            let (judgements, ex, bp) = play_v_in_three_updates(
+                &read.chart,
+                &[(Lane::Key2, 6_000_000), (Lane::Key11, 6_000_000)],
+            );
+            let poors = vec![
+                (Lane::Key12, Judge::Poor, false, 4_002_000),
+                (Lane::Key12, Judge::Poor, false, 4_003_000),
+            ];
+            assert_eq!(judgements, poors, "{double:?}");
+            assert_eq!((ex, bp), (0, 2), "{double:?}");
+        }
+    }
+
+    /// O9-1d: 1P MIRROR, 2P NORMAL: the first side's mine moves to KEY5, off its invisible note's lane.
+    #[test]
+    fn o9_1d_a_mirrored_first_side_moves_its_mine_off_the_invisible_note() {
+        for double in BATTLES {
+            let options =
+                double_options(RuleMode::Lr2, double, ArrangeOption::Mirror, ArrangeOption::Normal);
+            let read = read(&v_text("31"), &options);
+            assert_eq!(
+                lane_of(&read.chart, NoteKind::Invisible),
+                vec![Lane::Key1, Lane::Key8],
+                "{double:?}"
+            );
+            assert_eq!(lane_of(&read.chart, NoteKind::Mine), vec![Lane::Key5, Lane::Key8]);
+            assert_unique_note_ids(&read.chart);
+            let (judgements, ex, bp) = play_v_in_three_updates(
+                &read.chart,
+                &[(Lane::Key4, 6_000_000), (Lane::Key9, 6_000_000)],
+            );
+            let poors = vec![
+                (Lane::Key5, Judge::Poor, false, 4_002_000),
+                (Lane::Key5, Judge::Poor, false, 4_003_000),
+            ];
+            assert_eq!(judgements, poors, "{double:?}");
+            assert_eq!((ex, bp), (0, 2), "{double:?}");
+        }
+    }
+
+    /// O9-1e: the other rules make the same lanes: the copy is one function.
+    #[test]
+    fn o9_1e_beatoraja_makes_the_same_lanes() {
+        for double in BATTLES {
+            let options = double_options(
+                RuleMode::Beatoraja,
+                double,
+                ArrangeOption::Normal,
+                ArrangeOption::Normal,
+            );
+            let read = read(&v_text("31"), &options);
+            assert_eq!(lane_of(&read.chart, NoteKind::Invisible), vec![Lane::Key1, Lane::Key8]);
+            assert_eq!(lane_of(&read.chart, NoteKind::Mine), vec![Lane::Key1, Lane::Key8]);
+            assert_eq!(lane_of(&read.chart, NoteKind::Tap), vec![Lane::Key2, Lane::Key9]);
+            assert_unique_note_ids(&read.chart);
+        }
+    }
+
+    /// O9-2a: a single play of `M` has the load total, 1.
+    #[test]
+    fn o9_2a_a_single_play_of_a_replaced_mine_has_the_load_total() {
+        let read = read(M_TEXT, &no_assist_options(RuleMode::Lr2));
+        assert_eq!(read.chart.total_notes, 1);
+    }
+
+    /// O9-2b / c: in D-BATTLE and BATTLE AS the total is twice the load total, so the subtraction the
+    /// replaced mine made applies to both sides: the last note of each side is past the cap.
+    #[test]
+    fn o9_2bc_the_load_total_is_doubled_with_the_long_notes_subtraction() {
+        let edges = [
+            (Lane::Key1, 2_500_000, 3_000_000),
+            (Lane::Key8, 2_500_000, 3_000_000),
+            (Lane::Key2, 4_000_000, 4_010_000),
+            (Lane::Key9, 4_000_000, 4_010_000),
+        ];
+        for double in BATTLES {
+            let options =
+                double_options(RuleMode::Lr2, double, ArrangeOption::Normal, ArrangeOption::Normal);
+            let read = read(M_TEXT, &options);
+            assert_eq!(read.chart.total_notes, 2, "{double:?}");
+            assert_eq!(lane_of(&read.chart, NoteKind::LongStart), vec![Lane::Key1, Lane::Key8]);
+            assert!(lane_of(&read.chart, NoteKind::Mine).is_empty(), "{double:?}");
+            assert_eq!(lane_of(&read.chart, NoteKind::Tap), vec![Lane::Key2, Lane::Key9]);
+            let (judgements, ex, bp) = play_edges_in_three_updates(&read.chart, &edges);
+            let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1)).collect();
+            assert_eq!(
+                judged,
+                vec![
+                    (Lane::Key1, Judge::PGreat),
+                    (Lane::Key8, Judge::PGreat),
+                    (Lane::Key1, Judge::PGreat),
+                    (Lane::Key8, Judge::PGreat),
+                ],
+                "{double:?}"
+            );
+            assert_eq!((ex, bp), (4, 0), "{double:?}");
+        }
+    }
+
+    /// `#BPM 120`, a FREE ZONE on the scratch lane (2000..2500 ms) and KEY1 notes at 4000 and 6000 ms.
+    const Z_TEXT: &str =
+        "#PLAYER 1\n#BPM 120\n#RANK 2\n#WAV01 k.wav\n#001SF:01\n#00211:01\n#00311:01\n";
+
+    const Z_FIRST: [(Lane, i64, i64); 2] =
+        [(Lane::Key1, 4_000_000, 4_010_000), (Lane::Key1, 6_000_000, 6_010_000)];
+    const Z_OPERATED: [(Lane, i64, i64); 3] = [
+        (Lane::Scratch, 2_200_000, 2_300_000),
+        (Lane::Key1, 4_000_000, 4_010_000),
+        (Lane::Key1, 6_000_000, 6_010_000),
+    ];
+
+    /// O9-6a: the FREE ZONE is a scored note: the total is 3, the zone is a POOR when it is not operated
+    /// (at its end, 2500 ms), and the notes at 4000 and 6000 ms are both judged.
+    #[test]
+    fn o9_6a_an_unoperated_free_zone_is_a_poor_and_the_last_note_is_judged() {
+        let read = read(Z_TEXT, &no_assist_options(RuleMode::Lr2));
+        assert_eq!(read.chart.total_notes, 3);
+        let (judgements, ex, bp) = play_edges_in_three_updates(&read.chart, &Z_FIRST);
+        let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1, j.3)).collect();
+        assert_eq!(
+            judged,
+            vec![
+                (Lane::Scratch, Judge::Poor, 2_500_000),
+                (Lane::Key1, Judge::PGreat, 4_000_000),
+                (Lane::Key1, Judge::PGreat, 6_000_000),
+            ]
+        );
+        assert_eq!((ex, bp), (4, 1));
+        // Every screen scores it the same: single, an opponent's replay, and the copy for AUTO.
+        for second in [Second::Single, Second::ReplayOpponent, Second::AutoCopy] {
+            let (pgreat, ex, bp, total, _) =
+                play_screen_in_three_updates(Z_TEXT, RuleMode::Lr2, second, &Z_FIRST);
+            assert_eq!((pgreat, ex, bp, total), (2, 4, 1, 3), "{second:?}");
+        }
+    }
+
+    /// O9-6b: the zone is operated: a GOOD (it adds nothing to EX, and is not a BP).
+    #[test]
+    fn o9_6b_an_operated_free_zone_is_a_good() {
+        let read = read(Z_TEXT, &no_assist_options(RuleMode::Lr2));
+        let (judgements, ex, bp) = play_edges_in_three_updates(&read.chart, &Z_OPERATED);
+        let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1, j.3)).collect();
+        assert_eq!(
+            judged,
+            vec![
+                (Lane::Scratch, Judge::Good, 2_500_000),
+                (Lane::Key1, Judge::PGreat, 4_000_000),
+                (Lane::Key1, Judge::PGreat, 6_000_000),
+            ]
+        );
+        assert_eq!((ex, bp), (4, 0));
+        for second in [Second::Single, Second::ReplayOpponent, Second::AutoCopy] {
+            let (pgreat, ex, bp, total, _) =
+                play_screen_in_three_updates(Z_TEXT, RuleMode::Lr2, second, &Z_OPERATED);
+            assert_eq!((pgreat, ex, bp, total), (2, 4, 0, 3), "{second:?}");
+        }
+    }
+
+    /// O9-6c: with AUTO the zone is a PGREAT too: 3 PGREAT, EX 6.
+    #[test]
+    fn o9_6c_an_auto_play_judges_the_free_zone_as_a_pgreat() {
+        let chart = read(Z_TEXT, &no_assist_options(RuleMode::Lr2)).chart;
+        let mut profile =
+            crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = RuleMode::Lr2;
+        let mut session = build_game_session(
+            Arc::new(chart),
+            &profile,
+            PlaySessionOptions { rule_mode: RuleMode::Lr2, ..Default::default() },
+        );
+        session.autoplay = Some(bmz_gameplay::autoplay::AutoplayController::default());
+        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        let mut now = 0;
+        while now <= 7_000_000 {
+            session.audio_clock.pause_at(TimeUs(now));
+            bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
+            now += 1_000;
+        }
+        let judges = &session.score.judges;
+        assert_eq!(judges.fast_pgreat + judges.slow_pgreat, 3);
+        assert_eq!((session.score.ex_score(), session.score.bp()), (6, 0));
+    }
+
+    /// O9-4: D-BATTLE and BATTLE AS copy the zone: the total is 6, and the last notes of both sides
+    /// are judged.
+    #[test]
+    fn o9_4_the_battle_copy_has_a_zone_on_each_side() {
+        let edges = [
+            (Lane::Key1, 4_000_000, 4_010_000),
+            (Lane::Key8, 4_000_000, 4_010_000),
+            (Lane::Key1, 6_000_000, 6_010_000),
+            (Lane::Key8, 6_000_000, 6_010_000),
+        ];
+        for double in BATTLES {
+            let options =
+                double_options(RuleMode::Lr2, double, ArrangeOption::Normal, ArrangeOption::Normal);
+            let read = read(Z_TEXT, &options);
+            // BATTLE AS plays both scratch lanes by AUTO: the zones are not scored (total 4), and
+            // there is no POOR for them.
+            let auto_scratch = double == DoubleOption::BattleAutoScratch;
+            assert_eq!(read.chart.total_notes, if auto_scratch { 4 } else { 6 }, "{double:?}");
+            assert_unique_note_ids(&read.chart);
+            let (judgements, ex, bp) = play_edges_in_three_updates(&read.chart, &edges);
+            let mut judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1, j.3)).collect();
+            judged.sort_by_key(|j| (j.2, j.0.index()));
+            let mut expected = vec![
+                (Lane::Key1, Judge::PGreat, 4_000_000),
+                (Lane::Key8, Judge::PGreat, 4_000_000),
+                (Lane::Key1, Judge::PGreat, 6_000_000),
+                (Lane::Key8, Judge::PGreat, 6_000_000),
+            ];
+            if !auto_scratch {
+                assert_eq!(read.chart.metadata.free_zones.len(), 2, "{double:?}");
+                expected.splice(
+                    0..0,
+                    [
+                        (Lane::Scratch, Judge::Poor, 2_500_000),
+                        (Lane::Scratch2, Judge::Poor, 2_500_000),
+                    ],
+                );
+            }
+            assert_eq!(judged, expected, "{double:?}");
+            assert_eq!((ex, bp), (8, if auto_scratch { 0 } else { 2 }), "{double:?}");
+        }
+    }
+
+    /// The owner's example: KEY1 has an invisible note, and a note and a mine at 10500 ms; KEY2 has a
+    /// note at 12000 ms.
+    fn c_text(invisible: bool) -> String {
+        let invisible = if invisible { "#00131:01\n" } else { "" };
+        format!(
+            "#PLAYER 1\n#BPM 120\n#RANK 2\n#WAV01 k.wav\n{invisible}#00511:00010000\n#005D1:00020000\n#00612:01\n"
+        )
+    }
+
+    fn battle_options(double: DoubleOption) -> PlaySessionOptions {
+        double_options(RuleMode::Lr2, double, ArrangeOption::Normal, ArrangeOption::Normal)
+    }
+
+    /// O9-3a / b: a note and a mine at one time on KEY1 (the owner's example). OpenLR2's rebuild keeps
+    /// the mine and the invisible note there: the single play has the total 1 (KEY2). The battle copy is
+    /// the ordinary copy of that chart: KEY8 is the copy of KEY1 (a mine and an invisible note), and
+    /// the total, 2, is the number of scored notes (KEY2 and KEY9).
+    #[test]
+    fn o9_3ab_the_copy_of_a_conflicting_note_and_mine_is_the_copy_of_the_rebuilt_lane() {
+        let single = read(&c_text(true), &no_assist_options(RuleMode::Lr2));
+        assert_eq!(single.chart.total_notes, 1);
+        assert_eq!(lane_of(&single.chart, NoteKind::Tap), vec![Lane::Key2]);
+        assert_eq!(lane_of(&single.chart, NoteKind::Mine), vec![Lane::Key1]);
+        assert_eq!(lane_of(&single.chart, NoteKind::Invisible), vec![Lane::Key1]);
+        for double in BATTLES {
+            let read = read(&c_text(true), &battle_options(double));
+            assert_eq!(read.chart.total_notes, 2, "{double:?}");
+            assert_eq!(bmz_gameplay::score::scored_note_count(&read.chart), 2, "{double:?}");
+            assert_eq!(lane_of(&read.chart, NoteKind::Tap), vec![Lane::Key2, Lane::Key9]);
+            assert_eq!(lane_of(&read.chart, NoteKind::Mine), vec![Lane::Key1, Lane::Key8]);
+            assert_eq!(lane_of(&read.chart, NoteKind::Invisible), vec![Lane::Key1, Lane::Key8]);
+            assert_unique_note_ids(&read.chart);
+        }
+    }
+
+    /// O9-3c: both notes at 12000 ms are PGREAT, the last notes are scored; no judgement on KEY1 and KEY8.
+    #[test]
+    fn o9_3c_the_last_notes_of_both_sides_are_scored() {
+        for double in BATTLES {
+            let read = read(&c_text(true), &battle_options(double));
+            let (judgements, ex, bp) = play_edges_in_three_updates(
+                &read.chart,
+                &[(Lane::Key2, 12_000_000, 12_010_000), (Lane::Key9, 12_000_000, 12_010_000)],
+            );
+            let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1)).collect();
+            assert_eq!(
+                judged,
+                vec![(Lane::Key2, Judge::PGreat), (Lane::Key9, Judge::PGreat)],
+                "{double:?}"
+            );
+            assert_eq!((ex, bp), (4, 0), "{double:?}");
+        }
+    }
+
+    /// O9-3d: without the invisible note the rebuild keeps the note (not the mine) on KEY1: the total
+    /// is 2 per side and each KEY1 note is missed (POOR) at 10701 ms; the notes at 12000 ms are judged.
+    #[test]
+    fn o9_3d_without_the_invisible_note_the_note_is_kept_and_missed() {
+        for double in BATTLES {
+            let read = read(&c_text(false), &battle_options(double));
+            assert_eq!(read.chart.total_notes, 4, "{double:?}");
+            let (judgements, ex, bp) = play_edges_in_three_updates(
+                &read.chart,
+                &[(Lane::Key2, 12_000_000, 12_010_000), (Lane::Key9, 12_000_000, 12_010_000)],
+            );
+            let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1, j.3)).collect();
+            assert_eq!(
+                judged,
+                vec![
+                    (Lane::Key1, Judge::Poor, 10_701_000),
+                    (Lane::Key8, Judge::Poor, 10_701_000),
+                    (Lane::Key2, Judge::PGreat, 12_000_000),
+                    (Lane::Key9, Judge::PGreat, 12_000_000),
+                ],
+                "{double:?}"
+            );
+            assert_eq!((ex, bp), (4, 2), "{double:?}");
+        }
+    }
+
+    /// O7-2f: the opponent-less G-BATTLE copy is made after the invisible notes come back: ids are
+    /// distinct and the first player's lanes judge as a single play.
+    #[test]
+    fn o7_2f_the_g_battle_copy_has_distinct_ids() {
+        let mut options = no_assist_options(RuleMode::Lr2);
+        options.session_mode = SessionMode::GBattle;
+        options.play_config_key_mode = Some(KeyMode::K5);
+        let read = read(&v_text("31"), &options);
+        assert_unique_note_ids(&read.chart);
+        assert_eq!(lane_of(&read.chart, NoteKind::Invisible), vec![Lane::Key1, Lane::Key8]);
+        let (pgreat, ex, bp, total, lanes) = play_screen_in_three_updates(
+            &v_text("31"),
+            RuleMode::Lr2,
+            Second::AutoCopy,
+            &[(Lane::Key2, 6_000_000, 6_010_000)],
+        );
+        assert_eq!((pgreat, ex, bp, total), (1, 2, 0, 1), "{lanes:?}");
+        // The second side's AUTO plays its copy of the note (it is not scored).
+        assert!(lanes.contains(&Lane::Key2), "{lanes:?}");
+        assert!(lanes.iter().all(|lane| !matches!(lane, Lane::Key1 | Lane::Key8)), "{lanes:?}");
+    }
+
+    /// How the second player's lanes of a G-BATTLE screen are made.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Second {
+        /// No G-BATTLE: the chart's own lanes.
+        Single,
+        /// The opponent is a replay: the second player's lanes only show its notes.
+        ReplayOpponent,
+        /// No opponent: the first player's lanes are copied and AUTO plays them.
+        AutoCopy,
+    }
+
+    fn battle_opponent_options() -> BattleOpponentOptions {
+        BattleOpponentOptions {
+            replay_player: Some(bmz_gameplay::replay::ReplayPlayer::default()),
+            replay_judge_rate_percent: 100,
+            ghost: None,
+            gauge: None,
+            arrange: ArrangeOption::Normal,
+            arrange_2p: ArrangeOption::Normal,
+            double_option: DoubleOption::Off,
+            arrange_seed: None,
+            arrange_seed_2p: None,
+            legacy_arrange_seed: false,
+            packed_seed: None,
+            lr2_seed: None,
+            bms_random_choices: None,
+            bms_switch_choices: None,
+            arrange_pattern: None,
+            s_random_scheme: SRandomScheme::default(),
+            s_random_scheme_2p: None,
+            h_random_threshold_ms: None,
+        }
+    }
+
+    /// What a session of `text` in the screen `second` gives for the presses (lane, µs), updated
+    /// every `step` µs: (PGREAT count, EX, BP, denominator, judgement lanes).
+    fn play_screen(
+        text: &str,
+        rule_mode: RuleMode,
+        second: Second,
+        presses: &[(Lane, i64, i64)],
+        step: i64,
+    ) -> (u32, u32, u32, u32, Vec<Lane>) {
+        let (pgreat, ex, bp, total, lanes, _, _) =
+            play_screen_with(text, no_assist_options(rule_mode), second, presses, step);
+        (pgreat, ex, bp, total, lanes)
+    }
+
+    /// The play of `play_screen` with the options `options` (the screen of `second` is set on them);
+    /// the last value is the EX rate of the result over the session's denominator.
+    fn play_screen_with(
+        text: &str,
+        mut options: PlaySessionOptions,
+        second: Second,
+        presses: &[(Lane, i64, i64)],
+        step: i64,
+    ) -> (u32, u32, u32, u32, Vec<Lane>, f32, Option<u32>) {
+        use bmz_core::input::InputKind;
+        use bmz_core::replay::ReplayEvent;
+        let rule_mode = options.rule_mode;
+        match second {
+            Second::Single => {}
+            Second::ReplayOpponent => {
+                options.session_mode = SessionMode::GBattle;
+                options.battle_opponent = Some(battle_opponent_options());
+                options.play_config_key_mode = Some(KeyMode::K5);
+            }
+            Second::AutoCopy => {
+                options.session_mode = SessionMode::GBattle;
+                options.play_config_key_mode = Some(KeyMode::K5);
+            }
+        }
+        let mut chart = read(text, &options).chart;
+        if second == Second::ReplayOpponent {
+            // The opponent's chart is loaded on its own, without the first player's assists.
+            let mut opponent_options = options.clone();
+            opponent_options.assist = Default::default();
+            let opponent = read(text, &opponent_options).chart;
+            apply_battle_opponent_chart(&mut chart, &opponent);
+            options.opponent_chart = Some(Arc::new(opponent));
+        }
+        let mut profile =
+            crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = rule_mode;
+        let mut session = build_game_session(Arc::new(chart), &profile, options);
+        let edge = |lane, kind, time| ReplayEvent {
+            applied_after: None,
+            lane,
+            kind,
+            time: TimeUs(time),
+            device_kind: Default::default(),
+            scratch_direction: None,
+        };
+        let mut events = Vec::new();
+        for &(lane, press, release) in presses {
+            events.push(edge(lane, InputKind::Press, press));
+            events.push(edge(lane, InputKind::Release, release));
+        }
+        session.replay_player =
+            Some(bmz_gameplay::replay::ReplayPlayer { events, ..Default::default() });
+        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        let mut lanes = Vec::new();
+        let mut now = 1_000_000;
+        while now <= 7_000_000 {
+            session.audio_clock.pause_at(TimeUs(now));
+            let frame = bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
+            lanes.extend(frame.judgements.iter().map(|e| e.lane));
+            now += step;
+        }
+        let judges = &session.score.judges;
+        (
+            judges.fast_pgreat + judges.slow_pgreat,
+            session.score.ex_score(),
+            session.score.bp(),
+            session.scored_total_notes,
+            lanes,
+            session.score.ex_score_rate(session.scored_total_notes),
+            session.opponent.independent.as_ref().map(|rival| rival.scored_total_notes),
+        )
+    }
+
+    /// Plays every note the first player's lanes score (a press at its time) and returns the result
+    /// in the three updates (and checks that the second side's AUTO changes nothing between them).
+    fn play_all_in_three_updates(
+        text: &str,
+        options: &PlaySessionOptions,
+        second: Second,
+    ) -> (u32, u32, u32, u32, f32, Option<u32>) {
+        let mut probe = options.clone();
+        if second != Second::Single {
+            probe.session_mode = SessionMode::GBattle;
+            probe.play_config_key_mode = Some(KeyMode::K5);
+        }
+        let chart = read(text, &probe).chart;
+        let second_side = second_player_lane_mask(chart.metadata.key_mode);
+        let mut presses: Vec<(Lane, i64, i64)> = chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|note| matches!(note.kind, NoteKind::Tap | NoteKind::LongStart))
+            .filter(|note| second == Second::Single || !second_side[note.lane.index()])
+            .map(|note| {
+                let end = chart
+                    .long_notes
+                    .iter()
+                    .find(|pair| pair.start_note_id == note.id)
+                    .map_or(note.time.0 + 10_000, |pair| pair.end_time.0);
+                (note.lane, note.time.0, end)
+            })
+            .collect();
+        presses.sort_by_key(|&(_, press, _)| press);
+        let first = play_screen_with(text, options.clone(), second, &presses, 1_000);
+        for step in [16_667, 33_333] {
+            assert_eq!(
+                play_screen_with(text, options.clone(), second, &presses, step),
+                first,
+                "{second:?} {step}"
+            );
+        }
+        (first.0, first.1, first.2, first.3, first.5, first.6)
+    }
+
+    fn play_screen_in_three_updates(
+        text: &str,
+        rule_mode: RuleMode,
+        second: Second,
+        presses: &[(Lane, i64, i64)],
+    ) -> (u32, u32, u32, u32, Vec<Lane>) {
+        let first = play_screen(text, rule_mode, second, presses, 1_000);
+        assert_eq!(play_screen(text, rule_mode, second, presses, 16_667), first, "{second:?}");
+        assert_eq!(play_screen(text, rule_mode, second, presses, 33_333), first, "{second:?}");
+        first
+    }
+
+    const A1_PRESSES: [(Lane, i64, i64); 2] =
+        [(Lane::Key1, 2_500_000, 3_000_000), (Lane::Key2, 4_000_000, 4_010_000)];
+
+    /// O6-A1a: `M` alone: the LN is a PGREAT and the note after the load total has no judgement.
+    #[test]
+    fn o6_a1a_a_single_player_stops_at_the_load_total() {
+        let (pgreat, ex, bp, total, lanes) =
+            play_screen_in_three_updates(M_TEXT, RuleMode::Lr2, Second::Single, &A1_PRESSES);
+        assert_eq!((pgreat, ex, bp, total), (1, 2, 0, 1));
+        assert!(lanes.iter().all(|&lane| lane == Lane::Key1), "{lanes:?}");
+    }
+
+    /// O6-A1b / c: the second player's lanes only show the opponent (a replay, or AUTO copying the
+    /// first player's lanes): the first player's count is the load total, 1, as for a single player.
+    #[test]
+    fn o6_a1bc_a_display_only_second_player_keeps_the_load_total() {
+        for second in [Second::ReplayOpponent, Second::AutoCopy] {
+            let (pgreat, ex, bp, total, lanes) =
+                play_screen_in_three_updates(M_TEXT, RuleMode::Lr2, second, &A1_PRESSES);
+            assert_eq!((pgreat, ex, bp, total), (1, 2, 0, 1), "{second:?}");
+            assert!(!lanes.contains(&Lane::Key2), "{second:?} {lanes:?}");
+        }
+    }
+
+    /// O6-A1d: Beatoraja counts the chart's lanes whatever the screen is.
+    #[test]
+    fn o6_a1d_beatoraja_counts_the_first_players_lanes() {
+        for second in [Second::Single, Second::ReplayOpponent, Second::AutoCopy] {
+            let (pgreat, ex, _, total, _) =
+                play_screen_in_three_updates(M_TEXT, RuleMode::Beatoraja, second, &A1_PRESSES);
+            assert_eq!((pgreat, ex, total), (2, 4, 2), "{second:?}");
+        }
+    }
+
+    /// O6-A1e: the chart without the mine counts 2 notes in the second player's screen too.
+    #[test]
+    fn o6_a1e_a_chart_without_a_replaced_mine_counts_both_notes() {
+        let text = "#BPM 120\n#WAV01 k.wav\n#00151:00010100\n#00212:01\n";
+        for second in [Second::Single, Second::ReplayOpponent, Second::AutoCopy] {
+            let (pgreat, ex, bp, total, _) =
+                play_screen_in_three_updates(text, RuleMode::Lr2, second, &A1_PRESSES);
+            assert_eq!((pgreat, ex, bp, total), (2, 4, 0, 2), "{second:?}");
+        }
+    }
+
+    /// Chart A: three notes and a BGM key sound at 3000 ms (an EXTRA NOTE becomes a fourth note).
+    const O7_A: &str = "#PLAYER 1\n#BPM 120\n#RANK 2\n#WAV01 k.wav\n#WAV02 a.wav\n#00111:01\n#00101:0002\n#00212:01\n#00313:01\n";
+    /// Chart B: two scratch notes (2000 and 3000 ms) and two key notes.
+    const O7_B: &str = "#PLAYER 1\n#BPM 120\n#RANK 2\n#WAV01 k.wav\n#WAV02 a.wav\n#00116:0101\n#00211:01\n#00312:01\n";
+
+    fn extra_note() -> PlaySessionOptions {
+        let mut options = no_assist_options(RuleMode::Lr2);
+        options.assist.extra_note_depth = 1;
+        options
+    }
+
+    fn auto_scratch() -> PlaySessionOptions {
+        let mut options = no_assist_options(RuleMode::Lr2);
+        options.assist.auto_scratch = true;
+        options
+    }
+
+    /// O7-1a: single play of chart A with EXTRA NOTE: 4 notes, all PGREAT.
+    #[test]
+    fn o7_1a_a_single_play_counts_the_extra_note() {
+        let (pgreat, ex, bp, total, rate, _) =
+            play_all_in_three_updates(O7_A, &extra_note(), Second::Single);
+        assert_eq!((pgreat, ex, bp, total, rate), (4, 8, 0, 4, 1.0));
+    }
+
+    /// O7-1b: the opponent-less G-BATTLE scores the same: the copy does not halve the extra note away.
+    #[test]
+    fn o7_1b_a_g_battle_without_an_opponent_counts_the_extra_note() {
+        let (pgreat, ex, bp, total, rate, _) =
+            play_all_in_three_updates(O7_A, &extra_note(), Second::AutoCopy);
+        assert_eq!((pgreat, ex, bp, total, rate), (4, 8, 0, 4, 1.0));
+    }
+
+    /// O7-1c / d: AUTO SCRATCH on chart B: the scratch notes are not scored, in either screen.
+    #[test]
+    fn o7_1cd_auto_scratch_takes_its_notes_off_the_total_in_both_screens() {
+        for second in [Second::Single, Second::AutoCopy] {
+            let (pgreat, ex, bp, total, rate, _) =
+                play_all_in_three_updates(O7_B, &auto_scratch(), second);
+            assert_eq!((pgreat, ex, bp, total, rate), (2, 4, 0, 2, 1.0), "{second:?}");
+        }
+    }
+
+    /// O7-1e: the chart whose LN replaces a mine, in the opponent-less G-BATTLE: the load total, 1.
+    #[test]
+    fn o7_1e_a_replaced_mine_keeps_the_load_total_in_a_g_battle() {
+        let options = no_assist_options(RuleMode::Lr2);
+        let (pgreat, ex, _, total, rate, _) =
+            play_all_in_three_updates(M_TEXT, &options, Second::AutoCopy);
+        assert_eq!((pgreat, ex, total, rate), (1, 2, 1, 1.0));
+    }
+
+    /// O7-1f: the same chart with an EXTRA NOTE and one more note: the G-BATTLE scores as a single play.
+    #[test]
+    fn o7_1f_a_replaced_mine_and_an_extra_note_score_as_a_single_play() {
+        let text = format!("{M_TEXT}#00101:0002\n#00313:01\n");
+        let single = play_all_in_three_updates(&text, &extra_note(), Second::Single);
+        let battle = play_all_in_three_updates(&text, &extra_note(), Second::AutoCopy);
+        assert_eq!(battle, single);
+        assert!(single.3 > 1, "{single:?}");
+    }
+
+    /// O7-1g: with an opponent the first player scores as in O7-1a; the opponent's chart has no extra note.
+    #[test]
+    fn o7_1g_an_opponent_chart_keeps_its_own_total() {
+        let (pgreat, ex, bp, total, rate, opponent) =
+            play_all_in_three_updates(O7_A, &extra_note(), Second::ReplayOpponent);
+        assert_eq!((pgreat, ex, bp, total, rate), (4, 8, 0, 4, 1.0));
+        assert_eq!(opponent, Some(3));
+    }
+
+    /// O7-1h: Beatoraja is unchanged: O7-1b and O7-1d score as the single play.
+    #[test]
+    fn o7_1h_beatoraja_scores_a_g_battle_as_a_single_play() {
+        for (text, mut options) in [(O7_A, extra_note()), (O7_B, auto_scratch())] {
+            options.rule_mode = RuleMode::Beatoraja;
+            let single = play_all_in_three_updates(text, &options, Second::Single);
+            let battle = play_all_in_three_updates(text, &options, Second::AutoCopy);
+            assert_eq!(battle, single);
+        }
+    }
+
+    /// O18: an AUTOPLAY BATTLE whose two sides read different `#RANDOM` branches (CHART
+    /// REPLICATION NONE): the first side has notes at 2 s and 8 s, the second at 2 s and 3 s. A
+    /// seek to 4 s must leave the first side's note at 8 s unprocessed, as the play from the start
+    /// does: the notes the seek fills in for the second side are not the first player's.
+    #[test]
+    fn o18_a_seek_keeps_the_first_players_unprocessed_notes_with_different_random_branches() {
+        use bmz_gameplay::session::{advance_session_frame, prepare_viewer_seek};
+        let text = "#PLAYER 1\n#BPM 120\n#WAV01 key.wav\n#00111:01\n#RANDOM 2\n#IF 1\n\
+                    #00411:01\n#ENDIF\n#IF 2\n#00111:0001\n#ENDIF\n#ENDRANDOM\n";
+        let mut options = no_assist_options(RuleMode::Lr2);
+        options.session_mode = SessionMode::AutoplayBattle;
+        options.autoplay = true;
+        options.play_config_key_mode = Some(KeyMode::K5);
+        options.lr2_seed = Some(0);
+        let mut opponent_options = options.clone();
+        opponent_options.lr2_seed = Some(1);
+        opponent_options.session_mode = SessionMode::Normal;
+        opponent_options.autoplay = false;
+        options.battle_opponent =
+            Some(BattleOpponentOptions { replay_player: None, ..battle_opponent_options() });
+        let mut chart = read(text, &options).chart;
+        let opponent = read(text, &opponent_options).chart;
+        apply_battle_opponent_chart(&mut chart, &opponent);
+        options.opponent_chart = Some(Arc::new(opponent));
+        let mut profile =
+            crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = RuleMode::Lr2;
+        let chart = Arc::new(chart);
+        let build = || build_game_session(chart.clone(), &profile, options.clone());
+        let state_at_4010 = |mut session: bmz_gameplay::session::GameSession, from: i64| {
+            let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+            let mut now = from;
+            while now <= 4_010_000 {
+                session.audio_clock.pause_at(TimeUs(now));
+                advance_session_frame(&mut session, &mut audio);
+                now += 16_667;
+            }
+            let rival_past = session.opponent.independent.as_ref().unwrap().score.past_notes;
+            let exhausted = session.judge.is_exhausted(&session.chart);
+            (
+                exhausted,
+                session.request_manual_stop(),
+                session.score.past_notes,
+                rival_past,
+                session.opponent.score.as_ref().map(|score| score.past_notes),
+            )
+        };
+        let full = state_at_4010(build(), 0);
+        assert_eq!((full.0, full.1), (false, true), "{full:?}");
+        for seek in [4_000_000, 3_500_000] {
+            let mut session = build();
+            prepare_viewer_seek(&mut session, TimeUs(seek));
+            assert_eq!(state_at_4010(session, seek), full, "seek {seek}");
+        }
+    }
+
+    /// O10-2: the chart `N`: a mine on KEY2 at 2000 ms, a note on KEY1 at 6000 ms.
+    const N_TEXT: &str = "#BPM 120\n#RANK 2\n#WAV01 k.wav\n#00311:01\n#001D2:01\n";
+
+    fn no_mine(options: PlaySessionOptions) -> PlaySessionOptions {
+        let mut options = options;
+        options.assist.mine_mode = crate::config::profile_config::AssistMineMode::Remove;
+        options
+    }
+
+    fn battle_no_mine(double: DoubleOption) -> PlaySessionOptions {
+        no_mine(double_options(RuleMode::Lr2, double, ArrangeOption::Normal, ArrangeOption::Normal))
+    }
+
+    /// OpenLR2's time of the note, as the judge reads it.
+    fn exact_of(chart: &PlayableChart, note: &NoteEvent) -> Option<f64> {
+        chart.metadata.legacy_note_ms.as_ref()?.get(&note.id).copied()
+    }
+
+    /// The notes of `kind` on `lane`.
+    fn notes_on(chart: &PlayableChart, lane: Lane, kind: NoteKind) -> Vec<NoteEvent> {
+        chart.lane_notes[lane.index()].iter().filter(|n| n.kind == kind).cloned().collect()
+    }
+
+    /// Every note that has an OpenLR2 time has the time the table says (to the microsecond).
+    fn assert_table_matches_times(chart: &PlayableChart) {
+        for note in chart.lane_notes.iter().flatten() {
+            if let Some(ms) = exact_of(chart, note) {
+                assert_eq!((ms * 1_000.0) as i64, note.time.0, "{note:?}");
+            }
+        }
+    }
+
+    /// Every note that has an OpenLR2 time is a note of `baseline` (the chart without the
+    /// assist), with the same time: no new note took the ID of a removed one.
+    fn assert_table_belongs_to_the_original_notes(chart: &PlayableChart, baseline: &PlayableChart) {
+        for note in chart.lane_notes.iter().flatten() {
+            if exact_of(chart, note).is_some() {
+                let original = baseline.lane_notes.iter().flatten().find(|n| n.id == note.id);
+                assert_eq!(original.map(|n| n.time), Some(note.time), "{note:?}");
+            }
+        }
+    }
+
+    const N_BOTH: [(Lane, i64, i64); 2] =
+        [(Lane::Key1, 6_000_000, 6_010_000), (Lane::Key8, 6_000_000, 6_010_000)];
+
+    /// O10-2a: NO MINE then D-BATTLE: the copy on KEY8 has the OpenLR2 time of the note on KEY1.
+    #[test]
+    fn o10_2a_the_battle_copy_keeps_the_time_of_its_source_after_no_mine() {
+        for double in BATTLES {
+            let chart = read(N_TEXT, &battle_no_mine(double)).chart;
+            assert_eq!(chart.total_notes, 2, "{double:?}");
+            assert!(lane_of(&chart, NoteKind::Mine).is_empty());
+            assert_eq!(lane_of(&chart, NoteKind::Tap), vec![Lane::Key1, Lane::Key8]);
+            assert_unique_note_ids(&chart);
+            let left = &notes_on(&chart, Lane::Key1, NoteKind::Tap)[0];
+            let right = &notes_on(&chart, Lane::Key8, NoteKind::Tap)[0];
+            assert_eq!(exact_of(&chart, left), Some(6_000.0), "{double:?}");
+            assert_eq!(exact_of(&chart, right), Some(6_000.0), "{double:?}");
+            assert_table_matches_times(&chart);
+        }
+    }
+
+    /// O10-2b / c: both sides are PGREAT at 6000 ms, and nothing is judged at 2201 ms.
+    #[test]
+    fn o10_2bc_both_sides_of_the_battle_are_judged_at_the_time_of_the_note() {
+        for double in BATTLES {
+            let chart = read(N_TEXT, &battle_no_mine(double)).chart;
+            let (judgements, ex, bp) = play_edges_in_three_updates(&chart, &N_BOTH);
+            assert_eq!(judgements.len(), 2, "{double:?} {judgements:?}");
+            assert!(
+                judgements.iter().all(|j| j.1 == Judge::PGreat && j.3 == 6_000_000),
+                "{double:?} {judgements:?}"
+            );
+            assert_eq!((ex, bp), (4, 0), "{double:?}");
+        }
+    }
+
+    /// O10-2d: a G-BATTLE without an opponent: the first side is the chart's, and AUTO plays the
+    /// copy at its time.
+    #[test]
+    fn o10_2d_a_g_battle_without_an_opponent_plays_the_copy_at_its_time() {
+        let options = no_mine(no_assist_options(RuleMode::Lr2));
+        let (pgreat, ex, bp, total, lanes) = {
+            let first = play_screen_with(
+                N_TEXT,
+                options.clone(),
+                Second::AutoCopy,
+                &[(Lane::Key1, 6_000_000, 6_010_000)],
+                1_000,
+            );
+            for step in [16_667, 33_333] {
+                let again = play_screen_with(
+                    N_TEXT,
+                    options.clone(),
+                    Second::AutoCopy,
+                    &[(Lane::Key1, 6_000_000, 6_010_000)],
+                    step,
+                );
+                assert_eq!(again, first, "{step}");
+            }
+            (first.0, first.1, first.2, first.3, first.4)
+        };
+        assert_eq!((pgreat, ex, bp, total), (1, 2, 0, 1), "{lanes:?}");
+        assert_eq!(lanes, vec![Lane::Key1, Lane::Key8]);
+    }
+
+    /// O10-2e: with an opponent chart the 2P display notes have the times of the opponent chart.
+    /// (The opponent is loaded as a single play, without the first player's assists.)
+    #[test]
+    fn o10_2e_the_display_notes_of_the_opponent_have_its_times() {
+        let mut chart = read(N_TEXT, &no_mine(no_assist_options(RuleMode::Lr2))).chart;
+        let opponent = read(N_TEXT, &no_assist_options(RuleMode::Lr2)).chart;
+        apply_battle_opponent_chart(&mut chart, &opponent);
+        assert_unique_note_ids(&chart);
+        let own = &notes_on(&chart, Lane::Key1, NoteKind::Tap)[0];
+        assert_eq!(exact_of(&chart, own), Some(6_000.0));
+        let theirs = &notes_on(&chart, Lane::Key8, NoteKind::Tap)[0];
+        assert_eq!(exact_of(&chart, theirs), Some(6_000.0));
+        let mine = &notes_on(&chart, Lane::Key9, NoteKind::Mine)[0];
+        assert_eq!(exact_of(&chart, mine), Some(2_000.0));
+        assert!(notes_on(&chart, Lane::Key2, NoteKind::Mine).is_empty());
+        assert_table_matches_times(&chart);
+    }
+
+    /// O10-2f / g: the notes the assists add have no OpenLR2 time, and no ID of the table.
+    #[test]
+    fn o10_2fg_a_note_the_assists_add_does_not_take_a_removed_notes_time() {
+        // Notes before and after the key sound make room for an extra note; the mine on the last
+        // lane has the largest ID, so NO MINE leaves its time behind.
+        let text = "#BPM 120\n#RANK 2\n#WAV01 k.wav\n#WAV02 a.wav\n#00311:01\n#00112:01\n#00212:01\n#001D5:01\n#00101:0002\n".to_string();
+        let baseline = read(&text, &no_assist_options(RuleMode::Lr2)).chart;
+        let mut extra = no_mine(no_assist_options(RuleMode::Lr2));
+        extra.assist.extra_note_depth = 1;
+        let mut adds = no_assist_options(RuleMode::Lr2);
+        adds.assist.mine_mode = crate::config::profile_config::AssistMineMode::AddBlank;
+        adds.assist.long_note_mode = crate::config::profile_config::AssistLongNoteMode::AddLn;
+        let mut removes = no_assist_options(RuleMode::Lr2);
+        removes.assist.long_note_mode = crate::config::profile_config::AssistLongNoteMode::Remove;
+        for (index, options) in [extra, adds, removes].into_iter().enumerate() {
+            let chart = read(&text, &options).chart;
+            if index == 0 {
+                // NO MINE took one note off and EXTRA NOTE added one.
+                assert_eq!(chart.lane_notes.iter().flatten().count(), 4);
+            }
+            assert_unique_note_ids(&chart);
+            assert_table_belongs_to_the_original_notes(&chart, &baseline);
+            assert_table_matches_times(&chart);
+            let table = chart.metadata.legacy_note_ms.as_ref().unwrap();
+            for note in chart.lane_notes.iter().flatten() {
+                let original = baseline.lane_notes.iter().flatten().any(|n| n.id == note.id);
+                assert_eq!(table.contains_key(&note.id), original, "{note:?}");
+            }
+        }
+    }
+
+    /// O10-2h: without NO MINE both mines keep their time.
+    #[test]
+    fn o10_2h_the_battle_with_a_mine_keeps_both_mines_times() {
+        for double in BATTLES {
+            let options =
+                double_options(RuleMode::Lr2, double, ArrangeOption::Normal, ArrangeOption::Normal);
+            let chart = read(N_TEXT, &options).chart;
+            for lane in [Lane::Key2, Lane::Key9] {
+                let mine = &notes_on(&chart, lane, NoteKind::Mine)[0];
+                assert_eq!(exact_of(&chart, mine), Some(2_000.0), "{double:?} {lane:?}");
+            }
+            // The mines' free slots are POORs at 2002 ms and use up the total (2) of LR2's count: the
+            // notes after them are not judged, whatever the time of the copy is.
+            let (judgements, ex, bp) = play_edges_in_three_updates(&chart, &N_BOTH);
+            let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1, j.3)).collect();
+            assert_eq!(
+                judged,
+                vec![(Lane::Key2, Judge::Poor, 2_002_000), (Lane::Key9, Judge::Poor, 2_002_000)],
+                "{double:?}"
+            );
+            assert_eq!((ex, bp), (0, 2), "{double:?}");
+        }
+    }
+
+    /// O10-2i: a time that is not a whole number of microseconds is the same on both sides, bit for bit.
+    #[test]
+    fn o10_2i_the_copy_has_the_same_bits_of_time() {
+        let text = "#BPM 131\n#RANK 2\n#WAV01 k.wav\n#00311:01\n";
+        for double in BATTLES {
+            let chart = read(text, &battle_no_mine(double)).chart;
+            let left = &notes_on(&chart, Lane::Key1, NoteKind::Tap)[0];
+            let right = &notes_on(&chart, Lane::Key8, NoteKind::Tap)[0];
+            let (l, r) = (exact_of(&chart, left).unwrap(), exact_of(&chart, right).unwrap());
+            assert_eq!(l.to_bits(), r.to_bits(), "{double:?}");
+            assert_ne!(l, l.trunc(), "the time is not a whole millisecond");
+        }
+    }
+
+    /// O10-2j: under Beatoraja there is no OpenLR2 time and both notes are PGREAT.
+    #[test]
+    fn o10_2j_beatoraja_has_no_openlr2_times() {
+        let mut options = battle_no_mine(DoubleOption::Battle);
+        options.rule_mode = RuleMode::Beatoraja;
+        let chart = read(N_TEXT, &options).chart;
+        assert!(chart.metadata.legacy_note_ms.is_none());
+        let (pgreat, ex, bp, total, _, _, _) =
+            play_screen_with(N_TEXT, options, Second::Single, &N_BOTH, 1_000);
+        assert_eq!((pgreat, ex, bp, total), (2, 4, 0, 2));
+    }
+
+    /// O10-3: the chart `S`: bar 1 is 2 ms long (2000 to 2002 ms) with a FREE ZONE on the scratch lane
+    /// from its head to 1/3 (2000.666 ms), a scratch note at 1/2 (2001 ms) and KEY1 at the head of
+    /// bar 2 (2002 ms).
+    const S_TEXT: &str =
+        "#BPM 120\n#RANK 2\n#WAV01 k.wav\n#00102:0.001\n#001SG:010100\n#00116:0001\n#00211:01\n";
+
+    const S_BOTH: [(Lane, i64, i64); 2] =
+        [(Lane::Scratch, 2_001_000, 2_001_500), (Lane::Key1, 2_002_000, 2_002_500)];
+
+    /// O10-3j: the scratch note after the zone is scored on its own, and so is KEY1; the zone
+    /// is a POOR.
+    #[test]
+    fn o10_3j_the_scratch_note_after_the_zone_is_scored_on_its_own() {
+        let chart = read(S_TEXT, &no_assist_options(RuleMode::Lr2)).chart;
+        assert_eq!(chart.total_notes, 3);
+        let (judgements, ex, bp) = play_edges_in_three_updates(&chart, &S_BOTH);
+        let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1, j.3)).collect();
+        // The zone ends at 2000.666 ms and is settled by the poll of 2001 ms, after that poll's
+        // judgement of the scratch note.
+        assert_eq!(
+            judged,
+            vec![
+                (Lane::Scratch, Judge::PGreat, 2_001_000),
+                (Lane::Scratch, Judge::Poor, 2_001_000),
+                (Lane::Key1, Judge::PGreat, 2_002_000),
+            ]
+        );
+        assert_eq!((ex, bp), (4, 1));
+        for second in [Second::Single, Second::ReplayOpponent, Second::AutoCopy] {
+            let (pgreat, ex, bp, total, _) =
+                play_screen_in_three_updates(S_TEXT, RuleMode::Lr2, second, &S_BOTH);
+            assert_eq!((pgreat, ex, bp, total), (2, 4, 1, 3), "{second:?}");
+        }
+    }
+
+    /// O10-3k: nothing is operated: the zone, the scratch note and KEY1 are POOR (BP 3).
+    #[test]
+    fn o10_3k_without_input_all_three_are_poor() {
+        let chart = read(S_TEXT, &no_assist_options(RuleMode::Lr2)).chart;
+        let (judgements, ex, bp) = play_edges_in_three_updates(&chart, &[]);
+        let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1, j.3)).collect();
+        assert_eq!(
+            judged,
+            vec![
+                (Lane::Scratch, Judge::Poor, 2_001_000),
+                (Lane::Scratch, Judge::Poor, 2_202_000),
+                (Lane::Key1, Judge::Poor, 2_203_000),
+            ]
+        );
+        assert_eq!((ex, bp), (0, 3));
+        for second in [Second::Single, Second::ReplayOpponent, Second::AutoCopy] {
+            let (pgreat, ex, bp, total, _) =
+                play_screen_in_three_updates(S_TEXT, RuleMode::Lr2, second, &[]);
+            assert_eq!((pgreat, ex, bp, total), (0, 0, 3, 3), "{second:?}");
+        }
+    }
+
+    /// O10-3l: full AUTO: three PGREAT, EX 6.
+    #[test]
+    fn o10_3l_an_auto_play_judges_all_three_as_pgreat() {
+        let chart = read(S_TEXT, &no_assist_options(RuleMode::Lr2)).chart;
+        for step in [1_000, 16_667, 400] {
+            let mut profile =
+                crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+            profile.play.rule_mode = RuleMode::Lr2;
+            let mut session = build_game_session(
+                Arc::new(chart.clone()),
+                &profile,
+                PlaySessionOptions { rule_mode: RuleMode::Lr2, ..Default::default() },
+            );
+            session.autoplay = Some(bmz_gameplay::autoplay::AutoplayController::default());
+            let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+            let mut now = 0;
+            while now <= 4_000_000 {
+                session.audio_clock.pause_at(TimeUs(now));
+                bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
+                now += step;
+            }
+            let judges = &session.score.judges;
+            assert_eq!(judges.fast_pgreat + judges.slow_pgreat, 3, "step {step}");
+            assert_eq!((session.score.ex_score(), session.score.bp()), (6, 0), "step {step}");
+        }
+    }
+
+    /// O10-3m: the owner's chart with a STOP: bar 1 is inside one tick, the zone ends at 2000.52 ms,
+    /// before the STOP and bar 2 (4000.781 ms). Nothing pressed: the zone is a POOR at the poll of
+    /// 2001 ms; a press at 3000 ms is outside the zone (not a GOOD of it).
+    const ST_TEXT: &str = "#BPM 120\n#RANK 2\n#WAV01 k.wav\n#STOP01 192\n#00102:0.000390625\n#001SG:010001\n#00109:00000001\n#00211:01\n";
+
+    #[test]
+    fn o10_3m_the_zone_before_a_stop_ends_at_its_own_time() {
+        let chart = read(ST_TEXT, &no_assist_options(RuleMode::Lr2)).chart;
+        assert_eq!(chart.total_notes, 2);
+        assert_eq!(chart.metadata.free_zones[0].end_time.0, 2_000_520);
+        let (judgements, ex, bp) = play_edges_in_three_updates(&chart, &[]);
+        let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1, j.3)).collect();
+        let expected =
+            vec![(Lane::Scratch, Judge::Poor, 2_001_000), (Lane::Key1, Judge::Poor, 4_201_000)];
+        assert_eq!(judged, expected);
+        assert_eq!((ex, bp), (0, 2));
+        let (judgements, ex, bp) =
+            play_edges_in_three_updates(&chart, &[(Lane::Scratch, 3_000_000, 3_010_000)]);
+        let judged: Vec<_> = judgements.iter().map(|j| (j.0, j.1, j.3)).collect();
+        // The zone is already a POOR when the press comes: no GOOD of the zone.
+        assert_eq!(judged, expected);
+        assert_eq!((ex, bp), (0, 2));
+    }
+
+    /// O12: one note on KEY1 at 2000 ms, `#TOTAL 1`, and a data line of channel 18 for 7 keys.
+    const FC_TEXT: &str = "#BPM 120\n#RANK 2\n#TOTAL 1\n#WAV01 k.wav\n#00111:01\n#00118:00\n";
+
+    /// A session of `text` under `rule_mode` played from `presses` (lane, press, release in µs)
+    /// until the end of the song.
+    fn play_to_the_end(
+        text: &str,
+        rule_mode: RuleMode,
+        presses: &[(Lane, i64, i64)],
+        step: i64,
+    ) -> bmz_gameplay::session::GameSession {
+        use bmz_core::input::InputKind;
+        use bmz_core::replay::ReplayEvent;
+        let options = no_assist_options(rule_mode);
+        let chart = read(text, &options).chart;
+        let mut profile =
+            crate::config::profile_config::ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = rule_mode;
+        let mut session = build_game_session(Arc::new(chart), &profile, options);
+        let edge = |lane, kind, time| ReplayEvent {
+            applied_after: None,
+            lane,
+            kind,
+            time: TimeUs(time),
+            device_kind: Default::default(),
+            scratch_direction: None,
+        };
+        let mut events = Vec::new();
+        for &(lane, press, release) in presses {
+            events.push(edge(lane, InputKind::Press, press));
+            events.push(edge(lane, InputKind::Release, release));
+        }
+        session.replay_player =
+            Some(bmz_gameplay::replay::ReplayPlayer { events, ..Default::default() });
+        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        let mut now = 0;
+        while now <= 8_000_000 {
+            session.audio_clock.pause_at(TimeUs(now));
+            bmz_gameplay::session::advance_session_frame(&mut session, &mut audio);
+            now += step;
+        }
+        session
+    }
+
+    /// O12-1k: a play of one note with `#TOTAL 1` ends at 21% of the gauge, below the border. Under
+    /// LR2 it is a FULL COMBO all the same, with nothing counted as missed; the saved lamp
+    /// is not FAILED either.
+    #[test]
+    fn o12_1k_a_full_combo_below_the_border_is_full_combo_under_lr2() {
+        for step in [1_000, 16_667, 400] {
+            let session = play_to_the_end(
+                FC_TEXT,
+                RuleMode::Lr2,
+                &[(Lane::Key1, 2_000_000, 2_010_000)],
+                step,
+            );
+            assert_eq!(session.state, bmz_gameplay::session::PlayState::Finished);
+            let result = crate::screens::play_finish::play_result_from_session(&session);
+            assert_eq!(result.clear_type, bmz_core::clear::ClearType::FullCombo, "step {step}");
+            assert_eq!(result.gauge_value, 21.0);
+            assert_eq!((result.record_bp(), result.record_cb()), (0, 0));
+        }
+    }
+
+    /// O14-1: KEY2 is pressed before the LN of KEY1 and the note count drops by one (the LN
+    /// replaces the note it overlaps): two notes are processed of a total of one, the max combo is
+    /// two and the gauge is full, yet OpenLR2's `CheckClear` (and the comparison tool) say FAILED.
+    #[test]
+    fn o14_1_an_lr2_play_with_more_notes_processed_than_the_total_is_failed() {
+        const TEXT: &str =
+            "#BPM 120\n#WAV01 k.wav\n#00151:00010100\n#001D1:00020000\n#00112:01\n#00118:00\n";
+        for step in [1_000, 16_667, 400] {
+            let session = play_to_the_end(
+                TEXT,
+                RuleMode::Lr2,
+                &[(Lane::Key2, 2_000_000, 2_100_000), (Lane::Key1, 2_500_000, 3_000_000)],
+                step,
+            );
+            let result = crate::screens::play_finish::play_result_from_session(&session);
+            assert_eq!(
+                (
+                    session.scored_total_notes,
+                    session.score.past_notes,
+                    session.score.max_combo,
+                    session.score.ex_score(),
+                    result.gauge_value
+                ),
+                (1, 2, 2, 4, 100.0)
+            );
+            assert_eq!(result.clear_type, bmz_core::clear::ClearType::Failed, "step {step}");
+        }
+    }
+
+    /// O12-1l / m: Beatoraja keeps FAILED below the border, and so does an LR2 play with no input.
+    #[test]
+    fn o12_1lm_the_other_plays_stay_failed() {
+        let session = play_to_the_end(
+            FC_TEXT,
+            RuleMode::Beatoraja,
+            &[(Lane::Key1, 2_000_000, 2_010_000)],
+            1_000,
+        );
+        let result = crate::screens::play_finish::play_result_from_session(&session);
+        assert_eq!(result.clear_type, bmz_core::clear::ClearType::Failed);
+        let session = play_to_the_end(FC_TEXT, RuleMode::Lr2, &[], 1_000);
+        let result = crate::screens::play_finish::play_result_from_session(&session);
+        assert_eq!(result.clear_type, bmz_core::clear::ClearType::Failed);
+        assert_eq!((result.record_bp(), result.record_cb()), (1, 1));
+    }
+
+    /// The skin state of the finished play, with what the snapshot of the play gives it.
+    fn skin_point_score_of(session: &bmz_gameplay::session::GameSession, result: bool) -> i64 {
+        let snapshot = crate::screens::play_snapshot::build_render_snapshot(
+            session,
+            TimeUs(8_000_000),
+            &[],
+            None,
+        );
+        let state = bmz_render::skin::SkinDrawState {
+            key_mode: snapshot.key_mode,
+            rule_mode_index: crate::skin_extension::rule_mode_index(session.rule_mode),
+            max_combo: snapshot.max_combo,
+            total_notes: snapshot.total_notes,
+            judge_counts: snapshot.judge_counts,
+            result_failed: result.then_some(false),
+            ..Default::default()
+        };
+        bmz_render::skin::lua_main_state_number(100, &state)
+    }
+
+    /// O12-2p / q / r: one GREAT of one note shows 100,000 under LR2 (on the play and the result
+    /// screen), and the key mode's points under Beatoraja.
+    #[test]
+    fn o12_2pqr_the_normal_score_of_a_play_follows_the_rule() {
+        assert_eq!(
+            crate::skin_extension::rule_mode_index(RuleMode::Lr2),
+            bmz_render::snapshot::LR2_RULE_MODE_INDEX
+        );
+        // 30 ms late is a GREAT under LR2 (PGREAT 18 ms, GREAT 40 ms at RANK 2).
+        let press = [(Lane::Key1, 2_030_000, 2_040_000)];
+        let session = play_to_the_end(FC_TEXT, RuleMode::Lr2, &press, 1_000);
+        assert_eq!(session.score.ex_score(), 1);
+        for result in [false, true] {
+            assert_eq!(skin_point_score_of(&session, result), 100_000, "result {result}");
+        }
+        // O14-2: 5 keys under LR2 show the points halved: a PGREAT of one note is 100,000.
+        let five_keys = FC_TEXT.replace("#00118:00\n", "");
+        let session = play_to_the_end(
+            &five_keys,
+            RuleMode::Lr2,
+            &[(Lane::Key1, 2_000_000, 2_010_000)],
+            1_000,
+        );
+        assert_eq!(session.chart.metadata.key_mode, KeyMode::K5);
+        assert_eq!(skin_point_score_of(&session, false), 100_000);
+        let session = play_to_the_end(FC_TEXT, RuleMode::Beatoraja, &press, 1_000);
+        assert_eq!(session.chart.metadata.key_mode, KeyMode::K5);
+        // Beatoraja's 5 keys: 100,000 for a GREAT of one note, as before.
+        assert_eq!(skin_point_score_of(&session, false), 100_000);
+    }
+
+    /// O12-B: a mine hit under LR2 is a BP and an early empty POOR: not a CB, not a POOR, not a
+    /// late POOR (the SLOW total of the skin). Beatoraja has no hit mine in the score.
+    #[test]
+    fn o12_b_a_hit_mine_is_a_bp_and_an_empty_poor_not_a_late_poor() {
+        let session = play_to_the_end(
+            &format!("{N_TEXT}#00132:01\n"),
+            RuleMode::Lr2,
+            &[(Lane::Key2, 1_000_000, 2_500_000), (Lane::Key1, 6_000_000, 6_010_000)],
+            1_000,
+        );
+        let judges = &session.score.judges;
+        assert_eq!((judges.fast_poor, judges.slow_poor), (0, 0));
+        assert_eq!((judges.fast_empty_poor, judges.slow_empty_poor), (1, 0));
+        assert_eq!((session.score.bp(), session.score.cb()), (1, 0));
+        let snapshot = crate::screens::play_snapshot::build_render_snapshot(
+            &session,
+            TimeUs(8_000_000),
+            &[],
+            None,
+        );
+        assert_eq!((snapshot.judge_counts.pgreat, snapshot.judge_counts.poor), (1, 0));
+        assert_eq!(snapshot.judge_counts.empty_poor, 1);
+        let result = crate::screens::play_finish::play_result_from_session(&session);
+        assert_eq!((result.record_bp(), result.record_cb()), (1, 0));
+    }
 }

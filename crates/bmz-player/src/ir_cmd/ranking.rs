@@ -11,6 +11,10 @@ pub(super) async fn ranking(
     scope: &str,
     limit: u32,
 ) -> Result<()> {
+    anyhow::ensure!(
+        profile.play.rule_mode != bmz_gameplay::rule::RuleMode::Lr2,
+        "LR2 rankings are local only"
+    );
     let provider = primary_provider(profile)?;
     let guard = crate::ir::folder_privacy::RequestPrivacy::Chart {
         local_score_id: None,

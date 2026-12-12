@@ -16,7 +16,7 @@ use crate::gauge::GaugeState;
 use crate::hit_error::HitErrorRing;
 use crate::input::system::InputSystem;
 use crate::input::translator::{InputTimestampAnchor, InputTimingContext};
-use crate::judge::engine::JudgeEngine;
+use crate::judge::engine::{JudgeEngine, Progression};
 use crate::judge::model::{
     JudgeOutcome, JudgeWindow, JudgeWindows, JudgementEvent, KeySoundEvent, KeySoundTrigger,
     MineHitEvent,
@@ -45,6 +45,7 @@ mod idle_ticks;
 mod input;
 mod judgement;
 pub mod latency;
+mod legacy_poll;
 mod opponent;
 mod replay_seek;
 mod state;

@@ -149,6 +149,7 @@ pub(super) fn normalize_metadata(input: &IntermediateMetadata) -> ChartMetadata 
     ChartMetadata {
         kaleid: input.kaleid.clone(),
         source_note_counts: None,
+        battle_first_player_total: None,
         start_note_margin: TimeUs(0),
         free_zones: Vec::new(),
         isolated_sound_sources: Default::default(),

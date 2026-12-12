@@ -15,6 +15,7 @@ ir-bokutachi-no-change = No new score confirmed (duplicates or other reasons)
 ir-bokutachi-pending = Awaiting registration confirmation
 ir-bokutachi-accepted = Accepted · Checking registration
 ir-bokutachi-no-ranking = Bokutachi rankings are unavailable for this result.
+ir-lr2-local-only = LR2 scores are local only, so no IR ranking is shown.
 profile-ir-delete-key = Delete API key
 profile-ir-check-key = Check connection
 settings-language-label = Language

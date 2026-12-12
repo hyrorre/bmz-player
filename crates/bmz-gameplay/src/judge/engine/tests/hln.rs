@@ -54,7 +54,7 @@ fn hln_scratch_reverse_has_no_bss_judgement_or_suppression() {
     let out = engine.process_input(&chart, release);
     assert_eq!(out.events[0].judge, Judge::Bad);
     assert!(engine.hln_body_state(0, TimeUs(600_000)).unwrap().0);
-    assert!(engine.lanes[Lane::Scratch.index()].scratch_press_suppression.is_none());
+    assert!(engine.core.lanes[Lane::Scratch.index()].scratch_press_suppression.is_none());
 }
 
 #[test]
@@ -245,4 +245,43 @@ fn hln_body_and_score_do_not_depend_on_frame_partition() {
     }
     assert_eq!(run(1_000), run(1_100_000));
     assert_eq!(run(16_667), run(1_100_000));
+}
+
+/// O13: LR2 judges one merged scratch edge, so a release while the other direction is held is
+/// not judged; it still moves the hold. The last release leaves every direction up and ends the
+/// HLN early, whichever direction started it.
+#[test]
+fn o13_lr2_hln_follows_a_release_the_poll_does_not_judge() {
+    let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    for start in [ScratchDirection::Up, ScratchDirection::Down] {
+        let other = match start {
+            ScratchDirection::Up => ScratchDirection::Down,
+            ScratchDirection::Down => ScratchDirection::Up,
+        };
+        let mut chart = chart_with_lane_long_start(Lane::Scratch, TimeUs(0), TimeUs(1_000_000));
+        chart.long_notes[0].mode = Some(LongNoteMode::Hln);
+        let mut engine = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
+        let mut first = press_lane_at(Lane::Scratch, TimeUs(0));
+        first.scratch_direction = Some(start);
+        engine.process_input(&chart, first);
+        let mut second = first;
+        second.time = TimeUs(50_000);
+        second.scratch_direction = Some(other);
+        engine.process_input(&chart, second);
+        // The release of the first direction is merged away: the HLN is still held.
+        let mut merged = first;
+        merged.kind = InputKind::Release;
+        merged.time = TimeUs(100_000);
+        let moved = engine.process_unjudged_hold_edge(&chart, merged);
+        assert!(moved.events.is_empty() && !moved.consumed_input);
+        assert!(engine.hln_body_state(0, TimeUs(100_000)).unwrap().0);
+        // The release of the other direction ends the hold and the HLN, as an early release.
+        let mut last = second;
+        last.kind = InputKind::Release;
+        last.time = TimeUs(150_000);
+        let out = engine.process_input(&chart, last);
+        assert_eq!(out.events.len(), 1, "{start:?}");
+        assert_ne!(out.events[0].judge, Judge::PGreat, "{start:?}");
+        assert!(!engine.hln_body_state(0, TimeUs(150_000)).unwrap().0);
+    }
 }

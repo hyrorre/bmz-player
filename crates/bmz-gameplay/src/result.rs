@@ -2,7 +2,8 @@ use bmz_chart::model::PlayableChart;
 use bmz_core::clear::{ClearType, GaugeType};
 
 use crate::gauge::GaugeState;
-use crate::score::{ScoreState, compute_clear_type, scored_note_count};
+use crate::rule::RuleMode;
+use crate::score::{ScoreState, compute_clear_type_for_rule, scored_note_count};
 use crate::session::PlayState;
 
 #[derive(Debug, Clone)]
@@ -31,6 +32,7 @@ impl PlayResult {
             scored_note_count(chart),
             state,
             autoplay,
+            RuleMode::default(),
         )
     }
 
@@ -41,12 +43,19 @@ impl PlayResult {
         scored_total_notes: u32,
         state: PlayState,
         autoplay: bool,
+        rule_mode: RuleMode,
     ) -> Self {
         let failed = state == PlayState::Failed;
         let result_gauge = gauge.result_gauge();
         Self {
             chart_sha256: chart.identity.file_sha256,
-            clear_type: compute_clear_type(failed, score, gauge),
+            clear_type: compute_clear_type_for_rule(
+                rule_mode,
+                scored_total_notes,
+                failed,
+                score,
+                gauge,
+            ),
             gauge_type: result_gauge.definition.gauge_type,
             gauge_value: result_gauge.value,
             total_notes: scored_total_notes,
@@ -324,6 +333,180 @@ mod tests {
         assert_eq!(result.gauge_type, GaugeType::Easy);
     }
 
+    /// O12-1: the clear type of a play of `total` notes under `rule`, with the judgements `judges`
+    /// (a POOR or a BAD breaks the combo) and a gauge at `value`.
+    fn clear_of(
+        rule: RuleMode,
+        judges: &[Judge],
+        total: u32,
+        gauge_type: GaugeType,
+        value: f32,
+        state: PlayState,
+    ) -> ClearType {
+        let chart = chart();
+        let mut score = ScoreState::default();
+        for (index, &judge) in judges.iter().enumerate() {
+            score.apply(&JudgementEvent {
+                note_id: Some(NoteId(index as u32 + 1)),
+                lane: Lane::Key1,
+                judge,
+                side: TimingSide::Slow,
+                delta: TimeUs(0),
+                time: TimeUs(0),
+                affects_score: true,
+                advances_score: true,
+            });
+        }
+        let mut gauge = GaugeState::new(gauge_type, 160.0, total);
+        gauge.set_initial_value(value);
+        PlayResult::from_states_with_total_notes(&chart, &score, &gauge, total, state, false, rule)
+            .clear_type
+    }
+
+    const NORMAL: GaugeType = GaugeType::Normal;
+
+    /// O12-1a to d: under LR2 a full combo is a full combo whatever the gauge.
+    #[test]
+    fn o12_1a_to_d_lr2_takes_the_full_combo_before_the_gauge() {
+        // Below the border (21%) it is FULL COMBO, as beatoraja's LR2 judge and OpenLR2 have it;
+        // PERFECT and MAX are the stages of a full combo that cleared the gauge.
+        for judge in [Judge::PGreat, Judge::Great, Judge::Good] {
+            for gauge_type in [NORMAL, GaugeType::Easy] {
+                let clear =
+                    clear_of(RuleMode::Lr2, &[judge], 1, gauge_type, 21.0, PlayState::Finished);
+                assert_eq!(clear, ClearType::FullCombo, "{judge:?} {gauge_type:?}");
+            }
+        }
+        for (judge, expected) in [
+            (Judge::PGreat, ClearType::Max),
+            (Judge::Great, ClearType::Perfect),
+            (Judge::Good, ClearType::FullCombo),
+        ] {
+            let clear = clear_of(RuleMode::Lr2, &[judge], 1, NORMAL, 85.0, PlayState::Finished);
+            assert_eq!(clear, expected, "{judge:?}");
+        }
+    }
+
+    /// O12-1e to g: not a full combo, a closed play and a play that stopped early stay FAILED.
+    #[test]
+    fn o12_1e_to_g_lr2_keeps_failed_when_it_is_not_a_full_combo_or_closed() {
+        let finished = PlayState::Finished;
+        assert_eq!(
+            clear_of(RuleMode::Lr2, &[Judge::PGreat, Judge::Poor], 2, NORMAL, 21.0, finished),
+            ClearType::Failed
+        );
+        assert_eq!(
+            clear_of(RuleMode::Lr2, &[Judge::PGreat], 1, GaugeType::Hard, 21.0, PlayState::Failed),
+            ClearType::Failed
+        );
+        // One of two notes played: the maximum combo is 1 of 2.
+        assert_eq!(
+            clear_of(RuleMode::Lr2, &[Judge::PGreat], 2, NORMAL, 21.0, finished),
+            ClearType::Failed
+        );
+    }
+
+    /// O12-1h: the other rules are unchanged.
+    #[test]
+    fn o12_1h_the_other_rules_keep_failed_below_the_border() {
+        for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+            assert_eq!(
+                clear_of(rule, &[Judge::PGreat], 1, NORMAL, 21.0, PlayState::Finished),
+                ClearType::Failed,
+                "{rule:?}"
+            );
+        }
+    }
+
+    /// O14-1: without a full combo, OpenLR2 clears only a play that processed as many notes as
+    /// there are. Two PGREATs of a one-note chart (an LN took the note count down) are FAILED at
+    /// a full gauge, as are the plays that left notes.
+    #[test]
+    fn o14_1_a_play_that_processed_another_count_of_notes_is_failed() {
+        for gauge_type in [NORMAL, GaugeType::Easy, GaugeType::Hard] {
+            let clear = clear_of(
+                RuleMode::Lr2,
+                &[Judge::PGreat, Judge::PGreat],
+                1,
+                gauge_type,
+                100.0,
+                PlayState::Finished,
+            );
+            assert_eq!(clear, ClearType::Failed, "{gauge_type:?}");
+        }
+        // The other rules keep their own decision.
+        let clear = clear_of(
+            RuleMode::Beatoraja,
+            &[Judge::PGreat, Judge::PGreat],
+            1,
+            NORMAL,
+            100.0,
+            PlayState::Finished,
+        );
+        assert_ne!(clear, ClearType::Failed);
+        // As many notes as there are, above the border: unchanged.
+        let clear = clear_of(
+            RuleMode::Lr2,
+            &[Judge::PGreat, Judge::Bad],
+            2,
+            NORMAL,
+            100.0,
+            PlayState::Finished,
+        );
+        assert_ne!(clear, ClearType::Failed);
+    }
+
+    /// O12-1i / j: with the gauge above the border nothing changes, and a mine does not break it.
+    #[test]
+    fn o12_1ij_a_cleared_gauge_and_a_mine_keep_the_full_combo() {
+        assert_eq!(
+            clear_of(RuleMode::Lr2, &[Judge::PGreat], 1, NORMAL, 85.0, PlayState::Finished),
+            ClearType::Max
+        );
+        let chart = chart();
+        let mut score = ScoreState::default();
+        score.record_legacy_mine_hit();
+        score.apply(&JudgementEvent {
+            note_id: Some(NoteId(1)),
+            lane: Lane::Key1,
+            judge: Judge::PGreat,
+            side: TimingSide::Slow,
+            delta: TimeUs(0),
+            time: TimeUs(0),
+            affects_score: true,
+            advances_score: true,
+        });
+        let mut gauge = GaugeState::new(NORMAL, 160.0, 1);
+        gauge.set_initial_value(21.0);
+        let result = PlayResult::from_states_with_total_notes(
+            &chart,
+            &score,
+            &gauge,
+            1,
+            PlayState::Finished,
+            false,
+            RuleMode::Lr2,
+        );
+        assert_eq!(result.clear_type, ClearType::FullCombo);
+        // B: the mine is a BP, and not a CB, a POOR or a late POOR.
+        assert_eq!((score.bp(), score.cb()), (1, 0));
+        assert_eq!((score.judges.fast_poor, score.judges.slow_poor), (0, 0));
+        assert_eq!(score.judges.fast_empty_poor, 1);
+    }
+
+    /// O12-2a to g: OpenLR2's normal SCORE.
+    #[test]
+    fn o12_2a_to_g_the_lr2_point_score_is_openlr2s() {
+        use crate::score::lr2_point_score;
+        assert_eq!(lr2_point_score(0, 1, 0, 1), 100_000);
+        assert_eq!(lr2_point_score(1, 0, 0, 1), 200_000);
+        assert_eq!(lr2_point_score(0, 0, 1, 1), 50_000);
+        assert_eq!(lr2_point_score(1, 0, 0, 3), 66_666);
+        assert_eq!(lr2_point_score(0, 0, 0, 5), 0);
+        assert_eq!(lr2_point_score(1, 1, 1, 0), 0);
+        assert_eq!(lr2_point_score(100_000, 0, 0, 100_000), 200_000);
+    }
+
     fn chart() -> PlayableChart {
         PlayableChart {
             identity: compute_chart_identity(b"chart"),
@@ -375,8 +558,10 @@ mod tests {
                     death: 0.0,
                     values: [0.0; 6],
                     guts: &[],
+                    legacy: None,
                 },
                 value,
+                legacy_hp: None,
             }],
         }
     }

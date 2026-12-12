@@ -133,7 +133,7 @@ fn off_mode_wakes_for_an_auto_keysound_the_judge_has_moved_past() {
     session.audio_clock.schedule_ahead = false;
     session.audio_clock.start_at(TimeUs(0), Instant::now());
     // An early hit moves judgement on while the auto keysound is still due.
-    session.judge.lanes[Lane::Key1.index()].next_note_index = 1;
+    session.judge.core.lanes[Lane::Key1.index()].next_note_index = 1;
     let runtime = crate::runtime::GameplayRuntime::new(session);
     assert!(runtime.next_wake_after(Duration::from_secs(3_600)) <= Duration::from_secs(60));
 }

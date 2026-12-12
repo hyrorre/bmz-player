@@ -362,6 +362,22 @@ const KEYBOARD: [Lane; 52] = [
     Lane::WheelDown2,
 ];
 
+/// KEY15 to KEY24 and the two wheels of 24K.
+const LEGACY_EXTRA_K24: [Lane; 12] = [
+    Lane::Key15,
+    Lane::Key16,
+    Lane::Key17,
+    Lane::Key18,
+    Lane::Key19,
+    Lane::Key20,
+    Lane::Key21,
+    Lane::Key22,
+    Lane::Key23,
+    Lane::Key24,
+    Lane::WheelUp,
+    Lane::WheelDown,
+];
+
 impl KeyMode {
     pub const fn is_keyboard(self) -> bool {
         matches!(self, Self::K24 | Self::K48)
@@ -465,6 +481,16 @@ impl KeyMode {
 
     pub fn lane_count(self) -> usize {
         self.active_lanes().len()
+    }
+
+    /// The lanes after the sixteen of beat that the LR2 poll visits for this mode, in lane
+    /// index order. Empty but for 24K and 48K.
+    pub const fn legacy_extra_lanes(self) -> &'static [Lane] {
+        match self {
+            KeyMode::K24 => &LEGACY_EXTRA_K24,
+            KeyMode::K48 => Lane::ALL.split_at(LEGACY_LANE_COUNT).1,
+            _ => &[],
+        }
     }
 
     pub fn active_lanes(self) -> &'static [Lane] {
@@ -586,6 +612,31 @@ impl KeyMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_extra_lanes_are_the_active_lanes_after_the_sixteen_in_index_order() {
+        for mode in [
+            KeyMode::K4,
+            KeyMode::K5,
+            KeyMode::K6,
+            KeyMode::K7,
+            KeyMode::K8,
+            KeyMode::K9,
+            KeyMode::K10,
+            KeyMode::K14,
+            KeyMode::K24,
+            KeyMode::K48,
+        ] {
+            let mut expected: Vec<_> = mode
+                .active_lanes()
+                .iter()
+                .copied()
+                .filter(|lane| lane.index() >= LEGACY_LANE_COUNT)
+                .collect();
+            expected.sort_by_key(|lane| lane.index());
+            assert_eq!(mode.legacy_extra_lanes(), expected, "{mode:?}");
+        }
+    }
 
     #[test]
     fn all_storage_indices_and_keyboard_columns_roundtrip() {
