@@ -61,6 +61,43 @@ fn clocked_decoder_holds_final_picture_until_the_next_full_loop() {
     assert_eq!(decoder.poll_frame(0).unwrap().pixels, first.pixels);
 }
 
+#[test]
+fn kaleid_mask_keeps_packed_geometry_and_does_not_touch_malformed_frames() {
+    let mut pixels = [1, 2, 3, 255, 4, 5, 6, 255, 0, 0, 0, 255, 201, 201, 201, 255];
+    let original = pixels;
+    apply_bottom_alpha(2, 3, &mut pixels);
+    apply_bottom_alpha(4, 2, &mut pixels);
+    assert_eq!(pixels, original);
+    apply_bottom_alpha(2, 2, &mut pixels);
+    assert_eq!(&pixels[..8], &[1, 2, 3, 0, 4, 5, 6, 201]);
+    assert_eq!(&pixels[8..], &original[8..]);
+}
+
+#[test]
+fn kaleid_single_play_holds_the_last_masked_frame_even_after_a_late_poll() {
+    let fixture = ThreeFrameMovie::new();
+    let mut decoder = VideoBgaDecoder::open_clocked(
+        &fixture.0,
+        ClockedVideoOptions { play_once: true, bottom_alpha: true },
+    )
+    .unwrap();
+    wait_for_frame(&mut decoder, 0, 0);
+    let first = decoder.poll_frame(0).unwrap().pixels.clone();
+    assert_eq!(first[3], first[8]);
+    assert_ne!(first[3], 255);
+    wait_for_frame(&mut decoder, 1_000_000, 200_000);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !decoder.is_finished() {
+        assert!(std::time::Instant::now() < deadline);
+        decoder.poll_frame(1_000_000);
+        std::thread::yield_now();
+    }
+    let frame = decoder.poll_frame(3_000_000).unwrap();
+    assert_eq!(frame.pts_us, 200_000);
+    assert_eq!(frame.pixels[3], frame.pixels[8]);
+    assert_ne!(first, frame.pixels);
+}
+
 struct ThreeFrameMovie(PathBuf);
 
 #[test]

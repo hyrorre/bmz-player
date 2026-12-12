@@ -137,7 +137,12 @@ fn collect_source_tasks(
                     color_key: source.lr2_color_key,
                 })
             } else if is_skin_video_source_extension(&extension) {
-                Some(SourceDecodeTask::Video { index, source_id: source.id.clone(), path })
+                Some(SourceDecodeTask::Video {
+                    index,
+                    source_id: source.id.clone(),
+                    path,
+                    options: crate::skin_loader::skin_video_options(source),
+                })
             } else {
                 tracing::debug!(
                     source_id = %source.id,
@@ -245,8 +250,8 @@ fn decode_source_task(
             source_cache,
             texture_cache,
         ),
-        SourceDecodeTask::Video { index, source_id, path } => {
-            decode_video_source(index, source_id, path, source_cache, texture_cache)
+        SourceDecodeTask::Video { index, source_id, path, options } => {
+            decode_video_source(index, source_id, path, options, source_cache, texture_cache)
         }
     }
 }
@@ -409,9 +414,13 @@ fn decode_video_source(
     index: usize,
     source_id: String,
     path: PathBuf,
+    options: bmz_video::ClockedVideoOptions,
     source_cache: Option<&SharedSkinSourceAssetCache>,
     texture_cache: Option<&SharedSkinGpuTextureCache>,
 ) -> Option<DecodedSourceResult> {
+    // A movie texture is mutable. A one-shot movie needs a fresh poster, and a
+    // packed-alpha source must never borrow the opaque texture for the same path.
+    let texture_cache = texture_cache.filter(|_| options == Default::default());
     let (cached_texture, cache_key, texture_status) =
         lookup_source_texture_cache(texture_cache, &path, true);
     if let Some(cached_texture) = cached_texture {
@@ -428,16 +437,21 @@ fn decode_video_source(
     match load_source_asset_with_cache(&path, true, source_cache, || {
         load_skin_video_first_frame_rgba(&path)
     }) {
-        Ok((asset, source_status)) => Some(asset_source_result(
-            index,
-            source_id,
-            path,
-            asset,
-            cache_key,
-            true,
-            source_status,
-            texture_status,
-        )),
+        Ok((mut asset, source_status)) => {
+            if options.bottom_alpha {
+                bmz_video::apply_bottom_alpha(asset.width, asset.height, &mut asset.pixels);
+            }
+            Some(asset_source_result(
+                index,
+                source_id,
+                path,
+                asset,
+                cache_key.filter(|_| options == Default::default()),
+                true,
+                source_status,
+                texture_status,
+            ))
+        }
         Err(error) => {
             tracing::warn!(
                 source_id = %source_id,

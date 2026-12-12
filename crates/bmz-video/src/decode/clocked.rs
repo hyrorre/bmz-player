@@ -2,6 +2,9 @@ use super::*;
 
 #[derive(Default)]
 pub(crate) struct ClockedLoopTiming {
+    options: ClockedVideoOptions,
+    // Preserve the last overdue frame for EOF without converting all skipped frames.
+    last_skipped: Option<ffmpeg_next::frame::Video>,
     last_pts_us: Option<i64>,
     last_interval_us: Option<i64>,
     last_duration_us: Option<i64>,
@@ -36,6 +39,7 @@ pub(crate) fn decode_video_following_playback_time(
     playback_target_us: Arc<AtomicI64>,
     stop_decode: Arc<AtomicBool>,
     restart_decode: Arc<AtomicBool>,
+    options: ClockedVideoOptions,
 ) -> Result<()> {
     let mut ictx = crate::open_input(path)?;
     let selected = select_video_stream(&ictx)?;
@@ -61,7 +65,7 @@ pub(crate) fn decode_video_following_playback_time(
             rewind_video_decoder(&mut ictx, &mut decoder)?;
         }
         highest_target_us = highest_target_us.max(target_us);
-        let mut loop_timing = ClockedLoopTiming::default();
+        let mut loop_timing = ClockedLoopTiming { options, ..Default::default() };
         let mut drain_status = ClockedDrainStatus::Continue;
 
         for (stream, packet) in ictx.packets() {
@@ -116,6 +120,18 @@ pub(crate) fn decode_video_following_playback_time(
             break;
         }
         anyhow::ensure!(loop_timing.last_pts_us.is_some(), "no decodable video frames");
+        if options.play_once {
+            if let Some(frame) = loop_timing.last_skipped {
+                publish_rgba(
+                    &frame,
+                    loop_timing.last_pts_us.unwrap_or(0),
+                    &mut decode_context,
+                    &clocked_frames,
+                    options,
+                )?;
+            }
+            break;
+        }
         target_us = playback_target_us.load(Ordering::Acquire);
         highest_target_us = highest_target_us.max(target_us);
         loop_base_us = loop_timing
@@ -185,6 +201,14 @@ pub(crate) fn drain_clocked_decoder_frames(
             ),
         );
         if should_skip_frame_conversion(pts_us, playback_target_us.load(Ordering::Acquire)) {
+            if loop_timing.options.play_once {
+                // Move the FFmpeg frame reference instead of copying the planes.
+                let spare = loop_timing
+                    .last_skipped
+                    .take()
+                    .unwrap_or_else(ffmpeg_next::frame::Video::empty);
+                loop_timing.last_skipped = Some(std::mem::replace(decoded, spare));
+            }
             continue;
         }
 
@@ -203,16 +227,30 @@ pub(crate) fn drain_clocked_decoder_frames(
             }
         }
 
-        let frame = rgba_frame_from_video_with_scaler(
-            decoded,
-            pts_us,
-            &mut decode_context.scaler,
-            take_clocked_recycled_rgba(clocked_frames),
-            [0; 2],
-        )?;
-        publish_clocked_frame(clocked_frames, frame)?;
+        loop_timing.last_skipped = None;
+        publish_rgba(decoded, pts_us, decode_context, clocked_frames, loop_timing.options)?;
     }
     Ok(ClockedDrainStatus::Continue)
+}
+
+fn publish_rgba(
+    decoded: &ffmpeg_next::frame::Video,
+    pts_us: i64,
+    decode_context: &mut VideoDecodeContext,
+    clocked_frames: &Mutex<ClockedFrameState>,
+    options: ClockedVideoOptions,
+) -> Result<()> {
+    let mut frame = rgba_frame_from_video_with_scaler(
+        decoded,
+        pts_us,
+        &mut decode_context.scaler,
+        take_clocked_recycled_rgba(clocked_frames),
+        [0; 2],
+    )?;
+    if options.bottom_alpha {
+        apply_bottom_alpha(frame.width, frame.height, &mut frame.pixels);
+    }
+    publish_clocked_frame(clocked_frames, frame)
 }
 
 pub(crate) fn take_clocked_recycled_rgba(

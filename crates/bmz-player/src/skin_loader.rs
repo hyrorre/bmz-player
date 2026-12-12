@@ -29,6 +29,22 @@ use crate::config::profile_config::{SkinConfig, SkinOffsetConfig};
 use crate::paths::{AppPaths, resolve_app_paths};
 use crate::select_options::SessionMode;
 
+pub(crate) fn skin_video_options(
+    source: &bmz_render::skin::SkinSourceDef,
+) -> bmz_video::ClockedVideoOptions {
+    bmz_video::ClockedVideoOptions {
+        play_once: source.play_once,
+        bottom_alpha: source.bottom_alpha,
+    }
+}
+
+pub(crate) fn document_video_options(
+    document: &SkinDocument,
+    id: &str,
+) -> bmz_video::ClockedVideoOptions {
+    document.source.iter().find(|s| s.id == id).map(skin_video_options).unwrap_or_default()
+}
+
 /// `SkinConfig` から key_mode に対応するプレイスキン path / options / files / offsets を借用する。
 pub struct PlaySkinSelection<'a> {
     pub key_mode: KeyMode,
