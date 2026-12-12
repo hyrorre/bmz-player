@@ -128,6 +128,44 @@ fn applying_rewrites_the_paths_and_keeps_the_original_files() {
 }
 
 #[test]
+fn a_failed_second_write_reports_progress_and_the_complete_backup() {
+    let data = moved_data();
+    let config = std::fs::read(&data.app_paths.config_toml).unwrap();
+    let profile = Path::new("profiles").join("default").join("profile.toml");
+    let original_profile = std::fs::read(data.new.join(&profile)).unwrap();
+    let db = &data.app_paths.library_db;
+    let paths = library_paths(db);
+    Connection::open(db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_rebase BEFORE UPDATE OF path ON chart_files
+             BEGIN SELECT RAISE(ABORT, 'injected failure'); END;",
+        )
+        .unwrap();
+
+    let error = rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, true)
+        .unwrap_err();
+    let backup =
+        std::fs::read_dir(data.new.join("backups")).unwrap().next().unwrap().unwrap().path();
+    let message = format!("{error:#}");
+    for expected in [
+        "Completed: config.toml",
+        "Failed (check file): library.db",
+        &format!("Not started: {}", profile.display()),
+        "injected failure",
+        &format!("Restore all files from {} to {}", backup.display(), data.new.display()),
+    ] {
+        assert!(message.contains(expected), "{message}");
+    }
+    assert_ne!(std::fs::read(&data.app_paths.config_toml).unwrap(), config);
+    assert_eq!(library_paths(db), paths);
+    assert_eq!(std::fs::read(data.new.join(&profile)).unwrap(), original_profile);
+    assert_eq!(std::fs::read(backup.join("config.toml")).unwrap(), config);
+    assert_eq!(library_paths(&backup.join("library.db")), paths);
+    assert_eq!(std::fs::read(backup.join(profile)).unwrap(), original_profile);
+}
+
+#[test]
 fn applying_never_reuses_an_existing_temporary_file() {
     let data = moved_data();
     let temp = data.new.join("config.toml.rebase-tmp");
@@ -136,6 +174,40 @@ fn applying_never_reuses_an_existing_temporary_file() {
         rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, true).unwrap();
     assert!(outcome.applied);
     assert_eq!(std::fs::read(temp).unwrap(), b"keep");
+}
+
+#[test]
+fn applying_leaves_hard_links_at_the_old_temp_path_intact() {
+    let data = moved_data();
+    let outside = data._temp.path().join("outside");
+    let temp = data.new.join("config.toml.rebase-tmp");
+    std::fs::write(&outside, b"keep").unwrap();
+    std::fs::hard_link(&outside, &temp).unwrap();
+    rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, true).unwrap();
+    assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+    std::fs::write(&outside, b"still linked").unwrap();
+    assert_eq!(std::fs::read(temp).unwrap(), b"still linked");
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_data_root_uses_the_same_real_folder_for_files_and_backup() {
+    let data = moved_data();
+    let alias = data._temp.path().join("alias");
+    std::os::unix::fs::symlink(data.new.join("profiles"), &alias).unwrap();
+    let mut paths = data.app_paths;
+    paths.data_dir = alias.join("..");
+    let paths = canonical_data_paths(paths).unwrap();
+    assert_eq!(paths.data_dir, data.new);
+    let temp = data.new.join("config.toml.rebase-tmp");
+    let outside = data._temp.path().join("outside");
+    std::fs::write(&outside, b"keep").unwrap();
+    std::os::unix::fs::symlink(&outside, &temp).unwrap();
+
+    let outcome = rebase_paths(&paths, &data.new, &data.old.to_string_lossy(), None, true).unwrap();
+    assert!(outcome.backup.unwrap().starts_with(data.new.join("backups")));
+    assert_eq!(std::fs::read_link(temp).unwrap(), outside);
+    assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
 }
 
 #[cfg(unix)]

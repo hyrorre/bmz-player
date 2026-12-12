@@ -24,8 +24,9 @@ pub fn run_data_command(cmd: &DataCommand) -> Result<()> {
             if !app_paths.data_dir.is_dir() {
                 bail!("data folder not found: {}", app_paths.data_dir.display());
             }
+            let app_paths = canonical_data_paths(app_paths)?;
             let _lock = crate::paths::lock_data_dir_exclusively(&app_paths.data_dir)?;
-            if crate::paths::resolve_app_paths()?.data_dir != app_paths.data_dir {
+            if crate::paths::resolve_app_paths()?.data_dir.canonicalize()? != app_paths.data_dir {
                 bail!("data folder changed while acquiring the lock; please try again");
             }
             let cwd = std::env::current_dir().context("failed to resolve current directory")?;
@@ -34,6 +35,15 @@ pub fn run_data_command(cmd: &DataCommand) -> Result<()> {
             Ok(())
         }
     }
+}
+
+/// ルート自体のリンクは許可する。ロック、対象、バックアップは同じ実体を基準にする。
+fn canonical_data_paths(paths: AppPaths) -> Result<AppPaths> {
+    let data_dir = paths
+        .data_dir
+        .canonicalize()
+        .with_context(|| format!("failed to resolve {}", paths.data_dir.display()))?;
+    Ok(AppPaths::from_dirs(paths.resource_dir, data_dir, paths.cache_dir, paths.logs_dir))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,12 +119,37 @@ fn rebase_paths(
     for target in &changed {
         back_up(target, &backup)?;
     }
-    outcome.backup = Some(backup);
-    for target in changed {
-        rebase_target(target, &rebaser, true)?;
+    crate::stdio::stderr_line(format_args!("Applying changes. Backup: {}", backup.display()));
+    for (index, target) in changed.iter().enumerate() {
+        rebase_target(target, &rebaser, true).with_context(|| {
+            // DB はコミット後の整合性検査でも失敗しうる。失敗した対象を未適用とは扱わない。
+            format!(
+                "Path rewrite stopped. The data folder may be partially updated.\n\
+                 Completed: {}\nFailed (check file): {}\nNot started: {}\n\
+                 Close BMZ Player. Move the affected files and any matching -wal and -shm files aside.\n\
+                 Restore all files from {} to {} with the same relative paths",
+                target_names(&changed[..index]),
+                target.relative.display(),
+                target_names(&changed[index + 1..]),
+                backup.display(),
+                data_dir.display(),
+            )
+        })?;
     }
+    outcome.backup = Some(backup);
     outcome.applied = true;
     Ok(outcome)
+}
+
+fn target_names(targets: &[&Target]) -> String {
+    if targets.is_empty() {
+        return "(none)".to_owned();
+    }
+    targets
+        .iter()
+        .map(|target| target.relative.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// 書き換えるファイル。保存先の `config.toml`・`library.db` と、各プロファイルの
