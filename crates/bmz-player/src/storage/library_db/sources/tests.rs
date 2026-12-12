@@ -560,6 +560,7 @@ fn verify_or_refresh_chart_source_refreshes_changed_archive_entry_from_verified_
         writer.finish().unwrap().sync_all().unwrap();
     };
     write_pack(b"#TITLE ArchiveV1\n#BPM 120\n#00011:01\n");
+    let original = std::fs::read(&archive_path).unwrap();
 
     f.roots.push(PathEntry {
         path: archive_root.to_string_lossy().into_owned(),
@@ -597,4 +598,18 @@ fn verify_or_refresh_chart_source_refreshes_changed_archive_entry_from_verified_
         .unwrap();
     assert_eq!(import.chart.identity.file_sha256, v2_sha);
     assert_eq!(import.chart.metadata.title, "ArchiveV2");
+
+    // Restore the exact scanned ZIP, first before a normal scan, then before play.
+    std::fs::write(&archive_path, &original).unwrap();
+    scan_song_roots(&mut f.db, &f.roots, &scan_config, 30, false).unwrap();
+    let restored = f.db.verify_or_refresh_chart_source(chart_id, 31).unwrap();
+    assert_eq!(restored.source.chart.title, "ArchiveV1");
+    assert!(!restored.refreshed);
+
+    write_pack(v2_bytes);
+    assert!(f.db.verify_or_refresh_chart_source(chart_id, 40).unwrap().refreshed);
+    std::fs::write(&archive_path, original).unwrap();
+    let restored = f.db.verify_or_refresh_chart_source(chart_id, 50).unwrap();
+    assert!(restored.refreshed);
+    assert_eq!(restored.source.chart.title, "ArchiveV1");
 }
