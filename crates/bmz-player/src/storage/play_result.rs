@@ -83,7 +83,7 @@ impl StorePlayResultMode {
     fn score_insert_mode(self) -> ScoreInsertMode {
         match self {
             Self::Normal => ScoreInsertMode::Full,
-            Self::CourseStage => ScoreInsertMode::Full,
+            Self::CourseStage => ScoreInsertMode::CourseStage,
         }
     }
 

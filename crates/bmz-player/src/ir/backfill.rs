@@ -172,7 +172,7 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
                 }
             };
 
-            if !options.include_course_stages && row.course_score_id.is_some() {
+            if !options.include_course_stages && row.course_stage {
                 report.skipped_course_stage += 1;
                 continue;
             }
@@ -552,7 +552,7 @@ struct BackfillScoreRow {
     autoplay: bool,
     device_type: InputDeviceKind,
     replay_path: Option<String>,
-    course_score_id: Option<i64>,
+    course_stage: bool,
     source_kind: ScoreSourceKind,
 }
 
@@ -604,7 +604,10 @@ fn load_score_history_page(
             autoplay,
             device_type,
             replay_path,
-            course_score_id,
+            (course_score_id IS NOT NULL OR EXISTS (
+                SELECT 1 FROM score_history_course_stages stage
+                WHERE stage.score_history_id = score_history.id
+            )) AS course_stage,
             arrange_2p,
             applied_double_option,
             source_kind,
@@ -681,7 +684,7 @@ fn score_history_row_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Backf
         autoplay: row.get(29)?,
         device_type: device_type_from_str(&device_type),
         replay_path: if replay_path.is_empty() { None } else { Some(replay_path) },
-        course_score_id: row.get(32)?,
+        course_stage: row.get(32)?,
         source_kind: ScoreSourceKind::from_str_opt(&source_kind).unwrap_or_default(),
     })
 }
@@ -731,6 +734,9 @@ fn build_local_score_submission(
         row.total_notes.max(expected_total_notes)
     };
     let mut play_options = BTreeMap::new();
+    if row.course_stage {
+        play_options.insert("course_stage".to_string(), Value::Bool(true));
+    }
     let arrange_1p = arrange_option_ir(row.arrange);
     play_options
         .insert("device_type".to_string(), Value::String(row.device_type.as_str().to_string()));

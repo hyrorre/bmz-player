@@ -124,11 +124,22 @@ impl ScoreDatabase {
         )?;
         insert_score_history(tx, record, previous_best.as_ref())?;
         let history_id = tx.last_insert_rowid();
-        if mode != ScoreInsertMode::Full {
-            tx.execute(
-                "UPDATE score_history SET normal_best_eligible = 0 WHERE id = ?1",
-                [history_id],
-            )?;
+        match mode {
+            ScoreInsertMode::HistoryOnly => {
+                tx.execute(
+                    "UPDATE score_history SET normal_best_eligible = 0 WHERE id = ?1",
+                    [history_id],
+                )?;
+            }
+            ScoreInsertMode::CourseStage => {
+                // A later stage can prevent the course from ever being linked.
+                // A concurrent upload-local must never see a standalone play.
+                tx.execute(
+                    "INSERT INTO score_history_course_stages (score_history_id) VALUES (?1)",
+                    [history_id],
+                )?;
+            }
+            ScoreInsertMode::Full => {}
         }
         insert_score_history_ir_identity(tx, history_id)?;
         if let Some(evidence) = evidence {
@@ -140,7 +151,7 @@ impl ScoreDatabase {
         if aggregate {
             mark_score_history_aggregate(tx, history_id)?;
         }
-        if mode == ScoreInsertMode::Full {
+        if mode != ScoreInsertMode::HistoryOnly {
             upsert_score_best(tx, record, history_id)?;
             update_player_stats(tx, record)?;
         }

@@ -1425,4 +1425,14 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
         ],
     },
     Migration { version: 47, statements: &[include_str!("score_history_id_floor.sql")] },
+    Migration {
+        version: 48,
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS score_history_course_stages (
+                score_history_id INTEGER PRIMARY KEY REFERENCES score_history(id) ON DELETE CASCADE
+             );",
+            "INSERT OR IGNORE INTO score_history_course_stages (score_history_id)
+             SELECT id FROM score_history WHERE course_score_id IS NOT NULL;",
+        ],
+    },
 ];

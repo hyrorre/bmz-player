@@ -287,6 +287,8 @@ pub struct ScoreRecord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScoreInsertMode {
     Full,
+    /// Updates single-chart bests like Full, even when no course attempt is linked later.
+    CourseStage,
     HistoryOnly,
 }
 

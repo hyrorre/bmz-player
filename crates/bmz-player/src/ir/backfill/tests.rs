@@ -171,7 +171,7 @@ fn test_row() -> BackfillScoreRow {
         autoplay: false,
         device_type: InputDeviceKind::Controller,
         replay_path: None,
-        course_score_id: None,
+        course_stage: false,
         source_kind: ScoreSourceKind::Beatoraja,
     }
 }
@@ -838,6 +838,58 @@ fn paging_fixture(histories: usize) -> (ScoreDatabase, LibraryDatabase, IrConfig
         ..IrConfig::default()
     };
     (score_db, library_db, ir_config, ids)
+}
+
+#[test]
+fn unlinked_course_stage_requires_opt_in_even_for_resend() {
+    let (mut score_db, library_db, ir_config, singles) = paging_fixture(1);
+    let chart = test_playable_chart("paged-backfill");
+    let record = crate::ir::download::score_record_from_ir_entry(&imported_score_entry(
+        chart.identity.file_sha256,
+    ))
+    .unwrap();
+    let stage_id = score_db
+        .insert_score_with_mode(&record, crate::storage::score_db::ScoreInsertMode::CourseStage)
+        .unwrap();
+    for resend in [false, true] {
+        let mut network = test_network_db();
+        let options = IrLocalUploadOptions { resend, ..Default::default() };
+        let report = enqueue_local_score_jobs(
+            Path::new("."),
+            &ir_config,
+            &score_db,
+            &library_db,
+            &mut network,
+            &options,
+            10,
+        )
+        .unwrap();
+        assert_eq!((report.enqueued, report.skipped_course_stage), (1, 1));
+        let jobs = network.pending_ir_score_jobs_ignoring_backoff(10, 10).unwrap();
+        assert_eq!(jobs[0].local_score_id, singles[0]);
+        let single: serde_json::Value = serde_json::from_str(&jobs[0].payload_json).unwrap();
+        assert!(single["play_options"].get("course_stage").is_none());
+
+        let report = enqueue_local_score_jobs(
+            Path::new("."),
+            &ir_config,
+            &score_db,
+            &library_db,
+            &mut network,
+            &IrLocalUploadOptions { include_course_stages: true, ..options },
+            11,
+        )
+        .unwrap();
+        assert_eq!((report.enqueued, report.skipped_course_stage), (1, 0));
+        let stage = network
+            .pending_ir_score_jobs_ignoring_backoff(11, 10)
+            .unwrap()
+            .into_iter()
+            .find(|job| job.local_score_id == stage_id)
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&stage.payload_json).unwrap();
+        assert_eq!(payload["play_options"]["course_stage"], true);
+    }
 }
 
 #[test]

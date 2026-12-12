@@ -686,6 +686,18 @@ fn store_play_result_course_stage_updates_single_best_with_rounded_clear() {
     assert!(!stored.replay_path.is_empty());
     assert!(stored.slot_paths.iter().all(Option::is_none));
 
+    // The stage can be uploaded separately only by explicit opt-in, including
+    // between songs and when a later assisted song prevents a course link.
+    let stage: (bool, Option<i64>) = score_db
+        .conn()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM score_history_course_stages WHERE score_history_id = ?1),
+                    course_score_id FROM score_history WHERE id = ?1",
+            [stored.score_history_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stage, (true, None));
     let history = score_db.recent_history(10, 0).unwrap();
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].clear_type, "NoPlay");
