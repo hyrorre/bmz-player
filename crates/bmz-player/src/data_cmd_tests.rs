@@ -128,6 +128,57 @@ fn applying_rewrites_the_paths_and_keeps_the_original_files() {
 }
 
 #[test]
+fn applying_never_reuses_an_existing_temporary_file() {
+    let data = moved_data();
+    let temp = data.new.join("config.toml.rebase-tmp");
+    std::fs::write(&temp, b"keep").unwrap();
+    let outcome =
+        rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, true).unwrap();
+    assert!(outcome.applied);
+    assert_eq!(std::fs::read(temp).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_profile_and_backup_parents_are_rejected_before_rewriting() {
+    for name in ["profiles", "backups"] {
+        let data = moved_data();
+        let outside = data._temp.path().join("outside");
+        let parent = data.new.join(name);
+        if name == "profiles" {
+            std::fs::rename(&parent, &outside).unwrap();
+        } else {
+            std::fs::create_dir(&outside).unwrap();
+        }
+        std::os::unix::fs::symlink(&outside, &parent).unwrap();
+        let config = std::fs::read(&data.app_paths.config_toml).unwrap();
+        let profile = outside.join("default/profile.toml");
+        let before = std::fs::read(&profile).ok();
+        let error =
+            rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, true)
+                .unwrap_err();
+        assert!(error.to_string().contains(name), "{error:#}");
+        assert_eq!(std::fs::read(&data.app_paths.config_toml).unwrap(), config);
+        assert_eq!(std::fs::read(profile).ok(), before);
+        if name == "backups" {
+            assert_eq!(std::fs::read_dir(outside).unwrap().count(), 0);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_keeps_literal_backslashes_in_unix_profile_names() {
+    let data = moved_data();
+    let profile = data.new.join(r"profiles/..\..\other");
+    std::fs::rename(data.new.join("profiles/default"), &profile).unwrap();
+    let outcome =
+        rebase_paths(&data.app_paths, &data.new, &data.old.to_string_lossy(), None, true).unwrap();
+    assert!(outcome.backup.unwrap().join(r"profiles/..\..\other/profile.toml").is_file());
+    assert!(!data.new.join("backups/other").exists());
+}
+
+#[test]
 fn a_different_destination_keeps_skins_absolute() {
     let data = moved_data();
     let elsewhere = data.new.parent().unwrap().join("elsewhere");

@@ -437,24 +437,15 @@ fn rebase_toml_file(
 
 /// 書き終えた一時ファイルで置き換える。途中で止まっても元のファイルは壊れない。
 fn write_replacing(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut temp = path.as_os_str().to_os_string();
-    temp.push(".rebase-tmp");
-    let temp = std::path::PathBuf::from(temp);
-    let result = (|| -> Result<()> {
-        std::fs::write(&temp, bytes)
-            .with_context(|| format!("failed to write {}", temp.display()))?;
-        #[cfg(unix)]
-        if let Ok(metadata) = std::fs::metadata(path) {
-            std::fs::set_permissions(&temp, metadata.permissions())
-                .with_context(|| format!("failed to set permissions of {}", temp.display()))?;
-        }
-        std::fs::rename(&temp, path)
-            .with_context(|| format!("failed to replace {}", path.display()))
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
+    use std::io::Write;
+    let parent = path.parent().context("missing rebase target directory")?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("failed to create a temporary file in {}", parent.display()))?;
+    temp.write_all(bytes)?;
+    #[cfg(unix)]
+    temp.as_file().set_permissions(std::fs::metadata(path)?.permissions())?;
+    temp.persist(path).with_context(|| format!("failed to replace {}", path.display()))?;
+    Ok(())
 }
 
 fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {

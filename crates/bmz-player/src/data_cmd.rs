@@ -47,8 +47,8 @@ enum TargetKind {
 #[derive(Debug, Clone)]
 struct Target {
     path: PathBuf,
-    /// 保存先からの相対パス。表示とバックアップの置き場所に使う。
-    label: String,
+    /// バックアップの置き場所には表示用に変換する前のパスを使う。
+    relative: PathBuf,
     kind: TargetKind,
 }
 
@@ -85,12 +85,13 @@ fn rebase_paths(
     let to_is_data_dir = same_location(&to, &data_dir);
     let skin_refs = if to_is_data_dir { SkinRefs::DataRelative } else { SkinRefs::Absolute };
     let rebaser = PathRebaser::new(&from, &to, skin_refs);
-    let targets = rebase_targets(app_paths, &data_dir)?;
+    let targets = rebase_targets(app_paths)?;
 
     // 先に全部を数える。書き換えるのは、確認の後（`--apply`）に書き換えるものがある場合だけ。
     let mut reports = Vec::new();
     for target in &targets {
-        reports.push((target.label.clone(), rebase_target(target, &rebaser, false)?));
+        let label = target.relative.to_string_lossy().replace('\\', "/");
+        reports.push((label, rebase_target(target, &rebaser, false)?));
     }
     let mut outcome =
         RebaseOutcome { from, to, to_is_data_dir, reports, backup: None, applied: false };
@@ -118,23 +119,19 @@ fn rebase_paths(
 
 /// 書き換えるファイル。保存先の `config.toml`・`library.db` と、各プロファイルの
 /// `profile.toml`・`collection.db`。リンクは書き換えず、エラーにする。
-fn rebase_targets(app_paths: &AppPaths, data_dir: &Path) -> Result<Vec<Target>> {
+fn rebase_targets(app_paths: &AppPaths) -> Result<Vec<Target>> {
     let mut targets = Vec::new();
     let mut push = |path: PathBuf, kind: TargetKind| -> Result<()> {
         bmz_updater::manifest::reject_link(&path)?;
         if path.is_file() {
-            let label = path
-                .strip_prefix(data_dir)
-                .or_else(|_| path.strip_prefix(&app_paths.data_dir))
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            targets.push(Target { path, label, kind });
+            let relative = path.strip_prefix(&app_paths.data_dir)?.to_path_buf();
+            targets.push(Target { path, relative, kind });
         }
         Ok(())
     };
     push(app_paths.config_toml.clone(), TargetKind::Config)?;
     push(app_paths.library_db.clone(), TargetKind::Library)?;
+    bmz_updater::manifest::reject_link(&app_paths.profiles_dir)?;
     if app_paths.profiles_dir.is_dir() {
         let mut profiles: Vec<PathBuf> = std::fs::read_dir(&app_paths.profiles_dir)
             .with_context(|| format!("failed to read {}", app_paths.profiles_dir.display()))?
@@ -167,6 +164,7 @@ fn rebase_target(target: &Target, rebaser: &PathRebaser, apply: bool) -> Result<
 /// `<保存先>/backups/rebase-paths-YYYYMMDD-HHMMSS`。同じ秒に作られていれば番号を付ける。
 fn create_backup_dir(data_dir: &Path) -> Result<PathBuf> {
     let parent = data_dir.join("backups");
+    bmz_updater::manifest::reject_link(&parent)?;
     std::fs::create_dir_all(&parent)
         .with_context(|| format!("failed to create {}", parent.display()))?;
     let seconds = SystemTime::now()
@@ -193,7 +191,7 @@ fn create_backup_dir(data_dir: &Path) -> Result<PathBuf> {
 }
 
 fn back_up(target: &Target, backup: &Path) -> Result<()> {
-    let destination = backup.join(&target.label);
+    let destination = backup.join(&target.relative);
     if let Some(parent) = destination.parent() {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create {}", parent.display()))?;
