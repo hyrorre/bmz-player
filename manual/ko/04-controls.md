@@ -71,7 +71,7 @@ Esc를 누르면 폴더 열기를 취소할 수 있습니다. 상위 폴더로 �
 
 4K / 5K / 6K / 7K / 8K / 9K의 SP에서는 좌우 어느 컨트롤러로도 자신의 배치를 변경할 수 있습니다.
 7K→6K / 7K→9K 변환도 SP로 취급합니다.
-10K / 14K, SP-TO-DP(5K→10K / 7K→14K), D-BATTLE / BATTLE AS에서는 각 컨트롤러가 해당 쪽의 배치를 변경합니다.
+10K / 14K, SP-TO-DP(5K→10K / 7K→14K), D-BATTLE / BATTLE AS, LOCAL BATTLE에서는 각 컨트롤러가 해당 쪽의 배치를 변경합니다.
 SP의 G-BATTLE / AUTOPLAY BATTLE에서는 오른쪽 컨트롤러로도 자신의 배치를 변경할 수 있습니다.
 선곡 입력을 9K로 설정한 경우 KEY8 / KEY9는 타깃 조작에 사용합니다.
 

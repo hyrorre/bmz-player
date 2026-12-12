@@ -71,6 +71,7 @@ BMZ メニュー（F1）の各設定の仕様は[設定画面](settings.md)、�
 - 9KのKEY8 / KEY9は2P側ではありません。
 - Enter・矢印・Escape・Tab・Delete・Backspaceなどのキーボードの既定操作は、キーコンフィグの割り当てと別に、キーボードからだけ受け付けます。
 - プレイ中は、開始したプレイの設定対象モード（BATTLE・SP / DP変換を含む）と、開始時の1P / 2Pの割り当てで解決します。読み込み中・終了演出・プラクティスの次のラウンド・クイックリトライも同じ割り当てを使います。ノーツ入力、E1〜E4、レーンカバーや緑数字などの操作、選曲側の意味（スクラッチの向き、決定・戻る）も、すべて開始時の割り当てで解決します。
+- LOCAL BATTLEの演奏には、1Pのプロファイルにある10KEYS / 14KEYSの左右の割り当てを使います。[2人での遊び方](#local-battle)
 - D-BATTLE / BATTLE ASは、5KEYSでは10KEYS、7KEYSでは14KEYSのキー割り当てを使います。左右の入力は、それぞれのレーンを操作します。
 - プレイ中にコントローラーを入れ替えたり、抜き差ししたりしても、そのプレイの1P / 2Pは変わりません。切断中に別のコントローラーを接続しても、そのプレイでは1P / 2Pの機器として扱いません。切断した機器の押下は残しません。選曲画面に戻ったあと、次のプレイから新しい割り当てを使います。
 - アナログスクラッチの回転は、回転ごとに機器と方向を解決してから合計します。1Pと2Pで逆向きの割り当ても、それぞれの向きで動きます。割り当てのない軸は何もしません。デジタル化した軸と、アナログから作った押下は、1回の操作として扱います。
@@ -215,25 +216,26 @@ E1 hold＝通常、E2 hold＝アシスト、E1+E2 hold＝詳細の3パネル方�
 | KEY3 | 決定 / 開く / 曲開始 | GAUGE次 | JUDGE AREA | JUDGE AUTO ADJUST切り替え |
 | KEY4 | 戻る / 閉じる（120ms長押しでG-BATTLEの相手選択） | GAUGE前 | LN REMOVE | GREEN NUMBER -1 |
 | KEY5 | 決定 / 開く / 曲開始 | HS-FIX次 | MARK NOTE | VISUAL OFFSET -1ms |
-| KEY6 | 戻る / 閉じる | DP OPTION次 | BPM GUIDE | GREEN NUMBER +1 |
-| KEY7 | 決定 / 開く / 曲開始 | SESSION MODE次（NORMAL → PRACTICE → AUTOPLAY → AUTOPLAY BATTLE → G-BATTLE） | MINE REMOVE | VISUAL OFFSET +1ms |
+| KEY6 | 戻る / 閉じる | DP OPTION次（[LOCAL BATTLE](#local-battle)では1P AUTO SCRATCH） | BPM GUIDE | GREEN NUMBER +1 |
+| KEY7 | 決定 / 開く / 曲開始 | SESSION MODE次（NORMAL → PRACTICE → AUTOPLAY → AUTOPLAY BATTLE → G-BATTLE → LOCAL BATTLE） | MINE REMOVE | VISUAL OFFSET +1ms |
 | 2P KEY1 | 決定 / 開く / 曲開始 | SPなら1P RANDOM次、ほかは2P RANDOM次 | EXPAND JUDGE | BGA切り替え |
 | 2P KEY2 | 戻る / 閉じる | SPなら1P RANDOM前、ほかは2P RANDOM前 | SCROLL REMOVE | GAUGE AUTO SHIFT切り替え |
 | 2P KEY3 | 決定 / 開く / 曲開始 | GAUGE次 | JUDGE AREA | JUDGE AUTO ADJUST切り替え |
 | 2P KEY4 | 戻る / 閉じる | GAUGE前 | LN REMOVE | GREEN NUMBER -1 |
 | 2P KEY5 | 決定 / 開く / 曲開始 | HS-FIX次 | MARK NOTE | VISUAL OFFSET -1ms |
-| 2P KEY6 | 戻る / 閉じる | DP OPTION次 | BPM GUIDE | GREEN NUMBER +1 |
+| 2P KEY6 | 戻る / 閉じる | DP OPTION次（[LOCAL BATTLE](#local-battle)では2P AUTO SCRATCH） | BPM GUIDE | GREEN NUMBER +1 |
 | 2P KEY7 | 決定 / 開く / 曲開始 | SESSION MODE次 | MINE REMOVE | VISUAL OFFSET +1ms |
 | Scratch Up | カーソル上 | TARGET次 | - | - |
 | Scratch Down | カーソル下 | TARGET前 | - | - |
 | Up / Down | カーソル上 / 下 | TARGET次 / 前 | - | - |
 
+- [LOCAL BATTLE](#local-battle)では2PのE1パネルで2Pの配置、ゲージ、HS-FIX、AUTO SCRATCH、GAUGE AUTO SHIFTを変更できます。
 - 選曲の決定には、キーモード別の鍵盤の割り当てを使います。BGAの切り替えはKEY1の割り当てを使います。
 - 7K/14Kのキーボード操作で、7Kと14Kの2P側に同じキーを割り当てた場合は、7K側を優先します。
 - 選曲入力が7K/14Kの場合、4K / 5K / 6K / 7K / 8K / 9KのSPでは、左右どちらのKEY1 / KEY2でも自分の配置を変更します。
   7K→6K / 7K→9K変換もSPとして扱います。
   試験的な7K→8K変換（`SevenToEight`）もSPとして扱います。
-  10K / 14K、SP-TO-DP（5K→10K / 7K→14K）、D-BATTLE / BATTLE ASでは左右それぞれの配置を変更します。
+  10K / 14K、SP-TO-DP（5K→10K / 7K→14K）、D-BATTLE / BATTLE AS、LOCAL BATTLEでは左右それぞれの配置を変更します。
   SPのG-BATTLE / AUTOPLAY BATTLEでは、右側からも自分の配置を変更します。
   ALLフィルターでも選択譜面と適用される変換・BATTLE設定で判定します。
   キーモードが未確定の混合コースでは、左右別の操作になります。
@@ -309,7 +311,7 @@ ECFNは既存のデザインに合わせた200msのフェード、ほかの2つ�
 | KEY3 | 戻る / 閉じる | GAUGE次 | JUDGE AREA | JUDGE AUTO ADJUST切り替え |
 | KEY4 | カーソル上 | GAUGE前 | LN REMOVE | GREEN NUMBER -1 |
 | KEY5 | 決定 / 開く / 曲開始 | HS-FIX次 | MARK NOTE | VISUAL OFFSET -1ms |
-| KEY6 | カーソル下 | DP OPTION次 | BPM GUIDE | GREEN NUMBER +1 |
+| KEY6 | カーソル下 | DP OPTION次（[LOCAL BATTLE](#local-battle)では1P AUTO SCRATCH） | BPM GUIDE | GREEN NUMBER +1 |
 | KEY7 | 決定 / 開く / 曲開始 | SESSION MODE次 | MINE REMOVE | VISUAL OFFSET +1ms |
 | KEY8 | 120ms長押しでG-BATTLEの相手選択 | TARGET前 | - | - |
 | KEY9 | カーソルを5つ下へ | TARGET次 | - | - |
@@ -324,7 +326,7 @@ ECFNは既存のデザインに合わせた200msのフェード、ほかの2つ�
 LR2 CSVスキンでは、E1 holdで表示する基本オプションを次の配置にします。
 7K/14K選曲入力の2P側のKEY8〜KEY14も同じ並びです。
 KEY9は4K / 5K / 6K / 7K / 8K / 9KのSPと7K→6K / 7K→9K変換では自分の配置、
-DP / SP-TO-DP / D-BATTLE / BATTLE ASでは2Pの配置を変更します。
+DP / SP-TO-DP / D-BATTLE / BATTLE AS / LOCAL BATTLEでは2Pの配置を変更します。
 SPのG-BATTLE / AUTOPLAY BATTLEでは、自分の配置を変更します。
 9K選曲入力のKEY8 / KEY9には、この振り替えを適用しません。
 マウスの1P / 2P配置ボタンは、表示された側の配置を変更します。
@@ -333,7 +335,7 @@ SPのG-BATTLE / AUTOPLAY BATTLEでは、自分の配置を変更します。
 | --- | --- |
 | KEY1 | 難易度フィルター |
 | KEY2 | 配置（NORMAL / MIRROR / RANDOM / S-RANDOM / H-RANDOM / ALL-SCR） |
-| KEY3 | キーフィルターが14KEYS / 10KEYSならDP FLIP、それ以外はBATTLE（OFF / D-BATTLE / SP-TO-DP / G-BATTLE） |
+| KEY3 | キーフィルターが14KEYS / 10KEYSならDP FLIP、それ以外はBATTLE（OFF / BATTLE / D-BATTLE / SP-TO-DP / G-BATTLE） |
 | KEY4 | ゲージ（NORMAL / HARD / DEATH / EASY） |
 | KEY5 / KEY7 | ハイスピードを下げる / 上げる |
 | KEY6 | ASSIST（OFF / AUTO SCRATCH） |
@@ -354,7 +356,7 @@ SPのG-BATTLE / AUTOPLAY BATTLEでは、自分の配置を変更します。
 - 左クリックで操作し、BMZ メニューを開かずに、LR2の順で値を切り替えます。
 - 増やすか減らすかはボタンの種類（＋のみ / −のみ / 左右半分）で決まります。難易度・キー・ソートのフィルターは常に次へ進みます。
 - 現在値がEX-HARDやR-RANDOMなどのBMZ独自の値の場合は、次へ進むと先頭の値、前へ戻ると末尾の値へ移ります。
-- BATTLEはSESSION MODE・DP OPTION・KEY CONVERSIONを書き換えます。D-BATTLEはDP OPTIONのBATTLE、SP-TO-DPはKEY CONVERSIONのSP TO DP、G-BATTLEはSESSION MODEのG-BATTLEです。
+- BATTLEはSESSION MODE・DP OPTION・KEY CONVERSIONを書き換えます。BATTLEはSESSION MODEのLOCAL BATTLE、D-BATTLEはDP OPTIONのBATTLE、SP-TO-DPはKEY CONVERSIONのSP TO DP、G-BATTLEはSESSION MODEのG-BATTLEです。
 - BMZ独自の値や、FXなどBMZに同じ設定がない項目は、ボタンでは変更しません。これらはBMZ メニューから変更します。対応表は[スキン仕様](skin.md#lr2のselect--result)を参照してください。
 - 画面下部の設定表示には、BMZの実際の値を表示します。
 
@@ -464,6 +466,37 @@ LR2のリザルトスキンでは、次のように進みます。
 - 選んだ相手に対象譜面のスコアがあれば、そのEXスコアをプレイ時のターゲットにします。スコアがなければ通常のTARGET設定を使います。
 - ライバル一覧は、起動時やプライマリIRを切り替えたときにログイン済みのIRからバックグラウンドで同期します。`ir rivals`コマンドは手動での再同期・確認用です。
 - ライバルの追加・解除は、各IRのWebサイトで行います。
+
+### LOCAL BATTLE
+
+1台のPCで、2人が同じ5KEYS / 7KEYSの譜面を演奏します。
+
+1. 1Pのキーコンフィグで、5KEYS用には10KEYS、7KEYS用には14KEYSの左右を割り当てます。
+   2PのE1〜E4には`CONTROLLER 2P`または`KEYBOARD SUB`を使います。左右には別々の入力を割り当ててください。
+2. [BMZ メニュー → プレイ](settings.md#local-battle)で、2PのプロファイルかGUESTを選びます。
+3. 選曲画面でE1を押しながらKEY7を押して`LOCAL BATTLE`に切り替えます。
+   LR2スキンではBATTLEの`BATTLE`を選びます。`--local-battle`で起動時にも指定できます。
+4. E1を押したまま左右の鍵盤でオプションを決めて、曲を選んで開始します。
+
+JSON / Luaスキンでは、対戦中の通常パネルで1PのE1＋KEY6を押すと1PのAUTO SCRATCHを切り替えます。
+7K/14K選曲入力では、通常のE1パネルで2P側の鍵盤を次のように使います。
+
+| 2P側の鍵盤 | JSON / Lua | LR2 CSV |
+| --- | --- | --- |
+| KEY1 / KEY2 | 2P配置を次へ / 前へ | 難易度 / 2P配置 |
+| KEY3 / KEY4 | 2Pゲージを次へ / 前へ | BATTLEまたはDP FLIP / 2Pゲージ |
+| KEY5 / KEY6 / KEY7 | 2P HS-FIX / 2P AUTO SCRATCH / 2P GAUGE AUTO SHIFT | 2P HSを下げる / 2P AUTO SCRATCH / 2P HSを上げる |
+
+- 演奏中は左右それぞれのE1・E2と鍵盤・スクラッチでHSやレーンカバーを調整します。
+  同じ側で中断やクイックリトライの操作をすると、2人分に適用します。左右のボタンを組み合わせても中断しません。
+- 片方が先にFAILEDになっても、もう片方は演奏を続けられます。
+  リザルトではEX SCOREを比べます。同点はDRAW、AUTO SCRATCHなどで満点が異なる場合は勝敗を付けずEXHIBITIONと表示します。
+- 対象は5KEYS / 7KEYSの単曲です。DP OPTIONとKEY CONVERSIONは演奏に適用しません。
+  コース、フォルダ連続プレイ、リプレイ再生、G-BATTLEの相手指定は併用できません。
+  相手選択の`BATTLE OFF`で決定すると、そのまま2人で演奏できます。
+- リザルトから同じ配置で再挑戦すると、両者の配置を再使用します。
+  通常プレイと対戦を切り替えたり、別の2Pを選んだりしてから再挑戦した場合は、現在の設定で譜面を作り直します。
+- 両者の[スコア・リプレイ・IR送信](score-persistence.md)は無効です。2P設定の保存は別に選べます。
 
 ### G-BATTLE
 

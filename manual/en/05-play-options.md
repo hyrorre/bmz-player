@@ -160,11 +160,13 @@ You can choose a rank goal such as AAA, a top IR score, a rival's score, and mor
 | AUTOPLAY | Plays automatically. Scores are not saved |
 | AUTOPLAY BATTLE | Plays automatically on the battle screen. Scores are not saved |
 | [G-BATTLE](09-features.md#g-battle) | Play against a saved replay or an IR score |
+| [LOCAL BATTLE](09-features.md#local-battle) | Two players play the same 5-key or 7-key chart on one PC. |
 
 ## When scores are not saved
 
 For the following plays, scores, clear lamps, and replays are not saved, and nothing is submitted to IR:
 
+- LOCAL BATTLE
 - Autoplay, replay playback, and practice
 - Plays with a converted key mode (such as playing a 7-key chart as 9 buttons)
 

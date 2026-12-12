@@ -71,7 +71,7 @@
 
 在 4K / 5K / 6K / 7K / 8K / 9K 的 SP 中，左右任一控制器都可以變更自己的排列。
 7K→6K / 7K→9K 轉換也視為 SP。
-在 10K / 14K、SP-TO-DP（5K→10K / 7K→14K）、D-BATTLE / BATTLE AS 中，各控制器變更對應一側的排列。
+在 10K / 14K、SP-TO-DP（5K→10K / 7K→14K）、D-BATTLE / BATTLE AS、LOCAL BATTLE 中，各控制器變更對應一側的排列。
 在 SP 的 G-BATTLE / AUTOPLAY BATTLE 中，右側控制器也可以變更自己的排列。
 如果將選曲輸入設為 9K，KEY8 / KEY9 用於操作目標。
 

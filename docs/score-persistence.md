@@ -71,6 +71,7 @@ BMZはプレイ終了時に次の順で保存可否を決めます。
 | Practice | 保存しない | 保存しない | 保存しない | 保存しない | 送信しない | 送信しない | 送信しない |
 | key mode変換 | 保存しない | 保存しない | 保存しない | 保存しない | 送信しない | 送信しない | 送信しない |
 | `BATTLE` / `BATTLE AS` | 専用bucketを更新 | 更新 | 保存 | 条件付き保存 | 送信候補 | 送信しない | 専用bucketへ送信候補 |
+| `LOCAL BATTLE`（両者） | 保存しない | 保存しない | 保存しない | 保存しない | 送信しない | 送信しない | 送信しない |
 | `G-BATTLE` | 元譜面の通常bucketを更新 | 更新 | 保存 | 条件付き保存 | 送信候補 | 送信候補 | 通常bucketへ送信候補 |
 
 アシストを有効にしていても`Failed` / `NoPlay`はassist lampへ昇格しません。
@@ -123,6 +124,10 @@ FULL COMBOでも`LightAssistEasy` / `AssistEasy`になります。
 なりません。したがって現状は`BattleAutoScratch` bucketへ通常スコアを保存します。
 両側のスクラッチは[採点の対象外](#auto-scratchの採点)です。リプレイには人間の入力を
 記録し、再生時も両側のスクラッチを採点から外します。
+
+`LOCAL BATTLE`は2人分を個別に採点し、両者ともリザルト表示だけを行います。
+手動保存用のreplayも作成しません。[2Pプロファイルの設定保存](settings.md#local-battle)とは独立です。
+表の`BATTLE` / `BATTLE AS`は1人用のDP OPTIONです。
 
 `G-BATTLE`は相手リプレイを表示専用レーンで進め、プレイヤー側だけを採点するBMZ
 独自モードです。beatorajaの`BATTLE` / `BATTLE AS`と同じものではありません。

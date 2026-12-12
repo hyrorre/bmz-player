@@ -160,11 +160,13 @@ S-RANDOM 等逐個分配音符的排列，可能使譜面與原本形狀差異�
 | AUTOPLAY | 自動演奏。不儲存成績 |
 | AUTOPLAY BATTLE | 在對戰畫面中自動演奏。不儲存成績 |
 | [G-BATTLE](09-features.md#g-battle) | 以已儲存的重播或 IR 成績為對手進行對戰 |
+| [LOCAL BATTLE](09-features.md#local-battle) | 兩人在同一台電腦上遊玩同一張 5 鍵或 7 鍵譜面。 |
 
 ## 不儲存成績的情況
 
 以下遊玩不會儲存成績、過關紀錄與重播，也不會送出到 IR：
 
+- LOCAL BATTLE
 - 自動演奏、重播播放、練習
 - 轉換了按鍵數的遊玩（如以 9 鍵玩 7 鍵譜面）
 

@@ -10,6 +10,7 @@ bmz-player "chart.bms" -P --arrange mirror --hispeed 3
 bmz-player "chart.bms" -P --mark-note on --judge-area on --show-ln-tail-cap on --green-number 273
 bmz-player export video "chart.bms" -o out.mp4 --arrange random --gauge hard --gas best-clear --seed 42
 bmz-player "chart.bms" --arrange random --arrange-2p mirror --double-option flip
+bmz-player --boot-play-sample --local-battle --arrange random --arrange-2p mirror
 bmz-player monitors list
 bmz-player "chart.bms" --gauge hard --print-effective-options
 ```
@@ -65,6 +66,11 @@ Viewer IPCはv3です。更新前の常駐Viewerは終了してから新版を�
 | `--seed` | 符号なし64bit整数です。P1は下位24bit、P2は次の24bit、BMS分岐seedは指定値 |
 
 P1配置はP2にコピーしません。`-B`のG-BATTLEと`--double-option battle`は別の設定です。
+`--local-battle`で[2人対戦](controls.md#local-battle)を選択して起動できます。
+`--boot-play-sample --local-battle`で同梱7K譜面を直接開始できます。2Pの設定には[2P プロファイル](settings.md#local-battle)を使います。
+`--arrange-2p`を指定すると、その演奏だけ2Pの配置を上書きします。2P設定の保存を有効にしていても、この上書きは保存しません。
+GUESTの初期値には1PのCLI上書きを含めません。両者が同じ配置を選ぶと、S-RANDOM系の補正方式が異なる場合を除き、
+2Pも1Pの配置seedを使います。
 コースの必須制約は引き続き適用されます。
 リプレイでも緑数字やノーツ・判定幅の表示を変更できます。表示オプションを省略するとプロファイルの設定を使います。配置・seed・ゲージ・GAS・AUTO SCRATCHの明示指定はエラーにします。
 動画出力には画面設定を指定できません。解像度とFPSは`--resolution`・`--fps`で指定します。

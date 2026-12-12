@@ -72,7 +72,7 @@ Esc でフォルダを開く操作を取り消せます。親フォルダへ戻�
 
 4K / 5K / 6K / 7K / 8K / 9KのSPでは、左右どちらのコントローラーからも自分の配置を変更できます。
 7K→6K / 7K→9K変換もSPとして扱います。
-10K / 14K、SP-TO-DP（5K→10K / 7K→14K）、D-BATTLE / BATTLE ASでは左右それぞれの配置を変更します。
+10K / 14K、SP-TO-DP（5K→10K / 7K→14K）、D-BATTLE / BATTLE AS、LOCAL BATTLEでは左右それぞれの配置を変更します。
 SPのG-BATTLE / AUTOPLAY BATTLEでは、右側からも自分の配置を変更できます。
 選曲入力を9Kにしている場合、KEY8 / KEY9はターゲットの操作に使います。
 
