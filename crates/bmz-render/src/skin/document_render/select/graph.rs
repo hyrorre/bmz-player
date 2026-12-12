@@ -189,8 +189,9 @@ macro_rules! skin_document_render_select_graph_methods {
                     scale: SkinImageScale::Stretch,
                     border: None,
                     source_size: Some(source.source_size),
-                    linear_filter: (graph.lr2_distribution || standalone)
-                        && frame.linear_filter(destination.filter != 0),
+                    sampling: ((graph.lr2_distribution || standalone)
+                        && frame.linear_filter(destination.filter != 0))
+                    .into(),
                 }
             };
 

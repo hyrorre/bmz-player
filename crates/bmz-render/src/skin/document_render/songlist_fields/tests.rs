@@ -401,8 +401,8 @@ fn images_keep_max_and_favorite_indices_and_conditions() {
     );
     assert_eq!(items.len(), 3);
     assert!(texts(&items).is_empty());
-    let SkinRenderItem::Image { linear_filter, .. } = &items[1] else { panic!() };
-    assert!(*linear_filter);
+    let SkinRenderItem::Image { sampling, .. } = &items[1] else { panic!() };
+    assert_eq!(*sampling, crate::plan::ImageSampling::Linear);
 }
 
 #[test]

@@ -129,9 +129,9 @@ fn number_cache_matches_uncached_digits_for_animation_style_sources_and_sentinel
                             for item in &actual {
                                 assert!(matches!(
                                     item,
-                                    SkinRenderItem::Image { linear_filter: actual, .. }
-                                        | SkinRenderItem::RotatedImage { linear_filter: actual, .. }
-                                        if *actual == matches!(step, 9 | 10)
+                                    SkinRenderItem::Image { sampling: actual, .. }
+                                        | SkinRenderItem::RotatedImage { sampling: actual, .. }
+                                        if *actual == matches!(step, 9 | 10).into()
                                 ));
                             }
                             assert_eq!(

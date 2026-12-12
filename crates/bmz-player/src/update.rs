@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -109,11 +109,22 @@ pub struct DownloadProgress {
     pub received: AtomicU64,
     pub total: AtomicU64,
     pub extracting: AtomicBool,
+    /// Zero means no report. Other values store the reported thousandths plus one.
+    extraction_progress: AtomicU32,
     pub cancel: AtomicBool,
     pub paused: AtomicBool,
 }
 
 impl DownloadProgress {
+    pub(crate) fn set_extracted_permille(&self, permille: Option<u32>) {
+        let encoded = permille.map_or(0, |value| value.min(1000) + 1);
+        self.extraction_progress.store(encoded, Ordering::Relaxed);
+    }
+
+    pub(crate) fn extracted_permille(&self) -> Option<u32> {
+        self.extraction_progress.load(Ordering::Relaxed).checked_sub(1)
+    }
+
     pub fn checkpoint(&self) -> Result<()> {
         ensure!(!self.cancel.load(Ordering::Relaxed), "update download canceled");
         Ok(())

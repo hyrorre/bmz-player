@@ -1337,11 +1337,11 @@ function bestScoreConflictSql(): BestScoreConflictSql {
   }
   // Advance the values and provenance IDs in the same write.
   const table = schema.bestScores
+  // Compare ties against the representative play, not the independent bests.
   const rankingWins = sql`(excluded.ex_score > ${table.exScore} or
-    (excluded.ex_score = ${table.exScore} and (excluded.clear_rank > ${table.clearRank} or
-    (excluded.clear_rank = ${table.clearRank} and (excluded.min_bp < ${table.minBp} or
-    (excluded.min_bp = ${table.minBp} and (excluded.min_cb < ${table.minCb} or
-    (excluded.min_cb = ${table.minCb} and excluded.max_combo > ${table.maxCombo}))))))))`
+    (excluded.ex_score = ${table.exScore} and
+      (excluded.clear_rank, -excluded.min_bp, -excluded.min_cb, excluded.max_combo) >
+      (select s.clear_rank, -s.min_bp, -s.min_cb, s.max_combo from scores s where s.id = ${table.scoreId})))`
   const clearWins = sql`excluded.clear_rank > ${table.clearRank}`
   const comboWins = sql`excluded.max_combo > ${table.maxCombo}`
   const bpWins = sql`excluded.min_bp < ${table.minBp}`

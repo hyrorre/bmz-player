@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{BufReader, Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
 };
 use tar::EntryType;
@@ -95,11 +95,17 @@ pub fn extract(
                 let mut output = fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .mode(if executable { 0o755 } else { 0o644 })
+                    .mode(0o600)
                     .open(&path)
                     .with_context(|| format!("create {}", path.display()))?;
                 let sha256 = copy_hashing(&mut entry, &mut output, size, &mut checkpoint)
                     .with_context(|| format!("extract {relative}"))?;
+                // Creation honors umask. Set the verified package modes on the open file
+                // without changing the process-wide mask or inheriting other tar mode bits.
+                let mode = if executable { 0o755 } else { 0o644 };
+                output
+                    .set_permissions(fs::Permissions::from_mode(mode))
+                    .with_context(|| format!("set permissions for {relative}"))?;
                 Entry::File(FileEntry { sha256, size, executable })
             }
             EntryType::Symlink => {

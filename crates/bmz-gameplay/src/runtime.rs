@@ -113,6 +113,7 @@ impl GameplayRuntime {
         if !self.session.audio_clock.running {
             // Viewer pause consumes no gameplay input and advances no deadlines.
             self.session.input_system.backend.drain_events();
+            self.session.input_system.reset_device_state();
             return SessionFrame {
                 times: crate::session::compute_frame_times(&self.session),
                 judgements: Vec::new(),

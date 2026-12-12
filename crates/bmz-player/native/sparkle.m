@@ -17,6 +17,7 @@
 @property uint64_t received;
 @property uint64_t total;
 @property BOOL extracting;
+@property double extracted;
 @property(copy) NSString *selectedFeed;
 @end
 
@@ -29,7 +30,8 @@ static BOOL testInstallHandlerInvoked;
 - (void)progress {
     // Coalesce progress so a long frame cannot accumulate an unbounded queue.
     if ([self.events.lastObject[@"event"] isEqual:@"progress"]) [self.events removeLastObject];
-    [self emit:@{@"event":@"progress", @"received":@(self.received), @"total":@(self.total), @"extracting":@(self.extracting)}];
+    id extracted = self.extracting ? @(self.extracted) : [NSNull null];
+    [self emit:@{@"event":@"progress", @"received":@(self.received), @"total":@(self.total), @"extracting":@(self.extracting), @"extracted":extracted}];
 }
 - (void)showUpdatePermissionRequest:(SPUUpdatePermissionRequest *)request reply:(void (^)(SUUpdatePermissionResponse *))reply {
     reply([[SUUpdatePermissionResponse alloc] initWithAutomaticUpdateChecks:NO sendSystemProfile:NO]);
@@ -67,19 +69,21 @@ static BOOL testInstallHandlerInvoked;
     }
 }
 - (void)showDownloadInitiatedWithCancellation:(void (^)(void))cancellation {
-    self.cancellation = cancellation; self.received = 0; self.total = 0; self.extracting = NO; [self progress];
+    self.cancellation = cancellation; self.received = 0; self.total = 0; self.extracting = NO; self.extracted = 0; [self progress];
 }
 - (void)showDownloadDidReceiveExpectedContentLength:(uint64_t)length { self.total = length; [self progress]; }
 - (void)showDownloadDidReceiveDataOfLength:(uint64_t)length { self.received += length; [self progress]; }
-- (void)showDownloadDidStartExtractingUpdate { self.cancellation = nil; self.extracting = YES; [self progress]; }
-- (void)showExtractionReceivedProgress:(double)progress {}
+- (void)showDownloadDidStartExtractingUpdate { self.cancellation = nil; self.extracting = YES; self.extracted = 0; [self progress]; }
+// Sparkle reports extraction from 0.0 to 1.0. Keep it in range (NaN reads as 0): the dialog
+// shows it as a bar, and JSON cannot carry NaN.
+- (void)showExtractionReceivedProgress:(double)progress { self.extracted = progress > 0.0 ? MIN(progress, 1.0) : 0.0; [self progress]; }
 - (void)showReadyToInstallAndRelaunch:(void (^)(SPUUserUpdateChoice))reply {
     if (self.paused) { reply(SPUUserUpdateChoiceSkip); return; }
     self.choice = reply; self.ready = YES; [self emit:@{@"event":@"ready"}];
 }
 - (void)showInstallingUpdateWithApplicationTerminated:(BOOL)terminated retryTerminatingApplication:(void (^)(void))retry {}
 - (void)showUpdateInstalledAndRelaunched:(BOOL)relaunched acknowledgement:(void (^)(void))acknowledgement { acknowledgement(); }
-- (void)dismissUpdateInstallation { self.choice = nil; self.cancellation = nil; self.ready = NO; self.extracting = NO; }
+- (void)dismissUpdateInstallation { self.choice = nil; self.cancellation = nil; self.ready = NO; self.extracting = NO; self.extracted = 0; }
 - (BOOL)updater:(SPUUpdater *)updater shouldDownloadReleaseNotesForUpdate:(SUAppcastItem *)item { return NO; }
 - (NSString *)feedURLStringForUpdater:(SPUUpdater *)updater { return self.selectedFeed; }
 - (BOOL)updater:(SPUUpdater *)updater shouldPostponeRelaunchForUpdate:(SUAppcastItem *)item untilInvokingBlock:(void (^)(void))handler {

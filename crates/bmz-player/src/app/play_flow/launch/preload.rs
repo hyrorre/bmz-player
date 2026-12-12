@@ -537,8 +537,24 @@ impl WinitApp {
         chart_id: i64,
         options: &PlayStartOptions,
     ) -> bmz_render::snapshot::SkinAttemptState {
-        let chart = self
-            .select
+        let Some(chart) = self.skin_attempt_chart(chart_id) else {
+            return bmz_render::snapshot::SkinAttemptState::default();
+        };
+        let mut attempt = self.skin_attempt_from_options(&chart, options);
+        if attempt.source_key_mode.is_some() {
+            attempt.best_score_options = self
+                .boot
+                .score_db
+                .best_scores_for_charts(&[self.play_skin_score_key_for_chart(&chart, options)])
+                .ok()
+                .and_then(|scores| scores.into_iter().next())
+                .and_then(|best| best.play_options);
+        }
+        attempt
+    }
+
+    pub(super) fn skin_attempt_chart(&self, chart_id: i64) -> Option<ChartListItem> {
+        self.select
             .select_items
             .iter()
             .find_map(|item| match item {
@@ -547,16 +563,14 @@ impl WinitApp {
                 }
                 _ => None,
             })
-            .or_else(|| {
-                self.boot
-                    .library_db
-                    .list_charts_by_ids(&[chart_id])
-                    .ok()
-                    .and_then(|mut charts| charts.pop())
-            });
-        let Some(chart) = chart else {
-            return bmz_render::snapshot::SkinAttemptState::default();
-        };
+            .or_else(|| self.play_skin_chart(chart_id))
+    }
+
+    pub(super) fn skin_attempt_from_options(
+        &self,
+        chart: &ChartListItem,
+        options: &PlayStartOptions,
+    ) -> bmz_render::snapshot::SkinAttemptState {
         let Some(source_key_mode) = KeyMode::from_str_opt(&chart.mode) else {
             return bmz_render::snapshot::SkinAttemptState::default();
         };
@@ -593,13 +607,7 @@ impl WinitApp {
         let gauge = options.gauge.unwrap_or(self.boot.profile_config.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
             display_rule_index: None,
-            best_score_options: self
-                .boot
-                .score_db
-                .best_scores_for_charts(&[self.play_skin_score_key_for_chart(&chart, options)])
-                .ok()
-                .and_then(|scores| scores.into_iter().next())
-                .and_then(|best| best.play_options),
+            best_score_options: None,
             source_key_mode: Some(source_key_mode),
             effective_key_mode: Some(crate::skin_extension::effective_key_mode(
                 source_key_mode,

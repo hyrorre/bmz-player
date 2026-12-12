@@ -95,7 +95,8 @@ impl<'a> CsvBuilder<'a> {
 
     pub(super) fn load_time_option_dependencies(&self) -> BTreeMap<i32, bool> {
         let mut dependencies = BTreeMap::new();
-        for id in 99_000..=99_003 {
+        // Play mode is also embedded in internal_enabled_options without an explicit #IF.
+        for id in (99_000..=99_003).chain(160..=164) {
             if let Some(value) = self.header.selected_ops.get(&id) {
                 dependencies.insert(id, *value);
             }
@@ -223,6 +224,19 @@ impl<'a> CsvBuilder<'a> {
             "SRC_POTION" | "SRC_AUTO_POTION" => self.add_note_source(line, NoteSlot::Potion),
             "DST_NOTE" => self.add_note_destination(line),
             "HORIZONTAL" => self.note.horizontal = true,
+            "LANETOP" => {
+                let value = field(line, 1).trim();
+                if !self.conditional_ops.is_empty() || !self.conditional_not_ops.is_empty() {
+                    self.warn("#LANETOP is ignored inside a runtime #IF".to_string());
+                } else {
+                    self.note.lane_top = value.parse::<u32>().ok();
+                    if self.note.lane_top.is_none() {
+                        self.warn(format!(
+                            "#LANETOP requires a nonnegative Y coordinate: {value:?}"
+                        ));
+                    }
+                }
+            }
             "DST_NOTE2" => self.note.dst2 = Some(parse_i32(line.fields.get(1))),
             "DST_NOTE_EXPANSION_RATE" => {
                 self.note.expansion_rate =

@@ -94,21 +94,14 @@ impl WinitApp {
     pub(super) fn active_play_retry_options(&self, mode: ResultRetryMode) -> PlayStartOptions {
         let mut options = self.play_start_options();
         options.battle_target = self.play.last_battle_target.clone();
-        if let Some(active) = &self.play.active_play {
-            let applied = &active.running.applied_arrange;
-            if mode == ResultRetryMode::SameArrange {
-                apply_arrange_override(&mut options, applied);
-                return options;
-            }
-            options.key_mode_conversion = applied.key_mode_conversion;
-            options.seven_to_nine_pattern = applied.seven_to_nine_pattern;
-            options.seven_to_nine_type = applied.seven_to_nine_type;
-            options.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
-            options.score_save_disabled |= applied.score_persistence_disabled();
-            options.arrange = applied.arrange;
-            options.arrange_2p = applied.arrange_2p;
-            options.double_option = applied.double_option;
-            options.arrange_pattern = None;
+        let saved = self
+            .play
+            .play_ending
+            .as_ref()
+            .and_then(|ending| ending.pre_start_abort_arrange.as_ref());
+        let active = self.play.active_play.as_ref().map(|active| &active.running.applied_arrange);
+        if let Some(applied) = retry_arrange_source(active, saved) {
+            apply_retry_arrange(&mut options, applied, mode);
         }
         options
     }
@@ -212,13 +205,18 @@ impl WinitApp {
         let Some(ending) = &self.play.play_ending else {
             return false;
         };
-        if !ending.failed
-            || self.play.active_course.is_some()
-            || self.play.practice_session.is_some()
-            || self.result.last_play_session_mode.primary_autoplay()
-        {
+        let Some(kind) = quick_retry_ending(QuickRetryEndingFacts {
+            failed: ending.failed,
+            pre_start_abort: ending.pre_start_abort,
+            course: self.play.active_course.is_some(),
+            practice: self.play.practice_session.is_some(),
+            autoplay: self.result.last_play_session_mode.primary_autoplay(),
+            viewer: self.viewer_mode,
+            autoplay_folder: self.select.autoplay_folder.is_some(),
+            replay: ending.pre_start_abort_replay,
+        }) else {
             return false;
-        }
+        };
         // 現在のプレイセッションの設定対象モードで解決した意味を使う。
         let control = input.play().unwrap_or(input.scene());
         let mode = if control.is_play_start() {
@@ -231,7 +229,14 @@ impl WinitApp {
         let Some(mode) = mode else {
             return false;
         };
-        self.quick_retry_active_play(mode);
+        // Existing quick retries show no toast, so neither does this one.
+        // A pre-start abort played nothing: the helper gets no end notice, but OBS gets a retry.
+        match kind {
+            QuickRetryEnding::Failed => self.quick_retry_active_play(mode),
+            QuickRetryEnding::PreStartAbort => {
+                self.quick_retry_active_play_inner(mode, QuickRetryOrigin::PreStartAbort);
+            }
+        }
         true
     }
 
@@ -299,26 +304,114 @@ impl WinitApp {
     }
 
     pub(super) fn quick_retry_active_play(&mut self, mode: ResultRetryMode) {
+        self.quick_retry_active_play_inner(mode, QuickRetryOrigin::Played);
+    }
+
+    /// Whether the session being loaded or started is a replay playback.
+    pub(super) fn replay_playback_in_progress(&self) -> bool {
+        self.play
+            .pending_play_start
+            .as_ref()
+            .is_some_and(|pending| pending.options.replay_player.is_some())
+            || self
+                .play
+                .active_play
+                .as_ref()
+                .is_some_and(|active| active.running.session.replay_player.is_some())
+    }
+
+    /// Single normal play only: no course, practice, Autoplay, replay playback, Viewer
+    /// or folder Autoplay.
+    fn pre_start_rearrange_eligible(&self) -> bool {
+        self.play.active_course.is_none()
+            && self.play.practice_session.is_none()
+            && !self.result.last_play_session_mode.primary_autoplay()
+            && !self.replay_playback_in_progress()
+            && !self.viewer_mode
+            && self.select.autoplay_folder.is_none()
+    }
+
+    fn pre_start_rearrange_scene(&self) -> PreStartRearrangeScene {
+        PreStartRearrangeScene {
+            e3_shortcut_enabled: self.boot.profile_config.play.pre_start_e3_quick_retry,
+            eligible: self.pre_start_rearrange_eligible(),
+            ready_started: self.play.play_ready_sound_started_at.is_some(),
+            play_ending: self.play.play_ending.is_some(),
+            active_play: self.play.active_play.is_some(),
+            pending_play_start: self.play.pending_play_start.is_some(),
+        }
+    }
+
+    /// Handles a fresh E3 press before READY. While loading, only one request is kept.
+    pub(super) fn handle_pre_start_rearrange_press(&mut self, e3_pressed_edge: bool) {
+        match pre_start_rearrange_action(
+            e3_pressed_edge,
+            self.play.play_e2_held,
+            self.pre_start_rearrange_scene(),
+        ) {
+            PreStartRearrangeAction::Ignore => {}
+            PreStartRearrangeAction::Defer => {
+                self.play.pre_start_rearrange_requested = true;
+            }
+            PreStartRearrangeAction::RetryNow => self.rearrange_before_play_start(),
+        }
+    }
+
+    /// Applies a request recorded during loading. Call right after the session is
+    /// installed and before READY starts, so the media cache is reused.
+    pub(super) fn apply_pending_pre_start_rearrange(&mut self) -> bool {
+        if !pre_start_rearrange_request_due(
+            self.play.pre_start_rearrange_requested,
+            self.pre_start_rearrange_scene(),
+        ) {
+            self.play.pre_start_rearrange_requested = false;
+            return false;
+        }
+        self.rearrange_before_play_start();
+        true
+    }
+
+    fn rearrange_before_play_start(&mut self) {
+        self.play.pre_start_rearrange_requested = false;
+        if !self.quick_retry_active_play_inner(
+            ResultRetryMode::DifferentArrange,
+            QuickRetryOrigin::PreStartRearrange,
+        ) {
+            return;
+        }
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        self.show_play_toast(text.text("toast-play-rearrange-before-start"));
+    }
+
+    /// Returns whether the retry started.
+    fn quick_retry_active_play_inner(
+        &mut self,
+        mode: ResultRetryMode,
+        origin: QuickRetryOrigin,
+    ) -> bool {
         let Some(chart_id) = self.play.last_started_chart_id else {
             tracing::warn!("quick retry ignored without previous chart id");
-            return;
+            return false;
         };
         let mut options = self.active_play_retry_options(mode);
         if !self.prepare_session_mode_or_show_error(chart_id, &mut options) {
-            return;
+            return false;
         }
         self.prepare_chart_play_options(chart_id, &mut options);
         if options.chart_zero_time == TimeUs(0) {
             options.chart_zero_time = self.play_skin_playstart_offset();
         }
         let media = self.take_play_media_cache_from_active(chart_id, mode);
-        self.publish_helper_play_end(true);
-        tracing::info!(chart_id, ?mode, "quick retrying chart");
-        self.notify_obs_retry_play();
-        self.save_configs_after_play(
-            self.play.active_play.as_ref().map(|active| active.running.session.display_hispeed),
-            "quick retry",
-        );
+        // Helper play-end and the OBS lifecycle are decided separately (see quick_retry_notices).
+        let notices = quick_retry_notices(origin);
+        if notices.helper_play_end {
+            self.publish_helper_play_end(true);
+        }
+        tracing::info!(chart_id, ?mode, ?origin, "quick retrying chart");
+        if notices.obs_retry {
+            self.notify_obs_retry_play();
+        }
+        self.save_configs_after_play(self.active_hispeed(), "quick retry");
         if let Some(active) = &mut self.play.active_play
             && let Err(error) = active.running.pause_audio()
         {
@@ -339,5 +432,6 @@ impl WinitApp {
         self.prepare_play_skin_for_scene(chart_id, &options);
         self.enter_play_scene(chart_id, options, self.decide_snapshot_for_chart(chart_id));
         self.poll_play_preload();
+        true
     }
 }

@@ -313,6 +313,8 @@ mod cases_06;
 mod double_battle;
 #[path = "tests/extra_notes.rs"]
 mod extra_notes;
+#[path = "tests/key_lane_merging.rs"]
+mod key_lane_merging;
 #[path = "tests/mirror.rs"]
 mod mirror;
 #[path = "tests/optional_play_behaviors.rs"]

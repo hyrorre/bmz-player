@@ -22,6 +22,8 @@ use crate::select_options::{ArrangeOption, DoubleOption, SessionMode};
 
 use super::*;
 
+#[path = "tests/lr2_lanetop.rs"]
+mod lr2_lanetop;
 #[path = "tests/mrym2014.rs"]
 mod mrym2014;
 

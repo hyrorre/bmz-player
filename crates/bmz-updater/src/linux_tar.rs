@@ -23,16 +23,18 @@ mod apply;
 mod extract;
 mod helper;
 mod locks;
+mod report;
 
 pub use apply::{
-    Applied, Recovered, WorkDir, apply, new_work_dir, pending_update, prepare, prune_stale_jobs,
-    recover,
+    Applied, Recovered, WorkDir, apply, apply_reporting, new_work_dir, pending_update, prepare,
+    prune_stale_jobs, recover,
 };
 pub use extract::{Extracted, extract, package_dir_name};
 pub use helper::{
     apply_command, check_version, recover_command, restart_command, restart_dir, start,
 };
 pub use locks::{Notice, NoticeKind, Startup, recover_exclusive, startup};
+pub use report::{Outcome, READY, READY_FD_ENV, Report};
 
 /// The layout and journal version this reader applies. A package that needs more is
 /// refused, and the release page is shown instead.
@@ -301,12 +303,13 @@ pub(crate) struct Tree {
 
 /// Reads every entry below `root` except those `skip` names, hashing every file. Only
 /// directories, regular files and symlinks are accepted. `strict_modes` also requires the
-/// modes that extraction gives files (0755 and 0644).
+/// modes that extraction gives files (0755 and 0644). `hashed` gets the size of each file
+/// once it is hashed.
 pub(crate) fn scan_tree(
     root: &Path,
     skip: &dyn Fn(&str) -> bool,
     strict_modes: bool,
-    checkpoint: &mut dyn FnMut() -> Result<()>,
+    hashed: &mut dyn FnMut(u64),
 ) -> Result<Tree> {
     use std::os::unix::fs::PermissionsExt;
     let mut tree = Tree::default();
@@ -314,7 +317,6 @@ pub(crate) fn scan_tree(
     while let Some(relative) = pending.pop() {
         let directory = if relative.is_empty() { root.to_path_buf() } else { root.join(&relative) };
         for item in fs::read_dir(&directory)? {
-            checkpoint()?;
             let item = item?;
             let name = item.file_name().into_string().map_err(|name| {
                 anyhow::anyhow!("unsupported file name: {}", directory.join(name).display())
@@ -343,6 +345,7 @@ pub(crate) fn scan_tree(
                     "unexpected mode {mode:o} for {path}"
                 );
                 let sha256 = crate::manifest::hash_file(&item.path())?;
+                hashed(meta.len());
                 let executable = mode & 0o111 != 0;
                 tree.entries
                     .insert(path, Entry::File(FileEntry { sha256, size: meta.len(), executable }));
@@ -374,8 +377,14 @@ pub(crate) fn same_entry(path: &Path, expected: &Entry) -> Result<bool> {
 }
 
 /// A tree matches its manifest: the same entries and no directory that holds none of them.
-pub(crate) fn verify_tree(root: &Path, manifest: &BuildManifest, what: &str) -> Result<()> {
-    let tree = scan_tree(root, &|path| path == MANIFEST, true, &mut || Ok(()))?;
+/// `hashed` gets the size of each file once it is hashed.
+pub(crate) fn verify_tree(
+    root: &Path,
+    manifest: &BuildManifest,
+    what: &str,
+    hashed: &mut dyn FnMut(u64),
+) -> Result<()> {
+    let tree = scan_tree(root, &|path| path == MANIFEST, true, hashed)?;
     bail_mismatch(&tree.entries, &manifest.files.runtime, what)?;
     let expected = manifest.directories();
     if let Some(extra) = tree.directories.iter().find(|dir| !expected.contains(dir.as_str())) {

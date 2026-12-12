@@ -208,7 +208,7 @@ impl WinitApp {
                         self.jobs.updates.prompt = Some(UpdatePrompt::Available(candidate));
                     }
                 }
-                Event::Progress { received, total, extracting } => {
+                Event::Progress { received, total, extracting, extracted } => {
                     let candidate =
                         self.jobs.updates.prompt.as_ref().and_then(|p| p.candidate().cloned());
                     if let Some(candidate) = candidate {
@@ -218,6 +218,9 @@ impl WinitApp {
                         progress.received.store(received, Ordering::Relaxed);
                         progress.total.store(total, Ordering::Relaxed);
                         progress.extracting.store(extracting, Ordering::Relaxed);
+                        progress.set_extracted_permille(
+                            extracted.map(|fraction| (fraction * 1000.0).round() as u32),
+                        );
                         self.jobs.updates.prompt =
                             Some(UpdatePrompt::Downloading(candidate, Arc::clone(progress)));
                     }

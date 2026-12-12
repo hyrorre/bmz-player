@@ -3,6 +3,7 @@ use super::schema::{
     default_floating_policy,
 };
 use super::*;
+use crate::paths::AppPaths;
 
 /// スキン設定。スキンはプロファイルごとに切り替えられる。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -201,7 +202,66 @@ pub struct SkinAccessGrant {
     pub roots: Vec<String>,
 }
 
+pub(crate) fn migrate_lr2_play_all_offset(
+    paths: &AppPaths,
+    access: &BTreeMap<String, SkinAccessGrant>,
+    path: &str,
+    offsets: &mut Vec<SkinOffsetConfig>,
+) {
+    let path = path.trim();
+    if !crate::skin_loader::is_lr2_skin_path(std::path::Path::new(path)) {
+        return;
+    }
+
+    let migrate_unnamed = offsets.iter().any(|offset| offset.id == 1 && offset.name.is_none())
+        && paths
+            .resolve_optional_path_ref(path)
+            .ok()
+            .flatten()
+            .and_then(|entry| paths.skin_path_context_with_access(access, &entry).ok())
+            .and_then(|context| bmz_skin::load_lr2_csv_skin_info_with_context(&context).ok())
+            .is_some_and(|info| info.has_legacy_all_offset);
+
+    const NAME: &str = "All offset(%)";
+    let has_named_legacy =
+        offsets.iter().any(|offset| offset.id == 1 && offset.name.as_deref() == Some(NAME));
+    let mut has_current = offsets
+        .iter()
+        .any(|offset| offset.id == 10 && matches!(offset.name.as_deref(), None | Some(NAME)));
+    offsets.retain_mut(|offset| {
+        let is_legacy_all_offset = offset.id == 1
+            && (offset.name.as_deref() == Some(NAME) || (offset.name.is_none() && migrate_unnamed));
+        if !is_legacy_all_offset {
+            return true;
+        }
+        if has_current || (has_named_legacy && offset.name.is_none()) {
+            return false;
+        }
+        offset.id = 10;
+        offset.name = Some(NAME.to_string());
+        has_current = true;
+        true
+    });
+}
+
 impl SkinConfig {
+    pub(crate) fn migrate_lr2_play_offsets(&mut self, paths: &AppPaths) {
+        for (path, offsets) in [
+            (&self.play4, &mut self.play4_offsets),
+            (&self.play5, &mut self.play5_offsets),
+            (&self.play6, &mut self.play6_offsets),
+            (&self.play7, &mut self.play7_offsets),
+            (&self.play8, &mut self.play8_offsets),
+            (&self.play9, &mut self.play9_offsets),
+            (&self.play10, &mut self.play10_offsets),
+            (&self.play14, &mut self.play14_offsets),
+            (&self.battle5, &mut self.battle5_offsets),
+            (&self.battle7, &mut self.battle7_offsets),
+        ] {
+            migrate_lr2_play_all_offset(paths, &self.external_access, path, offsets);
+        }
+    }
+
     /// Rename only the bundled antique offset; other skins may use the same old label.
     pub fn migrate_antique_bga_brightness(&mut self) {
         fn migrate(path: &str, offsets: &mut Vec<SkinOffsetConfig>) {
@@ -302,6 +362,128 @@ impl SkinConfig {
                 *offsets = legacy_offsets.clone();
             }
         }
+    }
+
+    pub(super) fn persisted_eq(&self, other: &Self) -> bool {
+        let Self {
+            external_access,
+            select,
+            decide,
+            play5,
+            play4,
+            play6,
+            play7,
+            play8,
+            play10,
+            play14,
+            battle5,
+            battle7,
+            play9,
+            result,
+            course_result,
+            select_offsets,
+            decide_offsets,
+            play4_offsets,
+            play5_offsets,
+            play6_offsets,
+            play7_offsets,
+            play8_offsets,
+            play9_offsets,
+            play10_offsets,
+            play14_offsets,
+            battle5_offsets,
+            battle7_offsets,
+            result_offsets,
+            course_result_offsets,
+            legacy_offsets: _,
+            select_options,
+            decide_options,
+            play5_options,
+            play4_options,
+            play6_options,
+            play7_options,
+            play8_options,
+            play10_options,
+            play14_options,
+            battle5_options,
+            battle7_options,
+            play9_options,
+            result_options,
+            course_result_options,
+            select_files,
+            decide_files,
+            play5_files,
+            play4_files,
+            play6_files,
+            play7_files,
+            play8_files,
+            play10_files,
+            play14_files,
+            battle5_files,
+            battle7_files,
+            play9_files,
+            result_files,
+            course_result_files,
+            history,
+        } = self;
+        *external_access == other.external_access
+            && *select == other.select
+            && *decide == other.decide
+            && *play5 == other.play5
+            && *play4 == other.play4
+            && *play6 == other.play6
+            && *play7 == other.play7
+            && *play8 == other.play8
+            && *play10 == other.play10
+            && *play14 == other.play14
+            && *battle5 == other.battle5
+            && *battle7 == other.battle7
+            && *play9 == other.play9
+            && *result == other.result
+            && *course_result == other.course_result
+            && *select_offsets == other.select_offsets
+            && *decide_offsets == other.decide_offsets
+            && *play4_offsets == other.play4_offsets
+            && *play5_offsets == other.play5_offsets
+            && *play6_offsets == other.play6_offsets
+            && *play7_offsets == other.play7_offsets
+            && *play8_offsets == other.play8_offsets
+            && *play9_offsets == other.play9_offsets
+            && *play10_offsets == other.play10_offsets
+            && *play14_offsets == other.play14_offsets
+            && *battle5_offsets == other.battle5_offsets
+            && *battle7_offsets == other.battle7_offsets
+            && *result_offsets == other.result_offsets
+            && *course_result_offsets == other.course_result_offsets
+            && *select_options == other.select_options
+            && *decide_options == other.decide_options
+            && *play5_options == other.play5_options
+            && *play4_options == other.play4_options
+            && *play6_options == other.play6_options
+            && *play7_options == other.play7_options
+            && *play8_options == other.play8_options
+            && *play10_options == other.play10_options
+            && *play14_options == other.play14_options
+            && *battle5_options == other.battle5_options
+            && *battle7_options == other.battle7_options
+            && *play9_options == other.play9_options
+            && *result_options == other.result_options
+            && *course_result_options == other.course_result_options
+            && *select_files == other.select_files
+            && *decide_files == other.decide_files
+            && *play5_files == other.play5_files
+            && *play4_files == other.play4_files
+            && *play6_files == other.play6_files
+            && *play7_files == other.play7_files
+            && *play8_files == other.play8_files
+            && *play10_files == other.play10_files
+            && *play14_files == other.play14_files
+            && *battle5_files == other.battle5_files
+            && *battle7_files == other.battle7_files
+            && *play9_files == other.play9_files
+            && *result_files == other.result_files
+            && *course_result_files == other.course_result_files
+            && *history == other.history
     }
 }
 
@@ -617,6 +799,7 @@ impl ProfileConfig {
                 play_exit_hold_ms: default_play_exit_hold_ms(),
                 show_ln_tail_cap: false,
                 playback_seek_controls: false,
+                pre_start_e3_quick_retry: false,
                 show_hidden_notes: false,
                 hide_auto_scratch_notes: false,
             },

@@ -2,8 +2,11 @@ use super::*;
 
 #[test]
 fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes() {
+    use bmz_core::input::InputDeviceKind::{Controller, Keyboard};
+
     use crate::config::play_input::{gamepad_play_binding_for_device, play_binding};
     use crate::config::profile_config::{LaneConfig, PlayModeInputConfig};
+    use crate::input::shared::SharedInputBackend;
 
     for (sp, dp) in [(KeyMode::K5, KeyMode::K10), (KeyMode::K7, KeyMode::K14)] {
         for double in [DoubleOption::Battle, DoubleOption::BattleAutoScratch] {
@@ -48,21 +51,26 @@ fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes(
                     },
                 );
             }
-            let mut backend = BufferedInputBackend::default();
-            for (device, control) in [
+            let backend = SharedInputBackend::default();
+            let keyboard = [
                 (DeviceId(1), PhysicalControl::KeyboardKey("Z".into())),
                 (DeviceId(1), PhysicalControl::KeyboardKey("M".into())),
+            ];
+            let controller = [
                 (DeviceId(11), PhysicalControl::GamepadButton("Button1".into())),
                 (DeviceId(22), PhysicalControl::GamepadButton("Button1".into())),
-            ] {
-                backend.push(DeviceInputEvent {
-                    device,
-                    control,
-                    kind: InputKind::Press,
-                    timestamp: DeviceTimestamp::Unknown,
-                    bounce_policy: Default::default(),
-                });
-            }
+            ];
+            let queue = |controls: &[(DeviceId, PhysicalControl)], kind| {
+                for (device, control) in controls {
+                    backend.push_shared_event(DeviceInputEvent {
+                        device: *device,
+                        control: control.clone(),
+                        kind,
+                        timestamp: DeviceTimestamp::Unknown,
+                        bounce_policy: Default::default(),
+                    });
+                }
+            };
             let mut source = chart();
             source.metadata.key_mode = sp;
             source.total_notes = 1;
@@ -82,7 +90,7 @@ fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes(
                 Arc::new(source),
                 &profile,
                 options,
-                Box::new(backend),
+                Box::new(backend.clone()),
             );
             assert_eq!(session.play_config_key_mode, dp);
             assert_eq!(session.primary_key_mode, dp);
@@ -101,10 +109,31 @@ fn double_battle_uses_dp_settings_and_independent_keyboard_and_controller_lanes(
                 offsets: session.offsets,
                 timestamp_anchor: None,
             };
-            let inputs = session.input_system.collect_game_inputs(&ctx);
+            queue(&keyboard, InputKind::Press);
+            let mut presses = session.input_system.collect_game_inputs(&ctx);
+            queue(&controller, InputKind::Press);
+            assert!(session.input_system.collect_game_inputs(&ctx).is_empty());
+
+            queue(&keyboard, InputKind::Release);
+            queue(&controller, InputKind::Release);
+            let releases = session.input_system.collect_game_inputs(&ctx);
+            assert!(releases.iter().all(|input| input.kind == InputKind::Release));
+            assert!(releases.iter().any(|input| input.lane == Lane::Key1));
+            assert!(releases.iter().any(|input| input.lane == Lane::Key8));
+
+            queue(&controller, InputKind::Press);
+            presses.extend(session.input_system.collect_game_inputs(&ctx));
             assert_eq!(
-                inputs.iter().map(|i| i.lane).collect::<Vec<_>>(),
-                vec![Lane::Key1, Lane::Key8, Lane::Key1, Lane::Key8]
+                presses
+                    .iter()
+                    .map(|input| (input.lane, input.device_kind, input.kind))
+                    .collect::<Vec<_>>(),
+                [
+                    (Lane::Key1, Keyboard, InputKind::Press),
+                    (Lane::Key8, Keyboard, InputKind::Press),
+                    (Lane::Key1, Controller, InputKind::Press),
+                    (Lane::Key8, Controller, InputKind::Press),
+                ]
             );
         }
     }

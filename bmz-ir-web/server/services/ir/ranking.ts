@@ -198,8 +198,9 @@ function fetchRankingPage(
     with best as (${rankingSource(schema.bestScores, sha256, query)}),
     source as (select * from best union all ${rankingSource(schema.scores, sha256, query)}),
     representatives as (
-      select *, row_number() over (partition by player_id order by ex_score desc, clear_rank desc,
-        min_bp, min_cb, max_combo desc, coalesce(played_at,server_received_at), score_id) as representative from source
+      select s.*, row_number() over (partition by s.player_id order by s.ex_score desc, r.clear_rank desc,
+        r.min_bp, r.min_cb, r.max_combo desc, coalesce(s.played_at,s.server_received_at), s.score_id) as representative
+      from source s join scores r on r.id = s.score_id
     ), players as (
       select player_id, max(ex_score) as ex_score, max(clear_rank) as clear_rank, min(min_bp) as bp, min(min_cb) as cb,
         max(max_combo) as combo, max(case when representative=1 then coalesce(played_at,server_received_at) end) as played
@@ -357,18 +358,44 @@ export function rankingJudges(value: unknown): IrJudges | undefined {
 }
 
 export function bestRowsFromHistory(rows: ScoreHistoryRankingRow[]): BestScoreRow[] {
-  const bestByRule = new Map<string, BestScoreRow>()
+  // Keep the actual winning plays until the end. A composite of several plays
+  // cannot be used to break an EX tie between two individual submissions.
+  const bestByRule = new Map<
+    string,
+    Record<'ranking' | 'clear' | 'combo' | 'bp' | 'cb', BestScoreRow>
+  >()
   for (const row of rows) {
     const candidate = historyRowToBestRow(row)
     const key = bestRowKey(candidate)
     const current = bestByRule.get(key)
-    if (current) {
-      bestByRule.set(key, mergeBestRows(current, candidate))
-    } else {
-      bestByRule.set(key, candidate)
+    if (!current) {
+      bestByRule.set(key, {
+        ranking: candidate,
+        clear: candidate,
+        combo: candidate,
+        bp: candidate,
+        cb: candidate,
+      })
+      continue
     }
+    if (bestRowWins(candidate, current.ranking)) current.ranking = candidate
+    if (bestClearWins(candidate, current.clear)) current.clear = candidate
+    if (candidate.max_combo > current.combo.max_combo) current.combo = candidate
+    if (candidate.min_bp < current.bp.min_bp) current.bp = candidate
+    if (candidate.min_cb < current.cb.min_cb) current.cb = candidate
   }
-  return [...bestByRule.values()]
+  return [...bestByRule.values()].map(({ ranking, clear, combo, bp, cb }) => ({
+    ...ranking,
+    clear_type: clear.clear_type,
+    clear_rank: clear.clear_rank,
+    max_combo: combo.max_combo,
+    min_bp: bp.min_bp,
+    min_cb: cb.min_cb,
+    best_clear_score_id: clear.best_clear_score_id,
+    best_max_combo_score_id: combo.best_max_combo_score_id,
+    best_min_bp_score_id: bp.best_min_bp_score_id,
+    best_min_cb_score_id: cb.best_min_cb_score_id,
+  }))
 }
 
 export function historyRowToBestRow(row: ScoreHistoryRankingRow): BestScoreRow {
@@ -399,28 +426,6 @@ export function bestRowWins(next: BestScoreRow, current: BestScoreRow): boolean 
       String(current.played_at ?? current.server_received_at),
     ) < 0
   )
-}
-
-export function mergeBestRows(current: BestScoreRow, next: BestScoreRow): BestScoreRow {
-  const ranking = bestRowWins(next, current) ? next : current
-  const clear = bestClearWins(next, current) ? next : current
-  const combo = next.max_combo > current.max_combo ? next : current
-  const bp = next.min_bp < current.min_bp ? next : current
-  const cb = next.min_cb < current.min_cb ? next : current
-
-  return {
-    ...ranking,
-    clear_type: clear.clear_type,
-    clear_rank: clear.clear_rank,
-    max_combo: combo.max_combo,
-    min_bp: bp.min_bp,
-    min_cb: cb.min_cb,
-    best_ex_score_id: ranking.best_ex_score_id,
-    best_clear_score_id: clear.best_clear_score_id,
-    best_max_combo_score_id: combo.best_max_combo_score_id,
-    best_min_bp_score_id: bp.best_min_bp_score_id,
-    best_min_cb_score_id: cb.best_min_cb_score_id,
-  }
 }
 
 export function bestClearWins(next: BestScoreRow, current: BestScoreRow): boolean {

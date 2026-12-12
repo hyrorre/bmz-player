@@ -135,7 +135,7 @@ pub(super) fn upsert_difficulty_table_in_transaction(
 pub(super) fn list_difficulty_tables(conn: &Connection) -> Result<Vec<DifficultyTableRecord>> {
     let mut stmt = conn.prepare(
         "SELECT id, source_url, name, symbol, level_order, fetched_at
-         FROM difficulty_tables ORDER BY name",
+         FROM difficulty_tables ORDER BY name, source_url",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -360,6 +360,7 @@ fn chart_memberships_sql(legacy: bool) -> String {
              UNION SELECT rowid FROM difficulty_table_entries WHERE md5 = ?2
          )"
     };
+    // Select appends the current account's sources before ranking URLs by their last position.
     format!(
         "SELECT dt.source_url, dt.name, dt.symbol, dte.level, dte.md5, dte.sha256
          FROM difficulty_table_entries dte
@@ -367,7 +368,10 @@ fn chart_memberships_sql(legacy: bool) -> String {
          WHERE ({hash_filter})
            AND (dt.source_url IN (SELECT value FROM json_each(?3))
              OR substr(dt.source_url, 1, length(?4)) = ?4)
-         ORDER BY dte.rowid"
+         ORDER BY CASE
+             WHEN substr(dt.source_url, 1, length(?4)) = ?4 THEN json_array_length(?3)
+             ELSE (SELECT MAX(CAST(key AS INTEGER)) FROM json_each(?3) WHERE value = dt.source_url)
+         END, dt.name, dt.source_url, dte.rowid"
     )
 }
 
@@ -491,7 +495,8 @@ mod tests {
     }
 
     #[test]
-    fn chart_memberships_follow_row_order_and_ignore_duplicates_conflicts_and_inactive_sources() {
+    fn chart_memberships_follow_select_order_and_ignore_duplicates_conflicts_and_inactive_sources()
+    {
         let mut conn = open_db();
         let sha256 = hash_to_hex(&[0xab; 32]);
         let md5 = hash_to_hex(&[0xcd; 16]);
@@ -522,7 +527,18 @@ mod tests {
         store("https://example.com/a", vec![entry("11", &sha256, "")]);
         store("https://example.com/disabled", vec![entry("disabled", &sha256, "")]);
         store("bmz-rian-table:current:1", vec![entry("07", "", &md5)]);
-        let sources = ["https://example.com/a".to_string(), "https://example.com/z".to_string()];
+        store("bmz-rian-table:current:00", vec![entry("06", "", &md5)]);
+        store("bmz-rian-table:current:0", vec![entry("00", "", &md5)]);
+        conn.execute(
+            "UPDATE difficulty_tables SET name = 'A table' WHERE source_url = ?1",
+            ["bmz-rian-table:current:1"],
+        )
+        .unwrap();
+        // A current account table can also be entered in the configured sources. Its
+        // last position in Select still comes from the appended IR source list.
+        let sources =
+            ["bmz-rian-table:current:00", "https://example.com/a", "https://example.com/z"]
+                .map(str::to_owned);
         let entries = list_chart_memberships(
             &conn,
             Some([0xab; 32]),
@@ -536,21 +552,23 @@ mod tests {
         assert_eq!(
             actual,
             [
+                ("https://example.com/a", "11"),
                 ("https://example.com/z", "EX"),
                 ("https://example.com/z", "11"),
-                ("https://example.com/a", "11"),
                 ("bmz-rian-table:current:1", "07"),
+                ("bmz-rian-table:current:0", "00"),
+                ("bmz-rian-table:current:00", "06"),
             ],
         );
-        assert!(entries[0].sha256.is_empty());
-        assert_eq!(entries[0].md5, md5);
+        assert!(entries[1].sha256.is_empty());
+        assert_eq!(entries[1].md5, md5);
         assert_eq!(
             list_chart_memberships(&conn, None, Some([0xcd; 16]), &sources, None)
                 .unwrap()
                 .iter()
                 .map(|entry| entry.level.as_str())
                 .collect::<Vec<_>>(),
-            ["EX", "sha conflict"],
+            ["06", "EX", "sha conflict"],
         );
         assert!(list_chart_memberships(&conn, None, None, &sources, None).unwrap().is_empty());
     }

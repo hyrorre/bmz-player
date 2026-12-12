@@ -165,6 +165,32 @@ fn pms_5k_still_reports_k9_key_mode() {
     assert_eq!(note_lanes(&chart).len(), 5);
 }
 
+/// The damage of the mines of `text`.
+fn mine_damages(text: &str) -> Vec<f64> {
+    import_bms_text(text)
+        .objects
+        .iter()
+        .filter_map(|object| match object.kind {
+            IntermediateObjectKind::MineNote { damage, .. } => Some(damage),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A mine channel value is a case-insensitive base-36 number, with or without `#BASE 62`.
+#[test]
+fn mine_damage_is_always_a_case_insensitive_base36_number() {
+    let cases = [("10", 36.0), ("0a", 10.0), ("0A", 10.0), ("ZZ", 1295.0), ("zz", 1295.0)];
+    for header in ["", "#BASE 62\n"] {
+        for channel in ["D1", "E1"] {
+            for (value, expected) in cases {
+                let text = format!("#BPM 120\n{header}#001{channel}:{value}\n#00211:01\n");
+                assert_eq!(mine_damages(&text), [expected], "{header:?} {channel} {value}");
+            }
+        }
+    }
+}
+
 fn import_bms_text(text: &str) -> IntermediateChart {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.bms");

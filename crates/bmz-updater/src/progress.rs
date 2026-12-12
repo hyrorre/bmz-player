@@ -1,9 +1,11 @@
 //! Progress and messages while the helper applies a portable update.
 //!
-//! The player has already closed its window at this point, so the helper shows its own progress
-//! window until the restarted player is ready. The player resolves the texts in its language and
-//! passes them in the request, so the helper needs no message catalog. A request without texts
-//! uses the English defaults.
+//! The player has already closed its window at this point. On Windows the helper shows its own
+//! progress window until the restarted player is ready. The Linux helper cannot load a GUI
+//! library, so the player starts its own progress window there, which shows what the helper
+//! reports (`linux_tar::Report`). The player resolves the texts in its language and passes them
+//! in the request, so the helper needs no message catalog. A request without texts uses the
+//! English defaults.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -20,12 +22,18 @@ pub struct ApplyTexts {
     pub verifying: String,
     pub replacing: String,
     pub checking: String,
+    /// Removing the files the update replaced (Linux).
+    pub cleaning: String,
     pub starting: String,
     pub failed: String,
     pub unchanged: String,
     pub recovery: String,
     pub restart_failed: String,
+    /// The helper stopped before it could finish or undo the update (Linux).
+    pub interrupted: String,
     pub details: String,
+    /// The button that closes a message in the Linux progress window.
+    pub close: String,
 }
 
 impl Default for ApplyTexts {
@@ -38,6 +46,7 @@ impl Default for ApplyTexts {
             verifying: "Checking the update files.".into(),
             replacing: "Replacing files.".into(),
             checking: "Checking that the new version starts.".into(),
+            cleaning: "Removing the old files.".into(),
             starting: "Starting BMZ Player.".into(),
             failed: "BMZ Player could not be updated.".into(),
             unchanged: "You can keep using the previous version.".into(),
@@ -46,20 +55,24 @@ impl Default for ApplyTexts {
             restart_failed: "The update is complete, but BMZ Player could not be started. \
                              Start BMZ Player manually."
                 .into(),
+            interrupted: "The update was interrupted. Start BMZ Player again: it finishes or \
+                          undoes the update first."
+                .into(),
             details: "Details:".into(),
+            close: "Close".into(),
         }
     }
 }
 
 impl ApplyTexts {
-    /// Only the Windows progress dialog shows the stages.
-    #[cfg(windows)]
-    fn stage(&self, stage: ApplyStage) -> &str {
+    /// The line that a progress window shows for `stage`.
+    pub fn stage(&self, stage: ApplyStage) -> &str {
         match stage {
             ApplyStage::Waiting => &self.waiting,
             ApplyStage::Verifying => &self.verifying,
             ApplyStage::Replacing => &self.replacing,
             ApplyStage::Checking => &self.checking,
+            ApplyStage::Cleaning => &self.cleaning,
             ApplyStage::Starting => &self.starting,
         }
     }
@@ -87,6 +100,8 @@ pub enum ApplyStage {
     Replacing,
     /// Starting the new executable once to check that its libraries load.
     Checking,
+    /// Removing the backups of replaced files that the user did not change (Linux).
+    Cleaning,
     /// Waiting until the restarted player can take input.
     Starting,
 }

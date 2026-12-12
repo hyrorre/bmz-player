@@ -76,13 +76,8 @@ pub(super) fn build_update_dialog(
                         tr!(text, "update-fetching-asset")
                     });
                 });
-                let received = progress.received.load(std::sync::atomic::Ordering::Relaxed);
-                let total = progress.total.load(std::sync::atomic::Ordering::Relaxed);
-                if total > 0 {
-                    ui.add(
-                        egui::ProgressBar::new((received as f64 / total as f64).min(1.0) as f32)
-                            .show_percentage(),
-                    );
+                if let Some(fraction) = download_dialog_fraction(progress) {
+                    ui.add(egui::ProgressBar::new(fraction).show_percentage());
                 }
                 if ui.button(tr!(text, "common-cancel")).clicked() {
                     action = Some(UpdateDialogAction::Cancel);
@@ -94,7 +89,7 @@ pub(super) fn build_update_dialog(
             UpdateDialog::Ready(candidate) => {
                 ui.heading(tr!(text, "update-available", "version" => candidate.version.as_str()));
                 ui.label(tr!(text, "update-ready"));
-                portable_restart_note(ui, candidate, text);
+                restart_note(ui, candidate, text);
                 let install = ui.button(tr!(text, "update-install-restart"));
                 expose_button(ui, "install", &install);
                 if install.clicked() {
@@ -108,7 +103,7 @@ pub(super) fn build_update_dialog(
                 ui.label(tr!(text, "update-available", "version" => candidate.version.as_str()));
                 ui.spinner();
                 ui.label(tr!(text, "update-preparing"));
-                portable_restart_note(ui, candidate, text);
+                restart_note(ui, candidate, text);
             }
             UpdateDialog::Error { message, candidate } => {
                 ui.heading(tr!(text, "update-check-failed"));
@@ -177,7 +172,7 @@ pub(super) fn build_update_dialog(
 
 /// Debug builds started with `BMZ_TEST_UI_BUTTONS=DIR` write where a button of this dialog is
 /// shown, as `x y` window pixels in `DIR/NAME`, for the end-to-end update test
-/// (`scripts/e2e-linux-tar-update.sh`) to click it. Release builds do nothing.
+/// (`scripts/e2e-linux-tar-update.py`) to click it. Release builds do nothing.
 fn expose_button(ui: &egui::Ui, name: &str, response: &egui::Response) {
     #[cfg(debug_assertions)]
     if let Some(dir) = std::env::var_os("BMZ_TEST_UI_BUTTONS") {
@@ -193,10 +188,9 @@ fn expose_button(ui: &egui::Ui, name: &str, response: &egui::Response) {
     let _ = (ui, name, response);
 }
 
-/// The portable update closes BMZ Player before the helper's own window appears, and the Linux
-/// package update shows no window while it replaces the files. Saying so here keeps the closing
-/// window from looking like a crash.
-fn portable_restart_note(ui: &mut egui::Ui, candidate: &UpdateCandidate, text: Localizer) {
+/// Explain what happens after BMZ Player closes. Windows portable and Linux tar updates show a
+/// separate progress window, while Sparkle replaces the macOS app without showing one.
+fn restart_note(ui: &mut egui::Ui, candidate: &UpdateCandidate, text: Localizer) {
     match candidate.asset.as_ref().map(|asset| asset.kind) {
         Some(UpdateAssetKind::WindowsPortable) => {
             ui.label(tr!(text, "update-portable-restart-note"));
@@ -204,8 +198,25 @@ fn portable_restart_note(ui: &mut egui::Ui, candidate: &UpdateCandidate, text: L
         Some(UpdateAssetKind::LinuxTar) => {
             ui.label(tr!(text, "update-linux-tar-restart-note"));
         }
+        Some(UpdateAssetKind::MacosAppZip) if crate::update::sparkle::available() => {
+            ui.label(tr!(text, "update-macos-restart-note"));
+        }
         _ => {}
     }
+}
+
+/// The bar of the downloading dialog: the extraction once its source reports it (Sparkle),
+/// otherwise the download, when its size is known.
+pub(super) fn download_dialog_fraction(progress: &crate::update::DownloadProgress) -> Option<f32> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if progress.extracting.load(Relaxed)
+        && let Some(extracted) = progress.extracted_permille()
+    {
+        return Some(extracted as f32 / 1000.0);
+    }
+    let received = progress.received.load(Relaxed);
+    let total = progress.total.load(Relaxed);
+    (total > 0).then(|| (received as f64 / total as f64).min(1.0) as f32)
 }
 
 pub(super) fn release_body_excerpt(body: &str) -> Option<String> {

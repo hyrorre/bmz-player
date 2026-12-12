@@ -203,6 +203,33 @@ pub struct LuaLoadRuntimeState {
 }
 
 impl LuaLoadRuntimeState {
+    /// Resolve the LR2 chart flags once for both CSV conversion and cache lookup.
+    /// An explicit set (e.g. Result) takes precedence over the Play key count.
+    pub fn lr2_option_values(&self) -> std::borrow::Cow<'_, BTreeMap<i32, bool>> {
+        use std::borrow::Cow;
+        let options = &self.option_values;
+        if (160..=164).all(|id| options.contains_key(&id)) {
+            return Cow::Borrowed(options);
+        }
+        let mode = if let Some(id) = (160..=164).find(|id| options.get(id) == Some(&true)) {
+            id
+        } else {
+            match self.number_values.get(&bmz_skin_document::SKIN_REF_BMZ_KEY_MODE) {
+                Some(7 | 8) => 160,
+                Some(5) => 161,
+                Some(14) => 162,
+                Some(10) => 163,
+                Some(9) => 164,
+                // LR2 has no 4K/6K flag. Keep the layout selected by the skin
+                // header so that skins gating every SRC_NOTE still define lanes.
+                _ => return Cow::Borrowed(options),
+            }
+        };
+        let mut resolved = options.clone();
+        resolved.extend((160..=164).map(|id| (id, id == mode)));
+        Cow::Owned(resolved)
+    }
+
     /// Resolves ordered header definitions against ordered saved values.
     ///
     /// beatoraja selects the first saved value with a matching display name,
@@ -435,7 +462,7 @@ pub fn load_lr2_csv_skin_with_path_context(
         context,
         options,
         files,
-        &runtime_state.option_values,
+        &runtime_state.lr2_option_values(),
         &runtime_state.lr2_continue_assets,
     )?;
     decode_lr2_skin_value(context.entry_file(), loaded)

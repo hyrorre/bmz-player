@@ -439,6 +439,7 @@ impl WinitApp {
                 play_e1_held: false,
                 play_e2_held: false,
                 play_e3_held: false,
+                pre_start_rearrange_requested: false,
                 play_exit_hold_started_at: None,
                 practice_session: None,
                 pending_practice_audio: None,

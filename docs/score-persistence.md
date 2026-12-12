@@ -658,7 +658,8 @@ assist courseも数値0のattempt行として残し、best scoreとbest lampを�
 選択中の1譜面（SHA-256 単位）のローカル記録を削除できます。フォルダ・コース・ハッシュ未確定の行では実行できません。
 
 - **削除範囲**: 確認ダイアログで「現在のスコア区分（LN / DOUBLE / RuleMode）のみ」または「この譜面の全スコア区分」を選択できます。
-- **削除されるデータ**: 対象範囲の `score_best`（連動して `chart_select_counts` も削除）・`score_unrecorded_plays`・`replay_slots`・通常単曲履歴（`score_history` の `course_score_id IS NULL` の行、および CASCADE で紐づく履歴付属テーブル）・該当譜面の `imported_best_updates`。
+- **削除されるデータ**: 対象範囲の `score_best`（連動して `chart_select_counts` も削除）・`score_unrecorded_plays`・`replay_slots`・通常単曲履歴（`score_history` の `course_score_id IS NULL` の行、および CASCADE で紐づく履歴付属テーブル）。
+- インポートした更新履歴（`imported_best_updates`）はDOUBLE区分間で共有します。同じ譜面・LN・RuleModeに他の区分のベストや通常単曲履歴が残る間は保持し、最後の区分または全区分を削除したときに消去します。
 - **維持されるデータ**: 累計プレイ統計（`player_stats` 等）・コース成績（`course_scores` 等）・コースステージ履歴（`score_history` の `course_score_id IS NOT NULL` の行）・他譜面・他プロファイル・削除対象外の区分・送信済み IR スコア。
 - **コースステージ履歴と単曲表示の扱い**: コースステージ履歴行はコース記録の整合性維持のため削除しませんが、対象範囲の `score_best` は削除されるため、削除直後の単曲表示（MYBEST・ランプ・曲別回数）は NO PLAY へリセットされます。
 - **リプレイファイル**: 削除後に `score_history`・`score_best`・`replay_slots`・`course_replays` のいずれからも参照されなくなったリプレイファイルのみ実ファイルを削除します。コースリプレイ等と共有しているファイルは残します。

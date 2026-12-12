@@ -351,10 +351,14 @@ fn debug_log_copy_text_includes_level_target_and_message() {
 
 #[test]
 fn restricted_profile_settings_keep_only_realtime_categories() {
+    use crate::config::profile_config::LaneEffectConfig;
+
     let baseline = ProfileConfig::new_default("default", "Default", 1);
     let mut edited = baseline.clone();
     edited.display_name = "Changed".to_string();
     edited.play.rule_mode = RuleMode::Dx;
+    edited.play.lane_effect = LaneEffectConfig::HiddenSudden;
+    edited.play.show_hidden_notes = !baseline.play.show_hidden_notes;
     edited.select.difficulty_table_level_display = DifficultyTableLevelDisplay::Chart;
     edited.audio_mix.master_volume = 23;
     edited.ui.show_fps = !baseline.ui.show_fps;
@@ -371,6 +375,8 @@ fn restricted_profile_settings_keep_only_realtime_categories() {
 
     assert_eq!(edited.display_name, baseline.display_name);
     assert_eq!(edited.play.rule_mode, baseline.play.rule_mode);
+    assert_eq!(edited.play.lane_effect, LaneEffectConfig::HiddenSudden);
+    assert_eq!(edited.play.show_hidden_notes, !baseline.play.show_hidden_notes);
     assert_eq!(
         edited.select.difficulty_table_level_display,
         baseline.select.difficulty_table_level_display

@@ -157,7 +157,7 @@ pub fn replay_slot_rule_indices(rules: &[ReplaySlotRule; 4]) -> [i64; 4] {
     [rules[0].image_index(), rules[1].image_index(), rules[2].image_index(), rules[3].image_index()]
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplayConfig {
     pub auto_save: bool,
     #[serde(default = "default_slot_rules")]
@@ -200,6 +200,15 @@ impl UiConfig {
         let locale = self.locale();
         self.set_locale(locale);
         locale
+    }
+
+    pub(super) fn persisted_eq(&self, other: &Self) -> bool {
+        let Self { language: _, theme, scale_percent, show_fps, confirm_on_exit } = self;
+        self.locale() == other.locale()
+            && *theme == other.theme
+            && *scale_percent == other.scale_percent
+            && *show_fps == other.show_fps
+            && *confirm_on_exit == other.confirm_on_exit
     }
 }
 
@@ -247,7 +256,7 @@ impl SongPreviewMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AudioMixConfig {
     #[serde(default)]
     pub normalize_chart_volume: bool,
@@ -304,7 +313,7 @@ pub fn default_system_se_volume() -> u32 {
 /// beatoraja 互換のシステム SE / BGM (選曲 BGM、フォルダ SE 等) の設定。
 /// 旧来 `[audio]` (config.toml) ではなく、ユーザーごとに切り替えたい設定として
 /// profile.toml の `[system_sound]` に配置する。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SystemSoundConfig {
     /// BGM探索ルート。対応する音源を直接含む最初のディレクトリをセットrootとする。
     /// Select / Decide / RESULT BGMと任意のSEをまとめる。保存キーは従来の`bgm_dir`を維持。

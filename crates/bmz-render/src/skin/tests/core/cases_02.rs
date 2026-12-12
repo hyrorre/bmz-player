@@ -594,25 +594,25 @@ fn skin_document_resolves_static_value_destinations() {
     assert!(matches!(items[0], SkinRenderItem::Image {
                 rect: Rect { x, y, .. },
                 uv: TextureRegion { x: u, .. },
-                linear_filter: true,
+                sampling: crate::plan::ImageSampling::Linear,
                 ..
             } if approx_eq(x, 0.15) && approx_eq(y, 0.7) && approx_eq(u, 0.4)));
     assert!(matches!(items[1], SkinRenderItem::Image {
                 rect: Rect { x, .. },
                 uv: TextureRegion { x: u, .. },
-                linear_filter: true,
+                sampling: crate::plan::ImageSampling::Linear,
                 ..
             } if approx_eq(x, 0.20) && approx_eq(u, 0.5)));
     assert!(matches!(items[2], SkinRenderItem::Image {
                 rect: Rect { x, y, .. },
                 uv: TextureRegion { x: u, .. },
-                linear_filter: false,
+                sampling: crate::plan::ImageSampling::Nearest,
                 ..
             } if approx_eq(x, 0.15) && approx_eq(y, 0.6) && approx_eq(u, 0.5)));
     assert!(matches!(items[3], SkinRenderItem::Image {
                 rect: Rect { x, .. },
                 uv: TextureRegion { x: u, .. },
-                linear_filter: false,
+                sampling: crate::plan::ImageSampling::Nearest,
                 ..
             } if approx_eq(x, 0.20) && approx_eq(u, 0.0)));
 }
@@ -908,7 +908,7 @@ fn music_progress_slider_uses_clamped_rate_direction_range_and_destination_style
                     uv: TextureRegion { width: uv_width, height: uv_height, .. },
                     tint: Color { r, g, b, a },
                     blend,
-                    linear_filter,
+                    sampling,
                     ..
                 } if approx_eq(*x, 25.0 / 1920.0)
                     && approx_eq(*y, 1.0 - expected_y as f32 / 1080.0 - 42.0 / 1080.0)
@@ -917,7 +917,7 @@ fn music_progress_slider_uses_clamped_rate_direction_range_and_destination_style
                     && approx_eq(*uv_width, 1.0) && approx_eq(*uv_height, 1.0)
                     && approx_eq(*r, 128.0 / 255.0) && approx_eq(*g, 64.0 / 255.0)
                     && approx_eq(*b, 32.0 / 255.0) && approx_eq(*a, 128.0 / 255.0)
-                    && *blend == BlendMode::Add && *linear_filter
+                    && *blend == BlendMode::Add && *sampling == crate::plan::ImageSampling::Linear
             ),
             "unexpected slider item for progress {progress}: {:?}",
             items[0]

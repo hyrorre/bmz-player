@@ -144,7 +144,7 @@ pub(super) fn bga_image_item(
         scale: SkinImageScale::Stretch,
         border: None,
         source_size: Some(bga.source_size),
-        linear_filter,
+        sampling: linear_filter.into(),
     }
 }
 
@@ -426,7 +426,21 @@ impl ResolvedSkinFrame {
     }
 
     pub(super) fn blend(self, fallback: BlendMode) -> BlendMode {
-        self.lr2_style.map_or(fallback, |style| skin_blend_mode(style.blend))
+        self.lr2_style.map_or(fallback, |style| match style.blend {
+            // DxLib's internal SUB2, when selected directly, uses additive blending.
+            5 => BlendMode::Add,
+            10 => BlendMode::InvertRgb,
+            11 => BlendMode::MultiplyAlpha,
+            mode => skin_blend_mode(mode),
+        })
+    }
+
+    pub(super) fn destination_alpha(self) -> f32 {
+        if self.lr2_style.is_some_and(|style| style.blend == 0) {
+            1.0
+        } else {
+            self.a as f32 / 255.0
+        }
     }
 
     pub(super) fn linear_filter(self, fallback: bool) -> bool {

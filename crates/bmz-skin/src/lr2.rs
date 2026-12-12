@@ -256,6 +256,7 @@ struct NoteState {
     size: Vec<i32>,
     dst: Vec<JsonValue>,
     dst2: Option<i32>,
+    lane_top: Option<u32>,
     expansion_rate: Option<[i32; 2]>,
     line_sources: Vec<Option<String>>,
     line_destinations: Vec<Option<JsonValue>>,
@@ -332,6 +333,15 @@ pub(super) fn load_lr2_csv_skin_value_with_path_context(
     tracing::debug!(path = %path.display(), "lr2 skin header load complete");
     apply_default_play_header_items(&mut header);
     apply_selected_header_options(&mut header, options);
+    // Keep the internal options and both CSV passes on the same mode.
+    // The header supplies the fallback when no LR2 chart mode is available.
+    if matches!(header.skin_type, 0..=4 | 12 | 13) {
+        for id in 160..=164 {
+            if let Some(&enabled) = runtime_options.get(&id) {
+                header.selected_ops.insert(id, enabled);
+            }
+        }
+    }
     let mut builder = CsvBuilder::with_path_context(context, header, files);
     builder.inherited_assets = inherited_assets.clone();
     tracing::debug!(path = %path.display(), "lr2 skin command file read begin");
@@ -371,10 +381,9 @@ pub(super) fn load_lr2_csv_skin_value_with_path_context(
     // the decoded images, but the constructed document is attempt-specific.
     dependencies.opaque |=
         !builder.include_choices.is_empty() || !builder.custom_file_choices.is_empty();
-    let warnings = builder.warnings.clone();
     let internal_enabled_options = builder.internal_enabled_options();
     tracing::debug!(path = %path.display(), "lr2 skin document finalization begin");
-    let value = builder.finish();
+    let (value, warnings) = builder.finish();
     tracing::debug!(path = %path.display(), "lr2 skin document finalization complete");
     Ok(LoadedLuaSkinValue {
         value,
@@ -394,6 +403,7 @@ pub struct Lr2SkinInfo {
     pub skin_type: i32,
     pub name: String,
     pub author: String,
+    pub has_legacy_all_offset: bool,
 }
 
 /// Reads only the header commands, for skin lists. The type and name are the ones a full
@@ -406,7 +416,15 @@ pub fn load_lr2_csv_skin_info_with_context(
     context: &crate::SkinPathContext,
 ) -> Result<Lr2SkinInfo> {
     let LoadedHeader { header, .. } = load_header_with_context(context, &BTreeMap::new())?;
-    Ok(Lr2SkinInfo { skin_type: header.skin_type, name: header.name, author: header.author })
+    // Older BMZ added All offset at ID 1 only when the skin did not already use it.
+    let has_legacy_all_offset = matches!(header.skin_type, 0 | 1 | 2 | 3 | 4 | 12 | 13)
+        && !header.offsets.iter().any(|offset| offset.id == 1);
+    Ok(Lr2SkinInfo {
+        skin_type: header.skin_type,
+        name: header.name,
+        author: header.author,
+        has_legacy_all_offset,
+    })
 }
 
 pub fn load_lr2_csv_skin_dependency_option_values(
@@ -449,15 +467,7 @@ fn load_header_with_context(
             continue;
         }
         match line.command.as_str() {
-            "SETOPTION" => {
-                let condition = processor.active_runtime_condition();
-                if condition.op.is_empty() && condition.not.is_empty() {
-                    processor.assign_option(
-                        parse_i32(line.fields.get(1)),
-                        parse_i32(line.fields.get(2)) >= 1,
-                    );
-                }
-            }
+            "SETOPTION" => processor.set_option(line, None),
             "RESOLUTION" => {
                 (header.w, header.h) = lr2_resolution(line);
                 header.resolution_fixed = true;
@@ -623,7 +633,7 @@ fn apply_default_play_header_items(header: &mut Header) {
             &["Off", "EARLY/LATE", "+-ms"],
         );
     }
-    add_builtin_offset(header, "All offset(%)", 1, [true, true, true, true, false, false]);
+    add_builtin_offset(header, "All offset(%)", 10, [true, true, true, true, false, false]);
     add_builtin_offset(header, "Notes offset", 31, [false, false, false, true, false, false]);
     add_builtin_offset(header, "Judge offset", 32, [true, true, true, true, false, true]);
     add_builtin_offset(header, "Judge Detail offset", 33, [true, true, true, true, false, true]);
@@ -638,8 +648,8 @@ fn apply_derived_play_options(header: &mut Header) {
         header.selected_ops.entry(op).or_insert(false);
     }
     let mode_op = match header.skin_type {
-        0 | 12 | 13 => Some(160),
-        1 => Some(161),
+        0 | 12 => Some(160),
+        1 | 13 => Some(161),
         2 => Some(162),
         3 => Some(163),
         4 => Some(164),

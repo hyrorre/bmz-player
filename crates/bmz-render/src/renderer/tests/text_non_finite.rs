@@ -31,7 +31,14 @@ fn style(font: Font, decorated: bool) -> TextStyle {
 }
 
 fn command(origin: Point, post_scale: Point, style: TextStyle) -> DrawCommand {
-    DrawCommand::Text { origin, text: "AA".to_string(), style, caret: Some(CARET), post_scale }
+    DrawCommand::Text {
+        blend: BlendMode::Normal,
+        origin,
+        text: "AA".to_string(),
+        style,
+        caret: Some(CARET),
+        post_scale,
+    }
 }
 
 fn render(atlas: &mut TextAtlasCache, commands: Vec<DrawCommand>) -> TextFrame {

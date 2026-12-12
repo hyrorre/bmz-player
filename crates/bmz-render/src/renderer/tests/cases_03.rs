@@ -36,6 +36,7 @@ fn vector_text_shrink_preserves_height_by_default_and_supports_uniform_mode() {
         let plan = DrawPlan {
             clear: Color::rgb(0.0, 0.0, 0.0),
             commands: vec![DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: Point { x: 0.1, y: 0.1 },
                 text: "WWWW".to_string(),
                 caret: Some(TextCaret { byte_index: 4, color: Color::rgb(1.0, 1.0, 1.0) }),
@@ -112,6 +113,7 @@ fn text_outline_emits_surrounding_text_instances() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "A".to_string(),
             caret: None,
@@ -207,6 +209,7 @@ fn default_font_fallback_uses_selected_face_in_glyph_and_layout_cache_keys() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: text.clone(),
             caret: None,
@@ -281,6 +284,7 @@ fn explicit_vector_font_uses_system_faces_only_for_missing_glyphs() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: format!("A{fallback_char}"),
             caret: None,
@@ -328,6 +332,7 @@ fn explicit_vector_font_renders_without_default_fallback() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "A".to_string(),
             caret: None,
@@ -368,6 +373,7 @@ fn text_without_any_font_is_skipped_without_default_fallback() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "A".to_string(),
             caret: None,
@@ -413,6 +419,7 @@ fn japanese_text_emits_glyph_quads_with_default_font() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "日本語と記号★♪".to_string(),
             caret: None,
@@ -488,6 +495,7 @@ fn bitmap_font_text_uses_registered_font() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "A".to_string(),
             caret: None,
@@ -602,6 +610,7 @@ fn bitmap_font_text_positions_glyphs_from_destination_baseline() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "A".to_string(),
             caret: None,
@@ -680,6 +689,7 @@ fn bitmap_font_shrink_selects_horizontal_or_uniform_scaling() {
         let plan = DrawPlan {
             clear: Color::rgb(0.0, 0.0, 0.0),
             commands: vec![DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: Point { x: 0.1, y: 0.1 },
                 text: "AAAA".to_string(),
                 caret: Some(TextCaret { byte_index: 4, color: Color::rgb(1.0, 1.0, 1.0) }),
@@ -780,6 +790,7 @@ fn bitmap_font_text_uses_bitmap_size_for_scale() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "A".to_string(),
             caret: None,

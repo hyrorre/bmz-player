@@ -38,7 +38,7 @@ pub struct ProfileConfig {
     pub statistics: StatisticsConfig,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatisticsConfig {
     /// Local hour at which BMZ starts a new statistics day (0..=23).
     #[serde(default)]
@@ -48,7 +48,7 @@ pub struct StatisticsConfig {
 /// 選曲画面の表示状態。キーモード・譜面難易度フィルターとソートを永続化する。
 /// 値は app 層の各 enum の `as_str()` を文字列で保持し、
 /// 読込時に未知の値なら既定へフォールバックする。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectStateConfig {
     /// Zero exits on a fresh ESC press at the select root.
     #[serde(default = "default_select_exit_hold_ms")]
@@ -292,6 +292,9 @@ pub struct PlayDefaultsConfig {
     pub hide_auto_scratch_notes: bool,
     #[serde(default)]
     pub playback_seek_controls: bool,
+    /// Before READY, a fresh E3 press aborts and rearranges (DifferentArrange quick retry).
+    #[serde(default)]
+    pub pre_start_e3_quick_retry: bool,
 }
 
 impl PlayDefaultsConfig {
@@ -534,6 +537,9 @@ impl From<SevenToNineType> for u8 {
         value.value()
     }
 }
+
+pub const PLAY_EXIT_HOLD_MIN_MS: u32 = 0;
+pub const PLAY_EXIT_HOLD_MAX_MS: u32 = 5_000;
 
 pub fn default_play_exit_hold_ms() -> u32 {
     1_000
@@ -1073,7 +1079,7 @@ pub const fn default_assist_long_note_rate() -> f64 {
     1.0
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JudgeConfig {
     pub input_offset_us: i64,
     #[serde(default)]
@@ -1102,7 +1108,7 @@ pub enum FastSlowDisplayScope {
     ThresholdMs,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub enum JudgeAlgorithmConfig {
     Combo,
@@ -1428,4 +1434,274 @@ pub fn normalize_floating_hispeed_step(value: f32) -> f32 {
 
 fn normalize_hispeed_step(value: f32, min: f32, default: f32) -> f32 {
     if value.is_finite() { value.clamp(min, HISPEED_STEP_MAX) } else { default }
+}
+
+pub(super) fn persisted_f32_eq(a: f32, b: f32) -> bool {
+    a == b || (a.is_nan() && b.is_nan())
+}
+
+fn persisted_f64_eq(a: f64, b: f64) -> bool {
+    a == b || (a.is_nan() && b.is_nan())
+}
+
+impl ProfileConfig {
+    /// シリアライズ対象の永続設定だけを直接比較する。
+    /// `#[serde(skip)]` / `#[serde(skip_serializing)]` フィールドは対象外。
+    pub(crate) fn persisted_eq(&self, other: &Self) -> bool {
+        let Self {
+            cli_play: _,
+            version,
+            id,
+            display_name,
+            created_at,
+            updated_at,
+            play,
+            judge,
+            lane,
+            play_mode,
+            active_play_mode: _,
+            input,
+            rival,
+            replay,
+            ir,
+            ui,
+            audio_mix,
+            system_sound,
+            skin,
+            select,
+            statistics,
+        } = self;
+        let play_mode_eq = play_mode.len() == other.play_mode.len()
+            && play_mode
+                .iter()
+                .zip(other.play_mode.iter())
+                .all(|((ka, va), (kb, vb))| ka == kb && va.persisted_eq(vb));
+        *version == other.version
+            && *id == other.id
+            && *display_name == other.display_name
+            && *created_at == other.created_at
+            && *updated_at == other.updated_at
+            && play.persisted_eq(&other.play)
+            && *judge == other.judge
+            && lane.persisted_eq(&other.lane)
+            && play_mode_eq
+            && input.persisted_eq(&other.input)
+            && *rival == other.rival
+            && *replay == other.replay
+            && *ir == other.ir
+            && ui.persisted_eq(&other.ui)
+            && *audio_mix == other.audio_mix
+            && *system_sound == other.system_sound
+            && skin.persisted_eq(&other.skin)
+            && *select == other.select
+            && *statistics == other.statistics
+    }
+}
+
+impl PlayDefaultsConfig {
+    fn persisted_eq(&self, other: &Self) -> bool {
+        let Self {
+            rule_mode,
+            additional_rules,
+            ln_mode_policy,
+            key_mode_conversion,
+            seven_to_nine_pattern,
+            seven_to_nine_type,
+            seven_to_nine_rule_mode,
+            seven_to_six,
+            gauge,
+            gauge_auto_shift,
+            bottom_shiftable_gauge,
+            random,
+            random2,
+            s_random_correction,
+            freq_semitones,
+            freq_audio_mode,
+            double_option,
+            hs_fix,
+            target,
+            lane_effect,
+            assist,
+            guide_se,
+            note_retention,
+            session_mode,
+            auto_play,
+            bga,
+            bga_expand,
+            misslayer_duration_ms,
+            wait_all_notes_result,
+            hide_misslayer_on_good,
+            play_keysound_on_miss,
+            play_exit_hold_ms,
+            show_ln_tail_cap,
+            show_hidden_notes,
+            hide_auto_scratch_notes,
+            playback_seek_controls,
+            pre_start_e3_quick_retry,
+        } = self;
+        *rule_mode == other.rule_mode
+            && *additional_rules == other.additional_rules
+            && *ln_mode_policy == other.ln_mode_policy
+            && *key_mode_conversion == other.key_mode_conversion
+            && *seven_to_nine_pattern == other.seven_to_nine_pattern
+            && *seven_to_nine_type == other.seven_to_nine_type
+            && *seven_to_nine_rule_mode == other.seven_to_nine_rule_mode
+            && *seven_to_six == other.seven_to_six
+            && *gauge == other.gauge
+            && *gauge_auto_shift == other.gauge_auto_shift
+            && *bottom_shiftable_gauge == other.bottom_shiftable_gauge
+            && *random == other.random
+            && *random2 == other.random2
+            && *s_random_correction == other.s_random_correction
+            && *freq_semitones == other.freq_semitones
+            && *freq_audio_mode == other.freq_audio_mode
+            && *double_option == other.double_option
+            && *hs_fix == other.hs_fix
+            && *target == other.target
+            && *lane_effect == other.lane_effect
+            && assist.persisted_eq(&other.assist)
+            && *guide_se == other.guide_se
+            && *note_retention == other.note_retention
+            && *session_mode == other.session_mode
+            && *auto_play == other.auto_play
+            && *bga == other.bga
+            && *bga_expand == other.bga_expand
+            && *misslayer_duration_ms == other.misslayer_duration_ms
+            && *wait_all_notes_result == other.wait_all_notes_result
+            && *hide_misslayer_on_good == other.hide_misslayer_on_good
+            && *play_keysound_on_miss == other.play_keysound_on_miss
+            && *play_exit_hold_ms == other.play_exit_hold_ms
+            && *show_ln_tail_cap == other.show_ln_tail_cap
+            && *show_hidden_notes == other.show_hidden_notes
+            && *hide_auto_scratch_notes == other.hide_auto_scratch_notes
+            && *playback_seek_controls == other.playback_seek_controls
+            && *pre_start_e3_quick_retry == other.pre_start_e3_quick_retry
+    }
+}
+
+impl AssistOptionConfig {
+    fn persisted_eq(&self, other: &Self) -> bool {
+        let Self {
+            expand_judge,
+            judge_area,
+            mark_note,
+            bpm_guide,
+            scroll_mode,
+            long_note_mode,
+            mine_mode,
+            key_pgreat_rate,
+            key_great_rate,
+            key_good_rate,
+            scratch_pgreat_rate,
+            scratch_great_rate,
+            scratch_good_rate,
+            long_note_margin_rate,
+            scroll_section,
+            scroll_rate,
+            long_note_rate,
+            extra_note_type,
+            extra_note_depth,
+            extra_note_scratch,
+            auto_scratch,
+        } = self;
+        *expand_judge == other.expand_judge
+            && *judge_area == other.judge_area
+            && *mark_note == other.mark_note
+            && *bpm_guide == other.bpm_guide
+            && *scroll_mode == other.scroll_mode
+            && *long_note_mode == other.long_note_mode
+            && *mine_mode == other.mine_mode
+            && *key_pgreat_rate == other.key_pgreat_rate
+            && *key_great_rate == other.key_great_rate
+            && *key_good_rate == other.key_good_rate
+            && *scratch_pgreat_rate == other.scratch_pgreat_rate
+            && *scratch_great_rate == other.scratch_great_rate
+            && *scratch_good_rate == other.scratch_good_rate
+            && *long_note_margin_rate == other.long_note_margin_rate
+            && *scroll_section == other.scroll_section
+            && persisted_f64_eq(*scroll_rate, other.scroll_rate)
+            && persisted_f64_eq(*long_note_rate, other.long_note_rate)
+            && *extra_note_type == other.extra_note_type
+            && *extra_note_depth == other.extra_note_depth
+            && *extra_note_scratch == other.extra_note_scratch
+            && *auto_scratch == other.auto_scratch
+    }
+}
+
+impl LaneViewConfig {
+    fn persisted_eq(&self, other: &Self) -> bool {
+        let Self {
+            hispeed_transition_ms,
+            hispeed,
+            base_hispeed,
+            floating_policy,
+            normal_hispeed_level,
+            classic_hispeed_step,
+            floating_hispeed_step,
+            hispeed_change_type,
+            hispeed_change_ratio,
+            sudden,
+            lift,
+            lift_enabled,
+            hispeed_auto_adjust,
+            hidden,
+            target_green_number,
+            constant_enabled,
+            constant_fade_ms,
+        } = self;
+        *hispeed_transition_ms == other.hispeed_transition_ms
+            && persisted_f32_eq(*hispeed, other.hispeed)
+            && *base_hispeed == other.base_hispeed
+            && *floating_policy == other.floating_policy
+            && *normal_hispeed_level == other.normal_hispeed_level
+            && persisted_f32_eq(*classic_hispeed_step, other.classic_hispeed_step)
+            && persisted_f32_eq(*floating_hispeed_step, other.floating_hispeed_step)
+            && *hispeed_change_type == other.hispeed_change_type
+            && persisted_f32_eq(*hispeed_change_ratio, other.hispeed_change_ratio)
+            && *sudden == other.sudden
+            && *lift == other.lift
+            && *lift_enabled == other.lift_enabled
+            && *hispeed_auto_adjust == other.hispeed_auto_adjust
+            && *hidden == other.hidden
+            && *target_green_number == other.target_green_number
+            && *constant_enabled == other.constant_enabled
+            && *constant_fade_ms == other.constant_fade_ms
+    }
+}
+
+impl PlayModeConfig {
+    fn persisted_eq(&self, other: &Self) -> bool {
+        let Self {
+            hispeed,
+            base_hispeed,
+            floating_policy,
+            normal_hispeed_level,
+            hs_fix,
+            lane_effect,
+            sudden,
+            lift,
+            lift_enabled,
+            hispeed_auto_adjust,
+            hidden,
+            target_green_number,
+            constant_enabled,
+            constant_fade_ms,
+            visual_offset_us,
+        } = self;
+        persisted_f32_eq(*hispeed, other.hispeed)
+            && *base_hispeed == other.base_hispeed
+            && *floating_policy == other.floating_policy
+            && *normal_hispeed_level == other.normal_hispeed_level
+            && *hs_fix == other.hs_fix
+            && *lane_effect == other.lane_effect
+            && *sudden == other.sudden
+            && *lift == other.lift
+            && *lift_enabled == other.lift_enabled
+            && *hispeed_auto_adjust == other.hispeed_auto_adjust
+            && *hidden == other.hidden
+            && *target_green_number == other.target_green_number
+            && *constant_enabled == other.constant_enabled
+            && *constant_fade_ms == other.constant_fade_ms
+            && *visual_offset_us == other.visual_offset_us
+    }
 }

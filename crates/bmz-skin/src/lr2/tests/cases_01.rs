@@ -26,10 +26,79 @@ fn horizontal_mode_preserves_missed_note_x_coordinate() {
         if horizontal {
             builder.execute(&parse_csv_line("#HORIZONTAL").unwrap()).unwrap();
         }
-        let value = builder.finish();
+        let (value, _) = builder.finish();
         assert_eq!(value["note"]["lr2Horizontal"], horizontal);
         assert_eq!(value["note"]["dst2"], if horizontal { -20 } else { 490 });
     }
+}
+
+#[test]
+fn lr2_lanetop_last_static_declaration_wins_and_invalid_values_warn() {
+    let files = BTreeMap::new();
+    for (coordinate, horizontal, expected_top) in [
+        ("30", false, Some(30)),
+        ("0", false, Some(0)),
+        ("60", true, None),
+        ("310", false, None),
+        ("-10", false, None),
+        ("", false, None),
+        ("oops", false, None),
+    ] {
+        let mut builder = CsvBuilder::new(Path::new("play.lr2skin"), Header::default(), &files);
+        let lane_top = format!("#LANETOP,{coordinate}");
+        for line in [
+            "#LANETOP,60",
+            lane_top.as_str(),
+            "#DST_NOTE,1,0,100,300,20,10,0,255,255,255,255,1,0,0,0,0,0",
+        ] {
+            builder.execute(&parse_csv_line(line).unwrap()).unwrap();
+        }
+        if horizontal {
+            builder.execute(&parse_csv_line("#HORIZONTAL").unwrap()).unwrap();
+        }
+        let (value, warnings) = builder.finish();
+        assert_eq!(value["note"]["lr2LaneTop"], json!(expected_top));
+        assert_eq!(value["note"]["dst"][0]["y"], 170);
+        assert_eq!(value["note"]["dst"][0]["h"], 310 - expected_top.unwrap_or(0));
+        assert_eq!(value["note"]["size"][0], 10);
+        assert_eq!(warnings.len(), usize::from(expected_top.is_none()), "{coordinate:?}");
+    }
+}
+
+#[test]
+fn lr2_lanetop_respects_static_options_and_warns_about_runtime_options() {
+    let dir = unique_test_dir("bmz-lr2-lanetop-options");
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("play.lr2skin");
+    fs::write(
+        &path,
+        "#INFORMATION,0,Lane top,BMZ\n#CUSTOMOPTION,Layout,920,Open,Covered\n\
+         #IF,920\n#LANETOP,0\n#ELSE\n#LANETOP,60\n#ENDIF\n\
+         #IF,271\n#LANETOP,80\n#ENDIF\n\
+         #DST_NOTE,1,0,100,300,20,10,0,255,255,255,255,1,0,0,0,0,0\n",
+    )
+    .unwrap();
+    for (layout, top) in [("Open", 0), ("Covered", 60)] {
+        let options = BTreeMap::from([("Layout".to_string(), layout.to_string())]);
+        let loaded = load_lr2_csv_skin_value(&path, &options, &BTreeMap::new()).unwrap();
+        assert_eq!(loaded.value["note"]["lr2LaneTop"], top);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert!(loaded.warnings[0].message.contains("runtime #IF"));
+    }
+}
+
+#[test]
+fn lr2_lanetop_requires_a_note_destination() {
+    let files = BTreeMap::new();
+    let mut builder = CsvBuilder::new(Path::new("play.lr2skin"), Header::default(), &files);
+    for line in ["#LANETOP,60", "#IMAGE,notes.png", "#SRC_NOTE,1,0,0,0,20,10,1,1,0,0"] {
+        builder.execute(&parse_csv_line(line).unwrap()).unwrap();
+    }
+    let (value, warnings) = builder.finish();
+    assert!(!value["note"]["note"].as_array().unwrap().is_empty());
+    assert!(value["note"]["lr2LaneTop"].is_null());
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].message.contains("requires a valid #DST_NOTE"));
 }
 
 #[test]
@@ -506,7 +575,7 @@ fn lr2_play_number_refs_map_modified_lr2_fast_slow_extension() {
     assert_eq!(builder.values[0]["ref"], json!(SKIN_REF_BMZ_FAST_SLOW_1P));
     assert_eq!(builder.values[1]["ref"], json!(423));
     assert_eq!(builder.values[2]["ref"], json!(424));
-    let skin = builder.finish();
+    let (skin, _) = builder.finish();
     let dests = skin["destination"].as_array().unwrap();
     assert_eq!(dests[0]["op"], json!([35, 32, 242]));
     assert_eq!(dests[0]["lr2FastSlow"], true);

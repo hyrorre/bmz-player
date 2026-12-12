@@ -479,6 +479,7 @@ pub(super) fn prepare_viewer_seek_inner(
 ) {
     // Inputs held for a judgement time at the previous position never score after the seek.
     session.conditional.pending_inputs.clear();
+    session.input_system.reset_device_state();
     if session.chart.metadata.conditional.is_some() || session.replay_player.is_some() {
         session.conditional.bgm_seek_history =
             session.chart.metadata.conditional.is_some().then(Box::default);

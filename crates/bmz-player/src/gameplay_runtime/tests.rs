@@ -365,6 +365,97 @@ fn runtime_publishes_target_id_and_resolved_name_from_the_first_frame() {
 }
 
 #[test]
+fn runtime_publishes_play_options_and_mode_from_the_first_frame() {
+    use bmz_core::lane::KeyMode;
+    use bmz_gameplay::rule::RuleMode;
+    use bmz_render::snapshot::{SkinAttemptState, SkinBestScoreOptions};
+
+    let session = prepared(SharedInputBackend::default());
+    let audio = AudioEngineHandle::new(AudioEngine::new(1_000_000));
+    let mut render_config = config(&session, Arc::new(RuntimeProbe::default()));
+    let pattern = vec![0, 3, 1, 4, 2, 7, 5, 6];
+    let expected_skin_attempt = SkinAttemptState {
+        display_rule_index: None,
+        best_score_options: Some(SkinBestScoreOptions {
+            arrange_1p: 2,
+            arrange_2p: 1,
+            double_option: 1,
+        }),
+        source_key_mode: Some(KeyMode::K14),
+        effective_key_mode: Some(KeyMode::K14),
+        seven_to_six: false,
+        seven_to_eight: false,
+        seven_to_nine_pattern: 2,
+        seven_to_nine_type: 1,
+        source_ln_profile_bits: Some(0b11),
+        session_mode_index: Some(1),
+        double_option_index: Some(1),
+        hsfix_index: Some(3),
+        gauge_auto_shift_index: Some(1),
+        bottom_shiftable_gauge_index: Some(2),
+        judge_algorithm_index: Some(1),
+        ln_mode_index: Some(1),
+        has_bga: Some(true),
+        has_random_sequence: Some(true),
+    };
+    render_config.applied_arrange = AppliedArrange {
+        arrange: crate::select_options::ArrangeOption::Random,
+        arrange_2p: crate::select_options::ArrangeOption::Mirror,
+        double_option: crate::select_options::DoubleOption::Flip,
+        pattern: Some(pattern.clone()),
+        ..AppliedArrange::default()
+    };
+    render_config.skin_attempt = expected_skin_attempt;
+    render_config.score_key = crate::storage::score_db::ScoreKey::new(
+        session.chart.identity.file_sha256,
+        crate::ln_policy::LnScorePolicy::ForceCn,
+    )
+    .with_rule_mode(RuleMode::Lr2Oraja);
+    render_config.practice_mode = true;
+    render_config.score_save_disabled = true;
+
+    let mut client = GameplayClient::new(session);
+    client.start(audio, render_config).unwrap();
+
+    let assert_options = |snapshot: &RenderSnapshot, phase: &str| {
+        assert_eq!(snapshot.arrange, "RANDOM", "{phase}");
+        assert_eq!(snapshot.arrange_2p, "MIRROR", "{phase}");
+        assert_eq!(snapshot.lane_shuffle_pattern, pattern, "{phase}");
+        assert_eq!(snapshot.skin_attempt, expected_skin_attempt, "{phase}");
+        assert_eq!(
+            snapshot.rule_mode_index,
+            crate::skin_extension::rule_mode_index(RuleMode::Lr2Oraja),
+            "{phase}"
+        );
+        assert_eq!(
+            snapshot.ln_score_policy_index,
+            Some(crate::skin_extension::ln_score_policy_index(
+                crate::ln_policy::LnScorePolicy::ForceCn,
+            )),
+            "{phase}"
+        );
+        assert!(snapshot.practice_mode, "{phase}");
+        assert!(!snapshot.score_save_enabled, "{phase}");
+    };
+
+    // 1) start() 直後に保持される initial_frame 自体が欠落していないこと。
+    assert_options(&client.latest_frame.as_ref().unwrap().render_snapshot, "initial_frame");
+
+    // 2) worker の初回 publication がまだ届いていない READY 直後の poll でも NORMAL 等に戻らないこと。
+    let published = client.worker.as_ref().unwrap().latest.clone();
+    let guard = published.lock().unwrap();
+    let fallback = client.poll_with_play_elapsed(TimeUs(50_000)).unwrap();
+    assert_options(&fallback.render_snapshot, "pre-publication fallback poll");
+    drop(guard);
+
+    // 3) worker の初回 publication 到着後も同じ値を維持すること。
+    wait_until(|| published.lock().unwrap().is_some());
+    let live = client.poll_with_play_elapsed(TimeUs(100_000)).unwrap();
+    assert_options(&live.render_snapshot, "worker publication poll");
+    client.shutdown();
+}
+
+#[test]
 fn runtime_rebuilds_play_graphs_when_a_branch_changes_note_times_and_ids() {
     use std::io::Write;
 

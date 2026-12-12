@@ -199,7 +199,14 @@ fn prepare_startup_app_paths_with(
     loop {
         let paths = resolve_paths()?;
         match acquire_data_dir_shared_lock_inner(&paths.data_dir) {
-            Ok(guard) => return Ok((paths, Some(guard))),
+            Ok(guard) => {
+                // Migration may have finished between resolution and locking, without contention.
+                let current = resolve_paths()?;
+                if current.data_dir == paths.data_dir {
+                    return Ok((current, Some(guard)));
+                }
+                ensure!(Instant::now() < deadline, "data directory changed during startup");
+            }
             Err(LockAcquireError::WouldBlock(error)) => {
                 if Instant::now() >= deadline {
                     return Err(error);
@@ -1942,6 +1949,41 @@ roots = ["{external_norm}/ext-skin"]
         assert_eq!(std::fs::read(&config_path).unwrap(), b"version = 1\n");
         assert!(!library_path.exists(), "library.db must not be opened or created on lock failure");
         assert!(!root.join("local/logs").exists(), "logs dir must not be created on lock failure");
+    }
+
+    #[test]
+    fn startup_rechecks_the_data_dir_when_migration_finishes_before_locking() {
+        let (_temp, root) = temporary_path_root("startup-migrated-before-lock");
+        let appdata = root.join("appdata");
+        let adjacent = root.join("installed/data");
+        std::fs::create_dir_all(&appdata).unwrap();
+
+        let (paths, guard) = prepare_startup_app_paths_with(
+            None,
+            || Ok(()),
+            || {
+                let dir = if adjacent.is_dir() {
+                    &adjacent
+                } else {
+                    // Publish the new directory just after choosing the old one.
+                    std::fs::create_dir_all(&adjacent)?;
+                    &appdata
+                };
+                Ok(AppPaths::from_dirs(
+                    root.join("resources"),
+                    dir.clone(),
+                    dir.join("cache"),
+                    dir.join("logs"),
+                ))
+            },
+            Duration::from_secs(2),
+        )
+        .unwrap();
+
+        assert_eq!(paths.data_dir, adjacent);
+        assert!(acquire_appdata_migration_lock(&appdata).is_ok());
+        assert!(acquire_appdata_migration_lock(&adjacent).is_err());
+        drop(guard);
     }
 
     #[test]

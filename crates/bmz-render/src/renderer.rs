@@ -19,9 +19,9 @@ use image::ImageEncoder;
 use crate::assets::{RgbaImageAsset, load_png_rgba};
 use crate::bitmap_font::{BitmapFont, load_bitmap_font};
 use crate::plan::{
-    Color, DrawCommand, DrawPlan, Point, Rect, RectBatchCache, RectBatchCacheKey, RectCommand,
-    TextAlign, TextCaret, TextGradient, TextLayer, TextOverflow, TextSegmentEnd, TextStyle,
-    TextureId, UvRect,
+    Color, DrawCommand, DrawPlan, ImageSampling, Point, Rect, RectBatchCache, RectBatchCacheKey,
+    RectCommand, TextAlign, TextCaret, TextGradient, TextLayer, TextOverflow, TextSegmentEnd,
+    TextStyle, TextureId, UvRect,
 };
 use crate::scene::AppSceneSnapshot;
 use crate::skin::{
@@ -80,9 +80,11 @@ use text_styled_fallback::*;
 
 mod ambient;
 mod api;
+mod egui_surface;
 use ambient::{
     AMBIENT_MAX_DESTINATIONS, AmbientResources, ambient_output_rect, ambient_texture_id,
 };
+pub use egui_surface::EguiSurface;
 mod backend_config;
 mod canvas;
 mod device_loss;

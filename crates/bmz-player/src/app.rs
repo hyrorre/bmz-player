@@ -64,7 +64,7 @@ use crate::config::app_settings_registry::{AppSettingsChoices, AppSettingsEntryI
 use crate::config::key_config::{
     KeyBindingSlot, KeyBindingTarget, apply_play_binding, clear_play_binding,
 };
-use crate::config::load::load_profile_config;
+use crate::config::load::load_profile_config_with_skin_paths;
 use crate::config::play::{
     TARGET_GREEN_NUMBER_MAX, TARGET_GREEN_NUMBER_MIN, clamp_hispeed,
     input_bounce_config_from_profile,

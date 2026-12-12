@@ -171,7 +171,7 @@ fn plan_geometry_applies_canvas_viewport_to_images() {
             texture: TextureId(0),
             tint: Color::rgb(1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     };
 
@@ -189,6 +189,74 @@ fn plan_geometry_applies_canvas_viewport_to_images() {
     assert_approx(floats[1], 0.21875);
     assert_approx(floats[2], 1.0);
     assert_approx(floats[3], 0.5625);
+}
+
+#[test]
+fn beatoraja_bilinear_uses_nearest_only_at_native_sprite_size() {
+    use ImageSampling::{BeatorajaBilinear, Linear, Nearest};
+
+    let atlas = Some(SkinImageSize { width: 64.0, height: 32.0 });
+    let native = Rect { x: 0.0, y: 0.0, width: 0.5, height: 0.5 };
+    let uv = UvRect { x: 0.25, y: 0.0, width: 0.25, height: 0.25 };
+    let flipped = UvRect { x: 0.5, width: -uv.width, ..uv };
+    let image = |rect, uv, blend| DrawCommand::Image {
+        rect,
+        uv,
+        source_size: atlas,
+        texture: TextureId(0),
+        tint: Color::rgb(1.0, 1.0, 1.0),
+        blend,
+        sampling: BeatorajaBilinear,
+    };
+    let rotated = |rect, post_scale| DrawCommand::RotatedImage {
+        rect,
+        uv,
+        source_size: atlas,
+        texture: TextureId(0),
+        tint: Color::rgb(1.0, 1.0, 1.0),
+        blend: BlendMode::Normal,
+        sampling: BeatorajaBilinear,
+        angle_rad: std::f32::consts::FRAC_PI_2,
+        center: Point { x: 0.5, y: 0.5 },
+        post_scale,
+    };
+    for (command, original_uv, expected) in [
+        (image(native, uv, BlendMode::Normal), uv, Nearest),
+        (image(native, flipped, BlendMode::Normal), flipped, Nearest),
+        (image(Rect { width: 0.75, ..native }, uv, BlendMode::Normal), uv, BeatorajaBilinear),
+        (
+            image(Rect { height: 0.75, ..native }, flipped, BlendMode::Normal),
+            flipped,
+            BeatorajaBilinear,
+        ),
+        (image(native, uv, BlendMode::Add), uv, Linear),
+        (rotated(native, Point { x: 1.0, y: 1.0 }), uv, Nearest),
+        (rotated(native, Point { x: 2.0, y: 1.0 }), uv, BeatorajaBilinear),
+        (rotated(Rect { height: 0.25, ..native }, Point { x: 2.0, y: 1.0 }), uv, Nearest),
+    ] {
+        let plan = DrawPlan { clear: Color::rgb(0.0, 0.0, 0.0), commands: vec![command] };
+        let geometry = encode_plan_geometry(
+            &plan,
+            &TextFrame::default(),
+            SurfaceSize { width: 32, height: 16 },
+        );
+        assert!(
+            matches!(
+                geometry.steps.as_slice(),
+                [DrawStep::Image { sampling, .. }] if *sampling == expected
+            ),
+            "{plan:?}"
+        );
+        let expected_uv = sampling_uv_for_filter(original_uv, atlas, expected == Linear);
+        let encoded_uv = std::array::from_fn(|axis| {
+            let offset = (axis + 4) * 4;
+            f32::from_le_bytes(geometry.images[offset..offset + 4].try_into().unwrap())
+        });
+        assert_eq!(
+            encoded_uv,
+            [expected_uv.x, expected_uv.y, expected_uv.width, expected_uv.height]
+        );
+    }
 }
 
 #[test]
@@ -290,6 +358,7 @@ fn text_shadow_emits_extra_text_instances() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "A".to_string(),
             caret: None,
@@ -325,6 +394,7 @@ fn cached_text_frame_only_marks_new_glyphs_dirty() {
     let plan = DrawPlan {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: Point { x: 0.1, y: 0.1 },
             text: "FPS 20".to_string(),
             caret: None,
@@ -392,6 +462,7 @@ fn cached_text_frame_reuses_static_text_layouts() {
         clear: Color::rgb(0.0, 0.0, 0.0),
         commands: vec![
             DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: Point { x: 0.1, y: 0.1 },
                 text: "STATIC".to_string(),
                 caret: None,
@@ -399,6 +470,7 @@ fn cached_text_frame_reuses_static_text_layouts() {
                 style: style.clone(),
             },
             DrawCommand::Text {
+                blend: BlendMode::Normal,
                 origin: Point { x: 0.1, y: 0.1 },
                 text: "STATIC".to_string(),
                 caret: None,

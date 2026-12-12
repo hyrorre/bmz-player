@@ -105,7 +105,7 @@ fn sample_image(texture: u32, blend: BlendMode) -> DrawCommand {
         texture: crate::plan::TextureId(texture),
         tint: Color::rgb(1.0, 1.0, 1.0),
         blend,
-        linear_filter: false,
+        sampling: crate::plan::ImageSampling::Nearest,
     }
 }
 
@@ -118,6 +118,7 @@ fn sample_rect() -> DrawCommand {
 
 fn sample_text() -> DrawCommand {
     DrawCommand::Text {
+        blend: BlendMode::Normal,
         origin: Point { x: 0.1, y: 0.1 },
         text: "x".to_string(),
         caret: None,

@@ -551,7 +551,7 @@ fn ambient_only_video_is_visible_to_the_decoder() {
         uv: UvRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 },
         tint: Color::rgba(1.0, 1.0, 1.0, alpha),
         blend: bmz_render::skin::BlendMode::Normal,
-        linear_filter: true,
+        sampling: bmz_render::plan::ImageSampling::Linear,
     };
     for (alpha, visible) in [(1.0, true), (0.0, false)] {
         let plan = DrawPlan {

@@ -140,7 +140,7 @@ impl SkinObject {
                         scale: SkinImageScale::Stretch,
                         border: None,
                         source_size: None,
-                        linear_filter: false,
+                        sampling: crate::plan::ImageSampling::Nearest,
                     },
                     SkinSource::Text { slot, style } => SkinRenderItem::Text {
                         origin: Point { x: resolved.rect.x, y: resolved.rect.y },

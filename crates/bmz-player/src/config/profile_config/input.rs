@@ -1,6 +1,6 @@
 use super::*;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct UiInputConfig {
     /// UI action binding schema version. Missing values are migrated on load.
     #[serde(default)]
@@ -9,7 +9,7 @@ pub struct UiInputConfig {
     pub bindings: Vec<BindingConfigEntry>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PlayModeInputConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherit: Option<String>,
@@ -86,6 +86,58 @@ pub struct ProfileInputConfig {
     /// E2 + 皿、E1 + 鍵盤の HS 操作には影響しない。
     #[serde(default)]
     pub invert_e2_key_green_number: bool,
+}
+
+impl ProfileInputConfig {
+    pub(super) fn persisted_eq(&self, other: &Self) -> bool {
+        let Self {
+            scratch_mode: _,
+            select_input_mode,
+            start_key,
+            ui,
+            play,
+            legacy_bindings: _,
+            legacy_analog_scratch_sensitivity: _,
+            analog_scratch_timeout_ms: _,
+            legacy_analog_scratch_threshold: _,
+            gamepad1,
+            gamepad2,
+            analog_ticks_per_scroll,
+            lane_cover_step,
+            lane_cover_hold_delay_ms,
+            lane_cover_hold_step,
+            lane_cover_wheel_step,
+            keyboard_release_bounce_ms,
+            controller_release_bounce_ms,
+            invert_e2_key_green_number,
+        } = self;
+        *select_input_mode == other.select_input_mode
+            && *start_key == other.start_key
+            && *ui == other.ui
+            && *play == other.play
+            && gamepad1.persisted_eq(&other.gamepad1)
+            && gamepad2.persisted_eq(&other.gamepad2)
+            && *analog_ticks_per_scroll == other.analog_ticks_per_scroll
+            && *lane_cover_step == other.lane_cover_step
+            && *lane_cover_hold_delay_ms == other.lane_cover_hold_delay_ms
+            && *lane_cover_hold_step == other.lane_cover_hold_step
+            && *lane_cover_wheel_step == other.lane_cover_wheel_step
+            && *keyboard_release_bounce_ms == other.keyboard_release_bounce_ms
+            && *controller_release_bounce_ms == other.controller_release_bounce_ms
+            && *invert_e2_key_green_number == other.invert_e2_key_green_number
+    }
+}
+
+impl GamepadScratchConfig {
+    fn persisted_eq(&self, other: &Self) -> bool {
+        let Self { analog_scratch, analog_scratch_sensitivity, analog_scratch_threshold } = self;
+        *analog_scratch == other.analog_scratch
+            && super::schema::persisted_f32_eq(
+                *analog_scratch_sensitivity,
+                other.analog_scratch_sensitivity,
+            )
+            && *analog_scratch_threshold == other.analog_scratch_threshold
+    }
 }
 
 pub const RELEASE_BOUNCE_MS_MAX: u32 = 100;
@@ -165,7 +217,7 @@ fn default_controller_release_bounce_ms() -> u32 {
     0
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingConfigEntry {
     pub device: String,
     pub control: String,

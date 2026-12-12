@@ -10,7 +10,12 @@ xdotool in Xvfb, like a player would:
    replaces the files and starts the new version, which shows that it was updated. The data
    directory and a file the user added under resources/ stay as they were.
 2. The same with a release whose new binary cannot start. The helper restores the old
-   version and starts it, and it shows that the update was not applied.
+   version and starts it, and it shows that the update was not applied. This one runs in
+   Japanese.
+
+In both, the progress window is up while the helper works (each step is slowed down by
+BMZ_UPDATE_TEST_STEP_DELAY_MS so that it can be seen) and closes once the restarted player is
+up. Screenshots are saved in WORK_DIR/screens.
 
 Needs Linux, Xvfb, xdotool, ImageMagick `import`, Mesa's lavapipe Vulkan driver, Node.js
 and the build dependencies of BMZ Player. Builds share CARGO_TARGET_DIR (default: target/).
@@ -39,6 +44,8 @@ sys.path.insert(0, str(REPO / "installer/linux-tar"))
 from manifest import inventory  # noqa: E402
 
 TIMEOUT = 300
+# Slows each step of the helper down, so that the progress window stays up for a few seconds.
+STEP_DELAY_MS = 400
 
 
 def log(message):
@@ -284,6 +291,41 @@ class Desktop:
         self.xvfb.wait(timeout=10)
 
 
+class ProgressWindow:
+    """Watches for the update progress window and takes a screenshot of it now and then."""
+
+    # "BMZ Player Update" / "BMZ Playerの更新"; the player window is "bmz-player - ...".
+    NAME = "^BMZ Player"
+
+    def __init__(self, desktop, name):
+        self.desktop = desktop
+        self.name = name
+        self.shots = 0
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    def visible(self):
+        return subprocess.run(["xdotool", "search", "--onlyvisible", "--name", self.NAME],
+                              env=dict(os.environ, DISPLAY=self.desktop.display), capture_output=True,
+                              text=True).stdout.split()
+
+    def watch(self):
+        last = 0
+        while not self.stopped.wait(0.2):
+            if self.visible() and time.monotonic() - last >= 1:
+                last = time.monotonic()
+                self.shots += 1
+                self.desktop.screenshot(f"progress-{self.name}-{self.shots:02}")
+
+    def closed(self):
+        """Stops watching once the window is gone; says whether it was ever seen."""
+        wait("the progress window to close", lambda: not self.visible(), timeout=30)
+        self.stopped.set()
+        self.thread.join()
+        return self.shots > 0
+
+
 def players(package):
     """Process ids of BMZ Player and its helper running from `package`."""
     found = []
@@ -338,11 +380,12 @@ def install(work, old_package, name):
     return package
 
 
-def start(desktop, package, server, buttons, log_name):
+def start(desktop, package, server, buttons, log_name, language="en_US.UTF-8"):
     shutil.rmtree(buttons, ignore_errors=True)
     buttons.mkdir()
-    env = dict(os.environ, **desktop.env(), HOME=str(desktop.work / "home"),
-               BMZ_TEST_UPDATE_SERVER=server.url, BMZ_TEST_UI_BUTTONS=str(buttons))
+    env = dict(os.environ, **desktop.env(), HOME=str(desktop.work / "home"), LANG=language, LC_ALL=language,
+               LANGUAGE="", BMZ_TEST_UPDATE_SERVER=server.url, BMZ_TEST_UI_BUTTONS=str(buttons),
+               BMZ_UPDATE_TEST_STEP_DELAY_MS=str(STEP_DELAY_MS))
     output = (desktop.work / log_name).open("w")
     # The helper starts the next player with this environment, the test hooks included.
     return subprocess.Popen([package / "bmz-player"], env=env, stdout=output, stderr=subprocess.STDOUT,
@@ -367,8 +410,12 @@ def scenario_update(work, desktop, server, old_package, old, new):
     buttons = work / "buttons-updated"
     start(desktop, package, server, buttons, "updated.log")
     desktop.click(buttons, "update")
+    progress = ProgressWindow(desktop, "updated")
     desktop.click(buttons, "install")
-    # The old player exits; the helper starts the new one, which shows the notice.
+    # The old player exits; the helper starts the new one, which shows the notice. The progress
+    # window closes when the new player is up.
+    wait("the updated notice", lambda: (buttons / "updated-close").is_file())
+    assert progress.closed(), "the progress window did not show"
     desktop.click(buttons, "updated-close")
     desktop.screenshot("after-update")
     assert version_of(package) == new, version_of(package)
@@ -399,9 +446,12 @@ def scenario_failure(work, desktop, server, old_package, old, new):
     package = install(work, old_package, "rolled-back")
     before = snapshot(package)
     buttons = work / "buttons-rolled-back"
-    start(desktop, package, server, buttons, "rolled-back.log")
+    start(desktop, package, server, buttons, "rolled-back.log", language="ja_JP.UTF-8")
     desktop.click(buttons, "update")
+    progress = ProgressWindow(desktop, "rolled-back")
     desktop.click(buttons, "install")
+    wait("the failure notice", lambda: (buttons / "failed-close").is_file())
+    assert progress.closed(), "the progress window did not show"
     desktop.click(buttons, "failed-close")
     desktop.screenshot("after-failed-update")
     assert version_of(package) == old, version_of(package)

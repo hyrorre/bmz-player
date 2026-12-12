@@ -511,6 +511,7 @@ fn pre_play_abort_starts_fadeout_and_returns_to_select_without_result() {
 
     assert_eq!(ending.started_at, started_at);
     assert!(!ending.failed);
+    assert!(ending.pre_start_abort);
     assert_eq!(ending.completion, PlayEndingCompletion::Select);
     assert!(ending.music_end_started_at.is_none());
     assert!(ending.finished.is_none());
@@ -525,6 +526,7 @@ fn pre_play_abort_preserves_completed_course_stages_for_result() {
 
     assert_eq!(ending.completion, PlayEndingCompletion::RetiredCourse);
     assert!(!ending.failed);
+    assert!(ending.pre_start_abort);
     assert!(ending.finished.is_none());
     assert!(ending.music_end_started_at.is_none());
     assert_eq!(ending.fadeout_started_at, Some(started_at));

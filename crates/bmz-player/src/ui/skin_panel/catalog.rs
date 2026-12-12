@@ -77,11 +77,21 @@ pub(in crate::ui) fn skin_candidate_origin_label(
     }
 }
 
+#[cfg(test)]
 pub(in crate::ui) fn show_bundled_skin_origin(
     app_paths: &AppPaths,
     skin_catalog: &SkinCatalog,
 ) -> bool {
     !app_paths.hides_bundled_skin_label() && skin_catalog_has_non_bundled_candidate(skin_catalog)
+}
+
+pub(in crate::ui) fn show_bundled_skin_origin_cached(
+    app_paths: &AppPaths,
+    skin_catalog: &SkinCatalog,
+    path_cache: &mut SkinUiPathCache,
+) -> bool {
+    !path_cache.hides_bundled_skin_label(app_paths)
+        && skin_catalog_has_non_bundled_candidate(skin_catalog)
 }
 
 pub(in crate::ui) fn skin_catalog_has_non_bundled_candidate(skin_catalog: &SkinCatalog) -> bool {
@@ -310,7 +320,7 @@ fn restore_skin_slot_history(skin: &mut SkinConfig, slot: SkinSlot, app_paths: &
     let identity = skin_history_path(app_paths, skin, path);
     let history_key = skin_slot_history_key(slot, &identity);
     let prefix = skin_slot_history_key(slot, "");
-    let entry = skin
+    let mut entry = skin
         .history
         .get(&history_key)
         .or_else(|| skin.history.get(&skin_slot_history_key(slot, path)))
@@ -328,8 +338,19 @@ fn restore_skin_slot_history(skin: &mut SkinConfig, slot: SkinSlot, app_paths: &
             })
         })
         .cloned();
-    if let Some(entry) = &entry {
-        skin.history.entry(history_key).or_insert_with(|| entry.clone());
+    if let Some(entry) = &mut entry {
+        if !matches!(
+            slot,
+            SkinSlot::Select | SkinSlot::Decide | SkinSlot::Result | SkinSlot::CourseResult
+        ) {
+            crate::config::profile_config::migrate_lr2_play_all_offset(
+                app_paths,
+                &skin.external_access,
+                path,
+                &mut entry.offsets,
+            );
+        }
+        skin.history.insert(history_key, entry.clone());
     }
     let entry = entry.unwrap_or_default();
 
@@ -391,6 +412,41 @@ mod tests {
             root.join("cache"),
             root.join("logs"),
         )
+    }
+
+    #[test]
+    fn lr2_play_skin_switch_migrates_path_only_history_before_restoring_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = app_paths(&temp);
+        let skins = paths.data_dir.join("skins");
+        std::fs::create_dir_all(&skins).unwrap();
+        std::fs::write(skins.join("plain.lr2skin"), "#INFORMATION,0,Plain,Test,\n").unwrap();
+        std::fs::write(
+            skins.join("custom.lr2skin"),
+            "#INFORMATION,0,Custom,Test,\n#CUSTOMOFFSET,Plate,1,1,0,0,0,0,0\n",
+        )
+        .unwrap();
+        let legacy = SkinOffsetConfig { id: 1, x: 12, ..Default::default() };
+        let mut skin = SkinConfig::default();
+        for path in ["data:skins/plain.lr2skin", "data:skins/custom.lr2skin"] {
+            skin.history.insert(
+                path.into(),
+                SkinHistoryEntryConfig { offsets: vec![legacy.clone()], ..Default::default() },
+            );
+        }
+
+        let plain = "data:skins/plain.lr2skin";
+        for path in [plain, "data:skins/custom.lr2skin", plain] {
+            assert!(switch_skin_slot(&mut skin, SkinSlot::Play7, &paths, path.into()));
+            let expected = if path == plain {
+                SkinOffsetConfig { id: 10, name: Some("All offset(%)".into()), ..legacy.clone() }
+            } else {
+                legacy.clone()
+            };
+            let history_key = skin_slot_history_key(SkinSlot::Play7, path);
+            assert_eq!(skin.history[&history_key].offsets, vec![expected.clone()]);
+            assert_eq!(skin.play7_offsets, vec![expected]);
+        }
     }
 
     #[test]

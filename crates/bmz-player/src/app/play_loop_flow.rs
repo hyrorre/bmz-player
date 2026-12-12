@@ -823,7 +823,21 @@ impl WinitApp {
             {
                 tracing::warn!(%error, "failed to pause play audio during exit");
             }
+            // Save the settled arrangement before the preload that holds it is discarded.
+            let settled_arrange =
+                self.play.active_play.as_ref().map(|a| &a.running.applied_arrange);
+            let saved_arrange = retry_arrange_source(
+                settled_arrange,
+                self.play
+                    .last_started_chart_id
+                    .or_else(|| self.play.pending_play_start.as_ref().map(|s| s.chart_id))
+                    .and_then(|chart_id| self.play_preload_applied_arrange(chart_id))
+                    .as_ref(),
+            )
+            .cloned();
+            let replay_playback = self.replay_playback_in_progress();
             self.invalidate_play_preload();
+            self.play.pre_start_rearrange_requested = false;
             self.clear_play_control_holds();
             self.stop_system_sound(crate::system_sound::SoundType::PlayReady);
             self.notify_obs_play_ended();
@@ -832,8 +846,10 @@ impl WinitApp {
                 .active_course
                 .as_ref()
                 .is_some_and(|course| !course.entry_results.is_empty());
-            self.play.play_ending =
-                Some(pre_play_abort_ending(Instant::now(), has_completed_course_stage));
+            let mut ending = pre_play_abort_ending(Instant::now(), has_completed_course_stage);
+            ending.pre_start_abort_arrange = saved_arrange;
+            ending.pre_start_abort_replay = replay_playback;
+            self.play.play_ending = Some(ending);
             self.update_play_ending_snapshot();
             return true;
         }
@@ -1159,7 +1175,14 @@ impl WinitApp {
         input: &ResolvedInput,
     ) -> PlayHoldControlUpdate {
         let e1 = self.update_play_e1_control_state(input);
-        let stopped = self.update_play_exit_control_state(input);
+        let mut stopped = self.update_play_exit_control_state(input);
+        if !stopped
+            && self.boot.profile_config.play.play_exit_hold_ms == 0
+            && self.stop_play_if_exit_hold_elapsed()
+        {
+            self.clear_play_control_holds();
+            stopped = true;
+        }
         PlayHoldControlUpdate { e1, stopped }
     }
 
@@ -1185,6 +1208,9 @@ impl WinitApp {
                 }
             })
             .unwrap_or((false, false));
+        // The physical hold is synced before routing, so `play_e3_held` is already
+        // true here; the press edge comes from the event itself.
+        let e3_pressed_edge = is_e3 && pressed && !input.repeat();
         let mut changed = false;
         if is_e2 {
             if self.play.play_e2_held != pressed {
@@ -1210,6 +1236,8 @@ impl WinitApp {
         if play_exit_chord_pressed(self.play.play_e2_held, self.play.play_e3_held) {
             return self.stop_play_like_escape("E2+E3 pressed during play");
         }
+        // E2+E3 above wins; this only fires for a fresh E3 press without E2.
+        self.handle_pre_start_rearrange_press(e3_pressed_edge);
         false
     }
 

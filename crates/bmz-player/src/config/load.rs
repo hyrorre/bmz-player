@@ -58,6 +58,15 @@ pub fn load_profile_config(path: &Path) -> Result<ProfileConfig> {
     parse_profile_config(&text)
 }
 
+pub(crate) fn load_profile_config_with_skin_paths(
+    path: &Path,
+    app_paths: &crate::paths::AppPaths,
+) -> Result<ProfileConfig> {
+    let mut config = load_profile_config(path)?;
+    config.skin.migrate_lr2_play_offsets(app_paths);
+    Ok(config)
+}
+
 fn parse_profile_config(text: &str) -> Result<ProfileConfig> {
     let mut config: ProfileConfig = toml::from_str(text)?;
     config.migrate_legacy_key_mode_conversion();
@@ -269,6 +278,128 @@ mod tests {
             toml::to_string(&loaded.input).unwrap(),
             toml::to_string(&config.input).unwrap()
         );
+    }
+
+    #[test]
+    fn parse_profile_config_migrates_lr2_play_all_offset() {
+        use crate::config::profile_config::SkinOffsetConfig;
+
+        let lr2 = "data:skins/WMIX_HD/play/HDPLAY_W.lr2skin";
+        let legacy = SkinOffsetConfig {
+            id: 1,
+            name: Some("All offset(%)".into()),
+            x: 8,
+            y: 6,
+            w: 20,
+            h: 20,
+            ..Default::default()
+        };
+        let migrated = SkinOffsetConfig { id: 10, ..legacy.clone() };
+        let custom = SkinOffsetConfig { name: Some("Custom".into()), ..legacy.clone() };
+        let current = SkinOffsetConfig { x: 5, ..migrated.clone() };
+
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.skin.play7 = lr2.into();
+        profile.skin.play7_offsets = vec![legacy.clone(), custom.clone()];
+        profile.skin.battle7 = lr2.into();
+        profile.skin.battle7_offsets = vec![legacy.clone(), current.clone()];
+        profile.skin.play9 = "play.json".into();
+        profile.skin.play9_offsets = vec![legacy.clone()];
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let paths = crate::paths::AppPaths::from_dirs(
+            root.join("resource"),
+            root.join("data"),
+            root.join("cache"),
+            root.join("logs"),
+        );
+        let path = root.join("profile.toml");
+        std::fs::write(&path, toml::to_string(&profile).unwrap()).unwrap();
+        let loaded = load_profile_config_with_skin_paths(&path, &paths).unwrap();
+        assert_eq!(loaded.skin.play7_offsets, vec![migrated.clone(), custom]);
+        assert_eq!(loaded.skin.battle7_offsets, vec![current]);
+        assert_eq!(loaded.skin.play9_offsets, vec![legacy]);
+    }
+
+    #[test]
+    fn load_profile_migrates_unnamed_lr2_offset_only_when_the_header_confirms_it() {
+        use crate::config::profile_config::SkinOffsetConfig;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let paths = crate::paths::AppPaths::from_dirs(
+            root.join("resource"),
+            root.join("data"),
+            root.join("cache"),
+            root.join("logs"),
+        );
+        let skins = paths.data_dir.join("skins");
+        std::fs::create_dir_all(&skins).unwrap();
+        std::fs::write(skins.join("plain.lr2skin"), "#INFORMATION,0,Plain,Test,\n").unwrap();
+        std::fs::write(
+            skins.join("custom.lr2skin"),
+            "#INFORMATION,1,Custom,Test,\n#CUSTOMOFFSET,Plate,1,1,0,0,0,0,0\n",
+        )
+        .unwrap();
+
+        let legacy = SkinOffsetConfig { id: 1, x: 12, ..Default::default() };
+        let current = SkinOffsetConfig {
+            id: 10,
+            name: Some("All offset(%)".into()),
+            x: 4,
+            ..Default::default()
+        };
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.skin.play7 = "data:skins/plain.lr2skin".into();
+        profile.skin.play7_offsets = vec![legacy.clone()];
+        profile.skin.play5 = "data:skins/custom.lr2skin".into();
+        profile.skin.play5_offsets = vec![legacy.clone(), current.clone()];
+        profile.skin.battle7 = "data:skins/missing.lr2skin".into();
+        profile.skin.battle7_offsets = vec![legacy.clone(), current.clone()];
+
+        let path = root.join("profile.toml");
+        std::fs::write(&path, toml::to_string(&profile).unwrap()).unwrap();
+        let loaded = load_profile_config_with_skin_paths(&path, &paths).unwrap();
+
+        assert_eq!(loaded.skin.play7_offsets, vec![SkinOffsetConfig { x: 12, ..current.clone() }]);
+        assert_eq!(loaded.skin.play5_offsets, vec![legacy.clone(), current.clone()]);
+        assert_eq!(loaded.skin.battle7_offsets, vec![legacy, current]);
+    }
+
+    #[test]
+    fn load_profile_prefers_named_legacy_lr2_all_offset_in_either_order() {
+        use crate::config::profile_config::SkinOffsetConfig;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let paths = crate::paths::AppPaths::from_dirs(
+            root.join("resource"),
+            root.join("data"),
+            root.join("cache"),
+            root.join("logs"),
+        );
+        let skins = paths.data_dir.join("skins");
+        std::fs::create_dir_all(&skins).unwrap();
+        std::fs::write(skins.join("plain.lr2skin"), "#INFORMATION,0,Plain,Test,\n").unwrap();
+        let unnamed = SkinOffsetConfig { id: 1, x: 12, ..Default::default() };
+        let named = SkinOffsetConfig {
+            id: 1,
+            name: Some("All offset(%)".into()),
+            x: 4,
+            ..Default::default()
+        };
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.skin.play7 = "data:skins/plain.lr2skin".into();
+        let path = root.join("profile.toml");
+        for offsets in [vec![unnamed.clone(), named.clone()], vec![named.clone(), unnamed]] {
+            profile.skin.play7_offsets = offsets;
+            std::fs::write(&path, toml::to_string(&profile).unwrap()).unwrap();
+            let loaded = load_profile_config_with_skin_paths(&path, &paths).unwrap();
+            assert_eq!(
+                loaded.skin.play7_offsets,
+                vec![SkinOffsetConfig { id: 10, ..named.clone() }]
+            );
+        }
     }
 
     #[test]

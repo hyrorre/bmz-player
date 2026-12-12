@@ -2,8 +2,9 @@ use super::*;
 
 pub fn settings_adjust_step(id: SettingsEntryId) -> i32 {
     match id {
-        SettingsEntryId::InputOffsetMs | SettingsEntryId::VisualOffsetMs => 1,
-        SettingsEntryId::PlayExitHoldMs => 100,
+        SettingsEntryId::InputOffsetMs
+        | SettingsEntryId::VisualOffsetMs
+        | SettingsEntryId::PlayExitHoldMs => 1,
         SettingsEntryId::Sudden | SettingsEntryId::Lift | SettingsEntryId::Hidden => 25,
         SettingsEntryId::TargetGreenNumber => 10,
         SettingsEntryId::NoteDisplayDurationMs => 10,

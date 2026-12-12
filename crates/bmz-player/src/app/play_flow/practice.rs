@@ -902,6 +902,12 @@ impl WinitApp {
         );
         snapshot.practice_mode = true;
         snapshot.practice_preview = true;
+        snapshot.rule_mode_index =
+            crate::skin_extension::rule_mode_index(preloaded.preloaded.score_key.rule_mode);
+        snapshot.ln_score_policy_index = Some(crate::skin_extension::ln_score_policy_index(
+            preloaded.preloaded.score_key.ln_policy,
+        ));
+        snapshot.score_save_enabled = false;
         snapshot.skin_attempt.merge_known(preloaded.preloaded.skin_attempt);
         apply_play_arrange_to_snapshot(&mut snapshot, &preloaded.preloaded.applied_arrange);
         snapshot.stagefile_background = self.play.play_stagefile_loaded;

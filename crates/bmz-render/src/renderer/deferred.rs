@@ -490,7 +490,7 @@ mod tests {
             tint: Color::rgb(1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
             source_size: None,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         };
         let mut commands = vec![
             image(1),
@@ -532,7 +532,7 @@ mod tests {
                     tint: Color::rgb(1.0, 1.0, 1.0),
                     blend: BlendMode::Normal,
                     source_size: None,
-                    linear_filter: false,
+                    sampling: crate::plan::ImageSampling::Nearest,
                 }],
             });
             renderer.render_last_plan().unwrap();
@@ -566,7 +566,7 @@ mod tests {
                 tint: Color::rgba(1.0, 1.0, 1.0, 0.5),
                 blend,
                 source_size: None,
-                linear_filter: false,
+                sampling: crate::plan::ImageSampling::Nearest,
             };
             renderer.last_plan = Some(DrawPlan {
                 clear: Color::rgba(0.0, 0.0, 0.0, 0.0),
@@ -599,7 +599,7 @@ mod tests {
                 tint: Color::rgb(1.0, 1.0, 1.0),
                 blend: BlendMode::Normal,
                 source_size: None,
-                linear_filter: false,
+                sampling: crate::plan::ImageSampling::Nearest,
             }],
         });
         renderer.render_last_plan().unwrap();
@@ -619,7 +619,7 @@ mod tests {
                 tint: Color::rgb(1.0, 1.0, 1.0),
                 blend: BlendMode::Normal,
                 source_size: None,
-                linear_filter: false,
+                sampling: crate::plan::ImageSampling::Nearest,
             }],
         });
         renderer.render_last_plan().unwrap();

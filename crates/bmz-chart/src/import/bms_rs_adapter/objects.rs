@@ -145,9 +145,11 @@ pub(super) fn push_note_objects<T: KeyLayoutMapper>(
                 mode: None,
                 explicit_end_sound: false,
             },
-            BmsNoteKind::Landmine => {
-                IntermediateObjectKind::MineNote { lane, wav_key: None, damage: f64::from(wav_id) }
-            }
+            BmsNoteKind::Landmine => IntermediateObjectKind::MineNote {
+                lane,
+                wav_key: None,
+                damage: mine_damage(note.wav_id),
+            },
         };
         objects.push(IntermediateObject {
             measure: track_of(note.offset),
@@ -360,4 +362,13 @@ pub(super) fn push_stop_objects(
             kind: IntermediateObjectKind::Stop { stop_key: key },
         });
     }
+}
+
+/// The mine channel value is a case-insensitive base-36 number, also with
+/// `#BASE 62` (beatoraja and LR2oraja reinterpret it that way). `ObjId::as_u16`
+/// is a base-62 index, which made `ZZ` 2205 instead of 1295.
+fn mine_damage(id: bms_rs::bms::command::ObjId) -> f64 {
+    let digit = |c: char| c.to_digit(36).unwrap_or(0);
+    let [high, low] = id.into_chars();
+    f64::from(digit(high) * 36 + digit(low))
 }

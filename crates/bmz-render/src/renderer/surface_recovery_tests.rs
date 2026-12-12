@@ -513,7 +513,7 @@ fn draw_full_canvas(renderer: &mut Renderer, texture: TextureId) {
             source_size: None,
             tint: Color::rgba(1.0, 1.0, 1.0, 1.0),
             blend: BlendMode::Normal,
-            linear_filter: false,
+            sampling: crate::plan::ImageSampling::Nearest,
         }],
     });
 }

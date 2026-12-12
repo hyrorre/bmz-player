@@ -50,7 +50,7 @@ fn bga_sampling_accounts_for_crops_and_multiple_draws() {
         source_size: None,
         tint: Color::rgba(1.0, 1.0, 1.0, 1.0),
         blend: BlendMode::Normal,
-        linear_filter: true,
+        sampling: crate::plan::ImageSampling::Linear,
     };
     let mut sizes = [Some((video, [0; 2]))];
     collect_video_sample_sizes(&[image(0.25, 1.0)], [1280, 720], &mut sizes);

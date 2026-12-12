@@ -219,9 +219,11 @@ impl GameplayClient {
             &config.cache,
             false,
         );
-        initial_frame.render_snapshot.target.clone_from(&config.target);
-        initial_frame.render_snapshot.effective_target_name =
-            config.effective_target.as_ref().map(|target| target.display_name().to_string());
+        apply_runtime_render_config_to_snapshot(
+            &mut initial_frame.render_snapshot,
+            &runtime.session,
+            &config,
+        );
         self.latest_frame = Some(Arc::new(initial_frame));
         let latest = Arc::new(Mutex::new(None));
         let stop = Arc::new(AtomicBool::new(false));
@@ -601,25 +603,7 @@ fn run(
         let snapshot = &mut frame.render_snapshot;
         judge_graph.publish(judge_graph_started.elapsed(), &mut note_graphs);
         snapshot.play_note_graphs.clone_from(&note_graphs);
-        crate::screens::play_loop::apply_play_arrange_to_snapshot(
-            snapshot,
-            &config.applied_arrange,
-        );
-        snapshot.target.clone_from(&config.target);
-        snapshot.effective_target_name =
-            config.effective_target.as_ref().map(|target| target.display_name().to_string());
-        snapshot.skin_attempt = config.skin_attempt;
-        snapshot.rule_mode_index =
-            crate::skin_extension::rule_mode_index(config.score_key.rule_mode);
-        snapshot.ln_score_policy_index =
-            Some(crate::skin_extension::ln_score_policy_index(config.score_key.ln_policy));
-        snapshot.practice_mode = config.practice_mode;
-        snapshot.score_save_enabled = !snapshot.autoplay
-            && !snapshot.replay_playback
-            && !config.practice_mode
-            && !config.score_save_disabled
-            && runtime.session.assist.score_update_enabled();
-        crate::screens::play_snapshot::refresh_play_skin_visuals(snapshot, &runtime.session);
+        apply_runtime_render_config_to_snapshot(snapshot, &runtime.session, &config);
         frame.render_snapshot.skin_events = history.iter().cloned().collect();
         let publication = Publication {
             generation,
@@ -635,6 +619,26 @@ fn run(
         drop(old);
         wait_for_next_update(&runtime, iteration_started);
     }
+}
+
+fn apply_runtime_render_config_to_snapshot(
+    snapshot: &mut RenderSnapshot,
+    session: &GameSession,
+    config: &RuntimeRenderConfig,
+) {
+    crate::screens::play_loop::apply_play_arrange_to_snapshot(snapshot, &config.applied_arrange);
+    snapshot.target.clone_from(&config.target);
+    snapshot.effective_target_name =
+        config.effective_target.as_ref().map(|target| target.display_name().to_string());
+    crate::screens::play_loop::apply_play_mode_to_snapshot(
+        snapshot,
+        config.skin_attempt,
+        config.score_key,
+        config.practice_mode,
+        config.score_save_disabled,
+        session.assist.score_update_enabled(),
+    );
+    crate::screens::play_snapshot::refresh_play_skin_visuals(snapshot, session);
 }
 
 fn wait_for_next_update(runtime: &GameplayRuntime, iteration_started: Instant) {

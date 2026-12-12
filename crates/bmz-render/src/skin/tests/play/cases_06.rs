@@ -625,7 +625,9 @@ fn skin_draw_options_match_live_score_ranks() {
 
 #[test]
 fn skin_document_shifts_judge_combo_numbers_beatoraja_style() {
-    let document: SkinDocument = serde_json::from_str(
+    use crate::plan::ImageSampling;
+
+    let mut document: SkinDocument = serde_json::from_str(
             r#"
             {
                 "type": 0,
@@ -656,43 +658,53 @@ fn skin_document_shifts_judge_combo_numbers_beatoraja_style() {
         )
         .unwrap();
     let sources = mock_source("1", 100.0, 100.0);
-    let items = document.static_render_items(
-        &sources,
-        &SkinDrawState {
-            judge_ms: judge_region_state(0, 100, 0).judge_ms,
-            judge_index: judge_region_state(0, 100, 0).judge_index,
-            judge_combo: {
-                let mut combo = [0; MAX_JUDGE_REGIONS];
-                combo[0] = 123;
-                combo
-            },
-            ..Default::default()
+    let state = SkinDrawState {
+        judge_ms: judge_region_state(0, 100, 0).judge_ms,
+        judge_index: judge_region_state(0, 100, 0).judge_index,
+        judge_combo: {
+            let mut combo = [0; MAX_JUDGE_REGIONS];
+            combo[0] = 123;
+            combo
         },
-        &SkinTextState::default(),
-    );
+        ..Default::default()
+    };
+    let items = document.static_render_items(&sources, &state, &SkinTextState::default());
 
     assert_eq!(items.len(), 4);
     assert!(matches!(items[0], SkinRenderItem::Image {
                 rect: Rect { x, .. },
-                linear_filter: false,
+                sampling: ImageSampling::Nearest,
                 ..
             } if approx_eq(x, 0.23)));
     // dst x 20 - w*6/2 = 5, align=2, shiftbase=3, judge x 30 - length/2 = 23
     assert!(matches!(items[1], SkinRenderItem::Image {
                 rect: Rect { x, .. },
-                linear_filter: true,
+                sampling: crate::plan::ImageSampling::BeatorajaBilinear,
                 ..
             } if approx_eq(x, 0.43)));
     assert!(matches!(items[2], SkinRenderItem::Image {
                 rect: Rect { x, .. },
-                linear_filter: true,
+                sampling: crate::plan::ImageSampling::BeatorajaBilinear,
                 ..
             } if approx_eq(x, 0.48)));
     assert!(matches!(items[3], SkinRenderItem::Image {
                 rect: Rect { x, .. },
-                linear_filter: true,
+                sampling: crate::plan::ImageSampling::BeatorajaBilinear,
                 ..
             } if approx_eq(x, 0.53)));
+
+    document.judge[0].images[0].filter = 1;
+    for (lr2_timing, expected) in
+        [(false, ImageSampling::BeatorajaBilinear), (true, ImageSampling::Linear)]
+    {
+        document.judge[0].images[0].lr2_timing = lr2_timing;
+        document.judge[0].numbers[0].lr2_timing = lr2_timing;
+        let items = document.static_render_items(&sources, &state, &SkinTextState::default());
+        assert_eq!(items.len(), 4);
+        assert!(items.iter().all(
+            |item| matches!(item, SkinRenderItem::Image { sampling, .. } if *sampling == expected)
+        ));
+    }
 }
 
 #[test]
