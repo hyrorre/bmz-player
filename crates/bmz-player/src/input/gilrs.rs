@@ -23,8 +23,7 @@ pub struct GilrsBackend {
     pending: Option<gilrs::Event>,
     #[cfg(target_os = "linux")]
     early_returns: u32,
-    #[cfg(target_os = "linux")]
-    held_buttons: std::collections::HashMap<(DeviceId, String), GilrsButtonEvent>,
+    held_buttons: std::collections::HashSet<(DeviceId, String)>,
     #[cfg(target_os = "linux")]
     diagnostics: Option<LinuxDiagnostics>,
 }
@@ -40,7 +39,6 @@ impl GilrsBackend {
             pending: None,
             #[cfg(target_os = "linux")]
             early_returns: 0,
-            #[cfg(target_os = "linux")]
             held_buttons: Default::default(),
             #[cfg(target_os = "linux")]
             diagnostics: bmz_core::latency::diagnostics_enabled().then(LinuxDiagnostics::default),
@@ -76,14 +74,28 @@ impl GilrsBackend {
                 diagnostics.event(time);
             }
             let timestamp = device_timestamp_from_system_time(time);
-            #[cfg(target_os = "linux")]
-            let first_button = output.buttons.len();
             match event {
                 EventType::ButtonPressed(button, code) => {
-                    process_button_event(id, button, code, true, timestamp, &mut output);
+                    process_button_event(
+                        id,
+                        button,
+                        code,
+                        true,
+                        timestamp,
+                        &mut self.held_buttons,
+                        &mut output,
+                    );
                 }
                 EventType::ButtonReleased(button, code) => {
-                    process_button_event(id, button, code, false, timestamp, &mut output);
+                    process_button_event(
+                        id,
+                        button,
+                        code,
+                        false,
+                        timestamp,
+                        &mut self.held_buttons,
+                        &mut output,
+                    );
                 }
                 EventType::AxisChanged(axis, value, code) => {
                     self.process_axis(id, axis, value, code, timestamp, &mut output);
@@ -92,32 +104,18 @@ impl GilrsBackend {
                     tracing::info!(gamepad = ?id, "gamepad connected");
                 }
                 EventType::Disconnected => {
-                    #[cfg(target_os = "linux")]
-                    {
-                        let device = gilrs_gamepad_device_id(id);
-                        self.analog.release_device(device, timestamp, &mut output.buttons);
-                        release_disconnected_buttons(
-                            &mut self.held_buttons,
-                            device,
-                            timestamp,
-                            &mut output.buttons,
-                        );
-                    }
+                    // gilrs may report a disconnect without individual button-up events.
+                    let device = gilrs_gamepad_device_id(id);
+                    self.analog.release_device(device, timestamp, &mut output.buttons);
+                    release_disconnected_buttons(
+                        &mut self.held_buttons,
+                        device,
+                        timestamp,
+                        &mut output.buttons,
+                    );
                     tracing::info!(gamepad = ?id, "gamepad disconnected");
                 }
                 _ => {}
-            }
-            #[cfg(target_os = "linux")]
-            for button in &output.buttons[first_button..] {
-                if button.synthesized_analog_axis || !button.name.starts_with("Button") {
-                    continue;
-                }
-                let key = (button.device_id, button.name.clone());
-                if button.pressed {
-                    self.held_buttons.insert(key, button.clone());
-                } else {
-                    self.held_buttons.remove(&key);
-                }
             }
         }
         self.analog.check_timeouts(Instant::now(), &mut output.buttons);
@@ -267,21 +265,23 @@ impl Drop for LinuxDiagnostics {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn release_disconnected_buttons(
-    held: &mut std::collections::HashMap<(DeviceId, String), GilrsButtonEvent>,
+    held: &mut std::collections::HashSet<(DeviceId, String)>,
     device: DeviceId,
     timestamp: DeviceTimestamp,
     output: &mut Vec<GilrsButtonEvent>,
 ) {
-    held.retain(|(id, _), event| {
+    held.retain(|(id, name)| {
         if *id != device {
             return true;
         }
-        let mut release = event.clone();
-        release.pressed = false;
-        release.timestamp = timestamp;
-        output.push(release);
+        output.push(GilrsButtonEvent {
+            name: name.clone(),
+            device_id: device,
+            pressed: false,
+            timestamp,
+            synthesized_analog_axis: false,
+        });
         false
     });
 }
@@ -305,11 +305,18 @@ fn process_button_event(
     code: gilrs::ev::Code,
     pressed: bool,
     timestamp: DeviceTimestamp,
+    held: &mut std::collections::HashSet<(DeviceId, String)>,
     output: &mut GilrsPollOutput,
 ) {
     let device_id = gilrs_gamepad_device_id(id);
     let raw_code = raw_code_from_gilrs(code);
     let mapped_control = raw_control_name(GilrsRawEventKind::Button, &raw_code);
+    let key = (device_id, mapped_control.clone());
+    if pressed {
+        held.insert(key);
+    } else {
+        held.remove(&key);
+    }
     output.raw_events.push(RawInputEvent {
         device_id,
         kind: RawInputEventKind::Button,
@@ -393,26 +400,20 @@ mod tests {
         assert_eq!(diagnostics.invalid, 2);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn disconnected_buttons_release_only_their_device() {
-        let mut held = std::collections::HashMap::new();
-        for id in [16, 17] {
-            held.insert(
-                (DeviceId(id), "Button1".into()),
-                GilrsButtonEvent {
-                    device_id: DeviceId(id),
-                    name: "Button1".into(),
-                    pressed: true,
-                    timestamp: test_timestamp(10),
-                    synthesized_analog_axis: false,
-                },
-            );
-        }
+        let mut held = std::collections::HashSet::from([
+            (DeviceId(16), "Button1".into()),
+            (DeviceId(17), "Button1".into()),
+        ]);
         let mut output = Vec::new();
         release_disconnected_buttons(&mut held, DeviceId(16), test_timestamp(20), &mut output);
+        release_disconnected_buttons(&mut held, DeviceId(16), test_timestamp(30), &mut output);
         assert_eq!(held.len(), 1);
+        assert!(held.contains(&(DeviceId(17), "Button1".into())));
         assert_eq!(output.len(), 1);
+        assert_eq!(output[0].device_id, DeviceId(16));
+        assert_eq!(output[0].name, "Button1");
         assert!(!output[0].pressed);
         assert_eq!(output[0].timestamp, test_timestamp(20));
     }

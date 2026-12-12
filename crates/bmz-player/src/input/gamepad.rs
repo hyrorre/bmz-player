@@ -1041,6 +1041,36 @@ mod tests {
     }
 
     #[test]
+    fn disconnect_releases_only_that_devices_scratch_and_digital_axes() {
+        for analog_scratch in [true, false] {
+            let config = GamepadScratchConfig { analog_scratch, ..Default::default() };
+            let mut processor = AnalogGamepadProcessor::new([config; 2], GamepadSlotMap::default());
+            let mut output = GamepadPollOutput::default();
+            for device in [DeviceId(16), DeviceId(17)] {
+                process_axis(&mut processor, device, 0.0, 1, &mut output);
+                process_axis(
+                    &mut processor,
+                    device,
+                    if analog_scratch { 0.2 } else { 0.95 },
+                    2,
+                    &mut output,
+                );
+            }
+            assert_eq!(processor.pressed_buttons().len(), 2);
+            output.buttons.clear();
+            processor.release_device(DeviceId(16), event_timestamp(3), &mut output.buttons);
+            processor.release_device(DeviceId(16), event_timestamp(4), &mut output.buttons);
+            assert_eq!(button_events(&output.buttons), [("Axis1+".into(), false)]);
+            assert_eq!(output.buttons[0].timestamp, event_timestamp(3));
+            assert_eq!(output.buttons[0].device_id, DeviceId(16));
+            let remaining = processor.pressed_buttons();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].device_id, DeviceId(17));
+            assert!(!processor.axis_prev.keys().any(|(id, _)| *id == DeviceId(16)));
+        }
+    }
+
+    #[test]
     fn analog_scratch_off_uses_axis_endpoints_without_tick_scroll() {
         let off = GamepadScratchConfig { analog_scratch: false, ..Default::default() };
         let mut processor = AnalogGamepadProcessor::new(

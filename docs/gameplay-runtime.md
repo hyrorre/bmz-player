@@ -83,6 +83,7 @@ WSOLAの入力から除く範囲と、加工後に倍率換算位置へ戻す範
   同じ利用可否判定を使い、HID登録は実際に生成したバックエンドに従います。
 - gilrs / experimental GameInputとanalog scratchのpolling・停止検知も入力スレッドで行います。
   GameInputの構築、COM使用、破棄は同じowner thread上に保ちます。
+- gilrsの切断イベントを受け取ったときは、その機器で押し続けていたボタンと軸だけを切断時刻で離します。
 - macOS GameControllerは専用の直列dispatch queueから直接SharedInputBackendへ配送します。
   macOS 14以降は入力履歴を通知時に全件drainし、11〜13は要素別callbackを使います。
   scratch停止は同じqueueの1ms timerで確認します。履歴の軸処理は入力サンプル時刻で進めます。
