@@ -4,6 +4,7 @@ import { db, schema } from 'hub:db'
 import { blob } from 'hub:blob'
 import { isError } from 'h3'
 import { requireScoreWriteAllowed } from '../../../../../services/moderation/enforcement'
+import { deleteRetiredReplayBlob } from '../../../../../services/storage_cleanup'
 import { requireIrUser } from '../../../../../utils/auth'
 import { REPLAY_UPLOAD_RATE_LIMIT, checkUserRateLimit } from '../../../../../utils/rate_limit'
 
@@ -75,7 +76,7 @@ export default defineEventHandler(async (event) => {
     status: 'pending_upload' as const,
     updatedAt: new Date(),
   }
-  const changed = await db
+  const replace = db
     .insert(schema.replayObjects)
     .values(values)
     .onConflictDoUpdate({
@@ -101,13 +102,35 @@ export default defineEventHandler(async (event) => {
         : sql`false`,
     })
     .returning({ id: schema.replayObjects.id })
+  // Record the old path in the same transaction, only if this intent won.
+  // An interrupted response or failed R2 delete must not lose the last reference.
+  const retire =
+    previous?.objectPath &&
+    db
+      .insert(schema.replayBlobDeletions)
+      .select(
+        db
+          .select({
+            objectPath: sql<string>`${previous.objectPath}`.as('object_path'),
+            nextAttemptAt: sql<number>`0`.as('next_attempt_at'),
+            failedAttempts: sql<number>`0`.as('failed_attempts'),
+          })
+          .from(schema.replayObjects)
+          .where(
+            and(
+              eq(schema.replayObjects.scoreId, score.id),
+              eq(schema.replayObjects.objectPath, objectPath),
+            ),
+          ),
+      )
+      .onConflictDoNothing()
+  const changed = retire ? (await db.batch([replace, retire]))[0] : await replace
   if (changed.length === 0) {
     throw createError({ statusCode: 409, statusMessage: 'Replay upload intent changed' })
   }
 
   if (previous?.objectPath) {
-    // Every intent and PUT uses a new path, so cleanup cannot delete a newer upload.
-    await blob.del(previous.objectPath).catch(() => {})
+    await deleteRetiredReplayBlob(previous.objectPath)
   }
 
   return uploadTarget(objectPath)

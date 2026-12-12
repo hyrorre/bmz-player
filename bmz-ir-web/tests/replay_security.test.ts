@@ -17,6 +17,7 @@ mock.module('../server/utils/rate_limit', () => ({
 }))
 const objects = new Map<string, Uint8Array>()
 let onRead: (() => Promise<void>) | undefined
+let onWrite: (() => Promise<void>) | undefined
 let onDelete: (() => Promise<void>) | undefined
 let failDelete = false
 let failHead = false
@@ -29,6 +30,7 @@ mock.module('hub:blob', () => ({
     },
     put: async (path: string, bytes: Uint8Array) => {
       objects.set(path, bytes.slice())
+      await onWrite?.()
     },
     del: async (paths: string | string[]) => {
       if (failDelete) throw new Error('fixture storage unavailable')
@@ -103,11 +105,13 @@ await db.insert(schema.scores).values({
 afterAll(() => client.close())
 beforeEach(async () => {
   onRead = undefined
+  onWrite = undefined
   onDelete = undefined
   failDelete = false
   failHead = false
   objects.clear()
   await db.delete(schema.replayObjects)
+  await db.delete(schema.replayBlobDeletions)
 })
 const event = (uploadId = '', body = Promise.resolve(good)) =>
   ({ uploadId, body }) as unknown as H3Event
@@ -115,6 +119,130 @@ const intent = async () =>
   new URL((await uploadUrl(event())).upload_url).searchParams.get('upload_id')!
 const current = () =>
   db.query.replayObjects.findFirst({ where: eq(schema.replayObjects.scoreId, 'score') })
+
+const queued = async () =>
+  (await db.select().from(schema.replayBlobDeletions)).map((row) => row.objectPath)
+
+test('a failed replacement cleanup cannot orphan the previous rejected upload', async () => {
+  const warning = spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    await upload(event(await intent(), Promise.resolve(bad)))
+    const oldPath = (await current())!.objectPath!
+    failDelete = true
+    expect((await verify(event())).status).toBe('rejected')
+    const next = await intent()
+    expect(await queued()).toEqual([oldPath])
+    await upload(event(next))
+    await verify(event())
+    const published = (await current())!.objectPath!
+    expect(objects.size).toBe(2)
+    failDelete = false
+    await cleanupIrStorage(new Date(Date.now() + 2 * UNVERIFIED_REPLAY_RETENTION_MS))
+    expect(await queued()).toEqual([])
+    expect([...objects.keys()]).toEqual([published])
+  } finally {
+    warning.mockRestore()
+  }
+})
+
+test('a failed upload adoption leaves its already-written bytes queued for cleanup', async () => {
+  const id = await intent()
+  await client.execute(`CREATE TRIGGER fail_upload BEFORE UPDATE ON replay_objects
+    WHEN NEW.status = 'uploaded' BEGIN SELECT RAISE(ABORT, 'adoption failed'); END`)
+  try {
+    await expect(upload(event(id))).rejects.toThrow()
+  } finally {
+    await client.execute('DROP TRIGGER fail_upload')
+  }
+  expect(objects.size).toBe(1)
+  expect(await queued()).toEqual([...objects.keys()])
+  expect((await current())!.status).toBe('pending_upload')
+  await upload(event(id))
+  await verify(event())
+  const published = (await current())!.objectPath!
+  await cleanupIrStorage(new Date(Date.now() + 2 * UNVERIFIED_REPLAY_RETENTION_MS))
+  expect([...objects.keys()]).toEqual([published])
+  expect(await queued()).toEqual([])
+})
+
+test('replacement and retirement roll back together if the deletion queue is unavailable', async () => {
+  await upload(event(await intent()))
+  const old = (await current())!
+  await client.execute(`CREATE TRIGGER fail_retire BEFORE INSERT ON replay_blob_deletions
+    BEGIN SELECT RAISE(ABORT, 'retirement failed'); END`)
+  try {
+    await expect(intent()).rejects.toThrow()
+  } finally {
+    await client.execute('DROP TRIGGER fail_retire')
+  }
+  expect((await current())!.objectPath).toBe(old.objectPath)
+  expect((await verify(event())).status).toBe('verified')
+  expect(await queued()).toEqual([])
+})
+
+test('a superseded PUT stays queued if storage deletion fails after writing', async () => {
+  const warning = spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const id = await intent()
+    onWrite = async () => {
+      onWrite = undefined
+      await intent()
+      failDelete = true
+    }
+    await expect(upload(event(id))).rejects.toMatchObject({ statusCode: 409 })
+    expect(objects.size).toBe(1)
+    expect(await queued()).toEqual([...objects.keys()])
+    failDelete = false
+    await cleanupIrStorage(new Date(Date.now() + 2 * UNVERIFIED_REPLAY_RETENTION_MS))
+    expect(await queued()).toEqual([])
+    expect(objects.size).toBe(0)
+  } finally {
+    warning.mockRestore()
+  }
+})
+
+test('a delayed PUT cannot publish bytes after its cleanup reservation has expired', async () => {
+  const warning = spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const id = await intent()
+    onWrite = async () => {
+      const [path, bytes] = [...objects.entries()][0]!
+      await db.update(schema.replayBlobDeletions).set({ nextAttemptAt: new Date(0) })
+      await cleanupIrStorage()
+      expect(await queued()).toEqual([])
+      // The R2 write completes after the cleanup run.
+      objects.set(path, bytes)
+      failDelete = true
+    }
+    await expect(upload(event(id))).rejects.toMatchObject({ statusCode: 409 })
+    expect((await current())!.status).toBe('pending_upload')
+    expect(await queued()).toEqual([...objects.keys()])
+    failDelete = false
+    await cleanupIrStorage()
+    expect(objects.size).toBe(0)
+  } finally {
+    warning.mockRestore()
+  }
+})
+
+test('a lost D1 acknowledgement after adoption never deletes the committed bytes', async () => {
+  const id = await intent()
+  const batch = client.batch.bind(client)
+  const fault = spyOn(client, 'batch').mockImplementationOnce(async (...args) => {
+    await batch(...args)
+    throw new Error('response lost after commit')
+  })
+  try {
+    await expect(upload(event(id))).rejects.toThrow()
+  } finally {
+    fault.mockRestore()
+  }
+  expect((await current())?.status).toBe('uploaded')
+  expect(await queued()).toEqual([])
+  expect((await verify(event())).status).toBe('verified')
+  await cleanupIrStorage(new Date(Date.now() + 2 * UNVERIFIED_REPLAY_RETENTION_MS))
+  expect(objects.size).toBe(1)
+})
 
 test('a delayed concurrent PUT cannot replace verified bytes', async () => {
   const id = await intent()

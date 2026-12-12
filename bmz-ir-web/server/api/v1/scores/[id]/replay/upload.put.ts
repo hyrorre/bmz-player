@@ -1,8 +1,12 @@
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, exists, inArray, sql } from 'drizzle-orm'
 import { createHash, randomUUID } from 'node:crypto'
 import { blob } from 'hub:blob'
 import { db, schema } from 'hub:db'
 import { requireScoreWriteAllowed } from '../../../../../services/moderation/enforcement'
+import {
+  deleteRetiredReplayBlob,
+  UNVERIFIED_REPLAY_RETENTION_MS,
+} from '../../../../../services/storage_cleanup'
 import { requireIrUser } from '../../../../../utils/auth'
 import { REPLAY_UPLOAD_RATE_LIMIT, checkUserRateLimit } from '../../../../../utils/rate_limit'
 import { readReplayBody } from '../../../../../utils/replay_body'
@@ -63,10 +67,15 @@ export default defineEventHandler(async (event) => {
   }
   // Concurrent PUTs must never overwrite bytes that verification has already read.
   const objectPath = `${replay.objectPath}/${randomUUID()}`
+  // Reserve cleanup before writing R2. Even if the process stops or D1 fails
+  // after PUT, scheduled cleanup can find the unadopted generation.
+  const queue = schema.replayBlobDeletions
+  const expiresAt = new Date(Date.now() + UNVERIFIED_REPLAY_RETENTION_MS)
+  await db.insert(queue).values({ objectPath, nextAttemptAt: expiresAt })
   await blob.put(objectPath, body, {
     contentType: 'application/octet-stream',
   })
-  const changed = await db
+  const adopt = db
     .update(schema.replayObjects)
     .set({ objectPath, status: 'uploaded', sizeBytes: body.length, updatedAt: new Date() })
     .where(
@@ -74,11 +83,41 @@ export default defineEventHandler(async (event) => {
         eq(schema.replayObjects.id, replay.id),
         eq(schema.replayObjects.objectPath, replay.objectPath),
         eq(schema.replayObjects.status, 'pending_upload'),
+        sql`unixepoch('subsec') * 1000 < ${expiresAt.getTime()}`,
+        exists(
+          db
+            .select({ objectPath: queue.objectPath })
+            .from(queue)
+            .where(and(eq(queue.objectPath, objectPath), eq(queue.nextAttemptAt, expiresAt))),
+        ),
       ),
     )
     .returning({ id: schema.replayObjects.id })
+  // Publication and removal of the reservation commit together. A lost DB
+  // acknowledgement is ambiguous, so never delete bytes on a thrown error.
+  const [changed] = await db.batch([
+    adopt,
+    db.delete(queue).where(
+      and(
+        eq(queue.objectPath, objectPath),
+        exists(
+          db
+            .select({ id: schema.replayObjects.id })
+            .from(schema.replayObjects)
+            .where(
+              and(
+                eq(schema.replayObjects.id, replay.id),
+                eq(schema.replayObjects.objectPath, objectPath),
+              ),
+            ),
+        ),
+      ),
+    ),
+  ])
   if (changed.length === 0) {
-    await blob.del(objectPath).catch(() => {})
+    // Cleanup may have consumed an expired reservation before R2 completed.
+    await db.insert(queue).values({ objectPath }).onConflictDoNothing()
+    await deleteRetiredReplayBlob(objectPath)
     throw createError({ statusCode: 409, statusMessage: 'Replay upload intent changed' })
   }
 

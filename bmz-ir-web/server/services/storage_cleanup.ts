@@ -14,6 +14,18 @@ interface RejectedReplay {
   objectPath: string
 }
 
+/** The caller has already retired this unique generation and queued it durably. */
+export async function deleteRetiredReplayBlob(objectPath: string) {
+  try {
+    await blob.del(objectPath)
+    const queue = schema.replayBlobDeletions
+    await db.delete(queue).where(eq(queue.objectPath, objectPath))
+  } catch (error) {
+    // Deleting the same immutable key again during scheduled cleanup is safe.
+    console.warn('retired replay blob deletion deferred', error)
+  }
+}
+
 /** Paths are unique per upload/PUT. Never clear a newer generation's reference. */
 export async function deleteRejectedReplayBlobs(rows: RejectedReplay[]): Promise<number> {
   if (rows.length === 0) return 0
