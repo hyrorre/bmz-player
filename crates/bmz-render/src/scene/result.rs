@@ -320,6 +320,8 @@ pub struct ResultSnapshot {
     pub stagefile_background: bool,
     /// ロード済み `#STAGEFILE` の画像サイズ。
     pub stagefile_image_size: Option<SkinImageSize>,
+    /// Just-finished chart for an individual course result, including the final chart.
+    pub course_stage: Option<crate::snapshot::CourseStageMarker>,
     /// beatoraja STRING_COURSE1_TITLE..10_TITLE (150..159) for course results.
     pub course_titles: [String; 10],
     /// LR2 course stage levels (number 250..259) for course results.

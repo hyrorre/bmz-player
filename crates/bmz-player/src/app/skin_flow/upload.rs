@@ -418,7 +418,7 @@ impl WinitApp {
                 .unwrap_or_default(),
             );
         }
-        if let Some(stage) = self.current_course_stage_marker() {
+        if let Some(stage) = self.result_course_stage_marker() {
             apply_course_mode_lua_options(&mut runtime_state, Some(stage));
         }
         if let ResultSkinSlot::Course = slot
