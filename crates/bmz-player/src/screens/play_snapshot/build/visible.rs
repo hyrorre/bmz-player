@@ -27,12 +27,17 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
     let cursor_tick = scroll.cursor_tick(scroll_time);
     let tick_upper_bound = scroll.simple_tick_upper_bound(cursor_tick);
 
-    if snapshot.judge_area && !session.player_two {
+    if snapshot.judge_area {
         let judge_now = session.timing_map.reflected_judge_time(lane_render_now);
-        snapshot.judge_area_key_y =
-            judge_area_edges(&scroll, cursor_tick, judge_now, session.judge.window_set.note);
-        snapshot.judge_area_scratch_y =
-            judge_area_edges(&scroll, cursor_tick, judge_now, session.judge.window_set.scratch);
+        let edges = |window| judge_area_edges(&scroll, cursor_tick, judge_now, window);
+        if !session.player_two {
+            snapshot.judge_area_key_y = edges(session.judge.window_set.note);
+            snapshot.judge_area_scratch_y = edges(session.judge.window_set.scratch);
+        } else if let Some(local) = snapshot.opponent.as_mut().and_then(|o| o.local.as_deref_mut())
+        {
+            local.judge_area_key_y = edges(session.judge.window_set.note);
+            local.judge_area_scratch_y = edges(session.judge.window_set.scratch);
+        }
     }
 
     populate_visible_notes(
@@ -44,7 +49,7 @@ pub(in crate::screens::play_snapshot) fn populate_visible_playfield(
         tick_upper_bound,
         cache,
     );
-    if !session.player_two {
+    if !session.player_two || snapshot.opponent.as_ref().is_some_and(|o| o.local.is_some()) {
         populate_visible_guide_lines(
             snapshot,
             session,
@@ -217,7 +222,7 @@ fn scratch_notes_hidden(
 ) -> bool {
     session.hide_auto_scratch_notes
         && matches!(lane, Lane::Scratch | Lane::Scratch2)
-        && snapshot.auto_note_lanes[lane.index()]
+        && snapshot.auto_note_lanes[session.output_lane(lane).index()]
 }
 
 fn populate_visible_guide_lines(
@@ -230,17 +235,30 @@ fn populate_visible_guide_lines(
 ) {
     let visible_from = scroll.visibility_start(scroll_time);
     let tick_range = tick_upper_bound.map(|upper| (cursor_tick, upper));
+    let (bars, bpms, stops, times) = if session.player_two {
+        let Some(second) = snapshot.opponent.as_mut().and_then(|o| o.local.as_mut()) else {
+            return;
+        };
+        (
+            &mut second.bar_lines,
+            &mut second.bpm_lines,
+            &mut second.stop_lines,
+            &mut second.time_lines,
+        )
+    } else {
+        (
+            &mut snapshot.bar_lines,
+            &mut snapshot.bpm_lines,
+            &mut snapshot.stop_lines,
+            &mut snapshot.time_lines,
+        )
+    };
     for bar in visible_bar_lines(&session.chart.bar_lines, visible_from, tick_upper_bound) {
         let Some(alpha) = constant_object_alpha(session, scroll_time, bar.time) else {
             continue;
         };
         if let Some(y) = scroll.visible_y_at_tick(bar.scroll_tick(), bar.time, cursor_tick) {
-            snapshot.bar_lines.push(VisibleBarLine {
-                time: bar.time,
-                y,
-                alpha,
-                label: String::new(),
-            });
+            bars.push(VisibleBarLine { time: bar.time, y, alpha, label: String::new() });
         }
     }
     for event in visible_timing_events(&session.chart.timing_events, visible_from, tick_range) {
@@ -260,10 +278,10 @@ fn populate_visible_guide_lines(
                     bpm,
                     snapshot.playback_rate_percent.unwrap_or(100),
                 );
-                (format!("BPM{}", bpm as i32), &mut snapshot.bpm_lines)
+                (format!("BPM{}", bpm as i32), &mut *bpms)
             }
             TimingEventKind::Stop { duration_us } => {
-                (format!("STOP {}ms", duration_us / 1_000), &mut snapshot.stop_lines)
+                (format!("STOP {}ms", duration_us / 1_000), &mut *stops)
             }
             TimingEventKind::BpmReflection => continue,
         };
@@ -279,7 +297,7 @@ fn populate_visible_guide_lines(
             continue;
         };
         if let Some(y) = scroll.visible_y_at_time(time, cursor_tick) {
-            snapshot.time_lines.push(VisibleBarLine {
+            times.push(VisibleBarLine {
                 time,
                 y,
                 alpha,
@@ -341,6 +359,12 @@ fn populate_visible_long_notes(
             alpha,
         });
     }
+    // Judgment stops on a failed side. Its frozen LN/HCN holds must not
+    // keep the active body texture lit while the other player continues.
+    let failed =
+        snapshot.opponent.as_ref().and_then(|o| o.local.as_deref()).is_some_and(|local| {
+            if session.player_two { local.failed } else { local.primary_failed }
+        });
     for (pair_index, long) in visible_long_notes(
         &session.chart.long_notes,
         &cache.long_note_index,
@@ -365,7 +389,11 @@ fn populate_visible_long_notes(
             continue;
         }
         let mode = long.mode.unwrap_or(session.chart.metadata.long_note_mode);
-        let body_state = long_body_state(session, chart_now, pair_index, long, mode);
+        let body_state = if failed {
+            LongBodyState::Inactive
+        } else {
+            long_body_state(session, chart_now, pair_index, long, mode)
+        };
         if scroll.reflection_tick.is_some()
             && session.judge.judged_notes.contains_key(&long.start_note_id)
             && session.judge.lanes[long.lane.index()]

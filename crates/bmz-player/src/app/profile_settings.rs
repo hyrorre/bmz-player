@@ -91,6 +91,16 @@ impl WinitApp {
             self.play.play_media_cache = None;
         }
         self.sync_changed_select_score_context(SelectScoreContext::from_play(&before.play));
+        if self.select.session_mode == SessionMode::LocalBattle
+            && before.play.assist != self.boot.profile_config.play.assist
+        {
+            // The cached charts already include assists and the split BGM.
+            // Replay the saved seeds against the source, keeping static BGA.
+            self.invalidate_play_preload();
+            if let Some(cache) = self.play.play_media_cache.as_mut() {
+                cache.prepared_chart = None;
+            }
+        }
         if select_entry.is_none()
             && (before.play.key_mode_conversion
                 != self.boot.profile_config.play.key_mode_conversion

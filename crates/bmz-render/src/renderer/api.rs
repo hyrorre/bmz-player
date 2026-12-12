@@ -714,6 +714,9 @@ impl Renderer {
         y: f32,
     ) -> Option<SkinClickHit> {
         let document = self.result_skin_context.document()?;
+        if crate::plan::full_local_battle_result(snapshot, Some(document)) {
+            return None;
+        }
         let mut state = crate::plan::result_skin_draw_state_for_document(snapshot, document);
         state.start_input_ms =
             crate::skin::skin_start_input_elapsed_ms(state.elapsed_ms, document.input);
@@ -730,6 +733,9 @@ impl Renderer {
     ) -> Option<SkinSliderHit> {
         let (x, y) = self.result_skin_canvas_point(x, y)?;
         let document = self.result_skin_context.document()?;
+        if crate::plan::full_local_battle_result(snapshot, Some(document)) {
+            return None;
+        }
         let mut state = crate::plan::result_skin_draw_state_for_document(snapshot, document);
         state.start_input_ms =
             crate::skin::skin_start_input_elapsed_ms(state.elapsed_ms, document.input);
@@ -747,6 +753,9 @@ impl Renderer {
     ) -> Option<SkinSliderHit> {
         let (x, y) = self.result_skin_canvas_point_clamped(x, y);
         let document = self.result_skin_context.document()?;
+        if crate::plan::full_local_battle_result(snapshot, Some(document)) {
+            return None;
+        }
         let mut state = crate::plan::result_skin_draw_state_for_document(snapshot, document);
         state.start_input_ms =
             crate::skin::skin_start_input_elapsed_ms(state.elapsed_ms, document.input);

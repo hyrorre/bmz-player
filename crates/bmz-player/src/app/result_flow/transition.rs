@@ -188,6 +188,23 @@ impl WinitApp {
             return false;
         }
         let pressed = input.pressed();
+        if self.play.pending_decide.as_ref().is_some_and(|d| d.options.local_battle.is_some()) {
+            // Cancellation chords must belong to the same person.
+            let mut held = [(false, false, false); 2];
+            for (device, key) in self.input.pressed_sources() {
+                let control = self.resolve_scene_source(device, key);
+                let side = usize::from(self.select.select_keys.player2_action(key, control.slot));
+                held[side].0 |= control.is_start();
+                held[side].1 |= control.is_e2();
+                held[side].2 |= control.is_e3();
+            }
+            if pressed
+                && held.into_iter().any(|(e1, e2, e3)| decide_cancel_chord_pressed(e1, e2, e3))
+            {
+                self.begin_decide_fadeout(true);
+            }
+            return true;
+        }
         self.play.decide_e1_held = self.input.start_held;
         self.play.play_e2_held = self.input.select_held;
         self.play.play_e3_held = self.input.select_e_action_holds.contains(&InputActionConfig::E3);

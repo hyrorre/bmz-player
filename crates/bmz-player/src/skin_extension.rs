@@ -51,6 +51,7 @@ pub(crate) const fn session_mode_index(mode: SessionMode) -> usize {
         SessionMode::Autoplay => 2,
         SessionMode::AutoplayBattle => 3,
         SessionMode::GBattle => 4,
+        SessionMode::LocalBattle => 5,
     }
 }
 
@@ -182,6 +183,7 @@ mod tests {
         assert_eq!(session_mode_index(SessionMode::Autoplay), 2);
         assert_eq!(session_mode_index(SessionMode::AutoplayBattle), 3);
         assert_eq!(session_mode_index(SessionMode::GBattle), 4);
+        assert_eq!(session_mode_index(SessionMode::LocalBattle), 5);
 
         let score_policies = [
             LnScorePolicy::AutoLn,

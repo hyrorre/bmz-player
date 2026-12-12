@@ -53,6 +53,46 @@ fn assert_playfield_eq(actual: &RenderSnapshot, expected: &RenderSnapshot) {
 }
 
 #[test]
+fn local_battle_projects_each_end_timer_and_judge_area_from_its_own_chart() {
+    use crate::select_options::SessionMode;
+    let profile = ProfileConfig::new_default("test", "Test", 1);
+    let mut a = chart();
+    let mut b = a.clone();
+    a.lane_notes[Lane::Key1.index()][0].time = TimeUs(1_000_000);
+    b.lane_notes[Lane::Key1.index()][0].time = TimeUs(20_000_000);
+    let mut game = build_game_session(
+        Arc::new(a),
+        &profile,
+        PlaySessionOptions {
+            session_mode: SessionMode::LocalBattle,
+            opponent_chart: Some(Arc::new(b)),
+            ..Default::default()
+        },
+    );
+    game.assist.judge_area = true;
+    game.hispeed = 1.5;
+    game.local_player_mut().unwrap().hispeed = 3.0;
+    let cache = PlayRenderSnapshotCache::from_chart(&game.chart);
+    let mut pool = PlayfieldProjection::pool(&game, &cache);
+    let projection = Arc::get_mut(&mut pool[0]).unwrap();
+    projection.update(&game, TimeUs(0));
+    let mut clock = ProjectionClock::default();
+    for (now, elapsed) in [(2_000_000, None), (20_120_000, Some(120))] {
+        let direct = build_render_snapshot(&game, TimeUs(now), &[], None);
+        let mut projected = base(&game, TimeUs(0), &cache);
+        projection.project(&mut projected, TimeUs(now), &mut clock);
+        for snapshot in [&direct, &projected] {
+            assert_eq!(snapshot.end_of_note_elapsed_ms, Some((now / 1000 - 1000) as i32));
+            let other = snapshot.opponent.as_ref().unwrap();
+            assert_eq!(other.end_of_note_elapsed_ms, elapsed);
+            let local = other.local.as_ref().unwrap();
+            assert!(local.judge_area_key_y[0] > snapshot.judge_area_key_y[0]);
+            assert!(local.judge_area_scratch_y[0] > snapshot.judge_area_scratch_y[0]);
+        }
+    }
+}
+
+#[test]
 fn hidden_notes_follow_the_projection_clock() {
     let mut chart = chart();
     let mut hidden = chart.lane_notes[Lane::Key1.index()][0].clone();

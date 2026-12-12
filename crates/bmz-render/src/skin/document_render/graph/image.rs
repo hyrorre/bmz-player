@@ -37,7 +37,28 @@ macro_rules! skin_document_render_graph_image_methods {
             state: &SkinDrawState,
             sources: &HashMap<String, SkinDocumentTexture>,
         ) -> Option<SkinRenderItem> {
-            let progress = skin_slider_progress(slider, state)?;
+            // Resolve once before applying travel. Type 5 defaults to 2P,
+            // but explicit ownership also controls the linked LIFT clip.
+            let second = state.local_player().is_some()
+                && match destination.bmz_battle_side {
+                    1 => false,
+                    2 => true,
+                    _ => {
+                        slider.slider_type == 5
+                            || destination_is_player2(destination, &frame, state)
+                    }
+                };
+            let progress = if matches!(slider.slider_type, 4 | 5)
+                && slider.value.is_none()
+                && slider.value_expr.trim().is_empty()
+                && second
+                && let Some(player) = state.local_player()
+            {
+                let cover = player.effective_cover();
+                (cover > 0.0).then_some(cover)?
+            } else {
+                skin_slider_progress(slider, state)?
+            };
             let source = sources.get(&slider.src)?;
             let source_width = source.source_size.width.max(1.0);
             let source_height = source.source_size.height.max(1.0);
@@ -84,16 +105,18 @@ macro_rules! skin_document_render_graph_image_methods {
                 3 => frame.x -= offset,
                 _ => {}
             }
-            if slider.slider_type == 4
+            if (slider.slider_type == 4
+                || (slider.slider_type == 5 && state.local_player().is_some()))
                 && let Some((disappear_line, link_lift)) = self.disappear_line_for_lane_cover_clip()
             {
-                clip_skin_cover_to_disappear_line(
-                    &mut frame,
-                    &mut uv,
-                    disappear_line,
-                    link_lift,
-                    state,
-                );
+                let lift = if !link_lift {
+                    0
+                } else if second {
+                    state.second_offsets_px[0]
+                } else {
+                    state.offset_lift_px
+                };
+                clip_skin_cover_with_lift(&mut frame, &mut uv, disappear_line, lift);
                 if frame.h <= 0 {
                     return None;
                 }
@@ -142,6 +165,7 @@ macro_rules! skin_document_render_graph_image_methods {
                 cover.disappear_line,
                 cover.is_disappear_line_link_lift,
                 state,
+                destination,
             );
             if frame.h <= 0 {
                 return None;

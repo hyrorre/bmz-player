@@ -100,10 +100,7 @@ pub struct GameplayClient {
 
 impl GameplayClient {
     pub fn new(session: GameSession) -> Self {
-        let final_notes_processed = Arc::new(AtomicBool::new(
-            session.judge.is_exhausted(&session.chart)
-                && bmz_gameplay::session::conditional::next_evaluation(&session).is_none(),
-        ));
+        let final_notes_processed = Arc::new(AtomicBool::new(session.all_notes_processed()));
         Self {
             session: PlaySessionObservation::from_session(&session),
             final_notes_processed,
@@ -127,11 +124,7 @@ impl GameplayClient {
             self.local.as_mut().expect("prepared session cannot be edited after runtime start");
         let result = edit(&mut runtime.session);
         self.session = PlaySessionObservation::from_session(&runtime.session);
-        self.final_notes_processed.store(
-            runtime.session.judge.is_exhausted(&runtime.session.chart)
-                && bmz_gameplay::session::conditional::next_evaluation(&runtime.session).is_none(),
-            Ordering::Release,
-        );
+        self.final_notes_processed.store(runtime.session.all_notes_processed(), Ordering::Release);
         result
     }
 
@@ -139,12 +132,8 @@ impl GameplayClient {
         if let Some(runtime) = &mut self.local {
             edit(&mut runtime.session);
             self.session = PlaySessionObservation::from_session(&runtime.session);
-            self.final_notes_processed.store(
-                runtime.session.judge.is_exhausted(&runtime.session.chart)
-                    && bmz_gameplay::session::conditional::next_evaluation(&runtime.session)
-                        .is_none(),
-                Ordering::Release,
-            );
+            self.final_notes_processed
+                .store(runtime.session.all_notes_processed(), Ordering::Release);
             return true;
         }
         let Some(worker) = &self.worker else {
@@ -210,7 +199,7 @@ impl GameplayClient {
                 mine_hits: Vec::new(),
                 keysound_volumes: Vec::new(),
                 skin_events: Vec::new(),
-                state: runtime.session.state,
+                state: runtime.session.play_state(),
             },
             config.best_ex_score,
             config.best_ghost.as_deref(),
@@ -424,6 +413,8 @@ fn run(
         effects.bind_play(stop.clone());
     }
     let mut graph = ResultGraphCollector::for_runtime(&runtime.session.chart);
+    let mut local_graph =
+        runtime.session.local_player().map(|s| ResultGraphCollector::for_runtime(&s.chart));
     let mut comparison_graphs: Vec<_> = runtime
         .session
         .comparisons
@@ -443,10 +434,12 @@ fn run(
     let mut last_time = TimeUs(i64::MIN);
     let mut last_publication = Instant::now() - Duration::from_secs(1);
     let mut hispeed_transition = HispeedTransition::new(runtime.session.hispeed);
+    let mut second_hispeed =
+        runtime.session.local_player().map(|s| HispeedTransition::new(s.hispeed));
     runtime.session.input_system.backend.set_waker(Some(thread::current()));
     while !stop.load(Ordering::Acquire) {
         let iteration_started = Instant::now();
-        let previous_state = runtime.session.state;
+        let previous_state = runtime.session.play_state();
         for edit in commands.try_iter().take(COMMAND_CAPACITY) {
             edit(&mut runtime.session);
         }
@@ -460,11 +453,7 @@ fn run(
         }
         let previous_chart = runtime.session.chart.clone();
         let mut frame = runtime.advance(&audio);
-        final_notes_processed.store(
-            runtime.session.judge.is_exhausted(&runtime.session.chart)
-                && bmz_gameplay::session::conditional::next_evaluation(&runtime.session).is_none(),
-            Ordering::Release,
-        );
+        final_notes_processed.store(runtime.session.all_notes_processed(), Ordering::Release);
         if !Arc::ptr_eq(&previous_chart, &runtime.session.chart) {
             config.cache = PlayRenderSnapshotCache::from_chart(&runtime.session.chart);
             judge_graph.rebind_chart(
@@ -480,9 +469,26 @@ fn run(
             Instant::now(),
             Duration::from_millis(u64::from(hispeed_transition_ms.load(Ordering::Relaxed))),
         );
+        if let (Some(other), Some(transition)) =
+            (&runtime.session.opponent.local, &mut second_hispeed)
+        {
+            transition.retarget(
+                other.session.hispeed,
+                Instant::now(),
+                Duration::from_millis(u64::from(other.hispeed_transition_ms)),
+            );
+        }
         if let Some(effects) = &config.effects {
             if runtime.session.guide_se_enabled {
-                for event in &frame.judgements {
+                // Guide SE is a shared output option, including temporary
+                // CLI overrides and changes made during play.
+                let second = runtime
+                    .session
+                    .opponent
+                    .local
+                    .as_ref()
+                    .map_or(&[][..], |other| other.frame_judgements.as_slice());
+                for event in frame.judgements.iter().chain(second) {
                     effects.play(crate::system_sound::guide_se_for_judge(event.judge));
                 }
             }
@@ -520,7 +526,18 @@ fn run(
         if let Some(probe) = &config.probe {
             probe.record(&runtime.session, &audio);
         }
-        let terminal = matches!(runtime.session.state, PlayState::Finished | PlayState::Failed);
+        if let (Some(other), Some(collector)) = (&runtime.session.opponent.local, &mut local_graph)
+        {
+            collector.record_scoring_frame(
+                &other.session,
+                frame.times.audio_now,
+                &other.frame_judgements,
+            );
+            if let Some(at) = other.session.scoring_closed_at {
+                collector.record_terminal_gauges(&other.session.gauge, at);
+            }
+        }
+        let terminal = matches!(frame.state, PlayState::Finished | PlayState::Failed);
         let play_duration_ms =
             (runtime.session.audio_clock.elapsed_since(TimeUs(0)).0.max(0) / 1000) as u64;
         if result.is_none()
@@ -529,14 +546,17 @@ fn run(
                 .comparisons
                 .iter()
                 .all(|rule| rule.session.scoring_closed_at.is_some())
-            && let Some(settled_at) = runtime.session.result_settled_at()
+            && let Some(settled_at) = runtime.session.battle_settled_at()
         {
             // The session closed scoring after this update's last input batch.
             // Score, lamp, every gauge, combo, judgements, replay and course carry
             // all come from this one state, and the gauge history gets the same
             // values as its end point instead of waiting for the next 500ms sample.
             let mut result_graph = graph.clone();
-            result_graph.record_terminal_gauges(&runtime.session.gauge, settled_at);
+            result_graph.record_terminal_gauges(
+                &runtime.session.gauge,
+                runtime.session.scoring_closed_at.unwrap_or(settled_at),
+            );
             result = Some(Arc::new(RuntimeResult {
                 snapshot: FinishSessionSnapshot::from_session_with_graphs(
                     &runtime.session,
@@ -544,6 +564,7 @@ fn run(
                     &config.applied_arrange,
                     Some(last_time),
                     &comparison_graphs,
+                    local_graph.as_ref(),
                 ),
                 graph: result_graph,
                 settled_at,
@@ -590,6 +611,7 @@ fn run(
         let projection_state = Arc::get_mut(projection).expect("unobserved projection");
         projection_state.update(&runtime.session, last_time);
         projection_state.set_hispeed_transition(hispeed_transition);
+        projection_state.set_second_hispeed_transition(second_hispeed);
         let mut frame = crate::screens::play_loop::frame_output_from_session_frame_cached(
             &runtime.session,
             frame,

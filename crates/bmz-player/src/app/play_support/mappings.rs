@@ -132,13 +132,7 @@ pub(in crate::app) fn skin_reload_request_includes_key_mode(
 }
 
 pub(in crate::app) fn hs_fix_option_from_profile(hs_fix: HsFixConfig) -> HsFixOption {
-    match hs_fix {
-        HsFixConfig::Off => HsFixOption::Off,
-        HsFixConfig::StartBpm => HsFixOption::StartBpm,
-        HsFixConfig::MinBpm => HsFixOption::MinBpm,
-        HsFixConfig::MaxBpm => HsFixOption::MaxBpm,
-        HsFixConfig::MainBpm => HsFixOption::MainBpm,
-    }
+    hs_fix.into()
 }
 
 pub(in crate::app) fn hs_fix_config_from_option(hs_fix: HsFixOption) -> HsFixConfig {

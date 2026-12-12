@@ -121,7 +121,7 @@ fn lr2_battle_reads_and_writes_bmz_session_dp_and_key_conversion() {
 
     let mut seen = Vec::new();
     let mut settings = off;
-    for _ in 0..4 {
+    for _ in 0..LR2_BATTLES.len() {
         let battle = cycle_lr2_value(LR2_BATTLES, settings.battle(), 1);
         settings = settings.with_battle(battle, false);
         assert_eq!(settings.battle(), battle);
@@ -139,7 +139,10 @@ fn lr2_battle_reads_and_writes_bmz_session_dp_and_key_conversion() {
         ..off
     };
     let back_off = Lr2BattleSettings { double_option: DoubleOption::Off, ..off };
-    assert_eq!(seen, [d_battle, sp_to_dp, g_battle, back_off]);
+    let local = Lr2BattleSettings { session_mode: SessionMode::LocalBattle, ..off };
+    assert_eq!(seen, [local, d_battle, sp_to_dp, g_battle, back_off]);
+    assert_eq!(cycle_lr2_value(LR2_BATTLES, Lr2Battle::DBattle, -1), Lr2Battle::Local);
+    assert_eq!(local.with_battle(Lr2Battle::Off, false), off);
 
     // D-BATTLE follows AUTO SCRATCH; OFF keeps FLIP and values LR2 lacks.
     assert_eq!(

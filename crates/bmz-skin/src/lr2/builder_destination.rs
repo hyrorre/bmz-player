@@ -65,6 +65,9 @@ impl<'a> CsvBuilder<'a> {
             } else {
                 self.destination_def_with_ops(&variant.id, &destination_values, &ops)
             };
+            if line.command == "DST_JUDGELINE" && matches!(values[1], 0 | 1) {
+                dst["bmzBattleSide"] = json!(values[1] + 1);
+            }
             if matches!(line.command.as_str(), "DST_IMAGE" | "DST_BGA") {
                 dst["stretch"] = json!(self.stretch);
             }

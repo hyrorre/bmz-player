@@ -145,6 +145,12 @@ impl EguiLayer {
         tracing::info!("egui skin settings opened from select");
     }
 
+    pub fn open_battle_profile(&mut self) {
+        self.open_bmz_menu();
+        SettingsNavigation::select(&self.ctx, SettingsPage::Play);
+        self.profile_manager.focus_battle = true;
+    }
+
     pub fn open_random_trainer(&mut self) {
         self.open_bmz_menu();
         SettingsNavigation::select(&self.ctx, SettingsPage::RandomTrainer);

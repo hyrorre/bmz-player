@@ -291,15 +291,16 @@ pub(super) fn select_session_mode_index(assist: &str) -> usize {
         "AUTOPLAY" => 2,
         "AUTOPLAY BATTLE" => 3,
         "G-BATTLE" | "GHOST BATTLE" => 4,
+        "LOCAL BATTLE" => 5,
         _ => 0,
     }
 }
 
-/// LR2 BATTLE value of the select settings: 0 OFF, 2 D-BATTLE, 3 SP-TO-DP, 4 G-BATTLE.
-/// G-BATTLE wins over a DP battle, which wins over key conversion, as at play start.
-/// LR2's two-player BATTLE (1) has no BMZ setting.
+/// LR2 BATTLE values. Session battles take priority over DP and conversion.
 pub fn lr2_select_battle_index(snapshot: &SelectSnapshot) -> i32 {
-    if select_session_mode_index(&snapshot.assist) == 4 {
+    if snapshot.local_battle.is_some() || select_session_mode_index(&snapshot.assist) == 5 {
+        1
+    } else if select_session_mode_index(&snapshot.assist) == 4 {
         4
     } else if matches!(select_double_option_index(&snapshot.double_option), 2 | 3) {
         2

@@ -380,7 +380,9 @@ impl WinitApp {
         let now = Instant::now();
         if shows_ready_presentation && self.play.play_ready_sound_started_at.is_none() {
             self.sync_play_control_holds_from_pressed_controls();
-            if play_ready_blocked_by_control_holds(self.play.play_e1_held, self.play.play_e2_held) {
+            if play_ready_blocked_by_control_holds(self.play.play_e1_held, self.play.play_e2_held)
+                || self.play.player2_controls.changing()
+            {
                 self.play.play_ready_last_control_hold_at = Some(now);
                 self.update_pending_play_snapshot_timers();
                 return;
@@ -835,6 +837,7 @@ impl WinitApp {
                     .as_ref(),
             )
             .cloned();
+            self.commit_player2_lane();
             let replay_playback = self.replay_playback_in_progress();
             self.invalidate_play_preload();
             self.play.pre_start_rearrange_requested = false;
@@ -996,6 +999,7 @@ impl WinitApp {
         self.play.lane_cover_key_hold = None;
         self.play.lane_cover_wheel.reset();
         self.play.last_play_start_press_at = None;
+        self.play.player2_controls = Default::default();
         self.play.decide_e1_held = false;
         self.play.play_e1_held = false;
         self.play.play_e2_held = false;
@@ -1007,19 +1011,17 @@ impl WinitApp {
     }
 
     pub(super) fn active_play_uses_playback_rate_keys(&self) -> bool {
-        self.play.active_play.as_ref().is_some_and(|active_play| {
-            active_play.running.session.autoplay.is_some()
-                || active_play.running.session.replay_player.is_some()
-        })
+        self.play
+            .active_play
+            .as_ref()
+            .is_some_and(|active_play| active_play.running.session.uses_playback_rate_keys())
     }
 
     pub(super) fn sync_autoplay_replay_playback_rate(&mut self) {
         let Some(active_play) = &mut self.play.active_play else {
             return;
         };
-        if active_play.running.session.autoplay.is_none()
-            && active_play.running.session.replay_player.is_none()
-        {
+        if !active_play.running.session.uses_playback_rate_keys() {
             return;
         }
         // Speed keys multiply the session's base rate for as long as they are held.
@@ -1039,6 +1041,18 @@ impl WinitApp {
     }
 
     pub(super) fn sync_play_control_holds_from_pressed_controls(&mut self) {
+        let second = self
+            .play
+            .play_option_input
+            .as_ref()
+            .filter(|input| input.local_battle)
+            .map(|input| play_holds_for_side(&self.input.pressed_play_inputs, input, true))
+            .unwrap_or_default();
+        let now = Instant::now();
+        if self.play.player2_controls.changing() || second.0 || second.1 {
+            self.play.play_ready_last_control_hold_at = Some(now);
+        }
+        let second_changed = self.play.player2_controls.update(second, now);
         let (e1_held, e2_held, e3_held) = self
             .play
             .play_option_input
@@ -1057,7 +1071,8 @@ impl WinitApp {
         }
         let was_ready_blocked =
             play_ready_blocked_by_control_holds(self.play.play_e1_held, self.play.play_e2_held);
-        if self.play.play_e1_held == e1_held
+        if !second_changed
+            && self.play.play_e1_held == e1_held
             && self.play.play_e2_held == e2_held
             && self.play.play_e3_held == e3_held
         {
@@ -1085,11 +1100,14 @@ impl WinitApp {
 
     pub(super) fn refresh_play_lane_value_changing(&mut self) {
         let changing = self.play_lane_value_changing();
+        let second_changing = self.play.player2_controls.changing();
         if let Some(active_play) = &mut self.play.active_play {
-            active_play
-                .running
-                .gameplay
-                .edit(move |session| session.lane_cover_changing = changing);
+            active_play.running.gameplay.edit(move |session| {
+                session.lane_cover_changing = changing;
+                if let Some(other) = session.local_player_mut() {
+                    other.lane_cover_changing = second_changing;
+                }
+            });
             update_pre_ready_play_snapshot_options_for_runtime(
                 &mut self.play.last_play_snapshot,
                 &active_play.running.gameplay,
@@ -1099,6 +1117,12 @@ impl WinitApp {
             && let Some(pending) = &mut self.play.pending_play_start
         {
             pending.lane.lane_cover_changing = changing;
+            if let Some(second) = pending.local_lane.as_mut() {
+                second.lane.lane_cover_changing = second_changing;
+                if let Some(snapshot) = &mut self.play.last_play_snapshot {
+                    second.lane.apply_to_player2(snapshot);
+                }
+            }
             if let Some(snapshot) = &mut self.play.last_play_snapshot {
                 pending.lane.apply_to_snapshot(snapshot);
             }
@@ -1174,6 +1198,30 @@ impl WinitApp {
         &mut self,
         input: &ResolvedInput,
     ) -> PlayHoldControlUpdate {
+        // Local holds have already been resolved per side from the full pressed set.
+        // Never combine E1/E2 or E2/E3 belonging to different people.
+        if self.play.play_option_input.as_ref().is_some_and(|play| play.local_battle) {
+            let control = input.play().unwrap_or(input.scene());
+            let e1 = control.lane().is_none() && control.is_play_start();
+            let e3 =
+                input.pressed() && !input.repeat() && control.lane().is_none() && control.is_e3();
+            let (_, e2, e3_held) = if self.input_is_player2(input) {
+                self.play.player2_controls.holds
+            } else {
+                (self.play.play_e1_held, self.play.play_e2_held, self.play.play_e3_held)
+            };
+            let stopped = if input.pressed() && play_exit_chord_pressed(e2, e3_held) {
+                self.stop_play_like_escape("local battle E2+E3")
+            } else if self.boot.profile_config.play.play_exit_hold_ms == 0 {
+                self.stop_play_if_exit_hold_elapsed()
+            } else {
+                false
+            };
+            if !stopped && e3 {
+                self.handle_pre_start_rearrange_press(true, e2);
+            }
+            return PlayHoldControlUpdate { e1, stopped };
+        }
         let e1 = self.update_play_e1_control_state(input);
         let mut stopped = self.update_play_exit_control_state(input);
         if !stopped
@@ -1237,7 +1285,7 @@ impl WinitApp {
             return self.stop_play_like_escape("E2+E3 pressed during play");
         }
         // E2+E3 above wins; this only fires for a fresh E3 press without E2.
-        self.handle_pre_start_rearrange_press(e3_pressed_edge);
+        self.handle_pre_start_rearrange_press(e3_pressed_edge, self.play.play_e2_held);
         false
     }
 
@@ -1248,7 +1296,12 @@ impl WinitApp {
             self.play.play_exit_hold_started_at,
             Instant::now(),
             hold_duration,
+        ) || play_exit_hold_elapsed(
+            self.play.player2_controls.exit_since,
+            Instant::now(),
+            hold_duration,
         ) {
+            self.play.player2_controls.exit_since = None;
             self.play.play_exit_hold_started_at = None;
             return self.stop_play_like_escape("E1+E2 held during play");
         }

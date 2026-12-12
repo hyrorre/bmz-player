@@ -70,6 +70,20 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         super::latency::begin_advance();
     }
     let times = compute_frame_times(session);
+    if DEVICE_INPUT && session.opponent.local.is_some() {
+        return super::local_battle::advance_local_battle(session, audio, times);
+    }
+    advance_player::<DEVICE_INPUT>(session, audio, times, None)
+}
+
+pub(super) fn advance_player<const DEVICE_INPUT: bool>(
+    session: &mut GameSession,
+    audio: &mut dyn AudioScheduler,
+    times: FrameTimes,
+    // None for solo/ghost play. Local players can outlive each other and
+    // must both respect the shared music scheduler.
+    local_bgm_done: Option<bool>,
+) -> SessionFrame {
     for comparison in &mut session.comparisons {
         comparison.frame_judgements.clear();
         comparison.session.audio_clock.clone_from(&session.audio_clock);
@@ -103,7 +117,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         schedule_chart_audio(session, times.audio_schedule_until, audio);
     }
 
-    session.apply_play_end_request(false);
+    session.apply_mid_frame_play_end_request(false);
     if session.state == PlayState::Playing {
         let full_replay = session.replay_player.is_some() && session.replay_lane_mask.is_none();
         let cutoff =
@@ -144,11 +158,14 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
             );
         }
         update_failed_state_from_gauge(session);
-        session.apply_play_end_request(false);
+        session.apply_mid_frame_play_end_request(false);
         if !session.play_end_reached() && session.chart.metadata.conditional.is_some() {
             schedule_chart_audio(session, times.audio_schedule_until, audio);
         }
         if !session.play_end_reached() {
+            if local_bgm_done.is_some() && session.state == PlayState::Failed {
+                super::local_battle::finish_failed_hcn_audio(session);
+            }
             schedule_keysounds(session, audio);
         }
         update_recent_inputs(session, &[], times.audio_now);
@@ -156,7 +173,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         update_full_combo_timer(session, &judgements);
         if !session.play_end_reached() {
             advance_battle_opponent(session, times.audio_now, cutoff);
-            session.apply_play_end_request(true);
+            session.apply_mid_frame_play_end_request(true);
         }
 
         if let Some(end) =
@@ -180,7 +197,10 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         }
         let finish_clock =
             if session.scoring_closed_at.is_some() { times.audio_now } else { score_now };
-        if session.state == PlayState::Playing && playback_deadline_passed(session, finish_clock) {
+        if session.state == PlayState::Playing
+            && local_bgm_done.unwrap_or(true)
+            && playback_deadline_passed(session, finish_clock)
+        {
             if session.judge.is_exhausted(&session.chart) {
                 session.state = PlayState::Finished;
             } else if session.timing_map.bpm_reflection_at(times.audio_now).is_some() {
@@ -233,6 +253,11 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         }
     }
 
+    if matches!(session.state, PlayState::Finished | PlayState::Failed) {
+        apply_auto_key_release(session, times.audio_now);
+        update_recent_inputs(session, &[], times.audio_now);
+        update_recent_judgements(session, &[], times.audio_now);
+    }
     let mine_hits = std::mem::take(&mut session.pending_mine_hits);
     let keysound_volumes = std::mem::take(&mut session.pending_keysound_volumes);
     let skin_events = std::mem::take(&mut session.pending_skin_events);
@@ -291,7 +316,9 @@ fn advance_scoring(
                         idle.and_then(|_| replay.scoring_times_through(step.until, cutoff).last());
                     let mut ticks = replay.scoring_times_through(step.until, cutoff).peekable();
                     while let Some(time) = ticks.next() {
-                        if session.play_end_reached() || session.apply_play_end_request(false) {
+                        if session.play_end_reached()
+                            || session.apply_mid_frame_play_end_request(false)
+                        {
                             return;
                         }
                         score_primary_at(
@@ -344,7 +371,7 @@ fn advance_scoring(
                 if let Some(audio) = audio.as_deref_mut() {
                     schedule_chart_audio(session, TimeUs(at.0.saturating_sub(1)), audio);
                 }
-                if session.apply_play_end_request(false) {
+                if session.apply_mid_frame_play_end_request(false) {
                     return;
                 }
                 super::conditional::evaluate(session, at);
@@ -352,7 +379,7 @@ fn advance_scoring(
             ScoringTarget::Opponent => {
                 score_battle_opponent_through(session, &step, cutoff);
                 let Some(at) = step.branch else { return };
-                if session.play_end_reached() || session.apply_play_end_request(false) {
+                if session.play_end_reached() || session.apply_mid_frame_play_end_request(false) {
                     return;
                 }
                 let rival = session.opponent.independent.as_mut().unwrap();
@@ -751,7 +778,7 @@ fn score_battle_opponent_through(
     let opponent = session.opponent.independent.as_ref().unwrap();
     let mut ticks =
         opponent.replay_player.as_ref().map(|p| p.scoring_times_through(step.until, cutoff));
-    while !session.play_end_reached() && !session.apply_play_end_request(false) {
+    while !session.play_end_reached() && !session.apply_mid_frame_play_end_request(false) {
         let time = match &mut ticks {
             Some(ticks) => ticks.next(),
             None => next_battle_opponent_time(
@@ -1181,7 +1208,7 @@ fn update_battle_opponent_skin_timers(
         .or(Some(TimeUs(now.0.max(0))));
 }
 
-fn second_player_lane(lane: Lane) -> Lane {
+pub fn second_player_lane(lane: Lane) -> Lane {
     match lane {
         Lane::Scratch => Lane::Scratch2,
         Lane::Key1 => Lane::Key8,
@@ -1256,7 +1283,8 @@ fn playback_deadline_passed(session: &GameSession, audio_now: TimeUs) -> bool {
 /// 一度採点を閉じたセッションは、その後のオフセット変更や時計によらず確定のまま扱う。
 /// 未確定のセッションでは [`natural_result_settled`] の条件を `audio_now` で確認する。
 pub fn result_is_settled(session: &GameSession, audio_now: TimeUs) -> bool {
-    session.scoring_closed_at.is_some() || natural_result_settled(session, audio_now)
+    (session.scoring_closed_at.is_some() || natural_result_settled(session, audio_now))
+        && session.local_player().is_none_or(|other| result_is_settled(other, audio_now))
 }
 
 /// 通常完走で、最終ノーツに対する Poor / Empty Poor / Mine の SLOW 側受付が終わり、
@@ -1376,7 +1404,11 @@ fn battle_opponent_result_settled(opponent: &BattleOpponentSession, audio_now: T
 
 use super::*;
 
-fn schedule_chart_audio(session: &mut GameSession, until: TimeUs, audio: &mut dyn AudioScheduler) {
+pub(super) fn schedule_chart_audio(
+    session: &mut GameSession,
+    until: TimeUs,
+    audio: &mut dyn AudioScheduler,
+) {
     // A queued DEFAULT voice cannot be recalled reliably by the audio callback.
     // Keep the look-ahead strictly before the next undecided branch, even in READY.
     let until = super::conditional::next_evaluation(session)

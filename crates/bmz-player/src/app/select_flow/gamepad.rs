@@ -265,7 +265,10 @@ impl WinitApp {
         }
         // tick ごとにデバイスと方向を解決してから合算する。
         let tick = self.resolve_gamepad_axis_tick(device, axis, ticks);
-        if self.apply_play_analog_option_ticks(tick.play_scroll) {
+        let second = self.play.play_option_input.as_ref().is_some_and(|input| {
+            input.local_battle && input.player2(device, &PhysicalControl::GamepadButton(control))
+        });
+        if self.apply_play_analog_option_ticks(tick.play_scroll, second) {
             return;
         }
         if self.accumulate_result_ir_analog_ticks(tick.scene_scroll) {
@@ -330,50 +333,75 @@ impl WinitApp {
     }
 
     /// プレイ中の E1/E2 + アナログSCR。現在のプレイ用 SCR 設定で解決した寄与を受け取る。
-    pub(super) fn apply_play_analog_option_ticks(&mut self, play_scroll: Option<i32>) -> bool {
+    fn apply_play_analog_option_ticks(&mut self, play_scroll: Option<i32>, second: bool) -> bool {
         let Some(delta) = play_scroll else {
             return false;
         };
-        let mode = match (self.play.play_e1_held, self.play.play_e2_held) {
+        let (e1, e2, buffer, last_tick) = if second {
+            let controls = &mut self.play.player2_controls;
+            (
+                controls.holds.0,
+                controls.holds.1,
+                &mut controls.analog_buffer,
+                &mut controls.analog_at,
+            )
+        } else {
+            (
+                self.play.play_e1_held,
+                self.play.play_e2_held,
+                &mut self.play.play_analog_scroll_buffer,
+                &mut self.play.play_analog_last_tick_at,
+            )
+        };
+        let mode = match (e1, e2) {
             (true, false) => PlayAnalogOptionMode::LaneCover,
             (false, true) => PlayAnalogOptionMode::GreenNumber,
             _ => {
-                self.reset_play_analog_scroll();
+                *buffer = 0;
+                *last_tick = None;
                 return false;
             }
         };
-        let lane_value_changing = self
-            .play
-            .active_play
-            .as_ref()
-            .is_some_and(|active_play| active_play.running.session.lane_cover_changing)
-            || self
-                .play
-                .pending_play_start
-                .as_ref()
-                .is_some_and(|pending| pending.lane.lane_cover_changing);
-        if !lane_value_changing {
-            self.reset_play_analog_scroll();
+        let changing = self.play.active_play.as_ref().is_some_and(|active| {
+            let session = &active.running.session;
+            if second {
+                session.local_player.as_deref().is_some_and(|other| other.lane_cover_changing)
+            } else {
+                session.lane_cover_changing
+            }
+        }) || self.play.pending_play_start.as_ref().is_some_and(|pending| {
+            if second {
+                pending.local_lane.as_ref().is_some_and(|other| other.lane.lane_cover_changing)
+            } else {
+                pending.lane.lane_cover_changing
+            }
+        });
+        if !changing {
+            *buffer = 0;
+            *last_tick = None;
             return false;
         }
-
         let now = Instant::now();
-        let idle = self.play.play_analog_last_tick_at.is_none_or(|t| {
+        if last_tick.is_none_or(|t| {
             now.duration_since(t) > Duration::from_millis(SELECT_ANALOG_SCROLL_TOLERANCE_MS)
-        });
-        self.play.play_analog_last_tick_at = Some(now);
-        if idle {
-            self.play.play_analog_scroll_buffer = 0;
+        }) {
+            *buffer = 0;
         }
-        self.play.play_analog_scroll_buffer += delta;
-
+        *last_tick = Some(now);
+        *buffer = buffer.saturating_add(delta);
         let ticks_per_scroll = self.boot.profile_config.input.analog_ticks_per_scroll.max(1) as i32;
-        let steps =
-            take_analog_scroll_steps(&mut self.play.play_analog_scroll_buffer, ticks_per_scroll);
+        let steps = take_analog_scroll_steps(buffer, ticks_per_scroll);
+        let mut apply = |action| {
+            if second {
+                self.apply_player2_lane_action(action)
+            } else {
+                self.apply_play_lane_action(action)
+            }
+        };
         if steps == 0 {
             // 回転量が1段階に届かなくても、スクラッチが反応した時点でFloatingを再計算する。
             if mode == PlayAnalogOptionMode::LaneCover {
-                self.apply_play_lane_action(PlayLaneAction::AnalogLaneCoverDelta(0.0));
+                apply(PlayLaneAction::AnalogLaneCoverDelta(0.0));
             }
             return true;
         }
@@ -388,7 +416,7 @@ impl WinitApp {
                     * steps.abs(),
             ),
         };
-        self.apply_play_lane_action(action);
+        apply(action);
         true
     }
 
@@ -589,12 +617,13 @@ impl WinitApp {
             }
             play_e1_control = update.e1;
         }
+        let (e1, e2) = self.modifier_holds(input);
         let play_option_control = pressed
             .then(|| {
                 play_option_control_for_input(
                     input,
-                    self.play.play_e1_held,
-                    self.play.play_e2_held,
+                    e1,
+                    e2,
                     self.play.play_option_input.as_ref(),
                     &self.boot.profile_config.input,
                 )
@@ -606,13 +635,12 @@ impl WinitApp {
             self.update_lane_cover_key_hold(input, false);
         }
         if pressed {
-            let lane_cover_changing =
-                self.play.active_play.is_some() && self.play_lane_value_changing();
+            let lane_cover_changing = self.play.active_play.is_some() && (e1 || e2);
             if lane_cover_changing && play_option_control.is_some() {
                 let Some(action) = play_option_lane_action else {
                     return;
                 };
-                self.apply_play_lane_action(action);
+                self.apply_lane_action_from_input(input, action);
                 // Gamepad play input was already queued in consume_captured_gamepad_events.
             }
         }
@@ -628,7 +656,7 @@ impl WinitApp {
         // プレイ入力自体は push_shared_event で処理済み。
         if self.play.active_play.is_some() {
             if play_e1_control {
-                self.handle_play_start_double_press();
+                self.double_press_from_input(input);
             }
             return;
         }
@@ -646,12 +674,12 @@ impl WinitApp {
         if self.play.pending_play_start.is_some() {
             if play_option_control.is_some() {
                 if let Some(action) = play_option_lane_action {
-                    self.apply_play_lane_action(action);
+                    self.apply_lane_action_from_input(input, action);
                 }
                 return;
             }
             if play_e1_control {
-                self.handle_play_start_double_press();
+                self.double_press_from_input(input);
             }
             return;
         }

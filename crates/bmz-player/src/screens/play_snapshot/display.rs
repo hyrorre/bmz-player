@@ -38,6 +38,54 @@ pub(super) fn opponent_render_snapshot(
     }
 }
 
+pub(super) fn local_battle_snapshot(
+    session: &GameSession,
+    chart_now: TimeUs,
+) -> Option<Box<bmz_render::snapshot::LocalBattleSnapshot>> {
+    let player = session.opponent.local.as_ref()?;
+    let other = &player.session;
+    let lane_now = lane_render_time(other, chart_now);
+    let now_bpm = other.timing_map.bpm_at_time(lane_now);
+    Some(Box::new(bmz_render::snapshot::LocalBattleSnapshot {
+        name: player.name.clone(),
+        guest: player.guest,
+        gauge_type: other.gauge.current().definition.gauge_type as i32,
+        gauge_auto_shift: crate::skin_extension::gauge_auto_shift_index(other.gauge.auto_shift_mode)
+            as i32,
+        bottom_shiftable_gauge: crate::skin_extension::bottom_shiftable_gauge_index(
+            other.gauge.bottom_shiftable_gauge,
+        ) as i32,
+        hsfix: other.hsfix_index,
+        auto_scratch: other.auto_scratch_lanes[Lane::Scratch.index()],
+        lane_cover: crate::config::play::clamp_lane_cover_for_lift(other.lane_cover, other.lift),
+        hidden: other.hidden_cover,
+        lift: other.lift,
+        sudden_enabled: other.lanecover_enabled && other.lane_cover_visible,
+        hidden_enabled: other.hidden_enabled,
+        lift_enabled: other.lift_enabled,
+        constant_enabled: other.constant_enabled,
+        visual_offset_ms: (other.offsets.visual_offset_us / 1000) as i32,
+        visual_offset_auto_adjust: other.input_offset_auto_adjust_enabled,
+        hispeed: other.hispeed,
+        display_hispeed: display_hispeed_for_session(other),
+        floating: other.hispeed_mode == bmz_gameplay::session::HispeedMode::Floating,
+        normal_hispeed_level: other.normal_hispeed_level,
+        normal_base: other.base_hispeed_mode == bmz_gameplay::session::HispeedMode::Normal,
+        target_green_number: other.target_green_number,
+        duration_ms: note_display_duration_ms(
+            other,
+            now_bpm as f32,
+            current_scroll_multiplier_for_session(other, lane_now),
+        ),
+        now_bpm,
+        changing: other.lane_cover_changing,
+        primary_auto_scratch: session.auto_scratch_lanes[Lane::Scratch.index()],
+        primary_failed: session.state == bmz_gameplay::session::PlayState::Failed,
+        failed: other.state == bmz_gameplay::session::PlayState::Failed,
+        ..Default::default()
+    }))
+}
+
 pub(super) fn ghost_ex_score_at_progress(ghost: &[u8], past_notes: u32) -> u32 {
     ghost.iter().take(past_notes as usize).map(|&judge| ghost_ex_value(judge)).sum()
 }

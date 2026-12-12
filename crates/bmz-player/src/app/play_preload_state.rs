@@ -67,6 +67,7 @@ impl PlayMediaCache {
             && running.session.chart.metadata.conditional.is_none())
         .then(|| PreparedPlayChart {
             chart: Arc::clone(&running.session.chart),
+            player2_assist: running.session.local_player.as_ref().map(|p| p.assist),
             opponent_chart: running
                 .session
                 .battle_opponent

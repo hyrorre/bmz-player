@@ -764,6 +764,7 @@ impl ProfileConfig {
             display_name: display_name.to_string(),
             created_at: now,
             updated_at: now,
+            local_battle: LocalBattleConfig::default(),
             play: PlayDefaultsConfig {
                 rule_mode: RuleMode::Beatoraja,
                 additional_rules: Vec::new(),

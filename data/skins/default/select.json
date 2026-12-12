@@ -108,6 +108,22 @@
   ],
   "text": [
     { "include": "_select_detail_text.json" },
+    { "id": "option_assist_5", "constantText": "LOCAL BATTLE", "size": 12 },
+    { "id": "battle_2p_profile_label", "constantText": "2P PROFILE", "size": 12 },
+    { "id": "battle_2p_profile", "ref": 20501, "size": 15, "overflow": 1 },
+    { "id": "battle_2p_arrange_label", "constantText": "2P ARRANGE", "size": 12 },
+    { "id": "battle_gauge_label", "constantText": "GAUGE", "size": 12 },
+    { "id": "battle_gauge", "ref": 20510, "size": 15, "overflow": 1 },
+    { "id": "battle_auto_shift_label", "constantText": "AUTO SHIFT", "size": 12 },
+    { "id": "battle_auto_shift", "ref": 20511, "size": 15, "overflow": 1 },
+    { "id": "battle_hs_fix_label", "constantText": "HS FIX", "size": 12 },
+    { "id": "battle_hs_fix", "ref": 20512, "size": 15, "overflow": 1 },
+    { "id": "battle_auto_scratch_label", "constantText": "AUTO SCRATCH", "size": 12 },
+    { "id": "battle_auto_scratch", "ref": 20513, "size": 15, "overflow": 1 },
+    { "id": "battle_lane_effect_label", "constantText": "LANE EFFECT", "size": 12 },
+    { "id": "battle_lane_effect", "ref": 20514, "size": 15, "overflow": 1 },
+    { "id": "battle_offset_label", "constantText": "OFFSET", "size": 12 },
+    { "id": "battle_offset", "ref": 20515, "size": 15, "overflow": 1 },
     { "include": "_select_numeric_text.json" },
     { "include": "_select_legacy_assist_text.json" },
     {
@@ -4452,7 +4468,7 @@
     {
       "id": "panel_img",
       "op": [21],
-      "draw": "event_index(1970) == 4",
+      "draw": "event_index(20502) == 4",
       "dst": [
         {
           "x": 998,
@@ -4485,7 +4501,7 @@
     {
       "id": "panel_img",
       "op": [21],
-      "draw": "event_index(1970) == 3",
+      "draw": "event_index(20502) == 3",
       "dst": [
         {
           "x": 998,
@@ -4518,7 +4534,7 @@
     {
       "id": "panel_img",
       "op": [21],
-      "draw": "event_index(1970) == 2",
+      "draw": "event_index(20502) == 2",
       "dst": [
         {
           "x": 998,
@@ -4551,7 +4567,7 @@
     {
       "id": "panel_img",
       "op": [21],
-      "draw": "event_index(1970) == 1",
+      "draw": "event_index(20502) == 1",
       "dst": [
         {
           "x": 998,
@@ -4584,7 +4600,7 @@
     {
       "id": "panel_img",
       "op": [21],
-      "draw": "event_index(1970) == 0",
+      "draw": "event_index(20502) == 0",
       "dst": [
         {
           "x": 998,
@@ -7004,6 +7020,33 @@
         }
       ]
     },
+    { "id": "panel_inactive_img", "op": [21], "act": -10023, "click": 0, "dst": [{ "x": 998, "y": 209, "w": 150, "h": 21, "r": 23, "g": 41, "b": 51, "a": 255 }] },
+    { "id": "panel_img", "op": [21, 20500], "draw": "event_index(20502) == 5", "act": -10023, "click": 0, "dst": [{ "x": 998, "y": 209, "w": 150, "h": 21, "r": 169, "g": 79, "b": 26, "a": 255 }] },
+    { "id": "option_assist_5", "op": [21], "dst": [{ "x": 1010, "y": 214, "w": 126, "h": 13, "r": 241, "g": 248, "b": 246, "a": 255 }] },
+    { "id": "panel_inactive_img", "op": [21, 20500], "act": -10021, "click": 0, "dst": [{ "x": 104, "y": 96, "w": 196, "h": 60, "r": 23, "g": 41, "b": 51, "a": 255 }] },
+    { "id": "battle_2p_profile_label", "op": [21, 20500], "dst": [{ "x": 112, "y": 134, "w": 180, "h": 14, "r": 255, "g": 181, "b": 118, "a": 255 }] },
+    { "id": "battle_2p_profile", "op": [21, 20500], "dst": [{ "x": 112, "y": 105, "w": 180, "h": 18, "r": 241, "g": 248, "b": 246, "a": 255 }] },
+    { "id": "panel_inactive_img", "op": [21, 20500], "act": -10022, "click": 0, "dst": [{ "x": 308, "y": 96, "w": 137, "h": 60, "r": 23, "g": 41, "b": 51, "a": 255 }] },
+    { "id": "battle_2p_arrange_label", "op": [21, 20500], "dst": [{ "x": 316, "y": 134, "w": 121, "h": 14, "r": 255, "g": 181, "b": 118, "a": 255 }] },
+    { "id": "bmz_select_arrange_2p", "op": [21, 20500], "dst": [{ "x": 316, "y": 105, "w": 121, "h": 18, "r": 241, "g": 248, "b": 246, "a": 255 }] },
+    { "id": "panel_inactive_img", "op": [21, 20500], "act": -10030, "click": 0, "dst": [{ "x": 453, "y": 96, "w": 112, "h": 60, "r": 23, "g": 41, "b": 51, "a": 255 }] },
+    { "id": "battle_gauge_label", "op": [21, 20500], "dst": [{ "x": 461, "y": 134, "w": 96, "h": 14, "r": 255, "g": 181, "b": 118, "a": 255 }] },
+    { "id": "battle_gauge", "op": [21, 20500], "dst": [{ "x": 461, "y": 105, "w": 96, "h": 18, "r": 241, "g": 248, "b": 246, "a": 255 }] },
+    { "id": "panel_inactive_img", "op": [21, 20500], "act": -10031, "click": 0, "dst": [{ "x": 573, "y": 96, "w": 144, "h": 60, "r": 23, "g": 41, "b": 51, "a": 255 }] },
+    { "id": "battle_auto_shift_label", "op": [21, 20500], "dst": [{ "x": 581, "y": 134, "w": 128, "h": 14, "r": 255, "g": 181, "b": 118, "a": 255 }] },
+    { "id": "battle_auto_shift", "op": [21, 20500], "dst": [{ "x": 581, "y": 105, "w": 128, "h": 18, "r": 241, "g": 248, "b": 246, "a": 255 }] },
+    { "id": "panel_inactive_img", "op": [21, 20500], "act": -10032, "click": 0, "dst": [{ "x": 725, "y": 96, "w": 114, "h": 60, "r": 23, "g": 41, "b": 51, "a": 255 }] },
+    { "id": "battle_hs_fix_label", "op": [21, 20500], "dst": [{ "x": 733, "y": 134, "w": 98, "h": 14, "r": 255, "g": 181, "b": 118, "a": 255 }] },
+    { "id": "battle_hs_fix", "op": [21, 20500], "dst": [{ "x": 733, "y": 105, "w": 98, "h": 18, "r": 241, "g": 248, "b": 246, "a": 255 }] },
+    { "id": "panel_inactive_img", "op": [21, 20500], "act": -10033, "click": 0, "dst": [{ "x": 847, "y": 96, "w": 113, "h": 60, "r": 23, "g": 41, "b": 51, "a": 255 }] },
+    { "id": "battle_auto_scratch_label", "op": [21, 20500], "dst": [{ "x": 855, "y": 134, "w": 97, "h": 14, "r": 255, "g": 181, "b": 118, "a": 255 }] },
+    { "id": "battle_auto_scratch", "op": [21, 20500], "dst": [{ "x": 855, "y": 105, "w": 97, "h": 18, "r": 241, "g": 248, "b": 246, "a": 255 }] },
+    { "id": "panel_inactive_img", "op": [21, 20500], "act": -10034, "click": 0, "dst": [{ "x": 968, "y": 96, "w": 117, "h": 60, "r": 23, "g": 41, "b": 51, "a": 255 }] },
+    { "id": "battle_lane_effect_label", "op": [21, 20500], "dst": [{ "x": 976, "y": 134, "w": 101, "h": 14, "r": 255, "g": 181, "b": 118, "a": 255 }] },
+    { "id": "battle_lane_effect", "op": [21, 20500], "dst": [{ "x": 976, "y": 105, "w": 101, "h": 18, "r": 241, "g": 248, "b": 246, "a": 255 }] },
+    { "id": "panel_inactive_img", "op": [21, 20500], "act": -10035, "click": 0, "dst": [{ "x": 1093, "y": 96, "w": 99, "h": 60, "r": 23, "g": 41, "b": 51, "a": 255 }] },
+    { "id": "battle_offset_label", "op": [21, 20500], "dst": [{ "x": 1101, "y": 134, "w": 83, "h": 14, "r": 255, "g": 181, "b": 118, "a": 255 }] },
+    { "id": "battle_offset", "op": [21, 20500], "dst": [{ "x": 1101, "y": 105, "w": 83, "h": 18, "r": 241, "g": 248, "b": 246, "a": 255 }] },
     { "include": "_select_detail_destination.json" },
     { "include": "_select_legacy_assist_destination.json" }
   ]

@@ -107,11 +107,12 @@ impl WinitApp {
         {
             self.route_play_device_input(device_event);
         }
+        let (e1, e2) = self.modifier_holds(&input);
         let play_option_lane_action = if input.pressed() && !input.repeat() {
             play_option_control_for_input(
                 &input,
-                self.play.play_e1_held,
-                self.play.play_e2_held,
+                e1,
+                e2,
                 self.play.play_option_input.as_ref(),
                 &self.boot.profile_config.input,
             )
@@ -180,10 +181,8 @@ impl WinitApp {
         play_option_lane_action: Option<PlayLaneAction>,
         fixed_play_lane_action: Option<PlayLaneAction>,
     ) {
-        if self.play_lane_value_changing()
-            && let Some(action) = play_option_lane_action
-        {
-            self.apply_play_lane_action(action);
+        if let Some(action) = play_option_lane_action {
+            self.apply_lane_action_from_input(input, action);
             // E1+lane keys should still reach gameplay input so notes are judged
             // and key beams render while changing play options.
         }
@@ -203,7 +202,7 @@ impl WinitApp {
             && !input.repeat()
             && input.play().unwrap_or(input.scene()).is_play_start()
         {
-            self.handle_play_start_double_press();
+            self.double_press_from_input(input);
             // Start キーはゲームプレイ入力としても通すのでフォールスルー
         }
     }
@@ -235,14 +234,14 @@ impl WinitApp {
             return;
         }
         if let Some(action) = play_option_lane_action {
-            self.apply_play_lane_action(action);
+            self.apply_lane_action_from_input(input, action);
             return;
         }
         if input.pressed()
             && !input.repeat()
             && input.play().unwrap_or(input.scene()).is_play_start()
         {
-            self.handle_play_start_double_press();
+            self.double_press_from_input(input);
         }
     }
 

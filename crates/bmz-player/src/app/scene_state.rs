@@ -263,7 +263,13 @@ impl WinitApp {
                     assist_scroll_mode: self.boot.profile_config.play.assist.scroll_mode as i64,
                     assist_long_note_mode: self.boot.profile_config.play.assist.long_note_mode
                         as i64,
-                    auto_scratch: self.boot.profile_config.play.assist.auto_scratch,
+                    auto_scratch: summary
+                        .battle_opponent
+                        .as_ref()
+                        .and_then(|o| o.local.as_deref())
+                        .map_or(self.boot.profile_config.play.assist.auto_scratch, |p| {
+                            p.primary_auto_scratch
+                        }),
                     score_history_id: summary.score_history_id,
                     replay_saved: !summary.replay_path.is_empty()
                         || summary.saved_replay_slots.iter().any(|saved| *saved),
@@ -740,5 +746,6 @@ pub(super) const fn playback_overlay_suffix(
         SessionMode::Autoplay => Some("AUTOPLAY"),
         SessionMode::AutoplayBattle => Some("AUTO BATTLE"),
         SessionMode::GBattle => Some("G-BATTLE"),
+        SessionMode::LocalBattle => Some("LOCAL BATTLE"),
     }
 }

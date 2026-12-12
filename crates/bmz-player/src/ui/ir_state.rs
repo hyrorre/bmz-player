@@ -32,6 +32,7 @@ struct IrCredentialStatus {
 #[derive(Default)]
 pub(in crate::ui) struct ProfileSummariesCache {
     profiles_dir: Option<PathBuf>,
+    battle: Option<Vec<crate::storage::profile::ProfileSummary>>,
     result: Option<Result<Vec<crate::storage::profile::ProfileSummary>, String>>,
     #[cfg(test)]
     load_count: usize,
@@ -60,7 +61,18 @@ impl ProfileSummariesCache {
         }
     }
 
+    pub(in crate::ui) fn battle_choices(
+        &mut self,
+        paths: &AppPaths,
+        host: &str,
+    ) -> &[crate::storage::profile::ProfileSummary] {
+        self.battle.get_or_insert_with(|| {
+            profile_cmd::read_profile_summaries(paths, Some(host)).unwrap_or_default()
+        })
+    }
+
     pub(in crate::ui) fn invalidate(&mut self) {
+        self.battle = None;
         self.result = None;
     }
 
@@ -85,6 +97,7 @@ pub(super) struct ProfileManagerUiState {
     pub(super) message: String,
     pub(super) error: String,
     pub(in crate::ui) summaries: ProfileSummariesCache,
+    pub(in crate::ui) focus_battle: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

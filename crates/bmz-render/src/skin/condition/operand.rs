@@ -190,8 +190,10 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         }
         // Select-only key filter: other screens report "no index" instead of ALL.
         SKIN_REF_BMZ_SELECT_MODE_INDEX => -1,
-        SKIN_REF_BMZ_SELECT_SESSION_MODE => {
-            state.skin_attempt.session_mode_index.unwrap_or(state.select_session_mode_index) as i32
+        SKIN_REF_BMZ_SELECT_SESSION_MODE
+        | SKIN_REF_BMZ_SESSION_MODE
+        | SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST => {
+            skin_state_number(event_id, state).map_or(-1, |n| n as i32)
         }
         SKIN_REF_BMZ_SOURCE_KEY_MODE => {
             state.skin_attempt.source_key_mode.map_or(0, skin_key_mode_number)

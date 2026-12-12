@@ -380,6 +380,7 @@ pub enum SessionMode {
     Autoplay,
     AutoplayBattle,
     GBattle,
+    LocalBattle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -562,6 +563,19 @@ pub enum HsFixOption {
     MainBpm,
 }
 
+impl From<crate::config::profile_config::HsFixConfig> for HsFixOption {
+    fn from(hs_fix: crate::config::profile_config::HsFixConfig) -> Self {
+        use crate::config::profile_config::HsFixConfig;
+        match hs_fix {
+            HsFixConfig::Off => Self::Off,
+            HsFixConfig::StartBpm => Self::StartBpm,
+            HsFixConfig::MinBpm => Self::MinBpm,
+            HsFixConfig::MaxBpm => Self::MaxBpm,
+            HsFixConfig::MainBpm => Self::MainBpm,
+        }
+    }
+}
+
 impl HsFixOption {
     pub fn cycle(self) -> Self {
         match self {
@@ -686,7 +700,11 @@ mod tests {
         assert_eq!(SessionMode::Practice.cycle(), SessionMode::Autoplay);
         assert_eq!(SessionMode::Autoplay.cycle(), SessionMode::AutoplayBattle);
         assert_eq!(SessionMode::AutoplayBattle.cycle(), SessionMode::GBattle);
-        assert_eq!(SessionMode::GBattle.cycle(), SessionMode::Normal);
+        assert_eq!(SessionMode::GBattle.cycle(), SessionMode::LocalBattle);
+        assert_eq!(SessionMode::LocalBattle.cycle(), SessionMode::Normal);
+        assert!(!SessionMode::LocalBattle.score_save_enabled());
+        assert!(!SessionMode::LocalBattle.primary_autoplay());
+        assert!(SessionMode::LocalBattle.uses_battle_skin());
         assert!(SessionMode::Practice.is_practice());
         assert!(!SessionMode::Practice.primary_autoplay());
         assert!(!SessionMode::Practice.score_save_enabled());
@@ -705,11 +723,12 @@ mod tests {
             SessionMode::Autoplay,
             SessionMode::AutoplayBattle,
             SessionMode::GBattle,
+            SessionMode::LocalBattle,
         ];
         assert_eq!(SessionMode::VALUES, modes);
         for (index, mode) in modes.into_iter().enumerate() {
-            assert_eq!(mode.cycle(), modes[(index + 1) % 5]);
-            assert_eq!(mode.cycle_prev(), modes[(index + 4) % 5]);
+            assert_eq!(mode.cycle(), modes[(index + 1) % modes.len()]);
+            assert_eq!(mode.cycle_prev(), modes[(index + modes.len() - 1) % modes.len()]);
             assert_eq!(mode.cycle().cycle_prev(), mode);
         }
     }
@@ -727,8 +746,14 @@ mod tests {
 }
 
 impl SessionMode {
-    pub const VALUES: [Self; 5] =
-        [Self::Normal, Self::Practice, Self::Autoplay, Self::AutoplayBattle, Self::GBattle];
+    pub const VALUES: [Self; 6] = [
+        Self::Normal,
+        Self::Practice,
+        Self::Autoplay,
+        Self::AutoplayBattle,
+        Self::GBattle,
+        Self::LocalBattle,
+    ];
 
     pub fn cycle(self) -> Self {
         match self {
@@ -736,13 +761,15 @@ impl SessionMode {
             Self::Practice => Self::Autoplay,
             Self::Autoplay => Self::AutoplayBattle,
             Self::AutoplayBattle => Self::GBattle,
-            Self::GBattle => Self::Normal,
+            Self::GBattle => Self::LocalBattle,
+            Self::LocalBattle => Self::Normal,
         }
     }
 
     pub fn cycle_prev(self) -> Self {
         match self {
-            Self::Normal => Self::GBattle,
+            Self::Normal => Self::LocalBattle,
+            Self::LocalBattle => Self::GBattle,
             Self::Practice => Self::Normal,
             Self::Autoplay => Self::Practice,
             Self::AutoplayBattle => Self::Autoplay,
@@ -757,6 +784,7 @@ impl SessionMode {
             Self::Autoplay => "AUTOPLAY",
             Self::AutoplayBattle => "AUTOPLAY BATTLE",
             Self::GBattle => "G-BATTLE",
+            Self::LocalBattle => "LOCAL BATTLE",
         }
     }
 
@@ -769,7 +797,7 @@ impl SessionMode {
     }
 
     pub const fn uses_battle_skin(self) -> bool {
-        matches!(self, Self::AutoplayBattle | Self::GBattle)
+        matches!(self, Self::AutoplayBattle | Self::GBattle | Self::LocalBattle)
     }
 
     pub const fn is_battle(self) -> bool {

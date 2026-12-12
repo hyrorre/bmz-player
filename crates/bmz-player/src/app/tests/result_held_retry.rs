@@ -366,6 +366,118 @@ fn result_rule_controls_cycle_only_comparisons_and_preserve_replay_digits() {
 
 #[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn local_battle_result_retries_discard_incompatible_arrangements_and_persistence() {
+    with_result_app(|mut app, chart_id, path| {
+        enter_result(&mut app, chart_id);
+        app.select.arrange_option = ArrangeOption::Normal;
+        app.set_session_mode(SessionMode::Normal);
+        for next in [SessionMode::LocalBattle, SessionMode::Normal] {
+            let was_local = app.select.session_mode == SessionMode::LocalBattle;
+            app.result.last_play_session_mode = app.select.session_mode;
+            let old = &mut app.result.finished_play.as_mut().unwrap().applied_arrange;
+            old.arrange = ArrangeOption::Random;
+            old.double_option = if was_local { DoubleOption::Off } else { DoubleOption::Battle };
+            old.key_mode_conversion = if was_local {
+                KeyModeConversionConfig::Off
+            } else {
+                KeyModeConversionConfig::SpToDp
+            };
+            app.play.play_media_cache = Some(PlayMediaCache {
+                chart_id,
+                prepared_chart: None,
+                chart_normalization_gain: 0.75,
+                bga_frames: Default::default(),
+                bga_animations: Default::default(),
+                bga_assets: Vec::new(),
+                video_bga_decoders: Default::default(),
+            });
+            let before = ProfileSettingsSnapshot::capture(&app.boot.profile_config);
+            app.boot.profile_config.play.session_mode = Some(next);
+            app.apply_profile_settings_changes(&before, None);
+            assert!(app.play.play_media_cache.is_none());
+            for options in [
+                app.result_retry_same_arrange_options(),
+                app.result_retry_different_arrange_options(),
+            ] {
+                assert_eq!(options.arrange, ArrangeOption::Normal);
+                assert_eq!(options.double_option, DoubleOption::Off);
+                assert_eq!(options.key_mode_conversion, KeyModeConversionConfig::Off);
+                assert_eq!(options.score_save_disabled, !was_local);
+                assert_eq!(options.local_battle.is_some(), !was_local);
+            }
+            if !was_local {
+                let err = app.try_start_course_with_arrange(-1, Vec::new(), false).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    Localizer::new(app.boot.profile_config.ui.locale())
+                        .text("toast-local-battle-unavailable")
+                );
+            }
+        }
+
+        // A same-layout retry must restore the scratch after an F1 change.
+        let battle = path.with_file_name("scratch.bms");
+        std::fs::write(
+            &battle,
+            "#TITLE Battle\n#BPM 120\n#WAV01 sample.wav\n#00116:01\n#00219:01\n",
+        )
+        .unwrap();
+        crate::storage::scan::scan_song_roots(
+            &mut app.boot.library_db,
+            &app.boot.app_config.songs.roots,
+            &app.boot.app_config.scan,
+            2,
+            false,
+        )
+        .unwrap();
+        let id = app.boot.library_db.chart_id_by_chart_file_path(&battle).unwrap().unwrap();
+        enter_result(&mut app, id);
+        app.set_session_mode(SessionMode::LocalBattle);
+        app.result.last_play_session_mode = SessionMode::LocalBattle;
+        app.boot.profile_config.play.assist.auto_scratch = true;
+        app.local_battle.player.auto_scratch = false;
+        let prepare = |app: &WinitApp, start| {
+            let options = crate::screens::play_start::play_session_options_from_start(
+                &app.play_session_app_config(),
+                start,
+            );
+            crate::screens::play_session::prepare_play_chart(
+                &app.boot.library_db,
+                id,
+                &options,
+                false,
+            )
+            .unwrap()
+        };
+        let prepared = prepare(&app, app.play_start_options());
+        assert_eq!(prepared.chart.total_notes, 1);
+        assert_eq!(prepared.opponent_chart.as_ref().unwrap().total_notes, 2);
+        let seed = prepared.applied_arrange.seed;
+        app.result.finished_play.as_mut().unwrap().applied_arrange =
+            prepared.applied_arrange.clone();
+        app.play.play_media_cache = Some(PlayMediaCache {
+            chart_id: id,
+            prepared_chart: Some(prepared),
+            chart_normalization_gain: 0.75,
+            bga_frames: Default::default(),
+            bga_animations: Default::default(),
+            bga_assets: Vec::new(),
+            video_bga_decoders: Default::default(),
+        });
+        let before = ProfileSettingsSnapshot::capture(&app.boot.profile_config);
+        app.boot.profile_config.play.assist.auto_scratch = false;
+        app.apply_profile_settings_changes(&before, None);
+        assert!(app.play.play_media_cache.as_ref().unwrap().prepared_chart.is_none());
+        let again = prepare(&app, app.result_retry_same_arrange_options());
+        assert_eq!(again.applied_arrange.seed, seed);
+        assert_eq!(again.chart.total_notes, 2);
+        assert_eq!(again.opponent_chart.unwrap().total_notes, 2);
+        assert!(again.chart.bgm_events.is_empty());
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn result_rule_settings_keep_same_song_retry_media() {
     with_result_app(|mut app, chart_id, _| {
         app.play.play_media_cache = Some(PlayMediaCache {

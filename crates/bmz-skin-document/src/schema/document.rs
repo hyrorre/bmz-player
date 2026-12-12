@@ -61,6 +61,9 @@ pub struct SkinDocument {
     /// BMZ extension for skins with their own system message display.
     #[serde(default, rename = "bmzSystemMessage")]
     pub bmz_system_message: Option<SkinSystemMessageDef>,
+    /// Select and Result skins may replace the built-in local match panel.
+    #[serde(default, rename = "bmzLocalBattle")]
+    pub bmz_local_battle: Option<SkinLocalBattleDef>,
     #[serde(default = "default_skin_canvas_width")]
     pub w: u32,
     #[serde(default = "default_skin_canvas_height")]
@@ -263,6 +266,15 @@ pub struct SkinExitHoldDef {
 /// Controls whether the built-in notifications and progress are drawn over the skin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub struct SkinSystemMessageDef {
+    #[serde(default = "default_builtin_overlay")]
+    pub builtin: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct SkinLocalBattleDef {
+    /// Replace the single-player result with the side-by-side scoreboard.
+    #[serde(default, rename = "fullResult")]
+    pub full_result: bool,
     #[serde(default = "default_builtin_overlay")]
     pub builtin: bool,
 }

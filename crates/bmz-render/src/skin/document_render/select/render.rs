@@ -574,6 +574,14 @@ macro_rules! skin_document_render_select_render_methods {
                     _ => -1,
                 },
                 lr2_select_battle_index: lr2_select_battle_index(snapshot),
+                lr2_opponent: snapshot.local_battle.as_ref().map(|player| {
+                    crate::snapshot::OpponentRenderSnapshot {
+                        gauge_type: player.gauge_type,
+                        local: Some(player.clone()),
+                        ..Default::default()
+                    }
+                }),
+                opponent_gauge_type: snapshot.local_battle.as_ref().map(|player| player.gauge_type),
                 auto_scratch_setting: snapshot.auto_scratch,
                 select_arrange_2p_index: select_arrange_index(&snapshot.arrange_2p),
                 select_extended_arrange_index: extended_arrange_index(&snapshot.arrange),

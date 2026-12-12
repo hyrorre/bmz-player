@@ -65,6 +65,173 @@ fn miss_keysound_does_not_escape_display_only_or_viewer_seek_boundaries() {
 }
 
 #[test]
+fn local_battle_early_release_mutes_only_the_intended_player_on_shared_pcm() {
+    use crate::runtime::GameplayRuntime;
+    use bmz_audio::command::AudioEngineHandle;
+    use bmz_audio::engine::AudioEngine;
+    use bmz_audio::sample::DecodedSample;
+
+    for auto in [false, true] {
+        for release_right in [true, false] {
+            let player = || {
+                let mut game = session_with_autoplay(ln_chart_with_start_sound_and_end_sound(None));
+                game.autoplay = None;
+                game.audio_mix.auto_keysound = auto;
+                game.conditional.pending_inputs.push(human_press(TimeUs(0)));
+                game
+            };
+            let mut game = player();
+            game.opponent.local = Some(Box::new(LocalBattlePlayer {
+                session: player(),
+                name: "2P".into(),
+                guest: true,
+                lane_edited: false,
+                hispeed_transition_ms: 0,
+                frame_judgements: Vec::new(),
+            }));
+            let clock = Arc::new(AtomicU64::new(0));
+            game.audio_clock = AudioClock::with_position(48_000, 0, 0, clock.clone(), true);
+            let mut runtime = GameplayRuntime::new(game);
+            let mut engine = AudioEngine::new(48_000);
+            engine.insert_sample(
+                SoundId(7),
+                DecodedSample { channels: 1, sample_rate: 48_000, frames: vec![0.25; 48_000] },
+            );
+            let audio = AudioEngineHandle::new(engine);
+            let mut processor = audio.processor();
+            for ms in (0..800).step_by(5) {
+                let pos = ms * 48;
+                clock.store(pos, std::sync::atomic::Ordering::Relaxed);
+                if ms == 700 {
+                    let game = &mut runtime.session;
+                    let releasing =
+                        if release_right { game.local_player_mut().unwrap() } else { game };
+                    releasing.conditional.pending_inputs.push(human_release(TimeUs(700_000)));
+                }
+                let frame = runtime.advance(&audio);
+                if ms == 700 && !auto {
+                    let note = if release_right { NoteId((1 << 31) | 1) } else { NoteId(1) };
+                    assert_eq!(frame.keysound_volumes, [(note, 0.0)]);
+                }
+                let mut out = [0.0; 480];
+                processor.render_stereo(pos, &mut out);
+                // Automatic keysounds share a single track throughout the hold.
+                let level = if auto || ms >= 700 { 0.25 } else { 0.5 };
+                assert_eq!(out[0], level, "auto={auto} release_right={release_right} ms={ms}");
+            }
+        }
+    }
+}
+
+#[test]
+fn local_battle_failed_hcn_miss_does_not_leave_unmuted_sound_on_either_side() {
+    use bmz_core::clear::GaugeType;
+    for end in [0, 50_000, 1_000_000] {
+        for right_fails in [true, false] {
+            let player = |fail| {
+                let mut chart = chart_with_hcn_long_note();
+                chart.long_notes[0].end_time = TimeUs(end);
+                chart.lane_notes[Lane::Key1.index()][1].time = TimeUs(end);
+                let mut game = session_with_autoplay(chart);
+                game.judge = game.judge.with_chart_index(Arc::clone(&game.chart));
+                game.autoplay = None;
+                game.play_keysound_on_miss = true;
+                if fail {
+                    game.gauge = GaugeState::new(GaugeType::Hazard, 160.0, 2);
+                }
+                game
+            };
+            let mut primary = player(!right_fails);
+            primary.opponent.local = Some(Box::new(LocalBattlePlayer {
+                session: player(right_fails),
+                name: "2P".into(),
+                guest: true,
+                lane_edited: false,
+                hispeed_transition_ms: 0,
+                frame_judgements: Vec::new(),
+            }));
+            let clock = Arc::new(AtomicU64::new(250_000));
+            primary.audio_clock = AudioClock::with_position(1_000_000, 0, 0, clock.clone(), true);
+            let mut audio = TestAudio::default();
+            let frame = advance_session_frame(&mut primary, &mut audio);
+            assert_eq!(frame.state, PlayState::Playing);
+            assert_eq!(primary.state == PlayState::Failed, !right_fails);
+            assert_eq!(primary.local_player().unwrap().state == PlayState::Failed, right_fails);
+            // Both players missed the same HCN. Only the continuing player's
+            // head plays. Only an ongoing hold gets a next-update mute.
+            assert_eq!(audio.scheduled.len(), 1, "end={end} right_fails={right_fails}");
+            let sound = audio.scheduled[0];
+            let voice = match sound.restart_policy {
+                RestartPolicy::StopSameVoice(id) => id,
+                _ => sound.sound_id,
+            };
+            assert_eq!(voice == SoundId(7), right_fails);
+            clock.store(251_000, std::sync::atomic::Ordering::Release);
+            let next = advance_session_frame(&mut primary, &mut audio);
+            let note_control = if right_fails { NoteId(1) } else { NoteId((1 << 31) | 1) };
+            assert_eq!(sound.note_id, Some(note_control));
+            if end > 250_000 {
+                assert_eq!(next.keysound_volumes, [(note_control, 0.0)]);
+            } else {
+                assert!(next.keysound_volumes.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn local_battle_mine_failure_still_mutes_the_previous_hcn_miss() {
+    use bmz_core::clear::GaugeType;
+    for right_fails in [true, false] {
+        let mut chart = chart_with_hcn_long_note();
+        chart.lane_notes[Lane::Key2.index()].push(NoteEvent {
+            id: NoteId(3),
+            lane: Lane::Key2,
+            kind: NoteKind::Mine,
+            tick: ChartTick(48),
+            sub_tick: 0,
+            time: TimeUs(251_000),
+            sound: None,
+            layered_sounds: Vec::new(),
+            damage: Some(100.0),
+        });
+        let player = |fail| {
+            let mut game = session_with_autoplay(chart.clone());
+            game.autoplay = None;
+            game.play_keysound_on_miss = true;
+            game.gauge = GaugeState::new(GaugeType::Hard, 160.0, 2);
+            if fail {
+                game.lane_key_hold[Lane::Key2.index()].update(InputKind::Press, None);
+                game.lane_keyon_started_at[Lane::Key2.index()] = Some(TimeUs(0));
+            }
+            game
+        };
+        let mut primary = player(!right_fails);
+        primary.opponent.local = Some(Box::new(LocalBattlePlayer {
+            session: player(right_fails),
+            name: "2P".into(),
+            guest: true,
+            lane_edited: false,
+            hispeed_transition_ms: 0,
+            frame_judgements: Vec::new(),
+        }));
+        let clock = Arc::new(AtomicU64::new(250_000));
+        primary.audio_clock = AudioClock::with_position(1_000_000, 0, 0, clock.clone(), true);
+        let mut audio = TestAudio::default();
+        assert!(advance_session_frame(&mut primary, &mut audio).keysound_volumes.is_empty());
+        assert_eq!(audio.scheduled.len(), 2);
+        clock.store(251_000, std::sync::atomic::Ordering::Release);
+        let frame = advance_session_frame(&mut primary, &mut audio);
+        assert_eq!(frame.state, PlayState::Playing);
+        assert_eq!(primary.state == PlayState::Failed, !right_fails);
+        assert_eq!(primary.local_player().unwrap().state == PlayState::Failed, right_fails);
+        assert_eq!(frame.keysound_volumes, [(NoteId(1), 0.0), (NoteId((1 << 31) | 1), 0.0)]);
+        clock.store(252_000, std::sync::atomic::Ordering::Release);
+        assert!(advance_session_frame(&mut primary, &mut audio).keysound_volumes.is_empty());
+    }
+}
+
+#[test]
 fn missed_hcn_head_resets_prior_lane_mute_before_muting_new_voice() {
     for previous in [None, Some(false), Some(true)] {
         let mut session = session_with_autoplay(chart_with_hcn_long_note());

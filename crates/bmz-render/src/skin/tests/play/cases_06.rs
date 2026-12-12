@@ -302,6 +302,32 @@ fn judge_uses_max_gauge_variant_and_hides_combo_for_bad() {
     assert!(approx_eq(max_x, 0.7));
     assert!(max_items.len() > 1);
 
+    let mut judge2 = document.judge[0].clone();
+    judge2.index = 1;
+    for entry in &mut judge2.images {
+        entry.offset = 3;
+    }
+    for (left, right, expected_x) in [(20.0, 100.0, 0.7), (100.0, 20.0, 0.1)] {
+        let state = SkinDrawState {
+            offset_lift_px: 1,
+            second_offsets_px: [15, 0, 0],
+            gauge: left,
+            gauge_max: 100.0,
+            lr2_opponent: Some(crate::snapshot::OpponentRenderSnapshot {
+                gauge: right,
+                gauge_max: 100.0,
+                ..crate::snapshot::OpponentRenderSnapshot::for_local_player(Default::default())
+            }),
+            ..Default::default()
+        };
+        let items =
+            document.judge_render_items_for_def(&judge2, 0, 42, 100, &sources, &state).unwrap();
+        let SkinRenderItem::Image { rect, .. } = items[0] else { panic!() };
+        assert!(approx_eq(rect.x, expected_x) && approx_eq(rect.y, 0.65), "{rect:?}");
+        let SkinRenderItem::Image { rect: digit, .. } = items[1] else { panic!() };
+        assert!(approx_eq(rect.y, digit.y));
+    }
+
     let bad_items = document
         .judge_render_items_for_def(
             &document.judge[0],

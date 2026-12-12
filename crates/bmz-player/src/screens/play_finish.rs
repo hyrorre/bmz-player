@@ -340,7 +340,14 @@ impl FinishSessionSnapshot {
         applied_arrange: &AppliedArrange,
         settled_at: Option<TimeUs>,
     ) -> Self {
-        Self::from_session_with_graphs(session, source_ln_profile, applied_arrange, settled_at, &[])
+        Self::from_session_with_graphs(
+            session,
+            source_ln_profile,
+            applied_arrange,
+            settled_at,
+            &[],
+            None,
+        )
     }
 
     pub(crate) fn from_session_with_graphs(
@@ -349,6 +356,7 @@ impl FinishSessionSnapshot {
         applied_arrange: &AppliedArrange,
         settled_at: Option<TimeUs>,
         graphs: &[ResultGraphCollector],
+        local_graph: Option<&ResultGraphCollector>,
     ) -> Self {
         let source_key_mode = match applied_arrange.key_mode_conversion {
             KeyModeConversionConfig::SpToDp => match session.chart.metadata.key_mode {
@@ -576,7 +584,25 @@ impl FinishSessionSnapshot {
             failed_gauge: (session.state == PlayState::Failed).then(|| session.gauge.clone()),
             manually_stopped: session.manually_stopped,
             assist: session.assist,
-            battle_opponent: crate::screens::play_snapshot::final_opponent_render_snapshot(session),
+            battle_opponent: {
+                let mut snapshot =
+                    crate::screens::play_snapshot::final_opponent_render_snapshot(session);
+                if let (Some(other), Some(opponent)) = (session.local_player(), snapshot.as_mut())
+                    && let Some(local) = &mut opponent.local
+                {
+                    let result = play_result_from_session(other);
+                    let gauge = other.gauge.result_gauge();
+                    opponent.gauge = result.gauge_value;
+                    opponent.gauge_type = result.gauge_type as i32;
+                    opponent.gauge_max = gauge.definition.max;
+                    opponent.gauge_border = gauge.definition.border;
+                    local.gauge_type = opponent.gauge_type;
+                    local.clear = Some(result.clear_type);
+                    local.graph =
+                        local_graph.map(|graph| Arc::new(graph.snapshot_for_session(other)));
+                }
+                snapshot
+            },
         }
     }
 }
@@ -676,15 +702,16 @@ fn finish_session_snapshot_result(
     let result = snapshot.result.clone();
     let summary_clear_type = finish_mode.summary_clear_type(result.clear_type);
     let replay_playback = snapshot.replay_playback;
-    let conversion_persistence_disabled =
-        applied_arrange.score_persistence_disabled() || crate::cli::latency_validation_enabled();
-    let previous_best = (!conversion_persistence_disabled)
+    let attempt_persistence_disabled = applied_arrange.score_persistence_disabled()
+        || crate::cli::latency_validation_enabled()
+        || snapshot.battle_opponent.as_ref().is_some_and(|opponent| opponent.local.is_some());
+    let previous_best = (!attempt_persistence_disabled)
         .then(|| score_db.best_scores_for_charts(&[score_key]).ok())
         .flatten()
         .and_then(|mut bests| bests.pop());
     let comparison_keys: Vec<_> =
         snapshot.comparisons.iter().map(|c| score_key.with_rule_mode(c.rule)).collect();
-    let comparison_bests = if conversion_persistence_disabled || comparison_keys.is_empty() {
+    let comparison_bests = if attempt_persistence_disabled || comparison_keys.is_empty() {
         HashMap::new()
     } else {
         score_db.best_score_map_for_charts(&comparison_keys).unwrap_or_else(|error| {
@@ -692,13 +719,13 @@ fn finish_session_snapshot_result(
             HashMap::new()
         })
     };
-    // オートプレイ / リプレイ再生 / プラクティス時はスコア・リプレイをDBに保存しない
+    // オートプレイ / リプレイ再生 / プラクティス / ローカル対戦時はスコア・リプレイをDBに保存しない
     // （リザルト画面の表示のみ行う）。
     let full_autoplay = result.autoplay;
     let score_data_changed =
-        !full_autoplay && !replay_playback && !practice_mode && !conversion_persistence_disabled;
+        !full_autoplay && !replay_playback && !practice_mode && !attempt_persistence_disabled;
     let stored =
-        if full_autoplay || replay_playback || practice_mode || conversion_persistence_disabled {
+        if full_autoplay || replay_playback || practice_mode || attempt_persistence_disabled {
             StoredPlayResult {
                 score_history_id: 0,
                 played_at,
@@ -774,7 +801,7 @@ fn finish_session_snapshot_result(
     summary.clear_type = summary_clear_type;
     summary.arrange = applied_arrange.arrange.as_str().to_string();
     summary.arrange_2p = applied_arrange.arrange_2p.as_str().to_string();
-    summary.lane_shuffle_pattern = applied_arrange.pattern.clone().unwrap_or_default();
+    summary.lane_shuffle_pattern = applied_arrange.display_pattern().to_vec();
     summary.battle_opponent = snapshot.battle_opponent.clone();
     summary.target_ex_score = target_ex_score;
     summary.saved_replay_slots = stored.slot_paths.each_ref().map(Option::is_some);
@@ -788,7 +815,7 @@ fn finish_session_snapshot_result(
     // 今回のスコアが直前に upsert_score_best されているので、`best_*` は
     // 「現在の最高記録」を返す。差分表示は `current - best` として 0 になり得る。
     let mut saved_best_score = None;
-    if !conversion_persistence_disabled
+    if !attempt_persistence_disabled
         && let Ok(bests) = score_db.best_scores_for_charts(&[score_key])
         && let Some(best) = bests.into_iter().next()
     {
@@ -800,9 +827,7 @@ fn finish_session_snapshot_result(
             saved_best_score = Some(Arc::new(best));
         }
     }
-    if !conversion_persistence_disabled
-        && let Ok(slots) = score_db.replay_slots_for_chart(score_key)
-    {
+    if !attempt_persistence_disabled && let Ok(slots) = score_db.replay_slots_for_chart(score_key) {
         summary.replay_slots = slots.each_ref().map(Option::is_some);
         for (index, saved) in summary.saved_replay_slots.iter().enumerate() {
             if *saved {
@@ -812,7 +837,7 @@ fn finish_session_snapshot_result(
     }
     if finish_mode.enqueue_score_ir()
         && snapshot.assist.score_update_enabled()
-        && !conversion_persistence_disabled
+        && !attempt_persistence_disabled
     {
         enqueue_ir_jobs(
             score_db,
@@ -1468,12 +1493,12 @@ enum FinishSessionReadiness {
 }
 
 fn ensure_storable_session(session: &GameSession, readiness: FinishSessionReadiness) -> Result<()> {
-    if matches!(session.state, PlayState::Finished | PlayState::Failed) {
+    if matches!(session.play_state(), PlayState::Finished | PlayState::Failed) {
         return Ok(());
     }
     match readiness {
         FinishSessionReadiness::SettledAt(now)
-            if session.state == PlayState::Playing
+            if session.play_state() == PlayState::Playing
                 && bmz_gameplay::session::result_is_settled(session, now) =>
         {
             Ok(())

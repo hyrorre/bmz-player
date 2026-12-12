@@ -1,0 +1,175 @@
+use super::*;
+use crate::snapshot::{LocalBattleSnapshot, OpponentRenderSnapshot};
+
+fn battle_state() -> SkinDrawState {
+    SkinDrawState {
+        offset_lift_px: 5,
+        second_offsets_px: [20, -25, 12],
+        battle_lane_centres: Some([75.0, 25.0]),
+        lr2_opponent: Some(OpponentRenderSnapshot::for_local_player(LocalBattleSnapshot {
+            hidden_enabled: true,
+            sudden_enabled: true,
+            lift_enabled: true,
+            lane_cover: 0.25,
+            lift: 0.2,
+            display_hispeed: 2.75,
+            ..Default::default()
+        })),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn local_battle_lr2_select_uses_the_same_gauge_cells_on_both_sides() {
+    let mut state = battle_state();
+    state.select_screen = true;
+    for index in 0..6 {
+        state.select_gauge_index = index;
+        state.opponent_gauge_type = Some(index as i32);
+        assert_eq!(lr2_scene::button_index(40, &state), lr2_scene::button_index(41, &state));
+    }
+}
+
+#[test]
+fn local_battle_result_has_both_fixed_patterns_while_retaining_source_mode() {
+    let crate::scene::AppSceneSnapshot::Result(mut result) = crate::sample::sample_result_scene()
+    else {
+        panic!("sample result")
+    };
+    result.battle_opponent = battle_state().lr2_opponent;
+    result.arrange = "NORMAL".into();
+    result.arrange_2p = "RANDOM-EX".into();
+    result.lane_shuffle_pattern = (0..LANE_COUNT as u8).collect();
+    result.lane_shuffle_pattern.swap(Lane::Key8.index(), Lane::Scratch2.index());
+    let document = serde_json::from_str(r#"{"type":7,"w":100,"h":100}"#).unwrap();
+    for (mode, count) in [(KeyMode::K5, 6), (KeyMode::K7, 8)] {
+        result.key_mode = mode;
+        let state = crate::plan::result_skin_draw_state_for_document(&result, &document);
+        assert_eq!(state.key_mode, mode);
+        assert_eq!(state.random_lane_refs[..10], [0; 10]);
+        assert_eq!(state.random_lane_refs[10], count);
+        assert_eq!(state.random_lane_refs[19], 1);
+    }
+}
+
+#[test]
+fn local_battle_lift_and_hidden_clip_only_once_on_their_own_side() {
+    for owner in [r#""offsets":[3003,3]"#, r#""bmzBattleSide":2"#, r#""offset":3"#] {
+        let document: SkinDocument = serde_json::from_str(
+            &r#"{
+            "type":0, "w":100, "h":100,
+            "source":[{"id":12, "path":"cover.png"}],
+            "liftCover":[{"id":"lift", "src":12,"w":10,"h":50,"disapearLine":10}],
+            "hiddenCover":[{"id":"hidden","src":12,"w":10,"h":50,"disapearLine":10}],
+            "slider":[{"id":"sudden","src":12,"w":10,"h":50,"angle":2,"range":100,"type":4}],
+            "destination":[
+                {"id":"lift",OWNER,"dst":[{"x":20,"y":-40,"w":10,"h":50}]},
+                {"id":"hidden",OWNER,"dst":[{"x":20,"y":-40,"w":10,"h":50}]},
+                {"id":"sudden","dst":[{"x":20,"y":100,"w":10,"h":50}]}
+            ]
+        }"#
+            .replace("OWNER", owner),
+        )
+        .unwrap();
+        let items =
+            document.static_image_render_items(&mock_source("12", 10.0, 50.0), &battle_state());
+        let rects = items
+            .iter()
+            .filter_map(|item| match item {
+                SkinRenderItem::Image { rect, .. } => Some(rect),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rects.len(), 3, "{owner}: {rects:?}");
+        for (rect, (y, height)) in rects.iter().zip([(0.7, 0.2), (0.58, 0.12), (-0.25, 0.5)]) {
+            assert!(approx_eq(rect.y, y) && approx_eq(rect.height, height), "{owner}: {rect:?}");
+        }
+    }
+}
+
+#[test]
+fn local_battle_type_five_slider_moves_and_clips_with_the_same_player() {
+    let document: SkinDocument = serde_json::from_str(r#"{
+        "type":0,"w":100,"h":100,"bmzLocalBattle":{},
+        "source":[{"id":12,"path":"cover.png"}],
+        "hiddenCover":[{"id":"hidden","src":12,"w":10,"h":50,"disapearLine":10,"isDisapearLineLinkLift":true}],
+        "slider":[{"id":"sudden","src":12,"w":10,"h":50,"angle":2,"range":100,"type":5}],
+        "destination":[
+            {"id":"sudden","dst":[{"x":20,"y":50,"w":10,"h":50}]},
+            {"id":"sudden","bmzBattleSide":1,"dst":[{"x":20,"y":50,"w":10,"h":50}]}
+        ]
+    }"#).unwrap();
+    let mut state = battle_state();
+    state.battle_lane_centres = None;
+    state.lane_cover = 0.4;
+    let items = document.static_image_render_items(&mock_source("12", 10.0, 50.0), &state);
+    let rects: Vec<_> = items
+        .iter()
+        .filter_map(|item| match item {
+            SkinRenderItem::Image { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rects.len(), 2);
+    // 2P starts at 25, clipped to 30. 1P starts at 10, clipped to 15.
+    for (rect, y) in rects.into_iter().zip([0.25, 0.4]) {
+        assert!(approx_eq(rect.height, 0.45) && approx_eq(rect.y, y), "{rect:?}");
+    }
+}
+
+#[test]
+fn local_battle_full_result_blocks_only_the_invisible_skin_controls() {
+    let crate::scene::AppSceneSnapshot::Result(mut snapshot) = crate::sample::sample_result_scene()
+    else {
+        panic!("sample result")
+    };
+    let document = serde_json::from_str(r#"{
+        "type":7,"w":100,"h":100,"input":0,"bmzLocalBattle":{"fullResult":true},
+        "image":[{"id":"fav","src":1,"act":90,"x":0,"y":0,"w":10,"h":10}],
+        "slider":[{"id":"slider","src":1,"x":0,"y":0,"w":10,"h":5,"angle":2,"range":50,"type":8,"changeable":true}],
+        "destination":[
+            {"id":"fav","dst":[{"x":50,"y":40,"w":10,"h":10}]},
+            {"id":"slider","dst":[{"x":10,"y":70,"w":10,"h":5}]}
+        ]
+    }"#).unwrap();
+    let mut renderer = crate::renderer::Renderer::default();
+    renderer.set_result_skin_context(SkinContext::from_manifest_and_document(
+        SkinManifest::default(),
+        document,
+        mock_source("1", 10.0, 10.0).into_values(),
+    ));
+    let button = |snapshot: &crate::scene::ResultSnapshot| {
+        renderer.result_skin_click_hit(snapshot, 0.55, 0.55)
+    };
+    assert!(button(&snapshot).is_some());
+    let slider = renderer.result_skin_slider_hit(&snapshot, 0.15, 0.55).unwrap();
+    snapshot.battle_opponent = battle_state().lr2_opponent;
+    assert!(button(&snapshot).is_none());
+    assert!(renderer.result_skin_slider_hit(&snapshot, 0.15, 0.55).is_none());
+    assert!(renderer.result_skin_slider_drag(&snapshot, slider, 0.15, 0.55).is_none());
+    snapshot.result_panel = 1;
+    assert!(button(&snapshot).is_some());
+    assert!(renderer.result_skin_slider_drag(&snapshot, slider, 0.15, 0.55).is_some());
+}
+
+#[test]
+fn local_battle_uses_the_lane_axis_for_shared_refs_and_keeps_explicit_owners() {
+    let mut state = battle_state();
+    let mut dest: SkinDestinationDef = serde_json::from_str(r#"{"id":"hs","offset":3}"#).unwrap();
+    let speed: SkinValueDef = serde_json::from_str(r#"{"id":"hs","ref":311}"#).unwrap();
+    let frame = ResolvedSkinFrame { x: 20, y: 70, w: 10, h: 10, ..Default::default() };
+    assert_eq!(skin_value_number_at_frame(&speed, &dest, &frame, &state), Some(75));
+    let mut moved = frame;
+    apply_skin_offset_to_frame(&dest, &mut moved, &state, false);
+    assert_eq!((moved.x, moved.y), (20, 90));
+    state.lr2_horizontal = true;
+    assert!(!destination_is_player2(&dest, &frame, &state));
+    dest.bmz_battle_side = 2;
+    let mut moved = frame;
+    apply_skin_offset_to_frame(&dest, &mut moved, &state, false);
+    assert_eq!((moved.x, moved.y), (40, 70));
+    state.lr2_opponent = None;
+    let mut moved = frame;
+    apply_skin_offset_to_frame(&dest, &mut moved, &state, false);
+    assert_eq!((moved.x, moved.y), (25, 70));
+}

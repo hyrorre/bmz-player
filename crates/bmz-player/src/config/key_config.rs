@@ -624,6 +624,13 @@ pub fn key_mode_binding_targets(key_mode: KeyMode, slot: KeyBindingSlot) -> Vec<
     scratch_rows.chain(key_rows).collect()
 }
 
+pub(crate) fn secondary_action_key(
+    input: &ProfileInputConfig,
+    action: InputActionConfig,
+) -> Option<String> {
+    read_action_keyboard_slots(input, action).secondary
+}
+
 pub fn action_label(action: InputActionConfig) -> &'static str {
     match action {
         InputActionConfig::PlayHispeedDown => "HISPEED DOWN",

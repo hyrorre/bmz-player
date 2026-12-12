@@ -296,6 +296,15 @@ impl DrawPlan {
             AppSceneSnapshot::Play(_) => false,
             AppSceneSnapshot::Result(_) => matches!(document.skin_type, 7 | 15),
         });
+        let battle = document.and_then(|document| document.bmz_local_battle);
+        if battle.is_none_or(|def| def.builtin) {
+            local_battle::push_panel(
+                &mut plan.commands,
+                scene,
+                matches!(scene, AppSceneSnapshot::Result(snapshot)
+                    if full_local_battle_result(snapshot, document)),
+            );
+        }
         let mut message_top = 0.015;
         if let AppSceneSnapshot::Select(snapshot) = scene
             && document.and_then(|document| document.bmz_exit_hold).is_none_or(|def| def.builtin)
@@ -618,6 +627,20 @@ fn push_select_banner_image(commands: &mut Vec<DrawCommand>) {
 }
 
 mod decide;
+mod local_battle;
+
+/// A full comparison replaces the skin. Its invisible buttons must not
+/// remain interactive. Other panels (e.g. IR) still belong to the skin.
+pub(crate) fn full_local_battle_result(
+    snapshot: &crate::scene::ResultSnapshot,
+    document: Option<&SkinDocument>,
+) -> bool {
+    snapshot.result_panel == 0
+        && snapshot.battle_opponent.as_ref().is_some_and(|opponent| opponent.local.is_some())
+        && document.is_none_or(|skin| {
+            skin.bmz_local_battle.is_some_and(|def| def.builtin && def.full_result)
+        })
+}
 mod play;
 #[path = "plan/play_helpers/format.rs"]
 mod play_helper_format;

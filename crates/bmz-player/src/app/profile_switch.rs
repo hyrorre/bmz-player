@@ -227,6 +227,7 @@ impl WinitApp {
             return;
         }
         // debounce中の編集も旧profileへ保存する。CLIの一時上書きは既存save APIが除く。
+        self.save_local_battle_player();
         let saved = self.save_profile_config_now().and_then(|_| self.save_app_config_now());
         if let Err(error) = saved {
             self.finish_profile_change(&action, Err(error));
@@ -530,6 +531,7 @@ impl WinitApp {
         self.select.select_sort =
             SelectSort::from_str_or_default(&self.boot.profile_config.select.sort);
         self.select.select_keys = SceneInputResolver::from_profile(&self.boot.profile_config.input);
+        self.reset_local_battle_player();
         self.reload_select_items();
         self.sync_selected_play_mode();
         self.sync_select_play_options_from_profile();

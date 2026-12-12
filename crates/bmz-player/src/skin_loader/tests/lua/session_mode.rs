@@ -1,4 +1,89 @@
 use super::*;
+
+#[test]
+fn local_battle_lua_and_json_share_player2_refs_and_custom_actions() {
+    use bmz_render::snapshot::{LocalBattleSnapshot, SkinAttemptState};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("battle.lua");
+    fs::write(
+        &path,
+        r#"
+        local s = require('main_state')
+        return {type=5,w=100,h=100,bmzLocalBattle={builtin=false},
+            image={{id='gauge',src=1,w=10,h=60,divy=6,len=6,ref=20510,act=-10030},
+                {id='act',act=function(a,b) s.event_exec(1000,a,b) end}},
+            customEvents={{id=1000, action=-10035}},
+            text={{id='status',size=12,value=function()
+                return s.text(20501)..'/'..s.text(20510)..'/'..s.number(20515)..'/'..
+                    s.event_index(20510)..'/'..s.number(20502)..'/'..s.event_index(1970)..'/'..
+                    tostring(s.option(20503))
+            end}},
+            destination={{id='gauge',op={20500},dst={{x=0,y=0,w=20,h=20}}},
+                {id='status',op={20500},dst={{x=0,y=50,w=95,h=20}}}}
+        }
+    "#,
+    )
+    .unwrap();
+    let snapshot = SelectSnapshot {
+        local_battle: Some(Box::new(LocalBattleSnapshot {
+            name: "Bob".into(),
+            guest: true,
+            gauge_type: 3,
+            visual_offset_ms: -12,
+            ..Default::default()
+        })),
+        assist: "LOCAL BATTLE".into(),
+        skin_attempt: SkinAttemptState { session_mode_index: Some(5), ..Default::default() },
+        ..Default::default()
+    };
+    for mode in [bmz_skin::LuaSkinRuntimeMode::Auto, bmz_skin::LuaSkinRuntimeMode::Compat] {
+        let loaded = bmz_skin::load_lua_skin_with_runtime_state(
+            &path,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &LuaLoadRuntimeState { runtime_mode: mode, ..Default::default() },
+        )
+        .unwrap();
+        let callback = loaded.document.image[1].act.unwrap();
+        assert!(!loaded.document.bmz_local_battle.unwrap().builtin);
+        let mut context = SkinContext::from_manifest_and_document(
+            bmz_render::skin::default_skin_manifest(),
+            loaded.document,
+            [SkinDocumentTexture {
+                source_id: "1".into(),
+                texture: bmz_render::skin::SkinTextureId(42),
+                source_size: SkinImageSize { width: 10., height: 60. },
+            }],
+        );
+        context.set_lua_draw_runtime(Some(Arc::new(LuaSkinDrawRuntimeAdapter::new(
+            loaded.lua_runtime.unwrap(),
+        ))));
+        context.begin_frame();
+        let items = context.select_document_items(&snapshot);
+        assert!(items.iter().any(|item| matches!(item, SkinRenderItem::Text{text,..} if text=="Bob/HARD/-12/3/5/0/true")), "{mode:?} {items:?}");
+        assert!(
+            items.iter().any(
+                |item| matches!(item, SkinRenderItem::Image{uv,..} if (uv.y-0.5).abs()<0.0001)
+            ),
+            "{mode:?} {items:?}"
+        );
+        assert_eq!(
+            context.select_click_hit(&snapshot, 0.1, 0.9).unwrap().target,
+            SkinClickTarget::Event { event_id: -10030, click: 0 }
+        );
+        assert!(context.queue_lua_act(callback, -1, 0));
+        context.begin_frame();
+        context.select_document_items(&snapshot);
+        assert_eq!(
+            context.take_lua_effects(),
+            [SkinLuaEffect::Event { id: -10035, arg1: -1, arg2: 0 }]
+        );
+        context.begin_frame();
+        let ordinary = SelectSnapshot::default();
+        assert!(context.select_document_items(&ordinary).is_empty());
+        assert!(context.select_click_hit(&ordinary, 0.1, 0.9).is_none());
+    }
+}
 use bmz_render::skin::{SKIN_EVENT_SELECT_SESSION_MODE, SkinClickTarget, SkinLuaEffect};
 
 #[test]

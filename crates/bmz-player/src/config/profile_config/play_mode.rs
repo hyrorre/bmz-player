@@ -110,7 +110,7 @@ impl ProfileConfig {
         }
     }
 
-    fn apply_editable_play_mode_config(&mut self, config: &PlayModeConfig) {
+    pub(crate) fn apply_editable_play_mode_config(&mut self, config: &PlayModeConfig) {
         self.lane.hispeed = config.hispeed;
         self.lane.base_hispeed = config.base_hispeed;
         self.lane.floating_policy = config.floating_policy;

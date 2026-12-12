@@ -164,6 +164,9 @@ pub(super) fn log_startup_options(options: &AppOptions) {
     if options.autoplay_on_start {
         tracing::info!(arg = AUTOPLAY_ON_START_ARG, "autoplay enabled for started charts");
     }
+    if options.local_battle_on_start {
+        tracing::info!(arg = crate::cli::LOCAL_BATTLE_ARG, "local battle enabled");
+    }
     if options.battle_on_start {
         tracing::info!(arg = VIEWER_BATTLE_ARG, "battle mode enabled");
     }

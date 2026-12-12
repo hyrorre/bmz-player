@@ -156,6 +156,13 @@ fn load_profile_summary(path: &std::path::Path) -> Result<crate::storage::profil
 pub fn profile_summaries(
     app_paths: &AppPaths,
 ) -> Result<Vec<crate::storage::profile::ProfileSummary>> {
+    read_profile_summaries(app_paths, None)
+}
+
+pub(crate) fn read_profile_summaries(
+    app_paths: &AppPaths,
+    battle_host: Option<&str>,
+) -> Result<Vec<crate::storage::profile::ProfileSummary>> {
     let mut profiles = Vec::new();
     if !app_paths.profiles_dir.exists() {
         return Ok(profiles);
@@ -168,6 +175,21 @@ pub fn profile_summaries(
             continue;
         }
         let id = entry.file_name().to_string_lossy().into_owned();
+        if let Some(host) = battle_host {
+            if host.eq_ignore_ascii_case(&id) {
+                continue;
+            }
+            // A readable name alone does not make a playable profile.
+            // Use the same path and full config checks as on entry.
+            match crate::local_battle::load_player(app_paths, host, &id) {
+                Ok(player) => profiles.push(crate::storage::profile::ProfileSummary {
+                    id,
+                    display_name: player.name,
+                }),
+                Err(error) => tracing::warn!(%error, "ignoring invalid 2P profile"),
+            }
+            continue;
+        }
         let profile_paths = resolve_profile_paths(app_paths, &id)?;
         if !profile_paths.profile_toml.exists() {
             continue;
@@ -283,6 +305,26 @@ mod tests {
         assert!(!target_paths.collection_db.exists());
         assert!(!target_paths.score_db.exists());
         assert!(!target_paths.network_db.exists());
+    }
+
+    #[test]
+    fn local_battle_choices_exclude_host_and_incomplete_profiles() {
+        let (_temp, paths) = test_app_paths("battle_choices");
+        paths.ensure_dirs().unwrap();
+        create_profile(&paths, "host", None, false).unwrap();
+        create_profile(&paths, "second", None, false).unwrap();
+        let dir = paths.profiles_dir.join("partial");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("profile.toml"), "id = \"partial\"\ndisplay_name = \"2P\"\n").unwrap();
+        let backup = paths.profiles_dir.join("backup");
+        fs::create_dir_all(&backup).unwrap();
+        fs::copy(paths.profiles_dir.join("second/profile.toml"), backup.join("profile.toml"))
+            .unwrap();
+        // The ordinary management / CLI list still reads the identity only.
+        assert_eq!(profile_summaries(&paths).unwrap().len(), 4);
+        let choices = read_profile_summaries(&paths, Some("host")).unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].id, "second");
     }
 
     #[test]

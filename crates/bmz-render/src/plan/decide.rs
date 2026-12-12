@@ -9,6 +9,7 @@ pub(super) fn plan_decide(
     if skin.document().is_some_and(|document| document.skin_type == 6) {
         let play_elapsed_ms =
             (snapshot.play_elapsed_time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let local = snapshot.opponent.as_ref().and_then(|o| o.local.as_deref());
         let mut state = crate::skin::SkinDrawState {
             screen_size: snapshot.screen_size,
             elapsed_ms: play_elapsed_ms,
@@ -22,6 +23,19 @@ pub(super) fn plan_decide(
             ready_timer_ms: Some(play_elapsed_ms),
             key_mode: snapshot.key_mode,
             skin_attempt: snapshot.skin_attempt,
+            lr2_opponent: snapshot.opponent.clone(),
+            lr2_select_battle_index: i32::from(local.is_some()),
+            auto_scratch_setting: local.is_some_and(|p| p.primary_auto_scratch),
+            lanecover_enabled: snapshot.lanecover_enabled,
+            hidden_enabled: snapshot.hidden_enabled,
+            judge_timing_auto_adjust: snapshot.judge_timing_auto_adjust,
+            select_extended_arrange_index: crate::skin::extended_arrange_index(&snapshot.arrange),
+            select_arrange_index: crate::skin::select_arrange_index(&snapshot.arrange),
+            opponent_gauge_type: snapshot.opponent.as_ref().map(|p| p.gauge_type),
+            select_arrange_2p_index: crate::skin::select_arrange_index(&snapshot.arrange_2p),
+            select_extended_arrange_2p_index: crate::skin::extended_arrange_index(
+                &snapshot.arrange_2p,
+            ),
             chart_has_long_notes: snapshot.has_long_notes,
             rule_mode_index: snapshot.rule_mode_index,
             ln_score_policy_index: snapshot.ln_score_policy_index,
@@ -84,6 +98,9 @@ pub(super) fn plan_decide(
             chart_md5: snapshot.chart_md5.as_ref(),
             chart_sha256: snapshot.chart_sha256.as_ref(),
             player_name: &snapshot.player_name,
+            select_gauge: snapshot.local_gauge_label(),
+            select_arrange: &snapshot.arrange,
+            select_arrange_2p: &snapshot.arrange_2p,
             rival_or_target_name: snapshot.effective_target_name.as_deref(),
             system_message: &snapshot.overlay.system_message,
             title: &snapshot.title,

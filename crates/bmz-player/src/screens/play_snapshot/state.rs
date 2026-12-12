@@ -25,6 +25,14 @@ pub(super) fn skin_offsets_from_session(
         skin_visual_time(chart_time, play_elapsed),
         &session.lane_scratch_angle_delta_ms,
     );
+    if let Some(other) = session.local_player() {
+        set_scratch_angle_offset(
+            &mut values,
+            SCRATCH_ANGLE_OFFSET_2P,
+            skin_visual_time(chart_time, play_elapsed),
+            other.lane_scratch_angle_delta_ms[Lane::Scratch.index()],
+        );
+    }
     values
 }
 

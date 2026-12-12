@@ -641,6 +641,133 @@ fn manual_failure_adds_unprocessed_notes_after_non_consuming_bad_and_retry() {
 }
 
 #[test]
+fn local_battle_stop_at_zero_also_ends_the_empty_ready_side() {
+    for empty_right in [true, false] {
+        let player = |empty| {
+            let mut chart = tap_chart(TimeUs(1_000_000));
+            if empty {
+                chart.lane_notes[Lane::Key1.index()].clear();
+                chart.total_notes = 0;
+            }
+            dx_human_session(chart, 0).0
+        };
+        let mut session = player(!empty_right);
+        session.opponent.local = Some(Box::new(LocalBattlePlayer {
+            session: player(empty_right),
+            name: "2P".into(),
+            guest: true,
+            lane_edited: false,
+            hispeed_transition_ms: 0,
+            frame_judgements: Vec::new(),
+        }));
+        assert_eq!(session.play_state(), PlayState::Ready);
+        session.play_end.request(PlayEndRequest::ManualStop);
+        let frame = advance_at(&mut session, &mut TestAudio::default(), 0);
+        assert_eq!(frame.state, PlayState::Failed);
+        let other = session.local_player().unwrap();
+        let (manual, empty) = if empty_right { (&session, other) } else { (other, &session) };
+        assert!(manual.manually_stopped);
+        assert_eq!(manual.state, PlayState::Failed);
+        assert!(!empty.manually_stopped);
+        assert_eq!(empty.state, PlayState::Finished);
+        assert_eq!(session.battle_settled_at(), Some(TimeUs(0)));
+        assert_eq!(session.settled_timer(), None);
+    }
+}
+
+#[test]
+fn local_battle_timer_waits_for_natural_settlement_of_the_last_player() {
+    for stop in [true, false] {
+        let player = |time| dx_human_session(with_trailing_invisible(tap_chart(TimeUs(time))), 0).0;
+        let mut session = player(1_000_000);
+        session.opponent.local = Some(Box::new(LocalBattlePlayer {
+            session: player(2_000_000),
+            name: "2P".into(),
+            guest: true,
+            lane_edited: false,
+            hispeed_transition_ms: 0,
+            frame_judgements: Vec::new(),
+        }));
+        let mut audio = TestAudio::default();
+        advance_at(&mut session, &mut audio, 1_300_000);
+        assert_eq!(session.natural_result_settled_at, Some(TimeUs(1_300_000)));
+        assert_eq!(session.settled_timer(), None);
+        if stop {
+            session.play_end.request(PlayEndRequest::ManualStop);
+            let frame = advance_at(&mut session, &mut audio, 1_400_000);
+            assert_eq!(frame.state, PlayState::Failed);
+            assert_eq!(session.settled_timer(), None);
+        } else {
+            advance_at(&mut session, &mut audio, 2_300_000);
+            assert_eq!(session.settled_timer(), Some(TimeUs(2_300_000)));
+            session.play_end.request(PlayEndRequest::Finish);
+            let frame = advance_at(&mut session, &mut audio, 2_400_000);
+            assert_eq!(frame.state, PlayState::Finished);
+            assert_eq!(session.settled_timer(), Some(TimeUs(2_300_000)));
+        }
+    }
+}
+
+#[test]
+fn local_battle_finish_keeps_the_last_mine_on_both_sides_even_if_one_failed() {
+    use bmz_core::clear::GaugeType;
+    for failed in [None, Some(0), Some(1)] {
+        let mut chart = with_trailing_invisible(tap_chart(TimeUs(1_000_000)));
+        chart.lane_notes[Lane::Key2.index()].push(NoteEvent {
+            id: NoteId(3),
+            lane: Lane::Key2,
+            kind: NoteKind::Mine,
+            tick: ChartTick(48),
+            sub_tick: 0,
+            time: TimeUs(1_100_000),
+            sound: None,
+            layered_sounds: Vec::new(),
+            damage: Some(10.0),
+        });
+        let player = || {
+            let (mut game, _) = dx_human_session(chart.clone(), 0);
+            game.state = PlayState::Playing;
+            game.gauge = GaugeState::new(GaugeType::Hard, 160.0, 1);
+            process_session_input(&mut game, human_press(TimeUs(1_000_000)));
+            game.lane_key_hold[Lane::Key2.index()].update(InputKind::Press, None);
+            game.lane_keyon_started_at[Lane::Key2.index()] = Some(TimeUs(1_000_000));
+            game
+        };
+        let mut session = player();
+        session.opponent.local = Some(Box::new(LocalBattlePlayer {
+            session: player(),
+            name: "2P".into(),
+            guest: true,
+            lane_edited: false,
+            hispeed_transition_ms: 0,
+            frame_judgements: Vec::new(),
+        }));
+        if let Some(index) = failed {
+            let side = if index == 0 { &mut session } else { session.local_player_mut().unwrap() };
+            side.state = PlayState::Failed;
+            side.scoring_closed_at = Some(TimeUs(1_000_000));
+        }
+        assert!(session.all_notes_processed());
+        session.play_end.request(PlayEndRequest::Finish);
+        let frame = advance_at(&mut session, &mut TestAudio::default(), 1_100_000);
+        assert_eq!(frame.state, PlayState::Finished);
+        assert_eq!(frame.mine_hits.len(), if failed.is_some() { 1 } else { 2 });
+        assert_eq!(session.battle_settled_at(), Some(TimeUs(1_100_000)));
+        assert_eq!(session.settled_timer(), None);
+        for (index, side) in [&session, session.local_player().unwrap()].iter().enumerate() {
+            if Some(index) == failed {
+                assert_eq!(side.state, PlayState::Failed);
+                assert_eq!(side.scoring_closed_at, Some(TimeUs(1_000_000)));
+            } else {
+                assert_eq!(side.state, PlayState::Finished);
+                assert!(side.gauge.current().value < 100.0);
+                assert_eq!(side.scoring_closed_at, Some(TimeUs(1_100_000)));
+            }
+        }
+    }
+}
+
+#[test]
 fn dx_negative_input_offset_scores_late_empty_poor_before_settling() {
     let end = 1_000_000;
     let (mut session, keys) =

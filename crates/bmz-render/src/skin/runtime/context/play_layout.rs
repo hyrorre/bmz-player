@@ -310,7 +310,7 @@ impl PreparedNoteLayout<'_> {
             rect.x += self.horizontal_scroll_px(lane, progress) / self.canvas_w;
             return Some(rect);
         }
-        let bottom = self.scrolling_bottom(area, progress);
+        let bottom = self.scrolling_bottom(lane, area, progress);
         Some(self.rect_at_bottom(area, bottom, height, offset))
     }
 
@@ -334,7 +334,7 @@ impl PreparedNoteLayout<'_> {
             rect.x -= fall * lane_length_px / self.canvas_w;
             return (rect.x >= target).then_some(rect);
         }
-        let judge = note_judge_bottom_y(area, self.state, self.canvas_h);
+        let judge = self.scrolling_bottom(lane, area, 0.0);
         let bottom = missed_note_bottom_y(area, judge, fall);
         (bottom <= missed_note_target_bottom_y(area, judge, self.dst2, self.canvas_h))
             .then(|| self.rect_at_bottom(area, bottom, height, self.offset))
@@ -363,10 +363,27 @@ impl PreparedNoteLayout<'_> {
     }
 
     fn horizontal_lift_px(&self, lane: Lane) -> f32 {
-        (self.state.offset_lift_px as f32).clamp(0.0, self.scroll_distances_px[lane.index()])
+        let lift = if lane.index() >= 8 && self.state.local_player().is_some() {
+            self.state.second_offsets_px[0]
+        } else {
+            self.state.offset_lift_px
+        };
+        (lift as f32).clamp(0.0, self.scroll_distances_px[lane.index()])
     }
 
-    fn scrolling_bottom(&self, area: Rect, progress: f32) -> f32 {
+    fn scrolling_bottom(&self, lane: Lane, area: Rect, progress: f32) -> f32 {
+        if lane.index() >= 8
+            && let Some(player) = self.state.local_player()
+        {
+            let lift = self.state.second_offsets_px[0] as f32 / self.canvas_h;
+            let bottom = (area.y + area.height - lift).max(area.y);
+            let distance = if self.lr2_vertical_scroll_distance.is_some() {
+                self.areas[Lane::Key8.index()].unwrap_or(area).height * (1.0 - player.lift)
+            } else {
+                bottom - area.y
+            };
+            return bottom - progress.clamp(0.0, 1.0) * distance;
+        }
         if let Some(distance) = self.lr2_vertical_scroll_distance {
             let bottom = area.y + area.height - self.state.offset_lift_px as f32 / self.canvas_h;
             bottom - progress.clamp(0.0, 1.0) * distance
@@ -388,8 +405,8 @@ impl PreparedNoteLayout<'_> {
                 height: head.height,
             });
         }
-        let head = self.scrolling_bottom(area, head);
-        let tail = self.scrolling_bottom(area, tail);
+        let head = self.scrolling_bottom(lane, area, head);
+        let tail = self.scrolling_bottom(lane, area, tail);
         if let Some(geometry) = self.qwilight_geometry(lane) {
             let top = tail - geometry.tail_body_extension / self.canvas_h;
             let bottom = head + geometry.front_body_extension / self.canvas_h;
@@ -430,8 +447,8 @@ impl PreparedNoteLayout<'_> {
                 height,
             });
         }
-        let near = self.scrolling_bottom(area, near);
-        let far = self.scrolling_bottom(area, far);
+        let near = self.scrolling_bottom(lane, area, near);
+        let far = self.scrolling_bottom(lane, area, far);
         Some(Rect { x: area.x, y: far, width: area.width, height: (near - far).max(0.0) })
     }
 }

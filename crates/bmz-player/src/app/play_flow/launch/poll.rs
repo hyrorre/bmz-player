@@ -274,6 +274,9 @@ impl WinitApp {
         );
         snapshot.difficulty_tables = difficulty_tables;
         snapshot.skin_attempt.merge_known(prepared.skin_attempt);
+        if options.local_battle.is_some() {
+            snapshot.key_mode = DoubleOption::battle_key_mode(prepared.chart.metadata.key_mode);
+        }
         apply_play_arrange_to_snapshot(snapshot, &prepared.applied_arrange);
         ResolvedTarget::apply_to_loading_snapshot(
             options.resolved_target.as_ref(),
@@ -286,6 +289,7 @@ impl WinitApp {
         {
             pending.rebase_lane_to_prepared_chart(
                 &prepared.chart,
+                prepared.opponent_chart.as_deref(),
                 snapshot,
                 &self.boot.profile_config,
                 &app_config,
@@ -327,6 +331,7 @@ impl WinitApp {
 
     /// Cancel the unstarted chart without discarding completed course stages.
     pub(super) fn clear_pending_play_start(&mut self) {
+        self.commit_player2_lane();
         if !self.commit_active_play_lane_state_to_profile() {
             self.commit_pending_play_lane_state_to_profile();
         }
@@ -448,6 +453,9 @@ impl WinitApp {
             ),
             ..Default::default()
         };
+        if options.session_mode == SessionMode::LocalBattle {
+            self.apply_local_battle_options(&mut options);
+        }
         options.assist.auto_scratch |= cli_auto_scratch;
         crate::screens::play_start::apply_freq_option(&mut options, freq_semitones);
         options.freq_audio_mode = self.boot.profile_config.play.freq_audio_mode;

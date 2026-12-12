@@ -39,12 +39,47 @@ impl WinitApp {
                 self.toggle_select_ir_scope();
             }
             SKIN_EVENT_DAILY_STATISTICS_RESET => self.reset_daily_statistics(),
-            SKIN_EVENT_SELECT_SESSION_MODE => self.cycle_select_session_mode(arg),
+            SKIN_EVENT_SELECT_SESSION_MODE => {
+                let mode = self.select.session_mode;
+                if arg > 0 && matches!(mode, SessionMode::GBattle | SessionMode::LocalBattle) {
+                    self.set_session_mode(SessionMode::Normal);
+                } else if arg < 0 && matches!(mode, SessionMode::Normal | SessionMode::LocalBattle)
+                {
+                    self.set_session_mode(SessionMode::GBattle);
+                } else {
+                    self.cycle_select_session_mode(arg);
+                }
+            }
+            -10020 => self.cycle_select_session_mode(arg),
+            -10023 if arg != 0 => {
+                self.set_session_mode(if self.local_battle_selected() {
+                    SessionMode::Normal
+                } else {
+                    SessionMode::LocalBattle
+                });
+            }
+            -10021 => {
+                if let Some(egui) = self.ui.egui.as_mut() {
+                    egui.open_battle_profile();
+                }
+            }
+            -10022 | -10046..=-10030 => {
+                if self.change_player2_option(event_id, arg.signum()) {
+                    self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+                }
+            }
+            43 if self.local_battle_selected() => {
+                if self.change_player2_option(-10022, arg.signum()) {
+                    self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+                }
+            }
             // beatoraja EventFactory: open key configuration.
             13 => self.open_key_config_from_select(),
             // beatoraja EventFactory: play / autoplay / practice.
             15 => {
-                self.set_session_mode(SessionMode::Normal);
+                if self.select.session_mode != SessionMode::LocalBattle {
+                    self.set_session_mode(SessionMode::Normal);
+                }
                 self.enter_or_play_selected();
             }
             16 => {

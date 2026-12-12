@@ -36,6 +36,7 @@ pub fn sample_select_scene() -> AppSceneSnapshot {
         .collect();
 
     AppSceneSnapshot::Select(SelectSnapshot {
+        local_battle: None,
         screen_size: [0, 0],
         difficulty_tables: Default::default(),
         time: TimeUs(12_345_000),

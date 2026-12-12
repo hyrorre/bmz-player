@@ -267,11 +267,15 @@ pub(in crate::app) fn session_mode_from_profile(play: &PlayDefaultsConfig) -> Se
 pub(in crate::app) fn normalize_session_mode_for_course(options: &mut PlayStartOptions) {
     options.session_mode = match options.session_mode {
         SessionMode::Autoplay | SessionMode::AutoplayBattle => SessionMode::Autoplay,
-        SessionMode::Normal | SessionMode::Practice | SessionMode::GBattle => SessionMode::Normal,
+        SessionMode::Normal
+        | SessionMode::Practice
+        | SessionMode::GBattle
+        | SessionMode::LocalBattle => SessionMode::Normal,
     };
     options.autoplay = options.session_mode.primary_autoplay();
     options.replay_player = None;
     options.battle_target = None;
+    options.local_battle = None;
 }
 
 pub(in crate::app) fn select_play_options_from_profile(
@@ -352,6 +356,8 @@ pub(in crate::app) fn apply_current_play_options_to_profile(
 ) {
     apply_lane_state_to_profile(profile, hispeed, lane_state);
     profile.play.random = random_config_from_arrange(options.arrange);
+    // CurrentPlayOptions always holds the host's DP arrangement. The local
+    // opponent is substituted only in the per-attempt PlayStartOptions.
     profile.play.random2 = random_config_from_arrange(options.arrange_2p);
     profile.play.target = target_config_from_option(options.target);
     profile.play.gauge = options.gauge;

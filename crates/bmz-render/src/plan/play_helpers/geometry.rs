@@ -104,8 +104,17 @@ pub(super) fn push_play_aux_lines(
     lift: f32,
     skin_offsets: &SkinOffsetValues,
 ) {
+    let mut board = board;
+    let player = snapshot.opponent.as_ref().and_then(|o| o.local.as_deref());
+    if player.is_some() {
+        board.width *= 0.5;
+        if skin_state.second_guide_lines {
+            board.x += board.width;
+        }
+    }
+    let second = player.filter(|_| skin_state.second_guide_lines);
     if snapshot.practice_preview {
-        for line in &snapshot.time_lines {
+        for line in second.map_or(&snapshot.time_lines, |p| &p.time_lines) {
             push_play_aux_line(commands, skin, skin_state, line, skin_offsets, |skin, y| {
                 skin.document_time_line_items(y, key_mode, skin_state)
             });
@@ -114,13 +123,13 @@ pub(super) fn push_play_aux_lines(
     let show_timing_guides =
         snapshot.practice_preview || (snapshot.bpm_guide && !snapshot.practice_mode);
     if show_timing_guides {
-        for line in &snapshot.bpm_lines {
+        for line in second.map_or(&snapshot.bpm_lines, |p| &p.bpm_lines) {
             push_play_aux_line(commands, skin, skin_state, line, skin_offsets, |skin, y| {
                 skin.document_bpm_line_items(y, key_mode, skin_state)
             });
             push_bpm_guide_label(commands, board, lift, line, Color::rgb(0.0, 0.75, 0.0));
         }
-        for line in &snapshot.stop_lines {
+        for line in second.map_or(&snapshot.stop_lines, |p| &p.stop_lines) {
             push_play_aux_line(commands, skin, skin_state, line, skin_offsets, |skin, y| {
                 skin.document_stop_line_items(y, key_mode, skin_state)
             });
@@ -177,6 +186,15 @@ pub(super) const JUDGE_AREA_COLORS: [Color; 5] = [
 
 /// レーンの判定範囲の外側の端（進捗、0=判定ライン）。スクラッチは別の判定幅を使う。
 pub(super) fn judge_area_edges(snapshot: &RenderSnapshot, lane: Lane) -> [f32; 5] {
+    if lane.index() >= Lane::Key8.index()
+        && let Some(local) = snapshot.opponent.as_ref().and_then(|o| o.local.as_deref())
+    {
+        return if lane == Lane::Scratch2 {
+            local.judge_area_scratch_y
+        } else {
+            local.judge_area_key_y
+        };
+    }
     if matches!(lane, Lane::Scratch | Lane::Scratch2) {
         snapshot.judge_area_scratch_y
     } else {

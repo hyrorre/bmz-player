@@ -324,6 +324,19 @@ impl WinitApp {
         options: &mut PlayStartOptions,
         verified_bytes: Option<&[u8]>,
     ) -> bool {
+        if options.session_mode == SessionMode::LocalBattle {
+            let mode =
+                self.skin_attempt_chart(chart_id).and_then(|c| KeyMode::from_str_opt(&c.mode));
+            if !matches!(mode, Some(KeyMode::K5 | KeyMode::K7))
+                || self.play.active_course.is_some()
+                || options.battle_target.is_some()
+                || options.replay_player.is_some()
+                || options.autoplay
+            {
+                self.show_local_battle_unavailable();
+                return false;
+            }
+        }
         let has_battle_target = options.battle_target.is_some();
         if let Err(error) =
             self.prepare_session_mode_for_chart_with_bytes(chart_id, options, verified_bytes)

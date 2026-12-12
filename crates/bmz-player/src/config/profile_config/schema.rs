@@ -13,6 +13,8 @@ pub struct ProfileConfig {
     pub created_at: i64,
     pub updated_at: i64,
     pub play: PlayDefaultsConfig,
+    #[serde(default)]
+    pub local_battle: LocalBattleConfig,
     pub judge: JudgeConfig,
     pub lane: LaneViewConfig,
     /// Key-mode-specific play presentation settings. Lowercase keys match
@@ -38,6 +40,14 @@ pub struct ProfileConfig {
     pub select: SelectStateConfig,
     #[serde(default)]
     pub statistics: StatisticsConfig,
+}
+
+/// The active profile owns the choice of opponent. A guest never has a save path.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocalBattleConfig {
+    pub player2_profile_id: Option<String>,
+    pub save_player2_options: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1459,6 +1469,7 @@ impl ProfileConfig {
             created_at,
             updated_at,
             play,
+            local_battle,
             judge,
             lane,
             play_mode,
@@ -1485,6 +1496,7 @@ impl ProfileConfig {
             && *created_at == other.created_at
             && *updated_at == other.updated_at
             && play.persisted_eq(&other.play)
+            && *local_battle == other.local_battle
             && *judge == other.judge
             && lane.persisted_eq(&other.lane)
             && play_mode_eq

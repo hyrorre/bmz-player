@@ -35,10 +35,16 @@ pub(super) fn button_index(button: i32, state: &SkinDrawState) -> i32 {
         40 if state.select_screen => optional(lr2_gauge_index(state.select_gauge_index)),
         40 if result_lamp_rounded_to_no_play(state) => -1,
         40 => lr2_played_gauge_cell(state.gauge_type),
+        41 if state.select_screen && state.local_player().is_some() => {
+            optional(state.opponent_gauge_type.and_then(|g| lr2_gauge_index(g as usize)))
+        }
         41 => state.opponent_gauge_type.map_or(-1, lr2_played_gauge_cell),
         42 => optional(lr2_arrange_index(state.select_extended_arrange_index)),
         43 => optional(lr2_arrange_index(state.select_extended_arrange_2p_index)),
-        // ASSIST: OFF / AUTO SCRATCH, one BMZ setting for both sides.
+        45 if let Some(other) = state.local_player() => i32::from(other.auto_scratch),
+        51 if let Some(other) = state.local_player() => {
+            i32::from(other.hidden_enabled) + 2 * i32::from(other.sudden_enabled)
+        }
         44 | 45 if state.select_screen => i32::from(state.auto_scratch_setting),
         56 if state.select_screen => state.lr2_select_battle_index,
         // FLIP is OFF while D-BATTLE (shown by button 56) uses DP OPTION.
@@ -118,7 +124,9 @@ pub(super) fn chart_items(
     let state = context.state;
     // A flipped single-player Result uses its 2P graph destination for the player.
     let player = i32::from(document.lr2_result.as_ref().is_some_and(|r| r.flip));
-    if (!chart.score && chart.player != player) || (chart.score && chart.index != 0) {
+    let second = !chart.score && chart.player != player;
+    let other = state.lr2_opponent.as_ref().filter(|other| other.local.is_some());
+    if (second && other.is_none()) || (chart.score && chart.index != 0) {
         // No comparison curve is synthesized from a final score.
         return Vec::new();
     }
@@ -128,12 +136,17 @@ pub(super) fn chart_items(
     let Some(source) = resolve_document_source(context.sources, &image.src) else {
         return Vec::new();
     };
-    let gauges = context
-        .runtime_graphs
-        .result_gauge_graph_points
-        .iter()
-        .filter(|point| point.gauge_type == state.gauge_type)
-        .collect::<Vec<_>>();
+    let (points, gauge_type) = if second {
+        let Some((graph, gauge_type)) =
+            other.and_then(|other| Some((other.local.as_ref()?.graph.as_ref()?, other.gauge_type)))
+        else {
+            return Vec::new();
+        };
+        (graph.gauge_points.as_slice(), gauge_type)
+    } else {
+        (context.runtime_graphs.result_gauge_graph_points, state.gauge_type)
+    };
+    let gauges = points.iter().filter(|point| point.gauge_type == gauge_type).collect::<Vec<_>>();
     let judges = context.runtime_graphs.result_judge_graph_buckets;
     if chart.width <= 0
         || (chart.score && (judges.is_empty() || state.total_notes == 0))
@@ -176,8 +189,7 @@ pub(super) fn chart_items(
         };
         let y = (value * chart.height as f32).round() as i32;
         let old_y = previous_y.replace(y).unwrap_or(y);
-        let below_border =
-            state.course_result.stage_count == 0 && state.gauge_type < 3 && value < 0.8;
+        let below_border = state.course_result.stage_count == 0 && gauge_type < 3 && value < 0.8;
         if !chart.score && chart.index != i32::from(!below_border) {
             continue;
         }

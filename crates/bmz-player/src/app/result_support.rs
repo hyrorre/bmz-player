@@ -416,6 +416,29 @@ pub(super) fn apply_result_summary_lua_load_state(
     table_full: &str,
 ) {
     apply_chart_hashes_lua_load_state(runtime_state, summary.chart_md5, summary.chart_sha256);
+    apply_local_battle_lua_load_state(
+        runtime_state,
+        summary.battle_opponent.as_ref().and_then(|other| other.local.as_deref()),
+        summary.arrange_2p.as_str(),
+    );
+    if let Some(other) = summary.battle_opponent.as_ref()
+        && let Some(player) = other.local.as_deref()
+    {
+        apply_battle_scratch_options(
+            runtime_state,
+            player.primary_auto_scratch,
+            player.auto_scratch,
+        );
+        let outcome = other.local_outcome(summary.ex_score, summary.total_notes);
+        for (id, enabled) in [
+            (20507, outcome.is_some_and(|o| o.is_gt())),
+            (20508, outcome.is_some_and(|o| o.is_lt())),
+            (20509, outcome.is_some_and(|o| o.is_eq())),
+        ] {
+            runtime_state.option_values.insert(id, enabled);
+            runtime_state.option_values.insert(id - 20507 + 352, enabled);
+        }
+    }
     // Asset #IF branches must see the finished chart and score before decoding.
     // Share difficulty conversion and rank boundaries with Result rendering.
     let result_state = bmz_render::skin::SkinDrawState {
@@ -818,7 +841,60 @@ pub(super) fn lua_runtime_state_for_play(
         ..Default::default()
     };
     apply_skin_attempt_lua_load_state(&mut runtime_state, skin_attempt);
+    let player = options.local_battle.as_ref().map(|p| p.snapshot(key_mode));
+    if let Some(player) = &player {
+        apply_battle_scratch_options(
+            &mut runtime_state,
+            options.assist.auto_scratch,
+            player.auto_scratch,
+        );
+    }
+    apply_local_battle_lua_load_state(
+        &mut runtime_state,
+        player.as_ref(),
+        options.arrange_2p.as_str(),
+    );
     runtime_state
+}
+
+// LR2 can conditionally load images with #IF before the first draw-time op.
+fn apply_battle_scratch_options(
+    state: &mut bmz_skin::LuaLoadRuntimeState,
+    left: bool,
+    right: bool,
+) {
+    state.option_values.extend([(54, !left), (55, left), (56, !right), (57, right)]);
+}
+
+pub(super) fn apply_local_battle_lua_load_state(
+    state: &mut bmz_skin::LuaLoadRuntimeState,
+    player: Option<&bmz_render::snapshot::LocalBattleSnapshot>,
+    arrange: &str,
+) {
+    use bmz_render::skin::*;
+    state.option_values.insert(SKIN_OPTION_BMZ_LOCAL_BATTLE, player.is_some());
+    state.option_values.insert(SKIN_OPTION_BMZ_PLAYER2_GUEST, player.is_some_and(|p| p.guest));
+    state
+        .text_values
+        .insert(SKIN_TEXT_BMZ_PLAYER2_NAME, player.map(|p| p.name.clone()).unwrap_or_default());
+    let Some(player) = player else {
+        return;
+    };
+    state.option_values.extend([(20505, player.primary_failed), (20506, player.failed)]);
+    for id in (SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST)
+        .chain([3310, 3311, 3312, 3313, 3316, 43, 345])
+    {
+        let value = match id {
+            43 => select_arrange_index(arrange) as i32,
+            345 => extended_arrange_index(arrange) as i32,
+            _ => player.skin_number(id).unwrap_or_default(),
+        };
+        if let Some(label) = player.skin_text(id) {
+            state.text_values.insert(id, label);
+        }
+        state.number_values.insert(id, value);
+        state.event_index_values.insert(id, value);
+    }
 }
 
 pub(super) fn apply_skin_attempt_lua_load_state(
@@ -901,7 +977,11 @@ pub(super) fn apply_skin_attempt_lua_load_state(
     }
 
     for (ref_id, value) in [
-        (SKIN_REF_BMZ_SELECT_SESSION_MODE, attempt.session_mode_index),
+        (
+            SKIN_REF_BMZ_SELECT_SESSION_MODE,
+            attempt.session_mode_index.map(|v| if v == 5 { 0 } else { v }),
+        ),
+        (SKIN_REF_BMZ_SESSION_MODE, attempt.session_mode_index),
         (54, attempt.double_option_index),
         (55, attempt.hsfix_index),
         (78, attempt.gauge_auto_shift_index),

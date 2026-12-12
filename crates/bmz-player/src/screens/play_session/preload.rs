@@ -601,14 +601,24 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
     let chart_length_ms =
         library_db.chart_length_ms_by_id(chart_id)?.unwrap_or_default().max(0) as u64;
     let chart_parse_started_at = Instant::now();
-    let imported = load_play_chart_with_verified_bytes(
+    let loaded = load_source_chart_import_for_play(
         library_db,
         chart_id,
         options,
         prefetch_assets,
         verified_bytes,
     )?;
-    let opponent_chart = if let Some(opponent) = &options.battle_opponent {
+    let (mut imported, local_chart, player2_assist) =
+        if options.session_mode == SessionMode::LocalBattle {
+            let (first, second) = transform_local_battle(loaded.import, options)?;
+            (first, Some(Arc::new(second.chart)), Some(second.assist_runtime))
+        } else {
+            (transform_chart_import(loaded.import, options)?, None, None)
+        };
+    imported.archive_resources = loaded.archive_resources;
+    let opponent_chart = if let Some(second) = local_chart {
+        Some(second)
+    } else if let Some(opponent) = &options.battle_opponent {
         let mut opponent_options = options.clone();
         opponent_options.session_mode = SessionMode::Normal;
         opponent_options.autoplay = false;
@@ -686,7 +696,8 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         ..Default::default()
     };
     let mut primary_chart = imported.chart;
-    if (options.session_mode.is_battle() || options.battle_opponent.is_some())
+    if options.session_mode != SessionMode::LocalBattle
+        && (options.session_mode.is_battle() || options.battle_opponent.is_some())
         && let Some(opponent) = opponent_chart.as_deref()
     {
         if options.session_mode == SessionMode::GBattle {
@@ -718,6 +729,7 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         assist_runtime: imported.assist_runtime,
         score_save_disabled: imported.score_save_disabled,
         opponent_chart,
+        player2_assist,
         archive_resources: imported.archive_resources,
     };
     let sound_counts = sound_preload_counts(&prepared_chart.chart);
@@ -823,6 +835,7 @@ fn load_prepared_play_chart(
         assist_runtime: prepared_chart.assist_runtime,
         score_save_disabled: prepared_chart.score_save_disabled,
         opponent_chart: prepared_chart.opponent_chart,
+        player2_assist: prepared_chart.player2_assist,
         archive_resources: prepared_chart.archive_resources,
     })
 }
@@ -866,6 +879,7 @@ pub(crate) fn load_play_session_reloading_audio_with_progress(
         assist_runtime,
         score_save_disabled,
         opponent_chart,
+        player2_assist,
         archive_resources,
     } = prepared_chart;
     let sound_counts = sound_preload_counts(&chart);
@@ -894,6 +908,7 @@ pub(crate) fn load_play_session_reloading_audio_with_progress(
         assist_runtime,
         score_save_disabled,
         opponent_chart,
+        player2_assist,
         archive_resources,
     })
 }
@@ -1034,6 +1049,98 @@ fn load_play_chart_with_verified_bytes(
     Ok(transformed)
 }
 
+/// Resolve #RANDOM/#SWITCH and the archive generation once. Each player
+/// receives the same SP source, then applies their own arrangement and AS.
+fn transform_local_battle(
+    mut import: ImportResult,
+    options: &PlaySessionOptions,
+) -> Result<(TransformedPlayChart, TransformedPlayChart)> {
+    anyhow::ensure!(
+        matches!(import.chart.metadata.key_mode, KeyMode::K5 | KeyMode::K7)
+            && options.battle_opponent.is_none()
+            && options.replay_player.is_none()
+            && !options.autoplay,
+        "LOCAL BATTLE requires two human players on a 5K or 7K chart",
+    );
+    let player = options
+        .local_battle
+        .as_deref()
+        .ok_or_else(|| anyhow::anyhow!("LOCAL BATTLE requires a second player"))?;
+    // A score-dependent branch cannot select two different music timelines.
+    // Keep the imported DEFAULT branch for both players, as in Practice.
+    import.chart.metadata.conditional = None;
+    let mut first = options.clone();
+    first.score_save_disabled = true;
+    first.double_option = DoubleOption::Off;
+    first.key_mode_conversion = KeyModeConversionConfig::Off;
+    // Resolve the trainer once. The applied 1P seed is retained for same-
+    // arrangement retries and is the common seed for LN/mine/scroll assists.
+    let assist_seed = effective_arrange_seed(
+        import.chart.metadata.key_mode,
+        first.arrange,
+        first.arrange_seed,
+        first.random_trainer_seed,
+        first.arrange_pattern.as_deref(),
+    )
+    .unwrap_or_else(generate_arrange_seed);
+    first.arrange_seed = Some(assist_seed);
+    first.random_trainer_seed = None;
+    let mut primary = transform_chart_for_play(import.clone(), &first, true, assist_seed);
+    let mut second = first;
+    second.arrange = options.arrange_2p;
+    second.assist.auto_scratch = player.auto_scratch;
+    second.s_random_scheme = options.s_random_scheme_2p.unwrap_or(options.s_random_scheme);
+    let same = second.arrange == options.arrange
+        && (!matches!(second.arrange, ArrangeOption::SRandom | ArrangeOption::SRandomEx)
+            || second.s_random_scheme == options.s_random_scheme);
+    second.arrange_seed = if same { primary.applied_arrange.seed } else { options.arrange_seed_2p };
+    if !same {
+        second.arrange_pattern = None;
+    }
+    let mut opponent = transform_chart_for_play(import, &second, true, assist_seed);
+    primary.applied_arrange.arrange_2p = opponent.applied_arrange.arrange;
+    primary.applied_arrange.seed_2p = opponent.applied_arrange.seed;
+    primary.applied_arrange.s_random_scheme_2p = Some(opponent.applied_arrange.s_random_scheme);
+    if let Some(pattern) = &opponent.applied_arrange.pattern {
+        use bmz_gameplay::session::second_player_lane;
+        let mut display = primary
+            .applied_arrange
+            .pattern
+            .clone()
+            .filter(|p| p.len() == LANE_COUNT)
+            .unwrap_or_else(|| (0..LANE_COUNT as u8).collect());
+        for &lane in primary.chart.metadata.key_mode.active_lanes() {
+            if let Some(&source) =
+                pattern.get(lane.index()).and_then(|&n| Lane::ALL.get(n as usize))
+            {
+                display[second_player_lane(lane).index()] =
+                    second_player_lane(source).index() as u8;
+            }
+        }
+        primary.applied_arrange.local_display_pattern = Some(display);
+    }
+    // Only extra scratch sounds moved into BGM by 2P need to play alongside
+    // the common track. Compare multiplicities so layered sounds are preserved.
+    if player.auto_scratch {
+        let mut music = std::collections::HashMap::new();
+        for e in &primary.chart.bgm_events {
+            *music.entry((e.time, e.sound)).or_insert(0usize) += 1;
+        }
+        opponent.chart.bgm_events.retain(|e| {
+            let count = music.entry((e.time, e.sound)).or_default();
+            if *count == 0 {
+                true
+            } else {
+                *count -= 1;
+                false
+            }
+        });
+    } else {
+        opponent.chart.bgm_events.clear();
+    }
+    Ok((primary, opponent))
+}
+
 fn transform_chart_import(
     import: ImportResult,
     options: &PlaySessionOptions,
@@ -1092,7 +1199,8 @@ fn transform_chart_import(
             });
         }
     }
-    let mut result = transform_chart_for_play(import, options, true);
+    let mut result =
+        transform_chart_for_play(import, options, true, options.arrange_seed.unwrap_or(0));
     result.applied_arrange.lr2_seed = lr2_seed;
     // An explicit LR2-derived pattern that could not be converted overrides all side seeds.
     if lr2_seed.is_some() && options.arrange_pattern.is_some() {
@@ -1112,7 +1220,13 @@ fn transform_chart_import(
                 bms_switch_choices: Vec::new(),
                 lr2_random_state: None,
             };
-            *chart = transform_chart_for_play(import, &branch_options, false).chart;
+            *chart = transform_chart_for_play(
+                import,
+                &branch_options,
+                false,
+                branch_options.arrange_seed.unwrap_or(0),
+            )
+            .chart;
         }));
         result.chart.metadata.conditional = Some(Arc::new(program));
     }
@@ -1196,6 +1310,7 @@ fn transform_chart_for_play(
     import: ImportResult,
     options: &PlaySessionOptions,
     add_margin: bool,
+    assist_seed: i64,
 ) -> TransformedPlayChart {
     let mut chart = import.chart;
     let source_ln_profile = ChartLnProfile::from_chart(&chart);
@@ -1255,11 +1370,8 @@ fn transform_chart_for_play(
     if applied_double_option == DoubleOption::BattleAutoScratch {
         chart.metadata.source_note_counts = Some(crate::ir::payload::chart_note_counts(&chart));
     }
-    let mut assist_runtime = crate::assist::apply_chart_assists(
-        &mut chart,
-        options.assist,
-        options.arrange_seed.unwrap_or(0),
-    );
+    let mut assist_runtime =
+        crate::assist::apply_chart_assists(&mut chart, options.assist, assist_seed);
     let arrange = if seven_to_six || seven_to_eight {
         normalize_arrange_for_scratchless_conversion(options.arrange)
     } else {
@@ -1290,9 +1402,10 @@ fn transform_chart_for_play(
     } else if sp_to_dp {
         apply_sp_to_dp(&mut chart);
     }
-    // DP BATTLE is one SP chart played twice. Select BGM additions once before
-    // cloning, then let the existing independent side arrangements act on both.
-    let extra_before_battle = applied_double_option.is_battle();
+    // Both forms of two-sided play must select the same BGM additions on
+    // the original SP lanes, before independent arrangements change free slots.
+    let extra_before_battle =
+        applied_double_option.is_battle() || options.session_mode == SessionMode::LocalBattle;
     let mut extra_note_start_id = if extra_before_battle {
         crate::assist::apply_extra_note_assist(
             &mut chart,
@@ -1306,6 +1419,7 @@ fn transform_chart_for_play(
     apply_double_option(&mut chart, applied_double_option);
     let duplicate_primary_for_battle = key_mode_conversion == KeyModeConversionConfig::Off
         && battle_presentation
+        && options.session_mode != SessionMode::LocalBattle
         && options.battle_opponent.is_none();
     let second_arrange = if matches!(
         key_mode_conversion,
@@ -1643,6 +1757,7 @@ pub fn build_prepared_play_session_from_preloaded(
     applied_arrange.freq_semitones = options.freq_semitones;
     applied_arrange.freq_audio_mode = options.freq_audio_mode;
     options.opponent_chart = preloaded.opponent_chart;
+    options.player2_assist = preloaded.player2_assist;
     let replay = options.replay_player.is_some();
     let seek_options = (!options.session_mode.is_practice()
         && ((options.viewer_replay_seek && replay)

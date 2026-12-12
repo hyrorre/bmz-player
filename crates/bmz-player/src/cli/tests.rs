@@ -1,6 +1,16 @@
 use super::*;
 
 #[test]
+fn local_battle_cli_is_separate_from_ghost_viewer_and_auto_playback() {
+    let mode = AppOptions::parse_args(["--local-battle", "chart.bms"]).unwrap();
+    assert!(mode.local_battle_on_start && !mode.autoplay_on_start && !mode.battle_on_start);
+    for incompatible in ["-a", "-B", "-r1", "-p", "-P"] {
+        assert!(AppOptions::parse_args(["--local-battle", incompatible, "chart.bms"]).is_err());
+        assert!(AppOptions::parse_args([incompatible, "--local-battle", "chart.bms"]).is_err());
+    }
+}
+
+#[test]
 fn song_routing_cli_validates_preferred_root_and_apply_flags() {
     use std::path::PathBuf;
 
@@ -479,6 +489,7 @@ fn help_text_lists_supported_options() {
     assert!(help.contains("--boot-replay-file <PATH>"));
     assert!(help.contains("-P, --viewer-play"));
     assert!(help.contains("-B, --battle"));
+    assert!(help.contains("--local-battle"));
     assert!(help.contains("--profile <ID>"));
     assert!(help.contains("-N<N> | -N <N> | --start-measure <N>"));
     assert!(help.contains("-S, --viewer-stop"));

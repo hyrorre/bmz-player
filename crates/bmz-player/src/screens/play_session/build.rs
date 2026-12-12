@@ -276,6 +276,23 @@ pub fn build_game_session_with_input_backend(
     build_game_session_reusing_chart_index(chart, profile, options, input_backend, None)
 }
 
+impl PlaySessionOptions {
+    pub(crate) fn for_player2(
+        &self,
+        player: &crate::local_battle::Player2Options,
+        mode: KeyMode,
+    ) -> Self {
+        let mut second = self.clone();
+        second.opponent_chart = None;
+        second.gauge_override = None;
+        second.gauge_auto_shift = GaugeAutoShiftMode::Off;
+        second.assist.auto_scratch = player.auto_scratch;
+        second.assist_runtime = self.player2_assist.unwrap_or_default();
+        second.hs_fix = player.mode(mode).hs_fix.into();
+        second
+    }
+}
+
 pub(crate) fn build_game_session_reusing_chart_index(
     chart: Arc<PlayableChart>,
     profile: &ProfileConfig,
@@ -284,6 +301,42 @@ pub(crate) fn build_game_session_reusing_chart_index(
     reusable_index: Option<&Arc<bmz_gameplay::judge::engine::ChartIndex>>,
 ) -> GameSession {
     let primary = profile.play.rule_mode;
+    if options.session_mode == SessionMode::LocalBattle {
+        let mode = chart.metadata.key_mode;
+        let player =
+            options.local_battle.as_deref().cloned().unwrap_or_else(|| {
+                crate::local_battle::Player2Options::from_profile(profile, true)
+            });
+        let second_profile = player.play_profile(profile, mode);
+        let second_chart = options.opponent_chart.clone().unwrap_or_else(|| {
+            let mut other = chart.as_ref().clone();
+            other.bgm_events.clear();
+            Arc::new(other)
+        });
+        let second = options.for_player2(&player, mode);
+        let mut session =
+            build_rule_session(chart, profile, options, input_backend, reusable_index, primary);
+        let mut other = build_rule_session(
+            second_chart,
+            &second_profile,
+            second,
+            Box::new(NullInputBackend),
+            None,
+            primary,
+        );
+        let wait_until = session.result_wait_end_time.max(other.result_wait_end_time);
+        session.result_wait_end_time = wait_until;
+        other.result_wait_end_time = wait_until;
+        session.opponent.local = Some(Box::new(bmz_gameplay::session::LocalBattlePlayer {
+            name: player.name,
+            guest: player.profile_id.is_none(),
+            lane_edited: false,
+            session: other,
+            hispeed_transition_ms: player.hispeed_transition_ms,
+            frame_judgements: Vec::new(),
+        }));
+        return session;
+    }
     let compare = options.compare_rules
         && options.session_mode == SessionMode::Normal
         && !options.autoplay
@@ -374,6 +427,7 @@ fn build_rule_session(
     let is_replay = replay_player.is_some();
     let is_full_replay = is_replay && replay_lane_mask.is_none();
     let autoplay_enabled = !is_replay
+        && session_mode != SessionMode::LocalBattle
         && !session_mode.is_practice()
         && (session_mode.primary_autoplay() || profile.play.auto_play || options.autoplay);
     // AUTO SCRATCH はリプレイ再生ではキーログと食い違うため掛けない。
@@ -441,7 +495,11 @@ fn build_rule_session(
             DefaultInputTranslator {
                 binding: lane_binding_for_chart_with_slots(
                     &profile.input,
-                    play_config_key_mode,
+                    if session_mode == SessionMode::LocalBattle {
+                        DoubleOption::battle_key_mode(play_config_key_mode)
+                    } else {
+                        play_config_key_mode
+                    },
                     options.gamepad_slots,
                 ),
             }

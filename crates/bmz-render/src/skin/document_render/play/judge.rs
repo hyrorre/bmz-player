@@ -25,7 +25,11 @@ macro_rules! skin_document_render_play_judge_public_methods {
             sources: &HashMap<String, SkinDocumentTexture>,
             state: &SkinDrawState,
         ) -> Option<Vec<SkinRenderItem>> {
-            let gauge_is_max = state.gauge_max > 0.0 && state.gauge >= state.gauge_max;
+            let second =
+                state.lr2_opponent.as_ref().filter(|o| judge.index == 1 && o.local.is_some());
+            let (gauge, gauge_max) =
+                second.map_or((state.gauge, state.gauge_max), |o| (o.gauge, o.gauge_max));
+            let gauge_is_max = gauge_max > 0.0 && gauge >= gauge_max;
             let effective_judge_index = if judge_index == 0 && gauge_is_max {
                 judge.images.get(6).map_or(0, |_| 6)
             } else {
@@ -50,17 +54,14 @@ macro_rules! skin_document_render_play_judge_public_methods {
                 &enabled_options,
                 state,
             )?;
-            let offset_state = SkinDrawState {
-                skin_offsets: state.skin_offsets,
-                offset_lift_px: state.offset_lift_px,
-                offset_lanecover_px: state.offset_lanecover_px,
-                ..SkinDrawState::default()
-            };
             // OFFSET_JUDGE_1P (id 32) は beatoraja では明示注入されず、destination の
             // `offsets` フィールドで宣言されたぶんだけ適用される。ここで重ねて
             // 注入すると、`offsets: [32]` を持つ skin (beatoraja 標準形) で
             // 二重適用になり、判定文字とコンボ数の Y が乖離する原因になる。
-            apply_skin_offset_to_frame(image_destination, &mut image_frame, &offset_state, false);
+            // A judge's region is authoritative, even with relative COMBO
+            // frames or a skin that places both judgments in the centre.
+            let offsets = destination_offset_ids_for_side(image_destination, second.is_some());
+            apply_skin_offset_ids_to_frame(&offsets, &mut image_frame, state, false);
             let number_destination = (if judge_index == 0 && gauge_is_max {
                 judge.numbers.get(6).or_else(|| judge.numbers.first())
             } else if judge_index < 3 {
@@ -107,7 +108,7 @@ macro_rules! skin_document_render_play_judge_public_methods {
                 {
                     Self::apply_beatoraja_judge_number_dst_x(frame, value.digit);
                 }
-                apply_skin_offset_to_frame_relative(destination, frame, &offset_state);
+                apply_skin_offset_to_frame_relative(destination, frame, state);
             }
 
             // beatoraja はコンボ数字をシフト前の判定文字 X を基準に配置する。

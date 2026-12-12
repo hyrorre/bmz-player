@@ -50,6 +50,7 @@ pub mod ir;
 pub mod ir_cmd;
 mod latency_environment;
 pub mod ln_policy;
+pub mod local_battle;
 pub mod logging;
 pub mod obs;
 pub mod paths;

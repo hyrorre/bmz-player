@@ -1,17 +1,59 @@
 use super::*;
 
+/// A local match has independent FC timers. Other modes keep the skin's
+/// longer animation for the single full-combo clock.
+pub(crate) fn live_completion_remaining_ms(
+    snapshot: &RenderSnapshot,
+    [left, right]: [i32; 2],
+    clear: i32,
+) -> i32 {
+    let Some((other, local)) =
+        snapshot.opponent.as_ref().and_then(|o| Some((o, o.local.as_deref()?)))
+    else {
+        return play_completion_remaining_ms(snapshot, left.max(right), clear);
+    };
+    let settled =
+        snapshot.result_settled_elapsed_ms.filter(|_| snapshot.failed_elapsed_ms.is_none());
+    let first = effect_remaining_ms(
+        snapshot.full_combo_elapsed_ms,
+        settled.filter(|_| !local.primary_failed && snapshot.gauge >= snapshot.gauge_border),
+        left,
+        clear,
+    );
+    let second = effect_remaining_ms(
+        other.full_combo_elapsed_ms,
+        settled.filter(|_| !local.failed && other.gauge >= other.gauge_border),
+        right,
+        clear,
+    );
+    first.max(second)
+}
+
 /// Remaining effect time at the start of a natural exit, shared by live play and video export.
 pub(crate) fn play_completion_remaining_ms(
     snapshot: &RenderSnapshot,
     full_combo_duration_ms: i32,
     clear_duration_ms: i32,
 ) -> i32 {
-    let (duration, elapsed) = if let Some(elapsed) = snapshot.full_combo_elapsed_ms {
+    effect_remaining_ms(
+        snapshot.full_combo_elapsed_ms,
+        snapshot.result_settled_elapsed_ms.filter(|_| {
+            snapshot.failed_elapsed_ms.is_none() && snapshot.gauge >= snapshot.gauge_border
+        }),
+        full_combo_duration_ms,
+        clear_duration_ms,
+    )
+}
+
+fn effect_remaining_ms(
+    full_combo: Option<i32>,
+    clear: Option<i32>,
+    full_combo_duration_ms: i32,
+    clear_duration_ms: i32,
+) -> i32 {
+    let (duration, elapsed) = if let Some(elapsed) = full_combo {
         (full_combo_duration_ms, elapsed)
-    } else if let Some(elapsed) = snapshot
-        .result_settled_elapsed_ms
-        .filter(|_| snapshot.failed_elapsed_ms.is_none() && snapshot.gauge >= snapshot.gauge_border)
-    {
+    } else if let Some(elapsed) = clear {
         (clear_duration_ms, elapsed)
     } else {
         return 0;
@@ -45,7 +87,7 @@ struct OpponentSkinTimers {
 
 impl PlaySkinTimers {
     pub(super) fn from_session(session: &GameSession) -> Self {
-        Self {
+        let mut timers = Self {
             keyon: session.lane_keyon_started_at,
             keyoff: session.lane_keyoff_started_at,
             hold: session.judge.lanes.map(|lane| lane.active_long.map(|active| active.started_at)),
@@ -56,7 +98,7 @@ impl PlaySkinTimers {
                 .lane_hcn_timer
                 .map(|timer| timer.filter(|timer| !timer.inclease).map(|timer| timer.since)),
             full_combo: session.full_combo_started_at,
-            result_settled: session.natural_result_settled_at,
+            result_settled: session.settled_timer(),
             playback_rate_percent: session.audio_clock.playback_rate_percent(),
             gauge_increase: session.gauge_increase_started_at,
             gauge_max: session.gauge_max_started_at,
@@ -74,7 +116,29 @@ impl PlaySkinTimers {
                     gauge_max: opponent.gauge_max_started_at,
                 }
             }),
+        };
+        if let Some(other) = session.local_player() {
+            if session.state == bmz_gameplay::session::PlayState::Failed {
+                timers.hold.fill(None);
+            }
+            let mut second = Self::from_session(other);
+            if other.state == bmz_gameplay::session::PlayState::Failed {
+                second.hold.fill(None);
+            }
+            for lane in other.primary_key_mode.active_lanes() {
+                let left = lane.index();
+                let right = bmz_gameplay::session::second_player_lane(*lane).index();
+                timers.keyon[right] = second.keyon[left];
+                timers.keyoff[right] = second.keyoff[left];
+                timers.hold[right] = second.hold[left];
+                timers.hcn_active[right] = second.hcn_active[left];
+                timers.hcn_damage[right] = second.hcn_damage[left];
+            }
+            if let Some(opponent) = &mut timers.opponent {
+                opponent.full_combo = other.full_combo_started_at;
+            }
         }
+        timers
     }
 
     pub(super) fn apply(&self, snapshot: &mut RenderSnapshot) {
@@ -132,6 +196,7 @@ pub(super) fn refresh_chart_skin_timers(
     timing_map: &TimingMap,
     bar_lines: &[BarLine],
     end_of_note_time: TimeUs,
+    opponent_end: Option<TimeUs>,
 ) {
     snapshot.rhythm_timer_elapsed_ms =
         rhythm_timer_elapsed_ms(timing_map, bar_lines, snapshot.time);
@@ -139,13 +204,64 @@ pub(super) fn refresh_chart_skin_timers(
         quarter_note_elapsed_ms(timing_map, bar_lines, snapshot.time);
     snapshot.end_of_note_elapsed_ms = end_of_note_elapsed_ms(snapshot.time, end_of_note_time);
     if let Some(opponent) = &mut snapshot.opponent {
-        opponent.end_of_note_elapsed_ms = snapshot.end_of_note_elapsed_ms;
+        opponent.end_of_note_elapsed_ms = if opponent.local.is_some() {
+            opponent_end.and_then(|end| end_of_note_elapsed_ms(snapshot.time, end))
+        } else {
+            snapshot.end_of_note_elapsed_ms
+        };
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_battle_waits_only_for_each_players_active_full_combo() {
+        let mut snapshot = RenderSnapshot {
+            opponent: Some(OpponentRenderSnapshot::for_local_player(Default::default())),
+            ..Default::default()
+        };
+        let remaining = |s: &RenderSnapshot| live_completion_remaining_ms(s, [3000, 7000], 0);
+        snapshot.opponent.as_mut().unwrap().full_combo_elapsed_ms = Some(5000);
+        assert_eq!(remaining(&snapshot), 2000);
+        snapshot.full_combo_elapsed_ms = Some(2000);
+        assert_eq!(remaining(&snapshot), 2000);
+        snapshot.opponent.as_mut().unwrap().full_combo_elapsed_ms = None;
+        assert_eq!(remaining(&snapshot), 1000);
+        snapshot.opponent.as_mut().unwrap().local = None;
+        assert_eq!(remaining(&snapshot), 5000);
+    }
+
+    #[test]
+    fn local_battle_waits_for_the_other_players_clear_after_a_miss_or_a_shorter_fc() {
+        let mut other = OpponentRenderSnapshot::for_local_player(Default::default());
+        other.gauge_border = 80.0;
+        other.gauge = 80.0;
+        let mut snapshot = RenderSnapshot {
+            gauge_border: 80.0,
+            gauge: 78.0,
+            opponent: Some(other),
+            ..Default::default()
+        };
+        let remaining = |s: &RenderSnapshot| live_completion_remaining_ms(s, [3000, 7000], 5000);
+        assert_eq!(remaining(&snapshot), 0);
+        snapshot.result_settled_elapsed_ms = Some(1000);
+        assert_eq!(remaining(&snapshot), 4000);
+        assert_eq!(live_completion_remaining_ms(&snapshot, [0, 0], 0), 0);
+        snapshot.opponent.as_mut().unwrap().local.as_mut().unwrap().failed = true;
+        assert_eq!(remaining(&snapshot), 0);
+        snapshot.opponent.as_mut().unwrap().local.as_mut().unwrap().failed = false;
+        snapshot.gauge = 100.0;
+        snapshot.full_combo_elapsed_ms = Some(2000);
+        assert_eq!(remaining(&snapshot), 4000);
+        snapshot.opponent.as_mut().unwrap().full_combo_elapsed_ms = Some(6500);
+        assert_eq!(remaining(&snapshot), 1000);
+        snapshot.full_combo_elapsed_ms = None;
+        assert_eq!(remaining(&snapshot), 4000);
+        snapshot.opponent.as_mut().unwrap().local.as_mut().unwrap().primary_failed = true;
+        assert_eq!(remaining(&snapshot), 500);
+    }
 
     #[test]
     fn completion_wait_uses_only_the_remaining_active_effect() {

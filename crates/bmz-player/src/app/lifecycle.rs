@@ -617,6 +617,11 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     probe.receive(ticket);
                 }
             }
+            AppUserEvent::Player2SaveFailed => {
+                let text = Localizer::new(self.boot.profile_config.ui.locale());
+                self.show_left_overlay_toast(text.text("toast-local-battle-save-failed"));
+                self.request_redraw();
+            }
             AppUserEvent::ProfileChangeReady => {
                 self.poll_select_maintenance();
                 self.request_redraw();

@@ -25,9 +25,9 @@ pub(in crate::app) enum Lr2SelectButtonAction {
     HsFix,
     JudgeAutoAdjust,
     Target,
-    /// ASSIST: OFF / AUTO SCRATCH. BMZ has one setting for both sides.
+    /// ASSIST: OFF / AUTO SCRATCH. Shared outside local battle.
     AutoScratch,
-    /// BATTLE: OFF / D-BATTLE / SP-TO-DP / G-BATTLE, see [`Lr2Battle`].
+    /// BATTLE: OFF / BATTLE / D-BATTLE / SP-TO-DP / G-BATTLE, see [`Lr2Battle`].
     Battle,
     /// Embedded skin settings: skin type to edit, skin change, customize row.
     SkinTarget(i32),
@@ -122,13 +122,14 @@ pub(in crate::app) const LR2_TARGETS: [TargetOption; 6] = [
     TargetOption::IrNext,
 ];
 
-/// LR2 BATTLE values BMZ offers. LR2's two-player BATTLE is not offered.
+/// LR2 BATTLE values in LR2 order.
 ///
 /// BMZ stores no BATTLE value: it is derived from SESSION MODE, DP OPTION and
 /// KEY CONVERSION, and choosing one writes those settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::app) enum Lr2Battle {
     Off,
+    Local,
     /// DP OPTION BATTLE, or BATTLE AS with AUTO SCRATCH.
     DBattle,
     /// KEY CONVERSION SP TO DP.
@@ -137,8 +138,8 @@ pub(in crate::app) enum Lr2Battle {
     GBattle,
 }
 
-pub(in crate::app) const LR2_BATTLES: [Lr2Battle; 4] =
-    [Lr2Battle::Off, Lr2Battle::DBattle, Lr2Battle::SpToDp, Lr2Battle::GBattle];
+pub(in crate::app) const LR2_BATTLES: [Lr2Battle; 5] =
+    [Lr2Battle::Off, Lr2Battle::Local, Lr2Battle::DBattle, Lr2Battle::SpToDp, Lr2Battle::GBattle];
 
 /// The BMZ settings an LR2 BATTLE value reads and writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +152,9 @@ pub(in crate::app) struct Lr2BattleSettings {
 impl Lr2BattleSettings {
     /// G-BATTLE wins over a DP battle, which wins over key conversion, as at play start.
     pub fn battle(self) -> Lr2Battle {
-        if self.session_mode == SessionMode::GBattle {
+        if self.session_mode == SessionMode::LocalBattle {
+            Lr2Battle::Local
+        } else if self.session_mode == SessionMode::GBattle {
             Lr2Battle::GBattle
         } else if self.double_option.is_battle() {
             Lr2Battle::DBattle
@@ -179,6 +182,7 @@ impl Lr2BattleSettings {
         }
         match battle {
             Lr2Battle::Off => {}
+            Lr2Battle::Local => next.session_mode = SessionMode::LocalBattle,
             Lr2Battle::DBattle if !next.double_option.is_battle() => {
                 next.double_option = DoubleOption::Battle.with_auto_scratch(auto_scratch);
             }

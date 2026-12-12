@@ -206,6 +206,10 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
         }
         SKIN_REF_BMZ_LR2_GAUGE_2P => state.opponent_gauge.map(|gauge| gauge.floor() as i64),
         SKIN_REF_BMZ_LR2_HISPEED => Some(displayed_hispeed_hundredths(state)),
+        SKIN_REF_BMZ_LR2_HISPEED_2P => Some(state.local_player().map_or_else(
+            || displayed_hispeed_hundredths(state),
+            |player| (f64::from(player.display_hispeed) * 100.0).round().max(0.0) as i64,
+        )),
         407 => Some(gauge_after_dot(state.gauge) as i64),
         163 => Some((state.timeleft_ms / 60_000) as i64),
         SKIN_REF_BMZ_CHART_TOTAL_MINUTES => state.chart_length_ms.map(|ms| ms.max(0) / 60_000),
@@ -234,10 +238,19 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
         SKIN_REF_BMZ_SELECT_SETTINGS_ROW_KIND => {
             Some(i64::from(select_settings_row_kind_index(state.select_row_kind)))
         }
-        SKIN_REF_BMZ_SELECT_SESSION_MODE => {
-            Some(state.skin_attempt.session_mode_index.unwrap_or(state.select_session_mode_index)
-                as i64)
+        SKIN_REF_BMZ_SELECT_SESSION_MODE | SKIN_REF_BMZ_SESSION_MODE => {
+            let index =
+                state.skin_attempt.session_mode_index.unwrap_or(state.select_session_mode_index);
+            Some(if index == 5 && ref_id == SKIN_REF_BMZ_SELECT_SESSION_MODE {
+                0
+            } else {
+                index as i64
+            })
         }
+        SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST | 3310..=3313 | 3316 => {
+            state.local_player()?.skin_number(ref_id).map(i64::from)
+        }
+        4312..=4327 => player2_duration_number(ref_id, state),
         SKIN_REF_BMZ_SELECT_BATTLE_KEY_MODE => state
             .select_battle
             .as_ref()

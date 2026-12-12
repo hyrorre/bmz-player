@@ -1,0 +1,466 @@
+use super::*;
+use crate::config::play_input::{gamepad_play_binding_for_device, play_binding};
+use crate::config::profile_config::{GaugeTypeConfig, LaneConfig, PlayModeInputConfig};
+use crate::input::shared::SharedInputBackend;
+use crate::local_battle::Player2Options;
+use bmz_audio::queue::{RestartPolicy, ScheduledSoundQueue};
+use bmz_core::time::ChartTick;
+use bmz_gameplay::session::{PlayState, SessionFrame, advance_session_frame};
+
+fn local_options(host: &ProfileConfig) -> PlaySessionOptions {
+    PlaySessionOptions {
+        session_mode: SessionMode::LocalBattle,
+        local_battle: Some(Box::new(Player2Options::from_profile(host, true))),
+        gamepad_slots: GamepadSlotMap::from_device_ids([Some(DeviceId(11)), Some(DeviceId(22))]),
+        score_save_disabled: true,
+        ..Default::default()
+    }
+}
+
+fn prepare(
+    mode: KeyMode,
+    p1: GaugeTypeConfig,
+    p2: GaugeTypeConfig,
+) -> (GameSession, SharedInputBackend, ScheduledSoundQueue) {
+    prepare_with_chart(mode, p1, p2, |_| {})
+}
+
+fn prepare_with_chart(
+    mode: KeyMode,
+    p1: GaugeTypeConfig,
+    p2: GaugeTypeConfig,
+    customize: impl FnOnce(&mut PlayableChart),
+) -> (GameSession, SharedInputBackend, ScheduledSoundQueue) {
+    let mut profile = ProfileConfig::new_default("host", "Host", 1);
+    profile.normalize_play_mode_configs();
+    profile.activate_play_mode(mode);
+    profile.play.gauge = p1;
+    profile.lane.hispeed = 2.75;
+    profile.input.keyboard_release_bounce_ms = 0;
+    profile.input.play.insert(
+        DoubleOption::battle_key_mode(mode).play_map_key().into(),
+        PlayModeInputConfig {
+            inherit: None,
+            bindings: vec![
+                play_binding("Z", LaneConfig::Key1),
+                play_binding("M", LaneConfig::Key8),
+                play_binding("A", LaneConfig::Scratch),
+                play_binding("L", LaneConfig::Scratch2),
+                gamepad_play_binding_for_device("gamepad1", "Button1", LaneConfig::Key1),
+                gamepad_play_binding_for_device("gamepad2", "Button1", LaneConfig::Key8),
+            ],
+            ..Default::default()
+        },
+    );
+    let mut opts = local_options(&profile);
+    let other = opts.local_battle.as_mut().unwrap();
+    other.gauge = p2;
+    other.mode_mut(mode).hispeed = 4.25;
+    other.mode_mut(mode).visual_offset_us = 37_000;
+    other.mode_mut(mode).lane_effect = LaneEffectConfig::Sudden;
+    other.mode_mut(mode).sudden = 275;
+    let mut source = chart();
+    source.metadata.key_mode = mode;
+    for id in 1..=2 {
+        let mut tap = note(id, Lane::Key1, i64::from(id) * 1_000_000);
+        tap.sound = Some(SoundId(9));
+        source.lane_notes[Lane::Key1.index()].push(tap);
+    }
+    source.total_notes = 2;
+    source.end_time = TimeUs(3_000_000);
+    source.bgm_events.push(bmz_chart::model::SoundEvent {
+        tick: ChartTick(192),
+        sub_tick: 0,
+        time: TimeUs(2_000_000),
+        sound: SoundId(3),
+    });
+    customize(&mut source);
+    let input = SharedInputBackend::default();
+    let session = build_game_session_with_input_backend(
+        Arc::new(source),
+        &profile,
+        opts,
+        Box::new(input.clone()),
+    );
+    (session, input, ScheduledSoundQueue::new())
+}
+
+fn key(input: &SharedInputBackend, right: bool, controller: bool, kind: InputKind) {
+    let (device, control) = if controller {
+        (DeviceId(if right { 22 } else { 11 }), PhysicalControl::GamepadButton("Button1".into()))
+    } else {
+        (
+            crate::input::winit::W_KEYBOARD_DEVICE_ID,
+            PhysicalControl::KeyboardKey(if right { "M" } else { "Z" }.into()),
+        )
+    };
+    input.push_shared_event(DeviceInputEvent {
+        device,
+        control,
+        kind,
+        timestamp: DeviceTimestamp::Unknown,
+        bounce_policy: Default::default(),
+    });
+}
+
+fn advance(session: &mut GameSession, audio: &mut ScheduledSoundQueue, time: i64) -> SessionFrame {
+    session.audio_clock.pause_at(TimeUs(time));
+    advance_session_frame(session, audio)
+}
+
+#[test]
+fn local_battle_ready_rebases_both_held_keys_before_mines_and_scratch_motion() {
+    use bmz_gameplay::session::drain_pre_ready_visual_inputs;
+    let (mut game, input, mut audio) =
+        prepare_with_chart(KeyMode::K7, GaugeTypeConfig::Hard, GaugeTypeConfig::Hard, |chart| {
+            let mine = &mut chart.lane_notes[Lane::Key1.index()][0];
+            mine.kind = bmz_chart::model::NoteKind::Mine;
+            mine.damage = Some(10.0);
+            chart.total_notes = 1;
+        });
+    for right in [false, true] {
+        key(&input, right, false, InputKind::Press);
+    }
+    drain_pre_ready_visual_inputs(&mut game, TimeUs(2_000_000));
+    drain_pre_ready_visual_inputs(&mut game, TimeUs(5_000_000));
+    advance(&mut game, &mut audio, -1_000_000);
+    for side in [&game, game.local_player().unwrap()] {
+        assert_eq!(side.lane_keyon_started_at[Lane::Key1.index()], Some(TimeUs(-4_000_000)));
+    }
+    for key in ["A", "L"] {
+        input.push_shared_event(DeviceInputEvent {
+            device: crate::input::winit::W_KEYBOARD_DEVICE_ID,
+            control: PhysicalControl::KeyboardKey(key.into()),
+            kind: InputKind::Press,
+            timestamp: DeviceTimestamp::Unknown,
+            bounce_policy: Default::default(),
+        });
+    }
+    advance(&mut game, &mut audio, -500_000);
+    for side in [&game, game.local_player().unwrap()] {
+        assert_eq!(side.lane_scratch_angle_delta_ms[Lane::Scratch.index()], 0);
+    }
+    advance(&mut game, &mut audio, 0);
+    let frame = advance(&mut game, &mut audio, 1_000_000);
+    assert_eq!(frame.mine_hits.len(), 2);
+    for side in [&game, game.local_player().unwrap()] {
+        assert!(side.gauge.current().value < 100.0);
+    }
+}
+
+#[test]
+fn local_battle_ready_scratch_holds_survive_only_on_the_manual_side() {
+    for right in [true, false] {
+        let (mut game, input, mut audio) =
+            prepare(KeyMode::K7, GaugeTypeConfig::Normal, GaugeTypeConfig::Normal);
+        let auto = if right { game.local_player_mut().unwrap() } else { &mut game };
+        auto.auto_scratch_lanes[Lane::Scratch.index()] = true;
+        auto.autoplay =
+            Some(bmz_gameplay::autoplay::AutoplayController::for_lanes(&[Lane::Scratch]));
+        let observed = crate::gameplay_runtime::PlaySessionObservation::from_session(&game);
+        assert!(!observed.uses_playback_rate_keys());
+        let scratch = |kind| {
+            for key in ["A", "L"] {
+                input.push_shared_event(DeviceInputEvent {
+                    device: crate::input::winit::W_KEYBOARD_DEVICE_ID,
+                    control: PhysicalControl::KeyboardKey(key.into()),
+                    kind,
+                    timestamp: DeviceTimestamp::Unknown,
+                    bounce_policy: Default::default(),
+                });
+            }
+        };
+        scratch(InputKind::Press);
+        advance(&mut game, &mut audio, -100_000);
+        advance(&mut game, &mut audio, 0);
+        let held = |s: &GameSession| s.lane_key_hold[Lane::Scratch.index()].is_held();
+        assert_eq!(held(&game), right);
+        assert_eq!(held(game.local_player().unwrap()), !right);
+        scratch(InputKind::Release);
+        advance(&mut game, &mut audio, 50_000);
+        assert!(!held(&game) && !held(game.local_player().unwrap()));
+    }
+}
+
+#[test]
+fn independent_keyboards_and_controllers_share_one_song_and_keep_two_sp_judges() {
+    for mode in [KeyMode::K5, KeyMode::K7] {
+        for controller in [false, true] {
+            let (mut game, input, mut audio) =
+                prepare(mode, GaugeTypeConfig::Normal, GaugeTypeConfig::Hard);
+            assert_eq!(game.play_config_key_mode, mode);
+            assert_eq!(game.hispeed, 2.75);
+            let second = game.local_player().unwrap();
+            assert_eq!(second.play_config_key_mode, mode);
+            assert_eq!(second.hispeed, 4.25);
+            assert_eq!(second.offsets.visual_offset_us, 37_000);
+            assert_eq!(second.lane_cover, 0.275);
+            assert_eq!(second.gauge.current().definition.gauge_type, GaugeType::Hard);
+            assert!(game.comparisons.is_empty() && game.opponent.independent.is_none());
+            assert!(game.autoplay.is_none() && second.autoplay.is_none());
+            key(&input, true, controller, InputKind::Press);
+            advance(&mut game, &mut audio, -100_000);
+            assert!(game.local_player().unwrap().lane_key_hold[Lane::Key1.index()].is_held());
+            assert!(!game.lane_key_hold[Lane::Key1.index()].is_held());
+            key(&input, true, controller, InputKind::Release);
+            advance(&mut game, &mut audio, -50_000);
+            advance(&mut game, &mut audio, 0);
+            key(&input, true, controller, InputKind::Press);
+            advance(&mut game, &mut audio, 1_000_000);
+            assert_eq!(game.score.ex_score(), 0);
+            assert_eq!(game.local_player().unwrap().score.ex_score(), 2);
+            key(&input, true, controller, InputKind::Release);
+            advance(&mut game, &mut audio, 1_200_000);
+            key(&input, false, controller, InputKind::Press);
+            key(&input, true, controller, InputKind::Press);
+            let frame = advance(&mut game, &mut audio, 2_000_000);
+            assert_eq!(frame.state, PlayState::Playing);
+            assert_eq!(game.score.ex_score(), 2);
+            assert_eq!(game.local_player().unwrap().score.ex_score(), 4);
+            assert!(game.all_notes_processed());
+            let snapshot = crate::screens::play_snapshot::build_render_snapshot(
+                &game,
+                TimeUs(2_000_000),
+                &game.recent_judgements,
+                None,
+            );
+            assert_eq!(snapshot.key_mode, DoubleOption::battle_key_mode(mode));
+            assert_eq!(snapshot.total_notes, 2);
+            let other = snapshot.opponent.as_ref().unwrap();
+            assert_eq!((other.ex_score, other.total_notes, other.combo), (4, 2, 2));
+            assert_eq!(other.local.as_ref().unwrap().visual_offset_ms, 37);
+            assert!(
+                snapshot.recent_judgements.iter().any(|j| j.lane == Lane::Key8 && j.combo == 2)
+            );
+            assert!(
+                snapshot.recent_judgements.iter().any(|j| j.lane == Lane::Key1 && j.combo == 1)
+            );
+            let sounds: Vec<_> = audio.drain_all().collect();
+            assert_eq!(sounds.iter().filter(|s| s.sound_id == SoundId(3)).count(), 1);
+            assert_eq!(sounds.iter().filter(|s| s.sound_id == SoundId(9)).count(), 3);
+            assert_eq!(
+                sounds
+                    .iter()
+                    .filter(|s| matches!(s.restart_policy, RestartPolicy::StopSameVoice(_)))
+                    .count(),
+                2
+            );
+            assert_eq!(advance(&mut game, &mut audio, 10_000_000).state, PlayState::Finished);
+            assert!(game.battle_settled_at().is_some());
+        }
+    }
+}
+
+#[test]
+fn auto_keysounds_share_a_single_track_even_without_scheduling_ahead() {
+    for ahead in [false, true] {
+        let (mut game, _, mut audio) =
+            prepare(KeyMode::K7, GaugeTypeConfig::Normal, GaugeTypeConfig::Normal);
+        game.audio_clock.schedule_ahead = ahead;
+        game.audio_mix.auto_keysound = true;
+        advance(&mut game, &mut audio, 0);
+        advance(&mut game, &mut audio, 2_000_000);
+        let sounds: Vec<_> = audio.drain_all().collect();
+        assert_eq!(sounds.iter().filter(|s| s.sound_id == SoundId(9)).count(), 2);
+        assert_eq!(sounds.iter().filter(|s| s.sound_id == SoundId(3)).count(), 1);
+    }
+}
+
+#[test]
+fn either_side_can_fail_without_stopping_the_other_or_losing_the_shared_bgm() {
+    for loser_is_right in [false, true] {
+        let (mut game, input, mut audio) =
+            prepare(KeyMode::K7, GaugeTypeConfig::Hazard, GaugeTypeConfig::Hazard);
+        advance(&mut game, &mut audio, 0);
+        key(&input, !loser_is_right, false, InputKind::Press);
+        advance(&mut game, &mut audio, 1_000_000);
+        key(&input, !loser_is_right, false, InputKind::Release);
+        let frame = advance(&mut game, &mut audio, 1_500_000);
+        assert_eq!(frame.state, PlayState::Playing);
+        assert_eq!(game.state == PlayState::Failed, !loser_is_right);
+        assert_eq!(game.local_player().unwrap().state == PlayState::Failed, loser_is_right);
+        assert!(!game.all_notes_processed());
+        assert!(game.battle_settled_at().is_none());
+        key(&input, !loser_is_right, false, InputKind::Press);
+        advance(&mut game, &mut audio, 2_000_000);
+        let winner = if loser_is_right { &game } else { game.local_player().unwrap() };
+        assert_eq!(winner.score.ex_score(), 4);
+        assert_eq!(audio.drain_all().filter(|s| s.sound_id == SoundId(3)).count(), 1);
+        assert_eq!(advance(&mut game, &mut audio, 10_000_000).state, PlayState::Finished);
+    }
+    let (mut game, _, mut audio) =
+        prepare(KeyMode::K5, GaugeTypeConfig::Hazard, GaugeTypeConfig::Hazard);
+    assert_eq!(advance(&mut game, &mut audio, 1_500_000).state, PlayState::Failed);
+    assert!(game.battle_settled_at().is_some());
+}
+
+#[test]
+fn late_shared_bgm_survives_primary_failure_and_both_failed_sides_release_keys() {
+    for loser_is_right in [true, false] {
+        let (mut game, input, mut audio) =
+            prepare(KeyMode::K7, GaugeTypeConfig::Hazard, GaugeTypeConfig::Hazard);
+        Arc::make_mut(&mut game.chart).bgm_events[0].time = TimeUs(12_000_000);
+        advance(&mut game, &mut audio, 0);
+        for side in [false, true] {
+            key(&input, side, false, InputKind::Press);
+        }
+        advance(&mut game, &mut audio, 1_000_000);
+        key(&input, !loser_is_right, false, InputKind::Release);
+        advance(&mut game, &mut audio, 1_200_000);
+        key(&input, !loser_is_right, false, InputKind::Press);
+        advance(&mut game, &mut audio, 2_000_000);
+        let frame = advance(&mut game, &mut audio, 2_500_000);
+        let lane = if loser_is_right { Lane::Key8 } else { Lane::Key1 };
+        assert!(frame.skin_events.iter().any(|e| matches!(&e.kind,
+            bmz_gameplay::session::SkinRuntimeEventKind::Input(i)
+                if i.lane == lane && i.kind == InputKind::Release)));
+        let failed = if loser_is_right { game.local_player().unwrap() } else { &game };
+        assert_eq!(failed.state, PlayState::Failed);
+        assert!(!failed.lane_key_hold[Lane::Key1.index()].is_held());
+        assert!(failed.lane_keyon_started_at[Lane::Key1.index()].is_none());
+        assert!(failed.lane_keyoff_started_at[Lane::Key1.index()].is_some());
+        assert_eq!(advance(&mut game, &mut audio, 10_000_000).state, PlayState::Playing);
+        assert_eq!(advance(&mut game, &mut audio, 12_100_000).state, PlayState::Finished);
+        assert_eq!(audio.drain_all().filter(|s| s.sound_id == SoundId(3)).count(), 1);
+    }
+}
+
+#[test]
+fn local_battle_extra_note_placement_precedes_all_scratch_and_bgm_deduplication() {
+    // Five simultaneous keys leave no free key at +125 ms. ALL-SCR would
+    // open a candidate on only one side if applied before EXTRA NOTE.
+    let (path, db, id) = super::extra_notes::library_from_bms(
+        "#TITLE Common\n#BPM 120\n#WAV01 X.wav\n#WAV02 Y.wav\n#00111:01\n#00112:01\n#00113:01\n#00114:01\n#00115:01\n#00101:00020000000000000000000000000000\n#00211:01\n",
+    );
+    let host = ProfileConfig::new_default("host", "Host", 1);
+    let mut opts = local_options(&host);
+    opts.arrange = ArrangeOption::AllScratch;
+    opts.arrange_2p = ArrangeOption::Normal;
+    opts.assist.extra_note_depth = 16;
+    opts.assist.extra_note_scratch = false;
+    for auto in [false, true] {
+        opts.local_battle.as_mut().unwrap().auto_scratch = auto;
+        let prepared = prepare_play_chart(&db, id, &opts, false).unwrap();
+        let second = prepared.opponent_chart.unwrap();
+        assert_eq!(prepared.chart.bgm_events.len(), 1);
+        assert!(second.bgm_events.is_empty());
+        assert_eq!(prepared.chart.total_notes, second.total_notes);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn local_battle_shares_assist_draws_across_arrangements_and_same_layout_retries() {
+    let (path, db, id) = super::extra_notes::library_from_bms(
+        "#TITLE Common\n#BPM 150\n#WAV01 key.wav\n#00111:01\n#00219:01\n#00313:01\n#00414:01\n",
+    );
+    let host = ProfileConfig::new_default("host", "Host", 1);
+    let mut opts = local_options(&host);
+    opts.arrange_2p = ArrangeOption::Mirror;
+    opts.assist.long_note_mode = crate::config::profile_config::AssistLongNoteMode::AddCn;
+    opts.assist.long_note_rate = 0.5;
+    for trainer in [None, Some(2)] {
+        opts.arrange =
+            if trainer.is_some() { ArrangeOption::Random } else { ArrangeOption::Normal };
+        opts.arrange_seed = Some(1);
+        opts.arrange_seed_2p = Some(2);
+        opts.random_trainer_seed = trainer;
+        let first = prepare_play_chart(&db, id, &opts, false).unwrap();
+        let pairs = |chart: &PlayableChart| {
+            chart
+                .long_notes
+                .iter()
+                .map(|pair| (pair.start_time, pair.end_time, pair.mode))
+                .collect::<Vec<_>>()
+        };
+        let expected = pairs(&first.chart);
+        assert_eq!(pairs(first.opponent_chart.as_ref().unwrap()), expected);
+        let mut retry = opts.clone();
+        retry.random_trainer_seed = None;
+        retry.arrange_seed = first.applied_arrange.seed;
+        retry.arrange_seed_2p = first.applied_arrange.seed_2p;
+        retry.arrange_pattern = first.applied_arrange.pattern;
+        let same = prepare_play_chart(&db, id, &retry, false).unwrap();
+        assert_eq!(pairs(&same.chart), expected);
+        assert_eq!(pairs(same.opponent_chart.as_ref().unwrap()), expected);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn distinct_input_offsets_and_stop_requests_respect_both_boundaries() {
+    let (mut game, input, mut audio) =
+        prepare(KeyMode::K7, GaugeTypeConfig::Normal, GaugeTypeConfig::Normal);
+    game.local_player_mut().unwrap().offsets.input_offset_us = 30_000;
+    advance(&mut game, &mut audio, 0);
+    key(&input, true, false, InputKind::Press);
+    advance(&mut game, &mut audio, 970_000);
+    assert_eq!(game.local_player().unwrap().score.ex_score(), 0);
+    key(&input, false, false, InputKind::Press);
+    advance(&mut game, &mut audio, 1_000_000);
+    assert_eq!(game.score.ex_score(), 2);
+    assert_eq!(game.local_player().unwrap().score.ex_score(), 2);
+    assert!(game.request_manual_stop());
+    assert_eq!(game.play_state(), PlayState::Failed);
+    assert!(game.manually_stopped && game.local_player().unwrap().manually_stopped);
+    let (mut game, _, mut audio) =
+        prepare(KeyMode::K7, GaugeTypeConfig::Normal, GaugeTypeConfig::Normal);
+    advance(&mut game, &mut audio, 0);
+    game.scoring_closed_at = Some(TimeUs(1));
+    assert!(game.request_manual_stop());
+    assert_eq!(game.state, PlayState::Finished);
+    assert!(!game.manually_stopped);
+    assert_eq!(game.play_state(), PlayState::Failed);
+}
+
+#[test]
+fn same_source_preload_keeps_arrangement_and_assist_metadata_per_side() {
+    let (path, db, id) = super::extra_notes::library_from_bms(
+        "#TITLE Local\n#BPM 150\n#WAV01 key.wav\n#00111:01\n#00219:01\n#00316:01\n#00101:01\n#RANDOM 2\n#IF 1\n#00311:01\n#ENDIF\n#IF 2\n#00312:01\n#ENDIF\n#ENDRANDOM\n",
+    );
+    let host = ProfileConfig::new_default("host", "Host", 1);
+    let mut opts = local_options(&host);
+    opts.arrange = ArrangeOption::Random;
+    opts.arrange_2p = ArrangeOption::Random;
+    let same = prepare_play_chart(&db, id, &opts, false).unwrap();
+    assert!(same.score_save_disabled);
+    assert_eq!(same.chart.metadata.key_mode, KeyMode::K7);
+    let second = same.opponent_chart.as_deref().unwrap();
+    assert_eq!(lanes_for_notes(&same.chart), lanes_for_notes(second));
+    assert!(second.bgm_events.is_empty());
+    assert_eq!(same.applied_arrange.seed, same.applied_arrange.seed_2p);
+    let both = same.applied_arrange.display_pattern();
+    for key in 1..=7 {
+        assert_eq!(both[key + 7], both[key] + 7);
+    }
+    opts.arrange = ArrangeOption::Normal;
+    opts.arrange_2p = ArrangeOption::RandomEx;
+    opts.arrange_seed_2p = Some(67);
+    let right = prepare_play_chart(&db, id, &opts, false).unwrap();
+    assert!(right.applied_arrange.pattern.is_none());
+    let display = right.applied_arrange.display_pattern();
+    let other = right.opponent_chart.as_deref().unwrap();
+    for &lane in KeyMode::K7.active_lanes() {
+        let dest = bmz_gameplay::session::second_player_lane(lane);
+        let source = Lane::ALL[usize::from(display[dest.index()])];
+        let original =
+            if source == Lane::Scratch2 { Lane::Scratch } else { Lane::ALL[source.index() - 7] };
+        assert_eq!(
+            other.notes_for_lane(lane).iter().map(|n| n.time).collect::<Vec<_>>(),
+            right.chart.notes_for_lane(original).iter().map(|n| n.time).collect::<Vec<_>>()
+        );
+    }
+    opts.arrange_2p = ArrangeOption::Mirror;
+    opts.local_battle.as_mut().unwrap().auto_scratch = true;
+    let mixed = prepare_play_chart(&db, id, &opts, false).unwrap();
+    let second = mixed.opponent_chart.as_deref().unwrap();
+    assert_eq!(mixed.applied_arrange.arrange_2p, ArrangeOption::Mirror);
+    assert_eq!(mixed.chart.total_notes, second.total_notes + 1);
+    assert_eq!(mixed.chart.bgm_events.len(), 1);
+    assert_eq!(second.bgm_events.len(), 1);
+    assert!(mixed.assist_runtime.score_update_enabled());
+    assert!(!mixed.player2_assist.unwrap().score_update_enabled());
+    opts.autoplay = true;
+    assert!(prepare_play_chart(&db, id, &opts, false).is_err());
+    std::fs::remove_file(path).unwrap();
+}

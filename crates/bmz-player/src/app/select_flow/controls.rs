@@ -602,7 +602,9 @@ impl WinitApp {
         self.select.bottom_shiftable_gauge_option = options.bottom_shiftable_gauge;
         self.select.double_option = options.double_option;
         self.select.hs_fix_option = options.hs_fix;
-        self.select.session_mode = options.session_mode;
+        if self.select.session_mode != options.session_mode {
+            self.set_session_mode(options.session_mode);
+        }
     }
 
     pub(super) fn route_settings_control(&mut self, input: &ResolvedInput) -> bool {
@@ -717,7 +719,7 @@ impl WinitApp {
     }
 
     /// 選曲 PLAY OPTION パネルの操作。KEY1 / KEY2 は入力元の側の配置、KEY3〜KEY7 は
-    /// 側に依存しない共通操作。
+    /// 通常は共通操作。LOCAL BATTLE では2Pの鍵盤で2Pの設定を変える。
     pub(super) fn apply_play_option_input(&mut self, control: &ResolvedControl) -> bool {
         if self.lr2_select_active() {
             // The LR2 button plays the option sound itself, only when a value changes.
@@ -725,6 +727,21 @@ impl WinitApp {
                 self.apply_lr2_option_lane(lane);
             }
             return false;
+        }
+        if self.local_battle_selected() {
+            let action = match control.option_lane() {
+                Some(Lane::Key8) => Some((-10022, 1)),
+                Some(Lane::Key9) => Some((-10022, -1)),
+                Some(Lane::Key10) => Some((-10030, 1)),
+                Some(Lane::Key11) => Some((-10030, -1)),
+                Some(Lane::Key12) => Some((-10032, 1)),
+                Some(Lane::Key13) => Some((-10033, 1)),
+                Some(Lane::Key14) => Some((-10031, 1)),
+                _ => None,
+            };
+            if let Some((event, step)) = action {
+                return self.change_player2_option(event, step);
+            }
         }
         if let Some((side, forward)) = control.arrange_input() {
             let lane = match (side, forward) {
@@ -758,6 +775,13 @@ impl WinitApp {
                     hs_fix = self.select.hs_fix_option.as_str(),
                     "HS-FIX option changed"
                 );
+                true
+            }
+            Some(6) if self.local_battle_selected() => {
+                let enabled = !self.boot.profile_config.play.assist.auto_scratch;
+                self.boot.profile_config.play.set_auto_scratch(enabled);
+                self.select.double_option = self.select.double_option.with_auto_scratch(enabled);
+                self.invalidate_play_preload();
                 true
             }
             Some(6) => {
@@ -820,6 +844,27 @@ impl WinitApp {
     }
 
     pub(super) fn set_session_mode(&mut self, session_mode: SessionMode) {
+        if session_mode != self.select.session_mode {
+            if self.select.session_mode == SessionMode::LocalBattle {
+                self.save_local_battle_player();
+            }
+            if session_mode == SessionMode::LocalBattle
+                || self.select.session_mode == SessionMode::LocalBattle
+            {
+                self.play.play_media_cache = None;
+                self.invalidate_play_preload();
+            }
+        }
+        if session_mode == SessionMode::LocalBattle {
+            // A pinned G-BATTLE list temporarily hides the local participant.
+            // Selecting LOCAL again should restore the same edited player.
+            self.close_select_ir_battle();
+            if self.select.session_mode != session_mode
+                && !self.local_battle.can_rejoin(&self.boot.app_paths, &self.boot.profile_config)
+            {
+                self.join_local_battle_player();
+            }
+        }
         self.select.session_mode = session_mode;
         self.boot.profile_config.play.session_mode = Some(session_mode);
         self.boot.profile_config.play.auto_play = session_mode.primary_autoplay();

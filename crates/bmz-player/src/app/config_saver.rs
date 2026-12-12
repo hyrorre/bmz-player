@@ -3,6 +3,7 @@ use super::*;
 enum ConfigSnapshot {
     Profile(Box<ProfileConfig>),
     App(Box<AppConfig>),
+    Player2(Box<crate::local_battle::Player2Save>, EventLoopProxy<AppUserEvent>),
 }
 
 struct SaveJob {
@@ -36,6 +37,16 @@ impl ConfigSaver {
     pub(super) fn queue_profile(&self, path: &Path, profile: &ProfileConfig, reason: &'static str) {
         let snapshot = ConfigSnapshot::Profile(Box::new(profile.clone()));
         let _ = self.submit(path, Some(snapshot), reason, false);
+    }
+
+    pub(super) fn queue_player2(
+        &self,
+        job: crate::local_battle::Player2Save,
+        proxy: EventLoopProxy<AppUserEvent>,
+    ) {
+        let path = job.path();
+        let snapshot = ConfigSnapshot::Player2(Box::new(job), proxy);
+        let _ = self.submit(&path, Some(snapshot), "local battle", false);
     }
 
     pub(super) fn queue_app(&self, path: &Path, config: &AppConfig, reason: &'static str) {
@@ -150,14 +161,21 @@ fn write_snapshot(job: &SaveJob) -> Result<()> {
     match &job.snapshot {
         Some(ConfigSnapshot::Profile(profile)) => save_profile_config(&job.path, profile),
         Some(ConfigSnapshot::App(config)) => save_app_config(&job.path, config),
+        Some(ConfigSnapshot::Player2(save, _)) => save.write(),
         None => Ok(()),
     }
 }
 
 fn log_queued_save(job: &SaveJob, result: &Result<()>) {
-    let kind = match job.snapshot {
+    let kind = match &job.snapshot {
         Some(ConfigSnapshot::Profile(_)) => "profile",
         Some(ConfigSnapshot::App(_)) => "app",
+        Some(ConfigSnapshot::Player2(_, proxy)) => {
+            if result.is_err() {
+                let _ = proxy.send_event(AppUserEvent::Player2SaveFailed);
+            }
+            "local battle 2P"
+        }
         None => return,
     };
     let reason = job.reason;

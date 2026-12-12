@@ -817,6 +817,7 @@ fn scene_scratch_direction(lane: LaneConfig, entry: &BindingConfigEntry) -> Opti
 #[derive(Debug, Clone, Default)]
 pub(super) struct ActionTable {
     entries: Vec<ActionEntry>,
+    secondary_keys: Vec<PhysicalControl>,
     /// `[side][action]` の個別設定有無。action は [`ActionTable::override_index`] の順。
     side_overrides: [Vec<InputActionConfig>; 2],
 }
@@ -831,6 +832,15 @@ struct ActionEntry {
 impl ActionTable {
     pub(super) fn from_config(input: &ProfileInputConfig) -> Self {
         let mut table = Self::default();
+        for action in E_ACTIONS {
+            if let Some(key) = crate::config::key_config::secondary_action_key(input, action) {
+                table.secondary_keys.extend(
+                    keyboard_aliases(BindingDevice::Keyboard, &key)
+                        .into_iter()
+                        .map(PhysicalControl::KeyboardKey),
+                );
+            }
+        }
         for entry in &input.ui.bindings {
             let Some(action) = entry.action else { continue };
             let Some(device) = BindingDevice::from_config(&entry.device) else { continue };
@@ -901,6 +911,10 @@ impl ActionTable {
             }
             self.entries.push(ActionEntry { device: BindingDevice::Keyboard, control, action });
         }
+    }
+
+    pub(super) fn secondary_keyboard(&self, control: &PhysicalControl) -> bool {
+        self.secondary_keys.contains(control)
     }
 
     fn side_overrides(&self, side: PlayerSide, action: InputActionConfig) -> bool {
@@ -1125,6 +1139,14 @@ impl SceneInputResolver {
                 .map(|side| effective_controller_lanes(&primary, &double, side))
         };
         Self { nine_key, primary, double, controller_lanes, actions, key_hint, option_hint }
+    }
+
+    pub(super) fn player2_action(
+        &self,
+        control: &PhysicalControl,
+        slot: Option<PlayerSide>,
+    ) -> bool {
+        slot == Some(PlayerSide::P2) || self.actions.secondary_keyboard(control)
     }
 
     pub(super) fn key_hint(&self) -> &str {

@@ -346,6 +346,12 @@ impl WinitApp {
         else {
             return;
         };
+        if self.select.session_mode == SessionMode::LocalBattle
+            && !matches!(choice, SelectBattleChoice::Off)
+        {
+            self.show_local_battle_unavailable();
+            return;
+        }
         match choice {
             SelectBattleChoice::Off => {
                 let mut options = self.play_start_options();

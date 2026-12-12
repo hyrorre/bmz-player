@@ -487,6 +487,10 @@ impl WinitApp {
     }
 
     pub(super) fn start_autoplay_folder_selected(&mut self) {
+        if self.select.session_mode == SessionMode::LocalBattle {
+            self.show_local_battle_unavailable();
+            return;
+        }
         if self.select.course_builder.is_some() {
             self.show_select_course_builder_chart_required();
             return;

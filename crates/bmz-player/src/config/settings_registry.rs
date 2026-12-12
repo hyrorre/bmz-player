@@ -515,7 +515,7 @@ mod value;
 pub use adjust::eight_key_hispeed_lane;
 pub(crate) use entries::SettingsSnapshot;
 pub use entries::{SettingsEntryId, adjust_settings_value, format_settings_value};
-pub(crate) use support::{format_bottom_shiftable_gauge, format_hispeed_mode};
+pub(crate) use support::{adjust_offset_ms, format_bottom_shiftable_gauge, format_hispeed_mode};
 pub use value::settings_adjust_step;
 
 use support::*;

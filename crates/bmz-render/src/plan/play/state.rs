@@ -129,6 +129,63 @@ pub(in crate::plan) fn build_play_skin_state(
         judge_timing_sign: judge_region_state.judge_timing_sign,
         fast_slow_threshold_enabled: snapshot.fast_slow_threshold_enabled,
         offset_lift_px: skin_lift_offset_px(snapshot.lift, skin_lane_h),
+        battle_lane_centres: snapshot.opponent.as_ref().and_then(|o| o.local.as_ref()).and_then(
+            |_| {
+                let document = skin.document()?;
+                // Dedicated BMZ layouts choose the side explicitly. Existing LR2
+                // and beatoraja skins can use the same offsets on both fields.
+                if document.bmz_local_battle.is_some() {
+                    return None;
+                }
+                let options = document.enabled_options();
+                let centre = |lane| {
+                    let rect = document.note_lane_area(lane, snapshot.key_mode, &options)?;
+                    Some(if document.note.as_ref().is_some_and(|n| n.lr2_horizontal) {
+                        (1.0 - rect.y - rect.height * 0.5) * document.h as f32
+                    } else {
+                        (rect.x + rect.width * 0.5) * document.w as f32
+                    })
+                };
+                let (left, right) = if snapshot.key_mode == KeyMode::K10 {
+                    (Lane::Key5, Lane::Key12)
+                } else {
+                    (Lane::Key7, Lane::Key14)
+                };
+                let mid = |first, last| {
+                    let a = centre(first)?;
+                    Some((a + centre(last).unwrap_or(a)) * 0.5)
+                };
+                Some([mid(Lane::Key1, left)?, mid(Lane::Key8, right)?])
+            },
+        ),
+        second_offsets_px: snapshot.opponent.as_ref().and_then(|o| o.local.as_ref()).map_or(
+            [0; 3],
+            |p| {
+                let height = skin
+                    .document()
+                    .and_then(|document| {
+                        document
+                            .note_lane_area(
+                                Lane::Key8,
+                                snapshot.key_mode,
+                                &document.enabled_options(),
+                            )
+                            .map(|area| {
+                                if document.note.as_ref().is_some_and(|n| n.lr2_horizontal) {
+                                    (1.0 - area.x).max(0.0) * document.w.max(1) as f32
+                                } else {
+                                    area.height * skin_canvas_h
+                                }
+                            })
+                    })
+                    .unwrap_or(skin_lane_h);
+                [
+                    skin_lift_offset_px(p.lift, height),
+                    skin_lanecover_offset_px(p.effective_cover(), p.lift, height),
+                    skin_hidden_cover_offset_px(p.lift, p.hidden, height),
+                ]
+            },
+        ),
         offset_lanecover_px: skin_lanecover_offset_px(
             snapshot.lane_cover,
             snapshot.lift,
@@ -207,6 +264,11 @@ pub(in crate::plan) fn build_play_skin_state(
         adjusted_rate: snapshot.adjusted_rate,
         adjusted_rate_adot: snapshot.adjusted_rate_adot,
         autoplay: snapshot.autoplay,
+        auto_scratch_setting: snapshot
+            .opponent
+            .as_ref()
+            .and_then(|o| o.local.as_deref())
+            .is_some_and(|p| p.primary_auto_scratch),
         auto_note_lanes: snapshot.auto_note_lanes,
         play_screen: true,
         replay_playback: snapshot.replay_playback,
@@ -293,7 +355,11 @@ fn recent_judgement_state(
 }
 
 pub(super) fn build_play_skin_text(snapshot: &RenderSnapshot) -> SkinTextState<'_> {
+    let local = snapshot.opponent.as_ref().is_some_and(|other| other.local.is_some());
     SkinTextState {
+        select_arrange: if local { &snapshot.arrange } else { "" },
+        select_arrange_2p: if local { &snapshot.arrange_2p } else { "" },
+        select_gauge: snapshot.local_gauge_label(),
         chart_md5: snapshot.chart_md5.as_ref(),
         chart_sha256: snapshot.chart_sha256.as_ref(),
         player_name: &snapshot.player_name,

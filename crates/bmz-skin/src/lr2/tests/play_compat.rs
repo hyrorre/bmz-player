@@ -11,6 +11,22 @@ fn process(commands: &[&str]) -> CsvBuilder<'static> {
 }
 
 #[test]
+fn local_battle_judge_line_keeps_its_owner_even_on_a_swapped_layout() {
+    let builder = process(&[
+        "#IMAGE,atlas.png",
+        "#SRC_JUDGELINE,0,0,0,0,200,5,1,1,0,0",
+        "#DST_JUDGELINE,0,0,400,315,200,5,0,255,255,255,255,1",
+        "#SRC_JUDGELINE,1,0,0,0,200,5,1,1,0,0",
+        "#DST_JUDGELINE,1,0,20,315,200,5,0,255,255,255,255,1",
+    ]);
+    for (side, item) in builder.destinations.iter().enumerate() {
+        assert_eq!(item["bmzBattleSide"], side + 1);
+        assert_eq!(item["offsets"][0], LR2_OFFSET_LIFT);
+    }
+    assert_eq!(builder.destinations.len(), 2);
+}
+
+#[test]
 fn lr2_play_all_offset_uses_a_separate_id_from_turntable_rotation() {
     let fixture = unique_test_dir("bmz-lr2-turntable-offset");
     let path = fixture.join("play.lr2skin");

@@ -1210,21 +1210,7 @@ impl WinitApp {
             .active_play
             .as_ref()
             .map(|active| active_lane_state_for_observation(&active.running.session))
-            .or_else(|| {
-                self.play.pending_play_start.as_ref().map(|pending| ActiveLaneState {
-                    lane_cover: pending.lane.lane_cover,
-                    lift: pending.lane.lift,
-                    hidden_cover: pending.lane.hidden_cover,
-                    sudden_enabled: pending.lane.sudden_enabled,
-                    lift_enabled: pending.lane.lift_enabled,
-                    hidden_enabled: pending.lane.hidden_enabled,
-                    hispeed_mode: pending.lane.hispeed_mode,
-                    base_hispeed_mode: pending.lane.base_hispeed_mode,
-                    floating_policy: pending.lane.floating_policy,
-                    normal_hispeed_level: pending.lane.normal_hispeed_level,
-                    target_green_number: pending.lane.target_green_number,
-                })
-            })
+            .or_else(|| self.play.pending_play_start.as_ref().map(|pending| pending.lane.into()))
     }
 
     pub(super) fn commit_pending_play_lane_state_to_profile(&mut self) {
@@ -1241,19 +1227,7 @@ impl WinitApp {
         apply_lane_state_to_profile(
             &mut self.boot.profile_config,
             Some(pending.lane.display_hispeed()),
-            Some(ActiveLaneState {
-                lane_cover: pending.lane.lane_cover,
-                lift: pending.lane.lift,
-                hidden_cover: pending.lane.hidden_cover,
-                sudden_enabled: pending.lane.sudden_enabled,
-                lift_enabled: pending.lane.lift_enabled,
-                hidden_enabled: pending.lane.hidden_enabled,
-                hispeed_mode: pending.lane.hispeed_mode,
-                base_hispeed_mode: pending.lane.base_hispeed_mode,
-                floating_policy: pending.lane.floating_policy,
-                normal_hispeed_level: pending.lane.normal_hispeed_level,
-                target_green_number: pending.lane.target_green_number,
-            }),
+            Some(pending.lane.into()),
         );
         self.boot.profile_config.updated_at = now_unix_seconds();
     }
@@ -1332,6 +1306,8 @@ impl WinitApp {
 
     /// Queued: play end and quick retry must not wait for TOML serialization.
     pub(super) fn save_configs_after_play(&mut self, hispeed: Option<f32>, reason: &'static str) {
+        self.commit_player2_lane();
+        self.save_local_battle_player();
         self.save_current_play_options(hispeed, reason);
         self.queue_app_config_save(reason);
     }

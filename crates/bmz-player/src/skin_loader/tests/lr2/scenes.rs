@@ -49,6 +49,45 @@ fn lr2_play_cache_uses_chart_keys_for_graph_includes_and_image_indices() {
 }
 
 #[test]
+fn lr2_play_cache_separates_dynamic_and_local_battle_scratch_branches() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("play.lr2skin");
+    fs::write(
+        &path,
+        "#INFORMATION,0,test,test\n#IF,57\n#IMAGE,auto.png\n#ELSE\n#IMAGE,manual.png\n#ENDIF\n",
+    )
+    .unwrap();
+    for states in [[None, Some(false), Some(true)], [Some(false), None, Some(true)]] {
+        let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+        for expected in [DocumentCacheStatus::Miss, DocumentCacheStatus::Hit] {
+            for right in states {
+                let mut runtime = LuaLoadRuntimeState::default();
+                if let Some(on) = right {
+                    runtime.option_values.extend([(54, true), (55, false), (56, !on), (57, on)]);
+                }
+                let loaded = load_skin_document(
+                    &path,
+                    SkinKind::Play,
+                    &BTreeMap::new(),
+                    &BTreeMap::new(),
+                    &runtime,
+                    Some(cache.clone()),
+                )
+                .unwrap();
+                assert_eq!(loaded.cache_status, expected, "{right:?}");
+                let files: Vec<_> =
+                    loaded.document.source.iter().map(|s| s.path.as_str()).collect();
+                match right {
+                    Some(true) => assert_eq!(files, ["auto.png"]),
+                    Some(false) => assert_eq!(files, ["manual.png"]),
+                    None => assert_eq!(files, ["auto.png", "manual.png"]),
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn lr2_continue_provider_accepts_single_custom_offset() {
     let root = unique_test_dir("bmz-lr2-continue-single-offset");
     let select_dir = root.join("Select");

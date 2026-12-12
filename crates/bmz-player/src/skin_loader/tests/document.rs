@@ -1,6 +1,68 @@
 use super::*;
 
 #[test]
+fn local_battle_default_panel_routes_only_visible_options_and_loads_two_meters() {
+    use bmz_render::skin::SkinClickTarget;
+    let paths = test_app_paths();
+    let path = default_skin_document_path_from_paths(&paths, SkinKind::Select);
+    let decoded = decode_beatoraja_skin(&path, SkinKind::Select).unwrap();
+    let mut snapshot = SelectSnapshot {
+        option_panel: 1,
+        assist: "LOCAL BATTLE".into(),
+        local_battle: Some(Box::new(bmz_render::snapshot::LocalBattleSnapshot {
+            name: "Guest 2".into(),
+            guest: true,
+            gauge_type: 4,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let hit = |snapshot: &SelectSnapshot, x: f32, y: f32| {
+        decoded
+            .document
+            .select_click_hit(
+                &Default::default(),
+                snapshot,
+                &Default::default(),
+                x / 1280.0,
+                1.0 - y / 720.0,
+            )
+            .map(|hit| hit.target)
+    };
+    for (x, y, event_id) in [
+        (1060., 220., -10023),
+        (140., 120., -10021),
+        (330., 120., -10022),
+        (500., 120., -10030),
+        (605., 120., -10031),
+        (775., 120., -10032),
+        (925., 120., -10033),
+        (1000., 120., -10034),
+        (1150., 120., -10035),
+    ] {
+        assert_eq!(
+            hit(&snapshot, x, y),
+            Some(SkinClickTarget::Event { event_id, click: 0 }),
+            "{x}, {y}"
+        );
+    }
+    snapshot.local_battle = None;
+    snapshot.assist = "NORMAL".into();
+    assert!(hit(&snapshot, 500., 120.).is_none());
+    assert_eq!(
+        hit(&snapshot, 1060., 220.),
+        Some(SkinClickTarget::Event { event_id: -10023, click: 0 })
+    );
+    for (file, kind, lanes) in [("battle5.json", 13, 12), ("battle7.json", 12, 16)] {
+        let path = path.with_file_name(file);
+        let skin = decode_beatoraja_skin(&path, SkinKind::Play).unwrap().document;
+        assert_eq!(skin.skin_type, kind);
+        assert_eq!(skin.note.as_ref().unwrap().dst.len(), lanes);
+        assert_eq!(skin.gauges.iter().map(|g| g.player).collect::<Vec<_>>(), [0, 1]);
+    }
+}
+
+#[test]
 fn bundled_default_json_skin_documents_decode() {
     let app_paths = test_app_paths();
     for (kind, expected_type) in
@@ -55,6 +117,7 @@ fn bundled_default_select_displays_all_session_modes() {
         ("option_assist_2", "AUTOPLAY"),
         ("option_assist_3", "AUTO BATTLE"),
         ("option_assist_4", "G-BATTLE"),
+        ("option_assist_5", "LOCAL BATTLE"),
     ] {
         assert!(
             decoded.document.text.iter().any(|text| text.id == id && text.constant_text == label),
@@ -63,8 +126,8 @@ fn bundled_default_select_displays_all_session_modes() {
         );
     }
 
-    for index in 0..5 {
-        let draw = format!("event_index({SKIN_REF_BMZ_SELECT_SESSION_MODE}) == {index}");
+    for index in 0..6 {
+        let draw = format!("event_index({SKIN_REF_BMZ_SESSION_MODE}) == {index}");
         assert!(decoded.document.destination.iter().any(|entry| matches!(
             entry,
             DestinationListEntry::Single(destination)

@@ -116,6 +116,9 @@ fn default_note_expansion_rate() -> Vec<i32> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SkinGaugeDef {
+    /// 0 = primary, 1 = local opponent, matching LR2 SRC_GROOVEGAUGE.
+    #[serde(default)]
+    pub player: i32,
     #[serde(default, deserialize_with = "deserialize_skin_id")]
     pub id: String,
     #[serde(default, deserialize_with = "deserialize_skin_id_vec")]
@@ -256,6 +259,10 @@ pub struct SkinDestinationDef {
     /// LR2 CSV decoder marker: retain LR2 start/end and loop boundary semantics.
     #[serde(default, rename = "lr2Timing")]
     pub lr2_timing: bool,
+    /// Owner of a lane-relative object in local play. 0 uses a legacy
+    /// layout's lane positions, 1 and 2 explicitly select a player.
+    #[serde(default, rename = "bmzBattleSide")]
+    pub bmz_battle_side: u8,
     /// LR2 ref 210 labels use the GREAT placement for threshold-eligible PGREAT.
     #[serde(default, rename = "lr2FastSlow")]
     pub lr2_fast_slow: bool,

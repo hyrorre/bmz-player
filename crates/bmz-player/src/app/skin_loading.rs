@@ -111,6 +111,23 @@ pub(super) fn load_initial_skin_textures(
                     path = %path.display(),
                     "startup asynchronous select skin load begin"
                 );
+                let mut select_load = frontend.select_lua_runtime_state(None);
+                let mode = session_mode_from_profile(&profile.play);
+                apply_skin_attempt_lua_load_state(
+                    &mut select_load,
+                    bmz_render::snapshot::SkinAttemptState {
+                        session_mode_index: Some(crate::skin_extension::session_mode_index(mode)),
+                        ..Default::default()
+                    },
+                );
+                let player = (mode == SessionMode::LocalBattle)
+                    .then(|| crate::local_battle::LocalBattleState::new(app_paths, profile).player);
+                let local = player.as_ref().map(|p| p.snapshot(profile.active_play_mode));
+                apply_local_battle_lua_load_state(
+                    &mut select_load,
+                    local.as_ref(),
+                    player.as_ref().map_or("", |p| arrange_option_from_profile(p.random).as_str()),
+                );
                 spawn_skin_decode(
                     pipeline,
                     SkinDecodeRequest::new(
@@ -120,10 +137,7 @@ pub(super) fn load_initial_skin_textures(
                         active_select_options,
                         active_select_files.clone(),
                         lua_runtime_state_with_mode(
-                            lua_runtime_state_with_skin_offsets(
-                                frontend.select_lua_runtime_state(None),
-                                &skin.select_offsets,
-                            ),
+                            lua_runtime_state_with_skin_offsets(select_load, &skin.select_offsets),
                             lua_runtime_mode,
                         ),
                     )
@@ -362,6 +376,16 @@ pub(super) fn frontend_skin_load(
     } else {
         frontend.lua_runtime_state(None)
     };
+    if matches!(kind, SkinKind::Select | SkinKind::Decide)
+        && let Some(chart) = frontend_chart
+    {
+        apply_skin_attempt_lua_load_state(&mut runtime_state, chart.skin_attempt);
+        apply_local_battle_lua_load_state(
+            &mut runtime_state,
+            chart.opponent.as_ref().and_then(|other| other.local.as_deref()),
+            &chart.arrange_2p,
+        );
+    }
     if kind == SkinKind::Select {
         apply_chart_hashes_lua_load_state(
             &mut runtime_state,

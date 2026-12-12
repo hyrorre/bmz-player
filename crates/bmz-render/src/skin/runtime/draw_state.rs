@@ -192,6 +192,12 @@ pub struct SkinDrawState {
     pub judge_lane_timing_ms: [Option<i32>; SKIN_BMZ_JUDGE_LANE_COUNT],
     /// OFFSET_LIFT (id=3) の y 値 (skin canvas pixel 単位)。リフト量に応じて要素をシフトする。
     pub offset_lift_px: i32,
+    /// Local 2P geometry in skin pixels (LIFT, SUDDEN+, HIDDEN+).
+    pub second_offsets_px: [i32; 3],
+    /// Legacy layouts have one set of lane offsets. The centres are in
+    /// skin coordinates perpendicular to scroll, including swapped layouts.
+    pub battle_lane_centres: Option<[f32; 2]>,
+    pub second_guide_lines: bool,
     /// OFFSET_LANECOVER (id=4) の y 値 (skin canvas pixel 単位)。レーンカバー位置インジケータのシフト。
     pub offset_lanecover_px: i32,
     /// OFFSET_HIDDEN_COVER (id=5) の y 値 (skin canvas pixel 単位)。HIDDEN カバー位置のシフト。
@@ -529,6 +535,10 @@ pub struct SkinDrawState {
 }
 
 impl SkinDrawState {
+    pub fn local_player(&self) -> Option<&crate::snapshot::LocalBattleSnapshot> {
+        self.lr2_opponent.as_ref()?.local.as_deref()
+    }
+
     pub(in crate::skin) fn displayed_rule_mode_index(&self) -> usize {
         self.skin_attempt.display_rule_index.unwrap_or(self.rule_mode_index)
     }
@@ -668,6 +678,9 @@ impl Default for SkinDrawState {
             judge_lane_timing_sign: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
             judge_lane_timing_ms: [None; SKIN_BMZ_JUDGE_LANE_COUNT],
             offset_lift_px: 0,
+            second_offsets_px: [0; 3],
+            battle_lane_centres: None,
+            second_guide_lines: false,
             offset_lanecover_px: 0,
             offset_hidden_cover_px: 0,
             skin_offsets: SkinOffsetValues::default(),

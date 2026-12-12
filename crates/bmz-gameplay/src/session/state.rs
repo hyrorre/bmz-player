@@ -382,6 +382,22 @@ impl GameSession {
     /// 全ノーツ処理後・採点確定後・終了後に届いた要求は、確定済みの結果を
     /// FAILED へ再分類しないよう無視する。
     pub fn request_manual_stop(&mut self) -> bool {
+        let stopped = self.stop_if_unsettled();
+        let Some(other) = self.local_player_mut() else { return stopped };
+        let other_stopped = other.stop_if_unsettled();
+        if stopped != other_stopped {
+            // The remaining side is either in the outro or has no playable
+            // notes (e.g. AUTO SCRATCH). A stop at time zero can reach the
+            // owner before READY has transitioned to Playing.
+            let settled = if stopped { other } else { self };
+            if matches!(settled.state, PlayState::Ready | PlayState::Playing) {
+                settled.finish_playback();
+            }
+        }
+        stopped || other_stopped
+    }
+
+    fn stop_if_unsettled(&mut self) -> bool {
         if !matches!(self.state, PlayState::Ready | PlayState::Playing)
             || self.scoring_closed_at.is_some()
             || self.judge.is_exhausted(&self.chart)
@@ -405,12 +421,17 @@ impl GameSession {
     /// 全ノーツ処理後の明示的な退出要求。`Playing` の間だけ `Finished` にし、
     /// 途中 FAILED などの確定済みの終了理由を上書きしない。
     pub fn request_finish(&mut self) -> bool {
+        let other_finished = self.local_player_mut().is_some_and(Self::request_finish);
         if self.state != PlayState::Playing {
-            return false;
+            return other_finished;
         }
+        self.finish_playback();
+        true
+    }
+
+    fn finish_playback(&mut self) {
         self.finished_early = self.scoring_closed_at.is_none();
         self.state = PlayState::Finished;
-        true
     }
 
     pub(super) fn recorded_replay_end(&self) -> Option<&bmz_chart::kaleid::KaleidPlayEvidence> {
@@ -626,7 +647,7 @@ impl BgmScheduler {
             let chart_volume = bmz_chart::volume::chart_channel_volume_factor(
                 bmz_chart::volume::chart_volume_at_time(&chart.bgm_volume_events, event.time),
             );
-            audio.schedule(
+            audio.schedule_from_chart(
                 ScheduledSound {
                     immediate: !clock.schedule_ahead,
                     start_time: clock
@@ -787,7 +808,7 @@ impl AutoKeysoundScheduler {
                     if self.skip.remove(&(note.id, sound_id)) {
                         continue;
                     }
-                    audio.schedule(
+                    audio.schedule_from_chart(
                         ScheduledSound {
                             immediate: !clock.schedule_ahead,
                             start_time: clock

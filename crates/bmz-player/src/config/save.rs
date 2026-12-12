@@ -127,6 +127,16 @@ pub fn save_profile_config(path: &Path, profile: &ProfileConfig) -> Result<()> {
     profile.disk_revision.save(path, &serialize_profile_config(profile)?)
 }
 
+/// Preserve unknown TOML fields when a participant changes a small part of
+/// another profile. Use the usual lock and reject a stale read under that lock.
+pub(crate) fn save_patched_profile_config(
+    path: &Path,
+    original: &str,
+    patched: &str,
+) -> Result<()> {
+    ConfigRevision::loaded(path, original).save(path, patched)
+}
+
 fn serialize_profile_config(profile: &ProfileConfig) -> Result<String> {
     let mut profile = profile.clone();
     profile.clear_cli_play();

@@ -219,6 +219,13 @@ pub(super) fn skin_main_state_text(
                 _ => battle.double_option.clone().unwrap_or_default(),
             })
             .unwrap_or_default(),
+        SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST => {
+            draw_state.and_then(|draw| draw.local_player()?.skin_text(ref_id)).unwrap_or_default()
+        }
+        SKIN_TEXT_BMZ_PLAYER2_NAME => draw_state
+            .and_then(|draw| draw.local_player())
+            .map(|player| player.name.clone())
+            .unwrap_or_default(),
         1 => state.rival_or_target_name.unwrap_or_default().to_string(),
         2 => state.player_name.to_string(),
         3 => target_setting_name(state.target),
@@ -406,8 +413,14 @@ fn lr2_option_label(id: i32, draw: &SkinDrawState, state: &SkinTextState<'_>) ->
         63 => state.select_arrange.to_string(),
         64 => state.select_arrange_2p.to_string(),
         65 => state.select_gauge.to_string(),
+        66 => draw.local_player()?.skin_text(20510)?,
+        68 if let Some(player) = draw.local_player() => {
+            if player.auto_scratch { "AUTO SCRATCH" } else { "OFF" }.to_string()
+        }
         67 | 68 => if draw.auto_scratch_setting { "AUTO SCRATCH" } else { "OFF" }.to_string(),
+        69 if draw.local_player().is_some() => "BATTLE".to_string(),
         69 => match draw.lr2_select_battle_index {
+            1 => "BATTLE",
             2 => "D-BATTLE",
             3 => "SP-TO-DP",
             4 => "G-BATTLE",
@@ -423,6 +436,9 @@ fn lr2_option_label(id: i32, draw: &SkinDrawState, state: &SkinTextState<'_>) ->
         84 => ["OFF", "HIDDEN", "SUDDEN", "HID+SUD"]
             [usize::from(draw.hidden_enabled) + 2 * usize::from(draw.lanecover_enabled)]
         .to_string(),
+        85 if let Some(player) = draw.local_player() => {
+            ["OFF", "HIDDEN", "SUDDEN", "HID+SUD"][player.skin_number(20514)? as usize].to_string()
+        }
         85 => ["OFF", "HIDDEN", "SUDDEN", "HID+SUD"]
             [usize::from(draw.hidden_enabled) + 2 * usize::from(draw.lanecover_enabled)]
         .to_string(),
@@ -473,7 +489,11 @@ pub(super) fn lua_main_state_text_values(
         SKIN_TEXT_BMZ_CHART_TEXT,
         SKIN_TEXT_BMZ_CHART_MISS_TEXT,
         SKIN_TEXT_BMZ_SYSTEM_MESSAGE,
+        SKIN_TEXT_BMZ_PLAYER2_NAME,
     ];
+    if draw_state.local_player().is_some() {
+        refs.extend(SKIN_REF_BMZ_PLAYER2_BASE..=SKIN_REF_BMZ_PLAYER2_LAST);
+    }
     refs.extend(120..=129);
     refs.extend(SKIN_TEXT_BMZ_DIFFICULTY_TABLES_TEXT..=SKIN_TEXT_BMZ_DIFFICULTY_TABLE_10);
     refs.extend(SKIN_TEXT_BMZ_SELECT_BATTLE_NAME..=SKIN_TEXT_BMZ_SELECT_BATTLE_DOUBLE);

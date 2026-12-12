@@ -226,12 +226,34 @@ impl Extend<InputEvent> for PendingInputs {
 
 /// Collect once per owner update, before choosing its scoring horizon or evaluating branches.
 pub(super) fn collect_player_inputs(session: &mut GameSession) {
+    let mut offsets = session.offsets;
+    if session.opponent.local.is_some() {
+        // Translate the physical 10K/14K layout before applying either SP calibration.
+        offsets.input_offset_us = 0;
+    }
     let ctx = InputTimingContext {
         audio_clock: &session.audio_clock,
-        offsets: session.offsets,
+        offsets,
         timestamp_anchor: session.input_timestamp_anchor,
     };
     let (batch, collected_at) = session.input_system.collect_game_inputs_with_time(&ctx);
+    if session.opponent.local.is_some() {
+        for mut input in batch {
+            let player = if let Some(lane) = super::local_battle::single_lane(input.lane) {
+                input.lane = lane;
+                session.local_player_mut().unwrap()
+            } else {
+                &mut *session
+            };
+            if matches!(player.state, PlayState::Ready | PlayState::Playing)
+                && !player.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(input.lane))
+            {
+                input.time.0 = input.time.0.saturating_add(player.offsets.input_offset_us);
+                player.conditional.pending_inputs.0.push((input, collected_at));
+            }
+        }
+        return;
+    }
     let inputs = &mut session.conditional.pending_inputs.0;
     inputs.extend(batch.into_iter().map(|input| (input, collected_at)));
     if let Some(autoplay) = &session.autoplay {
@@ -368,6 +390,25 @@ pub fn drain_pre_ready_visual_inputs(session: &mut GameSession, visual_now: Time
         timestamp_anchor: None,
     };
     let inputs = session.input_system.collect_game_inputs(&ctx);
+    let mut inputs = inputs;
+    if let Some(local) = session.opponent.local.as_mut() {
+        // AS releases are filtered during play. Ignore their presses during
+        // READY too, so a held scratch cannot outlive its physical release.
+        let other = &mut local.session;
+        let mut second = Vec::new();
+        inputs.retain(|input| {
+            let Some(lane) = super::local_battle::single_lane(input.lane) else {
+                return !session.auto_scratch_lanes[input.lane.index()];
+            };
+            if !other.auto_scratch_lanes[lane.index()] {
+                second.push(InputEvent { lane, time: visual_now, ..*input });
+            }
+            false
+        });
+        update_recent_inputs(other, &second, visual_now);
+        update_lane_key_states(other, &second);
+        update_scratch_angle_phase(other, visual_now);
+    }
     let visual_inputs: Vec<InputEvent> = inputs
         .into_iter()
         .map(|mut input| {

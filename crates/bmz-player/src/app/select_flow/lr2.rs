@@ -9,6 +9,12 @@ impl WinitApp {
     /// options without a BMZ counterpart are ignored and never open a BMZ window.
     pub(super) fn execute_lr2_select_button(&mut self, button: i32, direction: i32) {
         let direction = lr2_select_button_direction(button, direction);
+        if self.local_battle_selected() && matches!(button, 41 | 43 | 45 | 51 | 58) {
+            if self.change_player2_option(button, direction) {
+                self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+            }
+            return;
+        }
         match lr2_select_button_action(button) {
             Lr2SelectButtonAction::TogglePanel(panel) => {
                 self.select.option_session.toggle_lr2_panel(
@@ -165,6 +171,10 @@ impl WinitApp {
             Lane::Key9 => (43, 1),
             Lane::Key3 | Lane::Key10 if dp_filter => (54, 1),
             Lane::Key3 | Lane::Key10 => (56, 1),
+            Lane::Key11 if self.local_battle_selected() => (41, 1),
+            Lane::Key12 if self.local_battle_selected() => (58, -1),
+            Lane::Key13 if self.local_battle_selected() => (45, 1),
+            Lane::Key14 if self.local_battle_selected() => (58, 1),
             Lane::Key4 | Lane::Key11 => (40, 1),
             Lane::Key5 | Lane::Key12 => (57, -1),
             Lane::Key6 | Lane::Key13 => (44, 1),

@@ -5,6 +5,7 @@
   "w": 1280,
   "h": 720,
   "ranktime": 700,
+  "bmzLocalBattle": { "fullResult": true },
   "scene": 0,
   "source": { "include": "_sources.json" },
   "image": { "include": "_images.json" },

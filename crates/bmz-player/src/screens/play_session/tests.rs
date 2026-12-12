@@ -89,6 +89,7 @@ fn preloaded_play_session(chart: PlayableChart) -> PreloadedPlaySession {
         assist_runtime: AssistRuntime::default(),
         score_save_disabled: false,
         opponent_chart: None,
+        player2_assist: None,
         archive_resources: None,
     }
 }
@@ -315,6 +316,8 @@ mod double_battle;
 mod extra_notes;
 #[path = "tests/key_lane_merging.rs"]
 mod key_lane_merging;
+#[path = "tests/local_battle.rs"]
+mod local_battle;
 #[path = "tests/mirror.rs"]
 mod mirror;
 #[path = "tests/optional_play_behaviors.rs"]

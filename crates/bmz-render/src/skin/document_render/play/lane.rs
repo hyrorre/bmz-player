@@ -89,7 +89,8 @@ macro_rules! skin_document_render_play_lane_methods {
         ) -> Vec<SkinRenderItem> {
             let images: SkinImageLookup<'_> = self.image_map().into();
             let enabled_options = self.enabled_options();
-            let Some(area) = self.note_lane_area(Lane::Key1, key_mode, &enabled_options) else {
+            let reference = if state.second_guide_lines { Lane::Key8 } else { Lane::Key1 };
+            let Some(area) = self.note_lane_area(reference, key_mode, &enabled_options) else {
                 return Vec::new();
             };
             let canvas_h = self.h.max(1) as f32;
@@ -111,6 +112,12 @@ macro_rules! skin_document_render_play_lane_methods {
                 else {
                     continue;
                 };
+                if state.local_player().is_some()
+                    && destination_is_player2(destination, &frame, state)
+                        != state.second_guide_lines
+                {
+                    continue;
+                }
                 if self.note.as_ref().is_some_and(|note| note.lr2_horizontal) {
                     let distance = (1.0 - area.x).max(0.0) * self.w.max(1) as f32;
                     let lift = (state.offset_lift_px as f32).clamp(0.0, distance);

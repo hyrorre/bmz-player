@@ -19,6 +19,8 @@ pub struct AppOptions {
     pub viewer_play: bool,
     /// 5K/7Kをbattle skinで起動する (`-B`)。
     pub battle_on_start: bool,
+    /// Two human players sharing a single SP chart and output device.
+    pub local_battle_on_start: bool,
     /// 起動済みの外部ビューワーを停止する (`-S`)。
     pub viewer_stop: bool,
     /// uBMplay 互換の開始小節 (`-N0`, `-N 0`)。
@@ -164,6 +166,7 @@ impl AppOptions {
                 VIEWER_PLAY_ARG | VIEWER_PLAY_SHORT_ARG => {
                     mode.select_viewer(arg, &mut warnings);
                 }
+                LOCAL_BATTLE_ARG => options.local_battle_on_start = true,
                 VIEWER_BATTLE_ARG | VIEWER_BATTLE_SHORT_ARG => {
                     mode.select_battle(arg, &mut warnings)
                 }
@@ -282,6 +285,19 @@ impl AppOptions {
         }
 
         mode.apply(&mut options);
+        if options.local_battle_on_start
+            && (options.autoplay_on_start
+                || options.battle_on_start
+                || options.boot_practice
+                || options.viewer_stop
+                || options.boot_replay_slot.is_some()
+                || options.boot_replay_file.is_some()
+                || options.boot_course_id.is_some()
+                || options.boot_course_replay_id.is_some()
+                || options.boot_result_sample)
+        {
+            bail!("{LOCAL_BATTLE_ARG} requires two human players on a single 5K or 7K chart");
+        }
         options.skip_decide = explicit_skip_decide || options.viewer_play;
 
         if options.start_measure.is_some() && !options.viewer_play {

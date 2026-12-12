@@ -54,6 +54,7 @@ Play:
   --practice-start-ms <MS>     Initial practice section start
   --practice-end-ms <MS>       Initial practice section end
   -B, --battle                 Start 5K/7K with the battle skin (with -a or -P)
+  --local-battle               Two human players on one 5K/7K chart (10K/14K bindings)
   --boot-course <ID>           Start course ID
   --boot-course-replay <ID>    Replay the latest attempt of course ID
   --skip-decide                Enter Play without the Decide screen

@@ -130,12 +130,27 @@ impl PlayfieldProjection {
     }
 
     pub(crate) fn update(&mut self, session: &GameSession, time: TimeUs) {
-        if let Some(opponent) = session.opponent.independent.as_ref().filter(|opponent| {
-            !opponent.display_uses_primary_arrangement
-                || opponent.chart.metadata.kaleid.source.conditional
-        }) {
-            let projection = self.opponent.get_or_insert_with(|| OpponentProjection::new(opponent));
-            projection.update(opponent);
+        let second = if let Some(other) = session.local_player() {
+            Some((&other.chart, &other.judge, other.lane_hcn_timer))
+        } else {
+            session
+                .opponent
+                .independent
+                .as_ref()
+                .filter(|opponent| {
+                    !opponent.display_uses_primary_arrangement
+                        || opponent.chart.metadata.kaleid.source.conditional
+                })
+                .map(|other| (&other.chart, &other.judge, other.lane_hcn_timer))
+        };
+        if let Some((chart, judge, timers)) = second {
+            let projection =
+                self.opponent.get_or_insert_with(|| OpponentProjection::new(chart, judge, timers));
+            projection.update(chart, judge, timers);
+            if let Some(other) = session.local_player() {
+                projection.constant_fade_ms = other.constant_fade_ms;
+                projection.visual_offset_us = other.offsets.visual_offset_us;
+            }
         } else {
             self.opponent = None;
         }
@@ -178,6 +193,10 @@ impl PlayfieldProjection {
         self.playback_rate_percent = session.audio_clock.playback_rate_percent();
         self.chart_miss_text = ChartMissTextClock::from_session(session);
         self.lane_scratch_angle_delta_ms = session.lane_scratch_angle_delta_ms;
+        if let Some(other) = session.local_player() {
+            self.lane_scratch_angle_delta_ms[Lane::Scratch2.index()] =
+                other.lane_scratch_angle_delta_ms[Lane::Scratch.index()];
+        }
         self.skin_timers = PlaySkinTimers::from_session(session);
     }
 
@@ -192,10 +211,16 @@ impl PlayfieldProjection {
         self.skin_timers.apply(snapshot);
         set_scratch_angle_offsets(
             &mut snapshot.skin_offsets,
-            self.chart.metadata.key_mode,
+            snapshot.key_mode,
             play_elapsed_time,
             &self.lane_scratch_angle_delta_ms,
         );
+    }
+
+    pub(crate) fn set_second_hispeed_transition(&mut self, transition: Option<HispeedTransition>) {
+        if let Some(projection) = &mut self.opponent {
+            projection.transition = transition;
+        }
     }
 
     pub(crate) fn set_hispeed_transition(&mut self, transition: HispeedTransition) {
@@ -228,6 +253,7 @@ impl PlayfieldProjection {
             &self.timing_map,
             &self.chart.bar_lines,
             self.cache.end_of_note_time,
+            self.opponent.as_ref().map(|other| other.cache.end_of_note_time),
         );
         let view = PlayfieldView {
             player_two: false,
@@ -325,7 +351,7 @@ impl PlayfieldProjection {
             }
             snapshot.visible_long_notes.retain(|note| note.lane.index() < 8);
             snapshot.visible_free_zones.retain(|zone| zone.lane.index() < 8);
-            let opponent_view = PlayfieldView {
+            let mut opponent_view = PlayfieldView {
                 player_two: true,
                 hide_auto_scratch_notes: false,
                 // Practice は対戦相手を持たない。相手の譜面は自分の ID 集合と対応しない。
@@ -341,6 +367,44 @@ impl PlayfieldProjection {
                 lane_hcn_timer: &opponent.lane_hcn_timer,
                 ..view
             };
+            let lane_now = if let Some(local) =
+                snapshot.opponent.as_mut().and_then(|o| o.local.as_deref_mut())
+            {
+                let t = TimeUs(chart_now.0.saturating_add(opponent.visual_offset_us));
+                let t = clock.second_lane.map_or(t, |last| last.max(t));
+                clock.second_lane = Some(t);
+                opponent_view.hispeed =
+                    opponent.transition.map_or(local.hispeed, |h| h.value_at(rendered_at));
+                opponent_view.lift = local.lift;
+                opponent_view.constant_enabled = local.constant_enabled;
+                opponent_view.constant_fade_ms = opponent.constant_fade_ms;
+                opponent_view.target_green_number = local.target_green_number;
+                opponent_view.hide_auto_scratch_notes = self.hide_auto_scratch_notes;
+                local.now_bpm = opponent.timing_map.bpm_at_time(t);
+                let render_time = scroll_render_time(t);
+                let multiplier = current_scroll_multiplier_from_segments(
+                    &opponent.cache.scroll_integral,
+                    render_speed(
+                        &opponent.cache.speed_segments,
+                        local.constant_enabled,
+                        render_time,
+                    ),
+                    opponent.timing_map.time_to_tick_f64(render_time),
+                );
+                local.duration_ms = display_duration_ms_for_bpm_hispeed(
+                    effective_bpm_for_playback_rate(local.now_bpm, self.playback_rate_percent)
+                        as f32,
+                    local.hispeed,
+                    local.effective_cover(),
+                    local.lift,
+                    multiplier,
+                )
+                .round()
+                .clamp(0.0, i32::MAX as f32) as i32;
+                t
+            } else {
+                lane_now
+            };
             super::build::visible::populate_visible_playfield(
                 snapshot,
                 &opponent_view,
@@ -353,6 +417,9 @@ impl PlayfieldProjection {
 }
 
 struct OpponentProjection {
+    constant_fade_ms: i32,
+    visual_offset_us: i64,
+    transition: Option<HispeedTransition>,
     chart: Arc<PlayableChart>,
     timing_map: TimingMap,
     cache: PlayRenderSnapshotCache,
@@ -364,36 +431,48 @@ struct OpponentProjection {
 }
 
 impl OpponentProjection {
-    fn new(opponent: &bmz_gameplay::session::BattleOpponentSession) -> Self {
+    fn new(
+        chart: &Arc<PlayableChart>,
+        judge: &bmz_gameplay::judge::engine::JudgeEngine,
+        timers: [Option<HcnLaneTimer>; LANE_COUNT],
+    ) -> Self {
         Self {
-            chart: opponent.chart.clone(),
+            constant_fade_ms: 0,
+            visual_offset_us: 0,
+            transition: None,
+            chart: chart.clone(),
             timing_map: TimingMap::from_chart_timing_events(
-                opponent.chart.metadata.initial_bpm,
-                &opponent.chart.timing_events,
+                chart.metadata.initial_bpm,
+                &chart.timing_events,
             ),
-            cache: PlayRenderSnapshotCache::from_chart(&opponent.chart),
+            cache: PlayRenderSnapshotCache::from_chart(chart),
             judged_notes: HashMap::new(),
             hln_bodies: Vec::new(),
-            lanes: opponent.judge.lanes,
-            window_set: opponent.judge.window_set,
-            lane_hcn_timer: opponent.lane_hcn_timer,
+            lanes: judge.lanes,
+            window_set: judge.window_set,
+            lane_hcn_timer: timers,
         }
     }
-    fn update(&mut self, opponent: &bmz_gameplay::session::BattleOpponentSession) {
-        if !Arc::ptr_eq(&self.chart, &opponent.chart) {
-            self.chart = opponent.chart.clone();
+    fn update(
+        &mut self,
+        chart: &Arc<PlayableChart>,
+        judge: &bmz_gameplay::judge::engine::JudgeEngine,
+        timers: [Option<HcnLaneTimer>; LANE_COUNT],
+    ) {
+        if !Arc::ptr_eq(&self.chart, chart) {
+            self.chart = chart.clone();
             self.timing_map = TimingMap::from_chart_timing_events(
-                opponent.chart.metadata.initial_bpm,
-                &opponent.chart.timing_events,
+                chart.metadata.initial_bpm,
+                &chart.timing_events,
             );
-            self.cache = PlayRenderSnapshotCache::from_chart(&opponent.chart);
+            self.cache = PlayRenderSnapshotCache::from_chart(chart);
         }
-        self.judged_notes.clone_from(&opponent.judge.judged_notes);
+        self.judged_notes.clone_from(&judge.judged_notes);
         self.hln_bodies.clear();
-        self.hln_bodies.extend(opponent.judge.hln_body_visuals());
-        self.lanes = opponent.judge.lanes;
-        self.window_set = opponent.judge.window_set;
-        self.lane_hcn_timer = opponent.lane_hcn_timer;
+        self.hln_bodies.extend(judge.hln_body_visuals());
+        self.lanes = judge.lanes;
+        self.window_set = judge.window_set;
+        self.lane_hcn_timer = timers;
     }
 }
 
@@ -402,17 +481,7 @@ impl PlayfieldView<'_> {
         if !self.player_two {
             return lane;
         }
-        match lane {
-            Lane::Scratch => Lane::Scratch2,
-            Lane::Key1 => Lane::Key8,
-            Lane::Key2 => Lane::Key9,
-            Lane::Key3 => Lane::Key10,
-            Lane::Key4 => Lane::Key11,
-            Lane::Key5 => Lane::Key12,
-            Lane::Key6 => Lane::Key13,
-            Lane::Key7 => Lane::Key14,
-            lane => lane,
-        }
+        bmz_gameplay::session::second_player_lane(lane)
     }
 }
 
@@ -423,6 +492,7 @@ impl PlayfieldView<'_> {
 pub(crate) struct ProjectionClock {
     chart: Option<TimeUs>,
     lane: Option<TimeUs>,
+    second_lane: Option<TimeUs>,
 }
 
 impl ProjectionClock {

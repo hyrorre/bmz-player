@@ -130,6 +130,7 @@ impl WinitApp {
         let player = replay_file.player();
         let freq_semitones = replay_file.recorded_freq_semitones();
         let options = PlayStartOptions {
+            local_battle: None,
             read_archive_assets: true,
             session_mode: SessionMode::Normal,
             autoplay: false,
@@ -257,6 +258,7 @@ impl WinitApp {
         let player = replay_file.player();
         let freq_semitones = replay_file.recorded_freq_semitones();
         let options = PlayStartOptions {
+            local_battle: None,
             read_archive_assets: true,
             session_mode: SessionMode::Normal,
             autoplay: false,
@@ -310,6 +312,10 @@ impl WinitApp {
     }
 
     pub(super) fn start_replay_for_selected(&mut self, slot: u8) -> bool {
+        if self.select.session_mode == SessionMode::LocalBattle {
+            self.show_local_battle_unavailable();
+            return false;
+        }
         if self.select.course_builder.is_some() {
             self.show_select_course_builder_chart_required();
             return false;

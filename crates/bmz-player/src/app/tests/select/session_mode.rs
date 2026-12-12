@@ -140,11 +140,11 @@ fn session_mode_skin_clicks_update_profile_like_keyboard_without_starting_play()
         assert!(app.test_apply_keyboard_option("V"));
         let keyboard_state = profile_state(&app);
         app.set_session_mode(initial);
-        app.execute_select_skin_event(SKIN_EVENT_SELECT_SESSION_MODE, 1);
+        app.execute_select_skin_event(-10020, 1);
         assert_eq!(profile_state(&app), keyboard_state);
         for arg in [0, i32::MIN, i32::MAX] {
             app.set_session_mode(initial);
-            app.execute_select_skin_event(SKIN_EVENT_SELECT_SESSION_MODE, arg);
+            app.execute_select_skin_event(-10020, arg);
             let expected = if arg > 0 {
                 initial.cycle()
             } else if arg < 0 {
@@ -189,8 +189,18 @@ fn session_mode_skin_clicks_update_profile_like_keyboard_without_starting_play()
                         );
                         let arg = select_click_event_arg(click, button, hit.rect, x, y);
                         let expected = match arg {
-                            Some(value) if value > 0 => initial.cycle(),
-                            Some(value) if value < 0 => initial.cycle_prev(),
+                            Some(value) if value > 0 => match initial {
+                                SessionMode::GBattle | SessionMode::LocalBattle => {
+                                    SessionMode::Normal
+                                }
+                                _ => initial.cycle(),
+                            },
+                            Some(value) if value < 0 => match initial {
+                                SessionMode::Normal | SessionMode::LocalBattle => {
+                                    SessionMode::GBattle
+                                }
+                                _ => initial.cycle_prev(),
+                            },
                             _ => initial,
                         };
                         let timestamp = app.boot.profile_config.updated_at;
@@ -213,6 +223,186 @@ fn session_mode_skin_clicks_update_profile_like_keyboard_without_starting_play()
             }
         }
     }
+
+    app.set_session_mode(SessionMode::Normal);
+    app.select.double_option = DoubleOption::Off;
+    app.execute_lr2_select_button(56, 1);
+    assert_eq!(app.select.session_mode, SessionMode::LocalBattle);
+    assert!(app.select_snapshot().local_battle.unwrap().guest);
+    // A custom JSON/Lua button can stay visible over the Tab-pinned list.
+    app.ui.focused = true;
+    app.viewer_waiting = false;
+    app.select.select_option_panel = 0;
+    app.execute_select_skin_event(-10030, 1);
+    let edited = app.local_battle.player.clone();
+    assert!(app.toggle_select_ir_battle());
+    assert!(app.select.ir_battle.pinned);
+    assert!(app.select_snapshot().local_battle.is_none());
+    app.execute_select_skin_event(-10023, 1);
+    assert!(!app.select.ir_battle.active);
+    assert!(!app.select.ir_battle.pinned);
+    assert_eq!(app.select.session_mode, SessionMode::LocalBattle);
+    assert_eq!(app.select_snapshot().local_battle.as_deref(), Some(&edited.snapshot(KeyMode::K7)));
+    app.execute_select_skin_event(-10030, -1);
+    let first = (
+        app.select.arrange_option,
+        app.select.arrange_option_2p,
+        app.select.gauge_option,
+        app.boot.profile_config.play.assist.auto_scratch,
+        app.boot.profile_config.play_mode_config(KeyMode::K7),
+    );
+    let guest = app.local_battle.player.clone();
+    for action in [
+        -10022,
+        -10030,
+        -10031,
+        -10032,
+        -10033,
+        -10034,
+        -10035,
+        -10036,
+        -10037,
+        -10038,
+        -10039,
+        -10040,
+        -10041,
+        -10042,
+        -10043,
+        -10044,
+        -10045,
+        -10046,
+        43,
+        bmz_render::skin::LR2_BUTTON_BASE + 41,
+        bmz_render::skin::LR2_BUTTON_BASE + 43,
+        bmz_render::skin::LR2_BUTTON_BASE + 45,
+        bmz_render::skin::LR2_BUTTON_BASE + 51,
+        bmz_render::skin::LR2_BUTTON_BASE + 58,
+    ] {
+        app.local_battle.player = guest.clone();
+        app.execute_select_skin_event(action, 1);
+        assert_ne!(app.local_battle.player, guest, "action {action}");
+        let view = app.select_snapshot();
+        let player = &app.local_battle.player;
+        assert_eq!(view.arrange_2p, arrange_option_from_profile(player.random).as_str());
+        assert_eq!(view.local_battle.as_deref(), Some(&player.snapshot(KeyMode::K7)));
+        assert_ne!(
+            (view.arrange_2p.as_str(), view.local_battle.as_deref()),
+            (
+                arrange_option_from_profile(guest.random).as_str(),
+                Some(&guest.snapshot(KeyMode::K7))
+            ),
+            "view {action}"
+        );
+        assert_eq!(app.local_battle.player.mode5, guest.mode5);
+        assert_eq!(
+            first,
+            (
+                app.select.arrange_option,
+                app.select.arrange_option_2p,
+                app.select.gauge_option,
+                app.boot.profile_config.play.assist.auto_scratch,
+                app.boot.profile_config.play_mode_config(KeyMode::K7),
+            )
+        );
+    }
+    for policy in [FloatingPolicyConfig::Toggle, FloatingPolicyConfig::Locked] {
+        let p2 = &mut app.local_battle.player.mode7;
+        p2.floating_policy = policy;
+        p2.hs_fix = HsFixConfig::MainBpm;
+        p2.hispeed = 2.0;
+        p2.target_green_number = 300;
+        assert!(app.change_player2_option(-10036, 1));
+        assert_eq!(app.local_battle.player.mode7.target_green_number, 299);
+        assert!(app.change_player2_option(58, -1));
+        assert_eq!(app.local_battle.player.mode7.target_green_number, 300);
+        assert_eq!(app.local_battle.player.mode7.hispeed, 2.0);
+    }
+    let mut other = app.boot.profile_config.clone();
+    other.id = "opponent".into();
+    other.display_name = "Player Two".into();
+    other.play.gauge = GaugeTypeConfig::ExHard;
+    other.play.random = RandomOptionConfig::Mirror;
+    let target = crate::paths::resolve_profile_paths(&data.paths, &other.id).unwrap();
+    assert!(crate::config::save::create_profile_config(&target.profile_toml, &other).unwrap());
+    app.boot.profile_config.local_battle.player2_profile_id = Some(other.id.clone());
+    app.sync_realtime_profile_settings();
+    let selected = app.select_snapshot().local_battle.unwrap();
+    assert!(!selected.guest);
+    assert_eq!(selected.name, "Player Two");
+    assert_eq!(selected.skin_text(20510).as_deref(), Some("EX-HARD"));
+    let saved_gauge =
+        || crate::config::load::load_profile_config(&target.profile_toml).unwrap().play.gauge;
+    app.execute_select_skin_event(-10030, 1);
+    assert_eq!(app.local_battle.player.gauge, GaugeTypeConfig::Hazard);
+    app.save_local_battle_player();
+    app.jobs.config_saver.flush();
+    assert_eq!(saved_gauge(), GaugeTypeConfig::ExHard);
+    app.boot.profile_config.local_battle.save_player2_options = true;
+    app.sync_realtime_profile_settings();
+    app.save_local_battle_player();
+    app.jobs.config_saver.flush();
+    assert_eq!(saved_gauge(), GaugeTypeConfig::Hazard);
+    app.boot.profile_config.local_battle.save_player2_options = false;
+    app.sync_realtime_profile_settings();
+    app.select.double_option = DoubleOption::Battle;
+    app.boot.profile_config.play.key_mode_conversion = KeyModeConversionConfig::SpToDp;
+    let mut start = app.play_start_options();
+    assert_eq!(start.arrange_2p, ArrangeOption::Mirror);
+    assert!(start.score_save_disabled);
+    assert_eq!(start.double_option, DoubleOption::Off);
+    assert_eq!(start.key_mode_conversion, KeyModeConversionConfig::Off);
+    assert_eq!(app.selected_play_config_key_mode(), Some(KeyMode::K7));
+    assert!(app.prepare_session_mode_or_show_error(1, &mut start));
+    app.select.select_items = vec![chart_row_with_mode(2, "14K")];
+    assert!(!app.prepare_session_mode_or_show_error(2, &mut start));
+    app.select.arrange_option = ArrangeOption::HRandom;
+    app.select.gauge_option = GaugeTypeConfig::Hazard;
+    // A guest joining from Result must not inherit temporary CLI settings.
+    let baseline =
+        crate::local_battle::Player2Options::from_profile(&app.boot.profile_config, true);
+    let mut cli = crate::cli::PlayOverrides::default();
+    cli.values.insert("arrange".into(), serde_json::json!(RandomOptionConfig::HRandom));
+    cli.values.insert("gauge".into(), serde_json::json!(GaugeTypeConfig::Hazard));
+    cli.values.insert("arrange-2p".into(), serde_json::json!(RandomOptionConfig::Random));
+    app.boot.profile_config.set_cli_play(cli);
+    assert_eq!(app.play_start_options().arrange_2p, ArrangeOption::Random);
+    app.boot.profile_config.local_battle.player2_profile_id = None;
+    app.sync_realtime_profile_settings();
+    assert_eq!(app.local_battle.player.random, baseline.random);
+    assert_eq!(app.local_battle.player.gauge, baseline.gauge);
+    assert_eq!(app.play_start_options().arrange_2p, ArrangeOption::Random);
+    // A rejected direct boot stays on Select and must also drop the CLI override.
+    let current = app.current_select_play_options();
+    app.deferred_boot = Some(DeferredBoot::Chart {
+        chart_id: 2,
+        replay_slot: None,
+        skip_decide: true,
+        score_save_disabled: false,
+        start_time_us: None,
+        bms_random_seed: None,
+    });
+    app.start_deferred_boot();
+    assert!(app.boot.profile_config.cli_play.is_none());
+    assert_eq!(app.play_start_options().arrange_2p, arrange_option_from_profile(baseline.random));
+    app.set_select_play_options(current);
+    app.boot.profile_config.local_battle.player2_profile_id = Some(other.id.clone());
+    app.sync_realtime_profile_settings();
+    assert_eq!(app.play_start_options().arrange_2p, ArrangeOption::Mirror);
+    app.boot.profile_config.local_battle.player2_profile_id = None;
+    app.sync_realtime_profile_settings();
+    assert!(app.local_battle.player.profile_id.is_none());
+    assert_eq!(app.local_battle.player.random, RandomOptionConfig::HRandom);
+    assert_eq!(app.local_battle.player.gauge, GaugeTypeConfig::Hazard);
+    app.execute_select_skin_event(-10023, 1);
+    assert!(app.select_snapshot().local_battle.is_none());
+    assert_eq!(app.select.session_mode, SessionMode::Normal);
+    let before = app.local_battle.player.clone();
+    app.execute_select_skin_event(-10030, 1);
+    assert_eq!(app.local_battle.player, before);
+    assert_eq!(app.select.double_option, DoubleOption::Battle);
+    assert_eq!(app.boot.profile_config.play.key_mode_conversion, KeyModeConversionConfig::SpToDp);
+    assert!(!target.score_db.exists());
+    assert!(!target.network_db.exists());
 }
 
 #[cfg(target_os = "windows")]

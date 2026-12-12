@@ -125,7 +125,22 @@ impl DecideTransition {
     }
 }
 
+pub(super) struct PendingBattleLane {
+    pub(super) profile: ProfileConfig,
+    pub(super) lane: PendingPlayLaneState,
+    pub(super) actions: Vec<PlayLaneAction>,
+}
+
+impl PendingBattleLane {
+    pub(super) fn settings_edited(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|action| action.changes_settings(self.lane.lift_enabled, self.lane.hidden_enabled))
+    }
+}
+
 pub(super) struct PendingPlayStart {
+    pub(super) local_lane: Option<Box<PendingBattleLane>>,
     pub(super) chart_id: i64,
     pub(super) options: PlayStartOptions,
     /// 変換済み譜面の静的 skin 値を placeholder snapshot へ反映済みか。
@@ -137,12 +152,58 @@ pub(super) struct PendingPlayStart {
 }
 
 impl PendingPlayStart {
+    pub(super) fn initialize_player2(
+        &mut self,
+        snapshot: &mut RenderSnapshot,
+        host: &ProfileConfig,
+        options: &crate::screens::play_session::PlaySessionOptions,
+    ) {
+        let Some(player) = self.options.local_battle.as_deref() else { return };
+        let mode = self.play_config_key_mode;
+        self.visual_input.auto_scratch = [options.assist.auto_scratch, player.auto_scratch];
+        snapshot.auto_note_lanes[Lane::Scratch.index()] = options.assist.auto_scratch;
+        snapshot.auto_note_lanes[Lane::Scratch2.index()] = player.auto_scratch;
+        let profile = player.play_profile(host, mode);
+        let options = options.for_player2(player, mode);
+        let mut visual = RenderSnapshot {
+            total_notes: snapshot.total_notes,
+            now_bpm: snapshot.now_bpm,
+            min_bpm: snapshot.min_bpm,
+            max_bpm: snapshot.max_bpm,
+            ..Default::default()
+        };
+        crate::screens::play_session::apply_placeholder_session_visuals(
+            &mut visual,
+            &profile,
+            mode,
+            &options,
+        );
+        let lane = PendingPlayLaneState::from_snapshot(
+            &visual,
+            &profile.play_mode_config(mode),
+            options.hs_fix,
+            self.lane.playback_rate_percent,
+        );
+        let mut player = player.snapshot(mode);
+        player.primary_auto_scratch = self.visual_input.auto_scratch[0];
+        player.gauge_type = visual.gauge_type;
+        let mut other = bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(player);
+        other.gauge = visual.gauge;
+        other.gauge_max = visual.gauge_max;
+        other.gauge_border = visual.gauge_border;
+        other.total_notes = visual.total_notes;
+        snapshot.opponent = Some(other);
+        lane.apply_to_player2(snapshot);
+        self.local_lane = Some(Box::new(PendingBattleLane { profile, lane, actions: Vec::new() }));
+    }
+
     /// 実譜面の準備ができたら、ロード中のレーン状態を実sessionと同じ初期値と設定対象
     /// キーモードから作り直し、ロード中の操作を最初から適用し直す。Play画面に入る前に
     /// 準備が済んだ場合も、入った後に済んだ場合も、この処理を通す。
     pub(super) fn rebase_lane_to_prepared_chart(
         &mut self,
         chart: &bmz_chart::model::PlayableChart,
+        opponent_chart: Option<&bmz_chart::model::PlayableChart>,
         snapshot: &mut RenderSnapshot,
         profile: &ProfileConfig,
         app_config: &AppConfig,
@@ -176,6 +237,39 @@ impl PendingPlayStart {
             },
         );
         self.lane.apply_to_snapshot(snapshot);
+        if let (Some(second), Some(player), Some(chart)) =
+            (self.local_lane.as_mut(), self.options.local_battle.as_deref(), opponent_chart)
+        {
+            // AUTO SCRATCH can change both the scored count and MAIN BPM.
+            if let Some(other) = snapshot.opponent.as_mut() {
+                other.total_notes = bmz_gameplay::score::scored_note_count(chart);
+            }
+            let mode = self.play_config_key_mode;
+            let options = session_options.for_player2(player, mode);
+            let initial = crate::screens::play_session::initial_session_hispeed(
+                chart,
+                &second.profile,
+                &options,
+            );
+            second.lane.rebase_to_prepared_chart(
+                snapshot,
+                &second.profile.play_mode_config(mode),
+                options.hs_fix,
+                initial,
+                |lane| {
+                    for &action in &second.actions {
+                        apply_pending_play_lane_action_to_state(
+                            lane,
+                            action,
+                            &second.profile,
+                            now_bpm,
+                            false,
+                        );
+                    }
+                },
+            );
+            second.lane.apply_to_player2(snapshot);
+        }
         self.prepared_chart_applied = true;
     }
 
@@ -212,6 +306,7 @@ impl PendingPlayStart {
                 playback_rate_percent,
             ),
             lane_actions: Vec::new(),
+            local_lane: None,
             visual_input: Box::new(PendingPlayVisualInput::new(
                 key_mode,
                 binding,
@@ -247,6 +342,24 @@ pub(super) struct PendingPlayLaneState {
     pub(super) classic_hsfix_scale: f32,
     pub(super) hispeed_auto_adjust: bool,
     pub(super) playback_rate_percent: u16,
+}
+
+impl From<PendingPlayLaneState> for ActiveLaneState {
+    fn from(lane: PendingPlayLaneState) -> Self {
+        Self {
+            lane_cover: lane.lane_cover,
+            lift: lane.lift,
+            hidden_cover: lane.hidden_cover,
+            sudden_enabled: lane.sudden_enabled,
+            lift_enabled: lane.lift_enabled,
+            hidden_enabled: lane.hidden_enabled,
+            hispeed_mode: lane.hispeed_mode,
+            base_hispeed_mode: lane.base_hispeed_mode,
+            floating_policy: lane.floating_policy,
+            normal_hispeed_level: lane.normal_hispeed_level,
+            target_green_number: lane.target_green_number,
+        }
+    }
 }
 
 impl PendingPlayLaneState {
@@ -449,6 +562,35 @@ impl PendingPlayLaneState {
             ));
     }
 
+    pub(super) fn apply_to_player2(self, snapshot: &mut RenderSnapshot) {
+        let Some(p) = snapshot.opponent.as_mut().and_then(|o| o.local.as_deref_mut()) else {
+            return;
+        };
+        p.hispeed = self.hispeed;
+        p.display_hispeed = self.display_hispeed();
+        p.floating = self.hispeed_mode == HispeedMode::Floating;
+        p.normal_hispeed_level = self.normal_hispeed_level;
+        p.normal_base = self.base_hispeed_mode == HispeedMode::Normal;
+        p.lane_cover = self.lane_cover;
+        p.sudden_enabled = self.sudden_enabled && self.lane_cover_visible;
+        p.lift = self.lift;
+        p.hidden = self.hidden_cover;
+        p.target_green_number = self.target_green_number;
+        p.changing = self.lane_cover_changing;
+        p.now_bpm = snapshot.now_bpm;
+        p.duration_ms = crate::screens::play_snapshot::display_duration_ms_for_bpm_hispeed(
+            crate::screens::play_snapshot::effective_bpm_for_playback_rate(
+                snapshot.now_bpm,
+                self.playback_rate_percent,
+            ) as f32,
+            self.hispeed,
+            self.active_lane_cover(),
+            self.lift,
+            1.0,
+        )
+        .round() as i32;
+    }
+
     pub(super) fn apply_to_snapshot(self, snapshot: &mut RenderSnapshot) {
         snapshot.hispeed = self.hispeed;
         snapshot.hispeed_display = Some(self.display_hispeed());
@@ -508,6 +650,7 @@ fn hsfix_base_bpm_from_snapshot(snapshot: &RenderSnapshot, hs_fix: HsFixOption) 
 /// コントローラー割り当てで構築する。選曲用の設定は参照しない。
 #[derive(Debug, Clone)]
 pub(super) struct PlayOptionInput {
+    pub(super) local_battle: bool,
     pub(super) key_mode: KeyMode,
     pub(super) binding: LaneBinding,
     pub(super) scratch_binding: LaneBinding,
@@ -530,7 +673,7 @@ impl PlayOptionInput {
             )
             .unwrap_or_else(|_| LaneBinding { entries: Vec::new() });
         let actions = super::input_resolve::ActionTable::from_config(profile_input);
-        Self { key_mode, binding, scratch_binding, actions, gamepad_slots }
+        Self { key_mode, binding, scratch_binding, actions, gamepad_slots, local_battle: false }
     }
 
     /// テスト用: binding を直接与える。E1〜E4 は既定 profile の設定を使う。
@@ -545,6 +688,7 @@ impl PlayOptionInput {
             key_mode,
             binding,
             scratch_binding,
+            local_battle: false,
             actions: super::input_resolve::ActionTable::from_config(&profile_input),
             gamepad_slots: Default::default(),
         }
@@ -558,6 +702,17 @@ impl PlayOptionInput {
         self.binding
             .resolve_entry(device, control)
             .or_else(|| self.scratch_binding.resolve_entry(device, control))
+    }
+
+    pub(super) fn player2(&self, device: DeviceId, control: &PhysicalControl) -> bool {
+        if !self.local_battle {
+            return false;
+        }
+        if let Some(entry) = self.resolve_entry(device, control) {
+            return entry.lane.index() >= Lane::Key8.index();
+        }
+        self.slot(device, control) == Some(PlayerSide::P2)
+            || self.actions.secondary_keyboard(control)
     }
 
     pub(super) fn resolves_lane(&self, device: DeviceId, control: &PhysicalControl) -> bool {
@@ -611,6 +766,7 @@ pub(super) struct PendingPlayVisualInput {
     pub(super) key_mode: KeyMode,
     pub(super) binding: LaneBinding,
     pub(super) suppress_human_input: bool,
+    auto_scratch: [bool; 2],
     pub(super) lane_keyon_started_at: [Option<TimeUs>; LANE_COUNT],
     pub(super) lane_keyoff_started_at: [Option<TimeUs>; LANE_COUNT],
     held_keys: [bmz_gameplay::session::LaneKeyHold; LANE_COUNT],
@@ -624,6 +780,7 @@ impl PendingPlayVisualInput {
             key_mode,
             binding,
             suppress_human_input,
+            auto_scratch: [false; 2],
             lane_keyon_started_at: [None; LANE_COUNT],
             lane_keyoff_started_at: [None; LANE_COUNT],
             held_keys: Default::default(),
@@ -639,6 +796,11 @@ impl PendingPlayVisualInput {
         let Some(binding) = self.binding.resolve_entry(event.device, &event.control) else {
             return;
         };
+        if (binding.lane == Lane::Scratch && self.auto_scratch[0])
+            || (binding.lane == Lane::Scratch2 && self.auto_scratch[1])
+        {
+            return;
+        }
         let lane = binding.lane.index();
         self.held_keys[lane].update(event.kind, binding.scratch_direction);
         match event.kind {
@@ -681,10 +843,37 @@ impl PendingPlayVisualInput {
     }
 
     pub(super) fn apply_to_session(&self, session: &mut bmz_gameplay::session::GameSession) {
-        session.lane_keyon_started_at = self.lane_keyon_started_at;
-        session.lane_keyoff_started_at = self.lane_keyoff_started_at;
-        session.lane_key_hold = self.held_keys;
-        session.lane_scratch_angle_delta_ms = self.lane_scratch_angle_delta_ms;
-        session.scratch_angle_last_render_at = self.scratch_angle_last_render_at;
+        if session.local_player().is_none() {
+            session.lane_keyon_started_at = self.lane_keyon_started_at;
+            session.lane_keyoff_started_at = self.lane_keyoff_started_at;
+            session.lane_key_hold = self.held_keys;
+            session.lane_scratch_angle_delta_ms = self.lane_scratch_angle_delta_ms;
+            session.scratch_angle_last_render_at = self.scratch_angle_last_render_at;
+            return;
+        }
+        // The hardware uses DP indices, but each judgment engine owns SP
+        // lanes only. Never carry a manual AUTO SCRATCH hold into READY.
+        let transfer = |player: &mut bmz_gameplay::session::GameSession, second: bool| {
+            player.scratch_angle_last_render_at = self.scratch_angle_last_render_at;
+            for &lane in &Lane::ALL[..Lane::Key8.index()] {
+                let to = lane.index();
+                if player.auto_scratch_lanes[to] {
+                    continue;
+                }
+                let from = if second {
+                    bmz_gameplay::session::second_player_lane(lane).index()
+                } else {
+                    to
+                };
+                player.lane_keyon_started_at[to] = self.lane_keyon_started_at[from];
+                player.lane_keyoff_started_at[to] = self.lane_keyoff_started_at[from];
+                player.lane_key_hold[to] = self.held_keys[from];
+                player.lane_scratch_angle_delta_ms[to] = self.lane_scratch_angle_delta_ms[from];
+            }
+        };
+        transfer(session, false);
+        if let Some(second) = session.local_player_mut() {
+            transfer(second, true);
+        }
     }
 }

@@ -61,11 +61,9 @@ impl WinitApp {
     /// Effect time still outstanding when a natural finish starts. Normal play and
     /// Practice share it, so neither cuts a full combo or clear effect short.
     pub(super) fn natural_finish_completion_remaining_ms(&self, snapshot: &RenderSnapshot) -> i32 {
-        crate::screens::play_snapshot::play_completion_remaining_ms(
+        crate::screens::play_snapshot::live_completion_remaining_ms(
             snapshot,
-            self.renderer
-                .play_skin_timer_animation_duration_ms(48)
-                .max(self.renderer.play_skin_timer_animation_duration_ms(49)),
+            [48, 49].map(|timer| self.renderer.play_skin_timer_animation_duration_ms(timer)),
             self.renderer.play_skin_clear_completion_ms(),
         )
     }

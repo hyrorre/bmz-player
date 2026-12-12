@@ -65,10 +65,12 @@ pub use display::apply_fast_slow_display_filter;
 pub(crate) fn final_opponent_render_snapshot(
     session: &GameSession,
 ) -> Option<OpponentRenderSnapshot> {
-    session
-        .opponent
-        .display_state(session.scored_total_notes)
-        .map(|opponent| display::opponent_render_snapshot(&opponent))
+    session.opponent.display_state(session.scored_total_notes).map(|opponent| {
+        OpponentRenderSnapshot {
+            local: display::local_battle_snapshot(session, session.audio_clock.now()),
+            ..display::opponent_render_snapshot(&opponent)
+        }
+    })
 }
 pub(crate) use scroll::{
     current_scroll_multiplier, current_scroll_multiplier_for_session, scroll_factor_at, speed_at,
@@ -89,8 +91,8 @@ use chart_text::*;
 use display::*;
 use scroll::*;
 use state::*;
-pub(crate) use timers::play_completion_remaining_ms;
 use timers::*;
+pub(crate) use timers::{live_completion_remaining_ms, play_completion_remaining_ms};
 use visuals::*;
 
 #[cfg(test)]

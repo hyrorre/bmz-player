@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn local_battle_play_and_result_load_select_the_played_scratch_options_on_each_side() {
+    use bmz_render::snapshot::{LocalBattleSnapshot, OpponentRenderSnapshot};
+    for primary in [true, false] {
+        let mut summary = debug_boot_result_summary();
+        summary.battle_opponent =
+            Some(OpponentRenderSnapshot::for_local_player(LocalBattleSnapshot {
+                primary_auto_scratch: primary,
+                auto_scratch: !primary,
+                ..Default::default()
+            }));
+        let mut state = bmz_skin::LuaLoadRuntimeState::default();
+        apply_result_summary_lua_load_state(&mut state, &summary, "", "", "");
+        let profile = ProfileConfig::new_default("host", "Host", 0);
+        let mut player = crate::local_battle::Player2Options::from_profile(&profile, true);
+        player.auto_scratch = !primary;
+        let mut start = PlayStartOptions {
+            session_mode: SessionMode::LocalBattle,
+            local_battle: Some(Box::new(player)),
+            ..Default::default()
+        };
+        start.assist.auto_scratch = primary;
+        let play = lua_runtime_state_for_play(
+            &start,
+            false,
+            KeyMode::K7,
+            None,
+            "Host",
+            Default::default(),
+        );
+        for state in [state, play] {
+            assert_eq!(
+                [54, 55, 56, 57].map(|id| state.option_values[&id]),
+                [!primary, primary, primary, !primary]
+            );
+            assert_eq!(state.number_values[&20513], i32::from(!primary));
+        }
+    }
+}
+
+#[test]
 fn play_and_result_lua_load_preserve_a_lone_subtitle_and_subartist() {
     let facts = crate::screens::play_snapshot::PlaySkinChartFacts {
         subtitle: "Sub".to_string(),

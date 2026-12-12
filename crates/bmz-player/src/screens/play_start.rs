@@ -206,6 +206,7 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
 
 #[derive(Debug, Clone, Default)]
 pub struct PlayStartOptions {
+    pub local_battle: Option<Box<crate::local_battle::Player2Options>>,
     pub read_archive_assets: bool,
     pub session_mode: SessionMode,
     pub autoplay: bool,
@@ -383,12 +384,14 @@ pub fn play_session_options_from_start(
             && start_options.replay_player.is_none(),
         play_config_key_mode: None,
         session_mode: start_options.session_mode,
+        local_battle: start_options.local_battle.clone(),
         autoplay: start_options.autoplay,
         key_mode_conversion: start_options.key_mode_conversion,
         seven_to_nine_pattern: start_options.seven_to_nine_pattern,
         seven_to_nine_type: start_options.seven_to_nine_type,
         seven_to_nine_rule_mode: start_options.seven_to_nine_rule_mode,
-        score_save_disabled: start_options.score_save_disabled,
+        score_save_disabled: start_options.score_save_disabled
+            || start_options.session_mode == SessionMode::LocalBattle,
         playback_rate_percent: start_options.base_playback_rate_percent(),
         freq_semitones: start_options.freq_semitones,
         freq_audio_mode: start_options.freq_audio_mode,
@@ -398,6 +401,7 @@ pub fn play_session_options_from_start(
         viewer_replay_seek: false,
         battle_opponent,
         opponent_chart: None,
+        player2_assist: None,
         sample_rate: app_config.audio.sample_rate,
         gauge_override,
         opponent_gauge_override: start_options
@@ -837,6 +841,7 @@ mod tests {
             bms_random_choices: vec![2],
             bms_switch_choices: vec![2_000_000_000_000],
             pattern: Some(vec![3, 1, 2, 0]),
+            local_display_pattern: None,
             pattern_is_partial: false,
             key_mode_conversion: KeyModeConversionConfig::SevenToSix,
             seven_to_nine_pattern: SevenToNinePattern::default(),

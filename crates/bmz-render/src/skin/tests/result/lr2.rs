@@ -591,6 +591,10 @@ fn lr2_ghost_rival_and_lamp_challenge_values() {
     assert!(op(63, &select));
     select.select_session_mode_index = 2; // AUTOPLAY
     assert!(op(62, &select));
+    select.select_session_mode_index = 5; // LOCAL BATTLE
+    select.select_extended_arrange_index = 0;
+    select.select_gauge_index = 2;
+    assert!(op(62, &select) && !op(64, &select));
 }
 
 #[test]

@@ -8,6 +8,7 @@ pub const AUTOPLAY_SHORT_ARG: &str = "-a";
 pub const VIEWER_PLAY_ARG: &str = "--viewer-play";
 pub const VIEWER_PLAY_SHORT_ARG: &str = "-P";
 pub const VIEWER_BATTLE_ARG: &str = "--battle";
+pub const LOCAL_BATTLE_ARG: &str = "--local-battle";
 pub const VIEWER_BATTLE_SHORT_ARG: &str = "-B";
 pub const VIEWER_PROFILE_ARG: &str = "--profile";
 pub const VIEWER_STOP_ARG: &str = "--viewer-stop";

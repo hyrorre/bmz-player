@@ -7,6 +7,7 @@ use crate::config::profile_config::{
 
 pub(in crate::ui::profile_panel) fn build_profile_play_section(
     ui: &mut egui::Ui,
+    paths: &AppPaths,
     section: &mut ProfileSectionContext<'_>,
 ) {
     let profile = &mut *section.profile;
@@ -19,6 +20,48 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
             if !unrestricted {
                 ui.disable();
             }
+            let manager = &mut section.profile_manager;
+            let choices = manager.summaries.battle_choices(paths, &profile.id);
+            let settings = &mut profile.local_battle;
+            let old = settings.player2_profile_id.clone();
+            let selected = old.as_deref().and_then(|id| choices.iter().find(|s| s.id == id));
+            let label = selected
+                .map(|s| format!("{} ({})", s.display_name, s.id))
+                .unwrap_or_else(|| "GUEST".to_owned());
+            let picker = egui::ComboBox::new("battle_profile", tr!(text, "local-battle-profile"))
+                .selected_text(label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut settings.player2_profile_id, None, "GUEST");
+                    for s in choices {
+                        ui.selectable_value(
+                            &mut settings.player2_profile_id,
+                            Some(s.id.clone()),
+                            format!("{} ({})", s.display_name, s.id),
+                        );
+                    }
+                });
+            if std::mem::take(&mut manager.focus_battle) {
+                picker.response.scroll_to_me(Some(egui::Align::Min));
+                picker.response.request_focus();
+            }
+            if old != settings.player2_profile_id {
+                settings.save_player2_options = false;
+                section.save_clicked = true;
+            }
+            if ui
+                .add_enabled(
+                    selected.is_some() && old == settings.player2_profile_id,
+                    egui::Checkbox::new(
+                        &mut settings.save_player2_options,
+                        tr!(text, "local-battle-save"),
+                    ),
+                )
+                .changed()
+            {
+                section.save_clicked = true;
+            }
+            ui.small(tr!(text, "local-battle-hint"));
+            ui.separator();
             let mut selected = profile.play.rule_mode;
             egui::ComboBox::new("profile_rule", tr!(text, "profile-play-rule"))
                 .selected_text(profile.play.rule_mode.display_name())

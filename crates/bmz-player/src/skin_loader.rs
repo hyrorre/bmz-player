@@ -113,12 +113,16 @@ pub fn play_skin_selection_for_session(
     }
     match key_mode {
         KeyMode::K5 => {
-            if skin.battle5.trim().is_empty() {
+            if skin.battle5.trim().is_empty() && session_mode != SessionMode::LocalBattle {
                 play_skin_selection_for(skin, KeyMode::K5)
             } else {
                 PlaySkinSelection {
                     key_mode: KeyMode::K5,
-                    path: skin.battle5.as_str(),
+                    path: if skin.battle5.trim().is_empty() {
+                        "resource:skins/default/battle5.json"
+                    } else {
+                        skin.battle5.as_str()
+                    },
                     options: &skin.battle5_options,
                     files: &skin.battle5_files,
                     offsets: &skin.battle5_offsets,
@@ -126,12 +130,16 @@ pub fn play_skin_selection_for_session(
             }
         }
         KeyMode::K7 => {
-            if skin.battle7.trim().is_empty() {
+            if skin.battle7.trim().is_empty() && session_mode != SessionMode::LocalBattle {
                 play_skin_selection_for(skin, KeyMode::K7)
             } else {
                 PlaySkinSelection {
                     key_mode: KeyMode::K7,
-                    path: skin.battle7.as_str(),
+                    path: if skin.battle7.trim().is_empty() {
+                        "resource:skins/default/battle7.json"
+                    } else {
+                        skin.battle7.as_str()
+                    },
                     options: &skin.battle7_options,
                     files: &skin.battle7_files,
                     offsets: &skin.battle7_offsets,

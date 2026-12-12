@@ -558,6 +558,112 @@ fn replay_reaching_its_recorded_finish_does_not_request_the_exit_fade() {
     client.shutdown();
 }
 
+#[test]
+fn local_battle_worker_advances_both_players_during_a_render_stall_and_releases_failed_lns() {
+    use crate::config::profile_config::{GaugeTypeConfig, ProfileConfig};
+    use bmz_gameplay::session::SkinRuntimeEventKind;
+    use bmz_render::snapshot::LongBodyState;
+    let input = SharedInputBackend::default();
+    let mut host = ProfileConfig::new_default("host", "Host", 1);
+    host.play.gauge = GaugeTypeConfig::Hazard;
+    let mut player = crate::local_battle::Player2Options::from_profile(&host, true);
+    player.gauge = GaugeTypeConfig::Normal;
+    let mut source = chart();
+    // Imported charts count only heads. The session adds the CN and HCN ends.
+    Arc::make_mut(&mut source).total_notes = 6;
+    let mut session = build_game_session_with_input_backend(
+        source,
+        &host,
+        PlaySessionOptions {
+            session_mode: crate::select_options::SessionMode::LocalBattle,
+            local_battle: Some(Box::new(player)),
+            score_save_disabled: true,
+            ..Default::default()
+        },
+        Box::new(input.clone()),
+    );
+    session.audio_clock =
+        AudioClock::with_position(1_000_000, 0, 0, Arc::new(AtomicU64::new(0)), true);
+    session.input_system.translator =
+        Box::new(VirtualTimestampTranslator(DefaultInputTranslator {
+            binding: LaneBinding {
+                entries: [
+                    ("Z", Lane::Key8),
+                    ("S", Lane::Key9),
+                    ("X", Lane::Key10),
+                    ("D", Lane::Key11),
+                    ("M", Lane::Key2),
+                ]
+                .into_iter()
+                .map(|(key, lane)| BindingEntry {
+                    device: None,
+                    control: keyboard_control(key),
+                    lane,
+                    scratch_direction: None,
+                })
+                .collect(),
+            },
+        }));
+    let probe = Arc::new(RuntimeProbe::default());
+    let mut config = config(&session, probe.clone());
+    config.score_save_disabled = true;
+    let mut client = GameplayClient::new(session);
+    client.start(AudioEngineHandle::new(AudioEngine::new(1_000_000)), config).unwrap();
+    let slot = client.worker.as_ref().unwrap().latest.clone();
+    let drive = |client: &mut GameplayClient, from, to| {
+        let _stalled = slot.lock().unwrap();
+        for tick in (from..=to).step_by(10) {
+            let input = input.clone();
+            assert!(client.edit(move |session| {
+                session.audio_clock.current_frame.store(tick as u64 * 1_000, Ordering::Release);
+                for event in events(tick) {
+                    // 1P holds the LN like 2P but misses the adjacent tap.
+                    if event.control == keyboard_control("S") {
+                        input.push_shared_event(DeviceInputEvent {
+                            control: keyboard_control("M"),
+                            ..event.clone()
+                        });
+                    }
+                    input.push_shared_event(event);
+                }
+            }));
+            wait_until(|| probe.time.load(Ordering::Acquire) >= tick * 1000);
+        }
+    };
+    drive(&mut client, 10, 400);
+    let mut middle = None;
+    wait_until(|| {
+        let snapshot = client.poll().unwrap().render_snapshot;
+        let ready = snapshot.opponent.as_ref().is_some_and(|other| {
+            other.ex_score > 0
+                && other.local.as_ref().is_some_and(|p| p.primary_failed && !p.failed)
+        });
+        middle = Some(snapshot);
+        ready
+    });
+    let middle = middle.unwrap();
+    assert!(client.result.is_none());
+    let body = |lane| middle.visible_long_notes.iter().find(|n| n.lane == lane).unwrap().body_state;
+    assert_eq!(body(Lane::Key2), LongBodyState::Inactive);
+    assert_eq!(body(Lane::Key9), LongBodyState::Processing);
+    assert!(middle.skin_events.iter().any(|event| matches!(&event.kind,
+        SkinRuntimeEventKind::Input(e) if e.lane == Lane::Key2 && e.kind == InputKind::Release)));
+    assert!(middle.skin_events.iter().any(|event| matches!(&event.kind,
+        SkinRuntimeEventKind::Input(e) if e.lane == Lane::Key9 && e.kind == InputKind::Press)));
+    drive(&mut client, 410, 3_000);
+    wait_until(|| {
+        client.poll();
+        client.result.is_some()
+    });
+    let end = client.latest_frame.as_ref().unwrap();
+    let opponent = end.render_snapshot.opponent.as_ref().unwrap();
+    assert!(opponent.ex_score > middle.opponent.unwrap().ex_score);
+    assert_eq!((opponent.past_notes, opponent.total_notes), (8, 8));
+    assert!(client.result.as_ref().unwrap().settled_at >= TimeUs(1_200_000));
+    assert!(client.session.local_player.as_ref().unwrap().settled);
+    client.shutdown();
+}
+
 fn run_mode_with_render_stall(stall_ms: u64, mode: u8) -> (String, u64) {
     let input = SharedInputBackend::default();
     let mut session = prepared(input.clone());

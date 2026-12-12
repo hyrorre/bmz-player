@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn local_battle_only_reports_a_winner_on_equal_maximum_results() {
+    use crate::snapshot::{LocalBattleSnapshot, OpponentRenderSnapshot};
+    let mut state = SkinDrawState {
+        lr2_opponent: Some(OpponentRenderSnapshot {
+            ex_score: 101,
+            total_notes: 80,
+            ..OpponentRenderSnapshot::for_local_player(LocalBattleSnapshot::default())
+        }),
+        ex_score: 101,
+        total_notes: 80,
+        ..Default::default()
+    };
+    let flags = |s: &SkinDrawState, start: i32| {
+        [0, 1, 2].map(|offset| test_skin_op(start + offset, &[], s))
+    };
+    assert_eq!(flags(&state, 20507), [false; 3]);
+    state.play_screen = true;
+    for (score, outcome) in [(102, 352), (100, 353), (101, 354)] {
+        state.ex_score = score;
+        assert_eq!(flags(&state, 20507), [false; 3]);
+        for id in 352..=354 {
+            assert_eq!(test_skin_op(LR2_OPTION_BASE + id, &[], &state), id == outcome);
+        }
+    }
+    state.play_screen = false;
+    assert!(test_skin_op(LR2_OPTION_BASE + 62, &[], &state));
+    state.result_failed = Some(false);
+    for (score, expected) in
+        [(102, [true, false, false]), (100, [false, true, false]), (101, [false, false, true])]
+    {
+        state.ex_score = score;
+        assert_eq!(flags(&state, 20507), expected);
+        assert_eq!(flags(&state, 352), expected);
+    }
+    state.total_notes = 100;
+    assert_eq!(flags(&state, 20507), [false; 3]);
+    assert_eq!(flags(&state, 352), [false; 3]);
+}
+
+#[test]
 fn play_judgegraph_density_uses_canvas_pixel_gap() {
     let mut document: SkinDocument = serde_json::from_str(
             r#"
@@ -562,6 +602,7 @@ fn skin_gauge_defaults_to_random_when_type_omitted() {
 #[test]
 fn skin_gauge_random_animation_uses_latched_runtime_value() {
     let gauge = SkinGaugeDef {
+        player: 0,
         id: "g".to_string(),
         nodes: Vec::new(),
         parts: 4,
@@ -605,6 +646,7 @@ fn skin_gauge_random_runtime_populates_draw_state_and_resets_with_scene() {
 #[test]
 fn skin_gauge_decrease_animation_advances_forward() {
     let gauge = SkinGaugeDef {
+        player: 0,
         id: "g".to_string(),
         nodes: Vec::new(),
         parts: 4,

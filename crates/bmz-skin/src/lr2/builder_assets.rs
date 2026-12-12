@@ -195,7 +195,8 @@ impl<'a> CsvBuilder<'a> {
             ref_id
         } else if matches!(self.header.skin_type, 0 | 1 | 2 | 3 | 4 | 12 | 13) {
             match values[11] {
-                10 | 11 => SKIN_REF_BMZ_LR2_HISPEED,
+                10 => SKIN_REF_BMZ_LR2_HISPEED,
+                11 => bmz_skin_document::SKIN_REF_BMZ_LR2_HISPEED_2P,
                 127 => SKIN_REF_BMZ_LR2_GAUGE_2P,
                 120..=136 => SKIN_REF_BMZ_LR2_2P_BASE + values[11] - 120,
                 // Modified LR2 FAST/SLOW extension. Keep these aliases
@@ -210,7 +211,8 @@ impl<'a> CsvBuilder<'a> {
                 100..=116 | 120..=136 if matches!(self.header.skin_type, 7 | 15) => {
                     bmz_skin_document::LR2_RESULT_NUMBER_BASE + values[11] - 100
                 }
-                10 | 11 => SKIN_REF_BMZ_LR2_HISPEED,
+                10 => SKIN_REF_BMZ_LR2_HISPEED,
+                11 => bmz_skin_document::SKIN_REF_BMZ_LR2_HISPEED_2P,
                 42 => 96,
                 ref_id => ref_id,
             }
@@ -416,6 +418,7 @@ impl<'a> CsvBuilder<'a> {
         self.lr2_gauge_add_y = values[12];
         let gauge = json!({
             "id": id,
+            "player": values[1],
             "nodes": nodes,
             "parts": if default_gauge {
                 if matches!(self.header.skin_type, 4 | 14) { 24 } else { 50 }

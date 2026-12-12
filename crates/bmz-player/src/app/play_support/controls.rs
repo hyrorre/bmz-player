@@ -205,9 +205,19 @@ pub(in crate::app) fn play_control_hold_state_from_pressed_inputs(
     pressed_inputs: &HashSet<(DeviceId, PhysicalControl)>,
     input: &PlayOptionInput,
 ) -> (bool, bool, bool) {
+    play_holds_for_side(pressed_inputs, input, false)
+}
+
+pub(in crate::app) fn play_holds_for_side(
+    pressed_inputs: &HashSet<(DeviceId, PhysicalControl)>,
+    input: &PlayOptionInput,
+    second: bool,
+) -> (bool, bool, bool) {
     let action_held = |action| {
         pressed_inputs.iter().any(|(device, control)| {
-            !input.resolves_lane(*device, control) && input.is_action(*device, control, action)
+            !input.resolves_lane(*device, control)
+                && input.player2(*device, control) == second
+                && input.is_action(*device, control, action)
         })
     };
     let e1_held = action_held(InputActionConfig::E1);

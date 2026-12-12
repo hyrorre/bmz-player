@@ -70,11 +70,16 @@ macro_rules! skin_document_render_play_gauge_methods {
             let reverse_parts = skin_gauge_reverse_parts(frame);
             let rect = normalize_skin_frame_rect(frame, self.w, self.h);
             let parts = gauge_def.parts.max(1);
-            let max = state.gauge_max.max(1.0);
-            let border = state.gauge_border;
-            let notes = skin_gauge_notes_count(state.gauge, parts, max);
+            let (value, max, border, gauge_type) = match state.lr2_opponent.as_ref() {
+                Some(other) if gauge_def.player == 1 && other.local.is_some() => {
+                    (other.gauge, other.gauge_max, other.gauge_border, other.gauge_type)
+                }
+                _ => (state.gauge, state.gauge_max, state.gauge_border, state.gauge_type),
+            };
+            let max = max.max(1.0);
+            let notes = skin_gauge_notes_count(value, parts, max);
             let animation = skin_gauge_animation_index(gauge_def, state);
-            let exgauge = skin_gauge_node_base(state.gauge_type);
+            let exgauge = skin_gauge_node_base(gauge_type);
             let anim_type = gauge_def.gauge_type;
             let base_color = skin_gauge_frame_color(frame);
             let blend = frame.blend(skin_gauge_destination_blend(destination));

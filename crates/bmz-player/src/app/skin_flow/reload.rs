@@ -239,7 +239,7 @@ impl WinitApp {
     }
 
     fn select_load_chart_snapshot(&self) -> RenderSnapshot {
-        match self.select.select_items.get(self.select.selected_index) {
+        let mut chart = match self.select.select_items.get(self.select.selected_index) {
             Some(SelectItem::Chart(row)) => {
                 let mut snapshot = row
                     .chart
@@ -251,7 +251,18 @@ impl WinitApp {
                 snapshot
             }
             _ => RenderSnapshot::default(),
+        };
+        chart.skin_attempt.session_mode_index =
+            Some(crate::skin_extension::session_mode_index(self.select.session_mode));
+        if self.local_battle_selected() {
+            let mode = self.selected_source_key_mode().unwrap_or(KeyMode::K7);
+            let player = &self.local_battle.player;
+            chart.arrange_2p = arrange_option_from_profile(player.random).as_str().to_owned();
+            chart.opponent = Some(bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(
+                player.snapshot(mode),
+            ));
         }
+        chart
     }
 
     fn reload_skin_for_scene_entry_with_chart(

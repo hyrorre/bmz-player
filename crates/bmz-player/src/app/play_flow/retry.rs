@@ -22,6 +22,7 @@ impl WinitApp {
         self.audio.draining_audio = None;
         if let Some(cache) = self.play.play_media_cache.take()
             && cache.chart_id == chart_id
+            && self.same_battle_players()
         {
             self.start_retry_preload(chart_id, options.clone(), cache, mode);
             self.begin_preloaded_play_scene(chart_id, options);
@@ -63,8 +64,23 @@ impl WinitApp {
         }
     }
 
+    // A local match has an independent second SP chart. Recreate both the
+    // chart and its options after changing mode or opponent in Result.
+    fn same_battle_players(&self) -> bool {
+        match (self.result.last_play_session_mode, self.select.session_mode) {
+            (SessionMode::LocalBattle, SessionMode::LocalBattle) => {
+                self.play.last_player2_profile_id == self.local_battle.player.profile_id
+            }
+            (SessionMode::LocalBattle, _) | (_, SessionMode::LocalBattle) => false,
+            _ => true,
+        }
+    }
+
     pub(super) fn result_retry_same_arrange_options(&self) -> PlayStartOptions {
         let mut options = self.play_start_options();
+        if !self.same_battle_players() {
+            return options;
+        }
         options.battle_target = self.play.last_battle_target.clone();
         if let Some(applied) =
             self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
@@ -76,6 +92,9 @@ impl WinitApp {
 
     pub(super) fn result_retry_different_arrange_options(&self) -> PlayStartOptions {
         let mut options = self.play_start_options();
+        if !self.same_battle_players() {
+            return options;
+        }
         options.battle_target = self.play.last_battle_target.clone();
         if let Some(applied) =
             self.result.finished_play.as_ref().map(|finished| &finished.applied_arrange)
@@ -93,6 +112,9 @@ impl WinitApp {
 
     pub(super) fn active_play_retry_options(&self, mode: ResultRetryMode) -> PlayStartOptions {
         let mut options = self.play_start_options();
+        if !self.same_battle_players() {
+            return options;
+        }
         options.battle_target = self.play.last_battle_target.clone();
         let saved = self
             .play
@@ -343,12 +365,13 @@ impl WinitApp {
     }
 
     /// Handles a fresh E3 press before READY. While loading, only one request is kept.
-    pub(super) fn handle_pre_start_rearrange_press(&mut self, e3_pressed_edge: bool) {
-        match pre_start_rearrange_action(
-            e3_pressed_edge,
-            self.play.play_e2_held,
-            self.pre_start_rearrange_scene(),
-        ) {
+    pub(super) fn handle_pre_start_rearrange_press(
+        &mut self,
+        e3_pressed_edge: bool,
+        e2_held: bool,
+    ) {
+        match pre_start_rearrange_action(e3_pressed_edge, e2_held, self.pre_start_rearrange_scene())
+        {
             PreStartRearrangeAction::Ignore => {}
             PreStartRearrangeAction::Defer => {
                 self.play.pre_start_rearrange_requested = true;
@@ -393,6 +416,7 @@ impl WinitApp {
             tracing::warn!("quick retry ignored without previous chart id");
             return false;
         };
+        self.commit_player2_lane();
         let mut options = self.active_play_retry_options(mode);
         if !self.prepare_session_mode_or_show_error(chart_id, &mut options) {
             return false;
@@ -401,7 +425,11 @@ impl WinitApp {
         if options.chart_zero_time == TimeUs(0) {
             options.chart_zero_time = self.play_skin_playstart_offset();
         }
-        let media = self.take_play_media_cache_from_active(chart_id, mode);
+        let media = if self.same_battle_players() {
+            self.take_play_media_cache_from_active(chart_id, mode)
+        } else {
+            None
+        };
         // Helper play-end and the OBS lifecycle are decided separately (see quick_retry_notices).
         let notices = quick_retry_notices(origin);
         if notices.helper_play_end {

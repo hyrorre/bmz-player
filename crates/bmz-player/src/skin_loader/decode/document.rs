@@ -75,6 +75,9 @@ pub(in crate::skin_loader) fn lr2_document_dependency_fingerprint(
         .context("failed to inspect lr2 skin loaded file dependencies")?;
     Ok(SkinDocumentDependencyFingerprint {
         lr2_continue_assets: runtime_state.lr2_continue_assets.clone(),
+        // Absent flags defer #IF to draw time. An explicit false prunes a
+        // branch at load time, even for a previously dynamic cached skin.
+        lr2_scratch_flags_present: [54, 55, 56, 57].map(|id| runtime_options.contains_key(&id)),
         screen_size: None,
         lua_runtime_mode: bmz_skin::LuaSkinRuntimeMode::Auto,
         number_values: BTreeMap::new(),
@@ -148,6 +151,7 @@ pub(in crate::skin_loader) fn document_dependency_fingerprint(
         .collect();
     Some(SkinDocumentDependencyFingerprint {
         lr2_continue_assets: Default::default(),
+        lr2_scratch_flags_present: Default::default(),
         screen_size: dependencies.screen_size.map(|_| runtime_state.screen_size),
         lua_runtime_mode: runtime_state.runtime_mode,
         number_values,

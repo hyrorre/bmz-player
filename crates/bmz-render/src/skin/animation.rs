@@ -117,6 +117,47 @@ impl DestinationAnimationMetadata {
     }
 }
 
+/// Local play only. LR2 judge lines and BMZ destinations can explicitly
+/// identify a side. Older skins share refs/offsets across the two lanes.
+pub(super) fn destination_is_player2(
+    destination: &SkinDestinationDef,
+    frame: &ResolvedSkinFrame,
+    state: &SkinDrawState,
+) -> bool {
+    if state.local_player().is_none() {
+        return false;
+    }
+    if matches!(destination.offset, 3003..=3005)
+        || destination.offsets.iter().any(|id| matches!(id, 3003..=3005))
+    {
+        return true;
+    }
+    match destination.bmz_battle_side {
+        1 => false,
+        2 => true,
+        _ => state.battle_lane_centres.is_some_and(|[left, right]| {
+            let pos = if state.lr2_horizontal {
+                frame.y as f32 + frame.h as f32 * 0.5
+            } else {
+                frame.x as f32 + frame.w as f32 * 0.5
+            };
+            (pos - right).abs() < (pos - left).abs()
+        }),
+    }
+}
+
+pub(super) fn destination_lift_px(
+    destination: &SkinDestinationDef,
+    frame: &ResolvedSkinFrame,
+    state: &SkinDrawState,
+) -> i32 {
+    if destination_is_player2(destination, frame, state) {
+        state.second_offsets_px[0]
+    } else {
+        state.offset_lift_px
+    }
+}
+
 pub(super) fn apply_skin_offset_to_frame(
     destination: &SkinDestinationDef,
     frame: &mut ResolvedSkinFrame,
@@ -143,10 +184,12 @@ pub(super) fn apply_skin_offset_to_frame_inner(
     include_hidden_cover_offsets: bool,
     relative: bool,
 ) {
-    let mut ids = normalized_destination_offset_ids(destination);
+    let second = destination_is_player2(destination, frame, state);
+    let mut ids = destination_offset_ids_for_side(destination, second);
     if include_hidden_cover_offsets {
-        push_unique_skin_offset_id(&mut ids, 3);
-        push_unique_skin_offset_id(&mut ids, 5);
+        let base = if second { 3000 } else { 0 };
+        push_unique_skin_offset_id(&mut ids, base + 3);
+        push_unique_skin_offset_id(&mut ids, base + 5);
     }
 
     apply_skin_offset_ids_to_frame(&ids, frame, state, relative);
@@ -204,22 +247,41 @@ pub(super) fn apply_skin_offset_ids_to_frame(
 }
 
 pub(super) fn normalized_destination_offset_ids(destination: &SkinDestinationDef) -> Vec<i32> {
+    destination_offset_ids_for_side(destination, false)
+}
+
+pub(super) fn destination_offset_ids_for_side(
+    destination: &SkinDestinationDef,
+    second: bool,
+) -> Vec<i32> {
     let mut ids =
         Vec::with_capacity(destination.offsets.len() + usize::from(destination.offset != 0));
-    for &id in &destination.offsets {
+    for &id in destination.offsets.iter().chain(std::iter::once(&destination.offset)) {
+        let id = if second && matches!(id, 3..=5) { id + 3000 } else { id };
         push_unique_skin_offset_id(&mut ids, id);
     }
-    push_unique_skin_offset_id(&mut ids, destination.offset);
     ids
 }
 
 pub(super) fn push_unique_skin_offset_id(ids: &mut Vec<i32>, id: i32) {
-    if (1..=BEATORAJA_SKIN_OFFSET_MAX).contains(&id) && !ids.contains(&id) {
+    if ((1..=BEATORAJA_SKIN_OFFSET_MAX).contains(&id) || (3003..=3005).contains(&id))
+        && !ids.contains(&id)
+    {
         ids.push(id);
     }
 }
 
 pub(super) fn effective_skin_offset(id: i32, state: &SkinDrawState) -> Option<SkinOffsetValue> {
+    if (3003..=3005).contains(&id) {
+        let player = state.local_player()?;
+        let delta = state.second_offsets_px[(id - 3003) as usize];
+        return Some(SkinOffsetValue {
+            x: if state.lr2_horizontal { delta } else { 0 },
+            y: if state.lr2_horizontal { 0 } else { delta },
+            a: if id == 3005 && !player.hidden_enabled { -255 } else { 0 },
+            ..Default::default()
+        });
+    }
     if !(1..=BEATORAJA_SKIN_OFFSET_MAX).contains(&id) {
         return None;
     }
@@ -288,7 +350,7 @@ pub(super) fn apply_bar_line_skin_offsets_to_frame(
     frame: &mut ResolvedSkinFrame,
     state: &SkinDrawState,
 ) {
-    let ids = normalized_destination_offset_ids(destination);
+    let ids = destination_offset_ids_for_side(destination, state.second_guide_lines);
     apply_skin_offset_ids_to_frame(&ids, frame, state, false);
     apply_bar_line_offset_to_frame(frame, state);
 }
@@ -911,9 +973,9 @@ pub(super) fn destination_uses_skin_offset(
 }
 
 pub(super) fn destination_uses_lift_offset_only(destination: &SkinDestinationDef) -> bool {
-    destination_uses_skin_offset(destination, 3)
-        && !destination_uses_skin_offset(destination, 4)
-        && !destination_uses_skin_offset(destination, 5)
+    (destination_uses_skin_offset(destination, 3)
+        || destination_uses_skin_offset(destination, 3003))
+        && ![4, 5, 3004, 3005].iter().any(|&id| destination_uses_skin_offset(destination, id))
 }
 
 #[cfg(test)]

@@ -277,6 +277,36 @@ fn pending_play_input_suppresses_human_keybeam_for_full_autoplay() {
 }
 
 #[test]
+fn local_battle_never_combines_modifiers_across_players() {
+    use crate::config::key_config::{KeyBindingSlot, KeyBindingTarget, apply_play_binding};
+    use InputActionConfig::{E1, E2, E3, E4};
+    let mut input = crate::config::play_input::default_profile_input();
+    for (action, key) in [(E1, "F7"), (E2, "F8"), (E3, "F9"), (E4, "F10")] {
+        apply_play_binding(
+            &mut input,
+            KeyMode::K14,
+            KeyBindingTarget::Action { action, slot: KeyBindingSlot::KeyboardSecondary },
+            key,
+        )
+        .unwrap();
+    }
+    let mut play = play_option_input_for(&input, KeyMode::K14);
+    let key = |s: &str| (W_KEYBOARD_DEVICE_ID, PhysicalControl::KeyboardKey(s.into()));
+    let split = HashSet::from([key("Q"), key("F8"), key("E")]);
+    assert_eq!(play_control_hold_state_from_pressed_inputs(&split, &play), (true, true, true));
+    play.local_battle = true;
+    assert_eq!(play_holds_for_side(&split, &play, false), (true, false, true));
+    assert_eq!(play_holds_for_side(&split, &play, true), (false, true, false));
+    let right = HashSet::from([key("F7"), key("F8"), key("F9")]);
+    assert_eq!(play_holds_for_side(&right, &play, false), (false, false, false));
+    assert_eq!(play_holds_for_side(&right, &play, true), (true, true, true));
+    assert_eq!(
+        play_holds_for_side(&HashSet::from([key("F10")]), &play, true),
+        (true, false, false)
+    );
+}
+
+#[test]
 fn play_control_hold_state_rebuilds_from_pressed_controls() {
     let input = crate::config::play_input::default_profile_input();
     let play_input = play_option_input_for(&input, KeyMode::K7);

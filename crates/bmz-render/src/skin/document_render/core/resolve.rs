@@ -104,8 +104,12 @@ macro_rules! skin_document_render_core_resolve_methods {
             )
             .is_some();
             apply_skin_offset_to_frame(destination, &mut frame, state, is_hidden_cover_destination);
-            if is_lift_cover_destination && !destination_uses_skin_offset(destination, 3) {
-                apply_skin_offset_ids_to_frame(&[3], &mut frame, state, false);
+            if is_lift_cover_destination
+                && !destination_uses_skin_offset(destination, 3)
+                && !destination_uses_skin_offset(destination, 3003)
+            {
+                let id = if destination_is_player2(destination, &frame, state) { 3003 } else { 3 };
+                apply_skin_offset_ids_to_frame(&[id], &mut frame, state, false);
             }
             if !destination_mouse_rect_contains(destination, frame, state) {
                 return None;
@@ -290,8 +294,9 @@ macro_rules! skin_document_render_core_resolve_methods {
                     } else {
                         elapsed
                     };
-                    let number = prepared_number
-                        .or_else(|| skin_value_number_for_destination(value, state))?;
+                    let number = prepared_number.or_else(|| {
+                        skin_value_number_at_frame(value, destination, &frame, state)
+                    })?;
                     let signed_render = signed_number_render_for_value(value, state);
                     // Evaluate the value callback before consulting the cache: a
                     // stable return value does not imply a side-effect-free closure.
@@ -406,7 +411,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                 return Some(None);
             }
             if self.should_skip_lift_lane_cover_render(destination, image)
-                && state.offset_lift_px == 0
+                && destination_lift_px(destination, &frame, state) == 0
             {
                 return Some(None);
             }
@@ -454,6 +459,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                     disappear_line,
                     self.link_lift_for_lane_cover_clip(destination, image, link_lift),
                     state,
+                    destination,
                 );
                 if frame.h <= 0 {
                     return Some(None);
@@ -688,7 +694,7 @@ macro_rules! skin_document_render_core_resolve_methods {
 
             if let Some(image) = skin_image_for_destination_id(destination.id.as_str(), images) {
                 if self.should_skip_lift_lane_cover_render(destination, image)
-                    && state.offset_lift_px == 0
+                    && destination_lift_px(destination, &frame, state) == 0
                 {
                     return None;
                 }
@@ -711,6 +717,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                         disappear_line,
                         self.link_lift_for_lane_cover_clip(destination, image, link_lift),
                         state,
+                        destination,
                     );
                     if frame.h <= 0 {
                         return None;
@@ -744,7 +751,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                 } else {
                     elapsed
                 };
-                let number = skin_value_number_for_destination(value, state)?;
+                let number = skin_value_number_at_frame(value, destination, &frame, state)?;
                 let signed_render = signed_number_render_for_value(value, state);
                 return Some(self.value_number_render_items(
                     &value.id,

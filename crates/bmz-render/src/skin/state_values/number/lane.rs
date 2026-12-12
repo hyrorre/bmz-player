@@ -28,6 +28,31 @@ pub(in crate::skin) fn skin_target_green_number(state: &SkinDrawState) -> i64 {
     }
 }
 
+pub(in crate::skin) fn player2_duration_number(id: i32, state: &SkinDrawState) -> Option<i64> {
+    let player = state.local_player()?;
+    let offset = id - 4312;
+    let cover = offset % 4 < 2;
+    let section = offset / 4;
+    let on = bmz_visible_lane_fraction(player.effective_cover(), player.effective_lift());
+    let visible = if cover { on } else { bmz_visible_lane_fraction(0.0, player.effective_lift()) };
+    let duration = if section == 0 && (cover || on > f32::EPSILON) {
+        if cover {
+            i64::from(player.duration_ms)
+        } else {
+            (f64::from(player.duration_ms) * f64::from(visible) / f64::from(on)).round() as i64
+        }
+    } else {
+        let bpm = match section {
+            0 => bpm_value_or_select(player.now_bpm, state.select_bpm),
+            1 => bpm_value_or_select(state.main_bpm, state.select_bpm),
+            2 => bpm_value_or_select(state.min_bpm, state.select_min_bpm),
+            _ => bpm_value_or_select(state.max_bpm, state.select_max_bpm),
+        }?;
+        (240_000.0 / bpm / f64::from(player.hispeed.max(0.01)) * f64::from(visible)).round() as i64
+    };
+    Some(if offset % 2 == 1 { duration_to_green_number_ms_i64(duration) } else { duration })
+}
+
 pub(in crate::skin) fn lane_cover_duration_number(
     ref_id: i32,
     state: &SkinDrawState,

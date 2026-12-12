@@ -26,9 +26,22 @@ pub(super) enum PlayLaneAction {
     ToggleVisualOffsetAutoAdjust,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl PlayLaneAction {
+    /// Only persisted adjustments count as edits. A double START or a switch
+    /// between the LIFT/HIDDEN handles changes the current UI only.
+    pub(super) fn changes_settings(self, lift: bool, hidden: bool) -> bool {
+        match self {
+            Self::ToggleLaneCoverVisibility => false,
+            Self::ToggleHispeedMode => !(lift && hidden),
+            _ => true,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlayLaneTarget {
     Sudden,
+    #[default]
     Lift,
     Hidden,
 }

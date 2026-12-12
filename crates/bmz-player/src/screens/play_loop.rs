@@ -491,7 +491,7 @@ pub(crate) fn apply_play_arrange_to_snapshot(
 ) {
     snapshot.arrange = applied.arrange.as_str().to_string();
     snapshot.arrange_2p = applied.arrange_2p.as_str().to_string();
-    snapshot.lane_shuffle_pattern = applied.pattern.clone().unwrap_or_default();
+    snapshot.lane_shuffle_pattern = applied.display_pattern().to_vec();
 }
 
 #[cfg(test)]

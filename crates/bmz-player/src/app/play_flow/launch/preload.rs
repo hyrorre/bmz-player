@@ -400,11 +400,26 @@ impl WinitApp {
         };
         snapshot.difficulty_tables =
             decide_memberships(&self.boot, hashes, self.play.active_course.is_some());
-        self.reload_decide_skin_for_chart(&snapshot);
-        // Play スキンは裏で decode+upload を進めるが、Decide 入場では待たない。
-        // Play 入場時も完了をフレーム間で確認し、READY の開始を待機する。
         let skin_attempt = self.skin_attempt_for_chart(chart_id, &options);
         snapshot.skin_attempt = skin_attempt;
+        if let Some(player) = &options.local_battle {
+            let profile = &self.boot.profile_config;
+            let mode = profile.play_mode_config(play_skin_key_mode);
+            snapshot.arrange = options.arrange.as_str().to_owned();
+            snapshot.arrange_2p = options.arrange_2p.as_str().to_owned();
+            snapshot.gauge_type = crate::config::play::gauge_type_from_config(
+                options.gauge.unwrap_or(profile.play.gauge),
+            ) as i32;
+            snapshot.lanecover_enabled = mode.lane_effect.sudden_enabled();
+            snapshot.hidden_enabled = mode.lane_effect.hidden_enabled();
+            snapshot.judge_timing_auto_adjust = profile.judge.visual_offset_auto_adjust;
+            let mut player = player.snapshot(play_skin_key_mode);
+            player.primary_auto_scratch = options.assist.auto_scratch;
+            snapshot.opponent =
+                Some(bmz_render::snapshot::OpponentRenderSnapshot::for_local_player(player));
+        }
+        self.reload_decide_skin_for_chart(&snapshot);
+        // Play decoding runs behind Decide. READY waits for completed uploads.
         let mut play_skin_runtime_state = lua_runtime_state_for_play(
             &options,
             self.boot.profile_config.play.auto_play,

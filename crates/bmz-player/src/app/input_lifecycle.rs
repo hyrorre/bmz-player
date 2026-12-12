@@ -599,24 +599,21 @@ impl WinitApp {
             } => {
                 tracing::info!(chart_id, "booting directly into chart");
                 if let Some(slot) = replay_slot {
-                    if !self.try_start_replay_for_chart(chart_id, slot, false) {
-                        tracing::warn!(slot, "boot replay slot empty; falling back to normal play");
-                        self.start_boot_chart(
-                            chart_id,
-                            skip_decide,
-                            score_save_disabled,
-                            start_time_us,
-                            bms_random_seed,
-                        );
+                    if self.try_start_replay_for_chart(chart_id, slot, false) {
+                        return;
                     }
-                } else {
-                    self.start_boot_chart(
-                        chart_id,
-                        skip_decide,
-                        score_save_disabled,
-                        start_time_us,
-                        bms_random_seed,
-                    );
+                    tracing::warn!(slot, "boot replay slot empty; falling back to normal play");
+                }
+                if !self.start_boot_chart(
+                    chart_id,
+                    skip_decide,
+                    score_save_disabled,
+                    start_time_us,
+                    bms_random_seed,
+                ) {
+                    // No transition back to Select runs when the requested
+                    // chart is incompatible with the session mode.
+                    self.discard_cli_play_on_select();
                 }
             }
             DeferredBoot::Practice { chart_id, start_time_ms, end_time_ms } => {

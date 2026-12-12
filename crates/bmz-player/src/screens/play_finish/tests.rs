@@ -704,6 +704,7 @@ fn finish_session_result_returns_summary() {
         bms_random_choices: vec![1, 2],
         bms_switch_choices: vec![2_000_000_000_000],
         pattern: Some(lane_shuffle_pattern.clone()),
+        local_display_pattern: None,
         pattern_is_partial: false,
         key_mode_conversion: KeyModeConversionConfig::Off,
         seven_to_nine_pattern: Default::default(),
@@ -1241,6 +1242,75 @@ fn finish_session_result_skips_storage_for_autoplay() {
     assert_eq!(score_db.recent_history(10, 0).unwrap().len(), 0);
 
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn local_battle_captures_both_results_without_saving_scores_replays_or_ir() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = profile_paths(root.path());
+    let mut score_db = open_score_db();
+    let mut network_db = open_network_db();
+    let mut host = session();
+    host.session_mode_index = 5;
+    let mut second = session();
+    second.state = PlayState::Playing;
+    second.score.judges.fast_pgreat = 1;
+    second.score.past_notes = 1;
+    second.score.max_combo = 1;
+    host.opponent.local = Some(Box::new(bmz_gameplay::session::LocalBattlePlayer {
+        name: "Player 2".into(),
+        guest: false,
+        hispeed_transition_ms: 150,
+        lane_edited: false,
+        session: second,
+        frame_judgements: Vec::new(),
+    }));
+    assert!(host.ensure_result_ready(None).is_err());
+    host.local_player_mut().unwrap().state = PlayState::Finished;
+    let finished = finish_session_result(
+        &mut score_db,
+        &mut network_db,
+        FinishSessionResultRequest {
+            profile_paths: &paths,
+            replay_config: &ReplayConfig {
+                auto_save: true,
+                slot_rules: crate::config::profile_config::default_slot_rules(),
+            },
+            ir_config: &all_ir_providers(),
+            session: &host,
+            source_ln_profile: ChartLnProfile::from_chart(&host.chart),
+            chart_length_ms: None,
+            play_duration_ms: None,
+            played_at: 100,
+            applied_arrange: &AppliedArrange::default(),
+            target_ex_score: None,
+            score_key: score_key(&host),
+            // Storage must also be guarded when the caller forgets to disable it.
+            practice_mode: false,
+            finish_mode: FinishResultMode::Normal,
+        },
+    )
+    .unwrap();
+    let other = finished.summary.battle_opponent.as_ref().unwrap();
+    assert_eq!(other.ex_score, 2);
+    assert_eq!(other.max_combo, 1);
+    assert_eq!(other.local_outcome(0, host.scored_total_notes), Some(std::cmp::Ordering::Less));
+    assert_eq!(other.local_outcome(0, host.scored_total_notes + 1), None);
+    let local = other.local.as_ref().unwrap();
+    assert_eq!(local.name, "Player 2");
+    assert_eq!(
+        local.clear,
+        Some(play_result_from_session(host.local_player().unwrap()).clear_type)
+    );
+    assert!(!finished.score_data_changed);
+    assert_eq!(finished.stored.score_history_id, 0);
+    assert!(finished.stored.pending_replay.is_none());
+    assert!(finished.stored.slot_paths.iter().all(Option::is_none));
+    assert!(!paths.replay_dir.exists());
+    assert_eq!(finished.summary.last_played_at, None);
+    assert!(score_db.recent_history(10, 0).unwrap().is_empty());
+    assert!(score_db.best_scores_for_charts(&[score_key(&host)]).unwrap().is_empty());
+    assert!(network_db.pending_ir_score_jobs(200, 10).unwrap().is_empty());
 }
 
 #[test]
