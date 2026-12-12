@@ -586,6 +586,8 @@ BMZのCB改善だけでも`UpdateScore`が送信候補になる点が差です�
 その後、provider固有条件を適用します。現行rianIR providerは`BATTLE` / `BATTLE AS`を
 除外し、譜面時間の妥当性も検査します。BMZ公式IRとBMS-IRはBATTLE bucketを表現できます。
 BMS-IRはBeatoraja/LR2oraja ruleと実効LN/CN/HCNも分離し、DXは送りません。
+LR2ルールのスコアとリプレイは、`RuleMode::Lr2`のキーでローカルにだけ保存します。
+どのIRにも送信せず、ランキングの照会とIRのバックフィルの対象にもしません。
 
 ## KaleidBeat拡張の結果
 

@@ -2378,12 +2378,12 @@ beatoraja 開発版の次の text ref は、ID と名前の両方で参照でき
 | 1015 | `primary_scoring_details` | 単曲リザルトの設定ルールと適用ルール。例 `beatoraja → beatoraja` |
 
 1011〜1013 は選曲・プレイ・リザルトで有効です。1014・1015 はコース総合など単曲リザルト以外では空文字列です。
-BMZ のルール名は `beatoraja`、`LR2oraja`、`DX` です。コースではコース開始時の主ルール名を使います。
+BMZ のルール名は `beatoraja`、`LR2oraja`、`DX`、`LR2` です。コースではコース開始時の主ルール名を使います。
 BMZ では設定したルールをそのまま適用し、1014 にルール固有の別スコアは追記しません。
 
 ### BMZ Rule Mode / LN Policy Refs
 
-単曲リザルトの ref 1987 と option 1988〜1990 は、判定内訳やグラフと同じく表示中の採点ルールに従います。比較表示中に主ルール名を表示するには text 1011 を使います。
+単曲リザルトの ref 1987 と option 1988〜1991 は、判定内訳やグラフと同じく表示中の採点ルールに従います。比較表示中に主ルール名を表示するには text 1011 を使います。
 
 スコア互換ルール、選曲設定のLN方針、ScoreKeyへ正規化されたLN方針を別の状態として公開します。
 JSON skinではnumber/value・imagesetの`ref`、textの`ref`、destinationの`op`から参照できます。
@@ -2396,6 +2396,7 @@ Rule Modeは次のindexとlabelを使います。ルール名を文字列で比�
 | 0 | `beatoraja` | 1988 |
 | 1 | `LR2oraja` | 1989 |
 | 2 | `DX` | 1990 |
+| 3 | `LR2` | 1991 |
 
 `ref=1987`はnumber / event index / imageset refでは上表のindex、textではlabelを返します。
 Selectでは現在のprofile設定、Decide / Playでは開始する試行のScoreKeyを使います。

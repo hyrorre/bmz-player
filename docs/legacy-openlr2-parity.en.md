@@ -1,0 +1,198 @@
+# LR2 and OpenLR2 parity
+
+This document records the evidence that BMZ Player's LR2 mode loads charts, judges, moves the gauges and builds the CustomIR submission exactly as OpenLR2 does.
+It is written for operators of IRs that accept OpenLR2 CustomIR scores, such as Stellaverse, to decide whether BMZ scores can be treated on the same basis.
+The Japanese original is [legacy-openlr2-parity.md](legacy-openlr2-parity.md). The LR2 rules are in [rule.md](rule.md#lr2) (Japanese), the tools in [scripts/legacy-compare/README.md](../scripts/legacy-compare/README.md) and the history of the work in the [work notes](../notes/2026/2026-11-23-legacy-comparison.md).
+
+## Result
+
+BMZ was compared with the unmodified OpenLR2 library at zero tolerance. Within the compared scope, no difference caused by BMZ was found. Conditions outside that scope have not been checked.
+
+| Comparison | Size | Equal | Different |
+|---|---:|---:|---:|
+| New real play (judge calls recorded by an instrumented OpenLR2) | 1 play, 2,028 judgements | 2,028 judgements, EX 3,760 | 0 |
+| Saved replays (judgements, mines, gauges, submission) | 234 plays | 232 | 0 |
+| Chart loading (every chart in song.db) | 98,051 charts | 98,036 | 11 (key mode only) |
+| Generated charts and plays (judgements, mines, gauges, submission) | 6,500 charts | 6,095 | 0 |
+
+- The 2 remaining saved replays are outside the comparison: one is played on the P-ATTACK gauge, which BMZ does not have, and one is a play of a `#LNMODE 2` chart.
+- 4 of the remaining charts cannot be loaded by OpenLR2 itself: two charts on which `ParseBmsFile` crashes with an access violation (3 files, since one chart is in two places) and one file whose BPM is 0, which makes every time infinite. The 11 key mode differences are explained under [Known differences](#known-differences-and-undefined-behaviour).
+- The remaining 405 generated charts are ones OpenLR2 itself cannot play, plays longer than one hour, charts without notes, and OpenLR2's undefined behaviour.
+
+## Method
+
+### The OpenLR2 oracle
+
+The reference is a console program linked against the prebuilt OpenLR2 v261101 library (`OpenLR2Lib.lib`) as is (`scripts/legacy-compare/openlr2_oracle.cpp`).
+The OpenLR2 source is not modified. Without a window or audio, the oracle calls:
+
+- `ParseBmsFile`: chart loading, arrangement, judge windows and gauge tables
+- `ProcNoteOnTiming`: every lane each millisecond, scratch first, then keys. Before it, as `ProcGame` does, the invisible notes earlier than the poll are passed and the lane's last keysound (`noteVal`) is recorded (no other object is processed)
+- `LogGraphPlayData` / `LogGraphPlayerDataToEnd` / `CheckClear`: graphs and the clear type
+- `PLAYSCORE::EncodeGhostData`: the ghost
+
+Judgements and mine hits are taken from the replay hooks in `ApplyJudgeNote` / `ApplyJudgeMine`, so they come in the order OpenLR2 itself records them.
+Given the inputs of a saved replay, the oracle reproduced all 984 judgements OpenLR2 had saved, in order.
+
+### BMZ
+
+The BMZ side is a runner built on the same chart loader, LR2 judge engine, gauges and score code as the player (`crates/bmz-gameplay/examples/legacy_compare.rs`).
+As in the player's LR2 mode, it judges each lane in order every millisecond and applies each lane's judgements and mine hits to the score and gauges in turn.
+The submission fields are built from the judgement events by the comparison tool (`Lr2ScoreRecorder` in `crates/bmz-gameplay/examples/legacy_compare/lr2_score.rs`). It is not part of the product code.
+
+### What was compared
+
+| Comparison | Content |
+|---|---|
+| New real play | An instrumented OpenLR2 recorded the time and input actually passed to `ProcNoteOnTiming`; the same calls were given to BMZ and every judgement compared |
+| Saved replays | The inputs of 234 saved replays were given to both the oracle and BMZ |
+| Chart loading | For every SP/DP chart in song.db: note count, judge windows, gauge tables, the time (in µs) of every note, LN end and mine, the time of every BGM, BGA, BPM and STOP event, and the BPM after each BPM change |
+| Generated charts and plays | Random charts and key inputs given to both; 6,500 charts over four seeds |
+
+For saved replays and generated plays, the following are compared at zero tolerance:
+
+- the poll time, lane and value of every judgement
+- the poll time, lane and damage of every mine hit
+- after each poll: the gauges (double precision), EX, combo, max combo, judgement counts and notes processed
+- the time play closes
+- every CustomIR submission field below
+
+Compared directly with the judgements OpenLR2 saved, only 158 of the 234 replays match.
+OpenLR2 saves inputs with one timer (41) but judges with another (142), so the actual judge times cannot be recovered from a saved replay.
+The oracle mismatches the 76 others in exactly the same way, and BMZ matches the oracle on all 234.
+BMZ's correctness is therefore shown against the oracle and against the instrumented real play.
+
+## CustomIR submission
+
+On the result screen OpenLR2 passes `IRScoreV1` to the CustomIR module (`LR2_customir.cpp`). The fields decided by the play, and their status:
+
+| Field | Source in OpenLR2 | Status |
+|---|---|---|
+| Early/late PGREAT to POOR, combo breaks, FAST / SLOW, notes played (total and 20 lanes) | per-branch counts in `ProcSinglenote` / `ProcLongnote` | equal |
+| Notes per lane (mines included) | `bmsobj_note[lane].count` | equal |
+| Max combo, score, EX, rate | `ApplyJudgeNote` | equal |
+| Final value of all six gauges | `ApplyJudgeNote` / `ApplyJudgeMine`, zeroed at the end of play | equal |
+| Clear type | `CheckClear` | equal |
+| Note count, `song_runtime` | `ParseBmsFile` | equal |
+| Graphs (six gauges, combo, EX; 1000 samples each) | `LogGraphPlayData` / `LogGraphPlayerDataToEnd` | equal |
+| Ghost | `PLAYSCORE::EncodeGhostData` | equal |
+| Rate graph | the personal best / target score | not compared (not a result of the play) |
+| Song data, settings, input device | song list and settings | not compared (not a result of the play) |
+
+LR2 counts these differently from BMZ's own score, so BMZ builds the submission separately with LR2's rules:
+
+- A PGREAT is never FAST / SLOW. A passed POOR is a late POOR and a combo break; an EMPTY POOR is an early POOR and not a note.
+- A long note counts GREAT to BAD as FAST / SLOW when its head is hit, and is scored at its end with the head's early/late.
+- All six gauges move whichever gauge was chosen. If play ends with notes left, all six become 0.
+
+BMZ does not submit to Stellaverse yet.
+An implementation of the CustomIR submission can start from `lr2_score.rs`. Feed every judgement event and mine hit of an LR2 play to `Lr2ScoreRecorder`, call `log_graph` after each poll and `finish` at the end, and you get exactly the values compared here.
+
+## Scope
+
+| Area | Covered |
+|---|---|
+| Keys | 5, 7, 10 and 14 keys (SP/DP) |
+| Arrangement | normal, MIRROR, RANDOM (including a fixed key) |
+| Gauges | GROOVE, HARD, DEATH, EASY |
+| Charts | BMS / BME / BML: LN channels, `#LNOBJ`, mines, invisible notes, `#RANDOM`, extended BPM, STOP, measure length |
+| Play | single songs |
+
+Not covered:
+
+- other arrangements such as S-RANDOM, scratch arrangement, assist options, battle, DP flip, playback speed
+- playing on P-ATTACK / G-ATTACK (BMZ has no such gauges; the values of both gauges in the submission are equal on plays with the other gauges)
+- courses, GAS, maniac options
+- PMS (9 keys), BMSON, CN / HCN of `#LNMODE`
+- BMZ extensions (dynamic `#CONDITIONAL`, POTION, FREE ZONE, HLN, `#CNOBJ` / `#HCNOBJ` / `#HLNOBJ`) and long notes that the LN setting turns into CN / HCN. OpenLR2 has no such features, so they are outside this comparison. Their LR2 behaviour is BMZ's own specification in [legacy-judge.md](legacy-judge.md) (Japanese), and BMZ's tests guarantee it. The same tests check that adding an extension to a chart does not change the times or judgements of its plain notes
+
+## Known differences and undefined behaviour
+
+### Key mode
+
+For 11 of the 98,051 charts, BMZ's key mode differs from `mode` in song.db: BMZ has 5 keys, song.db 7 keys.
+
+- 10 of them have no note channel at all, and one has only the scratch channel (16).
+- OpenLR2's `ParseBMSMETA` (`LR2_songmanage.cpp`) gives 5 keys for them, as BMZ does.
+- This song.db may carry values registered before OpenLR2. The cause has not been confirmed.
+- The 10 charts without notes produce no judgements. On the scratch-only chart, OpenLR2 plays with song.db's 7 keys, so the lane layout may differ.
+
+### Polling interval
+
+OpenLR2's `ProcGame` does nothing until 2 ms have passed since its previous run (`POLLGAP` in `Scene04_Play.cpp`). In a real play the polling times depend on the machine and its load, and whole milliseconds can be skipped. BMZ's LR2 and the comparison oracle both poll every millisecond.
+
+OpenLR2 processes the first note of each lane once per poll, so the same key press can give a different result depending on whether a poll falls in between.
+
+| Example (notes at 2000 ms and 2200 ms on one lane, one press at 2202 ms) | Note at 2000 ms | Note at 2200 ms |
+|---|---|---|
+| A poll at 2201 ms | missed, POOR at 2201 ms | PGREAT by the press at 2202 ms |
+| 2200 ms is followed by 2202 ms | POOR; handling the miss at 2202 ms consumes the press | no press is left; missed, POOR later |
+
+- BMZ's LR2 gives the result of the first row.
+- This comparison checks that both give the same result for the same 1 ms polling. A real OpenLR2 play whose polling skipped a millisecond can differ, as in the example.
+- The new real play was compared by feeding the judge calls the instrumented OpenLR2 recorded, so it checks the result at the polling times of that play.
+
+### Undefined behaviour in OpenLR2
+
+OpenLR2 keeps each lane's notes in a buffer of 100 slots and may judge the free slots as notes at -1 ms (a lane of only mines, or the judgements that follow a BAD on the last note). BMZ reproduces these judgements too.
+
+A chart with a dynamic `#CONDITIONAL` is outside this comparison: BMZ applies neither the free slots nor the processed-note cap to it, because the last object of a lane and the count of scored notes are not decided before the branches are evaluated.
+
+Once the free slots run out, OpenLR2 reads past the buffer. The result changes from run to run; the output can be corrupted or the program can crash from heap corruption.
+BMZ detects the same situation and marks it, and the comparison excludes such plays as undefined. 14 of the 6,500 generated plays were affected; it is rare in real charts.
+
+### Arguments of `#RANDOM` and `#IF`
+
+OpenLR2 finds `#RANDOM` and `#IF` by prefix and reads the argument with C's `atol`. On lines such as `#RANDOM 2 x`, `#RANDOM 1.0`, `#RANDOM2`, `#IF1` and `#IFEND`, the branch chosen and the random numbers consumed differ from OpenLR2's. Resolving branches is done by the loader shared by all rules. Changing it for LR2 alone would make the chart information in song select and the other rules disagree on the branch, so it is not matched.
+
+### Lines that start with a comma
+
+OpenLR2 strips a leading comma before reading a line (`,#00111:01` becomes a data line). BMZ does not read such a line. This is the behaviour of the loader shared by all rules, and it is not matched.
+
+### Charts that cannot be compared
+
+- Charts OpenLR2 itself cannot load (`ParseBmsFile` crashes with an access violation on two charts)
+- Charts whose BPM becomes 0, giving infinite or NaN times in OpenLR2
+- Charts without notes. OpenLR2 does not set judge windows or gauge tables, so only object times are compared, not plays.
+
+## Reproducing
+
+This needs a folder holding the OpenLR2 source with its prebuilt libraries, and an OpenLR2 song.db with saved replays.
+Run the commands from the repository root. Details of each are in [scripts/legacy-compare/README.md](../scripts/legacy-compare/README.md).
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\legacy-compare\build_openlr2_oracle.ps1 -SourceDirectory <OpenLR2 source and build tree>
+```
+
+```powershell
+cargo build -p bmz-gameplay --example legacy_compare --locked --offline
+```
+
+```powershell
+python scripts/legacy-compare/oracle_vs_bmz.py --results .local/legacy-parity-mines --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target\debug\examples\legacy_compare.exe --output .local/oracle-vs-bmz-submission --tolerance 0 --openlr2 <OpenLR2 folder>
+```
+
+```powershell
+python scripts/legacy-compare/loader_vs_oracle.py --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target\debug\examples\legacy_compare.exe --output .local/loader-all --jobs 10 --openlr2 <OpenLR2 folder>
+```
+
+```powershell
+python scripts/legacy-compare/fuzz.py --oracle .local/openlr2-oracle/openlr2_oracle.exe --runner target\debug\examples\legacy_compare.exe --output .local/fuzz-1 --count 500 --seed 1 --jobs 10
+```
+
+`--openlr2` takes the OpenLR2 install folder (the one with `LR2files`); the environment variable `OPENLR2_DIR` works too, and `OPENLR2_SOURCE_DIR` replaces `-SourceDirectory`.
+`--results` takes the directory where `compare.py` listed the saved replays. The generated plays use seeds 1 to 4 with 500, 1,000, 2,000 and 3,000 charts for the table above.
+
+### The Air -GOD- judgement test
+
+`legacy_matches_openlr2_recorded_judgement_of_air_god` (bmz-gameplay) checks the 3,418 judgements OpenLR2 recorded. The chart is a third party's and the replay is a personal play, so the CSV files are not in the repository. The test runs only when the environment variable `BMZ_LEGACY_AIR_GOD_DIR` names the folder with the CSV files, and is skipped otherwise.
+
+Make the CSV files from the OpenLR2 oracle and the saved replay. `--chart` is `air7god.bme` and `--replay` is the `.lr2rep` of that play.
+
+```powershell
+python scripts/legacy-compare/air_god_csv.py --oracle .local/openlr2-oracle/openlr2_oracle.exe --chart <path of air7god.bme> --replay <path of the .lr2rep> --output <output folder>
+$env:BMZ_LEGACY_AIR_GOD_DIR = '<output folder>'
+cargo test --package bmz-gameplay --lib air_god
+```
+
+The output is `air_god_notes.csv` (the note times loaded without RANDOM), `air_god_presses.csv` (the key presses) and `air_god_judgements.csv` (the recorded judgements).
