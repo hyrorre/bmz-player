@@ -109,6 +109,41 @@ fn uuid_submission_survives_failure_reopen_and_local_id_reuse() {
 }
 
 #[test]
+fn course_attempts_keep_distinct_keys_across_profiles_and_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut keys = Vec::new();
+    for profile in ["first", "second"] {
+        let path = dir.path().join(format!("{profile}.db"));
+        crate::storage::migration::migrate_network_db(&path).unwrap();
+        let mut db = NetworkDatabase::open(&path).unwrap();
+        let key = crate::ir::payload::new_course_idempotency_key().unwrap();
+        let uuid = uuid::Uuid::parse_str(key.strip_prefix("bmz-course-v2-").unwrap()).unwrap();
+        assert_eq!(uuid.get_version_num(), 4);
+        let job = NewIrScoreJob {
+            provider: "bmz".into(),
+            account_id: "player".into(),
+            kind: IrJobKind::Course,
+            local_score_id: 1,
+            chart_sha256: [7; 32],
+            ln_policy: LnScorePolicy::ForceLn,
+            payload_json: serde_json::json!({"idempotency_key": key, "course_hash": "same"})
+                .to_string(),
+            now: 100,
+        };
+        let id = db.enqueue_ir_score_job(&job).unwrap();
+        db.mark_ir_score_job_failed(id, 101, "offline", None).unwrap();
+        drop(db);
+        let mut db = NetworkDatabase::open(&path).unwrap();
+        let retry = db.claim_pending_ir_score_jobs(162, 10, false).unwrap();
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].payload_json, job.payload_json);
+        assert_eq!(db.enqueue_ir_score_job(&job).unwrap(), id);
+        keys.push(key);
+    }
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[test]
 fn submission_identity_migration_preserves_jobs_and_submission_history() {
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();

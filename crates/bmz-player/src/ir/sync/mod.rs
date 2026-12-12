@@ -530,6 +530,7 @@ mod tests {
     #[test]
     fn legacy_course_payload_defaults_missing_rule_mode() {
         let mut payload = serde_json::json!({
+            "idempotency_key": "bmz-course-legacy-1",
             "play_options": {
                 "seed": 1783820891178268800_i64,
                 "random_seed": 42
@@ -543,6 +544,7 @@ mod tests {
 
         normalize_legacy_course_payload(&mut payload);
 
+        assert_eq!(payload["idempotency_key"], "bmz-course-legacy-1");
         assert_eq!(payload["rule"]["rule_mode"], "Beatoraja");
         assert_eq!(payload["play_options"]["seed"], "1783820891178268800");
         assert_eq!(payload["play_options"]["random_seed"], "42");

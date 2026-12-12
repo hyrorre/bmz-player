@@ -230,6 +230,18 @@ impl WinitApp {
             }
             return ineligible;
         }
+        // A local course score ID can be reused by another profile or machine.
+        // Generate once per attempt. The queued payload owns the key for retries.
+        let idempotency_key = match crate::ir::payload::new_course_idempotency_key() {
+            Ok(key) => key,
+            Err(error) => {
+                tracing::error!(%error, course_score_id, "failed to create IR course submission");
+                for provider in &enabled {
+                    record_ineligible(provider, error.to_string());
+                }
+                return ineligible;
+            }
+        };
         let definition = &identity.definition;
         let ln_policy = course_result.ln_policy.as_str().to_string();
         let mut payload = crate::ir::course_payload::build_course_submission(
@@ -243,7 +255,7 @@ impl WinitApp {
                 device_type: device_type.unwrap_or(bmz_core::input::InputDeviceKind::Keyboard),
                 arrange: arrange.to_string(),
                 random_seed,
-                idempotency_key: format!("bmz-course-{}-{course_score_id}", identity.course_hash),
+                idempotency_key,
                 bms_ir_course_key: identity.bms_ir_course_key.clone(),
             },
         );

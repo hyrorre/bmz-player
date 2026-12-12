@@ -48,10 +48,18 @@ pub(crate) fn insert_auto_scratch_scoring(
 }
 
 pub fn new_score_idempotency_key() -> anyhow::Result<String> {
+    Ok(format!("bmz-score-v2-{}", new_submission_uuid()?))
+}
+
+pub(crate) fn new_course_idempotency_key() -> anyhow::Result<String> {
+    Ok(format!("bmz-course-v2-{}", new_submission_uuid()?))
+}
+
+fn new_submission_uuid() -> anyhow::Result<uuid::Uuid> {
     let mut bytes = [0; 16];
     getrandom::getrandom(&mut bytes)
         .map_err(|error| anyhow::anyhow!("failed to generate IR submission UUID: {error}"))?;
-    Ok(format!("bmz-score-v2-{}", uuid::Builder::from_random_bytes(bytes).into_uuid()))
+    Ok(uuid::Builder::from_random_bytes(bytes).into_uuid())
 }
 
 #[derive(Debug, Clone)]
