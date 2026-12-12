@@ -333,6 +333,7 @@ pub fn sample_result_scene() -> AppSceneSnapshot {
         table_text_fallback: String::new(),
         stagefile_background: false,
         stagefile_image_size: None,
+        course_stage: None,
         course_titles: Default::default(),
         course_levels: [None; 10],
         battle_opponent: None,

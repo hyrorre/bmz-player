@@ -398,8 +398,23 @@ fn course_retirement_and_retry_preserve_results_and_cancel_pending_launches() {
                 app.result.finished_play = None;
                 app.play.active_course = Some(active_course(course_id, &definition, completed));
                 app.integrations.last_scene_kind = Some(previous);
+                if previous == AppSceneKind::Result {
+                    app.show_course_intermediate_result();
+                    let (stage, option) = if completed == 1 {
+                        (CourseStageMarker::Stage1, 280)
+                    } else {
+                        (CourseStageMarker::Final, 289)
+                    };
+                    let load = app.result_lua_runtime_state(ResultSkinSlot::Normal, false, None);
+                    assert_eq!(load.option_values.get(&option), Some(&true));
+                    let AppSceneSnapshot::Result(snapshot) = app.scene_snapshot() else {
+                        panic!("expected individual course result");
+                    };
+                    assert_eq!(snapshot.course_stage, Some(stage));
+                }
                 let mut processor = result_sound_processor(&mut app, variant);
                 app.finish_active_course();
+                assert_eq!(app.result_course_stage_marker(), None);
                 app.ensure_skin_ready(SkinKind::Result);
                 app.update_window_title_for_scene(AppSceneKind::Result);
                 assert_result_pcm(&mut processor, 0, completed < 3, variant);

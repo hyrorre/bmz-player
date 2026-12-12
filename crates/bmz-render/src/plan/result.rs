@@ -38,6 +38,7 @@ pub(super) fn plan_result(
             table_text_fallback: snapshot.table_text_fallback.as_str(),
             difficulty_tables: &snapshot.difficulty_tables,
             ir_ranking: &snapshot.ir,
+            course_stage: snapshot.course_stage,
             course_titles: string_array_refs(&snapshot.course_titles),
             ..SkinTextState::default()
         };
@@ -191,6 +192,7 @@ pub(super) fn build_result_skin_draw_state(
         max_combo: snapshot.max_combo,
         judge_counts: snapshot.judge_counts,
         player_stats: snapshot.player_stats.clone(),
+        course_stage: snapshot.course_stage,
         course_result: snapshot.course_result,
         fast_slow_counts: Some(snapshot.fast_slow_counts),
         gauge,

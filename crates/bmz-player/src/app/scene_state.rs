@@ -304,6 +304,7 @@ impl WinitApp {
                     table_text_fallback: self.play.play_table_text_fallback.clone(),
                     stagefile_background: self.play.play_stagefile_loaded,
                     stagefile_image_size: self.play.play_stagefile_size,
+                    course_stage: self.result_course_stage_marker(),
                     course_titles: self
                         .result
                         .finished_course
