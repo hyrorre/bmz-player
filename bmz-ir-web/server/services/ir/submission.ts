@@ -232,8 +232,7 @@ export async function submitScore(
   return {
     accepted: !legacyAutoScratch,
     score_id: score.id,
-    best_updated: updated !== undefined,
-    updated_fields: updatedBestFields(previous, updated),
+    ...bestScoreChanges(previous, updated),
     server_received_at: score.serverReceivedAt.toISOString(),
     previous_best: previousBest,
     rankings: Object.keys(rankings).length > 0 ? rankings : undefined,
@@ -975,18 +974,19 @@ export type BestScoreValuesRow = {
   [K in keyof typeof bestScoreValues]: (typeof bestScoreValues)[K]['_']['data']
 }
 
-/** best の UPSERT 前後の値から、単曲APIの `updated_fields` を作る。 */
-export function updatedBestFields(
+/** best の UPSERT 前後の値から、値の更新だけを報告する。同点の参照先だけの変更は除く。 */
+export function bestScoreChanges(
   previous: BestScoreValuesRow | undefined,
   updated: BestScoreValuesRow | undefined,
-): IrSubmitResponse['updated_fields'] {
-  return {
+): Pick<IrSubmitResponse, 'best_updated' | 'updated_fields'> {
+  const fields = {
     ex_score: !!updated && (!previous || updated.ex_score > previous.ex_score),
     clear: !!updated && (!previous || updated.clear_rank > previous.clear_rank),
     max_combo: !!updated && (!previous || updated.max_combo > previous.max_combo),
     min_bp: !!updated && (!previous || updated.min_bp < previous.min_bp),
     min_cb: !!updated && (!previous || updated.min_cb < previous.min_cb),
   }
+  return { best_updated: Object.values(fields).some(Boolean), updated_fields: fields }
 }
 
 /**
@@ -1328,15 +1328,28 @@ function bestScoreConflictSql(): BestScoreConflictSql {
   }
   // Advance the values and provenance IDs in the same write.
   const table = schema.bestScores
-  // Compare ties against the representative play, not the independent bests.
+  // Compare the actual play and use numeric timestamps in the same order as
+  // the ranking query and bestRowsFromHistory. A complete tie goes to the lower ID.
   const rankingWins = sql`(excluded.ex_score > ${table.exScore} or
     (excluded.ex_score = ${table.exScore} and
-      (excluded.clear_rank, -excluded.min_bp, -excluded.min_cb, excluded.max_combo) >
-      (select s.clear_rank, -s.min_bp, -s.min_cb, s.max_combo from scores s where s.id = ${table.scoreId})))`
-  const clearWins = sql`excluded.clear_rank > ${table.clearRank}`
-  const comboWins = sql`excluded.max_combo > ${table.maxCombo}`
-  const bpWins = sql`excluded.min_bp < ${table.minBp}`
-  const cbWins = sql`excluded.min_cb < ${table.minCb}`
+      (-excluded.clear_rank, excluded.min_bp, excluded.min_cb, -excluded.max_combo,
+       coalesce(excluded.played_at, excluded.server_received_at), excluded.score_id) <
+      (select -s.clear_rank, s.min_bp, s.min_cb, -s.max_combo, coalesce(s.played_at, s.server_received_at), s.id
+       from scores s where s.id = ${table.scoreId})))`
+  const clearWins = sql`(excluded.clear_rank > ${table.clearRank} or
+    (excluded.clear_rank = ${table.clearRank} and
+      (coalesce(excluded.played_at, excluded.server_received_at), -excluded.ex_score, excluded.score_id) <
+      (select coalesce(s.played_at, s.server_received_at), -s.ex_score, s.id
+       from scores s where s.id = coalesce(${table.bestClearScoreId}, ${table.scoreId}))))`
+  const receivedFirst = (sourceId: AnySQLiteColumn) =>
+    sql`(excluded.server_received_at, excluded.score_id) <
+        (select s.server_received_at, s.id from scores s where s.id = coalesce(${sourceId}, ${table.scoreId}))`
+  const comboWins = sql`(excluded.max_combo > ${table.maxCombo} or
+    (excluded.max_combo = ${table.maxCombo} and ${receivedFirst(table.bestMaxComboScoreId)}))`
+  const bpWins = sql`(excluded.min_bp < ${table.minBp} or
+    (excluded.min_bp = ${table.minBp} and ${receivedFirst(table.bestMinBpScoreId)}))`
+  const cbWins = sql`(excluded.min_cb < ${table.minCb} or
+    (excluded.min_cb = ${table.minCb} and ${receivedFirst(table.bestMinCbScoreId)}))`
   const choose = (condition: SQL, column: AnySQLiteColumn) =>
     sql`case when ${condition} then excluded.${sql.identifier(column.name)} else ${column} end`
   const set: Record<string, SQL> = {

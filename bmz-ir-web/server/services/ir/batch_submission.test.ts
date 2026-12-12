@@ -198,7 +198,7 @@ async function comparableState() {
 
 /**
  * best が保存済みの履歴から作り直した値と一致し、各 provenance ID がその値を出したスコアを指す。
- * 同値の provenance はどのスコアでもよい（単発 API でも先に届いた方が残る）。
+ * 同値の場合も、履歴から再構築した各項目の参照先と一致する。
  */
 async function expectBestsMatchHistory() {
   const history = await db.select().from(schema.scores).where(eq(schema.scores.accepted, true))
@@ -268,7 +268,15 @@ async function expectBestsMatchHistory() {
       .sort(),
   )
   const scoreById = new Map(history.map((row) => [row.id, row]))
+  const byRepresentative = new Map(rebuilt.map((row) => [row.score_id, row]))
   for (const best of stored) {
+    expect(byRepresentative.get(best.scoreId)).toMatchObject({
+      best_ex_score_id: best.bestExScoreId,
+      best_clear_score_id: best.bestClearScoreId,
+      best_max_combo_score_id: best.bestMaxComboScoreId,
+      best_min_bp_score_id: best.bestMinBpScoreId,
+      best_min_cb_score_id: best.bestMinCbScoreId,
+    })
     expect(scoreById.get(best.bestExScoreId)?.exScore).toBe(best.exScore)
     expect(scoreById.get(best.bestClearScoreId)?.clearRank).toBe(best.clearRank)
     expect(scoreById.get(best.bestMaxComboScoreId)?.maxCombo).toBe(best.maxCombo)
@@ -509,6 +517,73 @@ describe('per-score results', () => {
     expect(retry.body.results[0]).toMatchObject({ status: 'existing', accepted: false })
   })
 
+  test('breaks exact ties in one batch by score ID for every source', async () => {
+    const batch = await submitScoreBatch(
+      user,
+      ['first', 'second', 'third'].map((key) => submission(key)),
+    )
+    const [winner, , loser] = batch.results.map((row) => row.score_id!).sort()
+    expect(batch.results.map((row) => row.best_updated)).toEqual([true, false, false])
+    const expected = {
+      scoreId: winner,
+      bestExScoreId: winner,
+      bestClearScoreId: winner,
+      bestMaxComboScoreId: winner,
+      bestMinBpScoreId: winner,
+      bestMinCbScoreId: winner,
+    }
+    expect((await db.select().from(schema.bestScores))[0]).toMatchObject(expected)
+    await deleteSelfScoreById(user, loser!)
+    expect((await db.select().from(schema.bestScores))[0]).toMatchObject(expected)
+    await expectBestsMatchHistory()
+  })
+
+  test('compares missing play times numerically and migrates only stale sources once', async () => {
+    const save = (score: IrScoreSubmission) =>
+      submitScore(user, validateScoreSubmission(score), [], 10)
+    const recent = submission('recent')
+    recent.result.played_at = Math.floor(Date.now() / 1000) + 60
+    const recentId = (await save(recent)).score_id!
+    const earlier = submission('early')
+    earlier.result.played_at = null
+    earlier.play_options.device_type = 'controller'
+    const winner = (await save(earlier)).score_id!
+    const other = submission('other', 'b')
+    await save(other)
+    const rows = () => db.select().from(schema.bestScores).orderBy(schema.bestScores.chartSha256)
+    const expected = await rows()
+    expect(expected[0]).toMatchObject({
+      scoreId: winner,
+      bestClearScoreId: winner,
+      deviceType: 'controller',
+    })
+    await expectBestsMatchHistory()
+    await db
+      .update(schema.bestScores)
+      .set({
+        scoreId: recentId,
+        bestExScoreId: recentId,
+        bestClearScoreId: recentId,
+        bestMaxComboScoreId: winner,
+        bestMinBpScoreId: winner,
+        bestMinCbScoreId: winner,
+        deviceType: 'keyboard',
+        playedAt: new Date(1),
+        serverReceivedAt: new Date(2),
+      })
+      .where(eq(schema.bestScores.scoreId, winner))
+    const repair = await readFile(new URL('0028_resolve_best_score_ties.sql', migrations), 'utf8')
+    await client.executeMultiple(repair)
+    const repaired = await rows()
+    expect(repaired[0]).toEqual({ ...expected[0], updatedAt: repaired[0]!.updatedAt })
+    expect(repaired[1]).toEqual(expected[1]!)
+    await client.executeMultiple(repair)
+    expect(await rows()).toEqual(repaired)
+    await expectBestsMatchHistory()
+    await deleteSelfScoreById(user, recentId)
+    expect((await rows())[0]).toMatchObject({ scoreId: winner, bestClearScoreId: winner })
+  })
+
   test('breaks EX ties using the actual play before and after deleting a higher score', async () => {
     for (const [index, order] of ['abc', 'acb', 'bac', 'bca', 'cab', 'cba'].entries()) {
       const chart = String(index)
@@ -585,6 +660,28 @@ describe('per-score results', () => {
     expect(await bests()).toEqual(repaired)
     await save(played('later', { ex: 160, clear: 'clear', bp: 6 }))
     expect(await bests()).toEqual(repaired)
+  })
+
+  test('uses the lamp play time across rules even when the EX representative came later', async () => {
+    const firstLamp = played('first-lamp', { ex: 110, clear: 'hard_clear', combo: 90 })
+    const otherLamp = played('other-lamp', { ex: 140, clear: 'hard_clear', combo: 90 })
+    otherLamp.rule.ln_policy = 'ForceCn'
+    otherLamp.rule.effective_ln_mode = 'cn'
+    const ex = played('ex', { ex: 160, clear: 'clear', combo: 80 })
+    const batch = await submitScoreBatch(user, [ex, otherLamp, firstLamp])
+    const read = async () =>
+      (await getRanking(user, ex.chart.sha256, parseRankingQuery({}))).ranking
+    const cached = await read()
+    expect(cached.entries[0]!.score.source_score_ids).toMatchObject({
+      ex_score: batch.results[0]!.score_id,
+      clear: batch.results[2]!.score_id,
+      max_combo: batch.results
+        .slice(1)
+        .map((row) => row.score_id!)
+        .sort()[0],
+    })
+    await db.delete(schema.bestScores)
+    expect(await read()).toEqual(cached)
   })
 
   test('keeps independent bests out of single submission and cross-rule tie breaks', async () => {

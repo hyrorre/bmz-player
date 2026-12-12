@@ -29,6 +29,7 @@ import { IrIdempotencyCollisionError, assertIdempotentSubmission } from './idemp
 import {
   type BestScoreValuesRow,
   bestScoreCandidate,
+  bestScoreChanges,
   bestScoreKeyString,
   bestScoreUpsert,
   buildScoreInsert,
@@ -36,7 +37,6 @@ import {
   idempotentScoreResponse,
   reportChartMetadataDisagreement,
   selectPreviousBestsForCharts,
-  updatedBestFields,
 } from './submission'
 import { signedEvidenceKeyId, verifySignedEvidence } from './verification'
 
@@ -416,7 +416,7 @@ type ChunkResult = { item: WriteItem; result: IrBatchScoreResult }
  * （単発 API の previous）を順に再現して `updated_fields` を作る。
  */
 async function writeChunk(playerId: string, items: WriteItem[]): Promise<ChunkResult[]> {
-  // 同じ chunk のスコアは同じ受信時刻にする（履歴の順序は best の比較に使わない）。
+  // 同じ chunk の受信時刻は共通。全項目が同値なら score ID で決める。
   const serverReceivedAt = new Date()
   const plans = items.map((item) => {
     const scoreId = randomUUID()
@@ -499,8 +499,7 @@ async function writeChunk(playerId: string, items: WriteItem[]): Promise<ChunkRe
         status: 'created',
         accepted: !plan.item.legacyAutoScratch,
         score_id: plan.scoreId,
-        best_updated: updated !== undefined,
-        updated_fields: updatedBestFields(previous, updated),
+        ...bestScoreChanges(previous, updated),
         server_received_at: serverReceivedAt.toISOString(),
       },
     }

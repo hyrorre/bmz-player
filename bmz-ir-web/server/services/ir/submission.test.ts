@@ -223,6 +223,56 @@ test('joins details only for a full ranking page and the player outside that pag
   expect(beyond.data.ranking.self?.included_in_entries).toBe(false)
 })
 
+test('an unrelated deletion keeps the same tied representative, device and scope position', async () => {
+  const save = async (key: string, playedAt: number, target: { id: string } = user) => {
+    const play = submission()
+    play.idempotency_key = key
+    play.result.played_at = playedAt
+    if (key === 'early') play.play_options.device_type = 'controller'
+    if (key === 'worse') {
+      play.result.ex_score = 100
+      play.result.judges.fast.pgreat = 1
+      play.result.judges.fast.great = 98
+      play.result.judges.fast.bad = 1
+      play.result.min_bp = 1
+      play.result.min_cb = 1
+      play.result.max_combo = 95
+      play.result.clear = 'Failed'
+    }
+    const result = await submitScore(target, validateScoreSubmission(play), [], 10)
+    if (key === 'early') expect(result.best_updated).toBe(false)
+    return result.score_id!
+  }
+  await save('recent', 1_700_003_000)
+  await save('middle', 1_700_002_000, secondUser)
+  const early = await save('early', 1_700_001_000)
+  const worse = await save('worse', 1_700_004_000)
+  const read = async () => {
+    const { ranking } = await getRanking(user, submission().chart.sha256, parseRankingQuery({}))
+    return ranking.entries.map(({ player, rank, scope_rank, score }) => ({
+      player: player.id,
+      rank,
+      scope_rank,
+      score: score.score_id,
+      device: score.device_type,
+      played: score.played_at,
+      sources: score.source_score_ids,
+    }))
+  }
+  const before = await read()
+  await deleteSelfScoreById(user, worse)
+  expect(await read()).toEqual(before)
+  expect(before[0]).toMatchObject({
+    player: user.id,
+    rank: 1,
+    scope_rank: 1,
+    score: early,
+    device: 'controller',
+  })
+  await db.delete(schema.bestScores)
+  expect(await read()).toEqual(before)
+})
+
 test('keeps independent bests and their details when falling back to history', async () => {
   const bestEx = submission()
   bestEx.result.max_combo = 80
