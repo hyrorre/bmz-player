@@ -256,13 +256,14 @@ dist/windows/installer/bmz-player-<version>-windows-<arch>-setup.exe
 GitHub ActionsのWindows release jobは`triplets/x64-windows-release.cmake`を
 overlay tripletとして使い、workflowで固定したvcpkgからFFmpeg 9.1をRelease-onlyでビルドします。
 
-debug buildで作る:
+既定のビルドでは[ASIO SDKを準備](development.md#windowsのasio-sdk)してから同じPowerShellで実行します。
+debug buildで作る場合は次のように指定します。
 
 ```powershell
 .\scripts\package-windows.ps1 -Profile Debug
 ```
 
-ASIO SDK / LLVM周りでWindows buildが失敗する場合はdefault featureを外す:
+ASIOを含めないパッケージではdefault featureを外せます。
 
 ```powershell
 .\scripts\package-windows.ps1 -NoDefaultFeatures
@@ -715,9 +716,9 @@ workspace versionを使って各OSの配布物をActions artifactとして生成
 GitHub Releaseと更新フィードへの書き込みは公開ジョブが担当します。
 
 Windows jobは`scripts/package-windows.ps1`をdefault featuresで実行するため、
-release artifactはASIO対応を含みます。`cpal/asio`が使う`asio-sys` build scriptは
-ASIO SDKをビルド時に取得し、bindings生成用にrunnerのLLVM `libclang` pathを
-`LIBCLANG_PATH`で明示します。
+release artifactはASIO対応を含みます。[準備スクリプト](../scripts/prepare-asio-sdk.ps1)で
+検証・展開したSDKを`CPAL_ASIO_DIR`で`asio-sys`に渡し、bindings生成用に
+runnerのLLVM `libclang` pathを`LIBCLANG_PATH`で明示します。
 
 macOS jobはarm64 / x64のapp zipを別々に作ります。Apple Developer Program未加入でも
 ad-hoc署名で公開できます。[自動更新](auto-update.md)に記載したWindows / Sparkleの

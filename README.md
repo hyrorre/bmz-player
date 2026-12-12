@@ -113,24 +113,41 @@ Use the same version of FFmpeg as specified in Cargo.toml
 
 ### Windows (stable-x86_64-pc-windows-msvc)
 
-Install scoop beforehand. (or manually install vcpkg)
+Use PowerShell 7 in the repository root. Install the MSVC C++ build tools,
+the Windows SDK and Scoop first. If you installed vcpkg manually, set
+`VCPKG_ROOT` to your installation directory and skip the Scoop commands.
 
 ```powershell
 # Install vcpkg
 scoop install vcpkg
 vcpkg integrate install
 
-# Install rust
-winget install Rustlang.Rustup llvm.llvm
+# Install Rust and LLVM
+winget install Rustlang.Rustup
+winget install LLVM.LLVM
 rustup toolchain install stable-msvc
 rustup default stable-msvc
 
 # Install dependencies
 vcpkg install ffmpeg:x64-windows
+```
 
-cargo build
+The default build includes ASIO. Run the following in each new PowerShell
+session before using Cargo. The [SDK setup script](scripts/prepare-asio-sdk.ps1)
+downloads Steinberg ASIO SDK 2.3.4, checks the release CI's SHA-256 and caches
+the SDK under `.local`. It sets `CPAL_ASIO_DIR` for the current session.
+
+```powershell
+if (-not $env:VCPKG_ROOT) { $env:VCPKG_ROOT = (scoop prefix vcpkg) }
+$env:VCPKGRS_DYNAMIC = '1'
+$env:PATH = "$env:VCPKG_ROOT\installed\x64-windows\bin;$env:PATH"
+.\scripts\prepare-asio-sdk.ps1
+cargo build --locked
 cargo run
 ```
+
+If you do not need ASIO, you can skip the SDK setup and use
+`cargo build --locked --no-default-features` and `cargo run --no-default-features`.
 
 ### macOS (stable-aarch64-apple-darwin)
 
