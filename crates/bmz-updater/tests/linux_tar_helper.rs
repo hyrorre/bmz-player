@@ -415,6 +415,37 @@ fn a_normal_start_after_sigkill_at_every_step_runs_one_whole_version() {
 }
 
 #[test]
+fn recovery_preserves_both_user_copies_until_the_conflict_is_resolved() {
+    let download = tempfile::tempdir().unwrap();
+    let archive = tarball(download.path(), "1.0.1");
+    let fixture = fixture();
+    let work = fixture.prepare(&archive);
+    let handoff = linux_tar::start(&fixture.request(&work.path), helper_command(Some(1))).unwrap();
+    handoff.commit().unwrap();
+    wait_for_helper(&fixture.root);
+
+    let live = fixture.root.join("resources/skins/mine");
+    let staged = work.path.join("stage/bmz-player-v1.0.1-linux-x64/resources/skins/mine");
+    assert!(!live.exists());
+    fs::create_dir(&live).unwrap();
+    fs::write(live.join("new.txt"), b"synced").unwrap();
+    for _ in 0..2 {
+        let (output, _) = fixture.launch_from("");
+        assert!(!output.status.success(), "{output:?}");
+        assert!(linux_tar::pending_update(&fixture.root).unwrap());
+        assert_eq!(fs::read(staged.join("skin.json")).unwrap(), b"user skin");
+        assert_eq!(fs::read(live.join("new.txt")).unwrap(), b"synced");
+    }
+
+    fs::rename(&live, fixture.root.join("synced")).unwrap();
+    let (output, _) = fixture.launch_from("");
+    assert!(output.status.success(), "{output:?}");
+    assert!(!linux_tar::pending_update(&fixture.root).unwrap());
+    assert_eq!(fs::read(live.join("skin.json")).unwrap(), b"user skin");
+    assert_eq!(fs::read(fixture.root.join("synced/new.txt")).unwrap(), b"synced");
+}
+
+#[test]
 fn the_restarted_player_starts_where_the_player_was_even_when_that_was_replaced() {
     let fixture = fixture();
     let archive = tarball(&fixture.temp.path().join("download"), "1.0.1");

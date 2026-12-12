@@ -612,6 +612,43 @@ fn read_journal(root: &Path) -> Result<Journal> {
     Ok(journal)
 }
 
+/// A sync tool can recreate a user's file or directory even under the updater locks.
+/// Never replace that copy, including when it appears during the recovery itself.
+fn restore_user_entry(staged: &Path, live: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    match fs::symlink_metadata(staged) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Not yet staged, or already restored by a previous recovery attempt.
+            fs::symlink_metadata(live)?;
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    let parent = live.parent().context("missing parent")?;
+    fs::create_dir_all(parent)?;
+    let from = std::ffi::CString::new(staged.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(live.as_os_str().as_bytes())?;
+    // SAFETY: both paths remain NUL-terminated and alive for the syscall.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    File::open(staged.parent().context("missing staged parent")?)?.sync_all()?;
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
 /// Finishes an interrupted update: undoes it, or completes its cleanup if it had been
 /// committed. The caller holds the update and instance locks exclusively.
 pub fn recover(root: &Path) -> Result<Option<Recovered>> {
@@ -661,10 +698,9 @@ pub fn recover(root: &Path) -> Result<Option<Recovered>> {
     for path in journal.carry.iter().rev() {
         let live = root.join(path);
         let staged = stage.join(path);
-        if exists(&staged) && !exists(&live) {
-            fs::create_dir_all(live.parent().context("missing parent")?)?;
-            durable_rename(&staged, &live)?;
-        }
+        restore_user_entry(&staged, &live).with_context(|| {
+            format!("cannot restore {} from {}", live.display(), staged.display())
+        })?;
     }
     fs::remove_file(active_path(root))?;
     // Nothing refers to the work directory any more; a later start prunes what remains.
