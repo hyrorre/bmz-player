@@ -36,9 +36,9 @@ impl TextStyle {
                 color: shadow.color.with_alpha(shadow.color.a * alpha),
                 ..shadow
             }),
-            gradient: self.gradient.map(|gradient| TextGradient {
-                color: gradient.color.with_alpha(gradient.color.a * alpha),
-                ..gradient
+            gradient: self.gradient.map(|mut gradient| {
+                gradient.multiply_alpha(alpha);
+                gradient
             }),
             ..self
         }

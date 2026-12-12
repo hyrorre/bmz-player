@@ -25,6 +25,43 @@ macro_rules! skin_document_render_play_note_methods {
             self.note_part_render_item(image_id, rect, 0, sources)
         }
 
+        fn long_cap_image_id<'a>(
+            &self,
+            note: &'a SkinNoteSetDef,
+            index: usize,
+            mode: LongNoteMode,
+            end: bool,
+            active: bool,
+        ) -> Option<&'a String> {
+            let slot = |start: &'a [String], tail: &'a [String]| {
+                (if end { tail } else { start }).get(index)
+            };
+            let cap = |start, tail| slot(start, tail).filter(|id| !id.is_empty());
+            // Ordinary LN and HCN slots distinguish a hidden cap (empty)
+            // from a missing slot. Optional overrides skip empty strings.
+            let ln = || slot(&note.lnstart, &note.lnend);
+            let image = match mode {
+                LongNoteMode::Ln => active
+                    .then(|| cap(&note.lnstart_active, &note.lnend_active))
+                    .flatten()
+                    .or_else(ln),
+                LongNoteMode::Cn => active
+                    .then(|| cap(&note.cnstart_active, &note.cnend_active))
+                    .flatten()
+                    .or_else(|| cap(&note.cnstart, &note.cnend))
+                    .or_else(ln),
+                LongNoteMode::Hcn => active
+                    .then(|| cap(&note.hcnstart_active, &note.hcnend_active))
+                    .flatten()
+                    .or_else(|| slot(&note.hcnstart, &note.hcnend))
+                    .or_else(ln),
+                LongNoteMode::Hln => cap(&note.hlnstart, &note.hlnend)
+                    .or_else(|| cap(&note.hcnstart, &note.hcnend))
+                    .or_else(ln),
+            };
+            image.or_else(|| note.note.get(index))
+        }
+
         /// LN START（ヘッドキャップ）画像を描画する。
         /// HCN モードでは `hcnstart`（beatoraja: `longImage[5]`）を優先し、
         /// `lnstart` → `note` の順にフォールバックする。
@@ -38,18 +75,7 @@ macro_rules! skin_document_render_play_note_methods {
         ) -> Option<SkinRenderItem> {
             let note = self.note.as_ref()?;
             let index = skin_note_index(self, lane, key_mode);
-            let hcn = (mode == LongNoteMode::Hln)
-                .then(|| note.hlnstart.get(index))
-                .flatten()
-                .filter(|id| !id.is_empty())
-                .or_else(|| {
-                    matches!(mode, LongNoteMode::Hcn | LongNoteMode::Hln)
-                        .then(|| note.hcnstart.get(index))
-                        .flatten()
-                        .filter(|id| mode != LongNoteMode::Hln || !id.is_empty())
-                });
-            let image_id =
-                hcn.or_else(|| note.lnstart.get(index)).or_else(|| note.note.get(index))?;
+            let image_id = self.long_cap_image_id(note, index, mode, false, false)?;
             self.note_part_render_item(image_id, rect, 0, sources)
         }
 
@@ -66,18 +92,7 @@ macro_rules! skin_document_render_play_note_methods {
         ) -> Option<SkinRenderItem> {
             let note = self.note.as_ref()?;
             let index = skin_note_index(self, lane, key_mode);
-            let hcn = (mode == LongNoteMode::Hln)
-                .then(|| note.hlnend.get(index))
-                .flatten()
-                .filter(|id| !id.is_empty())
-                .or_else(|| {
-                    matches!(mode, LongNoteMode::Hcn | LongNoteMode::Hln)
-                        .then(|| note.hcnend.get(index))
-                        .flatten()
-                        .filter(|id| mode != LongNoteMode::Hln || !id.is_empty())
-                });
-            let image_id =
-                hcn.or_else(|| note.lnend.get(index)).or_else(|| note.note.get(index))?;
+            let image_id = self.long_cap_image_id(note, index, mode, true, false)?;
             self.note_part_render_item(image_id, rect, 0, sources)
         }
 
@@ -163,22 +178,24 @@ macro_rules! skin_document_render_play_note_methods {
                 .or_else(|| self.ln_body_image_id(note, index, state.is_processing()))
         }
 
-        /// ロングノート胴体画像を描画する。`mode` と `state` の組み合わせで
-        /// beatoraja `drawLongNote` の longImage 選択を再現する。
-        /// 該当画像が無ければ LN 胴体 → `note` の順にフォールバックする。
-        fn note_long_body_render_item(
+        /// モードと押下状態から胴体の画像を選ぶ。
+        fn long_body_image_id<'a>(
             &self,
-            lane: Lane,
-            key_mode: KeyMode,
-            rect: Rect,
+            note: &'a SkinNoteSetDef,
+            index: usize,
             mode: LongNoteMode,
             state: LongBodyState,
-            draw_state: &SkinDrawState,
-            sources: &HashMap<String, SkinDocumentTexture>,
-        ) -> Option<SkinRenderItem> {
-            let note = self.note.as_ref()?;
-            let index = skin_note_index(self, lane, key_mode);
-            let image_id = if mode == LongNoteMode::Hln {
+        ) -> Option<&'a String> {
+            if mode == LongNoteMode::Cn {
+                let active = state.is_processing().then(|| note.cnbody_active.get(index)).flatten();
+                if let Some(id) = active
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| note.cnbody.get(index).filter(|id| !id.is_empty()))
+                {
+                    return Some(id);
+                }
+            }
+            if mode == LongNoteMode::Hln {
                 match state {
                     LongBodyState::Processing => note.hlnbody_active.get(index),
                     LongBodyState::Inactive => note.hlnbody.get(index),
@@ -194,7 +211,24 @@ macro_rules! skin_document_render_play_note_methods {
             } else {
                 self.ln_body_image_id(note, index, state.is_processing())
             }
-            .or_else(|| note.note.get(index))?;
+            .or_else(|| note.note.get(index))
+        }
+
+        /// beatoraja `drawLongNote` の longImage 選択を再現する。
+        /// 該当画像が無ければ LN 胴体 → `note` の順にフォールバックする。
+        fn note_long_body_render_item(
+            &self,
+            lane: Lane,
+            key_mode: KeyMode,
+            rect: Rect,
+            mode: LongNoteMode,
+            state: LongBodyState,
+            draw_state: &SkinDrawState,
+            sources: &HashMap<String, SkinDocumentTexture>,
+        ) -> Option<SkinRenderItem> {
+            let note = self.note.as_ref()?;
+            let index = skin_note_index(self, lane, key_mode);
+            let image_id = self.long_body_image_id(note, index, mode, state)?;
             let image = self.image.iter().find(|image| image.id == *image_id)?;
             // LR2 `SRC_LN_BODY` uses the lane HOLD timer for the processing image,
             // while the inactive copy has no timer and must remain on frame zero.

@@ -242,44 +242,92 @@ pub(super) fn bitmap_text_caret_rect(
 pub(super) fn encode_text_quads(
     quads: &[TextQuad],
     gradients: &[TextGradientSpan],
+    command_quad_counts: &mut [usize],
     atlas_width: u32,
     atlas_height: u32,
 ) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(quads.len() * TEXT_INSTANCE_BYTES);
     let mut gradients = gradients.iter().peekable();
-    for (index, quad) in quads.iter().enumerate() {
-        while gradients.next_if(|span| span.quads.end <= index).is_some() {}
-        // グラデーションの無い文字は終点も同じ色にし、t を 0 に固定する。
-        let (end_color, [t0, du, dv]) = match gradients.peek() {
-            Some(span) if quad.fill && span.quads.start <= index => {
-                (span.color, span.quad_gradient(quad))
+    let mut quads = quads.iter().enumerate();
+    for count in command_quad_counts {
+        let start = bytes.len();
+        for (index, quad) in quads.by_ref().take(*count) {
+            while gradients.next_if(|span| span.quads.end <= index).is_some() {}
+            // グラデーションの無い文字は終点も同じ色にし、t を 0 に固定する。
+            let (end_color, [t0, du, dv], stops) = match gradients.peek() {
+                Some(span) if quad.fill && span.quads.start <= index => {
+                    (span.color, span.quad_gradient(quad), span.stops.as_slice())
+                }
+                _ => (quad.color, [0.0; 3], &[][..]),
+            };
+            let values: [f32; TEXT_INSTANCE_FLOATS] = [
+                quad.x,
+                quad.y,
+                quad.width,
+                quad.height,
+                quad.atlas_origin.0 as f32 / atlas_width as f32,
+                quad.atlas_origin.1 as f32 / atlas_height as f32,
+                quad.glyph_width as f32 / atlas_width as f32,
+                quad.glyph_height as f32 / atlas_height as f32,
+                quad.color.r,
+                quad.color.g,
+                quad.color.b,
+                quad.color.a,
+                end_color.r,
+                end_color.g,
+                end_color.b,
+                end_color.a,
+                t0,
+                du,
+                dv,
+                if quad.clockwise { 1.0 } else { 0.0 },
+            ];
+            if stops.is_empty() || dv == 0.0 {
+                bytes.extend_from_slice(bytemuck::bytes_of(&values));
+            } else {
+                encode_vertical_gradient(&mut bytes, values, stops);
             }
-            _ => (quad.color, [0.0; 3]),
-        };
-        let values: [f32; TEXT_INSTANCE_FLOATS] = [
-            quad.x,
-            quad.y,
-            quad.width,
-            quad.height,
-            quad.atlas_origin.0 as f32 / atlas_width as f32,
-            quad.atlas_origin.1 as f32 / atlas_height as f32,
-            quad.glyph_width as f32 / atlas_width as f32,
-            quad.glyph_height as f32 / atlas_height as f32,
-            quad.color.r,
-            quad.color.g,
-            quad.color.b,
-            quad.color.a,
-            end_color.r,
-            end_color.g,
-            end_color.b,
-            end_color.a,
-            t0,
-            du,
-            dv,
-            if quad.clockwise { 1.0 } else { 0.0 },
-        ];
-        // 1つのインスタンスをまとめて書く。値ごとに書くと境界の確認が値の数だけ増える。
-        bytes.extend_from_slice(bytemuck::bytes_of(&values));
+        }
+        *count = (bytes.len() - start) / TEXT_INSTANCE_BYTES;
     }
     bytes
+}
+
+/// Split only the visible part of a glyph, keeping fractional atlas coordinates.
+/// The fragment shader clamps the first and last bands outside the line box.
+/// Rotated segment labels are laid out separately and never enter this path.
+fn encode_vertical_gradient(
+    bytes: &mut Vec<u8>,
+    quad: [f32; TEXT_INSTANCE_FLOATS],
+    stops: &[(f32, Color)],
+) {
+    let (t, dt) = (quad[16], quad[18]);
+    for (index, pair) in stops.windows(2).enumerate() {
+        let [(a, from), (b, to)] = [pair[0], pair[1]];
+        let start = if index == 0 {
+            if dt > 0.0 { 0.0 } else { 1.0 }
+        } else {
+            ((a - t) / dt).clamp(0.0, 1.0)
+        };
+        let end = if index + 2 == stops.len() {
+            if dt > 0.0 { 1.0 } else { 0.0 }
+        } else {
+            ((b - t) / dt).clamp(0.0, 1.0)
+        };
+        let y = start.min(end);
+        let height = (end - start).abs();
+        if height == 0.0 {
+            continue;
+        }
+        let mut band = quad;
+        band[1] += quad[3] * y;
+        band[3] *= height;
+        band[5] += quad[7] * y;
+        band[7] *= height;
+        band[8..12].copy_from_slice(&[from.r, from.g, from.b, from.a]);
+        band[12..16].copy_from_slice(&[to.r, to.g, to.b, to.a]);
+        band[16] = (t + dt * y - a) / (b - a);
+        band[18] = dt * height / (b - a);
+        bytes.extend_from_slice(bytemuck::bytes_of(&band));
+    }
 }

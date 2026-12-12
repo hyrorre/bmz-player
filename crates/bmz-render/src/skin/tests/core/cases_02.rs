@@ -179,6 +179,22 @@ fn text_gradient_colors_are_multiplied_by_the_destination_color() {
 }
 
 #[test]
+fn kaleid_gradient_aliases_and_stops_multiply_destination_tint_and_fade() {
+    let aliases = gradient_style(r#","gradientTop":"ffff00","gradientBottom":"00ff00""#);
+    assert_eq!(aliases, gradient_style(r#","colorTop":"ffff00","colorBottom":"00ff00""#));
+    let multi = gradient_style(r#","gradientStops":[[0,"ffffff"],[0.69,"0000ff80"],[1,"ffffff"]]"#);
+    let base = multi.color;
+    let gradient = multi.with_alpha(0.5).gradient.unwrap();
+    assert_eq!(gradient.stops.len(), 3);
+    let (position, color) = gradient.stops[1];
+    assert_eq!(position, 0.69);
+    assert_eq!((color.r, color.g, color.b), (0.0, 0.0, base.b));
+    assert!(approx_eq(color.a, base.a * 0.5 * 128.0 / 255.0));
+    let invalid = gradient_style(r#","gradientStops":[[0.8,"ff0000"],[0.2,"ffffff"]]"#);
+    assert!(invalid.gradient.is_none());
+}
+
+#[test]
 fn text_gradient_fades_with_the_text() {
     let style = gradient_style(r#","colorTop":"ffffff","colorBottom":"ff0000""#);
     let faded = style.clone().with_alpha(0.5);

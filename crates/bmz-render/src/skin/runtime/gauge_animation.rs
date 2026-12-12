@@ -33,7 +33,7 @@ impl GaugeAnimationRuntime {
             .gauge
             .iter()
             .filter(|gauge| !document.gauges.iter().any(|other| other.id == gauge.id));
-        for gauge in document.gauges.iter().chain(fallback) {
+        for gauge in document.gauges.iter().chain(fallback).chain(&document.gauge_2p) {
             // Match skin_gauge_for_destination's precedence for duplicate ids.
             if state.gauge_random_indices.contains_key(&gauge.id) {
                 continue;
