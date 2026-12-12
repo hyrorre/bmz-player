@@ -74,17 +74,21 @@ pub(super) fn display_judgement(
     event: &JudgementEvent,
     combo: u32,
     display_time: TimeUs,
+    ghost: bool,
 ) -> DisplayJudgement {
+    // The ghost stores the judgement bucket only. Its scheduled note time is
+    // neither an input timestamp nor evidence of an exact hit.
+    let side = (!ghost).then_some(event.side);
     DisplayJudgement {
         lane: event.lane,
         judge: event.judge,
-        side: Some(event.side),
-        text: format!("{}{}", judge_text(event.judge), side_suffix(event.side)),
+        side,
+        text: format!("{}{}", judge_text(event.judge), side.map_or("", side_suffix)),
         combo: if event.judge == Judge::EmptyPoor { 0 } else { combo },
         delta_us: event.delta.0,
         time: display_time,
-        is_miss: event.judge == Judge::Poor,
-        timing_ms_suppressed: false,
+        is_miss: event.judge == Judge::Poor || (ghost && event.judge == Judge::EmptyPoor),
+        timing_ms_suppressed: ghost,
     }
 }
 
@@ -101,6 +105,9 @@ pub fn apply_fast_slow_display_filter(
     use crate::config::profile_config::FastSlowDisplayScope;
     snapshot.fast_slow_threshold_enabled = scope == FastSlowDisplayScope::ThresholdMs;
     for judgement in &mut snapshot.recent_judgements {
+        if snapshot.battle_ghost_lanes[judgement.lane.index()] {
+            continue;
+        }
         let suppress = match scope {
             FastSlowDisplayScope::Auto => judgement.judge == Judge::PGreat,
             FastSlowDisplayScope::ThresholdMs => {

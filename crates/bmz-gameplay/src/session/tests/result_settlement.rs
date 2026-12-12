@@ -1,4 +1,6 @@
 //! 採点の自然確定と、確定後に結果が変わらないことの回帰テスト。
+#[path = "result_settlement/ghost.rs"]
+mod ghost;
 #[path = "result_settlement/hold_timing.rs"]
 mod hold_timing;
 #[path = "result_settlement/negative_offset.rs"]
@@ -1231,6 +1233,7 @@ fn missed_long_notes_keep_settlement_past_the_tail_in_every_mode() {
 
 fn independent_replay(rival: GameSession, replay: ReplayPlayer) -> BattleOpponentSession {
     BattleOpponentSession {
+        ghost: None,
         conditional: Default::default(),
         judge: rival.judge,
         chart: rival.chart,

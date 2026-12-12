@@ -390,6 +390,9 @@ impl WinitApp {
 
     pub(super) fn apply_select_scroll_slider(&mut self, value: f32) {
         if self.select.ir_battle.active {
+            if self.select.ir_battle.loading {
+                return;
+            }
             let len =
                 self.select.select_ir.battle_entries_for(self.select.ir_battle.source_sha256).len();
             let Some(next) = select_scroll_slider_index(value, len) else {

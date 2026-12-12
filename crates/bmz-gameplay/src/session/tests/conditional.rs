@@ -429,6 +429,7 @@ fn battle_players_select_independently_before_same_time_inputs() {
         let mut session = session_with_autoplay(imported(body));
         let opponent = session_with_autoplay(imported(body));
         session.opponent.independent = Some(BattleOpponentSession {
+            ghost: None,
             replay_judge_rate_percent: 100,
             conditional: Default::default(),
             chart: opponent.chart,

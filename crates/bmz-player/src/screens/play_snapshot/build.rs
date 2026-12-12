@@ -266,6 +266,9 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
             ..opponent_render_snapshot(&opponent)
         }
     });
+    let ghost = session.opponent.independent.as_ref().and_then(|o| o.ghost.as_ref());
+    let battle_ghost_lanes =
+        if ghost.is_some() { session.display_only_lane_mask } else { [false; LANE_COUNT] };
     let mut snapshot = RenderSnapshot {
         audio_spectrum: [0.0; 32],
         stagefile_override: None,
@@ -390,9 +393,14 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         bga_layer: session
             .bga_enabled
             .then(|| {
-                current_keybound_bga_frame(session, cache, chart_now, bga_frames).or_else(|| {
-                    current_bga_frame(cache, chart_now, BgaEventKind::Layer, bga_frames)
-                })
+                current_keybound_bga_frame(
+                    session,
+                    cache,
+                    chart_now,
+                    bga_frames,
+                    &battle_ghost_lanes,
+                )
+                .or_else(|| current_bga_frame(cache, chart_now, BgaEventKind::Layer, bga_frames))
             })
             .flatten(),
         bga_layer2: session
@@ -402,7 +410,14 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         bga_poor: session
             .bga_enabled
             .then(|| {
-                current_poor_bga_frame(session, cache, chart_now, recent_judgements, bga_frames)
+                current_poor_bga_frame(
+                    session,
+                    cache,
+                    chart_now,
+                    recent_judgements,
+                    bga_frames,
+                    &battle_ghost_lanes,
+                )
             })
             .flatten(),
         bga_stretch: session.bga_stretch,
@@ -424,6 +439,8 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         bpm_graph_segments: Arc::clone(&cache.bpm_graph_segments),
         play_note_graphs: cache.play_note_graphs.clone(),
         autoplay: session.autoplay.as_ref().is_some_and(|autoplay| autoplay.is_full()),
+        battle_ghost_lanes,
+        battle_ghost_misses: ghost.and_then(|ghost| ghost.display_misses.clone()),
         // AUTO SCRATCH lanes stay display-only under full autoplay as well.
         auto_note_lanes: std::array::from_fn(|index| {
             !session.display_only_lane_mask[index]
@@ -480,7 +497,12 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
                     } else {
                         session.display_combo()
                     };
-                    display_judgement(event, combo, event.time)
+                    display_judgement(
+                        event,
+                        combo,
+                        event.time,
+                        battle_ghost_lanes[event.lane.index()],
+                    )
                 })
                 .collect()
         } else {
@@ -488,7 +510,14 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
                 .recent_display_judgements
                 .iter()
                 // 表示履歴は補正前の時刻で期限切れになるため、採点履歴とは件数が異なる。
-                .map(|event| display_judgement(&event.judgement, event.combo, event.display_time))
+                .map(|event| {
+                    display_judgement(
+                        &event.judgement,
+                        event.combo,
+                        event.display_time,
+                        battle_ghost_lanes[event.judgement.lane.index()],
+                    )
+                })
                 .collect()
         },
         fast_slow_threshold_enabled: false,

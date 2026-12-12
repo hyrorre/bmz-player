@@ -1127,6 +1127,7 @@ fn normal_session_battle_target_preloads_an_expanded_opponent_chart() {
     let options = PlaySessionOptions {
         session_mode: SessionMode::Normal,
         battle_opponent: Some(BattleOpponentOptions {
+            ghost: None,
             replay_player: Some(ReplayPlayer::default()),
             replay_judge_rate_percent: 100,
             gauge: None,
@@ -1239,6 +1240,7 @@ fn g_battle_target_replay_judges_its_chart_but_displays_primary_arrangement() {
         session_mode: SessionMode::GBattle,
         arrange: ArrangeOption::Mirror,
         battle_opponent: Some(BattleOpponentOptions {
+            ghost: None,
             replay_player: Some(ReplayPlayer::default()),
             replay_judge_rate_percent: 100,
             gauge: None,

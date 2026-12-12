@@ -235,6 +235,7 @@ pub struct PlaySessionOptions {
 
 #[derive(Debug, Clone)]
 pub struct BattleOpponentOptions {
+    pub ghost: Option<std::sync::Arc<[bmz_core::judge::Judge]>>,
     pub replay_player: Option<ReplayPlayer>,
     pub replay_judge_rate_percent: u16,
     pub gauge: Option<GaugeType>,

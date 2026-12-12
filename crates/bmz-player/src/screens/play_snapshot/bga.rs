@@ -6,6 +6,7 @@ pub(super) fn current_poor_bga_frame(
     render_now: TimeUs,
     recent_judgements: &[JudgementEvent],
     bga_frames: &BgaFrameCatalog,
+    ghost_lanes: &[bool; LANE_COUNT],
 ) -> Option<DisplayBgaFrame> {
     if session.hide_misslayer_on_good && recent_judgements == session.recent_judgements {
         poor_bga_from_events(
@@ -14,6 +15,7 @@ pub(super) fn current_poor_bga_frame(
             session
                 .recent_display_judgements
                 .iter()
+                .filter(|event| !ghost_lanes[event.judgement.lane.index()])
                 .map(|event| (&event.judgement, event.display_time)),
             bga_frames,
             session.poor_bga_duration_us,
@@ -24,7 +26,10 @@ pub(super) fn current_poor_bga_frame(
         poor_bga_from_events(
             cache,
             render_now,
-            recent_judgements.iter().map(|event| (event, event.time)),
+            recent_judgements
+                .iter()
+                .filter(|event| !ghost_lanes[event.lane.index()])
+                .map(|event| (event, event.time)),
             bga_frames,
             session.poor_bga_duration_us,
             session.hide_misslayer_on_good,
@@ -174,11 +179,17 @@ pub(super) fn current_keybound_bga_frame(
     cache: &PlayRenderSnapshotCache,
     render_now: TimeUs,
     bga_frames: &BgaFrameCatalog,
+    ghost_lanes: &[bool; LANE_COUNT],
 ) -> Option<DisplayBgaFrame> {
+    if session.chart.bga_keybound_events.is_empty() {
+        return None;
+    }
     let asset = bmz_chart::bga_keybound::keybound_bga_asset_at_time(
         &session.chart,
         render_now,
-        session.lane_keyon_started_at,
+        std::array::from_fn(|lane| {
+            if ghost_lanes[lane] { None } else { session.lane_keyon_started_at[lane] }
+        }),
     )?;
     let mut frame = bga_frames.get(&asset).copied()?;
     let tint = bga_tint_at_time(cache, BgaEventKind::Layer, render_now);

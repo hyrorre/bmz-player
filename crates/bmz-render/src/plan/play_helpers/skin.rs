@@ -70,6 +70,12 @@ pub(super) fn end_of_note(snapshot: &RenderSnapshot) -> bool {
     snapshot.duration.0 > 0 && snapshot.time.0 >= snapshot.duration.0
 }
 
+fn latest_player_judgement(
+    snapshot: &RenderSnapshot,
+) -> Option<&crate::snapshot::DisplayJudgement> {
+    snapshot.recent_judgements.iter().rev().find(|j| !snapshot.battle_ghost_lanes[j.lane.index()])
+}
+
 pub(super) fn push_play_text(
     text: &TextRenderer,
     commands: &mut Vec<DrawCommand>,
@@ -95,7 +101,7 @@ pub(super) fn push_play_text(
         &format!("G{}", snapshot.gauge.round() as u32),
         BitmapTextStyle { x: 0.885, y: 0.08, cell: 0.007, color: Color::rgb(0.8, 0.92, 0.86) },
     );
-    if let Some(judgement) = snapshot.recent_judgements.last() {
+    if let Some(judgement) = latest_player_judgement(snapshot) {
         text.push_text(
             commands,
             &format_delta_ms(judgement.delta_us),
@@ -115,7 +121,7 @@ pub(super) fn push_default_play_skin(
     snapshot: &RenderSnapshot,
 ) {
     let skin = default_play_skin(snapshot);
-    let recent_judgement = snapshot.recent_judgements.last();
+    let recent_judgement = latest_player_judgement(snapshot);
     let judge_text = recent_judgement.map(|judgement| judgement.text.clone()).unwrap_or_default();
     let judge_image = recent_judgement.and_then(|judgement| {
         let region_count = skin_context.document().map(|d| d.judge_region_count()).unwrap_or(1);
@@ -239,7 +245,7 @@ pub(super) fn default_play_skin(snapshot: &RenderSnapshot) -> SkinDefinition {
         });
     }
 
-    if snapshot.recent_judgements.last().is_some() {
+    if latest_player_judgement(snapshot).is_some() {
         objects.push(SkinObject {
             id: SkinObjectId(2),
             source: SkinSource::Text {

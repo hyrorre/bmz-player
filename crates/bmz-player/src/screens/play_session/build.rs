@@ -596,6 +596,18 @@ fn build_rule_session(
                 scored_total_notes,
                 rule_mode,
             );
+            let ghost =
+                opponent.ghost.filter(|_| opponent.replay_player.is_none()).and_then(|judges| {
+                    let ghost = bmz_gameplay::session::BattleGhost::new(&chart, judges);
+                    if ghost.is_none() {
+                        tracing::warn!(
+                            "battle ghost does not match the resolved chart, using autoplay"
+                        );
+                    }
+                    ghost
+                });
+            let publish_display_judgements =
+                session_mode.uses_battle_skin() && (ghost.is_none() || battle_presentation);
             bmz_gameplay::session::BattleOpponentSession {
                 conditional: bmz_gameplay::session::conditional::ConditionalRuntime::from_player(
                     opponent.replay_player.as_ref(),
@@ -639,11 +651,13 @@ fn build_rule_session(
                 base_judge_windows,
                 rule_mode,
                 score: ScoreState::for_rule_mode(key_mode, rule_mode),
-                autoplay: opponent.replay_player.is_none().then(AutoplayController::default),
+                autoplay: (opponent.replay_player.is_none() && ghost.is_none())
+                    .then(AutoplayController::default),
+                ghost,
                 replay_player: opponent.replay_player,
                 replay_judge_rate_percent: opponent.replay_judge_rate_percent,
                 display_uses_primary_arrangement: session_mode == SessionMode::GBattle,
-                publish_display_judgements: session_mode.uses_battle_skin(),
+                publish_display_judgements,
                 gauge_increase_started_at: None,
                 gauge_max_started_at: None,
                 full_combo_started_at: None,
@@ -800,6 +814,7 @@ fn build_rule_session(
         natural_result_settled_at: None,
         last_hcn_gauge_at: None,
     };
+    session.prepare_battle_ghost_misses();
     session.hispeed_change_base =
         crate::screens::play_snapshot::display_hispeed_for_session(&session);
     session

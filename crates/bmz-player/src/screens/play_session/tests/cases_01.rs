@@ -161,6 +161,7 @@ fn g_battle_keeps_primary_input_offset_auto_adjust_enabled() {
         PlaySessionOptions {
             session_mode: SessionMode::GBattle,
             battle_opponent: Some(BattleOpponentOptions {
+                ghost: None,
                 replay_player: None,
                 replay_judge_rate_percent: 100,
                 gauge: None,
@@ -196,6 +197,76 @@ fn g_battle_keeps_primary_input_offset_auto_adjust_enabled() {
 }
 
 #[test]
+fn g_battle_ghost_restarts_on_the_new_layout_and_rejects_wrong_note_counts() {
+    use crate::screens::play_start::{
+        BattleTarget, BattleTargetPlayback, PlayStartOptions, SeedScheme,
+        play_session_options_from_start,
+    };
+    use bmz_core::judge::Judge;
+    let target = BattleTarget {
+        provider: "local".into(),
+        score_id: String::new(),
+        player_id: String::new(),
+        player_name: "MYBEST".into(),
+        rank: 0,
+        ex_score: 1,
+        gauge: Some(GaugeType::Hard),
+        playback: BattleTargetPlayback::Seed {
+            arrange: ArrangeOption::Normal,
+            arrange_2p: ArrangeOption::Normal,
+            double_option: DoubleOption::Off,
+            packed_seed: None,
+            seed_scheme: SeedScheme::Unknown,
+        }
+        .with_ghost(vec![Judge::Great], 1)
+        .unwrap(),
+    };
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    for (lane, displayed) in [(Lane::Key1, Lane::Key8), (Lane::Key7, Lane::Key14)] {
+        let mut options = play_session_options_from_start(
+            &Default::default(),
+            PlayStartOptions {
+                session_mode: SessionMode::GBattle,
+                battle_target: Some(target.clone()),
+                ..Default::default()
+            },
+        );
+        options.play_config_key_mode = Some(KeyMode::K7);
+        let mut opponent = chart();
+        opponent.metadata.key_mode = KeyMode::K7;
+        opponent.lane_notes[Lane::Key1.index()].push(note(1, Lane::Key1, 1_000_000));
+        options.opponent_chart = Some(Arc::new(opponent));
+        let mut primary = chart();
+        primary.metadata.key_mode = KeyMode::K14;
+        primary.lane_notes[lane.index()].push(note(1, lane, 1_000_000));
+        primary.lane_notes[displayed.index()].push(note(2, displayed, 1_000_000));
+        let primary = Arc::new(primary);
+        let mut session = build_game_session(primary.clone(), &profile, options.clone());
+        session.audio_clock.pause_at(TimeUs(1_000_000));
+        bmz_gameplay::session::advance_session_frame(
+            &mut session,
+            &mut bmz_audio::queue::ScheduledSoundQueue::new(),
+        );
+        let rival = session.opponent.independent.as_ref().unwrap();
+        assert!(rival.autoplay.is_none() && rival.ghost.is_some());
+        assert_eq!(rival.score.ex_score(), 1);
+        assert_eq!(session.score.past_notes, 0);
+        assert_eq!(session.recent_judgements.last().unwrap().lane, displayed);
+        // A native DP chart has no display-only lanes for opponent judgements.
+        let mut dp_options = options.clone();
+        dp_options.play_config_key_mode = Some(KeyMode::K14);
+        let dp = build_game_session(primary.clone(), &profile, dp_options);
+        let rival = dp.opponent.independent.unwrap();
+        assert!(rival.ghost.is_some() && !rival.publish_display_judgements);
+        options.battle_opponent.as_mut().unwrap().ghost =
+            Some(Arc::from([Judge::Great, Judge::Poor]));
+        let fallback = build_game_session(primary, &profile, options);
+        let rival = fallback.opponent.independent.unwrap();
+        assert!(rival.autoplay.is_some() && rival.ghost.is_none());
+    }
+}
+
+#[test]
 fn battle_target_uses_battle_presentation_while_preserving_session_mode() {
     for (mode, index) in [(SessionMode::Normal, 0), (SessionMode::GBattle, 4)] {
         assert_battle_target_session_mode(mode, index);
@@ -220,6 +291,7 @@ fn assert_battle_target_session_mode(mode: SessionMode, index: u8) {
             play_config_key_mode: Some(KeyMode::K7),
             session_mode: mode,
             battle_opponent: Some(BattleOpponentOptions {
+                ghost: None,
                 replay_player: Some(ReplayPlayer::default()),
                 replay_judge_rate_percent: 100,
                 gauge: None,

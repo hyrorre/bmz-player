@@ -190,6 +190,19 @@ pub(crate) async fn fetch_ranking_with_limit(
         .await
 }
 
+pub(crate) async fn fetch_bms_ir_battle_ghost(
+    profile_root: &Path,
+    provider: &str,
+    base_url: &str,
+    score_id: &str,
+) -> anyhow::Result<Option<Vec<bmz_core::judge::Judge>>> {
+    let credentials =
+        ensure_fresh_credentials(profile_root, provider, base_url, now_unix_seconds()).await?;
+    super::bms_ir::BmsIrClient::new(base_url)?
+        .fetch_battle_ghost(score_id, &credentials.account_id, &credentials.access_token)
+        .await
+}
+
 fn now_unix_seconds() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

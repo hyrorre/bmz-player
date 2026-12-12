@@ -1,5 +1,19 @@
 use super::*;
 
+/// All options must come from the EX representative, including the gauge
+/// (the best lamp and its gauge can belong to a different attempt).
+pub(crate) struct BestBattleGhost {
+    pub ex_score: u32,
+    pub total_notes: u32,
+    pub gauge: String,
+    pub arrange: crate::select_options::ArrangeOption,
+    pub arrange_2p: crate::select_options::ArrangeOption,
+    pub double_option: crate::select_options::DoubleOption,
+    pub random_seed: Option<i64>,
+    pub seed_scheme: String,
+    pub encoded: String,
+}
+
 fn count_table(conn: &Connection) -> Result<&'static str> {
     // Older read-only profiles can be browsed before the next writable migration.
     Ok(if crate::storage::migration::table_exists(conn, "chart_select_counts")? {
@@ -10,6 +24,46 @@ fn count_table(conn: &Connection) -> Result<&'static str> {
 }
 
 impl ScoreDatabase {
+    /// Read a single row on opening the battle list. Do not load compressed
+    /// histories in the normal select list or apply pacemaker padding here.
+    pub(crate) fn best_battle_ghost(&self, key: ScoreKey) -> Result<Option<BestBattleGhost>> {
+        use crate::select_options::{ArrangeOption, DoubleOption};
+        self.conn
+            .query_row(
+                "SELECT b.ex_score, h.total_notes, h.gauge_type, h.arrange, h.arrange_2p,
+                    h.applied_double_option, h.random_seed,
+                    CASE WHEN h.source_kind = 'Lr2' THEN 'lr2' ELSE h.seed_scheme END, b.ghost
+             FROM score_best b JOIN score_history h ON h.id = b.best_score_history_id
+             WHERE b.chart_sha256 = ?1 AND b.ln_policy = ?2 AND b.double_option = ?3
+               AND b.rule_mode = ?4 AND b.ghost <> '' AND b.replay_path = ''
+               AND h.chart_sha256 = b.chart_sha256 AND h.ex_score = b.ex_score
+               AND h.ln_policy = b.ln_policy AND h.double_option = b.double_option
+               AND CASE h.rule_mode WHEN 'Lr2Oraja' THEN 'Lr2Oraja'
+                   WHEN 'Dx' THEN 'Dx' ELSE 'Beatoraja' END = b.rule_mode",
+                params![
+                    hash_to_hex(&key.chart_sha256),
+                    key.ln_policy.as_str(),
+                    key.double_option.as_str(),
+                    key.rule_mode.as_str()
+                ],
+                |row| {
+                    Ok(BestBattleGhost {
+                        ex_score: row.get(0)?,
+                        total_notes: row.get(1)?,
+                        gauge: row.get(2)?,
+                        arrange: ArrangeOption::from_persistent_str(&row.get::<_, String>(3)?),
+                        arrange_2p: ArrangeOption::from_persistent_str(&row.get::<_, String>(4)?),
+                        double_option: DoubleOption::from_persistent_str(&row.get::<_, String>(5)?),
+                        random_seed: row.get(6)?,
+                        seed_scheme: row.get(7)?,
+                        encoded: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     /// Any score key omitted from this window has at most the returned play count.
     pub(crate) fn top_played_chart_hashes(
         &self,

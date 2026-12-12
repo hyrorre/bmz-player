@@ -244,6 +244,7 @@ fn fast_slow_filter_applies_threshold_only_to_pgreat() {
             },
             1,
             TimeUs(1_000),
+            false,
         )
     };
 

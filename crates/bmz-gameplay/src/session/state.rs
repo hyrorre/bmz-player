@@ -438,6 +438,9 @@ pub struct BattleOpponentSession {
     pub score: ScoreState,
     pub gauge: GaugeState,
     pub replay_player: Option<ReplayPlayer>,
+    /// A judgement history has no input timestamps. It drives only the
+    /// opponent's score and presentation, without running the input judge.
+    pub ghost: Option<BattleGhost>,
     /// The opponent replay's recorded rate, independent of the primary clock.
     pub replay_judge_rate_percent: u16,
     /// Full autoplay fallback used when the provider has no input replay.

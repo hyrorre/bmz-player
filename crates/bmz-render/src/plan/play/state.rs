@@ -238,7 +238,7 @@ pub(in crate::plan) fn build_play_skin_state(
             snapshot
                 .recent_judgements
                 .iter()
-                .filter(|j| !j.is_miss)
+                .filter(|j| !j.is_miss && !snapshot.battle_ghost_lanes[j.lane.index()])
                 .map(|j| {
                     let index = match j.judge {
                         bmz_core::judge::Judge::PGreat => 0,

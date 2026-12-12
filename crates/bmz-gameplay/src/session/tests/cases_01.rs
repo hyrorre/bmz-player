@@ -67,6 +67,7 @@ fn independent_battle_opponent_replay_advances_without_taking_primary_lanes() {
     let mut session = session_with_autoplay(chart_with_keysound());
     session.autoplay = None;
     session.opponent.independent = Some(BattleOpponentSession {
+        ghost: None,
         conditional: Default::default(),
         chart: Arc::clone(&opponent_chart),
         key_mode: opponent_chart.metadata.key_mode,
@@ -151,6 +152,7 @@ fn independent_battle_opponent_without_replay_uses_autoplay() {
     session.autoplay = None;
     session.display_only_lane_mask[Lane::Key8.index()] = true;
     session.opponent.independent = Some(BattleOpponentSession {
+        ghost: None,
         conditional: Default::default(),
         chart: Arc::clone(&opponent_chart),
         key_mode: opponent_chart.metadata.key_mode,
@@ -205,6 +207,7 @@ fn independent_battle_opponent_applies_hcn_hold_and_release_ticks() {
         let mut session = session_with_autoplay((*chart).clone());
         session.gauge = GaugeState::new(bmz_core::clear::GaugeType::Normal, 160.0, 100);
         session.opponent.independent = Some(BattleOpponentSession {
+            ghost: None,
             conditional: Default::default(),
             chart: Arc::clone(&chart),
             key_mode: chart.metadata.key_mode,
