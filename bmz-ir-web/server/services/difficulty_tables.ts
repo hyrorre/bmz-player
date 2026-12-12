@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { BatchItem } from 'drizzle-orm/batch'
-import { and, asc, eq, exists, inArray, ne, not, notExists, or, sql, type SQL } from 'drizzle-orm'
+import { and, asc, eq, inArray, ne, not, notExists, or, sql, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/sqlite-core'
 import { db, schema } from 'hub:db'
 import type { IrDifficultyLabel, IrDifficultyTableOption } from '../../shared/types/ir'
@@ -170,6 +170,7 @@ export async function syncDifficultyTable(
   const generation = (options.generation ?? randomUUID)()
   const store = options.store ?? createDrizzleDifficultyTableStore(options.insertBatchSize)
   await persistDifficultyTableGeneration(store, tableId, generation, normalizedSource, table)
+  optionsCache = undefined
 
   return {
     tableId: difficultyTablePublicId(tableId),
@@ -246,7 +247,13 @@ function activeDifficultyGeneration() {
   )
 }
 
+// Cache only public catalog metadata. Other Worker isolates see a new generation
+// within a minute. Never share an in-flight D1 promise across requests.
+let optionsCache: { expires: number; tables: IrDifficultyTableOption[] } | undefined
+
 export async function listDifficultyTableOptions(): Promise<IrDifficultyTableOption[]> {
+  const now = Date.now()
+  if (optionsCache && optionsCache.expires > now) return optionsCache.tables
   const { difficultyTables: tables, difficultyTableEntries: entries } = schema
   const rows = await db
     .select({
@@ -262,7 +269,7 @@ export async function listDifficultyTableOptions(): Promise<IrDifficultyTableOpt
     .innerJoin(entries, activeDifficultyGeneration())
     .groupBy(tables.id)
     .orderBy(asc(tables.priority), asc(tables.name), asc(tables.id))
-  return rows.map(({ id: storageId, levelOrder, levels, ...table }) => {
+  const options = rows.map(({ id: storageId, levelOrder, levels, ...table }) => {
     const id = difficultyTablePublicId(storageId)
     return {
       ...table,
@@ -271,6 +278,8 @@ export async function listDifficultyTableOptions(): Promise<IrDifficultyTableOpt
       levels: levels.sort(compareDifficultyLevels(levelOrder)),
     }
   })
+  optionsCache = { expires: now + 60_000, tables: options }
+  return options
 }
 
 export function compareDifficultyLevels(levelOrder: string[]) {
@@ -315,15 +324,26 @@ function selectedDifficultyEntries(filter: DifficultyFilter) {
 }
 
 export function chartDifficultyCondition(filter: DifficultyFilter): SQL {
-  const selectedDifficulty = selectedDifficultyEntries(filter)
-  // An MD5 match in any active table suppresses every SHA-256 label for the chart.
-  return or(
-    exists(activeDifficultyEntries('md5', selectedDifficulty)),
-    and(
-      notExists(activeDifficultyEntries('md5')),
-      exists(activeDifficultyEntries('sha256', selectedDifficulty)),
-    ),
-  )!
+  const { charts, difficultyTableEntries: entries, difficultyTables: tables } = schema
+  // Resolve only members of the selected generation through the chart indexes.
+  // IN deduplicates repeated levels and entries before pagination and counting.
+  function matches(hash: 'md5' | 'sha256') {
+    return db
+      .select({ sha256: charts.sha256 })
+      .from(entries)
+      .innerJoin(tables, activeDifficultyGeneration())
+      .crossJoin(charts)
+      .where(
+        and(
+          selectedDifficultyEntries(filter),
+          ne(entries[hash], ''),
+          hash === 'md5' ? chartMd5Lookup(entries.md5) : chartSha256Match(),
+          // Any active MD5 label suppresses a SHA-256 match, even in another table.
+          hash === 'sha256' ? notExists(activeDifficultyEntries('md5')) : undefined,
+        ),
+      )
+  }
+  return inArray(charts.sha256, matches('md5').unionAll(matches('sha256')))
 }
 
 export function chartDifficultyLevelOrder(filter: DifficultyFilter): SQL {
@@ -1054,6 +1074,9 @@ function compareDifficultyRows(left: DifficultyLabelRow, right: DifficultyLabelR
 }
 
 export const __test = {
+  clearOptionsCache() {
+    optionsCache = undefined
+  },
   findBmstableMeta,
   parseDifficultyTableHeader,
   parseDifficultyTableEntries,

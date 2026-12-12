@@ -40,6 +40,8 @@ export default defineEventHandler(async (event) => {
 
   const listRequest = db
     .select({
+      // Avoid running the table membership query twice for the same page.
+      total: difficulty ? sql<number>`count(*) over ()` : sql<number>`0`,
       sha256: schema.charts.sha256,
       md5: schema.charts.md5,
       title: schema.charts.title,
@@ -64,15 +66,17 @@ export default defineEventHandler(async (event) => {
 
   const [charts, countRows, selectedDifficulty] = await Promise.all([
     listRequest,
-    countRequest,
+    difficulty ? null : countRequest,
     difficulty ? difficultyFilterLabel(difficulty) : null,
   ])
   const labels = await lookupDifficultyLabels(charts)
-  const total = Number(countRows[0]?.total ?? 0)
+  // An offset beyond the last row has no window value but still needs a total.
+  const counts = countRows ?? (!charts.length && offset > 0 ? await countRequest : null)
+  const total = Number(counts?.[0]?.total ?? charts[0]?.total ?? 0)
 
   return {
     difficulty_filter: selectedDifficulty,
-    charts: charts.map(({ md5: _md5, ...chart }) => ({
+    charts: charts.map(({ md5: _md5, total: _total, ...chart }) => ({
       ...chart,
       difficulty_labels: labels.get(chart.sha256) ?? [],
     })),

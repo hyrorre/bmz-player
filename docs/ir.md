@@ -738,6 +738,7 @@ Workerの更新前にD1のmigration `0018_score_cleanup_consistency.sql`と`0019
 - 難易度表を即時に同期する管理APIは、ログイン済みのユーザーのうち`NUXT_IR_ADMIN_USER_IDS`（カンマ区切り）に含まれるIDだけが実行できます。未設定の場合は全員を拒否します。
 - Cronと管理APIが重なった場合は、D1の期限付きのロックで片方を`already_running`としてスキップします。
 - LN難易度表は配布元の [header.json](http://flowermaster.web.fc2.com/lrnanido/gla/header.json) を取得します。IRの `legacySourceUrl` は従来の保存IDの計算だけに使い、同期が成功した時点で取得元の記録を更新します。Playerも旧Mocha URLを保存済みの場合は取得時だけ読み替え、既存のライブラリやコースの識別子を維持します。
+- 難易度表で絞り込んだ譜面一覧では、選択中の表の有効世代から登録済み譜面を引き、同じ譜面を1件にまとめてから件数とページを計算します。公開の表・レベル選択肢はWorkerごとに最長60秒保持し、同期が成功したWorkerでは直ちに破棄します。
 - 同期の失敗は、Cloudflare LogsへURLと原因を最大10件、各500文字まで記録します。全件が失敗した場合は、最初の原因を管理APIの502エラーにも含めます。
 
 ## クライアントバージョンの制限

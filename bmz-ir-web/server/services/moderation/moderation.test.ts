@@ -93,6 +93,7 @@ const scoresPostHandler = (await import('../../api/v1/scores.post')).default as 
 const accountDeleteHandler = (await import('../../api/v1/account/index.delete')).default as Handler
 const chartDeleteHandler = (await import('../../api/v1/charts/[sha256]/self-scores.delete'))
   .default as Handler
+const { __test: difficultyTest } = await import('../difficulty_tables')
 const courseScoresPostHandler = (await import('../../api/v1/course-scores.post')).default as Handler
 const clientVersionGetHandler = (await import('../../api/v1/admin/client-version.get'))
   .default as Handler
@@ -140,6 +141,7 @@ const ADMIN_IDS = new Set(['admin'])
 afterAll(() => client.close())
 
 beforeEach(async () => {
+  difficultyTest.clearOptionsCache()
   // 監査ログは追記専用 (DELETE トリガーで拒否) なので、テスト間の初期化は他のテーブルだけ行う。
   await db.delete(schema.replayObjects)
   await db.delete(schema.rivalRelationships)
@@ -1787,6 +1789,16 @@ describe('rankings, courses, and aggregates', () => {
       { tableId: 'insane', generation: 'current', level: '1' },
     ])
     const result = await difficultyTablesHandler(event({ path: '/api/v1/difficulty-tables' }))
+    const cached = await difficultyTablesHandler(event({ path: '/api/v1/difficulty-tables' }))
+    expect(cached.tables).toBe(result.tables)
+    const clock = spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
+    try {
+      const refreshed = await difficultyTablesHandler(event({ path: '/api/v1/difficulty-tables' }))
+      expect(refreshed.tables).not.toBe(result.tables)
+      expect(refreshed.tables).toEqual(result.tables)
+    } finally {
+      clock.mockRestore()
+    }
     expect(result.tables).toEqual([
       { id: 'insane', name: 'Insane', symbol: '★', levels: ['1'] },
       { id: 'stella', name: 'Stella', symbol: 'st', levels: ['10', '2', '3', '30'] },
@@ -1826,6 +1838,7 @@ describe('rankings, courses, and aggregates', () => {
     const level = { tableId: stellaStorageId, level: '1+', generation: 'current' }
     await db.insert(schema.difficultyTableEntries).values([
       { ...level, md5: md5s[0] },
+      { ...level, md5: md5s[0], sha256: hashes[0] },
       { ...level, sha256: hashes[1] },
       { ...level, sha256: hashes[2] },
       { ...level, sha256: hashes[3], generation: 'old' },
@@ -1849,6 +1862,10 @@ describe('rankings, courses, and aggregates', () => {
       levels: ['2', '1+'],
     })
     expect(first.pagination).toEqual({ limit: 1, offset: 0, total: 2, has_more: true })
+    expect(first.charts[0]).not.toHaveProperty('total')
+    const pastEnd = await chartsIndexHandler(event({ path: `${url}&offset=2` }))
+    expect(pastEnd.charts).toEqual([])
+    expect(pastEnd.pagination).toEqual({ limit: 1, offset: 2, total: 2, has_more: false })
     expect(first.difficulty_filter).toEqual({
       table_id: 'stella',
       table_name: 'Stella',
