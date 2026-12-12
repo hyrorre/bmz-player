@@ -266,6 +266,7 @@ impl WgpuRenderer {
             image_beatoraja_bilinear_pipeline: &self.image_beatoraja_bilinear_pipeline,
             image_add_pipeline: &self.image_add_pipeline,
             image_multiply_pipeline: &self.image_multiply_pipeline,
+            image_multiply_alpha_pipeline: &self.image_multiply_alpha_pipeline,
             image_invert_destination_pipeline: &self.image_invert_destination_pipeline,
             image_composite_pipelines: &self.image_composite_pipelines,
             image_subtract_pipeline: &self.image_subtract_pipeline,
@@ -274,7 +275,7 @@ impl WgpuRenderer {
             image_invert_pipeline: &self.image_invert_pipeline,
             image_bind_groups: &image_bind_groups,
             image_buffer: self.image_buffer.as_ref(),
-            text_pipeline: &self.text_pipeline,
+            text_pipelines: &self.text_pipelines,
             text_bind_group: text_bind_group.as_ref(),
             text_buffer: self.text_buffer.as_ref(),
         };

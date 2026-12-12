@@ -333,6 +333,15 @@ pub(super) fn load_lr2_csv_skin_value_with_path_context(
     tracing::debug!(path = %path.display(), "lr2 skin header load complete");
     apply_default_play_header_items(&mut header);
     apply_selected_header_options(&mut header, options);
+    // Keep the internal options and both CSV passes on the same mode.
+    // The header supplies the fallback when no LR2 chart mode is available.
+    if matches!(header.skin_type, 0..=4 | 12 | 13) {
+        for id in 160..=164 {
+            if let Some(&enabled) = runtime_options.get(&id) {
+                header.selected_ops.insert(id, enabled);
+            }
+        }
+    }
     let mut builder = CsvBuilder::with_path_context(context, header, files);
     builder.inherited_assets = inherited_assets.clone();
     tracing::debug!(path = %path.display(), "lr2 skin command file read begin");
@@ -458,15 +467,7 @@ fn load_header_with_context(
             continue;
         }
         match line.command.as_str() {
-            "SETOPTION" => {
-                let condition = processor.active_runtime_condition();
-                if condition.op.is_empty() && condition.not.is_empty() {
-                    processor.assign_option(
-                        parse_i32(line.fields.get(1)),
-                        parse_i32(line.fields.get(2)) >= 1,
-                    );
-                }
-            }
+            "SETOPTION" => processor.set_option(line, None),
             "RESOLUTION" => {
                 (header.w, header.h) = lr2_resolution(line);
                 header.resolution_fixed = true;
@@ -647,8 +648,8 @@ fn apply_derived_play_options(header: &mut Header) {
         header.selected_ops.entry(op).or_insert(false);
     }
     let mode_op = match header.skin_type {
-        0 | 12 | 13 => Some(160),
-        1 => Some(161),
+        0 | 12 => Some(160),
+        1 | 13 => Some(161),
         2 => Some(162),
         3 => Some(163),
         4 => Some(164),

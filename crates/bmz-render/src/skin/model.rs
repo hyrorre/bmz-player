@@ -382,6 +382,8 @@ pub enum BlendMode {
     Subtract,
     /// LR2 / beatoraja `blend=4`。描画済みの色へソース色を乗算する。
     Multiply,
+    /// LR2 MULA: interpolate between the destination and its product with the source.
+    MultiplyAlpha,
     /// beatoraja `blend=9`。反転した描画先RGBにソースRGBを乗算する。
     InvertDestination,
     /// 透明な render target へ通常 alpha 合成済みの offscreen texture 用。

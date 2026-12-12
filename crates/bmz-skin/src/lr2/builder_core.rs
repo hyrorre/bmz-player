@@ -95,7 +95,8 @@ impl<'a> CsvBuilder<'a> {
 
     pub(super) fn load_time_option_dependencies(&self) -> BTreeMap<i32, bool> {
         let mut dependencies = BTreeMap::new();
-        for id in 99_000..=99_003 {
+        // Play mode is also embedded in internal_enabled_options without an explicit #IF.
+        for id in (99_000..=99_003).chain(160..=164) {
             if let Some(value) = self.header.selected_ops.get(&id) {
                 dependencies.insert(id, *value);
             }

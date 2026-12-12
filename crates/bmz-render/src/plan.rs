@@ -124,6 +124,7 @@ pub enum DrawCommand {
         post_scale: Point,
     },
     Text {
+        blend: BlendMode,
         origin: Point,
         text: String,
         style: TextStyle,
@@ -403,6 +404,7 @@ fn push_output_text(
     let text = text.into();
     if !text.is_empty() {
         commands.push(DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin,
             text,
             caret: None,

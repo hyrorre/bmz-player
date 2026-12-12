@@ -287,7 +287,7 @@ fn build_text_frame_commands(
         .into_iter()
         .flat_map(|(commands, size)| commands.iter().map(move |command| (command, size)));
     for (command, surface) in commands {
-        let DrawCommand::Text { origin, text, style, caret, post_scale } = command else {
+        let DrawCommand::Text { origin, text, style, caret, post_scale, .. } = command else {
             continue;
         };
         let segment_end = match style.overflow {

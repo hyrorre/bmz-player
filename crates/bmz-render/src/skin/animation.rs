@@ -548,11 +548,7 @@ pub(super) fn skin_image_item_for_frame(
         frame.b as f32 / 255.0,
         // LR2 blend 0 disables destination-alpha blending. WMIX charts use
         // a=0 with this mode; texture transparency still applies normally.
-        if frame.lr2_style.is_some_and(|style| style.blend == 0) {
-            1.0
-        } else {
-            frame.a as f32 / 255.0
-        },
+        frame.destination_alpha(),
     );
     if frame.angle == 0 {
         return SkinRenderItem::Image {

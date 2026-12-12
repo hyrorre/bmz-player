@@ -26,6 +26,7 @@ pub fn push_text_command(commands: &mut Vec<DrawCommand>, text: &str, style: Bit
     }
 
     commands.push(DrawCommand::Text {
+        blend: crate::skin::BlendMode::Normal,
         origin: Point { x: style.x, y: style.y },
         text: text.to_string(),
         caret: None,

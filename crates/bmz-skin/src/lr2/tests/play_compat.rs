@@ -168,6 +168,55 @@ fn play_include_selects_one_autoplay_layout_and_records_its_dependency() {
 }
 
 #[test]
+fn lr2_conditions_preserve_extended_ids_and_reject_unrepresentable_ids() {
+    let mut processor = Processor::new(HashMap::from([(0, true), (900, false), (1908, true)]));
+    for (token, expected) in [
+        ("!900", true),
+        ("-900", true),
+        ("1908", true),
+        ("!1908", false),
+        ("-2147483648", false),
+        ("2147483648", false),
+    ] {
+        let line = parse_csv_line(&format!("#IF,{token}")).unwrap();
+        assert_eq!(processor.eval_if(&line).matches, expected, "{token}");
+    }
+}
+
+#[test]
+fn play_chart_mode_override_and_nonzero_setoption_apply_to_canvas_and_images() {
+    let root = unique_test_dir("bmz-lr2-play-mode-branches");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("battle.lr2skin");
+    fs::write(
+        &path,
+        "#INFORMATION,13,test,test\n#CUSTOMOPTION,Layout,900,Small,Large\n\
+         #SETOPTION,950,0\n#IF,161,!160,901\n#SETOPTION,950,-1\n#ENDIF\n\
+         #IF,950\n#IMAGE,large.png\n#SRC_IMAGE,0,0,0,0,1280,720,1,1,0,0\n\
+         #DST_IMAGE,0,0,0,0,1280,720,0,255,255,255,255,1\n\
+         #ELSE\n#IMAGE,small.png\n#SRC_IMAGE,0,0,0,0,640,480,1,1,0,0\n\
+         #DST_IMAGE,0,0,0,0,640,480,0,255,255,255,255,1\n#ENDIF\n",
+    )
+    .unwrap();
+    for (runtime, expected, width) in [
+        (BTreeMap::new(), "large.png", 1280),
+        (BTreeMap::from([(160, true), (161, false)]), "small.png", 640),
+    ] {
+        let loaded = load_lr2_csv_skin_value_with_runtime_options(
+            &path,
+            &BTreeMap::from([("Layout".into(), "Large".into())]),
+            &BTreeMap::new(),
+            &runtime,
+        )
+        .unwrap();
+        assert_eq!(loaded.value["source"][0]["path"], expected);
+        assert_eq!(loaded.value["w"], width);
+        assert_eq!(loaded.value["destination"][0]["dst"][0]["w"], width);
+        assert!(!loaded.dependencies.option_values.contains_key(&950));
+    }
+}
+
+#[test]
 fn result_fixed_conditions_keep_conditional_image_indices_stable() {
     let root = unique_test_dir("bmz-lr2-result-fixed-images");
     fs::create_dir_all(&root).unwrap();

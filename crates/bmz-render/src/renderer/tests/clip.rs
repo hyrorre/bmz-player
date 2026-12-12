@@ -187,7 +187,7 @@ fn clip_stack_preserves_hidden_geometry_text_cursors_and_effect_indices() {
         .steps
         .iter()
         .filter_map(|step| match step {
-            DrawStep::Text { range } => Some(range.clone()),
+            DrawStep::Text { range, .. } => Some(range.clone()),
             _ => None,
         })
         .collect();

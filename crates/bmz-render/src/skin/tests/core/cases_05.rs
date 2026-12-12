@@ -1,6 +1,47 @@
 use super::*;
 
 #[test]
+fn lr2_text_blend_follows_the_segment_through_to_the_draw_command() {
+    let document: SkinDocument = serde_json::from_value(serde_json::json!({
+        "w":100,"h":100,
+        "text":[{"id":"title","constantText":"TITLE"}],
+        "destination":[{"id":"title","lr2Timing":true,"loop":1300,"dst":[
+            {"time":0,"w":100,"h":20,"a":127,"lr2Style":{"blend":0,"filter":0,"center":0}},
+            {"time":200,"lr2Style":{"blend":5,"filter":0,"center":0}},
+            {"time":400,"lr2Style":{"blend":10,"filter":0,"center":0}},
+            {"time":600,"lr2Style":{"blend":11,"filter":0,"center":0}},
+            {"time":800,"lr2Style":{"blend":2,"filter":0,"center":0}},
+            {"time":1300,"lr2Style":{"blend":1,"filter":0,"center":0}}
+        ]}]
+    }))
+    .unwrap();
+    for (elapsed_ms, expected) in [
+        (0, BlendMode::Normal),
+        (200, BlendMode::Add),
+        (400, BlendMode::InvertRgb),
+        (600, BlendMode::MultiplyAlpha),
+        (1299, BlendMode::Add),
+        (1300, BlendMode::Normal),
+    ] {
+        let state = SkinDrawState { elapsed_ms, ..Default::default() };
+        let items =
+            document.static_render_items(&HashMap::new(), &state, &SkinTextState::default());
+        let mut commands = Vec::new();
+        append_skin_render_items(&mut commands, &items);
+        let [DrawCommand::Text { blend, style, .. }] = commands.as_slice() else {
+            panic!("{commands:?}")
+        };
+        assert_eq!(*blend, expected, "time={elapsed_ms}");
+        let alpha = if elapsed_ms == 0 { 1.0 } else { 127.0 / 255.0 };
+        assert!(approx_eq(style.color.a, alpha), "time={elapsed_ms}");
+    }
+    for raw in [5, 10, 11] {
+        assert_eq!(skin_blend_mode(raw), BlendMode::Normal);
+    }
+    assert_eq!(skin_blend_mode(112), BlendMode::Composite(12));
+}
+
+#[test]
 fn lr2_interpolation_uses_segment_acc_and_retains_segment_style() {
     let destination: SkinDestinationDef = serde_json::from_str(
         r#"{

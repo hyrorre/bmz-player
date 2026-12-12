@@ -204,6 +204,7 @@ impl WgpuRenderer {
         let image_add_pipeline = image(BlendMode::Add);
         let image_subtract_pipeline = image(BlendMode::Subtract);
         let image_multiply_pipeline = image(BlendMode::Multiply);
+        let image_multiply_alpha_pipeline = image(BlendMode::MultiplyAlpha);
         let image_invert_destination_pipeline = image(BlendMode::InvertDestination);
         let image_premultiplied_pipeline = image(BlendMode::Premultiplied);
         let image_invert_pipeline = image(BlendMode::InvertRgb);
@@ -231,7 +232,7 @@ impl WgpuRenderer {
         let image_textures = create_default_image_textures(&device, &queue, generation);
         let text_bind_group_layout = create_text_bind_group_layout(&device);
         let text_sampler = create_text_sampler(&device);
-        let text_pipeline = create_text_pipeline(&device, config.format, &text_bind_group_layout);
+        let text_pipelines = create_text_pipelines(&device, config.format, &text_bind_group_layout);
         let egui = EguiPainter::new(&device, config.format);
         if let Some(errors) = resource_errors.pop() {
             anyhow::bail!("failed to initialize renderer GPU resources: {errors}");
@@ -257,6 +258,7 @@ impl WgpuRenderer {
             image_beatoraja_bilinear_pipeline,
             image_add_pipeline,
             image_multiply_pipeline,
+            image_multiply_alpha_pipeline,
             image_invert_destination_pipeline,
             image_subtract_pipeline,
             image_premultiplied_pipeline,
@@ -283,7 +285,7 @@ impl WgpuRenderer {
             next_offscreen_rect_batch_texture_id: OFFSCREEN_RECT_BATCH_TEXTURE_BASE,
             image_buffer: None,
             image_buffer_capacity: 0,
-            text_pipeline,
+            text_pipelines,
             text_bind_group_layout,
             text_sampler,
             text_texture: None,

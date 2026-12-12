@@ -249,7 +249,7 @@ pub(super) fn create_image_pipeline(
     blend_mode: BlendMode,
 ) -> wgpu::RenderPipeline {
     let fragment_entry = match blend_mode {
-        BlendMode::Composite(_) => "fs_composite",
+        BlendMode::Composite(_) | BlendMode::MultiplyAlpha => "fs_composite",
         BlendMode::InvertRgb => "fs_invert",
         _ => "fs_main",
     };
@@ -259,6 +259,7 @@ pub(super) fn create_image_pipeline(
         BlendMode::Add => "bmz-render additive image pipeline",
         BlendMode::Subtract => "bmz-render subtractive image pipeline",
         BlendMode::Multiply => "bmz-render multiply image pipeline",
+        BlendMode::MultiplyAlpha => "bmz-render alpha multiply image pipeline",
         BlendMode::InvertDestination => "bmz-render invert destination image pipeline",
         BlendMode::Premultiplied => "bmz-render premultiplied image pipeline",
         BlendMode::LayerMask => "bmz-render layer-mask image pipeline",
@@ -408,6 +409,19 @@ pub(super) fn image_blend_state(blend_mode: BlendMode) -> wgpu::BlendState {
                 operation: wgpu::BlendOperation::Add,
             },
         },
+        // Premultiplied source: D * (S * A) + D * (1 - A).
+        BlendMode::MultiplyAlpha => wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Dst,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        },
         BlendMode::Multiply => wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::Zero,
@@ -496,11 +510,35 @@ pub(super) fn create_text_sampler(device: &wgpu::Device) -> wgpu::Sampler {
     })
 }
 
-pub(super) fn create_text_pipeline(
+pub(super) struct TextPipelines {
+    normal: wgpu::RenderPipeline,
+    add: wgpu::RenderPipeline,
+    subtract: wgpu::RenderPipeline,
+    multiply: wgpu::RenderPipeline,
+    multiply_alpha: wgpu::RenderPipeline,
+    invert_destination: wgpu::RenderPipeline,
+    invert_rgb: wgpu::RenderPipeline,
+}
+
+impl TextPipelines {
+    pub(super) fn get(&self, blend: BlendMode) -> &wgpu::RenderPipeline {
+        match blend {
+            BlendMode::Add => &self.add,
+            BlendMode::Subtract => &self.subtract,
+            BlendMode::Multiply => &self.multiply,
+            BlendMode::MultiplyAlpha => &self.multiply_alpha,
+            BlendMode::InvertDestination => &self.invert_destination,
+            BlendMode::InvertRgb => &self.invert_rgb,
+            _ => &self.normal,
+        }
+    }
+}
+
+pub(super) fn create_text_pipelines(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     bind_group_layout: &wgpu::BindGroupLayout,
-) -> wgpu::RenderPipeline {
+) -> TextPipelines {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("bmz-render text shader"),
         source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(TEXT_SHADER)),
@@ -511,61 +549,77 @@ pub(super) fn create_text_pipeline(
         immediate_size: 0,
     });
 
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("bmz-render text pipeline"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[wgpu::VertexBufferLayout {
-                array_stride: TEXT_INSTANCE_BYTES as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &[
-                    wgpu::VertexAttribute {
-                        offset: 0,
-                        shader_location: 0,
-                        format: wgpu::VertexFormat::Float32x4,
-                    },
-                    wgpu::VertexAttribute {
-                        offset: 16,
-                        shader_location: 1,
-                        format: wgpu::VertexFormat::Float32x4,
-                    },
-                    wgpu::VertexAttribute {
-                        offset: 32,
-                        shader_location: 2,
-                        format: wgpu::VertexFormat::Float32x4,
-                    },
-                    wgpu::VertexAttribute {
-                        offset: 48,
-                        shader_location: 3,
-                        format: wgpu::VertexFormat::Float32x4,
-                    },
-                    wgpu::VertexAttribute {
-                        offset: 64,
-                        shader_location: 4,
-                        format: wgpu::VertexFormat::Float32x4,
-                    },
-                ],
-            }],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    })
+    let create = |blend| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bmz-render text pipeline"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: TEXT_INSTANCE_BYTES as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            offset: 0,
+                            shader_location: 0,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 16,
+                            shader_location: 1,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 32,
+                            shader_location: 2,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 48,
+                            shader_location: 3,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 64,
+                            shader_location: 4,
+                            format: wgpu::VertexFormat::Float32x4,
+                        },
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(match blend {
+                    BlendMode::InvertRgb => "fs_invert",
+                    BlendMode::MultiplyAlpha => "fs_multiply_alpha",
+                    BlendMode::Multiply | BlendMode::InvertDestination => "fs_masked",
+                    _ => "fs_main",
+                }),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(image_blend_state(blend)),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    TextPipelines {
+        normal: create(BlendMode::Normal),
+        add: create(BlendMode::Add),
+        subtract: create(BlendMode::Subtract),
+        multiply: create(BlendMode::Multiply),
+        multiply_alpha: create(BlendMode::MultiplyAlpha),
+        invert_destination: create(BlendMode::InvertDestination),
+        invert_rgb: create(BlendMode::InvertRgb),
+    }
 }
 
 pub(super) const RECT_SHADER: &str = r#"
@@ -685,7 +739,7 @@ fn fs_invert(input: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(vec3<f32>(1.0) - pixel.rgb, pixel.a) * input.tint;
 }
 
-// CanvasComposite pipelines blend premultiplied color.
+// CanvasComposite and alpha-aware multiply use premultiplied color.
 @fragment
 fn fs_composite(input: VertexOutput) -> @location(0) vec4<f32> {
     let color = textureSample(image_texture, image_sampler, input.uv) * input.tint;
@@ -800,13 +854,36 @@ fn vs_main(
     return out;
 }
 
-@fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+fn glyph_color(input: VertexOutput, invert: bool) -> vec4<f32> {
     let glyph = textureSample(text_atlas, text_sampler, input.uv);
     // RGBA atlas: bitmap font は色付きグリフを保持。TTF は (1,1,1,coverage)。
     // tint と乗算してアルファブレンド用の最終色を出す。グラデーションの無い文字は
     // color_end が color と同じで t が 0 なので、tint は color のまま。
     let tint = mix(input.color, input.color_end, clamp(input.gradient_t, 0.0, 1.0));
-    return glyph * tint;
+    return vec4<f32>(select(glyph.rgb, vec3<f32>(1.0) - glyph.rgb, invert), glyph.a) * tint;
+}
+
+@fragment
+fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    return glyph_color(input, false);
+}
+
+@fragment
+fn fs_masked(input: VertexOutput) -> @location(0) vec4<f32> {
+    // These RGB blend factors ignore alpha. Exclude the empty atlas area.
+    let color = glyph_color(input, false);
+    if color.a == 0.0 { discard; }
+    return color;
+}
+
+@fragment
+fn fs_invert(input: VertexOutput) -> @location(0) vec4<f32> {
+    return glyph_color(input, true);
+}
+
+@fragment
+fn fs_multiply_alpha(input: VertexOutput) -> @location(0) vec4<f32> {
+    let color = glyph_color(input, false);
+    return vec4<f32>(color.rgb * color.a, color.a);
 }
 "#;

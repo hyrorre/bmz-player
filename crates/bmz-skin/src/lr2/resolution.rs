@@ -43,13 +43,7 @@ impl<'a> CsvBuilder<'a> {
                 continue;
             }
             if line.command == "SETOPTION" {
-                let condition = processor.active_runtime_condition();
-                if condition.op.is_empty() && condition.not.is_empty() {
-                    processor.assign_option(
-                        parse_i32(line.fields.get(1)),
-                        parse_i32(line.fields.get(2)) >= 1,
-                    );
-                }
+                processor.set_option(line, None);
                 continue;
             }
             if line.command == "INCLUDE" {

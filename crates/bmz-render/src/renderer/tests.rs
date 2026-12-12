@@ -118,6 +118,7 @@ fn sample_rect() -> DrawCommand {
 
 fn sample_text() -> DrawCommand {
     DrawCommand::Text {
+        blend: BlendMode::Normal,
         origin: Point { x: 0.1, y: 0.1 },
         text: "x".to_string(),
         caret: None,

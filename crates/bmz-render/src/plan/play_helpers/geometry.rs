@@ -140,6 +140,7 @@ fn push_bpm_guide_label(
         return;
     }
     commands.push(DrawCommand::Text {
+        blend: BlendMode::Normal,
         origin: Point { x: board.x + 0.004, y: play_object_y(board, lift, line.y) - 0.003 },
         text: line.label.clone(),
         style: TextStyle {
@@ -352,6 +353,7 @@ mod tests {
     fn text_global_fade_multiplies_each_resolved_alpha_once() {
         let a = 128.0 / 255.0;
         let mut commands = vec![DrawCommand::Text {
+            blend: BlendMode::Normal,
             origin: crate::plan::Point { x: 0.0, y: 0.0 },
             text: "TEXT".into(),
             style: crate::plan::TextStyle {
