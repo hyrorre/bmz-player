@@ -360,7 +360,7 @@ fn chart_memberships_sql(legacy: bool) -> String {
              UNION SELECT rowid FROM difficulty_table_entries WHERE md5 = ?2
          )"
     };
-    // Match Select's URL ranks (last position wins), then its table-name order for IR sources.
+    // Select appends the current account's sources before ranking URLs by their last position.
     format!(
         "SELECT dt.source_url, dt.name, dt.symbol, dte.level, dte.md5, dte.sha256
          FROM difficulty_table_entries dte
@@ -368,10 +368,10 @@ fn chart_memberships_sql(legacy: bool) -> String {
          WHERE ({hash_filter})
            AND (dt.source_url IN (SELECT value FROM json_each(?3))
              OR substr(dt.source_url, 1, length(?4)) = ?4)
-         ORDER BY COALESCE(
-             (SELECT MAX(CAST(key AS INTEGER)) FROM json_each(?3) WHERE value = dt.source_url),
-             json_array_length(?3)
-         ), dt.name, dt.source_url, dte.rowid"
+         ORDER BY CASE
+             WHEN substr(dt.source_url, 1, length(?4)) = ?4 THEN json_array_length(?3)
+             ELSE (SELECT MAX(CAST(key AS INTEGER)) FROM json_each(?3) WHERE value = dt.source_url)
+         END, dt.name, dt.source_url, dte.rowid"
     )
 }
 
@@ -534,7 +534,11 @@ mod tests {
             ["bmz-rian-table:current:1"],
         )
         .unwrap();
-        let sources = ["https://example.com/a".to_string(), "https://example.com/z".to_string()];
+        // A current account table can also be entered in the configured sources. Its
+        // last position in Select still comes from the appended IR source list.
+        let sources =
+            ["bmz-rian-table:current:00", "https://example.com/a", "https://example.com/z"]
+                .map(str::to_owned);
         let entries = list_chart_memberships(
             &conn,
             Some([0xab; 32]),
@@ -564,7 +568,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.level.as_str())
                 .collect::<Vec<_>>(),
-            ["EX", "sha conflict"],
+            ["06", "EX", "sha conflict"],
         );
         assert!(list_chart_memberships(&conn, None, None, &sources, None).unwrap().is_empty());
     }
