@@ -241,8 +241,13 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
                 }
             }
 
-            let prepared = match prepare_submission_inputs(profile_root, library_db, &row, options)
-            {
+            let prepared = match prepare_submission_inputs(
+                profile_root,
+                library_db,
+                &row,
+                options,
+                &mut report,
+            ) {
                 Ok(Some(prepared)) => prepared,
                 Ok(None) => {
                     report.skipped_missing_chart += 1;
@@ -255,13 +260,6 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
                 }
             };
             let PreparedSubmissionInputs { chart, analysis, replay_hash } = prepared;
-            if options.include_replay
-                && row.replay_path.as_deref().is_some_and(|path| !path.is_empty())
-                && replay_hash.is_none()
-            {
-                report.missing_replays += 1;
-            }
-
             report.candidates += 1;
             if options.dry_run {
                 continue;
@@ -357,27 +355,17 @@ fn prepare_submission_inputs(
     library_db: &LibraryDatabase,
     row: &BackfillScoreRow,
     options: &IrLocalUploadOptions,
+    report: &mut IrLocalUploadReport,
 ) -> Result<Option<PreparedSubmissionInputs>> {
     let Some(chart) = primary_chart_for_score(library_db, row.chart_sha256)? else {
         return Ok(None);
     };
-    if options.dry_run {
-        // 件数だけを数える。payload用の解析情報は読まず、replayはhashせず存在だけ確かめる。
-        let replay_present = options.include_replay
-            && replay_file_path(profile_root, row.replay_path.as_deref())
-                .is_some_and(|path| path.is_file());
-        return Ok(Some(PreparedSubmissionInputs {
-            chart,
-            analysis: None,
-            replay_hash: replay_present.then(String::new),
-        }));
-    }
-    let analysis = library_db.chart_analysis_by_chart_id(chart.chart_id)?;
-    let replay_hash = if options.include_replay {
-        replay_hash(profile_root, row.replay_path.as_deref())?
-    } else {
+    let analysis = if options.dry_run {
         None
+    } else {
+        library_db.chart_analysis_by_chart_id(chart.chart_id)?
     };
+    let replay_hash = replay_hash(profile_root, row, options, report)?;
     Ok(Some(PreparedSubmissionInputs { chart, analysis, replay_hash }))
 }
 
@@ -696,20 +684,36 @@ fn primary_chart_for_score(
     Ok(library_db.preferred_chart_metadata(sha256)?.into_iter().next().map(|source| source.chart))
 }
 
-fn replay_file_path(profile_root: &Path, replay_path: Option<&str>) -> Option<std::path::PathBuf> {
-    replay_path.filter(|value| !value.is_empty()).map(|path| profile_root.join(path))
-}
-
-fn replay_hash(profile_root: &Path, replay_path: Option<&str>) -> Result<Option<String>> {
-    let Some(path) = replay_file_path(profile_root, replay_path) else {
+fn replay_hash(
+    profile_root: &Path,
+    row: &BackfillScoreRow,
+    options: &IrLocalUploadOptions,
+    report: &mut IrLocalUploadReport,
+) -> Result<Option<String>> {
+    use super::bmz_official::{ReplayTooLarge, check_replay_size, read_replay_for_upload};
+    let Some(name) =
+        row.replay_path.as_deref().filter(|name| options.include_replay && !name.is_empty())
+    else {
         return Ok(None);
     };
+    let path = profile_root.join(name);
     if !path.is_file() {
+        report.missing_replays += 1;
         return Ok(None);
     }
-    let bytes = std::fs::read(&path)
-        .with_context(|| format!("failed to read replay file: {}", path.display()))?;
-    Ok(Some(hash_to_hex(&Sha256::digest(bytes))))
+    let result = if options.dry_run {
+        // Include the same size warning without reading or hashing the file.
+        check_replay_size(path.metadata()?.len()).map(|_| None).map_err(anyhow::Error::from)
+    } else {
+        read_replay_for_upload(&path).map(|bytes| Some(hash_to_hex(&Sha256::digest(bytes))))
+    };
+    match result {
+        Err(error) if error.is::<ReplayTooLarge>() => {
+            report.messages.push(format!("score {}: {error}; replay omitted", row.id));
+            Ok(None)
+        }
+        other => other.with_context(|| format!("failed to read replay file: {}", path.display())),
+    }
 }
 
 fn build_local_score_submission(

@@ -149,9 +149,8 @@ pub(super) async fn submit_replay_job(
     if replay_path.is_empty() {
         bail!("replay declared but local file path is empty for score {local_score_id}");
     }
-    let replay_path = replay_path.to_string();
-    let bytes =
-        std::fs::read(profile_root.join(&replay_path)).context("failed to read replay file")?;
+    let bytes = crate::ir::bmz_official::read_replay_for_upload(&profile_root.join(replay_path))
+        .context("failed to read replay file")?;
     let client = BmzOfficialIrClient::new(&provider.base_url, credentials.access_token)?;
     let target = client.replay_upload_url(&payload.remote_score_id).await?;
     let delete_state = pre_send_check.check()?;

@@ -592,7 +592,8 @@ rank=7, scope_rank=2  ライバル
 - 未検証のPUTごとに別のblobを保存し、現在のpending世代と一致した要求だけを`uploaded`にします。検証も読み出した保存先・hashとDBの現在値が一致するときだけ反映し、競合時は409を返します。再試行時はupload URLを取得し直します。古い世代・競合で採用されなかったblobは削除を試みます。
 - 本文は4 MiBまでです。Content-Lengthの有無・申告値にかかわらずストリームを読みながら制限し、超過時は読み取りを中止して413を返します。Cloudflare Worker・Nodeの両方で、リプレイアップロード以外の本文は256 KiBまでに制限します。
 - `GET /api/v1/scores/{id}/replay`は、`uploaded` / `verified`のリプレイについて、`download_url` / `expires_in`（300秒） / `hash` / `format` / `size_bytes` / `status`を返します。リプレイはランキングと同じく公開情報として扱います。
-- upload / verifyに失敗した場合は、replay jobだけを再試行し、成功したscoreを未送信には戻しません。
+- BMZ Playerは保存したリプレイが4 MiB（4,194,304バイト）を超えると、ローカルのファイルとハッシュを維持してスコアだけを送ります。上限ちょうどのファイルは送信できます。
+- upload / verifyに失敗しても、成功したscoreは送信済みのままです。通常の一時障害ではreplay jobだけを再試行します。既存のreplay jobで送信前に容量超過を検出した場合や、BMZ IRから413が返った場合は、そのjobの自動再試行を止め、失敗理由を残します。手動での再送は可能です。
 - `rejected`になったblobは削除し、DBのstatus・hash等は記録として残します。削除に失敗した場合は参照を保持し、定期清掃で再試行します。
 - `pending_upload`または未検証の`uploaded`の状態で24時間を過ぎた世代は、定期清掃で`rejected`にしてblobを削除します。時刻はその状態に移った`updated_at`を使います。再送時は新しいupload URLを取得します。`verified`は定期清掃の対象外です。
 - `bmz-player ir replay <SCORE_ID>`でダウンロードし、`bmz-player --boot-replay-file <PATH>`で再生できます。
@@ -1000,7 +1001,7 @@ payloadと署名は次のとおりです。
 
 - 送信の直前にdevice keyで署名し、サーバーでは`signed_backfill`として保存します。
 - `source_kind`、1P / 2Pの配置、実際に適用したDPオプションも送り、ランキング用の`double_option`とは別に、個別のスコアの履歴に保持します。
-- `--include-replay`を付けると、score payloadにリプレイのupload intentを付け、scoreが成功した後にreplay jobを作ります。replay jobの送信は、upload-localでは行わず、通常のworkerか`ir sync`が処理します。
+- `--include-replay`を付けると、4 MiB以内のリプレイについてscore payloadにupload intentを付け、scoreが成功した後にreplay jobを作ります。上限を超える場合は対象の履歴IDと理由を表示し、スコアは送信対象に残します。`--dry-run`でもサイズを確認します。replay jobは通常のworkerか`ir sync`が処理します。
 - 一括送信の`pass_notes`は保存済みの判定数から作り、`empty_poor`を除きます。BMZのローカル履歴でBP・CBに同数の未処理ノーツが記録されている場合は、総ノーツ数からその数を引きます。非消費BADなどで判定数と処理済み数が異なる途中FAILEDも、download-scoresで同じBP・CBに復元できます。
 - `pass_notes == notes`のまま保存されたFailedのスコアは、BP / CBの増分が同じ正の数で、そこから推定した処理済みの数が判定数と一致する場合だけ復元します。以前のbackfillと、`pass_notes`を省略していた以前の即時送信が対象です。非消費BADなどで判定数と処理済み数が異なる履歴は推定と一致しないため、取り込まずにエラーにします。
 - 履歴ごとのghostは、現在の`score_history`に保持していないため送りません。

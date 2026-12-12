@@ -704,6 +704,7 @@ fn finish_session_snapshot_result(
                 played_at,
                 replay_path: String::new(),
                 replay_sha256: None,
+                replay_size_bytes: 0,
                 replay_save_failed: false,
                 pending_replay: None,
                 slot_paths: [None, None, None, None],
@@ -1008,6 +1009,17 @@ fn enqueue_ir_jobs(
             return;
         }
     };
+    // Use the serialized byte count and hash from the save. Keep the full
+    // local replay and avoid reading it again on the result frame.
+    let replay_hash = match crate::ir::bmz_official::check_replay_size(
+        stored.replay_size_bytes as u64,
+    ) {
+        Ok(()) => stored.replay_sha256.clone(),
+        Err(error) => {
+            tracing::warn!(%error, score_id = stored.score_history_id, "sending score without replay");
+            None
+        }
+    };
     let mut payload = build_score_submission(
         &snapshot.chart,
         result,
@@ -1039,9 +1051,7 @@ fn enqueue_ir_jobs(
             bms_switch_choices: applied_arrange.bms_switch_choices.clone(),
             rule_mode: snapshot.rule_mode.as_str().to_string(),
             course_stage: finish_mode == FinishResultMode::CourseStage,
-            // 保存時に serialize 済みバイト列から計算した hash。プレイ終了
-            // 直後のフレームでリプレイファイルを読み直さない。
-            replay_hash: stored.replay_sha256.clone(),
+            replay_hash,
         },
     );
     // play_options is signed and persisted; `evidence` is reserved for the signature envelope.

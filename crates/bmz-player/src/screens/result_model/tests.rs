@@ -189,6 +189,7 @@ fn stored_result() -> StoredPlayResult {
         played_at: 0,
         replay_path: "replay/test.toml".to_string(),
         replay_sha256: None,
+        replay_size_bytes: 0,
         replay_save_failed: false,
         pending_replay: None,
         slot_paths: [None, None, None, None],

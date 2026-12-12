@@ -25,6 +25,82 @@ fn logs(data: &ProfileTestDir) -> Vec<serde_json::Value> {
         .collect()
 }
 
+#[tokio::test]
+async fn replay_size_limit_stops_auto_retry_only_for_permanent_replay_failures() {
+    use crate::storage::network_db::{IR_JOB_NO_AUTO_RETRY_AT, IrSendingLease};
+    use reqwest::StatusCode;
+    for (kind, status, stop) in [
+        (IrJobKind::Replay, None, true),
+        (IrJobKind::Replay, Some(StatusCode::PAYLOAD_TOO_LARGE), true),
+        (IrJobKind::Replay, Some(StatusCode::SERVICE_UNAVAILABLE), false),
+        (IrJobKind::Score, Some(StatusCode::PAYLOAD_TOO_LARGE), false),
+    ] {
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let mut job = claimed_job(&mut boot.network_db, kind, "bmz");
+        let error = if let Some(status) = status {
+            crate::ir::http_error::http_response_error("submission", status, "{}", None)
+        } else {
+            let root = &boot.profile_paths.root_dir;
+            std::fs::File::create(root.join("oversized"))
+                .unwrap()
+                .set_len(4 * 1024 * 1024 + 1)
+                .unwrap();
+            job.payload_json = r#"{"remote_score_id":"remote"}"#.into();
+            let mut lease = IrSendingLease { updated_at: 100, attempt_count: job.attempt_count };
+            let check = PreSendDeleteCheck::new(
+                &mut boot.network_db,
+                &job,
+                100,
+                std::time::Instant::now(),
+                &mut lease,
+            );
+            let mut provider = IrProviderConfig::bmz_ir();
+            provider.base_url = "invalid URL".into();
+            let credentials = IrStoredCredentials {
+                provider: "bmz".into(),
+                origin: String::new(),
+                account_id: "account".into(),
+                display_name: String::new(),
+                access_token: "test".into(),
+                refresh_token: String::new(),
+                expires_at: None,
+            };
+            let error =
+                submit_ir_job(root, &provider, &job, Some("oversized"), credentials, false, check)
+                    .await
+                    .err()
+                    .expect("must reject before requesting a URL");
+            assert!(format!("{error:#}").contains("4 MiB"), "{error:#}");
+            error
+        };
+        let mut report = IrSyncReport::default();
+        JobCompletion {
+            network_db: &mut boot.network_db,
+            report: &mut report,
+            logs_dir: &data.paths.logs_dir,
+            job: &job,
+            is_bmz_official: true,
+            now: 200,
+        }
+        .fail(error.context("wrapped"), FailureStage::Submission)
+        .unwrap();
+        let saved = boot.network_db.ir_score_jobs_for_local_score(kind, 42).unwrap().remove(0);
+        assert_eq!(saved.status, "failed");
+        assert_eq!(saved.next_attempt_at == IR_JOB_NO_AUTO_RETRY_AT, stop);
+        assert_eq!(
+            boot.network_db.claim_pending_ir_score_jobs(1_000_000, 1, false).unwrap().is_empty(),
+            stop
+        );
+        if stop {
+            assert_eq!(
+                boot.network_db.claim_pending_ir_score_jobs(1_000_000, 1, true).unwrap()[0].id,
+                job.id
+            );
+        }
+    }
+}
+
 #[test]
 fn failures_preserve_retry_after_and_record_each_job_once() {
     let data = ProfileTestDir::new();

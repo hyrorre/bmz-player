@@ -40,6 +40,37 @@ pub(crate) fn is_bmz_rival_provider(
 // Keep in sync with MAX_REPLAY_BYTES in bmz-ir-web/shared/constants/ir.ts.
 const MAX_REPLAY_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Debug)]
+pub(crate) struct ReplayTooLarge(u64);
+
+impl std::fmt::Display for ReplayTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BMZ IR replay exceeds the 4 MiB upload limit ({} bytes)", self.0)
+    }
+}
+
+impl std::error::Error for ReplayTooLarge {}
+
+pub(crate) fn check_replay_size(size: u64) -> std::result::Result<(), ReplayTooLarge> {
+    if size > MAX_REPLAY_BYTES as u64 {
+        return Err(ReplayTooLarge(size));
+    }
+    Ok(())
+}
+
+pub(super) fn read_replay_for_upload(path: &std::path::Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path)?;
+    let size = file.metadata()?.len();
+    check_replay_size(size)?;
+    // The file can grow between the metadata check and the read.
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(MAX_REPLAY_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    check_replay_size(bytes.len() as u64)?;
+    Ok(bytes)
+}
+
 #[derive(Debug, Clone)]
 pub struct BmzOfficialIrClient {
     base_url: Url,
@@ -188,6 +219,7 @@ impl BmzOfficialIrClient {
     /// upload-url で得た endpoint へ replay 本体を PUT する。
     /// server 側は認証 + 所有者チェックを行うため Bearer トークンを付ける。
     pub async fn upload_replay(&self, upload_url: &str, bytes: Vec<u8>) -> Result<()> {
+        check_replay_size(bytes.len() as u64)?;
         let upload_url = Url::parse(upload_url).context("invalid BMZ IR replay upload URL")?;
         anyhow::ensure!(
             upload_url.origin() == self.base_url.origin(),
@@ -739,6 +771,50 @@ mod tests {
         assert_eq!(scores[1].ln_policy, "ForceLn");
         assert_eq!(scores[1].play_seed, Some(42));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn replay_size_limit_guards_direct_put_before_contacting_the_endpoint() {
+        use tokio::io::AsyncReadExt;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/upload", listener.local_addr().unwrap());
+        let client = BmzOfficialIrClient::new(&url, "test").unwrap();
+        let too_large = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            client.upload_replay(&url, vec![0; MAX_REPLAY_BYTES + 1]),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(too_large.to_string().contains("4 MiB"));
+        let receive = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "PUT /upload HTTP/1.1\r\n");
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut bytes = vec![0; MAX_REPLAY_BYTES];
+            reader.read_exact(&mut bytes).await.unwrap();
+            assert!(bytes.iter().all(|&byte| byte == 42));
+            reader
+                .get_mut()
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(client.upload_replay(&url, vec![42; MAX_REPLAY_BYTES]), receive)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
     }
 
     #[tokio::test]

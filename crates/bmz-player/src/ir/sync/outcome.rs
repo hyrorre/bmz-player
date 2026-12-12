@@ -227,12 +227,20 @@ impl JobCompletion<'_> {
         };
         use crate::ir::rian_ir::RianSubmissionFailure;
         let rian_failure = RianSubmissionFailure::from_error(&error);
+        let oversized_replay = matches!(stage, FailureStage::Submission)
+            && self.is_bmz_official
+            && self.job.kind == IrJobKind::Replay
+            && (error.is::<crate::ir::bmz_official::ReplayTooLarge>()
+                || crate::ir::http_error::status_code_from_error(&error)
+                    == Some(reqwest::StatusCode::PAYLOAD_TOO_LARGE));
         let disposition = if self.is_deleted_score_error(&error) {
             FailureDisposition::Deleted
-        } else if matches!(
-            rian_failure,
-            Some(RianSubmissionFailure::Rejected | RianSubmissionFailure::Unknown)
-        ) {
+        } else if oversized_replay
+            || matches!(
+                rian_failure,
+                Some(RianSubmissionFailure::Rejected | RianSubmissionFailure::Unknown)
+            )
+        {
             FailureDisposition::NoAutoRetry
         } else if matches!(rian_failure, Some(RianSubmissionFailure::Retryable)) {
             FailureDisposition::RetryWithMinimumDelay

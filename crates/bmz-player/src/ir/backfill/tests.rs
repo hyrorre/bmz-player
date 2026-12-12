@@ -841,6 +841,53 @@ fn paging_fixture(histories: usize) -> (ScoreDatabase, LibraryDatabase, IrConfig
 }
 
 #[test]
+fn replay_size_limit_includes_exactly_four_mib_and_keeps_larger_scores() {
+    let root = tempfile::tempdir().unwrap();
+    let (scores, library, config, ids) = paging_fixture(3);
+    let mut network = test_network_db();
+    let exact = vec![0x41; 4 * 1024 * 1024];
+    std::fs::write(root.path().join("exact"), &exact).unwrap();
+    std::fs::File::create(root.path().join("over"))
+        .unwrap()
+        .set_len(exact.len() as u64 + 1)
+        .unwrap();
+    for (id, path) in ids.iter().zip(["exact", "over", "missing"]) {
+        scores
+            .conn()
+            .execute(
+                "UPDATE score_history SET replay_path=?1 WHERE id=?2",
+                rusqlite::params![path, id],
+            )
+            .unwrap();
+    }
+    for dry_run in [true, false] {
+        let report = enqueue_local_score_jobs(
+            root.path(),
+            &config,
+            &scores,
+            &library,
+            &mut network,
+            &IrLocalUploadOptions { include_replay: true, dry_run, ..Default::default() },
+            2000,
+        )
+        .unwrap();
+        assert_eq!(report.candidates, 3);
+        assert_eq!(report.enqueued, if dry_run { 0 } else { 3 });
+        assert_eq!((report.missing_replays, report.skipped_invalid), (1, 0));
+        assert_eq!(report.messages.len(), 1);
+        assert!(report.messages[0].contains(&format!("score {}", ids[1])));
+        assert!(report.messages[0].contains("4 MiB"));
+    }
+    let jobs = network.pending_ir_score_jobs(2000, 10).unwrap();
+    assert_eq!(jobs.len(), 3);
+    for job in jobs {
+        let payload: IrScoreSubmission = serde_json::from_str(&job.payload_json).unwrap();
+        let expected = (job.local_score_id == ids[0]).then(|| hash_to_hex(&Sha256::digest(&exact)));
+        assert_eq!(payload.replay.map(|r| r.hash), expected);
+    }
+}
+
+#[test]
 fn unlinked_course_stage_requires_opt_in_even_for_resend() {
     let (mut score_db, library_db, ir_config, singles) = paging_fixture(1);
     let chart = test_playable_chart("paged-backfill");

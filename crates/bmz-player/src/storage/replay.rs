@@ -360,6 +360,13 @@ pub fn save_replay(path: &Path, replay: &ReplayFile) -> Result<()> {
 /// 保存直後にファイルを読み直して hash を取るのを避けるため、
 /// serialize したテキストから直接計算する。
 pub fn save_replay_with_hash(path: &Path, replay: &ReplayFile) -> Result<String> {
+    Ok(save_replay_with_hash_and_size(path, replay)?.0)
+}
+
+pub(super) fn save_replay_with_hash_and_size(
+    path: &Path,
+    replay: &ReplayFile,
+) -> Result<(String, usize)> {
     save_replay_with_durability(path, replay, true)
 }
 
@@ -381,7 +388,7 @@ fn save_replay_with_durability(
     path: &Path,
     replay: &ReplayFile,
     sync_file: bool,
-) -> Result<String> {
+) -> Result<(String, usize)> {
     let (text, hash) = serialize_replay(replay)?;
 
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
@@ -392,7 +399,7 @@ fn save_replay_with_durability(
         tmp.as_file().sync_all()?;
     }
     tmp.persist(path).map_err(|error| error.error)?;
-    Ok(hash)
+    Ok((hash, text.len()))
 }
 
 pub fn load_replay(path: &Path) -> Result<ReplayFile> {
