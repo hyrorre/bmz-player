@@ -27,6 +27,8 @@ use super::types::{
     IrRivalsResponse, IrScoreSubmission, IrSubmitResponse,
 };
 
+mod ghost;
+
 pub const BMS_IR_PROVIDER: &str = "bms-ir";
 pub const BMS_IR_PRODUCTION_BASE_URL: &str = "https://www.bms-ir.org";
 
@@ -1056,6 +1058,83 @@ mod tests {
         let json = request_json(&request);
         assert_eq!(json["player_id"], 123);
         assert_eq!(json["game_token"], "secret-token");
+    }
+
+    #[tokio::test]
+    async fn battle_ghost_fetches_only_the_selected_score_and_preserves_judgements() {
+        use bmz_core::judge::Judge::{Bad, EmptyPoor, Good, Great, PGreat, Poor};
+
+        let (base_url, requests) = spawn_mock_server(vec![
+            ok(
+                r#"{"score_id":"s1","ghost":{"format":"beatoraja-judge-history","seed_scheme":"beatoraja","data":[0,1,2,3,4]}}"#,
+            ),
+            ok(
+                r#"{"score_id":"s2","ghost":{"format":"lr2-ghost-text","seed_scheme":"lr2","data":"@2qCBAZ"}}"#,
+            ),
+            ok(r#"{"score_id":"s3","ghost":null}"#),
+        ]);
+        let client =
+            BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(2)).unwrap();
+        for (score_id, expected) in [
+            ("s1", Some(vec![PGreat, Great, Good, Bad, Poor])),
+            ("s2", Some(vec![EmptyPoor, EmptyPoor, Great, PGreat, Great, PGreat, Good, Bad, Poor])),
+            ("s3", None),
+        ] {
+            let result = client.fetch_battle_ghost(score_id, "123", "secret-token").await.unwrap();
+            assert_eq!(result, expected);
+            let request = requests.recv().unwrap();
+            assert!(request.starts_with("POST /api/bmz-player/v1/ghost HTTP/1.1"));
+            assert_eq!(
+                request_json(&request),
+                serde_json::json!({"score_id": score_id, "player_id": 123, "game_token": "secret-token"})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn battle_ghost_rejects_mismatched_missing_and_invalid_data() {
+        let bodies = [
+            r#"{"score_id":"other","ghost":null}"#,
+            r#"{"score_id":"s"}"#,
+            r#"{"score_id":"s","ghost":null,"error":"invalid_score_id"}"#,
+            r#"{"score_id":"s","ghost":{"format":"unknown","data":[0]}}"#,
+            r#"{"score_id":"s","ghost":{"format":"beatoraja-judge-history","data":[5]}}"#,
+            r#"{"score_id":"s","ghost":{"format":"beatoraja-judge-history","data":[]}}"#,
+            r#"{"score_id":"s","ghost":{"format":"lr2-ghost-text","data":"D9999999999999999999999"}}"#,
+        ];
+        let (base_url, requests) = spawn_mock_server(bodies.into_iter().map(ok).collect());
+        let client =
+            BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(2)).unwrap();
+        for body in bodies {
+            assert!(client.fetch_battle_ghost("s", "123", "secret-token").await.is_err(), "{body}");
+            requests.recv().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn battle_ghost_limits_declared_and_chunked_response_sizes() {
+        let size = ghost::MAX_GHOST_RESPONSE_BYTES + 1;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let client =
+            BmsIrClient::new_with_timeout(&base_url, std::time::Duration::from_secs(10)).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").unwrap();
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            write!(stream, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size:x}\r\n")
+                .unwrap();
+            stream.write_all(&vec![b' '; size]).unwrap();
+            let _ = stream.write_all(b"\r\n0\r\n\r\n");
+        });
+        for _ in 0..2 {
+            let error = client.fetch_battle_ghost("s", "123", "token").await.unwrap_err();
+            assert!(error.to_string().contains("download size limit"), "{error}");
+        }
+        server.join().unwrap();
     }
 
     #[tokio::test]

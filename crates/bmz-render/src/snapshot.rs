@@ -523,6 +523,10 @@ pub struct RenderSnapshot {
     pub autoplay: bool,
     /// Partial autoplay lanes use LR2 AUTO sprites; full autoplay keeps normal sprites.
     pub auto_note_lanes: [bool; LANE_COUNT],
+    /// 2P判定列から生成したレーン。キー演出と判定はあるが、入力時差は持たない。
+    pub battle_ghost_lanes: [bool; LANE_COUNT],
+    /// 複製レーンの未入力判定から独立した、ゴーストの見逃し落下用の判定。
+    pub battle_ghost_misses: Option<Arc<bmz_gameplay::session::BattleGhostMisses>>,
     /// リプレイ再生中かどうか。プレイ中 FAST/SLOW 表示など、入力由来の表示制御に使う。
     pub replay_playback: bool,
     /// BMZ extension: frozen scoring rule mode index for Decide/Play.
@@ -778,7 +782,7 @@ pub struct VisibleLongNote {
 pub struct DisplayJudgement {
     pub lane: Lane,
     pub judge: Judge,
-    /// `None` = FAST/SLOW 表示なし（Auto または閾値以内の PGREAT）。
+    /// `None` = FAST/SLOW 表示なし（Auto・閾値以内の PGREAT、入力時差のない判定列）。
     pub side: Option<TimingSide>,
     pub text: String,
     pub combo: u32,
@@ -788,8 +792,7 @@ pub struct DisplayJudgement {
     /// ノートを押さずに通過した見逃し判定（Poor）。
     /// このとき「打鍵」は発生していないのでキービームやボム演出は不要。
     pub is_miss: bool,
-    /// PGREAT の閾値 ms フィルタ（bmz 独自拡張）で ±ms 表示 (ref 525) も非表示にする。
-    /// Auto (beatoraja 準拠) では常に false（beatoraja は 525 を常に供給する）。
+    /// PGREAT の閾値以内、または入力時差のない判定列では ±ms 表示 (ref 525..527) を隠す。
     pub timing_ms_suppressed: bool,
 }
 

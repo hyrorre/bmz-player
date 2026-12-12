@@ -878,6 +878,7 @@ fn valid_avg(value: Option<i64>) -> Option<i64> {
 
 use beatoraja_course::BeatorajaCourseIndex;
 use course::*;
+pub(crate) use ghost::decode_lr2_battle_ghost;
 use ghost::*;
 use options::*;
 use rows::*;

@@ -124,9 +124,29 @@ fn populate_visible_notes(
             let Some(alpha) = constant_object_alpha(session, lane_render_now, note.time) else {
                 continue;
             };
-            let processed_judge = (!session.chart.is_free_zone_inner(note.id))
-                .then(|| session.judge.judged_notes.get(&note.id).copied())
-                .flatten();
+            let processed_judge = if snapshot.battle_ghost_lanes[output_lane.index()]
+                && !reflected
+                && note.kind == NoteKind::Tap
+                && note.time < lane_render_now
+            {
+                // No input is sent to the cloned lanes. Only the ghost's own misses
+                // can remain below the judgement line, even after its timer expires.
+                if !keep_missed_notes {
+                    continue;
+                }
+                let Some(&miss) = snapshot
+                    .battle_ghost_misses
+                    .as_ref()
+                    .and_then(|misses| misses.get(&(output_lane, note.time)))
+                else {
+                    continue;
+                };
+                Some(miss)
+            } else {
+                (!session.chart.is_free_zone_inner(note.id))
+                    .then(|| session.judge.judged_notes.get(&note.id).copied())
+                    .flatten()
+            };
             // beatoraja LaneRenderer の PMS 見逃し POOR 描画と同じく、state 0 と BAD/POOR を対象にする。
             let pms_missed = keep_missed_notes
                 && note.kind == NoteKind::Tap

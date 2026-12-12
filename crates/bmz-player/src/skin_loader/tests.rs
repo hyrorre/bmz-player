@@ -97,6 +97,8 @@ fn with_shared_font_cache(
 mod adfx02_bpm_preview;
 #[path = "tests/animated_source.rs"]
 mod animated_source;
+#[path = "tests/battle_ghost.rs"]
+mod battle_ghost;
 #[path = "tests/cache.rs"]
 mod cache;
 #[path = "tests/chart_text.rs"]

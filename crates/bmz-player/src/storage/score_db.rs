@@ -31,6 +31,7 @@ mod database_delete;
 mod database_history;
 mod database_import;
 mod database_query;
+pub(crate) use database_query::BestBattleGhost;
 mod database_replay;
 mod database_stats;
 mod device_best;
@@ -39,6 +40,7 @@ pub(crate) use reconcile::migrate_battle_as_bests;
 mod rows;
 mod write;
 
+pub(crate) use codec::{MAX_BATTLE_GHOST_EVENTS, battle_ghost_judges, decode_battle_ghost};
 pub use codec::{decode_beatoraja_ghost, encode_beatoraja_ghost};
 #[cfg(test)]
 pub(crate) use database_delete::LOCAL_SCORE_DELETE_LOCK_FILE;

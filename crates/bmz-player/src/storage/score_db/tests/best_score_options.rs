@@ -8,6 +8,31 @@ fn database() -> ScoreDatabase {
 }
 
 #[test]
+fn battle_ghost_uses_the_ex_representative_and_never_replaces_a_full_replay() {
+    let mut db = database();
+    let mut best = record(20, ClearType::Normal);
+    best.arrange = "Random".into();
+    best.random_seed = Some(42);
+    best.seed_scheme = "beatoraja_24bit_v1".into();
+    db.insert_score(&best).unwrap();
+    let mut lamp = record(18, ClearType::Hard);
+    lamp.gauge_type = Some(GaugeType::Hard);
+    db.insert_score(&lamp).unwrap();
+    let key = key(best.chart_sha256);
+    let ghost = db.best_battle_ghost(key).unwrap().unwrap();
+    assert_eq!(ghost.ex_score, 20);
+    assert_eq!(ghost.total_notes, 10);
+    assert_eq!(ghost.gauge, "Normal");
+    assert_eq!(ghost.random_seed, Some(42));
+    assert_eq!(ghost.arrange, crate::select_options::ArrangeOption::Random);
+    assert_eq!(decode_battle_ghost(&ghost.encoded).unwrap(), vec![Judge::PGreat; 10]);
+    let mut replay = record(22, ClearType::Normal);
+    replay.replay_path = "best.toml".into();
+    db.insert_score(&replay).unwrap();
+    assert!(db.best_battle_ghost(key).unwrap().is_none());
+}
+
+#[test]
 fn best_score_options_follow_score_history_including_imports_and_flip() {
     let mut db = database();
     let mut best = record(20, ClearType::Normal);

@@ -1,0 +1,78 @@
+use anyhow::{Context, Result, bail};
+use bmz_core::judge::Judge;
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::{BmsIrClient, authenticated_request_value, parse_player_id};
+use crate::storage::score_db::battle_ghost_judges;
+use crate::storage::score_import::decode_lr2_battle_ghost;
+
+pub(super) const MAX_GHOST_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Deserialize)]
+struct GhostResponse {
+    score_id: String,
+    // Only an explicit null represents a score without a ghost.
+    #[serde(deserialize_with = "Option::deserialize")]
+    ghost: Option<Ghost>,
+    error: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "format", content = "data")]
+enum Ghost {
+    #[serde(rename = "beatoraja-judge-history")]
+    History(Vec<u8>),
+    #[serde(rename = "lr2-ghost-text")]
+    Lr2(String),
+}
+
+impl BmsIrClient {
+    /// Fetch once on opponent selection. A retry delay would block the play launch.
+    pub(crate) async fn fetch_battle_ghost(
+        &self,
+        score_id: &str,
+        player_id: &str,
+        game_token: &str,
+    ) -> Result<Option<Vec<Judge>>> {
+        if score_id.trim().is_empty() {
+            bail!("BMS-IR battle score ID is empty");
+        }
+        let request = authenticated_request_value(
+            parse_player_id(player_id)?,
+            game_token,
+            "score_id",
+            Value::String(score_id.to_owned()),
+        )?;
+        let mut response = self
+            .http
+            .post(self.endpoint("/api/bmz-player/v1/ghost")?)
+            .json(&request)
+            .send()
+            .await
+            .context("failed to request BMS-IR battle ghost")?;
+        if !response.status().is_success() {
+            bail!("BMS-IR battle ghost request failed: {}", response.status());
+        }
+        if response.content_length().is_some_and(|n| n > MAX_GHOST_RESPONSE_BYTES as u64) {
+            bail!("BMS-IR battle ghost exceeds the download size limit");
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if chunk.len() > MAX_GHOST_RESPONSE_BYTES - bytes.len() {
+                bail!("BMS-IR battle ghost exceeds the download size limit");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let body: GhostResponse =
+            serde_json::from_slice(&bytes).context("invalid BMS-IR battle ghost response")?;
+        if body.error.is_some() || body.score_id != score_id {
+            bail!("BMS-IR battle ghost response does not match the requested score");
+        }
+        match body.ghost {
+            Some(Ghost::History(codes)) => battle_ghost_judges(&codes).map(Some),
+            Some(Ghost::Lr2(text)) => decode_lr2_battle_ghost(&text).map(Some),
+            None => Ok(None),
+        }
+    }
+}
