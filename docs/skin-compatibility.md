@@ -189,7 +189,10 @@ GPU scissorへ反映します。notes・songlist・judgeの外枠、Ambient合�
   Battleの相手側表示、スクラッチ回転速度に対応します。
 - [リザルト](../crates/bmz-render/src/skin/tests/result/cases_03.rs)の曲別グラフとレベル、
   ゲージ脱落地点、SELECT入力、判定分布の背景制御に対応します。
-- 万華鏡の画面遷移（`kaleidomosh`）、9K Battle、24K / 48K、Footpedal、Arenaは対象外です。
+- [24K / 48Kの通常プレイ](../crates/bmz-player/src/skin_loader/tests/keyboard.rs)はPiano / Separateと
+  ホイールの左右配置に対応します。Kaleidには24K BATTLE専用のスキンはありません。
+- PlayのJudge Historyは下段の判定グラフに対応します。上段の判定タイミング表示は未対応です。
+- 万華鏡の画面遷移（`kaleidomosh`）、9K Battle、Footpedal、Arenaは対象外です。
   同梱スキンや素材はBMZの配布物に含めません。
 
 ### Luaの推論とruntime

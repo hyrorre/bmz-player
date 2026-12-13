@@ -84,7 +84,8 @@ ZIPのSHA-256は `9AA11AC665D759E6D84412187B3E29EEA9990CC8014AA2F3D1E6663D2DC47B
   既存SocialSkinの描画定義とKaleid 9鍵の画像順は変更前の実行同士でも差が出た。
   Kaleidの通常・コースリザルトではSELECT入力に応じて描画コールバックの結果が変化した。
 - スキンのGHOSTは表示種別を保存する。保存済みスコアやゴースト対戦データは変更しない。
-  ローカルで独立した2Pを操作する機能、`kaleidomosh`、9鍵Battle、24・48鍵、Footpedal、Arenaは対象外。
+  ローカルで独立した2Pを操作する機能、`kaleidomosh`、9鍵Battle、Footpedal、Arenaは対象外。
+  初回検証から除外した24・48鍵は[追加検証](2026-12-14-kaleid-keyboard.md)後に通常プレイの対応対象に含めた。
 - KaleidBeat本体との同条件の実画面比較、手動プレイ、実コントローラー、音の試聴、実際のIR通信、他OSは未確認。
   ログと描画結果は検証機の `G:\bmz-kaleid-01a26c13\logs` と `output` に置き、共有しない。
   外部スキン、検証用のDB・プロフィール、画像はコミットに含めない。
