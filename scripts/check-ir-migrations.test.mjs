@@ -1,4 +1,9 @@
 import { expect, test } from 'bun:test'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import {
   checkBuildMigrations,
   checkMigrationHistory,
@@ -41,3 +46,33 @@ test('deployment fails on missing intermediate migrations and unreadable history
     expect(() => checkMigrationHistory(files, bad)).toThrow()
   }
 })
+
+// libSQL accepts wider intermediate results than D1, including UPDATE ... FROM in 0028.
+test('all IR migrations apply to an isolated local D1 database', () => {
+  const cli = fileURLToPath(
+    new URL('bin/wrangler.js', import.meta.resolve('wrangler/package.json')),
+  )
+  const dir = mkdtempSync(join(tmpdir(), 'bmz-ir-d1-'))
+  const d1 = (...args) =>
+    execFileSync(
+      'node',
+      [cli, 'd1', ...args, '--config', 'wrangler.jsonc', '--local', '--persist-to', dir],
+      {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'inherit'],
+        env: {
+          ...process.env,
+          CI: 'true',
+          WRANGLER_SEND_METRICS: 'false',
+          WRANGLER_LOG_PATH: join(dir, 'logs'),
+        },
+      },
+    )
+  try {
+    d1('migrations', 'apply', 'DB')
+    const ledger = d1('execute', 'DB', '--json', '--command', 'SELECT name FROM d1_migrations')
+    checkMigrationHistory(readdirSync('server/db/migrations/sqlite'), JSON.parse(ledger))
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+  }
+}, 60_000)

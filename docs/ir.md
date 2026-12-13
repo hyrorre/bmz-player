@@ -1214,9 +1214,11 @@ Worker設定が必要な`cf:types`はbuild後に実行します。
 続く[`0028_resolve_best_score_ties.sql`](../server/db/migrations/sqlite/0028_resolve_best_score_ties.sql) は、同じ区分の採用済み履歴が複数ある場合に、日時とスコアIDまで含めて代表と各指標の参照先を再計算します。
 5項目のベスト値が保存値と一致し、参照先が異なる行だけを更新します。代表に付随する入力機器・日時・検証状態なども更新されるため、移行時に同点内の表示順が変わる場合があります。元の投稿履歴と各ベスト値は変更しません。
 
-1. ローカルでは `bun run db:migrate` で適用します。隔離したDBを使う場合は `bunx wrangler d1 migrations apply DB --local --persist-to <検証用ディレクトリ>` を使います。
+1. ローカルでは `bun run db:migrate` で適用します。隔離したDBを使う場合は `bunx wrangler d1 migrations apply DB --config wrangler.jsonc --local --persist-to <検証用ディレクトリ>` を使います。
 2. 本番は運用担当者が対象DB、復旧用バックアップ、未適用の移行一覧と実行時間を確認し、旧版からの書き込みを止めてから、承認を得た範囲で `bun run db:migrate:remote` を実行します。修正版に切り替えてから投稿を再開します。
 3. 適用済み一覧で0027と0028を確認し、同点の履歴がある譜面で代表の `score_id` と `best_ex_score_id`、各項目の参照先が正しいプレイを指すことを照合します。再実行時に参照先が正しければ更新は発生しません。
+
+旧版の0028が `too many columns in result set` で停止した場合は、対象DBの `d1_migrations` で0027が適用済み、0028が未適用であることを確認し、修正版で上の手順を再開します。0028が適用済みなら再適用は不要です。移行履歴を手動で変更する必要はありません。
 
 ### 検証
 
@@ -1227,6 +1229,7 @@ bunx vue-tsc --noEmit
 bun run test:ir
 ```
 
+`bun run test:ir` は一時ディレクトリのローカルD1にWranglerで全移行を適用し、移行履歴を照合します。libSQLのテストだけでは検出できないD1の列数制限もこの経路で確認します。
 翻訳変更では`bun run test:i18n`も使います。Webのみの変更にRust全テストは原則不要です。
 
 スコア送信の負荷は`bun run bench:ir:score-batch`で、単曲とバッチの要求数・D1の呼び出し・SQL文・処理時間を比べられます。
