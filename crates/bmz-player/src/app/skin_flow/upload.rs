@@ -803,6 +803,8 @@ impl WinitApp {
             preserve_dynamic_timers,
         );
         if kind == SkinKind::Select {
+            let owned = self.owned_key_filter_active();
+            self.select.list_loader.set_owned_keys(owned, &self.boot);
             self.sync_detail_menu_order();
             if shared_changed && self.current_scene_kind() == AppSceneKind::Result {
                 // A Select setting can finish loading while Result is already on screen.

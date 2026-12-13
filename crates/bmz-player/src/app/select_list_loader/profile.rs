@@ -1,6 +1,58 @@
 use super::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+#[test]
+#[ignore = "reads the configured library and compares cold and warm KEYS queries"]
+fn profile_owned_key_modes() -> Result<()> {
+    let data = PathBuf::from(std::env::var_os("BMZ_DATA_DIR").expect("set BMZ_DATA_DIR"));
+    let config = toml::from_str(&std::fs::read_to_string(data.join("config.toml"))?)?;
+    let roots = enabled_root_paths(&config);
+    let path = data.join("library.db");
+    let fixture = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let boot = fixture.boot();
+    let mut request = tests::request(&boot, SelectListAction::CycleOwnedKeys(true));
+    request.library_path = path.clone();
+    request.app_config = config;
+    let cache = OwnedKeyCache::default();
+    let mut expected = cache.modes(&path, roots.clone())?;
+    expected.sort();
+    assert!(!expected.is_empty());
+    let mut baseline = None;
+    for cached in [false, true] {
+        let mut times = Vec::new();
+        let mut lists = Vec::new();
+        for _ in 0..7 {
+            let start = Instant::now();
+            let mut modes = if cached {
+                cache.modes(&path, roots.clone())?
+            } else {
+                LibraryDatabase::open_read_only(&path)?.chart_modes_in_song_roots(&roots)?
+            };
+            times.push(start.elapsed());
+            modes.sort();
+            assert_eq!(modes, expected);
+            let start = Instant::now();
+            let prepared = load_with_cache(&request, cached.then_some(&cache))?.prepared.unwrap();
+            lists.push(start.elapsed());
+            let result = (
+                prepared.mode_filter,
+                prepared.items.iter().map(select_item_key).collect::<Vec<_>>(),
+            );
+            assert_eq!(baseline.get_or_insert_with(|| result.clone()), &result);
+        }
+        times.sort();
+        lists.sort();
+        eprintln!("owned KEYS root list cached={cached} median={:?} samples={lists:?}", lists[3]);
+        eprintln!(
+            "owned KEYS cached={cached} roots={} modes={} median={:?} samples={times:?}",
+            roots.len(),
+            expected.len(),
+            times[3]
+        );
+    }
+    Ok(())
+}
+
 fn benchmark_request() -> Result<SelectListRequest> {
     anyhow::ensure!(std::env::var_os("BMZ_DATA_DIR").is_some(), "set BMZ_DATA_DIR to a fixture");
     let paths = crate::paths::resolve_app_paths()?;
