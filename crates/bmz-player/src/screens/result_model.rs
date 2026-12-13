@@ -313,6 +313,8 @@ impl ResultGraphCollector {
         }
         self.graph.hit_error_ring = bmz_render::snapshot::HitErrorRingSnapshot {
             values: session.hit_error_ring.values,
+            times_ms: session.hit_error_ring.times_ms,
+            sequence: session.hit_error_ring.sequence,
             index: session.hit_error_ring.index,
         };
         for event in judgements.iter().filter(|event| event.affects_score) {

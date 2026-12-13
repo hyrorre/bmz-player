@@ -696,6 +696,8 @@ pub struct RenderSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HitErrorRingSnapshot {
     pub values: [i64; bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
+    pub times_ms: [i64; bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
+    pub sequence: u64,
     pub index: usize,
 }
 
@@ -704,6 +706,8 @@ impl Default for HitErrorRingSnapshot {
         Self {
             values: [bmz_gameplay::hit_error::HIT_ERROR_EMPTY;
                 bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
+            times_ms: [0; bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
+            sequence: 0,
             index: 0,
         }
     }

@@ -5,6 +5,7 @@ mod qwilight;
 mod select;
 mod text;
 mod timing;
+pub(in crate::skin) mod timing_effects;
 mod visualizer;
 
 pub(super) use hit_error::hiterror_visualizer_items;

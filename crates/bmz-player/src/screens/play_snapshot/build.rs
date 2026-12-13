@@ -530,6 +530,8 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         skin_events: Vec::new(),
         hit_error_ring: bmz_render::snapshot::HitErrorRingSnapshot {
             values: session.hit_error_ring.values,
+            times_ms: session.hit_error_ring.times_ms,
+            sequence: session.hit_error_ring.sequence,
             index: session.hit_error_ring.index,
         },
         full_combo_elapsed_ms: session.full_combo_started_at.and_then(|started_at| {

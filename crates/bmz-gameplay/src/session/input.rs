@@ -43,7 +43,7 @@ pub fn update_recent_judgements(session: &mut GameSession, events: &[JudgementEv
         if !event.affects_score {
             continue;
         }
-        session.hit_error_ring.push_judgement(event.judge, event.delta.0);
+        session.hit_error_ring.push_at(event.judge, event.delta.0, event.time.0);
         if is_misslayer_judge(event.judge) {
             // An older miss delivered later never replaces the latest one.
             if session.last_miss_judgement_time.is_none_or(|last| last <= event.time) {

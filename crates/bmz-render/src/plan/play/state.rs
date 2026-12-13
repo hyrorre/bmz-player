@@ -256,6 +256,9 @@ pub(in crate::plan) fn build_play_skin_state(
         course_stage: snapshot.course_stage,
         hit_error_ring: snapshot.hit_error_ring.values,
         hit_error_ring_index: snapshot.hit_error_ring.index,
+        hit_times_ms: snapshot.hit_error_ring.times_ms,
+        hit_sequence: snapshot.hit_error_ring.sequence,
+        hit_clock_ms: snapshot.time.0 / 1000,
         audio_spectrum: snapshot.audio_spectrum,
         qwilight_timing: if skin.document().is_some_and(|d| {
             d.qwilight_visualizer

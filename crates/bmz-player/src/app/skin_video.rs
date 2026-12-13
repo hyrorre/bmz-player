@@ -272,6 +272,9 @@ pub(super) fn play_skin_video_draw_state(
         course_stage: snapshot.course_stage,
         hit_error_ring: snapshot.hit_error_ring.values,
         hit_error_ring_index: snapshot.hit_error_ring.index,
+        hit_times_ms: snapshot.hit_error_ring.times_ms,
+        hit_sequence: snapshot.hit_error_ring.sequence,
+        hit_clock_ms: snapshot.time.0 / 1000,
         skin_loaded: snapshot.seamless_play_entry || snapshot.ready_elapsed_time.is_some(),
         resource_load_progress: snapshot.resource_load_progress,
         ..bmz_render::skin::SkinDrawState::default()

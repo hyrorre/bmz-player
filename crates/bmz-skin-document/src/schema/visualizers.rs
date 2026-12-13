@@ -178,9 +178,11 @@ pub struct SkinHitErrorVisualizerDef {
     pub transparent: i32,
     #[serde(default = "default_true_int", rename = "drawDecay")]
     pub draw_decay: i32,
+    #[serde(flatten)]
+    pub effects: TimingEffects,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct SkinTimingVisualizerDef {
     #[serde(default, deserialize_with = "deserialize_skin_id")]
     pub id: String,
@@ -208,6 +210,93 @@ pub struct SkinTimingVisualizerDef {
     pub transparent: i32,
     #[serde(default = "default_true_int", rename = "drawDecay")]
     pub draw_decay: i32,
+    #[serde(default = "default_hiterror_alpha")]
+    pub alpha: f32,
+    #[serde(default = "default_timing_window", rename = "windowLength")]
+    pub window_length: i32,
+    #[serde(flatten)]
+    pub effects: TimingEffects,
+}
+
+fn default_timing_window() -> i32 {
+    100
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimingDirection {
+    FastLeft,
+    FastRight,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryFade {
+    None,
+    Linear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AverageMethod {
+    None,
+    Ema,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerShape {
+    None,
+    Triangle,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerPosition {
+    Top,
+    Bottom,
+    TopInside,
+    BottomInside,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerTrigger {
+    Scene,
+    Average,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimingAnimation {
+    Static,
+    Once,
+    Hold,
+    Loop,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TimingEffects {
+    pub direction: Option<TimingDirection>,
+    pub history_lifetime: Option<u32>,
+    pub history_fade: Option<HistoryFade>,
+    pub history_image: Option<String>,
+    pub history_width: Option<u32>,
+    pub history_height: Option<u32>,
+    pub history_animation: Option<TimingAnimation>,
+    pub average_method: Option<AverageMethod>,
+    pub average_smoothing: Option<u32>,
+    pub average_line: Option<bool>,
+    pub marker_shape: Option<MarkerShape>,
+    pub marker_position: Option<MarkerPosition>,
+    pub marker_width: Option<u32>,
+    pub marker_height: Option<u32>,
+    pub marker_gap: Option<i32>,
+    pub marker_color: Option<String>,
+    pub marker_image: Option<String>,
+    pub marker_animation: Option<TimingAnimation>,
+    pub marker_trigger: Option<MarkerTrigger>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -136,6 +136,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                 ) {
                     return Some(self.hiterror_visualizer_render_items(
                         visualizer,
+                        sources,
                         destination,
                         frame,
                         state,
@@ -162,6 +163,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                 ) {
                     return Some(self.timing_visualizer_render_items(
                         visualizer,
+                        sources,
                         destination,
                         frame,
                         state,

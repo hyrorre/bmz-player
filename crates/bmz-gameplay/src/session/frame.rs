@@ -220,7 +220,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         }
         let other = &mut comparison.session;
         for event in comparison.frame_judgements.iter().filter(|e| e.affects_score) {
-            other.hit_error_ring.push_judgement(event.judge, event.delta.0);
+            other.hit_error_ring.push_at(event.judge, event.delta.0, event.time.0);
         }
         if other.scoring_closed_at.is_some() {
             continue;

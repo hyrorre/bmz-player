@@ -3,6 +3,7 @@ use crate::skin::*;
 pub(in crate::skin::document_render) fn hiterror_visualizer_items(
     document: &SkinDocument,
     visualizer: &SkinHitErrorVisualizerDef,
+    sources: &HashMap<String, SkinDocumentTexture>,
     destination: &SkinDestinationDef,
     frame: ResolvedSkinFrame,
     state: &SkinDrawState,
@@ -25,13 +26,17 @@ pub(in crate::skin::document_render) fn hiterror_visualizer_items(
     // All geometry is in SkinHitErrorVisualizer's internal pixmap until push().
     // Both line width and horizontal timing offsets scale with the destination.
     let center_x = ((layout.width - line_width) / 2.0).trunc();
+    let fx = &visualizer.effects;
+    let effects = super::timing_effects::Effects::new(document, sources, fx, frame, destination);
+    let direction = if fx.direction == Some(TimingDirection::FastRight) { -1. } else { 1. };
     let timing_x = |sample: i64| {
         // BMZ records input minus note time (FAST < 0), opposite to beatoraja's
         // recentJudges. Preserve FAST on the left and SLOW on the right.
         center_x
-            + (sample.clamp(-center_ms as i64, center_ms as i64) as f32 * layout.width
-                / (center_ms * 2.0 + 1.0))
-                .trunc()
+            + direction
+                * (sample.clamp(-center_ms as i64, center_ms as i64) as f32 * layout.width
+                    / (center_ms * 2.0 + 1.0))
+                    .trunc()
     };
     let mut items = Vec::new();
     if visualizer.hiterror_mode == 1 {
@@ -39,7 +44,8 @@ pub(in crate::skin::document_render) fn hiterror_visualizer_items(
         let recent = &state.hit_error_ring;
         let index = state.hit_error_ring_index % recent.len();
         for age in (1..=window).rev() {
-            let sample = recent[(index + recent.len() - window + age) % recent.len()];
+            let slot = (index + recent.len() - window + age) % recent.len();
+            let sample = recent[slot];
             if sample == bmz_gameplay::hit_error::HIT_ERROR_EMPTY {
                 continue;
             }
@@ -64,15 +70,37 @@ pub(in crate::skin::document_render) fn hiterror_visualizer_items(
                     ][judge],
                 )
             } else {
-                let color = hit_error_color(&visualizer.line_color);
-                color.with_alpha(color.a * (2.0 * age as f32 / window as f32).min(1.0))
+                hit_error_color(&visualizer.line_color)
             };
             let (y, height) = if visualizer.draw_decay == 1 {
                 ((window - age) as f32, (age * 2) as f32)
             } else {
                 (0.0, layout.height)
             };
-            layout.push(&mut items, timing_x(sample), y, line_width, height, color);
+            let opacity = if visualizer.color_mode == 1 {
+                1.
+            } else {
+                (2. * age as f32 / window as f32).min(1.)
+            };
+            let x = timing_x(sample);
+            let offset =
+                ((x + line_width * 0.5) / layout.width - 0.5) * frame.w.unsigned_abs() as f32;
+            if let Some(alpha) = effects.history(
+                &mut items,
+                offset,
+                state.hit_clock_ms.saturating_sub(state.hit_times_ms[slot]),
+                opacity,
+                height / layout.height,
+            ) {
+                layout.push(
+                    &mut items,
+                    x,
+                    y,
+                    line_width,
+                    height,
+                    color.with_alpha(color.a * alpha),
+                );
+            }
         }
     }
     // The centre line covers individual hits, and the EMA covers the centre line.
@@ -84,9 +112,35 @@ pub(in crate::skin::document_render) fn hiterror_visualizer_items(
         layout.height,
         hit_error_color(&visualizer.center_color),
     );
-    let ema_x = timing_x(state.hit_error_ema.get(&visualizer.id).copied().unwrap_or(0));
+    let ema_x = match fx.average_method {
+        Some(AverageMethod::None) => return items,
+        Some(AverageMethod::Ema) => {
+            let Some(value) = state.timing_average.get(&visualizer.id) else {
+                return items;
+            };
+            (layout.width - line_width) * 0.5
+                + direction * value.clamp(-center_ms, center_ms) * layout.width
+                    / (center_ms * 2. + 1.)
+        }
+        None => timing_x(state.hit_error_ema.get(&visualizer.id).copied().unwrap_or(0)),
+    };
     let ema_color = hit_error_color(&visualizer.ema_color);
-    if matches!(visualizer.ema_mode, 1 | 3) {
+    let line = matches!(visualizer.ema_mode, 1 | 3);
+    let triangle = matches!(visualizer.ema_mode, 2 | 3);
+    if fx.marker_shape.is_some()
+        || fx.marker_image.is_some()
+        || fx.marker_position.is_some()
+        || fx.marker_color.is_some()
+        || fx.marker_width.is_some()
+        || fx.marker_height.is_some()
+        || fx.marker_gap.is_some()
+    {
+        let scale = frame.w.unsigned_abs() as f32 / layout.width;
+        let x = (ema_x + (line_width - layout.width) * 0.5) * scale;
+        effects.average(&mut items, x, line_width * scale, ema_color, state, line, triangle);
+        return items;
+    }
+    if fx.average_line.unwrap_or(line) {
         layout.push(&mut items, ema_x, 0.0, line_width, layout.height, ema_color);
     }
     if matches!(visualizer.ema_mode, 2 | 3) {

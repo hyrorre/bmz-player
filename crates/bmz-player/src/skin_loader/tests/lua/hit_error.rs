@@ -1,6 +1,66 @@
 use super::*;
 
 #[test]
+#[ignore = "requires an offscreen GPU"]
+fn timing_effects_json_skin_shares_sheet_and_draws_outside_strip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("play.json");
+    image::save_buffer(
+        dir.path().join("fx.png"),
+        &[255, 0, 0, 255, 0, 255, 0, 255],
+        2,
+        1,
+        image::ColorType::Rgba8,
+    )
+    .unwrap();
+    fs::write(
+        &path,
+        r#"{
+        "type":0,"w":320,"h":180,
+        "source":[{"id":"src","path":"fx.png"}],
+        "image":[{"id":"fx","src":"src","w":2,"h":1,"divx":2,"cycle":200}],
+        "hiterrorvisualizer":[{"id":"test","width":301,"historyImage":"fx",
+            "historyWidth":16,"historyHeight":20,"historyAnimation":"hold","drawDecay":0,
+            "averageMethod":"ema","alpha":1,"averageLine":false,"markerImage":"fx",
+            "markerWidth":16,"markerHeight":10,"markerGap":4,"markerPosition":"top"}],
+        "destination":[{"id":"test","dst":[{"x":10,"y":80,"w":300,"h":20}]}]
+    }"#,
+    )
+    .unwrap();
+    let decoded = decode_beatoraja_skin_with_options(
+        &path,
+        SkinKind::Play,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let mut renderer = Renderer::default();
+    renderer
+        .attach_offscreen(bmz_render::renderer::SurfaceSize { width: 320, height: 180 })
+        .unwrap();
+    install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
+        .unwrap();
+    let mut frame = bmz_render::snapshot::RenderSnapshot {
+        time: TimeUs(1_000_000),
+        play_elapsed_time: TimeUs(1_000_000),
+        resources_loaded: true,
+        ready_elapsed_time: Some(TimeUs(1_000_000)),
+        key_mode: KeyMode::K7,
+        duration: TimeUs(20_000_000),
+        ..Default::default()
+    };
+    frame.hit_error_ring.index = 1;
+    frame.hit_error_ring.sequence = 1;
+    frame.hit_error_ring.values[1] = 30;
+    frame.hit_error_ring.times_ms[1] = 700;
+    renderer.render_scene(AppSceneSnapshot::Play(frame)).unwrap();
+    let pixels = renderer.read_offscreen_rgba().unwrap();
+    let pixel = |y: usize| &pixels[(y * 320 + 190) * 4..][..3];
+    assert_eq!(pixel(71), [255, 0, 0], "static marker above strip");
+    assert_eq!(pixel(90), [0, 255, 0], "last frame of hit animation");
+}
+
+#[test]
 #[ignore = "requires installed Play skins and an offscreen GPU"]
 fn play_visualizers_follow_live_history_in_installed_skins() {
     let paths = test_app_paths();

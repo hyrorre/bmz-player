@@ -3,11 +3,12 @@ macro_rules! skin_document_render_graph_visualizer_methods {
         fn hiterror_visualizer_render_items(
             &self,
             visualizer: &SkinHitErrorVisualizerDef,
+            sources: &HashMap<String, SkinDocumentTexture>,
             destination: &SkinDestinationDef,
             frame: ResolvedSkinFrame,
             state: &SkinDrawState,
         ) -> Vec<SkinRenderItem> {
-            graph::hiterror_visualizer_items(self, visualizer, destination, frame, state)
+            graph::hiterror_visualizer_items(self, visualizer, sources, destination, frame, state)
         }
 
         fn gaugegraph_render_items(
@@ -118,13 +119,21 @@ macro_rules! skin_document_render_graph_visualizer_methods {
         fn timing_visualizer_render_items(
             &self,
             visualizer: &SkinTimingVisualizerDef,
+            sources: &HashMap<String, SkinDocumentTexture>,
             destination: &SkinDestinationDef,
             frame: ResolvedSkinFrame,
             state: &SkinDrawState,
             timing_points: &[crate::snapshot::ResultTimingPoint],
         ) -> Vec<SkinRenderItem> {
             if state.play_screen {
-                return graph::play_timing_items(self, visualizer, destination, frame, state);
+                return graph::play_timing_items(
+                    self,
+                    visualizer,
+                    sources,
+                    destination,
+                    frame,
+                    state,
+                );
             }
             if timing_points.is_empty() {
                 return Vec::new();

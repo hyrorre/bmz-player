@@ -1,6 +1,164 @@
 use super::*;
 use serde_json::json;
 
+fn effect_document(kind: &str) -> SkinDocument {
+    serde_json::from_value(json!({"type":0,"w":1000,"h":1000,
+        "image":[{"id":"sheet","src":"fx","w":64,"h":16,"divx":4,"cycle":400,"timer":999}],
+        (kind):[{"id":"fx","direction":"fast_left","width":301,"judgeWidthMillis":150,
+            "windowLength":100,"drawDecay":0,"historyImage":"sheet","historyLifetime":400,
+            "historyWidth":14,"historyHeight":50,"historyAnimation":"once","historyFade":"linear",
+            "averageMethod":"ema","alpha":0.5,"averageLine":false,"markerImage":"sheet",
+            "markerWidth":16,"markerHeight":10,"markerGap":3,"markerPosition":"top",
+            "markerAnimation":"loop","markerTrigger":"average"}],
+        "destination":[{"id":"fx","dst":[{"x":350,"y":450,"w":301,"h":100}]}]
+    }))
+    .unwrap()
+}
+
+fn sources() -> HashMap<String, SkinDocumentTexture> {
+    HashMap::from([(
+        "fx".to_owned(),
+        SkinDocumentTexture {
+            source_id: "fx".to_owned(),
+            texture: SkinTextureId(42),
+            source_size: SkinImageSize { width: 64., height: 16. },
+        },
+    )])
+}
+
+fn hit(s: &mut SkinDrawState, time: i64, delta: i64) {
+    s.hit_sequence += 1;
+    s.hit_error_ring_index = (s.hit_error_ring_index + 1) % 100;
+    s.hit_error_ring[s.hit_error_ring_index] = delta;
+    s.hit_times_ms[s.hit_error_ring_index] = time;
+    s.hit_clock_ms = time;
+}
+
+#[test]
+fn timing_effects_independent_frames_lifetime_and_marker() {
+    for kind in ["timingvisualizer", "hiterrorvisualizer"] {
+        let doc = effect_document(kind);
+        let mut s = state();
+        hit(&mut s, 100, -30);
+        hit(&mut s, 300, 10);
+        let images = |s: &SkinDrawState| {
+            doc.static_image_render_items(&sources(), s)
+                .into_iter()
+                .filter_map(|item| match item {
+                    SkinRenderItem::Image { rect, uv, tint, .. } => Some((rect, uv.x, tint.a)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut runtime = DynamicTimerRuntime::default();
+        s.hit_clock_ms = 350;
+        runtime.advance(&doc, &mut s, 350);
+        let mut items = images(&s);
+        assert_eq!(items.len(), 3);
+        let (marker, uv, _) = items.pop().unwrap();
+        near(marker.y, 0.437);
+        near(marker.width, 0.016);
+        near(marker.x + marker.width / 2., 0.498);
+        near(uv, 0.);
+        items.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        near(items[0].0.width, 0.014);
+        near(items[0].0.height, 0.05);
+        near(items[0].1, 0.5);
+        near(items[1].1, 0.);
+        assert!((items[0].2 - 0.375).abs() < 0.005);
+        s.hit_clock_ms = 700;
+        runtime.advance(&doc, &mut s, 700);
+        assert_eq!(images(&s).len(), 1);
+        near(images(&s)[0].1, 0.);
+    }
+}
+
+#[test]
+fn timing_effects_simultaneous_hits_wrap_pause_rewind_and_fps() {
+    let mut doc = effect_document("timingvisualizer");
+    doc.timingvisualizer[0].effects.average_smoothing = Some(80);
+    let run = |stride: u64| {
+        let mut runtime = DynamicTimerRuntime::default();
+        let mut s = state();
+        for i in 0..204 {
+            hit(&mut s, (i / 3) * 10, i % 27 - 13);
+            if s.hit_sequence.is_multiple_of(stride) {
+                runtime.advance(&doc, &mut s, i as i32);
+            }
+        }
+        s.hit_clock_ms = 710;
+        runtime.advance(&doc, &mut s, 710);
+        let output = doc.static_image_render_items(&sources(), &s);
+        runtime.advance(&doc, &mut s, 720);
+        assert_eq!(output, doc.static_image_render_items(&sources(), &s));
+        let value = s.timing_average["fx"];
+        s = state();
+        runtime.advance(&doc, &mut s, 0);
+        assert!(s.timing_average.is_empty());
+        hit(&mut s, 0, 10);
+        s.hit_clock_ms = 40;
+        runtime.advance(&doc, &mut s, 40);
+        near(s.timing_average["fx"], 2.5);
+        (value, output)
+    };
+    assert_eq!(run(1), run(100));
+}
+
+#[test]
+fn timing_effects_triangle_and_bad_image_fallback() {
+    let mut doc = effect_document("timingvisualizer");
+    let mut s = state();
+    hit(&mut s, 10, -40);
+    DynamicTimerRuntime::default().advance(&doc, &mut s, 10);
+    let top = stripes(&doc, &s);
+    let tip = top.last().unwrap().0;
+    near(tip.x + tip.width / 2., 0.4805);
+    near(tip.y + tip.height, 0.447);
+    let fx = &mut doc.timingvisualizer[0].effects;
+    fx.direction = Some(TimingDirection::FastRight);
+    fx.marker_position = Some(MarkerPosition::Bottom);
+    let bottom = stripes(&doc, &s);
+    let tip = bottom.last().unwrap().0;
+    near(tip.x + tip.width / 2., 0.5205);
+    near(tip.y, 0.553);
+    assert!(top[1].0.x > 0.5 && bottom[1].0.x < 0.5);
+}
+
+#[test]
+#[ignore = "manual CPU comparison for 100 timing hits"]
+fn timing_effects_cost() {
+    let mut s = state();
+    for i in 0..100 {
+        hit(&mut s, i, i - 50);
+    }
+    let sources = sources();
+    for kind in ["timingvisualizer", "hiterrorvisualizer"] {
+        for extended in [false, true] {
+            let mut doc = effect_document(kind);
+            if !extended {
+                for v in &mut doc.timingvisualizer {
+                    v.effects = Default::default();
+                }
+                for v in &mut doc.hiterror_visualizer {
+                    v.effects = Default::default();
+                }
+            }
+            let mut runtime = DynamicTimerRuntime::default();
+            let mut samples = Vec::new();
+            for _ in 0..7 {
+                let start = std::time::Instant::now();
+                for _ in 0..1000 {
+                    runtime.advance(&doc, &mut s, 100);
+                    std::hint::black_box(doc.static_image_render_items(&sources, &s));
+                }
+                samples.push(start.elapsed().as_micros());
+            }
+            samples.sort();
+            eprintln!("{kind} extended={extended} median {} ns/frame", samples[3]);
+        }
+    }
+}
+
 fn document(decay: i32, angle: i32) -> SkinDocument {
     serde_json::from_value(json!({
         "type":0, "w":1000, "h":1000,
