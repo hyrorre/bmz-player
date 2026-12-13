@@ -401,7 +401,7 @@ impl EguiLayer {
         let mut obs_enabled_changed = false;
         let mut table_sources_changed = false;
         let mut save_app_config = false;
-        let mut save_profile_config = self.ir_login.poll(profile_config, profile_root, text);
+        let mut save_profile_config = false;
         self.ir_device_key.poll(text);
         let mut key_config_action = None;
         let mut profile_action = None;

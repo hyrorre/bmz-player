@@ -93,7 +93,6 @@ pub(in crate::ui::profile_panel) fn build_profile_ir_section(
                 tr!(text, "profile-ir-prefetch-rival"),
             );
             let mut remove_index = None;
-            let mut logged_out_provider_key = None;
             let credential_store = profile.ir.credential_store;
             for (index, provider) in profile.ir.providers.iter_mut().enumerate() {
                 ui.push_id(("ir_provider", index), |ui| {
@@ -248,50 +247,13 @@ pub(in crate::ui::profile_panel) fn build_profile_ir_section(
                                 }
                             }
                         }
-                        if ui
-                            .button(if is_bokutachi {
-                                tr!(text, "profile-ir-delete-key")
-                            } else {
-                                tr!(text, "profile-ir-logout")
-                            })
-                            .clicked()
-                        {
-                            let result = provider_key
-                                .as_deref()
-                                .map(|provider_key| {
-                                    crate::ir::credentials::delete_credentials(
-                                        profile_root,
-                                        provider_key,
-                                        &provider.base_url,
-                                    )
-                                })
-                                .transpose();
-                            match result {
-                                Ok(_) => {
-                                    ir_login.invalidate_credential_status();
-                                    provider.enabled = false;
-                                    logged_out_provider_key = provider_key.clone();
-                                    provider.provider_key.clear();
-                                    provider.account_id.clear();
-                                    provider.account_display_name.clear();
-                                    provider.last_login_at = None;
-                                    ir_login.message = Some(IrProviderUiMessage {
-                                        provider_index: Some(index),
-                                        target: row_target.clone(),
-                                        ok: true,
-                                        text: tr!(text, "profile-ir-logout-success"),
-                                    });
-                                    section.save_clicked = true;
-                                }
-                                Err(error) => {
-                                    ir_login.message = Some(IrProviderUiMessage {
-                                        provider_index: Some(index),
-                                        target: row_target.clone(),
-                                        ok: false,
-                                        text: format!("{error:#}"),
-                                    });
-                                }
-                            }
+                        let label = if is_bokutachi {
+                            tr!(text, "profile-ir-delete-key")
+                        } else {
+                            tr!(text, "profile-ir-logout")
+                        };
+                        if ui.add_enabled(!ir_login.busy, egui::Button::new(label)).clicked() {
+                            ir_login.pending_logout = Some((index, row_target.clone()));
                         }
                     } else {
                         let form = ir_login.provider_form_mut(index);
@@ -443,13 +405,6 @@ pub(in crate::ui::profile_panel) fn build_profile_ir_section(
                         });
                     }
                 });
-            }
-            if logged_out_provider_key
-                .as_deref()
-                .is_some_and(|key| profile.ir.primary_provider == key)
-            {
-                profile.ir.primary_provider.clear();
-                sync_ir_provider_roles(&mut profile.ir);
             }
             if let Some(index) = remove_index {
                 profile.ir.providers.remove(index);

@@ -1,6 +1,8 @@
 use super::download::{now_unix_seconds, prompt_password};
 use super::*;
-use crate::ir::credentials::{credential_origin, validate_login_origin};
+use crate::ir::credentials::{
+    commit_login, commit_logout, credential_origin, validate_login_origin,
+};
 
 fn prompt_api_key() -> Result<String> {
     let key = rpassword::prompt_password("Bokutachi API key (submit_score): ")?;
@@ -40,7 +42,6 @@ pub(super) async fn login(
     let provider_key = tokens.provider_key.clone();
     let account_id = tokens.player.id.clone();
     let display_name = tokens.player.display_name.clone().unwrap_or_default();
-    let bms_ir_game_token = tokens.access_token.clone();
     let now = now_unix_seconds();
 
     let entry_index = profile
@@ -57,22 +58,20 @@ pub(super) async fn login(
             })
         });
     validate_login_origin(&profile.ir, entry_index, &provider_key, &origin)?;
-    save_credentials(
-        profile_paths.root_dir.as_path(),
-        &IrStoredCredentials {
-            provider: provider_key.clone(),
-            origin,
-            account_id: tokens.player.id,
-            display_name: display_name.clone(),
-            access_token: tokens.access_token,
-            refresh_token: tokens.refresh_token,
-            expires_at: tokens.expires_at,
-        },
-    )?;
+    let credentials = IrStoredCredentials {
+        provider: provider_key.clone(),
+        origin,
+        account_id: tokens.player.id,
+        display_name: display_name.clone(),
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expires_at: tokens.expires_at,
+    };
+    let mut next = profile.clone();
     let entry = match entry_index {
-        Some(index) => &mut profile.ir.providers[index],
+        Some(index) => &mut next.ir.providers[index],
         None => {
-            profile.ir.providers.push(IrProviderConfig {
+            next.ir.providers.push(IrProviderConfig {
                 provider: canonical_provider_protocol(provider).to_string(),
                 provider_key: String::new(),
                 base_url: String::new(),
@@ -84,19 +83,19 @@ pub(super) async fn login(
                 last_login_at: None,
                 last_success_at: None,
             });
-            profile.ir.providers.last_mut().unwrap()
+            next.ir.providers.last_mut().unwrap()
         }
     };
     let was_primary = entry.role == IrProviderRoleConfig::Primary
-        && profile.ir.primary_provider == entry.provider_key;
+        && next.ir.primary_provider == entry.provider_key;
     entry.base_url = base_url;
     entry.provider_key = provider_key.clone();
     entry.enabled = true;
     entry.account_id = account_id.clone();
     entry.account_display_name = display_name.clone();
     entry.last_login_at = Some(now);
-    if !is_bokutachi && (profile.ir.primary_provider.is_empty() || was_primary) {
-        profile.ir.primary_provider = provider_key.clone();
+    if !is_bokutachi && (next.ir.primary_provider.is_empty() || was_primary) {
+        next.ir.primary_provider = provider_key.clone();
         entry.role = IrProviderRoleConfig::Primary;
     }
     if is_rian_ir {
@@ -105,7 +104,7 @@ pub(super) async fn login(
             .await
         {
             Ok(rivals) => {
-                sync_ir_rivals_into_profile(profile, &provider_key, &rivals);
+                sync_ir_rivals_into_profile(&mut next, &provider_key, &rivals);
                 tracing::info!(rivals = rivals.len(), "rianIR rivals synced after login");
             }
             Err(error) => {
@@ -114,11 +113,11 @@ pub(super) async fn login(
         }
     } else if is_bms_ir {
         match crate::ir::bms_ir::BmsIrClient::new(&entry.base_url)?
-            .get_rivals(&account_id, &bms_ir_game_token)
+            .get_rivals(&account_id, &credentials.access_token)
             .await
         {
             Ok(response) => {
-                sync_ir_rivals_into_profile(profile, &provider_key, &response.rivals);
+                sync_ir_rivals_into_profile(&mut next, &provider_key, &response.rivals);
                 tracing::info!(rivals = response.rivals.len(), "BMS-IR rivals synced after login");
             }
             Err(error) => {
@@ -126,8 +125,9 @@ pub(super) async fn login(
             }
         }
     }
-    profile.updated_at = now;
-    save_profile_config(&profile_paths.profile_toml, profile)?;
+    next.updated_at = now;
+    commit_login(profile_paths, &next, &credentials)?;
+    *profile = next;
 
     println!(
         "Signed in to {provider} as {}",
@@ -186,49 +186,34 @@ pub(super) async fn logout(
                 .iter()
                 .position(|entry| same_provider_protocol(&entry.provider, provider))
         });
-    let entry = entry_index.and_then(|index| profile.ir.providers.get(index));
-    let credentials = match entry {
-        Some(entry) => crate::ir::provider_key::configured_provider_key(entry)
-            .map(|provider_key| {
-                load_credentials(profile_paths.root_dir.as_path(), provider_key, &entry.base_url)
-            })
-            .transpose()?
-            .flatten(),
-        None => None,
+    let Some(index) = entry_index else {
+        println!("No stored credentials for {provider}.");
+        return Ok(());
     };
-    if let Some(credentials) = &credentials
-        && let Some(entry) = entry
-        && !crate::ir::rian_ir::is_rian_ir_config(entry)
+    let mut next = profile.clone();
+    next.ir.providers[index].enabled = false;
+    next.updated_at = now_unix_seconds();
+    let removed = commit_logout(profile_paths, &next, &profile.ir.providers[index])?;
+    *profile = next;
+
+    let Some(credentials) = removed else {
+        println!("No stored credentials for {provider}.");
+        return Ok(());
+    };
+    let entry = &profile.ir.providers[index];
+    if !crate::ir::rian_ir::is_rian_ir_config(entry)
         && !crate::ir::bms_ir::is_bms_ir_config(entry)
         && !crate::ir::bokutachi::is_config(entry)
     {
-        let client = BmzOfficialIrClient::new(&entry.base_url, credentials.access_token.clone())?;
-        if let Err(error) = client.logout(&credentials.refresh_token).await {
+        let revoke = async {
+            let client = BmzOfficialIrClient::new(&entry.base_url, credentials.access_token)?;
+            client.logout(&credentials.refresh_token).await
+        };
+        if let Err(error) = revoke.await {
             eprintln!("warning: failed to revoke remote IR session for {provider}: {error:#}");
         }
     }
-
-    let removed = match entry {
-        Some(entry) => crate::ir::provider_key::configured_provider_key(entry)
-            .map(|provider_key| {
-                delete_credentials(profile_paths.root_dir.as_path(), provider_key, &entry.base_url)
-            })
-            .transpose()?
-            .unwrap_or(false),
-        None => false,
-    };
-    if let Some(index) = entry_index
-        && let Some(entry) = profile.ir.providers.get_mut(index)
-    {
-        entry.enabled = false;
-        profile.updated_at = now_unix_seconds();
-        save_profile_config(&profile_paths.profile_toml, profile)?;
-    }
-    if removed {
-        println!("Signed out from {provider}.");
-    } else {
-        println!("No stored credentials for {provider}.");
-    }
+    println!("Signed out from {provider}.");
     Ok(())
 }
 
@@ -341,6 +326,9 @@ pub(super) async fn status(profile_paths: &ProfilePaths, profile: &ProfileConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::credentials::save_credentials;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
 
     fn profile() -> ProfileConfig {
         ProfileConfig::new_default("test", "Test", 0)
@@ -379,23 +367,185 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn custom_login_cannot_store_a_builtin_provider_key() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn auth_request(listener: &TcpListener) -> (TcpStream, String, serde_json::Value) {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut headers = String::new();
+        while !headers.ends_with("\r\n\r\n") {
+            assert_ne!(stream.read_line(&mut headers).await.unwrap(), 0);
+        }
+        let length = headers
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+            .unwrap()
+            .1
+            .trim()
+            .parse::<usize>()
+            .unwrap();
+        let mut body = vec![0; length];
+        stream.read_exact(&mut body).await.unwrap();
+        (stream.into_inner(), headers, serde_json::from_slice(&body).unwrap())
+    }
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    async fn login_as(
+        listener: &TcpListener,
+        paths: &ProfilePaths,
+        profile: &mut ProfileConfig,
+        key: &str,
+        account: &str,
+    ) -> Result<()> {
         let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = [0; 4096];
-            assert!(stream.read(&mut request).await.unwrap() > 0);
-            let body = r#"{"provider_key":"bmz-official","access_token":"a","refresh_token":"r","player":{"id":"test"}}"#;
+        let server = async {
+            let (mut stream, headers, _) = auth_request(listener).await;
+            assert!(headers.starts_with("POST /api/v1/auth/login "));
+            let body = serde_json::json!({
+                "provider_key": key, "access_token": account, "refresh_token": format!("refresh-{account}"),
+                "player": { "id": account },
+            }).to_string();
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(response.as_bytes()).await.unwrap();
-        });
+        };
+        let client = login(
+            paths,
+            profile,
+            "custom",
+            "test@example.test",
+            Some("dummy".into()),
+            Some(base_url),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(server, client).1
+        })
+        .await
+        .expect("login request did not finish")
+    }
+
+    #[tokio::test]
+    async fn stale_login_preserves_the_winning_credentials_and_profile() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let paths = &boot.profile_paths;
+        let mut stale = load_profile_config(&paths.profile_toml).unwrap();
+        let before = stale.ir.clone();
+        login_as(&listener, paths, &mut boot.profile_config, "custom", "winner").await.unwrap();
+        let error = login_as(&listener, paths, &mut stale, "custom", "late").await.unwrap_err();
+        assert!(error.to_string().contains("changed on disk"), "{error:#}");
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let saved = load_credentials(&paths.root_dir, "custom", &url).unwrap().unwrap();
+        assert_eq!(saved.account_id, "winner");
+        assert_eq!(load_profile_config(&paths.profile_toml).unwrap().ir, boot.profile_config.ir);
+        assert_eq!(stale.ir, before);
+    }
+
+    #[tokio::test]
+    async fn stale_logout_does_not_remove_or_revoke_a_new_login() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let paths = &boot.profile_paths;
+        login_as(&listener, paths, &mut boot.profile_config, "custom", "first").await.unwrap();
+        let mut stale = load_profile_config(&paths.profile_toml).unwrap();
+        let before = stale.ir.clone();
+        login_as(&listener, paths, &mut boot.profile_config, "custom", "second").await.unwrap();
+        let error = tokio::select! {
+            result = logout(paths, &mut stale, "custom") => result.unwrap_err(),
+            _ = listener.accept() => panic!("stale logout contacted the new session"),
+        };
+        assert!(error.to_string().contains("changed on disk"), "{error:#}");
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let saved = load_credentials(&paths.root_dir, "custom", &url).unwrap().unwrap();
+        assert_eq!(saved.account_id, "second");
+        assert_eq!(load_profile_config(&paths.profile_toml).unwrap().ir, boot.profile_config.ir);
+        assert_eq!(stale.ir, before);
+    }
+
+    #[tokio::test]
+    async fn login_while_logout_is_waiting_for_the_server_keeps_the_new_session() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let paths = &boot.profile_paths;
+        login_as(&listener, paths, &mut boot.profile_config, "custom", "first").await.unwrap();
+        let server = async {
+            let (mut stream, headers, body) = auth_request(&listener).await;
+            assert!(headers.starts_with("POST /api/v1/auth/logout "));
+            assert!(headers.contains("Bearer first"));
+            assert_eq!(body["refresh_token"], "refresh-first");
+            // Network waits must leave the same profile available for the next CLI.
+            let lock =
+                std::fs::File::open(paths.profile_toml.with_added_extension("lock")).unwrap();
+            lock.try_lock().unwrap();
+            drop(lock);
+            let mut current = load_profile_config(&paths.profile_toml).unwrap();
+            assert!(!current.ir.providers.last().unwrap().enabled);
+            login_as(&listener, paths, &mut current, "custom", "second").await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                .await
+                .unwrap();
+        };
+        let sign_out = logout(paths, &mut boot.profile_config, "custom");
+        let ((), result) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(server, sign_out)
+        })
+        .await
+        .unwrap();
+        result.unwrap();
+        let current = load_profile_config(&paths.profile_toml).unwrap();
+        let entry = current.ir.providers.last().unwrap();
+        assert!(entry.enabled);
+        assert_eq!(entry.account_id, "second");
+        let saved = load_credentials(&paths.root_dir, "custom", &entry.base_url).unwrap().unwrap();
+        assert_eq!(saved.account_id, "second");
+    }
+
+    #[tokio::test]
+    async fn credential_write_failure_keeps_the_previous_profile_and_allows_retry() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let paths = &boot.profile_paths;
+        let original = std::fs::read(&paths.profile_toml).unwrap();
+        let before = boot.profile_config.ir.clone();
+        let blocked = crate::ir::credentials::credentials_path(&paths.root_dir, "custom");
+        std::fs::create_dir_all(&blocked).unwrap();
+        assert!(
+            login_as(&listener, paths, &mut boot.profile_config, "custom", "test").await.is_err()
+        );
+        assert_eq!(std::fs::read(&paths.profile_toml).unwrap(), original);
+        assert_eq!(boot.profile_config.ir, before);
+        std::fs::remove_dir(&blocked).unwrap();
+        login_as(&listener, paths, &mut boot.profile_config, "custom", "test").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_credential_read_keeps_the_login_and_skips_revocation() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let paths = &boot.profile_paths;
+        login_as(&listener, paths, &mut boot.profile_config, "custom", "first").await.unwrap();
+        let original = std::fs::read(&paths.profile_toml).unwrap();
+        let file = crate::ir::credentials::credentials_path(&paths.root_dir, "custom");
+        std::fs::write(&file, "invalid JSON").unwrap();
+        let error = tokio::select! {
+            result = logout(paths, &mut boot.profile_config, "custom") => result.unwrap_err(),
+            _ = listener.accept() => panic!("failed logout tried to revoke a session"),
+        };
+        assert!(error.to_string().contains("failed to parse stored IR credentials"));
+        assert_eq!(std::fs::read(&paths.profile_toml).unwrap(), original);
+        assert!(boot.profile_config.ir.providers.last().unwrap().enabled);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "invalid JSON");
+    }
+
+    #[tokio::test]
+    async fn custom_login_cannot_store_a_builtin_provider_key() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
         let mut boot = data.boot();
         let origin = credential_origin(crate::ir::bmz_official::BMZ_IR_DEFAULT_BASE_URL).unwrap();
@@ -409,18 +559,16 @@ mod tests {
             expires_at: None,
         };
         save_credentials(&boot.profile_paths.root_dir, &original).unwrap();
-        let error = login(
+        let error = login_as(
+            &listener,
             &boot.profile_paths,
             &mut boot.profile_config,
-            "custom",
-            "test@example.test",
-            Some("dummy".into()),
-            Some(base_url),
+            "bmz-official",
+            "test",
         )
         .await
         .unwrap_err();
         assert!(error.to_string().contains("reserved for the built-in origin"), "{error:#}");
-        server.await.unwrap();
         assert_eq!(
             load_credentials(&boot.profile_paths.root_dir, "bmz-official", &origin).unwrap(),
             Some(original)

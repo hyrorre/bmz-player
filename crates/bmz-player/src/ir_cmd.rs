@@ -12,9 +12,7 @@ use crate::config::profile_config::{
 use crate::config::save::save_profile_config;
 use crate::ir::backfill::{IrLocalUploadOptions, resolve_local_upload_target};
 use crate::ir::bmz_official::{BmzOfficialIrClient, IrRankingRequest};
-use crate::ir::credentials::{
-    IrStoredCredentials, delete_credentials, load_credentials, save_credentials,
-};
+use crate::ir::credentials::{IrStoredCredentials, load_credentials};
 use crate::ir::download::IrScoreDownloadOptions;
 use crate::ir::sync::{IR_CLI_SYNC_BATCH_LIMIT, IrSyncReport, ensure_fresh_credentials};
 use crate::ir::types::IrRankingScope;

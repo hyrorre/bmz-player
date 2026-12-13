@@ -5,6 +5,7 @@
 #[derive(Default)]
 pub(super) struct IrLoginUiState {
     provider_forms: Vec<IrLoginForm>,
+    pub(super) pending_logout: Option<(usize, IrProviderUiTarget)>,
     pub(super) busy: bool,
     pub(super) busy_form_index: Option<usize>,
     pub(super) busy_target: Option<IrProviderUiTarget>,
@@ -268,6 +269,18 @@ impl IrDeviceKeyUiState {
     }
 }
 
+impl EguiLayer {
+    pub(crate) fn finish_ir_auth(
+        &mut self,
+        profile: &mut ProfileConfig,
+        paths: &ProfilePaths,
+        flush: impl FnOnce(),
+    ) -> bool {
+        let text = Localizer::new(profile.ui.locale());
+        self.ir_login.poll(profile, paths, text, flush)
+    }
+}
+
 impl IrLoginUiState {
     pub(super) fn is_signed_in(
         &mut self,
@@ -333,34 +346,71 @@ impl IrLoginUiState {
         });
     }
 
-    /// ログインタスクの完了を取り込み、成功時は provider 設定を更新する。
-    /// profile 設定が更新された (保存が必要な) 場合に true を返す。
+    fn finish_logout(
+        &mut self,
+        profile: &mut ProfileConfig,
+        paths: &ProfilePaths,
+        index: usize,
+        target: IrProviderUiTarget,
+        text: Localizer,
+        flush: impl FnOnce(),
+    ) -> bool {
+        let Some(previous) = profile
+            .ir
+            .providers
+            .get(index)
+            .filter(|entry| target.matches(&entry.provider, &entry.base_url))
+        else {
+            return false;
+        };
+        let mut next = profile.clone();
+        let entry = &mut next.ir.providers[index];
+        entry.enabled = false;
+        entry.provider_key.clear();
+        entry.account_id.clear();
+        entry.account_display_name.clear();
+        entry.last_login_at = None;
+        if crate::ir::provider_key::configured_provider_key(previous)
+            .is_some_and(|key| next.ir.primary_provider == key)
+        {
+            next.ir.primary_provider.clear();
+            sync_ir_provider_roles(&mut next.ir);
+        }
+        flush();
+        let result = commit_logout(paths, &next, previous);
+        let ok = result.is_ok();
+        let message = match result {
+            Ok(_) => {
+                *profile = next;
+                self.invalidate_credential_status();
+                tr!(text, "profile-ir-logout-success")
+            }
+            Err(error) => format!("{error:#}"),
+        };
+        self.message =
+            Some(IrProviderUiMessage { provider_index: Some(index), target, ok, text: message });
+        ok
+    }
+
+    /// 先にキューに入った設定保存が認証後の状態を上書きしないよう、
+    /// 認証の変更を確定するときだけ書き込み完了を待つ。
     pub(super) fn poll(
         &mut self,
         profile: &mut ProfileConfig,
-        profile_root: &Path,
+        paths: &ProfilePaths,
         text: Localizer,
+        flush: impl FnOnce(),
     ) -> bool {
+        if let Some((index, target)) = self.pending_logout.take() {
+            return self.finish_logout(profile, paths, index, target, text, flush);
+        }
         let Some(receiver) = &self.receiver else {
             return false;
         };
         let result = match receiver.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-            Err(error @ std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.receiver = None;
-                self.busy = false;
-                let provider_index = self.busy_form_index.take();
-                self.message = self.busy_target.take().and_then(|target| {
-                    provider_index.map(|provider_index| IrProviderUiMessage {
-                        provider_index: Some(provider_index),
-                        target,
-                        ok: false,
-                        text: error.to_string(),
-                    })
-                });
-                return false;
-            }
+            Err(error @ std::sync::mpsc::TryRecvError::Disconnected) => Err(error.to_string()),
         };
         self.receiver = None;
         self.busy = false;
@@ -368,7 +418,7 @@ impl IrLoginUiState {
         let target = self.busy_target.take();
         let result = result.and_then(|outcome| {
             let Some(index) = form_index.filter(|&index| {
-                outcome.profile_root == profile_root
+                outcome.profile_root == paths.root_dir
                     && profile.ir.providers.get(index).is_some_and(|entry| {
                         outcome.target.matches(&entry.provider, &entry.base_url)
                     })
@@ -381,8 +431,27 @@ impl IrLoginUiState {
                 &outcome.credentials.provider,
                 &outcome.credentials.origin,
             )
-            .and_then(|()| save_credentials(profile_root, &outcome.credentials))
             .map_err(|error| format!("{error:#}"))?;
+            let credentials = &outcome.credentials;
+            let mut next = profile.clone();
+            let entry = &mut next.ir.providers[index];
+            let was_primary = entry.role == IrProviderRoleConfig::Primary
+                && next.ir.primary_provider == entry.provider_key;
+            entry.enabled = true;
+            entry.provider_key = credentials.provider.clone();
+            entry.account_id = credentials.account_id.clone();
+            entry.account_display_name = credentials.display_name.clone();
+            entry.last_login_at = Some(now_unix_seconds());
+            if !crate::ir::bokutachi::is_config(entry)
+                && (next.ir.primary_provider.is_empty() || was_primary)
+            {
+                next.ir.primary_provider = credentials.provider.clone();
+                entry.role = IrProviderRoleConfig::Primary;
+            }
+            sync_ir_provider_roles(&mut next.ir);
+            flush();
+            commit_login(paths, &next, credentials).map_err(|error| format!("{error:#}"))?;
+            *profile = next;
             Ok((index, outcome))
         });
         match result {
@@ -391,7 +460,6 @@ impl IrLoginUiState {
                 if let Some(form) = self.provider_forms.get_mut(index) {
                     form.password.clear();
                 }
-                let credentials = outcome.credentials;
                 self.message = Some(IrProviderUiMessage {
                     provider_index: Some(index),
                     target: outcome.target,
@@ -399,24 +467,9 @@ impl IrLoginUiState {
                     text: tr!(
                         text,
                         "profile-ir-login-success",
-                        "display_name" => credentials.display_name.clone(),
+                        "display_name" => outcome.credentials.display_name,
                     ),
                 });
-                let entry = &mut profile.ir.providers[index];
-                let was_primary = entry.role == IrProviderRoleConfig::Primary
-                    && profile.ir.primary_provider == entry.provider_key;
-                entry.enabled = true;
-                entry.provider_key = credentials.provider.clone();
-                entry.account_id = credentials.account_id;
-                entry.account_display_name = credentials.display_name;
-                entry.last_login_at = Some(now_unix_seconds());
-                if !crate::ir::bokutachi::is_config(entry)
-                    && (profile.ir.primary_provider.is_empty() || was_primary)
-                {
-                    profile.ir.primary_provider = credentials.provider;
-                    entry.role = IrProviderRoleConfig::Primary;
-                }
-                sync_ir_provider_roles(&mut profile.ir);
                 true
             }
             Err(error) => {
@@ -523,6 +576,93 @@ use std::path::{Path, PathBuf};
 
 use crate::config::profile_config::IrCredentialStoreConfig;
 use crate::ir::credentials::{
-    IrStoredCredentials, credential_origin, load_credentials, save_credentials,
+    IrStoredCredentials, commit_login, commit_logout, credential_origin, load_credentials,
     validate_login_origin,
 };
+use crate::paths::ProfilePaths;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bootstrap::profile_tests::ProfileTestDir;
+    use crate::config::load::load_profile_config;
+
+    fn completed_login(paths: &ProfilePaths, account: &str) -> IrLoginUiState {
+        let entry = IrProviderConfig::bmz_ir();
+        let target = IrProviderUiTarget::new(entry.provider, entry.base_url);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let outcome = IrLoginOutcome {
+            profile_root: paths.root_dir.clone(),
+            target: target.clone(),
+            credentials: IrStoredCredentials {
+                provider: "bmz".into(),
+                origin: credential_origin(&target.base_url).unwrap(),
+                account_id: account.into(),
+                display_name: account.into(),
+                access_token: "test".into(),
+                refresh_token: "refresh".into(),
+                expires_at: None,
+            },
+        };
+        sender.send(Ok(outcome)).unwrap();
+        IrLoginUiState {
+            busy: true,
+            busy_form_index: Some(0),
+            busy_target: Some(target),
+            receiver: Some(receiver),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn auth_waits_for_queued_saves_and_only_updates_the_ui_after_commit() {
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let paths = &boot.profile_paths;
+        let profile = &mut boot.profile_config;
+        let text = Localizer::new(profile.ui.locale());
+        let mut state = completed_login(paths, "first");
+        let target = state.busy_target.clone().unwrap();
+        let mut queued = profile.clone();
+        queued.updated_at += 1;
+        let mut flushed = false;
+        assert!(state.poll(profile, paths, text, || {
+            crate::config::save::save_profile_config(&paths.profile_toml, &queued).unwrap();
+            flushed = true;
+        }));
+        assert!(flushed);
+        assert_eq!(profile.ir.primary_provider, "bmz");
+        assert_eq!(profile.ir.providers[0].account_id, "first");
+        assert_eq!(load_profile_config(&paths.profile_toml).unwrap().ir, profile.ir);
+        state.pending_logout = Some((0, target.clone()));
+        assert!(state.poll(profile, paths, text, || {}));
+        assert!(profile.ir.primary_provider.is_empty());
+        assert!(!profile.ir.providers[0].enabled);
+        assert!(profile.ir.providers[0].account_id.is_empty());
+        assert!(load_credentials(&paths.root_dir, "bmz", &target.base_url).unwrap().is_none());
+        assert_eq!(load_profile_config(&paths.profile_toml).unwrap().ir, profile.ir);
+    }
+
+    #[test]
+    fn stale_settings_cannot_replace_or_remove_a_later_login() {
+        let data = ProfileTestDir::new();
+        let mut boot = data.boot();
+        let paths = &boot.profile_paths;
+        let profile = &mut boot.profile_config;
+        let text = Localizer::new(profile.ui.locale());
+        assert!(completed_login(paths, "first").poll(profile, paths, text, || {}));
+        let mut stale = load_profile_config(&paths.profile_toml).unwrap();
+        assert!(completed_login(paths, "winner").poll(profile, paths, text, || {}));
+        let mut state = completed_login(paths, "late");
+        let target = state.busy_target.clone().unwrap();
+        assert!(!state.poll(&mut stale, paths, text, || {}));
+        assert!(!state.message.take().unwrap().ok);
+        state.pending_logout = Some((0, target.clone()));
+        assert!(!state.poll(&mut stale, paths, text, || {}));
+        assert!(!state.message.take().unwrap().ok);
+        assert_eq!(stale.ir.providers[0].account_id, "first");
+        let saved = load_credentials(&paths.root_dir, "bmz", &target.base_url).unwrap().unwrap();
+        assert_eq!(saved.account_id, "winner");
+        assert_eq!(load_profile_config(&paths.profile_toml).unwrap().ir, profile.ir);
+    }
+}

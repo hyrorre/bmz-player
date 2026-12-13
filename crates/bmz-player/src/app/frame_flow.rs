@@ -296,7 +296,7 @@ impl WinitApp {
             app_input: self.boot.app_config.input.clone(),
             settings: ProfileSettingsSnapshot::capture(&self.boot.profile_config),
         };
-        let output = egui.run(
+        let mut output = egui.run(
             &window,
             EguiRunContext {
                 downloads: &self.jobs.chart_downloads,
@@ -344,6 +344,13 @@ impl WinitApp {
                 audio_open_error: self.audio.audio_open_error.as_deref(),
             },
         );
+        if egui.finish_ir_auth(&mut self.boot.profile_config, &self.boot.profile_paths, || {
+            self.jobs.config_saver.flush();
+        }) {
+            // The auth commit already saved this frame's profile edits.
+            output.save_profile_config = false;
+            egui.settings_save_finished(false, Ok(()));
+        }
         self.ui.egui = Some(egui);
         // Commands carry IDs/data only; UI reads task references without cloning
         // the queue on every frame.

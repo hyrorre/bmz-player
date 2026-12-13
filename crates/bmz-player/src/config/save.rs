@@ -32,26 +32,38 @@ impl ConfigRevision {
     }
 
     fn save(&self, path: &Path, content: &str) -> Result<()> {
+        self.save_with(path, content, |_| atomic_write(path, content))
+    }
+
+    fn save_with<T>(
+        &self,
+        path: &Path,
+        content: &str,
+        write: impl FnOnce(Option<&str>) -> Result<T>,
+    ) -> Result<T> {
         let _lock = lock_config(path)?;
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(saved) = state.as_ref().filter(|saved| saved.path == path) {
-            let current = std::fs::read(path)
+        let previous = if let Some(saved) = state.as_ref().filter(|saved| saved.path == path) {
+            let current = std::fs::read_to_string(path)
                 .with_context(|| format!("failed to check config {}", path.display()))?;
             ensure!(
-                <[u8; 32]>::from(Sha256::digest(&current)) == saved.digest,
+                <[u8; 32]>::from(Sha256::digest(current.as_bytes())) == saved.digest,
                 "{} changed on disk, reload before saving",
                 path.display()
             );
-        }
-        atomic_write(path, content)?;
+            Some(current)
+        } else {
+            None
+        };
+        let result = write(previous.as_deref())?;
         *state = Some(SavedFile::new(path, content));
-        Ok(())
+        Ok(result)
     }
 }
 
 // Lock a stable sidecar, not the file replaced by atomic_write. Removing the
 // sidecar after unlocking would split concurrent waiters across different files.
-fn lock_config(path: &Path) -> Result<File> {
+pub(crate) fn lock_config(path: &Path) -> Result<File> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -125,6 +137,32 @@ fn serialize_app_config(config: &AppConfig) -> Result<String> {
 
 pub fn save_profile_config(path: &Path, profile: &ProfileConfig) -> Result<()> {
     profile.disk_revision.save(path, &serialize_profile_config(profile)?)
+}
+
+/// Keep the profile lock from the revision check through a related local write.
+/// The callback must not acquire the same lock or wait for a network request.
+pub(crate) fn save_profile_config_with<T>(
+    path: &Path,
+    profile: &ProfileConfig,
+    commit: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let content = serialize_profile_config(profile)?;
+    profile.disk_revision.save_with(path, &content, |previous| {
+        let previous = previous.context("reload the profile before updating credentials")?;
+        atomic_write(path, &content)?;
+        match commit() {
+            Ok(result) => Ok(result),
+            Err(error) => {
+                atomic_write(path, previous).with_context(|| {
+                    format!(
+                        "could not restore {} after credential update failed: {error:#}",
+                        path.display()
+                    )
+                })?;
+                Err(error)
+            }
+        }
+    })
 }
 
 fn serialize_profile_config(profile: &ProfileConfig) -> Result<String> {

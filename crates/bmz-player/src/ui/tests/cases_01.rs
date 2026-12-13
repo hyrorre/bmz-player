@@ -70,7 +70,11 @@ fn ir_login_channel_disconnect_clears_busy_state() {
     state.receiver = Some(receiver);
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
 
-    assert!(!state.poll(&mut profile, std::path::Path::new("."), Localizer::new(AppLocale::En)));
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let paths = crate::paths::resolve_profile_paths(&data.paths, "default").unwrap();
+    assert!(!state.poll(&mut profile, &paths, Localizer::new(AppLocale::En), || {
+        panic!("a disconnected login must not flush config writes")
+    }));
     assert!(!state.busy);
     assert!(state.busy_form_index.is_none());
     assert!(state.busy_target.is_none());

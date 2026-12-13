@@ -1,14 +1,13 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::config::profile_config::IrConfig;
+use crate::config::profile_config::{IrConfig, IrProviderConfig, ProfileConfig};
+use crate::config::save::{lock_config, save_profile_config_with};
 use crate::ir::provider_key::configured_provider_key;
 use crate::ir::secret_store::SecretSlot;
-
-static CREDENTIAL_STORE_LOCK: Mutex<()> = Mutex::new(());
+use crate::paths::ProfilePaths;
 
 /// IR provider ごとの認証情報。
 ///
@@ -88,6 +87,12 @@ pub fn credentials_path(profile_root: &Path, provider: &str) -> PathBuf {
     profile_root.join("ir").join(format!("{provider}.json"))
 }
 
+// Login, logout and refresh can run in separate processes. Even loading a
+// legacy credential may migrate it, so all of them use the profile write lock.
+fn lock_credentials(profile_root: &Path) -> Result<std::fs::File> {
+    lock_config(&profile_root.join("profile.toml"))
+}
+
 fn credentials_slot<'a>(profile_root: &'a Path, provider: &'a str) -> SecretSlot<'a> {
     SecretSlot::new(
         "ir",
@@ -103,7 +108,7 @@ pub fn load_credentials(
     provider: &str,
     base_url: &str,
 ) -> Result<Option<IrStoredCredentials>> {
-    let _guard = CREDENTIAL_STORE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = lock_credentials(profile_root)?;
     load_matching_credentials(profile_root, provider, base_url)
 }
 
@@ -116,13 +121,11 @@ fn load_matching_credentials(
         return Ok(None);
     };
     let builtin = builtin_origin(provider)?;
-    let Some(raw) = credentials_slot(profile_root, provider)
-        .load_if(|raw| credentials_match(raw, provider, &origin, builtin.as_deref()))?
+    let Some(mut credentials) = credentials_slot(profile_root, provider)
+        .load_if(|raw| matching_credentials(raw, provider, &origin, builtin.as_deref()))?
     else {
         return Ok(None);
     };
-    let mut credentials: IrStoredCredentials =
-        serde_json::from_str(&raw).context("failed to parse stored IR credentials")?;
     if credentials.origin.is_empty() {
         credentials.origin = origin;
         write_credentials(profile_root, &credentials)?;
@@ -130,22 +133,47 @@ fn load_matching_credentials(
     Ok(Some(credentials))
 }
 
-fn credentials_match(
+fn matching_credentials(
     raw: &str,
     provider: &str,
     origin: &str,
     builtin: Option<&str>,
-) -> Result<bool> {
+) -> Result<Option<IrStoredCredentials>> {
     let credentials: IrStoredCredentials =
         serde_json::from_str(raw).context("failed to parse stored IR credentials")?;
-    Ok(credentials.provider == provider
+    let matches = credentials.provider == provider
         && (credentials.origin == origin
-            || credentials.origin.is_empty() && builtin == Some(origin)))
+            || credentials.origin.is_empty() && builtin == Some(origin));
+    Ok(matches.then_some(credentials))
 }
 
 pub fn save_credentials(profile_root: &Path, credentials: &IrStoredCredentials) -> Result<()> {
-    let _guard = CREDENTIAL_STORE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = lock_credentials(profile_root)?;
     write_credentials(profile_root, credentials)
+}
+
+pub(crate) fn commit_login(
+    paths: &ProfilePaths,
+    profile: &ProfileConfig,
+    credentials: &IrStoredCredentials,
+) -> Result<()> {
+    save_profile_config_with(&paths.profile_toml, profile, || {
+        write_credentials(&paths.root_dir, credentials)
+    })
+}
+
+/// Return only the session removed under the lock. Revoke it after releasing the lock.
+pub(crate) fn commit_logout(
+    paths: &ProfilePaths,
+    profile: &ProfileConfig,
+    previous: &IrProviderConfig,
+) -> Result<Option<IrStoredCredentials>> {
+    save_profile_config_with(&paths.profile_toml, profile, || {
+        let Some(key) = configured_provider_key(previous) else {
+            return Ok(None);
+        };
+        take_matching_credentials(&paths.root_dir, key, &previous.base_url)
+    })
 }
 
 pub(super) fn replace_refreshed_credentials(
@@ -154,7 +182,7 @@ pub(super) fn replace_refreshed_credentials(
     refreshed: &IrStoredCredentials,
 ) -> Result<()> {
     anyhow::ensure!(previous.origin == refreshed.origin, "IR refresh changed the origin");
-    let _guard = CREDENTIAL_STORE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = lock_credentials(profile_root)?;
     anyhow::ensure!(
         load_matching_credentials(profile_root, &previous.provider, &previous.origin)?.as_ref()
             == Some(previous),
@@ -169,13 +197,21 @@ fn write_credentials(profile_root: &Path, credentials: &IrStoredCredentials) -> 
 }
 
 pub fn delete_credentials(profile_root: &Path, provider: &str, base_url: &str) -> Result<bool> {
-    let _guard = CREDENTIAL_STORE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _guard = lock_credentials(profile_root)?;
+    Ok(take_matching_credentials(profile_root, provider, base_url)?.is_some())
+}
+
+fn take_matching_credentials(
+    profile_root: &Path,
+    provider: &str,
+    base_url: &str,
+) -> Result<Option<IrStoredCredentials>> {
     let Ok(origin) = credential_origin(base_url) else {
-        return Ok(false);
+        return Ok(None);
     };
     let builtin = builtin_origin(provider)?;
     credentials_slot(profile_root, provider)
-        .delete_if(|raw| credentials_match(raw, provider, &origin, builtin.as_deref()))
+        .take_if(|raw| matching_credentials(raw, provider, &origin, builtin.as_deref()))
 }
 
 pub(super) fn same_origin_redirects() -> reqwest::redirect::Policy {
