@@ -1,11 +1,10 @@
 use super::*;
 
-/// Keep the sub-millisecond part of recent hits. Convert input minus note to
-/// Result's FAST-positive convention before splitting into number properties.
+/// FAST-positive mean and population deviation in whole hundredths of a millisecond.
 pub(in crate::skin) fn recent_timing_stats(
     state: &SkinDrawState,
     window: Option<i32>,
-) -> Option<(f32, f32)> {
+) -> Option<(i64, i64)> {
     let mut sum = 0.;
     let mut squares = 0.;
     let mut count = 0.;
@@ -18,7 +17,7 @@ pub(in crate::skin) fn recent_timing_stats(
         if ms == bmz_gameplay::hit_error::HIT_ERROR_EMPTY {
             continue;
         }
-        let offset = -(ms as f64 + f64::from(detail.remainder_us) / 1000.);
+        let offset = -(ms as f64 * 1000. + f64::from(detail.remainder_us));
         sum += offset;
         squares += offset * offset;
         count += 1.;
@@ -26,8 +25,11 @@ pub(in crate::skin) fn recent_timing_stats(
     if count == 0. {
         return None;
     }
-    let mean = sum / count;
-    Some((mean as f32, (squares / count - mean * mean).max(0.).sqrt() as f32))
+    // Keep integer microseconds until the final division. Converting 530 us
+    // to f32 milliseconds first would truncate 0.53 ms to 52 hundredths.
+    let divisor = 10. * count;
+    let deviation = (squares * count - sum * sum).max(0.).sqrt();
+    Some(((sum / divisor) as i64, (deviation / divisor) as i64))
 }
 
 pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
@@ -262,10 +264,10 @@ pub(in crate::skin) fn skin_number_with_window(
         SKIN_REF_BMZ_RECENT_TIMING..=SKIN_REF_BMZ_RECENT_STDDEV_FRACTION => {
             let (mean, deviation) = recent_timing_stats(state, window)?;
             Some(match ref_id {
-                SKIN_REF_BMZ_RECENT_TIMING => mean as i64,
-                SKIN_REF_BMZ_RECENT_TIMING_FRACTION => timing_afterdot(mean),
-                SKIN_REF_BMZ_RECENT_STDDEV => deviation as i64,
-                _ => decimal_afterdot(deviation),
+                SKIN_REF_BMZ_RECENT_TIMING => mean / 100,
+                SKIN_REF_BMZ_RECENT_TIMING_FRACTION => mean % 100,
+                SKIN_REF_BMZ_RECENT_STDDEV => deviation / 100,
+                _ => deviation % 100,
             })
         }
         SKIN_REF_BMZ_PLAYBACK_INTEGER | SKIN_REF_BMZ_PLAYBACK_FRACTION => {

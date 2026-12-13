@@ -444,6 +444,8 @@ fn live_timing_stats_match_result_before_graph_refresh_and_after_revisions() {
     assert_eq!(graphs.timing_stats, None);
     for (id, judge, us, expected) in [
         (1, Judge::Poor, 200_500, (-200.5, 0.)),
+        (1, Judge::Bad, 151_000, (-151., 0.)),
+        (2, Judge::Bad, 160_020, ((-151_f32 - 160.02) / 2., 4.51)),
         (2, Judge::Great, -5_999, (5., 0.)),
         (3, Judge::Great, 6_700, (-0.5, 5.5)),
         (3, Judge::Great, 4_700, (0.5, 4.5)),

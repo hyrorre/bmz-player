@@ -41,7 +41,7 @@ pub(super) fn skin_state_text_with_draw_state(
 ) -> String {
     if let Some(property) = &text.value {
         if let Some(id) = property.resolve_id(PropertyFamily::String) {
-            return skin_main_state_text(id, draw_state, state);
+            return skin_text_with_window(id, draw_state, state, text.window_length);
         }
         let expression = property.expression().unwrap_or_default();
         if let Some(draw_state) = draw_state
@@ -228,10 +228,11 @@ fn skin_text_with_window(
             .and_then(|state| recent_timing_stats(state, window))
             .map(|(mean, deviation)| {
                 if ref_id == SKIN_REF_BMZ_RECENT_TIMING {
-                    let sign = if mean < 0. { "-" } else { "+" };
-                    format!("{sign}{}.{:02}ms", mean.abs() as i64, decimal_afterdot(mean))
+                    let sign = if mean < 0 { "-" } else { "+" };
+                    let magnitude = mean.unsigned_abs();
+                    format!("{sign}{}.{:02}ms", magnitude / 100, magnitude % 100)
                 } else {
-                    format!("{}.{:02}ms", deviation as i64, decimal_afterdot(deviation))
+                    format!("{}.{:02}ms", deviation / 100, deviation % 100)
                 }
             })
             .unwrap_or_default(),

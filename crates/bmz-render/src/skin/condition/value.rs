@@ -147,7 +147,7 @@ pub(in crate::skin) fn skin_value_number(
     state: &SkinDrawState,
 ) -> Option<i64> {
     if let Some(property) = &value.value {
-        return skin_integer_property(property, state);
+        return integer_property_with_window(property, state, value.window_length);
     }
     if value.id == "Number_Todayplayednotes" {
         return Some(player_stat_u64(daily_completed_notes(&state.player_stats.daily)));
@@ -176,8 +176,16 @@ pub(in crate::skin) fn skin_integer_property(
     property: &SkinPropertyValue,
     state: &SkinDrawState,
 ) -> Option<i64> {
+    integer_property_with_window(property, state, None)
+}
+
+fn integer_property_with_window(
+    property: &SkinPropertyValue,
+    state: &SkinDrawState,
+    window: Option<i32>,
+) -> Option<i64> {
     if let Some(id) = property.resolve_id(PropertyFamily::Integer) {
-        return skin_state_number(id, state);
+        return skin_number_with_window(id, state, window);
     }
     let expression = property.expression()?;
     evaluate_lua_number_expr(expression, state)

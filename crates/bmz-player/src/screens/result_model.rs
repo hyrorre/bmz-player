@@ -593,6 +593,7 @@ const PLAY_JUDGE_GRAPH_UPDATE_INTERVAL: Duration = Duration::from_millis(750);
 
 #[derive(Debug, Clone, Copy)]
 struct TrackedGraphNote {
+    chart_order: usize,
     timing_us: Option<i64>,
     second: usize,
     state: usize,
@@ -606,9 +607,7 @@ pub(crate) struct PlayJudgeGraphTracker {
     timing: ResultTimingDistribution,
     timing_changed: bool,
     // Result falls back to unquantized offsets when every sample is outside the histogram.
-    fallback_count: i64,
-    fallback_sum: f64,
-    fallback_squares: f64,
+    fallback_offsets: std::collections::BTreeMap<usize, i64>,
     notes: HashMap<NoteId, TrackedGraphNote>,
     judge: Vec<ResultJudgeGraphBucket>,
     early_late: Vec<ResultEarlyLateGraphBucket>,
@@ -625,17 +624,25 @@ impl PlayJudgeGraphTracker {
         let seconds = graphs.judge.len();
         let notes = bmz_render::chart_graph::judge_graph_notes(chart, seconds)
             .into_iter()
-            .map(|(note, second)| {
-                (note.id, TrackedGraphNote { second, state: 0, early_late: 0, timing_us: None })
+            .enumerate()
+            .map(|(chart_order, (note, second))| {
+                (
+                    note.id,
+                    TrackedGraphNote {
+                        chart_order,
+                        second,
+                        state: 0,
+                        early_late: 0,
+                        timing_us: None,
+                    },
+                )
             })
             .collect();
         let mut tracker = Self {
             notes,
             timing: ResultTimingDistribution::default(),
             timing_changed: true,
-            fallback_count: 0,
-            fallback_sum: 0.,
-            fallback_squares: 0.,
+            fallback_offsets: Default::default(),
             judge: graphs.judge.to_vec(),
             early_late: graphs.early_late.to_vec(),
             changed: false,
@@ -694,11 +701,10 @@ impl PlayJudgeGraphTracker {
                     } else {
                         *bucket -= 1;
                     }
+                } else if sign > 0 {
+                    self.fallback_offsets.insert(note.chart_order, value);
                 } else {
-                    let offset = value as f64 / 1000.;
-                    self.fallback_count += sign;
-                    self.fallback_sum += sign as f64 * offset;
-                    self.fallback_squares += sign as f64 * offset * offset;
+                    self.fallback_offsets.remove(&note.chart_order);
                 }
             }
             note.timing_us = Some(us);
@@ -726,12 +732,7 @@ impl PlayJudgeGraphTracker {
         // Numeric properties must not wait for the graph's 750 ms refresh.
         if std::mem::take(&mut self.timing_changed) {
             graphs.timing_stats = self.timing.stats().or_else(|| {
-                if self.fallback_count == 0 {
-                    return None;
-                }
-                let mean = self.fallback_sum / self.fallback_count as f64;
-                let variance = self.fallback_squares / self.fallback_count as f64 - mean * mean;
-                Some((mean as f32, variance.max(0.).sqrt() as f32))
+                bmz_render::snapshot::timing_offset_stats(self.fallback_offsets.values().copied())
             });
         }
         let waiting = self.published_at.is_some_and(|published_at| {

@@ -285,16 +285,22 @@ impl ResultGraphSnapshot {
 }
 
 fn timing_point_stats(points: &[ResultTimingPoint]) -> Option<(f32, f32)> {
-    if points.is_empty() {
+    timing_offset_stats(points.iter().map(|point| point.delta_us))
+}
+
+/// Match Result's f32 accumulation when the timing histogram is empty.
+/// Pass offsets in chart order so Play and Result truncate the same hundredths.
+pub fn timing_offset_stats(
+    offsets: impl ExactSizeIterator<Item = i64> + Clone,
+) -> Option<(f32, f32)> {
+    if offsets.len() == 0 {
         return None;
     }
-    let count = points.len() as f32;
-    let average_ms =
-        points.iter().map(|point| point.delta_us as f32 / 1_000.0).sum::<f32>() / count;
-    let variance = points
-        .iter()
-        .map(|point| {
-            let diff = point.delta_us as f32 / 1_000.0 - average_ms;
+    let count = offsets.len() as f32;
+    let average_ms = offsets.clone().map(|us| us as f32 / 1_000.0).sum::<f32>() / count;
+    let variance = offsets
+        .map(|us| {
+            let diff = us as f32 / 1_000.0 - average_ms;
             diff * diff
         })
         .sum::<f32>()

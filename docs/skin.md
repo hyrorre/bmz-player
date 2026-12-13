@@ -1160,6 +1160,8 @@ skin.hiterrorvisualizer = {{
 寿命、フェード、アニメーションの起点は元の判定時刻を引き継ぎます。
 
 目盛りはtimingで既定10ms間隔、hiterrorで既定非表示です。
+timingで目盛りをカスタマイズすると、目盛りとラベルの位置は履歴線と同じ `width` 基準になります。
+目盛りの指定を省略した場合は従来どおり配置幅を基準に描画します。
 `tickInterval` は間隔（ms、0で非表示）、`tickLength` は中央から上下に伸びる線の全長（既定はグラフ高）、
 `tickWidth` は太さ（timingでは1ms分、hiterrorでは1スキン座標単位）です。
 `tickColor` は既定で黒の25%不透明です。hiterrorではこれらの指定または`tickLabels=true`で目盛りが有効になります。
@@ -1183,6 +1185,8 @@ PlayとResultで同じ数値参照を使えます。visualizerの配置は不要
 直近はPGREAT〜BADをマイクロ秒精度で集計します。判定前は直近の数値画像は非表示、Luaの数値は0です。
 
 JSON / Luaの `value` と `text` では直近の参照ごとに `windowLength` を指定できます。
+数値IDを `ref` と `value` のどちらで指定しても同じ件数を使います。
+直近の平均と標準偏差は集計後に0.01ms未満を切り捨てます（符号は絶対値の切り捨て後に適用）。
 省略時は100件、指定値は1〜100に制限し、判定が少ない場合は取得済みの件数で計算します。
 累積や各visualizerの履歴数・EMAには影響しません。Luaの `main_state.number(id)` と
 `main_state.text(id)` から直接参照する場合は最大100件です。

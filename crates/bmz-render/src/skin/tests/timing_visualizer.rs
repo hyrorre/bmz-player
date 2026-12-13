@@ -160,6 +160,32 @@ fn timing_effects_cost() {
 }
 
 #[test]
+fn timing_effects_property_windows_keep_exact_hundredths() {
+    let mut s = state();
+    for remainder in [530, -530] {
+        hit(&mut s, 0, 0);
+        s.hit_details[s.hit_error_ring_index].remainder_us = remainder;
+    }
+    for key in ["ref", "value"] {
+        for (id, window, expected) in [(19266, 1, 53), (19266, 2, 0), (19268, 2, 53)] {
+            let v: SkinValueDef =
+                serde_json::from_value(json!({(key):id,"windowLength":window})).unwrap();
+            assert_eq!(skin_value_number(&v, &s), Some(expected));
+        }
+        for (id, window, expected) in
+            [(19265, 1, "+0.53ms"), (19267, 1, "0.00ms"), (19267, 2, "0.53ms")]
+        {
+            let t: SkinTextDef =
+                serde_json::from_value(json!({(key):id,"windowLength":window})).unwrap();
+            assert_eq!(
+                skin_state_text_with_draw_state(&t, Some(&s), &SkinTextState::default()),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
 fn timing_effects_recent_stats_without_visualizer() {
     let mut s = state();
     let refs =
@@ -272,6 +298,41 @@ fn timing_effects_hit_styles_use_real_judge_side_and_latest() {
         let lines = stripes(&doc, &s);
         assert!(lines.iter().any(|(_, c)| *c == Color::rgb(1., 0., 1.)));
     }
+}
+
+#[test]
+fn timing_effects_invalid_utf8_color_boundaries_use_defaults() {
+    let mut doc = document(0, 0);
+    let mut s = state();
+    hit(&mut s, 0, 50);
+    doc.timingvisualizer[0].effects.tick_interval = Some(25);
+    let expected = stripes(&doc, &s);
+    let fx = &mut doc.timingvisualizer[0].effects;
+    fx.latest_color = Some("ＦＦ".into());
+    fx.tick_color = Some("ＦＦ".into());
+    fx.tick_label_color = Some("ＦＦ00".into());
+    assert_eq!(stripes(&doc, &s), expected);
+}
+
+#[test]
+fn timing_effects_custom_labels_match_hits_when_destination_is_scaled() {
+    let mut doc = document(0, 0);
+    let fx = &mut doc.timingvisualizer[0].effects;
+    fx.tick_interval = Some(25);
+    fx.tick_labels = Some(true);
+    let mut s = state();
+    hit(&mut s, 0, 50);
+    let items = doc.static_image_render_items(&HashMap::new(), &s);
+    let label = items
+        .iter()
+        .find_map(|item| match item {
+            SkinRenderItem::Text { text, origin, .. } if text == "+50" => Some(origin.x),
+            _ => None,
+        })
+        .unwrap();
+    let SkinRenderItem::Rect { rect, .. } = items.last().unwrap() else { panic!("missing hit") };
+    near(label, 0.45);
+    near(label, rect.x + rect.width / 2.);
 }
 
 #[test]
