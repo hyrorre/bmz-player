@@ -96,6 +96,7 @@ pub const LUA_VALUE_CALLBACK_PREFIX: &str = "bmz:lua_value_callback:";
 
 mod config;
 mod execution;
+mod kaleid_result;
 mod loading;
 mod paths;
 mod postprocess;

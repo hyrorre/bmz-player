@@ -7,13 +7,21 @@ const GRAPH_BUTTON: &str = "BtnGraphData";
 const IR_BUTTON: &str = "BtnIrData";
 
 fn kaleid_renderer(file: &str) -> Renderer {
+    kaleid_renderer_with(file, &BTreeMap::new(), &LuaLoadRuntimeState::default())
+}
+
+fn kaleid_renderer_with(
+    file: &str,
+    options: &BTreeMap<String, String>,
+    state: &LuaLoadRuntimeState,
+) -> Renderer {
     let path = test_app_paths().resource_dir.join("skins/Kaleid").join(file);
     let decoded = decode_beatoraja_skin_with_options_and_runtime_state_and_caches(
         &path,
         SkinKind::Result,
+        options,
         &BTreeMap::new(),
-        &BTreeMap::new(),
-        &LuaLoadRuntimeState::default(),
+        state,
         None,
         None,
         None,
@@ -25,6 +33,89 @@ fn kaleid_renderer(file: &str) -> Renderer {
     install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
         .unwrap();
     renderer
+}
+
+#[test]
+#[ignore = "requires the installed Kaleid Result skin"]
+fn kaleid_dead_point_switches_without_reloading() {
+    for (mode, hard, initial) in [
+        ("In Graph", false, 2),
+        ("In Graph", true, 5),
+        ("Beside Graph - Top", true, 3),
+        ("Beside Graph - Bottom", true, 2),
+        ("Off", true, 5),
+    ] {
+        let mut state = LuaLoadRuntimeState::default();
+        state.event_index_values.insert(40, initial);
+        state.option_values.extend([(2315, true), (2313, hard)]);
+        let options = BTreeMap::from([("Dead Point".to_owned(), mode.to_owned())]);
+        let mut renderer = kaleid_renderer_with("result.luaskin", &options, &state);
+        let AppSceneSnapshot::Result(mut result) = bmz_render::sample::sample_result_scene() else {
+            unreachable!()
+        };
+        let deaths = &mut std::sync::Arc::make_mut(&mut result.graph).gauge_deaths;
+        let point = bmz_render::snapshot::ResultGaugeDeathPoint { past_notes: 11, measure: 2 };
+        deaths.points[5] = Some(point);
+        deaths.points[3] = hard.then_some(point);
+        result.ir.online = true;
+        let mut previous: Option<f32> = None;
+        for (ms, gauge, held) in [
+            (0, initial, false),
+            (2500, 3, false),
+            (2600, 5, true),
+            (2700, 0, true),
+            (2800, 5, false),
+        ] {
+            result.elapsed_time = TimeUs(ms * 1000);
+            result.result_gauge_graph_type = gauge;
+            result.skin_input.keyboard = bmz_skin::lua_keyboard_state(held.then_some("ArrowLeft"));
+            renderer.prepare_scene(AppSceneSnapshot::Result(result.clone()));
+            if ms == 0 {
+                continue;
+            }
+            let positions = |label: &str| {
+                renderer
+                    .last_plan()
+                    .unwrap()
+                    .commands
+                    .iter()
+                    .filter_map(|cmd| match cmd {
+                        DrawCommand::Text { origin, text, .. } if text == label => Some(origin.y),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let visible = mode != "Off" && (hard || gauge == 5);
+            let heading = positions("DEAD POINT");
+            assert_eq!(heading.len(), usize::from(visible), "{mode} {hard} {ms}");
+            // One live gauge caption, plus the corresponding Dead Point row.
+            assert_eq!(
+                positions("HAZARD").len(),
+                usize::from(gauge == 5) * (1 + usize::from(visible)),
+                "{mode} {ms}"
+            );
+            assert_eq!(
+                positions("HARD").len(),
+                usize::from(gauge == 3) + usize::from(visible && hard),
+                "{mode} {ms}"
+            );
+            assert_eq!(positions("RANK").len(), usize::from(ms >= 2600));
+            if visible {
+                if let Some(y) = previous {
+                    let delta = if mode == "Beside Graph - Top" {
+                        0.0
+                    } else if gauge == 5 {
+                        -20.0
+                    } else {
+                        20.0
+                    };
+                    let pixels = (heading[0] - y) * 1080.0;
+                    assert!((pixels - delta).abs() < 0.001, "{mode} {ms}: {pixels}");
+                }
+                previous = hard.then_some(heading[0]);
+            }
+        }
+    }
 }
 
 #[test]

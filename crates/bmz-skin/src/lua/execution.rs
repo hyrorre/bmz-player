@@ -107,6 +107,12 @@ pub(super) fn execute_lua_skin(
     let skin_named_files = skin_named_files_from_header(path_context, &header_json, files);
     let skin_offsets = skin_config_offsets_from_header(&header_json, runtime_state);
     let mut resolved_runtime_state = runtime_state.clone();
+    // Build the same complete destination list in both VMs. Runtime callbacks
+    // are resolved by their original array indices, including after this table.
+    let dead_point = kaleid_result::layout(&header_json, &skin_options, runtime_state);
+    if dead_point.is_some() {
+        resolved_runtime_state.event_index_values.insert(40, 5);
+    }
     resolved_runtime_state.offset_id_values.clear();
     for (name, id) in skin_offset_definitions_from_header(&header_json) {
         resolved_runtime_state
@@ -343,7 +349,11 @@ pub(super) fn execute_lua_skin(
             skin_files: &skin_files,
             skin_file_dependency_names: &skin_file_dependency_names_from_header(&header_json),
             skin_offsets: &skin_offsets,
-            runtime_state,
+            runtime_state: if dead_point.is_some() {
+                &resolved_runtime_state
+            } else {
+                runtime_state
+            },
             virtual_io_files,
             runtime_callbacks: &runtime_callbacks,
             declarative_custom_event_ids: &declarative_custom_event_ids,
@@ -363,6 +373,13 @@ pub(super) fn execute_lua_skin(
     // A cached document cannot safely clone its sidecar VM. Keeping runtime
     // callback documents out of the document cache preserves registry/VM IDs.
     dependencies.opaque |= needs_runtime;
+    if let Some(layout) = dead_point {
+        // The synthetic HAZARD value is not a load dependency.
+        dependencies.event_index_values.remove(&40);
+        if kaleid_result::add_compact_layout(&mut json, layout).is_none() {
+            warnings.push("unrecognized Kaleid Dead Point layout".into());
+        }
+    }
     // Only a completed load changes the files later loads read back.
     {
         let probe =

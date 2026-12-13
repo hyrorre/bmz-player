@@ -983,6 +983,10 @@ GHOSTはスキン向けの表示設定です。この選曲画面とプレイ画
   n=0〜5はASSIST EASY〜HAZARDで、段位では2〜4がCLASS / EX-CLASS / EX-HARD CLASSです。
   地雷とHCNの減少を含み、引き継いだ0や途中終了後のグラフの0埋めは含みません。
   `event_index(40)`はグラフに表示中のゲージに追従します。
+  Kaleidの通常ResultでHAZARDが脱落した場合、初回読み込み時にDEAD POINT表の
+  HAZARD行を含む配置と除いた配置を用意します。ゲージ切替時はLuaを再構築せず、
+  HAZARD表示中だけその行を表示します。他に脱落したゲージがなければ表全体を隠します。
+  段位ゲージ、コース総合Result、Dead PointがOffの場合はこの処理を行いません。
 - `Gdx.input:isKeyPressed(900001)`は論理SELECT（E2）の押下状態を返します。
   BMZでは通常・コースResultに限り、キーボードの左右矢印もこの仮想SELECTに含めます。
   論理E2の状態は変わりません。beatorajaの同APIでは範囲外の番号です。
