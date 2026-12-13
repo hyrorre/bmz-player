@@ -90,7 +90,9 @@ pub(in crate::skin::document_render) fn play_timing_items(
     }
     let rate = visualizer.width.max(1) as f32 / columns;
     if fx.has_ticks() {
-        effects.ticks(&mut items, center, rate, step, reverse);
+        effects.ticks(&mut items, center, rate, step, |ms| {
+            ms as f32 * rate * if reverse { 1. } else { -1. }
+        });
     } else {
         // Bound the grid work even for an untrusted, oversized time range.
         let ticks = (center / 10.) as i32;

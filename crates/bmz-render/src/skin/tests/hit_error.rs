@@ -39,6 +39,99 @@ fn rects(document: &SkinDocument, state: &SkinDrawState) -> Vec<(Rect, Color)> {
 }
 
 #[test]
+fn hit_error_ticks_follow_quantized_hits_and_center_at_large_scale() {
+    for (direction, expected) in [("fast_left", 575.), ("fast_right", 415.)] {
+        let doc: SkinDocument = serde_json::from_value(json!({
+            "type":0,"w":1000,"h":200,
+            "hiterrorvisualizer":[{"id":"hev","width":100,"judgeWidthMillis":150,
+                "lineWidth":1,"direction":direction,"emaMode":0,"drawDecay":0,
+                "tickInterval":25,"tickLabels":true}],
+            "destination":[{"id":"hev","dst":[{"x":0,"y":50,"w":1000,"h":100}]}]
+        }))
+        .unwrap();
+        let mut s = state();
+        sample(&mut s, 25);
+        let items = doc.static_image_render_items(&HashMap::new(), &s);
+        for (label, px, line) in [("+25", expected, items.len() - 2), ("0", 495., items.len() - 1)]
+        {
+            let i = items
+                .iter()
+                .position(|item| matches!(item, SkinRenderItem::Text{text,..} if text == label))
+                .unwrap();
+            let SkinRenderItem::Text { origin, .. } = &items[i] else { unreachable!() };
+            assert!(approx_eq(origin.x, px / 1000.));
+            for j in [i - 1, line] {
+                let SkinRenderItem::Rect { rect, .. } = &items[j] else { panic!() };
+                assert!(approx_eq(rect.x + rect.width * 0.5, origin.x));
+            }
+        }
+    }
+}
+
+#[test]
+fn hit_error_rotated_history_image_matches_line_and_tick() {
+    let mut doc =
+        document(json!({"id":"hev","width":100,"tickInterval":25,"emaMode":0,"drawDecay":0}));
+    let DestinationListEntry::Single(dst) = &mut doc.destination[0] else { panic!() };
+    let SkinDstEntry::Frame(frame) = &mut dst.dst[0] else { panic!() };
+    frame.angle = Some(90);
+    let mut s = state();
+    sample(&mut s, 25);
+    let lines = rects(&doc, &s);
+    let line = lines[lines.len() - 2].0;
+    let tick = lines[7].0; // -150..+150 at 25 ms intervals
+    assert!(approx_eq(line.y + line.height * 0.5, tick.y + tick.height * 0.5));
+    doc.image.push(serde_json::from_value(json!({"id":"hit","src":"src","w":16,"h":10})).unwrap());
+    doc.hiterror_visualizer[0].effects.history_image = Some("hit".into());
+    let sources = HashMap::from([(
+        "src".into(),
+        SkinDocumentTexture {
+            source_id: "src".into(),
+            texture: SkinTextureId(1),
+            source_size: SkinImageSize { width: 16., height: 10. },
+        },
+    )]);
+    let items = doc.static_image_render_items(&sources, &s);
+    let SkinRenderItem::RotatedImage { rect, angle_deg, .. } = &items[items.len() - 2] else {
+        panic!()
+    };
+    assert!(approx_eq(*angle_deg, -90.));
+    assert!(approx_eq(line.x + line.width * 0.5, rect.x + rect.width * 0.5));
+    assert!(approx_eq(line.y + line.height * 0.5, rect.y + rect.height * 0.5));
+}
+
+#[test]
+fn hit_error_rotates_history_center_ema_and_triangle_with_ticks() {
+    let mut doc = document(json!({"id":"hev","emaMode":3,"tickInterval":50,"drawDecay":0}));
+    let mut s = state();
+    sample(&mut s, 50);
+    s.hit_error_ema.insert("hev".into(), -25);
+    let original = rects(&doc, &s);
+    assert!(original.len() > 10);
+    for angle in [90, 180, 270] {
+        let DestinationListEntry::Single(dst) = &mut doc.destination[0] else { panic!() };
+        let SkinDstEntry::Frame(frame) = &mut dst.dst[0] else { panic!() };
+        frame.angle = Some(angle);
+        let rotated = rects(&doc, &s);
+        assert_eq!(rotated.len(), original.len());
+        for ((r, _), (after, _)) in original.iter().zip(&rotated) {
+            let x = (r.x + r.width / 2.) * 1920. - 362.;
+            let y = (r.y + r.height / 2.) * 1080. - 894.;
+            let (w, h) = (r.width * 1920., r.height * 1080.);
+            let (dx, dy, rw, rh) = match angle {
+                90 => (y, -x, h, w),
+                180 => (-x, -y, w, h),
+                _ => (-y, x, h, w),
+            };
+            assert!(approx_eq(after.x + after.width / 2., (362. + dx) / 1920.));
+            assert!(approx_eq(after.y + after.height / 2., (894. + dy) / 1080.));
+            assert!(approx_eq(after.width, rw / 1920.));
+            assert!(approx_eq(after.height, rh / 1080.));
+        }
+    }
+}
+
+#[test]
 fn hit_error_default_lines_scale_inside_simple_play_destination() {
     let document = document(json!({"id": "hev"}));
     let mut state = state();

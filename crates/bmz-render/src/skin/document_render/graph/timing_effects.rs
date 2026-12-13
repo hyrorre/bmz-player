@@ -137,7 +137,7 @@ impl<'a> Effects<'a> {
             marker: fx.marker_image.as_ref().and_then(sheet),
         }
     }
-    fn rect(&self, x: f32, y: f32, w: f32, h: f32, rotate_size: bool) -> Rect {
+    pub(super) fn rect(&self, x: f32, y: f32, w: f32, h: f32, rotate_size: bool) -> Rect {
         let f = self.frame;
         let x = if f.w < 0 { -x } else { x };
         let y = if f.h < 0 { -y } else { y };
@@ -185,7 +185,7 @@ impl<'a> Effects<'a> {
             self.dst.filter != 0,
         ));
     }
-    fn solid(&self, items: &mut Vec<SkinRenderItem>, rect: Rect, color: Color) {
+    pub(super) fn solid(&self, items: &mut Vec<SkinRenderItem>, rect: Rect, color: Color) {
         let f = self.frame;
         items.push(SkinRenderItem::Rect {
             rect,
@@ -204,7 +204,7 @@ impl<'a> Effects<'a> {
         range: f32,
         step: f32,
         default_width: f32,
-        fast_left: bool,
+        offset: impl Fn(i64) -> f32,
     ) {
         let fx = self.fx;
         let interval = fx.tick_interval.unwrap_or(10);
@@ -230,7 +230,7 @@ impl<'a> Effects<'a> {
             .unwrap_or(Color::rgba(1., 1., 1., 1.));
         for i in -(count as i64)..=count as i64 {
             let ms = i * i64::from(interval);
-            let x = ms as f32 * step * if fast_left { 1. } else { -1. };
+            let x = offset(ms);
             if width > 0. && length > 0. {
                 self.solid(items, self.rect(x, 0., width, length, true), color);
             }
