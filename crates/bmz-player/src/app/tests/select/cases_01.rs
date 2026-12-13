@@ -279,6 +279,8 @@ fn skin_video_source_fast_path_updates_selected_options() {
         decoder: None,
         last_pts: None,
         loop_start_us: 0,
+        options: Default::default(),
+        poster: None,
         active: gating.active,
         gating_op_sets: gating.op_sets,
         enabled_options: document.enabled_options(),

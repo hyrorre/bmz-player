@@ -152,11 +152,36 @@ pub(super) fn create_luajava_stub(lua: &Lua) -> mlua::Result<Value> {
     Ok(Value::Table(table))
 }
 
+pub(super) const RESULT_SELECT_ARROWS: u8 = 36;
+
 pub(super) fn create_luajava_gdx_stub(lua: &Lua) -> mlua::Result<Value> {
     let gdx = lua.create_table()?;
     let input = lua.create_table()?;
-    input
-        .set("isKeyPressed", lua.create_function(|_, (_self, _key): (Value, Value)| Ok(false))?)?;
+    // Only virtual SELECT gets the Result shortcut. Keep logical E2 unchanged.
+    input.set(
+        "isKeyPressed",
+        lua.create_function(|lua, (_self, key): (Value, Value)| {
+            if !matches!(key, Value::Integer(900001) | Value::Number(900001.0)) {
+                return Ok(false);
+            }
+            let Some(state) = lua.globals().raw_get::<Option<Table>>("bmz_main_state")? else {
+                return Ok(false);
+            };
+            if state
+                .raw_get::<Function>("option")?
+                .call::<bool>(bmz_skin_document::SKIN_OPTION_BMZ_INPUT_BASE + 1)?
+            {
+                return Ok(true);
+            }
+            let Some(slot) = lua.named_registry_value::<Option<Table>>("bmz.result_select")? else {
+                return Ok(false);
+            };
+            match slot.raw_get::<Option<Function>>(1)? {
+                Some(dispatch) => dispatch.call(RESULT_SELECT_ARROWS),
+                None => Ok(false),
+            }
+        })?,
+    )?;
     gdx.set("input", input)?;
     let graphics = lua.create_table()?;
     graphics

@@ -168,6 +168,7 @@ pub(super) fn lane_keyoff_ms(
 pub fn refresh_play_skin_visuals(snapshot: &mut RenderSnapshot, session: &GameSession) {
     snapshot.skin_offsets =
         skin_offsets_from_session(session, snapshot.time, snapshot.play_elapsed_time);
+    snapshot.scratch_motion = Some((snapshot.play_elapsed_time, session.scratch_motion));
     PlaySkinTimers::from_session(session).apply(snapshot);
 }
 
@@ -179,6 +180,7 @@ pub fn refresh_play_skin_visuals_with_input_elapsed(
     input_elapsed: TimeUs,
 ) {
     snapshot.skin_offsets = skin_offsets_from_session(session, snapshot.time, input_elapsed);
+    snapshot.scratch_motion = Some((input_elapsed, session.scratch_motion));
     PlaySkinTimers::from_session(session).apply(snapshot);
     snapshot.keyon_ms.0 = session.chart.metadata.key_mode.map_active_lanes(|lane_index| {
         session.lane_keyon_started_at[lane_index]
@@ -196,9 +198,11 @@ pub fn refresh_pending_play_input_visuals(
     lane_keyon_started_at: [Option<TimeUs>; LANE_COUNT],
     lane_keyoff_started_at: [Option<TimeUs>; LANE_COUNT],
     lane_scratch_angle_delta_ms: [i64; LANE_COUNT],
+    scratch_motion: bmz_gameplay::session::ScratchMotion,
     input_elapsed: TimeUs,
 ) {
     snapshot.keyon_started_at.0 = lane_keyon_started_at;
+    snapshot.scratch_motion = Some((input_elapsed, scratch_motion));
     snapshot.keyoff_started_at.0 = lane_keyoff_started_at;
     snapshot.keyon_ms.0 = key_mode.map_active_lanes(|lane_index| {
         lane_keyon_started_at[lane_index]

@@ -287,6 +287,25 @@ pub(crate) fn play_target_image_index(target: &str) -> usize {
     }
 }
 
+// The Select label table has extra ranks and IR targets absent from ref 41.
+pub(super) fn kaleid_target_index(target: &str) -> i32 {
+    match target {
+        "NONE" | "None" | "OFF" | "" => 0,
+        "RANK_A" | "A" => 3,
+        "RANK_AA-" => 5,
+        "RANK_AA" | "AA" => 6,
+        "RANK_AAA-" => 8,
+        "RANK_AAA" | "AAA" => 9,
+        "RANK_MAX-" => 11,
+        "MAX" => 12,
+        "RANK_NEXT" => 13,
+        "IR_TOP" => 15,
+        "IR_NEXT" => 16,
+        // Rival targets have no corresponding label.
+        _ => -1,
+    }
+}
+
 pub(super) fn select_bga_index(bga: &str) -> usize {
     match bga {
         "AUTO" => 1,

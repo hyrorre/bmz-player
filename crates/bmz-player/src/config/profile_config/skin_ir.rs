@@ -861,6 +861,7 @@ impl ProfileConfig {
                 auto_play: false,
                 bga: default_bga_mode(),
                 bga_expand: default_bga_expand(),
+                ghost_display: 0,
                 misslayer_duration_ms: default_misslayer_duration_ms(),
                 wait_all_notes_result: false,
                 hide_misslayer_on_good: false,

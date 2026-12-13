@@ -35,6 +35,13 @@ impl WinitApp {
         let Some(sources) = self.skin.skin_video_sources.get_mut(&kind) else {
             return profile;
         };
+        let entering = self.integrations.last_scene_kind
+            != Some(match kind {
+                SkinKind::Select => AppSceneKind::Select,
+                SkinKind::Result => AppSceneKind::Result,
+                SkinKind::Play => AppSceneKind::Play,
+                SkinKind::Decide => AppSceneKind::Decide,
+            });
         for (index, source) in sources.iter_mut().enumerate() {
             // Use the already evaluated plan as the authority, including
             // songlist/imageset indirection and dynamic Lua draw/timer gates.
@@ -49,6 +56,17 @@ impl WinitApp {
                 |visible| visible[index],
             );
             let texture = TextureId(source.texture.0);
+            if entering
+                && let Some(poster) = source.rearm()
+                && let Err(error) = self.renderer.upsert_rgba_texture_ref(
+                    texture,
+                    poster.width,
+                    poster.height,
+                    &poster.pixels,
+                )
+            {
+                tracing::warn!(%error, "failed to reset skin movie poster");
+            }
             update_skin_video_source(
                 source,
                 kind,

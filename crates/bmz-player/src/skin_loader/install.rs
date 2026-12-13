@@ -28,6 +28,8 @@ pub(super) enum FontCacheStatus {
 
 /// GPU アップロード済みの 1 ソース。upload worker が `DecodedSource` から生成する。
 pub struct PreparedSource {
+    /// Original image for re-entering a scene with a non-looping movie.
+    pub poster: Option<RgbaImageAsset>,
     pub deferred: Option<Arc<bmz_render::assets::deferred::DeferredImage>>,
     pub texture_lease: Option<Arc<()>>,
     pub source_id: String,
@@ -594,6 +596,7 @@ pub fn upload_decoded_skin_with_texture_cache(
                     upload_stats.video_texture_cache_hits += 1;
                 }
                 return Some(PreparedSource {
+                    poster: None,
                     deferred,
                     texture_lease,
                     source_id,
@@ -624,6 +627,7 @@ pub fn upload_decoded_skin_with_texture_cache(
                             upload_stats.video_texture_cache_hits += 1;
                         }
                         return Some(PreparedSource {
+                            poster: None,
                             deferred: None,
                             texture_lease: Some(cached.lease),
                             source_id,
@@ -678,6 +682,8 @@ pub fn upload_decoded_skin_with_texture_cache(
                     upload_stats.uploaded_video_source_bytes.saturating_add(asset.pixels.len());
             }
             Some(PreparedSource {
+                poster: (is_video && document_video_options(&document, &source_id).play_once)
+                    .then_some(asset),
                 deferred: None,
                 texture_lease,
                 source_id,

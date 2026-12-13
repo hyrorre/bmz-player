@@ -110,6 +110,8 @@ pub struct SelectSnapshot {
     pub ln_score_policy_index: Option<usize>,
     pub judge_algorithm: String,
     pub bga: String,
+    pub bga_expanded: bool,
+    pub first_select: bool,
     /// Select detail option panelで表示する判定表示オフセット(ms)。
     pub judge_timing_offset_ms: i32,
     pub judge_timing_auto_adjust: bool,
@@ -169,6 +171,8 @@ pub struct SelectSnapshot {
     /// Select skin mouse position in normalized skin-canvas coordinates.
     /// The origin is the top-left corner.
     pub mouse_position: Option<(f32, f32)>,
+    /// Hide custom cursor artwork while preserving hover and Lua mouse coordinates.
+    pub skin_cursor_hidden: bool,
     /// 選曲カーソル譜面の IR ランキング状態 (NUMBER_IR_* / OPTION_IR_*)。
     pub ir: ResultIrSnapshot,
     /// 選曲カーソル譜面の IR ライバルベスト
@@ -354,6 +358,8 @@ impl Default for SelectSnapshot {
             ln_score_policy_index: None,
             judge_algorithm: String::new(),
             bga: String::new(),
+            bga_expanded: false,
+            first_select: true,
             judge_timing_offset_ms: 0,
             judge_timing_auto_adjust: false,
             lanecover_enabled: false,
@@ -384,6 +390,7 @@ impl Default for SelectSnapshot {
             search_caret_byte_index: None,
             search_input_active: false,
             mouse_position: None,
+            skin_cursor_hidden: false,
             ir: ResultIrSnapshot::default(),
             rival: None,
             rival_selected: false,

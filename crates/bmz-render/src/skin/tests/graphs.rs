@@ -489,6 +489,7 @@ fn skin_gauge_flickering_draws_normal_tip_overlay() {
     document.gauge.as_mut().unwrap().nodes = (0..36).map(|index| format!("node-{index}")).collect();
     document.image = (0..36)
         .map(|index| SkinImageDef {
+            mouse_cursor: false,
             qwilight_animation: None,
             qwilight_frame_cells: Vec::new(),
             lr2_button: false,
@@ -653,6 +654,7 @@ fn skin_gauge_omitted_type_has_no_flickering_overlay() {
     document.gauge.as_mut().unwrap().nodes = (0..36).map(|index| format!("node-{index}")).collect();
     document.image = (0..36)
         .map(|index| SkinImageDef {
+            mouse_cursor: false,
             qwilight_animation: None,
             qwilight_frame_cells: Vec::new(),
             lr2_button: false,

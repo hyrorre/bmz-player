@@ -123,7 +123,20 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         SKIN_REF_BMZ_BEST_SCORE_ARRANGE_1P..=SKIN_REF_BMZ_BEST_SCORE_DOUBLE_OPTION => {
             best_score_option_index(event_id, state) as i32
         }
-        40 => state.select_gauge_index as i32,
+        12 if state.select_owned_keys => state.select_sort_index as i32,
+        56 if state.select_owned_keys && state.select_session_mode_index == 3 => 1,
+        56 if state.select_owned_keys => state.lr2_select_battle_index,
+        71 => i32::from(state.skin_attempt.ghost_display),
+        73 if state.select_owned_keys => i32::from(state.select_bga_expanded),
+        77 if state.select_owned_keys => state.select_kaleid_target,
+        89 | 90 => skin_image_index_number(event_id, state).unwrap_or_default() as i32,
+        301..=307 if state.select_owned_keys => {
+            i32::from(state.assist_flags[(event_id - 301) as usize])
+        }
+        330 if state.select_owned_keys => i32::from(state.lanecover_enabled),
+        331 if state.select_owned_keys => i32::from(state.lift_enabled),
+        332 if state.select_owned_keys => i32::from(state.hidden_enabled),
+        40 => state.result_gauge_graph_type.unwrap_or(state.select_gauge_index as i32),
         41 => state.select_target_index as i32,
         42 => arrange_ref_index(state) as i32,
         43 => arrange_2p_ref_index(state) as i32,

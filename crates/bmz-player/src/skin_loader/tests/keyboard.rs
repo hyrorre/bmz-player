@@ -121,6 +121,112 @@ fn bundled_keyboard_skins_cover_all_columns_and_both_wheel_directions() {
     }
 }
 
+#[test]
+#[ignore = "requires the installed Kaleid play24 and play48 skins"]
+fn kaleid_keyboard_layouts_cover_every_key_and_wheel() {
+    let root = test_app_paths().resource_dir.join("skins/Kaleid");
+    let mut renderer = Renderer::default();
+    for (mode, ty, file, sides) in [
+        (KeyMode::K24, 16, "play24.luaskin", ["Info Side", "Wheel Side"]),
+        (KeyMode::K48, 17, "play48.luaskin", ["1P Wheel Side", "2P Wheel Side"]),
+    ] {
+        for layout in ["Piano", "Separate"] {
+            for (a, b) in
+                [("Left", "Left"), ("Left", "Right"), ("Right", "Left"), ("Right", "Right")]
+            {
+                let options = BTreeMap::from([
+                    ("Key Layout".into(), layout.into()),
+                    (sides[0].into(), a.into()),
+                    (sides[1].into(), b.into()),
+                ]);
+                let decoded = decode_beatoraja_skin_with_options(
+                    &root.join(file),
+                    SkinKind::Play,
+                    &options,
+                    &BTreeMap::new(),
+                )
+                .unwrap_or_else(|e| panic!("{file} {options:?}: {e:#}"));
+                let doc = &decoded.document;
+                assert_eq!(doc.skin_type, ty);
+                let note = doc.note.as_ref().unwrap();
+                let n = mode.lane_count();
+                assert_eq!(note.dst.len(), n);
+                let mut order = note.draw_order.clone();
+                order.sort_unstable();
+                assert_eq!(order, (1..=n as i32).collect::<Vec<_>>());
+                let bounds = |i: usize| {
+                    let SkinDstEntry::Frame(f) = &note.dst[i] else { panic!("missing geometry") };
+                    (f.x.unwrap(), f.w.unwrap())
+                };
+                for start in (0..n).step_by(26) {
+                    let wheel = if n == 52 && start == 0 { a } else { b };
+                    assert_eq!(bounds(start + 24), bounds(start + 25));
+                    assert_ne!(note.note[start + 24], note.note[start + 25]);
+                    assert_eq!(bounds(start + 24).0 < bounds(start).0, wheel == "Left");
+                    let (x, w) = bounds(start);
+                    assert_eq!(bounds(start + 1).0 < x + w, layout == "Piano");
+                    if layout == "Piano" {
+                        let layer = |i: usize| {
+                            note.draw_order.iter().position(|&id| id as usize == i + 1).unwrap()
+                        };
+                        assert!(layer(start + 1) > layer(start + 2));
+                    }
+                }
+                for kind in [SkinKeyProperty::KeyOn, SkinKeyProperty::Hold, SkinKeyProperty::Bomb] {
+                    let lanes = doc
+                        .all_destinations(&doc.enabled_options())
+                        .iter()
+                        .filter_map(|d| kind.lane(d.timer?, mode))
+                        .collect::<BTreeSet<_>>();
+                    assert_eq!(
+                        lanes,
+                        mode.active_lanes().iter().copied().collect(),
+                        "{file} {options:?}"
+                    );
+                }
+                install_decoded_skin(&mut renderer, decoded, SkinManifest::default()).unwrap();
+                assert_kaleid_keyboard_taps(&mut renderer, mode);
+            }
+        }
+    }
+}
+
+fn assert_kaleid_keyboard_taps(renderer: &mut Renderer, mode: KeyMode) {
+    let now = TimeUs(12_000_000);
+    let mut frame = RenderSnapshot {
+        time: now,
+        play_elapsed_time: now,
+        ready_elapsed_time: Some(now),
+        resources_loaded: true,
+        key_mode: mode,
+        ..Default::default()
+    };
+    let mut images = |frame: &RenderSnapshot| {
+        renderer.prepare_scene(AppSceneSnapshot::Play(frame.clone()));
+        renderer
+            .last_plan()
+            .unwrap()
+            .commands
+            .iter()
+            .filter(|c| matches!(c, DrawCommand::Image { .. }))
+            .count()
+    };
+    let blank = images(&frame);
+    for &lane in mode.active_lanes() {
+        frame.visible_notes[lane.index()].push(VisibleNote {
+            lane,
+            time: now,
+            y: 0.5,
+            alpha: 1.,
+            kind: NoteVisualKind::Tap,
+            processed_judge: None,
+            pms_miss_fall: None,
+        });
+        assert_eq!(images(&frame), blank + 1, "{mode:?} {lane:?}");
+        frame.visible_notes[lane.index()].clear();
+    }
+}
+
 /// Run explicitly with the unmodified beatoraja defaults under .local.
 #[test]
 #[ignore = "requires the beatoraja reference skins and an offscreen GPU"]

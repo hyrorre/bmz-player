@@ -104,9 +104,17 @@ pub struct GaugeRuntimeDefinition {
     pub guts: &'static [(f32, f32)],
 }
 
+/// First transition to zero from actual scoring, before any auto shift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GaugeDeathPoint {
+    pub time: bmz_core::time::TimeUs,
+    pub past_notes: u32,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SingleGaugeState {
     pub definition: GaugeRuntimeDefinition,
+    pub death_point: Option<GaugeDeathPoint>,
     pub value: f32,
 }
 
@@ -182,7 +190,7 @@ impl GaugeState {
                     total_notes,
                     rule_mode,
                 );
-                SingleGaugeState { value: definition.init, definition }
+                SingleGaugeState { value: definition.init, definition, death_point: None }
             })
             .collect();
 
@@ -357,9 +365,26 @@ impl GaugeState {
     }
 
     pub fn apply_judge(&mut self, judge: Judge, rate: f32) {
+        self.apply_judge_at(judge, rate, None);
+    }
+
+    pub(crate) fn apply_judge_at(&mut self, judge: Judge, rate: f32, at: Option<GaugeDeathPoint>) {
         let index = GaugeJudgeIndex::from(judge);
+        self.update_gauges(at, |gauge| gauge.apply(index, rate));
+    }
+
+    fn update_gauges(
+        &mut self,
+        at: Option<GaugeDeathPoint>,
+        update: impl Fn(&mut SingleGaugeState),
+    ) {
         for gauge in &mut self.gauges {
-            gauge.apply(index, rate);
+            let previous = gauge.value;
+            update(gauge);
+            // A carried zero, a forced stop and the graph's failed tail aren't deaths.
+            if previous > 0.0 && gauge.value <= 0.0 && gauge.death_point.is_none() {
+                gauge.death_point = at;
+            }
         }
         self.auto_shift_if_needed();
     }
@@ -367,10 +392,11 @@ impl GaugeState {
     /// Mine ノーツを踏んだときの直接ダメージ適用（beatoraja 準拠で
     /// gauge から `damage` を引く）。コンボ/スコアには影響しない。
     pub fn apply_mine(&mut self, damage: f64) {
-        for gauge in &mut self.gauges {
-            gauge.apply_mine(damage);
-        }
-        self.auto_shift_if_needed();
+        self.apply_mine_at(damage, None);
+    }
+
+    pub(crate) fn apply_mine_at(&mut self, damage: f64, at: Option<GaugeDeathPoint>) {
+        self.update_gauges(at, |gauge| gauge.apply_mine(damage));
     }
 
     /// Direct recovery affects every living gauge; it cannot revive a failed gauge.
@@ -389,7 +415,11 @@ impl GaugeState {
     /// HCN 早離し中のゲージ減衰 1 tick。beatoraja `JudgeManager` は
     /// `mpassingcount` が -200ms を下回るたびに BAD を rate 0.5 で適用する。
     pub fn apply_hcn_drain(&mut self) {
-        self.apply_judge(Judge::Bad, 0.5);
+        self.apply_hcn_drain_at(None);
+    }
+
+    pub(crate) fn apply_hcn_drain_at(&mut self, at: Option<GaugeDeathPoint>) {
+        self.apply_judge_at(Judge::Bad, 0.5, at);
     }
 
     fn best_auto_shift_clear_gauge(&self) -> Option<&SingleGaugeState> {

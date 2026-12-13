@@ -1,6 +1,64 @@
 use super::*;
 
 #[test]
+fn kaleid_battle_numbers_and_scratch_speeds_use_independent_sides() {
+    let doc: SkinDocument = serde_json::from_str(
+        r#"{
+        "type":1, "w":1280, "h":720,
+        "scratchangle":{"idle":120,"scratch":540},
+        "gauge2p":{"id":"p2","nodes":[],"parts":4,"range":0}
+    }"#,
+    )
+    .unwrap();
+    let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), doc, []);
+    let mut snapshot = RenderSnapshot {
+        key_mode: bmz_core::lane::KeyMode::K14,
+        time: TimeUs(-1_000_000),
+        play_elapsed_time: TimeUs(1_000_000),
+        opponent: Some(crate::snapshot::OpponentRenderSnapshot {
+            max_combo: 312,
+            gauge: 66.9,
+            judge_counts: DisplayJudgeCounts {
+                pgreat: 501,
+                great: 86,
+                good: 27,
+                bad: 5,
+                poor: 3,
+                empty_poor: 8,
+            },
+            ..Default::default()
+        }),
+        lane_cover: 0.25,
+        lanecover_enabled: true,
+        note_display_duration_ms: 550,
+        ..Default::default()
+    };
+    let state = play::build_play_skin_state(&snapshot, &skin, 1000);
+    let number = |id| crate::skin::lua_main_state_number(id, &state);
+    for (id, expected) in
+        [(125, 312), (127, 66), (130, 501), (131, 86), (132, 27), (133, 5), (134, 3)]
+    {
+        assert_eq!(number(id), expected, "ref {id}");
+    }
+    assert_eq!(number(15), number(14));
+    assert_eq!(number(3313), number(313));
+    assert_eq!(state.skin_offsets.get(1).unwrap().r, 240);
+    assert_eq!(state.skin_offsets.get(2).unwrap().r, 240);
+    snapshot.scratch_motion = Some((
+        TimeUs(1_500_000),
+        bmz_gameplay::session::ScratchMotion {
+            held_us: [500_000, 500_000],
+            signed_us: [500_000, -500_000],
+        },
+    ));
+    let state = play::build_play_skin_state(&snapshot, &skin, 1000);
+    assert_eq!(state.skin_offsets.get(1).unwrap().r, 150);
+    assert_eq!(state.skin_offsets.get(2).unwrap().r, 330);
+    let ordinary = play::build_play_skin_state(&snapshot, &SkinContext::default(), 1000);
+    assert_eq!(ordinary.skin_offsets, snapshot.skin_offsets);
+}
+
+#[test]
 fn play_chart_length_is_independent_of_clock_and_note_display_duration() {
     for (length_ms, minute, second) in
         [(59_999, 0, 59), (60_000, 1, 0), (183_456, 3, 3), (3_600_000, 0, 0), (i64::MAX, 12, 55)]
@@ -347,6 +405,7 @@ fn result_plan_uses_skin_document_for_result_and_course_result_types() {
             skin_attempt: Default::default(),
             skin_offsets: Default::default(),
             mouse_position: None,
+            skin_cursor_hidden: false,
             hispeed_auto_adjust: false,
             assist_flags: [false; 7],
             assist_extra_note_depth: 0,
@@ -601,6 +660,7 @@ fn result_plan_supplies_result_judge_graph_data_to_skin_document() {
         skin_attempt: Default::default(),
         skin_offsets: Default::default(),
         mouse_position: None,
+        skin_cursor_hidden: false,
         hispeed_auto_adjust: false,
         assist_flags: [false; 7],
         assist_extra_note_depth: 0,

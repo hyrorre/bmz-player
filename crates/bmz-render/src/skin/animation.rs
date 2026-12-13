@@ -214,12 +214,15 @@ pub(super) fn normalized_destination_offset_ids(destination: &SkinDestinationDef
 }
 
 pub(super) fn push_unique_skin_offset_id(ids: &mut Vec<i32>, id: i32) {
-    if (1..=BEATORAJA_SKIN_OFFSET_MAX).contains(&id) && !ids.contains(&id) {
+    if ((1..=BEATORAJA_SKIN_OFFSET_MAX).contains(&id) || id == 3004) && !ids.contains(&id) {
         ids.push(id);
     }
 }
 
 pub(super) fn effective_skin_offset(id: i32, state: &SkinDrawState) -> Option<SkinOffsetValue> {
+    if id == 3004 && state.has_gauge_2p && state.lr2_opponent.is_some() {
+        return Some(SkinOffsetValue { y: state.offset_lanecover_px, ..Default::default() });
+    }
     if !(1..=BEATORAJA_SKIN_OFFSET_MAX).contains(&id) {
         return None;
     }

@@ -35,6 +35,17 @@ impl SelectModeFilter {
         Self::K48,
     ];
 
+    pub(in crate::app) fn cycle_owned(self, forward: bool, modes: &[String]) -> Self {
+        let mut next = self;
+        for _ in Self::ORDER {
+            next = if forward { next.next() } else { next.previous() };
+            if next == Self::All || modes.iter().any(|mode| mode == next.as_str()) {
+                return next;
+            }
+        }
+        Self::All
+    }
+
     pub(in crate::app) fn next(self) -> Self {
         cycle_enum(Self::ORDER, self, 1)
     }

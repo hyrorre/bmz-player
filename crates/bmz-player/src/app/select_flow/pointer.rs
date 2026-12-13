@@ -116,6 +116,19 @@ impl WinitApp {
             self.select.slider_drag = SkinSliderDrag::Idle;
             return;
         }
+        if self.owned_key_filter_active()
+            && self.select.select_option_panel != 0
+            && button == MouseButton::Right
+        {
+            self.select.option_session.toggle_lr2_panel(
+                0,
+                self.select.select_option_panel,
+                self.input.start_held,
+                self.input.select_held,
+            );
+            self.update_select_option_panel();
+            return;
+        }
         if self.detail_options_active() {
             let mut snapshot = self.select_snapshot();
             if snapshot.detail_options.as_ref().is_some_and(|panel| panel.menu_geometry.is_some()) {

@@ -12,10 +12,13 @@ pub(super) fn update_skin_video_source(
     if source.failed || (!visible && source.decoder.is_none()) {
         return;
     }
+    if source.options.play_once && source.decoder.is_none() && source.last_pts.is_some() {
+        return;
+    }
     profile.active_sources += 1;
     profile.visible_sources += u32::from(visible);
     if source.decoder.is_none() {
-        match VideoBgaDecoder::open_following_playback_time(&source.path) {
+        match VideoBgaDecoder::open_clocked(&source.path, source.options) {
             Ok(decoder) => {
                 // 非同期 skin load 後の初表示でも offset ≈ 0 から再生を始める。
                 source.loop_start_us = elapsed_us;
@@ -80,13 +83,21 @@ pub(super) fn update_skin_video_source(
             profile.upload_us += start.elapsed().as_micros();
         }
     }
+    let frame_missing = frame.is_none();
+    let presented = frame.is_some_and(|frame| Some(frame.pts_us) == source.last_pts);
     if decoder.is_finished() {
-        // Keep the last uploaded texture. Only a fresh skin load should retry
-        // a source whose asynchronous decoder failed.
-        source.failed = decoder.has_failed();
-        source.decoder = None;
-        source.last_pts = None;
-        source.loop_start_us = elapsed_us;
+        let failed = decoder.has_failed();
+        if failed || !source.options.play_once {
+            // Keep the last uploaded texture and suppress retries after a decoder failure.
+            source.failed = failed;
+            source.decoder = None;
+            source.last_pts = None;
+            source.loop_start_us = elapsed_us;
+        } else if presented || frame_missing {
+            // Release the one-shot decoder after its final picture has been uploaded or is absent.
+            source.failed = frame_missing;
+            source.decoder = None;
+        }
     }
 }
 
@@ -130,6 +141,11 @@ pub(super) fn skin_video_sources_from_decoded(decoded: &DecodedSkin) -> Vec<Acti
                 decoder: None,
                 last_pts: None,
                 loop_start_us: 0,
+                options: crate::skin_loader::document_video_options(
+                    &decoded.document,
+                    &source.source_id,
+                ),
+                poster: source.asset.clone(),
                 active: gating.active,
                 gating_op_sets: gating.op_sets,
                 enabled_options: enabled_options.clone(),

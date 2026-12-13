@@ -134,6 +134,7 @@ pub struct SkinAttemptState {
     pub source_ln_profile_bits: Option<u8>,
     /// 0=NORMAL, 1=PRACTICE, 2=AUTOPLAY, 3=AUTO BATTLE, 4=G-BATTLE。
     pub session_mode_index: Option<usize>,
+    pub ghost_display: u8,
     pub double_option_index: Option<usize>,
     pub hsfix_index: Option<usize>,
     pub gauge_auto_shift_index: Option<usize>,
@@ -239,9 +240,22 @@ impl ResultTimingMetrics {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResultGaugeDeaths {
+    pub last_measure: Option<u32>,
+    pub points: [Option<ResultGaugeDeathPoint>; 6],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResultGaugeDeathPoint {
+    pub past_notes: u32,
+    pub measure: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ResultGraphSnapshot {
     pub gauge_points: Vec<ResultGaugeGraphPoint>,
+    pub gauge_deaths: ResultGaugeDeaths,
     pub timing_points: Vec<ResultTimingPoint>,
     pub timing_distribution: ResultTimingDistribution,
     pub timing_metrics: ResultTimingMetrics,
@@ -508,6 +522,8 @@ pub struct RenderSnapshot {
     pub note_display_duration_ms: i32,
     pub hidden_cover: f32,
     pub skin_offsets: SkinOffsetValues,
+    /// Visual clock and input phase used by explicit skin.scratchangle.
+    pub scratch_motion: Option<(TimeUs, bmz_gameplay::session::ScratchMotion)>,
     pub now_bpm: f64,
     /// Current chart-clock rate when a Play session supplies the snapshot.
     pub playback_rate_percent: Option<u16>,

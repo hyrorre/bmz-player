@@ -78,6 +78,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         super::latency::begin_advance();
     }
     let times = compute_frame_times(session);
+    let scoring_was_open = session.scoring_closed_at.is_none();
     for comparison in &mut session.comparisons {
         comparison.frame_judgements.clear();
         comparison.session.audio_clock.clone_from(&session.audio_clock);
@@ -231,6 +232,9 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
             other.state = PlayState::Failed;
             other.scoring_closed_at = Some(session.scoring_closed_at.unwrap_or(times.audio_now));
         }
+    }
+    if scoring_was_open && let Some(end) = session.scoring_closed_at {
+        super::input::release_unpaired_replay_keys(session, end);
     }
     update_gauge_max_timer(session, times.audio_now);
     if matches!(session.state, PlayState::Failed | PlayState::Finished) {

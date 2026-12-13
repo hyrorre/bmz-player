@@ -31,10 +31,50 @@ enum SelectListWorker {
     Retire(Receiver<()>),
 }
 
+// data_version は同じ接続で比較する。接続とロックを使うのはワーカーだけ。
+struct OwnedKeyModes {
+    path: PathBuf,
+    library: LibraryDatabase,
+    roots: Vec<String>,
+    version: i64,
+    modes: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct OwnedKeyCache(Arc<Mutex<Option<OwnedKeyModes>>>);
+
+impl OwnedKeyCache {
+    fn modes(&self, path: &Path, roots: Vec<String>) -> Result<Vec<String>> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = slot.as_mut().filter(|entry| entry.path == path) {
+            let version =
+                entry.library.conn().query_row("PRAGMA data_version", [], |r| r.get(0))?;
+            if entry.roots != roots || entry.version != version {
+                entry.modes = entry.library.chart_modes_in_song_roots(&roots)?;
+                entry.roots = roots;
+                entry.version = version;
+            }
+            return Ok(entry.modes.clone());
+        }
+        let library = LibraryDatabase::open_read_only(path)?;
+        let version = library.conn().query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        let modes = library.chart_modes_in_song_roots(&roots)?;
+        *slot = Some(OwnedKeyModes {
+            path: path.to_owned(),
+            library,
+            roots,
+            version,
+            modes: modes.clone(),
+        });
+        Ok(modes)
+    }
+}
+
 /// At most one query worker and one latest request. Invalidated jobs release
 /// their large results on the worker whenever possible; none are joined here.
 #[derive(Default)]
 pub(super) struct SelectListLoader {
+    owned_keys: Option<OwnedKeyCache>,
     generation: Arc<AtomicU64>,
     active: Option<SelectListWorker>,
     queued: Option<Box<SelectListRequest>>,
@@ -48,6 +88,21 @@ pub(super) struct SelectListLoader {
 }
 
 impl SelectListLoader {
+    pub(in crate::app) fn set_owned_keys(&mut self, enabled: bool, boot: &BootstrappedApp) {
+        if !enabled {
+            self.owned_keys = None;
+        } else if self.owned_keys.is_none() {
+            let cache = OwnedKeyCache::default();
+            self.owned_keys = Some(cache.clone());
+            let path = boot.app_paths.library_db.clone();
+            let roots = enabled_root_paths(&boot.app_config);
+            // 先読み失敗時も通常の切り替え要求で再試行する。
+            let _ = thread::Builder::new().name("select-owned-keys".into()).spawn(move || {
+                let _ = cache.modes(&path, roots);
+            });
+        }
+    }
+
     pub(super) fn request(&mut self, request: SelectListRequest) {
         // A refresh can wait for the navigation to finish without extending the input lock.
         if let Some(previous) = &self.requested_action {
@@ -94,7 +149,10 @@ impl SelectListLoader {
     }
 
     pub(super) fn cancel_folder_entry(&mut self) -> bool {
-        if !matches!(self.requested_action, Some(SelectListAction::Enter(_))) {
+        if !matches!(
+            self.requested_action,
+            Some(SelectListAction::Enter(_) | SelectListAction::EnterDifficulty { .. })
+        ) {
             return false;
         }
         self.defer_navigation_refresh();
@@ -121,7 +179,7 @@ impl SelectListLoader {
     /// old list is meaningless after leaving Select.
     pub(super) fn defer(&mut self, action: SelectListAction) {
         let action = match action {
-            SelectListAction::Enter(_) | SelectListAction::Exit => SelectListAction::Refresh,
+            action if action.is_navigation() => SelectListAction::Refresh,
             action => action,
         };
         // RefreshDownloads keeps the current folder even if it is empty.
@@ -210,13 +268,21 @@ impl SelectListLoader {
         let (tx, rx) = mpsc::channel();
         let error_tx = tx.clone();
         let action = request.action.clone();
+        let owned_keys = self.owned_keys.clone();
         if let Err(error) = thread::Builder::new().name("select-list".into()).spawn(move || {
             if current.load(Ordering::Relaxed) != generation {
                 return;
             }
-            let result = load(&request);
+            let result = load_with_cache(&request, owned_keys.as_ref());
             if current.load(Ordering::Relaxed) == generation {
                 let _ = tx.send((request.action.clone(), result));
+                // スキャンやルート変更後、一覧の受け渡しを待たせずに次の巡回を準備する。
+                if matches!(request.action, SelectListAction::Refresh)
+                    && let Some(cache) = owned_keys
+                {
+                    let _ =
+                        cache.modes(&request.library_path, enabled_root_paths(&request.app_config));
+                }
             }
         }) {
             let _ = error_tx.send((action, Err(error.into())));
@@ -225,11 +291,29 @@ impl SelectListLoader {
     }
 }
 
+#[cfg(test)]
 fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
+    load_with_cache(request, None)
+}
+
+fn load_with_cache(
+    request: &SelectListRequest,
+    cache: Option<&OwnedKeyCache>,
+) -> Result<LoadedSelectList> {
     use crate::storage::{
         collection_db::CollectionDatabase, library_db::LibraryDatabase, score_db::ScoreDatabase,
     };
     let mut databases = None;
+    let mode = if let SelectListAction::CycleOwnedKeys(forward) = request.action {
+        let modes = cache
+            .cloned()
+            .unwrap_or_default()
+            .modes(&request.library_path, enabled_root_paths(&request.app_config))?;
+        request.mode.cycle_owned(forward, &modes)
+    } else {
+        request.mode
+    };
+    let jump = matches!(request.action, SelectListAction::EnterDifficulty { .. });
     let virtual_folders = VirtualFolderCatalog::load(&request.profile_paths.root_dir)
         .map_err(|error| format!("{error:#}"));
     let mut collections = SelectCollectionCache::default();
@@ -245,7 +329,7 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
                 if let Some(items) =
                     virtual_folders.as_ref().ok().and_then(|catalog| catalog.child_folders(path))
                 {
-                    return Ok((items, request.mode));
+                    return Ok((items, mode));
                 }
                 if path == FAVORITE_ROOT_PATH || path == FAVORITE_SONG_PATH {
                     let collection =
@@ -255,7 +339,7 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
                     } else {
                         load_select_items_for_favorite_songs(&collection)?
                     };
-                    return Ok((items, request.mode));
+                    return Ok((items, mode));
                 }
             }
             let (library_db, score_db, collection_db) = match &mut databases {
@@ -280,10 +364,15 @@ fn load(request: &SelectListRequest) -> Result<LoadedSelectList> {
                 },
                 stack,
                 &request.history,
-                request.mode,
-                request.difficulty,
+                if jump { SelectModeFilter::All } else { mode },
+                if jump { SelectDifficultyFilter::All } else { request.difficulty },
                 request.sort,
             )
+            .map(|(items, resolved)| {
+                // A direct difficulty jump opens a related-song view without
+                // changing the filters saved for the parent list.
+                (items, if jump { mode } else { resolved })
+            })
         },
     )?;
     let mut lr2_select_cache = super::select_same_folder::Lr2SelectCache::default();

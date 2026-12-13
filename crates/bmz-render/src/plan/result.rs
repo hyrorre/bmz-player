@@ -94,6 +94,7 @@ pub fn result_skin_draw_state_for_document(
         [state.result_graph_begin_ms, state.result_graph_end_ms, state.result_update_score_ms] =
             snapshot.lr2_progress.timers(spec, state.elapsed_ms);
     }
+    state.skin_cursor_hidden = snapshot.skin_cursor_hidden;
     if let Some((x, y)) = snapshot.mouse_position {
         state.mouse_x = Some(x.clamp(0.0, 1.0) * document.w as f32);
         state.mouse_y = Some((1.0 - y.clamp(0.0, 1.0)) * document.h as f32);
@@ -198,6 +199,7 @@ pub(super) fn build_result_skin_draw_state(
         gauge,
         gauge_type,
         result_gauge_graph_type: Some(snapshot.result_gauge_graph_type),
+        result_gauge_deaths: snapshot.graph.gauge_deaths,
         result_panel: Some(snapshot.result_panel),
         result_favorite_chart: Some(snapshot.favorite_chart),
         result_favorite_song: Some(snapshot.favorite_song),

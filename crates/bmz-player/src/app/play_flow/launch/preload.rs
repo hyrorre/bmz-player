@@ -606,6 +606,7 @@ impl WinitApp {
         );
         let gauge = options.gauge.unwrap_or(self.boot.profile_config.play.gauge);
         bmz_render::snapshot::SkinAttemptState {
+            ghost_display: self.boot.profile_config.play.ghost_display.min(3),
             display_rule_index: None,
             best_score_options: None,
             source_key_mode: Some(source_key_mode),

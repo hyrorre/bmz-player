@@ -8,6 +8,32 @@ pub(super) fn clear_window_cursor_state(
     *slider_drag = SkinSliderDrag::Idle;
 }
 
+impl WinitApp {
+    pub(super) fn skin_cursor_hidden(&self) -> bool {
+        !self.ui.focused
+            || self.ui.last_cursor_action_at.elapsed() >= Duration::from_secs(2)
+            || self.ui.egui.as_ref().is_some_and(|egui| egui.uses_system_cursor())
+    }
+
+    fn update_system_cursor(&mut self) {
+        let active = self.ui.last_cursor_action_at.elapsed() < Duration::from_secs(2);
+        let drawn = active
+            && self.ui.last_cursor_position.is_some()
+            && match self.current_scene_kind() {
+                AppSceneKind::Select => self.renderer.select_skin_cursor_drawn(),
+                AppSceneKind::Result => self.renderer.result_skin_cursor_drawn(),
+                _ => false,
+            };
+        let visible = !self.ui.focused || (active && !drawn);
+        if visible != self.ui.cursor_visible {
+            if let Some(window) = &self.window {
+                window.set_cursor_visible(visible);
+            }
+            self.ui.cursor_visible = visible;
+        }
+    }
+}
+
 impl ApplicationHandler<AppUserEvent> for WinitApp {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
         match cause {
@@ -274,12 +300,6 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.ui.last_cursor_action_at = Instant::now();
-                if !self.ui.cursor_visible {
-                    if let Some(window) = &self.window {
-                        window.set_cursor_visible(true);
-                    }
-                    self.ui.cursor_visible = true;
-                }
                 if egui_consumed {
                     return;
                 }
@@ -288,12 +308,6 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             WindowEvent::CursorMoved { position, .. } => {
                 self.ui.last_cursor_position = Some(position);
                 self.ui.last_cursor_action_at = Instant::now();
-                if !self.ui.cursor_visible {
-                    if let Some(window) = &self.window {
-                        window.set_cursor_visible(true);
-                    }
-                    self.ui.cursor_visible = true;
-                }
                 if !egui_consumed {
                     self.route_select_slider_drag();
                 }
@@ -306,12 +320,6 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.ui.last_cursor_action_at = Instant::now();
-                if !self.ui.cursor_visible {
-                    if let Some(window) = &self.window {
-                        window.set_cursor_visible(true);
-                    }
-                    self.ui.cursor_visible = true;
-                }
                 if !egui_consumed
                     || (state == ElementState::Released && button == MouseButton::Left)
                 {
@@ -444,16 +452,6 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 let pending_skin_before = self.has_pending_skin_reload();
                 let render_probe_before = self.skin.pending_skin_render_probe.is_some();
                 self.start_deferred_skin_uploads_if_ready();
-                let cursor_start = Instant::now();
-                if self.ui.cursor_visible
-                    && self.ui.last_cursor_action_at.elapsed() >= Duration::from_secs(2)
-                {
-                    if let Some(window) = &self.window {
-                        window.set_cursor_visible(false);
-                    }
-                    self.ui.cursor_visible = false;
-                }
-                let cursor_us = instant_elapsed_us_u64(cursor_start);
                 // Worker completion should be applied before intentional frame pacing sleep;
                 // otherwise reload latency includes the frame limiter wait.
                 let drain_start = Instant::now();
@@ -528,6 +526,9 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 let scene_start = Instant::now();
                 let scene_profile = self.render_current_scene(song_scan_status.as_deref());
                 let scene_us = instant_elapsed_us_u64(scene_start);
+                let cursor_start = Instant::now();
+                self.update_system_cursor();
+                let cursor_us = instant_elapsed_us_u64(cursor_start);
                 let post_scene_start = Instant::now();
                 if !self.first_frame_startup_completed {
                     self.first_frame_startup_completed = true;

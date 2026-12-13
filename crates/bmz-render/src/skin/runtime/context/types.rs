@@ -306,6 +306,7 @@ static NEXT_RESULT_GAUGE_GRAPH_REVISION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Default)]
 pub(in crate::skin) struct SelectRenderCache {
+    pub(in crate::skin) cursor_drawn: bool,
     planning: Option<DocumentPlanningCache>,
     static_image_items: HashMap<usize, Arc<[SkinRenderItem]>>,
     pub(in crate::skin) numbers: NumberRenderCache,
@@ -330,6 +331,7 @@ impl SelectRenderCache {
 
 #[derive(Debug, Default)]
 pub(in crate::skin) struct ResultRenderCache {
+    pub(in crate::skin) cursor_drawn: bool,
     planning: Option<DocumentPlanningCache>,
     static_image_items: HashMap<usize, Arc<[SkinRenderItem]>>,
     pub(in crate::skin) numbers: NumberRenderCache,
@@ -411,6 +413,7 @@ impl ResultRenderCache {
             graph: Arc::clone(graph),
             revision,
             points_by_type: HashMap::new(),
+            stage_ranges: HashMap::new(),
         });
         if self.gauge_rect_batches.len() >= RESULT_RENDER_CACHE_MAX_ENTRIES {
             self.gauge_rect_batches.clear();
@@ -441,6 +444,22 @@ impl ResultRenderCache {
             })
             .clone();
         Some((cached.revision, points))
+    }
+
+    pub(in crate::skin) fn gauge_stage_range(
+        &mut self,
+        gauge_type: i32,
+        stage: usize,
+        points: &[crate::snapshot::ResultGaugeGraphPoint],
+    ) -> Option<std::ops::Range<usize>> {
+        let graph = self.gauge_graph.as_mut()?;
+        Some(
+            graph
+                .stage_ranges
+                .entry((gauge_type, stage))
+                .or_insert_with(|| gaugegraph_stage_range(points, stage))
+                .clone(),
+        )
     }
 
     pub(in crate::skin) fn gauge_graph_revision(&self) -> Option<u64> {
@@ -542,6 +561,7 @@ pub(in crate::skin) struct ResultGaugeGraphCache {
     graph: Arc<crate::snapshot::ResultGraphSnapshot>,
     revision: u64,
     points_by_type: HashMap<i32, Arc<[crate::snapshot::ResultGaugeGraphPoint]>>,
+    stage_ranges: HashMap<(i32, usize), std::ops::Range<usize>>,
 }
 
 #[derive(Debug, Clone)]
@@ -634,6 +654,7 @@ pub(in crate::skin) enum ResultRectBatchKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(in crate::skin) struct ResultGaugeGraphRectBatchCacheKey {
+    pub(in crate::skin) stage: usize,
     pub(in crate::skin) destination_index: usize,
     pub(in crate::skin) frame: ResolvedSkinFrame,
     pub(in crate::skin) graph_revision: u64,

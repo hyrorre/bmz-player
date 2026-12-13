@@ -157,7 +157,7 @@ impl WinitApp {
             0
         } else if self.detail_options_enabled() {
             self.select.option_session.panel
-        } else if self.lr2_select_active() {
+        } else if self.lr2_select_active() || self.owned_key_filter_active() {
             self.select
                 .option_session
                 .lr2_panel_for_holds(self.input.start_held, self.input.select_held)
@@ -724,6 +724,21 @@ impl WinitApp {
     /// 選曲 PLAY OPTION パネルの操作。KEY1 / KEY2 は入力元の側の配置、KEY3〜KEY7 は
     /// 側に依存しない共通操作。
     pub(super) fn apply_play_option_input(&mut self, control: &ResolvedControl) -> bool {
+        if self.owned_key_filter_active() {
+            // Match the panel's key legends. The skin event plays the change sound.
+            let (event, direction) = match control.ui_key() {
+                Some(1) => (42, 1),
+                Some(2) => (42, -1),
+                Some(3) => (40, 1),
+                Some(4) => (54, 1),
+                Some(5) => (55, 1),
+                Some(6) => (43, 1),
+                Some(7) => (43, -1),
+                _ => return false,
+            };
+            self.execute_select_skin_event(event, direction);
+            return false;
+        }
         if self.lr2_select_active() {
             // The LR2 button plays the option sound itself, only when a value changes.
             if let Some(lane) = control.option_lane() {
@@ -839,6 +854,18 @@ impl WinitApp {
     }
 
     pub(super) fn apply_detail_option_control(&mut self, control: &ResolvedControl) -> bool {
+        if self.owned_key_filter_active() {
+            let (event, direction) = match control.ui_key() {
+                Some(1) => (72, 1),
+                Some(2) => (78, 1),
+                Some(3) => (75, 1),
+                Some(5) => (74, -1),
+                Some(7) => (74, 1),
+                _ => return false,
+            };
+            self.execute_select_skin_event(event, direction);
+            return false;
+        }
         if control.is_ui_key(1) {
             self.cycle_bga_option();
             true

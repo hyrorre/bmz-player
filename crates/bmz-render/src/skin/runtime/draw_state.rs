@@ -103,6 +103,7 @@ pub struct SkinDrawState {
     pub select_ln_mode_index: usize,
     pub select_judge_algorithm_index: usize,
     pub mouse_x: Option<f32>,
+    pub skin_cursor_hidden: bool,
     pub mouse_y: Option<f32>,
     pub combo: u32,
     pub max_combo: u32,
@@ -119,6 +120,7 @@ pub struct SkinDrawState {
     pub gauge: f32,
     pub gauge_type: i32,
     pub opponent_gauge: Option<f32>,
+    pub has_gauge_2p: bool,
     pub opponent_gauge_type: Option<i32>,
     pub lr2_opponent: Option<crate::snapshot::OpponentRenderSnapshot>,
     pub lr2_horizontal: bool,
@@ -304,6 +306,10 @@ pub struct SkinDrawState {
     pub select_folder_song_count: Option<u32>,
     /// 現在の描画状態が選曲画面かどうか。番号 ref の一部は scene ごとに意味が違う。
     pub select_screen: bool,
+    pub select_owned_keys: bool,
+    pub first_select: bool,
+    pub select_bga_expanded: bool,
+    pub select_kaleid_target: i32,
     /// 選曲バーのスクロール位置 0.0-1.0。
     pub select_scroll_progress: f32,
     /// 選曲画面の master/key/bgm 音量 0.0-1.0。
@@ -455,6 +461,7 @@ pub struct SkinDrawState {
     pub result_update_score_ms: Option<i32>,
     /// Result gaugegraph display type selected by result key CHANGE_GRAPH.
     pub result_gauge_graph_type: Option<i32>,
+    pub result_gauge_deaths: crate::snapshot::ResultGaugeDeaths,
     /// Lua Result スキンの展開パネル (0=非表示、1=IR、2=グラフ)。
     pub result_panel: Option<i32>,
     /// RESULT replay slot status for OPTION_REPLAYDATA* / *_SAVED.
@@ -603,6 +610,7 @@ impl Default for SkinDrawState {
             select_ln_mode_index: 0,
             select_judge_algorithm_index: 0,
             mouse_x: None,
+            skin_cursor_hidden: false,
             mouse_y: None,
             combo: 0,
             max_combo: 0,
@@ -619,6 +627,7 @@ impl Default for SkinDrawState {
             gauge: 0.0,
             gauge_type: 2,
             opponent_gauge: None,
+            has_gauge_2p: false,
             opponent_gauge_type: None,
             lr2_opponent: None,
             lr2_horizontal: false,
@@ -714,6 +723,10 @@ impl Default for SkinDrawState {
             judge_timing_auto_adjust: false,
             select_folder_song_count: None,
             select_screen: false,
+            select_owned_keys: false,
+            first_select: false,
+            select_bga_expanded: false,
+            select_kaleid_target: 0,
             select_scroll_progress: 0.0,
             select_master_volume: 1.0,
             select_key_volume: 1.0,
@@ -798,6 +811,7 @@ impl Default for SkinDrawState {
             result_graph_end_ms: None,
             result_update_score_ms: None,
             result_gauge_graph_type: None,
+            result_gauge_deaths: Default::default(),
             result_panel: None,
             result_replay_slots: [false; 4],
             result_saved_replay_slots: [false; 4],

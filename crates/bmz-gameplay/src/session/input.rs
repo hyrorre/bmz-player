@@ -113,14 +113,18 @@ impl LaneKeyHold {
         self.update(input.kind, input.scratch_direction);
     }
 
-    pub fn update(&mut self, kind: InputKind, direction: Option<ScratchDirection>) {
+    fn slot(direction: Option<ScratchDirection>) -> usize {
         use ScratchDirection::{Down, Up};
-        let index = match direction {
+        match direction {
             None => 0,
             Some(Up) => 1,
             Some(Down) => 2,
-        };
-        self.held[index] = kind == InputKind::Press;
+        }
+    }
+
+    pub fn update(&mut self, kind: InputKind, direction: Option<ScratchDirection>) {
+        use ScratchDirection::{Down, Up};
+        self.held[Self::slot(direction)] = kind == InputKind::Press;
         self.direction = if kind == InputKind::Press {
             direction
         } else if self.held[1] {
@@ -448,25 +452,13 @@ pub fn update_scratch_angle_phase(session: &mut GameSession, render_now: TimeUs)
         return;
     };
     session.scratch_angle_last_render_at = Some(render_now);
-    let delta_ms = ((render_now.0 - last_render_at.0) / 1_000).max(0);
-    if delta_ms == 0 {
-        return;
-    }
-
-    for &lane in session.chart.metadata.key_mode.active_lanes() {
-        let lane_index = lane.index();
-        if session.lane_keyon_started_at[lane_index].is_none() {
-            continue;
-        }
-        let sign =
-            match session.lane_key_hold[lane_index].direction.unwrap_or(ScratchDirection::Down) {
-                ScratchDirection::Up => 1,
-                ScratchDirection::Down => -1,
-            };
-        session.lane_scratch_angle_delta_ms[lane_index] =
-            (session.lane_scratch_angle_delta_ms[lane_index] + sign * delta_ms.saturating_mul(2))
-                .rem_euclid(SCRATCH_ANGLE_PERIOD_MS);
-    }
+    session.scratch_motion.advance(
+        session.chart.metadata.key_mode,
+        render_now.0.saturating_sub(last_render_at.0),
+        &session.lane_keyon_started_at,
+        &session.lane_key_hold,
+        &mut session.lane_scratch_angle_delta_ms,
+    );
 }
 
 /// 入力バックエンドを drain するだけで、判定にも視覚エフェクト(recent_inputs)にも反映しない。
@@ -489,36 +481,100 @@ pub fn process_replay_inputs(session: &mut GameSession, audio_now: TimeUs) -> Ve
     apply_timed_inputs(session, inputs, audio_now)
 }
 
+/// 採点を閉じた時点の表示だけを解除する。入力・判定・記録にはイベントを追加しない。
+pub(super) fn release_unpaired_replay_keys(session: &mut GameSession, end: TimeUs) {
+    let Some(player) = &session.replay_player else { return };
+    if !session.lane_key_hold.iter().any(|held| held.is_held()) {
+        return;
+    }
+    let mut projection = session.replay_lane_projection.clone();
+    let mut next = [[None; 3]; LANE_COUNT];
+    // 同方向への再押下より後の Release は新しい押下に属する。
+    // 7→9 の動的割り当てもローカルのコピーだけで追い、再生位置は進めない。
+    for event in &player.events[player.next_index..] {
+        if session.replay_lane_mask.is_some_and(|mask| !mask[event.lane.index()]) {
+            continue;
+        }
+        let lane = projection.as_mut().map_or(event.lane, |p| {
+            projected_lane(
+                p,
+                &session.chart,
+                &session.judge,
+                &session.timing_map,
+                event.lane,
+                event.kind,
+                event.time,
+            )
+        });
+        next[lane.index()][LaneKeyHold::slot(event.scratch_direction)].get_or_insert(event.kind);
+    }
+    for &lane in session.chart.metadata.key_mode.active_lanes() {
+        let i = lane.index();
+        if session.replay_lane_mask.is_some_and(|mask| !mask[i]) {
+            continue;
+        }
+        let held = &mut session.lane_key_hold[i];
+        if !held.is_held() {
+            continue;
+        }
+        for direction in [None, Some(ScratchDirection::Up), Some(ScratchDirection::Down)] {
+            let slot = LaneKeyHold::slot(direction);
+            if held.held[slot] && next[i][slot] != Some(InputKind::Release) {
+                held.update(InputKind::Release, direction);
+            }
+        }
+        if !held.is_held() && session.lane_keyon_started_at[i].take().is_some() {
+            session.lane_keyoff_started_at[i] = Some(end);
+        }
+    }
+}
+
 fn project_replay_input(session: &mut GameSession, mut input: InputEvent) -> InputEvent {
-    let Some(projection) = session.replay_lane_projection.as_ref() else {
-        return input;
-    };
-    if input.lane != Lane::Scratch {
-        input.lane = projection.playback_to_chart[input.lane.index()];
-        return input;
+    if let Some(projection) = &mut session.replay_lane_projection {
+        input.lane = projected_lane(
+            projection,
+            &session.chart,
+            &session.judge,
+            &session.timing_map,
+            input.lane,
+            input.kind,
+            input.time,
+        );
+    }
+    input
+}
+
+fn projected_lane(
+    projection: &mut ReplayLaneProjection,
+    chart: &PlayableChart,
+    judge: &JudgeEngine,
+    timing_map: &TimingMap,
+    lane: Lane,
+    kind: InputKind,
+    time: TimeUs,
+) -> Lane {
+    if lane != Lane::Scratch {
+        return projection.playback_to_chart[lane.index()];
     }
 
     let fallback = projection.playback_to_chart[Lane::Scratch.index()];
     let scratch_lane_mask = projection.playback_scratch_lane_mask;
     let active_lane = projection.active_playback_scratch_lane;
-    let projected_lane = match input.kind {
+    let projected_lane = match kind {
         InputKind::Press => closest_pending_scratch_lane(
-            &session.chart,
-            &session.judge,
-            session.timing_map.reflected_judge_time(input.time),
+            chart,
+            judge,
+            timing_map.reflected_judge_time(time),
             &scratch_lane_mask,
         )
         .unwrap_or(fallback),
         InputKind::Release => active_lane.unwrap_or(fallback),
     };
-    if let Some(projection) = &mut session.replay_lane_projection {
-        projection.active_playback_scratch_lane = match input.kind {
-            InputKind::Press => Some(projected_lane),
-            InputKind::Release => None,
-        };
-    }
-    input.lane = projected_lane;
-    input
+    projection.active_playback_scratch_lane = match kind {
+        InputKind::Press => Some(projected_lane),
+        InputKind::Release => None,
+    };
+    projected_lane
 }
 
 fn closest_pending_scratch_lane(

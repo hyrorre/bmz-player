@@ -1376,6 +1376,8 @@ fn skin_video_source_runtime_visibility_follows_result_rank_op() {
             decoder: None,
             last_pts: None,
             loop_start_us: 0,
+            options: Default::default(),
+            poster: None,
             active: gating.active,
             gating_op_sets: gating.op_sets,
             enabled_options: document.enabled_options(),

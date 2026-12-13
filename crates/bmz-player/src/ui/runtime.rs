@@ -210,6 +210,10 @@ impl EguiLayer {
         self.key_config.status = Some(EguiKeyConfigStatus { message, error });
     }
 
+    pub(crate) fn uses_system_cursor(&self) -> bool {
+        self.visible || self.blocks_game_input(false) || self.ctx.egui_wants_pointer_input()
+    }
+
     pub fn course_editor_visible(&self) -> bool {
         self.visible && SettingsNavigation::load(&self.ctx).page == SettingsPage::CourseEditor
     }

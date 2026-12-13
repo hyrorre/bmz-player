@@ -376,6 +376,7 @@ impl<'a> RuntimeBuilder<'a> {
             id: id.clone(),
             path: path.to_string_lossy().to_string(),
             lr2_color_key: None,
+            ..Default::default()
         });
         id
     }

@@ -114,3 +114,5 @@ mod result;
 mod runtime;
 #[path = "tests/select.rs"]
 mod select;
+#[path = "tests/timing_visualizer.rs"]
+mod timing_visualizer;

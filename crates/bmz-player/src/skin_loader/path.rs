@@ -318,6 +318,26 @@ pub(super) fn required_skin_source_ids(document: &SkinDocument) -> HashSet<&str>
             .iter()
             .chain(note.lnstart.iter())
             .chain(note.lnend.iter())
+            .chain(note.lnstart_active.iter())
+            .chain(note.lnend_active.iter())
+            .chain(note.cnstart.iter())
+            .chain(note.cnend.iter())
+            .chain(note.cnstart_active.iter())
+            .chain(note.cnend_active.iter())
+            .chain(note.cnbody.iter())
+            .chain(note.cnbody_active.iter())
+            .chain(note.hcnstart_active.iter())
+            .chain(note.hcnend_active.iter())
+            .chain(note.lnbody_active.iter())
+            .chain(note.hcnbody_active.iter())
+            .chain(note.hcnbody_reactive.iter())
+            .chain(note.hcnbody_miss.iter())
+            .chain(note.hlnstart.iter())
+            .chain(note.hlnend.iter())
+            .chain(note.hlnbody.iter())
+            .chain(note.hlnbody_active.iter())
+            .chain(note.hlnbody_reactive.iter())
+            .chain(note.hlnbody_miss.iter())
             .chain(note.lnbody.iter())
             .chain(note.lnactive.iter())
             .chain(note.hcnstart.iter())
@@ -335,7 +355,7 @@ pub(super) fn required_skin_source_ids(document: &SkinDocument) -> HashSet<&str>
             }
         }
     }
-    if let Some(gauge) = &document.gauge {
+    for gauge in document.gauge.iter().chain(&document.gauge_2p) {
         for image_id in &gauge.nodes {
             if let Some(source_id) = image_sources.get(image_id.as_str()) {
                 required.insert(*source_id);

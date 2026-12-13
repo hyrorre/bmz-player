@@ -197,12 +197,23 @@ pub struct TextStyle {
 }
 
 /// 文字本体の線形グラデーション（BMZ 拡張）。縁取り・影・カラーグリフには掛けない。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TextGradient {
     /// 終点側の色。始点側は `TextStyle::color`。
     pub color: Color,
     /// 向きの角度（度）。0 で上から下、正の値で反時計回りに回す（90 で左から右）。
     pub angle_deg: f32,
+    /// Ordered vertical stops. An empty list keeps the original two-color path.
+    pub stops: Vec<(f32, Color)>,
+}
+
+impl TextGradient {
+    pub(crate) fn multiply_alpha(&mut self, alpha: f32) {
+        self.color.a *= alpha;
+        for (_, color) in &mut self.stops {
+            color.a *= alpha;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

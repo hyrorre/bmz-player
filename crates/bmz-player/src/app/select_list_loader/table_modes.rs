@@ -25,6 +25,96 @@ fn names(list: &PreparedSelectList) -> Vec<String> {
 }
 
 #[test]
+fn kaleid_owned_keys_and_difficulty_jump_respect_the_enabled_library() {
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = boot.app_paths.data_dir.join("owned-keys");
+    let other = boot.app_paths.data_dir.join("other-keys");
+    for dir in [&root, &other] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    boot.app_config.songs.roots = [&root, &other]
+        .into_iter()
+        .map(|dir| PathEntry {
+            path: dir.to_string_lossy().into_owned(),
+            enabled: true,
+            recursive: true,
+        })
+        .collect();
+    boot.app_config.scan.use_everything = false;
+    for (folder, title, diff, level, channel) in [
+        (&root, "Normal", 2, 5, "11"),
+        (&root, "Hyper", 3, 10, "18"),
+        (&root, "Harder", 3, 11, "19"),
+        (&other, "Double", 4, 12, "29"),
+    ] {
+        let player = if folder == &other { 3 } else { 1 };
+        let chart = format!(
+            "#PLAYER {player}\n#TITLE {title}\n#BPM 120\n#DIFFICULTY {diff}\n\
+             #PLAYLEVEL {level}\n#WAV01 a.wav\n#001{channel}:01\n"
+        );
+        std::fs::write(folder.join(format!("{title}.bms")), chart).unwrap();
+    }
+    crate::storage::scan::scan_song_roots(
+        &mut boot.library_db,
+        &boot.app_config.songs.roots,
+        &boot.app_config.scan,
+        1,
+        false,
+    )
+    .unwrap();
+    boot.library_db.set_configured_song_roots(&boot.app_config.songs.roots).unwrap();
+    boot.app_config.songs.roots[1].enabled = false;
+    let mut request = tests::request(&boot, SelectListAction::CycleOwnedKeys(true));
+    let cache = OwnedKeyCache::default();
+    for (mode, forward, expected) in [
+        (SelectModeFilter::All, true, SelectModeFilter::K7),
+        (SelectModeFilter::K7, true, SelectModeFilter::K5),
+        (SelectModeFilter::All, false, SelectModeFilter::K5),
+        (SelectModeFilter::K5, true, SelectModeFilter::All),
+    ] {
+        request.mode = mode;
+        request.action = SelectListAction::CycleOwnedKeys(forward);
+        let list = load_with_cache(&request, Some(&cache)).unwrap().prepared.unwrap();
+        assert_eq!(list.mode_filter, expected);
+    }
+    // 有効ルートだけを変える。DBに書き込まなくても候補を再計算する。
+    request.mode = SelectModeFilter::K7;
+    request.app_config.songs.roots[1].enabled = true;
+    let cycle = |request: &SelectListRequest| {
+        load_with_cache(request, Some(&cache)).unwrap().prepared.unwrap().mode_filter
+    };
+    assert_eq!(cycle(&request), SelectModeFilter::K14);
+    request.app_config.songs.roots[1].enabled = false;
+    assert_eq!(cycle(&request), SelectModeFilter::K5);
+    request.mode = SelectModeFilter::K5;
+    let path = same_folder_path(&root.to_string_lossy());
+    request.action = SelectListAction::EnterDifficulty { path: path.clone(), difficulty: 3 };
+    request.difficulty = SelectDifficultyFilter::Normal;
+    let list = load(&request).unwrap().prepared.unwrap();
+    assert_eq!(list.mode_filter, SelectModeFilter::K5);
+    assert_eq!(list.items[list.selected_index].display_name(), "Harder");
+    assert_eq!(list.selected_index_stack.len(), 1);
+    request.action = SelectListAction::EnterDifficulty { path, difficulty: 5 };
+    assert!(load(&request).unwrap().prepared.is_none());
+
+    // 同じパス・同じ有効ルートのまま、別接続からスキャンして新しい鍵盤を追加。
+    std::fs::write(root.join("dp.bms"), "#PLAYER 3\n#TITLE Added\n#BPM 120\n#00129:01\n").unwrap();
+    crate::storage::scan::scan_song_roots(
+        &mut boot.library_db,
+        &boot.app_config.songs.roots,
+        &boot.app_config.scan,
+        2,
+        false,
+    )
+    .unwrap();
+    request = tests::request(&boot, SelectListAction::CycleOwnedKeys(true));
+    request.mode = SelectModeFilter::K7;
+    assert_eq!(cycle(&request), SelectModeFilter::K14);
+    assert_eq!(cycle(&request), SelectModeFilter::K14);
+}
+
+#[test]
 fn stored_table_modes_filter_select_and_follow_library_changes() {
     let data = ProfileTestDir::new();
     let mut boot = data.boot();

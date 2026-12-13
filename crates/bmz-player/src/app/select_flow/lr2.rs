@@ -97,9 +97,11 @@ impl WinitApp {
             }
             Lr2SelectButtonAction::Battle => {
                 let current = self.lr2_battle_settings();
-                let battle = cycle_lr2_value(LR2_BATTLES, current.battle(), direction);
-                let next =
-                    current.with_battle(battle, self.boot.profile_config.play.assist.auto_scratch);
+                let next = current.cycle_battle(
+                    direction,
+                    self.boot.profile_config.play.assist.auto_scratch,
+                    self.owned_key_filter_active(),
+                );
                 self.select.double_option = next.double_option;
                 if next.session_mode != current.session_mode {
                     self.set_session_mode(next.session_mode);

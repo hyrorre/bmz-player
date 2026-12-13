@@ -35,14 +35,18 @@ macro_rules! skin_document_render_graph_judge_methods {
             }
             let max_count = beatoraja_timing_distribution_max(distribution) as f32;
             let bar_w = (rect.width / buckets.max(1) as f32).max(1.0 / self.w.max(1) as f32);
-            let mut items = timing_judge_band_items(
-                rect,
-                center as f32,
-                frame_alpha,
-                blend,
-                timing_distribution_judge_colors(graph),
-                state,
-            );
+            let mut items = if graph.back_tex_off == 0 {
+                timing_judge_band_items(
+                    rect,
+                    center as f32,
+                    frame_alpha,
+                    blend,
+                    timing_distribution_judge_colors(graph),
+                    state,
+                )
+            } else {
+                Vec::new()
+            };
             items.reserve(buckets.saturating_add(3));
             let graph_color = timing_color(&graph.graph_color, frame_alpha);
             for (index, count) in counts.into_iter().enumerate() {

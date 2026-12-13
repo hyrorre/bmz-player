@@ -1,6 +1,6 @@
 # スキン互換の対応状況
 
-この文書は、互換修正や次の作業を選ぶための索引です。最終確認日は2026-10-06です。
+この文書は、互換修正や次の作業を選ぶための索引です。最終確認日は2026-12-13です。
 「対応済み」は記載した範囲の実装・テストがあることを意味し、全スキンでの見た目の完全一致を保証しません。
 BMZ固有のIDや詳細な動作契約は[skin.md](skin.md)、互換修正の方針は[AGENTS.md](../AGENTS.md)を参照します。
 
@@ -85,7 +85,8 @@ CLEAR演出は空POOR等の受付終了を含む結果の自然確定時に始�
 WMIIのステージ表示などで使う[option 280〜283・289・290](skin.md#コースの各曲リザルトとステージ表示)と
 [回帰テスト](../crates/bmz-player/src/app/tests/course.rs)を参照してください。
 
-Resultのお気に入りは、単曲・コース曲間で`act = 89 / 90`とimage/index `ref = 89 / 90`に対応します。
+Resultのお気に入りは、単曲・コース曲間で`act = 89 / 90`に対応します。
+WMII_FHDの画像（`ref = 90`）とKaleidのLuaテキスト（`main_state.event_index(90)`）は同じ譜面の登録状態を参照します。
 スキンにボタンがなくても選曲と共通のF8 / F9割り当てで操作できます。2状態・コース最終での制限は
 [仕様](skin.md#resultのお気に入り)、[入力・保存の回帰テスト](../crates/bmz-player/src/app/tests/result_favorites.rs)を参照してください。
 
@@ -175,6 +176,24 @@ GPU scissorへ反映します。notes・songlist・judgeの外枠、Ambient合�
 選曲のSESSION MODE ref `1970`は内部の設定値を返し、G-BATTLEの相手一覧の開閉とは独立です。
 一覧の表示にはoption `20200`を使います。相手一覧中の実効キーモード・assist ref `73`・LR2 BATTLE表示は
 従来どおりで、相手決定時もSESSION MODE設定は変更しません。決定／プレイ／リザルトでは試行開始時の値を維持します。
+
+### KaleidBeat同梱スキン
+
+[互換機能の仕様](skin.md#kaleidbeat同梱スキンの互換機能)と[検証記録](../notes/2026/2026-12-13-kaleid-skin.md)を参照してください。
+
+- [選曲](../crates/bmz-render/src/skin/tests/select/kaleid.rs)の行名、難易度、ランプ、設定表示、カーソルと
+  [ボタン操作](../crates/bmz-player/src/app/select_flow/skin_events.rs)に対応します。
+- [上下分割動画](../crates/bmz-video/src/decode/clocked.rs)の透過と単発再生、選曲からリザルトへの共有option、
+  [文字グラデーション](../crates/bmz-render/src/renderer/tests/text_gradient.rs)に対応します。
+- [プレイ](../crates/bmz-render/src/skin/tests/play/kaleid.rs)のコンボ間隔、CNと押下画像、レーン描画順、
+  Battleの相手側表示、スクラッチ回転速度に対応します。
+- [リザルト](../crates/bmz-render/src/skin/tests/result/cases_03.rs)の曲別グラフとレベル、
+  ゲージ脱落地点、SELECT入力、判定分布の背景制御に対応します。
+- [24K / 48Kの通常プレイ](../crates/bmz-player/src/skin_loader/tests/keyboard.rs)はPiano / Separateと
+  ホイールの左右配置に対応します。Kaleidには24K BATTLE専用のスキンはありません。
+- PlayのJudge Historyは下段の判定グラフと上段の[判定タイミング表示](skin.md#playの判定タイミング表示)に対応します。
+- 万華鏡の画面遷移（`kaleidomosh`）、9K Battle、Footpedal、Arenaは対象外です。
+  同梱スキンや素材はBMZの配布物に含めません。
 
 ### Luaの推論とruntime
 

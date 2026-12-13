@@ -181,6 +181,9 @@ BP / CBには、確定した1回の判定を既存の規則で反映します。
 
 ### スキン
 
+同梱スキンの選曲、プレイ、リザルトの表示と操作は
+[KaleidBeat同梱スキンの互換機能](skin.md#kaleidbeat同梱スキンの互換機能)を参照してください。
+
 HLNの画像は、専用の定義→HCN→LNの順にフォールバックします。受け付ける定義は次のとおりです。
 
 - JSON / Lua: `hlnstart` / `hlnend` / `hlnbody`、`hlnbodyActive` / `hlnbodyReactive` / `hlnbodyMiss`

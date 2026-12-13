@@ -872,6 +872,26 @@ fn update_scratch_angle_phase_accumulates_directionless_scratch_until_release() 
 }
 
 #[test]
+fn kaleid_motion_keeps_both_directions_and_sub_millisecond_intervals_across_wraps() {
+    let mut chart = chart_with_keysound();
+    chart.metadata.key_mode = KeyMode::K14;
+    let mut session = session_with_autoplay(chart);
+    session.scratch_angle_last_render_at = Some(TimeUs(0));
+    for lane in [Lane::Scratch, Lane::Scratch2] {
+        session.lane_keyon_started_at[lane.index()] = Some(TimeUs(0));
+    }
+    session.lane_key_hold[Lane::Scratch2.index()].direction = Some(ScratchDirection::Up);
+    update_scratch_angle_phase(&mut session, TimeUs(2_160_000));
+    update_scratch_angle_phase(&mut session, TimeUs(2_160_500));
+    session.lane_keyon_started_at[Lane::Scratch.index()] = None;
+    session.lane_key_hold[Lane::Scratch2.index()].direction = Some(ScratchDirection::Down);
+    update_scratch_angle_phase(&mut session, TimeUs(2_360_500));
+    assert_eq!(session.scratch_motion.held_us, [2_160_500, 2_360_500]);
+    assert_eq!(session.scratch_motion.signed_us, [-2_160_500, 1_960_500]);
+    assert_eq!(session.lane_scratch_angle_delta_ms[Lane::Scratch.index()], 0);
+}
+
+#[test]
 fn rebase_pre_ready_visual_times_keeps_timer_elapsed_across_clock_reset() {
     let mut session = session_with_autoplay(chart_with_keysound());
     session.scratch_angle_last_render_at = Some(TimeUs(5_000_000));

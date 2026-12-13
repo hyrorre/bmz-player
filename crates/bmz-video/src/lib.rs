@@ -15,6 +15,27 @@ const CLOCKED_FRAME_PUBLISH_LEAD_US: i64 = 8_000;
 const CLOCKED_FRAME_CATCH_UP_TOLERANCE_US: i64 = 8_000;
 const CLOCKED_FRAME_WAIT_MAX_SLEEP_US: i64 = 4_000;
 
+/// Skin movies normally loop as opaque RGBA. These options apply only to
+/// playback-clock driven decoders, independently of chart BGA playback.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClockedVideoOptions {
+    pub play_once: bool,
+    pub bottom_alpha: bool,
+}
+
+/// Transfer the lower grayscale plane into the upper image's alpha channel.
+/// Keep the packed dimensions: skin source rectangles address the original movie.
+pub fn apply_bottom_alpha(width: u32, height: u32, pixels: &mut [u8]) {
+    let expected = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4));
+    if !height.is_multiple_of(2) || expected != Some(pixels.len()) {
+        return;
+    }
+    let (color, mask) = pixels.split_at_mut(pixels.len() / 2);
+    for (rgba, gray) in color.as_chunks_mut::<4>().0.iter_mut().zip(mask.as_chunks::<4>().0) {
+        rgba[3] = gray[0];
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct DecodedFrame {
     pub pts_us: i64,
@@ -186,22 +207,22 @@ enum ClockedFrameWait {
 
 impl VideoBgaDecoder {
     pub fn open(path: &Path) -> Result<Self> {
-        Self::open_inner(path, false, ChannelDecodeState::default())
+        Self::open_inner(path, None, ChannelDecodeState::default())
     }
 
     /// Use a fresh input and decoder on restart for deterministic offline frame timing.
     pub fn open_for_export(path: &Path) -> Result<Self> {
-        Self::open_inner(path, false, ChannelDecodeState::for_export())
+        Self::open_inner(path, None, ChannelDecodeState::for_export())
     }
 
     /// Open a chart video for live playback at the given canvas size.
     pub fn open_for_playback(path: &Path, canvas_size: [u32; 2]) -> Result<Self> {
-        Self::open_inner(path, false, ChannelDecodeState::for_playback(canvas_size, false))
+        Self::open_inner(path, None, ChannelDecodeState::for_playback(canvas_size, false))
     }
 
     /// Allow packed YUV420 for the live renderer when the source is eligible.
     pub fn open_for_gpu_playback(path: &Path, canvas_size: [u32; 2]) -> Result<Self> {
-        Self::open_inner(path, false, ChannelDecodeState::for_playback(canvas_size, true))
+        Self::open_inner(path, None, ChannelDecodeState::for_playback(canvas_size, true))
     }
 
     /// Open a decoder that follows the playback clock reported by `poll_frame`.
@@ -210,12 +231,16 @@ impl VideoBgaDecoder {
     /// frames instead of queueing every decoded frame, closer to beatoraja's
     /// SkinSourceMovie behavior.
     pub fn open_following_playback_time(path: &Path) -> Result<Self> {
-        Self::open_inner(path, true, ChannelDecodeState::default())
+        Self::open_clocked(path, ClockedVideoOptions::default())
+    }
+
+    pub fn open_clocked(path: &Path, options: ClockedVideoOptions) -> Result<Self> {
+        Self::open_inner(path, Some(options), ChannelDecodeState::default())
     }
 
     fn open_inner(
         path: &Path,
-        follow_playback_time: bool,
+        clocked: Option<ClockedVideoOptions>,
         channel_decode: ChannelDecodeState,
     ) -> Result<Self> {
         bmz_ffmpeg::ensure_init().map_err(|e| anyhow::anyhow!(e))?;
@@ -226,7 +251,7 @@ impl VideoBgaDecoder {
         let restart_clocked_decode = Arc::new(AtomicBool::new(false));
         let playback_target_us = Arc::new(AtomicI64::new(0));
         let channel_decode = Arc::new(channel_decode);
-        if follow_playback_time {
+        if let Some(options) = clocked {
             let clocked_frames = Arc::new(Mutex::new(ClockedFrameState::default()));
             let thread_playback_target_us = Arc::clone(&playback_target_us);
             let thread_stop_decode = Arc::clone(&stop_decode);
@@ -243,6 +268,7 @@ impl VideoBgaDecoder {
                         thread_playback_target_us,
                         thread_stop_decode,
                         thread_restart_decode,
+                        options,
                     );
                     if let Err(e) = result {
                         finish_clocked_frames(&thread_clocked_frames, DecodeStatus::Failed);

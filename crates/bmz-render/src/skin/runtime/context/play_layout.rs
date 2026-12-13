@@ -5,8 +5,7 @@ use std::cell::OnceCell;
 enum NotePart {
     Tap,
     Processed,
-    Start(LongNoteMode),
-    End(LongNoteMode),
+    Cap { mode: LongNoteMode, end: bool, active: bool },
     Body(LongNoteMode, LongBodyState),
     Mine,
     Potion,
@@ -119,12 +118,44 @@ impl PreparedNoteLayout<'_> {
         sprite.map(|sprite| sprite.render_item(rect))
     }
 
+    /// Ignore malformed orders as a whole so a bad skin cannot hide or duplicate a lane.
+    pub(crate) fn ordered_lanes(&self, lanes: &[Lane]) -> Option<[Lane; LANE_COUNT]> {
+        let doc = self.skin.document.as_ref()?;
+        let order = &doc.note.as_ref()?.draw_order;
+        if order.is_empty() || order.len() != lanes.len() || order.len() > LANE_COUNT {
+            return None;
+        }
+        let mut result = [Lane::Scratch; LANE_COUNT];
+        let mut seen = [false; LANE_COUNT];
+        for (slot, &one_based) in order.iter().enumerate() {
+            let index = usize::try_from(one_based).ok()?.checked_sub(1)?;
+            let lane =
+                *lanes.iter().find(|&&lane| skin_note_index(doc, lane, self.key_mode) == index)?;
+            if std::mem::replace(&mut seen[lane.index()], true) {
+                return None;
+            }
+            result[slot] = lane;
+        }
+        Some(result)
+    }
+
     pub(crate) fn cap_item(
+        &self,
+        lane: Lane,
+        rect: Rect,
+        mode: LongNoteMode,
+        end: bool,
+    ) -> Option<SkinRenderItem> {
+        self.cap_item_for_state(lane, rect, mode, end, LongBodyState::Inactive)
+    }
+
+    pub(crate) fn cap_item_for_state(
         &self,
         lane: Lane,
         mut rect: Rect,
         mode: LongNoteMode,
         end: bool,
+        state: LongBodyState,
     ) -> Option<SkinRenderItem> {
         if let Some(geometry) = self.qwilight_geometry(lane) {
             let anchor = rect.y + rect.height;
@@ -136,7 +167,8 @@ impl PreparedNoteLayout<'_> {
             rect.y = anchor + offset / self.canvas_h;
             rect.height = height.abs() / self.canvas_h;
         }
-        self.part_sprite(lane, if end { NotePart::End(mode) } else { NotePart::Start(mode) })
+        let active = matches!(state, LongBodyState::Processing | LongBodyState::HcnActive);
+        self.part_sprite(lane, NotePart::Cap { mode, end, active })
             .map(|sprite| sprite.render_item(rect))
     }
 
@@ -198,47 +230,12 @@ impl PreparedNoteLayout<'_> {
             let id = match part {
                 NotePart::Tap => note.note.get(index),
                 NotePart::Processed => note.processed.get(index),
-                NotePart::Start(mode) => (mode == LongNoteMode::Hln)
-                    .then(|| note.hlnstart.get(index))
-                    .flatten()
-                    .filter(|id| !id.is_empty())
-                    .or_else(|| {
-                        matches!(mode, LongNoteMode::Hcn | LongNoteMode::Hln)
-                            .then(|| note.hcnstart.get(index))
-                            .flatten()
-                            .filter(|id| !id.is_empty())
-                    })
-                    .or_else(|| note.lnstart.get(index))
-                    .or_else(|| note.note.get(index)),
-                NotePart::End(mode) => (mode == LongNoteMode::Hln)
-                    .then(|| note.hlnend.get(index))
-                    .flatten()
-                    .filter(|id| !id.is_empty())
-                    .or_else(|| {
-                        matches!(mode, LongNoteMode::Hcn | LongNoteMode::Hln)
-                            .then(|| note.hcnend.get(index))
-                            .flatten()
-                            .filter(|id| !id.is_empty())
-                    })
-                    .or_else(|| note.lnend.get(index))
-                    .or_else(|| note.note.get(index)),
-                NotePart::Body(mode, state) => if mode == LongNoteMode::Hln {
-                    match state {
-                        LongBodyState::Processing => note.hlnbody_active.get(index),
-                        LongBodyState::Inactive => note.hlnbody.get(index),
-                        LongBodyState::HcnActive => note.hlnbody_reactive.get(index),
-                        LongBodyState::HcnDamage => note.hlnbody_miss.get(index),
-                    }
-                    .filter(|id| !id.is_empty())
-                    .or_else(|| document.hcn_body_image_id(note, index, state))
-                    .filter(|id| !id.is_empty())
-                    .or_else(|| document.ln_body_image_id(note, index, state.is_processing()))
-                } else if mode == LongNoteMode::Hcn {
-                    document.hcn_body_image_id(note, index, state)
-                } else {
-                    document.ln_body_image_id(note, index, state.is_processing())
+                NotePart::Cap { mode, end, active } => {
+                    document.long_cap_image_id(note, index, mode, end, active)
                 }
-                .or_else(|| note.note.get(index)),
+                NotePart::Body(mode, state) => {
+                    document.long_body_image_id(note, index, mode, state)
+                }
                 NotePart::Mine => note.mine.get(index),
                 NotePart::Potion => note.potion.get(index),
             };
@@ -253,8 +250,8 @@ impl PreparedNoteLayout<'_> {
         // Cache lasts only this frame, so advancing the source timer cannot freeze tap sprites.
         let destination = lr2_note_destination(document, lane, self.key_mode);
         let elapsed = if let Some(destination) = destination {
-            let inactive_cap = matches!(part, NotePart::Start(_) | NotePart::End(_))
-                && self.state.hold_ms[lane.index()].is_none();
+            let inactive_cap =
+                matches!(part, NotePart::Cap { .. }) && self.state.hold_ms[lane.index()].is_none();
             if inactive_cap { 0 } else { lr2_source_elapsed(image.timer, destination, self.state) }
         } else if matches!(part, NotePart::Body(..)) || !note.qwilight_geometry.is_empty() {
             skin_timer_elapsed_ms(image.timer, self.state).unwrap_or(0)

@@ -442,6 +442,7 @@ impl WinitApp {
             .map(|state| state.skin_snapshot_for_binding(binding))
             .unwrap_or_default();
         apply_result_ir_lua_load_numbers(&mut runtime_state, ir);
+        apply_shared_result_options(&mut runtime_state, self.renderer.select_skin_document());
         runtime_state.lr2_continue_assets = self.skin.skin_pipeline.lr2_assets.inherited.clone();
         runtime_state
     }
@@ -632,6 +633,14 @@ impl WinitApp {
             let values = qwilight_offset_values_from_config(selection.offsets, &document);
             document.apply_qwilight_offsets(&values);
         }
+        let shared = self
+            .renderer
+            .select_skin_document()
+            .map_or(&[][..], |select| select.sharedop.as_slice());
+        let shared_changed = kind == SkinKind::Select && shared != document.sharedop;
+        if kind == SkinKind::Result {
+            document.internal_enabled_options.extend(shared.iter().copied().filter(|&op| op > 0));
+        }
         let result_refresh = kind == SkinKind::Result
             && self.skin.skin_pipeline.result_refresh_generation == Some(generation);
         if matches!(kind, SkinKind::Play | SkinKind::Result) {
@@ -712,6 +721,7 @@ impl WinitApp {
         };
         for source in prepared {
             let PreparedSource {
+                poster,
                 deferred,
                 source_id,
                 path,
@@ -725,11 +735,11 @@ impl WinitApp {
             if let Some(deferred) = deferred {
                 self.renderer.upsert_deferred_image(TextureId(texture.0), deferred);
             }
-            let reused_video = if is_video {
-                ActiveSkinVideoSource::take_matching(&mut previous_videos, &path)
-            } else {
-                None
-            };
+            let options =
+                is_video.then(|| crate::skin_loader::document_video_options(&document, &source_id));
+            let reused_video = options.and_then(|options| {
+                ActiveSkinVideoSource::take_matching(&mut previous_videos, &path, options)
+            });
             let texture = reused_video.as_ref().map(|old| old.texture).unwrap_or(texture);
             // A texture of a replaced GPU device is never cached under its key.
             if reused_video.is_none()
@@ -740,7 +750,7 @@ impl WinitApp {
             {
                 cache.insert(cache_key, texture, size);
             }
-            if is_video {
+            if let Some(options) = options {
                 let gating = skin_video_source_gating(&document, &source_id);
                 if let Some(mut old) = reused_video {
                     old.active = gating.active;
@@ -761,6 +771,8 @@ impl WinitApp {
                     decoder: None,
                     last_pts: None,
                     loop_start_us: 0,
+                    options,
+                    poster,
                     active: gating.active,
                     gating_op_sets: gating.op_sets,
                     enabled_options: document.enabled_options(),
@@ -791,7 +803,13 @@ impl WinitApp {
             preserve_dynamic_timers,
         );
         if kind == SkinKind::Select {
+            let owned = self.owned_key_filter_active();
+            self.select.list_loader.set_owned_keys(owned, &self.boot);
             self.sync_detail_menu_order();
+            if shared_changed && self.current_scene_kind() == AppSceneKind::Result {
+                // A Select setting can finish loading while Result is already on screen.
+                self.spawn_result_skin_decode(self.current_result_skin_slot(), true);
+            }
             if let Some(reason) = detail_menu_warning {
                 let mut args = FluentArgs::new();
                 let message = if let Some((path, field)) = reason.split_once(": unknown field `")
@@ -945,9 +963,39 @@ fn lr2_resolved_assets(
     }
 }
 
+fn apply_shared_result_options(
+    state: &mut bmz_skin::LuaLoadRuntimeState,
+    select: Option<&SkinDocument>,
+) {
+    if let Some(select) = select {
+        for &op in &select.sharedop {
+            if op > 0 {
+                state.option_values.entry(op).or_insert(true);
+            }
+        }
+    }
+    // Explicit false also invalidates a previously true load dependency.
+    state.option_values.entry(2340).or_insert(false);
+}
+
 #[cfg(test)]
 mod deferred_upload_tests {
     use super::*;
+
+    #[test]
+    fn kaleid_shared_options_follow_the_installed_select_and_keep_runtime_flags() {
+        let select: SkinDocument =
+            serde_json::from_str(r#"{"type":5,"sharedop":[2340,2401,290,-45]}"#).unwrap();
+        let mut state = bmz_skin::LuaLoadRuntimeState::default();
+        state.option_values.insert(290, false);
+        apply_shared_result_options(&mut state, Some(&select));
+        assert!(state.option_values[&2340] && state.option_values[&2401]);
+        assert!(!state.option_values[&290]);
+        assert!(!state.option_values.contains_key(&-45));
+        let mut off = bmz_skin::LuaLoadRuntimeState::default();
+        apply_shared_result_options(&mut off, None);
+        assert!(!off.option_values[&2340]);
+    }
 
     #[test]
     fn lr2_continue_assets_capture_resolved_paths_instead_of_wildcards() {
@@ -964,6 +1012,7 @@ mod deferred_upload_tests {
         }))
         .unwrap();
         let sources = [crate::skin_loader::PreparedSource {
+            poster: None,
             deferred: None,
             texture_lease: None,
             source_id: "0".into(),
@@ -998,6 +1047,7 @@ mod deferred_upload_tests {
         }))
         .unwrap();
         let sources = [crate::skin_loader::PreparedSource {
+            poster: None,
             deferred: None,
             texture_lease: None,
             source_id: "0".into(),

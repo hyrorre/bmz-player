@@ -219,6 +219,8 @@ pub struct ResultSnapshot {
     /// Result skin mouse position in normalized skin-canvas coordinates.
     /// The origin is the top-left corner.
     pub mouse_position: Option<(f32, f32)>,
+    /// Hide custom cursor artwork while preserving hover and Lua mouse coordinates.
+    pub skin_cursor_hidden: bool,
     /// beatoraja image/index ref 342。
     pub hispeed_auto_adjust: bool,
     pub clear_type: ClearType,

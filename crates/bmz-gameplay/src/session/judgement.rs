@@ -1,3 +1,5 @@
+use crate::gauge::GaugeDeathPoint;
+
 pub fn apply_judge_outcome(
     session: &mut GameSession,
     outcome: JudgeOutcome,
@@ -82,7 +84,10 @@ pub(super) fn apply_judge_outcome_with_display_time(
                         if event.increase {
                             gauge.apply_hcn_hold();
                         } else {
-                            gauge.apply_hcn_drain();
+                            gauge.apply_hcn_drain_at((!display_only).then_some(GaugeDeathPoint {
+                                time: event.time,
+                                past_notes: session.score.past_notes,
+                            }));
                         }
                         let current = gauge.current();
                         update_gauge_increase_timer_state(
@@ -254,7 +259,11 @@ fn apply_untimed_judge_outcome(
         if event.affects_score {
             update_course_combo_state(session, &event);
             let previous_gauge = session.gauge.current().value;
-            session.gauge.apply_judge(event.judge, 1.0);
+            session.gauge.apply_judge_at(
+                event.judge,
+                1.0,
+                Some(GaugeDeathPoint { time: event.time, past_notes: session.score.past_notes }),
+            );
             update_gauge_increase_timer(session, previous_gauge, event.time);
             if let Some(note_id) = event.note_id {
                 session.result_judgements.insert(
@@ -290,7 +299,10 @@ fn apply_untimed_judge_outcome(
     for hit in outcome.mine_hits {
         // Mine はスコア/コンボに影響を与えず、ゲージのみ削る。譜面指定音は通常の
         // keysound scheduler へ渡し、未指定時の既定SE判定はフレーム終端へ運ぶ。
-        session.gauge.apply_mine(hit.damage);
+        session.gauge.apply_mine_at(
+            hit.damage,
+            Some(GaugeDeathPoint { time: hit.time, past_notes: session.score.past_notes }),
+        );
         if session.comparison_only {
             continue;
         }

@@ -144,6 +144,7 @@ fn result_key_mode_ops_use_result_key_mode() {
 fn grade_diff_destinations_use_the_fixed_next_rank_in_select_and_result() {
     fn destination(id: &str, op: i32) -> SkinDestinationDef {
         SkinDestinationDef {
+            fixed_gap: false,
             id: id.to_string(),
             blend: 0,
             filter: 0,

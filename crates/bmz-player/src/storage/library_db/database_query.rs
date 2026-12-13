@@ -384,6 +384,25 @@ impl LibraryDatabase {
         rows.collect::<std::result::Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// Key filter candidates for a skin that requests installed modes only.
+    /// Called on the Select list worker, never in the draw loop.
+    pub(crate) fn chart_modes_in_song_roots(&self, roots: &[String]) -> Result<Vec<String>> {
+        if roots.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(&format!(
+            "WITH roots(path) AS MATERIALIZED (SELECT value FROM json_each(?1)),
+                  folders AS (SELECT DISTINCT folder_path FROM charts)
+             SELECT DISTINCT mode FROM charts WHERE folder_path IN (
+                 SELECT folder_path FROM folders WHERE EXISTS (
+                     SELECT 1 FROM roots WHERE {FOLDER_IN_SONG_ROOT}
+                 )
+             )"
+        ))?;
+        let rows = stmt.query_map([song_roots_json(roots)?], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Apply the Select root filter once per distinct folder, before decoding and
     /// sorting chart metadata. Keep rowid order for ties in the original list.
     /// A bounded probe can skip the title sort when the caller ranks by play count.

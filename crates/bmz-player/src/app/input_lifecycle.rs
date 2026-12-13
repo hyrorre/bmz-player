@@ -298,6 +298,7 @@ impl WinitApp {
             pending.visual_input.lane_keyon_started_at,
             pending.visual_input.lane_keyoff_started_at,
             pending.visual_input.lane_scratch_angle_delta_ms,
+            pending.visual_input.scratch_motion,
             visual_now,
         );
     }

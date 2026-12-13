@@ -89,14 +89,19 @@ macro_rules! skin_document_render_play_judge_public_methods {
                     )
                 },
             );
-            let judge_align = number_destination
-                .and_then(|destination| {
-                    self.value
-                        .iter()
-                        .find(|value| value.id == destination.id)
-                        .map(|value| value.judge_align.unwrap_or(2))
-                })
-                .unwrap_or(2);
+            let fixed_gap = number_destination.is_some_and(|dst| dst.fixed_gap);
+            let judge_align = if fixed_gap {
+                1
+            } else {
+                number_destination
+                    .and_then(|destination| {
+                        self.value
+                            .iter()
+                            .find(|value| value.id == destination.id)
+                            .map(|value| value.judge_align.unwrap_or(2))
+                    })
+                    .unwrap_or(2)
+            };
 
             if let (Some(destination), Some(frame)) = (number_destination, number_frame.as_mut()) {
                 // beatoraja の JsonPlaySkinObjectLoader は、relative offset を適用する
@@ -191,7 +196,8 @@ macro_rules! skin_document_render_play_judge_public_methods {
                 let mut digits = self.value_number_render_items(
                     &number_destination.id,
                     combo as i64,
-                    image_frame_for_numbers,
+                    // fixedGap measures dst.x from the shifted judgment's left edge.
+                    if fixed_gap { image_frame } else { image_frame_for_numbers },
                     number_frame,
                     source_elapsed,
                     sources,

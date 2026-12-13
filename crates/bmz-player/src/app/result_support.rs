@@ -162,6 +162,15 @@ pub(super) fn result_lua_runtime_number_values_for_summary(
     let difference = |current: u32, previous: u32| value(current).saturating_sub(value(previous));
     number_values.insert(71, value(summary.ex_score));
     number_values.insert(74, value(summary.total_notes));
+    if let Some(last) = summary.graph.gauge_deaths.last_measure {
+        number_values.insert(2302, value(last));
+    }
+    for (index, point) in summary.graph.gauge_deaths.points.iter().enumerate() {
+        if let Some(point) = point {
+            number_values.insert(2310 + index as i32, value(point.past_notes));
+            number_values.insert(2320 + index as i32, value(point.measure));
+        }
+    }
     // Lua skins choose number sheets while loading; use the same next-rank
     // calculation as rendering rather than letting ref 154 fall back to zero.
     let grade_state = bmz_render::skin::SkinDrawState {
@@ -327,6 +336,11 @@ pub(super) fn apply_course_result_lua_load_state(
         runtime_state.text_values.insert(150 + index as i32, title.clone());
     }
     insert_lr2_course_stage_options(runtime_state, course);
+    for (index, level) in course_stage_levels(course).into_iter().enumerate() {
+        if let Some(level) = level {
+            runtime_state.number_values.insert(250 + index as i32, i32::from(level));
+        }
+    }
     let course_result = course_result_skin_snapshot(course);
     runtime_state.number_values.insert(
         bmz_render::skin::SKIN_REF_BMZ_COURSE_STAGE_COUNT,
@@ -416,6 +430,10 @@ pub(super) fn apply_result_summary_lua_load_state(
     table_full: &str,
 ) {
     apply_chart_hashes_lua_load_state(runtime_state, summary.chart_md5, summary.chart_sha256);
+    runtime_state.event_index_values.insert(40, summary.gauge_type as i32);
+    for (index, point) in summary.graph.gauge_deaths.points.iter().enumerate() {
+        runtime_state.option_values.insert(2310 + index as i32, point.is_some());
+    }
     // Asset #IF branches must see the finished chart and score before decoding.
     // Share difficulty conversion and rank boundaries with Result rendering.
     let result_state = bmz_render::skin::SkinDrawState {
@@ -826,6 +844,10 @@ pub(super) fn apply_skin_attempt_lua_load_state(
         SKIN_SOURCE_LN_DEFINED_CN_BIT, SKIN_SOURCE_LN_DEFINED_HCN_BIT,
         SKIN_SOURCE_LN_DEFINED_LN_BIT, SKIN_SOURCE_LN_UNDEFINED_BIT,
     };
+    runtime_state.event_index_values.insert(71, i32::from(attempt.ghost_display));
+    for id in 34..=37 {
+        runtime_state.option_values.insert(id, id == 34 + i32::from(attempt.ghost_display));
+    }
     runtime_state
         .option_values
         .insert(SKIN_OPTION_BMZ_BEST_SCORE_OPTIONS_AVAILABLE, attempt.best_score_options.is_some());

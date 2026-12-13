@@ -16,6 +16,8 @@ mod cases_05;
 mod cases_06;
 #[path = "play/cases_07.rs"]
 mod cases_07;
+#[path = "play/kaleid.rs"]
+mod kaleid;
 #[path = "play/lr2_compat.rs"]
 mod lr2_compat;
 #[path = "play/prepared_layout.rs"]

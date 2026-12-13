@@ -61,9 +61,16 @@ pub(super) fn push_document_playfield(
         &snapshot.skin_offsets,
     );
     push_document_judge_area(commands, snapshot, skin, skin_state, &notes, layout.active_lanes);
-    push_document_long_notes(commands, snapshot, skin, skin_state, &notes);
-    for &lane in layout.active_lanes {
-        push_document_lane(commands, snapshot, skin, skin_state, lane, &notes);
+    if let Some(lanes) = notes.ordered_lanes(layout.active_lanes) {
+        for &lane in &lanes[..layout.active_lanes.len()] {
+            push_document_long_notes(commands, snapshot, skin, skin_state, &notes, Some(lane));
+            push_document_lane(commands, snapshot, skin, skin_state, lane, &notes);
+        }
+    } else {
+        push_document_long_notes(commands, snapshot, skin, skin_state, &notes, None);
+        for &lane in layout.active_lanes {
+            push_document_lane(commands, snapshot, skin, skin_state, lane, &notes);
+        }
     }
     let clip_count = clips.into_iter().flatten().count();
     if commands.len() == first_command + clip_count {
@@ -111,8 +118,12 @@ fn push_document_long_notes(
     skin: &SkinContext,
     skin_state: &crate::skin::SkinDrawState,
     notes: &PreparedNoteLayout<'_>,
+    lane: Option<Lane>,
 ) {
     for body in &snapshot.visible_long_notes {
+        if lane.is_some_and(|lane| body.lane != lane) {
+            continue;
+        }
         let start = commands.len();
         if let Some(rect) = notes.body_rect(body.lane, body.head_y, body.tail_y)
             && let Some(item) = notes.body_item(body.lane, rect, body.mode, body.body_state)
@@ -123,7 +134,8 @@ fn push_document_long_notes(
         let note_height = notes.note_height(body.lane).unwrap_or(NOTE_HEIGHT);
         if notes.show_front_cap(body.lane, body.body_state.is_processing())
             && let Some(rect) = notes.note_rect(body.lane, body.head_y, note_height)
-            && let Some(item) = notes.cap_item(body.lane, rect, body.mode, false)
+            && let Some(item) =
+                notes.cap_item_for_state(body.lane, rect, body.mode, false, body.body_state)
         {
             append_document_item(commands, skin, skin_state, item);
         }
@@ -132,7 +144,8 @@ fn push_document_long_notes(
             || notes.has_independent_tail_cap(body.lane))
             && body.tail_y < 1.0
             && let Some(rect) = notes.note_rect(body.lane, body.tail_y, note_height)
-            && let Some(item) = notes.cap_item(body.lane, rect, body.mode, true)
+            && let Some(item) =
+                notes.cap_item_for_state(body.lane, rect, body.mode, true, body.body_state)
         {
             append_document_item(commands, skin, skin_state, item);
         }

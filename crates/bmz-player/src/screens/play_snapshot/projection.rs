@@ -88,6 +88,7 @@ pub(crate) struct PlayfieldProjection {
     playback_rate_percent: u16,
     chart_miss_text: ChartMissTextClock,
     lane_scratch_angle_delta_ms: [i64; LANE_COUNT],
+    scratch_motion: bmz_gameplay::session::ScratchMotion,
     skin_timers: PlaySkinTimers,
 }
 
@@ -122,6 +123,7 @@ impl PlayfieldProjection {
                 playback_rate_percent: session.audio_clock.playback_rate_percent(),
                 chart_miss_text: ChartMissTextClock::from_session(session),
                 lane_scratch_angle_delta_ms: session.lane_scratch_angle_delta_ms,
+                scratch_motion: session.scratch_motion,
                 skin_timers: PlaySkinTimers::from_session(session),
             };
             projection.update(session, projection.published_time);
@@ -178,6 +180,7 @@ impl PlayfieldProjection {
         self.playback_rate_percent = session.audio_clock.playback_rate_percent();
         self.chart_miss_text = ChartMissTextClock::from_session(session);
         self.lane_scratch_angle_delta_ms = session.lane_scratch_angle_delta_ms;
+        self.scratch_motion = session.scratch_motion;
         self.skin_timers = PlaySkinTimers::from_session(session);
     }
 
@@ -189,6 +192,7 @@ impl PlayfieldProjection {
         play_elapsed_time: TimeUs,
     ) {
         snapshot.play_elapsed_time = play_elapsed_time;
+        snapshot.scratch_motion = Some((play_elapsed_time, self.scratch_motion));
         self.skin_timers.apply(snapshot);
         set_scratch_angle_offsets(
             &mut snapshot.skin_offsets,

@@ -4,6 +4,32 @@ pub(super) fn play_elapsed_ms(snapshot: &RenderSnapshot) -> i32 {
     (snapshot.play_elapsed_time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
+fn play_skin_offsets(snapshot: &RenderSnapshot, skin: &SkinContext) -> SkinOffsetValues {
+    let mut offsets = snapshot.skin_offsets;
+    let Some(rates) = skin.document().and_then(|doc| doc.scratch_angle) else {
+        return offsets;
+    };
+    if !rates.idle.is_finite() || !rates.scratch.is_finite() {
+        return offsets;
+    }
+    let (elapsed, motion) =
+        snapshot.scratch_motion.unwrap_or((snapshot.play_elapsed_time, Default::default()));
+    for (side, lane) in [Lane::Scratch, Lane::Scratch2].into_iter().enumerate() {
+        if !snapshot.key_mode.active_lanes().contains(&lane) {
+            continue;
+        }
+        let id = 1 + side as i32;
+        let mut offset = offsets.get(id).unwrap_or_default();
+        let idle_us = elapsed.0.saturating_sub(motion.held_us[side]).max(0);
+        let angle = (motion.signed_us[side] as f64 * f64::from(rates.scratch)
+            - idle_us as f64 * f64::from(rates.idle))
+            / 1_000_000.0;
+        offset.r = angle.rem_euclid(360.0) as i32;
+        offsets.set(id, offset);
+    }
+    offsets
+}
+
 pub(in crate::plan) fn build_play_skin_state(
     snapshot: &RenderSnapshot,
     skin: &SkinContext,
@@ -84,6 +110,7 @@ pub(in crate::plan) fn build_play_skin_state(
         opponent_gauge: snapshot.opponent.as_ref().map(|opponent| opponent.gauge),
         opponent_gauge_type: snapshot.opponent.as_ref().map(|opponent| opponent.gauge_type),
         lr2_opponent: snapshot.opponent.clone(),
+        has_gauge_2p: skin.document().is_some_and(|d| d.gauge_2p.is_some()),
         gauge_auto_shift: snapshot.gauge_auto_shift,
         gauge_max: snapshot.gauge_max,
         gauge_border: snapshot.gauge_border,
@@ -139,7 +166,7 @@ pub(in crate::plan) fn build_play_skin_state(
             snapshot.hidden_cover,
             skin_lane_h,
         ),
-        skin_offsets: snapshot.skin_offsets,
+        skin_offsets: play_skin_offsets(snapshot, skin),
         hispeed: snapshot.hispeed,
         hispeed_display: snapshot.hispeed_display,
         hispeed_mode_index: snapshot.hispeed_mode_index,

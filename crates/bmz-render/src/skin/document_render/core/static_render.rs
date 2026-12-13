@@ -42,6 +42,7 @@ pub(in crate::skin::document_render) fn fixed_image_destination_cacheable(
         return false;
     };
     image.cycle <= 0
+        && !image.mouse_cursor
         && image.qwilight_animation.is_none()
         && image.ref_id == 0
         && image.act.is_none_or(|id| bmz_skin_document::lua_act_callback_id(id).is_some())
@@ -168,6 +169,7 @@ macro_rules! skin_document_render_core_static_methods {
                         planning.enabled_options.as_ref()
                     });
                 let mut behind = Vec::new();
+                let mut cursor_items = Vec::new();
                 let mut front = Vec::new();
                 let mut failed_overlay = Vec::new();
                 let mut after_notes_marker = false;
@@ -294,6 +296,7 @@ macro_rules! skin_document_render_core_static_methods {
                                         index,
                                         destination,
                                         DestinationResolveContext {
+                                            cursor_items: &mut cursor_items,
                                             objects: planning
                                                 .as_ref()
                                                 .map(|p| &p.destination_objects[index]),
@@ -321,6 +324,7 @@ macro_rules! skin_document_render_core_static_methods {
                             index,
                             destination,
                             DestinationResolveContext {
+                                cursor_items: &mut cursor_items,
                                 objects: planning.as_ref().map(|p| &p.destination_objects[index]),
                                 images: &images,
                                 values: &values,
@@ -348,6 +352,10 @@ macro_rules! skin_document_render_core_static_methods {
                         target.extend(items.iter().cloned());
                     }
                 }
+                if let Some(cache) = cache {
+                    cache.cursor_drawn = !cursor_items.is_empty();
+                }
+                failed_overlay.extend(cursor_items);
                 (behind, front, failed_overlay)
             })
         }

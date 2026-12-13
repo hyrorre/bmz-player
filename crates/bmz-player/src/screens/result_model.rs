@@ -97,6 +97,7 @@ pub struct ResultGraphCollector {
     next_gauge_sample_ms: i32,
     /// 採用した結果の確定時刻 (ms)。全ゲージの終端点は一度だけ記録する。
     terminal_gauge_ms: Option<i32>,
+    gauge_deaths: [Option<bmz_gameplay::gauge::GaugeDeathPoint>; 6],
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -414,6 +415,26 @@ impl ResultGraphCollector {
                 _ => points.push(point),
             }
         }
+        // Course stages replace Groove / Hard / ExHard with their Class variants.
+        let class = matches!(
+            gauge_state.original,
+            GaugeType::Class | GaugeType::ExClass | GaugeType::ExHardClass
+        );
+        for gauge in &gauge_state.gauges {
+            let slot = match gauge.definition.gauge_type {
+                GaugeType::Class | GaugeType::ExClass | GaugeType::ExHardClass if class => {
+                    gauge.definition.gauge_type as usize - 4
+                }
+                GaugeType::AssistEasy | GaugeType::Easy | GaugeType::Hazard => {
+                    gauge.definition.gauge_type as usize
+                }
+                GaugeType::Normal | GaugeType::Hard | GaugeType::ExHard if !class => {
+                    gauge.definition.gauge_type as usize
+                }
+                _ => continue,
+            };
+            self.gauge_deaths[slot] = gauge.death_point;
+        }
         self.terminal_gauge_ms = Some(time_ms);
     }
 
@@ -435,6 +456,19 @@ impl ResultGraphCollector {
                 clamp_us_to_ms(chart.end_time.0).saturating_add(RESULT_GAUGE_GRAPH_SAMPLE_MS),
             );
         }
+        graph.gauge_deaths.last_measure = chart.bar_lines.last().map(|bar| bar.measure);
+        graph.gauge_deaths.points = self.gauge_deaths.map(|point| {
+            point.map(|point| {
+                let index = chart.bar_lines.partition_point(|bar| bar.time <= point.time);
+                bmz_render::snapshot::ResultGaugeDeathPoint {
+                    past_notes: point.past_notes,
+                    measure: chart
+                        .bar_lines
+                        .get(index.saturating_sub(1))
+                        .map_or(0, |bar| bar.measure),
+                }
+            })
+        });
         populate_result_note_graphs(&mut graph, chart, result_judgements);
         graph.refresh_timing_metrics();
         graph

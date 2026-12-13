@@ -37,6 +37,7 @@ struct MetaAnimation {
 }
 
 struct SkinVideo {
+    options: bmz_video::ClockedVideoOptions,
     texture: TextureId,
     path: PathBuf,
     period: i64,
@@ -169,6 +170,10 @@ impl Media {
                 continue;
             }
             media.skin_videos.push(SkinVideo {
+                options: crate::skin_loader::document_video_options(
+                    &decoded.document,
+                    &source.source_id,
+                ),
                 texture: TextureId(source.texture.0),
                 path: source.path.clone(),
                 period: bmz_video::video_duration_us(&source.path)?,
@@ -206,14 +211,16 @@ impl Media {
                         bmz_render::skin::test_skin_ops(ops, &self.skin_video_options, state)
                     }))
             {
-                source.decoder = None;
-                source.origin = None;
-                source.next_loop_prefetched = false;
+                if !source.options.play_once {
+                    source.decoder = None;
+                    source.origin = None;
+                    source.next_loop_prefetched = false;
+                }
                 continue;
             }
             let origin = *source.origin.get_or_insert(scene_us);
             let elapsed = scene_us - origin;
-            let cycle = elapsed / source.period;
+            let cycle = if source.options.play_once { 0 } else { elapsed / source.period };
             if cycle == source.cycle && source.next_loop_prefetched {
                 continue;
             }
@@ -221,16 +228,25 @@ impl Media {
             match &mut source.decoder {
                 Some(decoder) if source.cycle != cycle && !prefetched => decoder.restart(),
                 Some(_) => {}
+                None if source.options.bottom_alpha => {
+                    source.decoder = Some(VideoBgaDecoder::open(&source.path)?)
+                }
                 None => source.decoder = Some(VideoBgaDecoder::open_for_export(&source.path)?),
             }
             source.cycle = cycle;
             let decoder = source.decoder.as_mut().expect("opened");
             let (frame, changed) =
-                decoder.frame_at_blocking_with_change(elapsed % source.period)?;
+                decoder.frame_at_blocking_with_change(elapsed - cycle * source.period)?;
             if let (Some(frame), true) = (frame, changed) {
-                upload_video(renderer, source.texture, frame)?;
+                if source.options.bottom_alpha {
+                    let mut packed = frame.clone();
+                    bmz_video::apply_bottom_alpha(packed.width, packed.height, &mut packed.pixels);
+                    upload_video(renderer, source.texture, &packed)?;
+                } else {
+                    upload_video(renderer, source.texture, frame)?;
+                }
             }
-            source.next_loop_prefetched = decoder.is_finished();
+            source.next_loop_prefetched = !source.options.play_once && decoder.is_finished();
             if source.next_loop_prefetched {
                 // The last picture is already on the GPU. Rewind the same worker
                 // while that picture is still visible so its bounded queue can fill.

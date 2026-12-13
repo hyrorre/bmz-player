@@ -208,6 +208,7 @@ macro_rules! skin_document_render_select_render_methods {
                         Some(item)
                     };
                 let mut items = Vec::new();
+                let mut cursor_items = Vec::new();
                 let mut songlist_parts = None;
                 let mut songlist_markers = None;
                 let mut songlist_marker_seen = false;
@@ -416,6 +417,7 @@ macro_rules! skin_document_render_select_render_methods {
                                     destination_index,
                                     destination,
                                     DestinationResolveContext {
+                                        cursor_items: &mut cursor_items,
                                         objects: planning
                                             .as_ref()
                                             .map(|p| &p.destination_objects[destination_index]),
@@ -441,6 +443,7 @@ macro_rules! skin_document_render_select_render_methods {
                         destination_index,
                         destination,
                         DestinationResolveContext {
+                            cursor_items: &mut cursor_items,
                             objects: planning
                                 .as_ref()
                                 .map(|p| &p.destination_objects[destination_index]),
@@ -466,6 +469,10 @@ macro_rules! skin_document_render_select_render_methods {
                         }
                     }
                 }
+                if let Some(cache) = cache {
+                    cache.cursor_drawn = !cursor_items.is_empty();
+                }
+                items.extend(cursor_items);
                 items
             })
         }
@@ -645,6 +652,14 @@ macro_rules! skin_document_render_select_render_methods {
                 has_backbmp: snapshot.backbmp_image,
                 select_folder_song_count: selected_row.and_then(select_row_folder_song_count),
                 select_screen: true,
+                select_owned_keys: self.uses_owned_key_filter(),
+                first_select: snapshot.first_select,
+                select_bga_expanded: snapshot.bga_expanded,
+                select_kaleid_target: if self.uses_owned_key_filter() {
+                    kaleid_target_index(&snapshot.target)
+                } else {
+                    0
+                },
                 select_play_level: selected_row.map(select_row_level_number).unwrap_or(0),
                 play_level: selected_row.map(select_row_level_number).unwrap_or(0),
                 table_song: selected_row.is_some_and(|row| !row.table_text_primary.is_empty()),
@@ -737,6 +752,7 @@ macro_rules! skin_document_render_select_render_methods {
                         random_lane_refs(&snapshot.lane_shuffle_pattern, key_mode)
                     }),
                 mouse_x: mouse_position.map(|position| position.0),
+                skin_cursor_hidden: snapshot.skin_cursor_hidden,
                 mouse_y: mouse_position.map(|position| position.1),
                 ir_ranking: snapshot.ir.clone(),
                 rival_selected: snapshot.rival_selected,

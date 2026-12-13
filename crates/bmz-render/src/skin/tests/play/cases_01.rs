@@ -335,6 +335,7 @@ fn play_attempt_refs_use_frozen_source_and_effective_state() {
             seven_to_nine_type: 2,
             source_ln_profile_bits: Some(source_ln_bits),
             session_mode_index: Some(3),
+            ghost_display: 0,
             double_option_index: Some(1),
             hsfix_index: Some(4),
             gauge_auto_shift_index: Some(2),

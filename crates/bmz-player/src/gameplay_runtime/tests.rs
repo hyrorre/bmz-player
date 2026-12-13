@@ -375,6 +375,7 @@ fn runtime_publishes_play_options_and_mode_from_the_first_frame() {
     let mut render_config = config(&session, Arc::new(RuntimeProbe::default()));
     let pattern = vec![0, 3, 1, 4, 2, 7, 5, 6];
     let expected_skin_attempt = SkinAttemptState {
+        ghost_display: 0,
         display_rule_index: None,
         best_score_options: Some(SkinBestScoreOptions {
             arrange_1p: 2,

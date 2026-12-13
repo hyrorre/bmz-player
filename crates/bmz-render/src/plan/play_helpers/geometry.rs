@@ -277,7 +277,7 @@ pub(super) fn apply_draw_command_alpha(commands: &mut [DrawCommand], alpha: f32)
                     shadow.color.a *= alpha;
                 }
                 if let Some(gradient) = &mut style.gradient {
-                    gradient.color.a *= alpha;
+                    gradient.multiply_alpha(alpha);
                 }
                 if let Some(caret) = caret {
                     caret.color.a *= alpha;

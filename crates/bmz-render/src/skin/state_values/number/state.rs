@@ -58,6 +58,16 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
         }
     }
     match ref_id {
+        // KaleidBeat uses ordinary IDs in Battle. The two BMZ opponent
+        // modes share the same scroll speed and cover on both sides.
+        15 | 3313 if state.has_gauge_2p && state.lr2_opponent.is_some() => {
+            skin_state_number(if ref_id == 15 { 14 } else { 313 }, state)
+        }
+        125 if state.has_gauge_2p => state.rival_max_combo,
+        127 if state.has_gauge_2p => state.opponent_gauge.map(|value| value.floor() as i64),
+        130..=134 if state.has_gauge_2p => {
+            Some(i64::from(state.rival_judge_counts?[(ref_id - 130) as usize]))
+        }
         LR2_RESULT_NUMBER_BASE..=LR2_RESULT_NUMBER_LAST => {
             let number = ref_id - LR2_RESULT_NUMBER_BASE + 100;
             let second = number >= 120;
@@ -120,6 +130,7 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
         35 => Some(player_stat_u64(player_total_good(&state.player_stats))),
         36 => Some(player_stat_u64(player_total_bad(&state.player_stats))),
         37 => Some(player_stat_u64(player_total_poor(&state.player_stats))),
+        45..=49 if state.select_owned_keys => lr2_number(ref_id, state),
         45..=49 | 96 => {
             Some(if state.play_level != 0 { state.play_level } else { state.select_play_level })
         }
@@ -459,6 +470,18 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
         }
         390..=399 => ir_ranking_entry(&state.ir_ranking, ref_id - 390).and_then(|entry| entry.rank),
         201 => None,
+        2302 if state.result_failed.is_some() => {
+            state.result_gauge_deaths.last_measure.map(i64::from)
+        }
+        2310..=2315 if state.result_failed.is_some() => state.result_gauge_deaths.points
+            [(ref_id - 2310) as usize]
+            .map(|point| i64::from(point.past_notes)),
+        2320..=2325 if state.result_failed.is_some() => state.result_gauge_deaths.points
+            [(ref_id - 2320) as usize]
+            .map(|point| i64::from(point.measure)),
+        250..=259 if state.result_failed.is_some() => {
+            state.select_course_levels[(ref_id - 250) as usize].map(i64::from)
+        }
         243..=249 => {
             let value = last_play_datetime_numbers(state.last_played_at)[(ref_id - 243) as usize];
             (value != i32::MIN).then_some(i64::from(value))

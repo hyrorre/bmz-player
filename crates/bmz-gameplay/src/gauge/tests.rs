@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn kaleid_death_points_survive_auto_shift_and_exclude_carried_zero() {
+    let mut state = GaugeState::new_auto_shift(260.0, 500);
+    let point = |notes| {
+        Some(GaugeDeathPoint {
+            time: bmz_core::time::TimeUs(1000 * i64::from(notes)),
+            past_notes: notes,
+        })
+    };
+    let death = |state: &GaugeState, kind| {
+        state.gauges.iter().find(|g| g.definition.gauge_type == kind).unwrap().death_point
+    };
+    state.apply_judge_at(Judge::Poor, 1.0, point(4));
+    assert_eq!(death(&state, GaugeType::Hazard), point(4));
+    assert_ne!(state.selected, GaugeType::Hazard);
+    assert_eq!(death(&state, GaugeType::Hard), None);
+    state.apply_mine_at(200.0, point(5));
+    assert_eq!(death(&state, GaugeType::Hazard), point(4));
+    assert_eq!(death(&state, GaugeType::Hard), point(5));
+    assert_eq!(death(&state, GaugeType::Normal), None);
+
+    let mut stage = GaugeState::new(GaugeType::Class, 260.0, 500);
+    stage.set_initial_values(&[
+        GaugeCarryValue { gauge_type: GaugeType::Class, value: 0.0 },
+        GaugeCarryValue { gauge_type: GaugeType::ExClass, value: 0.1 },
+    ]);
+    stage.apply_hcn_drain_at(point(10));
+    stage.apply_mine_at(200.0, point(12));
+    assert_eq!(death(&stage, GaugeType::Class), None);
+    assert_eq!(death(&stage, GaugeType::ExClass), point(10));
+    assert_eq!(death(&stage, GaugeType::ExHardClass), point(12));
+}
+
+#[test]
 fn default_gauge_total_matches_beatoraja_formula() {
     assert_eq!(default_gauge_total(0), 260.0);
     assert_eq!(default_gauge_total(100), 260.0);

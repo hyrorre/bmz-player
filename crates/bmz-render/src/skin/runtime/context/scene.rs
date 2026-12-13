@@ -305,6 +305,14 @@ impl SkinContext {
         )
     }
 
+    pub(crate) fn select_cursor_drawn(&self) -> bool {
+        self.select_render_cache.try_lock().is_ok_and(|cache| cache.cursor_drawn)
+    }
+
+    pub(crate) fn result_cursor_drawn(&self) -> bool {
+        self.result_render_cache.try_lock().is_ok_and(|cache| cache.cursor_drawn)
+    }
+
     pub fn select_document_items(&self, snapshot: &SelectSnapshot) -> Vec<SkinRenderItem> {
         self.select_document_items_with_dynamic_timers(snapshot, None)
     }

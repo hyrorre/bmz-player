@@ -687,6 +687,8 @@ fn skin_video_sources_need_runtime_state_only_for_active_gated_sources() {
             decoder: None,
             last_pts: None,
             loop_start_us: 0,
+            options: Default::default(),
+            poster: None,
             active,
             gating_op_sets,
             enabled_options: Vec::new(),
@@ -750,6 +752,8 @@ fn skin_video_stops_reopening_after_async_failure() {
             decoder: None,
             last_pts: None,
             loop_start_us: 0,
+            options: Default::default(),
+            poster: None,
             active: true,
             gating_op_sets: Vec::new(),
             enabled_options: Vec::new(),
@@ -787,8 +791,7 @@ fn skin_video_stops_reopening_after_async_failure() {
     }
 }
 
-#[test]
-fn skin_video_hidden_frames_keep_playback_time_without_uploading_or_reopening() {
+fn two_second_skin_video() -> (TempVideo, ActiveSkinVideoSource) {
     // A small, self-contained 2-second video; no external skin or ffmpeg CLI required.
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     // Declared before the source, so it is removed after the decoder is dropped.
@@ -801,18 +804,69 @@ fn skin_video_hidden_frames_keep_playback_time_without_uploading_or_reopening() 
         video.extend_from_slice(&[luma, luma, luma, luma, 128, 128]);
     }
     std::fs::write(&file.0, video).unwrap();
-    let mut source = ActiveSkinVideoSource {
+    let source = ActiveSkinVideoSource {
         texture: SkinTextureId(800),
         path: file.0.clone(),
         decoder: None,
         last_pts: None,
         loop_start_us: 0,
+        options: Default::default(),
+        poster: None,
         active: true,
         gating_op_sets: Vec::new(),
         enabled_options: Vec::new(),
         result_ranktime_ms: 0,
         failed: false,
     };
+    (file, source)
+}
+
+#[test]
+fn kaleid_one_shot_finishes_while_hidden_and_only_reopens_on_scene_reentry() {
+    let (_file, mut source) = two_second_skin_video();
+    source.options = bmz_video::ClockedVideoOptions { play_once: true, bottom_alpha: true };
+    source.poster =
+        Some(bmz_render::assets::RgbaImageAsset { width: 2, height: 2, pixels: vec![0; 16] });
+    let mut profile = SkinVideoFrameProfile::default();
+    let tick = |source: &mut ActiveSkinVideoSource,
+                profile: &mut SkinVideoFrameProfile,
+                now,
+                visible| {
+        update_skin_video_source(source, SkinKind::Select, now, visible, false, profile, |frame| {
+            assert!(visible);
+            assert_eq!(frame.pixels[3], frame.pixels[8]);
+            Ok(())
+        });
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while source.last_pts.is_none() {
+        tick(&mut source, &mut profile, 0, true);
+        assert!(Instant::now() < deadline, "first frame timed out");
+        thread::sleep(Duration::from_millis(2));
+    }
+    while !source.decoder.as_ref().is_some_and(bmz_video::VideoBgaDecoder::is_finished) {
+        tick(&mut source, &mut profile, 4_000_000, false);
+        assert!(Instant::now() < deadline, "hidden movie did not finish");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(source.last_pts, Some(0));
+    tick(&mut source, &mut profile, 4_100_000, true);
+    assert_eq!(source.last_pts, Some(1_900_000));
+    assert!(source.decoder.is_none());
+    tick(&mut source, &mut profile, 6_000_000, true);
+    assert_eq!(profile.opened, 1);
+    assert!(source.rearm().is_some());
+    assert_eq!(source.last_pts, None);
+    tick(&mut source, &mut profile, 0, false);
+    assert_eq!(profile.opened, 1);
+    tick(&mut source, &mut profile, 100_000, true);
+    assert_eq!(profile.opened, 2);
+    assert_eq!(source.loop_start_us, 100_000);
+}
+
+#[test]
+fn skin_video_hidden_frames_keep_playback_time_without_uploading_or_reopening() {
+    let (_file, mut source) = two_second_skin_video();
     let start_us = 5_000_000;
     let mut profile = SkinVideoFrameProfile::default();
     update_skin_video_source(
@@ -921,6 +975,8 @@ fn play_skin_video_source_runtime_visibility_follows_bga_ops() {
         decoder: None,
         last_pts: None,
         loop_start_us: 0,
+        options: Default::default(),
+        poster: None,
         active: gating.active,
         gating_op_sets: gating.op_sets,
         enabled_options: document.enabled_options(),
@@ -1103,6 +1159,8 @@ fn skin_video_source_gating_respects_conditional_destination_if_ops() {
         decoder: None,
         last_pts: None,
         loop_start_us: 0,
+        options: Default::default(),
+        poster: None,
         active: gating.active,
         gating_op_sets: gating.op_sets,
         enabled_options: document.enabled_options(),
@@ -1120,6 +1178,8 @@ fn skin_video_source_gating_respects_conditional_destination_if_ops() {
         decoder: None,
         last_pts: None,
         loop_start_us: 0,
+        options: Default::default(),
+        poster: None,
         active: gating.active,
         gating_op_sets: gating.op_sets,
         enabled_options: document.enabled_options(),
@@ -1334,6 +1394,8 @@ fn matching_result_video_keeps_playback_state() {
         decoder: None,
         last_pts: Some(12345),
         loop_start_us: 67890,
+        options: Default::default(),
+        poster: None,
         active: true,
         gating_op_sets: Vec::new(),
         enabled_options: Vec::new(),
@@ -1341,12 +1403,19 @@ fn matching_result_video_keeps_playback_state() {
         failed: false,
     }];
     assert!(
-        ActiveSkinVideoSource::take_matching(&mut sources, std::path::Path::new("other.mp4"))
-            .is_none()
+        ActiveSkinVideoSource::take_matching(
+            &mut sources,
+            std::path::Path::new("other.mp4"),
+            Default::default()
+        )
+        .is_none()
     );
-    let reused =
-        ActiveSkinVideoSource::take_matching(&mut sources, std::path::Path::new("background.mp4"))
-            .unwrap();
+    let reused = ActiveSkinVideoSource::take_matching(
+        &mut sources,
+        std::path::Path::new("background.mp4"),
+        Default::default(),
+    )
+    .unwrap();
     assert_eq!(reused.texture, SkinTextureId(800));
     assert_eq!(reused.last_pts, Some(12345));
     assert_eq!(reused.loop_start_us, 67890);

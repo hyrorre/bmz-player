@@ -457,6 +457,7 @@ impl FinishSessionSnapshot {
             chart,
             playtime_seconds: playtime_seconds.min(i64::from(u32::MAX)) as u32,
             skin_attempt: bmz_render::snapshot::SkinAttemptState {
+                ghost_display: 0,
                 display_rule_index: None,
                 best_score_options: None,
                 source_key_mode: Some(source_key_mode),

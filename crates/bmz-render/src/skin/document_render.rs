@@ -507,6 +507,23 @@ pub(super) trait SkinDocumentRenderInternal {
         sources: &HashMap<String, SkinDocumentTexture>,
     ) -> Option<SkinRenderItem>;
 
+    fn long_cap_image_id<'a>(
+        &self,
+        note: &'a SkinNoteSetDef,
+        index: usize,
+        mode: LongNoteMode,
+        end: bool,
+        active: bool,
+    ) -> Option<&'a String>;
+
+    fn long_body_image_id<'a>(
+        &self,
+        note: &'a SkinNoteSetDef,
+        index: usize,
+        mode: LongNoteMode,
+        state: LongBodyState,
+    ) -> Option<&'a String>;
+
     fn ln_body_image_id<'a>(
         &self,
         note: &'a SkinNoteSetDef,

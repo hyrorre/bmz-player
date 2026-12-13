@@ -533,11 +533,17 @@ impl<'a> CachedTextFrameBuilder<'a> {
 
     pub(super) fn finish(
         self,
-        command_quad_counts: Vec<usize>,
+        mut command_quad_counts: Vec<usize>,
         command_caret_rects: Vec<Option<RectCommand>>,
     ) -> TextFrame {
         let size = self.atlas.size();
-        let instances = encode_text_quads(&self.quads, &self.gradients, size.width, size.height);
+        let instances = encode_text_quads(
+            &self.quads,
+            &self.gradients,
+            &mut command_quad_counts,
+            size.width,
+            size.height,
+        );
         TextFrame {
             size,
             #[cfg(test)]

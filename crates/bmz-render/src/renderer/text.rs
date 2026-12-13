@@ -356,7 +356,7 @@ fn build_text_frame_commands(
             continue;
         }
         // 不正な値を除いた文字列は位置がずれるので、グラデーションを掛けない。
-        if let Some(gradient) = style.gradient
+        if let Some(gradient) = &style.gradient
             && builder.quads.len() == quads_drawn
         {
             let bitmap =
@@ -437,6 +437,7 @@ fn fit_segment_label(
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct TextGradientSpan {
     pub(super) quads: std::ops::Range<usize>,
+    pub(super) stops: Vec<(f32, Color)>,
     pub(super) color: Color,
     pub(super) x_scale: f32,
     pub(super) y_scale: f32,
@@ -466,7 +467,7 @@ pub(super) fn text_gradient_span(
     line_height: f32,
     post_scale: Point,
     wrapping: bool,
-    gradient: TextGradient,
+    gradient: &TextGradient,
     surface: SurfaceSize,
 ) -> Option<TextGradientSpan> {
     let height = line_height * post_scale.y;
@@ -494,6 +495,7 @@ pub(super) fn text_gradient_span(
     }
     let span = TextGradientSpan {
         quads: body_start..quads.len(),
+        stops: gradient.stops.clone(),
         color: gradient.color,
         x_scale: dx / range,
         y_scale: dy / range,

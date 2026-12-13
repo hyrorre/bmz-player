@@ -614,6 +614,42 @@ fn points_of(graph: &ResultGraphSnapshot, gauge_type: GaugeType) -> Vec<(i32, f3
 }
 
 #[test]
+fn kaleid_death_point_maps_exact_bar_boundaries_and_class_slots_only_once() {
+    use bmz_gameplay::gauge::GaugeDeathPoint;
+    use bmz_render::snapshot::ResultGaugeDeathPoint;
+    let mut chart = chart();
+    chart.bar_lines = (0..=4)
+        .map(|measure| bmz_chart::model::BarLine {
+            measure,
+            tick: ChartTick(measure as u64),
+            sub_tick: 0,
+            time: TimeUs(i64::from(measure) * 500_000),
+        })
+        .collect();
+    for (kind, expected) in [(GaugeType::Hard, 1), (GaugeType::ExClass, 2)] {
+        let mut gauges = GaugeState::new(kind, 260.0, 100);
+        for gauge in &mut gauges.gauges {
+            gauge.death_point = match gauge.definition.gauge_type {
+                GaugeType::Hard => Some(GaugeDeathPoint { time: TimeUs(999_999), past_notes: 1 }),
+                GaugeType::ExClass => {
+                    Some(GaugeDeathPoint { time: TimeUs(1_000_000), past_notes: 2 })
+                }
+                _ => None,
+            };
+        }
+        let mut collector = ResultGraphCollector::default();
+        collector.record_terminal_gauges(&gauges, TimeUs(1_100_000));
+        let graph = collector.snapshot_for_result_parts(&chart, &Default::default(), Some(&gauges));
+        assert_eq!(graph.gauge_deaths.last_measure, Some(4));
+        assert_eq!(
+            graph.gauge_deaths.points[3],
+            Some(ResultGaugeDeathPoint { past_notes: expected, measure: expected })
+        );
+        assert_eq!(graph.gauge_deaths.points.iter().flatten().count(), 1);
+    }
+}
+
+#[test]
 fn terminal_gauges_record_the_change_after_the_last_periodic_sample() {
     // Reported case: the last 500ms sample shows EASY 93, the settled gauge is 79.5.
     let sampled = gauge_with(&[(GaugeType::Easy, 93.0), (GaugeType::Normal, 60.0)]);

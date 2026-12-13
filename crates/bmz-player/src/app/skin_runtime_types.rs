@@ -6,6 +6,8 @@ pub(super) struct ActiveSkinVideoSource {
     pub(super) decoder: Option<VideoBgaDecoder>,
     pub(super) last_pts: Option<i64>,
     pub(super) loop_start_us: i64,
+    pub(super) options: bmz_video::ClockedVideoOptions,
+    pub(super) poster: Option<bmz_render::assets::RgbaImageAsset>,
     /// スキン config の option による静的な有効判定。
     pub(super) active: bool,
     /// このソースを参照する各 destination の op 条件。実行時 state に対して
@@ -20,8 +22,25 @@ pub(super) struct ActiveSkinVideoSource {
 }
 
 impl ActiveSkinVideoSource {
-    pub(super) fn take_matching(sources: &mut Vec<Self>, path: &std::path::Path) -> Option<Self> {
-        sources.iter().position(|source| source.path == path).map(|index| sources.remove(index))
+    pub(super) fn take_matching(
+        sources: &mut Vec<Self>,
+        path: &std::path::Path,
+        options: bmz_video::ClockedVideoOptions,
+    ) -> Option<Self> {
+        sources
+            .iter()
+            .position(|source| source.path == path && source.options == options)
+            .map(|index| sources.remove(index))
+    }
+
+    /// A one-shot belongs to one visit to the scene, regardless of transient draw gates.
+    pub(super) fn rearm(&mut self) -> Option<&bmz_render::assets::RgbaImageAsset> {
+        if !self.options.play_once || (self.decoder.is_none() && self.last_pts.is_none()) {
+            return None;
+        }
+        self.decoder = None;
+        self.last_pts = None;
+        self.poster.as_ref()
     }
 }
 

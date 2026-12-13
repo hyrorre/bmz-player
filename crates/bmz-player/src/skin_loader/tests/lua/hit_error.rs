@@ -1,5 +1,112 @@
 use super::*;
 
+#[test]
+#[ignore = "requires installed Play skins and an offscreen GPU"]
+fn play_visualizers_follow_live_history_in_installed_skins() {
+    let paths = test_app_paths();
+    let mut renderer = Renderer::default();
+    renderer.set_default_font_search_paths(vec![paths.resource_dir.join("fonts")]);
+    renderer
+        .attach_offscreen(bmz_render::renderer::SurfaceSize { width: 1920, height: 1080 })
+        .unwrap();
+    let output = std::env::var_os("BMZ_TIMING_PREVIEW_DIR").map(PathBuf::from);
+    if let Some(dir) = &output {
+        fs::create_dir_all(dir).unwrap();
+    }
+    let k24 = "タイミングビジュアライザーの表示";
+    for (name, file, key, value, mode) in [
+        ("kaleid", "Kaleid/play7.luaskin", "Judge History", "On", KeyMode::K7),
+        (
+            "simple",
+            "simple-play/play7.luaskin",
+            "タイミングビジュアライザーを表示する Timingvisualizer",
+            "ON",
+            KeyMode::K7,
+        ),
+        ("keyboard", "k24m-wide/play24k.luaskin", k24, "FRAME", KeyMode::K24),
+        ("rotated", "k24m-wide/play24k.luaskin", k24, "JUDGELINE", KeyMode::K24),
+        ("rmz", "Rmz-skin/play7main.luaskin", "Hiterror Visualizer", "On", KeyMode::K7),
+    ] {
+        let decoded = decode_beatoraja_skin_with_options(
+            &paths.resource_dir.join("skins").join(file),
+            SkinKind::Play,
+            &BTreeMap::from([(key.into(), value.into())]),
+            &BTreeMap::new(),
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        if name == "rmz" {
+            assert!(!decoded.document.hiterror_visualizer.is_empty());
+        } else {
+            assert!(!decoded.document.timingvisualizer.is_empty(), "{name}");
+        }
+        install_decoded_skin(&mut renderer, decoded, SkinManifest::default()).unwrap();
+        let now = TimeUs(12_000_000);
+        let mut frame = bmz_render::snapshot::RenderSnapshot {
+            time: now,
+            play_elapsed_time: now,
+            ready_elapsed_time: Some(now),
+            resources_loaded: true,
+            duration: TimeUs(120_000_000),
+            key_mode: mode,
+            now_bpm: 150.,
+            total_notes: 1200,
+            gauge: 78.,
+            ..Default::default()
+        };
+        frame.play_note_graphs.judge = (0..120)
+            .map(|i| bmz_render::snapshot::ResultJudgeGraphBucket {
+                values: if i < 12 {
+                    [0, 5 + i % 6, 3, 1, 0, 0]
+                } else {
+                    [4 + i % 9, 0, 0, 0, 0, 0]
+                },
+            })
+            .collect();
+        let render = |renderer: &mut Renderer, frame: &bmz_render::snapshot::RenderSnapshot| {
+            renderer.render_scene(AppSceneSnapshot::Play(frame.clone())).unwrap();
+            renderer.read_offscreen_rgba().unwrap()
+        };
+        let _ = render(&mut renderer, &frame);
+        let before = render(&mut renderer, &frame);
+        for i in 1..=80 {
+            frame.hit_error_ring.values[i] =
+                ((i * 17 % 43) as i64 - 21) * if i % 7 == 0 { 4 } else { 1 };
+        }
+        frame.hit_error_ring.index = 80;
+        let after = render(&mut renderer, &frame);
+        if let Some(dir) = &output {
+            image::save_buffer(
+                dir.join(format!("{name}.png")),
+                &after,
+                1920,
+                1080,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        // Restrict the comparison to the HUD region. A video frame or
+        // another animated object elsewhere is not evidence of a live graph.
+        let (xs, ys) = match name {
+            "kaleid" => (650..950, 404..440),
+            "simple" => (30..600, 865..960),
+            "keyboard" => (1076..1377, 221..250),
+            "rotated" => (0..1920, 880..1050),
+            "rmz" => (685..1091, 930..990),
+            _ => unreachable!(),
+        };
+        let changed = before
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(after.as_chunks::<4>().0)
+            .enumerate()
+            .filter(|(i, (a, b))| a != b && xs.contains(&(i % 1920)) && ys.contains(&(i / 1920)))
+            .count();
+        eprintln!("{name}: {changed} pixels changed");
+        assert!(changed > 10, "{name}: no visible judgement history");
+    }
+}
+
 fn simple_play_hit_error() -> Option<DecodedSkin> {
     let skin_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../data/skins/simple-play-simple/system/play7.luaskin");
