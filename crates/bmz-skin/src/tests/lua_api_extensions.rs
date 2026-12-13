@@ -142,7 +142,7 @@ fn gauge_dependent_draw_conditions_are_not_folded_at_load() {
 }
 
 #[test]
-fn kaleid_virtual_select_tracks_current_logical_input_only() {
+fn kaleid_virtual_select_adds_arrows_only_in_result() {
     let mut loaded = load(
         r#"
         local gdx = require("luajava").bindClass("com.badlogic.gdx.Gdx")
@@ -157,6 +157,20 @@ fn kaleid_virtual_select_tracks_current_logical_input_only() {
     assert_eq!(loaded.document.name, "false");
     let runtime = loaded.lua_runtime.as_mut().unwrap();
     let poll = callback(runtime, "$.text[1].value");
+    for key in ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"] {
+        for panel in [None, Some(0), Some(1), Some(2)] {
+            let state = TestLuaMainState {
+                result_panel: panel,
+                keys: crate::lua_keyboard_state([key]),
+                ..Default::default()
+            };
+            let active = panel.is_some() && matches!(key, "ArrowLeft" | "ArrowRight");
+            assert_eq!(
+                runtime.evaluate_text(poll, &state).unwrap(),
+                format!("{active}:false:false")
+            );
+        }
+    }
     for held in [false, true, true, false] {
         let state = TestLuaMainState {
             options: BTreeMap::from([(bmz_skin_document::SKIN_OPTION_BMZ_INPUT_BASE + 1, held)]),

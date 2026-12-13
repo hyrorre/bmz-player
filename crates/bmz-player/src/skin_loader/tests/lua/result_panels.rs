@@ -6,10 +6,8 @@ use bmz_render::skin::{
 const GRAPH_BUTTON: &str = "BtnGraphData";
 const IR_BUTTON: &str = "BtnIrData";
 
-#[test]
-#[ignore = "requires the installed Kaleid Result skin"]
-fn kaleid_result_favorite_text_updates_without_reloading() {
-    let path = test_app_paths().resource_dir.join("skins/Kaleid/result.luaskin");
+fn kaleid_renderer(file: &str) -> Renderer {
+    let path = test_app_paths().resource_dir.join("skins/Kaleid").join(file);
     let decoded = decode_beatoraja_skin_with_options_and_runtime_state_and_caches(
         &path,
         SkinKind::Result,
@@ -26,6 +24,47 @@ fn kaleid_result_favorite_text_updates_without_reloading() {
     let mut renderer = Renderer::default();
     install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
         .unwrap();
+    renderer
+}
+
+#[test]
+#[ignore = "requires the installed Kaleid Result and Course Result skins"]
+fn kaleid_result_arrows_toggle_once_per_press() {
+    for file in ["result.luaskin", "course_result.luaskin"] {
+        let mut renderer = kaleid_renderer(file);
+        let AppSceneSnapshot::Result(mut result) = bmz_render::sample::sample_result_scene() else {
+            unreachable!()
+        };
+        if file.starts_with("course") {
+            result.course_result.stage_count = 3;
+            result.course_result.definition_stage_count = 3;
+        }
+        for (ms, online, key, ranking) in [
+            (0, false, None, false),
+            (2500, false, Some("ArrowRight"), false),
+            (2600, true, None, false),
+            (2700, true, Some("ArrowLeft"), true),
+            (2800, true, Some("ArrowLeft"), true),
+            (2900, true, None, true),
+            (3000, true, Some("ArrowRight"), false),
+        ] {
+            result.elapsed_time = TimeUs(ms * 1_000);
+            result.ir.online = online;
+            result.skin_input.keyboard = bmz_skin::lua_keyboard_state(key);
+            renderer.prepare_scene(AppSceneSnapshot::Result(result.clone()));
+            let shown =
+                renderer.last_plan().unwrap().commands.iter().any(
+                    |command| matches!(command, DrawCommand::Text { text, .. } if text == "RANK"),
+                );
+            assert_eq!(shown, ranking, "{file} at {ms}ms");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the installed Kaleid Result skin"]
+fn kaleid_result_favorite_text_updates_without_reloading() {
+    let mut renderer = kaleid_renderer("result.luaskin");
     let AppSceneSnapshot::Result(mut result) = bmz_render::sample::sample_result_scene() else {
         unreachable!()
     };

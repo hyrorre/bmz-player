@@ -1014,6 +1014,10 @@ impl LuaRuntimeStateScope {
                             }
                             Value::Table(tables)
                         }
+                        RESULT_SELECT_ARROWS => Value::Boolean(
+                            state.result_panel().is_some()
+                                && (state.key_pressed(21) || state.key_pressed(22)),
+                        ),
                         _ => return Err(mlua::Error::runtime("unknown main_state operation")),
                     })
                 },
@@ -1045,6 +1049,7 @@ pub(super) fn install_runtime_main_state_dispatch(lua: &Lua) -> mlua::Result<Tab
     // main_state access. The borrowed dispatcher is cleared before its Lua
     // scope expires; access outside a callback uses the load-time provider.
     let dispatch_slot = lua.create_table_with_capacity(1, 0)?;
+    lua.set_named_registry_value("bmz.result_select", dispatch_slot.clone())?;
     // Keep the stable accessor in Lua: entering Rust just to call the scoped
     // Rust dispatcher adds a second protected call for every property read.
     // Captured accessors still follow the private slot and its nesting guard.
