@@ -40,7 +40,7 @@ export {
 export type {
   SelfChartScoreDeleteBucketSummary,
   SelfChartScoreDeleteSummary,
-} from './ir/submission'
+} from '../../shared/types/ir'
 export { IrBatchRequestError, batchScoreItems, submitScoreBatch } from './ir/batch_submission'
 export { resolveVerification, stableStringify } from './ir/verification'
 

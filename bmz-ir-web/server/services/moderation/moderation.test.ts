@@ -57,7 +57,7 @@ for (const name of (await readdir(migrations)).filter((name) => name.endsWith('.
   await client.executeMultiple(await readFile(new URL(name, migrations), 'utf8'))
 }
 
-const { getSelfChartScoreDeleteSummary, submitScore } = await import('../ir/submission')
+const { submitScore } = await import('../ir/submission')
 const { getRanking, parseRankingQuery } = await import('../ir')
 const { submitCourseScore, computeCourseHash } = await import('../course_ir')
 const { loadDailyReport } = await import('../daily_report')
@@ -94,6 +94,9 @@ const scoresPostHandler = (await import('../../api/v1/scores.post')).default as 
 const accountDeleteHandler = (await import('../../api/v1/account/index.delete')).default as Handler
 const chartDeleteHandler = (await import('../../api/v1/charts/[sha256]/self-scores.delete'))
   .default as Handler
+const chartDeleteSummaryHandler = (
+  await import('../../api/v1/charts/[sha256]/self-scores-summary.get')
+).default as Handler
 const { __test: difficultyTest } = await import('../difficulty_tables')
 const courseScoresPostHandler = (await import('../../api/v1/course-scores.post')).default as Handler
 const clientVersionGetHandler = (await import('../../api/v1/admin/client-version.get'))
@@ -238,25 +241,64 @@ test('score 400 logs only the rejection category and normalized release', async 
   }
 })
 
+test('chart deletion rejects another account’s confirmation even at the same revision', async () => {
+  const { accessToken: alice } = await createAuthTokens('alice')
+  const { accessToken: bob } = await createAuthTokens('bob')
+  const params = { sha256: CHART_A }
+  await submitScore({ id: 'alice' }, submission({ key: 'alice-play' }), [], 10)
+  await submitScore({ id: 'bob' }, submission({ key: 'bob-play' }), [], 10)
+  const preview = await chartDeleteSummaryHandler(event({ token: alice, params }))
+  const other = await chartDeleteSummaryHandler(event({ token: bob, params }))
+  expect(preview.revision).toBe(other.revision)
+  const options = { token: bob, method: 'DELETE', params }
+  for (const scope of [
+    { scope: 'all_buckets' },
+    {
+      scope: 'bucket',
+      ln_policy: 'ForceLn',
+      double_option: 'off',
+      rule_mode: 'Beatoraja',
+      scoring: 'bms_ex_score_v1',
+    },
+  ]) {
+    const body = { ...scope, player_id: preview.player_id, revision: preview.revision }
+    await expectHttpError(chartDeleteHandler(event({ ...options, body })), 409)
+  }
+  expect(preview.player_id).toBe('alice')
+  expect(other.player_id).toBe('bob')
+  expect(await db.select().from(schema.scores)).toHaveLength(2)
+  expect(await db.select().from(schema.bestScores)).toHaveLength(2)
+  expect(await db.select().from(schema.deletedScoreTombstones)).toHaveLength(0)
+  expect(await chartDeleteSummaryHandler(event({ token: bob, params }))).toEqual(other)
+})
+
 test('chart and account DELETE require a body and keep ownership and password checks', async () => {
   const { accessToken: token } = await createAuthTokens('alice')
   const payload = submission({ key: 'delete-route' })
   await submitScore({ id: 'alice' }, payload, [], 10)
-  const { revision } = await getSelfChartScoreDeleteSummary({ id: 'alice' }, CHART_A)
+  const { player_id, revision } = await chartDeleteSummaryHandler(
+    event({ token, params: { sha256: CHART_A } }),
+  )
   await submitScore({ id: 'bob' }, submission({ key: 'other-owner' }), [], 10)
   const options = { token, method: 'DELETE', params: { sha256: CHART_A } }
   await expectHttpError(chartDeleteHandler(event(options)), 400)
   await expectHttpError(
-    chartDeleteHandler(event({ ...options, body: { scope: 'all_buckets' } })),
+    chartDeleteHandler(event({ ...options, body: { scope: 'all_buckets', player_id } })),
+    400,
+  )
+  await expectHttpError(
+    chartDeleteHandler(event({ ...options, body: { scope: 'all_buckets', revision } })),
     400,
   )
   await expectHttpError(
     chartDeleteHandler(
-      event({ ...options, body: { scope: 'all_buckets', revision: revision - 1 } }),
+      event({ ...options, body: { scope: 'all_buckets', player_id, revision: revision - 1 } }),
     ),
     409,
   )
-  await chartDeleteHandler(event({ ...options, body: { scope: 'all_buckets', revision } }))
+  await chartDeleteHandler(
+    event({ ...options, body: { scope: 'all_buckets', player_id, revision } }),
+  )
   expect((await db.select().from(schema.scores)).map((row) => row.playerId)).toEqual(['bob'])
   await expectHttpError(
     scoresPostHandler(event({ token, method: 'POST', body: { ...payload } })),

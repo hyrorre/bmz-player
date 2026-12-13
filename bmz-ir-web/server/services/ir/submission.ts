@@ -22,6 +22,8 @@ import type {
   IrSubmitResponse,
   IrVerificationStatus,
   LnScorePolicy,
+  SelfChartScoreDeleteBucketSummary,
+  SelfChartScoreDeleteSummary,
 } from '../../../shared/types/ir'
 
 import {
@@ -566,11 +568,15 @@ function selectHistoryRevision(playerId: string) {
  */
 export async function deleteSelfChartScores(
   user: IrRequestUser,
-  chartSha256: string,
+  confirmation: Pick<SelfChartScoreDeleteSummary, 'player_id' | 'chart_sha256' | 'revision'>,
   scope: SelfChartScoreDeleteScope,
-  revision: number,
 ): Promise<SelfScoreDeleteResult> {
   const playerId = user.id
+  // Revisions are local to each player. The session may have changed in another tab.
+  if (confirmation.player_id !== playerId) {
+    throw new IrScoreDeleteConflictError('account changed since confirmation')
+  }
+  const { chart_sha256: chartSha256, revision } = confirmation
   const scoreWhere =
     scope.scope === 'all_buckets'
       ? and(eq(schema.scores.playerId, playerId), eq(schema.scores.chartSha256, chartSha256))
@@ -704,21 +710,6 @@ async function isDeletedScoreIdempotencyKey(
   return Boolean(row)
 }
 
-export interface SelfChartScoreDeleteBucketSummary {
-  ln_policy: LnScorePolicy
-  double_option: IrDoubleOption
-  rule_mode: IrRuleMode
-  scoring: 'bms_ex_score_v1'
-  count: number
-}
-
-export interface SelfChartScoreDeleteSummary {
-  chart_sha256: string
-  revision: number
-  total_count: number
-  buckets: SelfChartScoreDeleteBucketSummary[]
-}
-
 export async function getSelfChartScoreDeleteSummary(
   user: IrRequestUser,
   chartSha256: string,
@@ -756,6 +747,7 @@ export async function getSelfChartScoreDeleteSummary(
   }))
   const totalCount = buckets.reduce((sum, bucket) => sum + bucket.count, 0)
   return {
+    player_id: user.id,
     chart_sha256: chartSha256,
     revision: profile.revision,
     total_count: totalCount,

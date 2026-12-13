@@ -301,6 +301,22 @@ export interface IrRankingEntry {
   }
 }
 
+export interface SelfChartScoreDeleteBucketSummary {
+  ln_policy: LnScorePolicy
+  double_option: IrDoubleOption
+  rule_mode: IrRuleMode
+  scoring: 'bms_ex_score_v1'
+  count: number
+}
+
+export interface SelfChartScoreDeleteSummary {
+  player_id: string
+  chart_sha256: string
+  revision: number
+  total_count: number
+  buckets: SelfChartScoreDeleteBucketSummary[]
+}
+
 export interface IrScoreHistoryResult {
   chart: {
     sha256: string
