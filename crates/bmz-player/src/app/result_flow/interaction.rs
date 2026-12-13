@@ -101,15 +101,7 @@ impl WinitApp {
         if pressed
             && !repeat
             && self.result_input_ready()
-            && result_panel_for_control(&control).is_some_and(|panel| self.set_result_panel(panel))
-        {
-            return true;
-        }
-        if pressed
-            && !repeat
-            && self.result_input_ready()
-            && control.is_e2()
-            && self.toggle_result_panel()
+            && self.handle_result_panel_control(&control)
         {
             return true;
         }
@@ -392,6 +384,24 @@ impl WinitApp {
         }
     }
 
+    pub(super) fn handle_result_panel_control(&mut self, control: &ResolvedControl) -> bool {
+        let config = self.renderer.result_skin_document().and_then(|doc| doc.result_panel);
+        match result_panel_action(control, config.unwrap_or_default()) {
+            Some(ResultSkinClickAction::SetPanel(panel)) => {
+                self.set_result_panel(panel) || config.is_some()
+            }
+            Some(ResultSkinClickAction::TogglePanel) => {
+                self.toggle_result_panel() || config.is_some()
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn result_ranking_available(&self) -> bool {
+        self.result.result_ir.is_some()
+            && self.result.finished_play.as_ref().is_none_or(|play| play.comparison().is_none())
+    }
+
     pub(super) fn toggle_result_panel(&mut self) -> bool {
         let Some(document) = self.renderer.result_skin_document() else {
             return false;
@@ -399,7 +409,11 @@ impl WinitApp {
         let Some(requested) = toggled_result_panel(
             self.result.result_panel,
             result_panel_supported(document),
-            self.result.result_ir.is_some(),
+            if document.result_panel.is_some() {
+                self.result_ranking_available()
+            } else {
+                self.result.result_ir.is_some()
+            },
         ) else {
             return false;
         };
@@ -414,15 +428,26 @@ impl WinitApp {
             self.result.result_panel,
             requested,
             result_panel_supported(document),
-            self.result.result_ir.is_some(),
+            if document.result_panel.is_some() {
+                self.result_ranking_available()
+            } else {
+                self.result.result_ir.is_some()
+            },
         ) else {
             return false;
         };
+        self.record_result_panel_change(panel);
+        self.play_system_sound(crate::system_sound::SoundType::OptionChange);
+        true
+    }
+
+    pub(super) fn record_result_panel_change(&mut self, panel: i32) {
+        self.result.result_panel_changed_at_ms =
+            Some(self.result.result_scene_started_at.elapsed().as_millis().min(i32::MAX as u128)
+                as i32);
         self.result.result_panel = panel;
         self.clear_result_ir_scroll_input();
         tracing::info!(panel = self.result.result_panel, "result panel changed");
-        self.play_system_sound(crate::system_sound::SoundType::OptionChange);
-        true
     }
 
     /// `resultIrScopeBinding=active` を宣言したスキンだけが Result IR scope を切り替える。
@@ -434,7 +459,10 @@ impl WinitApp {
         let Some(document) = self.renderer.result_skin_document() else {
             return false;
         };
-        if document.result_ir_scope_binding != bmz_render::skin::ResultIrScopeBinding::Active {
+        if (document.result_panel.is_some()
+            && (self.result.result_panel != 1 || !self.result_ranking_available()))
+            || document.result_ir_scope_binding != bmz_render::skin::ResultIrScopeBinding::Active
+        {
             return false;
         }
         let Some(result_ir) = &mut self.result.result_ir else {

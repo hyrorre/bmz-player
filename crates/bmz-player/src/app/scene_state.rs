@@ -233,6 +233,7 @@ impl WinitApp {
                     ln_score_policy_index,
                     result_gauge_graph_type: self.result.result_gauge_graph_type,
                     result_panel: self.result.result_panel,
+                    result_panel_changed_at_ms: self.result.result_panel_changed_at_ms,
                     favorite_chart: self.result.result_favorite_chart,
                     favorite_song: self.result.result_favorite_song,
                     judge_counts: DisplayJudgeCounts {

@@ -546,6 +546,20 @@ impl WinitApp {
         if scene_kind == AppSceneKind::Result || self.play.play_ending.is_some() {
             self.poll_result_ir_into_select_cache();
             if scene_kind == AppSceneKind::Result {
+                if let Some(config) =
+                    self.renderer.result_skin_document().and_then(|doc| doc.result_panel)
+                {
+                    let panel = resolved_result_panel(
+                        self.result.result_panel,
+                        config,
+                        self.result_ranking_available(),
+                    );
+                    if self.result.result_panel == 0 {
+                        self.result.result_panel = panel;
+                    } else if panel != self.result.result_panel {
+                        self.record_result_panel_change(panel);
+                    }
+                }
                 self.refresh_result_skin_load_numbers();
             }
         } else {

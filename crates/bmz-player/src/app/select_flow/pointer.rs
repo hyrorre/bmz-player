@@ -242,7 +242,15 @@ impl WinitApp {
 
     /// A Result skin event from a click or a Lua custom event action.
     pub(super) fn execute_result_skin_event(&mut self, event_id: i32) {
+        if self.renderer.result_skin_document().is_some_and(|doc| doc.result_panel.is_some())
+            && (!self.result_input_ready() || self.result.result_exit.is_some())
+        {
+            return;
+        }
         match result_skin_click_action(event_id) {
+            Some(ResultSkinClickAction::TogglePanel) => {
+                self.toggle_result_panel();
+            }
             Some(ResultSkinClickAction::SetPanel(panel)) => {
                 self.set_result_panel(panel);
             }

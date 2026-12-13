@@ -228,6 +228,7 @@ pub(super) fn lua_table_to_json(
     entries.sort_by(|left, right| left.key.compare(&right.key));
     // A runtime value may write Expand_op. Classify its readers after the values.
     if path == "$"
+        && lua.app_data_ref::<NativeResultPanel>().is_none()
         && lua_result_panel_value(lua.globals().raw_get("Expand_op")?).is_some()
         && let Some(index) =
             entries.iter().position(|entry| entry.string_key() == Some(b"destination"))
@@ -237,7 +238,7 @@ pub(super) fn lua_table_to_json(
 
     if entries.is_empty() {
         // Skins can initialize an empty songlist even on screens without a list.
-        if path == "$.songlist" {
+        if matches!(path, "$.songlist" | "$.resultPanel") {
             return Ok(JsonValue::Object(JsonMap::new()));
         }
         return Ok(JsonValue::Array(Vec::new()));
@@ -331,7 +332,13 @@ pub(super) fn lua_table_to_json(
             || (key == "event" && path.starts_with("$.slider[")))
             && matches!(value, Value::String(_))
         {
-            if let Some(number) = lua.coerce_number(value.clone())? {
+            if path.starts_with("$.destination[")
+                && let Some(id) = value.as_string().and_then(|s| {
+                    bmz_skin_document::result_destination_id(&key, &s.to_string_lossy())
+                })
+            {
+                Value::Integer(i64::from(id))
+            } else if let Some(number) = lua.coerce_number(value.clone())? {
                 Value::Integer(i64::from(number as i32))
             } else {
                 match lua_script_field_function(lua, value, &key) {

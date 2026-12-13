@@ -472,6 +472,7 @@ impl WinitApp {
                 result_key7_held: false,
                 result_gauge_graph_type: GaugeType::Normal as i32,
                 result_panel: 0,
+                result_panel_changed_at_ms: None,
                 result_ir_scroll: ResultIrScrollRuntime::default(),
             }),
             jobs: AppJobs {

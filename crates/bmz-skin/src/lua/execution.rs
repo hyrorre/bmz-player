@@ -156,6 +156,12 @@ pub(super) fn execute_lua_skin(
         .set_mode(ChunkMode::Text)
         .eval::<Value>()
         .with_context(|| format!("failed to execute lua skin: {}", input.display()))?;
+    let native_panel = value
+        .as_table()
+        .is_some_and(|t| t.raw_get::<Option<Table>>("resultPanel").ok().flatten().is_some());
+    if native_panel {
+        lua.set_app_data(NativeResultPanel);
+    }
     // The initial panel belongs to scene load. Probes may run callbacks that
     // change it while simulating a different runtime state.
     let initial_result_panel =
@@ -193,7 +199,7 @@ pub(super) fn execute_lua_skin(
     if let JsonValue::Object(ref mut root) = json {
         postprocess_lua_skin_json(root, &mut warnings);
 
-        if let Some(panel) = result_panel_default {
+        if !native_panel && let Some(panel) = result_panel_default {
             root.insert(
                 "resultPanelDefault".to_string(),
                 JsonValue::Number(JsonNumber::from(panel)),
@@ -539,7 +545,16 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
             }
         }
     }
-    let result_panel_bindings = Arc::new(LuaResultPanelBindings::new(&lua, &callbacks));
+    let result_panel_bindings = Arc::new(
+        if value
+            .as_table()
+            .is_some_and(|t| t.raw_get::<Option<Table>>("resultPanel").ok().flatten().is_some())
+        {
+            LuaResultPanelBindings::default()
+        } else {
+            LuaResultPanelBindings::new(&lua, &callbacks)
+        },
+    );
     let custom_events = lua_custom_events_from_root(&value, declarative_custom_event_ids)
         .with_context(|| format!("failed to read Lua customEvents: {}", input.display()))?;
     let events = Arc::new(LuaRuntimeEvents::new(input, Some(path_context.clone()), custom_events));

@@ -197,6 +197,8 @@ pub struct SkinDocument {
     /// 0=非表示、1=IR、2=グラフとして Result 入力と描画状態を同期する。
     #[serde(default, rename = "resultPanelDefault")]
     pub result_panel_default: Option<i32>,
+    #[serde(default, rename = "resultPanel")]
+    pub result_panel: Option<ResultPanelConfig>,
     /// BMZ Result IR の標準 ref を global / 現在選択中 scope のどちらへ束縛するか。
     #[serde(default, rename = "resultIrScopeBinding")]
     pub result_ir_scope_binding: IrScopeBinding,

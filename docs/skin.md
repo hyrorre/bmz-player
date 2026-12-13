@@ -1585,7 +1585,61 @@ module stateを保持します。callbackからは現在フレームの`main_sta
 draw=false、数値/文字列は未取得として扱います。runtime callbackを含むdocumentはVMをclone
 できないためdocument cacheとLua-to-JSON変換の対象外になります。
 
-Resultのパネル切替は、推論済みの`result_panel(...)`とLua runtime callbackで同じ
+#### Resultのパネル切り替え（BMZ拡張）
+
+通常・コースResult（type 7 / 15）で `resultPanel` を宣言すると、BMZが入力と表示状態を管理します。
+以下はJSONの抜粋です。各idの画像やテキストは別途定義します。
+
+```json
+{
+  "resultPanel": { "default": "graph", "toggle": "e2_press", "arrows": "direct" },
+  "resultIrScopeBinding": "active",
+  "resultIrScopeToggle": "e1_press",
+  "destination": [
+    { "id": "graph", "draw": "result_panel(graph)", "dst": [{"x":0,"y":0,"w":500,"h":300}] },
+    { "id": "ranking", "timer": "result_panel_ranking_on", "loop": 150,
+      "dst": [{"time":0,"x":0,"y":0,"w":500,"h":300,"a":0},{"time":150,"a":255}] },
+    { "id": "tab", "draw": "result_ranking_available", "act": "result_panel_toggle",
+      "dst": [{"x":0,"y":320,"w":200,"h":40}] }
+  ]
+}
+```
+
+空の `resultPanel: {}` でも上記3項目の既定値を使います。`default` は `ranking` も選べます。
+IRが利用できないときはGRAPHを表示し、IRが復帰しても自動では戻しません。
+`toggle: "none"` でE2を無効化できます。`arrows` は左でGRAPH・右でRANKINGの
+`direct`、どちらでも反転する `toggle`、パネル操作を行わない `none` から選びます。
+
+- `draw` は `result_panel(graph)` / `result_panel(ranking)` / `result_panel(none)`（順に2 / 1 / 0）、
+  `result_ranking_available`、`result_ir_scope(global)` / `result_ir_scope(rival)` を使えます。
+- `destination.act` は `result_panel_graph` / `result_panel_ranking` / `result_panel_toggle`。
+  `active` 指定時はRANKING内で `result_ir_global` / `result_ir_rival` / `result_ir_toggle` も使えます。
+- `destination.timer` は `result_panel_graph_on` / `result_panel_graph_off`、
+  `result_panel_ranking_on` / `result_panel_ranking_off`、`result_panel_change`。
+  入場時は表示側のonだけが始まります。切り替え時は新しい側のon、前の側のoff、changeが同時に始まり、
+  逆方向のタイマーは停止します。退場用の描画先は `loop: -1` とし、切り替え直後に非表示になるdraw条件を付けません。
+
+Luaも同じフィールド名と文字列を使えます。次は既存のskinにタブを追加する例です。
+
+```lua
+local bmz = require("bmz")
+skin.resultPanel = {}
+table.insert(skin.destination, {
+    id = "rankingTab", act = bmz.event.RESULT_PANEL_RANKING,
+    draw = function()
+        return bmz.result.panel() == "graph" and bmz.result.ranking_available()
+    end,
+    dst = {{x = 0, y = 320, w = 200, h = 40}}
+})
+```
+
+実行時の `bmz.result.panel()` は `graph` / `ranking` / `none`、
+`bmz.result.ir_scope()` は `global` / `rival` を返します。`bmz.event` の定数名は上記actの大文字表記です。
+明示宣言時は `resultPanelDefault` より宣言を優先し、Luaのパネル変数を推論・同期しません。
+
+#### 既存Resultスキンとの互換性
+
+`resultPanel` 未指定時のパネル切替は、推論済みの`result_panel(...)`とLua runtime callbackで同じ
 現在状態を参照します。既存のパネル互換処理が認識するグローバル`Expand_op`
 （0=非表示、1=IR、2=GRAPH）と、callbackが直接保持するローカル`result_mode`
 （0=GRAPH、1=IR）を評価中に同期します。GRAPH/IRを表示しない状態では後者に2を渡します。
@@ -2490,7 +2544,7 @@ BMZが横取りすることはありません。Luaカスタムイベントとfu
 | -10005 | 公開 | 同IR scopeを切り替え |
 | -10006 | 公開 | 選曲画面のSESSION MODEを引数の符号で前後へ切り替え |
 | -10100 | 公開 | 表示上の日次集計をリセット（score historyは削除しない） |
-| -10001 / -10002 | 内部専用 | Lua Result skinの`Expand_op`操作をIR / graph panel切り替えへ変換 |
+| -10001 / -10002 / -10007 | Result | RANKING選択 / GRAPH選択 / パネル反転。既存のLuaパネル互換処理も選択イベントを使用 |
 | -20000から減少 | 内部専用 | Lua変換時に生成するruntime flag操作 |
 | -1000000..-1999999 | 内部専用 | Luaのfunction / string `act`を永続VMのcallbackへ接続 |
 

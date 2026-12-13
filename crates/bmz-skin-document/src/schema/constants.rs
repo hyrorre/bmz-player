@@ -441,6 +441,46 @@ pub fn is_detail_options_event(id: i32) -> bool {
 /// beatoraja の正数イベント ID と衝突しない BMZ 内部予約値を使う。
 pub const SKIN_EVENT_RESULT_PANEL_IR: i32 = -10_001;
 pub const SKIN_EVENT_RESULT_PANEL_GRAPH: i32 = -10_002;
+pub const SKIN_EVENT_RESULT_PANEL_TOGGLE: i32 = -10_007;
+pub const SKIN_TIMER_RESULT_PANEL_GRAPH_ON: i32 = 19076;
+pub const SKIN_TIMER_RESULT_PANEL_GRAPH_OFF: i32 = 19077;
+pub const SKIN_TIMER_RESULT_PANEL_RANKING_ON: i32 = 19078;
+pub const SKIN_TIMER_RESULT_PANEL_RANKING_OFF: i32 = 19079;
+pub const SKIN_TIMER_RESULT_PANEL_CHANGE: i32 = 19080;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ResultPanelConfig {
+    pub default: ResultPanelDefault,
+    pub toggle: ResultPanelToggle,
+    pub arrows: ResultPanelArrows,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultPanelDefault {
+    #[default]
+    Graph,
+    Ranking,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultPanelToggle {
+    #[default]
+    E2Press,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultPanelArrows {
+    #[default]
+    Direct,
+    Toggle,
+    None,
+}
+
 /// BMZ IR scope selection events for compatible skins.
 pub const SKIN_EVENT_IR_SCOPE_GLOBAL: i32 = -10_003;
 pub const SKIN_EVENT_IR_SCOPE_RIVAL: i32 = -10_004;

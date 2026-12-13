@@ -207,15 +207,7 @@ impl WinitApp {
         if pressed
             && !repeat
             && self.result_input_ready()
-            && result_panel_for_control(&control).is_some_and(|panel| self.set_result_panel(panel))
-        {
-            return true;
-        }
-        if pressed
-            && !repeat
-            && self.result_input_ready()
-            && control.is_e2()
-            && self.toggle_result_panel()
+            && self.handle_result_panel_control(&control)
         {
             return true;
         }

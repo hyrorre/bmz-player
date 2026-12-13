@@ -135,10 +135,22 @@ impl WinitApp {
         if started {
             self.start_audio_output_stream();
         }
+        self.result.result_panel_changed_at_ms = None;
         self.result.result_panel = self
             .renderer
             .result_skin_document()
-            .and_then(|document| document.result_panel_default)
+            .and_then(|document| {
+                document
+                    .result_panel
+                    .map(|config| match config.default {
+                        bmz_render::skin::ResultPanelDefault::Graph => 2,
+                        // A ranking task may only be created on the first Result frame.
+                        bmz_render::skin::ResultPanelDefault::Ranking => {
+                            i32::from(self.result_ranking_available())
+                        }
+                    })
+                    .or(document.result_panel_default)
+            })
             .filter(|panel| (0..=2).contains(panel))
             .unwrap_or(0);
         self.clear_result_ir_scroll_input();

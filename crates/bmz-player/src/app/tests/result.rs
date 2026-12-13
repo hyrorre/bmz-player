@@ -1589,6 +1589,56 @@ fn result_panel_toggle_requires_supported_skin_and_ir() {
 }
 
 #[test]
+fn native_result_panel_input_modes() {
+    use bmz_render::skin::{ResultPanelArrows, ResultPanelConfig};
+    for kind in [7, 15] {
+        let document: SkinDocument =
+            serde_json::from_value(serde_json::json!({"type":kind, "resultPanel":{}})).unwrap();
+        assert!(result_panel_supported(&document));
+        let config = document.result_panel.unwrap();
+        assert_eq!(config, ResultPanelConfig::default());
+        let e2 = resolve_named(&default_select_keys(), "Button10");
+        assert_eq!(result_panel_action(&e2, config), Some(ResultSkinClickAction::TogglePanel));
+        assert_eq!(
+            result_panel_action(
+                &e2,
+                ResultPanelConfig { toggle: bmz_render::skin::ResultPanelToggle::None, ..config }
+            ),
+            None
+        );
+        assert_eq!(resolved_result_panel(0, config, true), 2);
+        let ranking =
+            ResultPanelConfig { default: bmz_render::skin::ResultPanelDefault::Ranking, ..config };
+        assert_eq!(resolved_result_panel(0, ranking, true), 1);
+        assert_eq!(resolved_result_panel(0, ranking, false), 2);
+        let offline = resolved_result_panel(1, ranking, false);
+        assert_eq!(offline, 2);
+        assert_eq!(resolved_result_panel(offline, ranking, true), 2);
+        for (key, panel) in [("ArrowLeft", 2), ("ArrowRight", 1)] {
+            let key = resolve_named(&default_select_keys(), key);
+            assert_eq!(
+                result_panel_action(&key, config),
+                Some(ResultSkinClickAction::SetPanel(panel))
+            );
+            assert_eq!(
+                result_panel_action(
+                    &key,
+                    ResultPanelConfig { arrows: ResultPanelArrows::Toggle, ..config }
+                ),
+                Some(ResultSkinClickAction::TogglePanel)
+            );
+            assert_eq!(
+                result_panel_action(
+                    &key,
+                    ResultPanelConfig { arrows: ResultPanelArrows::None, ..config }
+                ),
+                None
+            );
+        }
+    }
+}
+
+#[test]
 fn result_panel_arrow_keys_match_luxe_flat_direction() {
     assert_eq!(
         result_panel_for_control(&resolve_named(&default_select_keys(), "ArrowLeft")),

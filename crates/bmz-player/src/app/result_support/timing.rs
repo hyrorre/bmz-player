@@ -9,6 +9,9 @@ pub(super) fn result_input_duration_for_document(document: Option<&SkinDocument>
 }
 
 pub(super) fn result_panel_supported(document: &SkinDocument) -> bool {
+    if document.result_panel.is_some() {
+        return true;
+    }
     document.result_panel_default.is_some()
         && document.destination.iter().flat_map(destination_entry_values).any(|destination| {
             destination.draw.contains("result_panel(")

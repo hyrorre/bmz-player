@@ -456,6 +456,58 @@ end } } }
 "#;
 
 #[test]
+fn native_result_panel_reads_live_state_without_binding_legacy_variables() {
+    for runtime_mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        for kind in [7, 15] {
+            let source = r#"
+                local bmz = require("bmz")
+                Expand_op = 2
+                local result_mode = 0
+                return {type=KIND, w=100, h=100, resultPanel={}, destination={
+                    {id="ir", act=bmz.event.RESULT_PANEL_RANKING, timer="result_panel_ranking_on",
+                     draw=function() return Expand_op == 2 and result_mode == 0
+                        and bmz.result.panel()=="ranking" and bmz.result.ranking_available()
+                        and bmz.result.ir_scope()=="rival" end, dst={{x=0,y=0,w=10,h=10}}},
+                    {id="graph", act="result_panel_graph", dst={{x=10,y=0,w=10,h=10}}}
+                }}
+            "#
+            .replace("KIND", &kind.to_string());
+            let mut loaded =
+                load_fixture(&source, &LuaLoadRuntimeState { runtime_mode, ..Default::default() });
+            assert_eq!(loaded.document.result_panel, Some(Default::default()));
+            assert_eq!(loaded.document.result_panel_default, None);
+            let destinations: Vec<_> = loaded
+                .document
+                .destination
+                .iter()
+                .map(|entry| {
+                    let bmz_skin_document::DestinationListEntry::Single(d) = entry else {
+                        panic!()
+                    };
+                    d
+                })
+                .collect();
+            assert_eq!(destinations[0].act, Some(-10001));
+            assert_eq!(
+                destinations[0].timer,
+                Some(bmz_skin_document::SKIN_TIMER_RESULT_PANEL_RANKING_ON)
+            );
+            assert_eq!(destinations[1].act, Some(-10002));
+            let runtime = loaded.lua_runtime.as_mut().unwrap();
+            let mut state = TestLuaMainState { result_panel: Some(1), ..Default::default() };
+            assert!(!runtime.evaluate_draw(0, &state));
+            state.options.insert(51, true);
+            state.options.insert(bmz_skin_document::SKIN_OPTION_BMZ_RESULT_IR_SCOPE_RIVAL, true);
+            runtime.begin_frame();
+            assert!(runtime.evaluate_draw(0, &state));
+            state.result_panel = Some(2);
+            runtime.begin_frame();
+            assert!(!runtime.evaluate_draw(0, &state));
+        }
+    }
+}
+
+#[test]
 fn pre_extension_runtime_lua_api_surface_and_values_are_preserved() {
     let mut loaded = load_fixture(
         RUNTIME_FIXTURE,

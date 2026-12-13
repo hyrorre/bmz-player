@@ -942,6 +942,11 @@ F1でBMZ メニューを開くと、右側に「リザルト」ウィンドウ�
 
 ### 対応スキンでの操作
 
+通常・コースリザルトで[`resultPanel` を宣言するスキン](skin.md#resultのパネル切り替えbmz拡張)は、
+標準で左キーがGRAPH、右キーがRANKING、E2が切り替えです。左右どちらでも切り替える設定や、
+左右キー・E2を個別に無効にする設定もあります。入力待機中と長押し中のリピートでは切り替わりません。
+IRが使えない場合はGRAPHに戻り、復帰後は手動でRANKINGを選択できます。
+
 - `GRAPH DATA` / `INTERNET RANKING`タブをマウスでクリックすると、パネルを直接切り替えられます。
 - Favoriteボタン（`act = 89 / 90`）は、プレイした曲 / 譜面をお気に入りへ追加 / 解除します。キー操作と同じ入力待機・退出条件を使い、BMZはinvisible状態へは切り替えません。
 - `resultIrScopeBinding = "active"`と`resultIrScopeToggle = "e1_press"`を宣言したリザルトスキンでは、IRパネルの表示中にE1で`RANKING`（全体）と`RIVAL`（自分 + IRライバル）を切り替えます。Rival scopeに対応していない場合、グラフパネルの表示中、退出演出中は何もしません。

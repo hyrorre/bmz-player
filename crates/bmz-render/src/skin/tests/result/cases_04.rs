@@ -199,6 +199,44 @@ fn result_notes_graph_renders_note_distribution_colors() {
 }
 
 #[test]
+fn native_result_panel_json_click_and_transition_timers() {
+    for kind in [7, 15] {
+        let document: SkinDocument = serde_json::from_value(serde_json::json!({
+            "type":kind,"w":100,"h":100,"resultPanel":{"default":"ranking"},
+            "destination":[{"id":"tab","draw":"result_panel(graph) and result_ranking_available and result_ir_scope(global)",
+                "act":"result_panel_ranking","timer":"result_panel_graph_on","dst":[{"x":10,"y":20,"w":30,"h":10}]}]
+        })).unwrap();
+        assert_eq!(document.result_panel.unwrap().default, ResultPanelDefault::Ranking);
+        let mut state =
+            SkinDrawState { result_panel: Some(2), elapsed_ms: 140, ..Default::default() };
+        assert!(document.result_click_hit(&state, 0.2, 0.75).is_none());
+        state.ir_ranking.online = true;
+        assert_eq!(
+            document.result_click_hit(&state, 0.2, 0.75).unwrap().target,
+            SkinClickTarget::Event { event_id: SKIN_EVENT_RESULT_PANEL_IR, click: 0 }
+        );
+        let times = |state: &SkinDrawState| {
+            [
+                SKIN_TIMER_RESULT_PANEL_GRAPH_ON,
+                SKIN_TIMER_RESULT_PANEL_GRAPH_OFF,
+                SKIN_TIMER_RESULT_PANEL_RANKING_ON,
+                SKIN_TIMER_RESULT_PANEL_RANKING_OFF,
+                SKIN_TIMER_RESULT_PANEL_CHANGE,
+            ]
+            .map(|id| skin_timer_elapsed_ms(Some(id), state))
+        };
+        assert_eq!(times(&state), [Some(140), None, None, None, None]);
+        state.result_panel = Some(1);
+        state.result_panel_changed_at_ms = Some(100);
+        assert!(document.result_click_hit(&state, 0.2, 0.75).is_none());
+        assert_eq!(times(&state), [None, Some(40), Some(40), None, Some(40)]);
+        state.result_panel = Some(2);
+        state.result_panel_changed_at_ms = Some(130);
+        assert_eq!(times(&state), [Some(10), None, None, Some(10), Some(10)]);
+    }
+}
+
+#[test]
 fn result_click_hit_uses_runtime_panel_visibility() {
     let document: SkinDocument = serde_json::from_str(
             r#"

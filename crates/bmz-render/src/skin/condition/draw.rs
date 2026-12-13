@@ -40,6 +40,16 @@ pub(in crate::skin) fn eval_skin_draw_term(term: &str, state: &SkinDrawState) ->
                 && state.select_ex_score.is_some(),
         );
     }
+    match term {
+        "result_ranking_available" => return Some(state.ir_ranking.online),
+        "result_ir_scope(global)" => {
+            return Some(state.ir_ranking.scope == crate::scene::ResultIrScope::Global);
+        }
+        "result_ir_scope(rival)" => {
+            return Some(state.ir_ranking.scope == crate::scene::ResultIrScope::Rival);
+        }
+        _ => {}
+    }
     if let Some(panel) = parse_result_panel_predicate(term) {
         return state.result_panel.map(|current| current == panel);
     }
@@ -177,7 +187,12 @@ pub(in crate::skin) fn eval_skin_draw_term(term: &str, state: &SkinDrawState) ->
 }
 
 pub(in crate::skin) fn parse_result_panel_predicate(term: &str) -> Option<i32> {
-    let panel = term.strip_prefix("result_panel(")?.strip_suffix(')')?.trim().parse().ok()?;
+    let panel = match term.strip_prefix("result_panel(")?.strip_suffix(')')?.trim() {
+        "none" => 0,
+        "ranking" => 1,
+        "graph" => 2,
+        id => id.parse().ok()?,
+    };
     (0..=2).contains(&panel).then_some(panel)
 }
 

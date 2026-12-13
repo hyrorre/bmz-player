@@ -1014,6 +1014,25 @@ impl LuaRuntimeStateScope {
                             }
                             Value::Table(tables)
                         }
+                        RESULT_PANEL => {
+                            Value::String(lua.create_string(match state.result_panel() {
+                                Some(1) => "ranking",
+                                Some(2) => "graph",
+                                _ => "none",
+                            })?)
+                        }
+                        RESULT_AVAILABLE => Value::Boolean(state.option(51)),
+                        RESULT_SCOPE => {
+                            Value::String(lua.create_string(
+                                if state.option(
+                                    bmz_skin_document::SKIN_OPTION_BMZ_RESULT_IR_SCOPE_RIVAL,
+                                ) {
+                                    "rival"
+                                } else {
+                                    "global"
+                                },
+                            )?)
+                        }
                         RESULT_SELECT_ARROWS => Value::Boolean(
                             state.result_panel().is_some()
                                 && (state.key_pressed(21) || state.key_pressed(22)),

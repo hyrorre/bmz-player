@@ -7,7 +7,22 @@ pub(super) fn skin_timer_elapsed_ms(timer: Option<i32>, state: &SkinDrawState) -
                 .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
         });
     }
+    let changed =
+        state.result_panel_changed_at_ms.map(|start| state.elapsed_ms.saturating_sub(start));
     match timer {
+        Some(SKIN_TIMER_RESULT_PANEL_GRAPH_ON) => {
+            (state.result_panel == Some(2)).then_some(changed.unwrap_or(state.elapsed_ms))
+        }
+        Some(SKIN_TIMER_RESULT_PANEL_RANKING_ON) => {
+            (state.result_panel == Some(1)).then_some(changed.unwrap_or(state.elapsed_ms))
+        }
+        Some(SKIN_TIMER_RESULT_PANEL_GRAPH_OFF) => {
+            changed.filter(|_| state.result_panel == Some(1))
+        }
+        Some(SKIN_TIMER_RESULT_PANEL_RANKING_OFF) => {
+            changed.filter(|_| state.result_panel == Some(2))
+        }
+        Some(SKIN_TIMER_RESULT_PANEL_CHANGE) => changed,
         None => Some(state.elapsed_ms),
         Some(0) => Some(state.elapsed_ms),
         Some(1) => state.start_input_ms,

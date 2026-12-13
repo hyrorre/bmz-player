@@ -83,6 +83,7 @@ pub(super) fn handle_function_field(
     // 推論は同じ callback を probe 値を変えて複数回呼ぶ。callback ごとに
     // 新しい上限を与えつつ、推論全体の上限は別に維持する。
     instruction_budget.begin_callback();
+    let native = lua.app_data_ref::<NativeResultPanel>().is_some();
     match key {
         "value" => {
             let runtime_supported = runtime_value_field_supported(path);
@@ -96,7 +97,7 @@ pub(super) fn handle_function_field(
             // those writes from the clean runtime VM used by draw callbacks.
             let shared_rank_state =
                 has_shared_result_rank_state(lua, function, metadata.object_id.as_deref());
-            let inferred = if runtime_supported && (compat || shared_rank_state) {
+            let inferred = if native || (runtime_supported && (compat || shared_rank_state)) {
                 false
             } else {
                 let infer = |fields: &mut JsonMap<_, _>| {
@@ -112,7 +113,8 @@ pub(super) fn handle_function_field(
                 infer_panel_independent_value(lua, object, infer)?
             };
             if !inferred && runtime_supported {
-                if lua_result_panel_value(lua.globals().raw_get("Expand_op")?).is_some() {
+                if !native && lua_result_panel_value(lua.globals().raw_get("Expand_op")?).is_some()
+                {
                     main_state_probe
                         .lock()
                         .map_err(|_| anyhow!("main_state probe lock poisoned"))?
@@ -157,7 +159,7 @@ pub(super) fn handle_function_field(
             Ok(true)
         }
         "act" => {
-            if infer_act_field(lua, function, object, main_state_probe) {
+            if !native && infer_act_field(lua, function, object, main_state_probe) {
                 return Ok(true);
             }
             // Other act functions run in the runtime VM when clicked, keeping
@@ -477,12 +479,16 @@ fn infer_draw_field(
             main_state_probe.lock().map_err(|_| anyhow!("main_state probe lock poisoned"))?;
         (probe.runtime_mode == LuaSkinRuntimeMode::Compat, probe.has_runtime_global_panel_value)
     };
-    if compat && let Some((_, mode)) = lua_result_mode_upvalue(lua, function) {
+    let native = lua.app_data_ref::<NativeResultPanel>().is_some();
+    if !native
+        && compat
+        && let Some((_, mode)) = lua_result_mode_upvalue(lua, function)
+    {
         record_local_result_panel_default(main_state_probe, mode);
     }
     // Keep readers of the same rank state in Lua too: ID-based nearest-rank
     // inference cannot preserve rank_plus on/off branches or Lua boundaries.
-    let draw = if compat || has_shared_result_rank_state(lua, function, object_id) {
+    let draw = if native || compat || has_shared_result_rank_state(lua, function, object_id) {
         None
     } else {
         infer_result_panel_draw_condition(lua, function, object_id, main_state_probe).ok().and_then(

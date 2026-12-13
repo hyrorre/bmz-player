@@ -261,6 +261,7 @@ pub(super) struct ResultRuntimeState {
     pub(super) result_gauge_graph_type: i32,
     /// Lua Result スキンの展開パネル (0=非表示、1=IR、2=グラフ)。
     pub(super) result_panel: i32,
+    pub(super) result_panel_changed_at_ms: Option<i32>,
     /// Result IR のキー長押し・アナログスクラッチ用入力状態。
     pub(super) result_ir_scroll: ResultIrScrollRuntime,
 }

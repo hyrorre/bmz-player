@@ -56,6 +56,9 @@ use sandbox_bit32::*;
 use sandbox_budget::*;
 use sandbox_environment::*;
 use sandbox_event::*;
+
+/// Explicit Result skins keep their callbacks in the live VM.
+struct NativeResultPanel;
 use sandbox_files::*;
 use sandbox_io::*;
 use sandbox_main_state::*;

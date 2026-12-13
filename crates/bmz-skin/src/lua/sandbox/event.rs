@@ -153,6 +153,44 @@ pub(super) fn create_luajava_stub(lua: &Lua) -> mlua::Result<Value> {
 }
 
 pub(super) const RESULT_SELECT_ARROWS: u8 = 36;
+pub(super) const RESULT_PANEL: u8 = 37;
+pub(super) const RESULT_AVAILABLE: u8 = 38;
+pub(super) const RESULT_SCOPE: u8 = 39;
+
+pub(super) fn install_result_api(lua: &Lua, bmz: &Table) -> mlua::Result<()> {
+    let result = lua.create_table()?;
+    for (name, op) in [
+        ("panel", RESULT_PANEL),
+        ("ranking_available", RESULT_AVAILABLE),
+        ("ir_scope", RESULT_SCOPE),
+    ] {
+        result.set(
+            name,
+            lua.create_function(move |lua, ()| {
+                if let Some(slot) =
+                    lua.named_registry_value::<Option<Table>>("bmz.result_select")?
+                    && let Some(dispatch) = slot.raw_get::<Option<Function>>(1)?
+                {
+                    return dispatch.call::<Value>(op);
+                }
+                Ok(match op {
+                    RESULT_AVAILABLE => Value::Boolean(false),
+                    RESULT_SCOPE => Value::String(lua.create_string("global")?),
+                    _ => Value::String(lua.create_string("none")?),
+                })
+            })?,
+        )?;
+    }
+    bmz.set("result", result)?;
+    let event = lua.create_table()?;
+    event.set("RESULT_PANEL_GRAPH", bmz_skin_document::SKIN_EVENT_RESULT_PANEL_GRAPH)?;
+    event.set("RESULT_PANEL_RANKING", bmz_skin_document::SKIN_EVENT_RESULT_PANEL_IR)?;
+    event.set("RESULT_PANEL_TOGGLE", bmz_skin_document::SKIN_EVENT_RESULT_PANEL_TOGGLE)?;
+    event.set("RESULT_IR_GLOBAL", bmz_skin_document::SKIN_EVENT_IR_SCOPE_GLOBAL)?;
+    event.set("RESULT_IR_RIVAL", bmz_skin_document::SKIN_EVENT_IR_SCOPE_RIVAL)?;
+    event.set("RESULT_IR_TOGGLE", bmz_skin_document::SKIN_EVENT_IR_SCOPE_TOGGLE)?;
+    bmz.set("event", event)
+}
 
 pub(super) fn create_luajava_gdx_stub(lua: &Lua) -> mlua::Result<Value> {
     let gdx = lua.create_table()?;

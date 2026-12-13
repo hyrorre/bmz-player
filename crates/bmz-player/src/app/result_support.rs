@@ -1,8 +1,43 @@
 use super::*;
 
+/// Zero is the pending initial selection until the first IR task check.
+pub(super) fn resolved_result_panel(
+    current: i32,
+    config: bmz_render::skin::ResultPanelConfig,
+    available: bool,
+) -> i32 {
+    if available
+        && (current == 1
+            || (current == 0 && config.default == bmz_render::skin::ResultPanelDefault::Ranking))
+    {
+        1
+    } else {
+        2
+    }
+}
+
+pub(super) fn result_panel_action(
+    control: &ResolvedControl,
+    config: bmz_render::skin::ResultPanelConfig,
+) -> Option<ResultSkinClickAction> {
+    use bmz_render::skin::{ResultPanelArrows, ResultPanelToggle};
+    if let Some(panel) = result_panel_for_control(control) {
+        return match config.arrows {
+            ResultPanelArrows::Direct => Some(ResultSkinClickAction::SetPanel(panel)),
+            ResultPanelArrows::Toggle => Some(ResultSkinClickAction::TogglePanel),
+            ResultPanelArrows::None => None,
+        };
+    }
+    (control.is_e2() && config.toggle == ResultPanelToggle::E2Press)
+        .then_some(ResultSkinClickAction::TogglePanel)
+}
+
 pub(super) fn result_skin_click_action(event_id: i32) -> Option<ResultSkinClickAction> {
     match event_id {
         SKIN_EVENT_RESULT_PANEL_IR => Some(ResultSkinClickAction::SetPanel(1)),
+        bmz_render::skin::SKIN_EVENT_RESULT_PANEL_TOGGLE => {
+            Some(ResultSkinClickAction::TogglePanel)
+        }
         SKIN_EVENT_RESULT_PANEL_GRAPH => Some(ResultSkinClickAction::SetPanel(2)),
         SKIN_EVENT_IR_SCOPE_GLOBAL => Some(ResultSkinClickAction::SelectIrScope(
             crate::screens::result_ir::ResultRankingTab::Global,

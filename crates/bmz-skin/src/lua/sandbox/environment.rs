@@ -198,6 +198,7 @@ pub(super) fn install_sandbox(
         Ok(options_for_getter.get(&name).cloned().or(default).unwrap_or_default())
     })?;
     bmz.set("get_option", get_option)?;
+    install_result_api(lua, &bmz)?;
     globals.set("bmz", bmz)?;
 
     let context_for_dofile = path_context.clone();
@@ -264,6 +265,7 @@ pub(super) fn install_sandbox(
         }
 
         let builtin = match module.as_str() {
+            "bmz" => Some(globals.get("bmz")?),
             "main_state" => Some(globals.get("bmz_main_state")?),
             "timer_util" => Some(create_timer_util_module(lua, probe_for_require.clone())?),
             "event_util" => Some(create_event_util_module(lua)?),

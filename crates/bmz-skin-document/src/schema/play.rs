@@ -1,5 +1,55 @@
 use super::*;
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DestinationId {
+    Number(i32),
+    Name(String),
+}
+
+pub fn result_destination_id(field: &str, name: &str) -> Option<i32> {
+    match (field, name) {
+        ("timer", "result_panel_graph_on") => Some(SKIN_TIMER_RESULT_PANEL_GRAPH_ON),
+        ("timer", "result_panel_graph_off") => Some(SKIN_TIMER_RESULT_PANEL_GRAPH_OFF),
+        ("timer", "result_panel_ranking_on") => Some(SKIN_TIMER_RESULT_PANEL_RANKING_ON),
+        ("timer", "result_panel_ranking_off") => Some(SKIN_TIMER_RESULT_PANEL_RANKING_OFF),
+        ("timer", "result_panel_change") => Some(SKIN_TIMER_RESULT_PANEL_CHANGE),
+        ("act", "result_panel_graph") => Some(SKIN_EVENT_RESULT_PANEL_GRAPH),
+        ("act", "result_panel_ranking") => Some(SKIN_EVENT_RESULT_PANEL_IR),
+        ("act", "result_panel_toggle") => Some(SKIN_EVENT_RESULT_PANEL_TOGGLE),
+        ("act", "result_ir_global") => Some(SKIN_EVENT_IR_SCOPE_GLOBAL),
+        ("act", "result_ir_rival") => Some(SKIN_EVENT_IR_SCOPE_RIVAL),
+        ("act", "result_ir_toggle") => Some(SKIN_EVENT_IR_SCOPE_TOGGLE),
+        _ => None,
+    }
+}
+
+fn deserialize_destination_id<'de, D: serde::Deserializer<'de>>(
+    field: &str,
+    deserializer: D,
+) -> Result<Option<i32>, D::Error> {
+    Option::<DestinationId>::deserialize(deserializer)?
+        .map(|value| match value {
+            DestinationId::Number(id) => Ok(id),
+            DestinationId::Name(name) => result_destination_id(field, &name).ok_or_else(|| {
+                serde::de::Error::custom(format!("unknown destination {field} {name}"))
+            }),
+        })
+        .transpose()
+}
+
+fn deserialize_result_timer<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i32>, D::Error> {
+    deserialize_destination_id("timer", deserializer)
+}
+
+fn deserialize_result_act<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<i32>, D::Error> {
+    deserialize_destination_id("act", deserializer)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct SkinScratchAngleDef {
     pub idle: f32,
@@ -275,7 +325,7 @@ pub struct SkinDestinationDef {
     pub ambient_spread: f32,
     #[serde(default = "default_ambient_blur", rename = "ambientBlur")]
     pub ambient_blur: f32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_result_timer")]
     pub timer: Option<i32>,
     /// Lua destination timer callback、またはPeacefulPlay key loggerのruntime式。
     #[serde(default)]
@@ -328,7 +378,7 @@ pub struct SkinDestinationDef {
     #[serde(default)]
     pub draw: String,
     /// BMZ extension: make any destination, including text and panel, an event target.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_result_act")]
     pub act: Option<i32>,
     #[serde(default)]
     pub click: i32,
