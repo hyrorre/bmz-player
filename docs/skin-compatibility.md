@@ -85,7 +85,8 @@ CLEAR演出は空POOR等の受付終了を含む結果の自然確定時に始�
 WMIIのステージ表示などで使う[option 280〜283・289・290](skin.md#コースの各曲リザルトとステージ表示)と
 [回帰テスト](../crates/bmz-player/src/app/tests/course.rs)を参照してください。
 
-Resultのお気に入りは、単曲・コース曲間で`act = 89 / 90`とimage/index `ref = 89 / 90`に対応します。
+Resultのお気に入りは、単曲・コース曲間で`act = 89 / 90`に対応します。
+WMII_FHDの画像（`ref = 90`）とKaleidのLuaテキスト（`main_state.event_index(90)`）は同じ譜面の登録状態を参照します。
 スキンにボタンがなくても選曲と共通のF8 / F9割り当てで操作できます。2状態・コース最終での制限は
 [仕様](skin.md#resultのお気に入り)、[入力・保存の回帰テスト](../crates/bmz-player/src/app/tests/result_favorites.rs)を参照してください。
 

@@ -129,6 +129,7 @@ pub(in crate::skin) fn skin_state_event_index(event_id: i32, state: &SkinDrawSta
         71 => i32::from(state.skin_attempt.ghost_display),
         73 if state.select_owned_keys => i32::from(state.select_bga_expanded),
         77 if state.select_owned_keys => state.select_kaleid_target,
+        89 | 90 => skin_image_index_number(event_id, state).unwrap_or_default() as i32,
         301..=307 if state.select_owned_keys => {
             i32::from(state.assist_flags[(event_id - 301) as usize])
         }

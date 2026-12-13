@@ -6,6 +6,49 @@ use bmz_render::skin::{
 const GRAPH_BUTTON: &str = "BtnGraphData";
 const IR_BUTTON: &str = "BtnIrData";
 
+#[test]
+#[ignore = "requires the installed Kaleid Result skin"]
+fn kaleid_result_favorite_text_updates_without_reloading() {
+    let path = test_app_paths().resource_dir.join("skins/Kaleid/result.luaskin");
+    let decoded = decode_beatoraja_skin_with_options_and_runtime_state_and_caches(
+        &path,
+        SkinKind::Result,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &LuaLoadRuntimeState::default(),
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut renderer = Renderer::default();
+    install_decoded_skin(&mut renderer, decoded, bmz_render::skin::default_skin_manifest())
+        .unwrap();
+    let AppSceneSnapshot::Result(mut result) = bmz_render::sample::sample_result_scene() else {
+        unreachable!()
+    };
+    for (ms, enabled, label) in [
+        (0, false, ""),
+        (2500, false, "FAVORITE : OFF"),
+        (2600, true, "FAVORITE : ON"),
+        (2700, false, "FAVORITE : OFF"),
+    ] {
+        result.elapsed_time = TimeUs(ms * 1_000);
+        result.favorite_chart = enabled;
+        renderer.prepare_scene(AppSceneSnapshot::Result(result.clone()));
+        if ms > 0 {
+            assert!(
+                renderer.last_plan().unwrap().commands.iter().any(
+                    |command| matches!(command, DrawCommand::Text { text, .. } if text == label)
+                ),
+                "{label}"
+            );
+        }
+    }
+}
+
 /// Use the original skin's decoded draw/op predicates and live callbacks, but
 /// replace the visual assets with text markers so GPU/font/image availability
 /// cannot hide a bad predicate. The production renderer evaluates both paths.

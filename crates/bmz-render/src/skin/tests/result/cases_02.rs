@@ -554,6 +554,21 @@ fn skin_image_index_number_result_favorite_ref_has_only_two_states() {
 }
 
 #[test]
+fn result_favorite_lua_events_follow_image_indices_independently() {
+    let mut state = SkinDrawState::default();
+    for (song, chart) in
+        [(false, false), (false, true), (true, true), (true, false), (false, false)]
+    {
+        state.result_favorite_song = Some(song);
+        state.result_favorite_chart = Some(chart);
+        for (id, enabled) in [(89, song), (90, chart)] {
+            assert_eq!(lua_main_state_event_index(id, &state), i32::from(enabled));
+            assert_eq!(skin_image_index_number(id, &state), Some(i64::from(enabled)));
+        }
+    }
+}
+
+#[test]
 fn wmii_nearest_rank_diff_value_uses_absolute_runtime_difference() {
     let state = SkinDrawState { ex_score: 155, total_notes: 100, ..Default::default() };
     let value =

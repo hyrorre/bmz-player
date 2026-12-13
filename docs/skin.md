@@ -1231,7 +1231,8 @@ ASSIST EASYはEASY、EX HARDと段位ゲージはHARDの画像へフォールバ
 ## Resultのお気に入り
 
 単曲・コース曲間Resultでは、`act = 89`でプレイした曲、`act = 90`でプレイした譜面の
-お気に入りを登録 / 解除します。image/indexの`ref = 89 / 90`も現在の状態を返します
+お気に入りを登録 / 解除します。image/indexの`ref = 89 / 90`とLuaの
+`main_state.event_index(89)`（曲）・`main_state.event_index(90)`（譜面）は現在の状態を返します
 （0=未登録、1=登録済み）。BMZはinvisible状態を使いません。number refの同番号とは別です。
 
 選曲のFAVORITE SONG / FAVORITE CHART（既定F8 / F9）も同じ処理を使い、スキンに
