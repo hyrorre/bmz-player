@@ -202,24 +202,48 @@ impl<'a> Effects<'a> {
         width: f32,
         color: Color,
         state: &SkinDrawState,
-        line: bool,
-        triangle: bool,
+    ) {
+        if self.fx.average_line.unwrap_or(true) {
+            self.solid(
+                items,
+                self.rect(x, 0., width, self.frame.h.unsigned_abs() as f32, true),
+                color,
+            );
+        }
+        self.marker(items, x, color, state, None);
+    }
+
+    pub(super) fn has_marker_image(&self) -> bool {
+        self.marker.is_some()
+    }
+
+    pub(super) fn marker(
+        &self,
+        items: &mut Vec<SkinRenderItem>,
+        x: f32,
+        color: Color,
+        state: &SkinDrawState,
+        legacy_size: Option<(f32, f32)>,
     ) {
         let fx = self.fx;
-        let height = self.frame.h.unsigned_abs() as f32;
-        if fx.average_line.unwrap_or(line) {
-            self.solid(items, self.rect(x, 0., width, height, true), color);
+        if fx.marker_image.is_none() && fx.marker_shape != Some(MarkerShape::Triangle) {
+            return;
         }
-        let pos = fx.marker_position.unwrap_or(MarkerPosition::Top);
+        let height = self.frame.h.unsigned_abs() as f32;
+        let pos = fx.marker_position.unwrap_or(if legacy_size.is_some() {
+            MarkerPosition::TopInside
+        } else {
+            MarkerPosition::Top
+        });
         let top = matches!(pos, MarkerPosition::Top | MarkerPosition::TopInside);
         let inside = matches!(pos, MarkerPosition::TopInside | MarkerPosition::BottomInside);
         let sign = if top { -1. } else { 1. };
-        let h = fx.marker_height.unwrap_or(10).clamp(1, 1024);
-        let w = fx.marker_width.unwrap_or(16) as f32;
+        let (default_w, default_h) = legacy_size.unwrap_or((16., 10.));
+        let h = fx.marker_height.map_or(default_h, |v| v.clamp(1, 1024) as f32);
+        let w = fx.marker_width.map_or(default_w, |v| v as f32);
         let y = sign
             * (height * 0.5
-                + (if inside { -1. } else { 1. })
-                    * (fx.marker_gap.unwrap_or(0) as f32 + h as f32 * 0.5));
+                + (if inside { -1. } else { 1. }) * (fx.marker_gap.unwrap_or(0) as f32 + h * 0.5));
         if let Some(sheet) = &self.marker {
             let age = match fx.marker_trigger.unwrap_or(MarkerTrigger::Scene) {
                 MarkerTrigger::Scene => state.elapsed_ms.max(0) as i64,
@@ -229,11 +253,10 @@ impl<'a> Effects<'a> {
                     .max(0),
             };
             if let Some(uv) = sheet.uv(age, fx.marker_animation) {
-                self.image(items, sheet, uv, self.rect(x, y, w, h as f32, false), 1.);
+                self.image(items, sheet, uv, self.rect(x, y, w, h, false), 1.);
             }
-        } else if fx.marker_image.is_some()
-            || fx.marker_shape.map_or(triangle, |s| s == MarkerShape::Triangle)
-        {
+        } else {
+            let h = h as u32;
             let color = fx.marker_color.as_deref().and_then(skin_hex_color).unwrap_or(color);
             for row in 0..h {
                 let dy = sign * ((h as f32 - 1.) * 0.5 - row as f32);

@@ -153,6 +153,88 @@ fn hit_error_ema_updates_once_per_index_and_resets_per_scene_and_rewind() {
 }
 
 #[test]
+fn hit_error_partial_marker_overrides_preserve_legacy_geometry_and_ema() {
+    for mode in [2, 3] {
+        let draw = |overrides: serde_json::Value| {
+            let mut def = json!({"id":"hev","hiterrorMode":0,"emaMode":mode,"alpha":0.5,"emaColor":"00FF00FF"});
+            def.as_object_mut().unwrap().extend(overrides.as_object().unwrap().clone());
+            let doc = document(def);
+            let mut s = state();
+            sample(&mut s, -20);
+            sample(&mut s, 40);
+            DynamicTimerRuntime::default().advance(&doc, &mut s, 0);
+            assert_eq!(s.hit_error_ema["hev"], 20);
+            assert!(s.timing_average.is_empty());
+            rects(&doc, &s)
+        };
+        let base = draw(json!({}));
+        let start = if mode == 3 { 2 } else { 1 };
+        assert_eq!(base.len(), start + 20);
+        let color = draw(json!({"markerColor":"FF000080"}));
+        let width = draw(json!({"markerWidth":24}));
+        let height = draw(json!({"markerHeight":8}));
+        let position = draw(json!({"markerPosition":"bottom"}));
+        let gap = draw(json!({"markerGap":2}));
+        for items in [&color, &width, &height, &position, &gap] {
+            assert_eq!(items[..start], base[..start]);
+        }
+        assert_eq!(draw(json!({"markerShape":"triangle"})), base);
+        assert_eq!(draw(json!({"markerShape":"none"})), base[..start]);
+        assert_eq!(draw(json!({"markerImage":"missing"})), base);
+        assert_eq!(height.len(), start + 8);
+        assert!(approx_eq(height[start].0.width, base[start].0.width));
+        assert!(approx_eq(height[start].0.y, base[start].0.y));
+        assert!(approx_eq(height[start].0.height, 1. / 1080.));
+        assert!(approx_eq(width[start].0.width, 24. / 1920.));
+        for i in start..base.len() {
+            let (rect, tint) = base[i];
+            assert_eq!(color[i].0, rect);
+            assert_eq!(color[i].1, Color::rgba(1., 0., 0., 128. / 255.));
+            assert_eq!(width[i].1, tint);
+            assert_eq!(width[i].0.y, rect.y);
+            assert_eq!(width[i].0.height, rect.height);
+            assert!(approx_eq(width[i].0.x + width[i].0.width * 0.5, rect.x + rect.width * 0.5));
+            assert_eq!(position[i].0.width, rect.width);
+            assert_eq!(position[i].0.x, rect.x);
+            assert!(approx_eq(position[i].0.y + position[i].0.height + rect.y, 1792. / 1080.));
+            assert_eq!(gap[i].0.width, rect.width);
+            assert!(approx_eq(gap[i].0.y, rect.y + 2. / 1080.));
+        }
+    }
+}
+
+#[test]
+fn hit_error_marker_image_inherits_legacy_size_and_position() {
+    let mut doc = document(json!({"id":"hev","hiterrorMode":0,"emaMode":2}));
+    let s = state();
+    let base = rects(&doc, &s);
+    doc.image
+        .push(serde_json::from_value(json!({"id":"arrow","src":"src","w":16,"h":10})).unwrap());
+    doc.hiterror_visualizer[0].effects.marker_image = Some("arrow".into());
+    let sources = HashMap::from([(
+        "src".into(),
+        SkinDocumentTexture {
+            source_id: "src".into(),
+            texture: SkinTextureId(1),
+            source_size: SkinImageSize { width: 16., height: 10. },
+        },
+    )]);
+    let items = doc.static_image_render_items(&sources, &s);
+    assert_eq!(items.len(), 2);
+    let SkinRenderItem::Image { rect, .. } = &items[1] else { panic!() };
+    assert!(approx_eq(rect.x, base[1].0.x));
+    assert!(approx_eq(rect.y, base[1].0.y));
+    assert!(approx_eq(rect.width, base[1].0.width));
+    assert!(approx_eq(rect.height, 4. / 1080.));
+    doc.hiterror_visualizer[0].ema_mode = 1;
+    let items = doc.static_image_render_items(&sources, &s);
+    let SkinRenderItem::Image { rect, .. } = &items[2] else { panic!() };
+    assert!(approx_eq(rect.width, 16. / 1920.));
+    assert!(approx_eq(rect.height, 10. / 1080.));
+    assert!(approx_eq(rect.y, 878. / 1080.));
+}
+
+#[test]
 fn hit_error_triangle_modes_tint_clip_and_mirror_only_their_destination() {
     let mut document = document(json!({"id": "hev", "hiterrorMode": 0, "emaMode": 2}));
     let mut state = state();

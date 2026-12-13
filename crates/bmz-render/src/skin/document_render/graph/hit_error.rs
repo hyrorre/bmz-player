@@ -127,35 +127,56 @@ pub(in crate::skin::document_render) fn hiterror_visualizer_items(
     let ema_color = hit_error_color(&visualizer.ema_color);
     let line = matches!(visualizer.ema_mode, 1 | 3);
     let triangle = matches!(visualizer.ema_mode, 2 | 3);
-    if fx.marker_shape.is_some()
-        || fx.marker_image.is_some()
-        || fx.marker_position.is_some()
-        || fx.marker_color.is_some()
-        || fx.marker_width.is_some()
-        || fx.marker_height.is_some()
-        || fx.marker_gap.is_some()
-    {
-        let scale = frame.w.unsigned_abs() as f32 / layout.width;
-        let x = (ema_x + (line_width - layout.width) * 0.5) * scale;
-        effects.average(&mut items, x, line_width * scale, ema_color, state, line, triangle);
-        return items;
-    }
+    // Keep the line in pixmap coordinates even when the marker is customized.
     if fx.average_line.unwrap_or(line) {
         layout.push(&mut items, ema_x, 0.0, line_width, layout.height, ema_color);
     }
-    if matches!(visualizer.ema_mode, 2 | 3) {
-        let mut half_width = (layout.width * 0.01).trunc();
-        if half_width as i64 % 2 != 0 {
-            half_width += 1.0;
-        }
-        let tip_x = ema_x + (line_width / 2.0).trunc();
-        let height = (layout.height / 3.0).trunc();
-        // Rasterize the small pixmap triangle as scanlines. No new shared GPU
-        // primitive or change to ordinary image/graph rendering is necessary.
-        for y in 0..height as usize {
-            let radius = half_width * (1.0 - y as f32 / height);
-            layout.push(&mut items, tip_x - radius, y as f32, radius * 2.0, 1.0, ema_color);
-        }
+    let scale_x = frame.w.unsigned_abs() as f32 / layout.width;
+    if !triangle {
+        let x = (ema_x + (line_width - layout.width) * 0.5) * scale_x;
+        effects.marker(&mut items, x, ema_color, state, None);
+        return items;
+    }
+
+    let mut half_width = (layout.width * 0.01).trunc();
+    if half_width as i64 % 2 != 0 {
+        half_width += 1.0;
+    }
+    let tip_x = ema_x + (line_width / 2.0).trunc();
+    let height = (layout.height / 3.0).trunc();
+    let scale_y = frame.h.unsigned_abs() as f32 / layout.height;
+    if effects.has_marker_image() {
+        effects.marker(
+            &mut items,
+            (tip_x - layout.width * 0.5) * scale_x,
+            ema_color,
+            state,
+            Some((2. * half_width * scale_x, height * scale_y)),
+        );
+        return items;
+    }
+    if fx.marker_shape == Some(MarkerShape::None) && fx.marker_image.is_none() {
+        return items;
+    }
+
+    // Preserve the original raster and clipping. Convert only explicit sizes
+    // and distances from skin pixels back into the internal pixmap.
+    let color = fx.marker_color.as_deref().and_then(skin_hex_color).unwrap_or(ema_color);
+    let half_width = fx.marker_width.map_or(half_width, |w| w as f32 * 0.5 / scale_x);
+    let rows = fx.marker_height.map_or(height as u32, |h| h.clamp(1, 1024));
+    let step = if fx.marker_height.is_some() { 1. / scale_y } else { 1. };
+    let gap = fx.marker_gap.unwrap_or(0) as f32 / scale_y;
+    let pos = fx.marker_position.unwrap_or(MarkerPosition::TopInside);
+    for row in 0..rows {
+        let radius = half_width * (1. - row as f32 / rows as f32);
+        let offset = row as f32 * step;
+        let y = match pos {
+            MarkerPosition::TopInside => gap + offset,
+            MarkerPosition::BottomInside => layout.height - gap - offset - step,
+            MarkerPosition::Top => offset - rows as f32 * step - gap,
+            MarkerPosition::Bottom => layout.height + gap + (rows - row - 1) as f32 * step,
+        };
+        layout.push(&mut items, tip_x - radius, y, radius * 2., step, color);
     }
     items
 }
@@ -184,11 +205,10 @@ impl HitErrorLayout {
         height: f32,
         color: Color,
     ) {
-        // Pixmap drawing clips at the source bounds before destination scaling.
+        // Clip horizontally. Marker rows may extend above or below the strip.
         let right = (x + width).min(self.width);
-        let bottom = (y + height).min(self.height);
+        let bottom = y + height;
         let x = x.max(0.0);
-        let y = y.max(0.0);
         if right <= x || bottom <= y || color.a == 0.0 {
             return;
         }

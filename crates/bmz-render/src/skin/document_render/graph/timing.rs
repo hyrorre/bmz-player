@@ -136,8 +136,6 @@ pub(in crate::skin::document_render) fn play_timing_items(
             width,
             line,
             state,
-            true,
-            false,
         );
     }
     items

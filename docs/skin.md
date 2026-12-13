@@ -1108,10 +1108,13 @@ table.insert(skin.destination, {id = "timing", dst = {{x = 100, y = 120, w = 401
   保持している直近最大100件から再計算します。履歴画像の寿命は平均に影響しません。
 - `averageLine`（真偽値）は平均線だけを切り替えます。既定はtimingのEMAで表示、hiterrorは`emaMode`に従います。
   `markerShape` は `none` / `triangle`。明示すると`emaMode`の三角指定より優先します。
-  マーカーを指定しない場合はhiterrorの既存三角を維持します。
-- `markerPosition` は上側の▼（`top`、既定）、下側の▲（`bottom`）、内側の
+  hiterrorの`emaMode=2` / `3`では、既存の三角に指定した項目だけを上書きします。
+  例えば`markerColor="FF0000FF"`だけなら、上端内側の位置、内部画像から算出した幅・高さ、
+  平均線の色と位置はそのままで、三角だけが赤くなります。`markerImage`にも未指定の位置と寸法を引き継ぎます。
+- `markerPosition` は上側の▼（`top`）、下側の▲（`bottom`）、内側の
   `top_inside` / `bottom_inside`。外側はグラフの縁を越えて描画し、destinationのクリップには従います。
-  `markerWidth` / `markerHeight` は既定16×10（高さ1〜1024）、`markerGap` は縁との間隔（既定0）。
+  既存の三角がない場合は`top`、`markerWidth` / `markerHeight` は16×10が既定です。
+  明示した高さは1〜1024、`markerGap` は縁との間隔（既定0）です。
   `markerColor` は三角の色（RRGGBBAA、省略時はtimingのlineColorまたはhiterrorのemaColor）です。
 - `historyImage` と `markerImage` はimageの文字列ID。履歴線と三角をそれぞれ置き換えます。
   不正なIDや画像範囲は警告し、線・三角に戻します。`historyWidth` / `historyHeight` は
