@@ -123,6 +123,9 @@ macro_rules! skin_document_render_graph_visualizer_methods {
             state: &SkinDrawState,
             timing_points: &[crate::snapshot::ResultTimingPoint],
         ) -> Vec<SkinRenderItem> {
+            if state.play_screen {
+                return graph::play_timing_items(self, visualizer, destination, frame, state);
+            }
             if timing_points.is_empty() {
                 return Vec::new();
             }

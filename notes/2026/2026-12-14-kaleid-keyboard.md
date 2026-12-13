@@ -32,10 +32,10 @@ cargo test -p bmz-player --locked --lib kaleid_keyboard_layouts -- --ignored
 テストはGPUを使わず、全16配置のレーン座標、重なり順、ホイール、KEYON / HOLD / BOMBの
 タイマー対応と、各レーンに通常ノーツを追加した際の描画命令を確認する。
 
-## 判定タイミング表示
+## 判定タイミング表示（24K・48K検証時点）
 
 PlayのJudge Historyは上下で別の定義を使う。下段の `judgegraph` はプレイ中の判定集計を参照する。
 上段の `timingvisualizer` は `result_timing_points` を参照し、Playでは空のため色帯も履歴線も出ない。
 beatorajaの `SkinTimingVisualizer.prepare` はプレイ中に `JudgeManager` の直近の判定履歴を読む。
 BMZでも `HitErrorRing` に直近100件を保持しているが、上段には接続していない。
-これは鍵盤数によらない制限で、今回の対応範囲には含めていない。
+これは鍵盤数によらない制限で、後続の[判定タイミング表示の修正](../../docs/skin.md#playの判定タイミング表示)で解消した。

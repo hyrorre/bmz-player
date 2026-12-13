@@ -971,8 +971,8 @@ GHOSTはスキン向けの表示設定です。この選曲画面とプレイ画
   `Key Layout` のPianoは白鍵の境目に黒鍵を重ね、黒鍵を手前に描きます。Separateは全鍵を横に並べます。
   24Kでは情報欄とホイールの左右を個別に選べます。48Kでは1Pと2Pでホイールの左右を選べます。
   各ホイールの上・下は同じ位置に別のノーツで表示します。
-- `Judge History` の下段は `judgegraph` で判定の内訳を表示します。
-  上段の `timingvisualizer` にはプレイ中の判定時差が渡らないため、判定幅の色帯と履歴線は表示されません。
+- `Judge History` の下段は `judgegraph` で判定の内訳を、上段は
+  [`timingvisualizer`](#playの判定タイミング表示)で判定幅の色帯と直近の判定時差を表示します。
 - `scratchangle = {idle = 120, scratch = 540}`は通常時と入力中の回転速度を度/秒で指定します。
   READY中も左右の入力方向を反映します。省略時はbeatorajaの回転周期を使います。
 - `gauge2p`を持つBattleでは、AUTOPLAY BATTLE / G-BATTLEの相手のゲージを描きます。
@@ -1039,6 +1039,18 @@ judgeの`index`は判定領域です。beatorajaの`JudgeManager`と同じく、
 「レーン数 / 領域数」で割って領域を選びます。
 9KEYSで3領域のスキンでは、KEY1-3・KEY4-6・KEY7-9がそれぞれ領域0〜2（timer 46 / 47 / 247）になります。
 割り切れない場合の余りのレーンは、最後の領域に含めます。
+
+## Playの判定タイミング表示
+
+JSON / Luaの`timingvisualizer`はプレイ中のPGREAT / GREAT / GOOD / BADの直近100件を使います。
+beatorajaの`SkinTimingVisualizer`に合わせ、中央を0msとして**SLOWを左、FASTを右**に表示します。
+判定前から有効な判定幅の色帯、中央線、10ms間隔の目盛りを表示します。`transparent=1`でPOOR帯が透明になります。
+
+- `judgeWidthMillis`は中心から片側の範囲（既定150ms）です。範囲外の履歴線は描きません。
+- 背景は配置幅に合わせて伸縮します。履歴線の1msあたりの移動量は
+  `width / (2 * judgeWidthMillis + 1)`、線幅は`lineWidth`（1〜4）で、いずれもスキン座標です。
+- 線には`lineColor`を使い、古い線ほど薄くします。`drawDecay=1`では古い線ほど縦の中央へ短くします。
+  0では高さを保ちます。90度単位の回転に対応します。
 
 ## Playのヒットエラービジュアライザー
 
