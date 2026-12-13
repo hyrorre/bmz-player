@@ -639,6 +639,7 @@ impl EguiLayer {
                                     obs_connection_status,
                                     connected_gamepads,
                                     active_gamepad_backend,
+                                    key_config: &mut self.key_config,
                                     audio_stream_info,
                                     audio_open_error,
                                     data_dir: &app_paths.data_dir,

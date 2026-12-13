@@ -21,7 +21,7 @@ fn select_scratch_is_idle(last_tick_at: Option<Instant>, tick_at: Instant) -> bo
 
 impl WinitApp {
     pub(super) fn consume_captured_gamepad_events(&mut self) {
-        self.midi.configure(&self.boot.profile_config.input.midi);
+        self.midi.configure(&self.boot.app_config.input.midi);
         for event in self.midi.poll() {
             if self.jobs.profile_change.is_none() {
                 let control = ControlInputEvent {

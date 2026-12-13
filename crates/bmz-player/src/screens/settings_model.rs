@@ -368,7 +368,11 @@ pub fn load_settings_items_for_config(
         Some(SettingsPath::PlayAssistJudge) => config_items(SettingsEntryId::ASSIST_JUDGE_ENTRIES),
         Some(SettingsPath::Display) => display_items(profile_config),
         Some(SettingsPath::Video) => app_config_items(AppSettingsEntryId::VIDEO_ENTRIES),
-        Some(SettingsPath::Input) => config_items(SettingsEntryId::INPUT_ENTRIES),
+        Some(SettingsPath::Input) => {
+            let mut items = config_items(SettingsEntryId::INPUT_ENTRIES);
+            items.extend(app_config_items(AppSettingsEntryId::MIDI_ENTRIES));
+            items
+        }
         Some(SettingsPath::Select) => config_items(SettingsEntryId::SELECT_ENTRIES),
         Some(SettingsPath::Replay) => config_items(SettingsEntryId::REPLAY_ENTRIES),
         Some(SettingsPath::Ui) => config_items(SettingsEntryId::UI_ENTRIES),
@@ -1048,7 +1052,18 @@ mod tests {
     #[test]
     fn settings_input_lists_supported_entries() {
         let items = load_settings_items(CONFIG_INPUT_PATH);
-        assert_eq!(items.len(), SettingsEntryId::INPUT_ENTRIES.len() + 1);
+        assert_eq!(
+            items.len(),
+            SettingsEntryId::INPUT_ENTRIES.len() + AppSettingsEntryId::MIDI_ENTRIES.len() + 1
+        );
+        let midi_entries: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                SelectItem::AppConfig(row) => Some(row.entry_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(midi_entries, AppSettingsEntryId::MIDI_ENTRIES);
         assert!(matches!(items.first(), Some(SelectItem::SettingsBack)));
         assert!(items.iter().any(|item| matches!(
             item,
@@ -1129,6 +1144,7 @@ mod tests {
     fn every_app_setting_entry_has_a_localized_item_description() {
         let profile = ProfileConfig::new_default("default", "Default", 0);
         let mut entries = AppSettingsEntryId::VIDEO_ENTRIES.to_vec();
+        entries.extend_from_slice(AppSettingsEntryId::MIDI_ENTRIES);
         entries.extend([
             AppSettingsEntryId::AudioBackend,
             AppSettingsEntryId::AudioOutputMode,

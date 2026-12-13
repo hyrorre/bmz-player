@@ -152,9 +152,6 @@ impl SettingsEntryId {
 
     pub const INPUT_ENTRIES: &'static [Self] = &[
         Self::SelectInputMode,
-        Self::MidiEnabled,
-        Self::MidiPort,
-        Self::MidiChannel,
         Self::AnalogScratch1P,
         Self::AnalogScratchSensitivity1P,
         Self::AnalogScratchThreshold1P,
@@ -310,9 +307,6 @@ impl SettingsEntryId {
             Self::HispeedTransitionMs => "HS ANIMATION",
             Self::InvertE2KeyGreenNumber => "E2+KEY GREEN INVERT",
             Self::SelectInputMode => "SELECT INPUT DEVICE",
-            Self::MidiEnabled => "MIDI INPUT",
-            Self::MidiPort => "MIDI PORT",
-            Self::MidiChannel => "MIDI CHANNEL",
             Self::AnalogScratch1P => "1P ANALOG SCRATCH",
             Self::AnalogScratchSensitivity1P => "1P ANALOG SENS",
             Self::AnalogScratchThreshold1P => "1P ANALOG STOP",
@@ -457,9 +451,6 @@ impl SettingsEntryId {
             Self::HispeedTransitionMs => "settings-entry-description-hispeed-transition",
             Self::InvertE2KeyGreenNumber => "settings-entry-description-invert-e2-key-green-number",
             Self::SelectInputMode => "settings-entry-description-select-input-mode",
-            Self::MidiEnabled => "settings-midi-help",
-            Self::MidiPort => "settings-midi-port-help",
-            Self::MidiChannel => "settings-midi-channel-help",
             Self::AnalogScratch1P | Self::AnalogScratch2P => {
                 "settings-entry-description-analog-scratch"
             }

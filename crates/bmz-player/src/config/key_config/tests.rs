@@ -86,14 +86,10 @@ fn midi_common_defaults_migrate_once_and_keep_explicit_removals() {
     assert_eq!(format_play_binding(&profile, KeyMode::K7, select), "Note48");
     clear_play_binding(&mut profile.input, KeyMode::K7, start).unwrap();
     apply_play_binding(&mut profile.input, KeyMode::K7, select, "Note99").unwrap();
-    profile.input.midi.enabled = true;
-    profile.input.midi.channel = 16;
     profile.input = toml::from_str(&toml::to_string(&profile.input).unwrap()).unwrap();
     normalize_profile_input(&mut profile.input);
     assert_eq!(format_play_binding(&profile, KeyMode::K7, start), "(none)");
     assert_eq!(format_play_binding(&profile, KeyMode::K7, select), "Note99");
-    assert!(profile.input.midi.enabled);
-    assert_eq!(profile.input.midi.channel, 16);
 }
 
 #[test]

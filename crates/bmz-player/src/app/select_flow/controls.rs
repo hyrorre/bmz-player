@@ -341,7 +341,7 @@ impl WinitApp {
         let entry_id = session.entry_id;
         match self.save_app_config_now() {
             Ok(()) => {
-                if !entry_id.is_audio() {
+                if !entry_id.is_audio() && !entry_id.is_midi() {
                     let window = self.window.clone();
                     if let Some(window) = window {
                         self.apply_egui_video_config(&window);
@@ -488,13 +488,12 @@ impl WinitApp {
             SelectSettingsEditSession::Profile(session) => {
                 let delta = direction
                     * crate::config::settings_registry::settings_adjust_step(session.entry_id());
-                if session.entry_id() == SettingsEntryId::MidiPort {
-                    self.midi
-                        .status()
-                        .cycle_port(&mut self.boot.profile_config.input.midi.port, delta)
-                } else {
-                    adjust_settings_draft(&mut self.boot.profile_config, session, delta)
-                }
+                adjust_settings_draft(&mut self.boot.profile_config, session, delta)
+            }
+            SelectSettingsEditSession::App(session)
+                if session.entry_id == AppSettingsEntryId::MidiPort =>
+            {
+                self.midi.status().cycle_port(&mut self.boot.app_config.input.midi.port, direction)
             }
             SelectSettingsEditSession::App(session) => {
                 session.adjust(&mut self.boot.app_config, direction)

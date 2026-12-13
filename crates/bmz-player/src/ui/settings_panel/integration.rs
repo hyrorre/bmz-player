@@ -109,7 +109,7 @@ pub(super) fn build_integration_settings_sections(
             });
         });
 
-    SettingsSection::new(SettingsPage::InputDevices, tr!(text, "settings-input-title"))
+    SettingsSection::new(SettingsPage::InputDevices, tr!(text, "settings-input-backends-title"))
         .scope(tr!(text, "settings-scope-app"))
         .id_salt("settings_input")
         .show(ui, |ui| {
@@ -234,10 +234,27 @@ pub(super) fn build_integration_settings_sections(
                     _ => "settings-input-gc-unavailable",
                 }));
             }
-            ui.checkbox(&mut config.input.keyboard_enabled, tr!(text, "settings-input-keyboard"));
-            ui.checkbox(&mut config.input.gamepad_enabled, tr!(text, "settings-input-gamepad"));
-            ui.separator();
-            ui.label(tr!(text, "settings-input-controller-assignment"));
+        });
+
+    SettingsSection::new(SettingsPage::InputDevices, tr!(text, "settings-input-enabled-title"))
+        .scope(tr!(text, "settings-scope-app"))
+        .id_salt("settings_input_enabled")
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(
+                    &mut config.input.keyboard_enabled,
+                    tr!(text, "settings-input-keyboard"),
+                );
+                ui.checkbox(&mut config.input.gamepad_enabled, tr!(text, "settings-input-gamepad"));
+                ui.checkbox(&mut config.input.midi.enabled, "MIDI");
+            });
+        });
+
+    let assignment_title = tr!(text, "settings-input-controller-assignment");
+    SettingsSection::new(SettingsPage::InputDevices, assignment_title)
+        .scope(tr!(text, "settings-scope-app"))
+        .id_salt("settings_gamepad_assignment")
+        .show(ui, |ui| {
             ui.label(tr!(
                 text,
                 "settings-input-connected-count",
@@ -338,6 +355,69 @@ pub(super) fn build_integration_settings_sections(
                 ui.label(tr!(text, "settings-input-gc-assignment-help"));
             } else {
                 ui.label(tr!(text, "settings-input-assignment-help"));
+            }
+        });
+
+    SettingsSection::new(SettingsPage::InputDevices, "MIDI")
+        .scope(tr!(text, "settings-scope-app"))
+        .id_salt("settings_midi")
+        .show(ui, |ui| {
+            let status = &state.key_config.midi;
+            let midi = &mut config.input.midi;
+            ui.small(tr!(text, "settings-midi-help"));
+            ui.add_enabled_ui(midi.enabled, |ui| {
+                let all = tr!(text, "settings-midi-all");
+                ui.horizontal_wrapped(|ui| {
+                    let current =
+                        midi.port.as_ref().map_or_else(|| all.clone(), |p| p.name.clone());
+                    egui::ComboBox::new("midi_port", tr!(text, "settings-midi-port"))
+                        .selected_text(current)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut midi.port, None, &all);
+                            for port in &status.ports {
+                                ui.selectable_value(
+                                    &mut midi.port,
+                                    Some(port.choice.clone()),
+                                    &port.choice.name,
+                                )
+                                .on_hover_text(&port.choice.id);
+                            }
+                        });
+                    egui::ComboBox::new("midi_channel", tr!(text, "settings-midi-channel"))
+                        .selected_text(if midi.channel == 0 {
+                            all.clone()
+                        } else {
+                            midi.channel.to_string()
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut midi.channel, 0, all);
+                            for ch in 1..=16 {
+                                ui.selectable_value(&mut midi.channel, ch, ch.to_string());
+                            }
+                        });
+                    if ui.button(tr!(text, "settings-midi-reconnect")).clicked() {
+                        state.key_config.reconnect_midi = true;
+                    }
+                });
+            });
+            if midi.enabled {
+                let names: Vec<_> = status
+                    .ports
+                    .iter()
+                    .filter(|p| p.connected)
+                    .map(|p| p.choice.name.as_str())
+                    .collect();
+                if names.is_empty() {
+                    ui.label(tr!(text, "common-disconnected"));
+                } else {
+                    ui.label(format!("{}  {}", tr!(text, "common-connected"), names.join(", ")));
+                }
+                if !status.pressed.is_empty() {
+                    ui.monospace(status.pressed.join("   "));
+                }
+                if let Some(error) = &status.error {
+                    ui.colored_label(ui.visuals().warn_fg_color, error);
+                }
             }
         });
 

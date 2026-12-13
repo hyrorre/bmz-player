@@ -7,7 +7,7 @@ use crate::i18n::{AppLocale, Localizer};
 
 const AUDIO_SAMPLE_RATES: [u32; 5] = [44_100, 48_000, 96_000, 192_000, 384_000];
 
-/// 選曲画面から編集できる `data/config.toml` の音声・映像項目。
+/// 選曲画面から編集できる `data/config.toml` の項目。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppSettingsEntryId {
     AudioBackend,
@@ -28,9 +28,15 @@ pub enum AppSettingsEntryId {
     VideoTargetFps,
     VideoBackgroundFps,
     VideoRenderer,
+    MidiEnabled,
+    MidiPort,
+    MidiChannel,
 }
 
 impl AppSettingsEntryId {
+    pub const MIDI_ENTRIES: &'static [Self] =
+        &[Self::MidiEnabled, Self::MidiPort, Self::MidiChannel];
+
     pub const VIDEO_ENTRIES: &'static [Self] = &[
         Self::VideoWindowMode,
         Self::VideoWidth,
@@ -58,6 +64,10 @@ impl AppSettingsEntryId {
         )
     }
 
+    pub const fn is_midi(self) -> bool {
+        matches!(self, Self::MidiEnabled | Self::MidiPort | Self::MidiChannel)
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::AudioBackend => "AUDIO BACKEND",
@@ -78,6 +88,9 @@ impl AppSettingsEntryId {
             Self::VideoTargetFps => "TARGET FPS",
             Self::VideoBackgroundFps => "BACKGROUND FPS",
             Self::VideoRenderer => "RENDERER",
+            Self::MidiEnabled => "MIDI INPUT",
+            Self::MidiPort => "MIDI PORT",
+            Self::MidiChannel => "MIDI CHANNEL",
         }
     }
 
@@ -100,6 +113,9 @@ impl AppSettingsEntryId {
             Self::VideoTargetFps => "settings-entry-description-video-target-fps",
             Self::VideoBackgroundFps => "settings-entry-description-video-background-fps",
             Self::VideoRenderer => "settings-entry-description-video-renderer",
+            Self::MidiEnabled => "settings-midi-help",
+            Self::MidiPort => "settings-midi-port-help",
+            Self::MidiChannel => "settings-midi-channel-help",
         }
     }
 }
@@ -174,6 +190,20 @@ pub fn format_app_settings_value(
             format!("{} FPS", config.video.frame_limit_in_background)
         }
         AppSettingsEntryId::VideoRenderer => renderer_label(&config.video.renderer, text),
+        AppSettingsEntryId::MidiEnabled => {
+            if config.input.midi.enabled {
+                "ON".into()
+            } else {
+                "OFF".into()
+            }
+        }
+        AppSettingsEntryId::MidiPort => {
+            config.input.midi.port.as_ref().map_or_else(|| "ALL".into(), |port| port.name.clone())
+        }
+        AppSettingsEntryId::MidiChannel => match config.input.midi.channel {
+            0 => "ALL".into(),
+            channel => channel.to_string(),
+        },
     }
 }
 
@@ -298,6 +328,13 @@ pub fn adjust_app_settings_value(
             if let AppSettingsChoices::Renderers(values) = choices {
                 cycle_value(&mut config.video.renderer, values, direction);
             }
+        }
+        AppSettingsEntryId::MidiEnabled => config.input.midi.enabled = !config.input.midi.enabled,
+        // Live port choices are supplied by the window thread.
+        AppSettingsEntryId::MidiPort => return config.input.midi.port.take().is_some(),
+        AppSettingsEntryId::MidiChannel => {
+            config.input.midi.channel =
+                adjust_bounded(config.input.midi.channel.into(), direction, 1, 0, 16) as u8;
         }
     }
     before != format_app_settings_value(config, entry_id, AppLocale::DEFAULT)

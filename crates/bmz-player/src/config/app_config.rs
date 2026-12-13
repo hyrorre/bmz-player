@@ -489,6 +489,8 @@ pub enum FrameLatencyModeConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalInputConfig {
     #[serde(default)]
+    pub midi: MidiInputConfig,
+    #[serde(default)]
     pub linux_evdev_devices: Vec<String>,
     pub backend: InputBackendKind,
     #[serde(default)]
@@ -512,6 +514,23 @@ pub struct GlobalInputConfig {
     /// プレイ開始時に解決したbmz-gameplayのDeviceId。設定ファイルには保存しない。
     #[serde(skip)]
     pub gamepad_slot_runtime_device_ids: [Option<u32>; 2],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MidiPortChoice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MidiInputConfig {
+    pub enabled: bool,
+    /// None selects all input ports. A missing selected ID never falls back to all ports.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub port: Option<MidiPortChoice>,
+    /// 0 listens to all channels, 1..=16 select the channel as shown on a keyboard.
+    pub channel: u8,
 }
 
 fn default_gamepad_slot_gilrs_ids() -> [Option<u32>; 2] {
@@ -914,6 +933,7 @@ impl Default for AppConfig {
             obs: ObsConfig::default(),
             select: MusicSelectConfig::default(),
             input: GlobalInputConfig {
+                midi: MidiInputConfig::default(),
                 linux_evdev_devices: Vec::new(),
                 backend: InputBackendKind::Auto,
                 gamepad_backend: GamepadBackendKind::Gilrs,
@@ -979,6 +999,7 @@ impl AppConfig {
 impl GlobalInputConfig {
     fn persisted_eq(&self, other: &Self) -> bool {
         let Self {
+            midi,
             linux_evdev_devices,
             backend,
             gamepad_backend,
@@ -992,7 +1013,8 @@ impl GlobalInputConfig {
             .iter()
             .zip(other.gamepad_slot_device_ids.iter())
             .all(|(a, b)| a.as_deref().unwrap_or("") == b.as_deref().unwrap_or(""));
-        *linux_evdev_devices == other.linux_evdev_devices
+        *midi == other.midi
+            && *linux_evdev_devices == other.linux_evdev_devices
             && *backend == other.backend
             && *gamepad_backend == other.gamepad_backend
             && *keyboard_enabled == other.keyboard_enabled

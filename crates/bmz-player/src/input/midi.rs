@@ -2,7 +2,7 @@
 //! current message and send it to the game and the independent UI queue.
 use super::capture::InputRoute;
 use super::shared::SharedInputBackend;
-use crate::config::profile_config::{MidiInputConfig, MidiPortChoice};
+use crate::config::app_config::{MidiInputConfig, MidiPortChoice};
 use bmz_core::input::InputKind;
 use bmz_gameplay::input::backend::{
     DeviceId, DeviceInputEvent, DeviceTimestamp, InputBackend, InputBouncePolicy, PhysicalControl,

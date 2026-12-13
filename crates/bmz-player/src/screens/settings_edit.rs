@@ -1,4 +1,4 @@
-use crate::config::app_config::{AppConfig, AudioConfig, VideoConfig};
+use crate::config::app_config::{AppConfig, AudioConfig, MidiInputConfig, VideoConfig};
 use crate::config::app_settings_registry::{
     AppSettingsChoices, AppSettingsEntryId, adjust_app_settings_value,
 };
@@ -17,9 +17,10 @@ pub struct SettingsEditSession {
 enum AppSettingsBaseline {
     Audio(AudioConfig),
     Video(VideoConfig),
+    Midi(MidiInputConfig),
 }
 
-/// `data/config.toml` の音声・映像設定を一項目ずつ編集するセッション。
+/// `data/config.toml` の設定を一項目ずつ編集するセッション。
 #[derive(Debug, Clone)]
 pub struct AppSettingsEditSession {
     pub entry_id: AppSettingsEntryId,
@@ -35,6 +36,8 @@ impl AppSettingsEditSession {
     ) -> Self {
         let baseline = if entry_id.is_audio() {
             AppSettingsBaseline::Audio(config.audio.clone())
+        } else if entry_id.is_midi() {
+            AppSettingsBaseline::Midi(config.input.midi.clone())
         } else {
             AppSettingsBaseline::Video(config.video.clone())
         };
@@ -45,6 +48,7 @@ impl AppSettingsEditSession {
         match &self.baseline {
             AppSettingsBaseline::Audio(value) => config.audio = value.clone(),
             AppSettingsBaseline::Video(value) => config.video = value.clone(),
+            AppSettingsBaseline::Midi(value) => config.input.midi.clone_from(value),
         }
     }
 
@@ -174,6 +178,24 @@ mod tests {
         config.video.target_fps = 0;
         video.restore(&mut config);
         assert_eq!(config.video.target_fps, 240);
+    }
+
+    #[test]
+    fn cancelling_midi_edit_restores_the_app_setting_and_keeps_keyboard_state() {
+        let mut config = AppConfig::default();
+        config.input.midi.channel = 15;
+        let midi = AppSettingsEditSession::capture(
+            &config,
+            AppSettingsEntryId::MidiChannel,
+            AppSettingsChoices::None,
+        );
+        assert!(midi.adjust(&mut config, 1));
+        assert_eq!(config.input.midi.channel, 16);
+        assert!(!midi.adjust(&mut config, 1));
+        config.input.keyboard_enabled = false;
+        midi.restore(&mut config);
+        assert_eq!(config.input.midi.channel, 15);
+        assert!(!config.input.keyboard_enabled);
     }
 
     #[test]
