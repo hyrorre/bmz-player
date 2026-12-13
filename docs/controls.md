@@ -528,15 +528,18 @@ G-BATTLEの相手を指定したプレイでは、`CHART REPLICATION`で自分�
 - `RIVALOPTION`：相手の譜面オプションだけを適用し、自分側のseedを保ちます。
 - `NONE`：自分側の配置を変更しません。
 
-`RIVALCHART MIRROR`では、各サイドの鍵盤の並びを左右反転し、その並びになる通常の譜面オプションとseedでプレイします。
-スコアとリプレイはそのオプションとseedで保存され、後から同じ譜面を再現できます。
+`RIVALCHART MIRROR`では、各サイドの固定配置を左右反転します。
+リプレイには、同じ譜面を再現できるようにオプションと、配置に応じてseedやレーンの並びを保存します。
 
 - 正規とMIRROR、F-RANDOMとMF-RANDOMは互いに入れ替わります。RANDOM / RANDOM-EX / R-RANDOMは同じオプションのままです。
-- seedは、反転した並びになるbeatoraja互換のseedを0から探して使います。
+- 24K / 48Kでは、反転後のレーンの並びを保存します。他のモードでは、同じ並びになるbeatoraja互換のseedを0から探します。
 - S-RANDOM / SPIRAL / H-RANDOM / ALL-SCR / S-RANDOM-EXは反転せず、`RIVALCHART`と同じ譜面でプレイします。
-- 相手のseedが取得できない場合は、seedの要らない正規とMIRRORだけを入れ替えます。
+- 相手のseedとレーンの並びがどちらも取得できない場合は、seedの要らない正規とMIRRORだけを入れ替えます。
 - 7で選択中のIRライバルにも同じ規則で適用します。
 - 自分がDOUBLE BATTLE（BATTLE / BATTLE AUTO SCRATCH）を選んでいる場合は反転しません。`RIVALCHART`と同じ譜面でプレイします。
+
+48Kのリプレイで片側が保存済みの固定配置、もう片側がS-RANDOMなどの場合は、固定配置ともう片側のseedをそれぞれ使います。
+48Kの相手がbeatoraja形式のseedを持つ場合は、1Pと2Pのseedを取り出して相手の譜面を再現します。
 
 IRランキングの相手がLR2形式のseedを持つ場合は、LR2と同じ乱数列で相手の譜面を再現します。
 

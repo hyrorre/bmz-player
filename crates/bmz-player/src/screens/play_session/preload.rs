@@ -626,10 +626,8 @@ pub(crate) fn prepare_play_chart_with_verified_bytes(
         opponent_options.arrange_seed_2p = opponent.arrange_seed_2p;
         opponent_options.legacy_arrange_seed = opponent.legacy_arrange_seed;
         if let Some(packed) = opponent.packed_seed.and_then(|seed| u64::try_from(seed).ok())
-            && let Some(seeds) = RandomOptionSeeds::unpack(
-                packed,
-                matches!(imported.source_key_mode, KeyMode::K10 | KeyMode::K14),
-            )
+            && let Some(seeds) =
+                RandomOptionSeeds::unpack(packed, imported.source_key_mode.is_double())
         {
             opponent_options.arrange_seed = Some(i64::from(seeds.p1.value()));
             opponent_options.arrange_seed_2p = seeds.p2.map(|seed| i64::from(seed.value()));

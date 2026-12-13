@@ -1125,8 +1125,13 @@ fn apply_battle_target_replication(
     }
 
     let mut copied_chart = false;
-    if let Some(seed) = arrangement.arrange_seed {
-        options.arrange_seed = Some(seed);
+    // A replay can store the 1P permutation instead of its seed and still need a 2P seed.
+    if arrangement.arrange_seed.is_some()
+        || (key_mode.is_double()
+            && arrangement.arrange_pattern.is_some()
+            && arrangement.arrange_seed_2p.is_some())
+    {
+        options.arrange_seed = arrangement.arrange_seed;
         options.arrange_seed_2p = arrangement.arrange_seed_2p;
         copied_chart = true;
     } else if let Some(packed_seed) = arrangement.packed_seed {
@@ -1506,6 +1511,162 @@ mod rival_replication_tests {
         assert!(options.legacy_arrange_seed);
         assert_eq!(options.s_random_scheme, SRandomScheme::Legacy40MsV1);
         assert_eq!(options.h_random_threshold_ms, Some(125));
+    }
+
+    fn with_48k_battle_chart(test: impl FnOnce(&LibraryDatabase, i64)) {
+        use crate::storage::migration::{LIBRARY_MIGRATIONS, run_migrations};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("keyboard.bmson");
+        let notes: Vec<_> = (1..=KeyMode::K48.lane_count())
+            .map(|x| serde_json::json!({"x": x, "y": x * 83, "l": 0, "c": false}))
+            .collect();
+        let bmson = serde_json::json!({
+            "version": "1.0.0",
+            "info": {
+                "mode_hint": "keyboard-24k-double", "title": "G-BATTLE", "artist": "Test",
+                "genre": "Test", "level": 1, "resolution": 240, "init_bpm": 120
+            },
+            "sound_channels": [{"name": "tone.wav", "notes": notes}]
+        });
+        std::fs::write(&path, serde_json::to_vec(&bmson).unwrap()).unwrap();
+        let mut library = LibraryDatabase::open(Path::new(":memory:")).unwrap();
+        run_migrations(library.conn_mut(), LIBRARY_MIGRATIONS).unwrap();
+        let chart_id =
+            crate::storage::import::import_chart_file(&mut library, &path, None, None, 0)
+                .unwrap()
+                .chart_id;
+        test(&library, chart_id);
+    }
+
+    fn g_battle_target(
+        playback: crate::screens::play_start::BattleTargetPlayback,
+    ) -> PlayStartOptions {
+        use crate::screens::play_start::BattleTarget;
+
+        PlayStartOptions {
+            session_mode: SessionMode::GBattle,
+            arrange_seed: Some(77),
+            arrange_seed_2p: Some(88),
+            battle_target: Some(BattleTarget {
+                provider: "test".into(),
+                score_id: "score".into(),
+                player_id: "player".into(),
+                player_name: "RIVAL".into(),
+                rank: 1,
+                ex_score: 100,
+                gauge: None,
+                playback,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn battle_notes_on_side(
+        chart: &bmz_chart::model::PlayableChart,
+        second: bool,
+    ) -> Vec<(bmz_core::ids::NoteId, bmz_core::time::TimeUs, Lane)> {
+        KeyMode::K48
+            .active_lanes()
+            .iter()
+            .filter(|&&lane| KeyMode::K48.is_second_player(lane) == second)
+            .flat_map(|&lane| {
+                chart.notes_for_lane(lane).iter().map(move |note| (note.id, note.time, lane))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn g_battle_48k_copies_replay_pattern_and_independent_2p_seed() {
+        use crate::screens::play_session::prepare_play_chart;
+        use crate::screens::play_start::BattleTargetPlayback;
+        use crate::storage::replay::ReplayFile;
+
+        with_48k_battle_chart(|library, chart_id| {
+            let mut pattern: Vec<_> = (0..KeyMode::K48.pattern_len() as u8).collect();
+            pattern.swap(Lane::Key1.index(), Lane::Key2.index());
+            let replay = ReplayFile::new_with_policy(
+                [0; 32],
+                crate::ln_policy::LnScorePolicy::ForceLn,
+                crate::select_options::DoubleOptionScoreBucket::Off,
+                1,
+                None,
+                ArrangeOption::Random,
+                ArrangeOption::SRandom,
+                None,
+                Some(pattern),
+                Vec::new(),
+            )
+            .with_randomization(Some(67890), Vec::new(), Vec::new());
+            let start = g_battle_target(BattleTargetPlayback::Replay(Box::new(replay)));
+            let arrangement = start.battle_target.as_ref().unwrap().playback.arrangement();
+            for mode in [
+                ChartReplicationModeConfig::RivalChart,
+                ChartReplicationModeConfig::RivalChartMirror,
+            ] {
+                let mut start = start.clone();
+                apply_battle_target_replication(&mut start, &arrangement, mode, KeyMode::K48);
+                let options = play_session_options_from_start(&Default::default(), start);
+                let prepared = prepare_play_chart(library, chart_id, &options, false).unwrap();
+                assert_eq!(prepared.applied_arrange.seed_2p, Some(67890), "{mode:?}");
+                let opponent = prepared.opponent_chart.unwrap();
+                let original = battle_notes_on_side(&opponent, false);
+                let primary = battle_notes_on_side(&prepared.chart, false);
+                assert_eq!(original.len(), 26);
+                if mode == ChartReplicationModeConfig::RivalChart {
+                    assert_eq!(primary, original);
+                } else {
+                    assert_ne!(primary, original);
+                }
+                let original = battle_notes_on_side(&opponent, true);
+                assert_eq!(original.len(), 26);
+                assert_eq!(battle_notes_on_side(&prepared.chart, true), original, "{mode:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn g_battle_48k_unpacks_both_opponent_seeds() {
+        use crate::screens::play_session::{PlaySessionOptions, prepare_play_chart};
+        use crate::screens::play_start::{BattleTargetPlayback, SeedScheme};
+
+        with_48k_battle_chart(|library, chart_id| {
+            let p1 = 0x123456;
+            for p2 in [0x654321, 0] {
+                let start = g_battle_target(BattleTargetPlayback::Seed {
+                    arrange: ArrangeOption::Random,
+                    arrange_2p: ArrangeOption::SRandom,
+                    double_option: DoubleOption::Off,
+                    packed_seed: Some(p1 | (p2 << 24)),
+                    seed_scheme: SeedScheme::Beatoraja24,
+                });
+                let options = play_session_options_from_start(&Default::default(), start);
+                let prepared = prepare_play_chart(library, chart_id, &options, false).unwrap();
+                let opponent = prepared.opponent_chart.unwrap();
+                let expected = prepare_play_chart(
+                    library,
+                    chart_id,
+                    &PlaySessionOptions {
+                        arrange: ArrangeOption::Random,
+                        arrange_2p: ArrangeOption::SRandom,
+                        arrange_seed: Some(p1),
+                        arrange_seed_2p: Some(p2),
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .unwrap();
+                for (side, second) in [("1P", false), ("2P", true)] {
+                    let notes = battle_notes_on_side(&expected.chart, second);
+                    assert_eq!(notes.len(), 26);
+                    assert_eq!(
+                        battle_notes_on_side(&opponent, second),
+                        notes,
+                        "{side}, seed {p2:#x}"
+                    );
+                }
+            }
+        });
     }
 
     #[test]
