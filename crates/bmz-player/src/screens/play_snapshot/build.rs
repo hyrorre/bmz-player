@@ -531,6 +531,7 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
         hit_error_ring: bmz_render::snapshot::HitErrorRingSnapshot {
             values: session.hit_error_ring.values,
             times_ms: session.hit_error_ring.times_ms,
+            details: session.hit_error_ring.details,
             sequence: session.hit_error_ring.sequence,
             index: session.hit_error_ring.index,
         },

@@ -39,10 +39,22 @@ pub(in crate::skin::document_render) fn hiterror_visualizer_items(
                     .trunc()
     };
     let mut items = Vec::new();
+    if fx.has_ticks() {
+        effects.ticks(
+            &mut items,
+            center_ms,
+            frame.w.unsigned_abs() as f32 / (center_ms * 2. + 1.),
+            1.,
+            direction > 0.,
+        );
+    }
+    let mut latest = None;
     if visualizer.hiterror_mode == 1 {
         let areas = timing_judge_areas(state);
         let recent = &state.hit_error_ring;
         let index = state.hit_error_ring_index % recent.len();
+        // Keep the original stacking order except for the explicitly highlighted hit.
+        let highlight = fx.latest_color.is_some() || fx.latest_image.is_some();
         for age in (1..=window).rev() {
             let slot = (index + recent.len() - window + age) % recent.len();
             let sample = recent[slot];
@@ -85,25 +97,24 @@ pub(in crate::skin::document_render) fn hiterror_visualizer_items(
             let x = timing_x(sample);
             let offset =
                 ((x + line_width * 0.5) / layout.width - 0.5) * frame.w.unsigned_abs() as f32;
-            if let Some(alpha) = effects.history(
+            let before = items.len();
+            if let Some(color) = effects.history(
                 &mut items,
                 offset,
-                state.hit_clock_ms.saturating_sub(state.hit_times_ms[slot]),
+                state,
+                slot,
                 opacity,
                 height / layout.height,
+                color,
             ) {
-                layout.push(
-                    &mut items,
-                    x,
-                    y,
-                    line_width,
-                    height,
-                    color.with_alpha(color.a * alpha),
-                );
+                layout.push(&mut items, x, y, line_width, height, color);
+            }
+            if highlight && age == window && items.len() > before {
+                latest = items.pop();
             }
         }
     }
-    // The centre line covers individual hits, and the EMA covers the centre line.
+    // Draw a highlighted hit even at zero, where the centre would hide it.
     layout.push(
         &mut items,
         center_x,
@@ -112,6 +123,7 @@ pub(in crate::skin::document_render) fn hiterror_visualizer_items(
         layout.height,
         hit_error_color(&visualizer.center_color),
     );
+    items.extend(latest);
     let ema_x = match fx.average_method {
         Some(AverageMethod::None) => return items,
         Some(AverageMethod::Ema) => {

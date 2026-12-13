@@ -279,6 +279,11 @@ pub const SKIN_REF_BMZ_CHART_TOTAL_MINUTES: i32 = 19_262;
 /// Current BMZ FREQ playback multiplier, integer and hundredths.
 pub const SKIN_REF_BMZ_PLAYBACK_INTEGER: i32 = 19_263;
 pub const SKIN_REF_BMZ_PLAYBACK_FRACTION: i32 = 19_264;
+/// Result-style integer and signed hundredths for up to 100 recent hits (FAST positive).
+pub const SKIN_REF_BMZ_RECENT_TIMING: i32 = 19_265;
+pub const SKIN_REF_BMZ_RECENT_TIMING_FRACTION: i32 = 19_266;
+pub const SKIN_REF_BMZ_RECENT_STDDEV: i32 = 19_267;
+pub const SKIN_REF_BMZ_RECENT_STDDEV_FRACTION: i32 = 19_268;
 
 /// Selected or played chart's note count, indexed by BMZ lane.
 pub const SKIN_REF_BMZ_LANE_NOTES_BASE: i32 = 19_270;

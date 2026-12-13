@@ -1,6 +1,44 @@
 use super::*;
 
+/// Keep the sub-millisecond part of recent hits. Convert input minus note to
+/// Result's FAST-positive convention before splitting into number properties.
+pub(in crate::skin) fn recent_timing_stats(
+    state: &SkinDrawState,
+    window: Option<i32>,
+) -> Option<(f32, f32)> {
+    let mut sum = 0.;
+    let mut squares = 0.;
+    let mut count = 0.;
+    let capacity = state.hit_error_ring.len();
+    let length = window.unwrap_or(capacity as i32).clamp(1, capacity as i32) as usize;
+    for age in 0..length {
+        let index = (state.hit_error_ring_index + capacity - age) % capacity;
+        let ms = state.hit_error_ring[index];
+        let detail = &state.hit_details[index];
+        if ms == bmz_gameplay::hit_error::HIT_ERROR_EMPTY {
+            continue;
+        }
+        let offset = -(ms as f64 + f64::from(detail.remainder_us) / 1000.);
+        sum += offset;
+        squares += offset * offset;
+        count += 1.;
+    }
+    if count == 0. {
+        return None;
+    }
+    let mean = sum / count;
+    Some((mean as f32, (squares / count - mean * mean).max(0.).sqrt() as f32))
+}
+
 pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> Option<i64> {
+    skin_number_with_window(ref_id, state, None)
+}
+
+pub(in crate::skin) fn skin_number_with_window(
+    ref_id: i32,
+    state: &SkinDrawState,
+    window: Option<i32>,
+) -> Option<i64> {
     if let Some((value, lane)) = SkinLaneValue::decode(ref_id) {
         return match value {
             SkinLaneValue::Notes => state.lane_note_counts[lane]
@@ -221,6 +259,15 @@ pub(in crate::skin) fn skin_state_number(ref_id: i32, state: &SkinDrawState) -> 
         116 | 156 => Some(score_rate_parts(state.ex_score, state.total_notes).1 as i64),
         104 => Some(state.combo as i64),
         107 => Some(state.gauge.floor() as i64),
+        SKIN_REF_BMZ_RECENT_TIMING..=SKIN_REF_BMZ_RECENT_STDDEV_FRACTION => {
+            let (mean, deviation) = recent_timing_stats(state, window)?;
+            Some(match ref_id {
+                SKIN_REF_BMZ_RECENT_TIMING => mean as i64,
+                SKIN_REF_BMZ_RECENT_TIMING_FRACTION => timing_afterdot(mean),
+                SKIN_REF_BMZ_RECENT_STDDEV => deviation as i64,
+                _ => decimal_afterdot(deviation),
+            })
+        }
         SKIN_REF_BMZ_PLAYBACK_INTEGER | SKIN_REF_BMZ_PLAYBACK_FRACTION => {
             let hundredths =
                 i64::from(bmz_core::freq::freq_playback_rate_percent(state.freq_semitones));

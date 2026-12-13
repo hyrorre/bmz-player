@@ -153,6 +153,22 @@ fn hit_error_ema_updates_once_per_index_and_resets_per_scene_and_rewind() {
 }
 
 #[test]
+fn latest_hit_at_zero_covers_center_without_recoloring_previous_hits() {
+    let doc = document(
+        json!({"id":"hev","emaMode":0,"latestColor":"FF0000FF","historyGreatColor":"00FF00FF","lineColor":"0000FFFF","historyFade":"none"}),
+    );
+    let mut s = state();
+    sample(&mut s, 0);
+    s.hit_details[1].judge = Some(bmz_core::judge::Judge::Great);
+    let first = rects(&doc, &s);
+    assert_eq!(first.last().unwrap().1, Color::rgb(1., 0., 0.));
+    sample(&mut s, 10);
+    let next = rects(&doc, &s);
+    assert_eq!(next[0].1, Color::rgb(0., 1., 0.));
+    assert_eq!(next.last().unwrap().1, Color::rgb(1., 0., 0.));
+}
+
+#[test]
 fn hit_error_partial_marker_overrides_preserve_legacy_geometry_and_ema() {
     for mode in [2, 3] {
         let draw = |overrides: serde_json::Value| {

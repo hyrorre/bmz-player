@@ -62,6 +62,24 @@ impl<'a> Sheet<'a> {
     }
 }
 
+// Resolve once per visualizer, never search the document for each hit.
+fn history_styles(fx: &TimingEffects) -> [(&Option<String>, &Option<String>); 7] {
+    [
+        (&fx.history_pgreat_image, &fx.history_pgreat_color),
+        (&fx.history_great_image, &fx.history_great_color),
+        (&fx.history_good_image, &fx.history_good_color),
+        (&fx.history_bad_image, &fx.history_bad_color),
+        (&fx.history_fast_image, &fx.history_fast_color),
+        (&fx.history_slow_image, &fx.history_slow_color),
+        (&fx.latest_image, &fx.latest_color),
+    ]
+}
+
+struct HitStyle<'a> {
+    image: Option<Sheet<'a>>,
+    color: Option<Color>,
+}
+
 pub(in crate::skin) fn validate(
     doc: &SkinDocument,
     sources: &HashMap<String, SkinDocumentTexture>,
@@ -72,7 +90,11 @@ pub(in crate::skin) fn validate(
         .map(|v| &v.effects)
         .chain(doc.hiterror_visualizer.iter().map(|v| &v.effects))
     {
-        for id in [&fx.history_image, &fx.marker_image].into_iter().flatten() {
+        for id in [&fx.history_image, &fx.marker_image]
+            .into_iter()
+            .chain(history_styles(fx).map(|(id, _)| id))
+            .flatten()
+        {
             if Sheet::resolve(doc, sources, id).is_none() {
                 tracing::warn!(%id,"invalid timing visualizer image, using built-in shape");
             }
@@ -87,6 +109,7 @@ pub(super) struct Effects<'a> {
     dst: &'a SkinDestinationDef,
     canvas: (f32, f32),
     history: Option<Sheet<'a>>,
+    styles: Option<[HitStyle<'a>; 7]>,
     marker: Option<Sheet<'a>>,
 }
 impl<'a> Effects<'a> {
@@ -98,12 +121,19 @@ impl<'a> Effects<'a> {
         dst: &'a SkinDestinationDef,
     ) -> Self {
         let sheet = |id: &String| Sheet::resolve(doc, sources, id);
+        let styles = history_styles(fx);
         Self {
             fx,
             frame,
             dst,
             canvas: (doc.w.max(1) as f32, doc.h.max(1) as f32),
             history: fx.history_image.as_ref().and_then(sheet),
+            styles: styles.iter().any(|(id, color)| id.is_some() || color.is_some()).then(|| {
+                styles.map(|(image, color)| HitStyle {
+                    image: image.as_ref().and_then(sheet),
+                    color: color.as_deref().and_then(skin_hex_color),
+                })
+            }),
             marker: fx.marker_image.as_ref().and_then(sheet),
         }
     }
@@ -133,8 +163,16 @@ impl<'a> Effects<'a> {
         uv: TextureRegion,
         rect: Rect,
         alpha: f32,
+        tint: Option<Color>,
     ) {
         let mut frame = self.frame;
+        let mut alpha = alpha;
+        if let Some(color) = tint {
+            frame.r = (frame.r as f32 * color.r).round() as i32;
+            frame.g = (frame.g as f32 * color.g).round() as i32;
+            frame.b = (frame.b as f32 * color.b).round() as i32;
+            alpha *= color.a;
+        }
         frame.a = (frame.a as f32 * alpha).round() as i32;
         items.push(skin_image_item_for_frame(
             sheet.source.texture,
@@ -160,16 +198,112 @@ impl<'a> Effects<'a> {
             blend: f.blend(skin_blend_mode(self.dst.blend)),
         });
     }
+    pub(super) fn ticks(
+        &self,
+        items: &mut Vec<SkinRenderItem>,
+        range: f32,
+        step: f32,
+        default_width: f32,
+        fast_left: bool,
+    ) {
+        let fx = self.fx;
+        let interval = fx.tick_interval.unwrap_or(10);
+        if interval == 0 {
+            return;
+        }
+        let count = (range as u32) / interval;
+        if count > 1024 {
+            return;
+        }
+        let length = fx.tick_length.map_or(self.frame.h.unsigned_abs() as f32, |v| v as f32);
+        let width = fx.tick_width.map_or(default_width, |v| v as f32);
+        let color = fx
+            .tick_color
+            .as_deref()
+            .and_then(skin_hex_color)
+            .unwrap_or(Color::rgba(0., 0., 0., 0.25));
+        let size = fx.tick_label_size.unwrap_or(12).clamp(1, 1024) as f32;
+        let label = fx
+            .tick_label_color
+            .as_deref()
+            .and_then(skin_hex_color)
+            .unwrap_or(Color::rgba(1., 1., 1., 1.));
+        for i in -(count as i64)..=count as i64 {
+            let ms = i * i64::from(interval);
+            let x = ms as f32 * step * if fast_left { 1. } else { -1. };
+            if width > 0. && length > 0. {
+                self.solid(items, self.rect(x, 0., width, length, true), color);
+            }
+            if fx.tick_labels == Some(true) {
+                let pos =
+                    self.rect(x, (self.frame.h.unsigned_abs() as f32 + size) * 0.5, 0., 0., false);
+                let f = self.frame;
+                items.push(SkinRenderItem::Text {
+                    origin: Point { x: pos.x, y: pos.y - size * 0.5 / self.canvas.1 },
+                    text: if ms == 0 { "0".into() } else { format!("{ms:+}") },
+                    style: TextStyle {
+                        font_id: None,
+                        size: size / self.canvas.1,
+                        bitmap_size: None,
+                        color: Color::rgba(
+                            label.r * f.r as f32 / 255.,
+                            label.g * f.g as f32 / 255.,
+                            label.b * f.b as f32 / 255.,
+                            label.a * f.destination_alpha(),
+                        ),
+                        layer: TextLayer::Ui,
+                        align: TextAlign::Center,
+                        max_width: interval as f32 * step / self.canvas.0,
+                        overflow: TextOverflow::Shrink,
+                        wrapping: false,
+                        outline: None,
+                        shadow: None,
+                        gradient: None,
+                    },
+                    caret: None,
+                    blend: f.blend(skin_blend_mode(self.dst.blend)),
+                    post_scale: Point { x: 1., y: 1. },
+                });
+            }
+        }
+    }
+
     pub(super) fn history(
         &self,
         items: &mut Vec<SkinRenderItem>,
         x: f32,
-        age: i64,
+        state: &SkinDrawState,
+        slot: usize,
         opacity: f32,
         decay: f32,
-    ) -> Option<f32> {
+        base: Color,
+    ) -> Option<Color> {
+        use bmz_core::judge::Judge;
         let fx = self.fx;
-        if (age < 0 && (fx.history_lifetime.is_some() || self.history.is_some()))
+        let age = state.hit_clock_ms.saturating_sub(state.hit_times_ms[slot]);
+        let (sheet, tint) = if let Some(styles) = &self.styles {
+            let detail = state.hit_details[slot];
+            let latest = (slot == state.hit_error_ring_index % 100).then_some(&styles[6]);
+            let judge = match detail.judge {
+                Some(Judge::PGreat) => Some(&styles[0]),
+                Some(Judge::Great) => Some(&styles[1]),
+                Some(Judge::Good) => Some(&styles[2]),
+                Some(Judge::Bad) => Some(&styles[3]),
+                _ => None,
+            };
+            let side = match state.hit_error_ring[slot].cmp(&0).then(detail.remainder_us.cmp(&0)) {
+                std::cmp::Ordering::Less => Some(&styles[4]),
+                std::cmp::Ordering::Greater => Some(&styles[5]),
+                _ => None,
+            };
+            let mut styles = [latest, judge, side].into_iter().flatten();
+            let sheet = styles.clone().find_map(|s| s.image.as_ref()).or(self.history.as_ref());
+            let tint = styles.find_map(|s| s.color);
+            (sheet, tint)
+        } else {
+            (self.history.as_ref(), None)
+        };
+        if (age < 0 && (fx.history_lifetime.is_some() || sheet.is_some()))
             || fx.history_lifetime.is_some_and(|life| age >= i64::from(life))
         {
             return None;
@@ -181,7 +315,7 @@ impl<'a> Effects<'a> {
             }
             None => opacity,
         };
-        if let Some(sheet) = &self.history {
+        if let Some(sheet) = sheet {
             let uv = sheet.uv(age, fx.history_animation)?;
             let rect = self.rect(
                 x,
@@ -190,10 +324,11 @@ impl<'a> Effects<'a> {
                 fx.history_height.unwrap_or(self.frame.h.unsigned_abs()) as f32 * decay,
                 false,
             );
-            self.image(items, sheet, uv, rect, alpha);
+            self.image(items, sheet, uv, rect, alpha, tint);
             return None;
         }
-        Some(alpha)
+        let color = tint.unwrap_or(base);
+        Some(color.with_alpha(color.a * alpha))
     }
     pub(super) fn average(
         &self,
@@ -253,7 +388,7 @@ impl<'a> Effects<'a> {
                     .max(0),
             };
             if let Some(uv) = sheet.uv(age, fx.marker_animation) {
-                self.image(items, sheet, uv, self.rect(x, y, w, h, false), 1.);
+                self.image(items, sheet, uv, self.rect(x, y, w, h, false), 1., None);
             }
         } else {
             let h = h as u32;

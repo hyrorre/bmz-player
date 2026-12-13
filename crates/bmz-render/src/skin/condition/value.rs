@@ -169,7 +169,7 @@ pub(in crate::skin) fn skin_value_number(
     if value.lr2_number && matches!(value.ref_id, 108 | 128) {
         return None;
     }
-    skin_state_number(value.ref_id, state)
+    skin_number_with_window(value.ref_id, state, value.window_length)
 }
 
 pub(in crate::skin) fn skin_integer_property(

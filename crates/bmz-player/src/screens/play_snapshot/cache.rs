@@ -166,6 +166,7 @@ fn play_note_graphs_for_chart(chart: &PlayableChart) -> PlayNoteGraphs {
     judge.iter().for_each(|bucket| bucket.values.hash(&mut hasher));
     let revision = hasher.finish();
     PlayNoteGraphs {
+        timing_stats: None,
         notes: notes.into(),
         judge: judge.into(),
         early_late: early_late.into(),

@@ -85,6 +85,7 @@ fn play_note_graphs() -> crate::snapshot::PlayNoteGraphs {
     let mut early_late = [[0; 10]; 4];
     early_late[0][6] = 1;
     crate::snapshot::PlayNoteGraphs {
+        timing_stats: None,
         notes: notes.map(|values| ResultNoteGraphBucket { values }).into(),
         judge: judge.map(|values| ResultJudgeGraphBucket { values }).into(),
         early_late: early_late.map(|values| ResultEarlyLateGraphBucket { values }).into(),

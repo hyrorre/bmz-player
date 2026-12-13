@@ -314,6 +314,7 @@ impl ResultGraphCollector {
         self.graph.hit_error_ring = bmz_render::snapshot::HitErrorRingSnapshot {
             values: session.hit_error_ring.values,
             times_ms: session.hit_error_ring.times_ms,
+            details: session.hit_error_ring.details,
             sequence: session.hit_error_ring.sequence,
             index: session.hit_error_ring.index,
         };
@@ -592,6 +593,7 @@ const PLAY_JUDGE_GRAPH_UPDATE_INTERVAL: Duration = Duration::from_millis(750);
 
 #[derive(Debug, Clone, Copy)]
 struct TrackedGraphNote {
+    timing_us: Option<i64>,
     second: usize,
     state: usize,
     early_late: usize,
@@ -601,6 +603,12 @@ struct TrackedGraphNote {
 /// them from the judgement events, as `populate_result_note_graphs` does at the end.
 #[derive(Debug)]
 pub(crate) struct PlayJudgeGraphTracker {
+    timing: ResultTimingDistribution,
+    timing_changed: bool,
+    // Result falls back to unquantized offsets when every sample is outside the histogram.
+    fallback_count: i64,
+    fallback_sum: f64,
+    fallback_squares: f64,
     notes: HashMap<NoteId, TrackedGraphNote>,
     judge: Vec<ResultJudgeGraphBucket>,
     early_late: Vec<ResultEarlyLateGraphBucket>,
@@ -617,10 +625,17 @@ impl PlayJudgeGraphTracker {
         let seconds = graphs.judge.len();
         let notes = bmz_render::chart_graph::judge_graph_notes(chart, seconds)
             .into_iter()
-            .map(|(note, second)| (note.id, TrackedGraphNote { second, state: 0, early_late: 0 }))
+            .map(|(note, second)| {
+                (note.id, TrackedGraphNote { second, state: 0, early_late: 0, timing_us: None })
+            })
             .collect();
         let mut tracker = Self {
             notes,
+            timing: ResultTimingDistribution::default(),
+            timing_changed: true,
+            fallback_count: 0,
+            fallback_sum: 0.,
+            fallback_squares: 0.,
             judge: graphs.judge.to_vec(),
             early_late: graphs.early_late.to_vec(),
             changed: false,
@@ -664,6 +679,31 @@ impl PlayJudgeGraphTracker {
         let Some(note) = self.notes.get_mut(&note_id) else {
             return;
         };
+        // A revised judgement may keep the same grade and side but change its offset.
+        let us = detail.delta.0.saturating_neg();
+        if note.timing_us != Some(us) {
+            for (value, sign) in [(note.timing_us, -1), (Some(us), 1)] {
+                let Some(value) = value else {
+                    continue;
+                };
+                let ms = clamp_us_to_ms(value);
+                if (-self.timing.range_ms..=self.timing.range_ms).contains(&ms) {
+                    let bucket = &mut self.timing.counts[(ms + self.timing.range_ms) as usize];
+                    if sign > 0 {
+                        *bucket += 1;
+                    } else {
+                        *bucket -= 1;
+                    }
+                } else {
+                    let offset = value as f64 / 1000.;
+                    self.fallback_count += sign;
+                    self.fallback_sum += sign as f64 * offset;
+                    self.fallback_squares += sign as f64 * offset * offset;
+                }
+            }
+            note.timing_us = Some(us);
+            self.timing_changed = true;
+        }
         let state = beatoraja_note_state(detail.judge);
         let early_late = beatoraja_early_late_state(state, detail);
         if (note.state, note.early_late) == (state, early_late) {
@@ -683,6 +723,17 @@ impl PlayJudgeGraphTracker {
     /// Copies the buckets into `graphs` after a change, at most once per interval.
     /// `now` is any monotonic clock, which keeps offline exports reproducible.
     pub(crate) fn publish(&mut self, now: Duration, graphs: &mut PlayNoteGraphs) {
+        // Numeric properties must not wait for the graph's 750 ms refresh.
+        if std::mem::take(&mut self.timing_changed) {
+            graphs.timing_stats = self.timing.stats().or_else(|| {
+                if self.fallback_count == 0 {
+                    return None;
+                }
+                let mean = self.fallback_sum / self.fallback_count as f64;
+                let variance = self.fallback_squares / self.fallback_count as f64 - mean * mean;
+                Some((mean as f32, variance.max(0.).sqrt() as f32))
+            });
+        }
         let waiting = self.published_at.is_some_and(|published_at| {
             now.saturating_sub(published_at) < PLAY_JUDGE_GRAPH_UPDATE_INTERVAL
         });

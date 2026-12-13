@@ -282,6 +282,27 @@ pub struct TimingEffects {
     pub history_lifetime: Option<u32>,
     pub history_fade: Option<HistoryFade>,
     pub history_image: Option<String>,
+    pub history_pgreat_image: Option<String>,
+    pub history_pgreat_color: Option<String>,
+    pub history_great_image: Option<String>,
+    pub history_great_color: Option<String>,
+    pub history_good_image: Option<String>,
+    pub history_good_color: Option<String>,
+    pub history_bad_image: Option<String>,
+    pub history_bad_color: Option<String>,
+    pub history_fast_image: Option<String>,
+    pub history_fast_color: Option<String>,
+    pub history_slow_image: Option<String>,
+    pub history_slow_color: Option<String>,
+    pub latest_image: Option<String>,
+    pub latest_color: Option<String>,
+    pub tick_interval: Option<u32>,
+    pub tick_length: Option<u32>,
+    pub tick_width: Option<u32>,
+    pub tick_color: Option<String>,
+    pub tick_labels: Option<bool>,
+    pub tick_label_size: Option<u32>,
+    pub tick_label_color: Option<String>,
     pub history_width: Option<u32>,
     pub history_height: Option<u32>,
     pub history_animation: Option<TimingAnimation>,
@@ -297,6 +318,16 @@ pub struct TimingEffects {
     pub marker_image: Option<String>,
     pub marker_animation: Option<TimingAnimation>,
     pub marker_trigger: Option<MarkerTrigger>,
+}
+
+impl TimingEffects {
+    pub fn has_ticks(&self) -> bool {
+        self.tick_interval.is_some()
+            || self.tick_length.is_some()
+            || self.tick_width.is_some()
+            || self.tick_color.is_some()
+            || self.tick_labels == Some(true)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

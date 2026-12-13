@@ -374,6 +374,8 @@ pub struct OpponentRenderSnapshot {
 /// the renderer reuses its rectangles without hashing the buckets every frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlayNoteGraphs {
+    /// Live Result-compatible mean and population standard deviation, in ms.
+    pub timing_stats: Option<(f32, f32)>,
     pub notes: Arc<[ResultNoteGraphBucket]>,
     pub judge: Arc<[ResultJudgeGraphBucket]>,
     pub early_late: Arc<[ResultEarlyLateGraphBucket]>,
@@ -697,6 +699,7 @@ pub struct RenderSnapshot {
 pub struct HitErrorRingSnapshot {
     pub values: [i64; bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
     pub times_ms: [i64; bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
+    pub details: [bmz_gameplay::hit_error::HitDetail; bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
     pub sequence: u64,
     pub index: usize,
 }
@@ -707,6 +710,8 @@ impl Default for HitErrorRingSnapshot {
             values: [bmz_gameplay::hit_error::HIT_ERROR_EMPTY;
                 bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
             times_ms: [0; bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
+            details: [bmz_gameplay::hit_error::HitDetail::default();
+                bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
             sequence: 0,
             index: 0,
         }

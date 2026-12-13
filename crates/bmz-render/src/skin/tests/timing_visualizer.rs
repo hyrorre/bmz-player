@@ -159,6 +159,149 @@ fn timing_effects_cost() {
     }
 }
 
+#[test]
+fn timing_effects_recent_stats_without_visualizer() {
+    let mut s = state();
+    let refs =
+        |state: &SkinDrawState| [19265, 19266, 19267, 19268].map(|id| skin_state_number(id, state));
+    let display = |s: &SkinDrawState, id| {
+        let text: SkinTextDef = serde_json::from_value(json!({"id":"stat","ref":id})).unwrap();
+        skin_state_text_with_draw_state(&text, Some(s), &SkinTextState::default())
+    };
+    assert_eq!(refs(&s), [None; 4]);
+    assert_eq!(display(&s, 19265), "");
+    hit(&mut s, 0, 0);
+    s.hit_details[1].remainder_us = 650;
+    assert_eq!(refs(&s), [0, -65, 0, 0].map(Some));
+    assert_eq!(display(&s, 19265), "-0.65ms");
+    hit(&mut s, 0, -7);
+    s.hit_details[2].remainder_us = -450;
+    assert_eq!(refs(&s), [3, 40, 4, 5].map(Some));
+    assert_eq!(lua_main_state_number(19266, &s), 40);
+    assert_eq!(display(&s, 19265), "+3.40ms");
+    assert_eq!(lua_main_state_text_values(&s, &SkinTextState::default())[&19267], "4.05ms");
+    assert_eq!(skin_state_number(374, &s), None);
+    for i in 0..100 {
+        hit(&mut s, i, if i < 50 { 1 } else { 6 });
+        s.hit_details[s.hit_error_ring_index] = Default::default();
+    }
+    assert_eq!(refs(&s), [-3, -50, 2, 50].map(Some));
+    for (length, expected, label) in [
+        (0, [-6, 0, 0, 0], "-6.00ms"),
+        (50, [-6, 0, 0, 0], "-6.00ms"),
+        (101, [-3, -50, 2, 50], "-3.50ms"),
+    ] {
+        let actual = [19265, 19266, 19267, 19268].map(|id| {
+            let value: SkinValueDef =
+                serde_json::from_value(json!({"ref":id,"windowLength":length})).unwrap();
+            skin_value_number(&value, &s)
+        });
+        assert_eq!(actual, expected.map(Some));
+        let text: SkinTextDef =
+            serde_json::from_value(json!({"ref":19265,"windowLength":length})).unwrap();
+        assert_eq!(
+            skin_state_text_with_draw_state(&text, Some(&s), &SkinTextState::default()),
+            label
+        );
+    }
+    s.average_timing_ms = Some(-3.5);
+    s.stddev_timing_ms = Some(2.5);
+    assert_eq!(refs(&s), [374, 375, 376, 377].map(|id| skin_state_number(id, &s)));
+}
+
+#[test]
+fn timing_effects_hit_styles_use_real_judge_side_and_latest() {
+    use bmz_core::judge::Judge;
+    for kind in ["timingvisualizer", "hiterrorvisualizer"] {
+        let mut doc = effect_document(kind);
+        let mut s = state();
+        for (judge, delta) in [
+            (Judge::PGreat, -1),
+            (Judge::Great, -1),
+            (Judge::Good, 0),
+            (Judge::Bad, 1),
+            (Judge::PGreat, -1),
+        ] {
+            hit(&mut s, 30, delta);
+            s.hit_details[s.hit_error_ring_index].judge = Some(judge);
+        }
+        s.hit_details[3].remainder_us = 50;
+        let fx = if kind == "timingvisualizer" {
+            &mut doc.timingvisualizer[0].effects
+        } else {
+            &mut doc.hiterror_visualizer[0].effects
+        };
+        fx.history_image = None;
+        fx.history_fast_color = Some("FF0000FF".into());
+        fx.history_slow_color = Some("00FF00FF".into());
+        fx.history_pgreat_color = Some("0000FFFF".into());
+        fx.history_bad_color = Some("FFFF00FF".into());
+        fx.latest_color = Some("FF00FFFF".into());
+        fx.history_pgreat_image = Some("pg".into());
+        fx.history_fast_image = Some("fast".into());
+        fx.history_slow_image = Some("slow".into());
+        fx.latest_image = Some("latest".into());
+        let mut textures = sources();
+        for (i, name) in ["pg", "fast", "slow", "latest"].iter().enumerate() {
+            let mut image = doc.image[0].clone();
+            image.id = name.to_string();
+            image.src = name.to_string();
+            doc.image.push(image);
+            let mut source = textures["fx"].clone();
+            source.texture = SkinTextureId(i as _);
+            textures.insert(name.to_string(), source);
+        }
+        let mut hits = doc
+            .static_image_render_items(&textures, &s)
+            .into_iter()
+            .filter_map(|item| match item {
+                SkinRenderItem::Image { texture, tint, .. } => Some((texture, tint)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(hits.pop(), Some((SkinTextureId(3), Color::rgb(1., 0., 1.))));
+        assert_eq!(hits.len(), 4);
+        for (id, color) in [
+            (0, Color::rgb(0., 0., 1.)),
+            (1, Color::rgb(1., 0., 0.)),
+            (2, Color::rgb(0., 1., 0.)),
+            (2, Color::rgb(1., 1., 0.)),
+        ] {
+            assert!(hits.contains(&(SkinTextureId(id), color)));
+        }
+        let lines = stripes(&doc, &s);
+        assert!(lines.iter().any(|(_, c)| *c == Color::rgb(1., 0., 1.)));
+    }
+}
+
+#[test]
+fn timing_effects_ticks_use_signed_offsets_and_skin_dimensions() {
+    for kind in ["timingvisualizer", "hiterrorvisualizer"] {
+        for direction in ["fast_left", "fast_right"] {
+            let doc:SkinDocument=serde_json::from_value(json!({"type":0,"w":1000,"h":1000,
+                (kind):[{"id":"v","direction":direction,"judgeWidthMillis":100,"emaMode":0,
+                "tickInterval":50,"tickLength":6,"tickWidth":2,"tickColor":"123456FF","tickLabels":true}],
+                "destination":[{"id":"v","dst":[{"x":100,"y":450,"w":201,"h":100}]}]
+            })).unwrap();
+            let items = doc.static_image_render_items(&HashMap::new(), &state());
+            let labels = items
+                .iter()
+                .filter_map(|item| match item {
+                    SkinRenderItem::Text { text, origin, .. } => Some((text.as_str(), origin.x)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(labels.len(), 5);
+            assert_eq!(labels[0].0, "-100");
+            assert_eq!(labels[2].0, "0");
+            assert_eq!(labels[4].0, "+100");
+            assert_eq!(labels[0].1 < labels[4].1, direction == "fast_left");
+            let ticks=items.iter().filter(|item|matches!(item,SkinRenderItem::Rect{rect,color,..} if *color==skin_hex_color("123456FF").unwrap() && approx_eq(rect.width,0.002) && approx_eq(rect.height,0.006))).count();
+            assert_eq!(ticks, 5);
+        }
+    }
+}
+
 fn document(decay: i32, angle: i32) -> SkinDocument {
     serde_json::from_value(json!({
         "type":0, "w":1000, "h":1000,

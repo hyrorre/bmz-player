@@ -21,6 +21,7 @@ fn timing_effects_json_skin_shares_sheet_and_draws_outside_strip() {
         "image":[{"id":"fx","src":"src","w":2,"h":1,"divx":2,"cycle":200}],
         "hiterrorvisualizer":[{"id":"test","width":301,"historyImage":"fx",
             "historyWidth":16,"historyHeight":20,"historyAnimation":"hold","drawDecay":0,
+            "tickInterval":50,"tickLength":10,"tickWidth":4,"tickColor":"0000FFFF","tickLabels":true,
             "averageMethod":"ema","alpha":1,"averageLine":false,"markerImage":"fx",
             "markerWidth":16,"markerHeight":10,"markerGap":4,"markerPosition":"top"}],
         "destination":[{"id":"test","dst":[{"x":10,"y":80,"w":300,"h":20}]}]
@@ -58,6 +59,7 @@ fn timing_effects_json_skin_shares_sheet_and_draws_outside_strip() {
     let pixel = |y: usize| &pixels[(y * 320 + 190) * 4..][..3];
     assert_eq!(pixel(71), [255, 0, 0], "static marker above strip");
     assert_eq!(pixel(90), [0, 255, 0], "last frame of hit animation");
+    assert_eq!(&pixels[(90 * 320 + 210) * 4..][..3], [0, 0, 255], "50ms tick");
 }
 
 #[test]

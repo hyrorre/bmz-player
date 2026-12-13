@@ -168,6 +168,7 @@ fn main() -> Result<()> {
         snapshot.total_notes = 2000;
         if let Some(seconds) = graph_seconds {
             snapshot.play_note_graphs = PlayNoteGraphs {
+                timing_stats: None,
                 notes: vec![ResultNoteGraphBucket { values: [1, 2, 3, 1, 2, 12, 0] }; seconds]
                     .into(),
                 judge: vec![ResultJudgeGraphBucket { values: [4, 9, 4, 2, 1, 1] }; seconds].into(),

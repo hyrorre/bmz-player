@@ -88,17 +88,21 @@ pub(in crate::skin::document_render) fn play_timing_items(
         left = left.max(slow);
         right = right.max(fast);
     }
-    // Bound the grid work even for an untrusted, oversized time range.
-    let ticks = (center / 10.) as i32;
-    if ticks <= 1024 {
-        for tick in -ticks..=ticks {
-            stripe(
-                &mut items,
-                tick as f32 * 10. * step,
-                step,
-                height,
-                Color::rgba(0., 0., 0., 0.25),
-            );
+    if fx.has_ticks() {
+        effects.ticks(&mut items, center, step, step, reverse);
+    } else {
+        // Bound the grid work even for an untrusted, oversized time range.
+        let ticks = (center / 10.) as i32;
+        if ticks <= 1024 {
+            for tick in -ticks..=ticks {
+                stripe(
+                    &mut items,
+                    tick as f32 * 10. * step,
+                    step,
+                    height,
+                    Color::rgba(0., 0., 0., 0.25),
+                );
+            }
         }
     }
 
@@ -118,15 +122,16 @@ pub(in crate::skin::document_render) fn play_timing_items(
         let decay =
             if visualizer.draw_decay == 1 && window > 1 { i as f32 / window as f32 } else { 1. };
         let offset = -(delta as f32) * rate;
-        let age = state.hit_clock_ms.saturating_sub(state.hit_times_ms[slot]);
-        if let Some(alpha) = effects.history(
+        if let Some(color) = effects.history(
             &mut items,
             if reverse { -offset } else { offset },
-            age,
+            state,
+            slot,
             (i + 1) as f32 / window as f32,
             decay,
+            line,
         ) {
-            stripe(&mut items, offset, width, height * decay, line.with_alpha(line.a * alpha));
+            stripe(&mut items, offset, width, height * decay, color);
         }
     }
     if let Some(value) = state.timing_average.get(&visualizer.id) {

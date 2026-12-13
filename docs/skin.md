@@ -1125,6 +1125,78 @@ table.insert(skin.destination, {id = "timing", dst = {{x = 100, y = 120, w = 401
   履歴は判定ごとの譜面時刻、`markerTrigger` は `scene`（既定、シーン開始）または
   `average`（直近判定）を起点にします。履歴の上に平均線、その上にマーカーを描きます。
 
+### 判定ごとの画像と色、最新判定、目盛り
+
+以下はLuaでの例です。`pg` と `flash` は `skin.image` で定義した画像IDです。
+各項目はJSONの同名フィールドにも指定できます。
+
+```lua
+skin.hiterrorvisualizer = {{
+    id = "history", width = 301, judgeWidthMillis = 150,
+    historyPgreatImage = "pg", historyBadColor = "FF6060FF",
+    historyFastColor = "68DDFFFF", historySlowColor = "FFB760FF",
+    latestImage = "flash", latestColor = "FFFFFFFF",
+    historyWidth = 6, historyHeight = 24, historyAnimation = "hold",
+    tickInterval = 25, tickLength = 8, tickWidth = 1, tickColor = "FFFFFF80",
+    tickLabels = true, tickLabelSize = 12, tickLabelColor = "FFFFFFFF"
+}}
+```
+
+| 対象 | 画像 | 色（RRGGBBAA） |
+|---|---|---|
+| 最新の1件 | `latestImage` | `latestColor` |
+| PGREAT | `historyPgreatImage` | `historyPgreatColor` |
+| GREAT | `historyGreatImage` | `historyGreatColor` |
+| GOOD | `historyGoodImage` | `historyGoodColor` |
+| BAD | `historyBadImage` | `historyBadColor` |
+| FAST | `historyFastImage` | `historyFastColor` |
+| SLOW | `historySlowImage` | `historySlowColor` |
+
+画像と色はそれぞれ、最新の1件 → 実際の判定種別 → FAST / SLOW → 通常表示の順で選びます。
+時差がちょうど0の場合はFAST / SLOWを適用しません。1ms未満の時差も符号を区別します。
+色は線の色を置き換え、画像の場合は画像に乗算します。色を省略した画像は元の色を使います。
+従来のhiterrorの`colorMode=1`は判定幅から色を選ぶため、実際の判定種別による指定と区別してください。
+最新判定の強調は中央線より手前、平均線とマーカーより奥に描きます。次の判定が入ると通常の履歴に戻ります。
+寿命、フェード、アニメーションの起点は元の判定時刻を引き継ぎます。
+
+目盛りはtimingで既定10ms間隔、hiterrorで既定非表示です。
+`tickInterval` は間隔（ms、0で非表示）、`tickLength` は中央から上下に伸びる線の全長（既定はグラフ高）、
+`tickWidth` は太さ（timingでは1ms分、hiterrorでは1スキン座標単位）です。
+`tickColor` は既定で黒の25%不透明です。hiterrorではこれらの指定または`tickLabels=true`で目盛りが有効になります。
+片側1,024本を超える設定では目盛りとラベルを描きません。
+`tickLabels=true` でグラフ下に符号付きのms値を表示します。負がFAST、正がSLOWで、左右反転にも追従します。
+`tickLabelSize` は既定12、`tickLabelColor` は既定白です。
+
+### 判定時差の平均と標準偏差を独立して表示する
+
+PlayとResultで同じ数値参照を使えます。visualizerの配置は不要です。
+平均はFASTが正、SLOWが負で、標準偏差は母標準偏差です。
+
+| 集計 | 平均の整数部 / 小数部 | 標準偏差の整数部 / 小数部 |
+|---|---|---|
+| 曲の先頭からの累積（Resultと同じ集計） | 374 / 375 | 376 / 377 |
+| 直近の判定（BMZ拡張） | 19265 / 19266 | 19267 / 19268 |
+
+`value.ref` と `main_state.number(id)` はmsの整数部と小数部2桁を別々に返します。
+平均−3.45msなら −3 と −45、−0.65msなら 0 と −65 です。
+累積はResultと同じ整数msの分布（±150ms、範囲内が空なら全計測値）を使います。
+直近はPGREAT〜BADをマイクロ秒精度で集計します。判定前は直近の数値画像は非表示、Luaの数値は0です。
+
+JSON / Luaの `value` と `text` では直近の参照ごとに `windowLength` を指定できます。
+省略時は100件、指定値は1〜100に制限し、判定が少ない場合は取得済みの件数で計算します。
+累積や各visualizerの履歴数・EMAには影響しません。Luaの `main_state.number(id)` と
+`main_state.text(id)` から直接参照する場合は最大100件です。
+
+`text.ref` は19265で平均（`+3.40ms`）、19267で標準偏差（`4.05ms`）を表示し、判定前は空文字列です。
+次の例は直近30件の平均を表示します。
+
+```json
+{
+  "text": [{"id":"avg","font":"ui","size":18,"ref":19265,"windowLength":30}],
+  "destination": [{"id":"avg","dst":[{"x":100,"y":50,"w":120,"h":18}]}]
+}
+```
+
 ## Playのヒットエラービジュアライザー
 
 JSON / Luaの`hiterrorvisualizer`は、直近100件のPGREAT / GREAT / GOOD / BADのタイミングを

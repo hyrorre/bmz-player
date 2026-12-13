@@ -433,6 +433,40 @@ fn judged(id: u32) -> JudgementEvent {
 }
 
 #[test]
+fn live_timing_stats_match_result_before_graph_refresh_and_after_revisions() {
+    let mut chart = chart();
+    chart.end_time = TimeUs(2_000_000);
+    chart.lane_notes[Lane::Key1.index()] = vec![note(1, 0), note(2, 1_000_000), note(3, 1_000_000)];
+    let cache = crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&chart);
+    let mut graphs = cache.play_note_graphs.clone();
+    let mut judgements = std::collections::HashMap::new();
+    let mut tracker = PlayJudgeGraphTracker::new(&chart, &judgements, &graphs);
+    assert_eq!(graphs.timing_stats, None);
+    for (id, judge, us, expected) in [
+        (1, Judge::Poor, 200_500, (-200.5, 0.)),
+        (2, Judge::Great, -5_999, (5., 0.)),
+        (3, Judge::Great, 6_700, (-0.5, 5.5)),
+        (3, Judge::Great, 4_700, (0.5, 4.5)),
+        (
+            1,
+            Judge::Bad,
+            -150_999,
+            (151. / 3., ((25_f32 + 16. + 22500.) / 3. - (151_f32 / 3.).powi(2)).sqrt()),
+        ),
+    ] {
+        judgements.insert(NoteId(id), detail(judge, us));
+        tracker.record(&judgements, &[judged(id), judged(id)]);
+        tracker.publish(Duration::ZERO, &mut graphs);
+        let result =
+            ResultGraphCollector::default().snapshot_for_result_parts(&chart, &judgements, None);
+        assert_eq!(graphs.timing_stats, result.timing_metrics.stats);
+        assert_eq!(graphs.timing_stats.unwrap().0, expected.0);
+        assert!((graphs.timing_stats.unwrap().1 - expected.1).abs() < 0.0001);
+    }
+    assert_eq!(graphs.judge[1].values[0], 2);
+}
+
+#[test]
 fn play_judge_graph_tracker_publishes_at_most_every_750_ms_like_the_result_buckets() {
     let mut chart = chart();
     chart.end_time = TimeUs(2_000_000);
