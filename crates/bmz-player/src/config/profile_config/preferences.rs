@@ -164,6 +164,12 @@ pub struct ReplayConfig {
     pub slot_rules: [ReplaySlotRule; 4],
 }
 
+impl ReplayConfig {
+    pub(crate) fn auto_save_enabled(&self) -> bool {
+        self.auto_save && self.slot_rules.iter().any(|rule| *rule != ReplaySlotRule::Disabled)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiConfig {
     #[serde(

@@ -338,7 +338,8 @@ impl WinitApp {
                         course_result.course_score_id = Some(course_score_id);
                         course_result.course_played_at = Some(played_at);
                         course_result.stage_replays = stage_replays;
-                        let auto_save = !any_assist && self.boot.profile_config.replay.auto_save;
+                        let auto_save =
+                            !any_assist && self.boot.profile_config.replay.auto_save_enabled();
                         let replay_complete = auto_save
                             && self
                                 .boot

@@ -275,7 +275,8 @@ fn save_existing_replay_to_slot_reuses_the_history_file() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     let (paths, mut score_db) = manual_replay_fixture(root);
-    let config = ReplayConfig { auto_save: true, slot_rules: [ReplaySlotRule::Disabled; 4] };
+    let mut config = ReplayConfig { auto_save: true, slot_rules: [ReplaySlotRule::Disabled; 4] };
+    config.slot_rules[3] = ReplaySlotRule::Always;
     let result = play_result(false);
     let mut stored = store_play_result(
         &mut score_db,
@@ -286,6 +287,7 @@ fn save_existing_replay_to_slot_reuses_the_history_file() {
     )
     .unwrap();
     let before = stored.replay_path.clone();
+    assert_eq!(stored.slot_paths[3].as_ref(), Some(&before));
     let saved = save_manual_slot(&mut score_db, &paths, &result, &mut stored, 2)
         .unwrap()
         .expect("manual slot path");
@@ -302,9 +304,39 @@ fn save_existing_replay_to_slot_reuses_the_history_file() {
 
 #[test]
 fn manual_save_when_auto_save_is_off_writes_one_history_file_and_reuses_it() {
+    check_deferred_manual_save(ReplayConfig {
+        auto_save: false,
+        slot_rules: [ReplaySlotRule::Always; 4],
+    });
+}
+
+#[test]
+fn all_slots_disabled_defers_replay_until_manual_save() {
+    check_deferred_manual_save(ReplayConfig {
+        auto_save: true,
+        slot_rules: [ReplaySlotRule::Disabled; 4],
+    });
+}
+
+#[test]
+fn dropping_unsaved_replay_with_all_slots_disabled_leaves_no_file() {
+    let config = ReplayConfig { auto_save: true, slot_rules: [ReplaySlotRule::Disabled; 4] };
     let temp = tempfile::tempdir().unwrap();
     let (paths, mut db) = manual_replay_fixture(temp.path());
-    let config = ReplayConfig { auto_save: false, slot_rules: [ReplaySlotRule::Always; 4] };
+    let result = play_result(false);
+    let unsaved =
+        store_play_result(&mut db, &paths, &config, &result, manual_replay_request(1_700_000_070))
+            .unwrap();
+    let id = unsaved.score_history_id;
+    assert!(unsaved.pending_replay.is_some());
+    drop(unsaved);
+    assert!(!paths.replay_dir.exists());
+    assert!(db.replay_path_for_history(id).unwrap().is_none());
+}
+
+fn check_deferred_manual_save(config: ReplayConfig) {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
     let result = play_result(false);
     let request = manual_replay_request(1_700_000_071);
     let mut stored = store_play_result(&mut db, &paths, &config, &result, request).unwrap();
