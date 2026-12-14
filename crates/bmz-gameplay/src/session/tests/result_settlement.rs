@@ -1043,6 +1043,23 @@ fn pending_scratch_edges_keep_their_own_origin_until_delivery() {
     assert!(!live.lane_key_hold[i].is_analog());
     advance_at(&mut live, &mut audio, 170_000);
     assert!(live.lane_key_hold[i].is_analog());
+    keys.0.lock().unwrap().push(DeviceInputEvent {
+        device: DeviceId(2),
+        control: PhysicalControl::GamepadButton("Axis2+".into()),
+        kind: InputKind::Release,
+        timestamp: DeviceTimestamp::Unknown,
+        bounce_policy: crate::input::backend::InputBouncePolicy::AnalogScratch,
+    });
+    advance_at(&mut live, &mut audio, 180_000);
+    advance_at(&mut live, &mut audio, 230_000);
+    assert!(!live.lane_key_hold[i].is_analog());
+    assert!(live.lane_keyon_started_at[i].is_some());
+    assert!(live.lane_keyoff_started_at[i].is_none());
+    keys.release();
+    advance_at(&mut live, &mut audio, 240_000);
+    advance_at(&mut live, &mut audio, 290_000);
+    assert!(live.lane_keyon_started_at[i].is_none());
+    assert_eq!(live.lane_keyoff_started_at[i], Some(TimeUs(290_000)));
 }
 
 #[test]

@@ -88,8 +88,9 @@ pub fn update_recent_inputs(session: &mut GameSession, inputs: &[InputEvent], no
 /// A directionless key and the two scratch directions can be held independently.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LaneKeyHold {
+    digital: [bool; 3],
     analog: [bool; 3],
-    held: [bool; 3],
+    last_analog: [bool; 3],
     pub direction: Option<ScratchDirection>,
 }
 
@@ -129,7 +130,12 @@ impl LaneKeyHold {
     }
 
     pub fn is_analog(&self) -> bool {
-        self.analog[Self::slot(self.direction)]
+        let slot = Self::slot(self.direction);
+        self.analog[slot] && (!self.digital[slot] || self.last_analog[slot])
+    }
+
+    fn held(&self, slot: usize) -> bool {
+        self.digital[slot] || self.analog[slot]
     }
 
     pub fn update_with_origin(
@@ -139,13 +145,19 @@ impl LaneKeyHold {
         analog: bool,
     ) {
         use ScratchDirection::{Down, Up};
-        self.analog[Self::slot(direction)] = analog && kind == InputKind::Press;
-        self.held[Self::slot(direction)] = kind == InputKind::Press;
+        let slot = Self::slot(direction);
+        let source = if analog { &mut self.analog } else { &mut self.digital };
+        source[slot] = kind == InputKind::Press;
+        if kind == InputKind::Press {
+            self.last_analog[slot] = analog;
+        }
         self.direction = if kind == InputKind::Press {
             direction
-        } else if self.held[1] {
+        } else if self.held(Self::slot(self.direction)) {
+            self.direction
+        } else if self.held(1) {
             Some(Up)
-        } else if self.held[2] {
+        } else if self.held(2) {
             Some(Down)
         } else {
             None
@@ -153,7 +165,7 @@ impl LaneKeyHold {
     }
 
     pub fn is_held(self) -> bool {
-        self.held.contains(&true)
+        self.digital.contains(&true) || self.analog.contains(&true)
     }
 }
 
@@ -557,7 +569,7 @@ pub(super) fn release_unpaired_replay_keys(session: &mut GameSession, end: TimeU
         }
         for direction in [None, Some(ScratchDirection::Up), Some(ScratchDirection::Down)] {
             let slot = LaneKeyHold::slot(direction);
-            if held.held[slot] && next[i][slot] != Some(InputKind::Release) {
+            if held.held(slot) && next[i][slot] != Some(InputKind::Release) {
                 held.update(InputKind::Release, direction);
             }
         }

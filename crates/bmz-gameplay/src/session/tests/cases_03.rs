@@ -823,9 +823,29 @@ fn scratch_release_restores_the_origin_of_the_remaining_direction() {
         hold.update_with_origin(InputKind::Press, Some(ScratchDirection::Up), analog);
         hold.update_with_origin(InputKind::Press, Some(ScratchDirection::Down), !analog);
         assert_eq!(hold.is_analog(), !analog);
-        hold.update(InputKind::Release, Some(ScratchDirection::Down));
+        hold.update_with_origin(InputKind::Release, Some(ScratchDirection::Down), !analog);
         assert_eq!(hold.direction, Some(ScratchDirection::Up));
         assert_eq!(hold.is_analog(), analog);
+    }
+}
+
+#[test]
+fn same_direction_release_only_clears_its_source() {
+    for direction in [Some(ScratchDirection::Up), Some(ScratchDirection::Down), None] {
+        for first in [false, true] {
+            for released in [false, true] {
+                let mut hold = LaneKeyHold::default();
+                hold.update_with_origin(InputKind::Press, direction, first);
+                hold.update_with_origin(InputKind::Press, direction, !first);
+                assert_eq!(hold.is_analog(), !first);
+                hold.update_with_origin(InputKind::Release, direction, released);
+                assert!(hold.is_held());
+                assert_eq!(hold.direction, direction);
+                assert_eq!(hold.is_analog(), !released);
+                hold.update_with_origin(InputKind::Release, direction, !released);
+                assert!(!hold.is_held());
+            }
+        }
     }
 }
 
