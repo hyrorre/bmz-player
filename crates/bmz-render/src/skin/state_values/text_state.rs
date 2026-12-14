@@ -41,7 +41,7 @@ pub(super) fn skin_state_text_with_draw_state(
 ) -> String {
     if let Some(property) = &text.value {
         if let Some(id) = property.resolve_id(PropertyFamily::String) {
-            return skin_main_state_text(id, draw_state, state);
+            return skin_text_with_window(id, draw_state, state, text.window_length);
         }
         let expression = property.expression().unwrap_or_default();
         if let Some(draw_state) = draw_state
@@ -98,7 +98,9 @@ pub(super) fn skin_state_text_with_draw_state(
         return text.constant_text.clone();
     }
     if let Some(ref_id) = text.number_ref {
-        let Some(value) = draw_state.and_then(|state| skin_state_number(ref_id, state)) else {
+        let Some(value) =
+            draw_state.and_then(|state| skin_number_with_window(ref_id, state, text.window_length))
+        else {
             return String::new();
         };
         let width = text.digit.clamp(0, 64) as usize;
@@ -172,7 +174,7 @@ pub(super) fn skin_state_text_with_draw_state(
         }
         _ => {}
     }
-    skin_main_state_text(text.ref_id, draw_state, state)
+    skin_text_with_window(text.ref_id, draw_state, state, text.window_length)
 }
 
 fn is_select_bar_text_id(id: &str) -> bool {
@@ -194,6 +196,15 @@ pub(super) fn skin_main_state_text(
     draw_state: Option<&SkinDrawState>,
     state: &SkinTextState<'_>,
 ) -> String {
+    skin_text_with_window(ref_id, draw_state, state, None)
+}
+
+fn skin_text_with_window(
+    ref_id: i32,
+    draw_state: Option<&SkinDrawState>,
+    state: &SkinTextState<'_>,
+    window: Option<i32>,
+) -> String {
     if let Some(value) = crate::scene::detail_options::text(
         ref_id,
         draw_state.and_then(|state| state.detail_options.as_deref()),
@@ -213,6 +224,18 @@ pub(super) fn skin_main_state_text(
         };
     }
     match ref_id {
+        SKIN_REF_BMZ_RECENT_TIMING | SKIN_REF_BMZ_RECENT_STDDEV => draw_state
+            .and_then(|state| recent_timing_stats(state, window))
+            .map(|(mean, deviation)| {
+                if ref_id == SKIN_REF_BMZ_RECENT_TIMING {
+                    let sign = if mean < 0 { "-" } else { "+" };
+                    let magnitude = mean.unsigned_abs();
+                    format!("{sign}{}.{:02}ms", magnitude / 100, magnitude % 100)
+                } else {
+                    format!("{}.{:02}ms", deviation / 100, deviation % 100)
+                }
+            })
+            .unwrap_or_default(),
         SKIN_TEXT_BMZ_SELECT_BATTLE_NAME..=SKIN_TEXT_BMZ_SELECT_BATTLE_DOUBLE => draw_state
             .filter(|state| state.select_screen)
             .and_then(|state| state.select_battle.as_ref())
@@ -465,6 +488,8 @@ pub(super) fn lua_main_state_text_values(
         1031,
         1900,
         SKIN_REF_BMZ_BASE_HISPEED,
+        SKIN_REF_BMZ_RECENT_TIMING,
+        SKIN_REF_BMZ_RECENT_STDDEV,
         SKIN_REF_BMZ_HISPEED_CONFIG,
         SKIN_TEXT_BMZ_DAILY_RANK,
         SKIN_REF_BMZ_SCORE_GRADE_CURRENT,

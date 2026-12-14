@@ -706,6 +706,7 @@ pub(super) trait SkinDocumentRenderInternal {
     fn hiterror_visualizer_render_items(
         &self,
         visualizer: &SkinHitErrorVisualizerDef,
+        sources: &HashMap<String, SkinDocumentTexture>,
         destination: &SkinDestinationDef,
         frame: ResolvedSkinFrame,
         state: &SkinDrawState,
@@ -725,6 +726,7 @@ pub(super) trait SkinDocumentRenderInternal {
     fn timing_visualizer_render_items(
         &self,
         visualizer: &SkinTimingVisualizerDef,
+        sources: &HashMap<String, SkinDocumentTexture>,
         destination: &SkinDestinationDef,
         frame: ResolvedSkinFrame,
         state: &SkinDrawState,
@@ -847,7 +849,7 @@ pub(super) trait SkinDocumentRenderInternal {
 
 mod core;
 pub(in crate::skin) use core::static_image_destination_cacheable;
-mod graph;
+pub(super) mod graph;
 mod play;
 mod select;
 

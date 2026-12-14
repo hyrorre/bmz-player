@@ -1052,12 +1052,164 @@ beatorajaの`SkinTimingVisualizer`に合わせ、中央を0msとして**SLOWを�
 - 線には`lineColor`を使い、古い線ほど薄くします。`drawDecay=1`では古い線ほど縦の中央へ短くします。
   0では高さを保ちます。90度単位の回転に対応します。
 
+## Playの判定履歴と平均マーカー（BMZ拡張）
+
+Playの`timingvisualizer`と`hiterrorvisualizer`に共通です。LuaとJSONで同じ項目を
+visualizerの直下に指定します。Resultの判定分布や採点、リプレイの保存形式には影響しません。
+
+### 上端の▼で平均を表示する例（Lua）
+
+```lua
+skin.timingvisualizer = {{
+    id = "timing", width = 401, judgeWidthMillis = 100, lineWidth = 2,
+    direction = "fast_left", windowLength = 100, drawDecay = 0,
+    historyLifetime = 2000, historyFade = "linear",
+    averageMethod = "ema", alpha = 0.1, averageSmoothing = 80,
+    averageLine = false, markerShape = "triangle", markerPosition = "top",
+    markerWidth = 16, markerHeight = 10, markerGap = 3, markerColor = "FFFFFFFF"
+}}
+table.insert(skin.destination, {id = "timing", dst = {{x = 100, y = 120, w = 401, h = 40}}})
+```
+
+### 履歴と平均を連番画像にする例（JSON）
+
+```json
+{
+  "source": [{"id":"fx","path":"parts/timing.png"}],
+  "image": [
+    {"id":"hit","src":"fx","x":0,"y":0,"w":256,"h":64,"divx":16,"cycle":320},
+    {"id":"arrow","src":"fx","x":0,"y":64,"w":384,"h":24,"divx":16,"cycle":800}
+  ],
+  "hiterrorvisualizer": [{
+    "id":"timing","historyImage":"hit","historyWidth":16,"historyHeight":64,
+    "historyAnimation":"once","historyLifetime":320,"drawDecay":0,
+    "averageMethod":"ema","alpha":0.1,"averageLine":false,
+    "markerImage":"arrow","markerWidth":24,"markerHeight":24,
+    "markerPosition":"top","markerGap":4,"markerAnimation":"loop","markerTrigger":"scene"
+  }],
+  "destination": [{"id":"timing","dst":[{"x":100,"y":120,"w":301,"h":64}]}]
+}
+```
+
+### 既定値と優先順位
+
+- `direction` は `fast_left` / `fast_right`。省略するとtimingはFASTが右、hiterrorは左です。
+  判定幅の帯、履歴、平均をまとめて反転します。負の配置幅による左右反転はその後に適用します。
+- `windowLength` は履歴数の上限（1〜100）。既定値はtimingが100、hiterrorが30です。
+  `historyLifetime` は各判定からの寿命（ms）。省略時は件数だけで管理します。
+  `historyFade` の省略時は既存の件数・判定色による透明度、`none` は減衰なし、
+  `linear` は寿命まで直線的に透明になります（寿命未指定時は既存の透明度）。
+  `drawDecay=1` は件数に応じて高さを縮め、0は高さを維持します。
+- `averageMethod` の省略時はtimingでは平均を表示せず、hiterrorでは従来のフレーム単位のEMAを使います。
+  `none` は平均表示を無効にします。`ema` は初期値0からPGREAT〜BADを発生順に処理し、
+  判定ごとに「平均 + `alpha` × (時差 − 平均)」を計算します。最初の判定までは非表示です。
+  `alpha` は0〜1（既定0.1）、`averageSmoothing` は新しい平均位置までの線形補間時間（ms、既定0）。
+  同時押しも個別に数えます。巻き戻し時や更新間隔が履歴容量の100件を超えた場合は、
+  保持している直近最大100件から再計算します。履歴画像の寿命は平均に影響しません。
+- `averageLine`（真偽値）は平均線だけを切り替えます。既定はtimingのEMAで表示、hiterrorは`emaMode`に従います。
+  `markerShape` は `none` / `triangle`。明示すると`emaMode`の三角指定より優先します。
+  hiterrorの`emaMode=2` / `3`では、既存の三角に指定した項目だけを上書きします。
+  例えば`markerColor="FF0000FF"`だけなら、上端内側の位置、内部画像から算出した幅・高さ、
+  平均線の色と位置はそのままで、三角だけが赤くなります。`markerImage`にも未指定の位置と寸法を引き継ぎます。
+- `markerPosition` は上側の▼（`top`）、下側の▲（`bottom`）、内側の
+  `top_inside` / `bottom_inside`。外側はグラフの縁を越えて描画し、destinationのクリップには従います。
+  既存の三角がない場合は`top`、`markerWidth` / `markerHeight` は16×10が既定です。
+  明示した高さは1〜1024、`markerGap` は縁との間隔（既定0）です。
+  `markerColor` は三角の色（RRGGBBAA、省略時はtimingのlineColorまたはhiterrorのemaColor）です。
+- `historyImage` と `markerImage` はimageの文字列ID。履歴線と三角をそれぞれ置き換えます。
+  不正なIDや画像範囲は警告し、線・三角に戻します。`historyWidth` / `historyHeight` は
+  履歴画像のサイズ（既定は幅2、グラフと同じ高さ）。寸法と間隔はスキン座標です。
+- `historyAnimation` / `markerAnimation` は `static`（既定、先頭コマ）、`once`（1周後に消去）、
+  `hold`（最終コマで停止）、`loop`（繰り返し）。imageの`divx` × `divy`を左上から横順に再生し、
+  `cycle` が1周のmsです。0以下では先頭コマを表示します。画像側の`timer`は使いません。
+  履歴は判定ごとの譜面時刻、`markerTrigger` は `scene`（既定、シーン開始）または
+  `average`（直近判定）を起点にします。履歴の上に平均線、その上にマーカーを描きます。
+
+### 判定ごとの画像と色、最新判定、目盛り
+
+以下はLuaでの例です。`pg` と `flash` は `skin.image` で定義した画像IDです。
+各項目はJSONの同名フィールドにも指定できます。
+
+```lua
+skin.hiterrorvisualizer = {{
+    id = "history", width = 301, judgeWidthMillis = 150,
+    historyPgreatImage = "pg", historyBadColor = "FF6060FF",
+    historyFastColor = "68DDFFFF", historySlowColor = "FFB760FF",
+    latestImage = "flash", latestColor = "FFFFFFFF",
+    historyWidth = 6, historyHeight = 24, historyAnimation = "hold",
+    tickInterval = 25, tickLength = 8, tickWidth = 1, tickColor = "FFFFFF80",
+    tickLabels = true, tickLabelSize = 12, tickLabelColor = "FFFFFFFF"
+}}
+```
+
+| 対象 | 画像 | 色（RRGGBBAA） |
+|---|---|---|
+| 最新の1件 | `latestImage` | `latestColor` |
+| PGREAT | `historyPgreatImage` | `historyPgreatColor` |
+| GREAT | `historyGreatImage` | `historyGreatColor` |
+| GOOD | `historyGoodImage` | `historyGoodColor` |
+| BAD | `historyBadImage` | `historyBadColor` |
+| FAST | `historyFastImage` | `historyFastColor` |
+| SLOW | `historySlowImage` | `historySlowColor` |
+
+画像と色はそれぞれ、最新の1件 → 実際の判定種別 → FAST / SLOW → 通常表示の順で選びます。
+時差がちょうど0の場合はFAST / SLOWを適用しません。1ms未満の時差も符号を区別します。
+色は線の色を置き換え、画像の場合は画像に乗算します。色を省略した画像は元の色を使います。
+従来のhiterrorの`colorMode=1`は判定幅から色を選ぶため、実際の判定種別による指定と区別してください。
+最新判定の強調は中央線より手前、平均線とマーカーより奥に描きます。次の判定が入ると通常の履歴に戻ります。
+寿命、フェード、アニメーションの起点は元の判定時刻を引き継ぎます。
+
+目盛りはtimingで既定10ms間隔、hiterrorで既定非表示です。
+timingで目盛りをカスタマイズすると、目盛りとラベルの位置は履歴線と同じ `width` 基準になります。
+目盛りの指定を省略した場合は従来どおり配置幅を基準に描画します。
+`tickInterval` は間隔（ms、0で非表示）、`tickLength` は中央から上下に伸びる線の全長（既定はグラフ高）、
+`tickWidth` は太さ（timingでは1ms分、hiterrorでは1スキン座標単位）です。
+`tickColor` は既定で黒の25%不透明です。hiterrorではこれらの指定または`tickLabels=true`で目盛りが有効になります。
+片側1,024本を超える設定では目盛りとラベルを描きません。
+`tickLabels=true` でグラフ下に符号付きのms値を表示します。負がFAST、正がSLOWで、左右反転にも追従します。
+`tickLabelSize` は既定12、`tickLabelColor` は既定白です。
+
+### 判定時差の平均と標準偏差を独立して表示する
+
+PlayとResultで同じ数値参照を使えます。visualizerの配置は不要です。
+平均はFASTが正、SLOWが負で、標準偏差は母標準偏差です。
+
+| 集計 | 平均の整数部 / 小数部 | 標準偏差の整数部 / 小数部 |
+|---|---|---|
+| 曲の先頭からの累積（Resultと同じ集計） | 374 / 375 | 376 / 377 |
+| 直近の判定（BMZ拡張） | 19265 / 19266 | 19267 / 19268 |
+
+`value.ref` と `main_state.number(id)` はmsの整数部と小数部2桁を別々に返します。
+平均−3.45msなら −3 と −45、−0.65msなら 0 と −65 です。
+累積はResultと同じ整数msの分布（±150ms、範囲内が空なら全計測値）を使います。
+直近はPGREAT〜BADをマイクロ秒精度で集計します。判定前は直近の数値画像は非表示、Luaの数値は0です。
+
+JSON / Luaの `value` と `text` では直近の参照ごとに `windowLength` を指定できます。
+数値IDを `ref` と `value` のどちらで指定しても同じ件数を使います。
+直近の平均と標準偏差は集計後に0.01ms未満を切り捨てます（符号は絶対値の切り捨て後に適用）。
+省略時は100件、指定値は1〜100に制限し、判定が少ない場合は取得済みの件数で計算します。
+累積や各visualizerの履歴数・EMAには影響しません。Luaの `main_state.number(id)` と
+`main_state.text(id)` から直接参照する場合は最大100件です。
+
+`text.ref` は19265で平均（`+3.40ms`）、19267で標準偏差（`4.05ms`）を表示し、判定前は空文字列です。
+次の例は直近30件の平均を表示します。
+
+```json
+{
+  "text": [{"id":"avg","font":"ui","size":18,"ref":19265,"windowLength":30}],
+  "destination": [{"id":"avg","dst":[{"x":100,"y":50,"w":120,"h":18}]}]
+}
+```
+
 ## Playのヒットエラービジュアライザー
 
 JSON / Luaの`hiterrorvisualizer`は、直近100件のPGREAT / GREAT / GOOD / BADのタイミングを
 使います。FASTは左、SLOWは右です。`width`は内部画像の横幅、`lineWidth`はその画像内の
 線幅（1〜4）で、座標・線幅・高さをdestination全体へ拡縮します。画像の端を越えた線は
 内部画像の範囲で切り、通常画像や他のグラフの座標計算は変えません。
+目盛りと数値ラベルも、内部画像で整数座標に変換した判定線の中心に合わせます。
+`destination` の `angle` を90度単位で指定すると、判定線、中央線、目盛り、履歴画像、
+平均線とマーカーが同じ中心を軸に回転します。数値ラベルは配置だけを回転し、文字は水平に保ちます。
 
 - `hiterrorMode=1`で個別の判定線を描きます。0でも中央線とEMAは残ります。
 - `windowLength`（1〜100）は表示する履歴数、`drawDecay=1`は古い線を縦の中央へ短くします。

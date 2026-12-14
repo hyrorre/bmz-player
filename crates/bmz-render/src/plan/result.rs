@@ -257,6 +257,7 @@ pub(super) fn build_result_skin_draw_state(
         score_save_enabled: Some(snapshot.score_save_enabled),
         hit_error_ring: snapshot.graph.hit_error_ring.values,
         hit_error_ring_index: snapshot.graph.hit_error_ring.index,
+        hit_details: snapshot.graph.hit_error_ring.details,
         average_timing_ms: timing_stats.map(|stats| stats.0),
         average_duration_us,
         stddev_timing_ms: timing_stats.map(|stats| stats.1),

@@ -456,6 +456,42 @@ end } } }
 "#;
 
 #[test]
+fn timing_effects_lua_matches_json() {
+    let loaded = load_fixture(
+        r#"
+        local v={id="timing",direction="fast_left",windowLength=23,historyLifetime=320,
+        historyAnimation="once",historyFade="linear",historyImage="line",averageMethod="ema",
+        historyPgreatImage="p",historyBadColor="FF0000FF",historyFastImage="early",
+        historySlowColor="00FF00FF",latestImage="glow",latestColor="ABCDEF80",
+        tickInterval=25,tickLength=6,tickWidth=2,tickColor="FF000080",tickLabels=true,
+        alpha=0.35,averageLine=false,averageSmoothing=80,markerShape="triangle",
+        markerImage="arrow",markerAnimation="loop",markerTrigger="average",markerPosition="bottom_inside"}
+        return {type=0,w=100,h=100,timingvisualizer={v},hiterrorvisualizer={v},
+            value={{id="avg",ref=19265,windowLength=20}},text={{id="sd",ref=19267,windowLength=45}}}
+    "#,
+        &LuaLoadRuntimeState::default(),
+    );
+    assert_eq!(loaded.document.value[0].window_length, Some(20));
+    assert_eq!(loaded.document.text[0].window_length, Some(45));
+    let expected = serde_json::json!({"id":"timing","direction":"fast_left","windowLength":23,"historyLifetime":320,
+        "historyAnimation":"once","historyFade":"linear","historyImage":"line","averageMethod":"ema",
+        "historyPgreatImage":"p","historyBadColor":"FF0000FF","historyFastImage":"early",
+        "historySlowColor":"00FF00FF","latestImage":"glow","latestColor":"ABCDEF80",
+        "tickInterval":25,"tickLength":6,"tickWidth":2,"tickColor":"FF000080","tickLabels":true,
+        "alpha":0.35,"averageLine":false,"averageSmoothing":80,"markerShape":"triangle",
+        "markerImage":"arrow","markerAnimation":"loop","markerTrigger":"average","markerPosition":"bottom_inside"});
+    assert_eq!(
+        loaded.document.timingvisualizer[0],
+        serde_json::from_value::<bmz_skin_document::SkinTimingVisualizerDef>(expected.clone())
+            .unwrap()
+    );
+    assert_eq!(
+        loaded.document.hiterror_visualizer[0],
+        serde_json::from_value::<bmz_skin_document::SkinHitErrorVisualizerDef>(expected).unwrap()
+    );
+}
+
+#[test]
 fn native_result_panel_reads_live_state_without_binding_legacy_variables() {
     for runtime_mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
         for kind in [7, 15] {

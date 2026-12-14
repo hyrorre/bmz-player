@@ -117,6 +117,17 @@ fn skin_difficulty_code_matches_numeric_and_case_insensitive_names() {
 }
 
 #[test]
+fn play_snapshot_exports_result_timing_numbers_without_a_visualizer() {
+    let mut snapshot = RenderSnapshot::default();
+    snapshot.play_note_graphs.timing_stats = Some((-0.75, 4.25));
+    let state = play::build_play_skin_state(&snapshot, &SkinContext::default(), 0);
+    assert_eq!(
+        [374, 375, 376, 377].map(|id| crate::skin::lua_main_state_number(id, &state)),
+        [0, -75, 4, 25]
+    );
+}
+
+#[test]
 fn play_skin_state_carries_frozen_rule_and_ln_score_policy() {
     let window = bmz_gameplay::judge::window::judge_windows_for_keymode_and_rule_mode(
         bmz_core::lane::KeyMode::K9,

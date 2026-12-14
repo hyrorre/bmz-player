@@ -184,6 +184,7 @@ fn grade_diff_destinations_use_the_fixed_next_rank_in_select_and_result() {
         SkinValueDef {
             qwilight_animation: None,
             lr2_number: false,
+            window_length: None,
             id: "RANK_Diff_Exscore".to_string(),
             src: "num".to_string(),
             x: 0,

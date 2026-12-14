@@ -5,6 +5,7 @@ use crate::skin::*;
 pub(in crate::skin::document_render) fn play_timing_items(
     document: &SkinDocument,
     visualizer: &SkinTimingVisualizerDef,
+    sources: &HashMap<String, SkinDocumentTexture>,
     destination: &SkinDestinationDef,
     frame: ResolvedSkinFrame,
     state: &SkinDrawState,
@@ -19,11 +20,14 @@ pub(in crate::skin::document_render) fn play_timing_items(
     let height = (frame.h as f32).abs();
     let blend = frame.blend(skin_blend_mode(destination.blend));
     let mut items = Vec::new();
-    let mut stripe = |offset: f32, w: f32, h: f32, color: Color| {
+    let fx = &visualizer.effects;
+    let effects = super::timing_effects::Effects::new(document, sources, fx, frame, destination);
+    let reverse = fx.direction == Some(TimingDirection::FastLeft);
+    let stripe = |items: &mut Vec<SkinRenderItem>, offset: f32, w: f32, h: f32, color: Color| {
         if color.a <= 0.0 || w <= 0.0 || h <= 0.0 {
             return;
         }
-        let offset = if frame.w < 0 { -offset } else { offset };
+        let offset = if (frame.w < 0) != reverse { -offset } else { offset };
         // k24m-wide rotates the entire strip onto the judgement line.
         let (x, y, w, h) = match frame.angle.rem_euclid(360) {
             90 => (cx, cy - offset, h, w),
@@ -59,7 +63,7 @@ pub(in crate::skin::document_render) fn play_timing_items(
     let center = visualizer.judge_width_millis.max(1) as f32;
     let columns = center * 2.0 + 1.0;
     let step = (frame.w as f32).abs() / columns;
-    stripe(0., step, height, color(&visualizer.center_color));
+    stripe(&mut items, 0., step, height, color(&visualizer.center_color));
     let colors = [
         &visualizer.pg_color,
         &visualizer.gr_color,
@@ -79,35 +83,66 @@ pub(in crate::skin::document_render) fn play_timing_items(
         let slow = area.early_ms.trunc().clamp(0., center);
         let fast = (-area.late_ms).trunc().clamp(0., center);
         let band = color(hex);
-        stripe(-(left + slow + 1.) * step / 2., (slow - left) * step, height, band);
-        stripe((right + fast + 1.) * step / 2., (fast - right) * step, height, band);
+        stripe(&mut items, -(left + slow + 1.) * step / 2., (slow - left) * step, height, band);
+        stripe(&mut items, (right + fast + 1.) * step / 2., (fast - right) * step, height, band);
         left = left.max(slow);
         right = right.max(fast);
     }
-    // Bound the grid work even for an untrusted, oversized time range.
-    let ticks = (center / 10.) as i32;
-    if ticks <= 1024 {
-        for tick in -ticks..=ticks {
-            stripe(tick as f32 * 10. * step, step, height, Color::rgba(0., 0., 0., 0.25));
+    let rate = visualizer.width.max(1) as f32 / columns;
+    if fx.has_ticks() {
+        effects.ticks(&mut items, center, rate, step, |ms| {
+            ms as f32 * rate * if reverse { 1. } else { -1. }
+        });
+    } else {
+        // Bound the grid work even for an untrusted, oversized time range.
+        let ticks = (center / 10.) as i32;
+        if ticks <= 1024 {
+            for tick in -ticks..=ticks {
+                stripe(
+                    &mut items,
+                    tick as f32 * 10. * step,
+                    step,
+                    height,
+                    Color::rgba(0., 0., 0., 0.25),
+                );
+            }
         }
     }
 
     let line = color(&visualizer.line_color);
     let width = visualizer.line_width.clamp(1, 4) as f32;
-    let rate = visualizer.width.max(1) as f32 / columns;
     let ring = &state.hit_error_ring;
     let len = ring.len();
-    let first = (state.hit_error_ring_index % len + 1) % len;
-    for (i, &delta) in ring[first..].iter().chain(&ring[..first]).enumerate() {
+    let window = visualizer.window_length.clamp(1, 100) as usize;
+    let first = (state.hit_error_ring_index % len + len + 1 - window) % len;
+    for i in 0..window {
+        let slot = (first + i) % len;
+        let delta = ring[slot];
         if delta == bmz_gameplay::hit_error::HIT_ERROR_EMPTY || (delta as f32).abs() > center {
             continue;
         }
-        let h = if visualizer.draw_decay == 1 { height * i as f32 / len as f32 } else { height };
-        stripe(
-            -(delta as f32) * rate,
+        let decay =
+            if visualizer.draw_decay == 1 && window > 1 { i as f32 / window as f32 } else { 1. };
+        let offset = -(delta as f32) * rate;
+        if let Some(color) = effects.history(
+            &mut items,
+            if reverse { -offset } else { offset },
+            state,
+            slot,
+            (i + 1) as f32 / window as f32,
+            decay,
+            line,
+        ) {
+            stripe(&mut items, offset, width, height * decay, color);
+        }
+    }
+    if let Some(value) = state.timing_average.get(&visualizer.id) {
+        effects.average(
+            &mut items,
+            if reverse { *value * rate } else { -*value * rate },
             width,
-            h,
-            line.with_alpha(line.a * (i + 1) as f32 / len as f32),
+            line,
+            state,
         );
     }
     items

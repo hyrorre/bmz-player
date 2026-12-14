@@ -975,6 +975,9 @@ pub struct SkinImageSetDef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 pub struct SkinValueDef {
+    /// BMZ recent timing statistics only. Omitted uses the entire ring.
+    #[serde(default, rename = "windowLength")]
+    pub window_length: Option<i32>,
     #[serde(default, rename = "qwilightAnimation")]
     pub qwilight_animation: Option<SkinQwilightAnimation>,
     /// LR2 CSV numbers use consecutive 10/11/24-cell frames rather than rows.
@@ -1038,6 +1041,9 @@ pub struct SkinLr2SystemFontDef {
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 pub struct SkinTextDef {
+    /// BMZ recent timing statistics only. Omitted uses the entire ring.
+    #[serde(default, rename = "windowLength")]
+    pub window_length: Option<i32>,
     #[serde(default, rename = "lr2SystemFont")]
     pub lr2_system_font: Option<SkinLr2SystemFontDef>,
     #[serde(default, deserialize_with = "deserialize_skin_id")]

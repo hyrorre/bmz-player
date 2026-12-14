@@ -48,6 +48,7 @@ impl SkinContext {
             Arc::new(crate::select_settings_dest::build_select_settings_dest_index(&document));
         let document_sources: HashMap<_, _> =
             document_sources.into_iter().map(|source| (source.source_id.clone(), source)).collect();
+        document_render::graph::timing_effects::validate(&document, &document_sources);
         let runtime_document_sources = Arc::new(Mutex::new(document_sources.clone()));
         let playfield_clip_candidate = super::play::notes_clip_candidate(&document);
         let lua_act_clicks = document_has_lua_acts(&document);

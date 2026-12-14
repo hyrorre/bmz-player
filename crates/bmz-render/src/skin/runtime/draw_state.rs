@@ -470,7 +470,7 @@ pub struct SkinDrawState {
     pub result_saved_replay_slots: [bool; 4],
     /// 閉店/FAILED 演出のタイマー経過 ms (TIMER_FAILED=3)。
     pub failed_ms: Option<i32>,
-    /// Result timing distribution average (NUMBER_AVERAGE_TIMING=374).
+    /// Play / Result timing distribution average (NUMBER_AVERAGE_TIMING=374).
     pub average_timing_ms: Option<f32>,
     /// Result全ノートの平均絶対判定ずれ us (NUMBER_AVERAGE_DURATION=372/373)。
     /// 未判定ノートは beatoraja と同じく 1,000,000us として集計する。
@@ -509,6 +509,11 @@ pub struct SkinDrawState {
     /// HitErrorVisualizer 用の直近判定タイミング (ms)。
     pub hit_error_ring: [i64; bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
     pub hit_error_ring_index: usize,
+    pub hit_times_ms: [i64; 100],
+    pub hit_details: [bmz_gameplay::hit_error::HitDetail; 100],
+    pub hit_sequence: u64,
+    pub hit_clock_ms: i64,
+    pub timing_average: HashMap<String, f32>,
     pub audio_spectrum: [f32; 32],
     /// (input-minus-note milliseconds, age milliseconds, BMZ judgment index).
     pub qwilight_timing: Vec<(f32, i32, usize)>,
@@ -839,6 +844,11 @@ impl Default for SkinDrawState {
             hit_error_ring: [bmz_gameplay::hit_error::HIT_ERROR_EMPTY;
                 bmz_gameplay::hit_error::HIT_ERROR_RING_LEN],
             hit_error_ring_index: 0,
+            hit_times_ms: [0; 100],
+            hit_details: [bmz_gameplay::hit_error::HitDetail::default(); 100],
+            hit_sequence: 0,
+            hit_clock_ms: 0,
+            timing_average: HashMap::new(),
             audio_spectrum: [0.0; 32],
             qwilight_timing: Vec::new(),
             hit_error_ema: HashMap::new(),

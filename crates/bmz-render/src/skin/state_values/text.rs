@@ -112,7 +112,7 @@ pub(super) fn skin_text_gradient(
 
 pub(super) fn skin_hex_color(value: &str) -> Option<Color> {
     let hex = value.trim().trim_start_matches('#');
-    if hex.len() != 6 && hex.len() != 8 {
+    if !hex.is_ascii() || (hex.len() != 6 && hex.len() != 8) {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()? as f32 / 255.0;
