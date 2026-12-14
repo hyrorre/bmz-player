@@ -115,6 +115,12 @@ fn kaleid_owned_select_routes_buttons_and_sibling_jumps_through_the_app() {
     assert_eq!(app.boot.profile_config.play.ghost_display, 3);
     click(&mut app, 71, 0.8);
     assert_eq!(app.select_snapshot().skin_attempt.ghost_display, 0);
+    for (arg, expected) in [(1, 0), (-1, 2)] {
+        app.boot.profile_config.play.ghost_display = u8::MAX;
+        app.execute_select_skin_event(71, arg);
+        assert_eq!(app.boot.profile_config.play.ghost_display, expected);
+    }
+    app.boot.profile_config.play.ghost_display = 0;
     app.execute_select_skin_event(71, 0);
     assert_eq!(app.boot.profile_config.play.ghost_display, 1);
     app.execute_select_skin_event(71, -1);

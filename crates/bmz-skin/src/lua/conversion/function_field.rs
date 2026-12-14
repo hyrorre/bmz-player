@@ -430,6 +430,9 @@ fn infer_act_field(
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
     native: bool,
 ) -> bool {
+    if native && !is_constant_act_candidate(lua, function) {
+        return false;
+    }
     let event_id = infer_constant_integer_at_load(function, main_state_probe).or_else(|| {
         if native {
             return None;

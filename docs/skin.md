@@ -950,7 +950,7 @@ Lua / JSONの定義を読みます。フォルダ名やファイル名は判定�
 | `op 500..=519` | 難易度順に5個ずつ、なし / あり / 1譜面 / 複数譜面 |
 | `op 520 + 10 × d + k` | 難易度はd=0〜4。k=0〜7は未プレイ / FAILED / EASY / NORMAL / HARD / FULL COMBO以上 / EX-HARD / ASSIST系 |
 
-GHOSTのイベント71は方向を省略した場合と0以上の場合に順送り、負の場合に逆送りです。
+GHOSTのイベント71は方向を省略した場合と0以上の場合に順送り、負の場合に逆送りです。設定値が3を超えている場合は表示と同じく3として切り替えます。
 GHOSTはスキン向けの表示設定です。この選曲画面とプレイ画面では
 `op 34..=37` がOFF / TYPE A / TYPE B / TYPE Cに対応します。
 [設定の保存](settings.md)も参照してください。
@@ -1852,6 +1852,7 @@ table.insert(skin.destination, {
 `bmz.result.ir_scope()` は `global` / `rival` を返します。`bmz.event` の定数名は上記actの大文字表記です。
 明示宣言時は `resultPanelDefault` より宣言を優先し、Luaのパネル変数を推論・同期しません。
 固定のイベントIDを返す `act` と、`main_state.gauge_type()` を参照する `imageset[].value` は、宣言の有無にかかわらず従来どおり組み込みイベントとゲージ種別の参照に変換します。
+明示宣言時に引数（可変長引数を含む）や外部変数を持つ `act` は、整数を返してもクリック時にLuaで実行します。
 
 #### 既存Resultスキンとの互換性
 

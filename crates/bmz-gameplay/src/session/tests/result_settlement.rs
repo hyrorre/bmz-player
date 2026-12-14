@@ -825,6 +825,51 @@ fn replay_settlement_releases_only_unpaired_directions_without_changing_results(
 }
 
 #[test]
+fn post_settlement_scratch_ignores_both_edges_of_an_unheld_direction() {
+    for projected in [false, true] {
+        let mut chart = tap_chart(TimeUs(1_000_000));
+        if projected {
+            chart.metadata.key_mode = KeyMode::K9;
+        }
+        let (mut s, _) = dx_human_session(chart, 0);
+        let lane = if projected { Lane::Key8 } else { Lane::Scratch };
+        if projected {
+            let mut mapping = Lane::ALL;
+            mapping[Lane::Scratch.index()] = Lane::Key9;
+            s.replay_lane_projection = Some(ReplayLaneProjection {
+                record_to_source: [None; LANE_COUNT],
+                playback_to_chart: mapping,
+                playback_scratch_lane_mask: Lane::ALL.map(|l| matches!(l, Lane::Key8 | Lane::Key9)),
+                active_playback_scratch_lane: Some(lane),
+            });
+        }
+        let edge = |kind, direction, time| bmz_core::replay::ReplayEvent {
+            applied_after: None,
+            lane: Lane::Scratch,
+            kind,
+            time: TimeUs(time),
+            device_kind: InputDeviceKind::Controller,
+            scratch_direction: Some(direction),
+        };
+        s.replay_player = Some(ReplayPlayer::new(vec![
+            edge(InputKind::Press, ScratchDirection::Down, 110),
+            edge(InputKind::Release, ScratchDirection::Down, 120),
+            edge(InputKind::Release, ScratchDirection::Up, 130),
+        ]));
+        let i = lane.index();
+        s.lane_key_hold[i].update(InputKind::Press, Some(ScratchDirection::Up));
+        s.lane_keyon_started_at[i] = Some(TimeUs(10));
+        super::super::input::release_unpaired_replay_keys(&mut s, TimeUs(100));
+        present_inputs_after_scoring_closed(&mut s, TimeUs(120));
+        assert_eq!(s.lane_keyon_started_at[i], Some(TimeUs(10)));
+        assert!(s.pending_skin_events.is_empty());
+        present_inputs_after_scoring_closed(&mut s, TimeUs(130));
+        assert_eq!(s.lane_keyoff_started_at[i], Some(TimeUs(130)));
+        assert_eq!(s.pending_skin_events.len(), 1);
+    }
+}
+
+#[test]
 fn replay_cleanup_respects_live_lanes_and_projected_scratch_releases() {
     let mut chart = tap_chart(TimeUs(1_000_000));
     chart.metadata.key_mode = KeyMode::K14;

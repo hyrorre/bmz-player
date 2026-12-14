@@ -55,7 +55,7 @@ impl WinitApp {
             }
             71 if self.owned_key_filter_active() => {
                 let ghost = &mut self.boot.profile_config.play.ghost_display;
-                *ghost = cycle_u8(*ghost, 4, arg >= 0);
+                *ghost = cycle_u8((*ghost).min(3), 4, arg >= 0);
                 self.boot.profile_config.updated_at = now_unix_seconds();
                 self.invalidate_play_preload();
                 self.play_system_sound(crate::system_sound::SoundType::OptionChange);

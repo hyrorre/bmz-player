@@ -22,25 +22,37 @@ pub(in crate::lua) fn infer_constant_number_at_load(
 }
 
 pub(in crate::lua) fn is_closed_lua_function(lua: &Lua, function: &Function) -> bool {
+    closed_function(lua, function, false)
+}
+
+pub(in crate::lua) fn is_constant_act_candidate(lua: &Lua, function: &Function) -> bool {
+    closed_function(lua, function, true)
+}
+
+fn closed_function(lua: &Lua, function: &Function, require_no_args: bool) -> bool {
     if function.info().what != "Lua" {
         return false;
     }
     // SAFETY: the helper only inspects its argument and balances the Lua stack.
-    unsafe { lua.create_c_function(has_function_upvalue) }
-        .and_then(|helper| helper.call::<bool>(function.clone()))
-        .is_ok_and(|has_upvalue| !has_upvalue)
+    unsafe { lua.create_c_function(function_inputs) }
+        .and_then(|helper| helper.call::<(bool, bool)>(function.clone()))
+        .is_ok_and(|(captures, args)| !captures && (!require_no_args || !args))
 }
 
-unsafe extern "C-unwind" fn has_function_upvalue(state: *mut mlua::lua_State) -> std::ffi::c_int {
-    // SAFETY: mlua supplies a live state and the caller passes a Function in
-    // slot 1. lua_getupvalue pushes one value only when an upvalue exists.
+unsafe extern "C-unwind" fn function_inputs(state: *mut mlua::lua_State) -> std::ffi::c_int {
+    // SAFETY: slot 1 is the supplied function. >u consumes its copy and
+    // initializes nups, nparams and isvararg. No other debug fields are read.
     unsafe {
-        let has_upvalue = !mlua::ffi::lua_getupvalue(state, 1, 1).is_null();
-        if has_upvalue {
-            mlua::ffi::lua_pop(state, 1);
+        let mut info = std::mem::MaybeUninit::<mlua::ffi::lua_Debug>::uninit();
+        mlua::ffi::lua_pushvalue(state, 1);
+        if mlua::ffi::lua_getinfo(state, c">u".as_ptr(), info.as_mut_ptr()) == 0 {
+            mlua::ffi::lua_pushboolean(state, 1);
+            return 1;
         }
-        mlua::ffi::lua_pushboolean(state, i32::from(has_upvalue));
-        1
+        let p = info.as_ptr();
+        mlua::ffi::lua_pushboolean(state, i32::from((*p).nups != 0));
+        mlua::ffi::lua_pushboolean(state, i32::from((*p).nparams != 0 || (*p).isvararg != 0));
+        2
     }
 }
 
