@@ -382,10 +382,15 @@ impl<'a> Effects<'a> {
         if let Some(sheet) = &self.marker {
             let age = match fx.marker_trigger.unwrap_or(MarkerTrigger::Scene) {
                 MarkerTrigger::Scene => state.elapsed_ms.max(0) as i64,
-                MarkerTrigger::Average => state
-                    .hit_clock_ms
-                    .saturating_sub(state.hit_times_ms[state.hit_error_ring_index % 100])
-                    .max(0),
+                MarkerTrigger::Average => {
+                    let slot = state.hit_error_ring_index % state.hit_error_ring.len();
+                    if state.hit_error_ring[slot] == bmz_gameplay::hit_error::HIT_ERROR_EMPTY
+                        || state.hit_times_ms[slot] > state.hit_clock_ms
+                    {
+                        return;
+                    }
+                    state.hit_clock_ms.saturating_sub(state.hit_times_ms[slot])
+                }
             };
             if let Some(uv) = sheet.uv(age, fx.marker_animation) {
                 self.image(items, sheet, uv, self.rect(x, y, w, h, false), 1., None);

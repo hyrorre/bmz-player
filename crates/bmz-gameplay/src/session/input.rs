@@ -372,12 +372,14 @@ pub fn present_inputs_after_scoring_closed(session: &mut GameSession, audio_now:
         if let Some(replay_lane_mask) = &session.replay_lane_mask {
             inputs.retain(|input| replay_lane_mask[input.lane.index()]);
         }
-        let inputs = inputs
-            .into_iter()
-            .map(|input| project_replay_input(session, input))
-            .collect::<Vec<_>>();
-        update_lane_key_states(session, &inputs);
-        for input in inputs {
+        // Drain the replay cursor, but after settlement only finish existing holds.
+        for mut input in inputs.into_iter().filter(|input| input.kind == InputKind::Release) {
+            let Some(lane) = settled_replay_lane(session, input.lane, input.scratch_direction)
+            else {
+                continue;
+            };
+            input.lane = lane;
+            update_lane_key_states(session, &[input]);
             present_unscored_input(session, input);
         }
     }
@@ -572,31 +574,48 @@ pub fn process_replay_inputs(session: &mut GameSession, audio_now: TimeUs) -> Ve
     apply_timed_inputs(session, inputs, audio_now)
 }
 
+// After settlement no press can change the source-to-chart mapping. Resolve
+// releases against the direction still held, including alternating 7→9 keys.
+fn settled_replay_lane(
+    session: &GameSession,
+    source: Lane,
+    direction: Option<ScratchDirection>,
+) -> Option<Lane> {
+    let slot = LaneKeyHold::slot(direction);
+    let held = |lane: Lane| session.lane_key_hold[lane.index()].held[slot];
+    let Some(p) = &session.replay_lane_projection else {
+        return held(source).then_some(source);
+    };
+    if source == Lane::Scratch {
+        if let Some(active) = p.active_playback_scratch_lane.filter(|&lane| held(lane)) {
+            return Some(active);
+        }
+        if let Some(lane) = Lane::ALL
+            .into_iter()
+            .find(|lane| p.playback_scratch_lane_mask[lane.index()] && held(*lane))
+        {
+            return Some(lane);
+        }
+    }
+    let lane = p.playback_to_chart[source.index()];
+    held(lane).then_some(lane)
+}
+
 /// 採点を閉じた時点の表示だけを解除する。入力・判定・記録にはイベントを追加しない。
 pub(super) fn release_unpaired_replay_keys(session: &mut GameSession, end: TimeUs) {
     let Some(player) = &session.replay_player else { return };
     if !session.lane_key_hold.iter().any(|held| held.is_held()) {
         return;
     }
-    let mut projection = session.replay_lane_projection.clone();
     let mut next = [[None; 3]; LANE_COUNT];
     // 同方向への再押下より後の Release は新しい押下に属する。
-    // 7→9 の動的割り当てもローカルのコピーだけで追い、再生位置は進めない。
     for event in &player.events[player.next_index..] {
         if session.replay_lane_mask.is_some_and(|mask| !mask[event.lane.index()]) {
             continue;
         }
-        let lane = projection.as_mut().map_or(event.lane, |p| {
-            projected_lane(
-                p,
-                &session.chart,
-                &session.judge,
-                &session.timing_map,
-                event.lane,
-                event.kind,
-                event.time,
-            )
-        });
+        let Some(lane) = settled_replay_lane(session, event.lane, event.scratch_direction) else {
+            continue;
+        };
         next[lane.index()][LaneKeyHold::slot(event.scratch_direction)].get_or_insert(event.kind);
     }
     for &lane in session.chart.metadata.key_mode.active_lanes() {

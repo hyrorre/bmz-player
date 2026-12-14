@@ -137,9 +137,10 @@ pub(in crate::skin::document_render) fn play_timing_items(
         }
     }
     if let Some(value) = state.timing_average.get(&visualizer.id) {
+        let value = value.clamp(-center, center);
         effects.average(
             &mut items,
-            if reverse { *value * rate } else { -*value * rate },
+            if reverse { value * rate } else { -value * rate },
             width,
             line,
             state,

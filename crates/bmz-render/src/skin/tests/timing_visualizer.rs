@@ -35,6 +35,49 @@ fn hit(s: &mut SkinDrawState, time: i64, delta: i64) {
 }
 
 #[test]
+fn timing_average_clamps_only_the_draw_position_for_both_directions() {
+    for (direction, sign) in [("fast_left", 1.), ("fast_right", -1.)] {
+        let mut doc = effect_document("timingvisualizer");
+        let v = &mut doc.timingvisualizer[0];
+        v.effects.direction = Some(serde_json::from_value(json!(direction)).unwrap());
+        v.judge_width_millis = 20;
+        v.alpha = 1.;
+        for delta in [-100, 100] {
+            let mut s = state();
+            hit(&mut s, 100, delta);
+            DynamicTimerRuntime::default().advance(&doc, &mut s, 100);
+            near(s.timing_average["fx"], delta as f32);
+            let items = doc.static_image_render_items(&sources(), &s);
+            let SkinRenderItem::Image { rect, .. } = items.last().unwrap() else { panic!() };
+            near(
+                rect.x + rect.width / 2.,
+                (500.5 + sign * delta.signum() as f32 * 20. * 301. / 41.) / 1000.,
+            );
+        }
+    }
+}
+
+#[test]
+fn average_triggered_image_waits_for_first_hit_in_legacy_ema_mode() {
+    let mut doc = effect_document("hiterrorvisualizer");
+    let fx = &mut doc.hiterror_visualizer[0].effects;
+    fx.average_method = None;
+    fx.history_image = None;
+    fx.marker_animation = Some(serde_json::from_value(json!("once")).unwrap());
+    let mut s = state();
+    let has_marker = |s: &SkinDrawState| {
+        doc.static_image_render_items(&sources(), s)
+            .iter()
+            .any(|item| matches!(item, SkinRenderItem::Image { .. }))
+    };
+    assert!(!has_marker(&s));
+    hit(&mut s, 0, 0);
+    assert!(has_marker(&s));
+    s.hit_clock_ms = 400;
+    assert!(!has_marker(&s));
+}
+
+#[test]
 fn timing_effects_independent_frames_lifetime_and_marker() {
     for kind in ["timingvisualizer", "hiterrorvisualizer"] {
         let doc = effect_document(kind);

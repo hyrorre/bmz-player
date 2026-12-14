@@ -34,6 +34,37 @@ fn frame(runtime: &mut LuaSkinRuntime, state: &TestLuaMainState) {
 }
 
 #[test]
+fn native_result_panel_keeps_stateful_and_parameterized_integer_actions() {
+    for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        let (_root, mut loaded) = load(
+            r#"
+            local visible = false
+            return {type=7, resultPanel={},
+                image={
+                    {id='btn',act=function() visible=not visible; return visible and 1 or 0 end},
+                    {id='arg',act=function(x) return x and 19 or 90 end},
+                    {id='args',act=function(...) return (...) or 90 end},
+                    {id='fixed',act=function() return 90 end}},
+                text={{id='status',value=function() return tostring(visible) end}}}
+        "#,
+            mode,
+        );
+        let act = image_act(&loaded.document, "btn");
+        image_act(&loaded.document, "arg");
+        image_act(&loaded.document, "args");
+        assert_eq!(loaded.document.image[3].act, Some(90));
+        let runtime = loaded.lua_runtime.as_mut().unwrap();
+        let status = callback(runtime, "$.text[1].value");
+        let state = TestLuaMainState::default();
+        for expected in ["true", "false"] {
+            runtime.begin_frame();
+            assert!(runtime.execute_act(act, 1, 0, &state));
+            assert_eq!(runtime.evaluate_text(status, &state).as_deref(), Some(expected));
+        }
+    }
+}
+
+#[test]
 fn slider_event_receives_a_float_and_preserves_closure_state() {
     for mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
         let (_root, mut loaded) = load(
