@@ -277,6 +277,8 @@ seek / retryは新しいgenerationなので、このvisual floorもリセット�
 ## Lifecycle
 
 READY前は準備用runtimeをローカルに保持し、音声時計の開始後にworkerへ所有権を移します。
+準備画面ではキーボードとゲームパッドの入力を共有キューから表示に反映します。
+最終描画後の入力もREADYへの引き継ぎ時に取り込み、押下開始時刻を保持します。これらの入力は採点に再利用しません。
 各playは単調増加するgeneration、入力queue、snapshot、command channelを持ちます。
 Viewer seekでも入力queueを作り直します。入力ルートの切り替え時は旧sinkへreleaseを送り、
 新しいplayに旧押下状態を持ち越しません。

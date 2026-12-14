@@ -88,7 +88,8 @@ pub fn update_recent_inputs(session: &mut GameSession, inputs: &[InputEvent], no
 /// A directionless key and the two scratch directions can be held independently.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LaneKeyHold {
-    digital: [bool; 3],
+    // Digital and replay holds. Live axis holds are tracked separately.
+    held: [bool; 3],
     analog: [bool; 3],
     last_analog: [bool; 3],
     pub direction: Option<ScratchDirection>,
@@ -131,11 +132,11 @@ impl LaneKeyHold {
 
     pub fn is_analog(&self) -> bool {
         let slot = Self::slot(self.direction);
-        self.analog[slot] && (!self.digital[slot] || self.last_analog[slot])
+        self.analog[slot] && (!self.held[slot] || self.last_analog[slot])
     }
 
-    fn held(&self, slot: usize) -> bool {
-        self.digital[slot] || self.analog[slot]
+    fn any_held_at(&self, slot: usize) -> bool {
+        self.held[slot] || self.analog[slot]
     }
 
     pub fn update_with_origin(
@@ -146,18 +147,18 @@ impl LaneKeyHold {
     ) {
         use ScratchDirection::{Down, Up};
         let slot = Self::slot(direction);
-        let source = if analog { &mut self.analog } else { &mut self.digital };
+        let source = if analog { &mut self.analog } else { &mut self.held };
         source[slot] = kind == InputKind::Press;
         if kind == InputKind::Press {
             self.last_analog[slot] = analog;
         }
         self.direction = if kind == InputKind::Press {
             direction
-        } else if self.held(Self::slot(self.direction)) {
+        } else if self.any_held_at(Self::slot(self.direction)) {
             self.direction
-        } else if self.held(1) {
+        } else if self.any_held_at(1) {
             Some(Up)
-        } else if self.held(2) {
+        } else if self.any_held_at(2) {
             Some(Down)
         } else {
             None
@@ -165,7 +166,7 @@ impl LaneKeyHold {
     }
 
     pub fn is_held(self) -> bool {
-        self.digital.contains(&true) || self.analog.contains(&true)
+        self.held.contains(&true) || self.analog.contains(&true)
     }
 }
 
@@ -569,7 +570,7 @@ pub(super) fn release_unpaired_replay_keys(session: &mut GameSession, end: TimeU
         }
         for direction in [None, Some(ScratchDirection::Up), Some(ScratchDirection::Down)] {
             let slot = LaneKeyHold::slot(direction);
-            if held.held(slot) && next[i][slot] != Some(InputKind::Release) {
+            if held.any_held_at(slot) && next[i][slot] != Some(InputKind::Release) {
                 held.update(InputKind::Release, direction);
             }
         }

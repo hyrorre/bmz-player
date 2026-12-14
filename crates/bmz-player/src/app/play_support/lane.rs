@@ -327,10 +327,10 @@ pub(in crate::app) fn replay_pending_play_lane_actions(
 pub(in crate::app) fn handoff_pending_play_visual_input(
     session: &mut bmz_gameplay::session::GameSession,
     input: &SharedInputBackend,
-    visual_input: &PendingPlayVisualInput,
+    visual_input: &mut PendingPlayVisualInput,
+    visual_now: TimeUs,
 ) {
-    let mut input = input.clone();
-    let _ = input.drain_events();
+    visual_input.drain_pending(input, visual_now);
     visual_input.apply_to_session(session);
 }
 

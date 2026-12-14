@@ -647,6 +647,13 @@ impl PendingPlayVisualInput {
         }
     }
 
+    pub(super) fn drain_pending(&mut self, input: &SharedInputBackend, visual_now: TimeUs) {
+        // Window events and direct gamepad capture share this queue.
+        for event in input.clone().drain_events() {
+            self.apply_event(&event, visual_now);
+        }
+    }
+
     pub(super) fn apply_event(&mut self, event: &DeviceInputEvent, visual_now: TimeUs) {
         if self.suppress_human_input {
             return;

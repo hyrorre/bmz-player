@@ -269,15 +269,12 @@ impl WinitApp {
         match gc_delivery {
             Some(false) => return,
             Some(true) => {}
-            None => input.push_shared_event(event.clone()),
+            None => input.push_shared_event(event),
         }
         if self.play.active_play.is_some() {
             return;
         }
         let visual_now = self.play_elapsed_time();
-        if let Some(pending) = &mut self.play.pending_play_start {
-            pending.visual_input.apply_event(&event, visual_now);
-        }
         self.refresh_pending_play_visual_snapshot(visual_now);
     }
 
@@ -285,9 +282,13 @@ impl WinitApp {
         if self.play.active_play.is_some() {
             return;
         }
+        let input = self.play_input_backend();
         let Some(pending) = &mut self.play.pending_play_start else {
             return;
         };
+        if let Some(input) = input {
+            pending.visual_input.drain_pending(&input, visual_now);
+        }
         pending.visual_input.advance(visual_now);
         let Some(snapshot) = &mut self.play.last_play_snapshot else {
             return;
