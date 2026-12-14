@@ -73,15 +73,7 @@ impl WinitApp {
     }
 
     pub(super) fn keyboard_input_backend(&self) -> Option<KeyboardInputBackend> {
-        keyboard_input_backend_for_config(&self.boot.app_config)
-    }
-
-    pub(super) fn raw_input_keyboard_enabled(&self) -> bool {
-        self.keyboard_input_backend() == Some(KeyboardInputBackend::RawInput)
-            && !self
-                .gamepad
-                .as_ref()
-                .is_some_and(crate::input::capture::InputCapture::native_keyboard_enabled)
+        keyboard_input_backend_for_config(&self.boot.app_config).map(|_| self.effective_keyboard())
     }
 
     pub(super) fn window_keyboard_gameplay_enabled(&self) -> bool {
@@ -96,14 +88,15 @@ impl WinitApp {
     }
 
     /// WM_KEYUP can omit the first released Shift when both were held.
-    /// Repair app holds for either backend, and accepted winit lane inputs.
+    /// Only winit holds follow virtual Shift state.
     pub(super) fn reconcile_keyboard_modifier_releases(&mut self) {
-        if !self.ui.focused {
+        if !self.ui.focused || self.uses_raw_keyboard() {
             return;
         }
         let released: Vec<_> = crate::input::winit::released_shift_keys()
             .into_iter()
             .filter(|key| {
+                self.input.keyboard.captured.remove(key);
                 crate::input::winit::physical_key_to_control(*key).is_some_and(|control| {
                     self.input.source_held(crate::input::winit::W_KEYBOARD_DEVICE_ID, &control)
                 })
@@ -113,7 +106,7 @@ impl WinitApp {
             return;
         }
         let releases = self.input.reconcile_keyboard_releases(&released);
-        for event in releases.raw_keyboard.into_iter().chain(releases.window_keyboard) {
+        for event in releases {
             self.route_play_device_input(event);
         }
         for key in released {
@@ -130,15 +123,6 @@ impl WinitApp {
         self.sync_viewer_wait_exit_holds();
     }
 
-    pub(super) fn configure_device_events(&self, event_loop: &ActiveEventLoop) {
-        let device_events = if !cfg!(windows) && self.raw_input_keyboard_enabled() {
-            DeviceEvents::WhenFocused
-        } else {
-            DeviceEvents::Never
-        };
-        event_loop.listen_device_events(device_events);
-    }
-
     pub(super) fn apply_egui_input_config(&mut self, window: &Window, before: &GlobalInputConfig) {
         let keyboard_changed = keyboard_runtime_config_changed(before, &self.boot.app_config.input);
         let gamepad_changed = gamepad_runtime_config_changed(before, &self.boot.app_config.input);
@@ -148,11 +132,14 @@ impl WinitApp {
 
         // backend 境界をまたいで押下状態を持ち越さない。設定パネルはプレイ中に
         // 編集できないため、ここでは focus loss と同じリセットで安全に揃えられる。
-        let releases = self.input.handle_focus_lost();
-        for event in releases.raw_keyboard {
-            self.route_play_device_input(event);
+        self.cancel_key_config_edit();
+        if let Some(ui) = &mut self.ui.egui {
+            ui.cancel_key_config_listening();
+            #[cfg(windows)]
+            ui.reset_raw_keys();
         }
-        for event in releases.window_keyboard {
+        let releases = self.input.handle_focus_lost();
+        for event in releases {
             self.route_play_device_input(event);
         }
         self.sync_select_holds_from_pressed_controls();
@@ -163,7 +150,6 @@ impl WinitApp {
         self.clear_play_control_holds();
 
         if keyboard_changed {
-            self.ui.device_events_reconfigure_pending = true;
             tracing::info!(
                 backend = ?self.boot.app_config.input.backend,
                 enabled = self.boot.app_config.input.keyboard_enabled,
@@ -173,6 +159,8 @@ impl WinitApp {
         if gamepad_changed {
             self.reinitialize_gamepad_backend(window);
         }
+        self.sync_keyboard_boundary();
+        self.sync_input_capture_target();
     }
 
     fn reinitialize_gamepad_backend(&mut self, window: &Window) {
@@ -181,6 +169,21 @@ impl WinitApp {
         let enabled = input.gamepad_enabled;
         let requested = input.gamepad_backend;
         let configs = gamepad_scratch_configs(&self.boot.profile_config.input);
+
+        #[cfg(windows)]
+        if let Some(capture) = &mut self.gamepad {
+            // Preserve the message pump (including breaks while the pad is
+            // being reopened) and the physical keyboard state.
+            if let Err(error) = capture.replace_gamepad(enabled.then_some(requested), configs) {
+                tracing::error!(%error, "failed to replace gamepad backend");
+            }
+            let slots = resolve_gamepad_runtime_slots(input, Some(capture));
+            capture.set_analog_config(
+                configs,
+                crate::input::gamepad::GamepadSlotMap::from_device_ids(slots),
+            );
+            return;
+        }
 
         // RawInputBackend の Drop で usage 登録を解除してから新 backend を作る。
         self.gamepad = None;
@@ -202,7 +205,8 @@ impl WinitApp {
         let attach_error = gamepad.as_mut().and_then(|backend| backend.attach_window(window).err());
         if let Some(error) = attach_error {
             tracing::warn!(%error, ?requested, "gamepad backend could not attach to the window; trying gilrs fallback");
-            gamepad = initialize_gilrs_backend(configs);
+            drop(gamepad.take());
+            gamepad = initialize_gilrs_backend(window, self.raw_input_bridge.clone(), configs);
         }
         let slots = resolve_gamepad_runtime_slots(&self.boot.app_config.input, gamepad.as_ref());
         if let Some(backend) = &mut gamepad {
@@ -301,36 +305,6 @@ impl WinitApp {
             pending.visual_input.scratch_motion,
             visual_now,
         );
-    }
-
-    pub(super) fn route_raw_keyboard_gameplay_input(
-        &mut self,
-        physical_key: PhysicalKey,
-        state: ElementState,
-    ) {
-        if !self.raw_input_keyboard_enabled() {
-            return;
-        }
-        if self.play_input_backend().is_none() {
-            self.input.discard_raw_keyboard_transition(physical_key, state);
-            return;
-        }
-        if self.active_play_uses_playback_rate_keys()
-            && is_unassigned_autoplay_replay_playback_rate_key(
-                physical_key,
-                self.play.play_option_input.as_ref(),
-            )
-        {
-            self.input.discard_raw_keyboard_transition(physical_key, state);
-            return;
-        }
-        let config = input_bounce_config_from_profile(&self.boot.profile_config.input);
-        let gameplay_blocked = self.raw_input_gameplay_blocked();
-        if let Some(event) =
-            self.input.raw_keyboard_transition(config, physical_key, state, gameplay_blocked)
-        {
-            self.route_play_device_input(event);
-        }
     }
 
     pub(super) fn ensure_window(&mut self, event_loop: &ActiveEventLoop) {
@@ -531,13 +505,17 @@ impl WinitApp {
                 // Decide / Result の decode 結果は、Select の開始演出が終わるまで
                 // skin_decode_rx に保持する。遷移側が先に必要とした場合は
                 // ensure_skin_ready() が upload worker を即時起動する。
-                self.configure_device_events(event_loop);
+                // Never removes the process-wide keyboard registration on Windows.
+                // Configure it once, before attaching NativeCapture.
+                event_loop.listen_device_events(DeviceEvents::Never);
                 let raw_input_attach_error =
                     self.gamepad.as_mut().and_then(|backend| backend.attach_window(&window).err());
                 if let Some(error) = raw_input_attach_error {
                     tracing::warn!(%error, "gamepad backend could not attach to the window; trying gilrs fallback");
                     let configs = gamepad_scratch_configs(&self.boot.profile_config.input);
-                    self.gamepad = initialize_gilrs_backend(configs);
+                    drop(self.gamepad.take());
+                    self.gamepad =
+                        initialize_gilrs_backend(&window, self.raw_input_bridge.clone(), configs);
                     self.apply_gamepad_analog_config();
                 }
                 window.request_redraw();

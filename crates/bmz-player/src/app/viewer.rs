@@ -171,7 +171,7 @@ impl WinitApp {
         Ok(())
     }
 
-    pub(super) fn route_viewer_keyboard(&mut self, event: &winit::event::KeyEvent) -> bool {
+    pub(super) fn route_viewer_keyboard(&mut self, event: &Stroke) -> bool {
         if self.viewer_waiting
             || !self.can_seek_active_play()
             || event.state != ElementState::Pressed
@@ -220,7 +220,7 @@ impl WinitApp {
         }
     }
 
-    pub(super) fn route_waiting_viewer_keyboard(&mut self, event: &winit::event::KeyEvent) -> bool {
+    pub(super) fn route_waiting_viewer_keyboard(&mut self, event: &Stroke) -> bool {
         if !self.viewer_mode || !self.viewer_waiting {
             return false;
         }

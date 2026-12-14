@@ -50,6 +50,8 @@ mod windows {
     #[derive(Clone)]
     pub struct RawInputBridge {
         shared: Arc<Mutex<RawInputState>>,
+        #[cfg(test)]
+        pub(crate) registration_probe: Option<Arc<dyn Fn() -> Result<()> + Send + Sync>>,
     }
 
     impl Default for RawInputBridge {
@@ -60,11 +62,19 @@ mod windows {
 
     impl RawInputBridge {
         pub(crate) fn register_capture_window(&self, hwnd: HWND) -> Result<()> {
+            #[cfg(test)]
+            if let Some(probe) = &self.registration_probe {
+                probe()?;
+            }
             self.register_window(hwnd)?;
             register_usages(hwnd, RIDEV_DEVNOTIFY | windows_sys::Win32::UI::Input::RIDEV_INPUTSINK)
         }
         pub fn new() -> Self {
-            Self { shared: Arc::new(Mutex::new(RawInputState::default())) }
+            Self {
+                shared: Arc::new(Mutex::new(RawInputState::default())),
+                #[cfg(test)]
+                registration_probe: None,
+            }
         }
 
         /// winitのmessage hookから呼ぶ。hook側ではfalseを返し、winitの通常処理と

@@ -101,6 +101,8 @@ impl PendingPlayPreload {
             })
             .expect("failed to spawn play preload thread");
         Self {
+            #[cfg(windows)]
+            pad_deadline: None,
             generation,
             chart_id,
             gamepad_slots,
@@ -165,6 +167,13 @@ impl WinitApp {
         options: PlayStartOptions,
         source: PlayPreloadSource,
     ) -> u64 {
+        #[cfg(windows)]
+        let pad_deadline = {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            (self.play_session_gamepad_slots().is_none()
+                && self.gamepad.as_ref().is_some_and(|pad| !pad.gamepad_ready(deadline)))
+            .then_some(deadline)
+        };
         let key_mode = self.play_skin_key_mode_for_chart(chart_id, &options);
         let profile = &self.boot.profile_config;
         let mut options = play_preload_session_options(
@@ -210,6 +219,10 @@ impl WinitApp {
             self.play.play_audio_preparation.clone(),
             previous_pcm,
         ));
+        #[cfg(windows)]
+        if let Some(pending) = &mut self.play.pending_play_preload {
+            pending.pad_deadline = pad_deadline;
+        }
         tracing::info!(chart_id, generation, "play preload started");
         generation
     }

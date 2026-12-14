@@ -214,6 +214,8 @@ fn course_retirement_and_retry_preserve_results_and_cancel_pending_launches() {
                 });
                 let (tx, rx) = mpsc::channel();
                 app.play.pending_play_preload = Some(PendingPlayPreload {
+                    #[cfg(windows)]
+                    pad_deadline: None,
                     generation,
                     chart_id,
                     gamepad_slots: Default::default(),

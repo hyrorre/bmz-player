@@ -425,6 +425,8 @@ pub(super) fn initialize_gamepad_backend(
 }
 
 pub(super) fn initialize_gilrs_backend(
+    window: &winit::window::Window,
+    bridge: Option<crate::input::rawinput::RawInputBridge>,
     configs: [crate::input::gamepad::GamepadScratchConfig; 2],
 ) -> Option<crate::input::capture::InputCapture> {
     let kind = crate::input::availability::BackendAvailability::current()
@@ -434,9 +436,19 @@ pub(super) fn initialize_gilrs_backend(
         // WGI のない Windows 8.1 などでは gilrs を候補にできない。
         tracing::warn!("gilrs is unavailable for the gamepad fallback");
     }
-    let capture = crate::input::capture::InputCapture::new(kind, configs, None)
+    let capture = crate::input::capture::InputCapture::new(kind, configs, bridge)
         .map_err(|error| tracing::error!(%error, "failed to start fallback input capture"))
         .ok();
+    #[cfg(windows)]
+    let capture = capture.and_then(|mut fallback| {
+        fallback
+            .attach_window(window)
+            .map_err(|error| tracing::warn!(%error, "fallback could not attach"))
+            .ok()?;
+        Some(fallback)
+    });
+    #[cfg(not(windows))]
+    let _ = window;
     match &capture {
         Some(capture) if capture.has_gamepad_backend() => {
             tracing::warn!(backend = capture.name(), "using fallback gamepad backend");

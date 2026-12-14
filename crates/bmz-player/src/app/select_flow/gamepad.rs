@@ -148,7 +148,7 @@ impl WinitApp {
         };
         let pressed = control_event.pressed;
         let navigation_blocked =
-            self.select_navigation_blocks_gamepad_input(control_event.timestamp);
+            self.select_navigation_blocks_buffered_input(control_event.timestamp);
         if self.route_select_navigation_control(&control_event, navigation_blocked) {
             return;
         }
@@ -261,7 +261,7 @@ impl WinitApp {
         let GamepadAxisTickEvent { device_id, name: axis, timestamp, ticks, rotation_counts } =
             event;
         let (device, ticks) = (*device_id, *ticks);
-        if self.select_navigation_blocks_gamepad_input(*timestamp) {
+        if self.select_navigation_blocks_buffered_input(*timestamp) {
             if self.resolve_gamepad_axis_tick(device, axis, ticks).scene_scroll.is_some() {
                 self.suppress_select_analog_until_idle_at(scratch_tick_at(
                     *timestamp,

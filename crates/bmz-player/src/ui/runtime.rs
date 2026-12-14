@@ -35,6 +35,11 @@ impl EguiLayer {
         Self {
             ctx,
             state,
+            text_focus: false,
+            #[cfg(windows)]
+            deferred_editor: Vec::new(),
+            #[cfg(windows)]
+            raw_keys: Default::default(),
             font_coverage,
             font_search_paths,
             visible: false,
@@ -184,6 +189,133 @@ impl EguiLayer {
             capture.reconnect();
         }
         self.key_config.midi = capture.status();
+    }
+
+    pub(crate) fn editing_text(&self) -> bool {
+        self.text_focus && !self.key_config_listening()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn keyboard_target(&self) -> Option<(KeyMode, KeyBindingTarget)> {
+        self.key_config.listening.map(|t| (t.key_mode, t.target))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn defer_editor_event(
+        &mut self,
+        window: &Window,
+        event: &WindowEvent,
+        queue: &crate::input::keyboard::KeyboardUi,
+    ) {
+        // Translate with the current modifiers and clipboard, but keep the
+        // resulting events out of egui until raw ownership is known.
+        let first = self.state.egui_input().events.len();
+        let _ = self.state.on_window_event(window, event);
+        let events = &mut self.state.egui_input_mut().events;
+        if events.len() > first {
+            if self.deferred_editor.len() + events.len() - first > 4096 {
+                self.deferred_editor.clear();
+                events.truncate(first);
+                return;
+            }
+            self.deferred_editor.extend(events.drain(first..));
+            queue.defer_editor();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn has_deferred_editor_events(&self) -> bool {
+        !self.deferred_editor.is_empty()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn finish_editor_events(&mut self, ready: bool, blocked: bool) {
+        if self.deferred_editor.is_empty() {
+            return;
+        }
+        if blocked || !self.editing_text() {
+            self.deferred_editor
+                .retain(|event| matches!(event, egui::Event::Key { pressed: false, .. }));
+        } else if !ready {
+            return;
+        }
+        self.state.egui_input_mut().events.append(&mut self.deferred_editor);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn reset_raw_keys(&mut self) {
+        self.finish_editor_events(false, true);
+        let input = self.state.egui_input_mut();
+        for key in self.raw_keys.drain() {
+            input.events.push(egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: false,
+                repeat: false,
+                modifiers: input.modifiers,
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn raw_keyboard(
+        &mut self,
+        event: &crate::input::keyboard::Stroke,
+        owns: bool,
+        practice: bool,
+        course: bool,
+    ) -> bool {
+        let pressed = event.state == ElementState::Pressed;
+        if (!pressed || (!self.editing_text() && !owns))
+            && let Some(bmz_gameplay::input::backend::PhysicalControl::KeyboardKey(name)) =
+                crate::input::winit::physical_key_to_control(event.physical_key)
+            && let Some(key) = egui::Key::from_name(name.strip_prefix("Numpad").unwrap_or(&name))
+            && (if !pressed {
+                self.raw_keys.remove(&key)
+            } else if event.repeat {
+                self.raw_keys.contains(&key)
+            } else {
+                self.raw_keys.insert(key)
+            })
+        {
+            let input = self.state.egui_input_mut();
+            input.events.push(egui::Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: event.repeat,
+                modifiers: input.modifiers,
+            });
+        }
+        egui_consumed_game_input(
+            self.visible,
+            practice,
+            course,
+            self.update_dialog_active || self.delete_score_dialog_active,
+            self.profile_manager.busy,
+            self.ctx.egui_wants_keyboard_input()
+                || event.physical_key == PhysicalKey::Code(KeyCode::Tab),
+        )
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn stage_editor_text_for_test(
+        &mut self,
+        queue: &crate::input::keyboard::KeyboardUi,
+    ) {
+        self.text_focus = true;
+        self.deferred_editor.push(egui::Event::Text("1".into()));
+        queue.defer_editor();
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn has_editor_text_for_test(&self) -> bool {
+        self.state.egui_input().events.iter().any(|e| matches!(e, egui::Event::Text(_)))
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn listen_for_test(&mut self, key_mode: KeyMode, target: KeyBindingTarget) {
+        self.key_config.listening = Some(EguiKeyConfigListenTarget { key_mode, target });
     }
 
     pub fn key_config_listening(&self) -> bool {
@@ -351,6 +483,7 @@ impl EguiLayer {
         self.reset_menu_session_caches();
         let raw_input = self.state.take_egui_input(window);
         let full_output = self.ctx.run_ui(raw_input, |_| {});
+        self.text_focus = full_output.platform_output.ime.is_some();
         self.state.handle_platform_output(window, full_output.platform_output);
         let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         let mut textures_delta = full_output.textures_delta;
@@ -392,6 +525,7 @@ impl EguiLayer {
             mut delete_score_dialog,
             obs_connection_status,
             connected_gamepads,
+            active_keyboard_backend,
             active_gamepad_backend,
             audio_stream_info,
             audio_open_error,
@@ -642,6 +776,7 @@ impl EguiLayer {
                                     obs_scene_picker: &mut self.obs_scene_picker,
                                     obs_connection_status,
                                     connected_gamepads,
+                                    active_keyboard_backend,
                                     active_gamepad_backend,
                                     key_config: &mut self.key_config,
                                     audio_stream_info,
@@ -769,6 +904,7 @@ impl EguiLayer {
         let pending = SettingsFeedback::autosave(&self.ctx, !self.visible);
         save_app_config = pending.0;
         save_profile_config = pending.1;
+        self.text_focus = full_output.platform_output.ime.is_some();
         self.state.handle_platform_output(window, full_output.platform_output);
         let primitives = self.ctx.tessellate(full_output.shapes, full_output.pixels_per_point);
         let mut textures_delta = full_output.textures_delta;

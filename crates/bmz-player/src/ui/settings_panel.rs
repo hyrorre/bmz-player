@@ -41,6 +41,7 @@ pub(super) struct SettingsPanelState<'a> {
     pub(super) obs_scene_picker: &'a mut ObsScenePickerState,
     pub(super) obs_connection_status: &'a crate::obs::ObsConnectionStatus,
     pub(super) connected_gamepads: &'a [crate::input::gamepad::ConnectedGamepad],
+    pub(super) active_keyboard_backend: &'static str,
     pub(super) active_gamepad_backend: Option<&'static str>,
     pub(super) key_config: &'a mut EguiKeyConfigUiState,
     pub(super) audio_stream_info: Option<&'a bmz_audio::backend::cpal::CpalStreamInfo>,

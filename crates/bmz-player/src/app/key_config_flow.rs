@@ -1,22 +1,12 @@
 use super::*;
 
 impl WinitApp {
-    pub(super) fn capture_egui_key_config_keyboard(
-        &mut self,
-        event: &winit::event::KeyEvent,
-    ) -> bool {
+    pub(super) fn capture_egui_key_config_keyboard(&mut self, event: &Stroke) -> bool {
         let Some(egui) = self.ui.egui.as_mut() else {
             return false;
         };
         if !egui.key_config_listening() {
             return false;
-        }
-        if event.physical_key == PhysicalKey::Code(KeyCode::F1) {
-            egui.cancel_key_config_listening();
-            return false;
-        }
-        if event.state != ElementState::Pressed || event.repeat {
-            return true;
         }
         let result = physical_key_name(event.physical_key)
             .map(|control| egui.capture_key_config_keyboard(&control))

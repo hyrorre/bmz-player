@@ -1073,7 +1073,7 @@ impl WinitApp {
         );
     }
 
-    pub(super) fn handle_search_key(&mut self, event: &winit::event::KeyEvent) -> bool {
+    pub(super) fn handle_search_key(&mut self, event: &Stroke) -> bool {
         match self.select.search.handle_key(
             event,
             self.select_e_action_held(),

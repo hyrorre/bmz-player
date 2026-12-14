@@ -6,6 +6,7 @@ pub mod gamecontroller;
 pub mod gameinput;
 pub mod gamepad;
 pub mod gilrs;
+pub(crate) mod keyboard;
 #[cfg(all(target_os = "linux", feature = "linux-evdev"))]
 mod linux_clock;
 #[cfg(all(target_os = "linux", feature = "linux-evdev"))]

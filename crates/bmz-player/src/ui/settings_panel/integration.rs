@@ -122,6 +122,9 @@ pub(super) fn build_integration_settings_sections(
                         ui.selectable_value(&mut config.input.backend, backend, label);
                     }
                 });
+            if cfg!(windows) {
+                ui.label(state.active_keyboard_backend);
+            }
             #[cfg(target_os = "macos")]
             if config.input.backend == InputBackendKind::MacOsGameController {
                 let key = match crate::input::gamecontroller::keyboard_status() {

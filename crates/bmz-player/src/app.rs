@@ -39,9 +39,7 @@ use bmz_render::snapshot::{
 use bmz_video::VideoBgaDecoder;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{
-    DeviceEvent, ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent,
-};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::monitor::{MonitorHandle, VideoModeHandle};
@@ -84,10 +82,9 @@ use crate::config::settings_registry::SettingsEntryId;
 use crate::discord_presence::{DiscordPresence, DiscordPresenceConfig, DiscordPresenceHandle};
 use crate::generated_preview::fallback_preview_start_ms;
 use crate::i18n::{FluentArgs, Localizer};
+use crate::input::keyboard::Stroke;
 use crate::input::shared::SharedInputBackend;
-use crate::input::winit::{
-    W_KEYBOARD_DEVICE_ID, key_event_to_device_input, physical_key_to_control,
-};
+use crate::input::winit::{W_KEYBOARD_DEVICE_ID, physical_key_to_control};
 use crate::ir::table::{
     RIAN_TABLE_MANUAL_REFRESH_COOLDOWN, RIAN_TABLE_REFRESH_INTERVAL, RianTableIdentity,
     active_source_urls as active_rian_table_source_urls, is_rian_table_source,
@@ -228,6 +225,7 @@ mod input_resolve;
 mod input_runtime;
 mod integration_support;
 mod integrations;
+mod keyboard;
 mod maintenance;
 mod meta_image_animation;
 mod oraja_helper;
@@ -276,6 +274,8 @@ mod result_timing_support;
 mod rival_sync;
 mod runtime_state;
 mod scene_input;
+#[cfg(windows)]
+mod search_input;
 mod select_archive_preload;
 mod select_assets;
 #[path = "app/select_course_builder.rs"]

@@ -20,7 +20,15 @@ pub struct InputRoute {
 }
 
 struct State {
-    #[cfg(target_os = "linux")]
+    #[cfg(windows)]
+    pending_pad: Option<Option<GamepadBackendKind>>,
+    #[cfg(windows)]
+    pad_name: &'static str,
+    #[cfg(windows)]
+    capture_window: Option<usize>,
+    #[cfg(windows)]
+    hid: bool,
+    #[cfg(any(windows, target_os = "linux"))]
     route_changed_at: u128,
     #[cfg(all(windows, feature = "experimental-gameinput"))]
     gameinput_diagnostics: Option<super::gameinput::GameInputPollDiagnostics>,
@@ -42,13 +50,21 @@ pub struct InputCapture {
     state: Arc<Mutex<State>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    #[cfg(not(windows))]
     name: &'static str,
     #[cfg(not(target_os = "macos"))]
     native_keyboard: Arc<AtomicBool>,
+    #[cfg(windows)]
+    keyboard_failed: Arc<AtomicBool>,
+    #[cfg(windows)]
+    pump: Option<JoinHandle<()>>,
+    #[cfg(windows)]
+    pub(crate) keyboard_ui: super::keyboard::KeyboardUi,
 }
 
 impl InputCapture {
-    /// ゲームパッドのバックエンドを起動できず、キーボードだけを扱うときの名前。
+    #[cfg(windows)]
+    const CHANGING: &'static str = "gamepad initializing";
     pub const KEYBOARD_ONLY: &'static str = "keyboard only";
 
     pub fn new(
@@ -66,7 +82,15 @@ impl InputCapture {
         #[cfg(target_os = "macos")]
         let kind = if gc_pads.is_some() { None } else { kind };
         let state = Arc::new(Mutex::new(State {
-            #[cfg(target_os = "linux")]
+            #[cfg(windows)]
+            pending_pad: None,
+            #[cfg(windows)]
+            pad_name: Self::KEYBOARD_ONLY,
+            #[cfg(windows)]
+            capture_window: None,
+            #[cfg(windows)]
+            hid: false,
+            #[cfg(any(windows, target_os = "linux"))]
             route_changed_at: 0,
             #[cfg(all(windows, feature = "experimental-gameinput"))]
             gameinput_diagnostics: None,
@@ -79,48 +103,106 @@ impl InputCapture {
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let native_keyboard = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        let keyboard_ui = super::keyboard::KeyboardUi::default();
+        #[cfg(windows)]
+        let keyboard_failed = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        let (ui, failed) = (keyboard_ui.clone(), keyboard_failed.clone());
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (worker_state, worker_stop, native_status) =
             (state.clone(), stop.clone(), native_keyboard.clone());
+        #[cfg(windows)]
+        let pump_bridge = bridge.clone();
         let thread = thread::Builder::new().name("bmz-input-capture".into()).spawn(move || {
             // Construct and destroy GameInput on its owner thread, including its COM pointers.
             let mut backend = create_backend(kind, configs, bridge.clone());
             let name = backend.as_ref().map_or(Self::KEYBOARD_ONLY, GamepadBackend::name);
-            let _ = ready_tx.send(name);
             #[cfg(windows)]
-            let mut native = super::native_capture::NativeCapture::new(
-                bridge,
-                matches!(backend, Some(GamepadBackend::RawInput(_))),
-            )
-            .map_err(|error| tracing::error!(%error, "independent keyboard capture unavailable"))
-            .ok();
+            {
+                worker_state.lock().unwrap().pad_name =
+                    if matches!(backend, Some(GamepadBackend::RawInput(_))) {
+                        Self::CHANGING
+                    } else {
+                        name
+                    };
+            }
+            let _ = ready_tx.send(name);
             #[cfg(not(windows))]
             let _ = (bridge, native_status);
+            #[cfg(windows)]
+            let mut hid_pending = matches!(backend, Some(GamepadBackend::RawInput(_)));
             let mut last_devices = Instant::now() - Duration::from_secs(1);
             let mut delivery = ButtonDelivery::default();
             while !worker_stop.load(Ordering::Acquire) {
+                #[cfg(windows)]
+                let replacement =
+                    worker_state.lock().unwrap_or_else(|e| e.into_inner()).pending_pad.take();
+                #[cfg(windows)]
+                if let Some(kind) = replacement {
+                    delivery.set_route(None);
+                    drop(backend.take());
+                    let configs = worker_state.lock().unwrap_or_else(|e| e.into_inner()).configs;
+                    backend = create_backend(kind, configs, bridge.clone());
+                    hid_pending = matches!(backend, Some(GamepadBackend::RawInput(_)));
+                    last_devices = Instant::now() - Duration::from_millis(250);
+                }
                 #[cfg(target_os = "linux")]
                 let route_changed_at;
+                #[cfg(windows)]
+                let capture_window;
                 let (configs, slots, route, owner) = {
                     let state = worker_state.lock().unwrap_or_else(|e| e.into_inner());
                     #[cfg(target_os = "linux")]
                     {
                         route_changed_at = state.route_changed_at;
                     }
+                    #[cfg(windows)]
+                    {
+                        capture_window = state.capture_window;
+                    }
                     (state.configs, state.slots, state.route.clone(), state.owner_window)
                 };
                 #[cfg(windows)]
-                if let Some(native) = &mut native {
-                    native_status.store(native.attach(owner).is_ok(), Ordering::Release);
-                    native.poll(route.as_deref());
+                if hid_pending
+                    && !worker_stop.load(Ordering::Acquire)
+                    && owner != 0
+                    && let Some(hwnd) = capture_window
+                {
+                    let result = bridge
+                        .as_ref()
+                        .filter(|_| hwnd != 0)
+                        .ok_or_else(|| anyhow::anyhow!("missing capture window"))
+                        .and_then(|b| b.register_capture_window(hwnd as _));
+                    if let Err(error) = result {
+                        tracing::error!(%error, "gamepad capture registration failed");
+                        backend = None;
+                    }
+                    last_devices = Instant::now() - Duration::from_millis(250);
+                    hid_pending = false;
                 }
-                #[cfg(not(windows))]
-                let _ = owner;
+                #[cfg(windows)]
+                if worker_stop.load(Ordering::Acquire)
+                    || worker_state.lock().unwrap_or_else(|e| e.into_inner()).pending_pad.is_some()
+                {
+                    continue;
+                }
                 let mut output = if let Some(backend) = &mut backend {
                     backend.set_analog_config(configs, slots);
                     backend.poll()
                 } else {
                     GamepadPollOutput::default()
+                };
+                // A focus round trip can complete during poll. Read the HID
+                // boundary and destination together after draining reports.
+                #[cfg(windows)]
+                let (route, owner) = if matches!(backend, Some(GamepadBackend::RawInput(_))) {
+                    let state = worker_state.lock().unwrap_or_else(|e| e.into_inner());
+                    delivery.set_hid_boundary(Some(state.route_changed_at));
+                    (state.route.clone(), state.owner_window)
+                } else {
+                    delivery.set_hid_boundary(None);
+                    (route, owner)
                 };
                 let active_route =
                     route.as_deref().filter(|route| route.focused && foreground_matches(owner));
@@ -128,7 +210,7 @@ impl InputCapture {
                 if let Some(route) = active_route {
                     for button in &output.buttons {
                         #[cfg(target_os = "linux")]
-                        if !linux_event_after_route(button.timestamp, route_changed_at) {
+                        if !event_after_route(button.timestamp, route_changed_at) {
                             continue;
                         }
                         let mut event = to_device_input_event(button);
@@ -162,6 +244,18 @@ impl InputCapture {
                         state.gameinput_diagnostics =
                             backend.as_ref().and_then(GamepadBackend::gameinput_diagnostics);
                     }
+                    #[cfg(windows)]
+                    {
+                        if state.pending_pad.is_some() {
+                            continue;
+                        }
+                        state.hid =
+                            !hid_pending && matches!(backend, Some(GamepadBackend::RawInput(_)));
+                        if !hid_pending {
+                            state.pad_name =
+                                backend.as_ref().map_or(Self::KEYBOARD_ONLY, GamepadBackend::name);
+                        }
+                    }
                     // This queue is UI-only. Gameplay has already consumed its
                     // independent copy, so UI stalls cannot lose judged inputs.
                     const LIMIT: usize = 4096;
@@ -176,7 +270,7 @@ impl InputCapture {
                     }
                 }
                 #[cfg(windows)]
-                super::native_capture::wait_for_input();
+                thread::park_timeout(Duration::from_millis(1));
                 #[cfg(target_os = "macos")]
                 thread::park_timeout(if backend.is_some() {
                     Duration::from_millis(1)
@@ -192,7 +286,55 @@ impl InputCapture {
                 thread::park_timeout(Duration::from_millis(1));
             }
         })?;
-        let name = ready_rx.recv_timeout(Duration::from_secs(5))?;
+        let name = ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .inspect_err(|_| stop.store(true, Ordering::Release))?;
+        // Keep the single Raw Input window responsive while a pad driver opens.
+        // Only the pump owns the HWND. The pad thread registers HID usages on it.
+        #[cfg(windows)]
+        let pump = {
+            let state = state.clone();
+            let stopping = stop.clone();
+            let pad_worker = thread.thread().clone();
+            thread::Builder::new()
+                .name("bmz-raw-input".into())
+                .spawn(move || {
+                    let mut native = match super::native_capture::NativeCapture::new(pump_bridge) {
+                        Ok(native) => native,
+                        Err(error) => {
+                            tracing::error!(%error, "independent keyboard capture unavailable");
+                            failed.store(true, Ordering::Release);
+                            state.lock().unwrap().capture_window = Some(0);
+                            return;
+                        }
+                    };
+                    state.lock().unwrap().capture_window = Some(native.window_handle());
+                    while !stopping.load(Ordering::Acquire) {
+                        let (owner, route, changed, hid) = {
+                            let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                            (s.owner_window, s.route.clone(), s.route_changed_at, s.hid)
+                        };
+                        if owner != 0 && !failed.load(Ordering::Acquire) {
+                            match native.attach(owner) {
+                                Ok(()) => native_status.store(true, Ordering::Release),
+                                Err(error) => {
+                                    tracing::error!(%error,"Raw Input unavailable; using winit");
+                                    failed.store(true, Ordering::Release);
+                                }
+                            }
+                        }
+                        native.poll(
+                            hid,
+                            &pad_worker,
+                            route.as_deref().filter(|_| !failed.load(Ordering::Acquire)),
+                            changed,
+                            &ui,
+                        );
+                        super::native_capture::wait_for_input();
+                    }
+                })
+                .inspect_err(|_| stop.store(true, Ordering::Release))?
+        };
         #[cfg(target_os = "macos")]
         let name = if gc_pads.is_some() { "GameController" } else { name };
         tracing::info!(?requested, backend = name, "input backend: dedicated capture thread");
@@ -206,10 +348,54 @@ impl InputCapture {
             state,
             stop,
             thread: Some(thread),
+            #[cfg(not(windows))]
             name,
             #[cfg(not(target_os = "macos"))]
             native_keyboard,
+            #[cfg(windows)]
+            keyboard_ui,
+            #[cfg(windows)]
+            keyboard_failed,
+            #[cfg(windows)]
+            pump: Some(pump),
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn replace_gamepad(
+        &mut self,
+        kind: Option<GamepadBackendKind>,
+        configs: [GamepadScratchConfig; 2],
+    ) -> anyhow::Result<()> {
+        let kind =
+            kind.map(|k| super::availability::BackendAvailability::current().resolve_gamepad(k));
+        // Coalesce changes without waiting on the owner thread or a driver.
+        let mut state = self.state.lock().map_err(|_| anyhow::anyhow!("capture state poisoned"))?;
+        state.pending_pad = Some(kind);
+        state.pad_name = Self::CHANGING;
+        state.hid = false;
+        state.configs = configs;
+        state.connected.clear();
+        state.output = Default::default();
+        Ok(())
+    }
+
+    /// Poll once per preload update. Keep processing window events while
+    /// driver initialization and chart preparation run in parallel.
+    #[cfg(windows)]
+    pub(crate) fn gamepad_ready(&self, deadline: Instant) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.pad_name != Self::CHANGING || state.owner_window == 0 {
+            return true;
+        }
+        if Instant::now() < deadline {
+            return false;
+        }
+        state.pending_pad = Some(None);
+        state.pad_name = Self::KEYBOARD_ONLY;
+        state.connected.clear();
+        tracing::warn!("gamepad initialization timed out before play");
+        true
     }
 
     /// Publish window focus even when the compositor is withholding redraws.
@@ -237,7 +423,7 @@ impl InputCapture {
         let route = route.map(Arc::new);
         let (old, wake) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             let wake = match (&state.route, &route) {
                 (Some(a), Some(b)) => {
                     !a.input.same_source(&b.input)
@@ -247,9 +433,9 @@ impl InputCapture {
                 (None, None) => false,
                 _ => true,
             };
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             let wake = true;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if wake {
                 state.route_changed_at = bmz_gameplay::input::backend::monotonic_timestamp_ns();
             }
@@ -259,6 +445,10 @@ impl InputCapture {
         if wake && let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
+    }
+    #[cfg(windows)]
+    pub(crate) fn keyboard_failed(&self) -> bool {
+        self.keyboard_failed.load(Ordering::Acquire)
     }
     pub fn native_keyboard_enabled(&self) -> bool {
         #[cfg(all(target_os = "linux", feature = "linux-evdev"))]
@@ -373,13 +563,29 @@ impl InputCapture {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).connected.clone()
     }
     pub fn name(&self) -> &'static str {
-        self.name
+        #[cfg(windows)]
+        {
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).pad_name
+        }
+        #[cfg(not(windows))]
+        {
+            self.name
+        }
+    }
+    #[cfg(all(test, windows))]
+    pub(crate) fn pad_request_pending(&self) -> bool {
+        self.state.lock().unwrap().pending_pad.is_some()
     }
     pub fn has_gamepad_backend(&self) -> bool {
-        self.name != Self::KEYBOARD_ONLY
+        let name = self.name();
+        #[cfg(windows)]
+        if name == Self::CHANGING {
+            return false;
+        }
+        name != Self::KEYBOARD_ONLY
     }
     pub fn is_gilrs(&self) -> bool {
-        self.name == "gilrs"
+        self.name() == "gilrs"
     }
     pub fn attach_window(&mut self, window: &winit::window::Window) -> anyhow::Result<()> {
         #[cfg(all(target_os = "linux", feature = "linux-evdev"))]
@@ -395,9 +601,15 @@ impl InputCapture {
         #[cfg(windows)]
         {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() {
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).owner_window =
-                    handle.hwnd.get() as usize;
+            match window.window_handle().map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => {
+                    self.state.lock().unwrap_or_else(|e| e.into_inner()).owner_window =
+                        handle.hwnd.get() as usize;
+                }
+                _ => {
+                    self.keyboard_failed.store(true, Ordering::Release);
+                    anyhow::bail!("missing Win32 window handle");
+                }
             }
         }
         #[cfg(not(windows))]
@@ -437,6 +649,8 @@ impl MacKeyboard {
 
 #[derive(Default)]
 pub(super) struct ButtonDelivery {
+    #[cfg(windows)]
+    hid_boundary: Option<u128>,
     input: Option<SharedInputBackend>,
     pressed: std::collections::HashMap<
         (bmz_gameplay::input::backend::DeviceId, bmz_gameplay::input::backend::PhysicalControl),
@@ -445,6 +659,13 @@ pub(super) struct ButtonDelivery {
 }
 
 impl ButtonDelivery {
+    #[cfg(windows)]
+    fn set_hid_boundary(&mut self, boundary: Option<u128>) {
+        if self.hid_boundary != boundary {
+            self.set_route(None);
+            self.hid_boundary = boundary;
+        }
+    }
     #[cfg(target_os = "macos")]
     pub(super) fn active(&self) -> bool {
         self.input.is_some()
@@ -470,6 +691,10 @@ impl ButtonDelivery {
         self.input = route.map(|route| route.input.clone());
     }
     pub(super) fn push(&mut self, event: bmz_gameplay::input::backend::DeviceInputEvent) {
+        #[cfg(windows)]
+        if self.hid_boundary.is_some_and(|at| !event_after_route(event.timestamp, at)) {
+            return;
+        }
         let key = (event.device, event.control.clone());
         match event.kind {
             bmz_core::input::InputKind::Press => {
@@ -490,9 +715,26 @@ impl Drop for InputCapture {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             thread.thread().unpark();
-            // Input backend replacement happens outside active play. Complete
-            // unregister on its owner thread before registering a replacement.
+            // An unresponsive Windows driver must not hold application exit
+            // indefinitely. Normally the owner unregisters before we return.
+            #[cfg(windows)]
+            {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !thread.is_finished() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                if !thread.is_finished() {
+                    tracing::warn!("gamepad driver did not stop during shutdown");
+                } else {
+                    let _ = thread.join();
+                }
+            }
+            #[cfg(not(windows))]
             let _ = thread.join();
+        }
+        #[cfg(windows)]
+        if let Some(pump) = self.pump.take() {
+            let _ = pump.join();
         }
     }
 }
@@ -502,21 +744,21 @@ fn append_bounded<T>(destination: &mut Vec<T>, source: &mut Vec<T>, capacity: us
     destination.extend(source.drain(..accepted));
 }
 
-#[cfg(target_os = "linux")]
-fn linux_event_after_route(
+#[cfg(any(windows, target_os = "linux"))]
+fn event_after_route(
     timestamp: bmz_gameplay::input::backend::DeviceTimestamp,
     route_at: u128,
 ) -> bool {
     matches!(timestamp, bmz_gameplay::input::backend::DeviceTimestamp::MonotonicNs(ns) if ns >= route_at)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[test]
 fn buffered_controller_event_cannot_enter_a_new_route() {
     use bmz_gameplay::input::backend::DeviceTimestamp::MonotonicNs;
-    assert!(!linux_event_after_route(MonotonicNs(99), 100));
-    assert!(linux_event_after_route(MonotonicNs(100), 100));
-    assert!(linux_event_after_route(MonotonicNs(101), 100));
+    assert!(!event_after_route(MonotonicNs(99), 100));
+    assert!(event_after_route(MonotonicNs(100), 100));
+    assert!(event_after_route(MonotonicNs(101), 100));
 }
 
 pub(super) fn foreground_matches(owner: usize) -> bool {
@@ -638,6 +880,44 @@ mod tests {
                 bmz_core::input::InputKind::Press,
             ]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hid_reports_queued_across_focus_and_retry_do_not_enter_the_next_route() {
+        use bmz_core::input::InputKind::{Press, Release};
+        let mut delivery = ButtonDelivery::default();
+        let mut route = InputRoute {
+            input: SharedInputBackend::default(),
+            binding: LaneBinding { entries: Vec::new() },
+            focused: true,
+            keyboard_enabled: true,
+        };
+        let report = |ns| DeviceInputEvent {
+            device: DeviceId(1),
+            control: PhysicalControl::HidButton(1),
+            kind: Press,
+            timestamp: DeviceTimestamp::MonotonicNs(ns),
+            bounce_policy: Default::default(),
+        };
+        delivery.set_hid_boundary(Some(10));
+        delivery.set_route(Some(&route));
+        delivery.push(report(11));
+        delivery.set_hid_boundary(Some(20));
+        delivery.set_route(Some(&route));
+        delivery.push(report(19));
+        assert_eq!(
+            route.input.drain_events().iter().map(|e| e.kind).collect::<Vec<_>>(),
+            [Press, Release]
+        );
+        route.input = SharedInputBackend::default();
+        delivery.set_hid_boundary(Some(30));
+        delivery.set_route(Some(&route));
+        delivery.push(report(29));
+        delivery.push(report(31));
+        let events = route.input.drain_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].timestamp, report(31).timestamp);
     }
 
     #[test]

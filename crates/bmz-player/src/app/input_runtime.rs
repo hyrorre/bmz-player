@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
+use super::Stroke;
 use bmz_core::input::InputKind;
 use bmz_gameplay::input::backend::{
     DeviceId, DeviceInputEvent, DeviceTimestamp, PhysicalControl, monotonic_timestamp_ns,
 };
 use bmz_gameplay::input::bounce::{InputBounceConfig, InputBounceFilter};
-use winit::event::{ElementState, KeyEvent};
+use winit::event::ElementState;
 use winit::keyboard::PhysicalKey;
 
 use crate::config::profile_config::InputActionConfig;
@@ -26,8 +27,15 @@ pub(super) struct ControlInputEvent {
 }
 
 impl ControlInputEvent {
-    pub(super) fn keyboard(event: &KeyEvent) -> Self {
-        Self::keyboard_parts(event.physical_key, event.state, event.repeat)
+    pub(super) fn keyboard(event: &Stroke) -> Self {
+        Self {
+            device: W_KEYBOARD_DEVICE_ID,
+            physical: physical_key_to_control(event.physical_key),
+            pressed: event.state == ElementState::Pressed,
+            repeat: event.repeat,
+            timestamp: event.timestamp,
+            synthesized_analog_axis: false,
+        }
     }
 
     pub(super) fn keyboard_parts(
@@ -35,14 +43,14 @@ impl ControlInputEvent {
         state: ElementState,
         repeat: bool,
     ) -> Self {
-        Self {
-            device: W_KEYBOARD_DEVICE_ID,
-            physical: physical_key_to_control(physical_key),
-            pressed: state == ElementState::Pressed,
+        Self::keyboard(&Stroke {
+            physical_key,
+            state,
             repeat,
             timestamp: DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns()),
-            synthesized_analog_axis: false,
-        }
+            text: None,
+            native: false,
+        })
     }
 
     pub(super) fn gamepad(device: DeviceId, name: &str, pressed: bool) -> Self {
@@ -81,6 +89,9 @@ impl ControlInputEvent {
 /// app全体で共有する押下集合とkeyboard bounce状態。
 #[derive(Default)]
 pub(super) struct AppInputRuntime {
+    // Window releases still belong to egui across a game backend reset.
+    pub(super) window_egui: HashSet<PhysicalKey>,
+    pub(super) keyboard: super::keyboard::KeyboardState,
     pub(super) start_held: bool,
     pub(super) select_held: bool,
     pub(super) select_e_action_holds: HashSet<InputActionConfig>,
@@ -89,16 +100,9 @@ pub(super) struct AppInputRuntime {
     select_navigation_holds: HashSet<(DeviceId, PhysicalControl)>,
     /// 最新の論理スロット割り当て。gamepad poll ごとに更新し、入力の解決に使う。
     pub(super) gamepad_slots: crate::input::gamepad::GamepadSlotMap,
-    raw_input_pressed_keys: HashSet<PhysicalKey>,
     window_input_pressed_keys: HashSet<PhysicalKey>,
     app_bounce_filter: InputBounceFilter,
-    raw_bounce_filter: InputBounceFilter,
     discard_gamepad_output_until_resynced: bool,
-}
-
-pub(super) struct InputReleaseBatch {
-    pub(super) raw_keyboard: Vec<DeviceInputEvent>,
-    pub(super) window_keyboard: Vec<DeviceInputEvent>,
 }
 
 impl AppInputRuntime {
@@ -144,26 +148,19 @@ impl AppInputRuntime {
     pub(super) fn reconcile_keyboard_releases(
         &mut self,
         released_keys: &[PhysicalKey],
-    ) -> InputReleaseBatch {
-        let mut releases =
-            InputReleaseBatch { raw_keyboard: Vec::new(), window_keyboard: Vec::new() };
+    ) -> Vec<DeviceInputEvent> {
+        let mut releases = Vec::new();
         for &key in released_keys {
             self.track_control(&ControlInputEvent::keyboard_parts(
                 key,
                 ElementState::Released,
                 false,
             ));
-            if self.raw_input_pressed_keys.remove(&key)
-                && let Some(event) =
-                    physical_key_to_device_input(key, ElementState::Released, false)
-            {
-                releases.raw_keyboard.push(event);
-            }
             if self.window_input_pressed_keys.remove(&key)
                 && let Some(event) =
                     physical_key_to_device_input(key, ElementState::Released, false)
             {
-                releases.window_keyboard.push(event);
+                releases.push(event);
             }
         }
         releases
@@ -243,47 +240,6 @@ impl AppInputRuntime {
         self.app_bounce_filter.accept(event)
     }
 
-    /// UI がゲーム入力をブロックしていても、受理済みキーのReleaseは通す。
-    /// バウンスとして抑制したPressは押下集合へ追加しない。
-    pub(super) fn raw_keyboard_transition(
-        &mut self,
-        config: InputBounceConfig,
-        physical_key: PhysicalKey,
-        state: ElementState,
-        gameplay_blocked: bool,
-    ) -> Option<DeviceInputEvent> {
-        let tracked = self.raw_input_pressed_keys.contains(&physical_key);
-        if matches!(state, ElementState::Pressed) && (gameplay_blocked || tracked) {
-            return None;
-        }
-        if matches!(state, ElementState::Released) && !tracked {
-            return None;
-        }
-        let event = physical_key_to_device_input(physical_key, state, false)?;
-        self.raw_bounce_filter.set_config(config);
-        let event = self.raw_bounce_filter.accept(event)?;
-        match state {
-            ElementState::Pressed => {
-                self.raw_input_pressed_keys.insert(physical_key);
-            }
-            ElementState::Released => {
-                self.raw_input_pressed_keys.remove(&physical_key);
-            }
-        }
-        Some(event)
-    }
-
-    pub(super) fn discard_raw_keyboard_transition(
-        &mut self,
-        physical_key: PhysicalKey,
-        state: ElementState,
-    ) {
-        if state == ElementState::Released {
-            self.raw_input_pressed_keys.remove(&physical_key);
-        }
-        self.raw_bounce_filter.clear();
-    }
-
     pub(super) fn track_window_keyboard(
         &mut self,
         physical_key: PhysicalKey,
@@ -306,18 +262,20 @@ impl AppInputRuntime {
         }
     }
 
-    pub(super) fn handle_focus_lost(&mut self) -> InputReleaseBatch {
+    #[cfg(windows)]
+    pub(super) fn reset_keyboard_holds(&mut self) {
+        self.keyboard = Default::default();
+        self.pressed_play_inputs.retain(|(device, _)| *device != W_KEYBOARD_DEVICE_ID);
+        self.select_navigation_holds.retain(|(device, _)| *device != W_KEYBOARD_DEVICE_ID);
+        self.app_bounce_filter.clear();
+    }
+
+    pub(super) fn handle_focus_lost(&mut self) -> Vec<DeviceInputEvent> {
+        self.keyboard = Default::default();
         self.discard_gamepad_output_until_resynced = true;
         self.pressed_play_inputs.clear();
         self.select_navigation_holds.clear();
         self.release_keyboard_inputs()
-    }
-
-    pub(super) fn release_keyboard_inputs(&mut self) -> InputReleaseBatch {
-        InputReleaseBatch {
-            raw_keyboard: self.take_raw_keyboard_releases(),
-            window_keyboard: self.take_window_keyboard_releases(),
-        }
     }
 
     pub(super) fn should_discard_gamepad_output(&mut self, focused: bool) -> bool {
@@ -327,13 +285,7 @@ impl AppInputRuntime {
         std::mem::take(&mut self.discard_gamepad_output_until_resynced)
     }
 
-    fn take_raw_keyboard_releases(&mut self) -> Vec<DeviceInputEvent> {
-        let releases = release_events(&mut self.raw_input_pressed_keys);
-        self.raw_bounce_filter.clear();
-        releases
-    }
-
-    fn take_window_keyboard_releases(&mut self) -> Vec<DeviceInputEvent> {
+    pub(super) fn release_keyboard_inputs(&mut self) -> Vec<DeviceInputEvent> {
         let releases = release_events(&mut self.window_input_pressed_keys);
         self.app_bounce_filter.clear();
         releases
@@ -443,13 +395,13 @@ mod tests {
             }
             runtime.track_control(&ControlInputEvent::gamepad(DeviceId(2), "Button9", true));
             let release = runtime.reconcile_keyboard_releases(&[key]);
-            assert_eq!(release.window_keyboard.len(), 1);
-            assert_eq!(release.window_keyboard[0].kind, InputKind::Release);
-            assert!(runtime.reconcile_keyboard_releases(&[key]).window_keyboard.is_empty());
+            assert_eq!(release.len(), 1);
+            assert_eq!(release[0].kind, InputKind::Release);
+            assert!(runtime.reconcile_keyboard_releases(&[key]).is_empty());
             assert!(held_named(&runtime, "Z"));
             assert!(held_named(&runtime, "Button9"));
             assert_eq!(runtime.pressed_play_inputs.len(), 2);
-            assert_eq!(runtime.release_keyboard_inputs().window_keyboard.len(), 1);
+            assert_eq!(runtime.release_keyboard_inputs().len(), 1);
         }
     }
 
@@ -616,85 +568,16 @@ mod tests {
     }
 
     #[test]
-    fn raw_input_blocking_drops_new_presses_but_keeps_tracked_release() {
-        let key = PhysicalKey::Code(KeyCode::KeyZ);
-        let mut runtime = AppInputRuntime::default();
-
-        let press = runtime
-            .raw_keyboard_transition(
-                InputBounceConfig::default(),
-                key,
-                ElementState::Pressed,
-                false,
-            )
-            .unwrap();
-        assert_eq!(press.kind, InputKind::Press);
-        assert!(
-            runtime
-                .raw_keyboard_transition(
-                    InputBounceConfig::default(),
-                    key,
-                    ElementState::Pressed,
-                    true,
-                )
-                .is_none()
-        );
-        let release = runtime
-            .raw_keyboard_transition(
-                InputBounceConfig::default(),
-                key,
-                ElementState::Released,
-                true,
-            )
-            .unwrap();
-        assert_eq!(release.kind, InputKind::Release);
-        assert!(runtime.raw_input_pressed_keys.is_empty());
-    }
-
-    #[test]
-    fn bounced_raw_press_does_not_restore_pressed_state() {
-        let key = PhysicalKey::Code(KeyCode::KeyZ);
-        let config =
-            InputBounceConfig { keyboard_threshold_us: 1_000_000, controller_threshold_us: 0 };
-        let mut runtime = AppInputRuntime::default();
-
-        assert!(
-            runtime.raw_keyboard_transition(config, key, ElementState::Pressed, false).is_some()
-        );
-        assert!(
-            runtime.raw_keyboard_transition(config, key, ElementState::Released, false).is_some()
-        );
-        assert!(
-            runtime.raw_keyboard_transition(config, key, ElementState::Pressed, false).is_none()
-        );
-        assert!(runtime.raw_input_pressed_keys.is_empty());
-        assert!(
-            runtime.raw_keyboard_transition(config, key, ElementState::Released, false).is_none()
-        );
-    }
-
-    #[test]
     fn focus_loss_releases_keyboard_state_and_resyncs_gamepad_once() {
-        let raw_key = PhysicalKey::Code(KeyCode::KeyZ);
         let window_key = PhysicalKey::Code(KeyCode::KeyX);
         let mut runtime = AppInputRuntime::default();
-        runtime
-            .raw_keyboard_transition(
-                InputBounceConfig::default(),
-                raw_key,
-                ElementState::Pressed,
-                false,
-            )
-            .unwrap();
         runtime.track_window_keyboard(window_key, ElementState::Pressed, false, true, true);
         runtime.track_control(&ControlInputEvent::gamepad(DeviceId(2), "Button9", true));
 
         let releases = runtime.handle_focus_lost();
 
-        assert_eq!(releases.raw_keyboard.len(), 1);
-        assert_eq!(releases.raw_keyboard[0].kind, InputKind::Release);
-        assert_eq!(releases.window_keyboard.len(), 1);
-        assert_eq!(releases.window_keyboard[0].kind, InputKind::Release);
+        assert_eq!(releases.len(), 1);
+        assert_eq!(releases[0].kind, InputKind::Release);
         assert!(runtime.should_discard_gamepad_output(false));
         assert!(runtime.should_discard_gamepad_output(true));
         assert!(!runtime.should_discard_gamepad_output(true));

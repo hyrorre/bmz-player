@@ -91,22 +91,18 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         }
 
         let select_navigation_pending = self.select_navigation_pending();
-        let navigation_consumed_keyboard = if (select_navigation_pending
-            || self.input.has_select_navigation_holds())
-            && let WindowEvent::KeyboardInput { event, is_synthetic, .. } = &event
-        {
-            let mut control = ControlInputEvent::keyboard(event);
-            control.repeat |= *is_synthetic;
-            self.route_select_navigation_control(&control, select_navigation_pending)
-        } else {
-            false
+        let backend = self.effective_keyboard();
+        let raw = backend == KeyboardInputBackend::RawInput;
+        let stroke = match &event {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } if backend.accepts(false) => {
+                let key = Stroke::window(event);
+                if self.prepare_keyboard(&key, *is_synthetic) {
+                    return;
+                }
+                Some(key)
+            }
+            _ => None,
         };
-        if !navigation_consumed_keyboard
-            && let WindowEvent::KeyboardInput { event, .. } = &event
-            && self.capture_egui_key_config_keyboard(event)
-        {
-            return;
-        }
 
         // すべてのウィンドウイベントを egui へ供給する。RedrawRequested など
         // egui が関知しないイベントは egui_winit 側で無視される。
@@ -120,30 +116,8 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             || self.play.pending_play_start.is_some()
             || self.viewer_waiting;
         let play_owns_keyboard_input = match &event {
-            WindowEvent::KeyboardInput { event, .. } => {
-                let control = physical_key_to_control(event.physical_key);
-                let app_key_held = event.state == ElementState::Released
-                    && control.as_ref().is_some_and(|control| {
-                        self.input
-                            .pressed_play_inputs
-                            .contains(&(W_KEYBOARD_DEVICE_ID, control.clone()))
-                    });
-                let practice_key = practice_overlay
-                    && control.as_ref().is_some_and(|key| {
-                        self.play.play_option_input.as_ref().is_some_and(|play| {
-                            play.key_mode.is_keyboard()
-                                && play.resolves_lane(W_KEYBOARD_DEVICE_ID, key)
-                        })
-                    });
-                practice_key
-                    || keyboard_input_bypasses_egui(
-                        has_play_context,
-                        self.play.play_e1_held,
-                        self.play.play_e2_held,
-                        app_key_held,
-                        control.as_ref(),
-                        self.play.play_option_input.as_ref(),
-                    )
+            WindowEvent::KeyboardInput { .. } => {
+                stroke.as_ref().is_some_and(|e| self.play_owns_stroke(e))
             }
             WindowEvent::Ime(_) => has_play_context && self.play_lane_value_changing(),
             _ => false,
@@ -152,8 +126,24 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         // 同時に動かしてしまう。Release は egui の押下状態を残さないため供給する。
         let suppress_egui_event = match &event {
             WindowEvent::KeyboardInput { event, .. } => {
-                (play_owns_keyboard_input || navigation_consumed_keyboard)
-                    && event.state == ElementState::Pressed
+                if raw {
+                    // Raw owns game and GUI navigation, even if WM_KEYDOWN arrives first.
+                    let allowed = keyboard::window_text_allowed(
+                        self.search_text_active(),
+                        self.ui.egui.as_ref().is_some_and(|ui| ui.editing_text()),
+                        self.play_lane_value_changing(),
+                        self.select.key_config_edit.is_some()
+                            || self.ui.egui.as_ref().is_some_and(|ui| ui.key_config_listening()),
+                    );
+                    !self.input.deliver_to_editor(event.physical_key, event.state, allowed)
+                } else {
+                    let allowed =
+                        !play_owns_keyboard_input || event.state == ElementState::Released;
+                    if cfg!(windows) {
+                        self.input.deliver_to_editor(event.physical_key, event.state, allowed);
+                    }
+                    !allowed
+                }
             }
             WindowEvent::Ime(_) => play_owns_keyboard_input || select_navigation_pending,
             WindowEvent::MouseInput { state, .. } => {
@@ -171,11 +161,23 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             }
             _ => false,
         };
+        #[cfg(windows)]
+        if raw
+            && has_play_context
+            && !suppress_egui_event
+            && matches!(&event, WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_))
+            && let (Some(window), Some(ui), Some(capture)) =
+                (&self.window, &mut self.ui.egui, &self.gamepad)
+            && (ui.editing_text() || ui.has_deferred_editor_events())
+        {
+            ui.defer_editor_event(window, &event, &capture.keyboard_ui);
+            return;
+        }
         let (egui_consumed, search_paste) = if suppress_egui_event {
             (false, None)
         } else {
             let search_active = !select_navigation_pending
-                && self.select.search.is_active()
+                && self.search_text_active()
                 && self.ui.focused
                 && self.jobs.profile_change.is_none()
                 && matches!(self.view_state(), AppViewState::Select)
@@ -218,85 +220,37 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     self.open_dropped_chart(path);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
-                if navigation_consumed_keyboard {
-                    return;
-                }
-                // F1 で egui メニューを開閉する。
-                if event.physical_key == PhysicalKey::Code(KeyCode::F1)
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                if let Some(key) = stroke {
+                    self.dispatch_keyboard(
+                        &key,
+                        play_owns_keyboard_input,
+                        egui_consumed,
+                        search_paste,
+                    );
+                } else if raw
+                    && !is_synthetic
                     && event.state == ElementState::Pressed
-                    && !event.repeat
+                    && self.ui.focused
+                    && matches!(self.view_state(), AppViewState::Select)
+                    && !in_settings_stack(&self.select.folder_stack)
                 {
-                    if let Some(egui) = self.ui.egui.as_mut() {
-                        egui.toggle();
+                    #[cfg(windows)]
+                    {
+                        let editable = !egui_consumed
+                            && !select_navigation_pending
+                            && self.jobs.profile_change.is_none()
+                            && self.select.key_config_edit.is_none()
+                            && !self.ui.egui.as_ref().is_some_and(|ui| {
+                                ui.editing_text()
+                                    || ui.key_config_listening()
+                                    || ui.blocks_game_input(false)
+                            });
+                        self.window_search_edit(editable.then(|| {
+                            super::search_input::Edit::Key(Stroke::window(&event), search_paste)
+                        }));
                     }
-                    self.update_select_option_panel();
-                    return;
                 }
-                // ESC は BMZ メニュー (とメニュー内ポップアップ) を閉じる操作を、
-                // フォルダを閉じる・長押し終了より優先する。
-                // プレイ中は ESC がプレイ中断なので、メニュー表示中もプレイ側へ渡す。
-                if event.physical_key == PhysicalKey::Code(KeyCode::Escape)
-                    && event.state == ElementState::Pressed
-                    && !event.repeat
-                    && !has_play_context
-                    && !practice_overlay
-                    && self
-                        .ui
-                        .egui
-                        .as_mut()
-                        .is_some_and(|egui| egui.close_on_escape(egui_consumed).handled())
-                {
-                    self.update_select_option_panel();
-                    return;
-                }
-                // Practice 設定画面だけは keyboard を UI 専用にする。通常プレイ中の
-                // F1メニュー等はeguiへ供給しつつ、プレイ側にも同じ入力を通す。
-                if egui_blocks_window_keyboard_route(
-                    has_play_context,
-                    practice_overlay,
-                    play_owns_keyboard_input,
-                    egui_consumed,
-                ) {
-                    // Modal UI may consume keyup; physical holds still need repair.
-                    let control = ControlInputEvent::keyboard(&event);
-                    self.input.track_control(&control);
-                    self.sync_select_holds_from_pressed_controls();
-                    self.reset_detail_options_input();
-                    return;
-                }
-                if let Some(text) = search_paste {
-                    self.paste_select_search(&text);
-                    return;
-                }
-                if !egui_consumed
-                    && self.select.key_config_edit.is_none()
-                    && event.state == ElementState::Pressed
-                    && !event.repeat
-                    && self
-                        .resolve_control_event(ControlInputEvent::keyboard(&event))
-                        .scene()
-                        .has_shortcut(InputActionConfig::OpenRandomTrainer)
-                {
-                    if let Some(egui) = self.ui.egui.as_mut() {
-                        egui.open_random_trainer();
-                    }
-                    self.select.select_exit_hold_started_at = None;
-                    self.update_select_option_panel();
-                    return;
-                }
-                if self.select.key_config_edit.is_none()
-                    && event.state == ElementState::Pressed
-                    && !event.repeat
-                    && self
-                        .resolve_control_event(ControlInputEvent::keyboard(&event))
-                        .scene()
-                        .has_shortcut(InputActionConfig::Screenshot)
-                {
-                    self.request_manual_screenshot();
-                    return;
-                }
-                self.route_keyboard_input(&event);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.ui.last_cursor_action_at = Instant::now();
@@ -333,6 +287,11 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     || practice_overlay
                     || egui_consumed
                 {
+                    return;
+                }
+                #[cfg(windows)]
+                if raw && self.search_text_active() {
+                    self.window_search_edit(Some(super::search_input::Edit::Ime(ime)));
                     return;
                 }
                 self.route_ime_event(&ime);
@@ -381,6 +340,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 if previous_effective_focused != focus_update.effective_focused {
                     let previous_effective_frame_limit = self.current_frame_limit();
                     self.ui.focused = focus_update.effective_focused;
+                    self.sync_keyboard_boundary();
                     // Wayland can stop RedrawRequested while hidden. Publish
                     // both focus loss and regain without waiting for rendering.
                     if let Some(capture) = &self.gamepad {
@@ -400,12 +360,13 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     self.select.slider_drag = SkinSliderDrag::Idle;
                     if let Some(egui) = self.ui.egui.as_mut() {
                         egui.cancel_key_config_listening();
+                        #[cfg(windows)]
+                        egui.reset_raw_keys();
                     }
+                    self.cancel_key_config_edit();
+                    self.input.window_egui.clear();
                     let releases = self.input.handle_focus_lost();
-                    for event in releases.raw_keyboard {
-                        self.route_play_device_input(event);
-                    }
-                    for event in releases.window_keyboard {
+                    for event in releases {
                         self.route_play_device_input(event);
                     }
                     self.sync_select_holds_from_pressed_controls();
@@ -480,8 +441,11 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                         std::thread::sleep(Duration::from_millis(100));
                     }
                 }
+                #[cfg(windows)]
+                self.poll_keyboard();
                 self.reconcile_keyboard_modifier_releases();
                 self.consume_captured_gamepad_events();
+                self.sync_keyboard_boundary();
                 if !self.viewer_waiting {
                     if !self.select_navigation_pending() {
                         self.advance_select_option_session();
@@ -608,17 +572,6 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         }
     }
 
-    fn device_event(
-        &mut self,
-        _event_loop: &ActiveEventLoop,
-        _device_id: winit::event::DeviceId,
-        event: DeviceEvent,
-    ) {
-        if let DeviceEvent::Key(raw) = event {
-            self.route_raw_keyboard_gameplay_input(raw.physical_key, raw.state);
-        }
-    }
-
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
             AppUserEvent::LatencyProbe(ticket) => {
@@ -709,9 +662,6 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         }
         self.apply_pending_viewer_seek(false);
         self.update_event_loop_probe_context();
-        if std::mem::take(&mut self.ui.device_events_reconfigure_pending) {
-            self.configure_device_events(event_loop);
-        }
         let pending_before = self.has_pending_skin_reload();
         if pending_before {
             let drain_start = Instant::now();

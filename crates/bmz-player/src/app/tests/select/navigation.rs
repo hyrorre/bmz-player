@@ -91,6 +91,24 @@ fn folder_navigation_locks_input_and_reissues_refresh_after_cancel() {
     assert!(!app.select.list_loader.loading());
     assert!(app.select.folder_stack.is_empty());
 
+    let mut enter = Stroke {
+        physical_key: PhysicalKey::Code(KeyCode::Enter),
+        state: ElementState::Pressed,
+        repeat: false,
+        timestamp: button.timestamp,
+        text: None,
+        native: true,
+    };
+    assert!(
+        app.prepare_keyboard(&enter, false),
+        "an Enter queued before Escape cancelled navigation must not reopen the folder"
+    );
+    enter.state = ElementState::Released;
+    assert!(app.prepare_keyboard(&enter, false));
+    enter.state = ElementState::Pressed;
+    enter.timestamp = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
+    assert!(!app.prepare_keyboard(&enter, false));
+
     app.route_gamepad_button_event(&button);
     assert_eq!(app.select.selected_index, 1, "the buffered press must not move the cursor");
     button.pressed = false;

@@ -573,7 +573,6 @@ impl WinitApp {
                 applied_window_mode: initial_window_mode,
                 applied_monitor_name: initial_monitor_name,
                 exclusive_fullscreen_fallback_active: false,
-                device_events_reconfigure_pending: false,
                 focused: true,
                 last_cursor_action_at: now,
                 last_cursor_position: None,

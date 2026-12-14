@@ -1,6 +1,8 @@
 use super::*;
 
 pub(super) struct PendingPlayPreload {
+    #[cfg(windows)]
+    pub(super) pad_deadline: Option<Instant>,
     pub(super) generation: u64,
     pub(super) chart_id: i64,
     /// preload したセッションのノーツ入力が使う 1P / 2P の割り当て。
