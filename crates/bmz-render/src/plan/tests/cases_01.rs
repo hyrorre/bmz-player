@@ -22,25 +22,27 @@ fn scratchangle_axis_replaces_only_synthetic_holds() {
         let state = play::build_play_skin_state(&snapshot, &skin, 0);
         [1, 2].map(|id| state.skin_offsets.get(id).unwrap().r)
     };
-    for duration in [200_000, 400_000] {
-        assert_eq!(angles(r#"{"type":1}"#, duration), [90, 286]);
+    for (duration, default_angles, mixed_angles) in
+        [(200_000, [56, 270], [10, 270]), (400_000, [23, 236], [20, 260])]
+    {
+        assert_eq!(angles(r#"{"type":1}"#, duration), default_angles);
         assert_eq!(
             angles(
-                r#"{"type":1,"scratchangle":{"analog":false,"scratch":100,"player2":{"analog":true}}}"#,
+                r#"{"type":1,"scratchangle":{"analog":false,"idle":50,"scratch":100,"player2":{"analog":true}}}"#,
                 duration
             ),
-            [duration as i32 / 10000, 280]
+            mixed_angles
         );
         assert_eq!(
             angles(
-                r#"{"type":1,"scratchangle":{"scratch":100,"analogScale":0.5,"scratchDirection":"reverse","player2":{"analog":false}}}"#,
+                r#"{"type":1,"scratchangle":{"idle":0,"scratch":100,"analogScale":0.5,"scratchDirection":"reverse","player2":{"analog":false}}}"#,
                 duration
             ),
             [315, 360 - duration as i32 / 10000]
         );
         assert_eq!(
             angles(
-                r#"{"type":1,"scratchangle":{"scratch":100,"scratchDirection":"clockwise","player2":{"analogScale":0.5}}}"#,
+                r#"{"type":1,"scratchangle":{"idle":0,"scratch":100,"scratchDirection":"clockwise","player2":{"analogScale":0.5}}}"#,
                 duration
             ),
             [180, 260]
@@ -82,25 +84,25 @@ fn scratchangle_merges_each_side_and_preserves_input_history() {
         angles(
             r#"{"idle":100,"scratch":200,"player2":{"idleDirection":"counterclockwise","scratchDirection":"reverse"}}"#
         ),
-        [0, 120]
+        [300, 180]
     );
     assert_eq!(
         angles(
             r#"{"idle":100,"scratch":200,"scratchDirection":"clockwise","player1":{"scratchDirection":"counterclockwise"},"player2":{"idle":0}}"#
         ),
-        [60, 240]
+        [0, 240]
     );
     assert_eq!(
         angles(r#"{"idleDirection":"counterclockwise","scratchDirection":"reverse"}"#),
         [100, 300]
     );
-    assert_eq!(angles(r#"{"scratch":0}"#), [260, 260]);
-    assert_eq!(angles(r#"{"idle":0}"#), [0, 160]);
+    assert_eq!(angles(r#"{"scratch":0}"#), [160, 160]);
+    assert_eq!(angles(r#"{"idle":0}"#), [100, 260]);
     assert_eq!(
         angles(
             r#"{"idle":0,"scratchDirection":"clockwise","player2":{"scratchDirection":"counterclockwise"}}"#
         ),
-        [210, 250]
+        [160, 200]
     );
 }
 
@@ -157,8 +159,8 @@ fn kaleid_battle_numbers_and_scratch_speeds_use_independent_sides() {
         },
     ));
     let state = play::build_play_skin_state(&snapshot, &skin, 1000);
-    assert_eq!(state.skin_offsets.get(1).unwrap().r, 150);
-    assert_eq!(state.skin_offsets.get(2).unwrap().r, 330);
+    assert_eq!(state.skin_offsets.get(1).unwrap().r, 90);
+    assert_eq!(state.skin_offsets.get(2).unwrap().r, 270);
     let ordinary = play::build_play_skin_state(&snapshot, &SkinContext::default(), 1000);
     assert_eq!(ordinary.skin_offsets, snapshot.skin_offsets);
 }

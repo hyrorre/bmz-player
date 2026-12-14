@@ -28,7 +28,7 @@ fn play_skin_offsets(snapshot: &RenderSnapshot, skin: &SkinContext) -> SkinOffse
         }
         let id = 1 + side as i32;
         let mut offset = offsets.get(id).unwrap_or_default();
-        let idle_us = elapsed.0.saturating_sub(motion.held_us[side]).max(0);
+        let idle_us = elapsed.0.max(0);
         let mut held = motion.held_us[side];
         let mut net = motion.signed_us[side];
         let mut angle = 0.;
@@ -67,11 +67,10 @@ fn scratch_rotation_degrees(
     };
     let held = held_us as f64;
     let signed = signed_us as f64;
-    // With no explicit speed the legacy base rotation continues during input:
-    // Up contributes +1 and Down -3. Fixed directions preserve their magnitudes.
+    // Legacy input adds +/- two times the default base rate to the continuous idle phase.
     let (normal, magnitude) = match rotation.scratch {
         Some(rate) => (signed * f64::from(rate) * 6., held * f64::from(rate).abs() * 6.),
-        None => ((2. * signed - held) * 1000., (2. * held - signed) * 1000.),
+        None => (signed * 2000., held * 2000.),
     };
     (idle + directed_rotation(rotation.scratch_direction, normal, magnitude)) / 6_000_000.
 }
