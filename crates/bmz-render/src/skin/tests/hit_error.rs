@@ -39,6 +39,42 @@ fn rects(document: &SkinDocument, state: &SkinDrawState) -> Vec<(Rect, Color)> {
 }
 
 #[test]
+fn hit_error_ema_shares_raster_zero_and_keeps_fractional_motion() {
+    for (direction, sign) in [("fast_left", 1.), ("fast_right", -1.)] {
+        for angle in [0, 90, 180, 270] {
+            let doc: SkinDocument = serde_json::from_value(json!({
+                "type":0,"w":1000,"h":1000,
+                "hiterrorvisualizer":[{"id":"hev","width":100,"judgeWidthMillis":150,
+                    "lineWidth":1,"direction":direction,"averageMethod":"ema","emaMode":1}],
+                "destination":[{"id":"hev","dst":[{"x":0,"y":450,"w":1000,"h":100,"angle":angle}]}]
+            }))
+            .unwrap();
+            let mut s = state();
+            for ms in [0., -0.5, 0.5] {
+                s.timing_average.insert("hev".into(), ms);
+                let items = rects(&doc, &s);
+                let [(center, _), (ema, _)] = items.as_slice() else {
+                    panic!("expected center and EMA")
+                };
+                if ms == 0. {
+                    assert_eq!(ema, center);
+                }
+                // Internal pixel 49 spans 490..500 px. A half-ms shift is only 1.66 px.
+                let offset = -5. + sign * ms * 1000. / 301.;
+                let (dx, dy) = match angle {
+                    0 => (offset, 0.),
+                    90 => (0., -offset),
+                    180 => (-offset, 0.),
+                    _ => (0., offset),
+                };
+                assert!(approx_eq(ema.x + ema.width / 2., (500. + dx) / 1000.));
+                assert!(approx_eq(ema.y + ema.height / 2., (500. + dy) / 1000.));
+            }
+        }
+    }
+}
+
+#[test]
 fn hit_error_ticks_follow_quantized_hits_and_center_at_large_scale() {
     for (direction, expected) in [("fast_left", 575.), ("fast_right", 415.)] {
         let doc: SkinDocument = serde_json::from_value(json!({

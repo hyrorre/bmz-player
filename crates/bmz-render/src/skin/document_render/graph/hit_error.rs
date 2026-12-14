@@ -133,7 +133,8 @@ pub(in crate::skin::document_render) fn hiterror_visualizer_items(
             let Some(value) = state.timing_average.get(&visualizer.id) else {
                 return items;
             };
-            (layout.width - line_width) * 0.5
+            // Share the rasterized zero with the center line, but keep motion subpixel.
+            center_x
                 + direction * value.clamp(-center_ms, center_ms) * layout.width
                     / (center_ms * 2. + 1.)
         }
