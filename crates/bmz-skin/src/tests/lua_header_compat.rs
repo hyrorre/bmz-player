@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn luaj_escapes_in_skin_entries_and_file_loaders() {
+    let root = TestDir::created("bmz-luaj-escapes");
+    let entry = root.join("result.luaskin");
+    fs::write(root.join("name.lua"), r#"return "\?""#).unwrap();
+    fs::write(root.join("label.lua"), r#"return "\S""#).unwrap();
+    fs::write(root.join("suffix.lua"), r#"return "\)""#).unwrap();
+    fs::write(
+        &entry,
+        r#"
+        local header = {type = 7, w = 640, h = 480, name = '\(' .. require('name')}
+        header.name = header.name .. dofile('label.lua') .. loadfile('suffix.lua')()
+        if skin_config then
+            header.text = {{id = 'label', value = function() return header.name end}}
+        end
+        return header
+        "#,
+    )
+    .unwrap();
+    let header = load_lua_skin_header_value(&entry).unwrap();
+    assert_eq!(header.value["name"], "(?S)");
+    let mut loaded = load_lua_skin_with_runtime_state(
+        &entry,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &LuaLoadRuntimeState { runtime_mode: LuaSkinRuntimeMode::Compat, ..Default::default() },
+    )
+    .unwrap();
+    assert_eq!(loaded.document.name, "(?S)");
+    let runtime = loaded.lua_runtime.as_mut().unwrap();
+    assert_eq!(runtime.callback_path(0), Some("$.text[1].value"));
+    let state = TestLuaMainState::default();
+    assert_eq!(runtime.evaluate_text(0, &state).as_deref(), Some("(?S)"));
+}
+
+#[test]
 fn lua_header_properties_use_beatoraja_scalar_coercions() {
     let root = TestDir::created("bmz-lua-header-coercions");
     let entry = root.join("select.luaskin");

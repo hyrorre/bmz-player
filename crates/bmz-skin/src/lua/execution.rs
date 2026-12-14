@@ -79,11 +79,7 @@ pub(super) fn execute_lua_skin(
         virtual_io_files,
         Some(header_dependencies.clone()),
     )?;
-    let header = header_lua
-        .load(&source)
-        .set_name(input.to_string_lossy().as_ref())
-        .set_mode(ChunkMode::Text)
-        .eval::<Value>()
+    let header = eval_skin_source(&header_lua, &source, &input.to_string_lossy())
         .with_context(|| format!("failed to execute lua skin header: {}", input.display()))?;
     // Only actual header execution contributes dimensions. Header callback
     // inference below must not turn runtime-only reads into load dependencies.
@@ -150,11 +146,7 @@ pub(super) fn execute_lua_skin(
     )?;
     let skin_enabled_options = skin_config_enabled_options_from_header(&header_json, &skin_options);
     install_skin_config_enabled_options(&lua, &skin_enabled_options, Some(dependencies.clone()))?;
-    let value = lua
-        .load(&source)
-        .set_name(input.to_string_lossy().as_ref())
-        .set_mode(ChunkMode::Text)
-        .eval::<Value>()
+    let value = eval_skin_source(&lua, &source, &input.to_string_lossy())
         .with_context(|| format!("failed to execute lua skin: {}", input.display()))?;
     let native_panel = value
         .as_table()
@@ -459,11 +451,7 @@ pub(super) fn build_lua_skin_runtime(request: LuaSkinRuntimeRequest<'_>) -> Resu
         true;
     install_skin_config_enabled_options(&lua, skin_config_enabled_options, None)?;
     let main_state_dispatch = install_runtime_main_state_dispatch(&lua)?;
-    let value = lua
-        .load(source)
-        .set_name(input.to_string_lossy().as_ref())
-        .set_mode(ChunkMode::Text)
-        .eval::<Value>()
+    let value = eval_skin_source(&lua, source, &input.to_string_lossy())
         .with_context(|| format!("failed to execute runtime Lua skin: {}", input.display()))?;
     apply_lua_scene_boolean_state(&lua, runtime_state, None)?;
     // This `main` repeated the document load's writes; callbacks write for real.

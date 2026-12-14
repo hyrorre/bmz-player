@@ -105,6 +105,7 @@ mod paths;
 mod postprocess;
 mod runtime;
 mod runtime_events;
+mod source;
 
 use config::*;
 use execution::*;
@@ -119,6 +120,7 @@ use runtime::*;
 pub use runtime::{ConvertReport, LuaRuntimeInput, LuaRuntimeStateScope, LuaSkinRuntime};
 use runtime_events::*;
 pub use sandbox_files::LuaSkinFileStore;
+use source::{compile_skin_source, eval_skin_source};
 
 #[cfg(test)]
 #[path = "lua/tests.rs"]

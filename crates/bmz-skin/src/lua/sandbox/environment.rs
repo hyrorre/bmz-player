@@ -213,10 +213,7 @@ pub(super) fn install_sandbox(
         };
         record_lua_loaded_file_dependency(&path, dependencies_for_dofile.as_ref());
         let source = fs::read_to_string(&path).map_err(mlua::Error::external)?;
-        lua.load(&source)
-            .set_name(path.to_string_lossy().as_ref())
-            .set_mode(ChunkMode::Text)
-            .eval::<Value>()
+        eval_skin_source(lua, &source, &path.to_string_lossy())
     })?;
     globals.set("dofile", dofile)?;
 
@@ -232,10 +229,7 @@ pub(super) fn install_sandbox(
         };
         record_lua_loaded_file_dependency(&path, dependencies_for_loadfile.as_ref());
         let source = fs::read_to_string(&path).map_err(mlua::Error::external)?;
-        lua.load(&source)
-            .set_name(path.to_string_lossy().as_ref())
-            .set_mode(ChunkMode::Text)
-            .into_function()
+        compile_skin_source(lua, &source, &path.to_string_lossy())
     })?;
     globals.set("loadfile", loadfile)?;
 
@@ -307,11 +301,7 @@ pub(super) fn install_sandbox(
         };
         record_lua_loaded_file_dependency(&path, dependencies_for_require.as_ref());
         let source = fs::read_to_string(&path).map_err(mlua::Error::external)?;
-        let loader = lua
-            .load(&source)
-            .set_name(path.to_string_lossy().as_ref())
-            .set_mode(ChunkMode::Text)
-            .into_function()?;
+        let loader = compile_skin_source(lua, &source, &path.to_string_lossy())?;
         let value = loader.call::<Value>((module.clone(), path.to_string_lossy().to_string()))?;
         finish_require(&loaded, &module, value)
     })?;

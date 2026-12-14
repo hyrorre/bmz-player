@@ -161,11 +161,7 @@ pub(super) fn execute_lua_skin_header(
         &BTreeMap::new(),
         None,
     )?;
-    let header = lua
-        .load(&source)
-        .set_name(input.to_string_lossy().as_ref())
-        .set_mode(ChunkMode::Text)
-        .eval::<Value>()
+    let header = eval_skin_source(&lua, &source, &input.to_string_lossy())
         .with_context(|| format!("failed to execute lua skin header: {}", input.display()))?;
     instruction_budget.begin_inference();
     let header_json = lua_value_to_json(
