@@ -88,6 +88,7 @@ pub fn update_recent_inputs(session: &mut GameSession, inputs: &[InputEvent], no
 /// A directionless key and the two scratch directions can be held independently.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LaneKeyHold {
+    pub analog: bool,
     held: [bool; 3],
     pub direction: Option<ScratchDirection>,
 }
@@ -113,7 +114,7 @@ impl LaneKeyHold {
         self.update(input.kind, input.scratch_direction);
     }
 
-    fn slot(direction: Option<ScratchDirection>) -> usize {
+    pub(crate) fn slot(direction: Option<ScratchDirection>) -> usize {
         use ScratchDirection::{Down, Up};
         match direction {
             None => 0,
@@ -149,6 +150,9 @@ pub fn update_lane_key_states(session: &mut GameSession, inputs: &[InputEvent]) 
         let lane_index = input.lane.index();
         let held = &mut session.lane_key_hold[lane_index];
         held.apply_input(*input, session.judge.lanes[lane_index].active_long.as_ref());
+        held.analog = input.lane.is_scratch()
+            && input.source == InputSource::Human
+            && session.input_system.translator.analog_scratch(input.lane, held.direction);
         match input.kind {
             InputKind::Press => {
                 session.lane_keyon_started_at[lane_index] = Some(input.time);
@@ -447,14 +451,29 @@ pub fn rebase_pre_ready_visual_times(session: &mut GameSession, chart_time: Time
 }
 
 pub fn update_scratch_angle_phase(session: &mut GameSession, render_now: TimeUs) {
-    let Some(last_render_at) = session.scratch_angle_last_render_at else {
-        session.scratch_angle_last_render_at = Some(render_now);
+    update_scratch_angle_phase_for_frame(session, render_now, false);
+}
+
+pub(super) fn update_scratch_angle_phase_for_frame(
+    session: &mut GameSession,
+    render_now: TimeUs,
+    offline: bool,
+) {
+    let Some(last_render_at) = session.scratch_angle_last_render_at.replace(render_now) else {
         return;
     };
-    session.scratch_angle_last_render_at = Some(render_now);
-    session.scratch_motion.advance(
+    let elapsed_us = render_now.0.saturating_sub(last_render_at.0);
+    // Sample-rate export crosses a millisecond every ~48 updates. Count boundaries
+    // even before chart zero without rewinding the microsecond clock.
+    let legacy_ms = if offline {
+        render_now.0.div_euclid(1000) - last_render_at.0.div_euclid(1000)
+    } else {
+        elapsed_us / 1000
+    };
+    session.scratch_motion.advance_with_legacy_ms(
         session.chart.metadata.key_mode,
-        render_now.0.saturating_sub(last_render_at.0),
+        elapsed_us,
+        legacy_ms,
         &session.lane_keyon_started_at,
         &session.lane_key_hold,
         &mut session.lane_scratch_angle_delta_ms,

@@ -187,7 +187,10 @@ GPU scissorへ反映します。notes・songlist・judgeの外枠、Ambient合�
 - [上下分割動画](../crates/bmz-video/src/decode/clocked.rs)の透過と単発再生、選曲からリザルトへの共有option、
   [文字グラデーション](../crates/bmz-render/src/renderer/tests/text_gradient.rs)に対応します。
 - [プレイ](../crates/bmz-render/src/skin/tests/play/kaleid.rs)のコンボ間隔、CNと押下画像、レーン描画順、
-  Battleの相手側表示、スクラッチ回転速度に対応します。
+  Battleの相手側表示、スクラッチ回転速度の指定に対応します。
+  **KaleidBeatとの違い**として、`scratchangle.scratch` を明示すると、KaleidBeatは入力中にその速度へ切り替えます。
+  BMZは入力中も `idle` を維持し、入力による回転を加算します。`analog = false` でも加算します。
+  [ターンテーブルの回転設定](skin.md#ターンテーブルの回転設定)に速度の比較例とBMZ独自の方向指定、1P・2P別設定を掲載しています。
 - [リザルト](../crates/bmz-render/src/skin/tests/result/cases_03.rs)の曲別グラフとレベル、
   ゲージ脱落地点、SELECT入力、判定分布の背景制御に対応します。
 - [24K / 48Kの通常プレイ](../crates/bmz-player/src/skin_loader/tests/keyboard.rs)はPiano / Separateと

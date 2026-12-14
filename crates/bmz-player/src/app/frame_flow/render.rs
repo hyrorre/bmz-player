@@ -62,6 +62,19 @@ impl WinitApp {
             }
         }
         if let AppSceneSnapshot::Play(snapshot) = &mut scene {
+            if !snapshot.autoplay
+                && !snapshot.replay_playback
+                && let Some(input) = &self.play.play_option_input
+            {
+                for (side, lane) in [bmz_core::lane::Lane::Scratch, bmz_core::lane::Lane::Scratch2]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if !snapshot.auto_note_lanes[lane.index()] {
+                        snapshot.analog_rotation[side] = input.analog_rotation[side];
+                    }
+                }
+            }
             snapshot.stagefile_override = self.draw_play_presentation(
                 snapshot.ready_elapsed_time.is_some() || snapshot.seamless_play_entry,
             );

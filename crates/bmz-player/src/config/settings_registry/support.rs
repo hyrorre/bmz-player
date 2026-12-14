@@ -65,6 +65,12 @@ pub(super) fn adjust_hispeed_step(
     (*value - before).abs() > f32::EPSILON
 }
 
+pub(super) fn adjust_rotation_scale(value: &mut f32, delta: i32) -> bool {
+    let before = *value;
+    *value = ((*value * 100.).round() as i32).saturating_add(delta).clamp(1, 1000) as f32 / 100.;
+    *value != before
+}
+
 pub(super) fn adjust_f32_tenths(value: &mut f32, delta: i32, min: f32, max: f32) -> bool {
     let before = *value;
     let next = ((*value * 10.0).round() as i32 + delta)

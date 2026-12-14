@@ -130,7 +130,7 @@ impl WinitApp {
             event,
             self.play.play_option_input.as_ref().map(|input| &input.binding),
         ) {
-            device_event.bounce_policy = InputBouncePolicy::Bypass;
+            device_event.bounce_policy = InputBouncePolicy::AnalogScratch;
         }
         self.route_captured_control(control_event, device_event);
     }
@@ -258,7 +258,8 @@ impl WinitApp {
     }
 
     fn route_gamepad_axis_tick(&mut self, event: &GamepadAxisTickEvent) {
-        let GamepadAxisTickEvent { device_id, name: axis, timestamp, ticks } = event;
+        let GamepadAxisTickEvent { device_id, name: axis, timestamp, ticks, rotation_counts } =
+            event;
         let (device, ticks) = (*device_id, *ticks);
         if self.select_navigation_blocks_gamepad_input(*timestamp) {
             if self.resolve_gamepad_axis_tick(device, axis, ticks).scene_scroll.is_some() {
@@ -292,6 +293,29 @@ impl WinitApp {
             && self.apply_practice_analog_cursor_ticks(device, axis, ticks)
         {
             return;
+        }
+        if !practice_config
+            && let Some(play) = &mut self.play.play_option_input
+            && let Some(binding) =
+                play.binding.resolve_entry(device, &PhysicalControl::GamepadButton(control))
+            && binding.lane.is_scratch()
+        {
+            let input = &self.boot.profile_config.input;
+            let pad = if play.gamepad_slots().player_for_device(device) == Some(2) {
+                &input.gamepad2
+            } else {
+                &input.gamepad1
+            };
+            let degrees =
+                rotation_counts * (360. / 144.) * f64::from(pad.analog_scratch_rotation_scale);
+            let side = usize::from(binding.lane == bmz_core::lane::Lane::Scratch2);
+            let (signed, travel) = &mut play.analog_rotation[side];
+            *signed += if binding.scratch_direction == Some(bmz_core::input::ScratchDirection::Up) {
+                degrees
+            } else {
+                -degrees
+            };
+            *travel += degrees;
         }
         // tick ごとにデバイスと方向を解決してから合算する。
         let tick = self.resolve_gamepad_axis_tick(device, axis, ticks);

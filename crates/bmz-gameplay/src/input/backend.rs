@@ -31,6 +31,8 @@ pub enum InputBouncePolicy {
     Apply,
     /// 上位層で正規入力と確認済みのイベントを、状態追跡もせずそのまま通す。
     Bypass,
+    /// Synthetic axis edge. Bypasses debounce and carries no digital rotation.
+    AnalogScratch,
 }
 
 #[derive(Debug, Clone)]

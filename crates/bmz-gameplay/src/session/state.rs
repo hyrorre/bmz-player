@@ -4,6 +4,8 @@ use super::*;
 /// sub-millisecond time and direction across frames, including READY.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScratchMotion {
+    pub analog_held_us: [i64; 2],
+    pub analog_signed_us: [i64; 2],
     pub held_us: [i64; 2],
     pub signed_us: [i64; 2],
 }
@@ -13,6 +15,25 @@ impl ScratchMotion {
         &mut self,
         key_mode: KeyMode,
         elapsed_us: i64,
+        keyon: &[Option<TimeUs>; LANE_COUNT],
+        held: &[LaneKeyHold; LANE_COUNT],
+        legacy_delta_ms: &mut [i64; LANE_COUNT],
+    ) {
+        self.advance_with_legacy_ms(
+            key_mode,
+            elapsed_us,
+            elapsed_us / 1000,
+            keyon,
+            held,
+            legacy_delta_ms,
+        );
+    }
+
+    pub(super) fn advance_with_legacy_ms(
+        &mut self,
+        key_mode: KeyMode,
+        elapsed_us: i64,
+        legacy_ms: i64,
         keyon: &[Option<TimeUs>; LANE_COUNT],
         held: &[LaneKeyHold; LANE_COUNT],
         legacy_delta_ms: &mut [i64; LANE_COUNT],
@@ -31,12 +52,18 @@ impl ScratchMotion {
             };
             if lane.is_scratch() {
                 let side = usize::from(lane == Lane::Scratch2);
+                if held[i].analog {
+                    self.analog_held_us[side] =
+                        self.analog_held_us[side].saturating_add(elapsed_us);
+                    self.analog_signed_us[side] =
+                        self.analog_signed_us[side].saturating_add(sign * elapsed_us);
+                }
                 self.held_us[side] = self.held_us[side].saturating_add(elapsed_us);
                 self.signed_us[side] = self.signed_us[side].saturating_add(sign * elapsed_us);
             }
             // Preserve beatoraja's integer millisecond phase and wrap period.
-            legacy_delta_ms[i] = (legacy_delta_ms[i] + sign * (elapsed_us / 1_000) * 2)
-                .rem_euclid(SCRATCH_ANGLE_PERIOD_MS);
+            legacy_delta_ms[i] =
+                (legacy_delta_ms[i] + sign * legacy_ms * 2).rem_euclid(SCRATCH_ANGLE_PERIOD_MS);
         }
     }
 }

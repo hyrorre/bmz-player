@@ -972,6 +972,11 @@ define_settings! {
             format!("{} ticks", profile.input.gamepad1.analog_scratch_threshold)
         },
     }
+    AnalogScratchRotationScale1P(f32) {
+        value: [field input.gamepad1.analog_scratch_rotation_scale],
+        adjust: |profile, delta| adjust_rotation_scale(&mut profile.input.gamepad1.analog_scratch_rotation_scale, delta),
+        format: |profile| format!("{:.2}", profile.input.gamepad1.analog_scratch_rotation_scale),
+    }
     AnalogScratch2P(bool) {
         value: [field input.gamepad2.analog_scratch],
         adjust: |profile, _delta| {
@@ -1002,6 +1007,11 @@ define_settings! {
         format: |profile| {
             format!("{} ticks", profile.input.gamepad2.analog_scratch_threshold)
         },
+    }
+    AnalogScratchRotationScale2P(f32) {
+        value: [field input.gamepad2.analog_scratch_rotation_scale],
+        adjust: |profile, delta| adjust_rotation_scale(&mut profile.input.gamepad2.analog_scratch_rotation_scale, delta),
+        format: |profile| format!("{:.2}", profile.input.gamepad2.analog_scratch_rotation_scale),
     }
     AnalogTicksPerScroll(u32) {
         value: [field input.analog_ticks_per_scroll],

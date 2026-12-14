@@ -3,6 +3,11 @@ use crate::config::profile_config::{GamepadScratchConfig, InputActionConfig};
 
 pub fn normalize_profile_input(input: &mut ProfileInputConfig) {
     migrate_legacy_analog_scratch_config(input);
+    for pad in [&mut input.gamepad1, &mut input.gamepad2] {
+        let scale = pad.analog_scratch_rotation_scale;
+        pad.analog_scratch_rotation_scale =
+            if scale.is_finite() { scale.clamp(0.01, 10.) } else { 1. };
+    }
     if !input.legacy_bindings.is_empty() {
         let (ui, play) = migrate_legacy_bindings(&input.legacy_bindings);
         if input.ui.bindings.is_empty() && !ui.is_empty() {

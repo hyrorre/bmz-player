@@ -88,7 +88,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         sync_input_timestamp_anchor(session);
     }
     rebase_pre_ready_visual_times(session, times.audio_now);
-    update_scratch_angle_phase(session, times.audio_now);
+    update_scratch_angle_phase_for_frame(session, times.audio_now, !DEVICE_INPUT);
     let mut judgements = Vec::new();
 
     if session.state == PlayState::Ready && times.audio_now.0 < 0 {

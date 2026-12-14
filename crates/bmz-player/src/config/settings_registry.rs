@@ -155,9 +155,11 @@ impl SettingsEntryId {
         Self::AnalogScratch1P,
         Self::AnalogScratchSensitivity1P,
         Self::AnalogScratchThreshold1P,
+        Self::AnalogScratchRotationScale1P,
         Self::AnalogScratch2P,
         Self::AnalogScratchSensitivity2P,
         Self::AnalogScratchThreshold2P,
+        Self::AnalogScratchRotationScale2P,
         Self::AnalogTicksPerScroll,
         Self::LaneCoverStep,
         Self::LaneCoverHoldDelayMs,
@@ -310,9 +312,11 @@ impl SettingsEntryId {
             Self::AnalogScratch1P => "1P ANALOG SCRATCH",
             Self::AnalogScratchSensitivity1P => "1P ANALOG SENS",
             Self::AnalogScratchThreshold1P => "1P ANALOG STOP",
+            Self::AnalogScratchRotationScale1P => "1P ANALOG ROTATION SCALE",
             Self::AnalogScratch2P => "2P ANALOG SCRATCH",
             Self::AnalogScratchSensitivity2P => "2P ANALOG SENS",
             Self::AnalogScratchThreshold2P => "2P ANALOG STOP",
+            Self::AnalogScratchRotationScale2P => "2P ANALOG ROTATION SCALE",
             Self::AnalogTicksPerScroll => "ANALOG SCROLL",
             Self::LaneCoverStep => "LANE COVER STEP",
             Self::LaneCoverHoldDelayMs => "LANE COVER HOLD DELAY",
@@ -459,6 +463,9 @@ impl SettingsEntryId {
             }
             Self::AnalogScratchThreshold1P | Self::AnalogScratchThreshold2P => {
                 "settings-entry-description-analog-scratch-threshold"
+            }
+            Self::AnalogScratchRotationScale1P | Self::AnalogScratchRotationScale2P => {
+                "settings-entry-description-analog-rotation-scale"
             }
             Self::AnalogTicksPerScroll => "settings-entry-description-analog-ticks-per-scroll",
             Self::LaneCoverStep => "settings-entry-description-lane-cover-step",
@@ -989,6 +996,13 @@ mod tests {
         ));
         assert!((profile.input.gamepad1.analog_scratch_sensitivity - 1.1).abs() < f32::EPSILON);
 
+        let scale = SettingsEntryId::AnalogScratchRotationScale1P;
+        assert_eq!(format_settings_value(&profile, scale), "1.00");
+        assert!(adjust_settings_value(&mut profile, scale, -1));
+        assert_eq!(format_settings_value(&profile, scale), "0.99");
+        assert!(adjust_settings_value(&mut profile, scale, 9999));
+        assert_eq!(format_settings_value(&profile, scale), "10.00");
+        assert_eq!(profile.input.gamepad2.analog_scratch_rotation_scale, 1.);
         profile.input.gamepad1.analog_scratch_threshold = 995;
         assert!(
             adjust_settings_value(&mut profile, SettingsEntryId::AnalogScratchThreshold1P, 10,)

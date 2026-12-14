@@ -144,7 +144,7 @@ impl InputCapture {
                                     )
                                 })
                         {
-                            event.bounce_policy = InputBouncePolicy::Bypass;
+                            event.bounce_policy = InputBouncePolicy::AnalogScratch;
                         }
                         delivery.push(event);
                     }

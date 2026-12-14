@@ -219,6 +219,14 @@ pub(in crate::ui::profile_panel) fn build_profile_input_section(
                     egui::Slider::new(&mut config.analog_scratch_threshold, 1..=1000)
                         .text(tr!(text, "profile-input-analog-stop-threshold")),
                 );
+                ui.add_enabled(
+                    config.analog_scratch,
+                    egui::Slider::new(&mut config.analog_scratch_rotation_scale, 0.01..=10.0)
+                        .step_by(0.01)
+                        .fixed_decimals(2)
+                        .text(tr!(text, "profile-input-analog-rotation-scale")),
+                )
+                .on_hover_text(tr!(text, "settings-entry-description-analog-rotation-scale"));
                 ui.separator();
             }
             ui.add(

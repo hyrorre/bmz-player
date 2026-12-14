@@ -237,8 +237,15 @@ pub(super) fn lua_table_to_json(
     }
 
     if entries.is_empty() {
-        // Skins can initialize an empty songlist even on screens without a list.
-        if matches!(path, "$.songlist" | "$.resultPanel") {
+        // These object definitions may be empty after applying skin options.
+        if matches!(
+            path,
+            "$.songlist"
+                | "$.resultPanel"
+                | "$.scratchangle"
+                | "$.scratchangle.player1"
+                | "$.scratchangle.player2"
+        ) {
             return Ok(JsonValue::Object(JsonMap::new()));
         }
         return Ok(JsonValue::Array(Vec::new()));
