@@ -136,6 +136,23 @@ fn replay_session(mode: LongNoteMode, opponent: bool) -> GameSession {
 }
 
 #[test]
+fn ready_to_play_preserves_holds_restored_by_replay_seek() {
+    let mut s = replay_session(LongNoteMode::Hcn, false);
+    s.state = PlayState::Ready;
+    let i = Lane::Scratch.index();
+    s.lane_key_hold[i].update_with_origin(InputKind::Press, None, true);
+    s.lane_keyon_started_at[i] = Some(TimeUs(-1));
+    prepare_viewer_seek(&mut s, TimeUs(200_000));
+    assert!(s.lane_keyon_started_at[i].is_none());
+    let key = Lane::Key1.index();
+    let pressed = s.lane_keyon_started_at[key].unwrap();
+    s.audio_clock.pause_at(TimeUs(200_000));
+    advance_session_frame(&mut s, &mut TestAudio::default());
+    assert_eq!(s.state, PlayState::Playing);
+    assert_eq!(s.lane_keyon_started_at[key], Some(pressed));
+}
+
+#[test]
 fn replay_seek_matches_uninterrupted_judgements_gauge_and_held_notes() {
     for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn] {
         for target in [TimeUs(200_000), TimeUs(800_000), TimeUs(2_121_000)] {

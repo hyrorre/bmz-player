@@ -375,6 +375,104 @@ fn ln_mode_scores_once_at_long_note_end() {
 }
 
 #[test]
+fn mixed_scratch_holds_keep_the_beam_but_match_replay_mine_damage() {
+    use crate::replay::TimedInput;
+    let lane = Lane::Scratch;
+    let mut chart = chart_with_mine(TimeUs(1_000_000), 8.0);
+    let mut mine = chart.lane_notes[Lane::Key1.index()].pop().unwrap();
+    mine.lane = lane;
+    chart.lane_notes[lane.index()].push(mine);
+    let make_session = || {
+        let mut s = session_with_autoplay(chart.clone());
+        s.autoplay = None;
+        s.state = PlayState::Playing;
+        s.gauge.set_initial_value(50.);
+        s
+    };
+    for first_analog in [false, true] {
+        for same_direction in [true, false] {
+            let mut live = make_session();
+            let edge = |kind, time, direction, analog| {
+                let mut edge = TimedInput::new(
+                    InputEvent {
+                        lane,
+                        kind,
+                        scratch_direction: Some(direction),
+                        device_kind: InputDeviceKind::Controller,
+                        ..human_press(TimeUs(time))
+                    },
+                    None,
+                );
+                edge.analog = analog;
+                edge
+            };
+            let up = ScratchDirection::Up;
+            let second = if same_direction { up } else { ScratchDirection::Down };
+            let inputs = vec![
+                edge(InputKind::Press, 100_000, up, first_analog),
+                edge(InputKind::Press, 200_000, second, !first_analog),
+                edge(InputKind::Release, 300_000, up, first_analog),
+            ];
+            super::super::input::apply_timed_inputs(&mut live, inputs, TimeUs(300_000));
+            assert!(live.lane_keyon_started_at[lane.index()].is_some());
+            assert_eq!(live.replay_recorder.events.len(), 3);
+            let mut replay = make_session();
+            replay.replay_player = Some(ReplayPlayer::new(live.replay_recorder.events.clone()));
+            process_replay_inputs(&mut replay, TimeUs(300_000));
+            for s in [&mut live, &mut replay] {
+                process_mine_passes(s, TimeUs(1_000_000));
+                assert_eq!(s.pending_mine_hits.len(), usize::from(!same_direction));
+            }
+            assert_eq!(live.gauge.carry_values(), replay.gauge.carry_values());
+        }
+    }
+}
+
+#[test]
+fn mixed_hold_does_not_recover_a_missed_hcn_after_a_same_direction_release() {
+    let mut s = session_with_autoplay(chart_with_hcn_long_note());
+    s.autoplay = None;
+    s.judge.judged_notes.insert(NoteId(1), Judge::Poor);
+    let lane = Lane::Key1.index();
+    s.lane_keyon_started_at[lane] = Some(TimeUs(100_000));
+    let hold = &mut s.lane_key_hold[lane];
+    hold.update_with_origin(InputKind::Press, None, true);
+    hold.update(InputKind::Press, None);
+    hold.update(InputKind::Release, None);
+    update_hcn_lane_timers(&mut s, TimeUs(200_000));
+    assert!(s.lane_key_hold[lane].is_analog());
+    assert!(!s.lane_hcn_timer[lane].unwrap().inclease);
+    s.lane_key_hold[lane].update(InputKind::Press, None);
+    update_hcn_lane_timers(&mut s, TimeUs(300_000));
+    assert!(s.lane_hcn_timer[lane].unwrap().inclease);
+}
+
+#[test]
+fn ready_holds_cannot_trigger_mines_on_replay_lanes() {
+    for partial in [false, true] {
+        let mut s = session_with_autoplay(chart_with_mine(TimeUs(0), 8.));
+        s.autoplay = None;
+        s.replay_player = Some(ReplayPlayer::default());
+        s.replay_lane_mask = partial.then(|| Lane::ALL.map(|lane| lane == Lane::Key1));
+        s.gauge.set_initial_value(50.);
+        for lane in [Lane::Key1, Lane::Scratch] {
+            s.lane_key_hold[lane.index()].update_with_origin(
+                InputKind::Press,
+                None,
+                lane.is_scratch(),
+            );
+            s.lane_keyon_started_at[lane.index()] = Some(TimeUs(-100_000));
+        }
+        advance_session_frame(&mut s, &mut TestAudio::default());
+        assert!(s.lane_keyon_started_at[Lane::Key1.index()].is_none());
+        assert!(!s.lane_key_hold[Lane::Key1.index()].is_held());
+        assert_eq!(s.lane_key_hold[Lane::Scratch.index()].is_held(), partial);
+        assert_eq!(s.lane_keyon_started_at[Lane::Scratch.index()].is_some(), partial);
+        assert_eq!(s.gauge.current().value, 50.);
+    }
+}
+
+#[test]
 fn process_mine_passes_applies_damage_for_held_human_lane() {
     let mut session = session_with_autoplay(chart_with_mine(TimeUs(1_000_000), 8.0));
     session.autoplay = None;

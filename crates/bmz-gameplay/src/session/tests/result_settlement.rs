@@ -303,6 +303,21 @@ fn batched_live_hcn_regrab_suppresses_empty_poor_and_keeps_the_mine_hit() {
 }
 
 #[test]
+fn manual_ready_release_does_not_clear_a_replay_hold_after_seek() {
+    let (mut s, backend) = dx_human_session(tap_chart(TimeUs(1_000_000)), 0);
+    let mut recorded = ReplayRecorder::default();
+    recorded.record(human_press(TimeUs(100_000)));
+    s.replay_player = Some(ReplayPlayer::new(recorded.events));
+    prepare_viewer_seek(&mut s, TimeUs(200_000));
+    let lane = Lane::Key1.index();
+    assert_eq!(s.lane_keyon_started_at[lane], Some(TimeUs(100_000)));
+    backend.release();
+    drain_pre_ready_visual_inputs(&mut s, TimeUs(200_000));
+    assert_eq!(s.lane_keyon_started_at[lane], Some(TimeUs(100_000)));
+    assert!(s.lane_key_hold[lane].is_held());
+}
+
+#[test]
 fn mine_passage_uses_timestamped_edges_in_live_play_and_replay() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Playback {
@@ -1007,6 +1022,59 @@ fn normal_gauge_hcn_session() -> (GameSession, SharedBackend) {
     let (mut play, keys) = hcn_regrab_session(RuleMode::Beatoraja, false);
     play.gauge = GaugeState::new(GaugeType::Normal, 120.0, play.scored_total_notes);
     (play, keys)
+}
+
+#[test]
+fn pending_scratch_edges_keep_their_own_origin_until_delivery() {
+    let (mut live, keys) = dx_human_session(tap_chart(TimeUs(1_000_000)), 50_000);
+    let axis = PhysicalControl::GamepadButton("Axis2+".into());
+    let binding = LaneBinding {
+        entries: [PhysicalControl::KeyboardKey("Z".into()), axis.clone()]
+            .into_iter()
+            .map(|control| BindingEntry {
+                device: None,
+                control,
+                lane: Lane::Scratch,
+                scratch_direction: Some(ScratchDirection::Up),
+            })
+            .collect(),
+    };
+    live.input_system.translator =
+        Box::new(DefaultInputTranslator { binding }.with_key_lane_merging());
+    let mut audio = TestAudio::default();
+    keys.press();
+    advance_at(&mut live, &mut audio, 100_000);
+    keys.0.lock().unwrap().push(DeviceInputEvent {
+        device: DeviceId(2),
+        control: axis,
+        kind: InputKind::Press,
+        timestamp: DeviceTimestamp::Unknown,
+        bounce_policy: crate::input::backend::InputBouncePolicy::AnalogScratch,
+    });
+    advance_at(&mut live, &mut audio, 120_000);
+    advance_at(&mut live, &mut audio, 150_000);
+    let i = Lane::Scratch.index();
+    assert!(live.lane_key_hold[i].is_held());
+    assert!(!live.lane_key_hold[i].is_analog());
+    advance_at(&mut live, &mut audio, 170_000);
+    assert!(live.lane_key_hold[i].is_analog());
+    keys.0.lock().unwrap().push(DeviceInputEvent {
+        device: DeviceId(2),
+        control: PhysicalControl::GamepadButton("Axis2+".into()),
+        kind: InputKind::Release,
+        timestamp: DeviceTimestamp::Unknown,
+        bounce_policy: crate::input::backend::InputBouncePolicy::AnalogScratch,
+    });
+    advance_at(&mut live, &mut audio, 180_000);
+    advance_at(&mut live, &mut audio, 230_000);
+    assert!(!live.lane_key_hold[i].is_analog());
+    assert!(live.lane_keyon_started_at[i].is_some());
+    assert!(live.lane_keyoff_started_at[i].is_none());
+    keys.release();
+    advance_at(&mut live, &mut audio, 240_000);
+    advance_at(&mut live, &mut audio, 290_000);
+    assert!(live.lane_keyon_started_at[i].is_none());
+    assert_eq!(live.lane_keyoff_started_at[i], Some(TimeUs(290_000)));
 }
 
 #[test]

@@ -647,6 +647,13 @@ impl PendingPlayVisualInput {
         }
     }
 
+    pub(super) fn drain_pending(&mut self, input: &SharedInputBackend, visual_now: TimeUs) {
+        // Window events and direct gamepad capture share this queue.
+        for event in input.clone().drain_events() {
+            self.apply_event(&event, visual_now);
+        }
+    }
+
     pub(super) fn apply_event(&mut self, event: &DeviceInputEvent, visual_now: TimeUs) {
         if self.suppress_human_input {
             return;
@@ -655,9 +662,11 @@ impl PendingPlayVisualInput {
             return;
         };
         let lane = binding.lane.index();
-        self.held_keys[lane].update(event.kind, binding.scratch_direction);
-        self.held_keys[lane].analog =
-            event.bounce_policy == bmz_gameplay::input::backend::InputBouncePolicy::AnalogScratch;
+        self.held_keys[lane].update_with_origin(
+            event.kind,
+            binding.scratch_direction,
+            event.bounce_policy == bmz_gameplay::input::backend::InputBouncePolicy::AnalogScratch,
+        );
         match event.kind {
             InputKind::Press => {
                 self.lane_keyon_started_at[lane] = Some(visual_now);

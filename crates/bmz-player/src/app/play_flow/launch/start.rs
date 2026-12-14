@@ -483,8 +483,9 @@ impl WinitApp {
             self.play.previous_play_pcm = Some(pcm);
         }
         let mut lane_target = PlayLaneTarget::Lift;
+        let visual_now = self.play_elapsed_time();
         if let Some(pending) =
-            self.play.pending_play_start.as_ref().filter(|pending| pending.chart_id == chart_id)
+            self.play.pending_play_start.as_mut().filter(|pending| pending.chart_id == chart_id)
         {
             let speed_locked = active_course_speed_locked(self.play.active_course.as_ref());
             active_play.running.gameplay.configure_prepared(|session| {
@@ -497,14 +498,13 @@ impl WinitApp {
                 )
             });
             debug_assert_eq!(lane_target, pending.lane.lane_target);
-            // pending 中の入力は表示状態へ反映済み。共有 backend に残った同じイベントを
-            // 再処理すると key-on/off が install 時刻へずれるため、ここで一度だけ破棄し、
-            // placeholder の表示状態を実セッションへ引き継ぐ。
+            // 最終描画後に届いた入力も表示に一度だけ反映し、押下開始時刻を保って引き継ぐ。
             active_play.running.gameplay.configure_prepared(|session| {
                 handoff_pending_play_visual_input(
                     session,
                     &active_play.input,
-                    &pending.visual_input,
+                    &mut pending.visual_input,
+                    visual_now,
                 )
             });
         }

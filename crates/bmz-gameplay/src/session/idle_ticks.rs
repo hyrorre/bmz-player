@@ -119,7 +119,7 @@ impl IdleTicks {
                 return None;
             }
             let timer = session.lane_hcn_timer[lane]?;
-            let key_held = session.lane_keyon_started_at[lane].is_some();
+            let key_held = session.scoring_keyon(lane).is_some();
             let muted = session.lane_hcn_keysound_muted[lane];
             let hold = session.judge.lanes[lane].active_long;
             let count = if timer.inclease {

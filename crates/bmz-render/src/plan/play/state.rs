@@ -38,7 +38,11 @@ fn play_skin_offsets(snapshot: &RenderSnapshot, skin: &SkinContext) -> SkinOffse
             angle =
                 directed_rotation(rotation.scratch_direction, signed, travel) * f64::from(scale);
         }
-        angle += scratch_rotation_degrees(rotation, idle_us, held, net);
+        angle += if rotation == ScratchRotation::default() {
+            (motion.digital_delta_ms[side] - idle_us / 1000) as f64 / 6.
+        } else {
+            scratch_rotation_degrees(rotation, idle_us, held, net)
+        };
         if use_axis && (angle - angle.round()).abs() < 0.00001 {
             angle = angle.round();
         }

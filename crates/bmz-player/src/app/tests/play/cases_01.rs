@@ -235,16 +235,16 @@ fn pending_play_input_state_hands_off_without_resetting_keybeam_timer() {
         false,
     )
     .unwrap();
-    visual.apply_event(&press, TimeUs(100_000));
     let input = SharedInputBackend::default();
     input.push_shared_event(press);
+    visual.drain_pending(&input, TimeUs(100_000));
     let mut session = crate::screens::play_session::build_game_session(
         std::sync::Arc::new(app_test_chart()),
         &profile,
         crate::screens::play_session::PlaySessionOptions::default(),
     );
 
-    handoff_pending_play_visual_input(&mut session, &input, &visual);
+    handoff_pending_play_visual_input(&mut session, &input, &mut visual, TimeUs(150_000));
     let mut snapshot = RenderSnapshot { play_elapsed_time: TimeUs(150_000), ..Default::default() };
     crate::screens::play_snapshot::refresh_play_skin_visuals_with_input_elapsed(
         &mut snapshot,
@@ -255,6 +255,54 @@ fn pending_play_input_state_hands_off_without_resetting_keybeam_timer() {
     assert_eq!(session.lane_keyon_started_at[Lane::Key1.index()], Some(TimeUs(100_000)));
     assert_eq!(snapshot.keyon_ms[Lane::Key1.index()], Some(50));
     assert!(input.clone().drain_events().is_empty());
+}
+
+#[test]
+fn pending_gamepad_axis_reaches_ready_even_after_last_placeholder_frame() {
+    let profile = ProfileConfig::new_default("default", "Default", 1);
+    let control = PhysicalControl::GamepadButton("Axis2+".into());
+    let binding = LaneBinding {
+        entries: vec![bmz_gameplay::input::binding::BindingEntry {
+            device: None,
+            control: control.clone(),
+            lane: Lane::Scratch,
+            scratch_direction: Some(ScratchDirection::Up),
+        }],
+    };
+    let event = |kind| DeviceInputEvent {
+        device: DeviceId(2),
+        control: control.clone(),
+        kind,
+        timestamp: DeviceTimestamp::Unknown,
+        bounce_policy: InputBouncePolicy::AnalogScratch,
+    };
+    let lane = Lane::Scratch.index();
+    for (early, release, suppress) in
+        [(true, false, false), (false, false, false), (true, true, false), (false, false, true)]
+    {
+        let mut session = crate::screens::play_session::build_game_session(
+            std::sync::Arc::new(app_test_chart()),
+            &profile,
+            crate::screens::play_session::PlaySessionOptions::default(),
+        );
+        let mut visual = PendingPlayVisualInput::new(KeyMode::K7, binding.clone(), suppress);
+        let input = SharedInputBackend::default();
+        input.push_shared_event(event(InputKind::Press));
+        if early {
+            visual.drain_pending(&input, TimeUs(100_000));
+            assert_eq!(visual.lane_keyon_started_at[lane], Some(TimeUs(100_000)));
+        }
+        if release {
+            input.push_shared_event(event(InputKind::Release));
+        }
+        handoff_pending_play_visual_input(&mut session, &input, &mut visual, TimeUs(150_000));
+        let held = !release && !suppress;
+        let start = if early { TimeUs(100_000) } else { TimeUs(150_000) };
+        assert_eq!(session.lane_keyon_started_at[lane], held.then_some(start));
+        assert_eq!(session.lane_keyoff_started_at[lane], release.then_some(TimeUs(150_000)));
+        assert_eq!(session.lane_key_hold[lane].is_analog(), held);
+        assert!(input.clone().drain_events().is_empty());
+    }
 }
 
 #[test]

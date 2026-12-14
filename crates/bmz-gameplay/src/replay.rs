@@ -30,6 +30,8 @@ impl ReplayRecorder {
 /// Keep the timestamp used by the judge separate from the hold/passage timeline.
 #[derive(Clone, Copy)]
 pub(crate) struct TimedInput {
+    /// Live display metadata only; never part of the recorded InputEvent.
+    pub analog: bool,
     pub input: InputEvent,
     pub applied_after: Option<TimeUs>,
     pub collected_at: Option<std::time::Instant>,
@@ -37,7 +39,12 @@ pub(crate) struct TimedInput {
 
 impl TimedInput {
     pub(crate) fn new(input: InputEvent, processed: Option<TimeUs>) -> Self {
-        Self { applied_after: processed.filter(|&at| at >= input.time), input, collected_at: None }
+        Self {
+            analog: false,
+            applied_after: processed.filter(|&at| at >= input.time),
+            input,
+            collected_at: None,
+        }
     }
 
     pub(crate) fn order(&self) -> (TimeUs, bool) {
