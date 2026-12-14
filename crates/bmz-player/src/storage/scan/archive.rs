@@ -24,7 +24,7 @@ pub(super) fn import_archive<'a>(
     let record = song_archive::generation_record(container);
     let current = match &record {
         Some(record) => record.generation.clone(),
-        None => song_archive::inspect(container, control)?.generation,
+        None => song_archive::chart_listing(container, control)?.generation.clone(),
     };
     anyhow::ensure!(current == *expected, "archive changed after discovery");
     if let Some(record) = record.or_else(|| song_archive::generation_record(container)) {
@@ -56,6 +56,21 @@ pub(super) fn import_archive<'a>(
     {
         report.summary.skipped = usize_to_u32(entries.len());
         return Ok(report);
+    }
+    let mark_scanned = |conn: &rusqlite::Connection| {
+        // An unchanged generation keeps its recorded failures instead of retrying every scan.
+        conn.execute("INSERT INTO song_archive_scans (path, generation, import_version) VALUES (?1, ?2, ?3)
+            ON CONFLICT(path) DO UPDATE SET generation = excluded.generation, import_version = excluded.import_version",
+            rusqlite::params![archive_key, current.fingerprint, CHART_IMPORT_VERSION])
+    };
+    if entries.is_empty() {
+        let listing = song_archive::chart_listing(container, control)?;
+        anyhow::ensure!(listing.generation == *expected, "archive changed after discovery");
+        if listing.charts.is_empty() {
+            // Pruning needs the scanned generation even when there is nothing to decode.
+            mark_scanned(db.conn())?;
+            return Ok(report);
+        }
     }
     let allowed: HashSet<&str> = entries.iter().copied().collect();
     // Importing needs the entry list for preview lookup; it also rechecks the generation.
@@ -121,11 +136,7 @@ pub(super) fn import_archive<'a>(
         scanned.generation == index.generation,
         "archive changed between discovery and import"
     );
-    // A changed archive or CHART_IMPORT_VERSION retries failed charts; an unchanged one
-    // keeps its recorded failures instead of re-decoding the whole container each scan.
-    tx.execute("INSERT INTO song_archive_scans (path, generation, import_version) VALUES (?1, ?2, ?3)
-        ON CONFLICT(path) DO UPDATE SET generation = excluded.generation, import_version = excluded.import_version",
-        rusqlite::params![archive_key, scanned.generation.fingerprint, CHART_IMPORT_VERSION])?;
+    mark_scanned(&tx)?;
     if !encoding_revision_matches(&tx, encoding_revision)? {
         // Decoded with outdated overrides: keep the previous registrations and the
         // previous archive scan record, so the next scan imports the archive again.

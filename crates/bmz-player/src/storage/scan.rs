@@ -101,6 +101,7 @@ pub struct ScanDiscoveryIssue {
     pub operation: ScanDiscoveryOperation,
     pub error_kind: io::ErrorKind,
     pub raw_os_error: Option<i32>,
+    pub encrypted_zip: bool,
     pub message: String,
 }
 
@@ -197,6 +198,63 @@ mod tests {
             auto_rescan_on_startup: false,
             rescan_missing_files: true,
         }
+    }
+
+    #[test]
+    fn rescan_reports_only_password_protected_zips_with_charts() {
+        use std::io::Write;
+        use zip::unstable::write::FileOptionsExt;
+        use zip::write::SimpleFileOptions;
+
+        let root = tempfile::tempdir().unwrap();
+        let plain = SimpleFileOptions::default();
+        let protected = plain.with_deprecated_encryption(b"fixture").unwrap();
+        for (archive, files) in [
+            ("docs.zip", vec![("secret.txt", protected)]),
+            ("charts.zip", vec![("nested/MAIN.BMC", protected)]),
+            ("mixed.zip", vec![("chart.bms", plain), ("secret.txt", protected)]),
+        ] {
+            let mut writer =
+                zip::ZipWriter::new(std::fs::File::create(root.path().join(archive)).unwrap());
+            for (name, options) in files {
+                writer.start_file(name, options).unwrap();
+                writer.write_all(b"#TITLE Fixture\n#BPM 120\n#00011:01\n").unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        let mut conn = Connection::open_in_memory().unwrap();
+        configure_connection(&conn).unwrap();
+        run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
+        let mut db = LibraryDatabase::from_connection(conn);
+        let roots = [PathEntry {
+            path: root.path().to_string_lossy().into_owned(),
+            enabled: true,
+            recursive: true,
+        }];
+        for scanned_at in [1_700_000_070, 1_700_000_071] {
+            let report =
+                scan_song_roots(&mut db, &roots, &scan_config(), scanned_at, false).unwrap();
+            assert_eq!(report.summary.files_seen, 0);
+            assert_eq!(report.summary.discovery_skipped, 2);
+            assert_eq!(report.summary.roots_unreadable, 0);
+            assert!(report.failures.is_empty(), "{:?}", report.failures);
+            let last_scan_at: i64 = db
+                .conn()
+                .query_row("SELECT last_scan_at FROM roots", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(last_scan_at, scanned_at);
+            assert!(report.discovery_issues.iter().all(|issue| issue.encrypted_zip));
+            let mut names: Vec<_> = report
+                .discovery_issues
+                .iter()
+                .map(|issue| issue.path.file_name().unwrap())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, ["charts.zip", "mixed.zip"]);
+        }
+        let docs = root.path().join("docs.zip");
+        let error = crate::song_archive::inspect(&docs, &Default::default()).unwrap_err();
+        assert!(error.is::<crate::song_archive::EncryptedZip>());
     }
 
     #[test]

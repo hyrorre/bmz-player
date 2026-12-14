@@ -20,6 +20,7 @@ impl Backend {
     pub(super) fn open(
         mut file: CheckedFile,
         control: &ArchiveControl,
+        chart_listing_only: bool,
     ) -> Result<(Self, Vec<ArchiveEntry>)> {
         let mut magic = [0; 8];
         let len = file.read(&mut magic)?;
@@ -31,7 +32,7 @@ impl Backend {
         })?;
         match format {
             ArchiveFormat::Zip => {
-                let (archive, entries) = zip::open(file, control)?;
+                let (archive, entries) = zip::open(file, control, chart_listing_only)?;
                 Ok((Self::Zip(archive), entries))
             }
             ArchiveFormat::Rar => {

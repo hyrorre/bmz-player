@@ -8,9 +8,9 @@ use everything_ipc::wm::{EverythingClient, FileInfo, RequestFlags};
 use super::discovery::{
     ChartDiscovery, ChartFileEntry, DiscoveredArchive, discover_archive_charts_with,
     enclosing_song_folders, folder_has_loose_chart, is_chart_file_name, is_document_file_name,
-    is_excluded_name, record_discovery_issue, usize_to_u32,
+    is_excluded_name, record_archive_discovery_issue, usize_to_u32,
 };
-use super::{ScanConfig, ScanDiscoveryBackend, ScanDiscoveryOperation, ScanPause};
+use super::{ScanConfig, ScanDiscoveryBackend, ScanPause};
 
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 const ARCHIVE_BATCH_SIZE: usize = 4;
@@ -235,13 +235,7 @@ fn add_archive_entries(
                 }
                 Err(error) => {
                     discovery.complete &= crate::song_archive::is_unsupported(&error);
-                    record_discovery_issue(
-                        &mut discovery.issues,
-                        root,
-                        path,
-                        ScanDiscoveryOperation::ReadArchive,
-                        std::io::Error::other(format!("{error:#}")),
-                    );
+                    record_archive_discovery_issue(&mut discovery.issues, root, path, error);
                 }
             }
         }

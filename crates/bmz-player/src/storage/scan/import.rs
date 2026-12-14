@@ -648,11 +648,11 @@ pub fn scan_song_roots_with_pause(
         let mut valid = true;
         for archive in archives {
             // An unchanged metadata stamp keeps the discovered generation; only an
-            // unknown stamp needs the index (and possibly a hash) again.
+            // unknown stamp needs the chart listing (and possibly a hash) again.
             let current = match crate::song_archive::generation_record(&archive.path) {
                 Some(record) => Ok(record.generation),
-                None => crate::song_archive::inspect(&archive.path, &Default::default())
-                    .map(|index| index.generation),
+                None => crate::song_archive::chart_listing(&archive.path, &Default::default())
+                    .map(|listing| listing.generation.clone()),
             };
             match current {
                 Ok(generation) if generation == archive.generation => {}

@@ -62,13 +62,7 @@ pub(super) fn discover_chart_files_with_pause(
                 discovery.complete = true;
                 discovery.root_readable = true;
             }
-            Err(error) => record_discovery_issue(
-                &mut discovery.issues,
-                root,
-                root,
-                ScanDiscoveryOperation::ReadArchive,
-                io::Error::other(error),
-            ),
+            Err(error) => record_archive_discovery_issue(&mut discovery.issues, root, root, error),
         }
         return discovery;
     }
@@ -310,12 +304,11 @@ impl DiscoveryWalk<'_> {
                     }
                     Err(error) => {
                         discovery.complete &= crate::song_archive::is_unsupported(&error);
-                        record_discovery_issue(
+                        record_archive_discovery_issue(
                             &mut discovery.issues,
                             self.root,
                             &file.link,
-                            ScanDiscoveryOperation::ReadArchive,
-                            io::Error::other(format!("{error:#}")),
+                            error,
                         );
                         continue;
                     }
@@ -512,13 +505,7 @@ impl DiscoveryWalk<'_> {
                         // An encrypted or otherwise unsupported archive yields no charts
                         // on any scan, so it must not block pruning the rest of the root.
                         listing.complete &= crate::song_archive::is_unsupported(&error);
-                        record_discovery_issue(
-                            &mut listing.issues,
-                            root,
-                            &path,
-                            ScanDiscoveryOperation::ReadArchive,
-                            io::Error::other(format!("{error:#}")),
-                        );
+                        record_archive_discovery_issue(&mut listing.issues, root, &path, error);
                     }
                 }
             }
@@ -630,6 +617,19 @@ pub(super) fn discover_archive_charts_with(
     Ok((entries, listing.generation.clone()))
 }
 
+pub(super) fn record_archive_discovery_issue(
+    issues: &mut Vec<ScanDiscoveryIssue>,
+    root: &Path,
+    path: &Path,
+    error: anyhow::Error,
+) {
+    let error = match error.downcast::<crate::song_archive::EncryptedZip>() {
+        Ok(encrypted) => io::Error::other(encrypted),
+        Err(error) => io::Error::other(format!("{error:#}")),
+    };
+    record_discovery_issue(issues, root, path, ScanDiscoveryOperation::ReadArchive, error);
+}
+
 pub(super) fn record_discovery_issue(
     issues: &mut Vec<ScanDiscoveryIssue>,
     root: &Path,
@@ -652,6 +652,9 @@ pub(super) fn record_discovery_issue(
         operation,
         error_kind: error.kind(),
         raw_os_error: error.raw_os_error(),
+        encrypted_zip: error
+            .get_ref()
+            .is_some_and(|cause| cause.is::<crate::song_archive::EncryptedZip>()),
         message: error.to_string(),
     });
 }

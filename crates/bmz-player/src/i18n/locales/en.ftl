@@ -1119,6 +1119,11 @@ library-scan-finishing = Finishing library scan
 library-scan-complete = Library scan complete
 library-scan-unchanged = No changes to the library
 library-scan-incomplete = Some charts or folders could not be processed
+library-scan-encrypted-zip =
+    { $count ->
+        [1] Could not read charts from the password-protected ZIP “{ $archive }”
+       *[other] Could not read charts from { $count } password-protected ZIPs, including “{ $archive }”
+    }
 toast-table-fetch-updated-one = Updated difficulty table "{ $name }"
 toast-table-fetch-updated = Updated { $count } difficulty tables
 toast-table-fetch-failed-one = Could not fetch difficulty table "{ $name }"

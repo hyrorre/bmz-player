@@ -241,6 +241,17 @@ impl std::fmt::Display for UnsupportedArchive {
 
 impl std::error::Error for UnsupportedArchive {}
 
+#[derive(Debug)]
+pub(crate) struct EncryptedZip;
+
+impl std::fmt::Display for EncryptedZip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("password-protected ZIP archives are unsupported")
+    }
+}
+
+impl std::error::Error for EncryptedZip {}
+
 pub(crate) fn unsupported(reason: impl Into<String>) -> anyhow::Error {
     UnsupportedArchive(reason.into()).into()
 }
@@ -248,7 +259,7 @@ pub(crate) fn unsupported(reason: impl Into<String>) -> anyhow::Error {
 /// Whether `error` comes from [`UnsupportedArchive`] rather than an I/O, damage, or
 /// resource-limit failure that may not repeat.
 pub fn is_unsupported(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| cause.is::<UnsupportedArchive>())
+    error.chain().any(|cause| cause.is::<UnsupportedArchive>() || cause.is::<EncryptedZip>())
 }
 
 pub fn is_archive(path: &Path) -> bool {
@@ -259,7 +270,7 @@ pub fn inspect(path: &Path, control: &ArchiveControl) -> Result<ArchiveIndex> {
     control.check()?;
     let path = std::fs::canonicalize(path)?;
     let current = metadata_stamp(&path)?;
-    Ok(inspect_canonical(path, current, control)?.1)
+    Ok(inspect_canonical(path, current, control, false)?.1)
 }
 
 /// Many visible rows may refer to one pack. Reuse its bounded index cache
@@ -271,7 +282,7 @@ pub(crate) fn inspect_shared(path: &Path, control: &ArchiveControl) -> Result<Ar
     if let Some(index) = cache::cached_shared_index(&path, &current, &control.limits) {
         return Ok(index);
     }
-    let (stamp, index) = inspect_canonical(path.clone(), current, control)?;
+    let (stamp, index) = inspect_canonical(path.clone(), current, control, false)?;
     // inspect_canonical populated the cache unless this index alone exceeds it.
     Ok(cache::cached_shared_index(&path, &stamp, &control.limits)
         .unwrap_or_else(|| Arc::new(index)))
@@ -282,12 +293,22 @@ fn inspect_canonical(
     path: PathBuf,
     current: ArchiveStamp,
     control: &ArchiveControl,
+    chart_listing_only: bool,
 ) -> Result<(ArchiveStamp, ArchiveIndex)> {
     if let Some(index) = cache::cached_index(&path, &current, &control.limits) {
         return Ok((current, index));
     }
-    let opened = Opened::new(&path, control)?;
-    cache::remember_index(path, opened.stamp.clone(), control.limits.clone(), opened.index.clone());
+    let opened = Opened::open(&path, control, chart_listing_only)?;
+    // An empty scan listing can represent a password-protected ZIP. Never reuse
+    // that listing as the full index for playback or extraction.
+    if !chart_listing_only || !opened.index.entries.is_empty() {
+        cache::remember_index(
+            path,
+            opened.stamp.clone(),
+            control.limits.clone(),
+            opened.index.clone(),
+        );
+    }
     Ok((opened.stamp, opened.index))
 }
 
@@ -301,7 +322,7 @@ pub fn chart_listing(path: &Path, control: &ArchiveControl) -> Result<Arc<ChartL
     if let Some(listing) = cache::cached_listing(&path, &current, &control.limits) {
         return Ok(listing);
     }
-    let (stamp, index) = inspect_canonical(path.clone(), current, control)?;
+    let (stamp, index) = inspect_canonical(path.clone(), current, control, true)?;
     let listing = Arc::new(ChartListing::new(&index, &stamp));
     cache::remember_listing(path, stamp, control.limits.clone(), listing.clone());
     Ok(listing)
@@ -493,6 +514,10 @@ thread_local! {
 
 impl Opened {
     fn new(path: &Path, control: &ArchiveControl) -> Result<Self> {
+        Self::open(path, control, false)
+    }
+
+    fn open(path: &Path, control: &ArchiveControl, chart_listing_only: bool) -> Result<Self> {
         control.check()?;
         #[cfg(test)]
         OPENED.set(OPENED.get() + 1);
@@ -512,7 +537,7 @@ impl Opened {
                 generation
             }
         };
-        let (backend, entries) = Backend::open(file, control)?;
+        let (backend, entries) = Backend::open(file, control, chart_listing_only)?;
         validate_entries(&entries, &control.limits)?;
         ensure!(metadata_stamp(path)? == before, "archive changed while reading index");
         cache::remember_generation(canonical, token, generation.clone());

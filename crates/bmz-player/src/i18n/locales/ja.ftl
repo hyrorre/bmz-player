@@ -1110,6 +1110,11 @@ library-scan-finishing = 登録情報を整理中
 library-scan-complete = ライブラリのスキャンが完了しました
 library-scan-unchanged = ライブラリに変更はありませんでした
 library-scan-incomplete = 一部の譜面やフォルダを処理できませんでした
+library-scan-encrypted-zip =
+    { $count ->
+        [1] 暗号化された「{ $archive }」の譜面を読み込めませんでした
+       *[other] 暗号化された ZIP { $count } 件（「{ $archive }」など）の譜面を読み込めませんでした
+    }
 toast-table-fetch-updated-one = 難易度表「{ $name }」を更新しました
 toast-table-fetch-updated = 難易度表を更新しました（{ $count }件）
 toast-table-fetch-failed-one = 難易度表「{ $name }」を取得できませんでした

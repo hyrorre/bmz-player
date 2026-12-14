@@ -5,24 +5,31 @@ const UTF8_NAME_FLAG: u16 = 1 << 11;
 pub(super) fn open(
     mut file: CheckedFile,
     control: &ArchiveControl,
+    chart_listing_only: bool,
 ) -> Result<(::zip::ZipArchive<CheckedFile>, Vec<ArchiveEntry>)> {
-    let count = preflight(&mut file, control)?;
+    let (count, encrypted) = preflight(&mut file, control)?;
     file.seek(SeekFrom::Start(0))?;
     let mut archive = ::zip::ZipArchive::new(file)?;
     if archive.offset() != 0 {
         return Err(super::super::unsupported("self-extracting ZIP archives are unsupported"));
     }
     ensure!(archive.len() == count, "duplicate ZIP directory entries");
+    if encrypted && !chart_listing_only {
+        return Err(super::super::EncryptedZip.into());
+    }
     let mut raw = Vec::with_capacity(count);
     for index in 0..count {
-        let entry = archive.by_index_raw(index)?;
-        if entry.encrypted() {
-            return Err(super::super::unsupported("encrypted song archives are unsupported"));
+        if !encrypted {
+            // Keep checking the local headers of ZIPs that can be read.
+            archive.by_index_raw(index)?;
         }
-        if !matches!(
-            entry.compression(),
-            ::zip::CompressionMethod::Stored | ::zip::CompressionMethod::Deflated
-        ) {
+        let entry = archive.by_index_data(index)?;
+        if !encrypted
+            && !matches!(
+                entry.compression(),
+                ::zip::CompressionMethod::Stored | ::zip::CompressionMethod::Deflated
+            )
+        {
             return Err(super::super::unsupported("unsupported ZIP compression method"));
         }
         let directory = entry.is_dir();
@@ -37,7 +44,7 @@ pub(super) fn open(
         ));
     }
     let names = safety::LegacyNames::detect(raw.iter().map(|(name, utf8, ..)| (&name[..], *utf8)));
-    let entries = raw
+    let entries: Vec<_> = raw
         .iter()
         .map(|(name, utf8, directory, size)| {
             Ok(ArchiveEntry {
@@ -47,11 +54,18 @@ pub(super) fn open(
             })
         })
         .collect::<Result<_>>()?;
+    if encrypted {
+        if entries.iter().any(ArchiveEntry::is_chart) {
+            return Err(super::super::EncryptedZip.into());
+        }
+        safety::validate_entries(&entries, &control.limits)?;
+        return Ok((archive, Vec::new()));
+    }
     Ok((archive, entries))
 }
 
 // Bound central-directory allocation before ZipArchive parses it, including ZIP64.
-fn preflight(file: &mut CheckedFile, control: &ArchiveControl) -> Result<usize> {
+fn preflight(file: &mut CheckedFile, control: &ArchiveControl) -> Result<(usize, bool)> {
     let len = file.file.metadata()?.len();
     let tail_len = len.min(65_557) as usize;
     file.seek(SeekFrom::Start(len - tail_len as u64))?;
@@ -108,11 +122,13 @@ fn preflight(file: &mut CheckedFile, control: &ArchiveControl) -> Result<usize> 
     );
     file.seek(SeekFrom::Start(offset))?;
     let mut consumed = 0u64;
+    let mut encrypted = false;
     for _ in 0..count {
         let mut header = [0; 46];
         file.read_exact(&mut header)?;
         ensure!(header.starts_with(b"PK\x01\x02"), "invalid ZIP central directory");
         ensure!(u16_at(&header, 34) == 0, "split ZIP archives are unsupported");
+        encrypted |= u16_at(&header, 8) & 1 != 0;
         let extra =
             u16_at(&header, 28) as u64 + u16_at(&header, 30) as u64 + u16_at(&header, 32) as u64;
         consumed = consumed
@@ -121,7 +137,7 @@ fn preflight(file: &mut CheckedFile, control: &ArchiveControl) -> Result<usize> 
         ensure!(consumed <= size, "ZIP central directory exceeds declared size");
         file.seek(SeekFrom::Current(extra as i64))?;
     }
-    Ok(count as usize)
+    Ok((count as usize, encrypted))
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {

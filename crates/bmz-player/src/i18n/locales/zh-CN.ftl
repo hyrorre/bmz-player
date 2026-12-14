@@ -1110,6 +1110,11 @@ library-scan-finishing = 正在整理登记信息
 library-scan-complete = 曲库扫描完成
 library-scan-unchanged = 曲库没有变化
 library-scan-incomplete = 部分谱面或文件夹未能处理
+library-scan-encrypted-zip =
+    { $count ->
+        [1] 无法读取加密 ZIP「{ $archive }」中的谱面
+       *[other] 无法读取 { $count } 个加密 ZIP（包括「{ $archive }」）中的谱面
+    }
 toast-table-fetch-updated-one = 已更新难度表“{ $name }”
 toast-table-fetch-updated = 已更新难度表（{ $count } 个）
 toast-table-fetch-failed-one = 无法获取难度表“{ $name }”

@@ -41,17 +41,39 @@ fn song_scan_error_message(error: &anyhow::Error, text: Localizer) -> String {
 }
 
 fn song_scan_completion_toast(
-    summary: &ScanSummary,
+    report: &ScanReport,
     scope: SongScanScope,
     cleanup_error: Option<&anyhow::Error>,
     download_failed: bool,
     text: Localizer,
 ) -> Option<String> {
+    let summary = &report.summary;
     let mut messages = Vec::new();
     if let Some(error) = cleanup_error {
         messages.push(song_scan_error_message(error, text));
     } else if matches!(scope, SongScanScope::Library | SongScanScope::Paths) {
-        messages.push(text.text(song_scan_result_message(summary)));
+        let mut encrypted = report.discovery_issues.iter().filter(|issue| issue.encrypted_zip);
+        if let Some(first) = encrypted.next() {
+            let count = 1 + encrypted.count();
+            let mut args = FluentArgs::new();
+            args.set("count", count as i64);
+            args.set(
+                "archive",
+                first
+                    .path
+                    .file_name()
+                    .unwrap_or(first.path.as_os_str())
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+            messages.push(text.format("library-scan-encrypted-zip", &args));
+            if summary.failed != 0 || summary.deferred != 0 || report.discovery_issues.len() > count
+            {
+                messages.push(text.text("library-scan-incomplete"));
+            }
+        } else {
+            messages.push(text.text(song_scan_result_message(summary)));
+        }
     }
     if download_failed {
         messages.push(text.text("toast-chart-download-failed"));
@@ -407,7 +429,7 @@ impl WinitApp {
                 }
                 let text = Localizer::new(self.boot.profile_config.ui.locale());
                 if let Some(message) = song_scan_completion_toast(
-                    &report.summary,
+                    &report,
                     pending.scope,
                     cleanup_error.as_ref(),
                     download_failed,
@@ -486,6 +508,42 @@ mod tests {
     }
 
     #[test]
+    fn song_scan_toast_names_the_password_protected_zip() {
+        use crate::storage::scan::{ScanDiscoveryIssue, ScanDiscoveryOperation};
+
+        let text = Localizer::new(crate::i18n::AppLocale::Ja);
+        let issue = ScanDiscoveryIssue {
+            root: "songs".into(),
+            path: "songs/secret.zip".into(),
+            operation: ScanDiscoveryOperation::ReadArchive,
+            error_kind: std::io::ErrorKind::Other,
+            raw_os_error: None,
+            encrypted_zip: true,
+            message: "password-protected ZIP archives are unsupported".into(),
+        };
+        let mut report = ScanReport {
+            discovery_issues: vec![issue.clone()],
+            summary: ScanSummary { discovery_skipped: 1, ..Default::default() },
+            ..Default::default()
+        };
+        let toast = |report: &ScanReport| {
+            song_scan_completion_toast(report, SongScanScope::Library, None, false, text).unwrap()
+        };
+        let warning = "暗号化された「secret.zip」の譜面を読み込めませんでした";
+        assert_eq!(toast(&report), warning);
+        report.summary.discovery_skipped += 1;
+        report
+            .discovery_issues
+            .push(ScanDiscoveryIssue { path: "songs/other.zip".into(), ..issue });
+        assert_eq!(
+            toast(&report),
+            "暗号化された ZIP 2 件（「secret.zip」など）の譜面を読み込めませんでした"
+        );
+        report.discovery_issues[1].encrypted_zip = false;
+        assert_eq!(toast(&report), format!("{warning}\n{}", text.text("library-scan-incomplete")));
+    }
+
+    #[test]
     fn song_scan_toast_keeps_everything_fallback_alongside_the_outcome() {
         let text = Localizer::new(crate::i18n::AppLocale::En);
         let reason = "index unavailable";
@@ -503,8 +561,9 @@ mod tests {
             for with_fallback in [false, true] {
                 summary.everything_fallback_reason = with_fallback.then(|| reason.to_string());
                 summary.everything_fallback_roots = if with_fallback { 2 } else { 0 };
+                let report = ScanReport { summary: summary.clone(), ..Default::default() };
                 let toast = |scope, cleanup_error, failed| {
-                    song_scan_completion_toast(&summary, scope, cleanup_error, failed, text)
+                    song_scan_completion_toast(&report, scope, cleanup_error, failed, text)
                 };
                 let expected = |first: Option<String>| match (first, with_fallback) {
                     (Some(first), true) => Some(format!("{first}\n{fallback}")),
@@ -575,7 +634,7 @@ mod tests {
             text.format("toast-everything-fallback", &args),
         );
         assert_eq!(
-            song_scan_completion_toast(&result.report.summary, pending.scope, None, false, text),
+            song_scan_completion_toast(&result.report, pending.scope, None, false, text),
             Some(expected)
         );
     }

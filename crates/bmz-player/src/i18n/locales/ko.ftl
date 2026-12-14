@@ -1110,6 +1110,11 @@ library-scan-finishing = 등록 정보 정리 중
 library-scan-complete = 라이브러리 스캔이 완료되었습니다
 library-scan-unchanged = 라이브러리에 변경 사항이 없습니다
 library-scan-incomplete = 일부 채보나 폴더를 처리하지 못했습니다
+library-scan-encrypted-zip =
+    { $count ->
+        [1] 암호화된 ZIP ‘{ $archive }’의 채보를 읽을 수 없습니다
+       *[other] 암호화된 ZIP { $count }개(‘{ $archive }’ 등)의 채보를 읽을 수 없습니다
+    }
 toast-table-fetch-updated-one = 난이도표 '{ $name }'을(를) 업데이트했습니다
 toast-table-fetch-updated = 난이도표를 업데이트했습니다({ $count }개)
 toast-table-fetch-failed-one = 난이도표 '{ $name }'을(를) 가져오지 못했습니다
