@@ -165,6 +165,10 @@ impl WinitApp {
         options: PlayStartOptions,
         source: PlayPreloadSource,
     ) -> u64 {
+        #[cfg(windows)]
+        if let Some(capture) = &self.gamepad {
+            capture.settle_gamepad(Duration::from_secs(5));
+        }
         let key_mode = self.play_skin_key_mode_for_chart(chart_id, &options);
         let profile = &self.boot.profile_config;
         let mut options = play_preload_session_options(

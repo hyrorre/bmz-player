@@ -18,12 +18,11 @@ pub struct NativeCapture {
     hwnd: HWND,
     owner: usize,
     bridge: Option<RawInputBridge>,
-    hid: bool,
     delivery: super::keyboard::KeyboardDelivery,
 }
 
 impl NativeCapture {
-    pub fn new(bridge: Option<RawInputBridge>, hid: bool) -> Result<Self> {
+    pub fn new(bridge: Option<RawInputBridge>) -> Result<Self> {
         let class: Vec<u16> = "BMZInputCapture".encode_utf16().chain(Some(0)).collect();
         // SAFETY: buffers live for each Win32 call. The class procedure never
         // touches Rust state; the message pump handles input before dispatch.
@@ -54,7 +53,7 @@ impl NativeCapture {
         if hwnd.is_null() {
             bail!("failed to create input message window: {}", unsafe { GetLastError() });
         }
-        Ok(Self { hwnd, owner: 0, bridge, hid, delivery: Default::default() })
+        Ok(Self { hwnd, owner: 0, bridge, delivery: Default::default() })
     }
 
     pub fn attach(&mut self, owner: usize) -> Result<()> {
@@ -74,29 +73,18 @@ impl NativeCapture {
         {
             bail!("failed to register keyboard Raw Input");
         }
-        if self.hid
-            && let Some(bridge) = &self.bridge
-        {
-            bridge.register_capture_window(self.hwnd)?;
-        }
         self.owner = owner;
         Ok(())
     }
 
-    pub fn replace_hid(&mut self, enabled: bool) -> Result<()> {
-        self.hid = false;
-        if enabled
-            && self.owner != 0
-            && let Some(bridge) = &self.bridge
-        {
-            bridge.register_capture_window(self.hwnd)?;
-        }
-        self.hid = enabled;
-        Ok(())
+    pub fn window_handle(&self) -> usize {
+        self.hwnd as usize
     }
 
     pub fn poll(
         &mut self,
+        hid: bool,
+        pad_worker: &std::thread::Thread,
         route: Option<&InputRoute>,
         changed_at: u128,
         ui: &super::keyboard::KeyboardUi,
@@ -108,13 +96,14 @@ impl NativeCapture {
         self.delivery.begin_drain(changed_at, target);
         let mut message: MSG = unsafe { std::mem::zeroed() };
         while unsafe { PeekMessageW(&mut message, self.hwnd, 0, 0, PM_REMOVE) } != 0 {
+            let timestamp = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
             if let Some(bridge) = &self.bridge
-                && self.hid
+                && hid
             {
                 bridge.handle_message((&message as *const MSG).cast());
+                pad_worker.unpark();
             }
             if message.message == WM_INPUT {
-                let timestamp = DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns());
                 let mut raw: RAWINPUT = unsafe { std::mem::zeroed() };
                 let mut size = size_of::<RAWINPUT>() as u32;
                 let read = unsafe {

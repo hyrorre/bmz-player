@@ -129,7 +129,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 if raw {
                     // Raw owns game and GUI navigation, even if WM_KEYDOWN arrives first.
                     !keyboard::window_text_allowed(
-                        self.select.search.is_active(),
+                        self.search_text_active(),
                         self.ui.egui.as_ref().is_some_and(|ui| ui.editing_text()),
                         self.play_lane_value_changing(),
                         self.select.key_config_edit.is_some()
@@ -171,7 +171,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             (false, None)
         } else {
             let search_active = !select_navigation_pending
-                && self.select.search.is_active()
+                && self.search_text_active()
                 && self.ui.focused
                 && self.jobs.profile_change.is_none()
                 && matches!(self.view_state(), AppViewState::Select)
@@ -224,8 +224,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     );
                 } else if raw
                     && !is_synthetic
-                    && (self.select.search.is_active()
-                        || event.physical_key == PhysicalKey::Code(KeyCode::Slash))
+                    && event.state == ElementState::Pressed
                     && !self.ui.egui.as_ref().is_some_and(|ui| {
                         ui.editing_text()
                             || ui.key_config_listening()

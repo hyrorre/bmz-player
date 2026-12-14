@@ -4,6 +4,13 @@ use super::*;
 pub(super) struct KeyboardState {
     #[cfg(windows)]
     boundary: Option<Boundary>,
+    // A WindowEvent can supply text but cannot authorize a game command.
+    #[cfg(windows)]
+    text: std::collections::VecDeque<(Stroke, Option<String>)>,
+    #[cfg(windows)]
+    search_owners: std::collections::VecDeque<bool>,
+    #[cfg(windows)]
+    pub(super) editor_owned: bool,
     // A capture make (including cancel/clear) owns its repeats and break.
     pub(super) captured: std::collections::HashSet<PhysicalKey>,
 }
@@ -57,6 +64,72 @@ pub(super) fn is_window_shift_repeat(event: &Stroke) -> bool {
         && matches!(event.physical_key, PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight))
 }
 
+fn search_function_key(key: PhysicalKey) -> bool {
+    use KeyCode::*;
+    matches!(
+        key,
+        PhysicalKey::Code(
+            PrintScreen
+                | F1
+                | F2
+                | F3
+                | F4
+                | F5
+                | F6
+                | F7
+                | F8
+                | F9
+                | F10
+                | F11
+                | F12
+                | F13
+                | F14
+                | F15
+                | F16
+                | F17
+                | F18
+                | F19
+                | F20
+                | F21
+                | F22
+                | F23
+                | F24
+        )
+    )
+}
+
+#[cfg(windows)]
+fn defer_editor_ownership(blocked: bool, previous: bool, edited: bool, pending: bool) -> bool {
+    (blocked && !edited) || ((blocked || previous) && pending)
+}
+
+#[cfg(windows)]
+#[test]
+fn raw_editor_ownership_expires_after_the_window_queue_drains() {
+    assert!(defer_editor_ownership(true, false, false, false));
+    assert!(defer_editor_ownership(false, true, false, true));
+    assert!(!defer_editor_ownership(false, true, true, false));
+    assert!(!defer_editor_ownership(true, false, true, false));
+}
+
+#[cfg(windows)]
+#[test]
+fn search_keeps_text_keys_out_of_screenshot_shortcuts() {
+    for key in [KeyCode::KeyA, KeyCode::Digit1, KeyCode::Slash, KeyCode::Enter] {
+        assert!(!search_function_key(PhysicalKey::Code(key)));
+    }
+    for key in [KeyCode::F12, KeyCode::PrintScreen] {
+        assert!(search_function_key(PhysicalKey::Code(key)));
+    }
+}
+
+#[cfg(windows)]
+fn window_keys_pending() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetQueueStatus, QS_KEY};
+    // The high word describes messages still queued on this window thread.
+    unsafe { GetQueueStatus(QS_KEY) >> 16 != 0 }
+}
+
 impl WinitApp {
     fn global_keyboard_shortcut(&mut self, event: &Stroke) -> bool {
         if event.state != ElementState::Pressed || event.repeat {
@@ -68,6 +141,14 @@ impl WinitApp {
             }
             self.update_select_option_panel();
             return true;
+        }
+        // While searching, printable keys (including remapped shortcuts)
+        // belong to text editing. Only function keys remain global.
+        if cfg!(windows)
+            && self.select.search.is_active()
+            && !search_function_key(event.physical_key)
+        {
+            return false;
         }
         if self.select.key_config_edit.is_none()
             && self
@@ -121,6 +202,9 @@ impl WinitApp {
             folder: self.select.key_config_edit.as_ref().map(|s| (s.key_mode, s.target)),
         };
         if self.input.keyboard.boundary.as_ref() != Some(&next) {
+            self.input.keyboard.text.clear();
+            self.input.keyboard.search_owners.clear();
+            self.input.keyboard.editor_owned = false;
             self.input.keyboard.boundary = Some(next);
             if let Some(capture) = &self.gamepad {
                 capture.keyboard_ui.advance();
@@ -156,21 +240,37 @@ impl WinitApp {
             self.clear_result_ir_scroll_input();
             tracing::warn!("keyboard UI queue overflow; cleared holds");
         }
-        let mut editor_blocked = boundary_changed || self.play_lane_value_changing();
+        let previous_owner = self.input.keyboard.editor_owned;
+        let mut editor_blocked = self.play_lane_value_changing();
         let mut stale = false;
+        // Keep text in winit order. Raw decides whether the current step is
+        // a command or editing, without comparing IDs or clocks. Pending
+        // ownership lasts only through the next window queue drain.
+        let mut text = std::mem::take(&mut self.input.keyboard.text);
+        if !window_keys_pending() {
+            self.input.keyboard.search_owners.clear();
+        }
         for event in events {
             let released = event.state == ElementState::Released;
             if !released && stale {
                 continue;
             }
-            if !released
-                && self.select.search.is_active()
-                && !self.ui.egui.as_ref().is_some_and(|ui| ui.key_config_listening())
-                && self.select.key_config_edit.is_none()
-            {
+            let window = if released { None } else { text.pop_front() };
+            let searching = self.select.search.is_active();
+            let listening = self.select.key_config_edit.is_some()
+                || self.ui.egui.as_ref().is_some_and(|ui| ui.key_config_listening());
+            if !released && searching && !listening {
                 // Search owns text and editing keys. Global commands still use
                 // the selected backend, never the companion WindowEvent.
-                self.global_keyboard_shortcut(&event);
+                let edit = !self.global_keyboard_shortcut(&event);
+                if let Some((key, paste)) = window {
+                    if edit {
+                        self.edit_search(&key, paste);
+                        stale = !self.select.search.is_active();
+                    }
+                } else {
+                    self.queue_search_owner(edit);
+                }
                 continue;
             }
             if !self.prepare_keyboard(&event, false) {
@@ -185,14 +285,96 @@ impl WinitApp {
                     .is_some_and(|ui| ui.raw_keyboard(&event, owns, practice, course));
                 self.dispatch_keyboard(&event, owns, consumed, None);
             }
+            let opened = !searching && self.select.search.is_active();
+            // Opening search happens in the ordered raw stream. Retain
+            // following presses (including an immediate Escape) and the
+            // preceding commands still awaiting their window notifications.
+            if opened && let Some(boundary) = &mut self.input.keyboard.boundary {
+                boundary.search = true;
+            }
             stale |= self.keyboard_boundary_changed();
+            if !released
+                && window.is_none()
+                && matches!(self.view_state(), AppViewState::Select)
+                && (!stale || (listening && searching))
+            {
+                self.queue_search_owner(false);
+            }
+        }
+        if !stale && !editor_ready {
+            self.input.keyboard.text = text;
+        } else if !stale {
+            // IME and some injected text need not have a raw counterpart.
+            for (key, paste) in text {
+                if !self.select.search.is_active() {
+                    break;
+                }
+                self.edit_search(&key, paste);
+            }
         }
         if let Some(ui) = &mut self.ui.egui {
-            ui.finish_editor_events(editor_ready, editor_blocked || stale);
+            // Keep ownership across the next window event batch, even for
+            // a complete raw make/break during a blocked redraw.
+            self.input.keyboard.editor_owned = ui.editing_text()
+                && defer_editor_ownership(
+                    editor_blocked,
+                    previous_owner,
+                    ui.has_deferred_editor_events(),
+                    window_keys_pending(),
+                );
+            ui.finish_editor_events(
+                editor_ready,
+                boundary_changed || editor_blocked || previous_owner || stale,
+            );
+        }
+    }
+
+    pub(super) fn search_text_active(&self) -> bool {
+        #[cfg(windows)]
+        if self
+            .input
+            .keyboard
+            .text
+            .iter()
+            .any(|(key, _)| key.physical_key == PhysicalKey::Code(KeyCode::Slash))
+        {
+            return true;
+        }
+        self.select.search.is_active()
+    }
+
+    #[cfg(windows)]
+    fn queue_search_owner(&mut self, edit: bool) {
+        if self.input.keyboard.search_owners.len() < 4096 {
+            self.input.keyboard.search_owners.push_back(edit);
         }
     }
 
     pub(super) fn window_search_input(&mut self, event: &Stroke, paste: Option<String>) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            if let Some(edit) = self.input.keyboard.search_owners.pop_front() {
+                if edit && self.select.search.is_active() {
+                    self.edit_search(event, paste);
+                }
+                return;
+            }
+            if self.input.keyboard.text.len() < 4096
+                && let Some(capture) = &self.gamepad
+            {
+                self.input.keyboard.text.push_back((event.clone(), paste));
+                capture.keyboard_ui.defer_editor();
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = paste;
+    }
+
+    #[cfg(windows)]
+    fn edit_search(&mut self, event: &Stroke, paste: Option<String>) {
         if event.physical_key == PhysicalKey::Code(KeyCode::Escape)
             && event.state == ElementState::Pressed
             && (event.repeat

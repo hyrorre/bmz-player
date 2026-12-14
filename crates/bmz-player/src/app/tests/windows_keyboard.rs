@@ -118,6 +118,10 @@ fn first_native_modifier_bypasses_gui_in_both_orders() {
 }
 
 fn registered_keyboard_target() -> usize {
+    registered_target(6)
+}
+
+fn registered_target(usage: u16) -> usize {
     use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
     let mut count = 0;
     let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
@@ -128,7 +132,7 @@ fn registered_keyboard_target() -> usize {
         assert_ne!(GetRegisteredRawInputDevices(devices.as_mut_ptr(), &mut count, size), u32::MAX);
         devices
             .iter()
-            .find(|d| d.usUsagePage == 1 && d.usUsage == 6)
+            .find(|d| d.usUsagePage == 1 && d.usUsage == usage)
             .expect("keyboard must remain registered")
             .hwndTarget as usize
     }
@@ -144,6 +148,8 @@ fn verify_registration(app: &mut WinitApp, event_loop: &EventLoop<AppUserEvent>)
         assert!(Instant::now() < deadline && !capture.keyboard_failed());
         std::thread::sleep(Duration::from_millis(1));
     }
+    capture.settle_gamepad(Duration::from_secs(5));
+    assert_eq!(capture.name(), crate::input::capture::InputCapture::KEYBOARD_ONLY);
     let target = registered_keyboard_target();
     assert_ne!(target, 0);
     for backend in [InputBackendKind::RawInput, InputBackendKind::Winit, InputBackendKind::Auto] {
@@ -178,7 +184,7 @@ fn verify_search_and_reserved_keys(app: &mut WinitApp) {
         if raw_first {
             app.poll_keyboard();
         }
-        assert!(!app.select.search.is_active());
+        assert_eq!(app.select.search.is_active(), raw_first);
         app.window_search_input(&slash, None);
         let mut letter = stroke(KeyCode::KeyA, false);
         letter.text = Some("a".into());
@@ -187,6 +193,9 @@ fn verify_search_and_reserved_keys(app: &mut WinitApp) {
         delivery.drained(queue.requests().0);
         for code in [KeyCode::KeyA, KeyCode::F1, KeyCode::F12] {
             let key = stroke(code, true);
+            if code != KeyCode::KeyA {
+                app.window_search_input(&stroke(code, false), None);
+            }
             delivery.receive(&queue, key.physical_key, true, key.timestamp, true);
             delivery.receive(&queue, key.physical_key, false, key.timestamp, true);
         }
@@ -195,9 +204,17 @@ fn verify_search_and_reserved_keys(app: &mut WinitApp) {
         assert!(app.screenshots.pending.take().is_some());
         let escape = stroke(KeyCode::Escape, false);
         app.window_search_input(&escape, None);
+        for pressed in [true, false] {
+            delivery.receive(&queue, escape.physical_key, pressed, escape.timestamp, true);
+        }
+        app.poll_keyboard();
         assert!(app.select.search.is_active());
         assert_eq!(app.select.search.trimmed_query(), "a");
         app.window_search_input(&escape, None);
+        for pressed in [true, false] {
+            delivery.receive(&queue, escape.physical_key, pressed, escape.timestamp, true);
+        }
+        app.poll_keyboard();
         assert!(!app.select.search.is_active());
     }
     for native in [true, false] {
@@ -206,6 +223,120 @@ fn verify_search_and_reserved_keys(app: &mut WinitApp) {
         assert!(!app.prepare_keyboard(&stroke(KeyCode::F1, native), false));
         assert!(app.select.key_config_edit.is_none());
         assert_eq!(format_play_binding(&app.boot.profile_config, KeyMode::K7, TARGET), before);
+    }
+}
+
+fn verify_search_ownership(app: &mut WinitApp) {
+    let queue = app.gamepad.as_ref().unwrap().keyboard_ui.clone();
+    let mut delivery = KeyboardDelivery::default();
+    let mut slash = stroke(KeyCode::Slash, false);
+    slash.text = Some("/".into());
+    let mut letter = stroke(KeyCode::KeyA, false);
+    letter.text = Some("a".into());
+    let original = app.boot.profile_config.input.clone();
+    let bind = |app: &mut WinitApp, action, control| {
+        apply_play_binding(
+            &mut app.boot.profile_config.input,
+            KeyMode::K7,
+            KeyBindingTarget::Action { action, slot: KeyBindingSlot::KeyboardPrimary },
+            control,
+        )
+        .unwrap();
+        app.select.select_keys = SceneInputResolver::from_profile(&app.boot.profile_config.input);
+    };
+    for assigned in [false, true] {
+        if assigned {
+            bind(app, InputActionConfig::E1, "Slash");
+        }
+        for raw_first in [false, true] {
+            app.sync_keyboard_boundary();
+            delivery.drained(queue.requests().0);
+            let e1 = if assigned { slash.clone() } else { stroke(KeyCode::KeyQ, true) };
+            delivery.receive(&queue, e1.physical_key, true, e1.timestamp, true);
+            if !assigned {
+                delivery.receive(&queue, slash.physical_key, true, slash.timestamp, true);
+            }
+            if raw_first {
+                app.poll_keyboard();
+            }
+            app.window_search_input(&slash, None);
+            queue.editor_drained(queue.requests().1);
+            app.poll_keyboard();
+            assert!(!app.select.search.is_active());
+            assert!(app.select_e_action_held());
+            for key in [&e1, &slash] {
+                delivery.receive(&queue, key.physical_key, false, key.timestamp, true);
+            }
+            app.poll_keyboard();
+        }
+    }
+    bind(app, InputActionConfig::Screenshot, "A");
+    app.set_search_mode(true);
+    app.sync_keyboard_boundary();
+    delivery.drained(queue.requests().0);
+    app.window_search_input(&letter, None);
+    for pressed in [true, false] {
+        delivery.receive(&queue, letter.physical_key, pressed, letter.timestamp, true);
+    }
+    app.poll_keyboard();
+    assert!(app.screenshots.pending.is_none());
+    assert_eq!(app.select.search.trimmed_query(), "a");
+    app.set_search_mode(false);
+    // Search opens and closes in one redraw. The raw Escape and A must
+    // not run again against the underlying song list.
+    app.boot.profile_config.input = original.clone();
+    bind(app, InputActionConfig::Screenshot, "A");
+    app.sync_keyboard_boundary();
+    delivery.drained(queue.requests().0);
+    for key in [&slash, &letter, &stroke(KeyCode::Escape, false)] {
+        app.window_search_input(key, None);
+        for pressed in [true, false] {
+            delivery.receive(&queue, key.physical_key, pressed, key.timestamp, true);
+        }
+    }
+    app.poll_keyboard();
+    assert!(!app.select.search.is_active());
+    assert!(app.screenshots.pending.is_none());
+    assert!(app.select.select_exit_hold_started_at.is_none());
+    app.boot.profile_config.input = original;
+    app.select.select_keys = SceneInputResolver::from_profile(&app.boot.profile_config.input);
+    app.sync_keyboard_boundary();
+    delivery.drained(queue.requests().0);
+    let shift = stroke(KeyCode::ShiftLeft, false);
+    for key in [&shift, &slash] {
+        for pressed in [true, false] {
+            delivery.receive(&queue, key.physical_key, pressed, key.timestamp, true);
+        }
+    }
+    app.poll_keyboard();
+    app.window_search_input(&shift, None);
+    app.window_search_input(&slash, None);
+    queue.editor_drained(queue.requests().1);
+    app.poll_keyboard();
+    assert!(app.select.search.is_active());
+    assert_eq!(app.select.search.trimmed_query(), "");
+    app.set_search_mode(false);
+    app.sync_keyboard_boundary();
+    for raw_first in [false, true] {
+        for code in [KeyCode::Slash, KeyCode::F12] {
+            app.sync_keyboard_boundary();
+            delivery.drained(queue.requests().0);
+            let command = stroke(code, true);
+            if !raw_first {
+                app.window_search_input(&letter, None);
+            }
+            for pressed in [true, false] {
+                delivery.receive(&queue, command.physical_key, pressed, command.timestamp, true);
+            }
+            app.poll_keyboard();
+            if raw_first {
+                app.window_search_input(&letter, None);
+            }
+            assert!(app.select.search.is_active());
+            assert_eq!(app.select.search.trimmed_query(), "");
+        }
+        assert!(app.screenshots.pending.take().is_some());
+        app.set_search_mode(false);
     }
 }
 
@@ -234,6 +365,18 @@ fn verify_editor_priority(app: &mut WinitApp) {
             assert!(!app.ui.egui.as_ref().unwrap().has_editor_text_for_test());
         }
     }
+    // Raw make and break both reached the previous redraw, with no
+    // companion WindowEvent until after the redraw returned.
+    assert!(!app.input.keyboard.editor_owned);
+    let key = stroke(KeyCode::KeyQ, true);
+    for pressed in [true, false] {
+        delivery.receive(&queue, key.physical_key, pressed, key.timestamp, true);
+    }
+    app.poll_keyboard();
+    app.ui.egui.as_mut().unwrap().stage_editor_text_for_test(&queue);
+    queue.editor_drained(queue.requests().1);
+    app.poll_keyboard();
+    assert!(!app.ui.egui.as_ref().unwrap().has_editor_text_for_test());
     app.ui.egui.as_mut().unwrap().stage_editor_text_for_test(&queue);
     queue.editor_drained(queue.requests().1);
     app.poll_keyboard();
@@ -248,7 +391,24 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
     let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
     let mut boot = data.boot();
-    boot.app_config.input.gamepad_enabled = false;
+    boot.app_config.input.gamepad_enabled = true;
+    boot.app_config.input.gamepad_backend = GamepadBackendKind::RawInput;
+    let mut bridge = crate::input::rawinput::RawInputBridge::new();
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (entered, blocked) = std::sync::mpsc::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    let paused = std::sync::Mutex::new(paused);
+    bridge.registration_probe = Some(Arc::new(move || {
+        match attempts.fetch_add(1, Ordering::SeqCst) {
+            0 => anyhow::bail!("simulated startup HID failure"),
+            1 | 2 => {
+                entered.send(())?;
+                paused.lock().unwrap().recv_timeout(Duration::from_secs(5))?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }));
     boot.app_config.input.keyboard_enabled = false;
     boot.app_config.input.backend = InputBackendKind::Auto;
     let (tx, _) = tokio::sync::watch::channel(false);
@@ -262,7 +422,7 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
         event_loop.create_proxy(),
         LogBuffer::default(),
         tx,
-        None,
+        Some(bridge),
     )
     .unwrap();
     app.viewer_mode = false;
@@ -274,7 +434,43 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
     app.ui.egui = Some(EguiLayer::new(&window, false, vec![], app.jobs.ir_manual.clone()));
     app.window = Some(Arc::new(window));
     verify_registration(&mut app, &event_loop);
+    let configs = gamepad_scratch_configs(&app.boot.profile_config.input);
+    let capture = app.gamepad.as_mut().unwrap();
+    assert!(!capture.has_gamepad_backend());
+    let hwnd = registered_keyboard_target();
+    capture.replace_gamepad(Some(GamepadBackendKind::RawInput), configs).unwrap();
+    // Registration cannot finish before this call returns and we signal it.
+    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+    capture.keyboard_ui.defer_editor();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !capture.keyboard_ui.take().2 {
+        assert!(Instant::now() < deadline, "keyboard pump stalled with HID");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    resume.send(()).unwrap();
+    capture.settle_gamepad(Duration::from_secs(5));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !capture.has_gamepad_backend() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(capture.native_keyboard_enabled() && !capture.keyboard_failed());
+    assert_eq!(registered_keyboard_target(), hwnd);
+    assert_eq!(registered_target(5), hwnd);
+    capture.replace_gamepad(Some(GamepadBackendKind::RawInput), configs).unwrap();
+    blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+    capture.settle_gamepad(Duration::ZERO);
+    assert!(capture.pad_request_pending());
+    resume.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while capture.pad_request_pending() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(capture.name(), crate::input::capture::InputCapture::KEYBOARD_ONLY);
+    assert_eq!(registered_keyboard_target(), hwnd);
     verify_search_and_reserved_keys(&mut app);
+    verify_search_ownership(&mut app);
     let queue = app.gamepad.as_ref().unwrap().keyboard_ui.clone();
     let mut delivery = KeyboardDelivery::default();
     assert!(app.uses_raw_keyboard());
@@ -298,7 +494,29 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
         assert!(!app.ui.egui.as_ref().unwrap().key_config_listening());
         assert!(app.select.key_config_edit.is_none());
         assert!(!app.input.keyboard_key_held("CapsLock"));
+        app.window_search_input(&stroke(KeyCode::Slash, false), None);
+        queue.editor_drained(queue.requests().1);
+        app.poll_keyboard();
+        assert!(!app.select.search.is_active() && !app.search_text_active());
     }
+    delivery.drained(queue.requests().0);
+    app.set_search_mode(true);
+    app.ui.egui.as_mut().unwrap().listen_for_test(KeyMode::K7, TARGET);
+    app.sync_keyboard_boundary();
+    delivery.drained(queue.requests().0);
+    let bind = stroke(KeyCode::CapsLock, true);
+    for pressed in [true, false] {
+        delivery.receive(&queue, bind.physical_key, pressed, bind.timestamp, true);
+    }
+    app.poll_keyboard();
+    let mut text = stroke(KeyCode::KeyA, false);
+    text.text = Some("a".into());
+    app.window_search_input(&text, None);
+    queue.editor_drained(queue.requests().1);
+    app.poll_keyboard();
+    assert_eq!(app.select.search.trimmed_query(), "");
+    app.set_search_mode(false);
+    app.sync_keyboard_boundary();
     delivery.drained(queue.requests().0);
     let shift = stroke(KeyCode::ShiftLeft, true);
     delivery.receive(&queue, shift.physical_key, true, shift.timestamp, true);

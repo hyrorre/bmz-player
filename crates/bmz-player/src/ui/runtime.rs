@@ -224,6 +224,11 @@ impl EguiLayer {
     }
 
     #[cfg(windows)]
+    pub(crate) fn has_deferred_editor_events(&self) -> bool {
+        !self.deferred_editor.is_empty()
+    }
+
+    #[cfg(windows)]
     pub(crate) fn finish_editor_events(&mut self, ready: bool, blocked: bool) {
         if self.deferred_editor.is_empty() {
             return;

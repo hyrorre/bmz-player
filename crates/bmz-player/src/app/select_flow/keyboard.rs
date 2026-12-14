@@ -413,7 +413,7 @@ impl WinitApp {
         // 文字入力はキーコンフィグの対象外なので、生のキーイベントを渡す。
         if matches!(self.view_state(), AppViewState::Select)
             && !in_settings_stack(&self.select.folder_stack)
-            && !event.native
+            && (!event.native || event.physical_key == PhysicalKey::Code(KeyCode::Slash))
             && self.handle_search_key(event)
         {
             return;
