@@ -117,6 +117,129 @@ fn first_native_modifier_bypasses_gui_in_both_orders() {
     }
 }
 
+fn registered_keyboard_target() -> usize {
+    use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
+    let mut count = 0;
+    let size = std::mem::size_of::<RAWINPUTDEVICE>() as u32;
+    // SAFETY: first query the required count, then pass a buffer of that size.
+    unsafe {
+        assert_eq!(GetRegisteredRawInputDevices(std::ptr::null_mut(), &mut count, size), 0);
+        let mut devices = vec![RAWINPUTDEVICE::default(); count as usize];
+        assert_ne!(GetRegisteredRawInputDevices(devices.as_mut_ptr(), &mut count, size), u32::MAX);
+        devices
+            .iter()
+            .find(|d| d.usUsagePage == 1 && d.usUsage == 6)
+            .expect("keyboard must remain registered")
+            .hwndTarget as usize
+    }
+}
+
+fn verify_registration(app: &mut WinitApp, event_loop: &EventLoop<AppUserEvent>) {
+    let window = app.window.clone().unwrap();
+    event_loop.listen_device_events(DeviceEvents::Never);
+    let capture = app.gamepad.as_mut().unwrap();
+    capture.attach_window(&window).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !capture.native_keyboard_enabled() {
+        assert!(Instant::now() < deadline && !capture.keyboard_failed());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let target = registered_keyboard_target();
+    assert_ne!(target, 0);
+    for backend in [InputBackendKind::RawInput, InputBackendKind::Winit, InputBackendKind::Auto] {
+        let before = app.boot.app_config.input.clone();
+        app.boot.app_config.input.backend = backend;
+        app.apply_egui_input_config(&window, &before);
+        assert!(!app.ui.device_events_reconfigure_pending);
+        assert_eq!(registered_keyboard_target(), target);
+    }
+    for enabled in [true, false] {
+        let before = app.boot.app_config.input.clone();
+        app.boot.app_config.input.keyboard_enabled = enabled;
+        app.apply_egui_input_config(&window, &before);
+        assert!(!app.ui.device_events_reconfigure_pending);
+        assert_eq!(registered_keyboard_target(), target);
+    }
+    // Exercise the owner-thread replacement even without a connected pad.
+    let capture = app.gamepad.as_mut().unwrap();
+    capture.replace_gamepad(None, gamepad_scratch_configs(&app.boot.profile_config.input)).unwrap();
+    assert_eq!(registered_keyboard_target(), target);
+}
+
+fn verify_search_and_reserved_keys(app: &mut WinitApp) {
+    let queue = app.gamepad.as_ref().unwrap().keyboard_ui.clone();
+    let mut delivery = KeyboardDelivery::default();
+    for raw_first in [true, false] {
+        app.sync_keyboard_boundary();
+        delivery.drained(queue.requests().0);
+        let mut slash = stroke(KeyCode::Slash, false);
+        slash.text = Some("/".into());
+        delivery.receive(&queue, slash.physical_key, true, slash.timestamp, true);
+        if raw_first {
+            app.poll_keyboard();
+        }
+        assert!(!app.select.search.is_active());
+        app.window_search_input(&slash, None);
+        let mut letter = stroke(KeyCode::KeyA, false);
+        letter.text = Some("a".into());
+        app.window_search_input(&letter, None);
+        delivery.receive(&queue, slash.physical_key, false, slash.timestamp, true);
+        delivery.drained(queue.requests().0);
+        for code in [KeyCode::KeyA, KeyCode::F1, KeyCode::F12] {
+            let key = stroke(code, true);
+            delivery.receive(&queue, key.physical_key, true, key.timestamp, true);
+            delivery.receive(&queue, key.physical_key, false, key.timestamp, true);
+        }
+        app.poll_keyboard();
+        assert_eq!(app.select.search.trimmed_query(), "a");
+        assert!(app.screenshots.pending.take().is_some());
+        let escape = stroke(KeyCode::Escape, false);
+        app.window_search_input(&escape, None);
+        assert!(app.select.search.is_active());
+        assert_eq!(app.select.search.trimmed_query(), "a");
+        app.window_search_input(&escape, None);
+        assert!(!app.select.search.is_active());
+    }
+    for native in [true, false] {
+        app.begin_key_config_edit(KeyMode::K7, TARGET);
+        let before = format_play_binding(&app.boot.profile_config, KeyMode::K7, TARGET);
+        assert!(!app.prepare_keyboard(&stroke(KeyCode::F1, native), false));
+        assert!(app.select.key_config_edit.is_none());
+        assert_eq!(format_play_binding(&app.boot.profile_config, KeyMode::K7, TARGET), before);
+    }
+}
+
+fn verify_editor_priority(app: &mut WinitApp) {
+    app.play.play_option_input =
+        Some(play_option_input_for(&app.boot.profile_config.input, KeyMode::K7));
+    app.viewer_waiting = true;
+    app.sync_keyboard_boundary();
+    let queue = app.gamepad.as_ref().unwrap().keyboard_ui.clone();
+    let mut delivery = KeyboardDelivery::default();
+    delivery.drained(queue.requests().0);
+    for code in [KeyCode::KeyQ, KeyCode::KeyW] {
+        for raw_first in [true, false] {
+            let key = stroke(code, true);
+            assert!(app.play_owns_stroke(&key));
+            if raw_first {
+                delivery.receive(&queue, key.physical_key, true, key.timestamp, true);
+            }
+            app.ui.egui.as_mut().unwrap().stage_editor_text_for_test(&queue);
+            if !raw_first {
+                delivery.receive(&queue, key.physical_key, true, key.timestamp, true);
+            }
+            delivery.receive(&queue, key.physical_key, false, key.timestamp, true);
+            queue.editor_drained(queue.requests().1);
+            app.poll_keyboard();
+            assert!(!app.ui.egui.as_ref().unwrap().has_editor_text_for_test());
+        }
+    }
+    app.ui.egui.as_mut().unwrap().stage_editor_text_for_test(&queue);
+    queue.editor_drained(queue.requests().1);
+    app.poll_keyboard();
+    assert!(app.ui.egui.as_ref().unwrap().has_editor_text_for_test());
+}
+
 #[test]
 #[ignore = "requires an isolated Windows event loop and hidden window"]
 fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
@@ -150,6 +273,8 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
         event_loop.create_window(Window::default_attributes().with_visible(false)).unwrap();
     app.ui.egui = Some(EguiLayer::new(&window, false, vec![], app.jobs.ir_manual.clone()));
     app.window = Some(Arc::new(window));
+    verify_registration(&mut app, &event_loop);
+    verify_search_and_reserved_keys(&mut app);
     let queue = app.gamepad.as_ref().unwrap().keyboard_ui.clone();
     let mut delivery = KeyboardDelivery::default();
     assert!(app.uses_raw_keyboard());
@@ -163,7 +288,7 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
             app.begin_key_config_edit(KeyMode::K7, TARGET);
         }
         app.sync_keyboard_boundary();
-        delivery.drained(queue.requested());
+        delivery.drained(queue.requests().0);
         let key = stroke(KeyCode::CapsLock, true);
         delivery.receive(&queue, key.physical_key, true, key.timestamp, true);
         delivery.receive(&queue, key.physical_key, true, key.timestamp, true);
@@ -174,7 +299,7 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
         assert!(app.select.key_config_edit.is_none());
         assert!(!app.input.keyboard_key_held("CapsLock"));
     }
-    delivery.drained(queue.requested());
+    delivery.drained(queue.requests().0);
     let shift = stroke(KeyCode::ShiftLeft, true);
     delivery.receive(&queue, shift.physical_key, true, shift.timestamp, true);
     app.poll_keyboard();
@@ -187,14 +312,14 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
     // Cancel owns the break, even once the next target is armed.
     app.begin_key_config_edit(KeyMode::K7, TARGET);
     app.sync_keyboard_boundary();
-    delivery.drained(queue.requested());
+    delivery.drained(queue.requests().0);
     let cancel = stroke(KeyCode::Escape, true);
     delivery.receive(&queue, cancel.physical_key, true, cancel.timestamp, true);
     app.poll_keyboard();
     assert!(app.select.key_config_edit.is_none());
     app.begin_key_config_edit(KeyMode::K7, TARGET);
     app.sync_keyboard_boundary();
-    delivery.drained(queue.requested());
+    delivery.drained(queue.requests().0);
     delivery.receive(&queue, cancel.physical_key, true, cancel.timestamp, true);
     delivery.receive(&queue, cancel.physical_key, false, cancel.timestamp, true);
     app.poll_keyboard();
@@ -209,4 +334,8 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
     app.begin_key_config_edit(KeyMode::K7, TARGET);
     assert!(app.prepare_keyboard(&stroke(KeyCode::ControlRight, false), false));
     assert_eq!(format_play_binding(&app.boot.profile_config, KeyMode::K7, TARGET), "RControl");
+    let before = app.boot.app_config.input.clone();
+    app.boot.app_config.input.backend = InputBackendKind::RawInput;
+    app.apply_egui_input_config(&app.window.clone().unwrap(), &before);
+    verify_editor_priority(&mut app);
 }

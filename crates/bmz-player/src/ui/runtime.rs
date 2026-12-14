@@ -37,6 +37,8 @@ impl EguiLayer {
             state,
             text_focus: false,
             #[cfg(windows)]
+            deferred_editor: Vec::new(),
+            #[cfg(windows)]
             raw_keys: Default::default(),
             font_coverage,
             font_search_paths,
@@ -199,7 +201,45 @@ impl EguiLayer {
     }
 
     #[cfg(windows)]
+    pub(crate) fn defer_editor_event(
+        &mut self,
+        window: &Window,
+        event: &WindowEvent,
+        queue: &crate::input::keyboard::KeyboardUi,
+    ) {
+        // Translate with the current modifiers and clipboard, but keep the
+        // resulting events out of egui until raw ownership is known.
+        let first = self.state.egui_input().events.len();
+        let _ = self.state.on_window_event(window, event);
+        let events = &mut self.state.egui_input_mut().events;
+        if events.len() > first {
+            if self.deferred_editor.len() + events.len() - first > 4096 {
+                self.deferred_editor.clear();
+                events.truncate(first);
+                return;
+            }
+            self.deferred_editor.extend(events.drain(first..));
+            queue.defer_editor();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn finish_editor_events(&mut self, ready: bool, blocked: bool) {
+        if self.deferred_editor.is_empty() {
+            return;
+        }
+        if blocked || !self.editing_text() {
+            self.deferred_editor
+                .retain(|event| matches!(event, egui::Event::Key { pressed: false, .. }));
+        } else if !ready {
+            return;
+        }
+        self.state.egui_input_mut().events.append(&mut self.deferred_editor);
+    }
+
+    #[cfg(windows)]
     pub(crate) fn reset_raw_keys(&mut self) {
+        self.finish_editor_events(false, true);
         let input = self.state.egui_input_mut();
         for key in self.raw_keys.drain() {
             input.events.push(egui::Event::Key {
@@ -251,6 +291,21 @@ impl EguiLayer {
             self.ctx.egui_wants_keyboard_input()
                 || event.physical_key == PhysicalKey::Code(KeyCode::Tab),
         )
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn stage_editor_text_for_test(
+        &mut self,
+        queue: &crate::input::keyboard::KeyboardUi,
+    ) {
+        self.text_focus = true;
+        self.deferred_editor.push(egui::Event::Text("1".into()));
+        queue.defer_editor();
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn has_editor_text_for_test(&self) -> bool {
+        self.state.egui_input().events.iter().any(|e| matches!(e, egui::Event::Text(_)))
     }
 
     #[cfg(all(test, windows))]

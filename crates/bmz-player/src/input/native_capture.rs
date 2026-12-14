@@ -83,12 +83,29 @@ impl NativeCapture {
         Ok(())
     }
 
-    pub fn poll(&mut self, route: Option<&InputRoute>, ui: &super::keyboard::KeyboardUi) {
-        let requested = ui.requested();
+    pub fn replace_hid(&mut self, enabled: bool) -> Result<()> {
+        self.hid = false;
+        if enabled
+            && self.owner != 0
+            && let Some(bridge) = &self.bridge
+        {
+            bridge.register_capture_window(self.hwnd)?;
+        }
+        self.hid = enabled;
+        Ok(())
+    }
+
+    pub fn poll(
+        &mut self,
+        route: Option<&InputRoute>,
+        changed_at: u128,
+        ui: &super::keyboard::KeyboardUi,
+    ) {
+        let (requested, editor) = ui.requests();
         let foreground = self.owner != 0 && super::capture::foreground_matches(self.owner);
-        self.delivery.set_route(
-            route.filter(|r| foreground && r.focused && r.keyboard_enabled).map(|r| &r.input),
-        );
+        let target =
+            route.filter(|r| foreground && r.focused && r.keyboard_enabled).map(|r| &r.input);
+        self.delivery.begin_drain(changed_at, target);
         let mut message: MSG = unsafe { std::mem::zeroed() };
         while unsafe { PeekMessageW(&mut message, self.hwnd, 0, 0, PM_REMOVE) } != 0 {
             if let Some(bridge) = &self.bridge
@@ -148,7 +165,9 @@ impl NativeCapture {
                 DispatchMessageW(&message);
             }
         }
+        self.delivery.set_route(target);
         self.delivery.drained(requested);
+        ui.editor_drained(editor);
     }
 }
 

@@ -12,7 +12,7 @@ impl WinitApp {
             return;
         }
         let mut event = event.clone();
-        if !event.native {
+        if keyboard::is_window_shift_repeat(&event) {
             event.repeat = self.input.keyboard_repeat(event.physical_key, event.repeat);
         }
         let event = &event;
@@ -413,6 +413,7 @@ impl WinitApp {
         // 文字入力はキーコンフィグの対象外なので、生のキーイベントを渡す。
         if matches!(self.view_state(), AppViewState::Select)
             && !in_settings_stack(&self.select.folder_stack)
+            && !event.native
             && self.handle_search_key(event)
         {
             return;

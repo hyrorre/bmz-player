@@ -19,8 +19,15 @@ pub struct InputRoute {
     pub keyboard_enabled: bool,
 }
 
+#[cfg(windows)]
+struct ReplaceGamepad {
+    kind: Option<GamepadBackendKind>,
+    configs: [GamepadScratchConfig; 2],
+    ready: mpsc::Sender<&'static str>,
+}
+
 struct State {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     route_changed_at: u128,
     #[cfg(all(windows, feature = "experimental-gameinput"))]
     gameinput_diagnostics: Option<super::gameinput::GameInputPollDiagnostics>,
@@ -48,6 +55,8 @@ pub struct InputCapture {
     #[cfg(windows)]
     keyboard_failed: Arc<AtomicBool>,
     #[cfg(windows)]
+    replace_pad: mpsc::Sender<ReplaceGamepad>,
+    #[cfg(windows)]
     pub(crate) keyboard_ui: super::keyboard::KeyboardUi,
 }
 
@@ -70,7 +79,7 @@ impl InputCapture {
         #[cfg(target_os = "macos")]
         let kind = if gc_pads.is_some() { None } else { kind };
         let state = Arc::new(Mutex::new(State {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             route_changed_at: 0,
             #[cfg(all(windows, feature = "experimental-gameinput"))]
             gameinput_diagnostics: None,
@@ -89,6 +98,8 @@ impl InputCapture {
         let keyboard_failed = Arc::new(AtomicBool::new(false));
         #[cfg(windows)]
         let (ui, failed) = (keyboard_ui.clone(), keyboard_failed.clone());
+        #[cfg(windows)]
+        let (replace_pad, pad_requests) = mpsc::channel::<ReplaceGamepad>();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (worker_state, worker_stop, native_status) =
             (state.clone(), stop.clone(), native_keyboard.clone());
@@ -99,7 +110,7 @@ impl InputCapture {
             let _ = ready_tx.send(name);
             #[cfg(windows)]
             let mut native = super::native_capture::NativeCapture::new(
-                bridge,
+                bridge.clone(),
                 matches!(backend, Some(GamepadBackend::RawInput(_))),
             )
             .map_err(|error| tracing::error!(%error, "independent keyboard capture unavailable"))
@@ -113,11 +124,34 @@ impl InputCapture {
             let mut last_devices = Instant::now() - Duration::from_secs(1);
             let mut delivery = ButtonDelivery::default();
             while !worker_stop.load(Ordering::Acquire) {
-                #[cfg(target_os = "linux")]
+                #[cfg(windows)]
+                if let Ok(request) = pad_requests.try_recv() {
+                    delivery.set_route(None);
+                    // Drop the old HID registration before registering the replacement.
+                    drop(backend.take());
+                    backend = create_backend(request.kind, request.configs, bridge.clone());
+                    if let Some(receiver) = &mut native
+                        && let Err(error) = receiver
+                            .replace_hid(matches!(backend, Some(GamepadBackend::RawInput(_))))
+                    {
+                        tracing::error!(%error,"gamepad capture registration failed");
+                        backend = None;
+                    }
+                    last_devices = Instant::now() - Duration::from_millis(250);
+                    let mut state = worker_state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.configs = request.configs;
+                    state.output = Default::default();
+                    state.connected =
+                        backend.as_ref().map_or_else(Vec::new, GamepadBackend::connected_gamepads);
+                    let _ = request
+                        .ready
+                        .send(backend.as_ref().map_or(Self::KEYBOARD_ONLY, GamepadBackend::name));
+                }
+                #[cfg(any(windows, target_os = "linux"))]
                 let route_changed_at;
                 let (configs, slots, route, owner) = {
                     let state = worker_state.lock().unwrap_or_else(|e| e.into_inner());
-                    #[cfg(target_os = "linux")]
+                    #[cfg(any(windows, target_os = "linux"))]
                     {
                         route_changed_at = state.route_changed_at;
                     }
@@ -134,7 +168,11 @@ impl InputCapture {
                             }
                         }
                     }
-                    native.poll(route.as_deref().filter(|_| !failed.load(Ordering::Acquire)), &ui);
+                    native.poll(
+                        route.as_deref().filter(|_| !failed.load(Ordering::Acquire)),
+                        route_changed_at,
+                        &ui,
+                    );
                 }
                 #[cfg(not(windows))]
                 let _ = owner;
@@ -235,7 +273,24 @@ impl InputCapture {
             keyboard_ui,
             #[cfg(windows)]
             keyboard_failed,
+            #[cfg(windows)]
+            replace_pad,
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn replace_gamepad(
+        &mut self,
+        kind: Option<GamepadBackendKind>,
+        configs: [GamepadScratchConfig; 2],
+    ) -> anyhow::Result<()> {
+        let kind =
+            kind.map(|k| super::availability::BackendAvailability::current().resolve_gamepad(k));
+        let (ready, rx) = mpsc::channel();
+        self.replace_pad.send(ReplaceGamepad { kind, configs, ready })?;
+        self.name = rx.recv()?;
+        tracing::info!(?kind, backend = self.name, "gamepad backend configuration applied");
+        Ok(())
     }
 
     /// Publish window focus even when the compositor is withholding redraws.
@@ -263,7 +318,7 @@ impl InputCapture {
         let route = route.map(Arc::new);
         let (old, wake) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             let wake = match (&state.route, &route) {
                 (Some(a), Some(b)) => {
                     !a.input.same_source(&b.input)
@@ -273,9 +328,9 @@ impl InputCapture {
                 (None, None) => false,
                 _ => true,
             };
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(windows, target_os = "linux")))]
             let wake = true;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if wake {
                 state.route_changed_at = bmz_gameplay::input::backend::monotonic_timestamp_ns();
             }

@@ -159,7 +159,7 @@ impl WinitApp {
         true
     }
 
-    pub(in crate::app) fn select_navigation_blocks_gamepad_input(
+    pub(in crate::app) fn select_navigation_blocks_buffered_input(
         &self,
         timestamp: DeviceTimestamp,
     ) -> bool {

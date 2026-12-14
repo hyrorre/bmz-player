@@ -155,6 +155,18 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             }
             _ => false,
         };
+        #[cfg(windows)]
+        if raw
+            && has_play_context
+            && !suppress_egui_event
+            && matches!(&event, WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_))
+            && let (Some(window), Some(ui), Some(capture)) =
+                (&self.window, &mut self.ui.egui, &self.gamepad)
+            && ui.editing_text()
+        {
+            ui.defer_editor_event(window, &event, &capture.keyboard_ui);
+            return;
+        }
         let (egui_consumed, search_paste) = if suppress_egui_event {
             (false, None)
         } else {
@@ -202,7 +214,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     self.open_dropped_chart(path);
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 if let Some(key) = stroke {
                     self.dispatch_keyboard(
                         &key,
@@ -210,7 +222,16 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                         egui_consumed,
                         search_paste,
                     );
-                } else if self.select.search.is_active()
+                } else if raw
+                    && !is_synthetic
+                    && (self.select.search.is_active()
+                        || event.physical_key == PhysicalKey::Code(KeyCode::Slash))
+                    && !self.ui.egui.as_ref().is_some_and(|ui| {
+                        ui.editing_text()
+                            || ui.key_config_listening()
+                            || ui.blocks_game_input(false)
+                    })
+                    && self.select.key_config_edit.is_none()
                     && !select_navigation_pending
                     && self.ui.focused
                     && self.jobs.profile_change.is_none()
@@ -218,12 +239,8 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     && matches!(self.view_state(), AppViewState::Select)
                     && !in_settings_stack(&self.select.folder_stack)
                 {
-                    if let Some(text) = search_paste {
-                        self.paste_select_search(&text);
-                    } else {
-                        self.handle_search_key(&Stroke::window(&event));
-                    }
-                    self.sync_keyboard_boundary();
+                    // The opener and subsequent text share the same ordered stream.
+                    self.window_search_input(&Stroke::window(&event), search_paste);
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {

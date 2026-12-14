@@ -569,6 +569,8 @@ pub struct SongScanRequest {
 pub struct EguiLayer {
     pub(super) text_focus: bool,
     #[cfg(windows)]
+    pub(super) deferred_editor: Vec<egui::Event>,
+    #[cfg(windows)]
     pub(super) raw_keys: std::collections::HashSet<egui::Key>,
     pub(super) ctx: egui::Context,
     pub(super) state: egui_winit::State,

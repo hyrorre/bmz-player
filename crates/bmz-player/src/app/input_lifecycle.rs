@@ -171,7 +171,9 @@ impl WinitApp {
         self.clear_play_control_holds();
 
         if keyboard_changed {
-            self.ui.device_events_reconfigure_pending = true;
+            // On Windows, winit's Never removes the process-wide keyboard
+            // registration. Only call it before NativeCapture first attaches.
+            self.ui.device_events_reconfigure_pending = !cfg!(windows);
             tracing::info!(
                 backend = ?self.boot.app_config.input.backend,
                 enabled = self.boot.app_config.input.keyboard_enabled,
@@ -191,6 +193,21 @@ impl WinitApp {
         let enabled = input.gamepad_enabled;
         let requested = input.gamepad_backend;
         let configs = gamepad_scratch_configs(&self.boot.profile_config.input);
+
+        #[cfg(windows)]
+        if let Some(capture) = &mut self.gamepad {
+            // Preserve the message pump (including breaks while the pad is
+            // being reopened) and the physical keyboard state.
+            if let Err(error) = capture.replace_gamepad(enabled.then_some(requested), configs) {
+                tracing::error!(%error, "failed to replace gamepad backend");
+            }
+            let slots = resolve_gamepad_runtime_slots(input, Some(capture));
+            capture.set_analog_config(
+                configs,
+                crate::input::gamepad::GamepadSlotMap::from_device_ids(slots),
+            );
+            return;
+        }
 
         // RawInputBackend の Drop で usage 登録を解除してから新 backend を作る。
         self.gamepad = None;

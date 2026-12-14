@@ -53,6 +53,8 @@ mod raw {
         requested: u64,
         events: Vec<Stroke>,
         overflow: bool,
+        editor_request: u64,
+        editor_ready: u64,
     }
 
     /// One consumer. Swap out the whole batch before running any UI code.
@@ -67,13 +69,27 @@ mod raw {
             q.events.retain(|e| e.state == ElementState::Released);
         }
 
-        pub fn take(&self) -> (bool, Vec<Stroke>) {
+        pub fn take(&self) -> (bool, Vec<Stroke>, bool) {
             let mut q = self.0.lock().unwrap();
-            (std::mem::take(&mut q.overflow), std::mem::take(&mut q.events))
+            (
+                std::mem::take(&mut q.overflow),
+                std::mem::take(&mut q.events),
+                q.editor_request == q.editor_ready,
+            )
         }
 
-        pub fn requested(&self) -> u64 {
-            self.0.lock().unwrap().requested
+        // A text edit may reach winit before the corresponding raw make.
+        // Only commit it after a complete subsequent pump pass. Neither
+        // timestamps nor key IDs can identify the companion WindowEvent.
+        pub fn defer_editor(&self) {
+            self.0.lock().unwrap().editor_request += 1;
+        }
+        pub fn requests(&self) -> (u64, u64) {
+            let q = self.0.lock().unwrap();
+            (q.requested, q.editor_request)
+        }
+        pub fn editor_drained(&self, ticket: u64) {
+            self.0.lock().unwrap().editor_ready = ticket;
         }
 
         fn push(&self, generation: u64, event: Stroke) {
@@ -97,9 +113,19 @@ mod raw {
         judged: HashSet<PhysicalKey>,
         input: Option<SharedInputBackend>,
         generation: u64,
+        route_changed_at: u128,
     }
 
     impl KeyboardDelivery {
+        // A new route only accepts makes after the pending OS queue is
+        // empty. Even a loss/regain between two polls changes this stamp.
+        pub fn begin_drain(&mut self, changed_at: u128, target: Option<&SharedInputBackend>) {
+            if self.route_changed_at != changed_at || target.is_none() {
+                self.set_route(None);
+                self.route_changed_at = changed_at;
+            }
+        }
+
         pub fn set_route(&mut self, input: Option<&SharedInputBackend>) {
             if let Some(old) = &self.input {
                 if input.is_some_and(|i| i.same_source(old)) {
@@ -181,6 +207,48 @@ mod raw {
         const TIME: DeviceTimestamp = DeviceTimestamp::MonotonicNs(123);
 
         #[test]
+        fn focus_and_route_changes_drain_old_input_before_arming_judgement() {
+            let ui = KeyboardUi::default();
+            let mut delivery = KeyboardDelivery::default();
+            let mut play = SharedInputBackend::default();
+            delivery.set_route(Some(&play));
+            delivery.receive(&ui, KEY, true, TIME, true);
+            // The worker missed a short loss/regain, so the queue identity
+            // alone would still match.
+            delivery.begin_drain(1, Some(&play));
+            delivery.receive(&ui, KEY, false, TIME, true);
+            delivery.receive(&ui, KEY, true, TIME, true);
+            delivery.set_route(Some(&play));
+            delivery.receive(&ui, KEY, true, TIME, true);
+            delivery.receive(&ui, KEY, false, TIME, true);
+            assert_eq!(
+                play.drain_events().iter().map(|e| e.kind).collect::<Vec<_>>(),
+                [InputKind::Press, InputKind::Release]
+            );
+            delivery.begin_drain(1, Some(&play));
+            delivery.receive(&ui, KEY, true, TIME, true);
+            assert_eq!(play.drain_events()[0].kind, InputKind::Press);
+            let mut next = SharedInputBackend::default();
+            delivery.begin_drain(2, Some(&next));
+            delivery.receive(&ui, KEY, false, TIME, true);
+            delivery.receive(&ui, KEY, true, TIME, true);
+            delivery.set_route(Some(&next));
+            assert!(next.drain_events().is_empty());
+            assert_eq!(play.drain_events()[0].kind, InputKind::Release);
+        }
+
+        #[test]
+        fn editor_waits_for_a_complete_pump_after_the_last_window_event() {
+            let ui = KeyboardUi::default();
+            let (_, old) = ui.requests();
+            ui.defer_editor();
+            ui.editor_drained(old);
+            assert!(!ui.take().2);
+            ui.editor_drained(ui.requests().1);
+            assert!(ui.take().2);
+        }
+
+        #[test]
         fn gameplay_is_direct_even_when_ui_stalls_and_repeats() {
             let mut delivery = KeyboardDelivery::default();
             let ui = KeyboardUi::default();
@@ -191,7 +259,7 @@ mod raw {
             let events = play.drain_events();
             assert_eq!(events.len(), 1);
             assert_eq!(events[0].timestamp, TIME);
-            let (_, batch) = ui.take();
+            let (_, batch, _) = ui.take();
             assert_eq!(batch.len(), 2);
             assert!(!batch[0].repeat && batch[1].repeat);
             assert_eq!(batch[0].timestamp, TIME);
@@ -210,17 +278,17 @@ mod raw {
             let ui = KeyboardUi::default();
             delivery.receive(&ui, KEY, true, TIME, true);
             ui.advance();
-            let first = ui.requested();
+            let first = ui.requests().0;
             delivery.receive(&ui, PhysicalKey::Code(KeyCode::KeyA), true, TIME, true);
             ui.advance();
             delivery.drained(first);
             delivery.receive(&ui, PhysicalKey::Code(KeyCode::KeyB), true, TIME, true);
             assert!(ui.take().1.is_empty());
-            delivery.drained(ui.requested());
+            delivery.drained(ui.requests().0);
             delivery.receive(&ui, KEY, true, TIME, true);
             delivery.receive(&ui, KEY, false, TIME, true);
             delivery.receive(&ui, KEY, true, TIME, true);
-            let (_, events) = ui.take();
+            let (_, events, _) = ui.take();
             assert!(events[0].repeat);
             assert_eq!(events[1].state, ElementState::Released);
             assert!(!events[2].repeat);
@@ -235,7 +303,7 @@ mod raw {
             for _ in 0..LIMIT + 2 {
                 delivery.receive(&ui, KEY, true, TIME, true);
             }
-            let (overflow, events) = ui.take();
+            let (overflow, events, _) = ui.take();
             assert!(overflow && events.is_empty());
             delivery.set_route(None);
             let events = play.drain_events();

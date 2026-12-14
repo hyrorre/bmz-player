@@ -29,7 +29,57 @@ pub(super) fn window_text_allowed(
     !listening && !held && (search || editing)
 }
 
+fn accept_game_repeat(event: &Stroke, held: bool) -> bool {
+    !event.repeat || held || is_window_shift_repeat(event)
+}
+
+#[test]
+fn gui_repeat_after_menu_close_is_not_a_new_game_press() {
+    let mut event = Stroke {
+        physical_key: PhysicalKey::Code(KeyCode::Tab),
+        state: ElementState::Pressed,
+        repeat: true,
+        native: false,
+        text: None,
+        timestamp: bmz_gameplay::input::backend::DeviceTimestamp::MonotonicNs(1),
+    };
+    assert!(!accept_game_repeat(&event, false));
+    assert!(accept_game_repeat(&event, true));
+    event.physical_key = PhysicalKey::Code(KeyCode::ShiftRight);
+    assert_eq!(accept_game_repeat(&event, false), cfg!(windows));
+    event.native = true;
+    assert!(!accept_game_repeat(&event, false));
+}
+
+pub(super) fn is_window_shift_repeat(event: &Stroke) -> bool {
+    cfg!(windows)
+        && !event.native
+        && matches!(event.physical_key, PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight))
+}
+
 impl WinitApp {
+    fn global_keyboard_shortcut(&mut self, event: &Stroke) -> bool {
+        if event.state != ElementState::Pressed || event.repeat {
+            return false;
+        }
+        if event.physical_key == PhysicalKey::Code(KeyCode::F1) {
+            if let Some(egui) = self.ui.egui.as_mut() {
+                egui.toggle();
+            }
+            self.update_select_option_panel();
+            return true;
+        }
+        if self.select.key_config_edit.is_none()
+            && self
+                .resolve_control_event(ControlInputEvent::keyboard(event))
+                .scene()
+                .has_shortcut(InputActionConfig::Screenshot)
+        {
+            self.request_manual_screenshot();
+            return true;
+        }
+        false
+    }
     pub(super) fn keyboard_backend_status(&self) -> &'static str {
         if configured_keyboard(&self.boot.app_config) == KeyboardInputBackend::Window {
             "winit"
@@ -82,9 +132,9 @@ impl WinitApp {
 
     #[cfg(windows)]
     pub(super) fn poll_keyboard(&mut self) {
-        self.sync_keyboard_boundary();
+        let boundary_changed = self.keyboard_boundary_changed();
         let Some(capture) = self.gamepad.as_ref() else { return };
-        let (overflow, events) = capture.keyboard_ui.take();
+        let (overflow, events, editor_ready) = capture.keyboard_ui.take();
         if !self.effective_keyboard().accepts(true) || !self.ui.focused {
             return;
         }
@@ -106,14 +156,26 @@ impl WinitApp {
             self.clear_result_ir_scroll_input();
             tracing::warn!("keyboard UI queue overflow; cleared holds");
         }
+        let mut editor_blocked = boundary_changed || self.play_lane_value_changing();
         let mut stale = false;
         for event in events {
             let released = event.state == ElementState::Released;
-            if !released && (stale || self.select.search.is_active()) {
+            if !released && stale {
+                continue;
+            }
+            if !released
+                && self.select.search.is_active()
+                && !self.ui.egui.as_ref().is_some_and(|ui| ui.key_config_listening())
+                && self.select.key_config_edit.is_none()
+            {
+                // Search owns text and editing keys. Global commands still use
+                // the selected backend, never the companion WindowEvent.
+                self.global_keyboard_shortcut(&event);
                 continue;
             }
             if !self.prepare_keyboard(&event, false) {
                 let owns = self.play_owns_stroke(&event);
+                editor_blocked |= owns && !released;
                 let practice = self.practice_keyboard();
                 let course = self.select.course_builder.is_some();
                 let consumed = self
@@ -125,6 +187,26 @@ impl WinitApp {
             }
             stale |= self.keyboard_boundary_changed();
         }
+        if let Some(ui) = &mut self.ui.egui {
+            ui.finish_editor_events(editor_ready, editor_blocked || stale);
+        }
+    }
+
+    pub(super) fn window_search_input(&mut self, event: &Stroke, paste: Option<String>) {
+        if event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+            && event.state == ElementState::Pressed
+            && (event.repeat
+                || self.ui.egui.as_mut().is_some_and(|ui| ui.close_on_escape(false).handled()))
+        {
+            self.update_select_option_panel();
+            return;
+        }
+        if let Some(text) = paste {
+            self.paste_select_search(&text);
+        } else {
+            self.handle_search_key(event);
+        }
+        self.sync_keyboard_boundary();
     }
 
     fn keyboard_held(&self, event: &Stroke) -> bool {
@@ -153,6 +235,13 @@ impl WinitApp {
                 if synthetic || event.repeat || self.keyboard_held(event) {
                     return true;
                 }
+                if event.physical_key == PhysicalKey::Code(KeyCode::F1) {
+                    self.cancel_key_config_edit();
+                    if let Some(ui) = &mut self.ui.egui {
+                        ui.cancel_key_config_listening();
+                    }
+                    return false;
+                }
                 if self.capture_egui_key_config_keyboard(event) {
                     self.input.keyboard.captured.insert(event.physical_key);
                     return true;
@@ -174,7 +263,7 @@ impl WinitApp {
                 }
             }
         }
-        let pending = self.select_navigation_pending();
+        let pending = self.select_navigation_blocks_buffered_input(event.timestamp);
         if pending || self.input.has_select_navigation_holds() {
             let mut control = ControlInputEvent::keyboard(event);
             control.repeat |= synthetic;
@@ -229,29 +318,15 @@ impl WinitApp {
         let has_play_context = self.has_keyboard_play();
         // GUI repeats may continue without a game hold. Never promote them
         // to a game make. Windows can flag the other Shift's first make.
-        if event.repeat
-            && cfg!(windows)
-            && !self.keyboard_held(event)
-            && (event.native
-                || !matches!(
-                    event.physical_key,
-                    PhysicalKey::Code(KeyCode::ShiftLeft | KeyCode::ShiftRight)
-                ))
-        {
+        if !accept_game_repeat(event, self.keyboard_held(event)) {
             return;
         }
         if event.state == ElementState::Released && !self.keyboard_held(event) {
             return;
         }
-        // F1 で egui メニューを開閉する。
         if event.physical_key == PhysicalKey::Code(KeyCode::F1)
-            && event.state == ElementState::Pressed
-            && !event.repeat
+            && self.global_keyboard_shortcut(event)
         {
-            if let Some(egui) = self.ui.egui.as_mut() {
-                egui.toggle();
-            }
-            self.update_select_option_panel();
             return;
         }
         // ESC は BMZ メニュー (とメニュー内ポップアップ) を閉じる操作を、
@@ -303,17 +378,8 @@ impl WinitApp {
             self.update_select_option_panel();
             return;
         }
-        if self.select.key_config_edit.is_none()
-            && event.state == ElementState::Pressed
-            && !event.repeat
-            && self
-                .resolve_control_event(ControlInputEvent::keyboard(event))
-                .scene()
-                .has_shortcut(InputActionConfig::Screenshot)
-        {
-            self.request_manual_screenshot();
-            return;
+        if !self.global_keyboard_shortcut(event) {
+            self.route_keyboard_input(event);
         }
-        self.route_keyboard_input(event);
     }
 }
