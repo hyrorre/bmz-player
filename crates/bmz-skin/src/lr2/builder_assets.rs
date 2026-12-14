@@ -1,18 +1,21 @@
 use super::*;
 
 impl<'a> CsvBuilder<'a> {
+    pub(super) fn add_inherited_source(&mut self, id: &str) -> Option<String> {
+        let source = self.inherited_assets.sources.get(id)?.clone();
+        self.record_loaded_file_dependency(Path::new(&source.path));
+        self.sources.push(json!({"id":id,"path":source.path,"lr2ColorKey":source.lr2_color_key}));
+        Some(source.path)
+    }
+
     pub(super) fn add_source(&mut self, raw_path: &str) {
         let id = format!("{}", self.source_paths.len());
         if raw_path.eq_ignore_ascii_case("CONTINUE") {
-            if let Some(source) = self.inherited_assets.sources.get(&id).cloned() {
-                self.record_loaded_file_dependency(Path::new(&source.path));
-                self.sources
-                    .push(json!({"id":id,"path":source.path,"lr2ColorKey":source.lr2_color_key}));
-                self.source_paths.push(Some(source.path));
-            } else {
+            let path = self.add_inherited_source(&id);
+            if path.is_none() {
                 self.sources.push(json!({"id":id,"path":"bmz://lr2/empty"}));
-                self.source_paths.push(None);
             }
+            self.source_paths.push(path);
             return;
         }
         let path = self.resolve_source_path(raw_path);

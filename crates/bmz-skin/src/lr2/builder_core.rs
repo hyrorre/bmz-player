@@ -47,6 +47,7 @@ impl<'a> CsvBuilder<'a> {
             warnings: Vec::new(),
             sources: Vec::new(),
             source_paths: Vec::new(),
+            deferred_continue_slots: BTreeSet::new(),
             transparent_color: [0, 255, 0],
             inherited_assets: Default::default(),
             fonts: Vec::new(),
@@ -82,7 +83,6 @@ impl<'a> CsvBuilder<'a> {
             lr2_gauge_id: None,
             lr2_gauge_add_x: 0,
             lr2_gauge_add_y: 0,
-            current_has_destination: false,
             note_marker_inserted: false,
             next_id: 0,
             remap_single_play_2p_lanes,
@@ -179,7 +179,9 @@ impl<'a> CsvBuilder<'a> {
             "SRC_LINE" => self.add_line_source(line),
             "DST_LINE" => {
                 self.add_line_destination(line);
-                self.current_has_destination = true;
+                if let Some(current) = &mut self.current {
+                    current.has_destination = true;
+                }
             }
             "SRC_JUDGELINE" => self.add_image(line),
             "DST_JUDGELINE" => self.add_destination_with_default_offsets(line, &[LR2_OFFSET_LIFT]),

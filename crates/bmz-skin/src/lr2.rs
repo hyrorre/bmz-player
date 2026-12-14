@@ -141,6 +141,9 @@ struct SourceRegion {
 #[derive(Debug, Clone)]
 struct CurrentObject {
     variants: Vec<CurrentObjectVariant>,
+    has_destination: bool,
+    // First destination of each deferred IF branch, in declaration order.
+    branches: Vec<(Lr2Condition, usize)>,
 }
 
 #[derive(Debug, Clone)]
@@ -185,6 +188,7 @@ struct CsvBuilder<'a> {
     warnings: Vec<SkinLoadWarning>,
     sources: Vec<JsonValue>,
     source_paths: Vec<Option<String>>,
+    deferred_continue_slots: BTreeSet<usize>,
     transparent_color: [u8; 3],
     inherited_assets: crate::Lr2ContinueAssets,
     fonts: Vec<JsonValue>,
@@ -211,7 +215,7 @@ struct CsvBuilder<'a> {
     destinations: Vec<JsonValue>,
     current: Option<CurrentObject>,
     current_kind: String,
-    current_by_kind: HashMap<String, (Option<CurrentObject>, bool)>,
+    current_by_kind: HashMap<String, CurrentObject>,
     conditional_ops: Vec<i32>,
     conditional_not_ops: Vec<Lr2Condition>,
     runtime_option_aliases: HashMap<i32, Lr2Condition>,
@@ -219,7 +223,6 @@ struct CsvBuilder<'a> {
     lr2_gauge_id: Option<String>,
     lr2_gauge_add_x: i32,
     lr2_gauge_add_y: i32,
-    current_has_destination: bool,
     note_marker_inserted: bool,
     next_id: usize,
     remap_single_play_2p_lanes: bool,
@@ -467,7 +470,7 @@ fn load_header_with_context(
             continue;
         }
         match line.command.as_str() {
-            "SETOPTION" => processor.set_option(line, None),
+            "SETOPTION" => processor.set_option(line, None)?,
             "RESOLUTION" => {
                 (header.w, header.h) = lr2_resolution(line);
                 header.resolution_fixed = true;

@@ -266,23 +266,26 @@ impl<'a> CsvBuilder<'a> {
     }
 
     pub(super) fn add_judge_image_destination(&mut self, line: &CsvLine, index: usize) {
-        let Some(current) = self.current.clone() else {
+        let Some(current) = &mut self.current else {
             return;
         };
+        current.has_destination = true;
+        let variants = current.variants.clone();
         self.ensure_judge(index);
         let values = parse_values(line);
-        for variant in current.variants {
+        for variant in variants {
             let ops = self.combined_conditional_ops(&variant);
-            let mut dst = self.destination_def_with_default_offsets(
+            let mut dst = destination_def_with_default_offsets(
                 &variant.id,
                 &values,
+                self.header.h as i32,
                 &ops,
                 &[LR2_OFFSET_JUDGE_1P, LR2_OFFSET_LIFT],
             );
             let mut excluded = variant.excluded_ops;
             excluded.extend(self.conditional_not_ops.clone());
             dst["lr2Not"] = json!(excluded);
-            self.expand_destination_option_aliases(&mut dst);
+            self.map_destination_conditions(&mut dst, ops.len());
             if let Some(entry) = self.judges[index].images.iter_mut().rev().find(|entry| {
                 entry.get("id").and_then(JsonValue::as_str) == Some(variant.id.as_str())
             }) {
@@ -293,7 +296,6 @@ impl<'a> CsvBuilder<'a> {
             self.judges[index].detail_inserted = true;
             self.add_default_judge_detail(&values, index);
         }
-        self.current_has_destination = true;
     }
 
     pub(super) fn add_default_judge_detail(&mut self, judge_dst: &[i32; 22], side: usize) {
@@ -392,12 +394,14 @@ impl<'a> CsvBuilder<'a> {
     }
 
     pub(super) fn add_judge_number_destination(&mut self, line: &CsvLine, index: usize) {
-        let Some(current) = self.current.clone() else {
+        let Some(current) = &mut self.current else {
             return;
         };
+        current.has_destination = true;
+        let variants = current.variants.clone();
         self.ensure_judge(index);
         let values = parse_values(line);
-        for variant in current.variants {
+        for variant in variants {
             let ops = self.combined_conditional_ops(&variant);
             let mut dst = judge_combo_destination_def(
                 &variant.id,
@@ -408,14 +412,13 @@ impl<'a> CsvBuilder<'a> {
             let mut excluded = variant.excluded_ops;
             excluded.extend(self.conditional_not_ops.clone());
             dst["lr2Not"] = json!(excluded);
-            self.expand_destination_option_aliases(&mut dst);
+            self.map_destination_conditions(&mut dst, ops.len());
             if let Some(entry) = self.judges[index].numbers.iter_mut().rev().find(|entry| {
                 entry.get("id").and_then(JsonValue::as_str) == Some(variant.id.as_str())
             }) {
                 merge_destination_entry(entry, dst);
             }
         }
-        self.current_has_destination = true;
     }
 
     pub(super) fn add_hidden_cover(&mut self, line: &CsvLine) {

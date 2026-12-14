@@ -47,6 +47,42 @@ fn included_draw_conditions_survive_child_endifs_and_restore_the_caller() {
 }
 
 #[test]
+fn deferred_continue_keeps_unclaimed_slots_without_advancing_image_indices() {
+    let root = unique_test_dir("lr2-deferred-continue");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("decide.lr2skin");
+    fs::write(
+        &path,
+        "#INFORMATION,6,test,test\n#IF,191\n#INCLUDE,stage.csv\n#ENDIF\n#IMAGE,active.png\n",
+    )
+    .unwrap();
+    fs::write(root.join("stage.csv"), "#IMAGE,CONTINUE\n#IMAGE,CONTINUE\n#SRC_IMAGE,0,1,0,0,8,8,1,1,0,0\n#DST_IMAGE,0,0,0,0,8,8,0,255,255,255,255,1\n").unwrap();
+    let mut inherited = crate::Lr2ContinueAssets::default();
+    for id in ["0", "1"] {
+        inherited.sources.insert(
+            id.into(),
+            bmz_skin_document::SkinSourceDef {
+                id: id.into(),
+                path: format!("previous-{id}.png"),
+                ..Default::default()
+            },
+        );
+    }
+    let loaded = load_lr2_csv_skin_value_with_inherited_assets(
+        &path,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &inherited,
+    )
+    .unwrap();
+    assert_eq!(loaded.value["source"].as_array().unwrap().len(), 2);
+    assert_eq!(loaded.value["source"][0]["path"], "active.png");
+    assert_eq!(loaded.value["source"][1]["path"], "previous-1.png");
+    assert_eq!(loaded.value["image"][0]["src"], "1");
+}
+
+#[test]
 fn continued_assets_keep_slots_paths_color_keys_and_font_definitions() {
     let files = BTreeMap::new();
     let mut builder = CsvBuilder::new(Path::new("result.lr2skin"), Header::default(), &files);

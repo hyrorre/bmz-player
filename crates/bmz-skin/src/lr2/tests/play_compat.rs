@@ -37,6 +37,96 @@ fn lr2_play_all_offset_uses_a_separate_id_from_turntable_rotation() {
 }
 
 #[test]
+fn repeated_guarded_writes_keep_earlier_alternatives_and_allow_reset() {
+    let builder = process(&[
+        "#IF,41",
+        "#SETOPTION,950,1",
+        "#ENDIF",
+        "#IF,42",
+        "#SETOPTION,950,1",
+        "#ENDIF",
+        "#IF,43",
+        "#SETOPTION,950,0",
+        "#ENDIF",
+        "#SRC_BGA",
+        "#IF,950",
+        "#DST_BGA,0,0,0,0,10,10",
+        "#ENDIF",
+        "#SETOPTION,950,0",
+        "#IF,950",
+        "#IMAGE,wrong.png",
+        "#ENDIF",
+        "#SRC_BGA",
+        "#DST_BGA,0,0,0,0,10,10,0,255,255,255,255,1,0,0,0,0,0,950",
+    ]);
+    assert!(builder.sources.is_empty());
+    assert_eq!(builder.destinations[0]["op"], json!([-43]));
+    assert_eq!(builder.destinations[0]["lr2Not"], json!([{"op":[-41,-42],"lr2Not":[]}]));
+    assert_eq!(builder.destinations[1]["lr2Not"], json!([{"op":[],"lr2Not":[]}]));
+}
+
+#[test]
+fn guarded_reset_of_enabled_option_selects_one_image_for_each_load() {
+    let root = unique_test_dir("lr2-guarded-reset");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play.lr2skin");
+    fs::write(
+        &path,
+        "#INFORMATION,0,test,test\n#CUSTOMOPTION,side,950,Left,Right\n\
+         #IF,41,42\n#SETOPTION,950,0\n#ENDIF\n\
+         #IF,950\n#IMAGE,left.png\n#ELSE\n#IMAGE,right.png\n#ENDIF\n\
+         #IMAGE,tail.png\n",
+    )
+    .unwrap();
+    for (a, b, expected) in
+        [(true, true, "right.png"), (true, false, "left.png"), (false, true, "left.png")]
+    {
+        let loaded = load_lr2_csv_skin_value_with_runtime_options(
+            &path,
+            &BTreeMap::from([("side".into(), "Left".into())]),
+            &BTreeMap::new(),
+            &BTreeMap::from([(41, a), (42, b)]),
+        )
+        .unwrap();
+        assert_eq!(loaded.value["source"][0]["path"], expected);
+        assert_eq!(loaded.value["source"][1]["path"], "tail.png");
+        assert_eq!(loaded.dependencies.option_values.get(&950), Some(&true));
+    }
+}
+
+#[test]
+fn interleaved_sources_keep_their_kind_and_keyframes_across_includes() {
+    let root = unique_test_dir("lr2-interleaved-dst");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play.lr2skin");
+    fs::write(
+        &path,
+        "#INFORMATION,0,test,test\n#IMAGE,atlas.png\n\
+        #SRC_IMAGE,0,0,0,0,10,10,1,1,0,0\n#INCLUDE,parts.csv\n\
+        #DST_NUMBER,0,0,30,20,10,10,0,255,255,255,255,1\n\
+        #DST_IMAGE,0,500,50,20,10,10,0,255,255,255,255,1\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("parts.csv"),
+        "#SRC_NUMBER,0,0,0,0,110,10,11,1,0,0,101,0,4\n\
+        #SRC_TEXT,0,0,10,1\n#DST_IMAGE,0,0,20,20,10,10,0,255,255,255,255,2\n\
+        #DST_TEXT,0,0,10,20,10,10,0,255,255,255,255,1\n",
+    )
+    .unwrap();
+    let loaded = load_lr2_csv_skin_value(&path, &BTreeMap::new(), &BTreeMap::new()).unwrap();
+    let doc = loaded.value;
+    let dst = doc["destination"].as_array().unwrap();
+    assert_eq!(dst.len(), 3);
+    for (i, kind) in ["image", "text", "value"].iter().enumerate() {
+        assert_eq!(dst[i]["id"], doc[*kind][0]["id"]);
+    }
+    assert_eq!(dst[0]["dst"][0]["lr2Style"]["blend"], 2);
+    assert_eq!(dst[0]["dst"][1]["lr2Style"]["blend"], 1);
+    assert_eq!(dst[0]["dst"][1]["time"], 500);
+}
+
+#[test]
 fn destinations_keep_pending_sources_separate_by_kind() {
     let builder = process(&[
         "#IMAGE,atlas.png",

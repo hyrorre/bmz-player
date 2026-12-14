@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn lr2_cache_tracks_deferred_image_conditions_without_shifting_later_slots() {
+    let root = unique_test_dir("lr2-runtime-image-cache");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("play.lr2skin");
+    fs::write(
+        &path,
+        "#INFORMATION,0,test,test\n\
+         #IF,1242\n#INCLUDE,early.csv\n#ELSE\n#IMAGE,other.png\n#ENDIF\n\
+         #IMAGE,tail.png\n#SRC_IMAGE,0,1,0,0,10,10,1,1,0,0\n\
+         #DST_IMAGE,0,0,0,0,10,10,0,255,255,255,255,1\n",
+    )
+    .unwrap();
+    fs::write(root.join("early.csv"), "#IMAGE,early.png\n").unwrap();
+    let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+    for (enabled, status) in [
+        (false, DocumentCacheStatus::Miss),
+        (true, DocumentCacheStatus::Miss),
+        (false, DocumentCacheStatus::Hit),
+    ] {
+        let mut runtime = LuaLoadRuntimeState::default();
+        runtime.option_values.insert(1242, enabled);
+        let loaded = load_skin_document(
+            &path,
+            SkinKind::Play,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &runtime,
+            Some(cache.clone()),
+        )
+        .unwrap();
+        assert_eq!(loaded.cache_status, status);
+        assert_eq!(loaded.document.source.len(), 2);
+        assert_eq!(loaded.document.source[0].path, if enabled { "early.png" } else { "other.png" });
+        assert_eq!(loaded.document.source[1].path, "tail.png");
+        assert_eq!(loaded.document.image[0].src, "1");
+    }
+}
+
+#[test]
 fn lr2_play_cache_uses_chart_keys_for_graph_includes_and_image_indices() {
     let root = unique_test_dir("bmz-lr2-play-mode-cache");
     fs::create_dir_all(&root).unwrap();
@@ -46,6 +85,33 @@ fn lr2_play_cache_uses_chart_keys_for_graph_includes_and_image_indices() {
         assert_eq!(loaded.document.source[1].path, "tail.png");
         assert_eq!(loaded.document.image[0].src, "1");
     }
+}
+
+#[test]
+fn lr2_decide_provider_fills_course_slots_without_overwriting_normal_images() {
+    let root = unique_test_dir("lr2-course-continue");
+    fs::create_dir_all(&root).unwrap();
+    let path = root.join("decide.lr2skin");
+    for file in ["normal.png", "course.png", "mark.png"] {
+        fs::write(root.join(file), []).unwrap();
+    }
+    fs::write(
+        &path,
+        "#INFORMATION,6,test,test\n#IF,290\n#IMAGE,course.png\n\
+         #IF,100\n#IMAGE,mark.png\n#ENDIF\n#ELSE\n#IMAGE,normal.png\n#ENDIF\n",
+    )
+    .unwrap();
+    let mut state = LuaLoadRuntimeState::default();
+    let cache = Arc::new(Mutex::new(SkinDocumentCache::default()));
+    for _ in 0..2 {
+        let assets = resolve_lr2_continue_assets(&path, &state, Some(cache.clone())).unwrap();
+        assert!(assets.sources["0"].path.ends_with("normal.png"));
+        assert!(assets.sources["1"].path.ends_with("mark.png"));
+    }
+    state.option_values.insert(290, false);
+    let assets = resolve_lr2_continue_assets(&path, &state, Some(cache)).unwrap();
+    assert_eq!(assets.sources.len(), 1);
+    assert!(assets.sources["0"].path.ends_with("normal.png"));
 }
 
 #[test]

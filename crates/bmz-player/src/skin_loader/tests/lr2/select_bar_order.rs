@@ -115,6 +115,54 @@ fn lr2_select_bar_parts_interleave_with_ordinary_images() {
 }
 
 #[test]
+fn lr2_image_branches_keep_their_first_dst_position_across_includes() {
+    let dst = "#DST_IMAGE,0,0,0,100,100,30,0,255,255,255,255,2\n";
+    let entry = format!(
+        "{HEADER}#SRC_IMAGE,0,0,0,40,10,10,1,1,0,0\n\
+         #IF,21\n{dst}#ENDIF\n#INCLUDE,parts.csv\n\
+         #IF,21\n#DST_IMAGE,0,1500,10,100,100,30,0,255,255,255,255,1\n\
+         #ELSE\n{dst}#ENDIF\n"
+    );
+    for (panel, expected) in [(0, "B B B M40"), (1, "M40 B B B")] {
+        assert_eq!(
+            draw_order_with_panel(
+                &[("select.lr2skin", entry.clone()), ("parts.csv", BODIES.into())],
+                (0, 0.0),
+                panel
+            ),
+            expected
+        );
+    }
+}
+
+#[test]
+fn lr2_setoption_reassignments_gate_if_and_dst_identically() {
+    let entry = format!(
+        "{HEADER}{BODIES}#IF,21\n#SETOPTION,950,1\n#ENDIF\n\
+         #INCLUDE,update.csv\n#IF,950\n{}#ENDIF\n\
+         #SRC_IMAGE,0,0,0,50,10,10,1,1,0,0\n\
+         #DST_IMAGE,0,0,0,100,100,30,0,255,255,255,255,1,0,0,0,0,0,950\n\
+         #SETOPTION,950,0\n#IF,950\n{}#ENDIF\n\
+         #SETOPTION,950,1\n#IF,950\n{}#ENDIF\n",
+        mask(40),
+        mask(60),
+        mask(70)
+    );
+    let update = "#IF,22\n#SETOPTION,950,1\n#ENDIF\n#IF,21\n#SETOPTION,950,0\n#ENDIF\n";
+    for (panel, expected) in [(0, "B B B M70"), (1, "B B B M70"), (2, "B B B M40 M50 M70")] {
+        assert_eq!(
+            draw_order_with_panel(
+                &[("select.lr2skin", entry.clone()), ("update.csv", update.into())],
+                (0, 0.0),
+                panel
+            ),
+            expected,
+            "panel {panel}"
+        );
+    }
+}
+
+#[test]
 fn lr2_select_bar_part_order_continues_across_includes() {
     // The bars come from the entry, the flash from an include with an image before
     // it, and another image follows the include in the entry.

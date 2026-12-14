@@ -43,7 +43,7 @@ impl<'a> CsvBuilder<'a> {
                 continue;
             }
             if line.command == "SETOPTION" {
-                processor.set_option(line, None);
+                processor.set_option(line, None)?;
                 continue;
             }
             if line.command == "INCLUDE" {

@@ -37,6 +37,14 @@ pub(super) struct IncludeState {
     condition: Lr2Condition,
 }
 
+fn condition_fits(condition: &Lr2Condition, depth: usize, remaining: &mut usize) -> bool {
+    if depth == 0 || *remaining <= condition.op.len() {
+        return false;
+    }
+    *remaining -= 1 + condition.op.len();
+    condition.not.iter().all(|child| condition_fits(child, depth - 1, remaining))
+}
+
 impl Processor {
     pub(super) fn check_file(&self, path: &Path) -> Result<()> {
         anyhow::ensure!(
@@ -113,6 +121,7 @@ impl Processor {
         current_path: &Path,
         builder: &mut CsvBuilder,
     ) -> Result<()> {
+        let mut branch_slot = builder.source_paths.len();
         for (command_index, line) in lines.iter().enumerate() {
             tracing::trace!(
                 path = %current_path.display(),
@@ -122,14 +131,30 @@ impl Processor {
                 "lr2 skin command begin"
             );
             if self.handle_control(line) {
+                branch_slot = builder.source_paths.len();
                 continue;
             }
             if !self.active() {
                 continue;
             }
             if line.command == "SETOPTION" {
-                self.set_option(line, Some(builder));
+                self.set_option(line, Some(builder))?;
                 continue;
+            }
+            // IMAGE allocates a permanent slot even when DSTs remain dynamic.
+            if line.command == "IMAGE" {
+                if !self.matches_snapshot(&self.active_runtime_condition()) {
+                    // CONTINUE reads an existing shared slot. Keep it available
+                    // to deferred draws without consuming a new IMAGE index.
+                    if field(line, 1).eq_ignore_ascii_case("CONTINUE")
+                        && builder.inherited_assets.sources.contains_key(&branch_slot.to_string())
+                    {
+                        builder.deferred_continue_slots.insert(branch_slot);
+                    }
+                    branch_slot += 1;
+                    continue;
+                }
+                branch_slot = builder.source_paths.len() + 1;
             }
             builder.conditional_ops = self.active_runtime_ops();
             builder.conditional_not_ops = self.active_runtime_condition().not;
@@ -154,6 +179,7 @@ impl Processor {
                         let result = self.process_lines(&include_lines, &include, builder);
                         self.end_include_file(parent_stack);
                         result?;
+                        branch_slot = builder.source_paths.len();
                     }
                     include::ResolvedInclude::Missing(include) => {
                         builder.warn(format!(
@@ -189,26 +215,77 @@ impl Processor {
         self.active()
     }
 
-    /// Header, canvas inference and conversion share the same static assignments.
-    /// Only conversion has a document to retain deferred branches in.
-    pub(super) fn set_option(&mut self, line: &CsvLine, builder: Option<&mut CsvBuilder<'_>>) {
+    fn matches_snapshot(&mut self, condition: &Lr2Condition) -> bool {
+        condition.op.iter().all(|&op| {
+            let id = op.abs();
+            let value = self.ops.get(&id).copied().unwrap_or(false);
+            if !self.assigned_options.contains(&id) {
+                self.option_dependencies.insert(id, value);
+            }
+            value == (op >= 0)
+        }) && condition.not.iter().all(|child| !self.matches_snapshot(child))
+    }
+
+    pub(super) fn set_option(
+        &mut self,
+        line: &CsvLine,
+        builder: Option<&mut CsvBuilder<'_>>,
+    ) -> Result<()> {
         let Some(index) = parse_option_token(field(line, 1)).filter(|&id| id >= 0) else {
-            return;
+            return Ok(());
         };
         let value = parse_i32(line.fields.get(2)) != 0;
         let condition = self.active_runtime_condition();
         if condition.op.is_empty() && condition.not.is_empty() {
+            self.runtime_aliases.remove(&index);
             self.ops.insert(index, value);
             self.assigned_options.insert(index);
             if let Some(builder) = builder {
                 builder.header.selected_ops.insert(index, value);
+                let mut fixed = Lr2Condition::default();
+                if !value {
+                    fixed.not.push(Lr2Condition::default());
+                }
+                builder.runtime_option_aliases.insert(index, fixed);
             }
-        } else if let Some(builder) = builder {
-            if value && !self.ops.get(&index).copied().unwrap_or(false) {
-                self.runtime_aliases.entry(index).or_insert(condition.clone());
-            }
-            builder.register_runtime_option_alias(index, value, &condition);
+            return Ok(());
         }
+
+        // ON: old OR guard. OFF: old AND NOT guard.
+        let previous = self.runtime_aliases.remove(&index).or_else(|| {
+            (is_runtime_option(self.skin_type, index) && !self.assigned_options.contains(&index))
+                .then(|| Lr2Condition { op: vec![index], not: vec![] })
+        });
+        let alias = if let Some(mut old) = previous {
+            if value {
+                let neither = negate_runtime_branches(&[old, condition]);
+                negate_runtime_branches(&[neither])
+            } else {
+                let guard = negate_runtime_branches(&[condition]);
+                old.op.extend(guard.op);
+                old.not.extend(guard.not);
+                old
+            }
+        } else {
+            let initial = self.ops.get(&index).copied().unwrap_or(false);
+            if !self.assigned_options.contains(&index) {
+                self.option_dependencies.insert(index, initial);
+            }
+            if initial == value {
+                return Ok(());
+            }
+            if value { condition } else { negate_runtime_branches(&[condition]) }
+        };
+        // Self-referencing writes can otherwise double the expression on every line.
+        anyhow::ensure!(
+            condition_fits(&alias, 32, &mut 4096),
+            "LR2 SETOPTION {index} condition too complex"
+        );
+        if let Some(builder) = builder {
+            builder.runtime_option_aliases.insert(index, alias.clone());
+        }
+        self.runtime_aliases.insert(index, alias);
+        Ok(())
     }
 
     pub(super) fn handle_control(&mut self, line: &CsvLine) -> bool {
@@ -324,7 +401,9 @@ impl Processor {
                         runtime_not_ops.push(alias.clone());
                         true
                     }
-                } else if matches!(option_id, 350 | 351) && ops.contains_key(&option_id) {
+                } else if assigned.contains(&option_id)
+                    || (matches!(option_id, 350 | 351) && ops.contains_key(&option_id))
+                {
                     ops[&option_id] == (option >= 0)
                 } else if skin_type.is_some_and(|kind| is_lr2_load_time_option(kind, option_id))
                     && let Some(enabled) = ops.get(&option_id).copied().or_else(|| {

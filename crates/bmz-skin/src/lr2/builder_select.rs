@@ -168,7 +168,7 @@ impl CsvBuilder<'_> {
                 let mut excluded = variant.excluded_ops;
                 excluded.extend(self.conditional_not_ops.clone());
                 destination["lr2Not"] = json!(excluded);
-                self.expand_destination_option_aliases(&mut destination);
+                self.map_destination_conditions(&mut destination, ops.len());
                 let entries =
                     self.select.destinations.entry((kind.to_string(), index)).or_default();
                 // Keyframes of the same conditional destination share a marker.

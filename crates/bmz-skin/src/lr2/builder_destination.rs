@@ -10,11 +10,23 @@ impl<'a> CsvBuilder<'a> {
         line: &CsvLine,
         default_offsets: &[i32],
     ) {
-        let Some(current) = self.current.clone() else {
+        let Some(current) = &mut self.current else {
             return;
         };
+        current.has_destination = true;
+        // DST option columns belong to the first keyframe. Only the enclosing
+        // CSV branch selects a different sequence for this source.
+        let branch = Lr2Condition {
+            op: self.conditional_ops.clone(),
+            not: self.conditional_not_ops.clone(),
+        };
+        let first =
+            current.branches.iter().find(|(guard, _)| *guard == branch).map(|(_, index)| *index);
+        if first.is_none() {
+            current.branches.push((branch, self.destinations.len()));
+        }
         let values = parse_values(line);
-        for variant in current.variants {
+        for (offset, variant) in current.variants.clone().into_iter().enumerate() {
             let ops = self.combined_conditional_ops(&variant);
             let mut destination_values = values;
             if let Some(&(width, height)) = self.special_destination_sizes.get(&variant.id) {
@@ -48,22 +60,19 @@ impl<'a> CsvBuilder<'a> {
                     frame["w"] = json!(destination_values[5]);
                 }
                 destination
-            } else if variant.id.contains("lr2-liftcover") {
-                self.destination_def_with_default_offsets(
-                    &variant.id,
-                    &destination_values,
-                    &ops,
-                    &[LR2_OFFSET_LIFT],
-                )
-            } else if !default_offsets.is_empty() {
-                self.destination_def_with_default_offsets(
-                    &variant.id,
-                    &destination_values,
-                    &ops,
-                    default_offsets,
-                )
             } else {
-                self.destination_def_with_ops(&variant.id, &destination_values, &ops)
+                let offsets = if variant.id.contains("lr2-liftcover") {
+                    &[LR2_OFFSET_LIFT][..]
+                } else {
+                    default_offsets
+                };
+                destination_def_with_default_offsets(
+                    &variant.id,
+                    &destination_values,
+                    self.header.h as i32,
+                    &ops,
+                    offsets,
+                )
             };
             if matches!(line.command.as_str(), "DST_IMAGE" | "DST_BGA") {
                 dst["stretch"] = json!(self.stretch);
@@ -71,7 +80,7 @@ impl<'a> CsvBuilder<'a> {
             let mut excluded = variant.excluded_ops;
             excluded.extend(self.conditional_not_ops.clone());
             dst["lr2Not"] = json!(excluded);
-            self.expand_destination_option_aliases(&mut dst);
+            self.map_destination_conditions(&mut dst, ops.len());
             if let Some((rect, panel)) = self.mouse_rects.get(&variant.id) {
                 dst["mouseRect"] = rect.clone();
                 // SRC_ONMOUSE panel=0 is unrestricted. Its panel constraint is
@@ -86,11 +95,10 @@ impl<'a> CsvBuilder<'a> {
                     dst["op"].as_array_mut().unwrap().push(json!(op));
                 }
             }
-            if self.current_has_destination {
-                merge_or_push_current_destination(&mut self.destinations, dst);
+            if let Some(start) = first {
+                merge_destination_entry(&mut self.destinations[start + offset], dst);
             } else {
                 self.destinations.push(dst);
-                self.current_has_destination = true;
             }
         }
     }
@@ -102,8 +110,8 @@ impl<'a> CsvBuilder<'a> {
             excluded_ops: self.conditional_not_ops.clone(),
         };
         if (!variant.conditional_ops.is_empty() || !variant.excluded_ops.is_empty())
-            && !self.current_has_destination
             && let Some(current) = &mut self.current
+            && !current.has_destination
         {
             // SRC without DST is a fallback. Only the last matching SRC receives
             // the following DST, rather than drawing every matching alternative.
@@ -117,8 +125,11 @@ impl<'a> CsvBuilder<'a> {
             return;
         }
 
-        self.current = Some(CurrentObject { variants: vec![variant] });
-        self.current_has_destination = false;
+        self.current = Some(CurrentObject {
+            variants: vec![variant],
+            has_destination: false,
+            branches: Vec::new(),
+        });
     }
 
     pub(super) fn activate_current_kind(&mut self, line: &CsvLine) {
@@ -137,10 +148,10 @@ impl<'a> CsvBuilder<'a> {
         if self.current_kind == kind {
             return;
         }
-        let previous = (self.current.take(), self.current_has_destination);
-        self.current_by_kind.insert(std::mem::take(&mut self.current_kind), previous);
-        (self.current, self.current_has_destination) =
-            self.current_by_kind.remove(kind).unwrap_or((None, false));
+        if let Some(previous) = self.current.take() {
+            self.current_by_kind.insert(std::mem::take(&mut self.current_kind), previous);
+        }
+        self.current = self.current_by_kind.remove(kind);
         self.current_kind = kind.to_string();
     }
 
@@ -154,32 +165,22 @@ impl<'a> CsvBuilder<'a> {
         ops
     }
 
-    pub(super) fn register_runtime_option_alias(
-        &mut self,
-        option: i32,
-        value: bool,
-        condition: &Lr2Condition,
-    ) {
-        if value
-            && (!condition.op.is_empty() || !condition.not.is_empty())
-            && !self.header.selected_ops.get(&option.abs()).copied().unwrap_or(false)
-        {
-            self.runtime_option_aliases.entry(option.abs()).or_insert_with(|| condition.clone());
-        }
-    }
-
-    pub(super) fn expand_destination_option_aliases(&self, destination: &mut JsonValue) {
+    // The prefix comes from SRC/IF and was resolved when it was read.
+    // Only the three raw DST columns refer to the current option assignments.
+    pub(super) fn map_destination_conditions(&self, destination: &mut JsonValue, resolved: usize) {
         let original =
             destination.get("op").and_then(JsonValue::as_array).cloned().unwrap_or_default();
         let mut excluded =
             destination.get("lr2Not").and_then(JsonValue::as_array).cloned().unwrap_or_default();
         let mut ops = Vec::new();
-        for op in original {
+        for (index, op) in original.into_iter().enumerate() {
             let Some(op) = op.as_i64().and_then(|value| i32::try_from(value).ok()) else {
                 continue;
             };
             let option_id = op.abs();
-            if let Some(alias) = self.runtime_option_aliases.get(&option_id) {
+            if index >= resolved
+                && let Some(alias) = self.runtime_option_aliases.get(&option_id)
+            {
                 if op >= 0 {
                     ops.extend(alias.op.iter().map(|value| json!(value)));
                     excluded.extend(alias.not.iter().map(|condition| json!(condition)));
@@ -215,7 +216,8 @@ impl<'a> CsvBuilder<'a> {
         let mut seen = BTreeSet::new();
         ops.retain(|op| op.as_i64().is_none_or(|value| seen.insert(value)));
         for condition in &mut excluded {
-            self.expand_destination_option_aliases(condition);
+            // IF and alias subtrees already captured their values at declaration.
+            self.map_destination_conditions(condition, usize::MAX);
         }
         destination["op"] = json!(ops);
         destination["lr2Not"] = json!(excluded);
@@ -227,16 +229,7 @@ impl<'a> CsvBuilder<'a> {
         values: &[i32; 22],
         conditional_ops: &[i32],
     ) -> JsonValue {
-        let mut destination = destination_def_with_default_offsets(
-            id,
-            values,
-            self.header.h as i32,
-            conditional_ops,
-            &[],
-        );
-        destination["lr2Not"] = json!(self.conditional_not_ops);
-        self.expand_destination_option_aliases(&mut destination);
-        destination
+        self.destination_def_with_default_offsets(id, values, conditional_ops, &[])
     }
 
     pub(super) fn destination_def_with_default_offsets(
@@ -254,7 +247,7 @@ impl<'a> CsvBuilder<'a> {
             default_offsets,
         );
         destination["lr2Not"] = json!(self.conditional_not_ops);
-        self.expand_destination_option_aliases(&mut destination);
+        self.map_destination_conditions(&mut destination, conditional_ops.len());
         destination
     }
 
@@ -284,7 +277,9 @@ impl<'a> CsvBuilder<'a> {
                 timer: None,
             });
         }
-        if source_index as usize >= self.source_paths.len() {
+        if source_index as usize >= self.source_paths.len()
+            && !self.deferred_continue_slots.contains(&(source_index as usize))
+        {
             self.warn(format!("lr2 csv source index {source_index} is not defined"));
             return None;
         }
@@ -481,6 +476,12 @@ impl<'a> CsvBuilder<'a> {
     }
 
     pub(super) fn finish(mut self) -> (JsonValue, Vec<SkinLoadWarning>) {
+        // An active IMAGE at the same index always wins.
+        for slot in std::mem::take(&mut self.deferred_continue_slots) {
+            if slot >= self.source_paths.len() && !LR2_REFERENCE_IMAGES.contains(&(slot as i32)) {
+                self.add_inherited_source(&slot.to_string());
+            }
+        }
         let songlist = self.finish_songlist();
         let result = self.finish_lr2_result();
         self.complete_lr2_note_adjustment_effects();

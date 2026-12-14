@@ -60,7 +60,7 @@ pub(in crate::skin_loader) fn lr2_document_dependency_fingerprint(
     )?;
     let runtime_options = runtime_state.lr2_option_values();
     for (id, value) in &mut option_values {
-        if *id < 900
+        if !(900..=999).contains(id)
             && let Some(runtime) = runtime_options.get(id)
         {
             *value = *runtime;
