@@ -1010,6 +1010,42 @@ fn normal_gauge_hcn_session() -> (GameSession, SharedBackend) {
 }
 
 #[test]
+fn pending_scratch_edges_keep_their_own_origin_until_delivery() {
+    let (mut live, keys) = dx_human_session(tap_chart(TimeUs(1_000_000)), 50_000);
+    let axis = PhysicalControl::GamepadButton("Axis2+".into());
+    let binding = LaneBinding {
+        entries: [PhysicalControl::KeyboardKey("Z".into()), axis.clone()]
+            .into_iter()
+            .map(|control| BindingEntry {
+                device: None,
+                control,
+                lane: Lane::Scratch,
+                scratch_direction: Some(ScratchDirection::Up),
+            })
+            .collect(),
+    };
+    live.input_system.translator =
+        Box::new(DefaultInputTranslator { binding }.with_key_lane_merging());
+    let mut audio = TestAudio::default();
+    keys.press();
+    advance_at(&mut live, &mut audio, 100_000);
+    keys.0.lock().unwrap().push(DeviceInputEvent {
+        device: DeviceId(2),
+        control: axis,
+        kind: InputKind::Press,
+        timestamp: DeviceTimestamp::Unknown,
+        bounce_policy: crate::input::backend::InputBouncePolicy::AnalogScratch,
+    });
+    advance_at(&mut live, &mut audio, 120_000);
+    advance_at(&mut live, &mut audio, 150_000);
+    let i = Lane::Scratch.index();
+    assert!(live.lane_key_hold[i].is_held());
+    assert!(!live.lane_key_hold[i].is_analog());
+    advance_at(&mut live, &mut audio, 170_000);
+    assert!(live.lane_key_hold[i].is_analog());
+}
+
+#[test]
 fn positive_offset_input_waits_for_its_judgement_time() {
     let (mut live, keys) = dx_human_session(tap_chart(TimeUs(1_000_000)), 50_000);
     let mut audio = TestAudio::default();

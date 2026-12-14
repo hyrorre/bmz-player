@@ -1051,7 +1051,7 @@ impl super::input::InputScoring for BattleOpponentSession {
         let lane = input.lane.index();
         let outcome = self.judge.process_input_at(&self.chart, input, judge_time);
         let held = &mut self.lane_key_hold[lane];
-        held.apply_input(input, self.judge.lanes[lane].active_long.as_ref());
+        held.apply_input(input, self.judge.lanes[lane].active_long.as_ref(), false);
         if input.kind == InputKind::Press {
             self.lane_keyon_started_at[lane] = Some(input.time);
         } else if !held.is_held() {

@@ -32,15 +32,26 @@ pub trait InputTranslator: Send {
         events: Vec<DeviceInputEvent>,
         ctx: &InputTimingContext<'_>,
     ) -> Vec<InputEvent> {
-        events.into_iter().filter_map(|event| self.translate(event, ctx)).collect()
+        self.translate_with_origin(events, ctx).into_iter().map(|(input, _)| input).collect()
     }
 
-    fn analog_scratch(
-        &self,
-        _lane: Lane,
-        _direction: Option<bmz_core::input::ScratchDirection>,
-    ) -> bool {
-        false
+    fn order_events(&self, _events: &mut [DeviceInputEvent]) {}
+
+    /// Keep synthetic axis metadata attached to its edge across sorting and filtering.
+    fn translate_with_origin(
+        &mut self,
+        mut events: Vec<DeviceInputEvent>,
+        ctx: &InputTimingContext<'_>,
+    ) -> Vec<(InputEvent, bool)> {
+        self.order_events(&mut events);
+        events
+            .into_iter()
+            .filter_map(|event| {
+                let analog =
+                    event.bounce_policy == super::backend::InputBouncePolicy::AnalogScratch;
+                self.translate(event, ctx).map(|input| (input, analog))
+            })
+            .collect()
     }
 
     fn reset(&mut self) {}
@@ -81,20 +92,11 @@ type PhysicalKey = (DeviceId, PhysicalControl);
 
 #[derive(Debug, Clone, Default)]
 struct KeyLaneState {
-    analog: [bool; 3],
     held: Vec<PhysicalKey>,
     last_release: Option<(u128, PhysicalKey)>,
 }
 
 impl InputTranslator for KeyLaneInputTranslator {
-    fn analog_scratch(
-        &self,
-        lane: Lane,
-        direction: Option<bmz_core::input::ScratchDirection>,
-    ) -> bool {
-        self.lanes[lane.index()].analog[crate::session::LaneKeyHold::slot(direction)]
-    }
-
     fn translate(
         &mut self,
         event: DeviceInputEvent,
@@ -103,9 +105,6 @@ impl InputTranslator for KeyLaneInputTranslator {
         let binding = self.binding.resolve_entry(event.device, &event.control)?;
         let input = translate_bound_event(&event, binding, ctx);
         if matches!(binding.lane, Lane::Scratch | Lane::Scratch2) {
-            let slot = crate::session::LaneKeyHold::slot(binding.scratch_direction);
-            self.lanes[binding.lane.index()].analog[slot] =
-                event.bounce_policy == super::backend::InputBouncePolicy::AnalogScratch;
             return Some(input);
         }
 
@@ -147,11 +146,7 @@ impl InputTranslator for KeyLaneInputTranslator {
         Some(input)
     }
 
-    fn translate_batch(
-        &mut self,
-        mut events: Vec<DeviceInputEvent>,
-        ctx: &InputTimingContext<'_>,
-    ) -> Vec<InputEvent> {
+    fn order_events(&self, events: &mut [DeviceInputEvent]) {
         // Events can arrive out of order from different devices. Compare only
         // successive events whose original timestamps share the monotonic clock.
         for run in events.chunk_by_mut(|first, second| {
@@ -163,13 +158,11 @@ impl InputTranslator for KeyLaneInputTranslator {
                 _ => 0,
             });
         }
-        events.into_iter().filter_map(|event| self.translate(event, ctx)).collect()
     }
 
     fn reset(&mut self) {
         for lane in &mut self.lanes {
             lane.held.clear();
-            lane.analog = [false; 3];
             lane.last_release = None;
         }
     }
@@ -473,7 +466,7 @@ mod tests {
     }
 
     #[test]
-    fn scratch_axis_metadata_is_directional_and_does_not_change_game_inputs() {
+    fn scratch_axis_metadata_follows_sorted_edges_without_changing_game_inputs() {
         let clock = AudioClock::stopped(48_000);
         let ctx = InputTimingContext {
             audio_clock: &clock,
@@ -491,12 +484,12 @@ mod tests {
         let mut event = press(1, control, 10);
         let digital = translator.translate(event.clone(), &ctx).unwrap();
         event.bounce_policy = crate::input::backend::InputBouncePolicy::AnalogScratch;
-        let axis = translator.translate(event, &ctx).unwrap();
-        assert_eq!(digital, axis);
-        assert!(translator.analog_scratch(Lane::Scratch, up));
-        assert!(!translator.analog_scratch(Lane::Scratch, Some(ScratchDirection::Down)));
-        translator.reset();
-        assert!(!translator.analog_scratch(Lane::Scratch, up));
+        let mut earlier = event.clone();
+        earlier.bounce_policy = Default::default();
+        earlier.timestamp = DeviceTimestamp::MonotonicNs(0);
+        let edges = translator.translate_with_origin(vec![event, earlier], &ctx);
+        assert_eq!(edges[0], (InputEvent { time: TimeUs(0), ..digital }, false));
+        assert_eq!(edges[1], (digital, true));
     }
 
     #[test]

@@ -655,9 +655,11 @@ impl PendingPlayVisualInput {
             return;
         };
         let lane = binding.lane.index();
-        self.held_keys[lane].update(event.kind, binding.scratch_direction);
-        self.held_keys[lane].analog =
-            event.bounce_policy == bmz_gameplay::input::backend::InputBouncePolicy::AnalogScratch;
+        self.held_keys[lane].update_with_origin(
+            event.kind,
+            binding.scratch_direction,
+            event.bounce_policy == bmz_gameplay::input::backend::InputBouncePolicy::AnalogScratch,
+        );
         match event.kind {
             InputKind::Press => {
                 self.lane_keyon_started_at[lane] = Some(visual_now);

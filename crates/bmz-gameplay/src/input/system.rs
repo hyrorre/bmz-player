@@ -47,7 +47,7 @@ pub struct InputSystem {
 
 impl InputSystem {
     pub fn collect_game_inputs(&mut self, ctx: &InputTimingContext<'_>) -> Vec<InputEvent> {
-        self.collect_game_inputs_with_time(ctx).0
+        self.collect_game_inputs_with_time(ctx).0.into_iter().map(|(input, _)| input).collect()
     }
 
     pub(crate) fn reset_device_state(&mut self) {
@@ -58,7 +58,7 @@ impl InputSystem {
     pub(crate) fn collect_game_inputs_with_time(
         &mut self,
         ctx: &InputTimingContext<'_>,
-    ) -> (Vec<InputEvent>, std::time::Instant) {
+    ) -> (Vec<(InputEvent, bool)>, std::time::Instant) {
         self.backend.update();
         let events = self.backend.drain_events();
         let (collected_at, collected_ns) = super::backend::monotonic_observation();
@@ -75,7 +75,7 @@ impl InputSystem {
             .into_iter()
             .filter_map(|event| self.bounce_filter.accept(event))
             .collect::<Vec<_>>();
-        let inputs = self.translator.translate_batch(events, ctx);
+        let inputs = self.translator.translate_with_origin(events, ctx);
         diagnostics.translated_events = inputs.len();
         diagnostics.dropped_events =
             diagnostics.drained_events.saturating_sub(diagnostics.translated_events);

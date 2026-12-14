@@ -294,28 +294,15 @@ impl WinitApp {
         {
             return;
         }
-        if !practice_config
-            && let Some(play) = &mut self.play.play_option_input
-            && let Some(binding) =
-                play.binding.resolve_entry(device, &PhysicalControl::GamepadButton(control))
-            && binding.lane.is_scratch()
-        {
-            let input = &self.boot.profile_config.input;
-            let pad = if play.gamepad_slots().player_for_device(device) == Some(2) {
-                &input.gamepad2
-            } else {
-                &input.gamepad1
-            };
-            let degrees =
-                rotation_counts * (360. / 144.) * f64::from(pad.analog_scratch_rotation_scale);
-            let side = usize::from(binding.lane == bmz_core::lane::Lane::Scratch2);
-            let (signed, travel) = &mut play.analog_rotation[side];
-            *signed += if binding.scratch_direction == Some(bmz_core::input::ScratchDirection::Up) {
-                degrees
-            } else {
-                -degrees
-            };
-            *travel += degrees;
+        if !practice_config && let Some(play) = &mut self.play.play_option_input {
+            accumulate_axis_rotation(
+                play,
+                self.play.play_ending.is_some(),
+                &self.boot.profile_config.input,
+                device,
+                control,
+                *rotation_counts,
+            );
         }
         // tick ごとにデバイスと方向を解決してから合算する。
         let tick = self.resolve_gamepad_axis_tick(device, axis, ticks);
@@ -852,9 +839,65 @@ impl WinitApp {
     }
 }
 
+fn accumulate_axis_rotation(
+    play: &mut PlayOptionInput,
+    ending: bool,
+    input: &crate::config::profile_config::ProfileInputConfig,
+    device: DeviceId,
+    control: String,
+    rotation_counts: f64,
+) {
+    if ending {
+        return;
+    }
+    if let Some(binding) =
+        play.binding.resolve_entry(device, &PhysicalControl::GamepadButton(control))
+        && binding.lane.is_scratch()
+    {
+        let pad = if play.gamepad_slots().player_for_device(device) == Some(2) {
+            &input.gamepad2
+        } else {
+            &input.gamepad1
+        };
+        let degrees =
+            rotation_counts * (360. / 144.) * f64::from(pad.analog_scratch_rotation_scale);
+        let side = usize::from(binding.lane == bmz_core::lane::Lane::Scratch2);
+        let (signed, travel) = &mut play.analog_rotation[side];
+        *signed += if binding.scratch_direction == Some(bmz_core::input::ScratchDirection::Up) {
+            degrees
+        } else {
+            -degrees
+        };
+        *travel += degrees;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ending_keeps_previous_axis_travel_but_ignores_new_ticks() {
+        use bmz_gameplay::input::binding::{BindingEntry, LaneBinding};
+        let binding = LaneBinding {
+            entries: vec![BindingEntry {
+                device: None,
+                control: PhysicalControl::GamepadButton("Axis2+".into()),
+                lane: bmz_core::lane::Lane::Scratch,
+                scratch_direction: Some(bmz_core::input::ScratchDirection::Up),
+            }],
+        };
+        let mut play = PlayOptionInput::from_bindings_for_test(
+            bmz_core::lane::KeyMode::K7,
+            binding,
+            LaneBinding { entries: vec![] },
+        );
+        let input = crate::config::play_input::default_profile_input();
+        for ending in [false, true] {
+            accumulate_axis_rotation(&mut play, ending, &input, DeviceId(16), "Axis2+".into(), 36.);
+            assert_eq!(play.analog_rotation[0], (90., 90.));
+        }
+    }
 
     #[test]
     fn delayed_scratch_ticks_use_the_captured_gap_to_end_suppression() {

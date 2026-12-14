@@ -4,6 +4,8 @@ use super::*;
 /// sub-millisecond time and direction across frames, including READY.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScratchMotion {
+    /// Same per-frame rounding as the default offset, excluding synthetic axis holds.
+    pub digital_delta_ms: [i64; 2],
     pub analog_held_us: [i64; 2],
     pub analog_signed_us: [i64; 2],
     pub held_us: [i64; 2],
@@ -52,7 +54,11 @@ impl ScratchMotion {
             };
             if lane.is_scratch() {
                 let side = usize::from(lane == Lane::Scratch2);
-                if held[i].analog {
+                if !held[i].is_analog() {
+                    self.digital_delta_ms[side] = (self.digital_delta_ms[side]
+                        + sign * legacy_ms * 2)
+                        .rem_euclid(SCRATCH_ANGLE_PERIOD_MS);
+                } else {
                     self.analog_held_us[side] =
                         self.analog_held_us[side].saturating_add(elapsed_us);
                     self.analog_signed_us[side] =

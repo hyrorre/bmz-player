@@ -1,6 +1,31 @@
 use super::*;
 
 #[test]
+fn first_axis_tick_preserves_default_digital_phase() {
+    let mut snapshot = RenderSnapshot { key_mode: KeyMode::K7, ..Default::default() };
+    let skin = SkinContext::default();
+    let angle = |s: &RenderSnapshot| {
+        play::build_play_skin_state(s, &skin, 300).skin_offsets.get(1).unwrap().r
+    };
+    // 200 frames of 1.5 ms contribute 400 ms of legacy input, minus 300 ms idle.
+    snapshot
+        .skin_offsets
+        .set(1, crate::skin_offset::SkinOffsetValue { r: 16, ..Default::default() });
+    snapshot.scratch_motion = Some((
+        TimeUs(300_000),
+        bmz_gameplay::session::ScratchMotion {
+            held_us: [300_000, 0],
+            signed_us: [300_000, 0],
+            digital_delta_ms: [400, 0],
+            ..Default::default()
+        },
+    ));
+    assert_eq!(angle(&snapshot), 16);
+    snapshot.analog_rotation[0] = (2.5, 2.5);
+    assert_eq!(angle(&snapshot), 19);
+}
+
+#[test]
 fn scratchangle_axis_replaces_only_synthetic_holds() {
     let angles = |json: &str, duration| {
         let doc: SkinDocument = serde_json::from_str(json).unwrap();
@@ -15,6 +40,7 @@ fn scratchangle_axis_replaces_only_synthetic_holds() {
                     signed_us: [duration; 2],
                     analog_held_us: [duration, duration - 100_000],
                     analog_signed_us: [duration, duration - 100_000],
+                    digital_delta_ms: [0, 200],
                 },
             )),
             ..Default::default()

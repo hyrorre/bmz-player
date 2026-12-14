@@ -88,7 +88,7 @@ pub fn update_recent_inputs(session: &mut GameSession, inputs: &[InputEvent], no
 /// A directionless key and the two scratch directions can be held independently.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LaneKeyHold {
-    pub analog: bool,
+    analog: [bool; 3],
     held: [bool; 3],
     pub direction: Option<ScratchDirection>,
 }
@@ -98,6 +98,7 @@ impl LaneKeyHold {
         &mut self,
         input: InputEvent,
         active: Option<&crate::judge::model::ActiveLongNote>,
+        analog: bool,
     ) {
         // Autoplay owns one beam per lane. Each edge replaces the previous
         // state, including any tap whose 80 ms timer has not fired yet.
@@ -111,10 +112,10 @@ impl LaneKeyHold {
                 return;
             }
         }
-        self.update(input.kind, input.scratch_direction);
+        self.update_with_origin(input.kind, input.scratch_direction, analog);
     }
 
-    pub(crate) fn slot(direction: Option<ScratchDirection>) -> usize {
+    fn slot(direction: Option<ScratchDirection>) -> usize {
         use ScratchDirection::{Down, Up};
         match direction {
             None => 0,
@@ -124,7 +125,21 @@ impl LaneKeyHold {
     }
 
     pub fn update(&mut self, kind: InputKind, direction: Option<ScratchDirection>) {
+        self.update_with_origin(kind, direction, false);
+    }
+
+    pub fn is_analog(&self) -> bool {
+        self.analog[Self::slot(self.direction)]
+    }
+
+    pub fn update_with_origin(
+        &mut self,
+        kind: InputKind,
+        direction: Option<ScratchDirection>,
+        analog: bool,
+    ) {
         use ScratchDirection::{Down, Up};
+        self.analog[Self::slot(direction)] = analog && kind == InputKind::Press;
         self.held[Self::slot(direction)] = kind == InputKind::Press;
         self.direction = if kind == InputKind::Press {
             direction
@@ -147,30 +162,31 @@ impl LaneKeyHold {
 /// Release → 押下中だった場合のみ keyoff をセット、keyon と auto_release_at をクリア。
 pub fn update_lane_key_states(session: &mut GameSession, inputs: &[InputEvent]) {
     for input in inputs {
-        let lane_index = input.lane.index();
-        let held = &mut session.lane_key_hold[lane_index];
-        held.apply_input(*input, session.judge.lanes[lane_index].active_long.as_ref());
-        held.analog = input.lane.is_scratch()
-            && input.source == InputSource::Human
-            && session.input_system.translator.analog_scratch(input.lane, held.direction);
-        match input.kind {
-            InputKind::Press => {
-                session.lane_keyon_started_at[lane_index] = Some(input.time);
-                session.lane_keyoff_started_at[lane_index] = None;
-                session.lane_auto_release_at[lane_index] = match input.source {
-                    InputSource::Auto => Some(TimeUs(input.time.0 + AUTO_KEYBEAM_DURATION_US)),
-                    _ => None,
-                };
+        update_lane_edge(session, *input, false);
+    }
+}
+
+fn update_lane_edge(session: &mut GameSession, input: InputEvent, analog: bool) {
+    let lane_index = input.lane.index();
+    let held = &mut session.lane_key_hold[lane_index];
+    held.apply_input(input, session.judge.lanes[lane_index].active_long.as_ref(), analog);
+    match input.kind {
+        InputKind::Press => {
+            session.lane_keyon_started_at[lane_index] = Some(input.time);
+            session.lane_keyoff_started_at[lane_index] = None;
+            session.lane_auto_release_at[lane_index] = match input.source {
+                InputSource::Auto => Some(TimeUs(input.time.0 + AUTO_KEYBEAM_DURATION_US)),
+                _ => None,
+            };
+        }
+        InputKind::Release => {
+            if held.is_held() {
+                return;
             }
-            InputKind::Release => {
-                if held.is_held() {
-                    continue;
-                }
-                if session.lane_keyon_started_at[lane_index].take().is_some() {
-                    session.lane_keyoff_started_at[lane_index] = Some(input.time);
-                }
-                session.lane_auto_release_at[lane_index] = None;
+            if session.lane_keyon_started_at[lane_index].take().is_some() {
+                session.lane_keyoff_started_at[lane_index] = Some(input.time);
             }
+            session.lane_auto_release_at[lane_index] = None;
         }
     }
 }
@@ -206,15 +222,15 @@ pub fn apply_auto_key_release(session: &mut GameSession, audio_now: TimeUs) {
 
 /// Human inputs waiting for their offset-adjusted time, with the instant each batch was collected.
 #[derive(Debug, Default)]
-pub struct PendingInputs(Vec<(InputEvent, std::time::Instant)>);
+pub struct PendingInputs(Vec<(InputEvent, std::time::Instant, bool)>);
 
 impl PendingInputs {
     pub fn push(&mut self, input: InputEvent) {
-        self.0.push((input, std::time::Instant::now()));
+        self.0.push((input, std::time::Instant::now(), false));
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &InputEvent> {
-        self.0.iter().map(|(input, _)| input)
+        self.0.iter().map(|(input, ..)| input)
     }
 
     pub fn len(&self) -> usize {
@@ -231,11 +247,12 @@ impl PendingInputs {
 
     fn take_due(&mut self, now: TimeUs, processed: Option<TimeUs>) -> Vec<TimedInput> {
         let mut due = Vec::new();
-        self.0.retain(|&(input, collected_at)| {
+        self.0.retain(|&(input, collected_at, analog)| {
             if input.time > now {
                 return true;
             }
             due.push(TimedInput {
+                analog,
                 collected_at: Some(collected_at),
                 ..TimedInput::new(input, processed)
             });
@@ -249,7 +266,7 @@ impl PendingInputs {
 impl Extend<InputEvent> for PendingInputs {
     fn extend<T: IntoIterator<Item = InputEvent>>(&mut self, inputs: T) {
         let at = std::time::Instant::now();
-        self.0.extend(inputs.into_iter().map(|input| (input, at)));
+        self.0.extend(inputs.into_iter().map(|input| (input, at, false)));
     }
 }
 
@@ -262,12 +279,12 @@ pub(super) fn collect_player_inputs(session: &mut GameSession) {
     };
     let (batch, collected_at) = session.input_system.collect_game_inputs_with_time(&ctx);
     let inputs = &mut session.conditional.pending_inputs.0;
-    inputs.extend(batch.into_iter().map(|input| (input, collected_at)));
+    inputs.extend(batch.into_iter().map(|(input, analog)| (input, collected_at, analog)));
     if let Some(autoplay) = &session.autoplay {
-        inputs.retain(|(input, _)| !autoplay.is_lane_enabled(input.lane));
+        inputs.retain(|(input, ..)| !autoplay.is_lane_enabled(input.lane));
     }
     if let Some(replay_lane_mask) = &session.replay_lane_mask {
-        inputs.retain(|(input, _)| !replay_lane_mask[input.lane.index()]);
+        inputs.retain(|(input, ..)| !replay_lane_mask[input.lane.index()]);
     }
 }
 
@@ -278,7 +295,10 @@ fn take_due_player_inputs(session: &mut GameSession, now: TimeUs) -> Vec<InputEv
         .pending_inputs
         .take_due(now, None)
         .into_iter()
-        .map(|edge| edge.input)
+        .map(|edge| {
+            update_lane_edge(session, edge.input, edge.analog);
+            edge.input
+        })
         .collect();
     // After primary settlement each remaining rule owns its delivery boundary.
     for comparison in &mut session.comparisons {
@@ -288,7 +308,6 @@ fn take_due_player_inputs(session: &mut GameSession, now: TimeUs) -> Vec<InputEv
         }
     }
     update_recent_inputs(session, &inputs, now);
-    update_lane_key_states(session, &inputs);
     inputs
 }
 
@@ -396,16 +415,16 @@ pub fn drain_pre_ready_visual_inputs(session: &mut GameSession, visual_now: Time
         offsets: session.offsets,
         timestamp_anchor: None,
     };
-    let inputs = session.input_system.collect_game_inputs(&ctx);
+    let (inputs, _) = session.input_system.collect_game_inputs_with_time(&ctx);
     let visual_inputs: Vec<InputEvent> = inputs
         .into_iter()
-        .map(|mut input| {
+        .map(|(mut input, analog)| {
             input.time = visual_now;
+            update_lane_edge(session, input, analog);
             input
         })
         .collect();
     update_recent_inputs(session, &visual_inputs, visual_now);
-    update_lane_key_states(session, &visual_inputs);
     update_scratch_angle_phase(session, visual_now);
 }
 
@@ -823,7 +842,7 @@ impl InputScoring for GameSession {
             update_recent_inputs(self, &[input], now);
         }
         let outcome = evaluate_session_input(self, input);
-        update_lane_key_states(self, &[input]);
+        update_lane_edge(self, input, timed.analog);
         (input, outcome)
     }
 
