@@ -97,7 +97,7 @@ pub(super) fn handle_function_field(
             // those writes from the clean runtime VM used by draw callbacks.
             let shared_rank_state =
                 has_shared_result_rank_state(lua, function, metadata.object_id.as_deref());
-            let inferred = if native || (runtime_supported && (compat || shared_rank_state)) {
+            let inferred = if runtime_supported && (native || compat || shared_rank_state) {
                 false
             } else {
                 let infer = |fields: &mut JsonMap<_, _>| {
@@ -110,7 +110,11 @@ pub(super) fn handle_function_field(
                         main_state_probe,
                     )
                 };
-                infer_panel_independent_value(lua, object, infer)?
+                if native {
+                    infer(object)
+                } else {
+                    infer_panel_independent_value(lua, object, infer)?
+                }
             };
             if !inferred && runtime_supported {
                 if !native && lua_result_panel_value(lua.globals().raw_get("Expand_op")?).is_some()
@@ -159,7 +163,7 @@ pub(super) fn handle_function_field(
             Ok(true)
         }
         "act" => {
-            if !native && infer_act_field(lua, function, object, main_state_probe) {
+            if infer_act_field(lua, function, object, main_state_probe, native) {
                 return Ok(true);
             }
             // Other act functions run in the runtime VM when clicked, keeping
@@ -424,10 +428,15 @@ fn infer_act_field(
     function: &Function,
     object: &mut JsonMap<String, JsonValue>,
     main_state_probe: &Arc<Mutex<MainStateProbe>>,
+    native: bool,
 ) -> bool {
-    let event_id = infer_constant_integer_at_load(function, main_state_probe)
-        .or_else(|| infer_runtime_toggle_act(lua, function, main_state_probe))
-        .or_else(|| infer_result_panel_act_at_load(lua, function, main_state_probe));
+    let event_id = infer_constant_integer_at_load(function, main_state_probe).or_else(|| {
+        if native {
+            return None;
+        }
+        infer_runtime_toggle_act(lua, function, main_state_probe)
+            .or_else(|| infer_result_panel_act_at_load(lua, function, main_state_probe))
+    });
     if let Some(event_id) = event_id {
         insert_number(object, "act", event_id);
         true

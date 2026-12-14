@@ -524,6 +524,30 @@ fn timing_effects_lua_matches_json() {
 }
 
 #[test]
+fn native_result_panel_preserves_imageset_and_constant_actions() {
+    for runtime_mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
+        for panel in ["", "resultPanel={},"] {
+            let source = r#"
+                local main_state = require("main_state")
+                return {type=7, w=100, h=100, PANEL
+                    imageset={{id="gauge",images={"normal","hard"},value=function() return main_state.gauge_type() end}},
+                    destination={{id="gauge",act=function() return 90 end,dst={{x=0,y=0,w=10,h=10}}}}
+                }
+            "#.replace("PANEL",panel);
+            let loaded =
+                load_fixture(&source, &LuaLoadRuntimeState { runtime_mode, ..Default::default() });
+            assert_eq!(loaded.document.imageset[0].ref_id, 44);
+            let bmz_skin_document::DestinationListEntry::Single(d) =
+                &loaded.document.destination[0]
+            else {
+                panic!()
+            };
+            assert_eq!(d.act, Some(90));
+        }
+    }
+}
+
+#[test]
 fn native_result_panel_reads_live_state_without_binding_legacy_variables() {
     for runtime_mode in [LuaSkinRuntimeMode::Auto, LuaSkinRuntimeMode::Compat] {
         for kind in [7, 15] {
