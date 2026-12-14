@@ -456,6 +456,20 @@ end } } }
 "#;
 
 #[test]
+fn scratchangle_empty_lua_tables_keep_default_rotation() {
+    for settings in ["{}", "{player1={},player2={}}"] {
+        let loaded = load_fixture(
+            &format!("return {{type=1,w=1280,h=720,scratchangle={settings}}}"),
+            &LuaLoadRuntimeState::default(),
+        );
+        let rotation = loaded.document.scratch_angle.unwrap();
+        for second in [false, true] {
+            assert_eq!(rotation.for_player(second), bmz_skin_document::ScratchRotation::default());
+        }
+    }
+}
+
+#[test]
 fn scratchangle_lua_matches_partial_json_overrides() {
     let loaded = load_fixture(
         r#"return {type=1,w=1280,h=720,scratchangle={
