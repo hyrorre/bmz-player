@@ -34,7 +34,7 @@ pub fn update_hcn_lane_timers(session: &mut GameSession, audio_now: TimeUs) {
             &session.judge,
             index,
             pair,
-            session.lane_keyon_started_at[idx],
+            session.scoring_keyon(idx),
             session.lane_hcn_timer[idx],
             audio_now,
         ) else {

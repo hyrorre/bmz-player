@@ -303,6 +303,21 @@ fn batched_live_hcn_regrab_suppresses_empty_poor_and_keeps_the_mine_hit() {
 }
 
 #[test]
+fn manual_ready_release_does_not_clear_a_replay_hold_after_seek() {
+    let (mut s, backend) = dx_human_session(tap_chart(TimeUs(1_000_000)), 0);
+    let mut recorded = ReplayRecorder::default();
+    recorded.record(human_press(TimeUs(100_000)));
+    s.replay_player = Some(ReplayPlayer::new(recorded.events));
+    prepare_viewer_seek(&mut s, TimeUs(200_000));
+    let lane = Lane::Key1.index();
+    assert_eq!(s.lane_keyon_started_at[lane], Some(TimeUs(100_000)));
+    backend.release();
+    drain_pre_ready_visual_inputs(&mut s, TimeUs(200_000));
+    assert_eq!(s.lane_keyon_started_at[lane], Some(TimeUs(100_000)));
+    assert!(s.lane_key_hold[lane].is_held());
+}
+
+#[test]
 fn mine_passage_uses_timestamped_edges_in_live_play_and_replay() {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Playback {

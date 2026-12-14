@@ -92,6 +92,9 @@ pub struct LaneKeyHold {
     held: [bool; 3],
     analog: [bool; 3],
     last_analog: [bool; 3],
+    // Replay stores direction but no axis origin. The last edge per direction
+    // controls scoring even when another source keeps the beam lit.
+    scoring: [bool; 3],
     pub direction: Option<ScratchDirection>,
 }
 
@@ -147,6 +150,7 @@ impl LaneKeyHold {
     ) {
         use ScratchDirection::{Down, Up};
         let slot = Self::slot(direction);
+        self.scoring[slot] = kind == InputKind::Press;
         let source = if analog { &mut self.analog } else { &mut self.held };
         source[slot] = kind == InputKind::Press;
         if kind == InputKind::Press {
@@ -167,6 +171,15 @@ impl LaneKeyHold {
 
     pub fn is_held(self) -> bool {
         self.held.contains(&true) || self.analog.contains(&true)
+    }
+}
+
+impl GameSession {
+    pub(super) fn scoring_keyon(&self, lane: usize) -> Option<TimeUs> {
+        let start = self.lane_keyon_started_at[lane]?;
+        let hold = self.lane_key_hold[lane];
+        // Viewer/autoplay can seed a timer without a physical hold.
+        (!hold.is_held() || hold.scoring.contains(&true)).then_some(start)
     }
 }
 
@@ -429,16 +442,43 @@ pub fn drain_pre_ready_visual_inputs(session: &mut GameSession, visual_now: Time
         timestamp_anchor: None,
     };
     let (inputs, _) = session.input_system.collect_game_inputs_with_time(&ctx);
+    let restored_replay =
+        session.replay_player.is_some() && session.conditional.processed_time.is_some();
     let visual_inputs: Vec<InputEvent> = inputs
         .into_iter()
         .map(|(mut input, analog)| {
             input.time = visual_now;
-            update_lane_edge(session, input, analog);
+            if !restored_replay
+                || session.replay_lane_mask.is_some_and(|mask| !mask[input.lane.index()])
+            {
+                update_lane_edge(session, input, analog);
+            }
             input
         })
         .collect();
     update_recent_inputs(session, &visual_inputs, visual_now);
     update_scratch_angle_phase(session, visual_now);
+}
+
+// Drop manual READY holds before the first replay tick. A viewer seek may
+// already have reconstructed genuine replay holds from a scored prefix.
+pub(super) fn clear_ready_replay_holds(session: &mut GameSession) {
+    if session.state != PlayState::Ready
+        || session.replay_player.is_none()
+        || session.conditional.processed_time.is_some()
+    {
+        return;
+    }
+    for &lane in session.chart.metadata.key_mode.active_lanes() {
+        let i = lane.index();
+        if session.replay_lane_mask.is_some_and(|mask| !mask[i]) {
+            continue;
+        }
+        session.lane_key_hold[i] = Default::default();
+        session.lane_keyon_started_at[i] = None;
+        session.lane_keyoff_started_at[i] = None;
+        session.lane_auto_release_at[i] = None;
+    }
 }
 
 pub fn is_wall_clock_lane_key_time(started_at: TimeUs, chart_time: TimeUs) -> bool {
@@ -1003,7 +1043,7 @@ pub fn process_mine_passes(session: &mut GameSession, audio_now: TimeUs) -> Vec<
     let mut lane_keyon_started_at = [None; LANE_COUNT];
     for &lane in session.chart.metadata.key_mode.active_lanes() {
         let idx = lane.index();
-        let Some(keyon_started_at) = session.lane_keyon_started_at[idx] else {
+        let Some(keyon_started_at) = session.scoring_keyon(idx) else {
             continue;
         };
         if session.autoplay.as_ref().is_some_and(|autoplay| autoplay.is_lane_enabled(lane)) {

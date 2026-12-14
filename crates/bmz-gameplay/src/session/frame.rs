@@ -98,6 +98,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
             update_recent_inputs(session, &[], times.audio_now);
         }
     } else if session.state == PlayState::Ready {
+        clear_ready_replay_holds(session);
         // Mines at song start see keys already held during READY.
         for comparison in &mut session.comparisons {
             comparison.session.lane_keyon_started_at = session.lane_keyon_started_at;
@@ -492,6 +493,7 @@ pub(super) fn prepare_viewer_seek_inner(
     // Inputs held for a judgement time at the previous position never score after the seek.
     session.conditional.pending_inputs.clear();
     session.input_system.reset_device_state();
+    clear_ready_replay_holds(session);
     if session.chart.metadata.conditional.is_some() || session.replay_player.is_some() {
         session.conditional.bgm_seek_history =
             session.chart.metadata.conditional.is_some().then(Box::default);
