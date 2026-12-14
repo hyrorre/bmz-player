@@ -65,7 +65,10 @@ impl InputBounceFilter {
     /// monotonic timestamp が双方にある場合だけ、Release 直後の Press を閾値で
     /// 抑制する。時刻が欠落または逆行している場合は、状態重複の除外だけを行う。
     pub fn accept(&mut self, event: DeviceInputEvent) -> Option<DeviceInputEvent> {
-        if event.bounce_policy == InputBouncePolicy::Bypass {
+        if matches!(
+            event.bounce_policy,
+            InputBouncePolicy::Bypass | InputBouncePolicy::AnalogScratch
+        ) {
             return Some(event);
         }
         let threshold_us = self.config.threshold_for(&event.control);

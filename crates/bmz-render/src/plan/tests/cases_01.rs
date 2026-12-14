@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn scratchangle_axis_replaces_only_synthetic_holds() {
+    let angles = |json: &str, duration| {
+        let doc: SkinDocument = serde_json::from_str(json).unwrap();
+        let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), doc, []);
+        let snapshot = RenderSnapshot {
+            key_mode: KeyMode::K14,
+            analog_rotation: [(90., 180.), (-90., 180.)],
+            scratch_motion: Some((
+                TimeUs(duration),
+                bmz_gameplay::session::ScratchMotion {
+                    held_us: [duration; 2],
+                    signed_us: [duration; 2],
+                    analog_held_us: [duration, duration - 100_000],
+                    analog_signed_us: [duration, duration - 100_000],
+                },
+            )),
+            ..Default::default()
+        };
+        let state = play::build_play_skin_state(&snapshot, &skin, 0);
+        [1, 2].map(|id| state.skin_offsets.get(id).unwrap().r)
+    };
+    for duration in [200_000, 400_000] {
+        assert_eq!(angles(r#"{"type":1}"#, duration), [90, 286]);
+        assert_eq!(
+            angles(
+                r#"{"type":1,"scratchangle":{"analog":false,"scratch":100,"player2":{"analog":true}}}"#,
+                duration
+            ),
+            [duration as i32 / 10000, 280]
+        );
+        assert_eq!(
+            angles(
+                r#"{"type":1,"scratchangle":{"scratch":100,"analogScale":0.5,"scratchDirection":"reverse","player2":{"analog":false}}}"#,
+                duration
+            ),
+            [315, 360 - duration as i32 / 10000]
+        );
+        assert_eq!(
+            angles(
+                r#"{"type":1,"scratchangle":{"scratch":100,"scratchDirection":"clockwise","player2":{"analogScale":0.5}}}"#,
+                duration
+            ),
+            [180, 260]
+        );
+    }
+}
+
+#[test]
 fn scratchangle_merges_each_side_and_preserves_input_history() {
     let angles = |settings: &str| {
         let doc: SkinDocument =
@@ -15,6 +63,7 @@ fn scratchangle_merges_each_side_and_preserves_input_history() {
                     // 600 ms idle, then 450 ms Up and 150 ms Down (reversed on 2P).
                     held_us: [600_000; 2],
                     signed_us: [300_000, -300_000],
+                    ..Default::default()
                 },
             )),
             ..Default::default()
@@ -104,6 +153,7 @@ fn kaleid_battle_numbers_and_scratch_speeds_use_independent_sides() {
         bmz_gameplay::session::ScratchMotion {
             held_us: [500_000, 500_000],
             signed_us: [500_000, -500_000],
+            ..Default::default()
         },
     ));
     let state = play::build_play_skin_state(&snapshot, &skin, 1000);

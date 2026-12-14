@@ -1285,6 +1285,7 @@ fn input_config_roundtrips_per_player_analog_scratch_settings() {
     profile.input.gamepad1.analog_scratch = false;
     profile.input.gamepad1.analog_scratch_sensitivity = 1.7;
     profile.input.gamepad2.analog_scratch_threshold = 432;
+    profile.input.gamepad2.analog_scratch_rotation_scale = 1.75;
 
     let toml = toml::to_string(&profile.input).unwrap();
     let decoded: ProfileInputConfig = toml::from_str(&toml).unwrap();
@@ -1293,6 +1294,8 @@ fn input_config_roundtrips_per_player_analog_scratch_settings() {
     assert_eq!(decoded.gamepad1.analog_scratch_sensitivity, 1.7);
     assert!(decoded.gamepad2.analog_scratch);
     assert_eq!(decoded.gamepad2.analog_scratch_threshold, 432);
+    assert_eq!(decoded.gamepad1.analog_scratch_rotation_scale, 1.);
+    assert_eq!(decoded.gamepad2.analog_scratch_rotation_scale, 1.75);
     assert!(!toml.contains("legacy_analog_scratch"));
 }
 

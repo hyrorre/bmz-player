@@ -50,7 +50,7 @@ fn deserialize_result_act<'de, D: serde::Deserializer<'de>>(
     deserialize_destination_id("act", deserializer)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 pub struct SkinScratchAngleDef {
     #[serde(flatten)]
     pub common: ScratchRotation,
@@ -67,6 +67,8 @@ pub struct ScratchRotation {
     pub scratch: Option<f32>,
     pub idle_direction: Option<IdleDirection>,
     pub scratch_direction: Option<ScratchInputDirection>,
+    pub analog: Option<bool>,
+    pub analog_scale: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -93,6 +95,8 @@ impl SkinScratchAngleDef {
             scratch: side.scratch.or(self.common.scratch),
             idle_direction: side.idle_direction.or(self.common.idle_direction),
             scratch_direction: side.scratch_direction.or(self.common.scratch_direction),
+            analog: side.analog.or(self.common.analog),
+            analog_scale: side.analog_scale.or(self.common.analog_scale),
         }
     }
 }

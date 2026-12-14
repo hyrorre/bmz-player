@@ -509,6 +509,7 @@ fn hsfix_base_bpm_from_snapshot(snapshot: &RenderSnapshot, hs_fix: HsFixOption) 
 /// コントローラー割り当てで構築する。選曲用の設定は参照しない。
 #[derive(Debug, Clone)]
 pub(super) struct PlayOptionInput {
+    pub(super) analog_rotation: [(f64, f64); 2],
     pub(super) key_mode: KeyMode,
     pub(super) binding: LaneBinding,
     pub(super) scratch_binding: LaneBinding,
@@ -531,7 +532,14 @@ impl PlayOptionInput {
             )
             .unwrap_or_else(|_| LaneBinding { entries: Vec::new() });
         let actions = super::input_resolve::ActionTable::for_play(profile_input, key_mode);
-        Self { key_mode, binding, scratch_binding, actions, gamepad_slots }
+        Self {
+            key_mode,
+            binding,
+            scratch_binding,
+            actions,
+            gamepad_slots,
+            analog_rotation: Default::default(),
+        }
     }
 
     /// テスト用: binding を直接与える。E1〜E4 は既定 profile の設定を使う。
@@ -547,6 +555,7 @@ impl PlayOptionInput {
             binding,
             scratch_binding,
             actions: super::input_resolve::ActionTable::for_play(&profile_input, key_mode),
+            analog_rotation: Default::default(),
             gamepad_slots: Default::default(),
         }
     }
@@ -647,6 +656,8 @@ impl PendingPlayVisualInput {
         };
         let lane = binding.lane.index();
         self.held_keys[lane].update(event.kind, binding.scratch_direction);
+        self.held_keys[lane].analog =
+            event.bounce_policy == bmz_gameplay::input::backend::InputBouncePolicy::AnalogScratch;
         match event.kind {
             InputKind::Press => {
                 self.lane_keyon_started_at[lane] = Some(visual_now);

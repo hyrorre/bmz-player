@@ -204,6 +204,7 @@ pub struct RawInputEvent {
 }
 
 pub struct GamepadAxisTickEvent {
+    pub rotation_counts: f64,
     pub name: String,
     pub device_id: DeviceId,
     pub timestamp: DeviceTimestamp,
@@ -491,6 +492,7 @@ impl AnalogGamepadProcessor {
                 return;
             }
             output.axis_ticks.push(GamepadAxisTickEvent {
+                rotation_counts: previous.map_or(0., |old| rotation_counts(old, value)),
                 name: axis_name.to_string(),
                 device_id,
                 timestamp,
@@ -804,6 +806,13 @@ fn duration_millis_u32(duration: Duration) -> u32 {
     duration.as_millis().min(u128::from(u32::MAX)) as u32
 }
 
+// Normalized -127..=127 axis, including the one-count step across the seam.
+// Preserve fractional travel on higher-resolution devices.
+fn rotation_counts(old: f32, new: f32) -> f64 {
+    let distance = (f64::from(new) - f64::from(old)).abs() * 127.;
+    distance.min(255. - distance)
+}
+
 fn compute_analog_diff(old_value: f32, new_value: f32, tick_max_size: f32) -> i32 {
     let mut diff = new_value - old_value;
     let wraparound = 2.0 + tick_max_size / 2.0;
@@ -819,6 +828,19 @@ fn compute_analog_diff(old_value: f32, new_value: f32, tick_max_size: f32) -> i3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn analog_rotation_keeps_fractional_steps_and_wraps_both_ways() {
+        for (a, b, counts) in [
+            (0., 36. / 127., 36.),
+            (1., -1., 1.),
+            (126. / 127., -126. / 127., 3.),
+            (0., 0.25 / 127., 0.25),
+        ] {
+            assert!((rotation_counts(a, b) - counts).abs() < 1e-5);
+            assert_eq!(rotation_counts(a, b), rotation_counts(b, a));
+        }
+    }
 
     fn button_events(events: &[GamepadButtonEvent]) -> Vec<(String, bool)> {
         events.iter().map(|event| (event.name.clone(), event.pressed)).collect()
@@ -1228,6 +1250,26 @@ mod tests {
         assert_eq!(button_events(&events), vec![("Axis1+".to_string(), false)]);
         state.apply_movement(-2, "Axis1", device_id, event_timestamp(32), 100, &mut events);
         assert_eq!(button_events(&events).last(), Some(&("Axis1-".to_string(), true)));
+    }
+
+    #[test]
+    fn rotation_is_independent_of_gameplay_sensitivity() {
+        let measure = |sensitivity| {
+            let mut processor = AnalogGamepadProcessor::new(
+                [GamepadScratchConfig { sensitivity, ..Default::default() }; 2],
+                GamepadSlotMap::default(),
+            );
+            let mut output = GamepadPollOutput::default();
+            process_axis(&mut processor, DeviceId(16), 0., 1, &mut output);
+            process_axis(&mut processor, DeviceId(16), 36. / 127., 2, &mut output);
+            let axis = &output.axis_ticks[0];
+            (axis.ticks, axis.rotation_counts)
+        };
+        let low = measure(0.5);
+        let high = measure(2.);
+        assert!(low.0 < high.0);
+        assert_eq!(low.1, high.1);
+        assert!((low.1 - 36.).abs() < 1e-5);
     }
 
     #[test]

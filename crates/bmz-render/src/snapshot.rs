@@ -532,6 +532,8 @@ pub struct RenderSnapshot {
     pub skin_offsets: SkinOffsetValues,
     /// Visual clock and input phase used by explicit skin.scratchangle.
     pub scratch_motion: Option<(TimeUs, bmz_gameplay::session::ScratchMotion)>,
+    /// Per-side (signed rotation, absolute travel) in device-calibrated degrees.
+    pub analog_rotation: [(f64, f64); 2],
     pub now_bpm: f64,
     /// Current chart-clock rate when a Play session supplies the snapshot.
     pub playback_rate_percent: Option<u16>,

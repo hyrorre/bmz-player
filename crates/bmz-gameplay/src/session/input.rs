@@ -88,6 +88,7 @@ pub fn update_recent_inputs(session: &mut GameSession, inputs: &[InputEvent], no
 /// A directionless key and the two scratch directions can be held independently.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LaneKeyHold {
+    pub analog: bool,
     held: [bool; 3],
     pub direction: Option<ScratchDirection>,
 }
@@ -113,7 +114,7 @@ impl LaneKeyHold {
         self.update(input.kind, input.scratch_direction);
     }
 
-    fn slot(direction: Option<ScratchDirection>) -> usize {
+    pub(crate) fn slot(direction: Option<ScratchDirection>) -> usize {
         use ScratchDirection::{Down, Up};
         match direction {
             None => 0,
@@ -149,6 +150,9 @@ pub fn update_lane_key_states(session: &mut GameSession, inputs: &[InputEvent]) 
         let lane_index = input.lane.index();
         let held = &mut session.lane_key_hold[lane_index];
         held.apply_input(*input, session.judge.lanes[lane_index].active_long.as_ref());
+        held.analog = input.lane.is_scratch()
+            && input.source == InputSource::Human
+            && session.input_system.translator.analog_scratch(input.lane, held.direction);
         match input.kind {
             InputKind::Press => {
                 session.lane_keyon_started_at[lane_index] = Some(input.time);

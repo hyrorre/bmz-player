@@ -35,6 +35,14 @@ pub trait InputTranslator: Send {
         events.into_iter().filter_map(|event| self.translate(event, ctx)).collect()
     }
 
+    fn analog_scratch(
+        &self,
+        _lane: Lane,
+        _direction: Option<bmz_core::input::ScratchDirection>,
+    ) -> bool {
+        false
+    }
+
     fn reset(&mut self) {}
 }
 
@@ -73,11 +81,20 @@ type PhysicalKey = (DeviceId, PhysicalControl);
 
 #[derive(Debug, Clone, Default)]
 struct KeyLaneState {
+    analog: [bool; 3],
     held: Vec<PhysicalKey>,
     last_release: Option<(u128, PhysicalKey)>,
 }
 
 impl InputTranslator for KeyLaneInputTranslator {
+    fn analog_scratch(
+        &self,
+        lane: Lane,
+        direction: Option<bmz_core::input::ScratchDirection>,
+    ) -> bool {
+        self.lanes[lane.index()].analog[crate::session::LaneKeyHold::slot(direction)]
+    }
+
     fn translate(
         &mut self,
         event: DeviceInputEvent,
@@ -86,6 +103,9 @@ impl InputTranslator for KeyLaneInputTranslator {
         let binding = self.binding.resolve_entry(event.device, &event.control)?;
         let input = translate_bound_event(&event, binding, ctx);
         if matches!(binding.lane, Lane::Scratch | Lane::Scratch2) {
+            let slot = crate::session::LaneKeyHold::slot(binding.scratch_direction);
+            self.lanes[binding.lane.index()].analog[slot] =
+                event.bounce_policy == super::backend::InputBouncePolicy::AnalogScratch;
             return Some(input);
         }
 
@@ -149,6 +169,7 @@ impl InputTranslator for KeyLaneInputTranslator {
     fn reset(&mut self) {
         for lane in &mut self.lanes {
             lane.held.clear();
+            lane.analog = [false; 3];
             lane.last_release = None;
         }
     }
@@ -449,6 +470,33 @@ mod tests {
             assert_eq!(translator.translate(release, &ctx).is_some(), should_emit);
         }
         assert!(translator.translate(press(1, x(), 30), &ctx).is_some());
+    }
+
+    #[test]
+    fn scratch_axis_metadata_is_directional_and_does_not_change_game_inputs() {
+        let clock = AudioClock::stopped(48_000);
+        let ctx = InputTimingContext {
+            audio_clock: &clock,
+            offsets: PlayOffsets { input_offset_us: 0, visual_offset_us: 0 },
+            timestamp_anchor: Some(InputTimestampAnchor { monotonic_ns: 0, audio_time: TimeUs(0) }),
+        };
+        let control = PhysicalControl::GamepadButton("Axis2+".into());
+        let up = Some(ScratchDirection::Up);
+        let mut translator = merge_key_lanes(vec![BindingEntry {
+            device: None,
+            control: control.clone(),
+            lane: Lane::Scratch,
+            scratch_direction: up,
+        }]);
+        let mut event = press(1, control, 10);
+        let digital = translator.translate(event.clone(), &ctx).unwrap();
+        event.bounce_policy = crate::input::backend::InputBouncePolicy::AnalogScratch;
+        let axis = translator.translate(event, &ctx).unwrap();
+        assert_eq!(digital, axis);
+        assert!(translator.analog_scratch(Lane::Scratch, up));
+        assert!(!translator.analog_scratch(Lane::Scratch, Some(ScratchDirection::Down)));
+        translator.reset();
+        assert!(!translator.analog_scratch(Lane::Scratch, up));
     }
 
     #[test]

@@ -235,7 +235,7 @@ impl PadState {
                         )
                     })
                 {
-                    event.bounce_policy = InputBouncePolicy::Bypass;
+                    event.bounce_policy = InputBouncePolicy::AnalogScratch;
                 }
                 self.delivery.push(event);
             }

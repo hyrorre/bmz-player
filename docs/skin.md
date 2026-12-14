@@ -974,7 +974,7 @@ GHOSTはスキン向けの表示設定です。この選曲画面とプレイ画
 - `Judge History` の下段は `judgegraph` で判定の内訳を、上段は
   [`timingvisualizer`](#playの判定タイミング表示)で判定幅の色帯と直近の判定時差を表示します。
 - `scratchangle = {idle = 120, scratch = 540}`は通常時と入力中の回転速度を度/秒で指定します。
-  READY中も左右の入力方向を反映します。省略時はbeatorajaの回転周期を使います。
+  READY中も左右の入力方向を反映します。アナログスクラッチは既定で軸の移動量に追従し、それ以外は速度の省略時にbeatorajaの回転周期を使います。
   [BMZの方向指定とプレイヤー別設定](#ターンテーブルの回転設定)も使えます。
 - `gauge2p`を持つBattleでは、AUTOPLAY BATTLE / G-BATTLEの相手のゲージを描きます。
   2Pの最大コンボ、ゲージ残量、判定数は`number 125`、`127`、`130..=134`です。
@@ -1023,10 +1023,15 @@ skin.scratchangle = {
 | `scratch` | 入力中の速度（度/秒）。0で停止。省略時は既存の入力別速度（Upは約166.67度/秒、Downは500度/秒） |
 | `idleDirection` | `clockwise`（時計回り、既定）または `counterclockwise`（反時計回り） |
 | `scratchDirection` | `normal`（既定、Upで反時計回り、Downで時計回り）、`reverse`（反転）、`clockwise` / `counterclockwise`（入力にかかわらず方向を固定） |
-| `player1` / `player2` | 上の4項目のうち、指定したものだけをプレイヤー別に上書き |
+| `analog` | `true`（既定）はアナログ軸の移動量に追従。`false` はアナログ入力にも `scratch` の速度を使用 |
+| `analogScale` | `analog = true` のときの回転倍率。既定は1。0で入力による回転を停止。負値は既定値を使用 |
+| `player1` / `player2` | 上の項目のうち、指定したものだけをプレイヤー別に上書き |
 
 `idle` と `scratch` はKaleidBeat互換です。方向指定、プレイヤー別設定、速度の部分指定はBMZ拡張です。
-共通設定も個別設定もない側は、従来のBMZの角度をそのまま使います。
+`analog` と `analogScale` もBMZ拡張です。`scratchangle` 自体を省略してもアナログスクラッチは軸の移動量に追従します。
+軸の移動量（−1～1を−127～127に換算し、両端間は1カウント）に、2.5度、[アナログ回転倍率](settings.md#アナログスクラッチ)、`analogScale` を掛けます。
+`scratchDirection` を適用し、停止閾値までの押下中は軸が動いた分だけ回転します。解放後は `idle` に戻ります。
+キーボード、ボタン、リプレイ、オートプレイなど軸移動量を伴わない入力には引き続き `scratch` を使います。リプレイには実機の角度を記録しません。
 次のJSON例では、1Pは従来どおりに回り、2Pは入力していない間だけ停止します。
 
 ```json

@@ -7,17 +7,20 @@ pub(super) fn play_elapsed_ms(snapshot: &RenderSnapshot) -> i32 {
 
 fn play_skin_offsets(snapshot: &RenderSnapshot, skin: &SkinContext) -> SkinOffsetValues {
     let mut offsets = snapshot.skin_offsets;
-    let Some(rates) = skin.document().and_then(|doc| doc.scratch_angle) else {
-        return offsets;
-    };
+    let rates = skin.document().and_then(|doc| doc.scratch_angle).unwrap_or_default();
     let (elapsed, motion) =
         snapshot.scratch_motion.unwrap_or((snapshot.play_elapsed_time, Default::default()));
     for (side, lane) in [Lane::Scratch, Lane::Scratch2].into_iter().enumerate() {
         if !snapshot.key_mode.active_lanes().contains(&lane) {
             continue;
         }
-        let rotation = rates.for_player(side == 1);
-        if rotation == ScratchRotation::default()
+        let mut rotation = rates.for_player(side == 1);
+        let physical = rotation.analog.take().unwrap_or(true);
+        let scale =
+            rotation.analog_scale.take().filter(|v| v.is_finite() && *v >= 0.).unwrap_or(1.);
+        let (signed, travel) = snapshot.analog_rotation[side];
+        let use_axis = physical && (travel > 0. || motion.analog_held_us[side] > 0);
+        if (!use_axis && rotation == ScratchRotation::default())
             || rotation.idle.is_some_and(|v| !v.is_finite())
             || rotation.scratch.is_some_and(|v| !v.is_finite())
         {
@@ -26,12 +29,19 @@ fn play_skin_offsets(snapshot: &RenderSnapshot, skin: &SkinContext) -> SkinOffse
         let id = 1 + side as i32;
         let mut offset = offsets.get(id).unwrap_or_default();
         let idle_us = elapsed.0.saturating_sub(motion.held_us[side]).max(0);
-        let angle = scratch_rotation_degrees(
-            rotation,
-            idle_us,
-            motion.held_us[side],
-            motion.signed_us[side],
-        );
+        let mut held = motion.held_us[side];
+        let mut net = motion.signed_us[side];
+        let mut angle = 0.;
+        if use_axis {
+            held -= motion.analog_held_us[side];
+            net -= motion.analog_signed_us[side];
+            angle =
+                directed_rotation(rotation.scratch_direction, signed, travel) * f64::from(scale);
+        }
+        angle += scratch_rotation_degrees(rotation, idle_us, held, net);
+        if use_axis && (angle - angle.round()).abs() < 0.00001 {
+            angle = angle.round();
+        }
         offset.r = angle.rem_euclid(360.0) as i32;
         offsets.set(id, offset);
     }
@@ -63,13 +73,16 @@ fn scratch_rotation_degrees(
         Some(rate) => (signed * f64::from(rate) * 6., held * f64::from(rate).abs() * 6.),
         None => ((2. * signed - held) * 1000., (2. * held - signed) * 1000.),
     };
-    let scratch = match rotation.scratch_direction {
+    (idle + directed_rotation(rotation.scratch_direction, normal, magnitude)) / 6_000_000.
+}
+
+fn directed_rotation(direction: Option<ScratchInputDirection>, normal: f64, magnitude: f64) -> f64 {
+    match direction {
         Some(ScratchInputDirection::Reverse) => -normal,
         Some(ScratchInputDirection::Clockwise) => -magnitude,
         Some(ScratchInputDirection::Counterclockwise) => magnitude,
         _ => normal,
-    };
-    (idle + scratch) / 6_000_000.
+    }
 }
 
 pub(in crate::plan) fn build_play_skin_state(

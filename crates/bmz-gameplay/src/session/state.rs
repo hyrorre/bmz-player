@@ -4,6 +4,8 @@ use super::*;
 /// sub-millisecond time and direction across frames, including READY.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ScratchMotion {
+    pub analog_held_us: [i64; 2],
+    pub analog_signed_us: [i64; 2],
     pub held_us: [i64; 2],
     pub signed_us: [i64; 2],
 }
@@ -50,6 +52,12 @@ impl ScratchMotion {
             };
             if lane.is_scratch() {
                 let side = usize::from(lane == Lane::Scratch2);
+                if held[i].analog {
+                    self.analog_held_us[side] =
+                        self.analog_held_us[side].saturating_add(elapsed_us);
+                    self.analog_signed_us[side] =
+                        self.analog_signed_us[side].saturating_add(sign * elapsed_us);
+                }
                 self.held_us[side] = self.held_us[side].saturating_add(elapsed_us);
                 self.signed_us[side] = self.signed_us[side].saturating_add(sign * elapsed_us);
             }
