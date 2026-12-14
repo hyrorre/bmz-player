@@ -519,6 +519,43 @@ fn partial_scan_prunes_deleted_song_folder_with_several_charts() {
 }
 
 #[test]
+fn partial_scan_prunes_charts_replaced_by_encrypted_documents_only_after_scan() {
+    use zip::unstable::write::FileOptionsExt;
+
+    let base = temp();
+    let root = base.path();
+    let folder = root.join("songs");
+    let pack = folder.join("pack.zip");
+    write_zip(&pack, &[("song.bms", &chart_text("Old"))]);
+    let mut db = db();
+    configure_and_scan(&mut db, &[entry(root, true)]);
+    assert_eq!(registered(&db, root), ["songs/pack.zip!/song.bms"]);
+
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&pack).unwrap());
+    let options =
+        zip::write::SimpleFileOptions::default().with_deprecated_encryption(b"fixture").unwrap();
+    writer.start_file("secret.txt", options).unwrap();
+    writer.write_all(b"Document").unwrap();
+    drop(writer.finish().unwrap());
+
+    let request = PruneRequest {
+        root,
+        recursive: true,
+        omission_proves_absence: false,
+        protected_roots: &[],
+    };
+    let mut index = db.chart_paths_not_discovered(&HashSet::new(), Some(root)).unwrap();
+    assert_eq!(db.prune_missing_chart_files(&mut index, &request).unwrap(), 0);
+
+    let report = partial_scan(&mut db, entry(&folder, true), 2);
+    assert!(report.failures.is_empty());
+    assert!(report.discovery_issues.is_empty());
+    assert_eq!(report.summary.removed_files, 1);
+    assert!(registered(&db, root).is_empty());
+    assert_consistent(&db);
+}
+
+#[test]
 fn partial_scan_prunes_deleted_and_changed_archives() {
     let base = temp();
     let bms = base.path().join("BMS");

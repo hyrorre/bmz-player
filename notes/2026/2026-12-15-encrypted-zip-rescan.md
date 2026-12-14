@@ -6,6 +6,8 @@
 
 現在の仕様は [曲の書庫対応](../../docs/archive-songs.md) を参照。
 
+再レビューで、譜面入りZIPを暗号化文書だけのZIPに差し替えると、Everythingの再スキャン後に古い譜面登録が残ることを確認した。登録を整理する際もスキャン用の譜面一覧を使い、DBに記録した世代との一致を確認するよう修正した。分離したDBでEverythingとWindows標準探索を個別に試し、どちらも差し替え後の初回に1件、次回に0件を削除した。譜面入りの暗号化ZIPに再度差し替えると、どちらも警告が1件出た。
+
 Windowsの分離したデータディレクトリで、発端のZIPのコピーと、文書のみ・譜面入りのAES暗号化ZIPをCLIで走査した。Windows標準の探索とEverythingの両方で、譜面入りのZIPだけが暗号化を理由に報告された。発端のZIPを直接指定した場合も、探索スキップと取り込み失敗は0件だった。ゲーム画面の通知文は自動テストで確認した。
 
-`cargo fmt --check`、`cargo check -p bmz-player --locked`、`cargo clippy -p bmz-player --all-targets --locked -- -D warnings`、`cargo test -p bmz-player --locked` が成功した。テストは4,086件成功、153件が対象外（`ignored`）。空になったZIPの古い譜面登録を削除する既存テストも成功した。
+`cargo fmt --check`、`cargo check -p bmz-player --locked`、`cargo clippy -p bmz-player --all-targets --locked -- -D warnings`、`cargo test -p bmz-player --locked` が成功した。差し替えの回帰テストを追加し、4,087件成功、153件が対象外（`ignored`）。空になったZIPの古い譜面登録を削除する既存テストも成功した。

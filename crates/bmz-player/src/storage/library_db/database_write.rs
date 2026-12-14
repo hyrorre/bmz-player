@@ -70,7 +70,7 @@ impl LibraryDatabase {
         let root_key = scope_key(&root_path);
         let mut missing = Vec::new();
         let mut files_to_check = Vec::new();
-        // Only a successfully decoded generation may prove that an entry vanished.
+        // Only a successfully scanned generation may prove that a chart vanished.
         // Rechecking the generation also protects against rewrites after the scan.
         let mut archive_entries: HashMap<PathBuf, Option<std::collections::HashSet<String>>> =
             HashMap::new();
@@ -132,9 +132,11 @@ impl LibraryDatabase {
                         || archive_entries
                             .entry(container.clone())
                             .or_insert_with(|| {
-                                let index =
-                                    crate::song_archive::inspect(&container, &Default::default())
-                                        .ok()?;
+                                let listing = crate::song_archive::chart_listing(
+                                    &container,
+                                    &Default::default(),
+                                )
+                                .ok()?;
                                 let generation: String = self
                                     .conn
                                     .query_row(
@@ -143,13 +145,8 @@ impl LibraryDatabase {
                                         |row| row.get(0),
                                     )
                                     .ok()?;
-                                (generation == index.generation.fingerprint).then(|| {
-                                    index
-                                        .entries
-                                        .into_iter()
-                                        .filter(|entry| !entry.is_directory)
-                                        .map(|entry| entry.name)
-                                        .collect()
+                                (generation == listing.generation.fingerprint).then(|| {
+                                    listing.charts.iter().map(|chart| chart.name.clone()).collect()
                                 })
                             })
                             .as_ref()
