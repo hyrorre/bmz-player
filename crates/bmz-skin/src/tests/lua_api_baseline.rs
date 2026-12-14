@@ -456,6 +456,22 @@ end } } }
 "#;
 
 #[test]
+fn scratchangle_lua_matches_partial_json_overrides() {
+    let loaded = load_fixture(
+        r#"return {type=1,w=1280,h=720,scratchangle={
+        idle=120, scratch=540, idleDirection="clockwise", scratchDirection="normal",
+        player1={scratch=0}, player2={idleDirection="counterclockwise",scratchDirection="reverse"}
+    }}"#,
+        &LuaLoadRuntimeState::default(),
+    );
+    let expected: bmz_skin_document::SkinScratchAngleDef = serde_json::from_value(serde_json::json!({
+        "idle":120,"scratch":540,"idleDirection":"clockwise","scratchDirection":"normal",
+        "player1":{"scratch":0},"player2":{"idleDirection":"counterclockwise","scratchDirection":"reverse"}
+    })).unwrap();
+    assert_eq!(loaded.document.scratch_angle, Some(expected));
+}
+
+#[test]
 fn timing_effects_lua_matches_json() {
     let loaded = load_fixture(
         r#"

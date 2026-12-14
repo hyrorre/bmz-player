@@ -52,8 +52,49 @@ fn deserialize_result_act<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct SkinScratchAngleDef {
-    pub idle: f32,
-    pub scratch: f32,
+    #[serde(flatten)]
+    pub common: ScratchRotation,
+    #[serde(default)]
+    pub player1: ScratchRotation,
+    #[serde(default)]
+    pub player2: ScratchRotation,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScratchRotation {
+    pub idle: Option<f32>,
+    pub scratch: Option<f32>,
+    pub idle_direction: Option<IdleDirection>,
+    pub scratch_direction: Option<ScratchInputDirection>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdleDirection {
+    Clockwise,
+    Counterclockwise,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScratchInputDirection {
+    Normal,
+    Reverse,
+    Clockwise,
+    Counterclockwise,
+}
+
+impl SkinScratchAngleDef {
+    pub fn for_player(self, second: bool) -> ScratchRotation {
+        let side = if second { self.player2 } else { self.player1 };
+        ScratchRotation {
+            idle: side.idle.or(self.common.idle),
+            scratch: side.scratch.or(self.common.scratch),
+            idle_direction: side.idle_direction.or(self.common.idle_direction),
+            scratch_direction: side.scratch_direction.or(self.common.scratch_direction),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

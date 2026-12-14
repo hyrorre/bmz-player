@@ -1,6 +1,61 @@
 use super::*;
 
 #[test]
+fn scratchangle_merges_each_side_and_preserves_input_history() {
+    let angles = |settings: &str| {
+        let doc: SkinDocument =
+            serde_json::from_str(&format!(r#"{{"type":1,"scratchangle":{settings}}}"#)).unwrap();
+        let skin = SkinContext::from_manifest_and_document(SkinManifest::default(), doc, []);
+        let mut snapshot = RenderSnapshot {
+            key_mode: KeyMode::K14,
+            time: TimeUs(-1_000_000),
+            scratch_motion: Some((
+                TimeUs(1_200_000),
+                bmz_gameplay::session::ScratchMotion {
+                    // 600 ms idle, then 450 ms Up and 150 ms Down (reversed on 2P).
+                    held_us: [600_000; 2],
+                    signed_us: [300_000, -300_000],
+                },
+            )),
+            ..Default::default()
+        };
+        for id in [1, 2] {
+            snapshot
+                .skin_offsets
+                .set(id, crate::skin_offset::SkinOffsetValue { r: 42, ..Default::default() });
+        }
+        let state = play::build_play_skin_state(&snapshot, &skin, 1200);
+        [1, 2].map(|id| state.skin_offsets.get(id).unwrap().r)
+    };
+    assert_eq!(angles("{}"), [42, 42]);
+    assert_eq!(angles(r#"{"player1":{"idle":0,"scratch":0}}"#), [0, 42]);
+    assert_eq!(
+        angles(
+            r#"{"idle":100,"scratch":200,"player2":{"idleDirection":"counterclockwise","scratchDirection":"reverse"}}"#
+        ),
+        [0, 120]
+    );
+    assert_eq!(
+        angles(
+            r#"{"idle":100,"scratch":200,"scratchDirection":"clockwise","player1":{"scratchDirection":"counterclockwise"},"player2":{"idle":0}}"#
+        ),
+        [60, 240]
+    );
+    assert_eq!(
+        angles(r#"{"idleDirection":"counterclockwise","scratchDirection":"reverse"}"#),
+        [100, 300]
+    );
+    assert_eq!(angles(r#"{"scratch":0}"#), [260, 260]);
+    assert_eq!(angles(r#"{"idle":0}"#), [0, 160]);
+    assert_eq!(
+        angles(
+            r#"{"idle":0,"scratchDirection":"clockwise","player2":{"scratchDirection":"counterclockwise"}}"#
+        ),
+        [210, 250]
+    );
+}
+
+#[test]
 fn kaleid_battle_numbers_and_scratch_speeds_use_independent_sides() {
     let doc: SkinDocument = serde_json::from_str(
         r#"{

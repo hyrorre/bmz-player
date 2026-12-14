@@ -975,6 +975,7 @@ GHOSTはスキン向けの表示設定です。この選曲画面とプレイ画
   [`timingvisualizer`](#playの判定タイミング表示)で判定幅の色帯と直近の判定時差を表示します。
 - `scratchangle = {idle = 120, scratch = 540}`は通常時と入力中の回転速度を度/秒で指定します。
   READY中も左右の入力方向を反映します。省略時はbeatorajaの回転周期を使います。
+  [BMZの方向指定とプレイヤー別設定](#ターンテーブルの回転設定)も使えます。
 - `gauge2p`を持つBattleでは、AUTOPLAY BATTLE / G-BATTLEの相手のゲージを描きます。
   2Pの最大コンボ、ゲージ残量、判定数は`number 125`、`127`、`130..=134`です。
   `number 15` / `3313`と`offset 3004`には両側共通のカバー量、緑数字、カバー位置を使います。
@@ -999,6 +1000,38 @@ GHOSTはスキン向けの表示設定です。この選曲画面とプレイ画
   互換用のLua関数で処理し、JavaやOSのキー状態へのアクセスは提供しません。
 - `timingdistributiongraph.backTexOff = 1`は判定幅の背景だけを省きます。
   分布、平均、標準偏差の表示は各定義に従います。
+
+## ターンテーブルの回転設定
+
+PlayのLua / JSONスキンでは、ルートの `scratchangle` でスクラッチの回転を設定できます。
+円盤や発光画像のdestinationに1Pは `offset = 1`、2Pは `offset = 2` を指定します。
+READY中から角度を引き継ぎます。設定は表示だけに作用し、入力方向や判定は変わりません。
+
+次のLua例は通常時に左右を逆方向に回し、2Pだけ入力に対する回転方向も反転します。
+
+```lua
+skin.scratchangle = {
+    idle = 120, scratch = 540,
+    idleDirection = "clockwise",
+    player2 = { idleDirection = "counterclockwise", scratchDirection = "reverse" }
+}
+```
+
+| 項目 | 動作 |
+|---|---|
+| `idle` | 入力していない間の速度（度/秒）。0で停止。省略時は2.16秒で1回転 |
+| `scratch` | 入力中の速度（度/秒）。0で停止。省略時は既存の入力別速度（Upは約166.67度/秒、Downは500度/秒） |
+| `idleDirection` | `clockwise`（時計回り、既定）または `counterclockwise`（反時計回り） |
+| `scratchDirection` | `normal`（既定、Upで反時計回り、Downで時計回り）、`reverse`（反転）、`clockwise` / `counterclockwise`（入力にかかわらず方向を固定） |
+| `player1` / `player2` | 上の4項目のうち、指定したものだけをプレイヤー別に上書き |
+
+`idle` と `scratch` はKaleidBeat互換です。方向指定、プレイヤー別設定、速度の部分指定はBMZ拡張です。
+共通設定も個別設定もない側は、従来のBMZの角度をそのまま使います。
+次のJSON例では、1Pは従来どおりに回り、2Pは入力していない間だけ停止します。
+
+```json
+{ "scratchangle": { "player2": { "idle": 0 } } }
+```
 
 ## KaleidBeat拡張のノーツ
 

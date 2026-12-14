@@ -1,4 +1,5 @@
 use super::*;
+use bmz_skin_document::{IdleDirection, ScratchInputDirection, ScratchRotation};
 
 pub(super) fn play_elapsed_ms(snapshot: &RenderSnapshot) -> i32 {
     (snapshot.play_elapsed_time.0 / 1_000).clamp(i32::MIN as i64, i32::MAX as i64) as i32
@@ -9,25 +10,66 @@ fn play_skin_offsets(snapshot: &RenderSnapshot, skin: &SkinContext) -> SkinOffse
     let Some(rates) = skin.document().and_then(|doc| doc.scratch_angle) else {
         return offsets;
     };
-    if !rates.idle.is_finite() || !rates.scratch.is_finite() {
-        return offsets;
-    }
     let (elapsed, motion) =
         snapshot.scratch_motion.unwrap_or((snapshot.play_elapsed_time, Default::default()));
     for (side, lane) in [Lane::Scratch, Lane::Scratch2].into_iter().enumerate() {
         if !snapshot.key_mode.active_lanes().contains(&lane) {
             continue;
         }
+        let rotation = rates.for_player(side == 1);
+        if rotation == ScratchRotation::default()
+            || rotation.idle.is_some_and(|v| !v.is_finite())
+            || rotation.scratch.is_some_and(|v| !v.is_finite())
+        {
+            continue;
+        }
         let id = 1 + side as i32;
         let mut offset = offsets.get(id).unwrap_or_default();
         let idle_us = elapsed.0.saturating_sub(motion.held_us[side]).max(0);
-        let angle = (motion.signed_us[side] as f64 * f64::from(rates.scratch)
-            - idle_us as f64 * f64::from(rates.idle))
-            / 1_000_000.0;
+        let angle = scratch_rotation_degrees(
+            rotation,
+            idle_us,
+            motion.held_us[side],
+            motion.signed_us[side],
+        );
         offset.r = angle.rem_euclid(360.0) as i32;
         offsets.set(id, offset);
     }
     offsets
+}
+
+fn scratch_rotation_degrees(
+    rotation: ScratchRotation,
+    idle_us: i64,
+    held_us: i64,
+    signed_us: i64,
+) -> f64 {
+    // Accumulate both phases before division to avoid rounding at degree boundaries.
+    // One legacy degree takes 6000 us, so use a common denominator of 6_000_000.
+    let idle = match rotation.idle {
+        Some(rate) => idle_us as f64 * f64::from(rate) * 6.,
+        None => idle_us as f64 * 1000.,
+    };
+    let idle = match rotation.idle_direction {
+        Some(IdleDirection::Counterclockwise) => idle.abs(),
+        Some(IdleDirection::Clockwise) => -idle.abs(),
+        None => -idle,
+    };
+    let held = held_us as f64;
+    let signed = signed_us as f64;
+    // With no explicit speed the legacy base rotation continues during input:
+    // Up contributes +1 and Down -3. Fixed directions preserve their magnitudes.
+    let (normal, magnitude) = match rotation.scratch {
+        Some(rate) => (signed * f64::from(rate) * 6., held * f64::from(rate).abs() * 6.),
+        None => ((2. * signed - held) * 1000., (2. * held - signed) * 1000.),
+    };
+    let scratch = match rotation.scratch_direction {
+        Some(ScratchInputDirection::Reverse) => -normal,
+        Some(ScratchInputDirection::Clockwise) => -magnitude,
+        Some(ScratchInputDirection::Counterclockwise) => magnitude,
+        _ => normal,
+    };
+    (idle + scratch) / 6_000_000.
 }
 
 pub(in crate::plan) fn build_play_skin_state(

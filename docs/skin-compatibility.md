@@ -188,6 +188,7 @@ GPU scissorへ反映します。notes・songlist・judgeの外枠、Ambient合�
   [文字グラデーション](../crates/bmz-render/src/renderer/tests/text_gradient.rs)に対応します。
 - [プレイ](../crates/bmz-render/src/skin/tests/play/kaleid.rs)のコンボ間隔、CNと押下画像、レーン描画順、
   Battleの相手側表示、スクラッチ回転速度に対応します。
+  Lua / JSONではBMZ拡張として[ターンテーブルの回転方向と1P・2P別設定](skin.md#ターンテーブルの回転設定)にも対応します。
 - [リザルト](../crates/bmz-render/src/skin/tests/result/cases_03.rs)の曲別グラフとレベル、
   ゲージ脱落地点、SELECT入力、判定分布の背景制御に対応します。
 - [24K / 48Kの通常プレイ](../crates/bmz-player/src/skin_loader/tests/keyboard.rs)はPiano / Separateと
