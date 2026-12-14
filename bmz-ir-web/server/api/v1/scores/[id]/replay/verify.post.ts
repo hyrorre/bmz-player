@@ -1,12 +1,10 @@
-import { createHash } from 'node:crypto'
+import { readReplayFile } from '../../../../../services/replay_file'
 import { and, eq, inArray } from 'drizzle-orm'
 import { blob } from 'hub:blob'
 import { db, schema } from 'hub:db'
 import { requireScoreWriteAllowed } from '../../../../../services/moderation/enforcement'
 import { requireIrUser } from '../../../../../utils/auth'
 import { REPLAY_UPLOAD_RATE_LIMIT, checkUserRateLimit } from '../../../../../utils/rate_limit'
-import { MAX_REPLAY_BYTES } from '../../../../../../shared/constants/ir'
-import { readLimitedBody } from '../../../../../../shared/utils/body_limit'
 import { deleteRejectedReplayBlobs } from '../../../../../services/storage_cleanup'
 
 /**
@@ -27,7 +25,16 @@ export default defineEventHandler(async (event) => {
   await requireScoreWriteAllowed(user.id, scoreId)
 
   const replay = await db.query.replayObjects.findFirst({
-    columns: { id: true, objectPath: true, hash: true, status: true },
+    columns: {
+      id: true,
+      objectPath: true,
+      hash: true,
+      status: true,
+      format: true,
+      sizeBytes: true,
+      storageEncoding: true,
+      storedSizeBytes: true,
+    },
     where: and(
       eq(schema.replayObjects.scoreId, scoreId),
       eq(schema.replayObjects.playerId, user.id),
@@ -59,14 +66,13 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  const bytes = await readLimitedBody(stored.stream(), String(stored.size), MAX_REPLAY_BYTES)
-  const actualHash = createHash('sha256').update(bytes).digest('hex')
-  const verified = actualHash === replay.hash
+  const file = await readReplayFile(stored, replay)
+  const verified = file?.verified
   const status = verified ? 'verified' : 'rejected'
 
   const changed = await db
     .update(schema.replayObjects)
-    .set({ status, sizeBytes: bytes.length, updatedAt: new Date() })
+    .set({ status, sizeBytes: replay.sizeBytes ?? file?.bytes.length, updatedAt: new Date() })
     .where(
       and(
         eq(schema.replayObjects.id, replay.id),
@@ -86,5 +92,5 @@ export default defineEventHandler(async (event) => {
   if (!verified) {
     await deleteRejectedReplayBlobs([{ id: replay.id, objectPath: replay.objectPath }])
   }
-  return { status, size_bytes: bytes.length, hash: actualHash }
+  return { status, size_bytes: file?.bytes.length, hash: file?.hash }
 })

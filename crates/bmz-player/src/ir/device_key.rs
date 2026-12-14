@@ -375,7 +375,24 @@ mod tests {
     fn evidence_signature_verifies_against_public_key() {
         let root = temp_root("sign");
         let key = load_or_create_device_key(&root, "bmz-official").unwrap();
-        let payload = sample_payload();
+        let mut payload = sample_payload();
+        let file = crate::storage::replay::ReplayFile::new(
+            [1; 32],
+            1,
+            None,
+            crate::select_options::ArrangeOption::Normal,
+            None,
+            None,
+            vec![],
+        );
+        let path = root.join("signed.bmzreplay");
+        let hash = crate::storage::replay::save_replay_with_hash(&path, &file).unwrap();
+        assert_eq!(hash, bmz_updater::manifest::hash_file(&path).unwrap());
+        payload.replay = Some(crate::ir::types::IrReplayPayload {
+            hash,
+            format: crate::storage::replay::GZIP_FORMAT.into(),
+            upload_intent: "later".into(),
+        });
 
         let evidence = build_evidence(&key, &payload).unwrap();
         let canonical = canonical_submission_json(&payload).unwrap();
@@ -390,6 +407,12 @@ mod tests {
         let signature =
             ed25519_dalek::Signature::from_bytes(signature_bytes.as_slice().try_into().unwrap());
         public.verify(&hash, &signature).unwrap();
+        for field in ["format", "hash"] {
+            let mut changed = serde_json::to_value(&payload).unwrap();
+            changed["replay"][field] = serde_json::json!("changed");
+            let altered = Sha256::digest(canonical_value_json(&changed).unwrap().as_bytes());
+            assert!(public.verify(&altered, &signature).is_err());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 

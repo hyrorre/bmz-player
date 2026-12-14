@@ -231,6 +231,7 @@ impl JobCompletion<'_> {
             && self.is_bmz_official
             && self.job.kind == IrJobKind::Replay
             && (error.is::<crate::ir::bmz_official::ReplayTooLarge>()
+                || error.is::<crate::storage::replay::ReplayTomlTooLarge>()
                 || crate::ir::http_error::status_code_from_error(&error)
                     == Some(reqwest::StatusCode::PAYLOAD_TOO_LARGE));
         let disposition = if self.is_deleted_score_error(&error) {

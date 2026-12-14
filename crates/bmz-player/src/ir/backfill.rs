@@ -259,7 +259,7 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
                     continue;
                 }
             };
-            let PreparedSubmissionInputs { chart, analysis, replay_hash } = prepared;
+            let PreparedSubmissionInputs { chart, analysis, replay_payload } = prepared;
             report.candidates += 1;
             if options.dry_run {
                 continue;
@@ -272,7 +272,7 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
             }
 
             let mut payload =
-                build_local_score_submission(&row, &chart, analysis.as_ref(), replay_hash);
+                build_local_score_submission(&row, &chart, analysis.as_ref(), replay_payload);
             // A rescan describes the current importer, never the historical play.
             match score_db.kaleid_evidence(row.id) {
                 Ok(Some(evidence)) => {
@@ -344,7 +344,7 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
 struct PreparedSubmissionInputs {
     chart: ChartListItem,
     analysis: Option<ChartAnalysis>,
-    replay_hash: Option<String>,
+    replay_payload: Option<IrReplayPayload>,
 }
 
 /// 1履歴分の送信に必要な譜面情報とreplay hashを集める。譜面が無ければ `None`。
@@ -365,8 +365,8 @@ fn prepare_submission_inputs(
     } else {
         library_db.chart_analysis_by_chart_id(chart.chart_id)?
     };
-    let replay_hash = replay_hash(profile_root, row, options, report)?;
-    Ok(Some(PreparedSubmissionInputs { chart, analysis, replay_hash }))
+    let replay_payload = replay_payload(profile_root, row, options, report)?;
+    Ok(Some(PreparedSubmissionInputs { chart, analysis, replay_payload }))
 }
 
 fn has_score_from_target_ir_source(
@@ -684,13 +684,13 @@ fn primary_chart_for_score(
     Ok(library_db.preferred_chart_metadata(sha256)?.into_iter().next().map(|source| source.chart))
 }
 
-fn replay_hash(
+fn replay_payload(
     profile_root: &Path,
     row: &BackfillScoreRow,
     options: &IrLocalUploadOptions,
     report: &mut IrLocalUploadReport,
-) -> Result<Option<String>> {
-    use super::bmz_official::{ReplayTooLarge, check_replay_size, read_replay_for_upload};
+) -> Result<Option<IrReplayPayload>> {
+    use super::bmz_official::{ReplayTooLarge, read_replay_for_upload};
     let Some(name) =
         row.replay_path.as_deref().filter(|name| options.include_replay && !name.is_empty())
     else {
@@ -701,14 +701,18 @@ fn replay_hash(
         report.missing_replays += 1;
         return Ok(None);
     }
-    let result = if options.dry_run {
-        // Include the same size warning without reading or hashing the file.
-        check_replay_size(path.metadata()?.len()).map(|_| None).map_err(anyhow::Error::from)
-    } else {
-        read_replay_for_upload(&path).map(|bytes| Some(hash_to_hex(&Sha256::digest(bytes))))
-    };
+    let result = read_replay_for_upload(&path).map(|bytes| {
+        (!options.dry_run).then(|| IrReplayPayload {
+            format: crate::storage::replay::replay_format(&bytes).into(),
+            hash: hash_to_hex(&Sha256::digest(&bytes)),
+            upload_intent: "later".into(),
+        })
+    });
     match result {
-        Err(error) if error.is::<ReplayTooLarge>() => {
+        Err(error)
+            if error.is::<ReplayTooLarge>()
+                || error.is::<crate::storage::replay::ReplayTomlTooLarge>() =>
+        {
             report.messages.push(format!("score {}: {error}; replay omitted", row.id));
             Ok(None)
         }
@@ -720,7 +724,7 @@ fn build_local_score_submission(
     row: &BackfillScoreRow,
     chart: &ChartListItem,
     analysis: Option<&ChartAnalysis>,
-    replay_hash: Option<String>,
+    replay_payload: Option<IrReplayPayload>,
 ) -> IrScoreSubmission {
     let double_multiplier = match row.double_option {
         DoubleOptionScoreBucket::Off => 1,
@@ -842,11 +846,7 @@ fn build_local_score_submission(
             ghost: None,
         },
         play_options,
-        replay: replay_hash.map(|hash| IrReplayPayload {
-            hash,
-            format: "bmz-replay-v1".to_string(),
-            upload_intent: "later".to_string(),
-        }),
+        replay: replay_payload,
         evidence: Default::default(),
         idempotency_key: row.idempotency_key.clone(),
     }

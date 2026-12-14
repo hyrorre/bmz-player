@@ -2525,14 +2525,23 @@ fn replay_size_limit_preserves_local_replay_and_only_omits_oversized_uploads() {
         let saved = &finished.stored;
         let path = paths.root_dir.join(&saved.replay_path);
         assert!(!saved.replay_save_failed);
-        assert_eq!(path.metadata().unwrap().len() <= 4 * 1024 * 1024, include);
+        assert!(path.metadata().unwrap().len() <= 4 * 1024 * 1024);
+        assert_eq!(saved.replay_sizes.toml <= 4 * 1024 * 1024, include);
+        assert!(path.extension().unwrap() == "bmzreplay");
+        assert_eq!(
+            crate::storage::replay::load_replay(&path).unwrap().events.len(),
+            events as usize
+        );
         let hash = bmz_updater::manifest::hash_file(&path).unwrap();
         assert_eq!(saved.replay_sha256.as_ref(), Some(&hash));
         let jobs = network.pending_ir_score_jobs(100, 10).unwrap();
         assert_eq!(jobs.len(), 1);
         let payload: crate::ir::types::IrScoreSubmission =
             serde_json::from_str(&jobs[0].payload_json).unwrap();
-        assert_eq!(payload.replay.map(|r| r.hash), include.then_some(hash));
+        assert_eq!(
+            payload.replay.map(|r| (r.hash, r.format)),
+            include.then_some((hash, "bmz-replay-gzip-v1".to_owned()))
+        );
     }
 }
 

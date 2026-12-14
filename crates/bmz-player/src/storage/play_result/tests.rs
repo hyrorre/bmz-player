@@ -344,7 +344,7 @@ fn check_deferred_manual_save(config: ReplayConfig) {
     assert!(!stored.replay_save_failed);
     assert!(stored.replay_path.is_empty());
     assert!(stored.replay_sha256.is_none());
-    assert_eq!(stored.replay_size_bytes, 0);
+    assert_eq!(stored.replay_sizes.file, 0);
     assert!(db.replay_path_for_history(stored.score_history_id).unwrap().is_none());
     assert!(db.replay_slots_for_chart(key).unwrap().iter().all(Option::is_none));
     assert!(save_manual_slot(&mut db, &paths, &result, &mut stored, 4).unwrap().is_none());
@@ -355,7 +355,7 @@ fn check_deferred_manual_save(config: ReplayConfig) {
     assert_eq!(stored.replay_path, path);
     assert!(stored.replay_sha256.is_some());
     assert_eq!(
-        stored.replay_size_bytes as u64,
+        stored.replay_sizes.file as u64,
         paths.root_dir.join(&path).metadata().unwrap().len()
     );
     assert_eq!(db.replay_path_for_history(stored.score_history_id).unwrap().as_ref(), Some(&path));

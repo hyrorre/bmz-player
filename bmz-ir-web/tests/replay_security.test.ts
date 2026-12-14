@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib'
 import { afterAll, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { createClient } from '@libsql/client'
 import { drizzle } from 'drizzle-orm/libsql'
@@ -10,7 +11,10 @@ import * as schema from '../server/db/schema'
 const client = createClient({ url: 'file::memory:' })
 const db = drizzle(client, { schema })
 mock.module('hub:db', () => ({ db, schema }))
-mock.module('../server/utils/auth', () => ({ requireIrUser: async () => ({ id: 'owner' }) }))
+mock.module('../server/utils/auth', () => ({
+  resolveIrUser: async () => null,
+  requireIrUser: async () => ({ id: 'owner' }),
+}))
 mock.module('../server/utils/rate_limit', () => ({
   REPLAY_UPLOAD_RATE_LIMIT: {},
   checkUserRateLimit: async () => {},
@@ -56,6 +60,9 @@ Object.assign(globalThis, {
 })
 const { default: uploadUrl } = await import('../server/api/v1/scores/[id]/replay/upload-url.post')
 const { default: upload } = await import('../server/api/v1/scores/[id]/replay/upload.put')
+const { migrateReplayStorage } = await import('../server/services/replay_migration')
+const { default: raw } = await import('../server/api/v1/scores/[id]/replay/raw.get')
+const { default: metadata } = await import('../server/api/v1/scores/[id]/replay/index.get')
 const { default: verify } = await import('../server/api/v1/scores/[id]/replay/verify.post')
 const { cleanupIrStorage, UNVERIFIED_REPLAY_RETENTION_MS } =
   await import('../server/services/storage_cleanup')
@@ -110,6 +117,7 @@ beforeEach(async () => {
   failDelete = false
   failHead = false
   objects.clear()
+  await db.update(schema.scores).set({ replayHash: hash(good), replayFormat: 'bmz-replay-v1' })
   await db.delete(schema.replayObjects)
   await db.delete(schema.replayBlobDeletions)
 })
@@ -143,6 +151,176 @@ test('a failed replacement cleanup cannot orphan the previous rejected upload', 
   } finally {
     warning.mockRestore()
   }
+})
+
+const migrate = (direction: 'compress' | 'restore' = 'compress', dryRun = false) =>
+  migrateReplayStorage({ direction, dryRun, limit: 1, after: '' })
+const legacy = new TextEncoder().encode(
+  'version = 5\r\n' + '# original whitespace  \r\n'.repeat(80),
+)
+async function publish(bytes = legacy, format = 'bmz-replay-v1') {
+  await db.update(schema.scores).set({ replayHash: hash(bytes), replayFormat: format })
+  await upload(event(await intent(), Promise.resolve(bytes)))
+  expect((await verify(event())).status).toBe('verified')
+  return (await current())!.objectPath!
+}
+async function checkDownload(bytes: Uint8Array, format: string) {
+  expect(await metadata(event())).toMatchObject({
+    format,
+    hash: hash(bytes),
+    size_bytes: bytes.length,
+  })
+  const res = await raw(event())
+  expect(res.headers.get('content-encoding')).toBeNull()
+  expect(res.headers.get('content-disposition')).toContain('.bmzreplay')
+  expect(res.headers.get('content-length')).toBe(String(bytes.length))
+  expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes)
+  expect(await verify(event())).toEqual({
+    status: 'verified',
+    hash: hash(bytes),
+    size_bytes: bytes.length,
+  })
+}
+test('Rust and Node gzip files retain their exact upload bytes through R2 and raw', async () => {
+  const fixtures = await readFile('crates/bmz-player/tests/fixtures/replay-gzip.hex', 'utf8')
+  for (const hex of fixtures.trim().split(/\s+/)) {
+    await db.delete(schema.replayObjects)
+    const bytes = new Uint8Array(Buffer.from(hex, 'hex'))
+    const path = await publish(bytes, 'bmz-replay-gzip-v1')
+    expect(objects.get(path)).toEqual(bytes)
+    expect((await current())?.storageEncoding).toBe('identity')
+    expect((await migrate()).results).toEqual([])
+    await checkDownload(bytes, 'bmz-replay-gzip-v1')
+  }
+})
+test('reverification preserves files on transient errors and allows repair after corruption', async () => {
+  const bytes = new Uint8Array(gzipSync(legacy))
+  for (const internal of [true, false]) {
+    await db.delete(schema.replayObjects)
+    const body = internal ? legacy : bytes
+    const format = internal ? 'bmz-replay-v1' : 'bmz-replay-gzip-v1'
+    await publish(body, format)
+    if (internal) await migrate()
+    const path = (await current())!.objectPath!
+    onRead = async () => {
+      throw new Error('temporary')
+    }
+    await expect(verify(event())).rejects.toThrow('temporary')
+    onRead = undefined
+    expect((await current())?.status).toBe('verified')
+    const damaged = objects.get(path)!
+    damaged[damaged.length - 8] = damaged[damaged.length - 8]! ^ 1
+    expect((await verify(event())).status).toBe('rejected')
+    expect(await current()).toMatchObject({
+      objectPath: null,
+      storageEncoding: 'identity',
+      storedSizeBytes: null,
+    })
+    await publish(body, format)
+    await checkDownload(body, format)
+  }
+})
+
+test('gzip name and comment limits match flate2', async () => {
+  const { validateReplayFile } = await import('../server/services/replay_file')
+  const bytes = gzipSync(legacy)
+  for (const flag of [8, 16]) {
+    bytes[3] = flag
+    const withField = (length: number) =>
+      Buffer.concat([
+        bytes.subarray(0, 10),
+        Buffer.alloc(length, 65),
+        Buffer.of(0),
+        bytes.subarray(10),
+      ])
+    validateReplayFile(withField(65535), 'bmz-replay-gzip-v1')
+    expect(() => validateReplayFile(withField(65536), 'bmz-replay-gzip-v1')).toThrow()
+  }
+})
+
+test('invalid gzip and mismatched declarations are rejected before storage', async () => {
+  const bytes = gzipSync(legacy)
+  await expect(upload(event(await intent(), Promise.resolve(bytes)))).rejects.toThrow()
+  await db.update(schema.scores).set({ replayFormat: 'bmz-replay-gzip-v1' })
+  const id = await intent()
+  const corrupt = Buffer.from(bytes)
+  corrupt[corrupt.length - 8] = corrupt[corrupt.length - 8]! ^ 1
+  for (const bad of [
+    legacy,
+    corrupt,
+    bytes.subarray(0, -1),
+    Buffer.concat([bytes, bytes]),
+    Buffer.concat([bytes, Buffer.of(0)]),
+    gzipSync(Buffer.alloc(4194305)),
+  ]) {
+    await expect(upload(event(id, Promise.resolve(bad)))).rejects.toThrow('Invalid replay file')
+  }
+  expect(objects.size).toBe(0)
+  await upload(event(id, Promise.resolve(gzipSync(Buffer.alloc(4194304, 65)))))
+})
+test('storage migration preserves the original bytes, supports rollback and delayed collection', async () => {
+  const old = await publish()
+  await checkDownload(legacy, 'bmz-replay-v1')
+  expect((await migrate('compress', true)).results[0]?.status).toBe('preview')
+  expect(objects.size).toBe(1)
+  expect((await migrate()).results[0]?.status).toBe('changed')
+  const row = (await current())!
+  expect(row.storageEncoding).toBe('gzip')
+  expect(row.storedSizeBytes).toBeLessThan(legacy.length)
+  expect(await queued()).toEqual([old])
+  expect((await migrate()).results).toEqual([])
+  await checkDownload(legacy, 'bmz-replay-v1')
+  await cleanupIrStorage()
+  expect(objects.size).toBe(2)
+  await cleanupIrStorage(new Date(Date.now() + 2 * UNVERIFIED_REPLAY_RETENTION_MS))
+  expect(objects.size).toBe(1)
+  expect((await migrate('restore')).results[0]?.status).toBe('changed')
+  expect(objects.get((await current())!.objectPath!)).toEqual(legacy)
+  await checkDownload(legacy, 'bmz-replay-v1')
+})
+test('concurrent changes prevent migration and rollback from overwriting a newer row', async () => {
+  await publish()
+  for (const direction of ['compress', 'restore'] as const) {
+    const before = await current()
+    onWrite = async () => {
+      await db.update(schema.replayObjects).set({ updatedAt: new Date(123) })
+    }
+    expect((await migrate(direction)).results[0]?.status).toBe('conflict')
+    expect((await current())?.objectPath).toBe(before?.objectPath)
+    onWrite = undefined
+    await checkDownload(legacy, 'bmz-replay-v1')
+    expect((await migrate(direction)).results[0]?.status).toBe('changed')
+  }
+  await cleanupIrStorage(new Date(Date.now() + 2 * UNVERIFIED_REPLAY_RETENTION_MS))
+  expect(objects.size).toBe(1)
+})
+test('migration failure before or after commit leaves exactly the referenced generation after cleanup', async () => {
+  const old = await publish()
+  const warning = spyOn(console, 'error').mockImplementation(() => {})
+  const batch = client.batch.bind(client)
+  try {
+    onWrite = async () => {
+      throw new Error('interrupted')
+    }
+    expect((await migrate()).results[0]?.status).toBe('failed')
+    expect((await current())?.objectPath).toBe(old)
+    onWrite = undefined
+    const fault = spyOn(client, 'batch').mockImplementationOnce(async (...args) => {
+      await batch(...args)
+      throw new Error('lost response')
+    })
+    try {
+      expect((await migrate()).results[0]?.status).toBe('failed')
+    } finally {
+      fault.mockRestore()
+    }
+  } finally {
+    warning.mockRestore()
+  }
+  expect((await current())?.storageEncoding).toBe('gzip')
+  await cleanupIrStorage(new Date(Date.now() + 2 * UNVERIFIED_REPLAY_RETENTION_MS))
+  expect(objects.size).toBe(1)
+  await checkDownload(legacy, 'bmz-replay-v1')
 })
 
 test('a failed upload adoption leaves its already-written bytes queued for cleanup', async () => {

@@ -302,7 +302,7 @@ POST /api/v1/scores?include=rankings&ranking_scopes=global,self_and_rivals&ranki
     "seed_scheme": "beatoraja_24bit_v1",
     "rule_mode": "Beatoraja"
   },
-  "replay": { "hash": "replay_sha256...", "format": "bmz-replay-v1", "upload_intent": "later" },
+  "replay": { "hash": "replay_sha256...", "format": "bmz-replay-gzip-v1", "upload_intent": "later" },
   "evidence": {
     "schema": "bmz-score-evidence-v1",
     "canonical_hash": "sha256_of_canonical_submission",
@@ -585,7 +585,7 @@ rank=7, scope_rank=2  ライバル
 
 ## リプレイ
 
-1. score submitのpayloadの`replay`に、hash・形式（`bmz-replay-v1`）・`upload_intent`（現在は`later`）を入れます。
+1. score submitのpayloadの`replay`に、hash・形式（`bmz-replay-v1` または `bmz-replay-gzip-v1`）・`upload_intent`（現在は`later`）を入れます。
 2. 送信が成功してscore IDを受け取ったら、BMZ Playerは`kind=replay`のjobを作ります。scoreの成功履歴の保存とreplay jobの投入は、同じtransactionで確定します。
 3. `POST /api/v1/scores/{id}/replay/upload-url`でupload先を取得します。応答は`upload_url` / `path` / `required_hash`です。submitでhashを申告していないscoreには409を返します。
 4. 応答の`upload_url`（`upload_id` queryを含む）へPUTでリプレイ本体を送ります。未検証のときはURL発行ごとに新しい世代を作り、古いURLは拒否します。
@@ -596,12 +596,62 @@ rank=7, scope_rank=2  ライバル
 - 未検証のPUTごとに別のblobを保存し、現在のpending世代と一致した要求だけを`uploaded`にします。検証も読み出した保存先・hashとDBの現在値が一致するときだけ反映し、競合時は409を返します。再試行時はupload URLを取得し直します。古い世代・競合で採用されなかったblobは削除を試みます。
 - 本文は4 MiBまでです。Content-Lengthの有無・申告値にかかわらずストリームを読みながら制限し、超過時は読み取りを中止して413を返します。Cloudflare Worker・Nodeの両方で、リプレイアップロード以外の本文は256 KiBまでに制限します。
 - `GET /api/v1/scores/{id}/replay`は、`uploaded` / `verified`のリプレイについて、`download_url` / `expires_in`（300秒） / `hash` / `format` / `size_bytes` / `status`を返します。リプレイはランキングと同じく公開情報として扱います。
-- BMZ Playerは保存したリプレイが4 MiB（4,194,304バイト）を超えると、ローカルのファイルとハッシュを維持してスコアだけを送ります。上限ちょうどのファイルは送信できます。
+- BMZ Playerは保存したファイルまたは展開後のTOMLが4 MiB（4,194,304バイト）を超えると、ローカルのファイルとハッシュを維持してスコアだけを送ります。上限ちょうどのファイルは送信できます。
 - upload / verifyに失敗しても、成功したscoreは送信済みのままです。通常の一時障害ではreplay jobだけを再試行します。既存のreplay jobで送信前に容量超過を検出した場合や、BMZ IRから413が返った場合は、そのjobの自動再試行を止め、失敗理由を残します。手動での再送は可能です。
 - `rejected`になったblobは削除し、DBのstatus・hash等は記録として残します。削除に失敗した場合は参照を保持し、定期清掃で再試行します。
 - `pending_upload`または未検証の`uploaded`の状態で24時間を過ぎた世代は、定期清掃で`rejected`にしてblobを削除します。時刻はその状態に移った`updated_at`を使います。再送時は新しいupload URLを取得します。`verified`は定期清掃の対象外です。
 - `bmz-player ir replay <SCORE_ID>`でダウンロードし、`bmz-player --boot-replay-file <PATH>`で再生できます。
 - BMZ Playerは、設定したIRと同じoriginから、最大4 MiBの公開リプレイをダウンロードします。この上限はCLIとG-BATTLEの両方に適用します。
+
+### ファイル形式とR2の圧縮
+
+`scores.replay_format` と `replay_objects.format` は受け渡すファイルの形式です。
+`replay_hash` / `hash` はそのファイル全体のSHA-256、`size_bytes` は同じファイルのバイト数です。
+新規保存時に圧縮を完了してからhashとformatをスコアに含めて署名します。
+送信・再送では保存済みファイルをそのままPUTします。既存の署名・送信待ち本文・ファイルは変更しません。
+backfillはファイルの内容から形式を判定します。
+
+| ファイル | format | storage_encoding | R2の内容 | 配信内容 |
+|---|---|---|---|---|
+| 旧・未移行 | bmz-replay-v1 | identity | TOML | 元のTOML |
+| 旧・移行済み | bmz-replay-v1 | gzip | TOMLをgzip圧縮 | 改行・空白を含む元のTOML |
+| 新規 | bmz-replay-gzip-v1 | identity | 受信したgzip | 受信したgzip |
+
+`stored_size_bytes` はR2上の物理サイズです。旧行は `identity`、物理サイズ未記録として扱います。
+rawとverifyはDBが `gzip` を指定した場合だけ内部圧縮を解除します。
+PUTは宣言と内容、単一member、CRC、展開上限4 MiB、UTF-8を確認します。TOMLの解釈はゲーム側で行います。
+Webは新旧とも `.bmzreplay`、`application/octet-stream` で配信します。HTTPの `Content-Encoding: gzip` は付けません。
+CLIとG-BATTLEはサイズとSHA-256を照合して読み込み、受信したファイルをそのまま保存します。
+[ローカルの再生・調査手順](score-persistence.md#リプレイファイル)も参照してください。
+
+### 導入・手動移行・復元
+
+1. D1に `0029_replay_storage.sql` まで適用してから、両方のformatとstorage_encodingを読めるWorkerを配備します。
+2. 旧クライアントのスコア・旧ファイルの送信と取得を確認してから、新クライアントを配布します。
+   旧クライアントで新規gzipを再生できる保証はありません。形式交渉や変換配信はありません。
+3. サーバー更新後に限り、必要に応じて管理者認証付きで `POST /api/v1/admin/replay-storage` を呼びます。
+   最初は次のJSONで試算します。1回の件数は1〜5件、既定1件、`dryRun` の既定はtrueです。
+
+```json
+{ "direction": "compress", "dryRun": true, "limit": 1, "after": "" }
+```
+
+応答とWorkerログに対象ID、結果、取得できた場合は変更前後の物理サイズ、次のカーソルを記録します。
+`next` を次回の `after` に指定し、nullまで進めます。実行時は先頭から `dryRun: false` で繰り返します。
+`verified` の旧形式で移行元のencodingが一致する行だけを処理します。
+`preview` は試算、`skipped` は圧縮効果なし、`changed` は切り替え済みです。
+
+元のサイズとhashを検証し、新しい世代のキーへ書き、読み戻したファイルでも両方を照合します。
+読み取り時点の行と削除予約を条件に、参照先・内部圧縮・物理サイズの更新、旧キーの削除予約、新キーの予約解除を一括確定します。
+旧キーと未採用の候補は24時間保持した後、毎時の `ir:storage-cleanup` で回収します。
+`conflict` は競合、`failed` は検証失敗や通信障害などです。ログと現行行を確認し、障害の解消後に同じカーソルから再実行します。
+応答が失われても採用済みの可能性があるため、キーを直接削除しないでください。最後に先頭から再走査して並行更新分も確認します。
+
+ロールバック時は圧縮ジョブを止め、対応Workerを維持して `direction: "restore"` を試算し、同じ手順で実行します。
+現行の内部gzipから元ファイルを新しいキーに復元し、同じ条件付き更新でidentityに戻します。
+復元失敗や競合を解消し、D1の `SELECT count(*) FROM replay_objects WHERE storage_encoding = 'gzip'` が0であることと旧ファイルの取得・再検証を確認するまで旧Workerへ戻せません。
+`rejected` の内部gzipが残る場合は定期清掃の削除成功を確認します。削除時に参照先と物理サイズを空にし、内部圧縮をidentityへ戻します。
+新形式のファイルは復元対象外です。新形式の利用開始後は両formatに対応したサーバーを維持してください。追加列は残します。
 
 ## 改ざん検出（evidence）
 
@@ -1005,7 +1055,7 @@ payloadと署名は次のとおりです。
 
 - 送信の直前にdevice keyで署名し、サーバーでは`signed_backfill`として保存します。
 - `source_kind`、1P / 2Pの配置、実際に適用したDPオプションも送り、ランキング用の`double_option`とは別に、個別のスコアの履歴に保持します。
-- `--include-replay`を付けると、4 MiB以内のリプレイについてscore payloadにupload intentを付け、scoreが成功した後にreplay jobを作ります。上限を超える場合は対象の履歴IDと理由を表示し、スコアは送信対象に残します。`--dry-run`でもサイズを確認します。replay jobは通常のworkerか`ir sync`が処理します。
+- `--include-replay`を付けると、ファイルと展開後の両方が4 MiB以内のリプレイについてscore payloadにupload intentを付け、scoreが成功した後にreplay jobを作ります。上限を超える場合は対象の履歴IDと理由を表示し、スコアは送信対象に残します。`--dry-run`でもサイズを確認します。replay jobは通常のworkerか`ir sync`が処理します。
 - 一括送信の`pass_notes`は保存済みの判定数から作り、`empty_poor`を除きます。BMZのローカル履歴でBP・CBに同数の未処理ノーツが記録されている場合は、総ノーツ数からその数を引きます。非消費BADなどで判定数と処理済み数が異なる途中FAILEDも、download-scoresで同じBP・CBに復元できます。
 - `pass_notes == notes`のまま保存されたFailedのスコアは、BP / CBの増分が同じ正の数で、そこから推定した処理済みの数が判定数と一致する場合だけ復元します。以前のbackfillと、`pass_notes`を省略していた以前の即時送信が対象です。非消費BADなどで判定数と処理済み数が異なる履歴は推定と一致しないため、取り込まずにエラーにします。
 - 履歴ごとのghostは、現在の`score_history`に保持していないため送りません。

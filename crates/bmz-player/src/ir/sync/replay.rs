@@ -157,6 +157,13 @@ pub(super) async fn submit_replay_job(
     if delete_state != ClaimedJobDeleteState::Active {
         return Ok(Some(delete_state));
     }
+    if let Some(required) = target.required_hash {
+        use sha2::{Digest, Sha256};
+        anyhow::ensure!(
+            crate::storage::common::hash_to_hex(&Sha256::digest(&bytes)) == required,
+            "saved replay hash mismatch"
+        );
+    }
     client.upload_replay(&target.upload_url, bytes).await?;
     let verify = client.verify_replay(&payload.remote_score_id).await?;
     ensure_replay_verified(&verify.status)?;

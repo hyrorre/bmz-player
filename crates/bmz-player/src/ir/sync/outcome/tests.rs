@@ -26,6 +26,101 @@ fn logs(data: &ProfileTestDir) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
+async fn replay_jobs_retry_existing_files_without_reencoding() {
+    use crate::storage::network_db::IrSendingLease;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let data = ProfileTestDir::new();
+    let mut boot = data.boot();
+    let root = &boot.profile_paths.root_dir;
+    let mut job = claimed_job(&mut boot.network_db, IrJobKind::Replay, "bmz");
+    job.payload_json = r#"{"remote_score_id":"remote"}"#.into();
+    let mut lease = IrSendingLease { updated_at: 100, attempt_count: job.attempt_count };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut provider = IrProviderConfig::bmz_ir();
+    provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+    let gzip = crate::storage::common::hex_to_hash::<85>(
+        include_str!("../../../../tests/fixtures/replay-gzip.hex").lines().nth(1).unwrap(),
+    )
+    .unwrap();
+    for (path, bytes) in [
+        ("old.toml", b"version = 5\r\n# legacy  \r\n".as_slice()),
+        ("new.bmzreplay", gzip.as_slice()),
+    ] {
+        std::fs::write(root.join(path), bytes).unwrap();
+        for mismatch in [true, false, false] {
+            let serve = async {
+                let hash = if mismatch {
+                    "00".repeat(32)
+                } else {
+                    bmz_updater::manifest::hash_file(&root.join(path)).unwrap()
+                };
+                let target = serde_json::json!({"upload_url":format!("{}/put",provider.base_url),"required_hash":hash});
+                for (request, reply) in [
+                    ("POST /api/v1/scores/remote/replay/upload-url ", target.to_string()),
+                    ("PUT /put ", "{}".into()),
+                    (
+                        "POST /api/v1/scores/remote/replay/verify ",
+                        r#"{"status":"verified"}"#.into(),
+                    ),
+                ] {
+                    let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    assert!(line.starts_with(request), "{line}");
+                    let mut length = 0;
+                    loop {
+                        line.clear();
+                        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                            length = n.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                    if request.starts_with("PUT") {
+                        let mut body = vec![0; length];
+                        stream.read_exact(&mut body).await.unwrap();
+                        assert_eq!(body, bytes);
+                    }
+                    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",reply.len()).as_bytes()).await.unwrap();
+                    if mismatch {
+                        break;
+                    }
+                }
+            };
+            let check = PreSendDeleteCheck::new(
+                &mut boot.network_db,
+                &job,
+                100,
+                std::time::Instant::now(),
+                &mut lease,
+            );
+            let credentials = IrStoredCredentials {
+                provider: "bmz".into(),
+                origin: String::new(),
+                account_id: "account".into(),
+                display_name: String::new(),
+                access_token: "test".into(),
+                refresh_token: String::new(),
+                expires_at: None,
+            };
+            let send = submit_ir_job(root, &provider, &job, Some(path), credentials, false, check);
+            let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(send, serve)
+            })
+            .await
+            .unwrap();
+            if mismatch {
+                assert!(result.err().unwrap().to_string().contains("hash mismatch"));
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn replay_size_limit_stops_auto_retry_only_for_permanent_replay_failures() {
     use crate::storage::network_db::{IR_JOB_NO_AUTO_RETRY_AT, IrSendingLease};
     use reqwest::StatusCode;

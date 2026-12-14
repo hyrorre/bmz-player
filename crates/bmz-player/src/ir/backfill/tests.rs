@@ -841,6 +841,36 @@ fn paging_fixture(histories: usize) -> (ScoreDatabase, LibraryDatabase, IrConfig
 }
 
 #[test]
+fn backfill_uses_file_bytes_for_both_formats() {
+    let root = tempfile::tempdir().unwrap();
+    let mut row = test_row();
+    row.replay_path = Some("replay.bin".into());
+    let options = IrLocalUploadOptions { include_replay: true, ..Default::default() };
+    for invalid in [b"".as_slice(), &[0xff]] {
+        std::fs::write(root.path().join("replay.bin"), invalid).unwrap();
+        assert!(replay_payload(root.path(), &row, &options, &mut Default::default()).is_err());
+    }
+    let gzip = hex_to_hash::<85>(
+        include_str!("../../../tests/fixtures/replay-gzip.hex").lines().nth(1).unwrap(),
+    )
+    .unwrap();
+    for (bytes, format) in
+        [(b"version = 5\n".as_slice(), "bmz-replay-v1"), (gzip.as_slice(), "bmz-replay-gzip-v1")]
+    {
+        std::fs::write(root.path().join("replay.bin"), bytes).unwrap();
+        let payload =
+            replay_payload(root.path(), &row, &options, &mut Default::default()).unwrap().unwrap();
+        assert_eq!(payload.format, format);
+        assert_eq!(payload.hash, hash_to_hex(&Sha256::digest(bytes)));
+        assert_eq!(
+            super::super::bmz_official::read_replay_for_upload(&root.path().join("replay.bin"))
+                .unwrap(),
+            bytes
+        );
+    }
+}
+
+#[test]
 fn replay_size_limit_includes_exactly_four_mib_and_keeps_larger_scores() {
     let root = tempfile::tempdir().unwrap();
     let (scores, library, config, ids) = paging_fixture(3);
