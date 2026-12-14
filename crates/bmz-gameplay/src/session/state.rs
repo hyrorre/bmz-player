@@ -17,6 +17,25 @@ impl ScratchMotion {
         held: &[LaneKeyHold; LANE_COUNT],
         legacy_delta_ms: &mut [i64; LANE_COUNT],
     ) {
+        self.advance_with_legacy_ms(
+            key_mode,
+            elapsed_us,
+            elapsed_us / 1000,
+            keyon,
+            held,
+            legacy_delta_ms,
+        );
+    }
+
+    pub(super) fn advance_with_legacy_ms(
+        &mut self,
+        key_mode: KeyMode,
+        elapsed_us: i64,
+        legacy_ms: i64,
+        keyon: &[Option<TimeUs>; LANE_COUNT],
+        held: &[LaneKeyHold; LANE_COUNT],
+        legacy_delta_ms: &mut [i64; LANE_COUNT],
+    ) {
         if elapsed_us <= 0 {
             return;
         }
@@ -35,8 +54,8 @@ impl ScratchMotion {
                 self.signed_us[side] = self.signed_us[side].saturating_add(sign * elapsed_us);
             }
             // Preserve beatoraja's integer millisecond phase and wrap period.
-            legacy_delta_ms[i] = (legacy_delta_ms[i] + sign * (elapsed_us / 1_000) * 2)
-                .rem_euclid(SCRATCH_ANGLE_PERIOD_MS);
+            legacy_delta_ms[i] =
+                (legacy_delta_ms[i] + sign * legacy_ms * 2).rem_euclid(SCRATCH_ANGLE_PERIOD_MS);
         }
     }
 }

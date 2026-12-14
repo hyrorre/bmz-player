@@ -3,6 +3,29 @@ use crate::config::profile_config::ProfileConfig;
 use std::fs;
 
 #[test]
+fn scratchangle_export_counts_each_audio_sample_once_during_ready() {
+    use bmz_core::{input::ScratchDirection, lane::Lane, time::TimeUs};
+    let fixture = Fixture::new();
+    let mut sim = fixture.simulation();
+    // READY runs from 200 to 400 ms. Start a hold at -200 ms of chart time.
+    sim.advance_to(9_600, |_| Ok(())).unwrap();
+    let lane = Lane::Scratch.index();
+    let session = &mut sim.prepared.play.session;
+    session.lane_keyon_started_at[lane] = Some(TimeUs(-200_000));
+    session.lane_key_hold[lane].direction = Some(ScratchDirection::Up);
+    for (samples, us) in [(24, 500), (48, 1000), (4800, 100_000)] {
+        sim.advance_to(9_600 + samples, |_| Ok(())).unwrap();
+        let session = &sim.prepared.play.session;
+        assert_eq!(session.scratch_motion.held_us[0], us);
+        assert_eq!(session.scratch_motion.signed_us[0], us);
+        assert_eq!(session.lane_scratch_angle_delta_ms[lane], 2 * (us / 1000));
+    }
+    sim.prepared.play.session.lane_keyon_started_at[lane] = None;
+    sim.advance_to(14_448, |_| Ok(())).unwrap();
+    assert_eq!(sim.prepared.play.session.scratch_motion.held_us[0], 100_000);
+}
+
+#[test]
 fn invisible_note_override_reaches_autoplay_and_replay_export_sessions() {
     let mut fixture = Fixture::new();
     fixture.save_replay();
