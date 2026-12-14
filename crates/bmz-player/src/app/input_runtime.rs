@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
+use super::Stroke;
 use bmz_core::input::InputKind;
 use bmz_gameplay::input::backend::{
     DeviceId, DeviceInputEvent, DeviceTimestamp, PhysicalControl, monotonic_timestamp_ns,
 };
 use bmz_gameplay::input::bounce::{InputBounceConfig, InputBounceFilter};
-use winit::event::{ElementState, KeyEvent};
+use winit::event::ElementState;
 use winit::keyboard::PhysicalKey;
 
 use crate::config::profile_config::InputActionConfig;
@@ -26,8 +27,15 @@ pub(super) struct ControlInputEvent {
 }
 
 impl ControlInputEvent {
-    pub(super) fn keyboard(event: &KeyEvent) -> Self {
-        Self::keyboard_parts(event.physical_key, event.state, event.repeat)
+    pub(super) fn keyboard(event: &Stroke) -> Self {
+        Self {
+            device: W_KEYBOARD_DEVICE_ID,
+            physical: physical_key_to_control(event.physical_key),
+            pressed: event.state == ElementState::Pressed,
+            repeat: event.repeat,
+            timestamp: event.timestamp,
+            synthesized_analog_axis: false,
+        }
     }
 
     pub(super) fn keyboard_parts(
@@ -35,14 +43,14 @@ impl ControlInputEvent {
         state: ElementState,
         repeat: bool,
     ) -> Self {
-        Self {
-            device: W_KEYBOARD_DEVICE_ID,
-            physical: physical_key_to_control(physical_key),
-            pressed: state == ElementState::Pressed,
+        Self::keyboard(&Stroke {
+            physical_key,
+            state,
             repeat,
             timestamp: DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns()),
-            synthesized_analog_axis: false,
-        }
+            text: None,
+            native: false,
+        })
     }
 
     pub(super) fn gamepad(device: DeviceId, name: &str, pressed: bool) -> Self {
@@ -81,6 +89,7 @@ impl ControlInputEvent {
 /// app全体で共有する押下集合とkeyboard bounce状態。
 #[derive(Default)]
 pub(super) struct AppInputRuntime {
+    pub(super) keyboard: super::keyboard::KeyboardState,
     pub(super) start_held: bool,
     pub(super) select_held: bool,
     pub(super) select_e_action_holds: HashSet<InputActionConfig>,
@@ -306,7 +315,16 @@ impl AppInputRuntime {
         }
     }
 
+    #[cfg(windows)]
+    pub(super) fn reset_keyboard_holds(&mut self) {
+        self.keyboard = Default::default();
+        self.pressed_play_inputs.retain(|(device, _)| *device != W_KEYBOARD_DEVICE_ID);
+        self.select_navigation_holds.retain(|(device, _)| *device != W_KEYBOARD_DEVICE_ID);
+        self.app_bounce_filter.clear();
+    }
+
     pub(super) fn handle_focus_lost(&mut self) -> InputReleaseBatch {
+        self.keyboard = Default::default();
         self.discard_gamepad_output_until_resynced = true;
         self.pressed_play_inputs.clear();
         self.select_navigation_holds.clear();

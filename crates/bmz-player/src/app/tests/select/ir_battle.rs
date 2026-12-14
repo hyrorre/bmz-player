@@ -49,7 +49,7 @@ fn keyboard(app: &mut WinitApp, seed: &winit::event::KeyEvent, key: KeyCode, pre
     event.text = None;
     event.state = if pressed { ElementState::Pressed } else { ElementState::Released };
     event.repeat = false;
-    app.route_keyboard_input(&event);
+    app.route_keyboard_input(&Stroke::window(&event));
 }
 
 fn gamepad(app: &mut WinitApp, device: DeviceId, name: &str, pressed: bool) {

@@ -45,6 +45,10 @@ pub struct InputCapture {
     name: &'static str,
     #[cfg(not(target_os = "macos"))]
     native_keyboard: Arc<AtomicBool>,
+    #[cfg(windows)]
+    keyboard_failed: Arc<AtomicBool>,
+    #[cfg(windows)]
+    pub(crate) keyboard_ui: super::keyboard::KeyboardUi,
 }
 
 impl InputCapture {
@@ -79,6 +83,12 @@ impl InputCapture {
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let native_keyboard = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        let keyboard_ui = super::keyboard::KeyboardUi::default();
+        #[cfg(windows)]
+        let keyboard_failed = Arc::new(AtomicBool::new(false));
+        #[cfg(windows)]
+        let (ui, failed) = (keyboard_ui.clone(), keyboard_failed.clone());
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let (worker_state, worker_stop, native_status) =
             (state.clone(), stop.clone(), native_keyboard.clone());
@@ -94,6 +104,10 @@ impl InputCapture {
             )
             .map_err(|error| tracing::error!(%error, "independent keyboard capture unavailable"))
             .ok();
+            #[cfg(windows)]
+            if native.is_none() {
+                failed.store(true, Ordering::Release);
+            }
             #[cfg(not(windows))]
             let _ = (bridge, native_status);
             let mut last_devices = Instant::now() - Duration::from_secs(1);
@@ -111,8 +125,16 @@ impl InputCapture {
                 };
                 #[cfg(windows)]
                 if let Some(native) = &mut native {
-                    native_status.store(native.attach(owner).is_ok(), Ordering::Release);
-                    native.poll(route.as_deref());
+                    if owner != 0 && !failed.load(Ordering::Acquire) {
+                        match native.attach(owner) {
+                            Ok(()) => native_status.store(true, Ordering::Release),
+                            Err(error) => {
+                                tracing::error!(%error,"Raw Input unavailable; using winit");
+                                failed.store(true, Ordering::Release);
+                            }
+                        }
+                    }
+                    native.poll(route.as_deref().filter(|_| !failed.load(Ordering::Acquire)), &ui);
                 }
                 #[cfg(not(windows))]
                 let _ = owner;
@@ -209,6 +231,10 @@ impl InputCapture {
             name,
             #[cfg(not(target_os = "macos"))]
             native_keyboard,
+            #[cfg(windows)]
+            keyboard_ui,
+            #[cfg(windows)]
+            keyboard_failed,
         })
     }
 
@@ -259,6 +285,10 @@ impl InputCapture {
         if wake && let Some(thread) = &self.thread {
             thread.thread().unpark();
         }
+    }
+    #[cfg(windows)]
+    pub(crate) fn keyboard_failed(&self) -> bool {
+        self.keyboard_failed.load(Ordering::Acquire)
     }
     pub fn native_keyboard_enabled(&self) -> bool {
         #[cfg(all(target_os = "linux", feature = "linux-evdev"))]

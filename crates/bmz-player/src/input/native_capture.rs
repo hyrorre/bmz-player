@@ -3,7 +3,7 @@
 use super::{capture::InputRoute, rawinput::RawInputBridge};
 use anyhow::{Result, bail};
 use bmz_gameplay::input::backend::{DeviceTimestamp, monotonic_timestamp_ns};
-use std::{collections::HashSet, mem::size_of, ptr};
+use std::{mem::size_of, ptr};
 use windows_sys::Win32::{
     Foundation::*,
     System::LibraryLoader::GetModuleHandleW,
@@ -19,8 +19,7 @@ pub struct NativeCapture {
     owner: usize,
     bridge: Option<RawInputBridge>,
     hid: bool,
-    pressed: HashSet<PhysicalKey>,
-    input: Option<super::shared::SharedInputBackend>,
+    delivery: super::keyboard::KeyboardDelivery,
 }
 
 impl NativeCapture {
@@ -55,7 +54,7 @@ impl NativeCapture {
         if hwnd.is_null() {
             bail!("failed to create input message window: {}", unsafe { GetLastError() });
         }
-        Ok(Self { hwnd, owner: 0, bridge, hid, pressed: HashSet::new(), input: None })
+        Ok(Self { hwnd, owner: 0, bridge, hid, delivery: Default::default() })
     }
 
     pub fn attach(&mut self, owner: usize) -> Result<()> {
@@ -84,46 +83,12 @@ impl NativeCapture {
         Ok(())
     }
 
-    pub fn poll(&mut self, route: Option<&InputRoute>) {
-        let same = match (&self.input, route) {
-            (Some(input), Some(route)) => input.same_source(&route.input),
-            (None, None) => true,
-            _ => false,
-        };
-        if !same {
-            if let Some(input) = &self.input {
-                for key in self.pressed.drain() {
-                    if let Some(event) = super::winit::physical_key_to_device_input(
-                        key,
-                        winit::event::ElementState::Released,
-                        false,
-                    ) {
-                        input.push_shared_event(event);
-                    }
-                }
-            }
-            self.input = route.map(|route| route.input.clone());
-        }
-        let active = route.filter(|route| {
-            route.focused
-                && route.keyboard_enabled
-                && super::capture::foreground_matches(self.owner)
-        });
-        if active.is_none() && !self.pressed.is_empty() {
-            if let Some(route) = route {
-                for key in self.pressed.drain() {
-                    if let Some(event) = super::winit::physical_key_to_device_input(
-                        key,
-                        winit::event::ElementState::Released,
-                        false,
-                    ) {
-                        route.input.push_shared_event(event);
-                    }
-                }
-            } else {
-                self.pressed.clear();
-            }
-        }
+    pub fn poll(&mut self, route: Option<&InputRoute>, ui: &super::keyboard::KeyboardUi) {
+        let requested = ui.requested();
+        let foreground = self.owner != 0 && super::capture::foreground_matches(self.owner);
+        self.delivery.set_route(
+            route.filter(|r| foreground && r.focused && r.keyboard_enabled).map(|r| &r.input),
+        );
         let mut message: MSG = unsafe { std::mem::zeroed() };
         while unsafe { PeekMessageW(&mut message, self.hwnd, 0, 0, PM_REMOVE) } != 0 {
             if let Some(bridge) = &self.bridge
@@ -144,10 +109,7 @@ impl NativeCapture {
                         size_of::<RAWINPUTHEADER>() as u32,
                     )
                 };
-                if read != u32::MAX
-                    && raw.header.dwType == RIM_TYPEKEYBOARD
-                    && let Some(route) = active
-                {
+                if read != u32::MAX && raw.header.dwType == RIM_TYPEKEYBOARD {
                     let key = unsafe { raw.data.keyboard };
                     let extension = if key.Flags & RI_KEY_E0 as u16 != 0 {
                         0xe000
@@ -179,31 +141,14 @@ impl NativeCapture {
                         continue;
                     }
                     let pressed = key.Flags & RI_KEY_BREAK as u16 == 0;
-                    let changed = if pressed {
-                        self.pressed.insert(physical)
-                    } else {
-                        self.pressed.remove(&physical)
-                    };
-                    if changed
-                        && let Some(mut event) = super::winit::physical_key_to_device_input(
-                            physical,
-                            if pressed {
-                                winit::event::ElementState::Pressed
-                            } else {
-                                winit::event::ElementState::Released
-                            },
-                            false,
-                        )
-                    {
-                        event.timestamp = timestamp;
-                        route.input.push_shared_event(event);
-                    }
+                    self.delivery.receive(ui, physical, pressed, timestamp, foreground);
                 }
             }
             unsafe {
                 DispatchMessageW(&message);
             }
         }
+        self.delivery.drained(requested);
     }
 }
 

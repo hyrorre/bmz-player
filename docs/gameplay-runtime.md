@@ -77,6 +77,16 @@ WSOLAの入力から除く範囲と、加工後に倍率換算位置へ戻す範
   message取得時に既存`monotonic_timestamp_ns()`でtimestampを確定します。
   foreground windowを入力スレッドでも確認します。キーのrepeat / releaseとscancodeは
   winitのPhysicalKeyと既存の共通`DeviceInputEvent`へ正規化します。
+  Auto / Raw Inputでは、判定用のPress / Releaseを入力スレッドから直接送り、画面用には
+  取得時刻を保ったままRepeatも含めて独立したキュー（最大4096件）へ送ります。
+  物理押下と判定で受理した押下を分け、判定経路を外したときは後者だけを解放します。
+  キー登録の開始・終了・対象変更時は画面用の世代を更新します。入力スレッドは
+  WM_INPUTを取り出し始める前に読んだ世代を、キューを空にしてから適用します。
+  旧世代のMakeは画面に渡さず、保持解除に必要なBreakは通します。あふれた場合は画面の保持をリセットします。
+- WindowsのRaw Input使用時は、WindowEventから割り当て操作を再配送しません。検索・テキスト編集・IMEはwinitに残します。
+  通常プレイ中はF1メニューを開いても判定を続けます。Practice設定はGUI優先で、E1/E2の押下と保持中の操作、
+  キーボードモードのレーン操作を優先します。仮想Shiftの解放補正はwinit経路だけに適用します。
+  Scancode Mapは独自に適用しません。旧設定の再登録については[入力設定](settings.md#キーボードのバックエンドwindows)を参照してください。
 - Windows HID Raw Inputは同じmessage threadが取得します。
   ゲームパッドのAutoはWGIのRawGameController APIを利用できる場合にgilrsを選び、
   利用できない場合はRaw Inputを選びます。設定の候補・読み込み時の補正・再初期化は

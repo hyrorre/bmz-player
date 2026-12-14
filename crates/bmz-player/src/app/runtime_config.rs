@@ -24,17 +24,25 @@ pub(super) fn play_input_backend_for_context(
 pub(super) fn keyboard_input_backend_for_config(
     config: &AppConfig,
 ) -> Option<KeyboardInputBackend> {
-    if !config.input.keyboard_enabled {
-        return None;
-    }
+    config.input.keyboard_enabled.then(|| configured_keyboard(config))
+}
+
+pub(super) fn configured_keyboard(config: &AppConfig) -> KeyboardInputBackend {
     match config.input.backend {
-        InputBackendKind::Auto if cfg!(target_os = "windows") => {
-            Some(KeyboardInputBackend::RawInput)
+        InputBackendKind::Auto | InputBackendKind::RawInput if cfg!(windows) => {
+            KeyboardInputBackend::RawInput
         }
-        InputBackendKind::RawInput if cfg!(target_os = "windows") => {
-            Some(KeyboardInputBackend::RawInput)
-        }
-        _ => Some(KeyboardInputBackend::Window),
+        _ => KeyboardInputBackend::Window,
+    }
+}
+
+impl KeyboardInputBackend {
+    pub(super) fn effective(self, failed: bool) -> Self {
+        if failed { Self::Window } else { self }
+    }
+
+    pub(super) fn accepts(self, native: bool) -> bool {
+        matches!((self, native), (Self::RawInput, true) | (Self::Window, false))
     }
 }
 

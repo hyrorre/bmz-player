@@ -73,11 +73,12 @@ impl WinitApp {
     }
 
     pub(super) fn keyboard_input_backend(&self) -> Option<KeyboardInputBackend> {
-        keyboard_input_backend_for_config(&self.boot.app_config)
+        keyboard_input_backend_for_config(&self.boot.app_config).map(|_| self.effective_keyboard())
     }
 
     pub(super) fn raw_input_keyboard_enabled(&self) -> bool {
-        self.keyboard_input_backend() == Some(KeyboardInputBackend::RawInput)
+        !cfg!(windows)
+            && self.keyboard_input_backend() == Some(KeyboardInputBackend::RawInput)
             && !self
                 .gamepad
                 .as_ref()
@@ -96,14 +97,15 @@ impl WinitApp {
     }
 
     /// WM_KEYUP can omit the first released Shift when both were held.
-    /// Repair app holds for either backend, and accepted winit lane inputs.
+    /// Only winit holds follow virtual Shift state.
     pub(super) fn reconcile_keyboard_modifier_releases(&mut self) {
-        if !self.ui.focused {
+        if !self.ui.focused || self.uses_raw_keyboard() {
             return;
         }
         let released: Vec<_> = crate::input::winit::released_shift_keys()
             .into_iter()
             .filter(|key| {
+                self.input.keyboard.captured.remove(key);
                 crate::input::winit::physical_key_to_control(*key).is_some_and(|control| {
                     self.input.source_held(crate::input::winit::W_KEYBOARD_DEVICE_ID, &control)
                 })
@@ -148,6 +150,12 @@ impl WinitApp {
 
         // backend 境界をまたいで押下状態を持ち越さない。設定パネルはプレイ中に
         // 編集できないため、ここでは focus loss と同じリセットで安全に揃えられる。
+        self.cancel_key_config_edit();
+        if let Some(ui) = &mut self.ui.egui {
+            ui.cancel_key_config_listening();
+            #[cfg(windows)]
+            ui.reset_raw_keys();
+        }
         let releases = self.input.handle_focus_lost();
         for event in releases.raw_keyboard {
             self.route_play_device_input(event);
@@ -173,6 +181,8 @@ impl WinitApp {
         if gamepad_changed {
             self.reinitialize_gamepad_backend(window);
         }
+        self.sync_keyboard_boundary();
+        self.sync_input_capture_target();
     }
 
     fn reinitialize_gamepad_backend(&mut self, window: &Window) {

@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use winit::event::{ElementState, Ime, KeyEvent};
+use winit::event::{ElementState, Ime};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 use crate::screens::select_model::MAX_SEARCH_HISTORY;
@@ -162,7 +162,7 @@ impl SelectSearchRuntime {
 
     pub(super) fn handle_key(
         &mut self,
-        event: &KeyEvent,
+        event: &super::Stroke,
         e_action_held: bool,
         in_settings: bool,
     ) -> SearchInputAction {

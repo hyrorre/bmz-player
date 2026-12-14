@@ -73,7 +73,7 @@ impl WinitApp {
                     "generation":input.generation(),
                     "requested_keyboard":format!("{:?}",self.boot.app_config.input.backend),
                     "keyboard_enabled":self.boot.app_config.input.keyboard_enabled,
-                    "native_keyboard_active":self.gamepad.as_ref().is_some_and(crate::input::capture::InputCapture::native_keyboard_enabled),
+                    "native_keyboard_active":(!cfg!(windows)||self.uses_raw_keyboard()) && self.gamepad.as_ref().is_some_and(crate::input::capture::InputCapture::native_keyboard_enabled),
                     "linux_gamepad_wait":if cfg!(target_os="linux") { Some("blocking_deadline_max_50ms") } else { None },
                     "linux_keyboard_route":if cfg!(target_os="linux") {
                         Some(if !self.boot.app_config.input.keyboard_enabled { "disabled" }

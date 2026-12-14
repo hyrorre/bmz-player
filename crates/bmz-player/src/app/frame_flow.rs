@@ -199,6 +199,7 @@ impl WinitApp {
     /// egui の 1 フレームを構築し、renderer へ描画データを渡す。
     /// `render_current_scene` の前に呼ぶこと。
     pub(super) fn run_egui_frame(&mut self, song_scan_status: Option<&str>) {
+        let keyboard_backend_status = self.keyboard_backend_status();
         let profile_change_available = self.profile_change_allowed();
         if let Some(egui) = self.ui.egui.as_mut() {
             egui.set_profile_change_available(profile_change_available);
@@ -337,6 +338,7 @@ impl WinitApp {
                 delete_score_dialog: self.select.delete_score_dialog.as_mut(),
                 obs_connection_status: &obs_connection_status,
                 connected_gamepads: &connected_gamepads,
+                active_keyboard_backend: keyboard_backend_status,
                 active_gamepad_backend: self
                     .gamepad
                     .as_ref()
@@ -353,6 +355,7 @@ impl WinitApp {
             egui.settings_save_finished(false, Ok(()));
         }
         self.ui.egui = Some(egui);
+        self.sync_keyboard_boundary();
         // Commands carry IDs/data only; UI reads task references without cloning
         // the queue on every frame.
         self.apply_egui_output(&window, output, profile_before);

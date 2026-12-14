@@ -84,10 +84,9 @@ use crate::config::settings_registry::SettingsEntryId;
 use crate::discord_presence::{DiscordPresence, DiscordPresenceConfig, DiscordPresenceHandle};
 use crate::generated_preview::fallback_preview_start_ms;
 use crate::i18n::{FluentArgs, Localizer};
+use crate::input::keyboard::Stroke;
 use crate::input::shared::SharedInputBackend;
-use crate::input::winit::{
-    W_KEYBOARD_DEVICE_ID, key_event_to_device_input, physical_key_to_control,
-};
+use crate::input::winit::{W_KEYBOARD_DEVICE_ID, physical_key_to_control};
 use crate::ir::table::{
     RIAN_TABLE_MANUAL_REFRESH_COOLDOWN, RIAN_TABLE_REFRESH_INTERVAL, RianTableIdentity,
     active_source_urls as active_rian_table_source_urls, is_rian_table_source,
@@ -228,6 +227,7 @@ mod input_resolve;
 mod input_runtime;
 mod integration_support;
 mod integrations;
+mod keyboard;
 mod maintenance;
 mod meta_image_animation;
 mod oraja_helper;

@@ -364,6 +364,7 @@ pub struct EguiRunContext<'a, 'practice> {
     pub obs_connection_status: &'a crate::obs::ObsConnectionStatus,
     /// 現在の backend が認識しているゲームパッド一覧。未初期化時は空。
     pub connected_gamepads: &'a [crate::input::gamepad::ConnectedGamepad],
+    pub active_keyboard_backend: &'static str,
     pub active_gamepad_backend: Option<&'static str>,
     pub audio_stream_info: Option<&'a bmz_audio::backend::cpal::CpalStreamInfo>,
     pub audio_open_error: Option<&'a str>,
@@ -566,6 +567,9 @@ pub struct SongScanRequest {
 
 /// egui の状態管理とフレーム構築を担うレイヤ。
 pub struct EguiLayer {
+    pub(super) text_focus: bool,
+    #[cfg(windows)]
+    pub(super) raw_keys: std::collections::HashSet<egui::Key>,
     pub(super) ctx: egui::Context,
     pub(super) state: egui_winit::State,
     /// egui の未指定テキストで最優先する地域別 CJK coverage。

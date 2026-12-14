@@ -1,0 +1,212 @@
+use super::*;
+use crate::config::key_config::{ScratchDirection, format_play_binding};
+use crate::config::profile_config::LaneConfig;
+use crate::input::keyboard::KeyboardDelivery;
+use bmz_gameplay::input::backend::DeviceTimestamp;
+
+const TARGET: KeyBindingTarget = KeyBindingTarget::Scratch {
+    lane: LaneConfig::Scratch,
+    direction: ScratchDirection::Up,
+    slot: KeyBindingSlot::KeyboardPrimary,
+};
+
+fn stroke(code: KeyCode, native: bool) -> Stroke {
+    Stroke {
+        physical_key: PhysicalKey::Code(code),
+        native,
+        repeat: false,
+        state: ElementState::Pressed,
+        timestamp: DeviceTimestamp::MonotonicNs(123),
+        text: None,
+    }
+}
+
+#[test]
+fn differing_ids_resolve_one_scratch_for_select_play_and_modifiers() {
+    for backend in [KeyboardInputBackend::Window, KeyboardInputBackend::RawInput] {
+        let raw = backend == KeyboardInputBackend::RawInput;
+        for native_first in [true, false] {
+            let mut profile = ProfileConfig::new_default("default", "Player", 0);
+            let events = [native_first, !native_first].map(|native| {
+                stroke(if native { KeyCode::CapsLock } else { KeyCode::ControlRight }, native)
+            });
+            let accepted = events.iter().filter(|e| backend.accepts(e.native)).collect::<Vec<_>>();
+            assert_eq!(accepted.len(), 1);
+            let key = accepted[0];
+            let name = physical_key_name(key.physical_key).unwrap();
+            assert_eq!(name, if raw { "CapsLock" } else { "RControl" });
+            apply_play_binding(&mut profile.input, KeyMode::K7, TARGET, &name).unwrap();
+            let saved = toml::to_string(&profile).unwrap();
+            let profile: ProfileConfig = toml::from_str(&saved).unwrap();
+            assert_eq!(format_play_binding(&profile, KeyMode::K7, TARGET), name);
+            let keys = SceneInputResolver::from_profile(&profile.input);
+            let play = play_option_input_for(&profile.input, KeyMode::K7);
+            let control = ControlInputEvent::keyboard(key);
+            assert_eq!(control.timestamp, key.timestamp);
+            let input = input_resolve::resolve_input(&keys, Some(&play), test_slots(), control);
+            assert_eq!(input.scene().select_lane().unwrap().lane, Lane::Scratch);
+            assert_eq!(input.play().unwrap().lane().unwrap().lane, Lane::Scratch);
+            assert!(matches!(
+                play_option_control_for_input(&input, true, false, Some(&play), &profile.input),
+                Some(PlayOptionControl::LaneCover(LaneCoverChange::Up))
+            ));
+            assert!(matches!(
+                play_option_control_for_input(&input, false, true, Some(&play), &profile.input),
+                Some(PlayOptionControl::GreenNumber(GreenNumberChange::Up))
+            ));
+        }
+    }
+}
+
+#[test]
+fn initialization_failure_and_disabled_gameplay_share_the_ui_path() {
+    let mut config = AppConfig::default();
+    for kind in [InputBackendKind::Auto, InputBackendKind::RawInput, InputBackendKind::Winit] {
+        config.input.backend = kind;
+        let path = configured_keyboard(&config);
+        assert_eq!(path.accepts(true), config.input.backend != InputBackendKind::Winit);
+        assert!(path.effective(true).accepts(false));
+        config.input.keyboard_enabled = false;
+        assert_eq!(configured_keyboard(&config), path);
+        assert_eq!(keyboard_input_backend_for_config(&config), None);
+    }
+}
+
+#[test]
+fn window_text_and_ime_remain_separate_from_game_strokes() {
+    let mut search = SelectSearchRuntime::new(Instant::now());
+    search.set_active(true);
+    let mut event = stroke(KeyCode::KeyA, false);
+    event.text = Some("a".into());
+    search.handle_key(&event, false, false);
+    search.apply_ime(&winit::event::Ime::Preedit("あ".into(), None));
+    assert_eq!(
+        search.handle_key(&stroke(KeyCode::Enter, false), false, false),
+        SearchInputAction::Consumed
+    );
+    search.apply_ime(&winit::event::Ime::Commit("亜".into()));
+    assert_eq!(search.trimmed_query(), "a亜");
+}
+
+#[test]
+fn first_native_modifier_bypasses_gui_in_both_orders() {
+    let profile = crate::config::play_input::default_profile_input();
+    let play = play_option_input_for(&profile, KeyMode::K7);
+    for code in [KeyCode::KeyQ, KeyCode::KeyW] {
+        for first in [true, false] {
+            let mut handled = 0;
+            for native in [first, !first] {
+                let key = stroke(if native { code } else { KeyCode::Enter }, native);
+                if !native {
+                    assert!(!keyboard::window_text_allowed(false, false, handled != 0, false));
+                }
+                if KeyboardInputBackend::RawInput.accepts(key.native) {
+                    assert!(keyboard_input_bypasses_egui(
+                        true,
+                        false,
+                        false,
+                        false,
+                        physical_key_to_control(key.physical_key).as_ref(),
+                        Some(&play)
+                    ));
+                    handled += 1;
+                }
+            }
+            assert_eq!(handled, 1);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Windows event loop and hidden window"]
+fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
+    use winit::platform::windows::EventLoopBuilderExtWindows;
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    boot.app_config.input.gamepad_enabled = false;
+    boot.app_config.input.keyboard_enabled = false;
+    boot.app_config.input.backend = InputBackendKind::Auto;
+    let (tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        tx,
+        None,
+    )
+    .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+    app.ui.focused = true;
+    #[allow(deprecated)]
+    let window =
+        event_loop.create_window(Window::default_attributes().with_visible(false)).unwrap();
+    app.ui.egui = Some(EguiLayer::new(&window, false, vec![], app.jobs.ir_manual.clone()));
+    app.window = Some(Arc::new(window));
+    let queue = app.gamepad.as_ref().unwrap().keyboard_ui.clone();
+    let mut delivery = KeyboardDelivery::default();
+    assert!(app.uses_raw_keyboard());
+    assert_eq!(app.keyboard_input_backend(), None);
+    for egui in [true, false] {
+        apply_play_binding(&mut app.boot.profile_config.input, KeyMode::K7, TARGET, "RControl")
+            .unwrap();
+        if egui {
+            app.ui.egui.as_mut().unwrap().listen_for_test(KeyMode::K7, TARGET);
+        } else {
+            app.begin_key_config_edit(KeyMode::K7, TARGET);
+        }
+        app.sync_keyboard_boundary();
+        delivery.drained(queue.requested());
+        let key = stroke(KeyCode::CapsLock, true);
+        delivery.receive(&queue, key.physical_key, true, key.timestamp, true);
+        delivery.receive(&queue, key.physical_key, true, key.timestamp, true);
+        delivery.receive(&queue, key.physical_key, false, key.timestamp, true);
+        app.poll_keyboard();
+        assert_eq!(format_play_binding(&app.boot.profile_config, KeyMode::K7, TARGET), "CapsLock");
+        assert!(!app.ui.egui.as_ref().unwrap().key_config_listening());
+        assert!(app.select.key_config_edit.is_none());
+        assert!(!app.input.keyboard_key_held("CapsLock"));
+    }
+    delivery.drained(queue.requested());
+    let shift = stroke(KeyCode::ShiftLeft, true);
+    delivery.receive(&queue, shift.physical_key, true, shift.timestamp, true);
+    app.poll_keyboard();
+    app.reconcile_keyboard_modifier_releases();
+    assert!(app.input.keyboard_key_held("LShift"));
+    delivery.receive(&queue, shift.physical_key, false, shift.timestamp, true);
+    app.poll_keyboard();
+    assert!(!app.input.keyboard_key_held("LShift"));
+
+    // Cancel owns the break, even once the next target is armed.
+    app.begin_key_config_edit(KeyMode::K7, TARGET);
+    app.sync_keyboard_boundary();
+    delivery.drained(queue.requested());
+    let cancel = stroke(KeyCode::Escape, true);
+    delivery.receive(&queue, cancel.physical_key, true, cancel.timestamp, true);
+    app.poll_keyboard();
+    assert!(app.select.key_config_edit.is_none());
+    app.begin_key_config_edit(KeyMode::K7, TARGET);
+    app.sync_keyboard_boundary();
+    delivery.drained(queue.requested());
+    delivery.receive(&queue, cancel.physical_key, true, cancel.timestamp, true);
+    delivery.receive(&queue, cancel.physical_key, false, cancel.timestamp, true);
+    app.poll_keyboard();
+    assert!(app.select.key_config_edit.is_some());
+    assert!(app.select.select_exit_hold_started_at.is_none());
+
+    let before = app.boot.app_config.input.clone();
+    app.boot.app_config.input.backend = InputBackendKind::Winit;
+    app.apply_egui_input_config(&app.window.clone().unwrap(), &before);
+    assert!(app.select.key_config_edit.is_none());
+    assert!(!app.uses_raw_keyboard());
+    app.begin_key_config_edit(KeyMode::K7, TARGET);
+    assert!(app.prepare_keyboard(&stroke(KeyCode::ControlRight, false), false));
+    assert_eq!(format_play_binding(&app.boot.profile_config, KeyMode::K7, TARGET), "RControl");
+}

@@ -475,3 +475,6 @@ mod skin_more;
 #[cfg(windows)]
 #[path = "tests/startup_maintenance.rs"]
 mod startup_maintenance;
+#[cfg(windows)]
+#[path = "tests/windows_keyboard.rs"]
+mod windows_keyboard;

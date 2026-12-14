@@ -53,6 +53,20 @@ pub fn physical_key_to_device_input(
     state: ElementState,
     repeat: bool,
 ) -> Option<DeviceInputEvent> {
+    physical_key_to_device_input_at(
+        physical_key,
+        state,
+        repeat,
+        DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns()),
+    )
+}
+
+pub(super) fn physical_key_to_device_input_at(
+    physical_key: PhysicalKey,
+    state: ElementState,
+    repeat: bool,
+    timestamp: DeviceTimestamp,
+) -> Option<DeviceInputEvent> {
     if repeat {
         return None;
     }
@@ -61,7 +75,7 @@ pub fn physical_key_to_device_input(
         device: W_KEYBOARD_DEVICE_ID,
         control: physical_key_to_control(physical_key)?,
         kind: input_kind_from_element_state(state),
-        timestamp: DeviceTimestamp::MonotonicNs(monotonic_timestamp_ns()),
+        timestamp,
         bounce_policy: Default::default(),
     })
 }
