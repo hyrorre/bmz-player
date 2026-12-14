@@ -22,10 +22,42 @@ impl WinitApp {
         }) {
             return;
         }
+        #[cfg(windows)]
+        if let Some(pending) = &mut self.play.pending_play_preload
+            && let Some(deadline) = pending.pad_deadline
+        {
+            if self.gamepad.as_ref().is_some_and(|pad| !pad.gamepad_ready(deadline)) {
+                return;
+            }
+            pending.pad_deadline = None;
+            let slots = crate::input::gamepad::GamepadSlotMap::from_device_ids(
+                resolve_gamepad_runtime_slots(&self.boot.app_config.input, self.gamepad.as_ref()),
+            );
+            pending.gamepad_slots = slots;
+            if let Some(start) = &mut self.play.pending_play_start
+                && start.chart_id == pending.chart_id
+            {
+                let visual = &mut start.visual_input;
+                let input = &self.boot.profile_config.input;
+                visual.binding = crate::config::play::lane_binding_for_chart_with_slots(
+                    input,
+                    visual.key_mode,
+                    slots,
+                );
+                self.play.play_option_input = Some(PlayOptionInput::new(
+                    visual.key_mode,
+                    visual.binding.clone(),
+                    input,
+                    slots,
+                ));
+                self.sync_play_control_holds_from_pressed_controls();
+            }
+        }
         // 1) preload worker からの結果を受け取り (Decide 演出中でも受信して退避する)。
         if let Some(pending) = &self.play.pending_play_preload {
             match pending.rx.try_recv() {
                 Ok(result) => {
+                    let slots = pending.gamepad_slots;
                     self.play.pending_play_preload = None;
                     if result.generation != self.play.play_preload_generation {
                         tracing::debug!(
@@ -46,7 +78,9 @@ impl WinitApp {
                         }
                     } else {
                         match result.result {
-                            Ok(prepared) => {
+                            Ok(mut prepared) => {
+                                // The translator is built only when this session opens.
+                                prepared.session_options.gamepad_slots = slots;
                                 if let Some(diagnostic) =
                                     prepared.preloaded.chart.metadata.kaleid.diagnostics.first()
                                 {

@@ -128,15 +128,21 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             WindowEvent::KeyboardInput { event, .. } => {
                 if raw {
                     // Raw owns game and GUI navigation, even if WM_KEYDOWN arrives first.
-                    !keyboard::window_text_allowed(
+                    let allowed = keyboard::window_text_allowed(
                         self.search_text_active(),
                         self.ui.egui.as_ref().is_some_and(|ui| ui.editing_text()),
                         self.play_lane_value_changing(),
                         self.select.key_config_edit.is_some()
                             || self.ui.egui.as_ref().is_some_and(|ui| ui.key_config_listening()),
-                    )
+                    );
+                    !self.input.deliver_to_editor(event.physical_key, event.state, allowed)
                 } else {
-                    play_owns_keyboard_input && event.state == ElementState::Pressed
+                    let allowed =
+                        !play_owns_keyboard_input || event.state == ElementState::Released;
+                    if cfg!(windows) {
+                        self.input.deliver_to_editor(event.physical_key, event.state, allowed);
+                    }
+                    !allowed
                 }
             }
             WindowEvent::Ime(_) => play_owns_keyboard_input || select_navigation_pending,
@@ -162,7 +168,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
             && matches!(&event, WindowEvent::KeyboardInput { .. } | WindowEvent::Ime(_))
             && let (Some(window), Some(ui), Some(capture)) =
                 (&self.window, &mut self.ui.egui, &self.gamepad)
-            && ui.editing_text()
+            && (ui.editing_text() || ui.has_deferred_editor_events())
         {
             ui.defer_editor_event(window, &event, &capture.keyboard_ui);
             return;
@@ -225,21 +231,25 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 } else if raw
                     && !is_synthetic
                     && event.state == ElementState::Pressed
-                    && !self.ui.egui.as_ref().is_some_and(|ui| {
-                        ui.editing_text()
-                            || ui.key_config_listening()
-                            || ui.blocks_game_input(false)
-                    })
-                    && self.select.key_config_edit.is_none()
-                    && !select_navigation_pending
                     && self.ui.focused
-                    && self.jobs.profile_change.is_none()
-                    && !egui_consumed
                     && matches!(self.view_state(), AppViewState::Select)
                     && !in_settings_stack(&self.select.folder_stack)
                 {
-                    // The opener and subsequent text share the same ordered stream.
-                    self.window_search_input(&Stroke::window(&event), search_paste);
+                    #[cfg(windows)]
+                    {
+                        let editable = !egui_consumed
+                            && !select_navigation_pending
+                            && self.jobs.profile_change.is_none()
+                            && self.select.key_config_edit.is_none()
+                            && !self.ui.egui.as_ref().is_some_and(|ui| {
+                                ui.editing_text()
+                                    || ui.key_config_listening()
+                                    || ui.blocks_game_input(false)
+                            });
+                        self.window_search_edit(editable.then(|| {
+                            super::search_input::Edit::Key(Stroke::window(&event), search_paste)
+                        }));
+                    }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
@@ -277,6 +287,11 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     || practice_overlay
                     || egui_consumed
                 {
+                    return;
+                }
+                #[cfg(windows)]
+                if raw && self.search_text_active() {
+                    self.window_search_edit(Some(super::search_input::Edit::Ime(ime)));
                     return;
                 }
                 self.route_ime_event(&ime);
@@ -349,11 +364,9 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                         egui.reset_raw_keys();
                     }
                     self.cancel_key_config_edit();
+                    self.input.window_egui.clear();
                     let releases = self.input.handle_focus_lost();
-                    for event in releases.raw_keyboard {
-                        self.route_play_device_input(event);
-                    }
-                    for event in releases.window_keyboard {
+                    for event in releases {
                         self.route_play_device_input(event);
                     }
                     self.sync_select_holds_from_pressed_controls();
@@ -559,17 +572,6 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         }
     }
 
-    fn device_event(
-        &mut self,
-        _event_loop: &ActiveEventLoop,
-        _device_id: winit::event::DeviceId,
-        event: DeviceEvent,
-    ) {
-        if let DeviceEvent::Key(raw) = event {
-            self.route_raw_keyboard_gameplay_input(raw.physical_key, raw.state);
-        }
-    }
-
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppUserEvent) {
         match event {
             AppUserEvent::LatencyProbe(ticket) => {
@@ -660,9 +662,6 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
         }
         self.apply_pending_viewer_seek(false);
         self.update_event_loop_probe_context();
-        if std::mem::take(&mut self.ui.device_events_reconfigure_pending) {
-            self.configure_device_events(event_loop);
-        }
         let pending_before = self.has_pending_skin_reload();
         if pending_before {
             let drain_start = Instant::now();

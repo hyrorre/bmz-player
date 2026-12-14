@@ -39,9 +39,7 @@ use bmz_render::snapshot::{
 use bmz_video::VideoBgaDecoder;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{
-    DeviceEvent, ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent,
-};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopProxy};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::monitor::{MonitorHandle, VideoModeHandle};
@@ -276,6 +274,8 @@ mod result_timing_support;
 mod rival_sync;
 mod runtime_state;
 mod scene_input;
+#[cfg(windows)]
+mod search_input;
 mod select_archive_preload;
 mod select_assets;
 #[path = "app/select_course_builder.rs"]

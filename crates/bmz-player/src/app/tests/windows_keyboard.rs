@@ -148,7 +148,10 @@ fn verify_registration(app: &mut WinitApp, event_loop: &EventLoop<AppUserEvent>)
         assert!(Instant::now() < deadline && !capture.keyboard_failed());
         std::thread::sleep(Duration::from_millis(1));
     }
-    capture.settle_gamepad(Duration::from_secs(5));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !capture.gamepad_ready(deadline) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(capture.name(), crate::input::capture::InputCapture::KEYBOARD_ONLY);
     let target = registered_keyboard_target();
     assert_ne!(target, 0);
@@ -156,14 +159,12 @@ fn verify_registration(app: &mut WinitApp, event_loop: &EventLoop<AppUserEvent>)
         let before = app.boot.app_config.input.clone();
         app.boot.app_config.input.backend = backend;
         app.apply_egui_input_config(&window, &before);
-        assert!(!app.ui.device_events_reconfigure_pending);
         assert_eq!(registered_keyboard_target(), target);
     }
     for enabled in [true, false] {
         let before = app.boot.app_config.input.clone();
         app.boot.app_config.input.keyboard_enabled = enabled;
         app.apply_egui_input_config(&window, &before);
-        assert!(!app.ui.device_events_reconfigure_pending);
         assert_eq!(registered_keyboard_target(), target);
     }
     // Exercise the owner-thread replacement even without a connected pad.
@@ -322,15 +323,19 @@ fn verify_search_ownership(app: &mut WinitApp) {
             app.sync_keyboard_boundary();
             delivery.drained(queue.requests().0);
             let command = stroke(code, true);
+            let mut repeat = letter.clone();
+            repeat.repeat = true;
             if !raw_first {
                 app.window_search_input(&letter, None);
+                app.window_search_input(&repeat, None);
             }
-            for pressed in [true, false] {
+            for pressed in [true, true, false] {
                 delivery.receive(&queue, command.physical_key, pressed, command.timestamp, true);
             }
             app.poll_keyboard();
             if raw_first {
                 app.window_search_input(&letter, None);
+                app.window_search_input(&repeat, None);
             }
             assert!(app.select.search.is_active());
             assert_eq!(app.select.search.trimmed_query(), "");
@@ -448,7 +453,10 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
         std::thread::sleep(Duration::from_millis(1));
     }
     resume.send(()).unwrap();
-    capture.settle_gamepad(Duration::from_secs(5));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !capture.gamepad_ready(deadline) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
     while !capture.has_gamepad_backend() {
         assert!(Instant::now() < deadline);
@@ -459,7 +467,8 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
     assert_eq!(registered_target(5), hwnd);
     capture.replace_gamepad(Some(GamepadBackendKind::RawInput), configs).unwrap();
     blocked.recv_timeout(Duration::from_secs(5)).unwrap();
-    capture.settle_gamepad(Duration::ZERO);
+    assert!(!capture.gamepad_ready(Instant::now() + Duration::from_secs(5)));
+    assert!(capture.gamepad_ready(Instant::now()));
     assert!(capture.pad_request_pending());
     resume.send(()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -526,6 +535,15 @@ fn both_listeners_use_capture_even_when_gameplay_keyboard_is_disabled() {
     delivery.receive(&queue, shift.physical_key, false, shift.timestamp, true);
     app.poll_keyboard();
     assert!(!app.input.keyboard_key_held("LShift"));
+
+    for native in [false, true] {
+        let mut key = stroke(KeyCode::ShiftLeft, native);
+        app.dispatch_keyboard(&key, false, false, None);
+        assert!(app.input.keyboard_key_held("LShift"));
+        key.state = ElementState::Released;
+        app.dispatch_keyboard(&key, false, true, None);
+        assert!(!app.input.keyboard_key_held("LShift"));
+    }
 
     // Cancel owns the break, even once the next target is armed.
     app.begin_key_config_edit(KeyMode::K7, TARGET);

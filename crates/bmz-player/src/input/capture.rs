@@ -193,13 +193,24 @@ impl InputCapture {
                 } else {
                     GamepadPollOutput::default()
                 };
+                // A focus round trip can complete during poll. Read the HID
+                // boundary and destination together after draining reports.
+                #[cfg(windows)]
+                let (route, owner) = if matches!(backend, Some(GamepadBackend::RawInput(_))) {
+                    let state = worker_state.lock().unwrap_or_else(|e| e.into_inner());
+                    delivery.set_hid_boundary(Some(state.route_changed_at));
+                    (state.route.clone(), state.owner_window)
+                } else {
+                    delivery.set_hid_boundary(None);
+                    (route, owner)
+                };
                 let active_route =
                     route.as_deref().filter(|route| route.focused && foreground_matches(owner));
                 delivery.set_route(active_route);
                 if let Some(route) = active_route {
                     for button in &output.buttons {
                         #[cfg(target_os = "linux")]
-                        if !linux_event_after_route(button.timestamp, route_changed_at) {
+                        if !event_after_route(button.timestamp, route_changed_at) {
                             continue;
                         }
                         let mut event = to_device_input_event(button);
@@ -369,27 +380,22 @@ impl InputCapture {
         Ok(())
     }
 
-    /// Only a play launch needs a stable device snapshot. Normal frames
-    /// and settings changes never wait for a driver. Discard a late result
-    /// on timeout instead of changing an active session's device IDs.
+    /// Poll once per preload update. Keep processing window events while
+    /// driver initialization and chart preparation run in parallel.
     #[cfg(windows)]
-    pub(crate) fn settle_gamepad(&self, timeout: Duration) {
-        let deadline = Instant::now() + timeout;
-        loop {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.pad_name != Self::CHANGING || state.owner_window == 0 {
-                return;
-            }
-            if Instant::now() >= deadline {
-                state.pending_pad = Some(None);
-                state.pad_name = Self::KEYBOARD_ONLY;
-                state.connected.clear();
-                tracing::warn!("gamepad initialization timed out before play");
-                return;
-            }
-            drop(state);
-            thread::sleep(Duration::from_millis(1));
+    pub(crate) fn gamepad_ready(&self, deadline: Instant) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.pad_name != Self::CHANGING || state.owner_window == 0 {
+            return true;
         }
+        if Instant::now() < deadline {
+            return false;
+        }
+        state.pending_pad = Some(None);
+        state.pad_name = Self::KEYBOARD_ONLY;
+        state.connected.clear();
+        tracing::warn!("gamepad initialization timed out before play");
+        true
     }
 
     /// Publish window focus even when the compositor is withholding redraws.
@@ -595,9 +601,15 @@ impl InputCapture {
         #[cfg(windows)]
         {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            if let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() {
-                self.state.lock().unwrap_or_else(|e| e.into_inner()).owner_window =
-                    handle.hwnd.get() as usize;
+            match window.window_handle().map(|handle| handle.as_raw()) {
+                Ok(RawWindowHandle::Win32(handle)) => {
+                    self.state.lock().unwrap_or_else(|e| e.into_inner()).owner_window =
+                        handle.hwnd.get() as usize;
+                }
+                _ => {
+                    self.keyboard_failed.store(true, Ordering::Release);
+                    anyhow::bail!("missing Win32 window handle");
+                }
             }
         }
         #[cfg(not(windows))]
@@ -637,6 +649,8 @@ impl MacKeyboard {
 
 #[derive(Default)]
 pub(super) struct ButtonDelivery {
+    #[cfg(windows)]
+    hid_boundary: Option<u128>,
     input: Option<SharedInputBackend>,
     pressed: std::collections::HashMap<
         (bmz_gameplay::input::backend::DeviceId, bmz_gameplay::input::backend::PhysicalControl),
@@ -645,6 +659,13 @@ pub(super) struct ButtonDelivery {
 }
 
 impl ButtonDelivery {
+    #[cfg(windows)]
+    fn set_hid_boundary(&mut self, boundary: Option<u128>) {
+        if self.hid_boundary != boundary {
+            self.set_route(None);
+            self.hid_boundary = boundary;
+        }
+    }
     #[cfg(target_os = "macos")]
     pub(super) fn active(&self) -> bool {
         self.input.is_some()
@@ -670,6 +691,10 @@ impl ButtonDelivery {
         self.input = route.map(|route| route.input.clone());
     }
     pub(super) fn push(&mut self, event: bmz_gameplay::input::backend::DeviceInputEvent) {
+        #[cfg(windows)]
+        if self.hid_boundary.is_some_and(|at| !event_after_route(event.timestamp, at)) {
+            return;
+        }
         let key = (event.device, event.control.clone());
         match event.kind {
             bmz_core::input::InputKind::Press => {
@@ -719,21 +744,21 @@ fn append_bounded<T>(destination: &mut Vec<T>, source: &mut Vec<T>, capacity: us
     destination.extend(source.drain(..accepted));
 }
 
-#[cfg(target_os = "linux")]
-fn linux_event_after_route(
+#[cfg(any(windows, target_os = "linux"))]
+fn event_after_route(
     timestamp: bmz_gameplay::input::backend::DeviceTimestamp,
     route_at: u128,
 ) -> bool {
     matches!(timestamp, bmz_gameplay::input::backend::DeviceTimestamp::MonotonicNs(ns) if ns >= route_at)
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[test]
 fn buffered_controller_event_cannot_enter_a_new_route() {
     use bmz_gameplay::input::backend::DeviceTimestamp::MonotonicNs;
-    assert!(!linux_event_after_route(MonotonicNs(99), 100));
-    assert!(linux_event_after_route(MonotonicNs(100), 100));
-    assert!(linux_event_after_route(MonotonicNs(101), 100));
+    assert!(!event_after_route(MonotonicNs(99), 100));
+    assert!(event_after_route(MonotonicNs(100), 100));
+    assert!(event_after_route(MonotonicNs(101), 100));
 }
 
 pub(super) fn foreground_matches(owner: usize) -> bool {
@@ -855,6 +880,44 @@ mod tests {
                 bmz_core::input::InputKind::Press,
             ]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn hid_reports_queued_across_focus_and_retry_do_not_enter_the_next_route() {
+        use bmz_core::input::InputKind::{Press, Release};
+        let mut delivery = ButtonDelivery::default();
+        let mut route = InputRoute {
+            input: SharedInputBackend::default(),
+            binding: LaneBinding { entries: Vec::new() },
+            focused: true,
+            keyboard_enabled: true,
+        };
+        let report = |ns| DeviceInputEvent {
+            device: DeviceId(1),
+            control: PhysicalControl::HidButton(1),
+            kind: Press,
+            timestamp: DeviceTimestamp::MonotonicNs(ns),
+            bounce_policy: Default::default(),
+        };
+        delivery.set_hid_boundary(Some(10));
+        delivery.set_route(Some(&route));
+        delivery.push(report(11));
+        delivery.set_hid_boundary(Some(20));
+        delivery.set_route(Some(&route));
+        delivery.push(report(19));
+        assert_eq!(
+            route.input.drain_events().iter().map(|e| e.kind).collect::<Vec<_>>(),
+            [Press, Release]
+        );
+        route.input = SharedInputBackend::default();
+        delivery.set_hid_boundary(Some(30));
+        delivery.set_route(Some(&route));
+        delivery.push(report(29));
+        delivery.push(report(31));
+        let events = route.input.drain_events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].timestamp, report(31).timestamp);
     }
 
     #[test]

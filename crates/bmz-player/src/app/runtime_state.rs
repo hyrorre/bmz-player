@@ -424,9 +424,6 @@ pub(super) struct UiRuntimeState {
     pub(super) applied_monitor_name: String,
     /// 排他surface初期化失敗後、この起動セッションだけBorderlessを維持する。
     pub(super) exclusive_fullscreen_fallback_active: bool,
-    /// キーボード backend 変更後、次の about_to_wait で winit の
-    /// DeviceEvent 購読を更新する。
-    pub(super) device_events_reconfigure_pending: bool,
     /// ウィンドウがフォーカスを持っているか。フレームレート上限の切替に使う。
     pub(super) focused: bool,
     /// 直近のマウスカーソル移動 / 操作時刻。カーソル非表示判定に使う。
