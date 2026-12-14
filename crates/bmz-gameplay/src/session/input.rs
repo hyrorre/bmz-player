@@ -327,12 +327,14 @@ pub fn present_inputs_after_scoring_closed(session: &mut GameSession, audio_now:
         if let Some(replay_lane_mask) = &session.replay_lane_mask {
             inputs.retain(|input| replay_lane_mask[input.lane.index()]);
         }
-        let inputs = inputs
-            .into_iter()
-            .map(|input| project_replay_input(session, input))
-            .collect::<Vec<_>>();
-        update_lane_key_states(session, &inputs);
-        for input in inputs {
+        // Drain the replay cursor, but after settlement only finish existing holds.
+        // Skipping presses before projection also preserves the dynamic 7→9 scratch lane.
+        for input in inputs.into_iter().filter(|input| input.kind == InputKind::Release) {
+            let input = project_replay_input(session, input);
+            if !session.lane_key_hold[input.lane.index()].is_held() {
+                continue;
+            }
+            update_lane_key_states(session, &[input]);
             present_unscored_input(session, input);
         }
     }
