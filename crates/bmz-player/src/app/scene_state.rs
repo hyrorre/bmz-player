@@ -608,60 +608,46 @@ impl WinitApp {
         chart_id: i64,
         chart_hint: Option<&ChartListItem>,
     ) -> DifficultyTableText {
-        if let Some(table_text) = self.select.select_items.iter().find_map(|item| match item {
-            SelectItem::Chart(row)
-                if row.chart.as_ref().is_some_and(|chart| chart.chart_id == chart_id) =>
-            {
-                row.table_text.is_table_song().then(|| row.table_text.clone())
-            }
-            _ => None,
-        }) {
-            return table_text;
-        }
-        let selected = self.select.select_items.get(self.select.selected_index);
-        let source_hint = table_source_url_from_context(&self.select.folder_stack, selected);
-        let source_order = table_source_order(&self.boot.app_config);
-
-        let chart = chart_hint.cloned().or_else(|| self
-            .select.select_items
-            .iter()
-            .find_map(|item| match item {
+        if !self.viewer_mode
+            && let Some(table_text) = self.select.select_items.iter().find_map(|item| match item {
                 SelectItem::Chart(row)
                     if row.chart.as_ref().is_some_and(|chart| chart.chart_id == chart_id) =>
                 {
-                    row.chart.clone()
+                    row.table_text.is_table_song().then(|| row.table_text.clone())
                 }
                 _ => None,
             })
-            )
-            .or_else(|| {
-                self.boot
-                    .library_db
-                    .list_charts_by_ids(&[chart_id])
-                    .map_err(|error| {
-                        tracing::warn!(%error, chart_id, "failed to load chart for table skin text");
-                        error
-                    })
-                    .ok()
-                    .and_then(|mut charts| charts.pop())
-            });
+        {
+            return table_text;
+        }
+        let selected = self.select.select_items.get(self.select.selected_index);
+        let source_hint = if self.viewer_mode {
+            None
+        } else {
+            table_source_url_from_context(&self.select.folder_stack, selected)
+        };
+        let source_order = table_source_order(&self.boot.app_config);
 
+        let chart = chart_hint.cloned().or_else(|| self.skin_attempt_chart(chart_id));
         let Some(chart) = chart else {
             return DifficultyTableText::default();
         };
 
-        difficulty_table_text_for_chart_with_active_sources(
-            &self.boot.library_db,
-            &chart,
-            &source_order,
-            source_hint.as_deref(),
-            Some(&source_order),
-        )
-        .map_err(|error| {
-            tracing::warn!(%error, chart_id, "failed to resolve difficulty table skin text");
-            error
-        })
-        .unwrap_or_default()
+        self.boot
+            .with_primary_library(|db| {
+                difficulty_table_text_for_chart_with_active_sources(
+                    db,
+                    &chart,
+                    &source_order,
+                    source_hint.as_deref(),
+                    Some(&source_order),
+                )
+            })
+            .map_err(|error| {
+                tracing::warn!(%error, chart_id, "failed to resolve difficulty table skin text");
+                error
+            })
+            .unwrap_or_default()
     }
 
     pub(super) fn capture_play_table_text_for_chart(&mut self, chart_id: i64) {

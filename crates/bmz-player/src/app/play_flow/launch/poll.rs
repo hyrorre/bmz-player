@@ -231,6 +231,7 @@ impl WinitApp {
             Err(error) => {
                 tracing::error!(chart_id, %error, "failed to open preloaded play audio");
                 self.abort_pending_play_start();
+                self.show_play_load_error(&format!("{error:#}"));
             }
         }
     }
@@ -356,7 +357,12 @@ impl WinitApp {
         // The overlay has no automatic wrapping. Put error-chain contexts on
         // separate lines so the path and OS error remain readable.
         args.set("error", error.replace(": ", ":\n"));
-        self.show_left_overlay_toast(text.format("toast-play-load-failed", &args));
+        let message = text.format("toast-play-load-failed", &args);
+        if self.viewer_mode {
+            self.show_play_toast(message);
+        } else {
+            self.show_left_overlay_toast(message);
+        }
     }
 
     /// Cancel the unstarted chart without discarding completed course stages.
@@ -391,6 +397,9 @@ impl WinitApp {
     }
 
     pub(super) fn abort_pending_play_start(&mut self) {
+        if self.return_from_select_viewer() {
+            return;
+        }
         self.clear_pending_play_start();
         // An audio-open / audio-start failure bounces the user back to the
         // select screen.  If they were in a course at the time, the course
@@ -489,6 +498,9 @@ impl WinitApp {
     }
 
     pub(super) fn refresh_play_target_from_source(&mut self) {
+        if self.viewer_mode {
+            return;
+        }
         if self
             .play
             .active_play

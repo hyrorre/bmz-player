@@ -2,6 +2,14 @@
 
 Play against a replay or an IR score, or change how fast a song plays.
 
+## Preview a chart in Viewer
+
+Close any menus or dialogs, then drop a chart onto the song selection screen to autoplay it. Drop another chart onto Viewer to switch charts. Press **Esc** to return to the same song selection screen.
+
+Dropping a chart onto `bmz-player.exe` on Windows or running `bmz-player "chart.bms"` also opens Viewer. Press **Esc** to close a Viewer launched this way. Viewer leaves your library, scores, and replays as they were and makes no IR requests for the chart.
+
+To launch normal play directly, run `bmz-player --play "chart.bms"`. Add `--play` to existing scripts that used the chart path alone for normal play.
+
 ## Open a replay file
 
 Add the matching chart to your library, close any menus or dialogs, then drop one `.bmzreplay` file onto the song selection screen.

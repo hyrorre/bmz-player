@@ -183,8 +183,7 @@ impl WinitApp {
 
     pub(super) fn prepare_play_meta_image_textures(&mut self, chart_id: i64) {
         let chart = self
-            .boot
-            .library_db
+            .play_library()
             .list_charts_by_ids(&[chart_id])
             .ok()
             .and_then(|mut charts| charts.pop());

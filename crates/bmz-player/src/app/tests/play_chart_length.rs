@@ -358,6 +358,7 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         options.clone(),
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
+            viewer_library: None,
             normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },
@@ -413,6 +414,7 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         replay_options.clone(),
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
+            viewer_library: None,
             normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },
@@ -436,6 +438,7 @@ fn random_branch_decide_retry_replay_and_course_keep_attempt_lengths_separate() 
         Default::default(),
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
+            viewer_library: None,
             normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },
@@ -588,6 +591,7 @@ fn cancelled_and_failed_chart_preloads_release_skin_decode() {
         Default::default(),
         PlayPreloadSource::Import {
             library_db_path: boot.app_paths.library_db.clone(),
+            viewer_library: None,
             normalization_output_gain: 1.0,
             verified_chart_bytes: None,
         },

@@ -543,7 +543,9 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
                 };
                 (bootstrap::bootstrap_with_paths_mode(app_paths, mode, profile_id)?, None)
             };
-            prepare_boot_chart_options(&mut boot, &mut options)?;
+            if !options.viewer_play {
+                prepare_boot_chart_options(&mut boot, &mut options)?;
+            }
             boot.app_config.set_cli_window(options.window_overrides.clone())?;
             if options.boot_play_path.as_ref().is_some_and(|p| {
                 !Path::new(p).is_file()
@@ -589,7 +591,7 @@ pub async fn run_with_options_log_buffer_paths_and_profile(
         // event loop thread 自体を sleep させず、フレーム待機中も入力イベントを処理する。
         event_loop.set_control_flow(ControlFlow::Wait);
         let event_proxy = event_loop.create_proxy();
-        if options.viewer_play {
+        if options.viewer_resident {
             let viewer_event_proxy = event_proxy.clone();
             crate::viewer_ipc::start_listener(move |command| {
                 let _ = viewer_event_proxy.send_event(AppUserEvent::ViewerCommand(command));
@@ -693,7 +695,7 @@ fn prepare_boot_chart_options(
         None,
         None,
         now_unix_seconds(),
-        boot.chart_encoding_source.as_deref(),
+        boot.viewer_source_library.as_deref(),
     )?
     .chart_id;
     if options.boot_start_time_us.is_none()
@@ -907,8 +909,14 @@ struct WinitApp {
     /// frame pacing、確定FPS、scene別profile集計をまとめた描画runtime。
     frame: FrameRuntime,
     deferred_boot: Option<DeferredBoot>,
-    /// uBMplay互換の外部ビューワーとして起動したプロセスか。
+    /// Viewer として再生中か。専用起動時は最初から有効。
     viewer_mode: bool,
+    /// Explicit `-P` sessions retain their existing play settings persistence.
+    viewer_resident: bool,
+    /// 選曲から入った Viewer の一時ライブラリと復帰先の状態。
+    select_viewer: Option<Box<viewer::SelectViewer>>,
+    /// Winit sends one DroppedFile event per file, including multi-file drops.
+    chart_drop_since_redraw: bool,
     /// ビューワーの単曲再生が終わり、次のIPC命令を待っている状態。
     viewer_waiting: bool,
     viewer_seeks: Box<viewer::ViewerSeeks>,

@@ -302,13 +302,6 @@ impl WinitApp {
         true
     }
 
-    pub(super) fn start_chart(&mut self, chart_id: i64) {
-        self.start_chart_with_policy(
-            chart_id,
-            crate::app::play_flow_launch_preload::ChartPlaySourcePolicy::AutoRefreshOnHashChange,
-        );
-    }
-
     pub(super) fn start_chart_with_policy(
         &mut self,
         chart_id: i64,
