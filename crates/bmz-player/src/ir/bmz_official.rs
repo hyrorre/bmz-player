@@ -58,6 +58,22 @@ pub(crate) fn check_replay_size(size: u64) -> std::result::Result<(), ReplayTooL
     Ok(())
 }
 
+pub(crate) fn decode_download(
+    bytes: &[u8],
+    target: &IrReplayDownloadTarget,
+) -> Result<crate::storage::replay::ReplayFile> {
+    use sha2::{Digest, Sha256};
+    check_replay_size(bytes.len() as u64)?;
+    anyhow::ensure!(target.size_bytes == Some(bytes.len() as u64), "IR replay size mismatch");
+    let hash = crate::storage::common::hash_to_hex(&Sha256::digest(bytes));
+    anyhow::ensure!(target.hash.as_deref() == Some(&hash), "IR replay hash mismatch");
+    anyhow::ensure!(
+        target.format.as_deref() == Some(crate::storage::replay::replay_format(bytes)),
+        "IR replay format mismatch"
+    );
+    crate::storage::replay::decode_replay(bytes, MAX_REPLAY_BYTES)
+}
+
 pub(super) fn read_replay_for_upload(path: &std::path::Path) -> Result<Vec<u8>> {
     use std::io::Read;
 
@@ -68,6 +84,9 @@ pub(super) fn read_replay_for_upload(path: &std::path::Path) -> Result<Vec<u8>> 
     let mut bytes = Vec::with_capacity(size as usize);
     file.take(MAX_REPLAY_BYTES as u64 + 1).read_to_end(&mut bytes)?;
     check_replay_size(bytes.len() as u64)?;
+    let text = crate::storage::replay::replay_toml(&bytes, MAX_REPLAY_BYTES)?;
+    anyhow::ensure!(!text.is_empty(), "empty replay");
+    std::str::from_utf8(&text).context("invalid replay UTF-8")?;
     Ok(bytes)
 }
 
@@ -708,6 +727,43 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn stored_flate2_and_node_replays_survive_upload_and_battle_decode() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.toml");
+        // flate2 level 6 and node:zlib level 1. Never recreate these for retries.
+        for line in include_str!("../../tests/fixtures/replay-gzip.hex").lines() {
+            let bytes = crate::storage::common::hex_to_hash::<85>(line).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            let mut target = IrReplayDownloadTarget {
+                download_url: String::new(),
+                hash: Some(crate::storage::common::hash_to_hex(&Sha256::digest(bytes))),
+                size_bytes: Some(bytes.len() as u64),
+                format: Some("bmz-replay-gzip-v1".into()),
+                status: Some("verified".into()),
+            };
+            for _ in 0..2 {
+                let uploaded = read_replay_for_upload(&path).unwrap();
+                assert_eq!(uploaded, bytes);
+                let file = decode_download(&uploaded, &target).unwrap();
+                assert_eq!(file.chart_sha256_bytes().unwrap(), [1; 32]);
+                assert_eq!(file.version, 5);
+                let cache = dir.path().join("ir/score.bmzreplay");
+                crate::storage::replay::cache_download(&cache, &uploaded).unwrap();
+                assert_eq!(std::fs::read(cache).unwrap(), bytes);
+            }
+            target.size_bytes = None;
+            assert!(decode_download(&bytes, &target).is_err());
+            target.size_bytes = Some(bytes.len() as u64);
+            target.format = Some("bmz-replay-v1".into());
+            assert!(decode_download(&bytes, &target).is_err());
+            target.format = Some("bmz-replay-gzip-v1".into());
+            target.hash = Some("00".repeat(32));
+            assert!(decode_download(&bytes, &target).is_err());
+        }
+    }
 
     async fn replay_request(listener: &TcpListener, path: &str) -> TcpStream {
         let (stream, _) = listener.accept().await.unwrap();

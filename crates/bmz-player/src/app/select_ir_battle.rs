@@ -851,19 +851,7 @@ async fn download_ir_battle_target(
     if metadata.status.as_deref() != Some("verified") {
         anyhow::bail!("IR replay is not verified");
     }
-    if metadata.format.as_deref() != Some("bmz-replay-v1") {
-        anyhow::bail!("IR replay format is not supported");
-    }
-    if metadata.size_bytes.is_some_and(|size| size != bytes.len() as u64) {
-        anyhow::bail!("IR replay size does not match its metadata");
-    }
-    let actual_hash = hash_to_hex(&Sha256::digest(&bytes));
-    let declared_hash = metadata.hash.as_deref().filter(|hash| !hash.is_empty());
-    if declared_hash != Some(actual_hash.as_str()) {
-        anyhow::bail!("IR replay hash does not match its metadata");
-    }
-    let text = std::str::from_utf8(&bytes).context("IR replay is not UTF-8 TOML")?;
-    let mut replay = crate::storage::replay::parse_replay(text)?;
+    let mut replay = crate::ir::bmz_official::decode_download(&bytes, &metadata)?;
     if replay.chart_sha256_bytes()? != chart_sha256 {
         anyhow::bail!("IR replay chart hash does not match the selected chart");
     }
@@ -879,8 +867,9 @@ async fn download_ir_battle_target(
 
     let provider_cache = hash_to_hex(&Sha256::digest(provider.as_bytes()));
     let score_cache = hash_to_hex(&Sha256::digest(score_id.as_bytes()));
-    let cache_path = replay_dir.join("ir").join(provider_cache).join(format!("{score_cache}.toml"));
-    crate::storage::replay::save_replay(&cache_path, &replay)
+    let cache_path =
+        replay_dir.join("ir").join(provider_cache).join(format!("{score_cache}.bmzreplay"));
+    crate::storage::replay::cache_download(&cache_path, &bytes)
         .with_context(|| format!("failed to cache IR replay: {}", cache_path.display()))?;
 
     Ok(crate::screens::play_start::BattleTarget {

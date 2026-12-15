@@ -707,7 +707,7 @@ fn finish_session_snapshot_result(
                 played_at,
                 replay_path: String::new(),
                 replay_sha256: None,
-                replay_size_bytes: 0,
+                replay_sizes: Default::default(),
                 replay_save_failed: false,
                 pending_replay: None,
                 slot_paths: [None, None, None, None],
@@ -1015,7 +1015,7 @@ fn enqueue_ir_jobs(
     // Use the serialized byte count and hash from the save. Keep the full
     // local replay and avoid reading it again on the result frame.
     let replay_hash = match crate::ir::bmz_official::check_replay_size(
-        stored.replay_size_bytes as u64,
+        stored.replay_sizes.file.max(stored.replay_sizes.toml) as u64,
     ) {
         Ok(()) => stored.replay_sha256.clone(),
         Err(error) => {

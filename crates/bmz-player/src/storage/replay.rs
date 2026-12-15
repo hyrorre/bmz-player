@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use super::common::hash_to_hex;
@@ -361,7 +361,7 @@ pub fn save_replay(path: &Path, replay: &ReplayFile) -> Result<()> {
 
 /// リプレイを保存し、書き込んだバイト列の SHA256 (hex) を返す。
 /// 保存直後にファイルを読み直して hash を取るのを避けるため、
-/// serialize したテキストから直接計算する。
+/// 圧縮済みのバイト列から直接計算する。
 pub fn save_replay_with_hash(path: &Path, replay: &ReplayFile) -> Result<String> {
     Ok(save_replay_with_hash_and_size(path, replay)?.0)
 }
@@ -369,7 +369,7 @@ pub fn save_replay_with_hash(path: &Path, replay: &ReplayFile) -> Result<String>
 pub(super) fn save_replay_with_hash_and_size(
     path: &Path,
     replay: &ReplayFile,
-) -> Result<(String, usize)> {
+) -> Result<(String, ReplaySizes)> {
     save_replay_with_durability(path, replay, true)
 }
 
@@ -380,34 +380,108 @@ pub(crate) fn save_replay_for_import(path: &Path, replay: &ReplayFile) -> Result
     Ok(())
 }
 
-pub(super) fn serialize_replay(replay: &ReplayFile) -> Result<(String, String)> {
+pub const PLAIN_FORMAT: &str = "bmz-replay-v1";
+pub const GZIP_FORMAT: &str = "bmz-replay-gzip-v1";
+const LOCAL_FILE_LIMIT: usize = 256 * 1024 * 1024;
+const LOCAL_TOML_LIMIT: usize = 256 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ReplaySizes {
+    pub file: usize,
+    pub toml: usize,
+}
+
+pub fn replay_format(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x1f, 0x8b]) { GZIP_FORMAT } else { PLAIN_FORMAT }
+}
+
+#[derive(Debug)]
+pub(crate) struct ReplayTomlTooLarge(pub usize);
+
+impl std::fmt::Display for ReplayTomlTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "replay TOML exceeds {} bytes", self.0)
+    }
+}
+
+impl std::error::Error for ReplayTomlTooLarge {}
+
+pub(crate) fn replay_toml(bytes: &[u8], limit: usize) -> Result<std::borrow::Cow<'_, [u8]>> {
+    if replay_format(bytes) == PLAIN_FORMAT {
+        anyhow::ensure!(bytes.len() <= limit, ReplayTomlTooLarge(limit));
+        return Ok(bytes.into());
+    }
+    let mut decoder = flate2::bufread::GzDecoder::new(bytes);
+    let mut text = Vec::new();
+    decoder.by_ref().take(limit as u64 + 1).read_to_end(&mut text)?;
+    anyhow::ensure!(text.len() <= limit, ReplayTomlTooLarge(limit));
+    anyhow::ensure!(decoder.into_inner().is_empty(), "trailing bytes after gzip member");
+    Ok(text.into())
+}
+
+pub(crate) fn decode_replay(bytes: &[u8], limit: usize) -> Result<ReplayFile> {
+    parse_replay(std::str::from_utf8(&replay_toml(bytes, limit)?)?)
+}
+
+fn read_local_replay(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?.take(LOCAL_FILE_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= LOCAL_FILE_LIMIT, "replay file too large");
+    Ok(bytes)
+}
+
+pub(super) fn saved_replay_info(
+    path: &Path,
+    expected: &ReplayFile,
+) -> Result<(String, ReplaySizes)> {
+    let bytes = read_local_replay(path)?;
+    let text = replay_toml(&bytes, LOCAL_TOML_LIMIT)?;
+    anyhow::ensure!(
+        text.as_ref() == toml::to_string_pretty(expected)?.as_bytes(),
+        "changed stage replay"
+    );
+    Ok(replay_info(&bytes, text.len()))
+}
+
+fn replay_info(bytes: &[u8], toml: usize) -> (String, ReplaySizes) {
     use sha2::{Digest, Sha256};
-    let text = toml::to_string_pretty(replay)?;
-    let hash = hash_to_hex(&Sha256::digest(text.as_bytes()));
-    Ok((text, hash))
+    (hash_to_hex(&Sha256::digest(bytes)), ReplaySizes { file: bytes.len(), toml })
 }
 
 fn save_replay_with_durability(
     path: &Path,
     replay: &ReplayFile,
     sync_file: bool,
-) -> Result<(String, usize)> {
-    let (text, hash) = serialize_replay(replay)?;
+) -> Result<(String, ReplaySizes)> {
+    let text = toml::to_string_pretty(replay)?;
+    anyhow::ensure!(text.len() <= LOCAL_TOML_LIMIT, "replay TOML too large");
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(6));
+    encoder.write_all(text.as_bytes())?;
+    let bytes = encoder.finish()?;
+    anyhow::ensure!(bytes.len() <= LOCAL_FILE_LIMIT, "replay file too large");
 
+    write_replay_bytes(path, &bytes, sync_file)?;
+    Ok(replay_info(&bytes, text.len()))
+}
+
+pub(crate) fn cache_download(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_replay_bytes(path, bytes, true)
+}
+
+fn write_replay_bytes(path: &Path, bytes: &[u8], sync_file: bool) -> Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(text.as_bytes())?;
+    tmp.write_all(bytes)?;
     if sync_file {
         tmp.as_file().sync_all()?;
     }
     tmp.persist(path).map_err(|error| error.error)?;
-    Ok((hash, text.len()))
+    Ok(())
 }
 
 pub fn load_replay(path: &Path) -> Result<ReplayFile> {
-    let text = std::fs::read_to_string(path)?;
-    parse_replay(&text)
+    decode_replay(&read_local_replay(path)?, LOCAL_TOML_LIMIT)
 }
 
 /// Parse a replay received from local storage or a trusted IR transport.
@@ -478,7 +552,7 @@ pub fn load_replay_for_chart_policy_and_double_option(
 }
 
 pub fn replay_file_name(chart_sha256: [u8; 32], played_at: i64, id: uuid::Uuid) -> String {
-    format!("{}-{played_at}-{id}.toml", hash_to_hex(&chart_sha256))
+    format!("{}-{played_at}-{id}.bmzreplay", hash_to_hex(&chart_sha256))
 }
 
 /// One queued replay inside a course attempt: keeps the current chart id, the
@@ -535,7 +609,7 @@ pub fn replay_slot_file_name(
         other => format!("-{}", other.as_str()),
     };
     format!(
-        "{}-{}{}{}-slot{slot}.toml",
+        "{}-{}{}{}-slot{slot}.bmzreplay",
         hash_to_hex(&chart_sha256),
         ln_policy.as_str(),
         double_suffix,
@@ -555,7 +629,7 @@ pub fn imported_course_replay_file_name(
         other => format!("-{}", other.as_str()),
     };
     format!(
-        "course-{course_hash}-{}{}-slot{slot}-stage{position}.toml",
+        "course-{course_hash}-{}{}-slot{slot}-stage{position}.bmzreplay",
         ln_policy.as_str(),
         rule_suffix,
     )
@@ -685,7 +759,32 @@ mod tests {
         assert_eq!(replay.events[1].lane, Lane::Key3);
         let encoded = toml::to_string(&replay).unwrap();
         assert_eq!(encoded.matches("applied_after").count(), 1);
-        let mut player = parse_replay(&encoded).unwrap().player();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("play.bmzreplay");
+        save_replay(&path, &replay).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let plain = toml::to_string_pretty(&replay).unwrap();
+        assert_eq!(&bytes[..8], &[31, 139, 8, 0, 0, 0, 0, 0]);
+        assert_eq!(replay_toml(&bytes, plain.len()).unwrap().as_ref(), plain.as_bytes());
+        assert!(replay_toml(&bytes, plain.len() - 1).is_err());
+        let mut corrupt = bytes.clone();
+        corrupt[bytes.len() - 8] ^= 1;
+        for invalid in [
+            corrupt,
+            bytes[..bytes.len() - 1].to_vec(),
+            [bytes.as_slice(), &[0]].concat(),
+            bytes.repeat(2),
+        ] {
+            assert!(decode_replay(&invalid, LOCAL_TOML_LIMIT).is_err());
+        }
+        for name in ["old.toml", "old.bin", "download.bmzreplay"] {
+            let legacy = tmp.path().join(name);
+            std::fs::write(&legacy, &plain).unwrap();
+            assert_eq!(load_replay(&legacy).unwrap().events, replay.events);
+        }
+        let loaded = load_replay(&path).unwrap();
+        assert_eq!(loaded.events, replay.events);
+        let mut player = loaded.player();
         player.skip_before(TimeUs(35));
         assert!(player.poll_until(TimeUs(39)).is_empty());
         assert_eq!(player.poll_until(TimeUs(40))[0].time, TimeUs(10));
@@ -864,7 +963,7 @@ events = []
     fn replay_file_name_uses_hash_play_time_and_unique_id() {
         assert_eq!(
             replay_file_name([0xab; 32], 12, uuid::Uuid::nil()),
-            "abababababababababababababababababababababababababababababababab-12-00000000-0000-0000-0000-000000000000.toml"
+            "abababababababababababababababababababababababababababababababab-12-00000000-0000-0000-0000-000000000000.bmzreplay"
         );
     }
 
@@ -878,7 +977,7 @@ events = []
                 RuleMode::Beatoraja,
                 2
             ),
-            "abababababababababababababababababababababababababababababababab-ForceCn-slot2.toml"
+            "abababababababababababababababababababababababababababababababab-ForceCn-slot2.bmzreplay"
         );
         assert_eq!(
             replay_slot_file_name(
@@ -888,7 +987,7 @@ events = []
                 RuleMode::Beatoraja,
                 2
             ),
-            "abababababababababababababababababababababababababababababababab-ForceCn-Battle-slot2.toml"
+            "abababababababababababababababababababababababababababababababab-ForceCn-Battle-slot2.bmzreplay"
         );
         assert_eq!(
             replay_slot_file_name(
@@ -898,7 +997,7 @@ events = []
                 RuleMode::Dx,
                 2
             ),
-            "abababababababababababababababababababababababababababababababab-ForceCn-Battle-Dx-slot2.toml"
+            "abababababababababababababababababababababababababababababababab-ForceCn-Battle-Dx-slot2.bmzreplay"
         );
     }
 

@@ -116,7 +116,7 @@ pub struct ReplayImportProgress {
 }
 
 enum ImportOneOutcome {
-    Imported { replaced: bool, record: ReplaySlotRecord },
+    Imported { replaced: bool, record: ReplaySlotRecord, legacy_path: Option<String> },
     ImportedCourse { replaced: bool },
     Unchanged,
     MissingChart(String),
@@ -172,6 +172,7 @@ pub fn import_beatoraja_replays_with_progress(
     on_progress(ReplayImportProgress { done: 0, total });
     let mut report = ReplayImportReport { threshold_warning, ..Default::default() };
     let mut pending_records = Vec::with_capacity(REPLAY_IMPORT_DB_BATCH_SIZE);
+    let mut legacy_paths = Vec::new();
     for path in replay_paths {
         if is_cancelled() {
             report.cancelled = true;
@@ -187,7 +188,8 @@ pub fn import_beatoraja_replays_with_progress(
             h_random_threshold_ms,
             &course_targets,
         ) {
-            Ok(ImportOneOutcome::Imported { replaced, record }) => {
+            Ok(ImportOneOutcome::Imported { replaced, record, legacy_path }) => {
+                legacy_paths.extend(legacy_path);
                 report.imported += 1;
                 report.replaced += usize::from(replaced);
                 pending_records.push(record);
@@ -248,13 +250,12 @@ pub fn import_beatoraja_replays_with_progress(
             }
         }
         if pending_records.len() >= REPLAY_IMPORT_DB_BATCH_SIZE {
-            score_db.upsert_replay_slots(&pending_records)?;
-            pending_records.clear();
+            flush_slots(score_db, profile_paths, &mut pending_records, &mut legacy_paths)?;
         }
         on_progress(ReplayImportProgress { done: report.scanned, total });
     }
     if !pending_records.is_empty() {
-        score_db.upsert_replay_slots(&pending_records)?;
+        flush_slots(score_db, profile_paths, &mut pending_records, &mut legacy_paths)?;
     }
     report.elapsed_ms = started.elapsed().as_millis();
     Ok(report)
@@ -282,6 +283,30 @@ pub fn write_replay_import_details(
     let details = ReplayImportDetails { generated_at_unix_ms, source, report };
     fs::write(&path, serde_json::to_vec_pretty(&details)?)?;
     Ok(path)
+}
+
+fn flush_slots(
+    db: &mut ScoreDatabase,
+    paths: &ProfilePaths,
+    records: &mut Vec<ReplaySlotRecord>,
+    legacy_paths: &mut Vec<String>,
+) -> Result<()> {
+    db.upsert_replay_slots(records)?;
+    records.clear();
+    for path in legacy_paths.drain(..) {
+        remove_superseded_replay(db, paths, &path);
+    }
+    Ok(())
+}
+
+fn remove_superseded_replay(db: &ScoreDatabase, paths: &ProfilePaths, path: &str) {
+    // Only called for exact importer-owned names, after the replacement committed.
+    if !matches!(db.replay_path_is_referenced(path), Ok(false)) {
+        return;
+    }
+    if let Err(error) = fs::remove_file(paths.root_dir.join(path)) {
+        tracing::debug!(%error, "could not remove superseded replay");
+    }
 }
 
 fn import_one(
@@ -401,7 +426,12 @@ fn import_one(
         source_path: source_path_text,
         source_fingerprint,
     };
-    Ok(ImportOneOutcome::Imported { replaced: previous.is_some(), record })
+    let legacy_path = previous.as_ref().and_then(|old| {
+        let legacy = record.replay_path.strip_suffix(".bmzreplay")?.to_owned() + ".toml";
+        (old.source_kind == ScoreSourceKind::Beatoraja && old.replay_path == legacy)
+            .then_some(legacy)
+    });
+    Ok(ImportOneOutcome::Imported { replaced: previous.is_some(), record, legacy_path })
 }
 
 fn replay_course_targets(library_db: &LibraryDatabase) -> Result<Vec<CourseReplayTarget>> {
@@ -651,23 +681,26 @@ fn import_course_replay(
             position,
         );
         let Some(relative) = old.replay_path.strip_prefix("replay/") else { continue };
-        let directory = match relative.rsplit_once('/') {
-            None if relative == name => &profile_paths.replay_dir,
+        let (dir, file) = match relative.rsplit_once('/') {
+            None => (None, relative),
             Some((dir, file))
-                if file == name
-                    && dir.starts_with("course-import-")
-                    && !dir.contains(['/', '\\']) =>
+                if dir.starts_with("course-import-") && !dir.contains(['/', '\\', ':']) =>
             {
-                &profile_paths.replay_dir.join(dir)
+                (Some(dir), file)
             }
             _ => continue,
         };
-        if let Err(error) = fs::remove_file(directory.join(name)) {
-            tracing::debug!(%error, "could not remove superseded course replay");
+        if file != name
+            && !file
+                .strip_suffix(".toml")
+                .is_some_and(|stem| Some(stem) == name.strip_suffix(".bmzreplay"))
+        {
+            continue;
         }
-        if directory != &profile_paths.replay_dir {
+        remove_superseded_replay(score_db, profile_paths, &old.replay_path);
+        if let Some(dir) = dir {
             // Remove only an empty generation directory, after its final stage.
-            let _ = fs::remove_dir(directory);
+            let _ = fs::remove_dir(profile_paths.replay_dir.join(dir));
         }
     }
     Ok(ImportOneOutcome::ImportedCourse { replaced: previous.is_some() })
@@ -1020,9 +1053,14 @@ mod tests {
         let mut legacy_slot = score_db.replay_slot(key, 0).unwrap().unwrap();
         let source_hash = legacy_slot.source_fingerprint.rsplit_once(':').unwrap().1;
         legacy_slot.source_fingerprint = format!("{REPLAY_IMPORT_CONVERSION}:{source_hash}");
+        let legacy_path = replay_path.with_extension("toml");
+        legacy_slot.replay_path = legacy_slot.replay_path.replace(".bmzreplay", ".toml");
         score_db.upsert_replay_slot(&legacy_slot).unwrap();
         converted.input_excludes_start_margin = false;
-        save_replay_for_import(&replay_path, &converted).unwrap();
+        fs::write(&legacy_path, toml::to_string(&converted).unwrap()).unwrap();
+        remove_superseded_replay(&score_db, &paths, &legacy_slot.replay_path);
+        assert!(legacy_path.is_file(), "a referenced replay must survive cleanup");
+        fs::remove_file(&replay_path).unwrap();
         let refreshed = import_beatoraja_replays(
             &library_db,
             &mut score_db,
@@ -1032,6 +1070,7 @@ mod tests {
         .unwrap();
         assert_eq!(refreshed.imported, 1);
         assert_eq!(refreshed.replaced, 1);
+        assert!(!legacy_path.exists());
         assert!(load_replay(&replay_path).unwrap().input_excludes_start_margin);
 
         let mut request = ImportBeatorajaReplaysRequest::new(&player);
@@ -1296,7 +1335,17 @@ mod tests {
         assert_eq!(repeated.imported, 0);
         assert_eq!(repeated.unchanged, 1);
 
-        let old_path = paths.root_dir.join(&replays[0].replay_path);
+        let old_relative = replays[0].replay_path.replace(".bmzreplay", ".toml");
+        let old_path = paths.root_dir.join(&old_relative);
+        fs::write(&old_path, toml::to_string(&stage).unwrap()).unwrap();
+        fs::remove_file(paths.root_dir.join(&replays[0].replay_path)).unwrap();
+        score_db
+            .conn()
+            .execute(
+                "UPDATE course_replays SET replay_path = ?1 WHERE replay_path = ?2",
+                rusqlite::params![old_relative, replays[0].replay_path],
+            )
+            .unwrap();
         let old_bytes = fs::read(&old_path).unwrap();
         let mut first = replay_value();
         first["date"] = json!(1_700_100_000);
@@ -1319,6 +1368,7 @@ mod tests {
         second["randomoption"] = json!(0);
         assert_eq!(replace(&second).replaced, 1);
         assert!(!old_path.exists());
+        assert!(!old_path.parent().unwrap().exists());
         assert_eq!(fs::read_dir(&paths.replay_dir).unwrap().count(), 1);
         let current = score_db
             .course_replay_slot_source(
@@ -1336,11 +1386,13 @@ mod tests {
             1_700_100_000
         );
 
+        let previous_dir = paths.root_dir.join(&stages[0].replay_path).parent().unwrap().to_owned();
         let mut request = ImportBeatorajaReplaysRequest::new(&player);
         request.device_kind = InputDeviceKind::Controller;
         let report =
             import_beatoraja_replays(&library_db, &mut score_db, &paths, &request).unwrap();
         assert_eq!((report.course_imported, report.replaced), (1, 1));
+        assert!(!previous_dir.exists());
         assert_eq!(
             import_beatoraja_replays(&library_db, &mut score_db, &paths, &request)
                 .unwrap()

@@ -44,6 +44,18 @@ describe('score submission consistency', () => {
     }
   })
 
+  test('replay declarations require a file hash and supported format', () => {
+    const payload = submission()
+    for (const format of ['bmz-replay-v1', 'bmz-replay-gzip-v1']) {
+      payload.replay = { format, hash: 'a'.repeat(64) }
+      expect(validateScoreSubmission(payload)).toBe(payload)
+      payload.replay.hash = 'bad'
+      expect(() => validateScoreSubmission(payload)).toThrow('replay.hash')
+    }
+    payload.replay = { format: 'unknown', hash: 'a'.repeat(64) }
+    expect(() => validateScoreSubmission(payload)).toThrow('replay.format')
+  })
+
   test('accepts native HLN, mixed branches and partial interpretation without relaxing score arithmetic', () => {
     const payload = submission()
     payload.rule.ln_policy = 'ForceHln'

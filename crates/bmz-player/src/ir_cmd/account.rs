@@ -15,17 +15,14 @@ pub(super) async fn replay(
         bail!("BMS-IR does not provide replay file downloads");
     }
     let client = BmzOfficialIrClient::anonymous(&provider.base_url)?;
-    let (bytes, declared_hash) = client.download_replay(score_id).await?;
+    let (bytes, metadata) = client.download_replay_with_metadata(score_id).await?;
+    crate::ir::bmz_official::decode_download(&bytes, &metadata)?;
 
     let actual_hash = crate::storage::common::hash_to_hex(&Sha256::digest(&bytes));
-    if !declared_hash.is_empty() && actual_hash != declared_hash {
-        bail!("downloaded replay hash mismatch: expected {declared_hash}, got {actual_hash}");
-    }
 
     let dir = profile_paths.replay_dir.join("ir");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{score_id}.toml"));
-    std::fs::write(&path, &bytes)?;
+    let path = dir.join(format!("{score_id}.bmzreplay"));
+    crate::storage::replay::cache_download(&path, &bytes)?;
 
     println!("saved replay: {} ({} bytes, sha256 {actual_hash})", path.display(), bytes.len());
     println!("play it with: bmz --boot-replay-file {}", path.display());

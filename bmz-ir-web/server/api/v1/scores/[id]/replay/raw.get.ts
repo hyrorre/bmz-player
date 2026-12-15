@@ -1,3 +1,4 @@
+import { readReplayFile } from '../../../../../services/replay_file'
 import { eq } from 'drizzle-orm'
 import { blob } from 'hub:blob'
 import { db, schema } from 'hub:db'
@@ -14,7 +15,13 @@ export default defineEventHandler(async (event) => {
   }
 
   const replay = await db.query.replayObjects.findFirst({
-    columns: { objectPath: true, status: true, format: true },
+    columns: {
+      objectPath: true,
+      status: true,
+      format: true,
+      hash: true,
+      sizeBytes: true,
+    },
     where: eq(schema.replayObjects.scoreId, scoreId),
   })
   if (!replay?.objectPath || !['uploaded', 'verified'].includes(replay.status)) {
@@ -26,10 +33,17 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'Replay object is not available' })
   }
 
-  return new Response(stored, {
+  const file = await readReplayFile(stored, replay)
+  if (!file?.verified)
+    throw createError({ statusCode: 409, statusMessage: 'Replay integrity mismatch' })
+  const { bytes } = file
+  return new Response(bytes, {
     headers: {
       'content-type': 'application/octet-stream',
       'x-bmz-replay-format': replay.format,
+      'content-length': String(bytes.length),
+      'cache-control': 'private, no-store, no-transform',
+      'content-disposition': `attachment; filename="replay-${encodeURIComponent(scoreId)}.bmzreplay"`,
     },
   })
 })

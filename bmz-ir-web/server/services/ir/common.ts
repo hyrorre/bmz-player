@@ -221,6 +221,15 @@ export function validateScoreSubmission(value: unknown): IrScoreSubmission {
   }
   validateChartInputLimits(payload.chart)
   validateSubmissionJsonLimits(payload.play_options, payload.evidence)
+  if (payload.replay != null) {
+    requireHex(payload.replay.hash, 64, 'replay.hash')
+    if (
+      payload.replay.format !== 'bmz-replay-v1' &&
+      payload.replay.format !== 'bmz-replay-gzip-v1'
+    ) {
+      throw new Error('replay.format is invalid')
+    }
+  }
   requireHex(payload.chart.sha256, 64, 'chart.sha256')
   if (payload.chart.md5 != null) {
     requireHex(payload.chart.md5, 32, 'chart.md5')

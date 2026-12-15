@@ -60,7 +60,7 @@ async function downloadReplay() {
     const url = URL.createObjectURL(replay)
     const link = document.createElement('a')
     link.href = url
-    link.download = `replay-${scoreId}.bin`
+    link.download = `replay-${scoreId}.bmzreplay`
     document.body.append(link)
     link.click()
     link.remove()

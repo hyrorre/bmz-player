@@ -1,3 +1,4 @@
+import { matchesReplayFormat } from '../../../../../services/replay_file'
 import { and, eq, exists, inArray, sql } from 'drizzle-orm'
 import { createHash, randomUUID } from 'node:crypto'
 import { blob } from 'hub:blob'
@@ -30,7 +31,7 @@ export default defineEventHandler(async (event) => {
   await requireScoreWriteAllowed(user.id, scoreId)
 
   const replay = await db.query.replayObjects.findFirst({
-    columns: { id: true, objectPath: true, status: true, hash: true },
+    columns: { id: true, objectPath: true, status: true, hash: true, format: true },
     where: and(
       eq(schema.replayObjects.scoreId, scoreId),
       eq(schema.replayObjects.playerId, user.id),
@@ -59,6 +60,9 @@ export default defineEventHandler(async (event) => {
   if (body.length === 0) {
     throw createError({ statusCode: 400, statusMessage: 'Replay body is required' })
   }
+  if (!matchesReplayFormat(body, replay.format)) {
+    throw createError({ statusCode: 400, statusMessage: 'Invalid replay file' })
+  }
   if (replay.status === 'verified') {
     if (createHash('sha256').update(body).digest('hex') !== replay.hash) {
       throw createError({ statusCode: 409, statusMessage: 'Replay differs from verified bytes' })
@@ -77,7 +81,12 @@ export default defineEventHandler(async (event) => {
   })
   const adopt = db
     .update(schema.replayObjects)
-    .set({ objectPath, status: 'uploaded', sizeBytes: body.length, updatedAt: new Date() })
+    .set({
+      objectPath,
+      status: 'uploaded',
+      sizeBytes: body.length,
+      updatedAt: new Date(),
+    })
     .where(
       and(
         eq(schema.replayObjects.id, replay.id),

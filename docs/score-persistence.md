@@ -9,6 +9,31 @@ KaleidBeat拡張の結果の扱いは[KaleidBeat拡張の結果](#kaleidbeat拡�
 レビュー基準日は2026-08-27です。BMZの現行実装と、`.local/beatoraja/`の
 参照ソースを静的に比較した結果です。未解決の差は「互換差分」に明記します。
 
+## リプレイファイル
+
+通常の履歴、手動スロット、コースの各ステージ、beatorajaから変換した新規ファイルは
+`.bmzreplay` を使います。UTF-8のTOML全体をgzipレベル6で圧縮し、単一memberで保存します。
+内部の `version`、`judge_revision`、イベントの時刻・順序などの記録方法は変わりません。
+ローカルのファイルサイズと展開後サイズの上限は各256 MiBです。
+
+既存DBのパスはそのまま使い、旧ファイルの自動変換は行いません。
+beatorajaの単曲・コースを更新再インポートした場合は、DB更新後に参照がなくなった旧インポートファイルだけを削除します。
+`.toml`、IRから取得した `.bin`、`.bmzreplay` は先頭の `1f 8b` でgzipを判別します。
+破損、複数member、末尾データがあれば読み込みを中止します。`.brd` は従来のインポートを使います。
+
+```sh
+bmz-player --boot-replay-file "play.bmzreplay"
+bmz-player --boot-replay-file "old.toml"
+```
+
+譜面はリプレイ内のSHA-256から検索します。新しいgzipファイルの再生には対応版が必要です。
+調査用には次の例で別ファイルへ書き出せます。旧形式のダウンロードでは拡張子が同じでも中身はTOMLです。
+署名や再送で使う元ファイルは変更しないでください。
+
+```sh
+python -c "import gzip,pathlib; b=pathlib.Path('play.bmzreplay').read_bytes(); open('inspect.toml','xb').write(gzip.decompress(b) if b.startswith(bytes.fromhex('1f8b')) else b)"
+```
+
 ## MIDI入力の記録
 
 リプレイは判定に渡した論理レーンと入力元 `midi` を保存します。受信ポートの名前やID、チャンネル、ベロシティは記録しません。

@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib'
 import { afterAll, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { createClient } from '@libsql/client'
 import { drizzle } from 'drizzle-orm/libsql'
@@ -10,7 +11,10 @@ import * as schema from '../server/db/schema'
 const client = createClient({ url: 'file::memory:' })
 const db = drizzle(client, { schema })
 mock.module('hub:db', () => ({ db, schema }))
-mock.module('../server/utils/auth', () => ({ requireIrUser: async () => ({ id: 'owner' }) }))
+mock.module('../server/utils/auth', () => ({
+  resolveIrUser: async () => null,
+  requireIrUser: async () => ({ id: 'owner' }),
+}))
 mock.module('../server/utils/rate_limit', () => ({
   REPLAY_UPLOAD_RATE_LIMIT: {},
   checkUserRateLimit: async () => {},
@@ -56,6 +60,8 @@ Object.assign(globalThis, {
 })
 const { default: uploadUrl } = await import('../server/api/v1/scores/[id]/replay/upload-url.post')
 const { default: upload } = await import('../server/api/v1/scores/[id]/replay/upload.put')
+const { default: raw } = await import('../server/api/v1/scores/[id]/replay/raw.get')
+const { default: metadata } = await import('../server/api/v1/scores/[id]/replay/index.get')
 const { default: verify } = await import('../server/api/v1/scores/[id]/replay/verify.post')
 const { cleanupIrStorage, UNVERIFIED_REPLAY_RETENTION_MS } =
   await import('../server/services/storage_cleanup')
@@ -110,6 +116,7 @@ beforeEach(async () => {
   failDelete = false
   failHead = false
   objects.clear()
+  await db.update(schema.scores).set({ replayHash: hash(good), replayFormat: 'bmz-replay-v1' })
   await db.delete(schema.replayObjects)
   await db.delete(schema.replayBlobDeletions)
 })
@@ -143,6 +150,96 @@ test('a failed replacement cleanup cannot orphan the previous rejected upload', 
   } finally {
     warning.mockRestore()
   }
+})
+
+const legacy = new TextEncoder().encode(
+  'version = 5\r\n' + '# original whitespace  \r\n'.repeat(80),
+)
+async function publish(bytes = legacy, format = 'bmz-replay-v1') {
+  await db.update(schema.scores).set({ replayHash: hash(bytes), replayFormat: format })
+  await upload(event(await intent(), Promise.resolve(bytes)))
+  expect((await verify(event())).status).toBe('verified')
+  return (await current())!.objectPath!
+}
+async function checkDownload(bytes: Uint8Array, format: string) {
+  expect(await metadata(event())).toMatchObject({
+    format,
+    hash: hash(bytes),
+    size_bytes: bytes.length,
+  })
+  const res = await raw(event())
+  expect(res.headers.get('content-encoding')).toBeNull()
+  expect(res.headers.get('content-disposition')).toContain('.bmzreplay')
+  expect(res.headers.get('content-length')).toBe(String(bytes.length))
+  expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes)
+  expect(await verify(event())).toEqual({
+    status: 'verified',
+    hash: hash(bytes),
+    size_bytes: bytes.length,
+  })
+}
+test('Rust and Node gzip files retain their exact upload bytes through R2 and raw', async () => {
+  const fixtures = await readFile('crates/bmz-player/tests/fixtures/replay-gzip.hex', 'utf8')
+  for (const hex of fixtures.trim().split(/\s+/)) {
+    await db.delete(schema.replayObjects)
+    const bytes = new Uint8Array(Buffer.from(hex, 'hex'))
+    const path = await publish(bytes, 'bmz-replay-gzip-v1')
+    expect(objects.get(path)).toEqual(bytes)
+    await checkDownload(bytes, 'bmz-replay-gzip-v1')
+  }
+})
+test('reverification preserves files on transient errors and allows repair after corruption', async () => {
+  const bytes = new Uint8Array(gzipSync(legacy))
+  for (const plain of [true, false]) {
+    await db.delete(schema.replayObjects)
+    const body = plain ? legacy : bytes
+    const format = plain ? 'bmz-replay-v1' : 'bmz-replay-gzip-v1'
+    await publish(body, format)
+    const path = (await current())!.objectPath!
+    onRead = async () => {
+      throw new Error('temporary')
+    }
+    await expect(verify(event())).rejects.toThrow('temporary')
+    onRead = undefined
+    expect((await current())?.status).toBe('verified')
+    const damaged = objects.get(path)!
+    damaged[damaged.length - 8] = damaged[damaged.length - 8]! ^ 1
+    expect((await verify(event())).status).toBe('rejected')
+    expect(await current()).toMatchObject({
+      objectPath: null,
+    })
+    await publish(body, format)
+    await checkDownload(body, format)
+  }
+})
+
+test('raw checks integrity without inflating a public gzip file', async () => {
+  const bytes = new Uint8Array(gzipSync(legacy))
+  const path = await publish(bytes, 'bmz-replay-gzip-v1')
+  expect(new Uint8Array(await (await raw(event())).arrayBuffer())).toEqual(bytes)
+  expect((await verify(event())).status).toBe('verified')
+  await db.update(schema.replayObjects).set({ sizeBytes: bytes.length + 1 })
+  await expect(raw(event())).rejects.toMatchObject({ statusCode: 409 })
+  await db.update(schema.replayObjects).set({ sizeBytes: bytes.length })
+  objects.get(path)![4] = 1
+  await expect(raw(event())).rejects.toMatchObject({ statusCode: 409 })
+})
+
+test('Workers accept opaque gzip bytes and reject mismatched declarations', async () => {
+  const bytes = new Uint8Array([31, 139, 8, 0])
+  await expect(upload(event(await intent(), Promise.resolve(bytes)))).rejects.toMatchObject({
+    statusCode: 400,
+  })
+  const path = await publish(bytes, 'bmz-replay-gzip-v1')
+  await checkDownload(bytes, 'bmz-replay-gzip-v1')
+  await expect(upload(event(await intent(), Promise.resolve(legacy)))).rejects.toMatchObject({
+    statusCode: 400,
+  })
+  await db
+    .insert(schema.replayBlobDeletions)
+    .values({ objectPath: path, nextAttemptAt: new Date(0) })
+  await cleanupIrStorage()
+  expect(objects.has(path)).toBe(true)
 })
 
 test('a failed upload adoption leaves its already-written bytes queued for cleanup', async () => {

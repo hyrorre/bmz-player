@@ -242,7 +242,7 @@ pub fn build_score_submission(
         play_options,
         replay: context.replay_hash.map(|hash| super::types::IrReplayPayload {
             hash,
-            format: "bmz-replay-v1".to_string(),
+            format: crate::storage::replay::GZIP_FORMAT.to_string(),
             upload_intent: "later".to_string(),
         }),
         evidence: Default::default(),
@@ -638,7 +638,7 @@ mod tests {
         }
         let replay = payload.replay.expect("replay payload");
         assert_eq!(replay.hash, "ab".repeat(32));
-        assert_eq!(replay.format, "bmz-replay-v1");
+        assert_eq!(replay.format, "bmz-replay-gzip-v1");
         assert_eq!(replay.upload_intent, "later");
     }
 

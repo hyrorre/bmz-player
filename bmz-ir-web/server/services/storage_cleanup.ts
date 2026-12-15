@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, lt, lte, notExists, or, sql } from 'drizzle-orm'
 import { blob } from 'hub:blob'
 import { db, schema } from 'hub:db'
 
@@ -70,7 +70,18 @@ async function deleteQueuedReplayBlobs(now: Date): Promise<number> {
     const rows = await db
       .select({ path: queue.objectPath })
       .from(queue)
-      .where(lte(queue.nextAttemptAt, now))
+      .where(
+        and(
+          lte(queue.nextAttemptAt, now),
+          // A stale reservation must never retire a generation still in use.
+          notExists(
+            db
+              .select({ id: schema.replayObjects.id })
+              .from(schema.replayObjects)
+              .where(eq(schema.replayObjects.objectPath, queue.objectPath)),
+          ),
+        ),
+      )
       .orderBy(queue.nextAttemptAt, queue.objectPath)
       .limit(STORAGE_CLEANUP_BATCH_SIZE)
     if (rows.length === 0) break
