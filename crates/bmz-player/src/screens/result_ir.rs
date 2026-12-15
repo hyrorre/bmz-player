@@ -1396,6 +1396,7 @@ bokutachi reason"
             processed: 1,
             folder_held: 0,
             folder_held_before_send: 0,
+            deferred: 0,
             submitted: 1,
             failed: 0,
             messages: Vec::new(),

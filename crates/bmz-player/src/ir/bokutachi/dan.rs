@@ -413,7 +413,9 @@ pub(crate) async fn step(
         "Bokutachi dan: restore this account's API key"
     );
     if let Some(next) = db.reserve_bokutachi_post(&saved.origin, now)? {
-        db.defer_bokutachi_job(
+        super::sync::defer_job(
+            db,
+            report,
             job.id,
             now,
             next,

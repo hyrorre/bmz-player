@@ -1068,6 +1068,7 @@ pub(crate) fn merge_sync_report(total: &mut IrSyncReport, report: IrSyncReport) 
     total.folder_held = total.folder_held.saturating_add(report.folder_held);
     total.folder_held_before_send =
         total.folder_held_before_send.saturating_add(report.folder_held_before_send);
+    total.deferred = total.deferred.saturating_add(report.deferred);
     total.submitted = total.submitted.saturating_add(report.submitted);
     total.failed = total.failed.saturating_add(report.failed);
     total.messages.extend(report.messages);

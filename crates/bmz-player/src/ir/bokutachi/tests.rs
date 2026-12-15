@@ -883,10 +883,32 @@ async fn chart_failures_stop_before_import_and_manual_retry_re_resolves() {
 #[tokio::test]
 async fn bulk_manual_sync_does_not_revisit_an_ineligible_chart() {
     for scoped in [false, true] {
-        let (origin, server) =
-            server(vec![error("POST /api/v1/games/bms-7k/charts/resolve", 404, false, None)]).await;
+        let resolve = "POST /api/v1/games/bms-7k/charts/resolve";
+        let (origin, server) = server(vec![
+            error(resolve, 404, false, None),
+            ok(resolve, json!({"chart":chart(Game::Bms7k)})),
+            accepted(),
+            ok(
+                "GET /api/v1/imports/import-1/poll-status",
+                json!({"importStatus":"completed","import":{"userID":42,"scoreIDs":["score-2"],"errors":[]}}),
+            ),
+        ])
+        .await;
         let root = tempfile::tempdir().unwrap();
-        let (mut db, config, _) = setup(root.path(), &origin, Game::Bms7k);
+        let (mut db, config, original) = setup(root.path(), &origin, Game::Bms7k);
+        let mut later: IrScoreSubmission = serde_json::from_str(&original).unwrap();
+        later.idempotency_key.push_str("-later");
+        db.enqueue_ir_score_job(&NewIrScoreJob {
+            provider: PROVIDER.into(),
+            account_id: "42".into(),
+            kind: IrJobKind::Score,
+            local_score_id: 2,
+            chart_sha256: [0xab; 32],
+            ln_policy: LnScorePolicy::ForceLn,
+            payload_json: serde_json::to_string(&later).unwrap(),
+            now: 101,
+        })
+        .unwrap();
         let score_db = root.path().join("score.db");
         let logs = root.path().join("logs");
         let ctx = crate::ir::manual::IrSyncContext {
@@ -905,17 +927,111 @@ async fn bulk_manual_sync_does_not_revisit_an_ineligible_chart() {
             crate::ir::manual::IrManualSyncScope::Any
         };
         let (_sender, cancel) = tokio::sync::watch::channel(false);
-        for _ in 0..2 {
+        for expected in [(2, 1, 0), (1, 0, 1)] {
             let outcome =
                 crate::ir::manual::sync_jobs(&ctx, &mut db, scope, 20, &mut |_| {}, &cancel)
                     .await
                     .unwrap();
             assert_eq!(outcome.report.failed, 0);
+            let report = outcome.report;
+            assert_eq!((report.processed, report.deferred, report.submitted), expected);
         }
         assert_eq!(job(&db).status, "ineligible");
         assert_eq!(job(&db).attempt_count, 1);
-        assert_eq!(server.await.unwrap().len(), 1);
+        assert_eq!(server.await.unwrap().len(), 4);
     }
+}
+
+#[tokio::test]
+async fn manual_sync_stops_after_each_deferred_import_step() {
+    use crate::ir::manual::{IrManualSyncScope, IrSyncContext, sync_jobs};
+
+    let poll = "GET /api/v1/imports/import-1/poll-status";
+    for scope in [
+        IrManualSyncScope::Any,
+        IrManualSyncScope::Kind {
+            provider_key: PROVIDER,
+            account_id: "42",
+            kind: IrJobKind::Score,
+        },
+    ] {
+        let (origin, server) = server(vec![
+            ok("POST /api/v1/games/bms-7k/charts/resolve", json!({"chart":chart(Game::Bms7k)})),
+            accepted(),
+            ok(poll, json!({"importStatus":"ongoing"})),
+            error(poll, 404, false, None),
+            ok(
+                poll,
+                json!({"importStatus":"completed","import":{"userID":42,"scoreIDs":["score-1"],"errors":[]}}),
+            ),
+        ])
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let (mut db, config, _) = setup(root.path(), &origin, Game::Bms7k);
+        let ctx = IrSyncContext {
+            score_db: &root.path().join("score.db"),
+            profile_root: root.path(),
+            logs_dir: &root.path().join("logs"),
+            ir_config: &config,
+        };
+        let (_sender, cancel) = tokio::sync::watch::channel(false);
+        for phase in ["accepted", "ongoing", "404 grace period"] {
+            let outcome = sync_jobs(&ctx, &mut db, scope, 20, &mut |_| {}, &cancel).await.unwrap();
+            let report = outcome.report;
+            assert_eq!((report.processed, report.submitted, report.failed), (1, 0, 0), "{phase}");
+            assert_eq!(report.deferred, 1, "{phase}");
+            let pending = job(&db);
+            assert_eq!(pending.status, "pending", "{phase}");
+            assert!(pending.next_attempt_at > pending.updated_at, "{phase}");
+            let early =
+                run(&mut db, root.path(), &config, pending.next_attempt_at - 1, false).await;
+            assert_eq!(early.processed, 0, "{phase}");
+        }
+
+        let due_at = job(&db).next_attempt_at;
+        assert_eq!(run(&mut db, root.path(), &config, due_at, false).await.submitted, 1);
+        assert_eq!(job(&db).status, "succeeded");
+        assert_eq!(server.await.unwrap().len(), 5);
+    }
+}
+
+#[tokio::test]
+async fn manual_sync_stops_when_bokutachi_submission_is_rate_limited() {
+    use crate::ir::manual::{IrManualSyncScope, IrSyncContext, now_unix_seconds, sync_jobs};
+
+    let (origin, server) = server(vec![]).await;
+    server.await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (mut db, config, _) = setup(root.path(), &origin, Game::Bms7k);
+    let next = now_unix_seconds() + 60;
+    db.defer_bokutachi_origin(&origin, next).unwrap();
+    let ctx = IrSyncContext {
+        score_db: &root.path().join("score.db"),
+        profile_root: root.path(),
+        logs_dir: &root.path().join("logs"),
+        ir_config: &config,
+    };
+    let (_sender, cancel) = tokio::sync::watch::channel(false);
+    let outcome =
+        sync_jobs(&ctx, &mut db, IrManualSyncScope::Any, 20, &mut |_| {}, &cancel).await.unwrap();
+    let report = outcome.report;
+    assert_eq!((report.processed, report.submitted, report.failed), (1, 0, 0));
+    assert_eq!(report.deferred, 1);
+    assert_eq!(report.messages, ["Bokutachi: registration pending (rate limit)"]);
+    let pending = job(&db);
+    assert_eq!(pending.status, "pending");
+    assert_eq!(pending.next_attempt_at, next);
+}
+
+#[test]
+fn a_deleted_bokutachi_job_has_no_deferred_outcome() {
+    let root = tempfile::tempdir().unwrap();
+    let (db, _, _) = setup(root.path(), "http://127.0.0.1:9", Game::Bms7k);
+    let job_id = job(&db).id;
+    db.conn().execute("DELETE FROM ir_score_jobs WHERE id = ?1", [job_id]).unwrap();
+    let mut report = crate::ir::sync::IrSyncReport::default();
+    assert!(!super::sync::defer_job(&db, &mut report, job_id, 100, 102, "ongoing").unwrap());
+    assert_eq!(report.deferred, 0);
 }
 
 #[tokio::test]

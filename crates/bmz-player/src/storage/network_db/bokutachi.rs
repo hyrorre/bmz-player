@@ -63,13 +63,13 @@ impl NetworkDatabase {
         now: i64,
         next: i64,
         message: &str,
-    ) -> Result<()> {
-        self.conn.execute(
+    ) -> Result<bool> {
+        let updated = self.conn.execute(
             "UPDATE ir_score_jobs SET status = 'pending', updated_at = ?2,
             next_attempt_at = ?3, last_error = ?4 WHERE id = ?1",
             params![job_id, now, next, message],
         )?;
-        Ok(())
+        Ok(updated != 0)
     }
 
     /// Atomic across workers. Ordinary posts are spaced to stay within 5/min/IP;

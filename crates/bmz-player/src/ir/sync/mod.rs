@@ -31,6 +31,8 @@ pub struct IrSyncReport {
     pub folder_held: u32,
     /// Holds identified before submission processing could make HTTP requests.
     pub(crate) folder_held_before_send: u32,
+    /// Jobs scheduled for a later attempt by the provider's submission flow.
+    pub(crate) deferred: u32,
     pub submitted: u32,
     pub failed: u32,
     pub messages: Vec<String>,
