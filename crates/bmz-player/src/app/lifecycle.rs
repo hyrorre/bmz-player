@@ -8,6 +8,22 @@ pub(super) fn clear_window_cursor_state(
     *slider_drag = SkinSliderDrag::Idle;
 }
 
+fn replay_drop_scene(view: AppViewState, viewer: bool, navigating: bool, modal: bool) -> bool {
+    view == AppViewState::Select && !viewer && !navigating && !modal
+}
+
+#[test]
+fn replay_drop_requires_idle_select() {
+    use AppViewState::*;
+    assert!(replay_drop_scene(Select, false, false, false));
+    for view in [Decide, Play, Result] {
+        assert!(!replay_drop_scene(view, false, false, false));
+    }
+    assert!(!replay_drop_scene(Select, true, false, false));
+    assert!(!replay_drop_scene(Select, false, true, false));
+    assert!(!replay_drop_scene(Select, false, false, true));
+}
+
 impl WinitApp {
     pub(super) fn skin_cursor_hidden(&self) -> bool {
         !self.ui.focused
@@ -216,7 +232,11 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 }
             }
             WindowEvent::DroppedFile(path) => {
-                if !select_navigation_pending && self.jobs.profile_change.is_none() {
+                if crate::storage::replay::is_replay_file_path(&path) {
+                    if self.can_drop_replay() {
+                        self.open_external_replay(&path);
+                    }
+                } else if !select_navigation_pending && self.jobs.profile_change.is_none() {
                     self.open_dropped_chart(path);
                 }
             }
@@ -470,6 +490,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 self.poll_select_maintenance();
                 self.poll_select_list();
                 self.poll_select_ir_battle_replay();
+                self.poll_dropped_replay();
                 self.poll_select_battle_preview();
                 let background_us = instant_elapsed_us_u64(background_start);
                 let transition_start = Instant::now();
@@ -834,6 +855,25 @@ impl WinitApp {
 }
 
 impl WinitApp {
+    pub(super) fn can_drop_replay(&self) -> bool {
+        replay_drop_scene(
+            self.view_state(),
+            self.viewer_mode || self.viewer_waiting,
+            self.select_navigation_pending()
+                || self.jobs.profile_change.is_some()
+                || self.deferred_boot.is_some()
+                || self.select.ir_battle.loading
+                || self.select.select_exit_requested
+                || self.shutdown_requested.load(Ordering::SeqCst),
+            self.select.select_option_panel != 0
+                || in_settings_stack(&self.select.folder_stack)
+                || self.select.course_builder.is_some()
+                || self.select.delete_score_dialog.is_some()
+                || self.jobs.updates.has_dialog()
+                || self.ui.egui.as_ref().is_some_and(|ui| ui.menu_or_modal_open()),
+        )
+    }
+
     fn open_dropped_chart(&mut self, path: PathBuf) {
         if self.viewer_mode {
             let battle = self.select.session_mode == SessionMode::AutoplayBattle;

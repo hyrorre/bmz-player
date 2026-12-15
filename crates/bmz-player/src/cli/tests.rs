@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn replay_positionals_route_to_file_playback() {
+    for path in [r"C:\日本語 フォルダ\記録.BMZREPLAY", "play.bmzreplay"] {
+        let Command::Run(options) = parse_command([path]).unwrap() else { panic!() };
+        assert_eq!(options.boot_replay_file.as_deref(), Some(path));
+        assert_eq!(options.boot_play_path, None);
+        assert_eq!(options, AppOptions::parse_args(["--boot-replay-file", path]).unwrap());
+    }
+    for path in ["old.toml", "old.bin", "import.brd", "song.bmzreplay.bms"] {
+        assert_eq!(AppOptions::parse_args([path]).unwrap().boot_play_path.as_deref(), Some(path));
+    }
+}
+
+#[test]
+fn replay_file_rejects_conflicting_launch_targets_in_either_order() {
+    for arg in [
+        "other.bmzreplay",
+        "song.bms",
+        "--boot-replay-file=old.bin",
+        "--boot-course=1",
+        "--boot-course-replay=2",
+        "--boot-play-sample",
+        "--boot-result-sample",
+        "-r1",
+        "-P",
+        "-S",
+        "-a",
+        "-B",
+        "-p",
+    ] {
+        assert!(parse_command([arg, "play.bmzreplay"]).is_err(), "{arg}");
+        assert!(parse_command(["play.bmzreplay", arg]).is_err(), "{arg}");
+    }
+}
+
+#[test]
 fn song_routing_cli_validates_preferred_root_and_apply_flags() {
     use std::path::PathBuf;
 

@@ -16,6 +16,12 @@ bmz-player "chart.bms" --gauge hard --print-effective-options
 
 ## 書式
 
+リプレイは `bmz-player "play.bmzreplay"` で再生できます。Windowsのエクスプローラーで
+`.bmzreplay` を `bmz-player.exe` にドロップした場合も同じ動作です。拡張子の大小文字は問いません。
+旧形式のファイルは `bmz-player --boot-replay-file "old.toml"` のように指定します。
+どちらもライブラリに対象譜面が必要です。一度に指定できるリプレイは1件で、譜面、コース、
+Viewer、オートプレイ、バトル、練習、スロット再生との併用はできません。
+
 譜面パスには`"D:/BMS/set.zip!/song/chart.bms"`のようなZIP / RAR / 7z内の指定も使えます。
 書庫部分だけを絶対パスへ解決し、`!/`以降で内部譜面を選択します。通常起動、Autoplay、Practice、
 リプレイ、Viewer、動画出力、`--print-effective-options`で共通です。書庫ファイルだけを指定した場合は、

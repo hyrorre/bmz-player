@@ -342,8 +342,12 @@ impl EguiLayer {
         self.key_config.status = Some(EguiKeyConfigStatus { message, error });
     }
 
+    pub(crate) fn menu_or_modal_open(&self) -> bool {
+        self.visible || self.blocks_game_input(false)
+    }
+
     pub(crate) fn uses_system_cursor(&self) -> bool {
-        self.visible || self.blocks_game_input(false) || self.ctx.egui_wants_pointer_input()
+        self.menu_or_modal_open() || self.ctx.egui_wants_pointer_input()
     }
 
     pub fn course_editor_visible(&self) -> bool {

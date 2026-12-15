@@ -1,4 +1,35 @@
 use super::*;
+use crate::storage::replay::{ReplayFile, ReplayTomlTooLarge};
+
+pub(super) struct DroppedReplay {
+    pub(super) rx: Receiver<Result<ReplayFile>>,
+    pub(super) cancelled: bool,
+}
+
+fn replay_error_message(error: &anyhow::Error) -> &'static str {
+    use std::io::ErrorKind;
+    match error.downcast_ref::<std::io::Error>().map(std::io::Error::kind) {
+        Some(ErrorKind::FileTooLarge) => "toast-replay-too-large",
+        Some(ErrorKind::NotFound | ErrorKind::PermissionDenied | ErrorKind::IsADirectory) => {
+            "toast-replay-open-error"
+        }
+        _ if error.is::<ReplayTomlTooLarge>() => "toast-replay-too-large",
+        _ => "toast-replay-invalid",
+    }
+}
+
+#[test]
+fn external_replay_errors_distinguish_io_corruption_and_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("broken.bmzreplay");
+    let error_key =
+        || replay_error_message(&crate::storage::replay::load_replay(&file).unwrap_err());
+    assert_eq!(error_key(), "toast-replay-open-error");
+    std::fs::write(&file, [0x1f, 0x8b, 8]).unwrap();
+    assert_eq!(error_key(), "toast-replay-invalid");
+    let error = crate::storage::replay::decode_replay(b"abc", 2).unwrap_err();
+    assert_eq!(replay_error_message(&error), "toast-replay-too-large");
+}
 
 impl WinitApp {
     pub(super) fn reset_selected_replay_slot(&mut self) {
@@ -93,38 +124,83 @@ impl WinitApp {
         slots
     }
 
-    pub(super) fn try_start_replay_from_file(&mut self, path: &std::path::Path) -> bool {
-        let replay_file = match crate::storage::replay::load_replay(path) {
+    pub(super) fn open_external_replay(&mut self, path: &std::path::Path) {
+        if self.jobs.dropped_replay.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let path = path.to_owned();
+        match std::thread::Builder::new().name("replay-load".into()).spawn(move || {
+            let _ = tx.send(crate::storage::replay::load_replay(&path));
+        }) {
+            Ok(_) => self.jobs.dropped_replay = Some(DroppedReplay { rx, cancelled: false }),
+            Err(error) => self.start_external_replay(Err(error.into())),
+        }
+    }
+
+    pub(super) fn poll_dropped_replay(&mut self) {
+        let Some(mut job) = self.jobs.dropped_replay.take() else { return };
+        // Keep the single loader occupied until decoding finishes, even after leaving Select.
+        job.cancelled |= !self.can_drop_replay();
+        let result = match job.rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => {
+                self.jobs.dropped_replay = Some(job);
+                return;
+            }
+            Err(error) => Err(error.into()),
+        };
+        if job.cancelled {
+            return;
+        }
+        self.start_external_replay(result);
+    }
+
+    pub(super) fn start_external_replay(&mut self, result: Result<ReplayFile>) {
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        let replay_file = match result {
             Ok(file) => file,
             Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "replay file load failed");
-                return false;
+                tracing::warn!(%error, "replay file load failed");
+                self.show_left_overlay_toast(text.text(replay_error_message(&error)));
+                return;
             }
         };
+        if replay_file.version > crate::storage::replay::REPLAY_FILE_VERSION {
+            self.show_left_overlay_toast(text.text("toast-replay-unsupported"));
+            return;
+        }
         let Ok(sha) = crate::storage::common::hex_to_hash::<32>(&replay_file.chart_sha256) else {
             tracing::warn!(sha = %replay_file.chart_sha256, "replay file has invalid chart sha256");
-            return false;
+            self.show_left_overlay_toast(text.text("toast-replay-invalid"));
+            return;
         };
-        let Some(chart_id) = self.boot.library_db.available_chart_id_by_sha256(sha).ok().flatten()
-        else {
-            tracing::warn!(
-                sha = %replay_file.chart_sha256,
-                "replay chart is not in the library; load the song first"
-            );
-            return false;
+        let chart_id = match self.boot.library_db.available_chart_id_by_sha256(sha) {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                self.show_left_overlay_toast(text.text("toast-replay-missing-chart"));
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "replay chart lookup failed");
+                self.show_left_overlay_toast(text.text("toast-replay-open-error"));
+                return;
+            }
         };
         let s_random_scheme = match replay_file.effective_s_random_scheme() {
             Ok(scheme) => scheme,
             Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "replay arrangement scheme is unsupported");
-                return false;
+                tracing::warn!(%error, "replay arrangement scheme is unsupported");
+                self.show_left_overlay_toast(text.text("toast-replay-unsupported"));
+                return;
             }
         };
         let s_random_scheme_2p = match replay_file.effective_s_random_scheme_2p() {
             Ok(scheme) => Some(scheme),
             Err(error) => {
-                tracing::warn!(%error, path = %path.display(), "replay 2P arrangement scheme is unsupported");
-                return false;
+                tracing::warn!(%error, "replay 2P arrangement scheme is unsupported");
+                self.show_left_overlay_toast(text.text("toast-replay-unsupported"));
+                return;
             }
         };
         let player = replay_file.player();
@@ -179,7 +255,6 @@ impl WinitApp {
             course_gauge_property_override: None,
         };
         self.start_chart_with_options(chart_id, options);
-        true
     }
 
     pub(super) fn start_replay_chart_with_options(

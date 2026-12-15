@@ -70,6 +70,16 @@ Write-PackageManifest '0.0.1' legacy flat
 # Capture only the returned path; compiler output goes to the host.
 $oldSetup = Build-Setup "0.0.1" | Select-Object -Last 1
 Run-Installer $oldSetup "fresh"
+$extensionKey = "HKCU:\Software\Classes\.bmzreplay-$testAppId"
+$replayClass = "BMZPlayer.Replay.$testAppId"
+$classKey = "HKCU:\Software\Classes\$replayClass"
+if ((Get-Item -LiteralPath $extensionKey).GetValue('') -ne $replayClass -or
+    (Get-Item -LiteralPath "$extensionKey\OpenWithProgids").GetValueNames() -notcontains $replayClass -or
+    (Get-Item -LiteralPath "$classKey\shell\open\command").GetValue('') -ne ('"' + $target + '\bmz-player.exe" "%1"')) {
+    throw 'Missing or invalid replay association'
+}
+# Simulate a different default chosen before an upgrade.
+Set-Item -LiteralPath $extensionKey -Value "Other.$testAppId"
 Assert-Content "resources\skins\default\play7.json" "old packaged skin"
 
 $preserved = @{
@@ -139,6 +149,12 @@ foreach ($label in @("upgrade", "reinstall")) {
     }
 }
 Run-Installer (Join-Path $target "unins000.exe") "uninstall"
+if ((Test-Path -LiteralPath $classKey) -or
+    (Test-Path -LiteralPath "$extensionKey\OpenWithProgids") -or
+    (Get-Item -LiteralPath $extensionKey).GetValue('') -ne "Other.$testAppId") {
+    throw 'Setup did not preserve the other default or left replay registration behind'
+}
+Remove-Item -LiteralPath $extensionKey
 foreach ($entry in $preserved.GetEnumerator()) { Assert-Content $entry.Key $entry.Value }
 if (@(Get-ChildItem -LiteralPath $backups -Recurse -Filter '*.dll' -File).Count -ne 2) {
     throw 'Uninstaller removed the retired DLL backups'

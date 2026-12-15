@@ -86,6 +86,58 @@ fn with_result_app(test: impl FnOnce(Box<WinitApp>, i64, &std::path::Path)) {
     test(app, chart_id, &path);
 }
 
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
+    use crate::storage::replay::{ReplayFile, save_replay};
+    with_result_app(|mut app, chart_id, path| {
+        let hash = bmz_chart::import::import_chart(path, Some(1), false)
+            .unwrap()
+            .chart
+            .identity
+            .file_sha256;
+        let replay = |sha| ReplayFile::new(sha, 1, None, ArrangeOption::Normal, None, None, vec![]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("対戦 01.bmzreplay");
+        let text = Localizer::new(app.boot.profile_config.ui.locale());
+        assert!(app.can_drop_replay());
+        app.start_external_replay(Ok(replay([0; 32])));
+        assert_eq!(
+            app.smoke.left_overlay_toast.take().unwrap().message,
+            text.text("toast-replay-missing-chart")
+        );
+        let (tx, rx) = mpsc::channel();
+        app.jobs.dropped_replay = Some(play_flow_replay::DroppedReplay { rx, cancelled: false });
+        enter_result(&mut app, chart_id);
+        app.poll_dropped_replay();
+        app.result.finished_play = None;
+        app.open_external_replay(&file);
+        tx.send(Ok(replay(hash))).unwrap();
+        app.poll_dropped_replay();
+        assert_eq!(app.view_state(), AppViewState::Select);
+        assert!(app.jobs.dropped_replay.is_none());
+        assert!(app.smoke.left_overlay_toast.is_none());
+        save_replay(&file, &replay(hash)).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        app.open_external_replay(&file);
+        app.open_external_replay(&dir.path().join("missing.bmzreplay"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.jobs.dropped_replay.is_some() {
+            assert!(Instant::now() < deadline);
+            app.poll_dropped_replay();
+            std::thread::yield_now();
+        }
+        let pending = app.play.pending_play_start.as_ref().unwrap();
+        // The fixture registers two identical copies. Either verified source is valid.
+        let source =
+            app.boot.library_db.verified_chart_source_with_bytes(pending.chart_id).unwrap();
+        assert_eq!(source.source.chart.sha256, hash);
+        assert!(pending.options.replay_player.is_some());
+        assert!(!app.can_drop_replay());
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+    });
+}
+
 fn finish_replay_fixture(
     app: &mut WinitApp,
     path: &std::path::Path,

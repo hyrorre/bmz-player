@@ -606,9 +606,9 @@ impl WinitApp {
             }
             DeferredBoot::ReplayFile { path } => {
                 tracing::info!(%path, "booting replay from file");
-                if !self.try_start_replay_from_file(std::path::Path::new(&path)) {
-                    tracing::warn!(%path, "replay file boot failed; staying on select");
-                }
+                self.start_external_replay(crate::storage::replay::load_replay(
+                    std::path::Path::new(&path),
+                ));
             }
             DeferredBoot::CourseReplay { course_id } => {
                 let Some((stored, identity)) = self.course_identity_with_stored(course_id) else {

@@ -38,7 +38,7 @@ pub struct AppOptions {
     pub smoke_screenshot_path: Option<String>,
     /// `--boot-replay <SLOT>` / `-r1..4` で指定された 0-based のスロット index。
     pub boot_replay_slot: Option<u8>,
-    /// `--boot-replay-file <PATH>`: リプレイファイルを直接指定して再生する。
+    /// `--boot-replay-file <PATH>` または位置引数の `.bmzreplay` を再生する。
     /// `bmz ir replay` でダウンロードした IR リプレイの再生に使う。
     pub boot_replay_file: Option<String>,
     /// `--boot-course-replay <COURSE_ID>` で指定されたコース id。
@@ -109,7 +109,7 @@ impl AppOptions {
                 continue;
             }
             if let Some(value) = arg.strip_prefix("--boot-replay-file=") {
-                options.boot_replay_file = Some(value.to_string());
+                options.set_replay_file(value)?;
                 continue;
             }
             if let Some(value) = arg.strip_prefix("--boot-replay=") {
@@ -225,7 +225,7 @@ impl AppOptions {
                     let Some(value) = args.next() else {
                         bail!("{BOOT_REPLAY_FILE_ARG} requires a replay file path");
                     };
-                    options.boot_replay_file = Some(value.as_ref().to_string());
+                    options.set_replay_file(value.as_ref())?;
                 }
                 BOOT_REPLAY_ARG => {
                     let Some(value) = args.next() else {
@@ -277,11 +277,29 @@ impl AppOptions {
                     mode.select_replay(slot, arg, &mut warnings);
                 }
                 _ if arg.starts_with('-') => bail!("unknown argument: {arg}"),
+                _ if crate::storage::replay::is_replay_file_path(std::path::Path::new(arg)) => {
+                    options.set_replay_file(arg)?;
+                }
                 _ => options.boot_play_path = Some(arg.to_string()),
             }
         }
 
         mode.apply(&mut options);
+        if options.boot_replay_file.is_some()
+            && (options.boot_play_path.is_some()
+                || options.boot_play_sample
+                || options.boot_result_sample
+                || options.boot_course_id.is_some()
+                || options.boot_course_replay_id.is_some()
+                || options.boot_replay_slot.is_some()
+                || options.viewer_play
+                || options.viewer_stop
+                || options.autoplay_on_start
+                || options.battle_on_start
+                || options.boot_practice)
+        {
+            bail!("a replay file cannot be combined with another playback target or mode");
+        }
         options.skip_decide = explicit_skip_decide || options.viewer_play;
 
         if options.start_measure.is_some() && !options.viewer_play {
@@ -313,6 +331,14 @@ impl AppOptions {
         }
 
         Ok((options, warnings))
+    }
+
+    fn set_replay_file(&mut self, path: &str) -> Result<()> {
+        if self.boot_replay_file.is_some() || path.is_empty() {
+            bail!("specify exactly one replay file path");
+        }
+        self.boot_replay_file = Some(path.to_string());
+        Ok(())
     }
 
     /// profileはプロセス単位で読み込むため、明示指定時は既存Viewerへ転送しない。
