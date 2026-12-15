@@ -2,6 +2,32 @@ use super::*;
 use crate::bootstrap::profile_tests::ProfileTestDir;
 
 #[test]
+fn default_viewer_boot_imports_archive_into_a_temporary_library() {
+    let data = ProfileTestDir::new();
+    let normal = data.boot();
+    let fixture = crate::chart_asset::archive_tests::ArchiveFixture::new();
+    let path = fixture.locator.to_str().unwrap();
+    let options = AppOptions::parse_args([path]).unwrap();
+    assert!(options.viewer_play && !options.viewer_resident);
+    let viewer = bootstrap::bootstrap_viewer_with_paths(
+        data.paths.clone(),
+        &fixture.locator,
+        options.start_measure.unwrap_or(0),
+        1,
+        None,
+    )
+    .unwrap();
+    let source = viewer.app.library_db.verified_chart_source(viewer.chart_id).unwrap();
+    assert!(source.locator().unwrap().is_archive());
+    assert_eq!(viewer.chart_path, source.path);
+    assert!(normal.library_db.chart_id_by_chart_file_path(&viewer.chart_path).unwrap().is_none());
+    assert!(!normal.app_paths.cache_dir.join("song-archives").exists());
+    let temporary_db = viewer.app.app_paths.library_db.clone();
+    drop(viewer);
+    assert!(!temporary_db.exists());
+}
+
+#[test]
 fn explicit_archive_boot_path_imports_without_extracting_and_reveals_container() {
     let data = ProfileTestDir::new();
     let mut boot = data.boot();

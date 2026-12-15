@@ -12,20 +12,23 @@ pub(super) struct PlayHoldControlUpdate {
 
 impl WinitApp {
     pub(super) fn consume_active_play(&mut self) {
-        if self.viewer_mode && self.viewer_waiting {
+        if self.viewer_mode
+            && (self.viewer_waiting
+                || (self.viewer_paused
+                    && self
+                        .play
+                        .active_play
+                        .as_ref()
+                        .is_some_and(|play| play.running.gameplay.is_running())))
+        {
             if self.stop_play_if_exit_hold_elapsed() {
                 self.clear_play_control_holds();
             }
             if self.play.play_ending.is_some() {
                 self.update_play_ending_snapshot();
+            } else if !self.viewer_waiting {
+                self.refresh_viewer_play_snapshot();
             }
-            return;
-        }
-        if self.viewer_mode
-            && self.viewer_paused
-            && self.play.active_play.as_ref().is_some_and(|play| play.running.gameplay.is_running())
-        {
-            self.refresh_viewer_play_snapshot();
             return;
         }
         self.restore_presentation_playback_rate();
@@ -238,7 +241,7 @@ impl WinitApp {
                         finish_requested,
                         crate::app::result_flow_ending::play_ending_completion(
                             self.viewer_mode,
-                            self.skip_result,
+                            self.skip_result && self.select_viewer.is_none(),
                             autoplay_folder_active,
                         ),
                     )
@@ -250,6 +253,10 @@ impl WinitApp {
             }
             Err(error) => {
                 tracing::error!(%error, "failed to advance play session");
+                if self.return_from_select_viewer() {
+                    self.show_play_load_error(&format!("{error:#}"));
+                    return;
+                }
                 if self.select.autoplay_folder.is_some() {
                     self.abort_pending_play_start();
                     return;
@@ -485,6 +492,7 @@ impl WinitApp {
         if let Err(error) = start_result {
             tracing::error!(%error, "failed to start preloaded play audio");
             self.abort_pending_play_start();
+            self.show_play_load_error(&format!("{error:#}"));
             return;
         }
         let decide_fade_out_frames =

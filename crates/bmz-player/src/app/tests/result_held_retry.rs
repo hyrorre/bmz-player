@@ -100,18 +100,18 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("対戦 01.bmzreplay");
         let text = Localizer::new(app.boot.profile_config.ui.locale());
-        assert!(app.can_drop_replay());
+        assert!(app.can_open_select_drop());
         app.select.ir_battle.active = true;
-        assert!(!app.can_drop_replay());
+        assert!(!app.can_open_select_drop());
         app.select.ir_battle.active = false;
         app.select.ir_battle.hold_started_at = Some(Instant::now());
-        assert!(!app.can_drop_replay());
+        assert!(!app.can_open_select_drop());
         app.select.ir_battle.hold_started_at = None;
         app.select.autoplay_folder =
             Some(AutoplayFolderSession { chart_ids: vec![chart_id], next_index: 0 });
-        assert!(!app.can_drop_replay());
+        assert!(!app.can_open_select_drop());
         app.select.autoplay_folder = None;
-        assert!(app.can_drop_replay());
+        assert!(app.can_open_select_drop());
         app.start_external_replay(Ok(replay([0; 32])));
         assert_eq!(
             app.smoke.left_overlay_toast.take().unwrap().message,
@@ -144,8 +144,180 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
             app.boot.library_db.verified_chart_source_with_bytes(pending.chart_id).unwrap();
         assert_eq!(source.source.chart.sha256, hash);
         assert!(pending.options.replay_player.is_some());
-        assert!(!app.can_drop_replay());
+        assert!(!app.can_open_select_drop());
         assert_eq!(std::fs::read(file).unwrap(), bytes);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Windows Winit event loop, offscreen GPU and audio output"]
+fn chart_drop_viewer_is_transient_and_resumes_normal_play() {
+    use crate::config::profile_config::{IrProviderConfig, IrSendPolicyConfig};
+    use crate::storage::network_db::IrScoreJobListFilter;
+    use std::net::TcpListener;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _runtime = runtime.enter();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    with_result_app(|mut app, chart_id, existing| {
+        let original_hash =
+            app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let replacement = dir.path().join("編集 中.BMS");
+        let broken = dir.path().join("broken.bmson");
+        let modified_bytes = b"#TITLE Unreleased edit\n#BPM 120\n#00111:01\n";
+        std::fs::write(existing, modified_bytes).unwrap();
+        std::fs::write(&replacement, "#TITLE Another private chart\n#BPM 150\n#00112:01\n")
+            .unwrap();
+        std::fs::write(&broken, "{ invalid").unwrap();
+
+        let mut provider = IrProviderConfig::bmz_ir();
+        provider.provider_key = provider.provider.clone();
+        provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+        provider.enabled = true;
+        provider.send_policy = IrSendPolicyConfig::Always;
+        app.boot.profile_config.ir.primary_provider = provider.provider_key.clone();
+        app.boot.profile_config.ir.providers = vec![provider];
+        app.boot.profile_config.replay.auto_save = true;
+        app.select.target_option = TargetOption::IrTop;
+        app.select.folder_stack = vec!["fixture".to_owned()];
+        app.select.selected_index = 2;
+        app.select.session_mode = SessionMode::Normal;
+        app.select.hs_fix_option = HsFixOption::MinBpm;
+        let selected_modes = app.boot.profile_config.active_play_mode;
+        let app_roots = app
+            .boot
+            .app_config
+            .songs
+            .roots
+            .iter()
+            .map(|root| root.path.clone())
+            .collect::<Vec<_>>();
+        let ir_jobs = |app: &WinitApp| {
+            app.boot.network_db.count_ir_score_jobs(&IrScoreJobListFilter::default()).unwrap()
+        };
+
+        app.select.select_option_panel = 1;
+        app.open_dropped_file(existing);
+        assert!(!app.viewer_mode);
+        app.select.select_option_panel = 0;
+        enter_result(&mut app, chart_id);
+        app.open_dropped_file(existing);
+        assert_eq!(app.view_state(), AppViewState::Result);
+        app.result.finished_play = None;
+
+        app.open_dropped_file(&broken);
+        assert_eq!(app.view_state(), AppViewState::Select);
+        assert!(app.select_viewer.is_none());
+        assert!(app.smoke.left_overlay_toast.take().is_some());
+
+        app.ensure_audio_output();
+        assert!(app.audio.audio_runtime.is_some(), "Windows test audio device unavailable");
+        app.open_dropped_file(existing);
+        assert_eq!(app.view_state(), AppViewState::Play);
+        let pending = app.play.pending_play_start.as_ref().unwrap();
+        assert!(pending.options.autoplay && pending.options.score_save_disabled);
+        assert_eq!(
+            app.play_library().list_charts_by_ids(&[pending.chart_id]).unwrap()[0].title,
+            "Unreleased edit"
+        );
+        let first_generation = app.play.play_preload_generation;
+        app.open_dropped_file(&replacement);
+        assert_eq!(app.play.play_preload_generation, first_generation);
+
+        let exit = Stroke {
+            physical_key: PhysicalKey::Code(KeyCode::Escape),
+            state: ElementState::Pressed,
+            repeat: false,
+            timestamp: DeviceTimestamp::MonotonicNs(0),
+            text: None,
+            native: false,
+        };
+        app.route_keyboard_input(&exit);
+        assert_eq!(
+            app.play.play_ending.as_ref().unwrap().completion,
+            PlayEndingCompletion::ViewerExit
+        );
+        app.finish_play_ending();
+        assert!(!app.viewer_mode && app.select_viewer.is_none());
+        assert!(app.play.pending_play_preload.is_none());
+        assert!(!app.shutdown_requested.load(Ordering::SeqCst));
+        app.chart_drop_since_redraw = false;
+
+        let pump = |app: &mut WinitApp, until: fn(&WinitApp) -> bool| {
+            let limit = Instant::now() + Duration::from_secs(12);
+            while !until(app) {
+                assert!(Instant::now() < limit, "scene {:?} did not advance", app.view_state());
+                app.chart_drop_since_redraw = false;
+                app.drain_pending_skins();
+                app.poll_scene_skin_entries();
+                app.poll_chart_bga_texture_load();
+                app.poll_play_preload();
+                app.refresh_play_target_from_source();
+                app.advance_play_ending();
+                app.consume_active_play();
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        };
+        app.open_dropped_file(existing);
+        pump(&mut app, |app| app.viewer_waiting);
+        app.open_dropped_file(&broken);
+        assert!(app.viewer_waiting);
+        app.open_dropped_file(&replacement);
+        assert!(app.select_viewer.is_some() && !app.viewer_waiting);
+        assert_eq!(app.play.last_play_snapshot.as_ref().unwrap().title, "Another private chart");
+        pump(&mut app, |app| app.viewer_waiting);
+
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(
+            app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap(),
+            Some(original_hash)
+        );
+        assert!(app.boot.library_db.chart_id_by_chart_file_path(&replacement).unwrap().is_none());
+        assert_eq!(std::fs::read(existing).unwrap(), modified_bytes);
+        assert!(app.boot.score_db.recent_history(1, 0).unwrap().is_empty());
+        assert!(app.boot.score_db.all_best_scores().unwrap().is_empty());
+        let stats = app.boot.score_db.player_stats().unwrap();
+        assert_eq!((stats.play_count, stats.clear_count, stats.playtime_seconds), (0, 0, 0));
+        assert_eq!(std::fs::read_dir(&app.boot.profile_paths.replay_dir).unwrap().count(), 0);
+        assert_eq!(ir_jobs(&app), 0);
+
+        app.route_keyboard_input(&exit);
+        app.finish_play_ending();
+        assert_eq!(app.view_state(), AppViewState::Select);
+        assert_eq!(app.select.folder_stack, ["fixture"]);
+        assert_eq!(app.select.selected_index, 2);
+        assert_eq!(app.select.session_mode, SessionMode::Normal);
+        assert_eq!(app.select.hs_fix_option, HsFixOption::MinBpm);
+        assert_eq!(app.boot.profile_config.active_play_mode, selected_modes);
+        assert_eq!(
+            app.boot
+                .app_config
+                .songs
+                .roots
+                .iter()
+                .map(|root| root.path.clone())
+                .collect::<Vec<_>>(),
+            app_roots
+        );
+        assert!(!app.shutdown_requested.load(Ordering::SeqCst));
+        assert!(
+            app.play.practice_chart_zero_time.is_none() && app.play.last_play_snapshot.is_none()
+        );
+
+        std::fs::write(existing, "#TITLE Original\n#BPM 120\n#00011:01\n").unwrap();
+        let options = app.play_start_options();
+        app.start_chart_with_options(chart_id, options);
+        app.open_dropped_file(&replacement);
+        assert!(app.select_viewer.is_none());
+        pump(&mut app, |app| app.play.active_play.is_some());
+        assert!(!app.play.active_play.as_ref().unwrap().running.score_save_disabled);
+        pump(&mut app, |app| app.result.finished_play.is_some());
+        assert_eq!(app.boot.score_db.recent_history(2, 0).unwrap().len(), 1);
+        assert_eq!(ir_jobs(&app), 1);
+        assert!(listener.accept().is_ok(), "normal play must reach the local IR listener");
     });
 }
 

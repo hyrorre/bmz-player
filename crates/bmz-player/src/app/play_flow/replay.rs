@@ -161,7 +161,7 @@ impl WinitApp {
     pub(super) fn poll_dropped_replay(&mut self) {
         let Some(mut job) = self.jobs.dropped_replay.take() else { return };
         // Keep the single loader occupied until decoding finishes, even after leaving Select.
-        job.cancelled |= !self.can_drop_replay();
+        job.cancelled |= !self.can_open_select_drop();
         let result = match job.rx.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => {

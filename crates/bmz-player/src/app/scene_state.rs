@@ -608,6 +608,9 @@ impl WinitApp {
         chart_id: i64,
         chart_hint: Option<&ChartListItem>,
     ) -> DifficultyTableText {
+        if self.select_viewer.is_some() {
+            return DifficultyTableText::default();
+        }
         if let Some(table_text) = self.select.select_items.iter().find_map(|item| match item {
             SelectItem::Chart(row)
                 if row.chart.as_ref().is_some_and(|chart| chart.chart_id == chart_id) =>

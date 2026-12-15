@@ -4,6 +4,21 @@ const VIEWER_SHORT_SEEK_US: i64 = 3_000_000;
 const VIEWER_SNAPPED_SEEK_US: i64 = 5_000_000;
 const VIEWER_SEEK_INTERVAL: Duration = Duration::from_millis(16);
 
+pub(super) struct SelectViewer {
+    pub(super) library: LibraryDatabase,
+    pub(super) cleanup: Arc<bootstrap::ViewerLibraryCleanup>,
+    pub(super) profile: ProfileConfig,
+    session_mode: SessionMode,
+    hs_fix_option: HsFixOption,
+}
+
+struct ViewerChart {
+    id: i64,
+    path: PathBuf,
+    seed: u64,
+    start_time: TimeUs,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewerSeek {
     Measures(i32),
@@ -69,6 +84,66 @@ impl ViewerSeeks {
 }
 
 impl WinitApp {
+    pub(super) fn play_library(&self) -> &LibraryDatabase {
+        self.select_viewer.as_ref().map_or(&self.boot.library_db, |viewer| &viewer.library)
+    }
+
+    pub(super) fn open_select_viewer(&mut self, path: &Path) -> Result<()> {
+        let path = crate::chart_asset::canonical_chart_path(path)?;
+        let cleanup = Arc::new(bootstrap::ViewerLibraryCleanup::new());
+        crate::storage::migration::migrate_library_db(&cleanup.path)?;
+        let mut library = LibraryDatabase::open(&cleanup.path)?;
+        let seed = self.viewer_random_seed();
+        let (id, start_time) = bootstrap::import_viewer_chart(
+            &mut library,
+            &path,
+            0,
+            seed,
+            Some(&self.boot.app_paths.library_db),
+        )?;
+        self.select_viewer = Some(Box::new(SelectViewer {
+            library,
+            cleanup,
+            profile: self.boot.profile_config.clone(),
+            session_mode: self.select.session_mode,
+            hs_fix_option: self.select.hs_fix_option,
+        }));
+        self.viewer_mode = true;
+        self.clear_scene_input();
+        self.start_viewer_chart(ViewerChart { id, path, seed, start_time }, false, None, None)
+    }
+
+    pub(super) fn return_from_select_viewer(&mut self) -> bool {
+        if self.select_viewer.is_none() {
+            return false;
+        }
+        self.reset_viewer_playback();
+        self.viewer_mode = false;
+        self.viewer_waiting = false;
+        *self.viewer_seeks = ViewerSeeks::default();
+        self.viewer_chart_path = None;
+        self.viewer_bms_random_seed = None;
+        self.play.practice_chart_zero_time = None;
+        self.play.last_play_snapshot = None;
+        self.play.last_started_chart_id = None;
+        self.play.last_battle_target = None;
+        self.clear_play_meta_image_state();
+        let viewer = self.select_viewer.take().expect("checked above");
+        self.boot.profile_config = viewer.profile;
+        self.select.session_mode = viewer.session_mode;
+        self.select.hs_fix_option = viewer.hs_fix_option;
+        self.clear_scene_input();
+        self.request_scene_skin(SkinKind::Select);
+        self.restart_select_scene_timers();
+        if self.integrations.last_scene_kind == Some(AppSceneKind::Select) {
+            // The first Play frame may not have presented before an audio failure.
+            self.audio.select_bgm_pending = true;
+            self.play_pending_select_bgm();
+        }
+        self.request_redraw();
+        true
+    }
+
     pub(super) fn stop_viewer_playback(&mut self) {
         *self.viewer_seeks = ViewerSeeks::default();
         if self.play.active_play.is_some() {
@@ -111,12 +186,15 @@ impl WinitApp {
 
         // RANDOM分岐と実プレイで同じ譜面を使うため、importとPlayStartOptionsへ同じseedを渡す。
         // importが失敗した場合は現在の再生を維持し、成功してから差し替える。
-        let bms_random_seed = self
-            .boot
+        let bms_random_seed = self.viewer_random_seed();
+        self.load_viewer_chart(&path, measure, bms_random_seed, battle, None, None)
+    }
+
+    fn viewer_random_seed(&self) -> u64 {
+        self.boot
             .profile_config
             .cli_seed()
-            .unwrap_or_else(crate::random_option_seed::fresh_bms_random_seed);
-        self.load_viewer_chart(&path, measure, bms_random_seed, battle, None, None)
+            .unwrap_or_else(crate::random_option_seed::fresh_bms_random_seed)
     }
 
     fn load_viewer_chart(
@@ -128,20 +206,43 @@ impl WinitApp {
         preserved_options: Option<PlayStartOptions>,
         paused_play_elapsed: Option<TimeUs>,
     ) -> Result<()> {
-        let imported = crate::storage::import::import_chart_file_with_encoding_source(
-            &mut self.boot.library_db,
+        let (library, encoding_source) = if let Some(viewer) = &mut self.select_viewer {
+            (&mut viewer.library, Some(self.boot.app_paths.library_db.as_path()))
+        } else {
+            (&mut self.boot.library_db, self.boot.chart_encoding_source.as_deref())
+        };
+        let (id, start_time) = bootstrap::import_viewer_chart(
+            library,
             path,
-            None,
-            Some(bms_random_seed),
-            now_unix_seconds(),
-            self.boot.chart_encoding_source.as_deref(),
+            measure,
+            bms_random_seed,
+            encoding_source,
         )?;
-        let start_time = bootstrap::viewer_measure_start_time(&imported.chart, measure)?;
+        self.start_viewer_chart(
+            ViewerChart { id, path: path.to_path_buf(), seed: bms_random_seed, start_time },
+            battle,
+            preserved_options,
+            paused_play_elapsed,
+        )
+    }
+
+    fn start_viewer_chart(
+        &mut self,
+        chart: ViewerChart,
+        battle: bool,
+        preserved_options: Option<PlayStartOptions>,
+        paused_play_elapsed: Option<TimeUs>,
+    ) -> Result<()> {
+        let ViewerChart { id, path, seed, start_time } = chart;
+        let presentation = if self.viewer_chart_path.is_none() && self.select_viewer.is_some() {
+            PlayEntryPresentation::Normal
+        } else {
+            PlayEntryPresentation::ViewerSeek
+        };
 
         tracing::info!(
-            chart_id = imported.chart_id,
+            chart_id = id,
             path = %path.display(),
-            measure,
             start_time_us = start_time.0,
             "replacing external viewer chart"
         );
@@ -151,27 +252,44 @@ impl WinitApp {
         let mut options = viewer_start_options(
             preserved_options.unwrap_or_else(|| self.play_start_options()),
             battle,
-            bms_random_seed,
+            seed,
         );
-        if !self.prepare_session_mode_or_show_error(imported.chart_id, &mut options) {
-            self.viewer_waiting = true;
+        if !self.prepare_session_mode_or_show_error(id, &mut options) {
+            if !self.return_from_select_viewer() {
+                self.viewer_waiting = true;
+            }
             bail!("viewer chart is unavailable for the active session mode");
         }
         self.play.practice_chart_zero_time = Some(start_time);
-        self.start_play_preload(imported.chart_id, options.clone());
-        self.begin_preloaded_play_scene_with_presentation(
-            imported.chart_id,
-            options,
-            PlayEntryPresentation::ViewerSeek,
-        );
-        self.viewer_chart_path = Some(path.to_path_buf());
-        self.viewer_bms_random_seed = Some(bms_random_seed);
+        self.viewer_chart_path = Some(path);
+        self.viewer_bms_random_seed = Some(seed);
         self.viewer_paused = paused_play_elapsed.is_some();
         self.viewer_paused_play_elapsed = paused_play_elapsed;
+        self.start_play_preload(id, options.clone());
+        self.begin_preloaded_play_scene_with_presentation(id, options, presentation);
         Ok(())
     }
 
     pub(super) fn route_viewer_keyboard(&mut self, event: &Stroke) -> bool {
+        if self.viewer_mode
+            && self
+                .play
+                .play_ending
+                .as_ref()
+                .is_some_and(|ending| ending.completion == PlayEndingCompletion::ViewerExit)
+        {
+            return true;
+        }
+        if self.viewer_mode
+            && !self.viewer_waiting
+            && event.state == ElementState::Pressed
+            && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+        {
+            if !event.repeat {
+                self.begin_viewer_exit_transition("escape pressed during viewer play");
+            }
+            return true;
+        }
         if self.viewer_waiting
             || !self.can_seek_active_play()
             || event.state != ElementState::Pressed
@@ -210,10 +328,6 @@ impl WinitApp {
                     tracing::warn!(%error, reroll = shift, "viewer reload failed");
                     self.show_play_toast(format!("Viewer reload failed: {error:#}"));
                 }
-                true
-            }
-            PhysicalKey::Code(KeyCode::Escape) => {
-                self.begin_viewer_exit_transition("escape pressed during viewer play");
                 true
             }
             _ => false,
@@ -307,7 +421,7 @@ impl WinitApp {
             return true;
         }
 
-        tracing::info!(reason, "started viewer fadeout before app exit");
+        tracing::info!(reason, "started viewer exit fadeout");
         *self.viewer_seeks = ViewerSeeks::default();
         if let Some(active) = &mut self.play.active_play {
             let chart_time = active.running.audio.clock().now();
@@ -662,13 +776,16 @@ impl WinitApp {
             return false;
         }
 
-        tracing::info!(reason, "leaving viewer playback and exiting app");
+        tracing::info!(reason, "leaving viewer playback");
         // 自然終了時は待機へ入る前に通知済み。保持中のactive_playだけを見て
         // Select退出時に二重通知しない。
         if !self.viewer_waiting
             && (self.play.active_play.is_some() || self.play.pending_play_start.is_some())
         {
             self.notify_obs_play_ended();
+        }
+        if self.return_from_select_viewer() {
+            return true;
         }
         let completed_fadeout_ms = self
             .play_fadeout_duration(PlayEndingCompletion::ViewerExit)
@@ -721,7 +838,7 @@ impl WinitApp {
         self.play.pending_decide = None;
         self.result.finished_play = None;
         self.result.result_exit = None;
-        self.abort_pending_play_start();
+        self.clear_pending_play_start();
         self.audio.draining_audio = None;
         self.play.play_media_cache = None;
     }
