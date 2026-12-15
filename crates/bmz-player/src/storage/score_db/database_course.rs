@@ -7,12 +7,14 @@ impl ScoreDatabase {
         record: &CourseScoreInsert,
         sources: &[crate::ir::folder_privacy::CourseIrChart],
         history_ids: &[i64],
+        link_history: bool,
     ) -> Result<i64> {
         super::super::course_score_db::insert_played_course_score(
             &mut self.conn,
             record,
             sources,
             history_ids,
+            link_history,
         )
     }
 

@@ -166,6 +166,7 @@ struct BatchItem {
     job: IrScoreJobRecord,
     payload: IrScoreSubmission,
     request_json: String,
+    attempted: bool,
 }
 
 /// 対象の score job を1つの provider/account から最大 50 件 claim し、まとめて送る。
@@ -269,6 +270,8 @@ async fn send_claimed_batch(
     for job in active_jobs {
         if privacy.hold_if_blocked(network_db, &job, now)? {
             step.jobs += 1;
+            step.report.folder_held += 1;
+            step.report.folder_held_before_send += 1;
             continue;
         }
         if mark_legacy_battle_as_ineligible(network_db, &job, job_now(), &mut step.report)? {
@@ -345,7 +348,9 @@ async fn send_claimed_batch(
     let mut items = Vec::with_capacity(prepared.len());
     for job in prepared {
         match batch_item_payload(provider, &job, device_key.as_ref()) {
-            Ok((payload, request_json)) => items.push(BatchItem { job, payload, request_json }),
+            Ok((payload, request_json)) => {
+                items.push(BatchItem { job, payload, request_json, attempted: false });
+            }
             Err(error) => {
                 let failures = step.report.failures.len();
                 JobCompletion {
@@ -517,6 +522,8 @@ async fn send_claimed_batch(
                 now,
             )? {
                 step.jobs += 1;
+                step.report.folder_held += 1;
+                step.report.folder_held_before_send += u32::from(!item.attempted);
                 continue;
             }
             let submitted = client.submit_score(&item.payload, &options).await;
@@ -761,6 +768,8 @@ async fn send_batch_request(
         for item in items {
             if privacy.hold_if_blocked(network_db, &item.job, claimed_at)? {
                 step.jobs += 1;
+                step.report.folder_held += 1;
+                step.report.folder_held_before_send += u32::from(!item.attempted);
             } else {
                 allowed.push(item);
             }
@@ -778,6 +787,9 @@ async fn send_batch_request(
         }
         debug_assert!(body.len() <= IR_BATCH_MAX_BODY_BYTES);
         step.sent_scores = step.sent_scores.saturating_add(items.len() as u32);
+        for item in &mut items {
+            item.attempted = true;
+        }
         match client.submit_score_batch(body).await {
             Ok(IrBatchHttpResult::Results(text)) => {
                 return Ok(BatchRequestOutcome::Results { group: items, text });
@@ -1053,6 +1065,9 @@ pub async fn sync_pending_ir_jobs_batched(
 
 pub(crate) fn merge_sync_report(total: &mut IrSyncReport, report: IrSyncReport) {
     total.processed = total.processed.saturating_add(report.processed);
+    total.folder_held = total.folder_held.saturating_add(report.folder_held);
+    total.folder_held_before_send =
+        total.folder_held_before_send.saturating_add(report.folder_held_before_send);
     total.submitted = total.submitted.saturating_add(report.submitted);
     total.failed = total.failed.saturating_add(report.failed);
     total.messages.extend(report.messages);

@@ -783,8 +783,27 @@ async fn folder_policy_holds_mixed_batch_and_rechecks_a_claimed_job() {
     );
     harness.boot.network_db.release_claimed_ir_score_jobs(&[claimed], NOW - 1).unwrap();
 
-    let step = harness.batch(IrJobRetryFilter::RespectBackoff).await;
-    assert_eq!((step.jobs, step.sent_scores, step.report.failed), (2, 1, 0));
+    let ctx = crate::ir::manual::IrSyncContext {
+        score_db: &profile.score_db,
+        profile_root: &profile.root_dir,
+        logs_dir: &harness.data.paths.logs_dir,
+        ir_config: &harness.ir_config,
+    };
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let outcome = crate::ir::manual::sync_jobs(
+        &ctx,
+        &mut harness.boot.network_db,
+        crate::ir::manual::IrManualSyncScope::Any,
+        1,
+        &mut |_| {},
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (outcome.report.folder_held, outcome.report.submitted, outcome.report.failed),
+        (1, 1, 0)
+    );
     assert_eq!(server.requests()[0].keys(), ["public"]);
     assert_eq!(harness.job(1).payload_json, saved_payload);
     assert_eq!(harness.job(1).attempt_count, 0);
@@ -802,6 +821,76 @@ async fn folder_policy_holds_mixed_batch_and_rechecks_a_claimed_job() {
         .unwrap();
     assert_eq!(harness.batch(IrJobRetryFilter::RespectBackoff).await.sent_scores, 1);
     assert_eq!(server.requests()[1].keys(), ["private"]);
+}
+
+#[tokio::test]
+async fn manual_sync_counts_a_batch_job_held_after_its_first_http_attempt() {
+    let paths = Arc::new(Mutex::new(None::<(std::path::PathBuf, std::path::PathBuf)>));
+    let hook_paths = Arc::clone(&paths);
+    let server = MockIr::spawn(move |request| {
+        assert_eq!(request.keys(), ["first"]);
+        let (config_path, private) = hook_paths.lock().unwrap().take().expect("one HTTP attempt");
+        crate::config::save::update_app_config(&config_path, |config| {
+            config.songs.roots.push(crate::config::app_config::PathEntry {
+                path: private.to_string_lossy().into_owned(),
+                enabled: true,
+                recursive: true,
+                disable_ir: true,
+            });
+            Ok(())
+        })
+        .unwrap();
+        Reply::Json(503, serde_json::json!({ "statusMessage": "Service Unavailable" }))
+    });
+    let mut harness = Harness::new(&server.base_url);
+    let private = harness.data.paths.data_dir.join("Private");
+    std::fs::create_dir(&private).unwrap();
+    let chart = private.join("chart.bms");
+    let chart_bytes = b"#TITLE Private\n#BPM 120\n#00011:01\n";
+    std::fs::write(&chart, chart_bytes).unwrap();
+    crate::storage::import::import_chart_file(&mut harness.boot.library_db, &chart, None, None, 1)
+        .unwrap();
+    *paths.lock().unwrap() = Some((harness.data.paths.config_toml.clone(), private));
+    let sha256 = bmz_chart::hash::compute_chart_identity(chart_bytes).file_sha256;
+    let mut payload = sample_payload("first", false);
+    payload.chart.sha256 = crate::storage::common::hash_to_hex(&sha256);
+    let first_id = harness
+        .boot
+        .network_db
+        .enqueue_ir_score_job(&NewIrScoreJob {
+            provider: harness.provider_key.clone(),
+            account_id: ACCOUNT.into(),
+            kind: IrJobKind::Score,
+            local_score_id: 1,
+            chart_sha256: sha256,
+            ln_policy: LnScorePolicy::AutoLn,
+            payload_json: serde_json::to_string(&payload).unwrap(),
+            now: 100,
+        })
+        .unwrap();
+    harness.enqueue(2, &sample_payload("second", false), 100);
+
+    let profile = &harness.boot.profile_paths;
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let outcome = crate::ir::manual::sync_jobs(
+        &crate::ir::manual::IrSyncContext {
+            score_db: &profile.score_db,
+            profile_root: &profile.root_dir,
+            logs_dir: &harness.data.paths.logs_dir,
+            ir_config: &harness.ir_config,
+        },
+        &mut harness.boot.network_db,
+        crate::ir::manual::IrManualSyncScope::Any,
+        1,
+        &mut |_| {},
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!((outcome.report.folder_held, outcome.report.submitted), (1, 0));
+    assert_eq!(server.requests().len(), 1);
+    assert!(harness.boot.network_db.ir_folder_holds_job(first_id).unwrap());
+    assert_eq!(harness.job(2).status, "pending");
 }
 
 #[tokio::test]

@@ -208,7 +208,7 @@ pub(super) fn settings_drag_ghost(
     id: egui::Id,
     label: &str,
     label_width: f32,
-    show_song_options: bool,
+    song_root: Option<&crate::config::app_config::PathEntry>,
     text: Localizer,
 ) {
     let Some(pointer_pos) = ctx.pointer_interact_pos() else {
@@ -227,9 +227,10 @@ pub(super) fn settings_drag_ghost(
                     );
                     settings_list_label(ui, label, label_width);
                 });
-                if show_song_options {
-                    let mut enabled = true;
-                    let mut recursive = true;
+                if let Some(root) = song_root {
+                    let mut enabled = root.enabled;
+                    let mut recursive = root.recursive;
+                    let mut disable_ir = root.disable_ir;
                     ui.horizontal(|ui| {
                         ui.add_enabled(
                             false,
@@ -240,6 +241,13 @@ pub(super) fn settings_drag_ghost(
                             egui::Checkbox::new(
                                 &mut recursive,
                                 tr!(text, "settings-song-recursive"),
+                            ),
+                        );
+                        ui.add_enabled(
+                            false,
+                            egui::Checkbox::new(
+                                &mut disable_ir,
+                                tr!(text, "settings-song-disable-ir"),
                             ),
                         );
                     });

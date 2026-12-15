@@ -995,6 +995,31 @@ impl NetworkDatabase {
         Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
+    /// Count against the caller's current privacy policy, including jobs in an existing hold.
+    pub(crate) fn count_matching_unfinished_ir_score_jobs(
+        &self,
+        provider: &str,
+        account_id: &str,
+        kind: IrJobKind,
+        mut matches: impl FnMut(&IrScoreJobRecord) -> Result<bool>,
+    ) -> Result<u32> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, provider, account_id, local_score_id, chart_sha256, ln_policy,
+                payload_json, status, attempt_count, next_attempt_at, last_error,
+                created_at, updated_at, kind
+             FROM ir_score_jobs
+             WHERE provider = ?1 AND account_id = ?2 AND kind = ?3
+               AND status NOT IN ('succeeded', 'no_change', 'not_cleared', 'ineligible')",
+        )?;
+        let jobs =
+            stmt.query_map(params![provider, account_id, kind.as_str()], ir_score_job_from_row)?;
+        let mut count = 0_u32;
+        for job in jobs {
+            count = count.saturating_add(u32::from(matches(&job?)?));
+        }
+        Ok(count)
+    }
+
     /// 未完了jobを、今claimできるもの・lease中・再試行待ちに分けて数える。
     ///
     /// claimできる条件は `claim_pending_ir_score_jobs_for_kind` と同じ。

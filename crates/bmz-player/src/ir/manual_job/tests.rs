@@ -248,6 +248,90 @@ fn run_pauses_the_resident_worker_and_publishes_the_outcome() {
 }
 
 #[test]
+fn upload_estimate_reads_current_privacy_without_releasing_an_existing_hold() {
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    let folder = data.paths.data_dir.join("Private");
+    std::fs::create_dir(&folder).unwrap();
+    let chart = folder.join("song.bms");
+    let chart_bytes = b"#TITLE Private\n#BPM 120\n#00011:01\n";
+    std::fs::write(&chart, chart_bytes).unwrap();
+    crate::storage::import::import_chart_file(&mut boot.library_db, &chart, None, None, 1).unwrap();
+    let mut provider = crate::config::profile_config::IrProviderConfig::bmz_ir();
+    provider.provider_key = "estimate-test".into();
+    provider.enabled = true;
+    provider.account_id = "account".into();
+    provider.base_url = "http://127.0.0.1:9".into();
+    let env = IrManualEnv {
+        library_db: data.paths.library_db.clone(),
+        score_db: boot.profile_paths.score_db.clone(),
+        network_db: boot.profile_paths.network_db.clone(),
+        profile_root: boot.profile_paths.root_dir.clone(),
+        logs_dir: data.paths.logs_dir.clone(),
+        ir_config: IrConfig {
+            primary_provider: provider.provider_key.clone(),
+            providers: vec![provider],
+            ..Default::default()
+        },
+    };
+    let job = boot
+        .network_db
+        .enqueue_ir_score_job(&NewIrScoreJob {
+            provider: "estimate-test".into(),
+            account_id: "account".into(),
+            kind: IrJobKind::Score,
+            local_score_id: 1,
+            chart_sha256: bmz_chart::hash::compute_chart_identity(chart_bytes).file_sha256,
+            ln_policy: LnScorePolicy::ForceLn,
+            payload_json: "{}".into(),
+            now: 1,
+        })
+        .unwrap();
+    boot.app_config.songs.roots.push(crate::config::app_config::PathEntry {
+        path: folder.to_string_lossy().into_owned(),
+        enabled: true,
+        recursive: true,
+        disable_ir: true,
+    });
+    crate::config::save::save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
+    assert_eq!(estimate_upload(&env).unwrap().total_jobs(), 0);
+    assert!(!boot.network_db.ir_folder_holds_job(job).unwrap());
+
+    boot.network_db.mark_ir_score_job_failed(job, 2, "test failure", None).unwrap();
+    let handle = IrManualHandle::new();
+    for op in [
+        IrManualOp::ResendJob {
+            provider_key: "estimate-test".into(),
+            account_id: "account".into(),
+            kind: IrJobKind::Score,
+            local_score_id: 1,
+        },
+        IrManualOp::ResendFailed {
+            provider_key: "estimate-test".into(),
+            account_id: "account".into(),
+        },
+    ] {
+        handle.dispatch(
+            env.clone(),
+            IrManualQueued { generation: 0, request: IrManualRequest::Run(op) },
+        );
+        wait_until("the protected resend to finish", || !handle.is_busy());
+        let outcome = handle.snapshot().last_outcome.unwrap();
+        assert_eq!(outcome.status, IrManualOutcomeStatus::FolderIrDisabled);
+        for locale in AppLocale::SUPPORTED {
+            let text = Localizer::new(locale);
+            assert_eq!(outcome_message(text, &outcome), text.text("toast-ir-folder-disabled"));
+        }
+        assert!(boot.network_db.ir_folder_holds_job(job).unwrap());
+    }
+
+    boot.app_config.songs.roots.clear();
+    crate::config::save::save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
+    assert_eq!(estimate_upload(&env).unwrap().already_queued, 1);
+    assert!(boot.network_db.ir_folder_holds_job(job).unwrap());
+}
+
+#[test]
 fn cancel_stops_after_the_job_in_flight() {
     let fixture = Fixture::new("cancel");
     fixture.add_failed_jobs(20);

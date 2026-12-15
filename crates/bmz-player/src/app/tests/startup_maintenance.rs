@@ -82,6 +82,70 @@ fn startup_scan_refreshes_removed_root_even_when_no_charts_changed() {
 
 #[test]
 #[ignore = "creates an isolated Winit event loop; run alone"]
+fn library_rescan_applies_ir_folder_settings_before_debounced_save() {
+    use crate::screens::result_ir::{ResultIrRanking, ResultIrRankingEntry};
+
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = ProfileTestDir::new();
+    let (mut boot, chart, _) = super::boot_chart::registered_charts(&data);
+    crate::config::app_config::normalize_song_root_paths(&mut boot.app_config.songs.roots);
+    let chart_id = boot.library_db.chart_id_by_chart_file_path(&chart).unwrap().unwrap();
+    let sha = boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+    let mut provider = crate::config::profile_config::IrProviderConfig::bmz_ir();
+    provider.provider_key = provider.provider.clone();
+    provider.base_url = "http://127.0.0.1:9".into();
+    provider.enabled = true;
+    provider.account_id = "test".into();
+    let ir = crate::config::profile_config::IrConfig {
+        primary_provider: provider.provider_key.clone(),
+        providers: vec![provider],
+        ..Default::default()
+    };
+    let mut app = select_app(boot, &event_loop);
+    app.first_frame_startup_completed = true;
+    assert!(app.select_maintenance_allowed());
+    app.select.select_ir.cache_result_global_ranking(
+        &crate::storage::common::hash_to_hex(&sha),
+        &ResultIrRanking {
+            scope: crate::ir::types::IrRankingScope::Global,
+            entries: vec![ResultIrRankingEntry {
+                rank: 1,
+                player_name: "test".into(),
+                ex_score: 2,
+                clear: "Normal".into(),
+                bp: 0,
+                max_combo: 1,
+            }],
+            clear_rate: None,
+            clear_counts: None,
+            self_rank: None,
+            previous_rank: None,
+            total: Some(1),
+        },
+    );
+    let cached_target = |app: &WinitApp| {
+        app.select.select_ir.resolved_target_for(&ir, Some(sha), TargetOption::IrTop, None)
+    };
+    assert!(cached_target(&app).is_some());
+    assert!(app.select.applied_ir_roots.is_empty());
+    app.boot.app_config.songs.roots[0].disable_ir = true;
+    app.load_songs_and_reload(false);
+    assert_eq!(app.select.applied_ir_roots.len(), 1);
+    assert!(cached_target(&app).is_none());
+    let profile_root = app.boot.profile_paths.root_dir.clone();
+    let load_policy = || crate::ir::folder_privacy::FolderPrivacy::load(&profile_root).unwrap();
+    assert!(load_policy().blocks_path(&chart));
+    app.boot.app_config.songs.roots[0].disable_ir = false;
+    app.queue_app_config_save("test before debounced save");
+    assert!(app.select.applied_ir_roots.is_empty());
+    assert!(!load_policy().blocks_path(&chart));
+    let pending = app.jobs.song_scan.pending.take().unwrap();
+    pending.finished.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+}
+
+#[test]
+#[ignore = "creates an isolated Winit event loop; run alone"]
 fn startup_course_repair_updates_the_open_course_list_once() {
     let event_loop =
         EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();

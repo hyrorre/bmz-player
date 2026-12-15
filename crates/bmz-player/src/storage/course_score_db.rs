@@ -134,7 +134,7 @@ pub(super) fn insert_course_score(
     conn: &mut Connection,
     record: &CourseScoreInsert,
 ) -> Result<i64> {
-    insert_played_course_score(conn, record, &[], &[])
+    insert_played_course_score(conn, record, &[], &[], false)
 }
 
 pub(super) fn insert_played_course_score(
@@ -142,6 +142,7 @@ pub(super) fn insert_played_course_score(
     record: &CourseScoreInsert,
     sources: &[crate::ir::folder_privacy::CourseIrChart],
     history_ids: &[i64],
+    link_history: bool,
 ) -> Result<i64> {
     let tx = conn.transaction()?;
     let course_score_id = insert_course_score_rows(&tx, record, false, "Local", "", "")?;
@@ -153,13 +154,14 @@ pub(super) fn insert_played_course_score(
         )?;
     }
     for id in history_ids {
-        let linked = tx
-            .prepare_cached("UPDATE score_history SET course_score_id = ?1 WHERE id = ?2")?
-            .execute(params![course_score_id, id])?;
-        if linked != 0 && record.folder_ir_disabled {
+        if link_history {
+            tx.prepare_cached("UPDATE score_history SET course_score_id = ?1 WHERE id = ?2")?
+                .execute(params![course_score_id, id])?;
+        }
+        if record.folder_ir_disabled {
             tx.prepare_cached(
                 "INSERT INTO score_history_ir_privacy (score_history_id, disabled)
-                 VALUES (?1, 1)
+                 SELECT id, 1 FROM score_history WHERE id = ?1
                  ON CONFLICT(score_history_id) DO UPDATE SET disabled = 1",
             )?
             .execute([id])?;

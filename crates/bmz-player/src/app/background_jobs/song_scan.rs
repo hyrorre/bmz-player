@@ -20,6 +20,14 @@ fn startup_scan_left_library_unchanged(scope: SongScanScope, summary: &ScanSumma
         && summary.document_flags_updated == 0
 }
 
+fn same_song_scan_roots(left: &[PathEntry], right: &[PathEntry]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(a, b)| a.path == b.path && a.enabled == b.enabled && a.recursive == b.recursive)
+}
+
 fn song_scan_result_message(summary: &ScanSummary) -> &'static str {
     if summary.failed != 0 || summary.discovery_skipped != 0 || summary.deferred != 0 {
         "library-scan-incomplete"
@@ -191,9 +199,6 @@ impl WinitApp {
 
     pub(in crate::app) fn start_song_scan(&mut self, request: QueuedSongScan) {
         let QueuedSongScan { mut roots, force, label, scope, .. } = request.clone();
-        let configured_roots = || {
-            crate::songs_cmd::configured_library_roots(&self.boot.app_config, &self.boot.app_paths)
-        };
         let library_roots = match scope {
             SongScanScope::Paths | SongScanScope::Downloads => None,
             SongScanScope::Library => {
@@ -203,7 +208,10 @@ impl WinitApp {
                     self.song_scan_error(&error);
                     return;
                 }
-                roots = configured_roots();
+                roots = crate::songs_cmd::configured_library_roots(
+                    &self.boot.app_config,
+                    &self.boot.app_paths,
+                );
                 Some(roots.clone())
             }
             SongScanScope::Startup => {
@@ -212,7 +220,10 @@ impl WinitApp {
                 }
                 // Bootstrap added the bundled sample to the scan list only if it exists.
                 roots = self.boot.app_config.songs.roots.clone();
-                Some(configured_roots())
+                Some(crate::songs_cmd::configured_library_roots(
+                    &self.boot.app_config,
+                    &self.boot.app_paths,
+                ))
             }
         };
         let library_db_path = self.boot.app_paths.library_db.clone();
@@ -333,10 +344,11 @@ impl WinitApp {
                             &self.boot.app_paths,
                         );
                         anyhow::ensure!(
-                            *roots == current && *roots == saved,
+                            same_song_scan_roots(roots, &current)
+                                && same_song_scan_roots(roots, &saved),
                             "song roots changed during scan; rescan again to remove obsolete registrations"
                         );
-                        self.boot.library_db.reconcile_configured_song_roots(roots)
+                        self.boot.library_db.reconcile_configured_song_roots(&saved)
                     })();
                     match cleanup {
                         Ok(removed) => {
@@ -486,6 +498,19 @@ mod tests {
         ChartDownloadIdentity, ChartDownloadManager, ChartDownloadRequest, ChartDownloadResult,
         ChartDownloadSource, DownloadState, MissingChartAction,
     };
+
+    #[test]
+    fn ir_only_edits_do_not_change_a_running_scan_scope() {
+        let original =
+            PathEntry { path: "Songs".into(), enabled: true, recursive: true, disable_ir: false };
+        let mut edited = PathEntry { disable_ir: true, ..original.clone() };
+        assert!(same_song_scan_roots(
+            std::slice::from_ref(&original),
+            std::slice::from_ref(&edited)
+        ));
+        edited.recursive = false;
+        assert!(!same_song_scan_roots(&[original], &[edited]));
+    }
 
     #[test]
     fn song_scan_result_covers_changes_and_incomplete_scans() {

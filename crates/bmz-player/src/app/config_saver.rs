@@ -175,8 +175,34 @@ impl WinitApp {
             .save_profile(&self.boot.profile_paths.profile_toml, &self.boot.profile_config)
     }
 
-    pub(super) fn save_app_config_now(&self) -> Result<()> {
-        self.jobs.config_saver.save_app(&self.boot.app_paths.config_toml, &self.boot.app_config)
+    pub(super) fn save_app_config_now(&mut self) -> Result<()> {
+        self.jobs.config_saver.save_app(&self.boot.app_paths.config_toml, &self.boot.app_config)?;
+        if self.ir_folder_policy_changed() {
+            self.select.applied_ir_roots = self
+                .boot
+                .app_config
+                .songs
+                .roots
+                .iter()
+                .filter(|root| root.disable_ir)
+                .cloned()
+                .collect();
+            self.select.select_ir.clear();
+            if self.play.active_course.is_some() || self.play.active_play.is_some() {
+                self.apply_active_ir_folder_policy();
+            }
+        }
+        Ok(())
+    }
+
+    fn ir_folder_policy_changed(&self) -> bool {
+        self.boot
+            .app_config
+            .songs
+            .roots
+            .iter()
+            .filter(|root| root.disable_ir)
+            .ne(&self.select.applied_ir_roots)
     }
 
     pub(super) fn queue_profile_config_save(&self, reason: &'static str) {
@@ -187,7 +213,15 @@ impl WinitApp {
         );
     }
 
-    pub(super) fn queue_app_config_save(&self, reason: &'static str) {
+    pub(super) fn queue_app_config_save(&mut self, reason: &'static str) {
+        // An unrelated save can overtake the debounced Library settings save.
+        if self.ir_folder_policy_changed() {
+            match self.save_app_config_now() {
+                Ok(()) => tracing::info!(reason, "saved app config"),
+                Err(error) => tracing::error!(%error, reason, "failed to save app config"),
+            }
+            return;
+        }
         self.jobs.config_saver.queue_app(
             &self.boot.app_paths.config_toml,
             &self.boot.app_config,

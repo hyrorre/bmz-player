@@ -141,6 +141,7 @@ pub struct IrManualProgressView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrManualOutcomeStatus {
     Completed,
+    FolderIrDisabled,
     /// Score download finished with one or more score import failures.
     DownloadFailed {
         failed: u32,
@@ -806,6 +807,8 @@ async fn run_op_async(
             handle.update_progress(generation, |p| p.skipped_busy = report.skipped_busy);
             let status = if report.cancelled {
                 IrManualOutcomeStatus::Cancelled
+            } else if report.targeted > 0 && report.folder_held == report.targeted {
+                IrManualOutcomeStatus::FolderIrDisabled
             } else {
                 IrManualOutcomeStatus::Completed
             };
@@ -839,6 +842,8 @@ fn apply_resend(
 fn resend_status(report: &crate::ir::manual::IrManualResendReport) -> IrManualOutcomeStatus {
     if report.failed > 0 {
         IrManualOutcomeStatus::FailedJobs { failed: report.failed }
+    } else if report.folder_held > 0 {
+        IrManualOutcomeStatus::FolderIrDisabled
     } else {
         IrManualOutcomeStatus::Completed
     }
@@ -860,10 +865,13 @@ fn estimate_upload(env: &IrManualEnv) -> Result<IrUploadEstimate> {
         &options,
         now_unix_seconds(),
     )?;
-    let already_queued = network_db.unfinished_ir_score_job_count_for_kind(
+    let privacy =
+        crate::ir::folder_privacy::JobPrivacyCheck::load(&env.profile_root, &env.score_db)?;
+    let already_queued = network_db.count_matching_unfinished_ir_score_jobs(
         &report.provider_key,
         &report.account_id,
         IrJobKind::Score,
+        |job| Ok(!privacy.blocks(job)?),
     )?;
     let batched =
         crate::ir::provider_key::provider_config_for_key(&env.ir_config, &report.provider_key)
@@ -943,6 +951,7 @@ pub fn outcome_message(text: Localizer, outcome: &IrManualOutcome) -> String {
             text.format("toast-ir-download-cancelled", &args)
         }
         IrManualOutcomeStatus::Cancelled => text.text("toast-ir-manual-cancelled"),
+        IrManualOutcomeStatus::FolderIrDisabled => text.text("toast-ir-folder-disabled"),
         IrManualOutcomeStatus::DownloadFailed { failed } => {
             args.set("imported", i64::from(progress.download_imported));
             args.set("linked", i64::from(progress.download_linked));

@@ -505,11 +505,21 @@ fn manual_course_save_reuses_stage_save_and_rolls_back_incomplete_attempts() {
             },
             &[],
             &[first.score_history_id, last.score_history_id, i64::MAX],
+            false,
         )
         .unwrap();
     assert!(db.course_ir_privacy(id).unwrap().0);
     for play in [&first, &last] {
         assert!(db.play_ir_privacy(play.score_history_id).unwrap().disabled);
+        let linked_course: Option<i64> = db
+            .conn()
+            .query_row(
+                "SELECT course_score_id FROM score_history WHERE id = ?1",
+                [play.score_history_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(linked_course, None);
     }
     let mut record = CourseReplaySlotRecord {
         course_hash: "manual".into(),

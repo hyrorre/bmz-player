@@ -308,7 +308,8 @@ impl WinitApp {
                 match self.boot.score_db.insert_played_course_score(
                     &insert,
                     &ir_charts,
-                    if any_assist && !folder_ir_disabled { &[] } else { &history_ids },
+                    &history_ids,
+                    !any_assist,
                 ) {
                     Ok(course_score_id) => {
                         if !any_assist && !folder_ir_disabled {

@@ -253,7 +253,10 @@ impl JobPrivacyCheck {
         self.policy.key()
     }
 
-    fn blocks(&self, job: &crate::storage::network_db::IrScoreJobRecord) -> Result<bool> {
+    pub(super) fn blocks(
+        &self,
+        job: &crate::storage::network_db::IrScoreJobRecord,
+    ) -> Result<bool> {
         use crate::storage::network_db::IrJobKind;
         if job.kind == IrJobKind::Course {
             return self.blocks_course_job(job);
@@ -417,9 +420,12 @@ impl RequestPrivacy {
                 if let Some(id) = local_score_id.filter(|id| *id > 0) {
                     let scores = ScoreDatabase::open_ir_read_only(&profile_root.join("score.db"))?;
                     let play = scores.play_ir_privacy(id)?;
-                    if let Some(hash) = sha256 {
-                        return check_play(profile_root, &play, hash);
-                    }
+                    let history_hash = match sha256 {
+                        Some(_) => None,
+                        None => scores.chart_sha256_for_history(id)?,
+                    };
+                    let sha256 = sha256.as_deref().or(history_hash.as_deref());
+                    return check_play_chart(profile_root, &play, sha256, md5.as_deref());
                 }
                 check_chart(profile_root, None, sha256.as_deref(), md5.as_deref())
             }
@@ -441,7 +447,9 @@ pub(crate) fn check_course(
     let policy = FolderPrivacy::load(profile_root)?;
     let history = local_course_score_id
         .filter(|id| *id > 0)
-        .map(|id| ScoreDatabase::open(&profile_root.join("score.db"))?.course_ir_privacy(id))
+        .map(|id| {
+            ScoreDatabase::open_ir_read_only(&profile_root.join("score.db"))?.course_ir_privacy(id)
+        })
         .transpose()?;
     if history.as_ref().is_some_and(|(disabled, _)| *disabled) {
         return Err(FolderIrDisabled.into());
@@ -465,12 +473,21 @@ pub(crate) fn check_course(
 }
 
 pub(crate) fn check_play(profile_root: &Path, privacy: &PlayIrPrivacy, sha256: &str) -> Result<()> {
+    check_play_chart(profile_root, privacy, Some(sha256), None)
+}
+
+fn check_play_chart(
+    profile_root: &Path,
+    privacy: &PlayIrPrivacy,
+    sha256: Option<&str>,
+    md5: Option<&str>,
+) -> Result<()> {
     if privacy.disabled {
         return Err(FolderIrDisabled.into());
     }
     let policy = FolderPrivacy::load(profile_root)?;
     if let Some(library) = open_library(profile_root, &policy)?
-        && (policy.blocks_chart(&library, privacy.source.as_deref(), Some(sha256), None)?
+        && (policy.blocks_chart(&library, privacy.source.as_deref(), sha256, md5)?
             || policy.blocks_course(&library, &privacy.course)?)
     {
         return Err(FolderIrDisabled.into());
@@ -564,7 +581,9 @@ fn canonical_existing_prefix(path: &Path) -> Option<PathBuf> {
             resolved.extend(suffix.into_iter().rev());
             return Some(resolved);
         }
-        suffix.push(ancestor.file_name()?);
+        // Preserve `..` until after resolving the existing prefix. A symlink's
+        // target can have a different parent than the symlink itself.
+        suffix.push(ancestor.components().next_back()?);
     }
     None
 }

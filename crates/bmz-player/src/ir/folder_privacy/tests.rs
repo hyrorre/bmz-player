@@ -62,6 +62,27 @@ fn symlink_alias_and_missing_chart_in_alias_are_protected() {
     assert!(FolderPrivacy::new(&[root(&alias, true)]).blocks_path(&private.join("moved.bms")));
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_missing_path_resolves_symlink_before_parent_components() {
+    let dir = tempfile::tempdir().unwrap();
+    let private = dir.path().join("private");
+    let nested = private.join("nested");
+    let alias = dir.path().join("alias");
+    fs::create_dir_all(&nested).unwrap();
+    std::os::unix::fs::symlink(&nested, &alias).unwrap();
+    let policy = FolderPrivacy::new(&[root(&private, true)]);
+    assert!(policy.blocks_path(&alias.join("removed/../../moved.bms")));
+    assert!(!policy.blocks_path(&alias.join("removed/../../../public.bms")));
+}
+
+#[test]
+fn course_privacy_check_does_not_create_a_missing_score_db() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(check_course(temp.path(), None, Some(1)).is_err());
+    assert!(!temp.path().join("score.db").exists());
+}
+
 #[test]
 fn policy_switch_is_shared_across_profiles_and_duplicates_use_the_actual_source() {
     let data = ProfileTestDir::new();

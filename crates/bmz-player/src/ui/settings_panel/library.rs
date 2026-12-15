@@ -116,7 +116,7 @@ pub(super) fn build_library_settings_sections(
                             egui::Id::new(("settings_song_root_ghost", index)),
                             &folder_name,
                             label_width,
-                            true,
+                            Some(root),
                             text,
                         );
                     }
@@ -324,7 +324,7 @@ pub(super) fn build_library_settings_sections(
                             egui::Id::new(("settings_table_source_ghost", index)),
                             &source_label,
                             label_width,
-                            false,
+                            None,
                             text,
                         );
                     }

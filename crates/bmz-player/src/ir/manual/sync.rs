@@ -268,16 +268,21 @@ pub async fn sync_jobs_with(
                 }
             };
             if step.jobs > 0 {
+                let counted = step.jobs - step.report.folder_held_before_send;
+                if counted == 0 {
+                    merge_sync_report(&mut outcome.report, step.report);
+                    continue;
+                }
                 progress(IrManualProgress::BatchSyncing {
                     first: processed + 1,
-                    last: processed.saturating_add(step.jobs).min(limit),
+                    last: processed.saturating_add(counted).min(limit),
                     limit,
                 });
                 progress(IrManualProgress::JobFinished {
                     submitted: step.report.submitted,
                     failed: step.report.failed,
                 });
-                processed = processed.saturating_add(step.jobs);
+                processed = processed.saturating_add(counted);
                 // 打ち切り判定の無い呼び出しでも、以降も同じ理由で失敗する場合は止める。
                 let stop = match breaker.as_deref_mut() {
                     Some(breaker) => breaker.record_batch(&step),
@@ -338,12 +343,20 @@ pub async fn sync_jobs_with(
             progress(IrManualProgress::NoQueuedJobs);
             break;
         }
+        let counted = report.processed - report.folder_held_before_send;
+        if counted == 0 {
+            merge_sync_report(&mut outcome.report, report);
+            continue;
+        }
         progress(IrManualProgress::JobFinished {
             submitted: report.submitted,
             failed: report.failed,
         });
-        processed = processed.saturating_add(report.processed);
-        if report.submitted != 0 || report.failed != 0 {
+        processed = processed.saturating_add(counted);
+        if report.submitted != 0
+            || report.failed != 0
+            || report.folder_held > report.folder_held_before_send
+        {
             outcome.next_send_at = Some(Instant::now() + spacing);
         }
         let stop = breaker.as_deref_mut().and_then(|breaker| breaker.record(&report));

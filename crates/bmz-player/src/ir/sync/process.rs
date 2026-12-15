@@ -75,6 +75,8 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
     };
     let jobs: Vec<_> =
         jobs.into_iter().zip(held).filter_map(|(job, held)| (!held).then_some(job)).collect();
+    report.folder_held = report.processed - jobs.len() as u32;
+    report.folder_held_before_send = report.folder_held;
     let job_count = jobs.len();
     let replay_paths = match replay_paths_for_jobs(score_db_path, &jobs) {
         Ok(paths) => paths,
@@ -335,14 +337,17 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 }
             }
             Err(error) if error.is::<crate::ir::folder_privacy::FolderIrDisabled>() => {
-                if !crate::ir::folder_privacy::hold_job_if_blocked(
+                if crate::ir::folder_privacy::hold_job_if_blocked(
                     network_db,
                     profile_root,
                     score_db_path,
                     &job,
                     now,
                 )? {
+                    report.folder_held += 1;
+                } else {
                     network_db.release_claimed_ir_score_jobs(std::slice::from_ref(&job), now)?;
+                    report.processed -= 1;
                 }
                 continue;
             }

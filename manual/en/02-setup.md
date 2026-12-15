@@ -138,7 +138,7 @@ BMZ Player can load beatoraja skins (JSON and Lua) and LR2 skins (CSV).
 
 ### Play work-in-progress charts locally
 
-In BMZ Menu, open Library → Song folders, enable **Disable IR communication** on the folder, and save. The setting covers subfolders, charts in archives, and courses containing a protected chart. Scores and replays are still saved locally. Plays recorded while protected stay excluded from backfill and resends even after you turn the setting off. Previously uploaded data is retained.
+In BMZ Menu, open Library → Song folders and enable **Disable IR communication** for the folder. BMZ Player saves and applies the change automatically. The setting covers subfolders, charts in archives, and courses containing a protected chart. Scores and replays are still saved locally. Plays recorded while protected stay excluded from backfill and resends even after you turn the setting off. Previously uploaded data is retained.
 
 With an IR account, your scores are registered in an online ranking where you can compare them with other players. This is optional.
 

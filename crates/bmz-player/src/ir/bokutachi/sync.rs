@@ -51,14 +51,17 @@ pub(crate) async fn process(
     let result = step(db, profile_root, provider, job, now, explicit_resend, report).await;
     if let Err(error) = result {
         if error.is::<crate::ir::folder_privacy::FolderIrDisabled>() {
-            if !crate::ir::folder_privacy::hold_job_if_blocked(
+            if crate::ir::folder_privacy::hold_job_if_blocked(
                 db,
                 profile_root,
                 &profile_root.join("score.db"),
                 job,
                 claimed_at,
             )? {
+                report.folder_held += 1;
+            } else {
                 db.release_claimed_ir_score_jobs(std::slice::from_ref(job), claimed_at)?;
+                report.processed = report.processed.saturating_sub(1);
             }
             return Ok(());
         }

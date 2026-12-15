@@ -292,6 +292,9 @@ impl WinitApp {
             }
         }));
 
+        let applied_ir_roots =
+            boot.app_config.songs.roots.iter().filter(|root| root.disable_ir).cloned().collect();
+
         // Return the heap-owned app directly. Returning `Self` first also reserves
         // full-size temporaries in the async startup frame in debug builds, leaving
         // too little of Windows' main-thread stack for synchronous skin decoding.
@@ -334,6 +337,7 @@ impl WinitApp {
                 list_loader: Default::default(),
                 autoplay_folder: None,
                 select_ir: crate::screens::select_ir::SelectIrRanking::default(),
+                applied_ir_roots,
                 ir_battle: crate::app::select_ir_battle::SelectIrBattleRuntime::default(),
                 player_stats,
                 course_builder: None,

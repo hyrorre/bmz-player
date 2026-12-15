@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::network_db::NetworkDatabase;
 
 /// リザルト遷移時に呼ぶ。IR 未設定なら `None`。
 ///
@@ -521,8 +522,8 @@ pub(super) async fn watch_result_submissions(
     let mut latest_jobs = Vec::new();
 
     for _ in 0..MAX_POLLS {
-        match crate::storage::network_db::NetworkDatabase::open(network_db_path)
-            .and_then(|db| db.ir_score_jobs_for_local_score(kind, local_score_id))
+        match NetworkDatabase::open(network_db_path)
+            .and_then(|db| result_submission_jobs(&db, kind, local_score_id))
         {
             Ok(jobs) => {
                 latest_jobs = jobs;
@@ -592,6 +593,21 @@ pub(super) async fn watch_result_submissions(
             }
         })
         .collect()
+}
+
+pub(super) fn result_submission_jobs(
+    db: &NetworkDatabase,
+    kind: IrJobKind,
+    local_score_id: i64,
+) -> anyhow::Result<Vec<IrScoreJobRecord>> {
+    let mut jobs = Vec::new();
+    for job in db.ir_score_jobs_for_local_score(kind, local_score_id)? {
+        // A folder hold ends this Result's wait; the job's send state stays intact.
+        if !db.ir_folder_holds_job(job.id)? {
+            jobs.push(job);
+        }
+    }
+    Ok(jobs)
 }
 
 fn submission_status_from_jobs(jobs: &[IrScoreJobRecord]) -> Option<IrScoreJobStatus> {
@@ -878,6 +894,66 @@ mod tests {
         }
         job.status = "unexpected".into();
         assert_eq!(submission_status_from_jobs(&[job]), None);
+    }
+
+    #[tokio::test]
+    async fn result_watch_finishes_neutrally_for_a_held_pending_job() {
+        use crate::storage::network_db::NewIrScoreJob;
+
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut boot = data.boot();
+        let provider = "bmz-official";
+        let account = "account";
+        let job_id = boot
+            .network_db
+            .enqueue_ir_score_job(&NewIrScoreJob {
+                provider: provider.into(),
+                account_id: account.into(),
+                kind: IrJobKind::Score,
+                local_score_id: 42,
+                chart_sha256: [7; 32],
+                ln_policy: LnScorePolicy::ForceLn,
+                payload_json: "{}".into(),
+                now: 1,
+            })
+            .unwrap();
+        boot.network_db
+            .conn()
+            .execute("INSERT INTO ir_folder_held_jobs (job_id) VALUES (?1)", [job_id])
+            .unwrap();
+        let query = ResultIrTaskQuery {
+            profile_root: boot.profile_paths.root_dir.clone(),
+            provider: provider.into(),
+            account_id: account.into(),
+            base_url: "http://127.0.0.1:9".into(),
+            ranking_primary: true,
+            target: ResultIrTarget::Chart {
+                local_score_id: 42,
+                played_kaleid: None,
+                chart_sha256_hex: "07".repeat(32),
+                chart_md5_hex: None,
+                ln_policy: LnScorePolicy::ForceLn,
+                double_option: DoubleOptionScoreBucket::Off,
+                rule_mode: RuleMode::Beatoraja,
+                bokutachi_game: None,
+            },
+        };
+        let targets =
+            [ResultIrSubmissionTarget { provider: provider.into(), account_id: account.into() }];
+        let events = tokio::time::timeout(
+            Duration::from_secs(1),
+            watch_result_submissions(&boot.profile_paths.network_db, &query, &targets),
+        )
+        .await
+        .expect("a held job should finish without polling");
+        assert!(matches!(
+            events.as_slice(),
+            [ResultIrEvent::Submit { status: None, submitted: 0, failed: 0, message: None, .. }]
+        ));
+        assert_eq!(
+            boot.network_db.ir_score_jobs_for_local_score(IrJobKind::Score, 42).unwrap()[0].status,
+            "pending"
+        );
     }
 
     fn spawn_test_ranking_fetch(

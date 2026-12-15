@@ -844,7 +844,8 @@ fn paging_fixture(histories: usize) -> (ScoreDatabase, LibraryDatabase, IrConfig
 fn folder_privacy_survives_backfill_resend_and_new_allowed_history_still_queues() {
     let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
     let boot = data.boot();
-    let (mut scores, library, config, _) = paging_fixture(0);
+    let (_, library, config, _) = paging_fixture(0);
+    let mut scores = boot.score_db;
     let mut network = test_network_db();
     let fixture = test_playable_chart("paged-backfill");
     let record = crate::ir::download::score_record_from_ir_entry(&imported_score_entry(
@@ -877,6 +878,22 @@ fn folder_privacy_survives_backfill_resend_and_new_allowed_history_still_queues(
         )
         .unwrap();
     assert_eq!(scores.recent_history(10, 0).unwrap().len(), 2);
+    let md5 = crate::storage::common::hash_to_hex(&fixture.identity.file_md5);
+    let check_request = |id| {
+        crate::ir::folder_privacy::RequestPrivacy::Chart {
+            profile_root: boot.profile_paths.root_dir.clone(),
+            local_score_id: Some(id),
+            sha256: None,
+            md5: Some(md5.clone()),
+        }
+        .check()
+    };
+    assert!(
+        check_request(private_history)
+            .unwrap_err()
+            .is::<crate::ir::folder_privacy::FolderIrDisabled>()
+    );
+    check_request(new_history).unwrap();
     for (resend, dry_run) in [(false, true), (true, true), (true, false)] {
         let options = IrLocalUploadOptions {
             resend,
