@@ -100,18 +100,18 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("対戦 01.bmzreplay");
         let text = Localizer::new(app.boot.profile_config.ui.locale());
-        assert!(app.can_drop_replay());
+        assert!(app.can_open_select_drop());
         app.select.ir_battle.active = true;
-        assert!(!app.can_drop_replay());
+        assert!(!app.can_open_select_drop());
         app.select.ir_battle.active = false;
         app.select.ir_battle.hold_started_at = Some(Instant::now());
-        assert!(!app.can_drop_replay());
+        assert!(!app.can_open_select_drop());
         app.select.ir_battle.hold_started_at = None;
         app.select.autoplay_folder =
             Some(AutoplayFolderSession { chart_ids: vec![chart_id], next_index: 0 });
-        assert!(!app.can_drop_replay());
+        assert!(!app.can_open_select_drop());
         app.select.autoplay_folder = None;
-        assert!(app.can_drop_replay());
+        assert!(app.can_open_select_drop());
         app.start_external_replay(Ok(replay([0; 32])));
         assert_eq!(
             app.smoke.left_overlay_toast.take().unwrap().message,
@@ -130,8 +130,13 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
         assert!(app.smoke.left_overlay_toast.is_none());
         save_replay(&file, &replay(hash)).unwrap();
         let bytes = std::fs::read(&file).unwrap();
-        app.open_external_replay(&file);
-        app.open_external_replay(&dir.path().join("missing.bmzreplay"));
+        app.set_search_mode(true);
+        app.open_dropped_file(path);
+        assert!(!app.viewer_mode);
+        assert!(app.select.search.is_active());
+        app.open_dropped_file(&file);
+        assert!(app.jobs.dropped_replay.is_some());
+        app.open_dropped_file(&dir.path().join("missing.bmzreplay"));
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.jobs.dropped_replay.is_some() {
             assert!(Instant::now() < deadline);
@@ -144,8 +149,304 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
             app.boot.library_db.verified_chart_source_with_bytes(pending.chart_id).unwrap();
         assert_eq!(source.source.chart.sha256, hash);
         assert!(pending.options.replay_player.is_some());
-        assert!(!app.can_drop_replay());
+        assert!(!app.select.search.is_active());
+        assert!(!app.can_open_select_drop());
         assert_eq!(std::fs::read(file).unwrap(), bytes);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn exiting_select_viewer_saves_select_settings_without_resuming_select() {
+    use crate::config::app_config::DifficultyTableSource;
+    use crate::difficulty_table::{FetchedDifficultyTable, FetchedTableEntry};
+    use crate::storage::common::hash_to_hex;
+
+    with_result_app(|mut app, chart_id, path| {
+        let original_hash =
+            app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+        std::fs::write(path, "#TITLE Viewer edit\n#BPM 120\n#00111:01\n").unwrap();
+        let sha256 = bmz_chart::import::import_chart(path, Some(1), false)
+            .unwrap()
+            .chart
+            .identity
+            .file_sha256;
+        assert_ne!(sha256, original_hash);
+        let source = "https://example.com/local-table";
+        app.boot.app_config.tables.sources =
+            vec![DifficultyTableSource { url: source.into(), enabled: true }];
+        app.boot
+            .library_db
+            .upsert_difficulty_table(&FetchedDifficultyTable {
+                source_url: source.into(),
+                head_url: source.into(),
+                name: "Fixture table".into(),
+                symbol: "sl".into(),
+                level_order: vec![],
+                entries: vec![FetchedTableEntry {
+                    level: "12".into(),
+                    sha256: hash_to_hex(&sha256),
+                    ..Default::default()
+                }],
+                courses: vec![],
+                fetched_at: 1,
+            })
+            .unwrap();
+
+        let mut options = app.current_select_play_options();
+        options.arrange = ArrangeOption::Mirror;
+        options.gauge = GaugeTypeConfig::Hard;
+        options.target = TargetOption::IrTop;
+        options.hs_fix = HsFixOption::MinBpm;
+        app.set_select_play_options(options);
+        let previous_hispeed = app.boot.profile_config.lane.hispeed;
+        app.boot.profile_config.select.mode_filter = "14K".into();
+        app.boot.profile_config.select.difficulty_filter = "HYPER".into();
+        app.boot.profile_config.select.sort = "BPM".into();
+
+        app.integrations.last_scene_kind = Some(AppSceneKind::Select);
+        app.select.select_scene_timer_armed = true;
+        let select_started_at = app.select.select_scene_started_at;
+        app.audio.select_bgm_pending = false;
+        app.open_dropped_file(path);
+        assert!(app.viewer_mode && app.select_viewer.is_some());
+        let snapshot = app.play.last_play_snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.difficulty_tables.joined(), "sl12");
+        assert_eq!(snapshot.table_text_primary, "Fixture table");
+        assert!(app.play_library().list_difficulty_tables().unwrap().is_empty());
+        assert_eq!(
+            app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap(),
+            Some(original_hash)
+        );
+        app.boot.profile_config.select.mode_filter = "ALL".into();
+        let profile_path = app.boot.profile_paths.profile_toml.clone();
+        app.save_profile_config_now().unwrap();
+        assert_eq!(
+            crate::config::load::load_profile_config(&profile_path).unwrap().select.mode_filter,
+            "14K"
+        );
+
+        app.save_configs_for_exit(Some(37.0), "test window close");
+
+        let saved =
+            crate::config::load::load_profile_config(&app.boot.profile_paths.profile_toml).unwrap();
+        assert_eq!(saved.select.mode_filter, "14K");
+        assert_eq!(saved.select.difficulty_filter, "HYPER");
+        assert_eq!(saved.select.sort, "BPM");
+        let saved_options = select_play_options_from_profile(&saved.play);
+        assert_eq!(saved_options.arrange, options.arrange);
+        assert_eq!(saved_options.gauge, options.gauge);
+        assert_eq!(saved_options.target, options.target);
+        assert_eq!(saved_options.hs_fix, options.hs_fix);
+        assert_eq!(saved_options.session_mode, SessionMode::Normal);
+        assert_eq!(saved.lane.hispeed, previous_hispeed);
+        assert!(app.select_viewer.is_none() && !app.viewer_mode);
+        assert!(app.play.pending_play_start.is_none() && app.play.active_play.is_none());
+        assert!(app.select.select_scene_timer_armed);
+        assert_eq!(app.select.select_scene_started_at, select_started_at);
+        assert!(!app.audio.select_bgm_pending);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn only_explicit_resident_viewer_automatically_saves_configs() {
+    with_result_app(|mut app, _, _| {
+        let app_path = app.boot.app_paths.config_toml.clone();
+        let profile_path = app.boot.profile_paths.profile_toml.clone();
+        let config_files = || [&app_path, &profile_path].map(|path| std::fs::read(path).unwrap());
+        let before = config_files();
+        let mut normal_profile = crate::config::load::load_profile_config(&profile_path).unwrap();
+
+        app.viewer_mode = true;
+        app.select.session_mode = SessionMode::Autoplay;
+        app.save_configs_after_play(Some(2.0), "test natural viewer end");
+        app.jobs.config_saver.flush();
+        assert_eq!(config_files(), before);
+        app.save_configs_for_exit(Some(2.0), "test viewer process exit");
+        assert_eq!(config_files(), before);
+
+        normal_profile.lane.hispeed = 3.0;
+        crate::config::save::save_profile_config(&profile_path, &normal_profile).unwrap();
+        app.boot.profile_config = crate::config::load::load_profile_config(&profile_path).unwrap();
+        app.viewer_resident = true;
+        app.integrations.exit_configs_saved = false;
+        app.save_configs_for_exit(Some(4.0), "test resident viewer exit");
+        let saved = crate::config::load::load_profile_config(&profile_path).unwrap();
+        assert_eq!(saved.lane.hispeed, 4.0);
+        assert_eq!(saved.play.session_mode, Some(SessionMode::Autoplay));
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Windows Winit event loop, offscreen GPU and audio output"]
+fn chart_drop_viewer_is_transient_and_resumes_normal_play() {
+    use crate::config::profile_config::{IrProviderConfig, IrSendPolicyConfig};
+    use crate::storage::network_db::IrScoreJobListFilter;
+    use std::net::TcpListener;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _runtime = runtime.enter();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+
+    with_result_app(|mut app, chart_id, existing| {
+        let original_hash =
+            app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let replacement = dir.path().join("編集 中.BMS");
+        let broken = dir.path().join("broken.bmson");
+        let modified_bytes = b"#TITLE Unreleased edit\n#BPM 120\n#00111:01\n";
+        std::fs::write(existing, modified_bytes).unwrap();
+        std::fs::write(&replacement, "#TITLE Another private chart\n#BPM 150\n#00112:01\n")
+            .unwrap();
+        std::fs::write(&broken, "{ invalid").unwrap();
+
+        let mut provider = IrProviderConfig::bmz_ir();
+        provider.provider_key = provider.provider.clone();
+        provider.base_url = format!("http://{}", listener.local_addr().unwrap());
+        provider.enabled = true;
+        provider.send_policy = IrSendPolicyConfig::Always;
+        app.boot.profile_config.ir.primary_provider = provider.provider_key.clone();
+        app.boot.profile_config.ir.providers = vec![provider];
+        app.boot.profile_config.replay.auto_save = true;
+        app.select.target_option = TargetOption::IrTop;
+        app.select.folder_stack = vec!["fixture".to_owned()];
+        app.select.selected_index = 2;
+        app.select.session_mode = SessionMode::Normal;
+        app.select.hs_fix_option = HsFixOption::MinBpm;
+        let selected_modes = app.boot.profile_config.active_play_mode;
+        let app_roots = app
+            .boot
+            .app_config
+            .songs
+            .roots
+            .iter()
+            .map(|root| root.path.clone())
+            .collect::<Vec<_>>();
+        let ir_jobs = |app: &WinitApp| {
+            app.boot.network_db.count_ir_score_jobs(&IrScoreJobListFilter::default()).unwrap()
+        };
+
+        app.select.select_option_panel = 1;
+        app.open_dropped_file(existing);
+        assert!(!app.viewer_mode);
+        app.select.select_option_panel = 0;
+        enter_result(&mut app, chart_id);
+        app.open_dropped_file(existing);
+        assert_eq!(app.view_state(), AppViewState::Result);
+        app.result.finished_play = None;
+
+        app.open_dropped_file(&broken);
+        assert_eq!(app.view_state(), AppViewState::Select);
+        assert!(app.select_viewer.is_none());
+        assert!(app.smoke.left_overlay_toast.take().is_some());
+
+        app.ensure_audio_output();
+        assert!(app.audio.audio_runtime.is_some(), "Windows test audio device unavailable");
+        app.open_dropped_file(existing);
+        assert_eq!(app.view_state(), AppViewState::Play);
+        let pending = app.play.pending_play_start.as_ref().unwrap();
+        assert!(pending.options.autoplay && pending.options.score_save_disabled);
+        assert_eq!(
+            app.play_library().list_charts_by_ids(&[pending.chart_id]).unwrap()[0].title,
+            "Unreleased edit"
+        );
+        let first_generation = app.play.play_preload_generation;
+        app.open_dropped_file(&replacement);
+        assert_eq!(app.play.play_preload_generation, first_generation);
+
+        let exit = Stroke {
+            physical_key: PhysicalKey::Code(KeyCode::Escape),
+            state: ElementState::Pressed,
+            repeat: false,
+            timestamp: DeviceTimestamp::MonotonicNs(0),
+            text: None,
+            native: false,
+        };
+        app.route_keyboard_input(&exit);
+        assert_eq!(
+            app.play.play_ending.as_ref().unwrap().completion,
+            PlayEndingCompletion::ViewerExit
+        );
+        app.finish_play_ending();
+        assert!(!app.viewer_mode && app.select_viewer.is_none());
+        assert!(app.play.pending_play_preload.is_none());
+        assert!(!app.shutdown_requested.load(Ordering::SeqCst));
+        app.chart_drop_since_redraw = false;
+
+        let pump = |app: &mut WinitApp, until: fn(&WinitApp) -> bool| {
+            let limit = Instant::now() + Duration::from_secs(12);
+            while !until(app) {
+                assert!(Instant::now() < limit, "scene {:?} did not advance", app.view_state());
+                app.chart_drop_since_redraw = false;
+                app.drain_pending_skins();
+                app.poll_scene_skin_entries();
+                app.poll_chart_bga_texture_load();
+                app.poll_play_preload();
+                app.refresh_play_target_from_source();
+                app.advance_play_ending();
+                app.consume_active_play();
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        };
+        app.open_dropped_file(existing);
+        pump(&mut app, |app| app.viewer_waiting);
+        app.open_dropped_file(&broken);
+        assert!(app.viewer_waiting);
+        app.open_dropped_file(&replacement);
+        assert!(app.select_viewer.is_some() && !app.viewer_waiting);
+        assert_eq!(app.play.last_play_snapshot.as_ref().unwrap().title, "Another private chart");
+        pump(&mut app, |app| app.viewer_waiting);
+
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(
+            app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap(),
+            Some(original_hash)
+        );
+        assert!(app.boot.library_db.chart_id_by_chart_file_path(&replacement).unwrap().is_none());
+        assert_eq!(std::fs::read(existing).unwrap(), modified_bytes);
+        assert!(app.boot.score_db.recent_history(1, 0).unwrap().is_empty());
+        assert!(app.boot.score_db.all_best_scores().unwrap().is_empty());
+        let stats = app.boot.score_db.player_stats().unwrap();
+        assert_eq!((stats.play_count, stats.clear_count, stats.playtime_seconds), (0, 0, 0));
+        assert_eq!(std::fs::read_dir(&app.boot.profile_paths.replay_dir).unwrap().count(), 0);
+        assert_eq!(ir_jobs(&app), 0);
+
+        app.route_keyboard_input(&exit);
+        app.finish_play_ending();
+        assert_eq!(app.view_state(), AppViewState::Select);
+        assert_eq!(app.select.folder_stack, ["fixture"]);
+        assert_eq!(app.select.selected_index, 2);
+        assert_eq!(app.select.session_mode, SessionMode::Normal);
+        assert_eq!(app.select.hs_fix_option, HsFixOption::MinBpm);
+        assert_eq!(app.boot.profile_config.active_play_mode, selected_modes);
+        assert_eq!(
+            app.boot
+                .app_config
+                .songs
+                .roots
+                .iter()
+                .map(|root| root.path.clone())
+                .collect::<Vec<_>>(),
+            app_roots
+        );
+        assert!(!app.shutdown_requested.load(Ordering::SeqCst));
+        assert!(
+            app.play.practice_chart_zero_time.is_none() && app.play.last_play_snapshot.is_none()
+        );
+
+        std::fs::write(existing, "#TITLE Original\n#BPM 120\n#00011:01\n").unwrap();
+        let options = app.play_start_options();
+        app.start_chart_with_options(chart_id, options);
+        app.open_dropped_file(&replacement);
+        assert!(app.select_viewer.is_none());
+        pump(&mut app, |app| app.play.active_play.is_some());
+        assert!(!app.play.active_play.as_ref().unwrap().running.score_save_disabled);
+        pump(&mut app, |app| app.result.finished_play.is_some());
+        assert_eq!(app.boot.score_db.recent_history(2, 0).unwrap().len(), 1);
+        assert_eq!(ir_jobs(&app), 1);
+        assert!(listener.accept().is_ok(), "normal play must reach the local IR listener");
     });
 }
 

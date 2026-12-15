@@ -184,6 +184,7 @@ impl WinitApp {
                 cache.prepared_chart = None;
                 PlayPreloadSource::Import {
                     library_db_path: self.boot.app_paths.library_db.clone(),
+                    viewer_library: None,
                     normalization_output_gain: crate::config::play::chart_normalization_output_gain(
                         &self.boot.profile_config,
                     ),

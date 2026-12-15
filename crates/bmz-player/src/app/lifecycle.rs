@@ -8,20 +8,20 @@ pub(super) fn clear_window_cursor_state(
     *slider_drag = SkinSliderDrag::Idle;
 }
 
-fn replay_drop_scene(view: AppViewState, viewer: bool, navigating: bool, modal: bool) -> bool {
+fn select_drop_scene(view: AppViewState, viewer: bool, navigating: bool, modal: bool) -> bool {
     view == AppViewState::Select && !viewer && !navigating && !modal
 }
 
 #[test]
-fn replay_drop_requires_idle_select() {
+fn file_drop_requires_idle_select() {
     use AppViewState::*;
-    assert!(replay_drop_scene(Select, false, false, false));
+    assert!(select_drop_scene(Select, false, false, false));
     for view in [Decide, Play, Result] {
-        assert!(!replay_drop_scene(view, false, false, false));
+        assert!(!select_drop_scene(view, false, false, false));
     }
-    assert!(!replay_drop_scene(Select, true, false, false));
-    assert!(!replay_drop_scene(Select, false, true, false));
-    assert!(!replay_drop_scene(Select, false, false, true));
+    assert!(!select_drop_scene(Select, true, false, false));
+    assert!(!select_drop_scene(Select, false, true, false));
+    assert!(!select_drop_scene(Select, false, false, true));
 }
 
 impl WinitApp {
@@ -231,15 +231,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                     inhibitor.set_focused(false);
                 }
             }
-            WindowEvent::DroppedFile(path) => {
-                if crate::storage::replay::is_replay_file_path(&path) {
-                    if self.can_drop_replay() {
-                        self.open_external_replay(&path);
-                    }
-                } else if !select_navigation_pending && self.jobs.profile_change.is_none() {
-                    self.open_dropped_chart(path);
-                }
-            }
+            WindowEvent::DroppedFile(path) => self.open_dropped_file(&path),
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 if let Some(key) = stroke {
                     self.dispatch_keyboard(
@@ -413,6 +405,7 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 if !self.begin_scheduled_frame(event_loop) {
                     return;
                 }
+                self.chart_drop_since_redraw = false;
                 if !self.smoke.first_present_logged && self.smoke.first_present_phase.is_none() {
                     self.smoke.first_present_phase = Some(StartupPhase::begin(
                         self.smoke.startup_started_at,
@@ -656,6 +649,8 @@ impl ApplicationHandler<AppUserEvent> for WinitApp {
                 complete(self);
                 self.request_redraw();
             }
+            AppUserEvent::ViewerCommand(_) if !self.viewer_mode || self.select_viewer.is_some() => {
+            }
             AppUserEvent::ViewerCommand(crate::viewer_ipc::ViewerCommand::Quit) => {
                 tracing::info!("external viewer exit requested");
                 event_loop.exit();
@@ -855,8 +850,8 @@ impl WinitApp {
 }
 
 impl WinitApp {
-    pub(super) fn can_drop_replay(&self) -> bool {
-        replay_drop_scene(
+    pub(super) fn can_open_select_drop(&self) -> bool {
+        select_drop_scene(
             self.view_state(),
             self.viewer_mode || self.viewer_waiting,
             self.select_navigation_pending()
@@ -866,9 +861,15 @@ impl WinitApp {
                 || self.select.ir_battle.hold_started_at.is_some()
                 || self.select.ir_battle.loading
                 || self.select.autoplay_folder.is_some()
+                || self.play.practice_session.is_some()
+                || self.play.active_course.is_some()
+                || self.play.play_ending.is_some()
+                || self.result.result_exit.is_some()
+                || self.renderer_recovery.pending()
                 || self.select.select_exit_requested
                 || self.shutdown_requested.load(Ordering::SeqCst),
             self.select.select_option_panel != 0
+                || self.select.key_config_edit.is_some()
                 || in_settings_stack(&self.select.folder_stack)
                 || self.select.course_builder.is_some()
                 || self.select.delete_score_dialog.is_some()
@@ -877,60 +878,42 @@ impl WinitApp {
         )
     }
 
-    fn open_dropped_chart(&mut self, path: PathBuf) {
-        if self.viewer_mode {
-            let battle = self.select.session_mode == SessionMode::AutoplayBattle;
-            if let Err(error) = self.play_viewer_chart(&path, 0, battle) {
-                tracing::warn!(path = %path.display(), %error, "failed to open dropped viewer chart");
-                self.show_play_toast(format!("Could not open {}: {error:#}", path.display()));
+    pub(super) fn open_dropped_file(&mut self, path: &Path) {
+        if crate::storage::replay::is_replay_file_path(path) {
+            if self.can_open_select_drop() {
+                self.open_external_replay(path);
             }
             return;
         }
-        if !matches!(self.view_state(), AppViewState::Select) {
-            self.show_left_overlay_toast("BMS files can only be dropped on the select screen");
+        if self.chart_drop_since_redraw {
             return;
         }
-        let canonical = match crate::chart_asset::canonical_chart_path(&path) {
-            Ok(path) => path,
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "dropped chart path is unavailable");
-                self.show_left_overlay_toast(format!(
-                    "Could not open {}: {error:#}",
-                    path.display()
-                ));
+        let result = if self.viewer_mode {
+            if self.deferred_boot.is_some()
+                || self.play.pending_play_start.is_some()
+                || self.play.play_ending.is_some()
+                || self.renderer_recovery.pending()
+                || self.shutdown_requested.load(Ordering::SeqCst)
+            {
                 return;
             }
-        };
-        if !crate::storage::scan::is_chart_file(&canonical) {
-            self.show_left_overlay_toast(format!(
-                "Unsupported chart file: {}",
-                canonical.display()
-            ));
+            let battle = self.select.session_mode == SessionMode::AutoplayBattle;
+            self.play_viewer_chart(path, 0, battle)
+        } else if self.can_open_select_drop()
+            && !self.search_text_active()
+            && self.jobs.dropped_replay.is_none()
+            && !self.ui.egui.as_ref().is_some_and(EguiLayer::profile_operations_busy)
+        {
+            self.open_select_viewer(path)
+        } else {
             return;
-        }
-        match crate::storage::import::import_chart_file(
-            &mut self.boot.library_db,
-            &canonical,
-            None,
-            None,
-            now_unix_seconds(),
-        ) {
-            Ok(imported) => {
-                tracing::info!(
-                    chart_id = imported.chart_id,
-                    path = %canonical.display(),
-                    "opening dropped chart"
-                );
-                self.reload_select_items();
-                self.start_chart(imported.chart_id);
-            }
-            Err(error) => {
-                tracing::error!(path = %canonical.display(), %error, "failed to import dropped chart");
-                self.show_left_overlay_toast(format!(
-                    "Could not open {}: {error:#}",
-                    canonical.display()
-                ));
-            }
+        };
+        if let Err(error) = result {
+            tracing::warn!(path = %path.display(), %error, "failed to open dropped viewer chart");
+            self.show_play_load_error(&format!("{error:#}"));
+        } else {
+            self.chart_drop_since_redraw = true;
+            self.request_redraw();
         }
     }
 

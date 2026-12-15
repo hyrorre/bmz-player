@@ -4,17 +4,24 @@
 設定ファイルへの保存は行いません。未指定項目にはprofile設定を使います。
 
 ```powershell
-bmz-player "chart.bms" --window-mode windowed --window-size 1280x720 --arrange random --gauge hard --gas off
+bmz-player "chart.bms"
+bmz-player --play "chart.bms" --window-mode windowed --window-size 1280x720 --arrange random --gauge hard --gas off
 bmz-player "chart.bms" -a --window-mode borderless --gauge ex-hard --gas select-to-under --gas-bottom easy
 bmz-player "chart.bms" -P --arrange mirror --hispeed 3
 bmz-player "chart.bms" -P --mark-note on --judge-area on --show-ln-tail-cap on --green-number 273
 bmz-player export video "chart.bms" -o out.mp4 --arrange random --gauge hard --gas best-clear --seed 42
-bmz-player "chart.bms" --arrange random --arrange-2p mirror --double-option flip
+bmz-player --play "chart.bms" --arrange random --arrange-2p mirror --double-option flip
 bmz-player monitors list
 bmz-player "chart.bms" --gauge hard --print-effective-options
 ```
 
 ## 書式
+
+譜面パスを直接指定すると、[Viewer](viewer.md)で自動再生します。登録済みの譜面も対象です。
+通常プレイの直接起動には `bmz-player --play "chart.bms"` を使います。これまでパスだけで
+通常プレイを起動していたスクリプトには `--play` を追加してください。`-s`も使用できます。
+`-P`はエディタ連携用の常駐Viewer、`-S`は常駐Viewerへの停止要求です。
+競合する再生モードを指定した場合は、後から指定したモードを適用し、警告を表示します。
 
 リプレイは `bmz-player "play.bmzreplay"` で再生できます。Windowsのエクスプローラーで
 `.bmzreplay` を `bmz-player.exe` にドロップした場合も同じ動作です。拡張子の大小文字は問いません。

@@ -247,7 +247,7 @@ impl WinitApp {
         }
         self.jobs.profile_change =
             Some(PendingProfileChange::new(action, ProfileChangeStage::Preparing(rx)));
-        self.clear_profile_input();
+        self.clear_scene_input();
         self.sync_select_maintenance_gate();
         if let Some(egui) = self.ui.egui.as_mut() {
             egui.settings_save_finished(false, Ok(()));
@@ -461,7 +461,7 @@ impl WinitApp {
         self.request_redraw();
     }
 
-    fn clear_profile_input(&mut self) {
+    pub(super) fn clear_scene_input(&mut self) {
         let _ = self.input.handle_focus_lost();
         self.sync_select_holds_from_pressed_controls();
         self.clear_select_hold();
@@ -491,7 +491,7 @@ impl WinitApp {
         self.select.list_loader.cancel();
         self.jobs.ir_manual.reset_for_profile();
         // ここから先は失敗しないruntimeの入れ替え。非同期結果はreceiverごと破棄する。
-        self.clear_profile_input();
+        self.clear_scene_input();
         self.stop_select_preview();
         self.invalidate_play_preload();
         self.play.play_media_cache = None;

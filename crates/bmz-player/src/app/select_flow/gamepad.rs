@@ -173,6 +173,7 @@ impl WinitApp {
             return;
         }
         if pressed
+            && self.select_viewer.is_none()
             && self.select.key_config_edit.is_none()
             && input.scene().has_shortcut(InputActionConfig::OpenRandomTrainer)
         {

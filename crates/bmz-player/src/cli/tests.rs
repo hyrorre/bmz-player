@@ -1,6 +1,51 @@
 use super::*;
 
 #[test]
+fn chart_positionals_default_to_standalone_viewer() {
+    for path in ["曲 名.BMS", "./譜面/曲 名.BMSON", "C:/BMS/作成 中.BME", "set.zip!/曲 名.PMS"]
+    {
+        let options = AppOptions::parse_args([path]).unwrap();
+        assert_eq!(options.boot_play_path.as_deref(), Some(path));
+        assert!(options.viewer_play && options.autoplay_on_start && options.skip_decide);
+        assert!(!options.viewer_resident);
+    }
+    assert!(!AppOptions::parse_args(std::iter::empty::<&str>()).unwrap().viewer_play);
+    assert!(!AppOptions::parse_args(["--boot-play-sample"]).unwrap().viewer_play);
+    for flag in ["-a", "-p", "-r1", "-B", "--play", "-s"] {
+        assert!(!AppOptions::parse_args([flag, "song.bms"]).unwrap().viewer_play, "{flag}");
+    }
+    let viewer = AppOptions::parse_args(["-P", "song.bms"]).unwrap();
+    assert!(viewer.viewer_play && viewer.viewer_resident);
+    assert!(AppOptions::parse_args(["-S"]).unwrap().viewer_stop);
+    assert!(!AppOptions::parse_args(["-s", "song.bms"]).unwrap().viewer_stop);
+    assert!(AppOptions::parse_args(["--play"]).is_err());
+    assert!(AppOptions::parse_args(["--play", "song.bmzreplay"]).is_err());
+    assert!(!AppOptions::parse_args(["--boot-course", "1", "song.bms"]).unwrap().viewer_play);
+}
+
+#[test]
+fn explicit_normal_play_uses_existing_mode_override_order() {
+    for other in ["-P", "-a", "-p", "-r1"] {
+        let normal = parse_cli_command([other, "--play", "song.bms"]).unwrap();
+        let Command::Run(normal_options) = normal.command else { panic!("expected Run") };
+        assert!(!normal_options.viewer_play);
+        assert!(!normal_options.autoplay_on_start);
+        assert!(!normal_options.boot_practice);
+        assert!(normal_options.boot_replay_slot.is_none());
+        assert_eq!(normal.warnings.len(), 1);
+
+        let overridden = parse_cli_command(["--play", other, "song.bms"]).unwrap();
+        let Command::Run(overridden_options) = overridden.command else { panic!("expected Run") };
+        assert_eq!(overridden_options, AppOptions::parse_args([other, "song.bms"]).unwrap());
+        assert_eq!(overridden.warnings.len(), 1);
+    }
+    let normal_battle = parse_cli_command(["--play", "-B", "song.bms"]).unwrap();
+    let Command::Run(options) = normal_battle.command else { panic!("expected Run") };
+    assert!(options.battle_on_start && !options.viewer_play);
+    assert!(normal_battle.warnings.is_empty());
+}
+
+#[test]
 fn replay_positionals_route_to_file_playback() {
     for path in [r"C:\日本語 フォルダ\記録.BMZREPLAY", "play.bmzreplay"] {
         let Command::Run(options) = parse_command([path]).unwrap() else { panic!() };
@@ -190,7 +235,7 @@ fn archive_locator_is_preserved_for_all_existing_playback_modes() {
 
 #[test]
 fn app_options_parse_beatoraja_style_boot_path() {
-    let options = AppOptions::parse_args(["/music/song.bms"]).unwrap();
+    let options = AppOptions::parse_args(["-s", "/music/song.bms"]).unwrap();
     assert_eq!(options.boot_play_path.as_deref(), Some("/music/song.bms"));
     assert!(!options.autoplay_on_start);
     assert_eq!(options.boot_replay_slot, None);
@@ -334,15 +379,17 @@ fn battle_combines_with_autoplay_and_viewer_but_overrides_practice_or_replay_by_
 
 #[test]
 fn start_measure_is_viewer_only_and_replay_viewer_ignores_it() {
-    let normal = parse_cli_command(["-N12", "song.bms"]).unwrap();
+    let normal = parse_cli_command(["--play", "-N12", "song.bms"]).unwrap();
     let Command::Run(options) = normal.command else { panic!("expected run command") };
     assert_eq!(options.start_measure, None);
     assert!(!normal.warnings.is_empty());
 
-    let viewer = parse_cli_command(["-P", "-N12", "song.bms"]).unwrap();
-    let Command::Run(options) = viewer.command else { panic!("expected run command") };
-    assert_eq!(options.start_measure, Some(12));
-    assert!(viewer.warnings.is_empty());
+    for args in [&["-P", "-N12", "song.bms"][..], &["-N12", "song.bms"][..]] {
+        let viewer = parse_cli_command(args).unwrap();
+        let Command::Run(options) = viewer.command else { panic!("expected run command") };
+        assert_eq!(options.start_measure, Some(12));
+        assert!(viewer.warnings.is_empty());
+    }
 
     let replay_viewer = parse_cli_command(["-P", "-r1", "-N12", "song.bms"]).unwrap();
     let Command::Run(options) = replay_viewer.command else { panic!("expected run command") };

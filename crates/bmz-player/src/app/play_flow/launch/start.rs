@@ -183,8 +183,7 @@ impl WinitApp {
 
     pub(super) fn prepare_play_meta_image_textures(&mut self, chart_id: i64) {
         let chart = self
-            .boot
-            .library_db
+            .play_library()
             .list_charts_by_ids(&[chart_id])
             .ok()
             .and_then(|mut charts| charts.pop());
@@ -475,6 +474,9 @@ impl WinitApp {
     }
 
     pub(in crate::app) fn apply_active_ir_folder_policy(&mut self) {
+        if self.viewer_mode {
+            return;
+        }
         let root = &self.boot.profile_paths.root_dir;
         if let Some(course) = &mut self.play.active_course {
             course.folder_ir_disabled |= crate::ir::folder_privacy::FolderPrivacy::load(root)
@@ -496,9 +498,7 @@ impl WinitApp {
         chart_id: i64,
         mut active_play: StartedInputPlaySession,
     ) {
-        let hash = crate::storage::common::hash_to_hex(
-            &active_play.running.session.chart.identity.file_sha256,
-        );
+        let chart_sha256 = active_play.running.session.chart.identity.file_sha256;
         let privacy = &mut active_play.running.ir_privacy;
         if let Some(course) = &mut self.play.active_course {
             if let Some(entry) = course.ir_charts.get_mut(course.current_index) {
@@ -507,12 +507,15 @@ impl WinitApp {
             privacy.course.clone_from(&course.ir_charts);
             privacy.disabled = course.folder_ir_disabled;
         }
-        privacy.disabled |= crate::ir::folder_privacy::check_play(
-            &self.boot.profile_paths.root_dir,
-            privacy,
-            &hash,
-        )
-        .is_err();
+        if !self.viewer_mode {
+            let hash = crate::storage::common::hash_to_hex(&chart_sha256);
+            privacy.disabled |= crate::ir::folder_privacy::check_play(
+                &self.boot.profile_paths.root_dir,
+                privacy,
+                &hash,
+            )
+            .is_err();
+        }
         if let Some(course) = &mut self.play.active_course {
             course.folder_ir_disabled |= privacy.disabled;
         }

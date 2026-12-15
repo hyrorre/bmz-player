@@ -32,7 +32,8 @@ pub struct BootstrappedApp {
     pub app_paths: AppPaths,
     pub profile_paths: ProfilePaths,
     pub library_db: LibraryDatabase,
-    pub(crate) chart_encoding_source: Option<PathBuf>,
+    /// Normal library path when a dedicated Viewer uses a temporary library.
+    pub(crate) viewer_source_library: Option<PathBuf>,
     pub collection_db: CollectionDatabase,
     pub score_db: ScoreDatabase,
     pub network_db: NetworkDatabase,
@@ -84,7 +85,13 @@ pub struct ViewerBootstrap {
 }
 
 pub struct ViewerLibraryCleanup {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
+}
+
+impl ViewerLibraryCleanup {
+    pub(crate) fn new() -> Self {
+        Self { path: viewer_library_path() }
+    }
 }
 
 impl Drop for ViewerLibraryCleanup {
@@ -100,6 +107,19 @@ impl Drop for ViewerLibraryCleanup {
 }
 
 impl BootstrappedApp {
+    /// Read local metadata without importing a Viewer chart into the main library.
+    pub(crate) fn with_primary_library<T>(
+        &self,
+        read: impl FnOnce(&LibraryDatabase) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(path) = &self.viewer_source_library
+            && path.try_exists()?
+        {
+            return read(&LibraryDatabase::open_read_only(path)?);
+        }
+        read(&self.library_db)
+    }
+
     /// 永続化に失敗した場合は実行中のprofile/DBを一切入れ替えない。
     pub(crate) fn activate_prepared_profile(&mut self, profile: PreparedProfile) -> Result<()> {
         let mut app_config = self.app_config.clone();
@@ -195,21 +215,36 @@ pub fn bootstrap_viewer_with_paths(
     profile_id: Option<&str>,
 ) -> Result<ViewerBootstrap> {
     let chart_path = crate::chart_asset::canonical_chart_path(chart_path)?;
-    let library_path = viewer_library_path();
-    let cleanup = ViewerLibraryCleanup { path: library_path.clone() };
-    let encoding_source = std::mem::replace(&mut app_paths.library_db, library_path);
+    let cleanup = ViewerLibraryCleanup::new();
+    let source_library = std::mem::replace(&mut app_paths.library_db, cleanup.path.clone());
     let mut app = bootstrap_with_paths_mode(app_paths, StartupScan::Disabled, profile_id)?;
-    app.chart_encoding_source = Some(encoding_source);
-    let imported = crate::storage::import::import_chart_file_with_encoding_source(
+    app.viewer_source_library = Some(source_library);
+    let (chart_id, start_time) = import_viewer_chart(
         &mut app.library_db,
         &chart_path,
-        None,
-        Some(bms_random_seed),
-        now_unix_seconds(),
-        app.chart_encoding_source.as_deref(),
+        start_measure,
+        bms_random_seed,
+        app.viewer_source_library.as_deref(),
     )?;
-    let start_time = viewer_measure_start_time(&imported.chart, start_measure)?;
-    Ok(ViewerBootstrap { app, chart_path, chart_id: imported.chart_id, start_time, cleanup })
+    Ok(ViewerBootstrap { app, chart_path, chart_id, start_time, cleanup })
+}
+
+pub(crate) fn import_viewer_chart(
+    library: &mut LibraryDatabase,
+    path: &Path,
+    measure: u32,
+    seed: u64,
+    encoding_source: Option<&Path>,
+) -> Result<(i64, TimeUs)> {
+    let imported = crate::storage::import::import_chart_file_with_encoding_source(
+        library,
+        path,
+        None,
+        Some(seed),
+        now_unix_seconds(),
+        encoding_source,
+    )?;
+    Ok((imported.chart_id, viewer_measure_start_time(&imported.chart, measure)?))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -231,7 +266,9 @@ pub(crate) fn bootstrap_with_paths_mode(
     let config_started_at = Instant::now();
     let had_saved_config = app_paths.config_toml.is_file();
     let mut app_config = load_or_create_app_config(&app_paths)?;
-    if let Some(sample_root) = bundled_sample_song_root(&app_paths) {
+    if scan_mode != StartupScan::Disabled
+        && let Some(sample_root) = bundled_sample_song_root(&app_paths)
+    {
         let sample_root_str = normalize_library_path(&sample_root.to_string_lossy());
         if !app_config.songs.roots.iter().any(|r| r.path == sample_root_str) {
             app_config.songs.roots.push(PathEntry {
@@ -327,7 +364,7 @@ pub(crate) fn bootstrap_with_paths_mode(
         app_paths,
         profile_paths: profile.paths,
         library_db,
-        chart_encoding_source: None,
+        viewer_source_library: None,
         collection_db: profile.collection_db,
         score_db: profile.score_db,
         network_db: profile.network_db,

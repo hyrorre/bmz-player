@@ -12,11 +12,13 @@ pub struct AppOptions {
     pub boot_play_sample: bool,
     /// Debug: start directly on a synthetic result screen.
     pub boot_result_sample: bool,
-    /// beatoraja 互換: 譜面ファイル PATH を指定して起動時プレイ。
+    /// 起動時に開く譜面ファイル PATH。
     pub boot_play_path: Option<String>,
     pub autoplay_on_start: bool,
-    /// uBMplay 互換の外部ビューワー起動 (`-P`)。
+    /// 譜面直接起動時に Viewer を使用する。
     pub viewer_play: bool,
+    /// 明示的な `-P` によるエディタ連携用の常駐 Viewer。
+    pub viewer_resident: bool,
     /// 5K/7K/24Kをbattle skinで起動する (`-B`)。
     pub battle_on_start: bool,
     /// 起動済みの外部ビューワーを停止する (`-S`)。
@@ -158,6 +160,7 @@ impl AppOptions {
             match arg {
                 BOOT_PLAY_SAMPLE_ARG => options.boot_play_sample = true,
                 BOOT_RESULT_SAMPLE_ARG => options.boot_result_sample = true,
+                PLAY_ARG | PLAY_SHORT_ARG => mode.select_normal(arg, &mut warnings),
                 AUTOPLAY_ON_START_ARG | AUTOPLAY_SHORT_ARG => {
                     mode.select_autoplay(arg, &mut warnings)
                 }
@@ -284,6 +287,7 @@ impl AppOptions {
             }
         }
 
+        let explicit_normal = mode.primary == CliPrimaryMode::Normal && mode.primary_arg.is_some();
         mode.apply(&mut options);
         if options.boot_replay_file.is_some()
             && (options.boot_play_path.is_some()
@@ -296,9 +300,28 @@ impl AppOptions {
                 || options.viewer_stop
                 || options.autoplay_on_start
                 || options.battle_on_start
-                || options.boot_practice)
+                || options.boot_practice
+                || explicit_normal)
         {
             bail!("a replay file cannot be combined with another playback target or mode");
+        }
+        if explicit_normal && options.boot_play_path.is_none() && !options.viewer_stop {
+            bail!("{PLAY_ARG} requires a chart path");
+        }
+        if options.boot_play_path.is_some()
+            && !explicit_normal
+            && !options.viewer_stop
+            && !options.autoplay_on_start
+            && !options.boot_practice
+            && !options.battle_on_start
+            && options.boot_replay_slot.is_none()
+            && !options.boot_play_sample
+            && !options.boot_result_sample
+            && options.boot_course_id.is_none()
+            && options.boot_course_replay_id.is_none()
+        {
+            options.viewer_play = true;
+            options.autoplay_on_start = true;
         }
         options.skip_decide = explicit_skip_decide || options.viewer_play;
 
@@ -323,7 +346,8 @@ impl AppOptions {
                 || options.autoplay_on_start
                 || options.battle_on_start
                 || options.boot_practice
-                || options.boot_replay_slot.is_some())
+                || options.boot_replay_slot.is_some()
+                || explicit_normal)
         {
             warnings.push(format!(
                 "{VIEWER_STOP_SHORT_ARG} ignores all playback options and only stops the active viewer"
@@ -367,8 +391,21 @@ struct CliModeSelection {
 }
 
 impl CliModeSelection {
+    fn select_normal(&mut self, arg: &str, warnings: &mut Vec<String>) {
+        if self.primary != CliPrimaryMode::Normal {
+            warn_override(warnings, arg, self.primary_arg.as_deref());
+        }
+        if self.viewer {
+            warn_override(warnings, arg, self.viewer_arg.as_deref());
+        }
+        self.primary = CliPrimaryMode::Normal;
+        self.primary_arg = Some(arg.to_string());
+        self.viewer = false;
+        self.viewer_arg = None;
+    }
+
     fn select_autoplay(&mut self, arg: &str, warnings: &mut Vec<String>) {
-        if matches!(self.primary, CliPrimaryMode::Practice | CliPrimaryMode::Replay(_)) {
+        if self.primary != CliPrimaryMode::Autoplay {
             warn_override(warnings, arg, self.primary_arg.as_deref());
         }
         self.primary = CliPrimaryMode::Autoplay;
@@ -376,7 +413,7 @@ impl CliModeSelection {
     }
 
     fn select_practice(&mut self, arg: &str, warnings: &mut Vec<String>) {
-        if !matches!(self.primary, CliPrimaryMode::Normal | CliPrimaryMode::Practice) {
+        if self.primary != CliPrimaryMode::Practice {
             warn_override(warnings, arg, self.primary_arg.as_deref());
         }
         if self.viewer {
@@ -394,9 +431,7 @@ impl CliModeSelection {
     }
 
     fn select_replay(&mut self, slot: u8, arg: &str, warnings: &mut Vec<String>) {
-        if !matches!(self.primary, CliPrimaryMode::Normal) {
-            warn_override(warnings, arg, self.primary_arg.as_deref());
-        }
+        warn_override(warnings, arg, self.primary_arg.as_deref());
         if self.battle {
             warn_override(warnings, arg, self.battle_arg.as_deref());
         }
@@ -407,7 +442,7 @@ impl CliModeSelection {
     }
 
     fn select_viewer(&mut self, arg: &str, warnings: &mut Vec<String>) {
-        if matches!(self.primary, CliPrimaryMode::Practice) {
+        if matches!(self.primary, CliPrimaryMode::Normal | CliPrimaryMode::Practice) {
             warn_override(warnings, arg, self.primary_arg.as_deref());
             self.primary = CliPrimaryMode::Normal;
             self.primary_arg = None;
@@ -428,6 +463,7 @@ impl CliModeSelection {
 
     fn apply(self, options: &mut AppOptions) {
         options.viewer_play = self.viewer;
+        options.viewer_resident = self.viewer;
         options.battle_on_start = self.battle;
         options.autoplay_on_start = self.viewer || self.primary == CliPrimaryMode::Autoplay;
         options.boot_practice = self.primary == CliPrimaryMode::Practice;

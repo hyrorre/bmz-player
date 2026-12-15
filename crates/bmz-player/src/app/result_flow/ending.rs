@@ -82,7 +82,6 @@ impl WinitApp {
                 return;
             }
             PlayEndingCompletion::ViewerExit => {
-                tracing::info!("viewer fadeout completed; exiting app");
                 self.finish_viewer_exit("viewer fadeout completed");
                 return;
             }
@@ -194,7 +193,7 @@ impl WinitApp {
 
         match finished_play_action(
             self.viewer_mode,
-            self.skip_result,
+            self.skip_result && self.select_viewer.is_none(),
             self.play.active_course.is_some(),
         ) {
             FinishedPlayAction::ViewerWait => {

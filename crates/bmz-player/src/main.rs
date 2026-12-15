@@ -123,7 +123,7 @@ async fn main() -> ExitCode {
                 }
             };
         }
-        if options.viewer_play {
+        if options.viewer_resident {
             let path = options.boot_play_path.as_deref().expect("viewer path validated by CLI");
             let path =
                 match bmz_player::chart_asset::canonical_chart_path(std::path::Path::new(path)) {

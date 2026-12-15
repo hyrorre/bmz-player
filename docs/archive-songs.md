@@ -11,6 +11,7 @@ solid書庫では他の資源も順に復号しますが、スキャン用に保
 
 ```powershell
 bmz-player songs load "G:/BMS/OTHERS"
+bmz-player "G:/BMS/OTHERS/set.zip!/song/chart.bms"
 bmz-player "G:/BMS/OTHERS/set.zip!/song/chart.bms" -a
 bmz-player -P "G:/BMS/OTHERS/set.rar!/song/chart.pms"
 bmz-player export video "G:/BMS/OTHERS/set.7z!/song/chart.bmson" -o out.mp4
@@ -20,7 +21,7 @@ bmz-player export video "G:/BMS/OTHERS/set.7z!/song/chart.bmson" -o out.mp4
 絶対パスへ解決します。書庫名だけを再生コマンドへ渡した場合は、スキャンして選曲する案内を表示します。
 書庫ファイルを指定した`songs load <PATH>` / `songs reload <PATH>`は、その書庫だけを部分スキャンします。
 選曲画面で書庫内の譜面・フォルダにF5を使う場合も、元書庫だけを再スキャンします。
-再生前に書庫内の譜面を個別に更新した場合は、書庫全体のスキャン済み記録を無効にします。
+Viewerでは一時ライブラリで再生します。通常プレイで書庫内の譜面を個別に更新した場合は、書庫全体のスキャン済み記録を無効にします。
 元の書庫に戻しても、次の通常スキャンや再生時に変更を検出できます。
 全体同期後も保持する曲rootは`songs add`で登録してください。
 

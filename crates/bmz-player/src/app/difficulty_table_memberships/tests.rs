@@ -41,6 +41,41 @@ fn store_table_for(boot: &mut BootstrappedApp, source: &str, symbol: &str, level
 }
 
 #[test]
+fn dedicated_viewer_reads_local_difficulty_tables_from_the_primary_library() {
+    let data = ProfileTestDir::new();
+    let mut normal = boot_with_source(&data);
+    crate::config::save::save_app_config(&normal.app_paths.config_toml, &normal.app_config)
+        .unwrap();
+    let path = data.paths.data_dir.join("preview.bms");
+    std::fs::write(&path, "#TITLE Preview\n#BPM 120\n#00111:01\n").unwrap();
+    let viewer =
+        bootstrap::bootstrap_viewer_with_paths(data.paths.clone(), &path, 0, 1, None).unwrap();
+    let sha256 = viewer.app.library_db.chart_sha256_by_chart_id(viewer.chart_id).unwrap().unwrap();
+    normal
+        .library_db
+        .upsert_difficulty_table(&FetchedDifficultyTable {
+            source_url: SOURCE_URL.into(),
+            head_url: SOURCE_URL.into(),
+            name: "Local table".into(),
+            symbol: "sl".into(),
+            level_order: vec![],
+            entries: vec![FetchedTableEntry {
+                level: "12".into(),
+                sha256: hash_to_hex(&sha256),
+                ..Default::default()
+            }],
+            courses: vec![],
+            fetched_at: 1,
+        })
+        .unwrap();
+    let hashes = ChartTableHashes { sha256: Some(sha256), md5: None };
+    assert_eq!(PlayDifficultyTables::capture(&viewer.app, hashes, 0).memberships.joined(), "sl12");
+    assert!(viewer.app.library_db.list_difficulty_tables().unwrap().is_empty());
+    assert!(normal.library_db.chart_id_by_chart_file_path(&viewer.chart_path).unwrap().is_none());
+    drop(viewer);
+}
+
+#[test]
 fn select_and_result_memberships_follow_table_reordering_and_refetch() {
     const SECOND_SOURCE: &str = "https://example.com/second";
     let data = ProfileTestDir::new();

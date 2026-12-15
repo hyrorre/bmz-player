@@ -443,6 +443,7 @@ impl EguiLayer {
         has_update_dialog: bool,
     ) -> bool {
         self.profile_manager.busy
+            || self.profile_operations_busy()
             || SettingsFeedback::has_pending(&self.ctx)
             || egui_frame_needs_full_state(
                 self.visible,

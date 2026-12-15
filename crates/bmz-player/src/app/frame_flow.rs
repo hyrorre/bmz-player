@@ -1360,13 +1360,17 @@ impl WinitApp {
         if self.integrations.exit_configs_saved {
             return;
         }
-        self.save_configs_after_play(hispeed, reason);
+        let restored_select = self.restore_select_viewer_state();
+        self.save_configs_after_play(if restored_select { None } else { hispeed }, reason);
         self.jobs.config_saver.flush();
         self.integrations.exit_configs_saved = true;
     }
 
     /// Queued: play end and quick retry must not wait for TOML serialization.
     pub(super) fn save_configs_after_play(&mut self, hispeed: Option<f32>, reason: &'static str) {
+        if self.viewer_mode && !self.viewer_resident {
+            return;
+        }
         self.save_current_play_options(hispeed, reason);
         self.queue_app_config_save(reason);
     }
