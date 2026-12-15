@@ -458,6 +458,7 @@ export const replayObjects = sqliteTable(
   },
   (table) => [
     index('idx_replay_storage').on(table.status, table.format, table.storageEncoding, table.id),
+    index('idx_replay_object_path').on(table.objectPath),
     uniqueIndex('idx_replay_objects_score').on(table.scoreId),
     index('idx_replay_objects_player').on(table.playerId),
     index('idx_replay_objects_status_updated').on(table.status, table.updatedAt),

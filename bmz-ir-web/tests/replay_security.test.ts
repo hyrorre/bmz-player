@@ -1,4 +1,4 @@
-import { gzipSync } from 'node:zlib'
+import { gzipSync, inflateRawSync } from 'node:zlib'
 import { afterAll, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { createClient } from '@libsql/client'
 import { drizzle } from 'drizzle-orm/libsql'
@@ -19,6 +19,8 @@ mock.module('../server/utils/rate_limit', () => ({
   REPLAY_UPLOAD_RATE_LIMIT: {},
   checkUserRateLimit: async () => {},
 }))
+const inflate = mock(inflateRawSync)
+mock.module('node:zlib', () => ({ inflateRawSync: inflate }))
 const objects = new Map<string, Uint8Array>()
 let onRead: (() => Promise<void>) | undefined
 let onWrite: (() => Promise<void>) | undefined
@@ -53,6 +55,7 @@ mock.module('../server/utils/replay_body', () => ({
 }))
 Object.assign(globalThis, {
   defineEventHandler: (fn: unknown) => fn,
+  useRuntimeConfig: (event: { admins: string }) => ({ ir: { adminUserIds: event.admins } }),
   getRouterParam: () => 'score',
   getQuery: (event: { uploadId: string }) => ({ upload_id: event.uploadId }),
   getRequestURL: () => new URL('https://ir.example.invalid/api'),
@@ -61,6 +64,7 @@ Object.assign(globalThis, {
 const { default: uploadUrl } = await import('../server/api/v1/scores/[id]/replay/upload-url.post')
 const { default: upload } = await import('../server/api/v1/scores/[id]/replay/upload.put')
 const { migrateReplayStorage } = await import('../server/services/replay_migration')
+const { default: adminStorage } = await import('../server/api/v1/admin/replay-storage.post')
 const { default: raw } = await import('../server/api/v1/scores/[id]/replay/raw.get')
 const { default: metadata } = await import('../server/api/v1/scores/[id]/replay/index.get')
 const { default: verify } = await import('../server/api/v1/scores/[id]/replay/verify.post')
@@ -154,7 +158,7 @@ test('a failed replacement cleanup cannot orphan the previous rejected upload', 
 })
 
 const migrate = (direction: 'compress' | 'restore' = 'compress', dryRun = false) =>
-  migrateReplayStorage({ direction, dryRun, limit: 1, after: '' })
+  migrateReplayStorage({ adminId: 'owner', direction, dryRun, limit: 1, after: '' })
 const legacy = new TextEncoder().encode(
   'version = 5\r\n' + '# original whitespace  \r\n'.repeat(80),
 )
@@ -238,6 +242,98 @@ test('gzip name and comment limits match flate2', async () => {
   }
 })
 
+test('optional gzip fields must end before compressed data and trailer', async () => {
+  const { validateReplayFile } = await import('../server/services/replay_file')
+  for (const [flags, field] of [
+    [6, [255, 255]],
+    [4, [2, 0, 1]],
+    [2, [1]],
+    [8, [65]],
+    [16, [65]],
+  ] as const) {
+    const bytes = Buffer.from([
+      31,
+      139,
+      8,
+      flags,
+      0,
+      0,
+      0,
+      0,
+      0,
+      255,
+      ...field,
+      ...new Array(8).fill(0),
+    ])
+    expect(() => validateReplayFile(bytes, 'bmz-replay-gzip-v1')).toThrow('Invalid gzip header')
+  }
+})
+
+test('raw checks integrity without inflating a public gzip file', async () => {
+  const bytes = new Uint8Array(gzipSync(legacy))
+  const path = await publish(bytes, 'bmz-replay-gzip-v1')
+  inflate.mockClear()
+  expect(new Uint8Array(await (await raw(event())).arrayBuffer())).toEqual(bytes)
+  expect(inflate).not.toHaveBeenCalled()
+  expect((await verify(event())).status).toBe('verified')
+  expect(inflate).toHaveBeenCalledTimes(1)
+  await db.update(schema.replayObjects).set({ sizeBytes: bytes.length + 1 })
+  await expect(raw(event())).rejects.toMatchObject({ statusCode: 409 })
+  await db
+    .update(schema.replayObjects)
+    .set({ sizeBytes: bytes.length, storedSizeBytes: bytes.length + 1 })
+  await expect(raw(event())).rejects.toMatchObject({ statusCode: 409 })
+  await db.update(schema.replayObjects).set({ storedSizeBytes: bytes.length })
+  objects.get(path)![4] = 1
+  await expect(raw(event())).rejects.toMatchObject({ statusCode: 409 })
+  expect(inflate).toHaveBeenCalledTimes(1)
+})
+
+test('admin storage requires an administrator and validates options before running', async () => {
+  const run = (body: unknown, admins = 'owner') =>
+    adminStorage({
+      admins,
+      method: 'POST',
+      _requestBody: Buffer.from(JSON.stringify(body)),
+      node: {
+        req: { headers: { 'content-type': 'application/json' } },
+        res: { setHeader: () => {} },
+      },
+    } as unknown as H3Event)
+  await publish()
+  await expect(run({ direction: 'compress', dryRun: false }, 'someone-else')).rejects.toMatchObject(
+    { statusCode: 403 },
+  )
+  for (const options of [
+    { direction: 'other' },
+    { direction: 1 },
+    { dryRun: 0 },
+    { dryRun: 'false' },
+    { after: 1 },
+    { after: 'x'.repeat(129) },
+    ...[0, 6, 1.5, '1'].map((limit) => ({ limit })),
+  ]) {
+    await expect(run({ direction: 'compress', ...options })).rejects.toMatchObject({
+      statusCode: 400,
+    })
+  }
+  const info = spyOn(console, 'info').mockImplementation(() => {})
+  try {
+    const preview = await run({ direction: 'compress' })
+    expect(preview.results[0]?.status).toBe('preview')
+    expect(info).toHaveBeenCalledWith(
+      'Replay storage migration',
+      expect.objectContaining({ adminId: 'owner', dryRun: true, limit: 1, after: '' }),
+    )
+    expect(objects.size).toBe(1)
+    expect((await run({ direction: 'restore', limit: 5, after: 'x'.repeat(128) })).results).toEqual(
+      [],
+    )
+  } finally {
+    info.mockRestore()
+  }
+})
+
 test('invalid gzip and mismatched declarations are rejected before storage', async () => {
   const bytes = gzipSync(legacy)
   await expect(upload(event(await intent(), Promise.resolve(bytes)))).rejects.toThrow()
@@ -278,6 +374,30 @@ test('storage migration preserves the original bytes, supports rollback and dela
   expect(objects.get((await current())!.objectPath!)).toEqual(legacy)
   await checkDownload(legacy, 'bmz-replay-v1')
 })
+test('migration renews a pre-existing retirement reservation without shortening retention', async () => {
+  await publish()
+  for (const direction of ['compress', 'restore'] as const) {
+    const old = (await current())!.objectPath!
+    const before = Date.now()
+    const deadline = direction === 'compress' ? 0 : before + 2 * UNVERIFIED_REPLAY_RETENTION_MS
+    await db
+      .insert(schema.replayBlobDeletions)
+      .values({ objectPath: old, nextAttemptAt: new Date(deadline) })
+    await cleanupIrStorage()
+    expect(objects.has(old)).toBe(true)
+    expect(await queued()).toContain(old)
+    expect((await migrate(direction)).results[0]?.status).toBe('changed')
+    const [retired] = await db
+      .select()
+      .from(schema.replayBlobDeletions)
+      .where(eq(schema.replayBlobDeletions.objectPath, old))
+    expect(retired!.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(
+      Math.max(deadline, before + UNVERIFIED_REPLAY_RETENTION_MS),
+    )
+    await checkDownload(legacy, 'bmz-replay-v1')
+  }
+})
+
 test('concurrent changes prevent migration and rollback from overwriting a newer row', async () => {
   await publish()
   for (const direction of ['compress', 'restore'] as const) {

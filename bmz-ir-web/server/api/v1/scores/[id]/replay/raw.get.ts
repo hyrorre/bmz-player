@@ -35,7 +35,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'Replay object is not available' })
   }
 
-  const file = await readReplayFile(stored, replay)
+  const file = await readReplayFile(stored, replay, 'download')
   if (!file?.verified)
     throw createError({ statusCode: 409, statusMessage: 'Replay integrity mismatch' })
   const { bytes } = file

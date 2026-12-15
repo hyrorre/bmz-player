@@ -11,6 +11,7 @@ const queue = schema.replayBlobDeletions
 type Row = typeof objects.$inferSelect
 
 interface Options {
+  adminId: string
   direction: 'compress' | 'restore'
   dryRun: boolean
   limit: number
@@ -100,18 +101,25 @@ async function migrateOne(row: Row, options: Options) {
     )
     .returning({ id: objects.id })
   const adopted = and(eq(objects.id, row.id), eq(objects.objectPath, objectPath))
-  const retire = db.insert(queue).select(
-    db
-      .select({
-        objectPath: sql<string>`${oldPath}`.as('object_path'),
-        nextAttemptAt: sql<number>`${Date.now() + UNVERIFIED_REPLAY_RETENTION_MS}`.as(
-          'next_attempt_at',
-        ),
-        failedAttempts: sql<number>`0`.as('failed_attempts'),
-      })
-      .from(objects)
-      .where(adopted),
-  )
+  const retire = db
+    .insert(queue)
+    .select(
+      db
+        .select({
+          objectPath: sql<string>`${oldPath}`.as('object_path'),
+          nextAttemptAt: sql<number>`${Date.now() + UNVERIFIED_REPLAY_RETENTION_MS}`.as(
+            'next_attempt_at',
+          ),
+          failedAttempts: sql<number>`0`.as('failed_attempts'),
+        })
+        .from(objects)
+        .where(adopted),
+    )
+    .onConflictDoUpdate({
+      target: queue.objectPath,
+      // An existing reservation must not shorten the retention window.
+      set: { nextAttemptAt: sql`max(${queue.nextAttemptAt}, excluded.next_attempt_at)` },
+    })
   const release = db
     .delete(queue)
     .where(

@@ -12,20 +12,27 @@ function unpack(input: Uint8Array) {
   if (b.length < 18 || b.readUInt16LE() !== 0x8b1f || b[2] !== 8 || flags & 0xe0) {
     throw new Error('Invalid gzip header')
   }
+  const payloadEnd = b.length - 8
   let pos = 10
-  if (flags & 4) pos += 2 + b.readUInt16LE(pos)
+  if (flags & 4) {
+    if (pos + 2 > payloadEnd) throw new Error('Invalid gzip header')
+    pos += 2 + b.readUInt16LE(pos)
+    if (pos >= payloadEnd) throw new Error('Invalid gzip header')
+  }
   for (const flag of [8, 16]) {
     if (!(flags & flag)) continue
-    const end = b.indexOf(0, pos)
+    const end = b.subarray(0, payloadEnd).indexOf(0, pos)
     if (end < 0 || end - pos > 65535) throw new Error('Invalid gzip header field')
     pos = end + 1
   }
   if (flags & 2) {
+    if (pos + 2 >= payloadEnd) throw new Error('Invalid gzip header')
     if (b.readUInt16LE(pos) !== (crc32(b.subarray(0, pos)) & 0xffff))
       throw new Error('Invalid header CRC')
     pos += 2
   }
-  const data = b.subarray(pos, -8)
+  if (pos >= payloadEnd) throw new Error('Invalid gzip header')
+  const data = b.subarray(pos, payloadEnd)
   const { buffer, engine } = inflateRawSync(data, {
     info: true,
     maxOutputLength: MAX_REPLAY_BYTES,
@@ -42,12 +49,16 @@ function unpack(input: Uint8Array) {
   return new Uint8Array(buffer)
 }
 
-export function validateReplayFile(bytes: Uint8Array, format: string) {
+function checkReplayFormat(bytes: Uint8Array, format: string) {
   if (!bytes.length || bytes.length > MAX_REPLAY_BYTES) throw new Error('Invalid replay length')
   const gzip = bytes[0] === 31 && bytes[1] === 139
   if (format !== (gzip ? 'bmz-replay-gzip-v1' : 'bmz-replay-v1'))
     throw new Error('Replay format mismatch')
-  const text = gzip ? unpack(bytes) : bytes
+  return gzip
+}
+
+export function validateReplayFile(bytes: Uint8Array, format: string) {
+  const text = checkReplayFormat(bytes, format) ? unpack(bytes) : bytes
   if (!text.length) throw new Error('Empty replay')
   new TextDecoder('utf-8', { fatal: true }).decode(text)
 }
@@ -60,7 +71,11 @@ interface ReplayStorage {
   hash: string
 }
 
-export async function readReplayFile(stored: Blob, row: ReplayStorage) {
+export async function readReplayFile(
+  stored: Blob,
+  row: ReplayStorage,
+  purpose: 'verify' | 'download' = 'verify',
+) {
   // Only a complete read can establish corruption. Propagate transport
   // failures so a temporary outage cannot retire a verified generation.
   let input: Uint8Array<ArrayBuffer>
@@ -78,7 +93,10 @@ export async function readReplayFile(stored: Blob, row: ReplayStorage) {
   let bytes: Uint8Array<ArrayBuffer>
   try {
     bytes = encoding === 'gzip' ? unpack(input) : input
-    validateReplayFile(bytes, row.format)
+    // PUT already checked the member and UTF-8. Downloads still bind the
+    // restored file to its declared format, length and SHA-256.
+    if (purpose === 'download') checkReplayFormat(bytes, row.format)
+    else validateReplayFile(bytes, row.format)
   } catch {
     return null
   }

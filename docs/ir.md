@@ -636,7 +636,7 @@ CLIとG-BATTLEはサイズとSHA-256を照合して読み込み、受信した�
 { "direction": "compress", "dryRun": true, "limit": 1, "after": "" }
 ```
 
-応答とWorkerログに対象ID、結果、取得できた場合は変更前後の物理サイズ、次のカーソルを記録します。
+応答とWorkerログに対象ID、結果、取得できた場合は変更前後の物理サイズ、次のカーソルを記録します。Workerログには実行した管理者のIDも記録します。
 `next` を次回の `after` に指定し、nullまで進めます。実行時は先頭から `dryRun: false` で繰り返します。
 `verified` の旧形式で移行元のencodingが一致する行だけを処理します。
 `preview` は試算、`skipped` は圧縮効果なし、`changed` は切り替え済みです。
