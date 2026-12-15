@@ -101,6 +101,17 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
         let file = dir.path().join("対戦 01.bmzreplay");
         let text = Localizer::new(app.boot.profile_config.ui.locale());
         assert!(app.can_drop_replay());
+        app.select.ir_battle.active = true;
+        assert!(!app.can_drop_replay());
+        app.select.ir_battle.active = false;
+        app.select.ir_battle.hold_started_at = Some(Instant::now());
+        assert!(!app.can_drop_replay());
+        app.select.ir_battle.hold_started_at = None;
+        app.select.autoplay_folder =
+            Some(AutoplayFolderSession { chart_ids: vec![chart_id], next_index: 0 });
+        assert!(!app.can_drop_replay());
+        app.select.autoplay_folder = None;
+        assert!(app.can_drop_replay());
         app.start_external_replay(Ok(replay([0; 32])));
         assert_eq!(
             app.smoke.left_overlay_toast.take().unwrap().message,

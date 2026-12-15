@@ -14,6 +14,9 @@ fn replay_error_message(error: &anyhow::Error) -> &'static str {
             "toast-replay-open-error"
         }
         _ if error.is::<ReplayTomlTooLarge>() => "toast-replay-too-large",
+        _ if error.is::<crate::screens::play_session::UnsupportedSRandomScheme>() => {
+            "toast-replay-unsupported"
+        }
         _ => "toast-replay-invalid",
     }
 }
@@ -29,6 +32,23 @@ fn external_replay_errors_distinguish_io_corruption_and_size() {
     assert_eq!(error_key(), "toast-replay-invalid");
     let error = crate::storage::replay::decode_replay(b"abc", 2).unwrap_err();
     assert_eq!(replay_error_message(&error), "toast-replay-too-large");
+}
+
+#[test]
+fn external_replay_reports_unsupported_scheme_on_either_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("future.bmzreplay");
+    for second_side in [false, true] {
+        let mut file = ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, vec![]);
+        if second_side {
+            file.s_random_scheme_2p = "future".into();
+        } else {
+            file.s_random_scheme = "future".into();
+        }
+        crate::storage::replay::save_replay(&path, &file).unwrap();
+        let error = crate::storage::replay::load_replay(&path).unwrap_err();
+        assert_eq!(replay_error_message(&error), "toast-replay-unsupported");
+    }
 }
 
 impl WinitApp {

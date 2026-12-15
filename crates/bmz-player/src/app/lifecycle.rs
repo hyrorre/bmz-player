@@ -862,7 +862,10 @@ impl WinitApp {
             self.select_navigation_pending()
                 || self.jobs.profile_change.is_some()
                 || self.deferred_boot.is_some()
+                || self.select.ir_battle.active
+                || self.select.ir_battle.hold_started_at.is_some()
                 || self.select.ir_battle.loading
+                || self.select.autoplay_folder.is_some()
                 || self.select.select_exit_requested
                 || self.shutdown_requested.load(Ordering::SeqCst),
             self.select.select_option_panel != 0

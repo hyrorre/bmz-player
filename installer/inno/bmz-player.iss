@@ -320,8 +320,12 @@ begin
 end;
 
 function NoReplayDefault(): Boolean;
+var
+  Owner: String;
 begin
   Result := not RegValueExists(HKCR, '{#ReplayExtension}', '');
+  if not Result then
+    Result := RegQueryStringValue(HKCR, '{#ReplayExtension}', '', Owner) and (Owner = '');
 end;
 
 procedure RemoveReplayAssociation();
@@ -333,7 +337,7 @@ begin
   if not RegQueryStringValue(HKCU, ClassKey + '\shell\open\command', '', Command) or
      (CompareText(Command, ExpandConstant('"{app}\{#AppExeName}" "%1"')) <> 0) then
     Exit;
-  if RegQueryStringValue(HKCU, ExtensionKey, '', Owner) and (Owner = '{#ReplayClass}') then
+  if RegQueryStringValue(HKCU, ExtensionKey, '', Owner) and (CompareText(Owner, '{#ReplayClass}') = 0) then
     RegDeleteValue(HKCU, ExtensionKey, '');
   RegDeleteValue(HKCU, ExtensionKey + '\OpenWithProgids', '{#ReplayClass}');
   RegDeleteKeyIfEmpty(HKCU, ExtensionKey + '\OpenWithProgids');

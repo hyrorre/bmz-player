@@ -84,6 +84,17 @@ pub enum SRandomScheme {
     NoThresholdV1,
 }
 
+#[derive(Debug)]
+pub(crate) struct UnsupportedSRandomScheme(String);
+
+impl std::fmt::Display for UnsupportedSRandomScheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unsupported S-RANDOM scheme: {}", self.0)
+    }
+}
+
+impl std::error::Error for UnsupportedSRandomScheme {}
+
 impl SRandomScheme {
     pub const LEGACY_40MS_V1: &'static str = "legacy_40ms_v1";
     pub const LM_120HZ_V1: &'static str = "lm_120hz_v1";
@@ -111,7 +122,7 @@ impl SRandomScheme {
             Self::LEGACY_40MS_V1 => Ok(Self::Legacy40MsV1),
             Self::LM_120HZ_V1 => Ok(Self::Lm120HzV1),
             Self::NO_THRESHOLD_V1 => Ok(Self::NoThresholdV1),
-            _ => bail!("unsupported S-RANDOM scheme: {value}"),
+            _ => bail!(UnsupportedSRandomScheme(value.to_owned())),
         }
     }
 }
