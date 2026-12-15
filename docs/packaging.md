@@ -232,6 +232,12 @@ Inno Setupのscriptは`installer/inno/bmz-player.iss`です。既定では将来
 入れやすいよう、per-user installとして
 `%LOCALAPPDATA%\Programs\BMZ Player`へインストールします。`Program Files`へ入れる
 per-machine installerはUACが必要になりやすいため、現時点では既定にしません。
+
+Setupは現在のユーザーの `Software\Classes` に `BMZPlayer.Replay` を登録し、
+`.bmzreplay` を開く候補に追加します。既存の既定値やWindowsのUserChoiceは上書きしません。
+既定のアプリを尋ねられた場合はBMZ Playerを選択してください。
+アンインストール時は起動コマンドがこのインストール先を指している場合に限り、
+BMZの登録を解除します。ZIP版では「プログラムから開く」から手動でexeを選択します。
 installer本体とshortcutのiconは`assets/app-icon/bmz-player.ico`を使います。
 
 Rust crateのlicense reportは`cargo-about`で

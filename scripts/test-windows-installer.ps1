@@ -70,6 +70,16 @@ Write-PackageManifest '0.0.1' legacy flat
 # Capture only the returned path; compiler output goes to the host.
 $oldSetup = Build-Setup "0.0.1" | Select-Object -Last 1
 Run-Installer $oldSetup "fresh"
+$extensionKey = "HKCU:\Software\Classes\.bmzreplay-$testAppId"
+$replayClass = "BMZPlayer.Replay.$testAppId"
+$classKey = "HKCU:\Software\Classes\$replayClass"
+if ((Get-Item -LiteralPath $extensionKey).GetValue('') -ne $replayClass -or
+    (Get-Item -LiteralPath "$extensionKey\OpenWithProgids").GetValueNames() -notcontains $replayClass -or
+    (Get-Item -LiteralPath "$classKey\shell\open\command").GetValue('') -ne ('"' + $target + '\bmz-player.exe" "%1"')) {
+    throw 'Missing or invalid replay association'
+}
+# Simulate a different default chosen before an upgrade.
+Set-Item -LiteralPath $extensionKey -Value "Other.$testAppId"
 Assert-Content "resources\skins\default\play7.json" "old packaged skin"
 
 $preserved = @{
@@ -139,6 +149,12 @@ foreach ($label in @("upgrade", "reinstall")) {
     }
 }
 Run-Installer (Join-Path $target "unins000.exe") "uninstall"
+if ((Test-Path -LiteralPath $classKey) -or
+    (Test-Path -LiteralPath "$extensionKey\OpenWithProgids") -or
+    (Get-Item -LiteralPath $extensionKey).GetValue('') -ne "Other.$testAppId") {
+    throw 'Setup did not preserve the other default or left replay registration behind'
+}
+Remove-Item -LiteralPath $extensionKey
 foreach ($entry in $preserved.GetEnumerator()) { Assert-Content $entry.Key $entry.Value }
 if (@(Get-ChildItem -LiteralPath $backups -Recurse -Filter '*.dll' -File).Count -ne 2) {
     throw 'Uninstaller removed the retired DLL backups'
@@ -182,8 +198,17 @@ try {
     Write-Fixture $legacyLocal "cache\shared.bin" "shared legacy local cache"
 
     # 1. Clean /PURGEDATA run: status OK, removes managed data/updater, preserves unknown files, custom skin, and legacy AppData.
+    New-Item -Path $extensionKey | Out-Null
+    Set-Item -LiteralPath $extensionKey -Value ''
     Run-Installer $newSetup "reinstall-before-purge"
+    if ((Get-Item -LiteralPath $extensionKey).GetValue('') -cne $replayClass) {
+        throw 'Setup did not register the replay handler over an empty default'
+    }
+    Set-Item -LiteralPath $extensionKey -Value $replayClass.ToUpperInvariant()
     $cleanPurge = Run-PurgeUninstall "uninstall-purge-clean"
+    if (Test-Path -LiteralPath $extensionKey) {
+        throw 'Uninstaller did not recognize the replay ProgID with different casing'
+    }
     if ($cleanPurge.ExitCode -ne 0 -or $cleanPurge.Status -cne "OK") {
         throw "uninstall-purge-clean failed (exit=$($cleanPurge.ExitCode), status='$($cleanPurge.Status)'). Log: $($cleanPurge.Log)"
     }
@@ -204,11 +229,20 @@ try {
     }
 
     # 2. Nested junction inside data\skins: external target stays untouched and failure is reported via /PURGESTATUS + log.
+    New-Item -Path $extensionKey | Out-Null
+    Set-Item -LiteralPath $extensionKey -Type DWord -Value 42
     Run-Installer $newSetup "reinstall-nested-junction"
+    if ((Get-Item -LiteralPath $extensionKey).GetValue('') -ne 42) {
+        throw 'Setup overwrote a non-string default'
+    }
     Write-Fixture $target "data\config.toml" "user configuration"
     Write-Fixture $externalSkinTarget "sentinel.txt" "external skin sentinel"
     New-DirectoryJunction (Join-Path $target "data\skins\linked-skin") $externalSkinTarget
     $nestedPurge = Run-PurgeUninstall "uninstall-purge-nested-junction"
+    if ((Get-Item -LiteralPath $extensionKey).GetValue('') -ne 42) {
+        throw 'Uninstaller removed a non-string default'
+    }
+    Remove-Item -LiteralPath $extensionKey
     if ($nestedPurge.Status -cne "FAILED") {
         throw "Expected /PURGESTATUS=FAILED when nested junction blocked purge (got '$($nestedPurge.Status)'). Log: $($nestedPurge.Log)"
     }

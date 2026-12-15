@@ -2,6 +2,12 @@
 
 Play against a replay or an IR score, or change how fast a song plays.
 
+## Open a replay file
+
+Add the matching chart to your library, close any menus or dialogs, then drop one `.bmzreplay` file onto the song selection screen.
+
+On Windows, double-click the file or drop it onto `bmz-player.exe` to launch the player. Choose BMZ Player if prompted. To use an existing window, drop the file directly onto the song selection screen.
+
 ## G-BATTLE
 
 1. Select a chart on the song select screen and press **Tab** to open the opponent list. On a controller, hold **KEY4**. With 9K song select controls, hold **KEY8**.

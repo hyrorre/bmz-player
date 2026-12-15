@@ -27,6 +27,10 @@ BMZ Playerの更新確認・ダウンロード・適用の動作と、更新の�
 
 ## Windows installer
 
+インストーラー版はアプリ内更新でもWindows Setupを実行するため、旧版からの更新時にも
+[`.bmzreplay` の関連付け](packaging.md)を登録します。通常起動時のレジストリ変更はありません。
+portable版の更新では関連付けを登録しません。
+
 Windows Setupは配布ファイルのみを上書きし、`resources`を一括削除しません。
 配布物に含まれない追加スキン・フォント等は、同梱スキン内の追加ファイルも含めて残します。
 SxS 版への上書きでは、新しい本体と `dll/` のハッシュを確認してから、旧 installer manifest に記録された

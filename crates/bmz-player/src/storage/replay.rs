@@ -426,7 +426,10 @@ pub(crate) fn decode_replay(bytes: &[u8], limit: usize) -> Result<ReplayFile> {
 fn read_local_replay(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     std::fs::File::open(path)?.take(LOCAL_FILE_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
-    anyhow::ensure!(bytes.len() <= LOCAL_FILE_LIMIT, "replay file too large");
+    anyhow::ensure!(
+        bytes.len() <= LOCAL_FILE_LIMIT,
+        std::io::Error::new(std::io::ErrorKind::FileTooLarge, "replay file too large")
+    );
     Ok(bytes)
 }
 
@@ -478,6 +481,11 @@ fn write_replay_bytes(path: &Path, bytes: &[u8], sync_file: bool) -> Result<()> 
     }
     tmp.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Route dropped files and bare CLI paths. The decoder detects gzip from the contents.
+pub(crate) fn is_replay_file_path(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bmzreplay"))
 }
 
 pub fn load_replay(path: &Path) -> Result<ReplayFile> {

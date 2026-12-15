@@ -5,6 +5,12 @@
 #define AppPublisher "hyrorre"
 #ifndef AppId
 #define AppId "D519C28F-4D6B-4E80-B38A-83DFBD0E7C15"
+#define ReplayExtension ".bmzreplay"
+#define ReplayClass "BMZPlayer.Replay"
+#else
+; Isolate test installers from the production association.
+#define ReplayExtension ".bmzreplay-" + AppId
+#define ReplayClass "BMZPlayer.Replay." + AppId
 #endif
 
 #ifndef AppVersion
@@ -37,6 +43,7 @@ DefaultDirName={localappdata}\Programs\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+ChangesAssociations=yes
 OutputDir={#OutputDir}
 OutputBaseFilename=bmz-player-{#AppVersion}-windows-{#AppArch}-setup
 Compression=lzma2
@@ -142,6 +149,13 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 
 ; Merge packaged files into an existing installation. Never recursively delete
 ; resources: it may also contain user skins, fonts and other unknown files.
+
+[Registry]
+Root: HKCU; Subkey: "Software\Classes\{#ReplayClass}"; ValueType: string; ValueData: "BMZ Replay File"
+Root: HKCU; Subkey: "Software\Classes\{#ReplayClass}\DefaultIcon"; ValueType: string; ValueData: """{app}\{#AppExeName}"",0"
+Root: HKCU; Subkey: "Software\Classes\{#ReplayClass}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExeName}"" ""%1"""
+Root: HKCU; Subkey: "Software\Classes\{#ReplayExtension}\OpenWithProgids"; ValueType: string; ValueName: "{#ReplayClass}"; ValueData: ""
+Root: HKCU; Subkey: "Software\Classes\{#ReplayExtension}"; ValueType: string; ValueData: "{#ReplayClass}"; Check: NoReplayDefault
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\resources\bmz-player.ico"
@@ -305,6 +319,32 @@ begin
     Log('ERROR: Could not write /PURGESTATUS file: ' + StatusPath);
 end;
 
+function NoReplayDefault(): Boolean;
+var
+  Owner: String;
+begin
+  Result := not RegValueExists(HKCR, '{#ReplayExtension}', '');
+  if not Result then
+    Result := RegQueryStringValue(HKCR, '{#ReplayExtension}', '', Owner) and (Owner = '');
+end;
+
+procedure RemoveReplayAssociation();
+var
+  Command, Owner, ExtensionKey, ClassKey: String;
+begin
+  ExtensionKey := 'Software\Classes\{#ReplayExtension}';
+  ClassKey := 'Software\Classes\{#ReplayClass}';
+  if not RegQueryStringValue(HKCU, ClassKey + '\shell\open\command', '', Command) or
+     (CompareText(Command, ExpandConstant('"{app}\{#AppExeName}" "%1"')) <> 0) then
+    Exit;
+  if RegQueryStringValue(HKCU, ExtensionKey, '', Owner) and (CompareText(Owner, '{#ReplayClass}') = 0) then
+    RegDeleteValue(HKCU, ExtensionKey, '');
+  RegDeleteValue(HKCU, ExtensionKey + '\OpenWithProgids', '{#ReplayClass}');
+  RegDeleteKeyIfEmpty(HKCU, ExtensionKey + '\OpenWithProgids');
+  RegDeleteKeyIfEmpty(HKCU, ExtensionKey);
+  RegDeleteKeyIncludingSubkeys(HKCU, ClassKey);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   InstallDir, LegacyData, LegacyLocal: String;
@@ -321,6 +361,7 @@ begin
   if CurUninstallStep <> usPostUninstall then
     Exit;
 
+  RemoveReplayAssociation();
   InstallDir := ExpandConstant('{app}');
   LegacyData := ExpandConstant('{userappdata}\{#AppName}');
   LegacyLocal := ExpandConstant('{localappdata}\{#AppName}');

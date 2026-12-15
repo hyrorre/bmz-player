@@ -45,7 +45,7 @@ Usage:
   bmz-player [--profile ID] <COMMAND> <SUBCOMMAND> [ARGS]
 
 Play:
-  [PATH]                       Start the chart at PATH (archives: ARCHIVE!/ENTRY)
+  [PATH]                       Start a chart (archives: ARCHIVE!/ENTRY) or .bmzreplay
   -a, --autoplay-on-start      Autoplay the started chart
   -r1 | -r2 | -r3 | -r4        Play replay slot 1..4 of the chart
   --boot-replay <1..4>         Same as -r1..-r4
