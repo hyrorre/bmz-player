@@ -33,10 +33,10 @@ Register another profile under Rivals on the same page to compare against past s
 Screenshot filenames start with the capture date and time. Decide and Play add the song title and
 subtitle; Result also adds the current clear type, such as `Hard` or `FullCombo`.
 The overall course Result uses the course title, while course Decide uses the stage's song title.
-Songs in a difficulty table add the table symbol and level (such as `s15`) before the song title, except on the overall course Result.
+The filename places the table symbol and level (such as `s15`) before the song title. If the table level is empty, it uses the chart level (such as `LEVEL12`) when available.
 Music Select adds the open folder's display name, omitted at the root.
 Empty subtitles are omitted. Invalid characters and long names are adjusted, and duplicate names get a number.
-Example: `20261105_203045_123_Song_[ANOTHER]_Hard.png`.
+Example: `20261105_203045_123_LEVEL12_Song_[ANOTHER]_Hard.png`.
 
 ## Song select
 

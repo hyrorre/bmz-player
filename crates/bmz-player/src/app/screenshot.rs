@@ -109,7 +109,8 @@ fn screenshot_name(
                     screenshot_chart_title(
                         &chart.title,
                         &chart.subtitle,
-                        &chart.table_text_secondary
+                        &chart.table_text_secondary,
+                        &chart.play_level,
                     )
                 ),
                 None,
@@ -121,30 +122,37 @@ fn screenshot_name(
                 screenshot_chart_title(
                     &snapshot.title,
                     &snapshot.subtitle,
-                    &snapshot.table_text_secondary
+                    &snapshot.table_text_secondary,
+                    &snapshot.play_level,
                 )
             ),
             None,
         ),
         AppSceneSnapshot::Result(snapshot) => {
-            let table = if snapshot.course_result.stage_count > 0 {
-                ""
+            let title = if snapshot.course_result.stage_count > 0 {
+                screenshot_title(&snapshot.title, &snapshot.subtitle)
             } else {
-                &snapshot.table_text_secondary
+                screenshot_chart_title(
+                    &snapshot.title,
+                    &snapshot.subtitle,
+                    &snapshot.table_text_secondary,
+                    &snapshot.play_level,
+                )
             };
-            (
-                screenshot_chart_title(&snapshot.title, &snapshot.subtitle, table),
-                Some(snapshot.clear_type),
-            )
+            (title, Some(snapshot.clear_type))
         }
     };
     ScreenshotName { body, clear_type }
 }
 
-fn screenshot_chart_title(title: &str, subtitle: &str, table: &str) -> String {
+fn screenshot_chart_title(title: &str, subtitle: &str, table: &str, play_level: &str) -> String {
     let title = screenshot_title(title, subtitle);
     let table = sanitize_component(table);
-    if table.is_empty() { title } else { format!("{table}_{title}") }
+    if !table.is_empty() {
+        return format!("{table}_{title}");
+    }
+    let level = sanitize_component(play_level);
+    if level.is_empty() { title } else { format!("LEVEL{level}_{title}") }
 }
 
 fn screenshot_title(title: &str, subtitle: &str) -> String {

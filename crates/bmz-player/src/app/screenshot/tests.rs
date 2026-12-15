@@ -10,15 +10,21 @@ fn screenshot_uses_frame_table_level_and_omits_it_for_course_totals() {
     snapshot.subtitle = "[Blossoms]".into();
     snapshot.table_text_primary = "Satellite".into();
     snapshot.table_text_secondary = "s15".into();
+    snapshot.play_level = "12".into();
     snapshot.clear_type = ClearType::ExHard;
     assert_eq!(filename(&scene), format!("{STAMP}_s15_四十五年ノ雪桜_[Blossoms]_ExHard.png"));
     let AppSceneSnapshot::Result(snapshot) = &mut scene else { unreachable!() };
+    snapshot.table_text_secondary.clear();
+    assert_eq!(filename(&scene), format!("{STAMP}_LEVEL12_四十五年ノ雪桜_[Blossoms]_ExHard.png"));
+    let AppSceneSnapshot::Result(snapshot) = &mut scene else { unreachable!() };
+    snapshot.table_text_secondary = "s15".into();
     snapshot.course_result.stage_count = 4;
     assert_eq!(filename(&scene), format!("{STAMP}_四十五年ノ雪桜_[Blossoms]_ExHard.png"));
     for decide in [false, true] {
         let snapshot = RenderSnapshot {
             title: "曲".into(),
             table_text_secondary: "★12".into(),
+            play_level: "12".into(),
             ..Default::default()
         };
         let scene = if decide {
@@ -51,17 +57,19 @@ fn screenshot_select_uses_open_folder_and_omits_root() {
 
 #[test]
 fn screenshot_decide_and_play_include_title_and_optional_subtitle() {
-    let snapshot =
-        RenderSnapshot {
-            title: "曲名".into(), subtitle: "[ANOTHER]".into(), ..Default::default()
-        };
+    let snapshot = RenderSnapshot {
+        title: "曲名".into(),
+        subtitle: "[ANOTHER]".into(),
+        play_level: "12".into(),
+        ..Default::default()
+    };
     assert_eq!(
         filename(&AppSceneSnapshot::Play(snapshot.clone())),
-        format!("{STAMP}_Play_曲名_[ANOTHER].png")
+        format!("{STAMP}_Play_LEVEL12_曲名_[ANOTHER].png")
     );
     assert_eq!(
         filename(&AppSceneSnapshot::Decide(snapshot)),
-        format!("{STAMP}_Decide_曲名_[ANOTHER].png")
+        format!("{STAMP}_Decide_LEVEL12_曲名_[ANOTHER].png")
     );
     assert_eq!(screenshot_title("曲名", " "), "曲名");
     assert_eq!(screenshot_title("", "[ANOTHER]"), "[ANOTHER]");
@@ -81,6 +89,7 @@ fn screenshot_course_decide_keeps_stage_song_before_course_title_override() {
         snapshot: RenderSnapshot {
             title: "Stage Song".into(),
             subtitle: "[HYPER]".into(),
+            play_level: "9".into(),
             ..Default::default()
         },
         title_override: Some(DecideTitleOverride {
@@ -92,7 +101,7 @@ fn screenshot_course_decide_keeps_stage_song_before_course_title_override() {
     let name = screenshot_name(&scene, Some(&decide.snapshot));
     assert_eq!(
         screenshot_filename(STAMP, &name, 0),
-        format!("{STAMP}_Decide_Stage Song_[HYPER].png")
+        format!("{STAMP}_Decide_LEVEL9_Stage Song_[HYPER].png")
     );
 }
 
@@ -116,6 +125,7 @@ fn screenshot_result_uses_all_current_clear_labels_including_unsaved_modes() {
         snapshot.title = "Played Song".into();
         snapshot.subtitle = "[A]".into();
         snapshot.clear_type = clear;
+        snapshot.play_level.clear();
         snapshot.best_clear_type = Some(ClearType::Max);
         snapshot.score_save_enabled = false;
         snapshot.autoplay = true;
@@ -124,6 +134,8 @@ fn screenshot_result_uses_all_current_clear_labels_including_unsaved_modes() {
     let AppSceneSnapshot::Result(snapshot) = &mut scene else { unreachable!() };
     snapshot.title = "Course Title".into();
     snapshot.subtitle.clear();
+    snapshot.course_result.stage_count = 4;
+    snapshot.play_level = "12".into();
     snapshot.clear_type = ClearType::Hard;
     assert_eq!(filename(&scene), format!("{STAMP}_Course Title_Hard.png"));
 }
@@ -261,6 +273,7 @@ fn screenshot_capture_hides_the_notice_and_uses_the_rendered_scene_for_the_name(
     let mut finished = debug_boot_finished_play_session();
     finished.summary.title = "Played Song".into();
     finished.summary.subtitle = "[ANOTHER]".into();
+    finished.summary.play_level = "12".into();
     finished.summary.clear_type = ClearType::Failed;
     finished.summary.best_clear_type = Some(ClearType::Max);
     app.result.finished_play = Some(finished);
@@ -272,7 +285,7 @@ fn screenshot_capture_hides_the_notice_and_uses_the_rendered_scene_for_the_name(
     assert_eq!(rendered.clear_type, ClearType::Failed);
     assert!(rendered.overlay.system_message.is_empty());
     app.flush_pending_screenshots("screenshot regression test");
-    let path = dir.join(format!("{STAMP}_Played Song_[ANOTHER]_Failed.png"));
+    let path = dir.join(format!("{STAMP}_LEVEL12_Played Song_[ANOTHER]_Failed.png"));
     let png = image::open(&path).unwrap();
     assert_eq!((png.width(), png.height()), (32, 32));
     assert!(app.screenshots.pending.is_none());
