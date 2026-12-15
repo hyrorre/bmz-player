@@ -820,7 +820,7 @@ impl WinitApp {
             _ => 0,
         };
         options.resolved_target = ResolvedTarget::ranking_fallback(options.target, rival_count);
-        if self.select_viewer.is_some() {
+        if self.viewer_mode {
             return;
         }
         let Some(chart) = self

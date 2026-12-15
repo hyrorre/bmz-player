@@ -74,12 +74,14 @@ impl PlayDifficultyTables {
         let memberships = if hashes == ChartTableHashes::default() {
             DifficultyTableMemberships::EMPTY
         } else {
-            load_memberships(
-                &boot.library_db,
-                hashes,
-                &sources.enabled_sources,
-                sources.account.as_ref().map(RianTableIdentity::source_prefix),
-            )
+            boot.with_primary_library(|db| {
+                load_memberships(
+                    db,
+                    hashes,
+                    &sources.enabled_sources,
+                    sources.account.as_ref().map(RianTableIdentity::source_prefix),
+                )
+            })
             .unwrap_or_default()
         };
         Self { hashes, sources: Box::new(sources), memberships }

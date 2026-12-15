@@ -695,7 +695,7 @@ fn prepare_boot_chart_options(
         None,
         None,
         now_unix_seconds(),
-        boot.chart_encoding_source.as_deref(),
+        boot.viewer_source_library.as_deref(),
     )?
     .chart_id;
     if options.boot_start_time_us.is_none()
@@ -911,6 +911,8 @@ struct WinitApp {
     deferred_boot: Option<DeferredBoot>,
     /// Viewer として再生中か。専用起動時は最初から有効。
     viewer_mode: bool,
+    /// Explicit `-P` sessions retain their existing play settings persistence.
+    viewer_resident: bool,
     /// 選曲から入った Viewer の一時ライブラリと復帰先の状態。
     select_viewer: Option<Box<viewer::SelectViewer>>,
     /// Winit sends one DroppedFile event per file, including multi-file drops.

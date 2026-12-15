@@ -530,6 +530,7 @@ impl WinitApp {
         {
             tracing::error!(%error, "failed to start gameplay runtime");
             self.abort_pending_play_start();
+            self.show_play_load_error(&format!("{error:#}"));
         }
     }
 

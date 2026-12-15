@@ -275,6 +275,9 @@ impl WinitApp {
             course_gauge_property_override: None,
         };
         self.start_chart_with_options(chart_id, options);
+        if self.select.search.is_active() && self.view_state() == AppViewState::Play {
+            self.set_search_mode(false);
+        }
     }
 
     pub(super) fn start_replay_chart_with_options(

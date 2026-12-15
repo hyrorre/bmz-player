@@ -168,11 +168,15 @@ fn log_queued_save(job: &SaveJob, result: &Result<()>) {
 }
 
 impl WinitApp {
+    fn profile_config_for_save(&self) -> &ProfileConfig {
+        self.select_viewer.as_ref().map_or(&self.boot.profile_config, |viewer| &viewer.profile)
+    }
+
     /// Waits behind queued saves, for callers that roll back edits on failure.
     pub(super) fn save_profile_config_now(&self) -> Result<()> {
         self.jobs
             .config_saver
-            .save_profile(&self.boot.profile_paths.profile_toml, &self.boot.profile_config)
+            .save_profile(&self.boot.profile_paths.profile_toml, self.profile_config_for_save())
     }
 
     pub(super) fn save_app_config_now(&self) -> Result<()> {
@@ -180,11 +184,9 @@ impl WinitApp {
     }
 
     pub(super) fn queue_profile_config_save(&self, reason: &'static str) {
-        let profile =
-            self.select_viewer.as_ref().map_or(&self.boot.profile_config, |viewer| &viewer.profile);
         self.jobs.config_saver.queue_profile(
             &self.boot.profile_paths.profile_toml,
-            profile,
+            self.profile_config_for_save(),
             reason,
         );
     }

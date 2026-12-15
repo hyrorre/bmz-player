@@ -323,6 +323,7 @@ impl WinitApp {
             frame: FrameRuntime::new(now),
             deferred_boot: deferred_boot_action(boot_chart_id, &options),
             viewer_mode: options.viewer_play,
+            viewer_resident: options.viewer_resident,
             select_viewer: None,
             chart_drop_since_redraw: false,
             viewer_waiting: false,

@@ -130,8 +130,13 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
         assert!(app.smoke.left_overlay_toast.is_none());
         save_replay(&file, &replay(hash)).unwrap();
         let bytes = std::fs::read(&file).unwrap();
-        app.open_external_replay(&file);
-        app.open_external_replay(&dir.path().join("missing.bmzreplay"));
+        app.set_search_mode(true);
+        app.open_dropped_file(path);
+        assert!(!app.viewer_mode);
+        assert!(app.select.search.is_active());
+        app.open_dropped_file(&file);
+        assert!(app.jobs.dropped_replay.is_some());
+        app.open_dropped_file(&dir.path().join("missing.bmzreplay"));
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.jobs.dropped_replay.is_some() {
             assert!(Instant::now() < deadline);
@@ -144,8 +149,132 @@ fn external_replay_drop_selects_by_hash_and_discards_stale_loads() {
             app.boot.library_db.verified_chart_source_with_bytes(pending.chart_id).unwrap();
         assert_eq!(source.source.chart.sha256, hash);
         assert!(pending.options.replay_player.is_some());
+        assert!(!app.select.search.is_active());
         assert!(!app.can_open_select_drop());
         assert_eq!(std::fs::read(file).unwrap(), bytes);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn exiting_select_viewer_saves_select_settings_without_resuming_select() {
+    use crate::config::app_config::DifficultyTableSource;
+    use crate::difficulty_table::{FetchedDifficultyTable, FetchedTableEntry};
+    use crate::storage::common::hash_to_hex;
+
+    with_result_app(|mut app, chart_id, path| {
+        let original_hash =
+            app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+        std::fs::write(path, "#TITLE Viewer edit\n#BPM 120\n#00111:01\n").unwrap();
+        let sha256 = bmz_chart::import::import_chart(path, Some(1), false)
+            .unwrap()
+            .chart
+            .identity
+            .file_sha256;
+        assert_ne!(sha256, original_hash);
+        let source = "https://example.com/local-table";
+        app.boot.app_config.tables.sources =
+            vec![DifficultyTableSource { url: source.into(), enabled: true }];
+        app.boot
+            .library_db
+            .upsert_difficulty_table(&FetchedDifficultyTable {
+                source_url: source.into(),
+                head_url: source.into(),
+                name: "Fixture table".into(),
+                symbol: "sl".into(),
+                level_order: vec![],
+                entries: vec![FetchedTableEntry {
+                    level: "12".into(),
+                    sha256: hash_to_hex(&sha256),
+                    ..Default::default()
+                }],
+                courses: vec![],
+                fetched_at: 1,
+            })
+            .unwrap();
+
+        let mut options = app.current_select_play_options();
+        options.arrange = ArrangeOption::Mirror;
+        options.gauge = GaugeTypeConfig::Hard;
+        options.target = TargetOption::IrTop;
+        options.hs_fix = HsFixOption::MinBpm;
+        app.set_select_play_options(options);
+        let previous_hispeed = app.boot.profile_config.lane.hispeed;
+        app.boot.profile_config.select.mode_filter = "14K".into();
+        app.boot.profile_config.select.difficulty_filter = "HYPER".into();
+        app.boot.profile_config.select.sort = "BPM".into();
+
+        app.integrations.last_scene_kind = Some(AppSceneKind::Select);
+        app.select.select_scene_timer_armed = true;
+        let select_started_at = app.select.select_scene_started_at;
+        app.audio.select_bgm_pending = false;
+        app.open_dropped_file(path);
+        assert!(app.viewer_mode && app.select_viewer.is_some());
+        let snapshot = app.play.last_play_snapshot.as_ref().unwrap();
+        assert_eq!(snapshot.difficulty_tables.joined(), "sl12");
+        assert_eq!(snapshot.table_text_primary, "Fixture table");
+        assert!(app.play_library().list_difficulty_tables().unwrap().is_empty());
+        assert_eq!(
+            app.boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap(),
+            Some(original_hash)
+        );
+        app.boot.profile_config.select.mode_filter = "ALL".into();
+        let profile_path = app.boot.profile_paths.profile_toml.clone();
+        app.save_profile_config_now().unwrap();
+        assert_eq!(
+            crate::config::load::load_profile_config(&profile_path).unwrap().select.mode_filter,
+            "14K"
+        );
+
+        app.save_configs_for_exit(Some(37.0), "test window close");
+
+        let saved =
+            crate::config::load::load_profile_config(&app.boot.profile_paths.profile_toml).unwrap();
+        assert_eq!(saved.select.mode_filter, "14K");
+        assert_eq!(saved.select.difficulty_filter, "HYPER");
+        assert_eq!(saved.select.sort, "BPM");
+        let saved_options = select_play_options_from_profile(&saved.play);
+        assert_eq!(saved_options.arrange, options.arrange);
+        assert_eq!(saved_options.gauge, options.gauge);
+        assert_eq!(saved_options.target, options.target);
+        assert_eq!(saved_options.hs_fix, options.hs_fix);
+        assert_eq!(saved_options.session_mode, SessionMode::Normal);
+        assert_eq!(saved.lane.hispeed, previous_hispeed);
+        assert!(app.select_viewer.is_none() && !app.viewer_mode);
+        assert!(app.play.pending_play_start.is_none() && app.play.active_play.is_none());
+        assert!(app.select.select_scene_timer_armed);
+        assert_eq!(app.select.select_scene_started_at, select_started_at);
+        assert!(!app.audio.select_bgm_pending);
+    });
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn only_explicit_resident_viewer_automatically_saves_configs() {
+    with_result_app(|mut app, _, _| {
+        let app_path = app.boot.app_paths.config_toml.clone();
+        let profile_path = app.boot.profile_paths.profile_toml.clone();
+        let config_files = || [&app_path, &profile_path].map(|path| std::fs::read(path).unwrap());
+        let before = config_files();
+        let mut normal_profile = crate::config::load::load_profile_config(&profile_path).unwrap();
+
+        app.viewer_mode = true;
+        app.select.session_mode = SessionMode::Autoplay;
+        app.save_configs_after_play(Some(2.0), "test natural viewer end");
+        app.jobs.config_saver.flush();
+        assert_eq!(config_files(), before);
+        app.save_configs_for_exit(Some(2.0), "test viewer process exit");
+        assert_eq!(config_files(), before);
+
+        normal_profile.lane.hispeed = 3.0;
+        crate::config::save::save_profile_config(&profile_path, &normal_profile).unwrap();
+        app.boot.profile_config = crate::config::load::load_profile_config(&profile_path).unwrap();
+        app.viewer_resident = true;
+        app.integrations.exit_configs_saved = false;
+        app.save_configs_for_exit(Some(4.0), "test resident viewer exit");
+        let saved = crate::config::load::load_profile_config(&profile_path).unwrap();
+        assert_eq!(saved.lane.hispeed, 4.0);
+        assert_eq!(saved.play.session_mode, Some(SessionMode::Autoplay));
     });
 }
 

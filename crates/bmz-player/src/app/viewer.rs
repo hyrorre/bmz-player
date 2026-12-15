@@ -113,10 +113,9 @@ impl WinitApp {
         self.start_viewer_chart(ViewerChart { id, path, seed, start_time }, false, None, None)
     }
 
-    pub(super) fn return_from_select_viewer(&mut self) -> bool {
-        if self.select_viewer.is_none() {
-            return false;
-        }
+    /// Restore settings before a Select return or process exit.
+    pub(super) fn restore_select_viewer_state(&mut self) -> bool {
+        let Some(viewer) = self.select_viewer.take() else { return false };
         self.reset_viewer_playback();
         self.viewer_mode = false;
         self.viewer_waiting = false;
@@ -128,11 +127,18 @@ impl WinitApp {
         self.play.last_started_chart_id = None;
         self.play.last_battle_target = None;
         self.clear_play_meta_image_state();
-        let viewer = self.select_viewer.take().expect("checked above");
         self.boot.profile_config = viewer.profile;
         self.select.session_mode = viewer.session_mode;
         self.select.hs_fix_option = viewer.hs_fix_option;
+        true
+    }
+
+    pub(super) fn return_from_select_viewer(&mut self) -> bool {
+        if !self.restore_select_viewer_state() {
+            return false;
+        }
         self.clear_scene_input();
+        self.sync_realtime_profile_settings();
         self.request_scene_skin(SkinKind::Select);
         self.restart_select_scene_timers();
         if self.integrations.last_scene_kind == Some(AppSceneKind::Select) {
@@ -209,7 +215,7 @@ impl WinitApp {
         let (library, encoding_source) = if let Some(viewer) = &mut self.select_viewer {
             (&mut viewer.library, Some(self.boot.app_paths.library_db.as_path()))
         } else {
-            (&mut self.boot.library_db, self.boot.chart_encoding_source.as_deref())
+            (&mut self.boot.library_db, self.boot.viewer_source_library.as_deref())
         };
         let (id, start_time) = bootstrap::import_viewer_chart(
             library,

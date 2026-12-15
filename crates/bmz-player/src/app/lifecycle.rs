@@ -869,7 +869,6 @@ impl WinitApp {
                 || self.select.select_exit_requested
                 || self.shutdown_requested.load(Ordering::SeqCst),
             self.select.select_option_panel != 0
-                || self.select.search.is_active()
                 || self.select.key_config_edit.is_some()
                 || in_settings_stack(&self.select.folder_stack)
                 || self.select.course_builder.is_some()
@@ -900,7 +899,11 @@ impl WinitApp {
             }
             let battle = self.select.session_mode == SessionMode::AutoplayBattle;
             self.play_viewer_chart(path, 0, battle)
-        } else if self.can_open_select_drop() && self.jobs.dropped_replay.is_none() {
+        } else if self.can_open_select_drop()
+            && !self.search_text_active()
+            && self.jobs.dropped_replay.is_none()
+            && !self.ui.egui.as_ref().is_some_and(EguiLayer::profile_operations_busy)
+        {
             self.open_select_viewer(path)
         } else {
             return;

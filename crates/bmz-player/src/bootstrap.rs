@@ -32,7 +32,8 @@ pub struct BootstrappedApp {
     pub app_paths: AppPaths,
     pub profile_paths: ProfilePaths,
     pub library_db: LibraryDatabase,
-    pub(crate) chart_encoding_source: Option<PathBuf>,
+    /// Normal library path when a dedicated Viewer uses a temporary library.
+    pub(crate) viewer_source_library: Option<PathBuf>,
     pub collection_db: CollectionDatabase,
     pub score_db: ScoreDatabase,
     pub network_db: NetworkDatabase,
@@ -106,6 +107,19 @@ impl Drop for ViewerLibraryCleanup {
 }
 
 impl BootstrappedApp {
+    /// Read local metadata without importing a Viewer chart into the main library.
+    pub(crate) fn with_primary_library<T>(
+        &self,
+        read: impl FnOnce(&LibraryDatabase) -> Result<T>,
+    ) -> Result<T> {
+        if let Some(path) = &self.viewer_source_library
+            && path.try_exists()?
+        {
+            return read(&LibraryDatabase::open_read_only(path)?);
+        }
+        read(&self.library_db)
+    }
+
     /// 永続化に失敗した場合は実行中のprofile/DBを一切入れ替えない。
     pub(crate) fn activate_prepared_profile(&mut self, profile: PreparedProfile) -> Result<()> {
         let mut app_config = self.app_config.clone();
@@ -202,15 +216,15 @@ pub fn bootstrap_viewer_with_paths(
 ) -> Result<ViewerBootstrap> {
     let chart_path = crate::chart_asset::canonical_chart_path(chart_path)?;
     let cleanup = ViewerLibraryCleanup::new();
-    let encoding_source = std::mem::replace(&mut app_paths.library_db, cleanup.path.clone());
+    let source_library = std::mem::replace(&mut app_paths.library_db, cleanup.path.clone());
     let mut app = bootstrap_with_paths_mode(app_paths, StartupScan::Disabled, profile_id)?;
-    app.chart_encoding_source = Some(encoding_source);
+    app.viewer_source_library = Some(source_library);
     let (chart_id, start_time) = import_viewer_chart(
         &mut app.library_db,
         &chart_path,
         start_measure,
         bms_random_seed,
-        app.chart_encoding_source.as_deref(),
+        app.viewer_source_library.as_deref(),
     )?;
     Ok(ViewerBootstrap { app, chart_path, chart_id, start_time, cleanup })
 }
@@ -349,7 +363,7 @@ pub(crate) fn bootstrap_with_paths_mode(
         app_paths,
         profile_paths: profile.paths,
         library_db,
-        chart_encoding_source: None,
+        viewer_source_library: None,
         collection_db: profile.collection_db,
         score_db: profile.score_db,
         network_db: profile.network_db,
