@@ -381,6 +381,10 @@ impl LocalScoreDeleteLockGuard {
 }
 
 impl ScoreDatabase {
+    pub(crate) fn replay_path_is_referenced(&self, path: &str) -> Result<bool> {
+        replay_path_is_referenced(&self.conn, path)
+    }
+
     /// Summarize what would be removed by [`Self::delete_chart_scores`] for the confirmation UI.
     pub fn preview_chart_score_deletion(
         &self,

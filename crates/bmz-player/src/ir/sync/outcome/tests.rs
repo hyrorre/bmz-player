@@ -124,23 +124,35 @@ async fn replay_jobs_retry_existing_files_without_reencoding() {
 async fn replay_size_limit_stops_auto_retry_only_for_permanent_replay_failures() {
     use crate::storage::network_db::{IR_JOB_NO_AUTO_RETRY_AT, IrSendingLease};
     use reqwest::StatusCode;
-    for (kind, status, stop) in [
-        (IrJobKind::Replay, None, true),
-        (IrJobKind::Replay, Some(StatusCode::PAYLOAD_TOO_LARGE), true),
-        (IrJobKind::Replay, Some(StatusCode::SERVICE_UNAVAILABLE), false),
-        (IrJobKind::Score, Some(StatusCode::PAYLOAD_TOO_LARGE), false),
+    enum Failure {
+        File,
+        Expanded,
+        Http(StatusCode),
+    }
+    for (kind, failure, stop) in [
+        (IrJobKind::Replay, Failure::File, true),
+        (IrJobKind::Replay, Failure::Expanded, true),
+        (IrJobKind::Replay, Failure::Http(StatusCode::PAYLOAD_TOO_LARGE), true),
+        (IrJobKind::Replay, Failure::Http(StatusCode::SERVICE_UNAVAILABLE), false),
+        (IrJobKind::Score, Failure::Http(StatusCode::PAYLOAD_TOO_LARGE), false),
     ] {
         let data = ProfileTestDir::new();
         let mut boot = data.boot();
         let mut job = claimed_job(&mut boot.network_db, kind, "bmz");
-        let error = if let Some(status) = status {
+        let error = if let Failure::Http(status) = failure {
             crate::ir::http_error::http_response_error("submission", status, "{}", None)
         } else {
             let root = &boot.profile_paths.root_dir;
-            std::fs::File::create(root.join("oversized"))
-                .unwrap()
-                .set_len(4 * 1024 * 1024 + 1)
-                .unwrap();
+            let file = std::fs::File::create(root.join("oversized")).unwrap();
+            let limit = 4 * 1024 * 1024;
+            if matches!(failure, Failure::Expanded) {
+                use std::io::Write;
+                let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+                encoder.write_all(&vec![b' '; limit + 1]).unwrap();
+                assert!(encoder.finish().unwrap().metadata().unwrap().len() < limit as u64);
+            } else {
+                file.set_len(limit as u64 + 1).unwrap();
+            }
             job.payload_json = r#"{"remote_score_id":"remote"}"#.into();
             let mut lease = IrSendingLease { updated_at: 100, attempt_count: job.attempt_count };
             let check = PreSendDeleteCheck::new(
@@ -166,7 +178,11 @@ async fn replay_size_limit_stops_auto_retry_only_for_permanent_replay_failures()
                     .await
                     .err()
                     .expect("must reject before requesting a URL");
-            assert!(format!("{error:#}").contains("4 MiB"), "{error:#}");
+            if matches!(failure, Failure::Expanded) {
+                assert!(error.is::<crate::storage::replay::ReplayTomlTooLarge>(), "{error:#}");
+            } else {
+                assert!(format!("{error:#}").contains("4 MiB"), "{error:#}");
+            }
             error
         };
         let mut report = IrSyncReport::default();
