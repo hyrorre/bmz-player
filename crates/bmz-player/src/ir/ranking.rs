@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub struct ChartRankingQuery {
+    pub(crate) local_score_id: Option<i64>,
     pub profile_root: PathBuf,
     pub provider: String,
     pub base_url: String,
@@ -25,6 +26,8 @@ pub struct ChartRankingQuery {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CourseRankingTarget {
+    pub(crate) library_course_id: Option<i64>,
+    pub(crate) local_course_score_id: Option<i64>,
     pub course_hash: String,
     pub rian_course_hash_v1: String,
     pub bms_ir_course_key: Option<String>,
@@ -39,6 +42,14 @@ pub(crate) async fn fetch_course_ranking(
     base_url: &str,
     target: &CourseRankingTarget,
 ) -> anyhow::Result<IrCourseRankingResult> {
+    let check = || {
+        super::folder_privacy::check_course(
+            profile_root,
+            target.library_course_id,
+            target.local_course_score_id,
+        )
+    };
+    check()?;
     if crate::ir::bokutachi::is_provider(provider) {
         return Err(crate::ir::bokutachi::unsupported());
     }
@@ -46,6 +57,7 @@ pub(crate) async fn fetch_course_ranking(
     if crate::ir::rian_ir::is_rian_ir_provider(provider) {
         let credentials =
             ensure_fresh_credentials(profile_root, provider, base_url, now).await.ok();
+        check()?;
         return crate::ir::rian_ir::RianIrClient::new(base_url)?
             .fetch_course_ranking(
                 &target.rian_course_hash_v1,
@@ -58,6 +70,11 @@ pub(crate) async fn fetch_course_ranking(
     if crate::ir::bms_ir::is_bms_ir_provider(provider) {
         let credentials = ensure_fresh_credentials(profile_root, provider, base_url, now).await?;
         return crate::ir::bms_ir::BmsIrClient::new(base_url)?
+            .with_privacy(super::folder_privacy::RequestPrivacy::Course {
+                profile_root: profile_root.to_owned(),
+                library_course_id: target.library_course_id,
+                local_course_score_id: target.local_course_score_id,
+            })
             .fetch_course_ranking(
                 &target.course_hash,
                 target.bms_ir_course_key.as_deref().unwrap_or(""),
@@ -78,6 +95,7 @@ pub(crate) async fn fetch_course_ranking(
     if let Ok(credentials) = ensure_fresh_credentials(profile_root, provider, base_url, now).await {
         client.set_access_token(credentials.access_token);
     }
+    check()?;
     client
         .fetch_course_ranking(
             &target.course_hash,
@@ -113,6 +131,13 @@ pub(crate) async fn fetch_ranking_with_limit(
     scope: IrRankingScope,
     limit: u32,
 ) -> anyhow::Result<IrRankingResult> {
+    let guard = super::folder_privacy::RequestPrivacy::Chart {
+        profile_root: query.profile_root.clone(),
+        local_score_id: query.local_score_id,
+        sha256: Some(query.chart_sha256_hex.clone()),
+        md5: query.chart_md5_hex.clone(),
+    };
+    guard.check()?;
     if crate::ir::bokutachi::is_provider(&query.provider) {
         anyhow::ensure!(scope == IrRankingScope::Global, "{}", super::bokutachi::unsupported());
         let Some(game) = query.bokutachi_game else {
@@ -127,6 +152,7 @@ pub(crate) async fn fetch_ranking_with_limit(
         .flatten()
         .and_then(|credentials| credentials.account_id.parse().ok());
         return super::bokutachi::BokutachiClient::new(&query.base_url)?
+            .with_privacy(guard)
             .fetch_chart_ranking(game, &query.chart_sha256_hex, limit, account_id)
             .await;
     }
@@ -136,6 +162,7 @@ pub(crate) async fn fetch_ranking_with_limit(
             ensure_fresh_credentials(&query.profile_root, &query.provider, &query.base_url, now)
                 .await
                 .ok();
+        guard.check()?;
         return crate::ir::rian_ir::RianIrClient::new(&query.base_url)?
             .fetch_ranking(
                 &query.chart_sha256_hex,
@@ -151,6 +178,7 @@ pub(crate) async fn fetch_ranking_with_limit(
             ensure_fresh_credentials(&query.profile_root, &query.provider, &query.base_url, now)
                 .await?;
         return crate::ir::bms_ir::BmsIrClient::new(&query.base_url)?
+            .with_privacy(guard)
             .fetch_ranking(
                 &query.chart_sha256_hex,
                 query.chart_md5_hex.as_deref(),
@@ -175,6 +203,7 @@ pub(crate) async fn fetch_ranking_with_limit(
         Err(error) if scope != IrRankingScope::Global => return Err(error),
         Err(_) => {}
     }
+    guard.check()?;
     client
         .fetch_ranking(
             &query.chart_sha256_hex,
@@ -195,9 +224,16 @@ pub(crate) async fn fetch_bms_ir_battle_ghost(
     provider: &str,
     base_url: &str,
     score_id: &str,
+    chart_sha256: &[u8; 32],
 ) -> anyhow::Result<Option<Vec<bmz_core::judge::Judge>>> {
     let credentials =
         ensure_fresh_credentials(profile_root, provider, base_url, now_unix_seconds()).await?;
+    super::folder_privacy::check_chart(
+        profile_root,
+        None,
+        Some(&crate::storage::common::hash_to_hex(chart_sha256)),
+        None,
+    )?;
     super::bms_ir::BmsIrClient::new(base_url)?
         .fetch_battle_ghost(score_id, &credentials.account_id, &credentials.access_token)
         .await

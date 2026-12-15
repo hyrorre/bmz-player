@@ -21,6 +21,8 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
         network_db,
         score_db_path,
     )?;
+    let privacy = crate::ir::folder_privacy::JobPrivacyCheck::load(profile_root, score_db_path)?;
+    network_db.refresh_ir_folder_holds(privacy.policy_key())?;
     let jobs = match filter {
         Some(IrSyncJobFilter {
             provider_key,
@@ -51,8 +53,29 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             retry != IrJobRetryFilter::RespectBackoff,
         )?,
     };
+    report.processed = u32::try_from(jobs.len()).unwrap_or(u32::MAX);
+    let explicit_single_resend = retry == IrJobRetryFilter::ExplicitResend
+        && filter.is_some_and(|f| f.local_score_id.is_some());
+    let eligibility = jobs
+        .iter()
+        .map(|job| {
+            let blocked = privacy.hold_if_blocked(network_db, job, now)?;
+            if !blocked && explicit_single_resend {
+                network_db.release_ir_folder_hold(job.id)?;
+            }
+            Ok(blocked)
+        })
+        .collect::<Result<Vec<_>>>();
+    let held = match eligibility {
+        Ok(held) => held,
+        Err(error) => {
+            network_db.release_claimed_ir_score_jobs(&jobs, now)?;
+            return Err(error);
+        }
+    };
+    let jobs: Vec<_> =
+        jobs.into_iter().zip(held).filter_map(|(job, held)| (!held).then_some(job)).collect();
     let job_count = jobs.len();
-    report.processed = u32::try_from(job_count).unwrap_or(u32::MAX);
     let replay_paths = match replay_paths_for_jobs(score_db_path, &jobs) {
         Ok(paths) => paths,
         Err(error) => {
@@ -72,8 +95,6 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
     // （送っても同じ理由で拒否され、refreshやログインを繰り返すだけになる）。
     let mut restricted_accounts: Vec<(String, String, crate::ir::IrModerationCode, String)> =
         Vec::new();
-    let explicit_single_resend = retry == IrJobRetryFilter::ExplicitResend
-        && filter.is_some_and(|f| f.local_score_id.is_some());
     for (index, job) in jobs.into_iter().enumerate() {
         let job_now = now.saturating_add(sync_started.elapsed().as_secs() as i64);
         if should_skip_deleted_claimed_job(network_db, &job, job_now, &mut report)? {
@@ -220,6 +241,7 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 provider,
                 &job,
                 job_now,
+                now,
                 explicit_single_resend,
                 &mut report,
             )
@@ -274,7 +296,15 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
             replay_paths.get(&job.id).and_then(Option::as_deref),
             credentials,
             include_ranking,
-            PreSendDeleteCheck::new(network_db, &job, now, sync_started, &mut active_lease),
+            PreSendDeleteCheck::new(
+                network_db,
+                &job,
+                profile_root,
+                score_db_path,
+                now,
+                sync_started,
+                &mut active_lease,
+            ),
         )
         .await;
         match submitted {
@@ -303,6 +333,18 @@ pub(super) async fn sync_pending_ir_jobs_with_filter(
                 } else {
                     completion.complete(submitted)?;
                 }
+            }
+            Err(error) if error.is::<crate::ir::folder_privacy::FolderIrDisabled>() => {
+                if !crate::ir::folder_privacy::hold_job_if_blocked(
+                    network_db,
+                    profile_root,
+                    score_db_path,
+                    &job,
+                    now,
+                )? {
+                    network_db.release_claimed_ir_score_jobs(std::slice::from_ref(&job), now)?;
+                }
+                continue;
             }
             Err(error) => {
                 // If an unknown-outcome job fails before reaching rianIR (e.g. connect or

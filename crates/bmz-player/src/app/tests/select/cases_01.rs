@@ -58,8 +58,12 @@ fn table_breadcrumb_uses_table_name_without_symbol_prefix() {
 #[test]
 fn initial_folder_stack_starts_at_select_root_even_with_single_enabled_root() {
     let mut config = AppConfig::default();
-    config.songs.roots =
-        vec![PathEntry { path: "/music/bms".to_string(), enabled: true, recursive: true }];
+    config.songs.roots = vec![PathEntry {
+        path: "/music/bms".to_string(),
+        enabled: true,
+        recursive: true,
+        disable_ir: false,
+    }];
     assert!(initial_folder_stack(&config).is_empty());
 }
 

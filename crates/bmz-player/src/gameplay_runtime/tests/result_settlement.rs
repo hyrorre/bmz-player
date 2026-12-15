@@ -100,6 +100,7 @@ fn finish(client: &GameplayClient) -> crate::screens::play_finish::FinishedPlayS
         &mut ScoreDatabase::from_connection(score),
         &mut NetworkDatabase::from_connection(network),
         FinishSessionResultOnceRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &crate::config::profile_config::ReplayConfig {
                 auto_save: false,

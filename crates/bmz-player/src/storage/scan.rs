@@ -227,6 +227,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = [PathEntry {
+            disable_ir: false,
             path: root.path().to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -287,6 +288,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -323,6 +325,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -379,6 +382,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -420,6 +424,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -455,6 +460,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -500,11 +506,13 @@ mod tests {
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![
             PathEntry {
+                disable_ir: false,
                 path: missing_root.to_string_lossy().into_owned(),
                 enabled: true,
                 recursive: true,
             },
             PathEntry {
+                disable_ir: false,
                 path: valid_root.to_string_lossy().into_owned(),
                 enabled: true,
                 recursive: true,
@@ -573,6 +581,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -628,6 +637,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -666,6 +676,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -710,6 +721,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = [PathEntry {
+            disable_ir: false,
             path: root.path().to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -731,6 +743,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.path().to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -759,6 +772,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -809,6 +823,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = [PathEntry {
+            disable_ir: false,
             path: root.path().to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -864,6 +879,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = [PathEntry {
+            disable_ir: false,
             path: root.path().to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -907,6 +923,7 @@ mod tests {
         crate::storage::migration::migrate_library_db(&db_path).unwrap();
         let mut db = LibraryDatabase::open(&db_path).unwrap();
         let roots = [PathEntry {
+            disable_ir: false,
             path: root.path().to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -962,6 +979,7 @@ mod tests {
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let mut db = LibraryDatabase::from_connection(conn);
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -1011,11 +1029,13 @@ mod tests {
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
+            disable_ir: false,
         }];
         let slash_roots = vec![PathEntry {
             path: root.to_string_lossy().replace('\\', "/"),
             enabled: true,
             recursive: true,
+            disable_ir: false,
         }];
 
         let first =
@@ -1067,6 +1087,7 @@ mod tests {
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
+            disable_ir: false,
         }];
 
         let report =
@@ -1095,6 +1116,7 @@ mod tests {
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
+            disable_ir: false,
         });
         let db_path = base.path().join("library.db");
         crate::storage::migration::migrate_library_db(&db_path).unwrap();
@@ -1142,6 +1164,7 @@ mod tests {
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
+            disable_ir: false,
         }];
 
         let report =

@@ -14,6 +14,15 @@ pub(super) struct EnqueueIrCourseJobRequest<'a> {
 }
 
 impl WinitApp {
+    pub(super) fn course_folder_ir_disabled(
+        &self,
+        charts: &[crate::ir::folder_privacy::CourseIrChart],
+    ) -> bool {
+        crate::ir::folder_privacy::FolderPrivacy::load(&self.boot.profile_paths.root_dir)
+            .and_then(|policy| policy.blocks_course(&self.boot.library_db, charts))
+            .unwrap_or(true)
+    }
+
     pub(super) fn course_kaleid_provenance(
         &self,
         result: &crate::screens::course_session::CourseResultSummary,
@@ -77,6 +86,9 @@ impl WinitApp {
     ) -> Option<(String, String, Option<String>, String, String, bmz_gameplay::rule::RuleMode)>
     {
         let course = self.result.finished_course.as_ref()?;
+        if course.folder_ir_disabled {
+            return None;
+        }
         let course_hash = self.result.finished_course_hash.clone()?;
         let rian_course_hash_v1 = self.result.finished_course_rian_hash_v1.clone()?;
         let bms_ir_course_key = self.result.finished_course_bms_ir_key.clone();
@@ -93,7 +105,7 @@ impl WinitApp {
     }
 
     pub(super) fn start_result_ir_for_finished_play(&mut self, finished: &FinishedPlaySession) {
-        if finished.stored.score_history_id <= 0 {
+        if finished.summary.folder_ir_disabled || finished.stored.score_history_id <= 0 {
             return;
         }
         let chart_sha256_hex = crate::storage::common::hash_to_hex(&finished.result.chart_sha256);

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,11 +47,39 @@ pub struct PathEntry {
     pub path: String,
     pub enabled: bool,
     pub recursive: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_ir: bool,
+}
+
+pub(crate) fn normalized_song_root_spelling(path: &str) -> String {
+    let key = normalize_library_path(path);
+    let trimmed = key.trim_end_matches('/');
+    if !key.is_empty() && trimmed.is_empty() {
+        return "/".to_owned();
+    }
+    #[cfg(windows)]
+    if trimmed.len() == 2 && trimmed.ends_with(':') && key.ends_with('/') {
+        return format!("{trimmed}/");
+    }
+    trimmed.to_owned()
+}
+
+pub(crate) fn song_root_config_key(path: &str) -> String {
+    let key = normalized_song_root_spelling(path);
+    #[cfg(windows)]
+    return key.to_lowercase();
+    #[cfg(not(windows))]
+    key
+}
+
+/// Whether the root names only a drive's current directory, rather than its root.
+pub(crate) fn is_drive_relative_root(key: &str) -> bool {
+    cfg!(windows) && key.len() == 2 && key.ends_with(':')
 }
 
 /// 曲ルートを正規化し、区切り文字やWindows拡張パス接頭辞だけが異なる重複を取り除く。
 ///
-/// 表示順と設定値を安定させるため、同一パスでは先頭の entry を残す。
+/// 同一パスでは先頭の設定を残し、IR禁止はいずれかの設定が有効なら残す。
 pub fn normalize_song_root_paths(roots: &mut Vec<PathEntry>) -> bool {
     let mut changed = false;
     for root in roots.iter_mut() {
@@ -62,15 +90,30 @@ pub fn normalize_song_root_paths(roots: &mut Vec<PathEntry>) -> bool {
         }
     }
 
-    let mut seen = HashSet::with_capacity(roots.len());
-    roots.retain(|root| {
-        if seen.insert(root.path.clone()) {
-            true
-        } else {
-            changed = true;
-            false
+    let mut seen = HashMap::<String, usize>::with_capacity(roots.len());
+    let mut duplicates = Vec::new();
+    for index in 0..roots.len() {
+        let key = song_root_config_key(&roots[index].path);
+        match seen.entry(key) {
+            std::collections::hash_map::Entry::Occupied(first) => {
+                let disabled = roots[index].disable_ir;
+                roots[*first.get()].disable_ir |= disabled;
+                duplicates.push(index);
+            }
+            std::collections::hash_map::Entry::Vacant(first) => {
+                first.insert(index);
+            }
         }
-    });
+    }
+    if !duplicates.is_empty() {
+        let mut index = 0;
+        roots.retain(|_| {
+            let keep = duplicates.binary_search(&index).is_err();
+            index += 1;
+            keep
+        });
+        changed = true;
+    }
     changed
 }
 

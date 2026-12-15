@@ -82,8 +82,10 @@ pub(super) fn resolve_course_chart_sources(
     library_db: &LibraryDatabase,
     definition: &mut bmz_core::course::CourseDefinition,
     replay_stage_limit: Option<usize>,
-) -> Result<()> {
-    let chart_ids = definition
+) -> Result<Vec<crate::ir::folder_privacy::CourseIrChart>> {
+    let mut charts: Vec<_> =
+        definition.entries.iter().map(crate::ir::folder_privacy::CourseIrChart::from).collect();
+    let sources = definition
         .entries
         .iter()
         .take(replay_stage_limit.unwrap_or(definition.entries.len()))
@@ -94,14 +96,16 @@ pub(super) fn resolve_course_chart_sources(
                 .with_context(|| format!("course entry {} is not resolved", index + 1))?;
             library_db
                 .verified_chart_source(id)
-                .map(|source| source.chart.chart_id)
                 .with_context(|| format!("course entry {} is unavailable", index + 1))
         })
         .collect::<Result<Vec<_>>>()?;
-    for (entry, id) in definition.entries.iter_mut().zip(chart_ids) {
-        entry.chart_id = Some(id);
+    for ((entry, chart), source) in definition.entries.iter_mut().zip(&mut charts).zip(sources) {
+        entry.chart_id = Some(source.chart.chart_id);
+        chart.source = Some(source.path);
+        chart.sha256 = Some(crate::storage::common::hash_to_hex(&source.chart.sha256));
+        chart.md5 = Some(crate::storage::common::hash_to_hex(&source.chart.md5));
     }
-    Ok(())
+    Ok(charts)
 }
 
 /// DBへ保存済みの譜面メタデータだけを一括取得し、decide入場前に使う軽量な

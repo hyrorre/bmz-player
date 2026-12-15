@@ -1435,4 +1435,20 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
              SELECT id FROM score_history WHERE course_score_id IS NOT NULL;",
         ],
     },
+    Migration {
+        version: 49,
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS score_history_ir_privacy (
+                score_history_id INTEGER PRIMARY KEY REFERENCES score_history(id) ON DELETE CASCADE,
+                chart_path TEXT,
+                disabled INTEGER NOT NULL,
+                course_charts_json TEXT NOT NULL DEFAULT '[]'
+             );",
+            "CREATE TABLE IF NOT EXISTS course_score_ir_privacy (
+                course_score_id INTEGER PRIMARY KEY REFERENCES course_scores(id) ON DELETE CASCADE,
+                sources_json TEXT NOT NULL,
+                disabled INTEGER NOT NULL
+             );",
+        ],
+    },
 ];

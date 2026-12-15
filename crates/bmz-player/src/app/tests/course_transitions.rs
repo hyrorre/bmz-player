@@ -25,6 +25,8 @@ pub(super) fn active_course(
         })
         .collect();
     ActiveCourseSession {
+        folder_ir_disabled: false,
+        ir_charts: Vec::new(),
         course_id,
         definition: definition.clone(),
         ln_policy_setting: crate::ln_policy::LnPolicySetting::ForceLn,

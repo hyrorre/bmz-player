@@ -39,6 +39,7 @@ fn kaleid_owned_keys_and_difficulty_jump_respect_the_enabled_library() {
             path: dir.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
+            disable_ir: false,
         })
         .collect();
     boot.app_config.scan.use_everything = false;
@@ -124,6 +125,7 @@ fn stored_table_modes_filter_select_and_follow_library_changes() {
         path: root.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
+        disable_ir: false,
     }];
     boot.app_config.scan.use_everything = false;
 

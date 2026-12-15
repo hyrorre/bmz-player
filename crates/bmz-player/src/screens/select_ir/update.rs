@@ -257,6 +257,7 @@ impl SelectIrRanking {
         self.in_flight = Some((self.context.clone(), sha256, requested_at));
         spawn_fetch(
             ResultIrQuery {
+                local_score_id: None,
                 profile_root: profile_root.to_path_buf(),
                 provider: provider.0,
                 base_url: provider.1,
@@ -332,12 +333,14 @@ impl SelectIrRanking {
                     }
                 }
                 Err(error) => {
-                    tracing::debug!(%error, "select IR ranking fetch failed");
+                    let state = if error.is::<crate::ir::folder_privacy::FolderIrDisabled>() {
+                        SkinIrState::Offline
+                    } else {
+                        tracing::debug!(%error, "select IR ranking fetch failed");
+                        SkinIrState::Failed
+                    };
                     CachedChartIr {
-                        global: ResultIrSnapshot {
-                            state: SkinIrState::Failed,
-                            ..Default::default()
-                        },
+                        global: ResultIrSnapshot { state, ..Default::default() },
                         global_ranking: None,
                         global_scroll_offset: 0,
                         self_and_rivals: None,
@@ -392,6 +395,9 @@ impl SelectIrRanking {
                 Ok(ranking) => {
                     let ranking = course_ranking_to_result_ir_ranking(&ranking);
                     (result_ir_ranking_to_skin_snapshot(&ranking), Some(ranking))
+                }
+                Err(error) if error.is::<crate::ir::folder_privacy::FolderIrDisabled>() => {
+                    (ResultIrSnapshot::default(), None)
                 }
                 Err(error) => {
                     tracing::debug!(%error, "select course IR ranking fetch failed");

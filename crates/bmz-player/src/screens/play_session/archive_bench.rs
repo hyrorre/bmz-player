@@ -37,7 +37,7 @@ fn archive_bench() {
     let mut connection = rusqlite::Connection::open_in_memory().unwrap();
     run_migrations(&mut connection, LIBRARY_MIGRATIONS).unwrap();
     let mut db = LibraryDatabase::from_connection(connection);
-    let roots = vec![PathEntry { path: root, enabled: true, recursive: false }];
+    let roots = vec![PathEntry { disable_ir: false, path: root, enabled: true, recursive: false }];
     db.set_configured_song_roots(&roots).unwrap();
     let scan = ScanConfig { use_everything: false, ..AppConfig::default().scan };
     let started = Instant::now();

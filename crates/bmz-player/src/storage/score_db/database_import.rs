@@ -44,6 +44,12 @@ impl ScoreDatabase {
             conn: Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?,
         })
     }
+    pub(crate) fn open_ir_read_only(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_millis(100))?;
+        Ok(Self { conn })
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
         configure_connection(&conn)?;
@@ -72,21 +78,22 @@ impl ScoreDatabase {
         record: &ScoreRecord,
         mode: ScoreInsertMode,
     ) -> Result<i64> {
-        self.insert_score_with_origin(record, mode, false, None)
+        self.insert_score_with_origin(record, mode, false, None, None)
     }
 
-    pub fn insert_score_with_kaleid(
+    pub(crate) fn insert_play_score(
         &mut self,
         record: &ScoreRecord,
         mode: ScoreInsertMode,
         evidence: Option<&bmz_chart::kaleid::KaleidPlayEvidence>,
+        privacy: &crate::ir::folder_privacy::PlayIrPrivacy,
     ) -> Result<i64> {
-        self.insert_score_with_origin(record, mode, false, evidence)
+        self.insert_score_with_origin(record, mode, false, evidence, Some(privacy))
     }
 
     /// A beatoraja-family score-table snapshot, not an individual attempt.
     pub fn insert_imported_aggregate_score(&mut self, record: &ScoreRecord) -> Result<i64> {
-        self.insert_score_with_origin(record, ScoreInsertMode::Full, true, None)
+        self.insert_score_with_origin(record, ScoreInsertMode::Full, true, None, None)
     }
 
     fn insert_score_with_origin(
@@ -95,9 +102,24 @@ impl ScoreDatabase {
         mode: ScoreInsertMode,
         aggregate: bool,
         evidence: Option<&bmz_chart::kaleid::KaleidPlayEvidence>,
+        privacy: Option<&crate::ir::folder_privacy::PlayIrPrivacy>,
     ) -> Result<i64> {
         let tx = self.conn.transaction()?;
         let id = Self::insert_score_rows(&tx, record, mode, aggregate, evidence)?;
+        if let Some(privacy) = privacy.filter(|privacy| {
+            privacy.disabled || privacy.source.is_some() || !privacy.course.is_empty()
+        }) {
+            tx.execute(
+                "INSERT INTO score_history_ir_privacy (score_history_id, chart_path, disabled, course_charts_json)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    id,
+                    privacy.source.as_ref().map(|path| path.to_string_lossy()),
+                    privacy.disabled,
+                    serde_json::to_string(&privacy.course)?,
+                ],
+            )?;
+        }
         refresh_source_counts(&tx, record)?;
         tx.commit()?;
         Ok(id)

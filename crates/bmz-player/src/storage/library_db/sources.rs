@@ -117,6 +117,31 @@ pub(crate) fn available_chart_id_for_hash(
 }
 
 impl LibraryDatabase {
+    pub(crate) fn ir_chart_paths(
+        &self,
+        sha256: Option<&str>,
+        md5: Option<&str>,
+    ) -> Result<Vec<PathBuf>> {
+        let mut paths = Vec::new();
+        for (column, hash) in [("sha256", sha256), ("md5", md5)] {
+            let Some(hash) = hash else { continue };
+            let sql = format!(
+                "SELECT f.path FROM charts c
+                 JOIN chart_file_links l ON l.chart_id = c.id
+                 JOIN chart_files f ON f.id = l.chart_file_id
+                 WHERE c.{column} = ?1"
+            );
+            let mut statement = self.conn.prepare_cached(&sql)?;
+            let rows = statement.query_map([hash.to_ascii_lowercase()], |row| {
+                row.get::<_, String>(0).map(PathBuf::from)
+            })?;
+            for row in rows {
+                paths.push(row?);
+            }
+        }
+        Ok(paths)
+    }
+
     /// Resolve a list in batches, sharing root lookup and file checks for duplicates.
     pub fn available_chart_sources(
         &self,

@@ -841,6 +841,78 @@ fn paging_fixture(histories: usize) -> (ScoreDatabase, LibraryDatabase, IrConfig
 }
 
 #[test]
+fn folder_privacy_survives_backfill_resend_and_new_allowed_history_still_queues() {
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let boot = data.boot();
+    let (mut scores, library, config, _) = paging_fixture(0);
+    let mut network = test_network_db();
+    let fixture = test_playable_chart("paged-backfill");
+    let record = crate::ir::download::score_record_from_ir_entry(&imported_score_entry(
+        fixture.identity.file_sha256,
+    ))
+    .unwrap();
+    let source = data.paths.data_dir.join("Unpublished/song.bms");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, "#TITLE Unpublished\n").unwrap();
+    let private_history = scores
+        .insert_play_score(
+            &record,
+            crate::storage::score_db::ScoreInsertMode::Full,
+            None,
+            &crate::ir::folder_privacy::PlayIrPrivacy {
+                source: Some(source.clone()),
+                disabled: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let moved = data.paths.data_dir.join("Published.bms");
+    std::fs::rename(&source, &moved).unwrap();
+    let new_history = scores
+        .insert_play_score(
+            &ScoreRecord { played_at: record.played_at + 1, ..record },
+            crate::storage::score_db::ScoreInsertMode::Full,
+            None,
+            &crate::ir::folder_privacy::PlayIrPrivacy { source: Some(moved), ..Default::default() },
+        )
+        .unwrap();
+    assert_eq!(scores.recent_history(10, 0).unwrap().len(), 2);
+    for (resend, dry_run) in [(false, true), (true, true), (true, false)] {
+        let options = IrLocalUploadOptions {
+            resend,
+            dry_run,
+            include_replay: true,
+            limit: 1,
+            ..Default::default()
+        };
+        let report = enqueue_local_score_jobs(
+            &boot.profile_paths.root_dir,
+            &config,
+            &scores,
+            &library,
+            &mut network,
+            &options,
+            1_800_000_000,
+        )
+        .unwrap();
+        assert_eq!(
+            (report.candidates, report.skipped_folder_ir_disabled, report.skipped_invalid),
+            (1, 1, 0)
+        );
+    }
+    assert!(
+        network
+            .ir_score_jobs_for_local_score(IrJobKind::Score, private_history)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        network.ir_score_jobs_for_local_score(IrJobKind::Score, new_history).unwrap().len(),
+        1
+    );
+}
+
+#[test]
 fn backfill_uses_file_bytes_for_both_formats() {
     let root = tempfile::tempdir().unwrap();
     let mut row = test_row();

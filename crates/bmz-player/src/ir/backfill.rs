@@ -64,6 +64,7 @@ pub struct IrLocalUploadReport {
     pub skipped_busy: u32,
     pub skipped_missing_chart: u32,
     pub skipped_course_stage: u32,
+    pub skipped_folder_ir_disabled: u32,
     pub skipped_autoplay: u32,
     pub missing_replays: u32,
     /// 読み取り・payload作成に失敗して飛ばした履歴数。詳細は `messages`。
@@ -150,8 +151,8 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
         ..IrLocalUploadReport::default()
     };
     let processed = &mut scan.processed;
-
     'scan: loop {
+        let folder_privacy = super::folder_privacy::FolderPrivacy::load(profile_root)?;
         let page =
             load_score_history_page(score_db, scan.resume_after, SCORE_HISTORY_SCAN_PAGE_SIZE)?;
         if page.is_empty() {
@@ -172,6 +173,15 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
                 }
             };
 
+            if folder_privacy.blocks_history(
+                score_db,
+                library_db,
+                row.id,
+                &hash_to_hex(&row.chart_sha256),
+            )? {
+                report.skipped_folder_ir_disabled += 1;
+                continue;
+            }
             if !options.include_course_stages && row.course_stage {
                 report.skipped_course_stage += 1;
                 continue;
@@ -289,6 +299,19 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
                     report.record_invalid(row.id, &error);
                     continue;
                 }
+            }
+            let current_privacy = super::folder_privacy::FolderPrivacy::load(profile_root)?;
+            if current_privacy.key() != folder_privacy.key()
+                && current_privacy.blocks_history(
+                    score_db,
+                    library_db,
+                    row.id,
+                    &hash_to_hex(&row.chart_sha256),
+                )?
+            {
+                report.candidates -= 1;
+                report.skipped_folder_ir_disabled += 1;
+                continue;
             }
             let new_job = NewIrScoreJob {
                 provider: target.provider_key.clone(),

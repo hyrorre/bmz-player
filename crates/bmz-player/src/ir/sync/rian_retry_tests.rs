@@ -1299,7 +1299,7 @@ async fn rian_stale_worker_after_lease_reclaim_does_not_post_or_overwrite_new_wo
             None,
             creds_a,
             false,
-            PreSendDeleteCheck::new(
+            PreSendDeleteCheck::for_test(
                 &mut db_a,
                 &job_a,
                 100,
@@ -1375,7 +1375,7 @@ async fn rian_stale_worker_after_lease_reclaim_does_not_post_or_overwrite_new_wo
             None,
             creds_a2,
             false,
-            PreSendDeleteCheck::new(
+            PreSendDeleteCheck::for_test(
                 &mut db_a2,
                 &job_a2,
                 100,

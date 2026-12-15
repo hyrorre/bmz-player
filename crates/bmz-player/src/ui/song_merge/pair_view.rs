@@ -891,8 +891,18 @@ mod tests {
     fn pair_folders_show_the_path_from_their_song_root() {
         let songs = std::env::temp_dir().join("songs");
         let roots = [
-            PathEntry { path: display_path(&songs), enabled: true, recursive: true },
-            PathEntry { path: display_path(&songs.join("http")), enabled: true, recursive: true },
+            PathEntry {
+                path: display_path(&songs),
+                enabled: true,
+                recursive: true,
+                disable_ir: false,
+            },
+            PathEntry {
+                path: display_path(&songs.join("http")),
+                enabled: true,
+                recursive: true,
+                disable_ir: false,
+            },
         ];
         let shown = |parts: &[&str]| display_path(&parts.iter().collect::<PathBuf>());
         let folder = songs.join("http").join("Ginger");

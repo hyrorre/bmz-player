@@ -26,6 +26,7 @@ impl Fixture {
                 path: folder.to_string_lossy().into_owned(),
                 enabled: true,
                 recursive: true,
+                disable_ir: false,
             });
         }
         let mut conn = Connection::open_in_memory().unwrap();
@@ -66,8 +67,12 @@ fn partial_scans_do_not_reenable_disabled_roots_or_restore_removed_configured_ro
 
     // Explicitly scanning a parent enables its unconfigured children, but the
     // disabled subtree is still excluded by the saved configuration.
-    let parent =
-        PathEntry { path: f.dir.to_string_lossy().into_owned(), enabled: true, recursive: true };
+    let parent = PathEntry {
+        path: f.dir.to_string_lossy().into_owned(),
+        enabled: true,
+        recursive: true,
+        disable_ir: false,
+    };
     let scan = crate::config::app_config::ScanConfig {
         use_everything: false,
         ..AppConfig::default().scan
@@ -98,8 +103,12 @@ fn partial_scan_alias_refreshes_its_target_and_survives_offline_scope_publicatio
     f.db.set_configured_song_roots(&[]).unwrap();
     let alias = f.dir.join("alias");
     std::os::unix::fs::symlink(f.dir.join("old"), &alias).unwrap();
-    let target =
-        PathEntry { path: alias.to_string_lossy().into_owned(), enabled: true, recursive: true };
+    let target = PathEntry {
+        path: alias.to_string_lossy().into_owned(),
+        enabled: true,
+        recursive: true,
+        disable_ir: false,
+    };
     f.db.register_partial_song_roots(std::slice::from_ref(&target)).unwrap();
     assert_eq!(f.db.verified_chart_source(f.id("old")).unwrap().chart.chart_id, f.id("old"));
 
@@ -566,6 +575,7 @@ fn verify_or_refresh_chart_source_refreshes_changed_archive_entry_from_verified_
         path: archive_root.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
+        disable_ir: false,
     });
     f.db.set_configured_song_roots(&f.roots).unwrap();
     let mut scan_config = AppConfig::default().scan;

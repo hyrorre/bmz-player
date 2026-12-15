@@ -250,6 +250,55 @@ fn score_record_can_be_built_from_play_result() {
 }
 
 #[test]
+fn folder_privacy_migration_retains_legacy_scores_and_existing_jobs_on_reopen() {
+    use crate::storage::migration::{NETWORK_MIGRATIONS, migrate_network_db, migrate_score_db};
+    use crate::storage::network_db::{IrJobKind, NetworkDatabase, NewIrScoreJob};
+
+    let dir = tempfile::tempdir().unwrap();
+    let score_path = dir.path().join("score.db");
+    let network_path = dir.path().join("network.db");
+    let mut scores = Connection::open(&score_path).unwrap();
+    let mut network = Connection::open(&network_path).unwrap();
+    configure_connection(&scores).unwrap();
+    configure_connection(&network).unwrap();
+    run_migrations(&mut scores, &SCORE_MIGRATIONS[..SCORE_MIGRATIONS.len() - 1]).unwrap();
+    run_migrations(&mut network, &NETWORK_MIGRATIONS[..NETWORK_MIGRATIONS.len() - 1]).unwrap();
+
+    let mut scores = ScoreDatabase::from_connection(scores);
+    let play = record(20, ClearType::Normal);
+    let id = scores.insert_score(&play).unwrap();
+    let mut network = NetworkDatabase::from_connection(network);
+    let payload = r#"{"idempotency_key":"legacy-key"}"#;
+    network
+        .enqueue_ir_score_job(&NewIrScoreJob {
+            provider: "bmz".into(),
+            account_id: "test-account".into(),
+            kind: IrJobKind::Score,
+            local_score_id: id,
+            chart_sha256: play.chart_sha256,
+            ln_policy: play.ln_policy,
+            payload_json: payload.into(),
+            now: 100,
+        })
+        .unwrap();
+    drop(scores);
+    drop(network);
+
+    for _ in 0..2 {
+        migrate_score_db(&score_path).unwrap();
+        migrate_network_db(&network_path).unwrap();
+    }
+    let scores = ScoreDatabase::open(&score_path).unwrap();
+    let network = NetworkDatabase::open(&network_path).unwrap();
+    let history = scores.recent_history(10, 0).unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].id, id);
+    let privacy = scores.play_ir_privacy(id).unwrap();
+    assert!(!privacy.disabled && privacy.source.is_none());
+    assert_eq!(network.pending_ir_score_jobs(200, 10).unwrap()[0].payload_json, payload);
+}
+
+#[test]
 fn tag_score_history_with_course_updates_only_given_rows() {
     let mut conn = Connection::open_in_memory().unwrap();
     configure_connection(&conn).unwrap();

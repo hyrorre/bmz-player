@@ -151,7 +151,7 @@ impl WinitApp {
             return;
         }
         if let Some(path) = song_scan_path_from_context(&self.select.folder_stack, selected) {
-            let roots = vec![PathEntry { path, enabled: true, recursive: true }];
+            let roots = vec![PathEntry { path, enabled: true, recursive: true, disable_ir: false }];
             // Like beatoraja's folder update, unchanged charts are skipped.
             self.spawn_song_scan(roots, false, "select song reload".to_string());
             return;
@@ -699,6 +699,7 @@ mod tests {
                 path: path.to_string_lossy().into_owned(),
                 enabled: true,
                 recursive: true,
+                disable_ir: false,
             }],
             force: true,
             label: label.into(),

@@ -136,6 +136,7 @@ mod tests {
             path: root.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
+            disable_ir: false,
         }];
         boot.library_db.set_configured_song_roots(&roots).unwrap();
         crate::storage::scan::scan_song_roots(

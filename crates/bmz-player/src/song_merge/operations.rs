@@ -209,6 +209,7 @@ fn scan_folder_with_depth(
         path: normalize_library_path(&dir.to_string_lossy()),
         enabled: true,
         recursive,
+        disable_ir: false,
     }];
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
     let scan = ScanConfig {

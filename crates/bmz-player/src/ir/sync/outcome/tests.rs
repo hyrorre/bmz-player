@@ -89,7 +89,7 @@ async fn replay_jobs_retry_existing_files_without_reencoding() {
                     }
                 }
             };
-            let check = PreSendDeleteCheck::new(
+            let check = PreSendDeleteCheck::for_test(
                 &mut boot.network_db,
                 &job,
                 100,
@@ -155,7 +155,7 @@ async fn replay_size_limit_stops_auto_retry_only_for_permanent_replay_failures()
             }
             job.payload_json = r#"{"remote_score_id":"remote"}"#.into();
             let mut lease = IrSendingLease { updated_at: 100, attempt_count: job.attempt_count };
-            let check = PreSendDeleteCheck::new(
+            let check = PreSendDeleteCheck::for_test(
                 &mut boot.network_db,
                 &job,
                 100,
@@ -376,6 +376,7 @@ fn successful_outcomes_keep_distinct_persistence_and_ranking_identity() {
                 response_json: "{}".into(),
             }),
             IrJobKind::Score | IrJobKind::Course => SubmittedIrJob::Score {
+                queue_replay: true,
                 request_json: "{\"request\":true}".into(),
                 response_json: if kind == IrJobKind::Score {
                     response.clone()
@@ -434,6 +435,7 @@ fn completion_failure_keeps_remote_response_without_counting_success() {
         now: 200,
     }
     .complete(SubmittedIrJob::Score {
+        queue_replay: true,
         request_json: "{\"request\":true}".into(),
         response_json: "{\"accepted\":true,\"best_updated\":true,\"score_id\":\"remote\"}".into(),
         include_ranking: false,

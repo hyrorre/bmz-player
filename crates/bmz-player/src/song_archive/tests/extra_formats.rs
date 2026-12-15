@@ -56,6 +56,7 @@ fn explicit_archive_scans_register_only_the_target_and_survive_full_sync() {
         crate::storage::migration::migrate_library_db(&db_path).unwrap();
         let mut db = LibraryDatabase::open(&db_path).unwrap();
         let targets = [PathEntry {
+            disable_ir: false,
             path: path.to_string_lossy().into_owned(),
             enabled: true,
             recursive: false,
@@ -185,6 +186,7 @@ fn an_archive_partial_rescan_prunes_only_that_container_under_a_configured_paren
     crate::storage::migration::migrate_library_db(&db_path).unwrap();
     let mut db = LibraryDatabase::open(&db_path).unwrap();
     let parent = [PathEntry {
+        disable_ir: false,
         path: root.path().to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
@@ -205,6 +207,7 @@ fn an_archive_partial_rescan_prunes_only_that_container_under_a_configured_paren
     let keep_id = db.chart_file_id_by_path(&keep).unwrap().unwrap();
     zip(&target, &[(b"new.bms", b"#TITLE New\n#BPM 180\n#00011:01\n", 0o100644)]);
     let file_target = [PathEntry {
+        disable_ir: false,
         path: target.to_string_lossy().into_owned(),
         enabled: true,
         recursive: false,

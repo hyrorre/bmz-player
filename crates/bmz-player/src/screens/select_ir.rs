@@ -63,10 +63,10 @@ type FetchResult = (
     String,
     [u8; 32],
     Instant,
-    Result<(IrRankingResult, Option<IrRankingResult>, Option<IrRankingResult>), String>,
+    anyhow::Result<(IrRankingResult, Option<IrRankingResult>, Option<IrRankingResult>)>,
 );
 type CourseFetchResult =
-    (String, SelectCourseIrTarget, Instant, Result<IrCourseRankingResult, String>);
+    (String, SelectCourseIrTarget, Instant, anyhow::Result<IrCourseRankingResult>);
 type RivalScoreKey = ([u8; 32], u8, Option<BmzRivalScoreIdentity>);
 type RivalScores = HashMap<RivalScoreKey, IrRivalScoreRecord>;
 type RivalFetchResult = (SelectRivalFetchTarget, Instant, Result<RivalScores, String>);
@@ -748,6 +748,8 @@ mod tests {
     fn course_fetch_result_populates_select_skin_ranking_rows() {
         let mut select_ir = SelectIrRanking::default();
         let target = SelectCourseIrTarget {
+            library_course_id: None,
+            local_course_score_id: None,
             course_hash: "ab".repeat(32),
             rian_course_hash_v1: "cd".repeat(32),
             bms_ir_course_key: Some("ef".repeat(48)),
@@ -767,7 +769,7 @@ mod tests {
                 select_ir.context.clone(),
                 target.clone(),
                 requested_at - Duration::from_millis(1),
-                Err("old request".to_string()),
+                Err(anyhow::anyhow!("old request")),
             ))
             .unwrap();
         select_ir.update_course(&ir_config(true), &root, "course-context", Some(target.clone()));
@@ -1400,7 +1402,10 @@ mod tests {
             in_flight: Some(("ctx".to_string(), sha, requested_at)),
             ..Default::default()
         };
-        failed.sender.send(("ctx".to_string(), sha, requested_at, Err("offline".into()))).unwrap();
+        failed
+            .sender
+            .send(("ctx".to_string(), sha, requested_at, Err(anyhow::anyhow!("offline"))))
+            .unwrap();
         assert!(matches!(lookup(&mut failed, "ctx"), SelectIrResultLookup::Failed));
         assert!(failed.in_flight.is_none());
 
@@ -1514,7 +1519,7 @@ mod tests {
         select_ir.in_flight = Some(("old".to_string(), sha, requested_at));
         select_ir
             .sender
-            .send(("old".to_string(), sha, requested_at, Err("stale".to_string())))
+            .send(("old".to_string(), sha, requested_at, Err(anyhow::anyhow!("stale"))))
             .unwrap();
 
         select_ir.update(

@@ -303,6 +303,7 @@ fn system_sound_normalization_poll_preserves_set_load_and_rejects_stale_results(
         Default::default(),
     ));
     app.result.finished_course = Some(crate::screens::course_session::CourseResultSummary {
+        folder_ir_disabled: false,
         course_id: 1,
         course_score_id: None,
         course_played_at: None,

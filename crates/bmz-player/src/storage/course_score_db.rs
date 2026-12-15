@@ -30,6 +30,7 @@ pub struct CourseReplayRecord {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CourseScoreInsert {
+    pub(crate) folder_ir_disabled: bool,
     pub course_hash: String,
     pub ln_policy: LnScorePolicy,
     pub rule_mode: RuleMode,
@@ -133,8 +134,37 @@ pub(super) fn insert_course_score(
     conn: &mut Connection,
     record: &CourseScoreInsert,
 ) -> Result<i64> {
+    insert_played_course_score(conn, record, &[], &[])
+}
+
+pub(super) fn insert_played_course_score(
+    conn: &mut Connection,
+    record: &CourseScoreInsert,
+    sources: &[crate::ir::folder_privacy::CourseIrChart],
+    history_ids: &[i64],
+) -> Result<i64> {
     let tx = conn.transaction()?;
     let course_score_id = insert_course_score_rows(&tx, record, false, "Local", "", "")?;
+    if !sources.is_empty() || record.folder_ir_disabled {
+        tx.execute(
+            "INSERT INTO course_score_ir_privacy (course_score_id, sources_json, disabled)
+             VALUES (?1, ?2, ?3)",
+            params![course_score_id, serde_json::to_string(sources)?, record.folder_ir_disabled],
+        )?;
+    }
+    for id in history_ids {
+        let linked = tx
+            .prepare_cached("UPDATE score_history SET course_score_id = ?1 WHERE id = ?2")?
+            .execute(params![course_score_id, id])?;
+        if linked != 0 && record.folder_ir_disabled {
+            tx.prepare_cached(
+                "INSERT INTO score_history_ir_privacy (score_history_id, disabled)
+                 VALUES (?1, 1)
+                 ON CONFLICT(score_history_id) DO UPDATE SET disabled = 1",
+            )?
+            .execute([id])?;
+        }
+    }
     tx.commit()?;
     Ok(course_score_id)
 }

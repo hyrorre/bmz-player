@@ -238,6 +238,7 @@ pub(crate) fn bootstrap_with_paths_mode(
                 path: sample_root_str,
                 enabled: true,
                 recursive: true,
+                disable_ir: false,
             });
         }
     }
@@ -390,7 +391,12 @@ fn startup_scan_roots(app_config: &AppConfig, sample_root: Option<&Path>) -> Vec
     if let Some(sample_root) = sample_root {
         let sample_root = normalize_library_path(&sample_root.to_string_lossy());
         if !roots.iter().any(|root| root.path == sample_root) {
-            roots.push(PathEntry { path: sample_root, enabled: true, recursive: true });
+            roots.push(PathEntry {
+                path: sample_root,
+                enabled: true,
+                recursive: true,
+                disable_ir: false,
+            });
         }
     }
 
@@ -529,6 +535,7 @@ mod tests {
             path: "/songs".to_string(),
             enabled: true,
             recursive: false,
+            disable_ir: false,
         });
 
         let roots = startup_scan_roots(&config, Some(Path::new("/samples")));
@@ -546,6 +553,7 @@ mod tests {
             path: "/samples".to_string(),
             enabled: true,
             recursive: false,
+            disable_ir: false,
         });
 
         let roots = startup_scan_roots(&config, Some(Path::new("/samples")));
@@ -562,6 +570,7 @@ mod tests {
             path: "G:/samples".to_string(),
             enabled: true,
             recursive: false,
+            disable_ir: false,
         });
 
         let roots = startup_scan_roots(&config, Some(Path::new(r"\\?\G:\samples")));
@@ -583,6 +592,7 @@ mod tests {
             path: folder.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
+            disable_ir: false,
         }];
         save_app_config(&data.paths.config_toml, &config).unwrap();
         std::fs::write(folder.join("first.bms"), "#TITLE First\n#BPM 120\n#00111:01\n").unwrap();

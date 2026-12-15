@@ -53,6 +53,7 @@ fn store_play_result_writes_replay_and_score() {
         &config,
         &result,
         StorePlayResultRequest {
+            ir_privacy: Default::default(),
             judge_algorithm: JudgeAlgorithm::Duration,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,
@@ -153,6 +154,7 @@ fn store_play_result_skips_autoplay_replay_by_default() {
         &config,
         &result,
         StorePlayResultRequest {
+            ir_privacy: Default::default(),
             judge_algorithm: JudgeAlgorithm::Combo,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,
@@ -211,6 +213,7 @@ fn manual_replay_fixture(root: &std::path::Path) -> (ProfilePaths, ScoreDatabase
 
 fn manual_replay_request(played_at: i64) -> StorePlayResultRequest {
     StorePlayResultRequest {
+        ir_privacy: Default::default(),
         judge_algorithm: JudgeAlgorithm::Combo,
         ln_policy: LnScorePolicy::ForceLn,
         double_option: DoubleOptionScoreBucket::Off,
@@ -463,43 +466,51 @@ fn manual_course_save_reuses_stage_save_and_rolls_back_incomplete_attempts() {
     });
     let mut plays = vec![first.clone(), last.clone()];
     let id = db
-        .insert_course_score(&CourseScoreInsert {
-            course_hash: "manual".into(),
-            ln_policy: LnScorePolicy::ForceLn,
-            rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
-            source: "local".into(),
-            course_key: "test".into(),
-            title: "Manual".into(),
-            kind: "dan".into(),
-            constraints_json: "{}".into(),
-            chart_sha256s_json: "[]".into(),
-            ex_score: 0,
-            max_ex_score: 4,
-            clear_type: "Normal".into(),
-            gauge_type: "Normal".into(),
-            gauge_value: 80.0,
-            max_combo: 0,
-            bp: 2,
-            course_failed: false,
-            course_clear: true,
-            arrange: "Normal".into(),
-            trophies_json: "[]".into(),
-            played_at: 20,
-            charts: (0..2)
-                .map(|position| CourseScoreChartRecord {
-                    position,
-                    chart_sha256: result.chart_sha256,
-                    ex_score: 0,
-                    max_combo: 0,
-                    clear_type: "Normal".into(),
-                    gauge_value: 80.0,
-                })
-                .collect(),
-            replays: vec![],
-            achieved_trophies: vec![],
-        })
+        .insert_played_course_score(
+            &CourseScoreInsert {
+                course_hash: "manual".into(),
+                ln_policy: LnScorePolicy::ForceLn,
+                rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
+                source: "local".into(),
+                course_key: "test".into(),
+                title: "Manual".into(),
+                kind: "dan".into(),
+                constraints_json: "{}".into(),
+                folder_ir_disabled: true,
+                chart_sha256s_json: "[]".into(),
+                ex_score: 0,
+                max_ex_score: 4,
+                clear_type: "Normal".into(),
+                gauge_type: "Normal".into(),
+                gauge_value: 80.0,
+                max_combo: 0,
+                bp: 2,
+                course_failed: false,
+                course_clear: true,
+                arrange: "Normal".into(),
+                trophies_json: "[]".into(),
+                played_at: 20,
+                charts: (0..2)
+                    .map(|position| CourseScoreChartRecord {
+                        position,
+                        chart_sha256: result.chart_sha256,
+                        ex_score: 0,
+                        max_combo: 0,
+                        clear_type: "Normal".into(),
+                        gauge_value: 80.0,
+                    })
+                    .collect(),
+                replays: vec![],
+                achieved_trophies: vec![],
+            },
+            &[],
+            &[first.score_history_id, last.score_history_id, i64::MAX],
+        )
         .unwrap();
-    db.tag_score_history_with_course(&[first.score_history_id, last.score_history_id], id).unwrap();
+    assert!(db.course_ir_privacy(id).unwrap().0);
+    for play in [&first, &last] {
+        assert!(db.play_ir_privacy(play.score_history_id).unwrap().disabled);
+    }
     let mut record = CourseReplaySlotRecord {
         course_hash: "manual".into(),
         ln_policy: LnScorePolicy::ForceLn,
@@ -617,6 +628,7 @@ fn store_play_result_saves_failed_replay_for_non_autoplay() {
         &config,
         &result,
         StorePlayResultRequest {
+            ir_privacy: Default::default(),
             judge_algorithm: JudgeAlgorithm::Combo,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,
@@ -685,6 +697,7 @@ fn store_play_result_course_stage_updates_single_best_with_rounded_clear() {
         &config,
         &result,
         StorePlayResultRequest {
+            ir_privacy: Default::default(),
             judge_algorithm: JudgeAlgorithm::Combo,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,
@@ -797,6 +810,7 @@ fn store_play_result_keeps_score_and_previous_slot_when_replay_saving_fails() {
     };
     let result = play_result(false);
     let request = |played_at| StorePlayResultRequest {
+        ir_privacy: Default::default(),
         judge_algorithm: JudgeAlgorithm::Combo,
         ln_policy: LnScorePolicy::ForceLn,
         double_option: DoubleOptionScoreBucket::Off,
@@ -910,6 +924,7 @@ fn store_play_result_skips_slots_for_autoplay_when_disabled() {
         &config,
         &result,
         StorePlayResultRequest {
+            ir_privacy: Default::default(),
             judge_algorithm: JudgeAlgorithm::Combo,
             ln_policy: LnScorePolicy::ForceLn,
             double_option: DoubleOptionScoreBucket::Off,

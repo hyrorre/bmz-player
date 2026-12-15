@@ -235,6 +235,7 @@ impl Folders {
             path: normalize_library_path(&songs.to_string_lossy()),
             enabled: true,
             recursive: true,
+            disable_ir: false,
         }];
         db.set_configured_song_roots(&roots).unwrap();
         let mut scan = AppConfig::default().scan;
@@ -725,7 +726,12 @@ fn library_cleanup_respects_nonrecursive_and_removed_roots_at_delete_time() {
     let stop = AtomicBool::default();
     let all = backups::Scope::Library;
     let mut roots = f.roots.clone();
-    roots.push(PathEntry { path: display_path(&http), enabled: false, recursive: true });
+    roots.push(PathEntry {
+        path: display_path(&http),
+        enabled: false,
+        recursive: true,
+        disable_ir: false,
+    });
     let found = backups::find(&roots, &all, false, &Default::default(), &stop).unwrap();
     assert_eq!(found.slots.len(), 2, "overlapping roots count each backup once");
     roots[0].recursive = false;

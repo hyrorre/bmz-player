@@ -48,6 +48,7 @@ fn is_supported_key_mode(mode: &str) -> bool {
 
 #[derive(Debug, Clone)]
 pub struct BmsIrClient {
+    privacy: Option<super::folder_privacy::RequestPrivacy>,
     base_url: Url,
     http: reqwest::Client,
 }
@@ -213,6 +214,7 @@ impl BmsIrClient {
         base_url.set_fragment(None);
         Ok(Self {
             base_url,
+            privacy: None,
             http: reqwest::Client::builder()
                 .timeout(timeout)
                 .redirect(super::credentials::same_origin_redirects())
@@ -482,6 +484,11 @@ impl BmsIrClient {
         .await
     }
 
+    pub(crate) fn with_privacy(mut self, privacy: super::folder_privacy::RequestPrivacy) -> Self {
+        self.privacy = Some(privacy);
+        self
+    }
+
     async fn post_authenticated<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -494,6 +501,9 @@ impl BmsIrClient {
         let endpoint = self.endpoint(path)?;
         const MAX_ATTEMPTS: usize = 3;
         for attempt in 0..MAX_ATTEMPTS {
+            if let Some(privacy) = &self.privacy {
+                privacy.check()?;
+            }
             let response = self.http.post(endpoint.clone()).json(&request).send().await;
             let response = match response {
                 Ok(response) => response,

@@ -601,6 +601,11 @@ impl WinitApp {
             &self.boot.profile_config.ir,
             score_id,
             crate::screens::result_ir::ResultIrCourseHashes {
+                library_course_id: self
+                    .result
+                    .finished_course
+                    .as_ref()
+                    .map(|course| course.course_id),
                 entry_kaleid: self
                     .result
                     .finished_course
@@ -633,6 +638,9 @@ impl WinitApp {
         let Some(finished) = &self.result.finished_play else {
             return;
         };
+        if finished.summary.folder_ir_disabled {
+            return;
+        }
         if finished.stored.score_history_id <= 0 {
             if super::result_support::cached_result_ir_applies(
                 finished.result.autoplay,
@@ -706,6 +714,9 @@ impl WinitApp {
         &mut self,
     ) -> Option<crate::screens::select_ir::SelectIrResultLookup> {
         let finished = self.result.finished_play.as_ref()?;
+        if finished.summary.folder_ir_disabled {
+            return None;
+        }
         let bokutachi_game = self.bokutachi_result_ranking_game(finished);
         let context = select_ir_cache_context(
             self.boot.profile_config.play.ln_mode_policy,
@@ -938,7 +949,20 @@ impl WinitApp {
 
         let apply_obs_config = output.obs_enabled_changed;
         if output.save_app_config {
+            let profile_root = &self.boot.profile_paths.root_dir;
+            let previous_roots =
+                crate::ir::folder_privacy::FolderPrivacy::saved_roots(profile_root).ok();
             let result = self.save_app_config_now();
+            if result.is_ok() {
+                let current_roots =
+                    crate::ir::folder_privacy::FolderPrivacy::saved_roots(profile_root).ok();
+                if previous_roots != current_roots {
+                    self.select.select_ir.clear();
+                    if self.play.active_course.is_some() || self.play.active_play.is_some() {
+                        self.apply_active_ir_folder_policy();
+                    }
+                }
+            }
             if let Some(egui) = self.ui.egui.as_mut() {
                 egui.settings_save_finished(
                     true,

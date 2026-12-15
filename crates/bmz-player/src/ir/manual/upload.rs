@@ -36,6 +36,7 @@ fn absorb_enqueue(report: &mut IrManualUploadReport, enqueue: &IrLocalUploadRepo
     report.skipped_autoplay = report.skipped_autoplay.saturating_add(enqueue.skipped_autoplay);
     report.missing_replays = report.missing_replays.saturating_add(enqueue.missing_replays);
     report.skipped_invalid = report.skipped_invalid.saturating_add(enqueue.skipped_invalid);
+    report.skipped_folder_ir_disabled += enqueue.skipped_folder_ir_disabled;
     report.messages.extend(enqueue.messages.iter().cloned());
     report.limit_reached = enqueue.limit_reached;
 }
@@ -45,7 +46,7 @@ pub(crate) fn full_upload_stop_reason(sync_report: &IrSyncReport) -> Option<IrMa
     if sync_report.failed > 0 {
         return Some(IrManualStop::FailedJobs { failed: sync_report.failed });
     }
-    if sync_report.submitted == 0 {
+    if sync_report.submitted == 0 && sync_report.processed == 0 {
         return Some(IrManualStop::WaitingForSendingJob);
     }
     None
@@ -125,13 +126,24 @@ pub async fn upload_local_batch(
     };
 
     if sync_after_enqueue && !options.dry_run {
+        crate::ir::folder_privacy::JobPrivacyCheck::reconsider_holds(
+            ctx.sync.profile_root,
+            ctx.sync.score_db,
+            &mut network_db,
+        )?;
+        let policy = crate::ir::folder_privacy::FolderPrivacy::load(ctx.sync.profile_root)?;
+        network_db.refresh_ir_folder_holds(policy.key())?;
         let queued = network_db.unfinished_ir_score_job_count_for_kind(
             &provider_key,
             &account_id,
             IrJobKind::Score,
         )?;
         if queued > 0 {
-            progress(IrManualProgress::ExistingQueued { provider_key, account_id, queued });
+            progress(IrManualProgress::ExistingQueued {
+                provider_key: provider_key.clone(),
+                account_id: account_id.clone(),
+                queued,
+            });
             let outcome = sync_and_summarize(
                 ctx,
                 &mut network_db,
@@ -143,7 +155,13 @@ pub async fn upload_local_batch(
             )
             .await?;
             report.stop = batch_stop_reason(&outcome, report.remaining);
-            return Ok(report);
+            if outcome.report.submitted > 0
+                || outcome.report.failed > 0
+                || report.remaining > 0
+                || outcome.cancelled
+            {
+                return Ok(report);
+            }
         }
     }
 
@@ -224,6 +242,11 @@ pub async fn upload_local_all(
     let retry = IrManualSyncRetry::OncePerRun { started_at: run_started_at };
     let retry_filter = IrJobRetryFilter::FailedBefore(run_started_at);
     let mut breaker = IrFailureBreaker::default();
+    crate::ir::folder_privacy::JobPrivacyCheck::reconsider_holds(
+        ctx.sync.profile_root,
+        ctx.sync.score_db,
+        &mut network_db,
+    )?;
     let mut scan = IrLocalUploadScan::default();
     let mut next_send_at: Option<std::time::Instant> = None;
 
@@ -234,6 +257,8 @@ pub async fn upload_local_all(
         }
         report.batches = report.batches.saturating_add(1);
         progress(IrManualProgress::FullUploadBatch { batch: report.batches });
+        let policy = crate::ir::folder_privacy::FolderPrivacy::load(ctx.sync.profile_root)?;
+        network_db.refresh_ir_folder_holds(policy.key())?;
         let backlog = network_db.ir_score_job_backlog_for_kind(
             &provider_key,
             &account_id,
@@ -276,7 +301,7 @@ pub async fn upload_local_all(
                 return Ok(report);
             }
             next_send_at = outcome.next_send_at;
-            if outcome.report.submitted.saturating_add(outcome.report.failed) == 0
+            if outcome.report.processed == 0
                 && network_db
                     .ir_score_job_backlog_for_kind(
                         &provider_key,

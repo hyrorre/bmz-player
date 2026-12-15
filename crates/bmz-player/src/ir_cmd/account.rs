@@ -15,7 +15,16 @@ pub(super) async fn replay(
         bail!("BMS-IR does not provide replay file downloads");
     }
     let client = BmzOfficialIrClient::anonymous(&provider.base_url)?;
-    let (bytes, metadata) = client.download_replay_with_metadata(score_id).await?;
+    let (bytes, metadata) = client
+        .download_replay_checked(score_id, || {
+            crate::ir::folder_privacy::check_remote_score(
+                profile_paths,
+                crate::ir::provider_key::configured_provider_key(provider),
+                &provider.account_id,
+                score_id,
+            )
+        })
+        .await?;
     crate::ir::bmz_official::decode_download(&bytes, &metadata)?;
 
     let actual_hash = crate::storage::common::hash_to_hex(&Sha256::digest(&bytes));

@@ -106,7 +106,7 @@ impl WinitApp {
                 definition.entries.iter().filter(|entry| entry.chart_id.is_some()).count();
             bail!("course has unresolved entries ({resolved}/{})", definition.entries.len());
         }
-        resolve_course_chart_sources(&self.boot.library_db, &mut definition, None)?;
+        let ir_charts = resolve_course_chart_sources(&self.boot.library_db, &mut definition, None)?;
         let first_chart_id =
             definition.entries[0].chart_id.context("no resolved chart in course")?;
         tracing::info!(
@@ -166,7 +166,10 @@ impl WinitApp {
         self.result.result_exit = None;
         self.result.result_key5_held = false;
         self.result.result_key7_held = false;
+        let folder_ir_disabled = self.course_folder_ir_disabled(&ir_charts);
         self.play.active_course = Some(ActiveCourseSession {
+            folder_ir_disabled,
+            ir_charts,
             course_id,
             definition,
             ln_policy_setting,
@@ -346,12 +349,17 @@ impl WinitApp {
         };
 
         let mut definition = stored.definition;
-        if let Err(error) =
-            resolve_course_chart_sources(&self.boot.library_db, &mut definition, Some(queued.len()))
-        {
-            tracing::warn!(%error, course_id, "failed to resolve replay course chart sources");
-            return;
-        }
+        let ir_charts = match resolve_course_chart_sources(
+            &self.boot.library_db,
+            &mut definition,
+            Some(queued.len()),
+        ) {
+            Ok(charts) => charts,
+            Err(error) => {
+                tracing::warn!(%error, course_id, "failed to resolve replay course chart sources");
+                return;
+            }
+        };
         let replay_layout_matches = queued.len() <= definition.entries.len()
             && queued.iter_mut().enumerate().all(|(index, replay)| {
                 let expected_id = definition.entries.get(index).and_then(|entry| entry.chart_id);
@@ -429,6 +437,8 @@ impl WinitApp {
         let course_metrics = library_snapshot.metrics;
         let first_chart = library_snapshot.first_chart;
         self.play.active_course = Some(ActiveCourseSession {
+            folder_ir_disabled: self.course_folder_ir_disabled(&ir_charts),
+            ir_charts,
             course_id,
             definition,
             ln_policy_setting,

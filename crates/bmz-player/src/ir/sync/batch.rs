@@ -193,6 +193,8 @@ pub async fn sync_ir_score_batch(
         .into_iter()
         .filter(|key| scope.account.is_none_or(|(provider, _)| provider == key))
         .collect::<Vec<_>>();
+    let policy = crate::ir::folder_privacy::FolderPrivacy::load(profile_root)?;
+    network_db.refresh_ir_folder_holds(policy.key())?;
     let jobs = network_db.claim_ir_score_batch(
         &IrScoreBatchClaim {
             providers: &providers,
@@ -209,8 +211,17 @@ pub async fn sync_ir_score_batch(
     }
     step.batch = true;
     let claimed = jobs.clone();
-    match send_claimed_batch(network_db, profile_root, logs_dir, ir_config, now, jobs, &mut step)
-        .await
+    match send_claimed_batch(
+        network_db,
+        score_db_path,
+        profile_root,
+        logs_dir,
+        ir_config,
+        now,
+        jobs,
+        &mut step,
+    )
+    .await
     {
         Ok(()) => {
             step.report.processed = step.jobs;
@@ -232,6 +243,7 @@ pub async fn sync_ir_score_batch(
 /// claim した job を送り、各 job の結果を `step` に記録する。
 async fn send_claimed_batch(
     network_db: &mut NetworkDatabase,
+    score_db_path: &Path,
     profile_root: &Path,
     logs_dir: &Path,
     ir_config: &IrConfig,
@@ -252,8 +264,13 @@ async fn send_claimed_batch(
 
     let active_jobs =
         filter_active_claimed_jobs(network_db, jobs, now, job_now(), &mut step.report)?;
+    let privacy = crate::ir::folder_privacy::JobPrivacyCheck::load(profile_root, score_db_path)?;
     let mut prepared = Vec::with_capacity(active_jobs.len());
     for job in active_jobs {
+        if privacy.hold_if_blocked(network_db, &job, now)? {
+            step.jobs += 1;
+            continue;
+        }
         if mark_legacy_battle_as_ineligible(network_db, &job, job_now(), &mut step.report)? {
             step.jobs += 1;
         } else {
@@ -367,14 +384,30 @@ async fn send_claimed_batch(
         if group.is_empty() {
             continue;
         }
-        match send_batch_request(network_db, now, started, step, &client, group, send_deadline)
-            .await?
+        match send_batch_request(
+            network_db,
+            score_db_path,
+            profile_root,
+            now,
+            started,
+            step,
+            &client,
+            group,
+            send_deadline,
+        )
+        .await?
         {
             BatchRequestOutcome::AllSkipped => {}
+            BatchRequestOutcome::Deferred(group) => {
+                pending.push_front(group);
+                stopped = true;
+                break;
+            }
             BatchRequestOutcome::Results { group, text } => {
                 apply_batch_results(
                     network_db,
                     logs_dir,
+                    (profile_root, score_db_path),
                     is_bmz_official,
                     step,
                     group,
@@ -476,6 +509,16 @@ async fn send_claimed_batch(
             let Some(item) = active.pop() else {
                 continue;
             };
+            if crate::ir::folder_privacy::hold_job_if_blocked(
+                network_db,
+                profile_root,
+                score_db_path,
+                &item.job,
+                now,
+            )? {
+                step.jobs += 1;
+                continue;
+            }
             let submitted = client.submit_score(&item.payload, &options).await;
             step.sent_scores = step.sent_scores.saturating_add(1);
             let failures = step.report.failures.len();
@@ -489,6 +532,12 @@ async fn send_claimed_batch(
             };
             match submitted.and_then(|response| Ok(serde_json::to_string(&response)?)) {
                 Ok(response_json) => completion.complete(SubmittedIrJob::Score {
+                    queue_replay: item.payload.replay.is_some()
+                        && crate::ir::folder_privacy::may_queue_replay(
+                            profile_root,
+                            score_db_path,
+                            &item.job,
+                        ),
                     request_json: item.request_json,
                     response_json,
                     include_ranking: false,
@@ -673,6 +722,7 @@ fn batch_body(items: &[BatchItem]) -> Vec<u8> {
 
 enum BatchRequestOutcome {
     AllSkipped,
+    Deferred(Vec<BatchItem>),
     Results { group: Vec<BatchItem>, text: String },
     Unsupported(Vec<BatchItem>),
     TooLarge(Vec<BatchItem>),
@@ -681,6 +731,8 @@ enum BatchRequestOutcome {
 
 async fn send_batch_request(
     network_db: &mut NetworkDatabase,
+    score_db_path: &Path,
+    profile_root: &Path,
     claimed_at: i64,
     started: Instant,
     step: &mut IrBatchStep,
@@ -703,7 +755,27 @@ async fn send_batch_request(
                 return Ok(BatchRequestOutcome::AllSkipped);
             }
         }
+        let privacy =
+            crate::ir::folder_privacy::JobPrivacyCheck::load(profile_root, score_db_path)?;
+        let mut allowed = Vec::with_capacity(items.len());
+        for item in items {
+            if privacy.hold_if_blocked(network_db, &item.job, claimed_at)? {
+                step.jobs += 1;
+            } else {
+                allowed.push(item);
+            }
+        }
+        items = allowed;
+        if items.is_empty() {
+            return Ok(BatchRequestOutcome::AllSkipped);
+        }
         let body = batch_body(&items);
+        if !privacy.settings_current(profile_root)? {
+            if Instant::now() >= send_deadline {
+                return Ok(BatchRequestOutcome::Deferred(items));
+            }
+            continue;
+        }
         debug_assert!(body.len() <= IR_BATCH_MAX_BODY_BYTES);
         step.sent_scores = step.sent_scores.saturating_add(items.len() as u32);
         match client.submit_score_batch(body).await {
@@ -835,9 +907,11 @@ fn item_error(error: &IrBatchScoreError) -> anyhow::Error {
     crate::ir::http_error::http_response_error(SCORE_LABEL, status, &body.to_string(), None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_batch_results(
     network_db: &mut NetworkDatabase,
     logs_dir: &Path,
+    (profile_root, score_db_path): (&Path, &Path),
     is_bmz_official: bool,
     step: &mut IrBatchStep,
     group: Vec<BatchItem>,
@@ -858,6 +932,12 @@ fn apply_batch_results(
         };
         match outcome {
             BatchItemOutcome::Saved(response) => completion.complete(SubmittedIrJob::Score {
+                queue_replay: item.payload.replay.is_some()
+                    && crate::ir::folder_privacy::may_queue_replay(
+                        profile_root,
+                        score_db_path,
+                        &item.job,
+                    ),
                 request_json: item.request_json,
                 response_json: response.to_string(),
                 include_ranking: false,

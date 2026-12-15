@@ -29,6 +29,7 @@ impl Fixture {
                 path: dir.to_string_lossy().into_owned(),
                 enabled: true,
                 recursive: false,
+                disable_ir: false,
             }],
             dir,
             db: LibraryDatabase::from_connection(connection),

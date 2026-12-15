@@ -1121,6 +1121,7 @@ async fn another_accounts_key_cannot_submit_old_jobs_and_unsupported_jobs_never_
             .contains("not supported")
     );
     let query = crate::ir::ranking::ChartRankingQuery {
+        local_score_id: None,
         profile_root: root.path().into(),
         provider: PROVIDER.into(),
         base_url: "http://127.0.0.1:1".into(),

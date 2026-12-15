@@ -216,7 +216,12 @@ fn db() -> LibraryDatabase {
 }
 
 fn entry(path: &Path, recursive: bool) -> PathEntry {
-    PathEntry { path: path.to_string_lossy().into_owned(), enabled: true, recursive }
+    PathEntry {
+        path: path.to_string_lossy().into_owned(),
+        enabled: true,
+        recursive,
+        disable_ir: false,
+    }
 }
 
 /// Configure `roots` as the library and run the full scan the settings screen runs.
@@ -868,7 +873,12 @@ fn enclosing_root_spellings_do_not_block_pruning() {
             )
             .unwrap();
     }
-    let protect = |path: &str, recursive| PathEntry { path: path.into(), enabled: true, recursive };
+    let protect = |path: &str, recursive| PathEntry {
+        path: path.into(),
+        enabled: true,
+        recursive,
+        disable_ir: false,
+    };
     let mut protected_roots = vec![
         protect(r"C:\bmz-issue69-missing\BMS\", true),
         protect(r"\\?\C:\bmz-issue69-missing\BMS", true),
@@ -931,8 +941,12 @@ fn enclosing_unc_root_does_not_block_pruning() {
             )
             .unwrap();
     }
-    let protected_roots =
-        [PathEntry { path: r"\\bmz-issue69\share\BMS".into(), enabled: true, recursive: true }];
+    let protected_roots = [PathEntry {
+        path: r"\\bmz-issue69\share\BMS".into(),
+        enabled: true,
+        recursive: true,
+        disable_ir: false,
+    }];
     let discovered = HashSet::new();
 
     let scanned_root = Path::new(r"\\?\UNC\bmz-issue69\share\BMS\INSANE2");

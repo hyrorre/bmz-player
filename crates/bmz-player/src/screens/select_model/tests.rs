@@ -352,6 +352,7 @@ fn course_row_looks_up_best_score_with_normalized_ln_policy() {
             title: stored.definition.title,
             kind: "course".to_string(),
             constraints_json: identity.constraints_json,
+            folder_ir_disabled: false,
             chart_sha256s_json: identity.chart_sha256s_json,
             ex_score: 100,
             max_ex_score: 200,
@@ -387,6 +388,7 @@ fn course_row_looks_up_best_score_with_normalized_ln_policy() {
 
     library_db
         .set_configured_song_roots(&[crate::config::app_config::PathEntry {
+            disable_ir: false,
             path: "/songs".into(),
             enabled: false,
             recursive: true,

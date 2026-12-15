@@ -116,7 +116,12 @@ fn bulk_merge_previews_applies_after_confirmation_and_restores_the_whole_batch()
             .unwrap();
         std::fs::write(folder.join("kit.wav"), b"kit").unwrap();
     }
-    let roots = [PathEntry { path: display_path(&songs), enabled: true, recursive: true }];
+    let roots = [PathEntry {
+        path: display_path(&songs),
+        enabled: true,
+        recursive: true,
+        disable_ir: false,
+    }];
     crate::storage::migration::migrate_library_db(&paths.library_db).unwrap();
     let mut db = LibraryDatabase::open(&paths.library_db).unwrap();
     operations::scan_folder(&mut db, &songs).unwrap();
@@ -237,6 +242,7 @@ fn library_backup_button_confirms_backups_from_enabled_and_disabled_roots() {
         path: display_path(&base.join(name)),
         enabled,
         recursive,
+        disable_ir: false,
     })
     .collect();
     let backup = |root: &str| {
@@ -297,7 +303,12 @@ fn individual_merge_compares_on_selection_confirms_and_moves_on_to_the_next_pair
         std::fs::write(folder.join("normal.bms"), chart).unwrap();
         std::fs::write(folder.join("kit.wav"), b"kit").unwrap();
     }
-    let roots = [PathEntry { path: display_path(&songs), enabled: true, recursive: true }];
+    let roots = [PathEntry {
+        path: display_path(&songs),
+        enabled: true,
+        recursive: true,
+        disable_ir: false,
+    }];
     crate::storage::migration::migrate_library_db(&paths.library_db).unwrap();
     let mut db = LibraryDatabase::open(&paths.library_db).unwrap();
     operations::scan_folder(&mut db, &songs).unwrap();

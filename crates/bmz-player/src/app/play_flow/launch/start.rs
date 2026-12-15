@@ -474,11 +474,48 @@ impl WinitApp {
         );
     }
 
+    pub(in crate::app) fn apply_active_ir_folder_policy(&mut self) {
+        let root = &self.boot.profile_paths.root_dir;
+        if let Some(course) = &mut self.play.active_course {
+            course.folder_ir_disabled |= crate::ir::folder_privacy::FolderPrivacy::load(root)
+                .and_then(|policy| policy.blocks_course(&self.boot.library_db, &course.ir_charts))
+                .unwrap_or(true);
+        }
+        if let Some(play) = &mut self.play.active_play {
+            let hash = crate::storage::common::hash_to_hex(
+                &play.running.session.chart.identity.file_sha256,
+            );
+            let privacy = &mut play.running.ir_privacy;
+            privacy.disabled |=
+                crate::ir::folder_privacy::check_play(root, privacy, &hash).is_err();
+        }
+    }
+
     pub(super) fn install_active_play(
         &mut self,
         chart_id: i64,
         mut active_play: StartedInputPlaySession,
     ) {
+        let hash = crate::storage::common::hash_to_hex(
+            &active_play.running.session.chart.identity.file_sha256,
+        );
+        let privacy = &mut active_play.running.ir_privacy;
+        if let Some(course) = &mut self.play.active_course {
+            if let Some(entry) = course.ir_charts.get_mut(course.current_index) {
+                entry.source.clone_from(&privacy.source);
+            }
+            privacy.course.clone_from(&course.ir_charts);
+            privacy.disabled = course.folder_ir_disabled;
+        }
+        privacy.disabled |= crate::ir::folder_privacy::check_play(
+            &self.boot.profile_paths.root_dir,
+            privacy,
+            &hash,
+        )
+        .is_err();
+        if let Some(course) = &mut self.play.active_course {
+            course.folder_ir_disabled |= privacy.disabled;
+        }
         if let Some(pcm) = active_play.running.stretch_pcm_release() {
             self.play.previous_play_pcm = Some(pcm);
         }

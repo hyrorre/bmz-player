@@ -118,6 +118,7 @@ pub fn spawn_course_result_ir_task(
         logs_dir,
         ir_config,
         ResultIrTarget::Course {
+            library_course_id: hashes.library_course_id,
             entry_kaleid: hashes.entry_kaleid,
             local_score_id,
             course_hash: hashes.local,
@@ -764,6 +765,7 @@ pub(super) async fn fetch_result_ranking(
             }
             let ranking = fetch_ranking(
                 &ResultIrQuery {
+                    local_score_id: Some(*local_score_id),
                     profile_root: query.profile_root.clone(),
                     provider: query.provider.clone(),
                     base_url: query.base_url.clone(),
@@ -780,7 +782,9 @@ pub(super) async fn fetch_result_ranking(
             Ok(chart_ranking_to_result_ir_ranking(&ranking))
         }
         ResultIrTarget::Course {
+            library_course_id,
             entry_kaleid,
+            local_score_id,
             course_hash,
             rian_course_hash_v1,
             bms_ir_course_key,
@@ -815,6 +819,8 @@ pub(super) async fn fetch_result_ranking(
                 &query.provider,
                 &query.base_url,
                 &crate::ir::ranking::CourseRankingTarget {
+                    library_course_id: *library_course_id,
+                    local_course_score_id: Some(*local_score_id),
                     course_hash: course_hash.clone(),
                     rian_course_hash_v1: rian_course_hash_v1.clone(),
                     bms_ir_course_key: bms_ir_course_key.clone(),

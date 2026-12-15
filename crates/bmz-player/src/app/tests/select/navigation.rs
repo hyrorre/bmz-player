@@ -404,6 +404,7 @@ fn empty_folder_entry_keeps_parent_list_cursor_history_and_filter() {
         path: empty_root.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
+        disable_ir: false,
     }];
     let new_path = format!("{VIRTUAL_FOLDER_PATH_PREFIX}new");
     for (stack, path) in [

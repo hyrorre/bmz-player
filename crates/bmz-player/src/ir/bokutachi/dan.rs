@@ -421,7 +421,13 @@ pub(crate) async fn step(
         )?;
         return Ok(());
     }
-    let client = super::BokutachiClient::new(&saved.origin)?;
+    let client = super::BokutachiClient::new(&saved.origin)?.with_privacy(
+        crate::ir::folder_privacy::RequestPrivacy::Job {
+            profile_root: root.to_owned(),
+            score_db_path: root.join("score.db"),
+            job: Box::new(job.clone()),
+        },
+    );
     // The dan endpoint accepts MD5s but does not verify converted HLN note counts.
     // Resolve those exact original charts before allowing the additional mode.
     for stage in play.stages.iter().filter(|stage| stage.kaleid.source.hln) {
@@ -433,6 +439,7 @@ pub(crate) async fn step(
         };
         client.resolve(game, &stage.chart_sha256, stage.scored_notes).await?;
     }
+    crate::ir::folder_privacy::check_job(root, &root.join("score.db"), job)?;
     let result = client.submit_dan(&credentials.access_token, request).await.map_err(|error| {
         if crate::ir::http_error::status_code_from_error(&error)
             == Some(reqwest::StatusCode::NOT_FOUND)

@@ -117,6 +117,7 @@ impl Scope {
                             .unwrap_or_else(|| root.path.clone()),
                         enabled: true,
                         recursive: root.recursive,
+                        disable_ir: root.disable_ir,
                     })
                     .collect(),
             ),
@@ -607,7 +608,12 @@ mod tests {
     fn stale_and_incomplete_priority_hints_only_reorder_native_discovery() {
         let temp = tempfile::tempdir().unwrap();
         let songs = temp.path().join("songs");
-        let roots = [PathEntry { path: display_path(&songs), recursive: true, enabled: false }];
+        let roots = [PathEntry {
+            path: display_path(&songs),
+            recursive: true,
+            enabled: false,
+            disable_ir: false,
+        }];
         let indexed = songs.join("indexed");
         let unindexed = songs.join("unindexed");
         let excluded = songs.join("__MACOSX");
@@ -662,6 +668,7 @@ mod tests {
             Some(root) => vec![PathEntry {
                 path: root.into_string().unwrap(),
                 recursive: true,
+                disable_ir: false,
                 enabled: true,
             }],
             None => {

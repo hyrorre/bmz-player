@@ -123,9 +123,14 @@ pub async fn resend_failed_jobs(
         network_db,
         ctx.score_db,
     )?;
+    crate::ir::folder_privacy::JobPrivacyCheck::reconsider_holds(
+        ctx.profile_root,
+        ctx.score_db,
+        network_db,
+    )?;
     let failed_count =
         network_db.ir_score_job_status_counts(Some(provider_key), Some(account_id))?.failed;
-    let targets = network_db.list_ir_score_jobs(&IrScoreJobListFilter {
+    let failed = network_db.list_ir_score_jobs(&IrScoreJobListFilter {
         provider: Some(provider_key),
         account_id: Some(account_id),
         kinds: &[],
@@ -133,6 +138,12 @@ pub async fn resend_failed_jobs(
         limit: failed_count,
         offset: 0,
     })?;
+    let mut targets = Vec::with_capacity(failed.len());
+    for job in failed {
+        if !network_db.ir_folder_holds_job(job.id)? {
+            targets.push(job);
+        }
+    }
     let limit = u32::try_from(targets.len()).unwrap_or(u32::MAX);
     // BMZ IR の score job はまとめて送り、それ以外（replay・コース・他の IR）は1件ずつ送る。
     let batch_capable =
