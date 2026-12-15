@@ -109,6 +109,7 @@ fn sample_score(
         title: "Dan 1".to_string(),
         kind: "dan".to_string(),
         constraints_json: r#"{"gauge":"Lr2"}"#.to_string(),
+        folder_ir_disabled: false,
         chart_sha256s_json: r#"["1111"]"#.to_string(),
         ex_score,
         max_ex_score: 1_000,

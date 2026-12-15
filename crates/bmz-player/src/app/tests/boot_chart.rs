@@ -79,6 +79,7 @@ pub(super) fn registered_charts(
         path: root.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
+        disable_ir: false,
     }];
     boot.app_config.scan.use_everything = false;
     crate::storage::scan::scan_song_roots(

@@ -135,6 +135,7 @@ impl WinitApp {
                         profile_paths: &self.boot.profile_paths,
                         replay_config: &self.boot.profile_config.replay,
                         ir_config: &self.boot.profile_config.ir,
+                        ir_privacy: Some(&started.running.ir_privacy),
                         session: &started.running.gameplay,
                         played_at: now_unix_seconds(),
                         applied_arrange: &started.running.applied_arrange,

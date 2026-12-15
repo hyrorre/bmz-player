@@ -99,6 +99,11 @@ pub(super) fn build_library_settings_sections(
                                     &mut root.recursive,
                                     tr!(text, "settings-song-recursive"),
                                 );
+                                ui.checkbox(
+                                    &mut root.disable_ir,
+                                    tr!(text, "settings-song-disable-ir"),
+                                )
+                                .on_hover_text(tr!(text, "settings-song-disable-ir-help"));
                             });
                         });
                     if egui::DragAndDrop::payload::<SettingsDragPayload>(ui.ctx()).is_some_and(
@@ -111,7 +116,7 @@ pub(super) fn build_library_settings_sections(
                             egui::Id::new(("settings_song_root_ghost", index)),
                             &folder_name,
                             label_width,
-                            true,
+                            Some(root),
                             text,
                         );
                     }
@@ -153,7 +158,12 @@ pub(super) fn build_library_settings_sections(
                         match add_song_root_entry(&mut config.songs.roots, &path, true, true) {
                             Ok(()) => {
                                 song_scan_requests.push(SongScanRequest {
-                                    roots: vec![PathEntry { path, enabled: true, recursive: true }],
+                                    roots: vec![PathEntry {
+                                        path,
+                                        enabled: true,
+                                        recursive: true,
+                                        disable_ir: false,
+                                    }],
                                     force: false,
                                     label: "egui song load".to_string(),
                                 });
@@ -314,7 +324,7 @@ pub(super) fn build_library_settings_sections(
                             egui::Id::new(("settings_table_source_ghost", index)),
                             &source_label,
                             label_width,
-                            false,
+                            None,
                             text,
                         );
                     }

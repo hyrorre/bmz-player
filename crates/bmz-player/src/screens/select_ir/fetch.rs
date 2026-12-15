@@ -48,8 +48,7 @@ pub(super) fn spawn_fetch(
                 };
             anyhow::Ok((global, self_and_rivals, rivals))
         }
-        .await
-        .map_err(|error| format!("{error:#}"));
+        .await;
         let _ = sender.send((context, sha256, requested_at, result));
     });
 }
@@ -66,8 +65,7 @@ pub(super) fn spawn_course_fetch(
     tokio::spawn(async move {
         let result =
             crate::ir::ranking::fetch_course_ranking(&profile_root, &provider, &base_url, &target)
-                .await
-                .map_err(|error| format!("{error:#}"));
+                .await;
         let _ = sender.send((context, target, requested_at, result));
     });
 }

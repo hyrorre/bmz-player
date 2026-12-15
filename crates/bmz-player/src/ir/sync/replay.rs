@@ -152,6 +152,7 @@ pub(super) async fn submit_replay_job(
     let bytes = crate::ir::bmz_official::read_replay_for_upload(&profile_root.join(replay_path))
         .context("failed to read replay file")?;
     let client = BmzOfficialIrClient::new(&provider.base_url, credentials.access_token)?;
+    pre_send_check.check_privacy()?;
     let target = client.replay_upload_url(&payload.remote_score_id).await?;
     let delete_state = pre_send_check.check()?;
     if delete_state != ClaimedJobDeleteState::Active {
@@ -165,6 +166,7 @@ pub(super) async fn submit_replay_job(
         );
     }
     client.upload_replay(&target.upload_url, bytes).await?;
+    pre_send_check.check_privacy()?;
     let verify = client.verify_replay(&payload.remote_score_id).await?;
     ensure_replay_verified(&verify.status)?;
     tracing::info!(remote_score_id = payload.remote_score_id, status = %verify.status, "IR replay uploaded");

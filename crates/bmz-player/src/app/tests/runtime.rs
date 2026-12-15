@@ -15,7 +15,12 @@ fn download_scan_coalescing_tracks_running_and_queued_directories() {
     assert!(scans.has_download_scan_for(Path::new("shared")));
     assert!(!scans.has_download_scan_for(Path::new("other")));
     scans.queued.push_back(QueuedSongScan {
-        roots: vec![PathEntry { path: "other".into(), enabled: true, recursive: true }],
+        roots: vec![PathEntry {
+            path: "other".into(),
+            enabled: true,
+            recursive: true,
+            disable_ir: false,
+        }],
         force: true,
         label: "other scan".into(),
         scope: SongScanScope::Paths,
@@ -23,14 +28,24 @@ fn download_scan_coalescing_tracks_running_and_queued_directories() {
     });
     assert!(scans.has_download_scan_for(Path::new("other")));
     scans.queued.push_back(QueuedSongScan {
-        roots: vec![PathEntry { path: "disabled".into(), enabled: false, recursive: true }],
+        roots: vec![PathEntry {
+            path: "disabled".into(),
+            enabled: false,
+            recursive: true,
+            disable_ir: false,
+        }],
         force: true,
         label: "disabled scan".into(),
         scope: SongScanScope::Paths,
         start_failures: 0,
     });
     scans.queued.push_back(QueuedSongScan {
-        roots: vec![PathEntry { path: "shallow".into(), enabled: true, recursive: false }],
+        roots: vec![PathEntry {
+            path: "shallow".into(),
+            enabled: true,
+            recursive: false,
+            disable_ir: false,
+        }],
         force: true,
         label: "shallow scan".into(),
         scope: SongScanScope::Paths,

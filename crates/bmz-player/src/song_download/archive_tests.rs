@@ -10,6 +10,7 @@ fn register(root: &Path, result: &ChartDownloadResult) -> Vec<ChartDownloadIdent
     crate::storage::migration::migrate_library_db(&db_path).unwrap();
     let mut db = LibraryDatabase::open(&db_path).unwrap();
     let roots = [PathEntry {
+        disable_ir: false,
         path: result.root_dir.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
@@ -18,6 +19,7 @@ fn register(root: &Path, result: &ChartDownloadResult) -> Vec<ChartDownloadIdent
     let mut scan = AppConfig::default().scan;
     scan.use_everything = result.scan_path.is_file();
     let targets = [PathEntry {
+        disable_ir: false,
         path: result.scan_path.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,

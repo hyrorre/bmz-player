@@ -21,6 +21,7 @@ pub(super) struct SelectRuntimeState {
     pub(super) autoplay_folder: Option<AutoplayFolderSession>,
     /// 選曲カーソル譜面の IR ランキングキャッシュ。
     pub(super) select_ir: crate::screens::select_ir::SelectIrRanking,
+    pub(super) applied_ir_roots: Vec<PathEntry>,
     /// LR2-style temporary IR ranking list used to choose a G-BATTLE ghost.
     pub(super) ir_battle: crate::app::select_ir_battle::SelectIrBattleRuntime,
     /// profile 全体の player statistics。Select / Result skin の NUMBER_TOTAL* 系に渡す。

@@ -147,6 +147,11 @@ pub async fn sync_jobs(
     progress: IrManualProgressSink<'_>,
     cancel: &IrManualCancel,
 ) -> Result<IrManualSyncOutcome> {
+    crate::ir::folder_privacy::JobPrivacyCheck::reconsider_holds(
+        ctx.profile_root,
+        ctx.score_db,
+        network_db,
+    )?;
     sync_jobs_with(
         ctx,
         network_db,
@@ -184,6 +189,8 @@ pub async fn sync_jobs_with(
     let mut outcome = IrManualSyncOutcome::default();
     let mut processed = 0_u32;
     let spacing = Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS);
+    let policy = crate::ir::folder_privacy::FolderPrivacy::load(ctx.profile_root)?;
+    network_db.refresh_ir_folder_holds(policy.key())?;
     while processed < limit {
         if is_cancelled(cancel) {
             outcome.cancelled = true;
@@ -261,16 +268,21 @@ pub async fn sync_jobs_with(
                 }
             };
             if step.jobs > 0 {
+                let counted = step.jobs - step.report.folder_held_before_send;
+                if counted == 0 {
+                    merge_sync_report(&mut outcome.report, step.report);
+                    continue;
+                }
                 progress(IrManualProgress::BatchSyncing {
                     first: processed + 1,
-                    last: processed.saturating_add(step.jobs).min(limit),
+                    last: processed.saturating_add(counted).min(limit),
                     limit,
                 });
                 progress(IrManualProgress::JobFinished {
                     submitted: step.report.submitted,
                     failed: step.report.failed,
                 });
-                processed = processed.saturating_add(step.jobs);
+                processed = processed.saturating_add(counted);
                 // 打ち切り判定の無い呼び出しでも、以降も同じ理由で失敗する場合は止める。
                 let stop = match breaker.as_deref_mut() {
                     Some(breaker) => breaker.record_batch(&step),
@@ -327,23 +339,28 @@ pub async fn sync_jobs_with(
                 return Err(error);
             }
         };
-        if report.submitted.saturating_add(report.failed) == 0 {
+        if report.processed == 0 {
             progress(IrManualProgress::NoQueuedJobs);
             break;
+        }
+        let counted = report.processed - report.folder_held_before_send;
+        if counted == 0 {
+            merge_sync_report(&mut outcome.report, report);
+            continue;
         }
         progress(IrManualProgress::JobFinished {
             submitted: report.submitted,
             failed: report.failed,
         });
-        processed = processed.saturating_add(1);
+        if report.deferred > 0 {
+            // IgnoreBackoff would otherwise reclaim the deferred job in this run.
+            merge_sync_report(&mut outcome.report, report);
+            break;
+        }
+        processed = processed.saturating_add(counted);
         outcome.next_send_at = Some(Instant::now() + spacing);
         let stop = breaker.as_deref_mut().and_then(|breaker| breaker.record(&report));
-        let total = &mut outcome.report;
-        total.submitted = total.submitted.saturating_add(report.submitted);
-        total.failed = total.failed.saturating_add(report.failed);
-        total.messages.extend(report.messages);
-        total.included_rankings.extend(report.included_rankings);
-        total.failures.extend(report.failures);
+        merge_sync_report(&mut outcome.report, report);
         if stop.is_some() {
             outcome.stop = stop;
             break;

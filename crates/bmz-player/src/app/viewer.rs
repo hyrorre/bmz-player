@@ -1235,6 +1235,7 @@ mod tests {
                 assist_runtime: Default::default(),
                 score_save_disabled: true,
                 opponent_chart: None,
+                ir_source: None,
                 archive_resources: None,
             },
             &profile,

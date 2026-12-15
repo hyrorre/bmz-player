@@ -288,8 +288,26 @@ impl BmzOfficialIrClient {
         score_id: &str,
         max_bytes: usize,
     ) -> Result<(Vec<u8>, IrReplayDownloadTarget)> {
+        self.download_replay_impl(score_id, max_bytes, || Ok(())).await
+    }
+
+    pub(crate) async fn download_replay_checked(
+        &self,
+        score_id: &str,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<(Vec<u8>, IrReplayDownloadTarget)> {
+        self.download_replay_impl(score_id, MAX_REPLAY_BYTES, check).await
+    }
+
+    async fn download_replay_impl(
+        &self,
+        score_id: &str,
+        max_bytes: usize,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<(Vec<u8>, IrReplayDownloadTarget)> {
         let max_bytes = max_bytes.min(MAX_REPLAY_BYTES);
         let url = self.base_url.join(&format!("/api/v1/scores/{score_id}/replay"))?;
+        check()?;
         let response = self
             .http
             .get(url)
@@ -304,6 +322,7 @@ impl BmzOfficialIrClient {
             download_url.origin() == self.base_url.origin(),
             "IR replay download URL changed the origin"
         );
+        check()?;
         let mut body =
             self.http.get(download_url).send().await.context("failed to download BMZ IR replay")?;
         let status = body.status();

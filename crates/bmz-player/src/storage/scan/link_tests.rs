@@ -38,7 +38,12 @@ fn db() -> LibraryDatabase {
 }
 
 fn roots(root: &Path, recursive: bool) -> Vec<PathEntry> {
-    vec![PathEntry { path: root.to_string_lossy().into_owned(), enabled: true, recursive }]
+    vec![PathEntry {
+        path: root.to_string_lossy().into_owned(),
+        enabled: true,
+        recursive,
+        disable_ir: false,
+    }]
 }
 
 /// Discovered paths relative to `root`, sorted, with `/` separators.

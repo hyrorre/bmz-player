@@ -356,6 +356,7 @@ impl AppliedArrange {
 }
 
 pub struct PreparedPlaySession {
+    pub(crate) ir_source: Option<std::path::PathBuf>,
     pub session: GameSession,
     pub(crate) seek_options: Option<Box<PlaySessionOptions>>,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
@@ -382,6 +383,7 @@ pub struct PreparedPlaySession {
 /// 静的な譜面情報を供給するために main thread へ先行公開する。
 #[derive(Debug, Clone)]
 pub struct PreparedPlayChart {
+    pub(crate) ir_source: Option<std::path::PathBuf>,
     pub chart: Arc<PlayableChart>,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
     pub source_ln_profile: ChartLnProfile,
@@ -398,6 +400,7 @@ pub struct PreparedPlayChart {
 }
 
 pub struct PreloadedPlaySession {
+    pub(crate) ir_source: Option<std::path::PathBuf>,
     pub chart: Arc<PlayableChart>,
     pub skin_attempt: bmz_render::snapshot::SkinAttemptState,
     pub source_ln_profile: ChartLnProfile,
@@ -430,6 +433,7 @@ impl PreloadedPlaySession {
             score_save_disabled: self.score_save_disabled,
             opponent_chart: self.opponent_chart.clone(),
             archive_resources: self.archive_resources.clone(),
+            ir_source: self.ir_source.clone(),
         }
     }
 
@@ -452,6 +456,7 @@ impl PreloadedPlaySession {
             score_save_disabled: self.score_save_disabled,
             opponent_chart: self.opponent_chart.clone(),
             archive_resources: self.archive_resources.clone(),
+            ir_source: self.ir_source.clone(),
         }
     }
 }

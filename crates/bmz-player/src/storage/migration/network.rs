@@ -313,4 +313,16 @@ pub const NETWORK_MIGRATIONS: &[Migration] = &[
             );",
         ],
     },
+    Migration {
+        version: 13,
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS ir_folder_policy (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                policy_key TEXT NOT NULL
+             );",
+            "CREATE TABLE IF NOT EXISTS ir_folder_held_jobs (
+                job_id INTEGER PRIMARY KEY REFERENCES ir_score_jobs(id) ON DELETE CASCADE
+             );",
+        ],
+    },
 ];

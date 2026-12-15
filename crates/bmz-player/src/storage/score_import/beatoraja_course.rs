@@ -141,6 +141,7 @@ impl BeatorajaCourseIndex {
             title: course.definition.title.clone(),
             kind: identity.definition.kind.clone(),
             constraints_json: identity.constraints_json.clone(),
+            folder_ir_disabled: false,
             chart_sha256s_json: identity.chart_sha256s_json.clone(),
             ex_score: ex_score as u32,
             max_ex_score,

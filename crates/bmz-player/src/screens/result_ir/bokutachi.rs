@@ -3,7 +3,8 @@ use std::path::Path;
 use tokio::sync::{oneshot, watch};
 
 use super::task::{
-    fetch_ranking_and_send, fetch_result_ranking, now_unix_seconds, submission_result_from_jobs,
+    fetch_ranking_and_send, fetch_result_ranking, now_unix_seconds, result_submission_jobs,
+    submission_result_from_jobs,
 };
 use super::*;
 use crate::storage::network_db::{
@@ -90,10 +91,9 @@ impl Submission {
                 return Ok(false);
             }
             let mut db = NetworkDatabase::open(&self.network_db_path)?;
-            let job =
-                db.ir_score_jobs_for_local_score(kind, local_score_id)?.into_iter().find(|job| {
-                    job.provider == self.target.provider && job.account_id == self.target.account_id
-                });
+            let job = result_submission_jobs(&db, kind, local_score_id)?.into_iter().find(|job| {
+                job.provider == self.target.provider && job.account_id == self.target.account_id
+            });
             let Some(job) = job else {
                 self.publish_result(&[]);
                 return Ok(false);

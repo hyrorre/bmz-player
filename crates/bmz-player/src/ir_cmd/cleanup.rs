@@ -90,6 +90,14 @@ pub(super) async fn cleanup_imported_scores(
                 batch_count,
                 score_ids.len()
             );
+            for score_id in score_ids {
+                crate::ir::folder_privacy::check_remote_score(
+                    profile_paths,
+                    Some(&provider_key),
+                    &account_id,
+                    score_id,
+                )?;
+            }
             let response =
                 client.delete_local_backfill_scores(score_ids).await.with_context(|| {
                     format!("failed to delete IR local backfill batch {}", index + 1)
@@ -221,6 +229,14 @@ pub(super) async fn cleanup_duplicate_score_history(
                 batch_count,
                 score_ids.len()
             );
+            for score_id in score_ids {
+                crate::ir::folder_privacy::check_remote_score(
+                    profile_paths,
+                    Some(&provider_key),
+                    &account_id,
+                    score_id,
+                )?;
+            }
             let response =
                 client.delete_local_backfill_scores(score_ids).await.with_context(|| {
                     format!("failed to delete IR local backfill batch {}", index + 1)

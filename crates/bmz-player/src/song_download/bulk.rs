@@ -192,6 +192,7 @@ mod tests {
         crate::storage::migration::migrate_library_db(&db_path).unwrap();
         let mut db = LibraryDatabase::open(&db_path).unwrap();
         let roots = vec![PathEntry {
+            disable_ir: false,
             path: songs.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,

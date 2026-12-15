@@ -646,6 +646,7 @@ fn import_course_replay(
         title: target.definition.title.clone(),
         kind: target.kind.clone(),
         constraints_json: target.constraints_json.clone(),
+        folder_ir_disabled: false,
         chart_sha256s_json: target.chart_sha256s_json.clone(),
         ex_score: 0,
         max_ex_score: 0,

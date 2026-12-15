@@ -279,10 +279,11 @@ pub fn add_song_root_entry(
     enabled: bool,
 ) -> Result<()> {
     let path = normalize_library_path(path);
-    if roots.iter().any(|root| normalize_library_path(&root.path) == path) {
+    let key = crate::config::app_config::song_root_config_key(&path);
+    if roots.iter().any(|root| crate::config::app_config::song_root_config_key(&root.path) == key) {
         bail!("already configured: {path}");
     }
-    roots.push(PathEntry { path, recursive, enabled });
+    roots.push(PathEntry { path, recursive, enabled, disable_ir: false });
     Ok(())
 }
 
@@ -296,24 +297,32 @@ pub fn remove_song_root_entry(roots: &mut Vec<PathEntry>, index: usize) {
 /// 明示的な自動DLの保存先を、再帰スキャン可能な有効ルートにする。
 /// 有効な再帰ルートの配下なら追加せず、保存先自身の既存設定は再利用する。
 pub(crate) fn ensure_download_song_root(roots: &mut Vec<PathEntry>, path: &str) -> bool {
-    let path = normalize_library_path(path).trim_end_matches('/').to_string();
+    use crate::config::app_config::{
+        is_drive_relative_root, normalized_song_root_spelling, song_root_config_key,
+    };
+    let path = normalized_song_root_spelling(path);
+    let key = song_root_config_key(&path);
     if roots.iter().any(|root| {
-        let root_path = normalize_library_path(&root.path).trim_end_matches('/').to_string();
+        let root_key = song_root_config_key(&root.path);
         root.enabled
             && root.recursive
-            && (path == root_path || path.starts_with(&format!("{root_path}/")))
+            && (key == root_key
+                || (!is_drive_relative_root(&root_key)
+                    && key
+                        .strip_prefix(&root_key)
+                        .is_some_and(|rest| root_key.ends_with('/') || rest.starts_with('/'))))
     }) {
         return false;
     }
     if let Some(root) = roots
         .iter_mut()
-        .find(|root| normalize_library_path(&root.path).trim_end_matches('/') == path)
+        .find(|root| crate::config::app_config::song_root_config_key(&root.path) == key)
     {
         root.path = path;
         root.enabled = true;
         root.recursive = true;
     } else {
-        roots.push(PathEntry { path, enabled: true, recursive: true });
+        roots.push(PathEntry { path, enabled: true, recursive: true, disable_ir: false });
     }
     true
 }
@@ -341,7 +350,12 @@ pub fn resolve_song_scan_target(
         if !path.is_dir() && !(path.is_file() && crate::chart_source::is_archive_file(path)) {
             bail!("path is not a directory or supported archive: {target}");
         }
-        return Ok(vec![PathEntry { path: target.to_string(), enabled: true, recursive: true }]);
+        return Ok(vec![PathEntry {
+            path: target.to_string(),
+            enabled: true,
+            recursive: true,
+            disable_ir: false,
+        }]);
     }
 
     let name = target;
@@ -353,6 +367,7 @@ pub fn resolve_song_scan_target(
             path: matches[0].path.clone(),
             enabled: true,
             recursive: matches[0].recursive,
+            disable_ir: matches[0].disable_ir,
         }]),
         _ => bail!("multiple root folders named '{name}'; specify PATH instead"),
     }
@@ -365,7 +380,7 @@ pub(crate) fn configured_library_roots(config: &AppConfig, paths: &AppPaths) -> 
     let sample = sample.canonicalize().unwrap_or(sample);
     let path = normalize_library_path(&sample.to_string_lossy());
     if !roots.iter().any(|root| normalize_library_path(&root.path) == path) {
-        roots.push(PathEntry { path, enabled: true, recursive: true });
+        roots.push(PathEntry { path, enabled: true, recursive: true, disable_ir: false });
     }
     roots
 }
@@ -625,9 +640,24 @@ mod tests {
 
     fn sample_roots() -> Vec<PathEntry> {
         vec![
-            PathEntry { path: "/music/beatmania".to_string(), enabled: true, recursive: true },
-            PathEntry { path: "/archive/beatmania".to_string(), enabled: true, recursive: true },
-            PathEntry { path: "/other/songs".to_string(), enabled: false, recursive: true },
+            PathEntry {
+                path: "/music/beatmania".to_string(),
+                enabled: true,
+                recursive: true,
+                disable_ir: false,
+            },
+            PathEntry {
+                path: "/archive/beatmania".to_string(),
+                enabled: true,
+                recursive: true,
+                disable_ir: false,
+            },
+            PathEntry {
+                path: "/other/songs".to_string(),
+                enabled: false,
+                recursive: true,
+                disable_ir: false,
+            },
         ]
     }
 
@@ -637,6 +667,7 @@ mod tests {
             path: r"\\?\C:\data\songs\ipfs\".to_string(),
             enabled: false,
             recursive: false,
+            disable_ir: false,
         }];
         assert!(ensure_download_song_root(&mut roots, "C:/data/songs/ipfs"));
         assert_eq!(roots.len(), 1);
@@ -653,7 +684,8 @@ mod tests {
             ("/data/songs", true, false, true),
             ("/data/song", true, true, true),
         ] {
-            let mut roots = vec![PathEntry { path: parent.into(), enabled, recursive }];
+            let mut roots =
+                vec![PathEntry { path: parent.into(), enabled, recursive, disable_ir: false }];
             assert_eq!(ensure_download_song_root(&mut roots, "/data/songs/http"), changes);
             assert_eq!(roots.len(), if changes { 2 } else { 1 });
             assert_eq!(roots[0].enabled, enabled);

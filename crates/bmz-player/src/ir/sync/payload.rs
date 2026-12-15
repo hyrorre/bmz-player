@@ -77,6 +77,7 @@ pub(super) async fn submit_course_job_payload(
         .context("IR provider key is not set; log in again")?;
     if crate::ir::bms_ir::is_bms_ir_config(provider) {
         let client = crate::ir::bms_ir::BmsIrClient::new(&provider.base_url)?;
+        pre_send_check.check_privacy()?;
         let outcome = client
             .submit_course_score(&payload, &credentials.account_id, &credentials.access_token)
             .await?;
@@ -123,6 +124,7 @@ pub(super) async fn submit_course_job_payload(
         }
     }
     let request_json = serde_json::to_string(&payload)?;
+    pre_send_check.check_privacy()?;
     let response = client.submit_course_score(&payload).await?;
     Ok(Some((request_json, serde_json::to_string(&response)?)))
 }

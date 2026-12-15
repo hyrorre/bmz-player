@@ -138,6 +138,7 @@ pub enum ResultIrTarget {
         bokutachi_game: Option<crate::ir::bokutachi::Game>,
     },
     Course {
+        library_course_id: Option<i64>,
         entry_kaleid: Vec<bmz_chart::kaleid::KaleidProvenance>,
         local_score_id: i64,
         course_hash: String,
@@ -151,6 +152,7 @@ pub enum ResultIrTarget {
 
 #[derive(Debug, Clone)]
 pub struct ResultIrCourseHashes {
+    pub(crate) library_course_id: Option<i64>,
     pub entry_kaleid: Vec<bmz_chart::kaleid::KaleidProvenance>,
     pub local: String,
     pub rian_v1: String,
@@ -1392,6 +1394,9 @@ bokutachi reason"
         };
         let report = IrSyncReport {
             processed: 1,
+            folder_held: 0,
+            folder_held_before_send: 0,
+            deferred: 0,
             submitted: 1,
             failed: 0,
             messages: Vec::new(),

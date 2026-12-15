@@ -717,6 +717,253 @@ impl Harness {
 }
 
 #[tokio::test]
+async fn folder_policy_holds_mixed_batch_and_rechecks_a_claimed_job() {
+    let server = MockIr::spawn(|request| {
+        assert!(request.is_batch(), "unexpected request {request:?}");
+        Reply::Json(
+            200,
+            serde_json::json!({
+                "results": request.keys().iter().enumerate()
+                    .map(|(index, key)| saved_result(index, key, "created")).collect::<Vec<_>>()
+            }),
+        )
+    });
+    let mut harness = Harness::new(&server.base_url);
+    let private = harness.data.paths.data_dir.join("Development");
+    std::fs::create_dir_all(&private).unwrap();
+    let chart = private.join("chart.bms");
+    let chart_bytes = b"#TITLE Development\n#BPM 120\n#00011:01\n";
+    std::fs::write(&chart, chart_bytes).unwrap();
+    crate::storage::import::import_chart_file(&mut harness.boot.library_db, &chart, None, None, 1)
+        .unwrap();
+    let sha256 = bmz_chart::hash::compute_chart_identity(chart_bytes).file_sha256;
+    let mut blocked = sample_payload("private", false);
+    blocked.chart.sha256 = crate::storage::common::hash_to_hex(&sha256);
+    let private_job = harness
+        .boot
+        .network_db
+        .enqueue_ir_score_job(&NewIrScoreJob {
+            provider: harness.provider_key.clone(),
+            account_id: ACCOUNT.into(),
+            kind: IrJobKind::Score,
+            local_score_id: 1,
+            chart_sha256: sha256,
+            ln_policy: LnScorePolicy::AutoLn,
+            payload_json: serde_json::to_string(&blocked).unwrap(),
+            now: 100,
+        })
+        .unwrap();
+    harness.enqueue(2, &sample_payload("public", false), 100);
+    let saved_payload = harness.job(1).payload_json;
+    let claimed = claim(
+        &mut harness.boot.network_db,
+        std::slice::from_ref(&harness.provider_key),
+        None,
+        1,
+        None,
+        Some(&[private_job]),
+        NOW - 1,
+    )
+    .remove(0);
+    let profile = &harness.boot.profile_paths;
+    crate::ir::folder_privacy::check_job(&profile.root_dir, &profile.score_db, &claimed).unwrap();
+
+    harness.boot.app_config.songs.roots.push(crate::config::app_config::PathEntry {
+        path: private.to_string_lossy().into_owned(),
+        enabled: false,
+        recursive: false,
+        disable_ir: true,
+    });
+    crate::config::save::save_app_config(&harness.data.paths.config_toml, &harness.boot.app_config)
+        .unwrap();
+    assert!(
+        crate::ir::folder_privacy::check_job(&profile.root_dir, &profile.score_db, &claimed)
+            .unwrap_err()
+            .is::<crate::ir::folder_privacy::FolderIrDisabled>()
+    );
+    harness.boot.network_db.release_claimed_ir_score_jobs(&[claimed], NOW - 1).unwrap();
+
+    let ctx = crate::ir::manual::IrSyncContext {
+        score_db: &profile.score_db,
+        profile_root: &profile.root_dir,
+        logs_dir: &harness.data.paths.logs_dir,
+        ir_config: &harness.ir_config,
+    };
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let outcome = crate::ir::manual::sync_jobs(
+        &ctx,
+        &mut harness.boot.network_db,
+        crate::ir::manual::IrManualSyncScope::Any,
+        1,
+        &mut |_| {},
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (outcome.report.folder_held, outcome.report.submitted, outcome.report.failed),
+        (1, 1, 0)
+    );
+    assert_eq!(server.requests()[0].keys(), ["public"]);
+    assert_eq!(harness.job(1).payload_json, saved_payload);
+    assert_eq!(harness.job(1).attempt_count, 0);
+
+    let step = harness.batch(IrJobRetryFilter::ExplicitResend).await;
+    assert_eq!(step.sent_scores, 0);
+    assert_eq!(server.requests().len(), 1);
+    harness.boot.network_db =
+        NetworkDatabase::open(&harness.boot.profile_paths.network_db).unwrap();
+    assert_eq!(harness.batch(IrJobRetryFilter::RespectBackoff).await.sent_scores, 0);
+    assert_eq!(server.requests().len(), 1);
+
+    harness.boot.app_config.songs.roots.clear();
+    crate::config::save::save_app_config(&harness.data.paths.config_toml, &harness.boot.app_config)
+        .unwrap();
+    assert_eq!(harness.batch(IrJobRetryFilter::RespectBackoff).await.sent_scores, 1);
+    assert_eq!(server.requests()[1].keys(), ["private"]);
+}
+
+#[tokio::test]
+async fn manual_sync_counts_a_batch_job_held_after_its_first_http_attempt() {
+    let paths = Arc::new(Mutex::new(None::<(std::path::PathBuf, std::path::PathBuf)>));
+    let hook_paths = Arc::clone(&paths);
+    let server = MockIr::spawn(move |request| {
+        assert_eq!(request.keys(), ["first"]);
+        let (config_path, private) = hook_paths.lock().unwrap().take().expect("one HTTP attempt");
+        crate::config::save::update_app_config(&config_path, |config| {
+            config.songs.roots.push(crate::config::app_config::PathEntry {
+                path: private.to_string_lossy().into_owned(),
+                enabled: true,
+                recursive: true,
+                disable_ir: true,
+            });
+            Ok(())
+        })
+        .unwrap();
+        Reply::Json(503, serde_json::json!({ "statusMessage": "Service Unavailable" }))
+    });
+    let mut harness = Harness::new(&server.base_url);
+    let private = harness.data.paths.data_dir.join("Private");
+    std::fs::create_dir(&private).unwrap();
+    let chart = private.join("chart.bms");
+    let chart_bytes = b"#TITLE Private\n#BPM 120\n#00011:01\n";
+    std::fs::write(&chart, chart_bytes).unwrap();
+    crate::storage::import::import_chart_file(&mut harness.boot.library_db, &chart, None, None, 1)
+        .unwrap();
+    *paths.lock().unwrap() = Some((harness.data.paths.config_toml.clone(), private));
+    let sha256 = bmz_chart::hash::compute_chart_identity(chart_bytes).file_sha256;
+    let mut payload = sample_payload("first", false);
+    payload.chart.sha256 = crate::storage::common::hash_to_hex(&sha256);
+    let first_id = harness
+        .boot
+        .network_db
+        .enqueue_ir_score_job(&NewIrScoreJob {
+            provider: harness.provider_key.clone(),
+            account_id: ACCOUNT.into(),
+            kind: IrJobKind::Score,
+            local_score_id: 1,
+            chart_sha256: sha256,
+            ln_policy: LnScorePolicy::AutoLn,
+            payload_json: serde_json::to_string(&payload).unwrap(),
+            now: 100,
+        })
+        .unwrap();
+    harness.enqueue(2, &sample_payload("second", false), 100);
+
+    let profile = &harness.boot.profile_paths;
+    let (_tx, cancel) = tokio::sync::watch::channel(false);
+    let outcome = crate::ir::manual::sync_jobs(
+        &crate::ir::manual::IrSyncContext {
+            score_db: &profile.score_db,
+            profile_root: &profile.root_dir,
+            logs_dir: &harness.data.paths.logs_dir,
+            ir_config: &harness.ir_config,
+        },
+        &mut harness.boot.network_db,
+        crate::ir::manual::IrManualSyncScope::Any,
+        1,
+        &mut |_| {},
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!((outcome.report.folder_held, outcome.report.submitted), (1, 0));
+    assert_eq!(server.requests().len(), 1);
+    assert!(harness.boot.network_db.ir_folder_holds_job(first_id).unwrap());
+    assert_eq!(harness.job(2).status, "pending");
+}
+
+#[tokio::test]
+async fn folder_policy_blocks_chart_and_course_ranking_before_http_for_each_provider() {
+    use crate::ir::ranking::{
+        ChartRankingQuery, CourseRankingTarget, fetch_course_ranking, fetch_ranking,
+    };
+    let server = MockIr::spawn(|_| Reply::Json(500, serde_json::json!({})));
+    let mut harness = Harness::new(&server.base_url);
+    let folder = harness.data.paths.data_dir.join("Unpublished");
+    std::fs::create_dir(&folder).unwrap();
+    let chart = folder.join("chart.bms");
+    let bytes = b"#TITLE Unpublished\n#BPM 120\n#00011:01\n";
+    std::fs::write(&chart, bytes).unwrap();
+    crate::storage::import::import_chart_file(&mut harness.boot.library_db, &chart, None, None, 1)
+        .unwrap();
+    harness.boot.app_config.songs.roots.push(crate::config::app_config::PathEntry {
+        path: folder.to_string_lossy().into_owned(),
+        enabled: true,
+        recursive: true,
+        disable_ir: true,
+    });
+    crate::config::save::save_app_config(&harness.data.paths.config_toml, &harness.boot.app_config)
+        .unwrap();
+    let identity = bmz_chart::hash::compute_chart_identity(bytes);
+    let hash = crate::storage::common::hash_to_hex(&identity.file_sha256);
+    harness
+        .boot
+        .score_db
+        .conn()
+        .execute(
+            "INSERT INTO course_scores (
+            course_hash, chart_sha256s_json, ex_score, max_ex_score, clear_type, gauge_type,
+            gauge_value, max_combo, bp, course_failed, course_clear, trophies_json, played_at
+         ) VALUES ('course', ?1, 0, 2, 'Failed', 'Normal', 0, 0, 1, 1, 0, '[]', 1)",
+            [serde_json::to_string(&[hash.as_str()]).unwrap()],
+        )
+        .unwrap();
+    let course_score_id = harness.boot.score_db.conn().last_insert_rowid();
+    let root = &harness.boot.profile_paths.root_dir;
+    for provider in [harness.provider_key.as_str(), "bms-ir", "rian-ir", "bokutachi"] {
+        let query = ChartRankingQuery {
+            local_score_id: None,
+            profile_root: root.clone(),
+            provider: provider.into(),
+            base_url: server.base_url.clone(),
+            chart_sha256_hex: hash.clone(),
+            chart_md5_hex: None,
+            ln_policy: LnScorePolicy::ForceLn,
+            double_option: crate::select_options::DoubleOptionScoreBucket::Off,
+            rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
+            bokutachi_game: None,
+        };
+        let error = fetch_ranking(&query, IrRankingScope::Global).await.unwrap_err();
+        assert!(error.is::<crate::ir::folder_privacy::FolderIrDisabled>(), "{provider}: {error:#}");
+        let target = CourseRankingTarget {
+            library_course_id: None,
+            local_course_score_id: Some(course_score_id),
+            course_hash: "course".into(),
+            rian_course_hash_v1: "rian-course".into(),
+            bms_ir_course_key: None,
+            gauge: "Normal".into(),
+            ln_policy: "ForceLn".into(),
+            rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,
+        };
+        let error =
+            fetch_course_ranking(root, provider, &server.base_url, &target).await.unwrap_err();
+        assert!(error.is::<crate::ir::folder_privacy::FolderIrDisabled>(), "{provider}: {error:#}");
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
 async fn batch_records_each_score_like_a_single_submission() {
     let server = MockIr::spawn(|request| {
         assert!(request.is_batch(), "unexpected request {request:?}");

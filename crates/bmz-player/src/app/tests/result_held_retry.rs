@@ -480,6 +480,7 @@ fn finish_replay_fixture(
         &mut app.boot.score_db,
         &mut app.boot.network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &app.boot.profile_paths,
             replay_config: &app.boot.profile_config.replay,
             ir_config: &Default::default(),

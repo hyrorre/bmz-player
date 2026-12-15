@@ -152,10 +152,30 @@ mod tests {
         let base = std::env::temp_dir();
         let [a, b, c] = ["bms-a", "bms-b", "bms-c"].map(|name| base.join(name));
         let roots = [
-            PathEntry { path: display_library_path(&a), enabled: true, recursive: true },
-            PathEntry { path: display_library_path(&b), enabled: true, recursive: true },
-            PathEntry { path: display_library_path(&c), enabled: false, recursive: true },
-            PathEntry { path: "relative".into(), enabled: true, recursive: true },
+            PathEntry {
+                disable_ir: false,
+                path: display_library_path(&a),
+                enabled: true,
+                recursive: true,
+            },
+            PathEntry {
+                disable_ir: false,
+                path: display_library_path(&b),
+                enabled: true,
+                recursive: true,
+            },
+            PathEntry {
+                disable_ir: false,
+                path: display_library_path(&c),
+                enabled: false,
+                recursive: true,
+            },
+            PathEntry {
+                disable_ir: false,
+                path: "relative".into(),
+                enabled: true,
+                recursive: true,
+            },
         ];
         let mut config = ChartDownloadsConfig {
             merge_prefer_roots: vec![PathBuf::from(display_library_path(&b))],

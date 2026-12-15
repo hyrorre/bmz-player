@@ -130,6 +130,7 @@ pub fn advance_play_screen_until_result(
             score_db,
             network_db,
             FinishSessionResultRequest {
+                ir_privacy: None,
                 profile_paths,
                 replay_config,
                 ir_config,

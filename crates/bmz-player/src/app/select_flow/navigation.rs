@@ -422,17 +422,51 @@ impl WinitApp {
                 }
                 PrimaryIrPageIdentity::Chart { md5, sha256 }
             }
-            Some(SelectItem::Course(row)) => PrimaryIrPageIdentity::Course {
-                canonical_hash: row.course_hash.clone(),
-                rian_hash_v1: row.rian_course_hash_v1.clone(),
-                bms_ir_course_key: row.bms_ir_course_key.clone(),
-            },
+            Some(SelectItem::Course(row)) => {
+                if crate::ir::folder_privacy::check_course(
+                    &self.boot.profile_paths.root_dir,
+                    Some(row.course_id),
+                    None,
+                )
+                .is_err()
+                {
+                    self.show_ir_folder_disabled();
+                    return;
+                }
+                PrimaryIrPageIdentity::Course {
+                    canonical_hash: row.course_hash.clone(),
+                    rian_hash_v1: row.rian_course_hash_v1.clone(),
+                    bms_ir_course_key: row.bms_ir_course_key.clone(),
+                }
+            }
             _ => return,
         };
-        self.open_primary_ir_page(identity);
+        self.open_primary_ir_page(identity, None);
     }
 
-    pub(super) fn open_primary_ir_page(&mut self, identity: PrimaryIrPageIdentity) {
+    pub(super) fn show_ir_folder_disabled(&mut self) {
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        self.show_left_overlay_toast(text.text("toast-ir-folder-disabled"));
+    }
+
+    pub(super) fn open_primary_ir_page(
+        &mut self,
+        identity: PrimaryIrPageIdentity,
+        local_score_id: Option<i64>,
+    ) {
+        if let PrimaryIrPageIdentity::Chart { md5, sha256 } = &identity
+            && (crate::ir::folder_privacy::RequestPrivacy::Chart {
+                profile_root: self.boot.profile_paths.root_dir.clone(),
+                local_score_id,
+                sha256: sha256.clone(),
+                md5: md5.clone(),
+            })
+            .check()
+            .is_err()
+        {
+            self.show_ir_folder_disabled();
+            return;
+        }
         let text = Localizer::new(self.boot.profile_config.ui.locale());
         let Some(provider) = primary_ir_provider_for_profile(&self.boot.profile_config) else {
             self.show_left_overlay_toast(text.text("toast-primary-ir-not-configured"));
@@ -952,6 +986,7 @@ impl WinitApp {
                     path: result.scan_path.to_string_lossy().into_owned(),
                     enabled: true,
                     recursive: true,
+                    disable_ir: false,
                 });
             }
             self.jobs.download_registrations.push((id, result));

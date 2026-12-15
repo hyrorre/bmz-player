@@ -564,6 +564,7 @@ impl EguiLayer {
         if let Some(path) = self.merge_folders.poll() {
             song_scan_requests.push(SongScanRequest {
                 roots: vec![PathEntry {
+                    disable_ir: false,
                     path: crate::paths::normalize_library_path(&path.to_string_lossy()),
                     enabled: true,
                     recursive: true,

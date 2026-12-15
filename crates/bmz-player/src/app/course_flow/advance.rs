@@ -239,6 +239,7 @@ impl WinitApp {
         // Beatoraja behavior: if any chart in the course is Failed, the course
         // ends immediately and remaining charts are skipped.
         let failed = finished.result.clear_type == bmz_core::clear::ClearType::Failed;
+        course.folder_ir_disabled |= finished.summary.folder_ir_disabled;
         course.entry_results.push(CourseEntryResult { chart_id, finished });
         course.current_index += 1;
 

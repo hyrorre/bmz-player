@@ -241,8 +241,18 @@ mod tests {
     fn serialize_app_config_normalizes_and_deduplicates_song_roots() {
         let mut config = AppConfig::default();
         config.songs.roots = vec![
-            PathEntry { path: "//?/G:/BMS".to_string(), enabled: true, recursive: true },
-            PathEntry { path: "G:/BMS".to_string(), enabled: false, recursive: false },
+            PathEntry {
+                disable_ir: false,
+                path: "//?/G:/BMS".to_string(),
+                enabled: true,
+                recursive: true,
+            },
+            PathEntry {
+                disable_ir: false,
+                path: "G:/BMS".to_string(),
+                enabled: false,
+                recursive: false,
+            },
         ];
 
         let text = serialize_app_config(&config).unwrap();

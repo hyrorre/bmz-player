@@ -399,6 +399,7 @@ mod tests {
             kind: "dan".to_string(),
         };
         let result = CourseResultSummary {
+            folder_ir_disabled: false,
             course_id: 1,
             course_score_id: None,
             course_played_at: None,
@@ -465,6 +466,7 @@ mod tests {
             kind: "dan".to_string(),
         };
         let result = CourseResultSummary {
+            folder_ir_disabled: false,
             course_id: 1,
             course_score_id: None,
             course_played_at: None,
@@ -530,6 +532,7 @@ mod tests {
             kind: "dan".to_string(),
         };
         let result = CourseResultSummary {
+            folder_ir_disabled: false,
             course_id: 1,
             course_score_id: None,
             course_played_at: None,
@@ -598,6 +601,7 @@ mod tests {
             kind: "dan".to_string(),
         };
         let result = CourseResultSummary {
+            folder_ir_disabled: false,
             course_id: 1,
             course_score_id: None,
             course_played_at: None,
@@ -661,6 +665,7 @@ mod tests {
             kind: "course".to_string(),
         };
         let result = CourseResultSummary {
+            folder_ir_disabled: false,
             course_id: 1,
             course_score_id: None,
             course_played_at: None,
@@ -762,6 +767,7 @@ mod tests {
             target_max_combo: None,
             target_bp: None,
             target_clear_type: None,
+            folder_ir_disabled: false,
             ir_queued_jobs: 0,
             ir_last_error: None,
             ir_ineligible: Vec::new(),

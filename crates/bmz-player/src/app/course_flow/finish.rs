@@ -156,6 +156,10 @@ impl WinitApp {
     fn prepare_course_finish(&mut self, course: ActiveCourseSession) -> PreparedCourseFinish {
         let course_id = course.course_id;
         let course_identity = self.course_identity_with_stored(course_id);
+        let folder_ir_disabled = course.folder_ir_disabled
+            || course.entry_results.iter().any(|entry| entry.finished.summary.folder_ir_disabled)
+            || self.course_folder_ir_disabled(&course.ir_charts);
+        let ir_charts = course.ir_charts.clone();
         let any_autoplay = course.entry_results.iter().any(|entry| entry.finished.result.autoplay);
         let any_replay_playback =
             course.entry_results.iter().any(|entry| entry.finished.replay_playback);
@@ -219,6 +223,7 @@ impl WinitApp {
 
         let bokutachi_dan = crate::ir::bokutachi::dan::capture(&course);
         let mut course_result = course.into_result();
+        course_result.folder_ir_disabled = folder_ir_disabled;
         tracing::info!(
             title = %course_result.title,
             total_ex_score = course_result.total_ex_score,
@@ -278,6 +283,7 @@ impl WinitApp {
                     ln_policy: course_ln_policy,
                     rule_mode: course_rule_mode,
                     source: stored_course.source.clone(),
+                    folder_ir_disabled,
                     course_key: stored_course.definition.key.clone(),
                     title: stored_course.definition.title.clone(),
                     kind: identity.definition.kind.clone(),
@@ -299,23 +305,14 @@ impl WinitApp {
                     replays: replay_records,
                     achieved_trophies,
                 };
-                match self.boot.score_db.insert_course_score(&insert) {
+                match self.boot.score_db.insert_played_course_score(
+                    &insert,
+                    &ir_charts,
+                    &history_ids,
+                    !any_assist,
+                ) {
                     Ok(course_score_id) => {
-                        if !any_assist
-                            && let Err(error) = self
-                                .boot
-                                .score_db
-                                .tag_score_history_with_course(&history_ids, course_score_id)
-                        {
-                            tracing::warn!(
-                                %error,
-                                course_id,
-                                course_score_id,
-                                "failed to tag score_history rows with course_score_id"
-                            );
-                        }
-
-                        if !any_assist {
+                        if !any_assist && !folder_ir_disabled {
                             course_result.ir_ineligible =
                                 self.enqueue_ir_course_job(EnqueueIrCourseJobRequest {
                                     bokutachi_dan: &bokutachi_dan,

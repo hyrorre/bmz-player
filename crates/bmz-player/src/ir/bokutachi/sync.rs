@@ -38,17 +38,46 @@ pub(crate) fn has_accepted_import(db: &NetworkDatabase, job_id: i64) -> Result<b
     Ok(progress.import_id.is_some() && matches!(progress.phase.as_str(), "poll" | "completed"))
 }
 
+pub(super) fn defer_job(
+    db: &NetworkDatabase,
+    report: &mut IrSyncReport,
+    job_id: i64,
+    now: i64,
+    next: i64,
+    message: &str,
+) -> Result<bool> {
+    let updated = db.defer_bokutachi_job(job_id, now, next, message)?;
+    report.deferred += u32::from(updated);
+    Ok(updated)
+}
+
 pub(crate) async fn process(
     db: &mut NetworkDatabase,
     profile_root: &Path,
     provider: &IrProviderConfig,
     job: &IrScoreJobRecord,
     now: i64,
+    claimed_at: i64,
     explicit_resend: bool,
     report: &mut IrSyncReport,
 ) -> Result<()> {
     let result = step(db, profile_root, provider, job, now, explicit_resend, report).await;
     if let Err(error) = result {
+        if error.is::<crate::ir::folder_privacy::FolderIrDisabled>() {
+            if crate::ir::folder_privacy::hold_job_if_blocked(
+                db,
+                profile_root,
+                &profile_root.join("score.db"),
+                job,
+                claimed_at,
+            )? {
+                report.folder_held += 1;
+            } else {
+                db.release_claimed_ir_score_jobs(std::slice::from_ref(job), claimed_at)?;
+                report.processed = report.processed.saturating_sub(1);
+            }
+            return Ok(());
+        }
         if error.downcast_ref::<super::client::IneligibleChart>().is_some() {
             let message = format!("{error:#}");
             db.reject_bokutachi_chart(job.id, now, &message)?;
@@ -169,7 +198,13 @@ async fn step(
         db.save_bokutachi_progress(job.id, &serde_json::to_string(&progress)?)?;
         let _ = std::fs::remove_file(&receipt_path);
     }
-    let client = BokutachiClient::new(&ctx.origin)?;
+    let client = BokutachiClient::new(&ctx.origin)?.with_privacy(
+        crate::ir::folder_privacy::RequestPrivacy::Job {
+            profile_root: root.to_owned(),
+            score_db_path: root.join("score.db"),
+            job: Box::new(job.clone()),
+        },
+    );
     if let Some(import_id) = &progress.import_id {
         let accepted_at = progress.accepted_at.unwrap_or(0);
         let delay = match now.saturating_sub(accepted_at) {
@@ -184,7 +219,9 @@ async fn step(
                     && now.saturating_sub(accepted_at) < 120 =>
             {
                 let now = now.saturating_add(started.elapsed().as_secs() as i64);
-                db.defer_bokutachi_job(
+                defer_job(
+                    db,
+                    report,
                     job.id,
                     now,
                     now.saturating_add(delay),
@@ -199,7 +236,9 @@ async fn step(
         let now = now.saturating_add(started.elapsed().as_secs() as i64);
         match poll {
             PollResult::Failed { status: 404, .. } if now.saturating_sub(accepted_at) < 120 => {
-                db.defer_bokutachi_job(
+                defer_job(
+                    db,
+                    report,
                     job.id,
                     now,
                     now.saturating_add(delay),
@@ -217,13 +256,16 @@ async fn step(
                 report.record_failure(job.id, IrSyncFailureClass::Job, message);
             }
             PollResult::Ongoing => {
-                db.defer_bokutachi_job(
+                if defer_job(
+                    db,
+                    report,
                     job.id,
                     now,
                     now.saturating_add(delay),
                     "Bokutachi: accepted; registration is still in progress",
-                )?;
-                report.messages.push("Bokutachi: registration pending".into());
+                )? {
+                    report.messages.push("Bokutachi: registration pending".into());
+                }
             }
             PollResult::Completed { score_id, errors } => {
                 let message = errors
@@ -279,19 +321,23 @@ async fn step(
         "Bokutachi: this job belongs to another account; restore that account's API key"
     );
     if let Some(next) = db.bokutachi_origin_wait(&ctx.origin, now)? {
-        db.defer_bokutachi_job(
+        if defer_job(
+            db,
+            report,
             job.id,
             now,
             next,
             "Bokutachi: waiting for the submission rate limit",
-        )?;
-        report.messages.push("Bokutachi: registration pending (rate limit)".into());
+        )? {
+            report.messages.push("Bokutachi: registration pending (rate limit)".into());
+        }
         return Ok(());
     }
     if skip_if_locally_deleted_before_submit(db, job, now, report)? {
         return Ok(());
     }
     if progress.request.is_none() {
+        crate::ir::folder_privacy::check_job(root, &root.join("score.db"), job)?;
         let resolved = client.resolve(ctx.game, &payload.chart.sha256, payload.result.notes).await
             .map_err(|error| {
                 if crate::ir::http_error::status_code_from_error(&error) == Some(reqwest::StatusCode::NOT_FOUND) {
@@ -306,13 +352,16 @@ async fn step(
         db.save_bokutachi_progress(job.id, &serde_json::to_string(&progress)?)?;
     }
     if let Some(next) = db.reserve_bokutachi_post(&ctx.origin, now)? {
-        db.defer_bokutachi_job(
+        if defer_job(
+            db,
+            report,
             job.id,
             now,
             next,
             "Bokutachi: waiting for the submission rate limit",
-        )?;
-        report.messages.push("Bokutachi: registration pending (rate limit)".into());
+        )? {
+            report.messages.push("Bokutachi: registration pending (rate limit)".into());
+        }
         return Ok(());
     }
     let request = progress.request.as_ref().context("Bokutachi: missing prepared request")?;
@@ -325,6 +374,7 @@ async fn step(
     if skip_if_locally_deleted_before_submit(db, job, now, report)? {
         return Ok(());
     }
+    crate::ir::folder_privacy::check_job(root, &root.join("score.db"), job)?;
     let id = client.import(&credentials.access_token, request).await?;
     let now = now.saturating_add(started.elapsed().as_secs() as i64);
     progress.import_id = Some(id);
@@ -347,13 +397,16 @@ async fn step(
     if let Err(error) = receipt_result {
         tracing::warn!(%error, "Bokutachi receipt backup failed; accepted import saved in database");
     }
-    db.defer_bokutachi_job(
+    if defer_job(
+        db,
+        report,
         job.id,
         now,
         now.saturating_add(2),
         "Bokutachi: accepted; awaiting registration confirmation",
-    )?;
-    report.messages.push("Bokutachi: registration pending".into());
+    )? {
+        report.messages.push("Bokutachi: registration pending".into());
+    }
     Ok(())
 }
 

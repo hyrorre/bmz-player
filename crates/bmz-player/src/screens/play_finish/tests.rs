@@ -23,6 +23,86 @@ use super::*;
 use crate::config::profile_config::{SevenToNinePattern, SevenToNineRuleMode, SevenToNineType};
 
 #[test]
+fn folder_ir_disabled_play_keeps_local_results_and_subsequent_allowed_play_queues() {
+    use crate::config::profile_config::IrSendPolicyConfig;
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let mut boot = data.boot();
+    let folder = data.paths.data_dir.join("Unpublished");
+    std::fs::create_dir(&folder).unwrap();
+    let source = folder.join("song.bms");
+    std::fs::write(&source, "#TITLE Unpublished\n").unwrap();
+    boot.app_config.songs.roots.push(crate::config::app_config::PathEntry {
+        path: folder.to_string_lossy().into_owned(),
+        enabled: false,
+        recursive: false,
+        disable_ir: true,
+    });
+    crate::config::save::save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
+    let mut bmz = IrProviderConfig::bmz_ir();
+    bmz.enabled = true;
+    bmz.provider_key = "bmz".into();
+    bmz.account_id = "test-account".into();
+    bmz.send_policy = IrSendPolicyConfig::Always;
+    let config = IrConfig { providers: vec![bmz], ..Default::default() };
+    let mut s = session();
+    s.state = PlayState::Finished;
+    s.score.judges.fast_pgreat = 1;
+    s.score.past_notes = 1;
+    s.score.combo = 1;
+    s.score.max_combo = 1;
+    s.replay_recorder.events.push(ReplayEvent {
+        applied_after: None,
+        lane: Lane::Key1,
+        kind: InputKind::Press,
+        time: TimeUs(0),
+        device_kind: InputDeviceKind::Keyboard,
+        scratch_direction: None,
+    });
+    let privacy =
+        crate::ir::folder_privacy::PlayIrPrivacy { source: Some(source), ..Default::default() };
+    let finish = |boot: &mut crate::bootstrap::BootstrappedApp, at| {
+        finish_session_result(
+            &mut boot.score_db,
+            &mut boot.network_db,
+            FinishSessionResultRequest {
+                ir_privacy: Some(&privacy),
+                profile_paths: &boot.profile_paths,
+                replay_config: &boot.profile_config.replay,
+                ir_config: &config,
+                session: &s,
+                played_at: at,
+                applied_arrange: &AppliedArrange::default(),
+                source_ln_profile: ChartLnProfile::from_chart(&s.chart),
+                chart_length_ms: None,
+                play_duration_ms: None,
+                target_ex_score: None,
+                score_key: score_key(&s),
+                practice_mode: false,
+                finish_mode: FinishResultMode::Normal,
+            },
+        )
+        .unwrap()
+    };
+    let first = finish(&mut boot, 100);
+    assert!(first.summary.folder_ir_disabled);
+    assert_eq!(first.summary.ir_queued_jobs, 0);
+    assert!(!first.stored.replay_path.is_empty());
+    assert!(boot.score_db.play_ir_privacy(first.stored.score_history_id).unwrap().disabled);
+    assert!(boot.network_db.pending_ir_score_jobs(100, 100).unwrap().is_empty());
+    let best = boot.score_db.best_scores_for_charts(&[score_key(&s)]).unwrap().remove(0);
+    assert_eq!((best.ex_score, best.play_count), (2, 1));
+    assert_eq!(boot.score_db.recent_history(10, 0).unwrap().len(), 1);
+
+    boot.app_config.songs.roots.clear();
+    crate::config::save::save_app_config(&data.paths.config_toml, &boot.app_config).unwrap();
+    let second = finish(&mut boot, 200);
+    assert!(!second.summary.folder_ir_disabled);
+    assert_eq!(second.summary.ir_queued_jobs, 1);
+    assert!(boot.score_db.play_ir_privacy(first.stored.score_history_id).unwrap().disabled);
+    assert!(!boot.score_db.play_ir_privacy(second.stored.score_history_id).unwrap().disabled);
+}
+
+#[test]
 fn bokutachi_course_stage_device_policy_and_later_failure_are_independent() {
     use crate::config::profile_config::IrSendPolicyConfig;
     use crate::ir::types::IrScoreSubmission;
@@ -70,6 +150,7 @@ fn bokutachi_course_stage_device_policy_and_later_failure_are_independent() {
                 &mut scores,
                 &mut network,
                 FinishSessionResultRequest {
+                    ir_privacy: None,
                     profile_paths: &paths,
                     replay_config: &ReplayConfig {
                         auto_save: false,
@@ -239,6 +320,7 @@ fn bokutachi_enqueues_only_verified_new_native_scores_and_display_battles() {
                 &mut score_db,
                 &mut network_db,
                 FinishSessionResultRequest {
+                    ir_privacy: None,
                     profile_paths: &paths,
                     replay_config: &ReplayConfig {
                         auto_save: false,
@@ -342,6 +424,7 @@ fn last_play_result_uses_saved_attempt_including_clear_only_and_excludes_unsaved
             &mut score_db,
             &mut network_db,
             FinishSessionResultRequest {
+                ir_privacy: None,
                 profile_paths: &paths,
                 replay_config: &ReplayConfig {
                     auto_save: false,
@@ -429,6 +512,7 @@ fn latency_stall_test_never_persists_manual_result() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay,
             ir_config: &ir,
@@ -719,6 +803,7 @@ fn finish_session_result_returns_summary() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &all_ir_providers(),
@@ -781,6 +866,7 @@ fn finish_session_result_returns_summary() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -831,6 +917,7 @@ fn finish_session_result_course_stage_rounds_summary_clear_type() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -907,6 +994,7 @@ fn helper_course_stage_payload_uses_finished_lamp_and_original_bp() {
             &mut scores,
             &mut network,
             FinishSessionResultRequest {
+                ir_privacy: None,
                 profile_paths: &paths,
                 replay_config: &ReplayConfig {
                     auto_save: false,
@@ -985,6 +1073,7 @@ fn failed_song_ir_matches_local_misses_and_only_queues_an_improvement() {
                 &mut score_db,
                 &mut network_db,
                 FinishSessionResultRequest {
+                    ir_privacy: None,
                     profile_paths: &paths,
                     replay_config: &ReplayConfig {
                         auto_save: false,
@@ -1087,6 +1176,7 @@ fn seven_to_nine_7k_rule_enqueues_ir_as_source_7k() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &ir_config,
@@ -1144,6 +1234,7 @@ fn finish_session_result_once_reuses_cached_result() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultOnceRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -1166,6 +1257,7 @@ fn finish_session_result_once_reuses_cached_result() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultOnceRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -1217,6 +1309,7 @@ fn finish_session_result_skips_storage_for_autoplay() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -1278,6 +1371,7 @@ fn finish_session_result_skips_all_storage_for_key_mode_conversion() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -1332,6 +1426,7 @@ fn finish_session_result_skips_storage_for_replay_playback() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -1468,6 +1563,7 @@ fn finish_settled_session_result_accepts_playing_session_after_judgement() {
         &mut score_db,
         &mut network_db,
         FinishSessionResultOnceRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -1535,6 +1631,7 @@ fn spawned_settled_session_result_persists_on_background_worker() {
     let effective_target = crate::select_options::ResolvedTarget::new("IR_TOP", 1);
     let pending = spawn_settled_session_result(
         FinishSessionResultOnceRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -1638,6 +1735,7 @@ fn directly_owned_session_saves_its_settled_gauge_end_points() {
     // Asynchronous settled save path.
     let pending = spawn_settled_session_result(
         FinishSessionResultOnceRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &replay_config,
             ir_config: &crate::config::profile_config::IrConfig::default(),
@@ -1841,6 +1939,7 @@ fn manual_stop_adds_only_elapsed_time_to_player_stats() {
             &mut scores,
             &mut open_network_db(),
             FinishSessionResultRequest {
+                ir_privacy: None,
                 profile_paths: &profile_paths(root.path()),
                 replay_config: &replay_config,
                 ir_config: &IrConfig::default(),
@@ -2067,6 +2166,7 @@ fn assert_recorded_stop_round_trip(
         &mut score_db,
         &mut open_network_db(),
         FinishSessionResultOnceRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &ReplayConfig {
                 auto_save: true,
@@ -2503,6 +2603,7 @@ fn replay_size_limit_preserves_local_replay_and_only_omits_oversized_uploads() {
             &mut scores,
             &mut network,
             FinishSessionResultRequest {
+                ir_privacy: None,
                 profile_paths: &paths,
                 replay_config: &ReplayConfig {
                     auto_save: true,
@@ -2578,6 +2679,7 @@ fn ir_ineligibility_is_recorded_per_provider_separately_from_send_policy() {
             &mut scores,
             &mut network,
             FinishSessionResultRequest {
+                ir_privacy: None,
                 profile_paths: &paths,
                 replay_config: &ReplayConfig {
                     auto_save: false,
@@ -2655,6 +2757,7 @@ fn double_battle_saves_separate_bests_and_enqueues_only_supported_ir_providers()
                 &mut scores,
                 &mut network,
                 FinishSessionResultRequest {
+                    ir_privacy: None,
                     profile_paths: &paths,
                     replay_config: &ReplayConfig {
                         auto_save: false,
@@ -2766,6 +2869,7 @@ fn finish_with_all_providers(
         score_db,
         network_db,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: paths,
             replay_config: &ReplayConfig {
                 auto_save: false,
@@ -2886,6 +2990,7 @@ fn compared_rules_only_store_and_submit_the_primary_attempt() {
         &mut score,
         &mut network,
         FinishSessionResultRequest {
+            ir_privacy: None,
             profile_paths: &paths,
             replay_config: &ReplayConfig {
                 auto_save: true,
@@ -3120,6 +3225,7 @@ fn complete_song_policy_skips_manually_stopped_play() {
             &mut score_db,
             &mut network_db,
             FinishSessionResultRequest {
+                ir_privacy: None,
                 profile_paths: &paths,
                 replay_config: &replay_config,
                 ir_config: &ir_config,

@@ -87,6 +87,7 @@ fn shared_http_archive_registers_multiple_chart_hashes_before_completion() {
     );
     db.set_configured_song_roots(&config.songs.roots).unwrap();
     let roots = vec![PathEntry {
+        disable_ir: false,
         path: scans[0].1.scan_path.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
@@ -457,6 +458,7 @@ fn retry_of_missing_chart_refetches_an_updated_archive_without_deleting_old_song
     let mut config = AppConfig::default();
     config.scan.use_everything = false;
     db.set_configured_song_roots(&[PathEntry {
+        disable_ir: false,
         path: old.root_dir.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
@@ -466,6 +468,7 @@ fn retry_of_missing_chart_refetches_an_updated_archive_without_deleting_old_song
         crate::storage::scan::scan_song_roots(
             db,
             &[PathEntry {
+                disable_ir: false,
                 path: dir.to_string_lossy().into_owned(),
                 enabled: true,
                 recursive: true,
@@ -590,6 +593,7 @@ fn register_scans(
     let roots: Vec<_> = scans
         .iter()
         .map(|(_, result)| PathEntry {
+            disable_ir: false,
             path: result.scan_path.to_string_lossy().into_owned(),
             enabled: true,
             recursive: true,
@@ -795,6 +799,7 @@ fn differential_download_preserves_existing_files_and_falls_back_to_full_package
             std::fs::write(moon.join("bell.wav"), b"moon").unwrap();
         }
         let roots = [PathEntry {
+            disable_ir: false,
             path: crate::paths::normalize_library_path(&songs.to_string_lossy()),
             enabled: true,
             recursive: true,

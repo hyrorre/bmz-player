@@ -2,6 +2,22 @@ use super::*;
 use crate::storage::import_counts::{CourseDetails, CourseImportOutcome, ImportCounts};
 
 impl ScoreDatabase {
+    pub(crate) fn insert_played_course_score(
+        &mut self,
+        record: &CourseScoreInsert,
+        sources: &[crate::ir::folder_privacy::CourseIrChart],
+        history_ids: &[i64],
+        link_history: bool,
+    ) -> Result<i64> {
+        super::super::course_score_db::insert_played_course_score(
+            &mut self.conn,
+            record,
+            sources,
+            history_ids,
+            link_history,
+        )
+    }
+
     pub fn insert_course_score(&mut self, record: &CourseScoreInsert) -> Result<i64> {
         super::super::course_score_db::insert_course_score(&mut self.conn, record)
     }

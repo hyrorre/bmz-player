@@ -11,7 +11,7 @@ pub(super) enum SubmittedIrJob {
     SkippedLostLease,
     Replay,
     Attestation(SubmissionReceipt),
-    Score { request_json: String, response_json: String, include_ranking: bool },
+    Score { request_json: String, response_json: String, include_ranking: bool, queue_replay: bool },
 }
 
 pub(super) enum PreSendSkip {
@@ -29,9 +29,9 @@ pub(super) enum FailureStage<'a> {
 /// DB operations to network submission helpers.
 pub(super) struct PreSendDeleteCheck<'a> {
     network_db: &'a mut NetworkDatabase,
-    job_id: i64,
-    kind: IrJobKind,
-    local_score_id: i64,
+    job: &'a IrScoreJobRecord,
+    profile_root: &'a Path,
+    score_db_path: &'a Path,
     sync_base_now: i64,
     sync_started: std::time::Instant,
     lease: &'a mut crate::storage::network_db::IrSendingLease,
@@ -40,38 +40,49 @@ pub(super) struct PreSendDeleteCheck<'a> {
 impl<'a> PreSendDeleteCheck<'a> {
     pub(super) fn new(
         network_db: &'a mut NetworkDatabase,
-        job: &IrScoreJobRecord,
+        job: &'a IrScoreJobRecord,
+        profile_root: &'a Path,
+        score_db_path: &'a Path,
         sync_base_now: i64,
         sync_started: std::time::Instant,
         lease: &'a mut crate::storage::network_db::IrSendingLease,
     ) -> Self {
-        Self {
-            network_db,
-            job_id: job.id,
-            kind: job.kind,
-            local_score_id: job.local_score_id,
-            sync_base_now,
-            sync_started,
-            lease,
-        }
+        Self { network_db, job, profile_root, score_db_path, sync_base_now, sync_started, lease }
+    }
+
+    #[cfg(test)]
+    pub(super) fn for_test(
+        network_db: &'a mut NetworkDatabase,
+        job: &'a IrScoreJobRecord,
+        sync_base_now: i64,
+        sync_started: std::time::Instant,
+        lease: &'a mut crate::storage::network_db::IrSendingLease,
+    ) -> Self {
+        Self::new(network_db, job, Path::new(""), Path::new(""), sync_base_now, sync_started, lease)
     }
 
     pub(super) fn check(&mut self) -> Result<crate::storage::network_db::ClaimedJobDeleteState> {
+        self.check_privacy()?;
         self.network_db.check_claimed_ir_score_job_delete_state(
-            self.job_id,
-            self.kind,
-            self.local_score_id,
+            self.job.id,
+            self.job.kind,
+            self.job.local_score_id,
         )
+    }
+
+    pub(super) fn check_privacy(&self) -> Result<()> {
+        crate::ir::folder_privacy::check_job(self.profile_root, self.score_db_path, self.job)
     }
 
     /// Persist rianIR's unknown-outcome auto-retry hold immediately before executing the
     /// outbound HTTP POST, checking sending-lease ownership and advancing the lease timestamp
     /// to the pre-POST moment. Returns `Ok(false)` when lease ownership has already been lost.
     pub(super) fn mark_rian_in_flight(&mut self) -> Result<bool> {
+        self.check_privacy()?;
         let in_flight_now =
             self.sync_base_now.saturating_add(self.sync_started.elapsed().as_secs() as i64);
         let persisted = self.network_db.mark_ir_score_job_rian_in_flight(
-            self.job_id,
+            self.job.id,
             *self.lease,
             in_flight_now,
         )?;
@@ -144,9 +155,16 @@ pub(super) async fn submit_ir_job(
                 )
                 .await?
                 {
-                    Ok((request_json, response_json)) => {
-                        Ok(SubmittedIrJob::Score { request_json, response_json, include_ranking })
-                    }
+                    Ok((request_json, response_json)) => Ok(SubmittedIrJob::Score {
+                        request_json,
+                        response_json,
+                        include_ranking,
+                        queue_replay: crate::ir::folder_privacy::may_queue_replay(
+                            profile_root,
+                            pre_send_check.score_db_path,
+                            job,
+                        ),
+                    }),
                     Err(PreSendSkip::Deleted(skipped)) => {
                         Ok(SubmittedIrJob::SkippedBeforeSend(skipped))
                     }
@@ -162,9 +180,12 @@ pub(super) async fn submit_ir_job(
                 )
                 .await?
                 {
-                    Some((request_json, response_json)) => {
-                        Ok(SubmittedIrJob::Score { request_json, response_json, include_ranking })
-                    }
+                    Some((request_json, response_json)) => Ok(SubmittedIrJob::Score {
+                        request_json,
+                        response_json,
+                        include_ranking,
+                        queue_replay: false,
+                    }),
                     None => Ok(SubmittedIrJob::SkippedLostLease),
                 }
             }
@@ -446,7 +467,12 @@ impl JobCompletion<'_> {
                 self.log_success(&receipt);
                 self.mark_succeeded()?;
             }
-            SubmittedIrJob::Score { request_json, response_json, include_ranking } => {
+            SubmittedIrJob::Score {
+                request_json,
+                response_json,
+                include_ranking,
+                queue_replay,
+            } => {
                 let parsed =
                     serde_json::from_str::<crate::ir::types::IrSubmitResponse>(&response_json).ok();
                 if include_ranking
@@ -476,7 +502,7 @@ impl JobCompletion<'_> {
                     .unwrap_or_default();
                 let receipt = SubmissionReceipt { remote_score_id, request_json, response_json };
                 // Completing the score and scheduling its replay stay in one DB transaction.
-                if let Err(error) = self.complete_score(&receipt) {
+                if let Err(error) = self.complete_score(&receipt, queue_replay) {
                     let error = if stop_auto_retry_on_completion_failure {
                         error.context(crate::ir::rian_ir::RianSubmissionFailure::Unknown)
                     } else {
@@ -517,8 +543,12 @@ impl JobCompletion<'_> {
         )
     }
 
-    fn complete_score(&mut self, receipt: &SubmissionReceipt) -> Result<()> {
-        let replay_job = replay_job_for_score(self.job, &receipt.remote_score_id, self.now)?;
+    fn complete_score(&mut self, receipt: &SubmissionReceipt, queue_replay: bool) -> Result<()> {
+        let replay_job = if queue_replay {
+            replay_job_for_score(self.job, &receipt.remote_score_id, self.now)?
+        } else {
+            None
+        };
         let log_path = self.log_success(receipt);
         self.network_db.complete_ir_score_job(
             &NewIrScoreSubmission {

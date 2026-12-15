@@ -459,6 +459,18 @@ impl WinitApp {
         let Some(sha256) = self.select.ir_battle.source_sha256 else {
             return;
         };
+        let chart_hash = crate::storage::common::hash_to_hex(&sha256);
+        if crate::ir::folder_privacy::check_chart(
+            &self.boot.profile_paths.root_dir,
+            None,
+            Some(&chart_hash),
+            None,
+        )
+        .is_err()
+        {
+            self.show_ir_folder_disabled();
+            return;
+        }
         let key_mode =
             self.select_ir_battle_source().map(|(_, _, key_mode)| key_mode).unwrap_or_default();
         let is_bms_ir =
@@ -528,15 +540,16 @@ impl WinitApp {
                     &provider_key,
                     &provider.base_url,
                     &score_id,
+                    &sha256,
                 )
                 .await;
                 bms_ir_battle_target(provider_key, entry, ghost)
             } else {
                 download_ir_battle_target(
+                    &profile_root,
                     &provider.base_url,
                     &provider_key,
                     &score_id,
-                    chart_id,
                     sha256,
                     key_mode,
                     ln_policy,
@@ -833,10 +846,10 @@ fn select_ir_battle_close_sound(
 }
 
 async fn download_ir_battle_target(
+    profile_root: &Path,
     base_url: &str,
     provider: &str,
     score_id: &str,
-    _chart_id: i64,
     chart_sha256: [u8; 32],
     key_mode: KeyMode,
     ln_policy: crate::ln_policy::LnScorePolicy,
@@ -847,7 +860,12 @@ async fn download_ir_battle_target(
         return Err(crate::ir::bokutachi::unsupported());
     }
     let client = crate::ir::bmz_official::BmzOfficialIrClient::anonymous(base_url)?;
-    let (bytes, metadata) = client.download_replay_with_metadata(score_id).await?;
+    let chart_hash = crate::storage::common::hash_to_hex(&chart_sha256);
+    let (bytes, metadata) = client
+        .download_replay_checked(score_id, || {
+            crate::ir::folder_privacy::check_chart(profile_root, None, Some(&chart_hash), None)
+        })
+        .await?;
     if metadata.status.as_deref() != Some("verified") {
         anyhow::bail!("IR replay is not verified");
     }

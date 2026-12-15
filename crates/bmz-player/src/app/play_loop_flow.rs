@@ -172,6 +172,7 @@ impl WinitApp {
                         &mut self.boot.score_db,
                         &mut self.boot.network_db,
                         crate::screens::play_finish::FinishSessionResultOnceRequest {
+                            ir_privacy: Some(&active_play.running.ir_privacy),
                             profile_paths: &self.boot.profile_paths,
                             replay_config: &self.boot.profile_config.replay,
                             ir_config: &self.boot.profile_config.ir,
@@ -297,6 +298,7 @@ impl WinitApp {
         });
         match crate::screens::play_finish::spawn_settled_session_result(
             crate::screens::play_finish::FinishSessionResultOnceRequest {
+                ir_privacy: Some(&active_play.running.ir_privacy),
                 profile_paths: &self.boot.profile_paths,
                 replay_config: &self.boot.profile_config.replay,
                 ir_config: &self.boot.profile_config.ir,

@@ -230,7 +230,9 @@ fn build_ir_manual_status(
     } else if let Some(outcome) = &snapshot.last_outcome {
         let color = match outcome.status {
             IrManualOutcomeStatus::Completed => egui::Color32::LIGHT_GREEN,
-            IrManualOutcomeStatus::Cancelled => ui.visuals().text_color(),
+            IrManualOutcomeStatus::Cancelled | IrManualOutcomeStatus::FolderIrDisabled => {
+                ui.visuals().text_color()
+            }
             _ => egui::Color32::LIGHT_RED,
         };
         ui.horizontal_wrapped(|ui| {

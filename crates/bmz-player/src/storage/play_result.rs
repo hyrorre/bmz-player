@@ -40,6 +40,7 @@ pub struct StoredPlayResult {
 
 #[derive(Debug, Clone)]
 pub struct StorePlayResultRequest {
+    pub(crate) ir_privacy: crate::ir::folder_privacy::PlayIrPrivacy,
     pub played_at: i64,
     pub playtime_seconds: u32,
     pub ln_policy: LnScorePolicy,
@@ -209,10 +210,11 @@ pub fn store_play_result(
     );
     record.clear_type = request.mode.stored_clear_type(result.clear_type);
     let score_history_id = if request.update_score {
-        score_db.insert_score_with_kaleid(
+        score_db.insert_play_score(
             &record,
             request.mode.score_insert_mode(),
             request.kaleid.as_ref(),
+            &request.ir_privacy,
         )?
     } else {
         score_db.update_score_clear_only(&record)?;

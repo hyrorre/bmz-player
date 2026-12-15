@@ -243,6 +243,7 @@ fn result_favorites_route_keys_skin_events_and_course_boundaries_without_skin_bu
     app.result.result_exit = None;
 
     app.result.finished_course = Some(CourseResultSummary {
+        folder_ir_disabled: false,
         course_id: 1,
         course_score_id: None,
         course_played_at: None,

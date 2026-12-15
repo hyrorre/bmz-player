@@ -126,6 +126,7 @@ pub(super) fn course_result_summary_for_skin(course: &CourseResultSummary) -> Re
         target_max_combo: None,
         target_bp: None,
         target_clear_type: None,
+        folder_ir_disabled: course.folder_ir_disabled,
         ir_queued_jobs: course.entry_summaries.iter().map(|summary| summary.ir_queued_jobs).sum(),
         ir_last_error: course
             .entry_summaries
@@ -412,6 +413,7 @@ pub(super) fn debug_boot_result_summary() -> ResultSummary {
         target_max_combo: Some(594),
         target_bp: Some(10),
         target_clear_type: Some(ClearType::Hard),
+        folder_ir_disabled: false,
         ir_queued_jobs: 0,
         ir_last_error: None,
         ir_ineligible: Vec::new(),

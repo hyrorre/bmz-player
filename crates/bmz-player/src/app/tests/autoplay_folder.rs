@@ -99,6 +99,7 @@ fn archive_folder_autoplay_follows_groups_and_stops_below_song_folders() {
         path: boot.app_paths.data_dir.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
+        disable_ir: false,
     }];
     let report = crate::storage::scan::scan_song_roots(
         &mut boot.library_db,
@@ -424,6 +425,7 @@ fn builtin_virtual_folder_autoplay_walks_queries_new_songs_and_clear_types() {
         path: boot.app_paths.data_dir.to_string_lossy().into_owned(),
         enabled: true,
         recursive: true,
+        disable_ir: false,
     }];
     let sha = boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
     boot.score_db

@@ -338,7 +338,12 @@ mod tests {
         configure_connection(&conn).unwrap();
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
         let db = LibraryDatabase::from_connection(conn);
-        let root = PathEntry { path: "/old/partial".into(), enabled: true, recursive: true };
+        let root = PathEntry {
+            path: "/old/partial".into(),
+            enabled: true,
+            recursive: true,
+            disable_ir: false,
+        };
         db.set_configured_song_roots(&[]).unwrap();
         db.register_partial_song_roots(&[root]).unwrap();
         drop(db);
@@ -353,7 +358,12 @@ mod tests {
 
     #[test]
     fn scope_membership_respects_boundaries_recursion_and_windows_paths() {
-        let mut root = PathEntry { path: "C:/BMS/".into(), enabled: false, recursive: false };
+        let mut root = PathEntry {
+            path: "C:/BMS/".into(),
+            enabled: false,
+            recursive: false,
+            disable_ir: false,
+        };
         assert!(song_root_contains_file(&root, "C:/BMS/song.bms"));
         assert!(!song_root_contains_file(&root, "C:/BMS-old/song.bms"));
         assert!(!song_root_contains_file(&root, "C:/BMS/sub/song.bms"));
@@ -385,6 +395,7 @@ mod tests {
             path: alias_root.to_string_lossy().into_owned(),
             enabled: false,
             recursive: true,
+            disable_ir: false,
         }];
         db.set_configured_song_roots(&roots).unwrap();
         let scope = SongRootScope::load(&db.conn).unwrap();
@@ -423,6 +434,7 @@ mod tests {
             path: offline_root.clone(),
             enabled: false,
             recursive: true,
+            disable_ir: false,
         }])
         .unwrap();
         let offline_scope = SongRootScope::load(&db.conn).unwrap();
@@ -436,8 +448,12 @@ mod tests {
     fn scope_loads_legacy_json_without_canonical_paths() {
         let mut conn = Connection::open_in_memory().unwrap();
         run_migrations(&mut conn, LIBRARY_MIGRATIONS).unwrap();
-        let roots =
-            vec![PathEntry { path: "/offline/songs".into(), enabled: false, recursive: true }];
+        let roots = vec![PathEntry {
+            path: "/offline/songs".into(),
+            enabled: false,
+            recursive: true,
+            disable_ir: false,
+        }];
         conn.execute(
             "INSERT INTO library_song_scope (id, roots_json) VALUES (1, ?1)",
             [serde_json::to_string(&roots).unwrap()],
@@ -463,6 +479,7 @@ mod tests {
                 path: path.to_string_lossy().into_owned(),
                 enabled: true,
                 recursive: true,
+                disable_ir: false,
             });
         }
         let mut conn = Connection::open_in_memory().unwrap();

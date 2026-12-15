@@ -12,6 +12,13 @@ pub(super) async fn ranking(
     limit: u32,
 ) -> Result<()> {
     let provider = primary_provider(profile)?;
+    let guard = crate::ir::folder_privacy::RequestPrivacy::Chart {
+        local_score_id: None,
+        profile_root: profile_paths.root_dir.clone(),
+        sha256: Some(sha256.to_owned()),
+        md5: None,
+    };
+    guard.check()?;
     if crate::ir::bms_ir::is_bms_ir_config(provider)
         || crate::ir::rian_ir::is_rian_ir_config(provider)
     {
@@ -42,6 +49,7 @@ pub(super) async fn ranking(
         )
         .await
         .ok();
+        guard.check()?;
         let result = crate::ir::rian_ir::RianIrClient::new(&provider.base_url)?
             .fetch_ranking(
                 sha256,
@@ -65,6 +73,7 @@ pub(super) async fn ranking(
         )
         .await?;
         let result = crate::ir::bms_ir::BmsIrClient::new(&provider.base_url)?
+            .with_privacy(guard)
             .fetch_ranking(
                 sha256,
                 // The CLI only receives a sha256, so there is no MD5 to forward.
@@ -97,6 +106,7 @@ pub(super) async fn ranking(
         client.set_access_token(credentials.access_token);
     }
 
+    guard.check()?;
     let result = client
         .fetch_ranking(
             sha256,
@@ -179,10 +189,30 @@ pub(super) async fn attest_submitted_scores(
 
     let (provider_key, account_id) = resolve_local_upload_target(&profile.ir, provider)?;
     let mut network_db = NetworkDatabase::open(&profile_paths.network_db)?;
-    let enqueued = network_db.enqueue_ir_score_attestation_jobs(
+    crate::ir::folder_privacy::JobPrivacyCheck::reconsider_holds(
+        &profile_paths.root_dir,
+        &profile_paths.score_db,
+        &mut network_db,
+    )?;
+    let score_db = ScoreDatabase::open(&profile_paths.score_db)?;
+    let policy = crate::ir::folder_privacy::FolderPrivacy::load(&profile_paths.root_dir)?;
+    let library = crate::ir::folder_privacy::open_library(&profile_paths.root_dir, &policy)?;
+    let enqueued = network_db.enqueue_allowed_ir_score_attestation_jobs(
         &provider_key,
         &account_id,
         now_unix_seconds(),
+        |id| {
+            if score_db.play_ir_privacy(id)?.disabled {
+                return Ok(false);
+            }
+            let Some(library) = &library else {
+                return Ok(true);
+            };
+            let Some(sha256) = score_db.chart_sha256_for_history(id)? else {
+                return Ok(false);
+            };
+            Ok(!policy.blocks_history(&score_db, library, id, &sha256)?)
+        },
     )?;
     println!("provider: {provider_key}");
     println!("account: {account_id}");
@@ -232,7 +262,7 @@ pub(super) async fn attest_submitted_scores(
         if !all || remaining == 0 {
             return Ok(());
         }
-        if report.submitted == 0 {
+        if report.processed == 0 {
             bail!(
                 "score attestation is waiting for an existing sending job; rerun after its 5-minute lease expires"
             );

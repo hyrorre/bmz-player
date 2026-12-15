@@ -30,6 +30,7 @@ pub struct IrManualResendReport {
     pub failed: u32,
     /// claimできなかったjob数（別の主体が送信中、または既に成功済み・他のjobに置き換わった）。
     pub skipped_busy: u32,
+    pub folder_held: u32,
     pub messages: Vec<String>,
     pub cancelled: bool,
 }
@@ -86,6 +87,7 @@ fn resend_report_from_sync(report: IrSyncReport) -> IrManualResendReport {
         submitted: report.submitted,
         failed: report.failed,
         skipped_busy: u32::from(!claimed),
+        folder_held: report.folder_held,
         messages: report.messages,
         cancelled: false,
     }
@@ -123,9 +125,14 @@ pub async fn resend_failed_jobs(
         network_db,
         ctx.score_db,
     )?;
+    crate::ir::folder_privacy::JobPrivacyCheck::reconsider_holds(
+        ctx.profile_root,
+        ctx.score_db,
+        network_db,
+    )?;
     let failed_count =
         network_db.ir_score_job_status_counts(Some(provider_key), Some(account_id))?.failed;
-    let targets = network_db.list_ir_score_jobs(&IrScoreJobListFilter {
+    let failed = network_db.list_ir_score_jobs(&IrScoreJobListFilter {
         provider: Some(provider_key),
         account_id: Some(account_id),
         kinds: &[],
@@ -133,6 +140,13 @@ pub async fn resend_failed_jobs(
         limit: failed_count,
         offset: 0,
     })?;
+    let targeted = u32::try_from(failed.len()).unwrap_or(u32::MAX);
+    let mut targets = Vec::with_capacity(failed.len());
+    for job in failed {
+        if !network_db.ir_folder_holds_job(job.id)? {
+            targets.push(job);
+        }
+    }
     let limit = u32::try_from(targets.len()).unwrap_or(u32::MAX);
     // BMZ IR の score job はまとめて送り、それ以外（replay・コース・他の IR）は1件ずつ送る。
     let batch_capable =
@@ -145,7 +159,11 @@ pub async fn resend_failed_jobs(
         .saturating_add(estimated_sync_seconds(limit.saturating_sub(batch_count), false));
     progress(IrManualProgress::SyncStarted { limit, estimated_seconds });
 
-    let mut total = IrManualResendReport { targeted: limit, ..IrManualResendReport::default() };
+    let mut total = IrManualResendReport {
+        targeted,
+        folder_held: targeted.saturating_sub(limit),
+        ..IrManualResendReport::default()
+    };
     let mut processed = 0_u32;
     let mut next_delay = Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS);
     let chunks = batch_targets.chunks(IR_BATCH_MAX_SCORES as usize).collect::<Vec<_>>();
@@ -207,6 +225,7 @@ pub async fn resend_failed_jobs(
         total.submitted = total.submitted.saturating_add(step.report.submitted);
         total.failed = total.failed.saturating_add(step.report.failed);
         total.skipped_busy = total.skipped_busy.saturating_add(count.saturating_sub(step.jobs));
+        total.folder_held = total.folder_held.saturating_add(step.report.folder_held);
         total.messages.extend(step.report.messages.iter().cloned());
         next_delay = step.spacing(
             Duration::from_millis(IR_CLI_SYNC_JOB_SPACING_MS),
@@ -267,6 +286,7 @@ pub async fn resend_failed_jobs(
                 total.submitted = total.submitted.saturating_add(report.submitted);
                 total.failed = total.failed.saturating_add(report.failed);
                 total.skipped_busy = total.skipped_busy.saturating_add(report.skipped_busy);
+                total.folder_held = total.folder_held.saturating_add(report.folder_held);
                 total.messages.extend(report.messages);
                 if rate_limited {
                     break;

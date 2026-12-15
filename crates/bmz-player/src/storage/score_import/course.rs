@@ -109,6 +109,7 @@ pub(super) fn lr2_course_score_insert(
         title: target.title.clone(),
         kind: target.kind.clone(),
         constraints_json: target.constraints_json.clone(),
+        folder_ir_disabled: false,
         chart_sha256s_json: target.chart_sha256s_json.clone(),
         ex_score: row.perfect * 2 + row.great,
         max_ex_score: row.total_notes * 2,
