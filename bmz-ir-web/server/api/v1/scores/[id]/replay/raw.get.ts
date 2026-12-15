@@ -21,8 +21,6 @@ export default defineEventHandler(async (event) => {
       format: true,
       hash: true,
       sizeBytes: true,
-      storageEncoding: true,
-      storedSizeBytes: true,
     },
     where: eq(schema.replayObjects.scoreId, scoreId),
   })
@@ -35,7 +33,7 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 404, statusMessage: 'Replay object is not available' })
   }
 
-  const file = await readReplayFile(stored, replay, 'download')
+  const file = await readReplayFile(stored, replay)
   if (!file?.verified)
     throw createError({ statusCode: 409, statusMessage: 'Replay integrity mismatch' })
   const { bytes } = file

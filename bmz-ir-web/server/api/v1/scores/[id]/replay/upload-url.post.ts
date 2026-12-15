@@ -87,8 +87,6 @@ export default defineEventHandler(async (event) => {
         format: values.format,
         status: values.status,
         sizeBytes: null,
-        storageEncoding: 'identity',
-        storedSizeBytes: null,
         updatedAt: values.updatedAt,
       },
       // Do not lose the path of a PUT that completed after the snapshot. It

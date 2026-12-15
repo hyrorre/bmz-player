@@ -445,10 +445,6 @@ export const replayObjects = sqliteTable(
       .notNull()
       .default('metadata_only'),
     sizeBytes: integer('size_bytes'),
-    storageEncoding: text('storage_encoding', { enum: ['identity', 'gzip'] })
-      .notNull()
-      .default('identity'),
-    storedSizeBytes: integer('stored_size_bytes'),
     createdAt: integer('created_at', { mode: 'timestamp_ms' })
       .notNull()
       .default(sql`(unixepoch('subsec') * 1000)`),
@@ -457,7 +453,6 @@ export const replayObjects = sqliteTable(
       .default(sql`(unixepoch('subsec') * 1000)`),
   },
   (table) => [
-    index('idx_replay_storage').on(table.status, table.format, table.storageEncoding, table.id),
     index('idx_replay_object_path').on(table.objectPath),
     uniqueIndex('idx_replay_objects_score').on(table.scoreId),
     index('idx_replay_objects_player').on(table.playerId),

@@ -32,8 +32,6 @@ export default defineEventHandler(async (event) => {
       status: true,
       format: true,
       sizeBytes: true,
-      storageEncoding: true,
-      storedSizeBytes: true,
     },
     where: and(
       eq(schema.replayObjects.scoreId, scoreId),

@@ -603,7 +603,7 @@ rank=7, scope_rank=2  ライバル
 - `bmz-player ir replay <SCORE_ID>`でダウンロードし、`bmz-player --boot-replay-file <PATH>`で再生できます。
 - BMZ Playerは、設定したIRと同じoriginから、最大4 MiBの公開リプレイをダウンロードします。この上限はCLIとG-BATTLEの両方に適用します。
 
-### ファイル形式とR2の圧縮
+### ファイル形式と配信
 
 `scores.replay_format` と `replay_objects.format` は受け渡すファイルの形式です。
 `replay_hash` / `hash` はそのファイル全体のSHA-256、`size_bytes` は同じファイルのバイト数です。
@@ -611,47 +611,26 @@ rank=7, scope_rank=2  ライバル
 送信・再送では保存済みファイルをそのままPUTします。既存の署名・送信待ち本文・ファイルは変更しません。
 backfillはファイルの内容から形式を判定します。
 
-| ファイル | format | storage_encoding | R2の内容 | 配信内容 |
-|---|---|---|---|---|
-| 旧・未移行 | bmz-replay-v1 | identity | TOML | 元のTOML |
-| 旧・移行済み | bmz-replay-v1 | gzip | TOMLをgzip圧縮 | 改行・空白を含む元のTOML |
-| 新規 | bmz-replay-gzip-v1 | identity | 受信したgzip | 受信したgzip |
-
-`stored_size_bytes` はR2上の物理サイズです。旧行は `identity`、物理サイズ未記録として扱います。
-rawとverifyはDBが `gzip` を指定した場合だけ内部圧縮を解除します。
-PUTは宣言と内容、単一member、CRC、展開上限4 MiB、UTF-8を確認します。TOMLの解釈はゲーム側で行います。
-Webは新旧とも `.bmzreplay`、`application/octet-stream` で配信します。HTTPの `Content-Encoding: gzip` は付けません。
-CLIとG-BATTLEはサイズとSHA-256を照合して読み込み、受信したファイルをそのまま保存します。
+旧形式は非圧縮TOML、新形式はgzip圧縮済みTOMLです。R2は受け取ったファイルをそのまま保存し、
+WorkerはPUT・verify・配信のいずれでもリプレイを圧縮・展開しません。
+PUTでは4 MiBの受信上限と形式宣言に対するgzipマジックの一致を確認します。
+verifyと配信ではさらにファイルのサイズとSHA-256を照合します。
+`verified` は保存したファイルの整合性を示します。壊れたgzipでも申告と一致すれば通るため、
+ゲーム側で展開上限、単一member、CRC、UTF-8、TOMLを検証します。
+Webは新旧とも `.bmzreplay`、`application/octet-stream` で配信し、HTTPの `Content-Encoding: gzip` は付けません。
 [ローカルの再生・調査手順](score-persistence.md#リプレイファイル)も参照してください。
 
-### 導入・手動移行・復元
+### 導入と将来の一括移行
 
-1. D1に `0029_replay_storage.sql` まで適用してから、両方のformatとstorage_encodingを読めるWorkerを配備します。
-2. 旧クライアントのスコア・旧ファイルの送信と取得を確認してから、新クライアントを配布します。
-   旧クライアントで新規gzipを再生できる保証はありません。形式交渉や変換配信はありません。
-3. サーバー更新後に限り、必要に応じて管理者認証付きで `POST /api/v1/admin/replay-storage` を呼びます。
-   最初は次のJSONで試算します。1回の件数は1〜5件、既定1件、`dryRun` の既定はtrueです。
+D1に `0029_replay_storage.sql`（清掃時の参照確認用索引）まで適用し、両形式に対応したサーバーを先に配備してから新版を配布します。
+旧形式の送信・取得は継続します。旧版でのgzip再生は保証せず、変換配信は行いません。
 
-```json
-{ "direction": "compress", "dryRun": true, "limit": 1, "after": "" }
-```
-
-応答とWorkerログに対象ID、結果、取得できた場合は変更前後の物理サイズ、次のカーソルを記録します。Workerログには実行した管理者のIDも記録します。
-`next` を次回の `after` に指定し、nullまで進めます。実行時は先頭から `dryRun: false` で繰り返します。
-`verified` の旧形式で移行元のencodingが一致する行だけを処理します。
-`preview` は試算、`skipped` は圧縮効果なし、`changed` は切り替え済みです。
-
-元のサイズとhashを検証し、新しい世代のキーへ書き、読み戻したファイルでも両方を照合します。
-読み取り時点の行と削除予約を条件に、参照先・内部圧縮・物理サイズの更新、旧キーの削除予約、新キーの予約解除を一括確定します。
-旧キーと未採用の候補は24時間保持した後、毎時の `ir:storage-cleanup` で回収します。
-`conflict` は競合、`failed` は検証失敗や通信障害などです。ログと現行行を確認し、障害の解消後に同じカーソルから再実行します。
-応答が失われても採用済みの可能性があるため、キーを直接削除しないでください。最後に先頭から再走査して並行更新分も確認します。
-
-ロールバック時は圧縮ジョブを止め、対応Workerを維持して `direction: "restore"` を試算し、同じ手順で実行します。
-現行の内部gzipから元ファイルを新しいキーに復元し、同じ条件付き更新でidentityに戻します。
-復元失敗や競合を解消し、D1の `SELECT count(*) FROM replay_objects WHERE storage_encoding = 'gzip'` が0であることと旧ファイルの取得・再検証を確認するまで旧Workerへ戻せません。
-`rejected` の内部gzipが残る場合は定期清掃の削除成功を確認します。削除時に参照先と物理サイズを空にし、内部圧縮をidentityへ戻します。
-新形式のファイルは復元対象外です。新形式の利用開始後は両formatに対応したサーバーを維持してください。追加列は残します。
+既存R2のTOMLは今回変更しません。v0.5.5以前のIR送信終了後にWorker外で一括圧縮する計画です。
+新版のbackfill・未送信ジョブからも旧形式が届くため、移行前に受付終了条件と残存ジョブの扱いを決めます。
+署名対象の `scores.replay_hash`・`replay_format` とevidenceは保存し、配信用の
+`replay_objects.hash`・`format`・`size_bytes` はgzipファイルに合わせ、gzipのまま配信します。
+移行時は元のhashと展開結果の照合、新キーへの保存と条件付き切り替え、旧キーの保持と復元、
+旧ジョブの再送による上書き防止を実装してから実行します。
 
 ## 改ざん検出（evidence）
 
@@ -1029,7 +1008,7 @@ jobの状態は`pending` / `sending` / `succeeded` / `failed`です。
 - 投入のbatchの既定は200件です。
 - `--sync`で既存の未完了のscore jobがある場合は、queueを増やさず、先に最大100件を同期します。同期で失敗したjobが残った場合や、他のプロセスの`sending` jobだけが残って進まない場合は、非ゼロで終了します（失敗したjobはqueueに残ります）。
 - `--all`は`--sync`を含む完走モードで、既存のqueueの送信と次のbatchの投入を、候補がなくなるまで繰り返します。履歴は`(played_at, id)`の順に512行ずつ読み、次のbatchは前のbatchが止まった行の次から読みます。
-- dry-run（GUIでの件数の見積もりを含む）は、譜面の解析情報を読まず、リプレイはhashを計算せず存在だけを確かめます。
+- dry-run（GUIでの件数の見積もりを含む）は、譜面の解析情報を読みません。リプレイを含める場合はファイルと展開後のサイズを確認し、hashは計算しません。
 - `--all`はキューの件数を調べる前に、中断したローカルスコア削除の状態を照合します。履歴が残っているjobは送信対象に戻し、削除済みの履歴の未送信jobは取り消します。
 - 1回の実行で、各jobは最大1回だけ送ります。実行の開始前から残っている`failed` jobは、backoffを無視して1回だけ再送し、実行中に失敗したjobは取り直しません。
 - 送信に失敗したjobはqueueに残したまま次へ進み、全件を処理した後に失敗の件数を報告して非ゼロで終了します。失敗したjobは、常駐workerのbackoffに従う再試行、送信キューからの再送、次回の`--all`で再び送られます。

@@ -41,7 +41,7 @@ export async function deleteRejectedReplayBlobs(rows: RejectedReplay[]): Promise
   try {
     await db
       .update(schema.replayObjects)
-      .set({ objectPath: null, storageEncoding: 'identity', storedSizeBytes: null })
+      .set({ objectPath: null })
       .where(
         and(
           eq(schema.replayObjects.status, 'rejected'),

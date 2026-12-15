@@ -1,4 +1,4 @@
-import { validateReplayFile } from '../../../../../services/replay_file'
+import { matchesReplayFormat } from '../../../../../services/replay_file'
 import { and, eq, exists, inArray, sql } from 'drizzle-orm'
 import { createHash, randomUUID } from 'node:crypto'
 import { blob } from 'hub:blob'
@@ -60,9 +60,7 @@ export default defineEventHandler(async (event) => {
   if (body.length === 0) {
     throw createError({ statusCode: 400, statusMessage: 'Replay body is required' })
   }
-  try {
-    validateReplayFile(body, replay.format)
-  } catch {
+  if (!matchesReplayFormat(body, replay.format)) {
     throw createError({ statusCode: 400, statusMessage: 'Invalid replay file' })
   }
   if (replay.status === 'verified') {
@@ -86,8 +84,6 @@ export default defineEventHandler(async (event) => {
     .set({
       objectPath,
       status: 'uploaded',
-      storageEncoding: 'identity',
-      storedSizeBytes: body.length,
       sizeBytes: body.length,
       updatedAt: new Date(),
     })
