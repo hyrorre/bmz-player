@@ -71,6 +71,47 @@ fn scratch_hold(lane: Lane, mode: LongNoteMode) -> PlayableChart {
 }
 
 #[test]
+fn charge_end_judgements_do_not_feed_visual_offset_auto_adjust() {
+    let press = human_press(TimeUs(2_000));
+    let release = human_release(TimeUs(1_008_000));
+    let scratch_press =
+        InputEvent { lane: Lane::Scratch, scratch_direction: Some(ScratchDirection::Up), ..press };
+    let scratch_reverse = InputEvent {
+        time: release.time,
+        scratch_direction: Some(ScratchDirection::Down),
+        ..scratch_press
+    };
+
+    for mode in [LongNoteMode::Cn, LongNoteMode::Hcn] {
+        for (chart, head, tail) in [
+            (chart(mode), press, release),
+            (scratch_hold(Lane::Scratch, mode), scratch_press, scratch_reverse),
+        ] {
+            let mut session = session_with_autoplay(chart);
+            session.autoplay = None;
+            session.input_offset_auto_adjust = Some(InputOffsetAutoAdjustState::default());
+
+            session.conditional.pending_inputs.push(head);
+            session.audio_clock.pause_at(head.time);
+            process_human_inputs(&mut session);
+            let head_sample = Some(InputOffsetAutoAdjustState { sum_delta_us: 2_000, count: 1 });
+            assert_eq!(session.input_offset_auto_adjust, head_sample, "{mode:?} {head:?}");
+
+            session.conditional.pending_inputs.push(tail);
+            session.audio_clock.pause_at(tail.time);
+            let events = process_human_inputs(&mut session);
+            assert!(
+                events.iter().any(|event| {
+                    event.note_id == Some(NoteId(2)) && event.judge == Judge::PGreat
+                })
+            );
+            assert_eq!(session.score.ex_score(), 4);
+            assert_eq!(session.input_offset_auto_adjust, head_sample, "{mode:?} {tail:?}");
+        }
+    }
+}
+
+#[test]
 fn autoplay_scratch_hold_releases_once_at_the_tail() {
     for lane in [Lane::Scratch, Lane::Scratch2] {
         for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn, LongNoteMode::Hln] {

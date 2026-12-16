@@ -6,9 +6,16 @@ pub fn apply_input_offset_auto_adjust(session: &mut GameSession, events: &[Judge
     // beatoraja/LR2-style judge timing adjustment shifts the note display timing.
     // The low-level input offset remains a separate BMZ-only calibration knob.
     for event in events {
+        let Some(note_id) = event.note_id else {
+            continue;
+        };
+        // CN/HCN score their tails separately, including ends hit by a scratch press.
         if !event.affects_score
-            || event.note_id.is_none()
             || !matches!(event.judge, Judge::PGreat | Judge::Great | Judge::Good)
+            || session
+                .judge
+                .note_by_id(&session.chart, note_id)
+                .is_some_and(|note| note.kind == NoteKind::LongEnd)
         {
             continue;
         }
