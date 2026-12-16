@@ -1,5 +1,43 @@
 use super::*;
 
+// Graphs consist of solid rectangles, not image quads. Rotate in canvas
+// pixels before normalizing, so non-square canvases preserve chip sizes.
+fn rotate_play_chart(
+    items: &mut [SkinRenderItem],
+    frame: ResolvedSkinFrame,
+    width: u32,
+    height: u32,
+) {
+    if frame.angle.rem_euclid(360) != 90 {
+        return;
+    }
+    let w = width.max(1) as f32;
+    let h = height.max(1) as f32;
+    let cx = frame.x as f32 + frame.w as f32 * 0.5;
+    let cy = h - frame.y as f32 - frame.h as f32 * 0.5;
+    let rotate = |r: &mut Rect| {
+        *r = Rect {
+            x: (cx + r.y * h - cy) / w,
+            y: (cy + cx - (r.x + r.width) * w) / h,
+            width: r.height * h / w,
+            height: r.width * w / h,
+        };
+    };
+    for item in items {
+        match item {
+            SkinRenderItem::Rect { rect, .. } => rotate(rect),
+            SkinRenderItem::RectBatch { rects, cache } => {
+                // The original batch may be shared with unrotated destinations.
+                *cache = None;
+                for chip in std::sync::Arc::make_mut(rects) {
+                    rotate(&mut chip.rect);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 mod number_cells;
 mod songlist_banner;
 mod songlist_fields;

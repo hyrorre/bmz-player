@@ -204,7 +204,7 @@ macro_rules! skin_document_render_core_resolve_methods {
                     objects.map(|o| o.judgegraph),
                     |item| item.id == destination.id,
                 ) {
-                    return Some(self.judgegraph_render_items(
+                    let mut items = self.judgegraph_render_items(
                         destination_index,
                         judge_graph,
                         destination,
@@ -213,20 +213,28 @@ macro_rules! skin_document_render_core_resolve_methods {
                         state,
                         runtime_graphs,
                         cache,
-                    ));
+                    );
+                    if state.play_screen && destination.center == 0 {
+                        rotate_play_chart(&mut items, frame, self.w, self.h);
+                    }
+                    return Some(items);
                 }
                 if let Some(bpm_graph) = indexed_destination_object(
                     &self.bpmgraph,
                     objects.map(|o| o.bpmgraph),
                     |item| item.id == destination.id,
                 ) {
-                    return Some(self.bpmgraph_render_items_with_segments(
+                    let mut items = self.bpmgraph_render_items_with_segments(
                         bpm_graph,
                         destination,
                         frame,
                         state,
                         runtime_graphs.play_bpm_graph_segments,
-                    ));
+                    );
+                    if state.play_screen && destination.center == 0 {
+                        rotate_play_chart(&mut items, frame, self.w, self.h);
+                    }
+                    return Some(items);
                 }
                 if let Some(pmchara) =
                     indexed_destination_object(&self.pmchara, objects.map(|o| o.pmchara), |item| {

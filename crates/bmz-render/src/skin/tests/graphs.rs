@@ -155,6 +155,67 @@ fn play_judgegraph_cursor_follows_the_play_timer_like_beatoraja() {
 }
 
 #[test]
+fn play_note_and_bpm_graphs_follow_destination_angle() {
+    use crate::snapshot::{BpmGraphSegment, PlayNoteGraphs, ResultNoteGraphBucket};
+
+    let graphs = PlayNoteGraphs {
+        notes: [[0, 0, 1, 0, 0, 0, 0], [0; 7], [0; 7], [0; 7]]
+            .map(|values| ResultNoteGraphBucket { values })
+            .into(),
+        ..Default::default()
+    };
+    let segments = [
+        BpmGraphSegment { start_ratio: 0.0, end_ratio: 0.5, bpm: 120.0, is_stop: false },
+        BpmGraphSegment { start_ratio: 0.5, end_ratio: 1.0, bpm: 240.0, is_stop: false },
+    ];
+    let state =
+        SkinDrawState { main_bpm: 120.0, play_timer_ms: Some(1_000), ..settled_play_state() };
+    let cases = [
+        (0, [[30, 87, 20, 3], [50, 30, 12, 60], [30, 59, 40, 2], [69, 51, 2, 8], [70, 49, 40, 2]]),
+        (90, [[97, 80, 3, 20], [40, 68, 60, 12], [69, 60, 2, 40], [61, 59, 8, 2], [59, 20, 2, 40]]),
+    ];
+    for (angle, expected) in cases {
+        // A non-square canvas distinguishes pixel-space rotation from normalized-coordinate rotation.
+        let document: SkinDocument = serde_json::from_str(&format!(
+            r#"{{
+                "type": 0, "w": 200, "h": 100,
+                "judgegraph": [{{ "id": "density", "backTexOff": 1, "noGap": 1, "noGapX": 1 }}],
+                "bpmgraph": [{{ "id": "bpm", "lineWidth": 2 }}],
+                "destination": [
+                    {{ "id": "density", "center": 0, "dst": [{{ "x": 30, "y": 10, "w": 80, "h": 60, "angle": {angle} }}] }},
+                    {{ "id": "bpm", "center": 0, "dst": [{{ "x": 30, "y": 10, "w": 80, "h": 60, "angle": {angle} }}] }}
+                ]
+            }}"#,
+        ))
+        .unwrap();
+        let context =
+            SkinContext::from_manifest_and_document(default_skin_manifest(), document, []);
+        let (behind, front, overlay) = context.static_document_play_items_split_for_state_and_text(
+            &state,
+            &SkinTextState::default(),
+            &[],
+            &segments,
+            &graphs,
+        );
+        let items: Vec<_> = behind.into_iter().chain(front).chain(overlay).collect();
+        let rects = graph_rects(&items);
+        assert_eq!(rects.len(), expected.len(), "angle {angle}");
+        let parts = ["density bar", "cursor", "BPM line", "BPM transition", "second BPM line"];
+        for ((actual, expected), part) in rects.into_iter().zip(expected).zip(parts) {
+            let Rect { x, y, width, height } = actual.rect;
+            let pixels = [x * 200.0, y * 100.0, width * 200.0, height * 100.0];
+            assert!(
+                pixels
+                    .into_iter()
+                    .zip(expected)
+                    .all(|(actual, expected)| approx_eq(actual, expected as f32)),
+                "angle {angle}, {part}: expected {expected:?}, got {pixels:?}",
+            );
+        }
+    }
+}
+
+#[test]
 fn play_judgegraph_keeps_the_density_graph_without_buckets() {
     let state = SkinDrawState { play_timer_ms: Some(1_000), ..settled_play_state() };
     let items = play_graph_items(r#"{ "id": "graph" }"#, &state, &Default::default());
