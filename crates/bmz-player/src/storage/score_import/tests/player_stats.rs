@@ -61,6 +61,9 @@ fn covered_dp_log_keeps_its_play_in_select_and_uses_one_play_from_the_snapshot()
         db.conn_mut().execute_batch("DROP TRIGGER chart_counts_insert; DROP TRIGGER chart_counts_update;
             DROP TRIGGER chart_counts_delete; DROP TABLE chart_select_counts; PRAGMA user_version=43").unwrap();
         replay_legacy_score_migrations(db.conn_mut()).unwrap();
+        let version: i32 =
+            db.conn().pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+        assert_eq!(version, SCORE_DB_VERSION);
         assert_eq!(counts(&db), [(1, 1), (4, 3)]);
         let log_id: i64 = db
             .conn()

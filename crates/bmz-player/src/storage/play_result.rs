@@ -132,6 +132,7 @@ pub fn store_play_result(
 ) -> Result<StoredPlayResult> {
     let arrange = request.arrange;
     let arrange_2p = request.arrange_2p;
+    let freq_semitones = bmz_core::freq::clamp_freq_semitones(request.freq_semitones);
     let rule_mode = bmz_gameplay::rule::RuleMode::from_str_opt(&request.rule_mode)
         .unwrap_or(bmz_gameplay::rule::RuleMode::Beatoraja);
     let device_type = classify_replay_device_type(&request.replay_events);
@@ -167,7 +168,7 @@ pub fn store_play_result(
             result.gauge_type,
             request.h_random_threshold_ms,
         )
-        .with_freq_semitones(request.freq_semitones);
+        .with_freq_semitones(freq_semitones);
         replay.freq_audio_mode = request.freq_audio_mode;
         replay.lr2_seed = request.lr2_seed;
         replay.judge_algorithm = Some(request.judge_algorithm);
@@ -209,7 +210,7 @@ pub fn store_play_result(
         .with_playtime_seconds(request.playtime_seconds),
     );
     record.clear_type = request.mode.stored_clear_type(result.clear_type);
-    record.freq_semitones = Some(request.freq_semitones);
+    record.freq_semitones = Some(freq_semitones);
     let score_history_id = if request.update_score {
         score_db.insert_play_score(
             &record,

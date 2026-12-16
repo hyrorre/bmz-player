@@ -377,11 +377,15 @@ impl WinitApp {
                         .as_ref()
                         .map(|pending| pending.options.freq_semitones)
                 }),
-            AppSceneKind::Result => self
-                .result
-                .finished_play
-                .as_ref()
-                .map(|finished| finished.applied_arrange.freq_semitones),
+            AppSceneKind::Result => {
+                if let Some(course) = &self.result.finished_course {
+                    return course.freq_semitones().unwrap_or(0);
+                }
+                self.result
+                    .finished_play
+                    .as_ref()
+                    .map(|finished| finished.applied_arrange.freq_semitones)
+            }
         };
         scene_freq_semitones(
             scene,

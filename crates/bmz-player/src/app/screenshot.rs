@@ -69,9 +69,7 @@ impl WinitApp {
         // Course Decide replaces the displayed title with the course name;
         // filenames still identify the actual stage's chart.
         let decide_chart = self.play.pending_decide.as_ref().map(|decide| &decide.snapshot);
-        let course_freq =
-            self.result.finished_course.as_ref().and_then(|course| course.freq_semitones());
-        let name = screenshot_name(scene, decide_chart, course_freq);
+        let name = screenshot_name(scene, decide_chart);
         let path = self.screenshots.next_path(&request.dir, &request.stamp, &name);
         if request.copy_to_clipboard {
             self.renderer.request_screenshot_with_clipboard(path.clone());
@@ -94,7 +92,6 @@ impl WinitApp {
 fn screenshot_name(
     scene: &AppSceneSnapshot,
     decide_chart: Option<&RenderSnapshot>,
-    course_freq: Option<i8>,
 ) -> ScreenshotName {
     let (body, clear_type) = match scene {
         AppSceneSnapshot::Select(snapshot) => {
@@ -139,7 +136,7 @@ fn screenshot_name(
             let title = if snapshot.course_result.stage_count > 0 {
                 freq_title(
                     screenshot_title(&snapshot.title, &snapshot.subtitle),
-                    course_freq.unwrap_or(0),
+                    snapshot.skin_input.freq_semitones,
                 )
             } else {
                 screenshot_chart_title(

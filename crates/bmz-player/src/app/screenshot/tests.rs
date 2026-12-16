@@ -40,7 +40,7 @@ fn screenshot_uses_frame_table_level_and_omits_it_for_course_totals() {
 }
 
 fn filename(scene: &AppSceneSnapshot) -> String {
-    screenshot_filename(STAMP, &screenshot_name(scene, None, None), 0)
+    screenshot_filename(STAMP, &screenshot_name(scene, None), 0)
 }
 
 #[test]
@@ -58,8 +58,9 @@ fn screenshot_uses_the_applied_freq_as_the_title_prefix() {
     snapshot.title = "Course".into();
     snapshot.subtitle.clear();
     snapshot.course_result.stage_count = 4;
-    let course = screenshot_name(&scene, None, Some(3));
-    assert_eq!(screenshot_filename(STAMP, &course, 0), format!("{STAMP}_[1.19x] Course_Hard.png"));
+    assert_eq!(filename(&scene), format!("{STAMP}_[1.50x] Course_Hard.png"));
+    let AppSceneSnapshot::Result(snapshot) = &mut scene else { unreachable!() };
+    snapshot.skin_input.freq_semitones = 0;
     assert_eq!(filename(&scene), format!("{STAMP}_Course_Hard.png"));
 
     let mut play =
@@ -75,6 +76,7 @@ fn screenshot_uses_the_applied_freq_as_the_title_prefix() {
 fn screenshot_select_uses_open_folder_and_omits_root() {
     let mut scene = bmz_render::sample::sample_select_scene();
     let AppSceneSnapshot::Select(snapshot) = &mut scene else { unreachable!() };
+    snapshot.skin_input.freq_semitones = 7;
     snapshot.current_folder.clear();
     assert_eq!(filename(&scene), format!("{STAMP}_Music_Select.png"));
     let AppSceneSnapshot::Select(snapshot) = &mut scene else { unreachable!() };
@@ -128,7 +130,7 @@ fn screenshot_course_decide_keeps_stage_song_before_course_title_override() {
     let mut rendered = decide.snapshot_for_render();
     rendered.skin_input.freq_semitones = 7;
     let scene = AppSceneSnapshot::Decide(rendered);
-    let name = screenshot_name(&scene, Some(&decide.snapshot), None);
+    let name = screenshot_name(&scene, Some(&decide.snapshot));
     assert_eq!(
         screenshot_filename(STAMP, &name, 0),
         format!("{STAMP}_Decide_LEVEL9_[1.50x] Stage Song_[HYPER].png")

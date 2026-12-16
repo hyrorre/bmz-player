@@ -279,11 +279,12 @@ fn freq_is_saved_with_scores_without_a_replay_file() {
     let (paths, mut db) = manual_replay_fixture(temp.path());
     let config = ReplayConfig { auto_save: false, slot_rules: [ReplaySlotRule::Always; 4] };
     let result = play_result(false);
-    for (played_at, freq_semitones, mode, update_score) in [
-        (1, 7, StorePlayResultMode::Normal, true),
-        (2, 0, StorePlayResultMode::Normal, true),
-        (3, 7, StorePlayResultMode::CourseStage, true),
-        (4, 7, StorePlayResultMode::Normal, false),
+    for (played_at, freq_semitones, mode, expected) in [
+        (1, 7, StorePlayResultMode::Normal, Some(7)),
+        (2, 0, StorePlayResultMode::Normal, Some(0)),
+        (3, 7, StorePlayResultMode::CourseStage, Some(7)),
+        (4, 7, StorePlayResultMode::Normal, None),
+        (5, i8::MAX, StorePlayResultMode::Normal, Some(12)),
     ] {
         let stored = store_play_result(
             &mut db,
@@ -293,18 +294,22 @@ fn freq_is_saved_with_scores_without_a_replay_file() {
             StorePlayResultRequest {
                 freq_semitones,
                 mode,
-                update_score,
+                update_score: expected.is_some(),
                 ..manual_replay_request(played_at)
             },
         )
         .unwrap();
-        assert_eq!(stored.score_history_id > 0, update_score);
+        assert_eq!(stored.score_history_id > 0, expected.is_some());
         assert!(stored.replay_path.is_empty());
+        assert_eq!(
+            stored.pending_replay.map(|replay| replay.freq_semitones.unwrap_or(0)),
+            expected
+        );
     }
     assert!(!paths.replay_dir.exists());
     let history = db.recent_history(10, 0).unwrap();
     let freq: Vec<_> = history.iter().map(|row| (row.played_at, row.freq_semitones)).collect();
-    assert_eq!(freq, [(3, Some(7)), (2, Some(0)), (1, Some(7))]);
+    assert_eq!(freq, [(5, Some(12)), (3, Some(7)), (2, Some(0)), (1, Some(7))]);
 }
 
 #[test]

@@ -1,5 +1,8 @@
 use super::*;
-use bmz_core::course::{CourseDefinition, CourseEntry, CourseKind, CourseTrophy};
+use bmz_core::course::{
+    CourseClassConstraint, CourseConstraints, CourseDefinition, CourseEntry, CourseKind,
+    CourseTrophy,
+};
 use winit::platform::windows::EventLoopBuilderExtWindows;
 
 pub(super) fn active_course(
@@ -41,6 +44,125 @@ pub(super) fn active_course(
         stage_charts: vec![Default::default(); definition.entries.len()],
         replay_stage_limit: None,
         auto_advance_intermediate_results: false,
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
+fn course_result_freq_matches_skin_screenshot_and_saved_score() {
+    let event_loop =
+        EventLoop::<AppUserEvent>::with_user_event().with_any_thread(true).build().unwrap();
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let (mut boot, path, _) = super::boot_chart::registered_charts(&data);
+    boot.app_config.input.gamepad_enabled = false;
+    boot.app_config.screenshot.copy_to_clipboard = false;
+    boot.profile_config.play.freq_semitones = 7;
+    let chart_id = boot.library_db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let sha256 = boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
+    let (maintenance_tx, _) = tokio::sync::watch::channel(false);
+    let mut app = WinitApp::new(
+        boot,
+        AppOptions { viewer_play: true, ..Default::default() },
+        Instant::now(),
+        None,
+        None,
+        Arc::new(AtomicBool::new(false)),
+        event_loop.create_proxy(),
+        LogBuffer::default(),
+        maintenance_tx,
+        None,
+    )
+    .unwrap();
+    app.renderer
+        .attach_offscreen(bmz_render::renderer::SurfaceSize { width: 32, height: 32 })
+        .unwrap();
+    app.viewer_mode = false;
+    app.viewer_waiting = false;
+
+    let dir = data.paths.data_dir.join("screenshots");
+    for (title, kind, start_freq, mixed_replay, expected_freq, file_title) in [
+        ("Regular", CourseKind::Course, 7, false, 7, "[1.50x] Regular"),
+        ("Dan", CourseKind::Dan, 0, false, 0, "Dan"),
+        ("Mixed replay", CourseKind::Course, 7, true, 0, "Mixed replay"),
+    ] {
+        let definition = CourseDefinition {
+            key: title.into(),
+            title: title.into(),
+            kind,
+            entries: vec![
+                CourseEntry {
+                    title_hint: "Original".into(),
+                    md5: None,
+                    sha256: Some(crate::storage::common::hash_to_hex(&sha256)),
+                    chart_id: Some(chart_id),
+                };
+                2
+            ],
+            constraints: CourseConstraints {
+                class: if kind == CourseKind::Dan {
+                    CourseClassConstraint::Grade
+                } else {
+                    CourseClassConstraint::None
+                },
+                ..Default::default()
+            },
+            trophies: Vec::new(),
+            release: false,
+        };
+        let course_id = app.boot.library_db.upsert_course("test", &definition, 0, 1).unwrap();
+        app.try_start_course_with_arrange(course_id, Vec::new(), false).unwrap();
+        app.clear_pending_play_start();
+        let course = app.play.active_course.as_mut().unwrap();
+        assert_eq!(course.definition.kind, kind);
+        course.entry_results = active_course(course_id, &definition, 2).entry_results;
+        course.current_index = course.entry_results.len();
+        for (index, (entry, options)) in
+            course.entry_results.iter_mut().zip(&course.entry_start_options).enumerate()
+        {
+            assert_eq!(options.freq_semitones, start_freq);
+            entry.finished.replay_playback = mixed_replay;
+            entry.finished.summary.max_bpm = 120.0;
+            Arc::make_mut(&mut entry.finished.summary.graph).bpm_graph_segments.clear();
+            // A mixed replay can apply a different recorded value on its first stage.
+            entry.finished.applied_arrange.freq_semitones =
+                if mixed_replay && index == 0 { 0 } else { options.freq_semitones };
+        }
+        app.finish_active_course();
+        assert_eq!(app.view_state(), AppViewState::Result);
+        app.ensure_skin_ready(SkinKind::Result);
+        let score_id = app.result.finished_course.as_ref().unwrap().course_score_id;
+        if mixed_replay {
+            assert_eq!(score_id, None);
+        } else {
+            let saved =
+                app.boot.score_db.course_score_entry_by_id(score_id.unwrap()).unwrap().unwrap();
+            assert_eq!(saved.freq_semitones, Some(expected_freq));
+        }
+        let load = app.result_lua_runtime_state(ResultSkinSlot::Course, false, None);
+        assert_eq!(load.freq_semitones, expected_freq);
+        assert_eq!(load.text_values.get(&10).map(String::as_str), Some(file_title));
+        assert_eq!(load.number_values.get(&90), Some(&if expected_freq == 7 { 180 } else { 120 }));
+
+        app.request_manual_screenshot();
+        app.render_current_scene(None);
+        let Some(AppSceneSnapshot::Result(rendered)) = app.renderer.last_scene() else {
+            panic!("expected course result");
+        };
+        assert_eq!(rendered.title, title);
+        assert_eq!(rendered.course_result.stage_count, 2);
+        assert_eq!(rendered.skin_input.freq_semitones, expected_freq);
+        let suffix = format!("_{file_title}_{}.png", rendered.clear_type.as_str());
+        app.flush_pending_screenshots("course FREQ screenshot regression test");
+        let paths: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.file_name().unwrap().to_string_lossy().ends_with(&suffix))
+            .collect();
+        let [png] = paths.as_slice() else {
+            panic!("expected one screenshot ending in {suffix}: {paths:?}")
+        };
+        let png = image::open(png).unwrap();
+        assert_eq!((png.width(), png.height()), (32, 32));
     }
 }
 
