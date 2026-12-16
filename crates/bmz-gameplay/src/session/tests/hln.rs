@@ -161,6 +161,42 @@ fn hln_body_failure_prevents_later_score_and_tail_sound_in_the_same_frame() {
 }
 
 #[test]
+fn hln_body_failure_discards_a_later_press_from_timing_auto_adjust() {
+    let mut chart = hln_chart();
+    let tap = NoteEvent {
+        id: NoteId(3),
+        lane: Lane::Key2,
+        kind: NoteKind::Tap,
+        tick: ChartTick(192),
+        sub_tick: 0,
+        time: TimeUs(1_000_000),
+        sound: None,
+        layered_sounds: Vec::new(),
+        damage: None,
+    };
+    chart.lane_notes[tap.lane.index()].push(tap);
+    chart.total_notes += 1;
+    let mut session = session_with_autoplay(chart);
+    session.autoplay = None;
+    session.state = PlayState::Playing;
+    session.gauge = GaugeState::new(bmz_core::clear::GaugeType::Hard, 160.0, 200);
+    session.input_offset_auto_adjust = Some(InputOffsetAutoAdjustState::default());
+    process_session_input(&mut session, human_press(TimeUs(0)));
+    process_session_input(&mut session, human_release(TimeUs(100_000)));
+    session.gauge.set_initial_value(1.0);
+    let sample = Some(InputOffsetAutoAdjustState { sum_delta_us: 0, count: 1 });
+    assert_eq!(session.input_offset_auto_adjust, sample);
+
+    let press = InputEvent { lane: Lane::Key2, ..human_press(TimeUs(1_002_000)) };
+    let events = process_session_input(&mut session, press);
+
+    assert_eq!(session.judge.judged_notes.get(&NoteId(3)), Some(&Judge::PGreat));
+    assert!(events.is_empty());
+    assert_eq!(session.state, PlayState::Failed);
+    assert_eq!(session.input_offset_auto_adjust, sample);
+}
+
+#[test]
 fn hln_failure_is_not_overwritten_by_finish_after_a_long_frame() {
     let mut session = session_with_autoplay(hln_chart());
     session.autoplay = None;

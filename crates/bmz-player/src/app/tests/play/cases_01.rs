@@ -123,6 +123,44 @@ fn prepared_play_visual_offset_change_updates_session_and_snapshot_before_worker
 }
 
 #[test]
+fn realtime_profile_sync_resets_timing_auto_adjust_when_either_offset_changes() {
+    use bmz_gameplay::session::InputOffsetAutoAdjustState;
+
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.judge.visual_offset_auto_adjust = true;
+    let session = crate::screens::play_session::build_game_session(
+        std::sync::Arc::new(app_test_chart()),
+        &profile,
+        crate::screens::play_session::PlaySessionOptions::default(),
+    );
+    let key_mode = session.play_config_key_mode;
+    let mut gameplay = crate::gameplay_runtime::GameplayClient::new(session);
+    let applied_arrange = crate::screens::play_session::AppliedArrange::default();
+    let mut last_play_snapshot = None;
+    let pending = InputOffsetAutoAdjustState { sum_delta_us: -31_000, count: 7 };
+    let empty = InputOffsetAutoAdjustState::default();
+
+    for (visual_delta_ms, input_offset_us, expected) in
+        [(0, 0, pending), (5, 0, empty), (0, 3_000, empty)]
+    {
+        assert!(gameplay.edit(move |session| session.input_offset_auto_adjust = Some(pending)));
+        if visual_delta_ms != 0 {
+            adjust_visual_offset_ms_for_test(&mut profile, key_mode, visual_delta_ms);
+        }
+        profile.judge.input_offset_us = input_offset_us;
+        sync_play_realtime_profile_settings(
+            Some((&mut gameplay, &applied_arrange)),
+            None,
+            &mut last_play_snapshot,
+            &profile,
+        );
+        let session = gameplay.prepared_session().unwrap();
+        assert_eq!(session.input_offset_auto_adjust, Some(expected));
+        assert_eq!(session.offsets.input_offset_us, input_offset_us);
+    }
+}
+
+#[test]
 fn realtime_profile_sync_updates_show_hidden_notes_on_session_and_snapshot() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
     profile.play.show_hidden_notes = false;

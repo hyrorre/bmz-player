@@ -112,6 +112,53 @@ fn charge_end_judgements_do_not_feed_visual_offset_auto_adjust() {
 }
 
 #[test]
+fn ln_and_hln_auto_adjust_samples_the_press_once_for_each_rule() {
+    for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+        for mode in [LongNoteMode::Ln, LongNoteMode::Hln] {
+            for head_error in [-2_000, 2_000] {
+                for early_release_by in [0, 1_000, 10_000] {
+                    let mut chart = chart(mode);
+                    let start = TimeUs(10_000);
+                    let end = chart.long_notes[0].end_time;
+                    chart.long_notes[0].start_time = start;
+                    chart.lane_notes[Lane::Key1.index()][0].time = start;
+                    let mut session = session_with_autoplay(chart);
+                    session.autoplay = None;
+                    session.rule_mode = rule;
+                    session.judge =
+                        JudgeEngine::new_with_rule_mode(session.base_judge_window, rule)
+                            .with_chart_index(session.chart.clone());
+                    session.input_offset_auto_adjust = Some(InputOffsetAutoAdjustState::default());
+
+                    let press = human_press(TimeUs(start.0 + head_error));
+                    process_session_input(&mut session, press);
+                    let expected =
+                        Some(InputOffsetAutoAdjustState { sum_delta_us: head_error, count: 1 });
+                    assert_eq!(session.score.past_notes, 0);
+                    assert_eq!(session.input_offset_auto_adjust, expected, "{rule:?} {mode:?}");
+
+                    if early_release_by > 0 {
+                        let release = human_release(TimeUs(end.0 - early_release_by));
+                        process_session_input(&mut session, release);
+                        assert_eq!(session.input_offset_auto_adjust, expected, "{rule:?} {mode:?}");
+                    }
+
+                    let after_end = TimeUs(end.0 + 1_000);
+                    let unrelated_press = InputEvent { lane: Lane::Key2, ..human_press(after_end) };
+                    let events = process_session_input(&mut session, unrelated_press);
+                    if mode == LongNoteMode::Hln && early_release_by == 0 {
+                        assert!(events.iter().any(|event| event.affects_score));
+                    }
+                    process_misses(&mut session, after_end);
+                    assert_eq!(session.score.past_notes, 1, "{rule:?} {mode:?}");
+                    assert_eq!(session.input_offset_auto_adjust, expected, "{rule:?} {mode:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn autoplay_scratch_hold_releases_once_at_the_tail() {
     for lane in [Lane::Scratch, Lane::Scratch2] {
         for mode in [LongNoteMode::Ln, LongNoteMode::Cn, LongNoteMode::Hcn, LongNoteMode::Hln] {

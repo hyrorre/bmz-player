@@ -1,50 +1,24 @@
-pub fn apply_input_offset_auto_adjust(session: &mut GameSession, events: &[JudgementEvent]) {
+pub(super) fn apply_input_offset_auto_adjust(session: &mut GameSession, error: TimeUs) {
     let Some(state) = &mut session.input_offset_auto_adjust else {
         return;
     };
     let batch_size = session.scored_total_notes / 50 + 10;
-    // beatoraja/LR2-style judge timing adjustment shifts the note display timing.
-    // The low-level input offset remains a separate BMZ-only calibration knob.
-    for event in events {
-        let Some(note_id) = event.note_id else {
-            continue;
-        };
-        // CN/HCN score their tails separately, including ends hit by a scratch press.
-        if !event.affects_score
-            || !matches!(event.judge, Judge::PGreat | Judge::Great | Judge::Good)
-            || session
-                .judge
-                .note_by_id(&session.chart, note_id)
-                .is_some_and(|note| note.kind == NoteKind::LongEnd)
-        {
-            continue;
-        }
-        state.sum_delta_us = state.sum_delta_us.saturating_add(event.delta.0);
-        state.count = state.count.saturating_add(1);
-        if state.count < batch_size {
-            continue;
-        }
-
-        // Compare the signed-error mean with the thresholds without rounding.
-        let absolute_sum_us = state.sum_delta_us.unsigned_abs();
-        let count = u64::from(state.count);
-        let step_us = if absolute_sum_us >= 4_000 * count {
-            2_000
-        } else if absolute_sum_us >= 1_000 * count {
-            1_000
-        } else {
-            0
-        };
-        if step_us != 0 {
-            let offset_delta = state.sum_delta_us.signum() * step_us;
-            session.offsets.visual_offset_us = session
-                .offsets
-                .visual_offset_us
-                .saturating_add(offset_delta)
-                .clamp(INPUT_OFFSET_AUTO_ADJUST_MIN_US, INPUT_OFFSET_AUTO_ADJUST_MAX_US);
-        }
-        *state = InputOffsetAutoAdjustState::default();
+    state.sum_delta_us += error.0.clamp(-20_000, 20_000);
+    state.count += 1;
+    if state.count < batch_size {
+        return;
     }
+
+    // Compare the mean with the threshold without rounding.
+    if state.sum_delta_us.unsigned_abs() >= 2_000 * u64::from(state.count) {
+        let offset_delta = state.sum_delta_us.signum() * 1_000;
+        session.offsets.visual_offset_us = session
+            .offsets
+            .visual_offset_us
+            .saturating_add(offset_delta)
+            .clamp(INPUT_OFFSET_AUTO_ADJUST_MIN_US, INPUT_OFFSET_AUTO_ADJUST_MAX_US);
+    }
+    *state = InputOffsetAutoAdjustState::default();
 }
 
 use super::judgement::{apply_judge_outcome_with_display_time, push_skin_runtime_event};
@@ -935,11 +909,7 @@ impl InputScoring for GameSession {
     }
 
     fn apply_judgement(&mut self, input: InputEvent, outcome: JudgeOutcome) -> Vec<JudgementEvent> {
-        let events = apply_input_outcome(self, input, outcome);
-        if input.source == InputSource::Human {
-            apply_input_offset_auto_adjust(self, &events);
-        }
-        events
+        apply_input_outcome(self, input, outcome)
     }
 
     fn update_hold(&mut self, time: TimeUs) {
@@ -1009,7 +979,18 @@ fn apply_input_outcome(
     let display_time = (input.source == InputSource::Human).then(|| {
         TimeUs(input.time.0.max(input.time.0.saturating_sub(session.offsets.input_offset_us)))
     });
-    apply_judge_outcome_with_display_time(session, outcome, display_time)
+    let press_judgement_note = outcome.press_judgement_note;
+    let events = apply_judge_outcome_with_display_time(session, outcome, display_time);
+    if input.source == InputSource::Human
+        && input.kind == InputKind::Press
+        && !session.display_only_lane_mask[input.lane.index()]
+        && let Some(note_id) = press_judgement_note
+        && let Some(event) =
+            events.iter().find(|event| event.lane == input.lane && event.note_id == Some(note_id))
+    {
+        apply_input_offset_auto_adjust(session, event.delta);
+    }
+    events
 }
 
 fn hold_note_passing_at(session: &GameSession, lane: Lane, time: TimeUs) -> bool {
