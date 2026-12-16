@@ -779,40 +779,49 @@ fn early_release_does_not_mute_bgm_sharing_the_long_note_sample() {
 }
 
 #[test]
-fn input_offset_auto_adjust_increases_after_ten_late_judgements() {
+fn input_offset_auto_adjust_uses_average_thresholds_in_both_directions() {
     let mut session = session_with_autoplay(chart_with_keysound());
     session.input_offset_auto_adjust = Some(InputOffsetAutoAdjustState::default());
+    session.offsets.input_offset_us = 3_000;
 
-    let events = vec![judgement_event(Judge::Great, 2_000); 10];
-    apply_input_offset_auto_adjust(&mut session, &events);
+    for (mean_us, step_us) in [(999, 0), (1_000, 1_000), (3_999, 1_000), (4_000, 2_000)] {
+        for direction in [-1, 1] {
+            session.offsets.visual_offset_us = 0;
+            let events = vec![judgement_event(Judge::Great, direction * mean_us); 10];
+            apply_input_offset_auto_adjust(&mut session, &events);
 
-    assert_eq!(session.offsets.visual_offset_us, 1_000);
-    assert_eq!(session.offsets.input_offset_us, 0);
-    assert_eq!(session.input_offset_auto_adjust, Some(InputOffsetAutoAdjustState::default()));
+            assert_eq!(session.offsets.visual_offset_us, direction * step_us, "{mean_us}us");
+            assert_eq!(session.offsets.input_offset_us, 3_000);
+            assert_eq!(
+                session.input_offset_auto_adjust,
+                Some(InputOffsetAutoAdjustState::default())
+            );
+        }
+    }
 }
 
 #[test]
-fn input_offset_auto_adjust_decreases_after_ten_early_judgements() {
+fn input_offset_auto_adjust_waits_for_a_chart_sized_batch_of_successful_judgements() {
     let mut session = session_with_autoplay(chart_with_keysound());
+    session.scored_total_notes = 1_549;
     session.input_offset_auto_adjust = Some(InputOffsetAutoAdjustState::default());
 
-    let events = vec![judgement_event(Judge::Good, -2_000); 10];
+    let events = vec![judgement_event(Judge::PGreat, 0); 39];
     apply_input_offset_auto_adjust(&mut session, &events);
-
-    assert_eq!(session.offsets.visual_offset_us, -1_000);
-    assert_eq!(session.offsets.input_offset_us, 0);
-}
-
-#[test]
-fn input_offset_auto_adjust_ignores_poor_and_empty_poor() {
-    let mut session = session_with_autoplay(chart_with_keysound());
-    session.input_offset_auto_adjust = Some(InputOffsetAutoAdjustState::default());
-
-    let mut events = vec![judgement_event(Judge::Poor, 30_000); 10];
-    events.extend(vec![judgement_event(Judge::EmptyPoor, 30_000); 10]);
-    apply_input_offset_auto_adjust(&mut session, &events);
+    let ignored = [
+        judgement_event(Judge::Bad, -150_000),
+        judgement_event(Judge::Poor, -150_000),
+        judgement_event(Judge::EmptyPoor, -150_000),
+        JudgementEvent { affects_score: false, ..judgement_event(Judge::Good, -100_000) },
+        JudgementEvent { note_id: None, ..judgement_event(Judge::Good, -100_000) },
+    ];
+    apply_input_offset_auto_adjust(&mut session, &ignored);
 
     assert_eq!(session.offsets.visual_offset_us, 0);
-    assert_eq!(session.offsets.input_offset_us, 0);
-    assert_eq!(session.input_offset_auto_adjust.unwrap().count, 0);
+    assert_eq!(session.input_offset_auto_adjust.unwrap().count, 39);
+
+    apply_input_offset_auto_adjust(&mut session, &[judgement_event(Judge::Good, -40_000)]);
+
+    assert_eq!(session.offsets.visual_offset_us, -1_000);
+    assert_eq!(session.input_offset_auto_adjust, Some(InputOffsetAutoAdjustState::default()));
 }

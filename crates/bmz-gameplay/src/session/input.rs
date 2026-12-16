@@ -2,27 +2,34 @@ pub fn apply_input_offset_auto_adjust(session: &mut GameSession, events: &[Judge
     let Some(state) = &mut session.input_offset_auto_adjust else {
         return;
     };
+    let batch_size = session.scored_total_notes / 50 + 10;
     // beatoraja/LR2-style judge timing adjustment shifts the note display timing.
     // The low-level input offset remains a separate BMZ-only calibration knob.
     for event in events {
         if !event.affects_score
             || event.note_id.is_none()
-            || !counts_for_input_offset_auto_adjust(event.judge)
+            || !matches!(event.judge, Judge::PGreat | Judge::Great | Judge::Good)
         {
             continue;
         }
         state.sum_delta_us = state.sum_delta_us.saturating_add(event.delta.0);
         state.count = state.count.saturating_add(1);
-        if state.count < INPUT_OFFSET_AUTO_ADJUST_BATCH {
+        if state.count < batch_size {
             continue;
         }
 
-        let offset_delta = match state.sum_delta_us.cmp(&0) {
-            std::cmp::Ordering::Greater => INPUT_OFFSET_AUTO_ADJUST_STEP_US,
-            std::cmp::Ordering::Less => -INPUT_OFFSET_AUTO_ADJUST_STEP_US,
-            std::cmp::Ordering::Equal => 0,
+        // Compare the signed-error mean with the thresholds without rounding.
+        let absolute_sum_us = state.sum_delta_us.unsigned_abs();
+        let count = u64::from(state.count);
+        let step_us = if absolute_sum_us >= 4_000 * count {
+            2_000
+        } else if absolute_sum_us >= 1_000 * count {
+            1_000
+        } else {
+            0
         };
-        if offset_delta != 0 {
+        if step_us != 0 {
+            let offset_delta = state.sum_delta_us.signum() * step_us;
             session.offsets.visual_offset_us = session
                 .offsets
                 .visual_offset_us
@@ -33,9 +40,7 @@ pub fn apply_input_offset_auto_adjust(session: &mut GameSession, events: &[Judge
     }
 }
 
-use super::audio::counts_for_input_offset_auto_adjust;
 use super::judgement::{apply_judge_outcome_with_display_time, push_skin_runtime_event};
-use super::state::{INPUT_OFFSET_AUTO_ADJUST_BATCH, INPUT_OFFSET_AUTO_ADJUST_STEP_US};
 use crate::replay::TimedInput;
 
 pub fn update_recent_judgements(session: &mut GameSession, events: &[JudgementEvent], now: TimeUs) {

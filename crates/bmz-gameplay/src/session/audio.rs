@@ -83,11 +83,4 @@ pub fn schedule_keysounds(session: &mut GameSession, audio: &mut dyn AudioSchedu
     }
 }
 
-fn plays_keysound(judge: Judge) -> bool {
-    matches!(judge, Judge::PGreat | Judge::Great | Judge::Good | Judge::Bad)
-}
-
-pub(super) fn counts_for_input_offset_auto_adjust(judge: Judge) -> bool {
-    plays_keysound(judge)
-}
 use super::*;

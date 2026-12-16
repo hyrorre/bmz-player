@@ -302,7 +302,13 @@ skin runtimeは既読sequenceを再処理せず、timerはイベントの元時�
 表示履歴の800ms保持期間もこの表示時刻で計算します。採点用の`JudgementEvent`、
 FAST/SLOW、保存する結果・replay、キー音、順序付き`SkinRuntimeEvent`の時刻には影響しません。
 
-自動timing調整で負方向へvisual offsetが変わる場合は、描画投影の時刻だけを前回値以上に
+判定表示自動調整は、プレイヤーの採点対象のPGREAT / GREAT / GOODを
+`総ノーツ ÷ 50 + 10` 件ずつ集計します。総ノーツにはプレイ中の採点対象数を使い、除算の端数は切り捨てます。
+時間誤差の平均の絶対値が1ms未満なら据え置き、1ms以上4ms未満なら1ms、4ms以上なら2ms、
+表示オフセットをFAST側の偏りに対して負方向、SLOW側の偏りに対して正方向へ動かします。
+補正の有無にかかわらず、次の集計は0件から始めます。
+
+判定表示自動調整で負方向へvisual offsetが変わる場合は、描画投影の時刻だけを前回値以上に
 抑えます。判定用offset、保存値、FAST/SLOW、replayの時刻には影響しません。
 seek / retryは新しいgenerationなので、このvisual floorもリセットします。
 
