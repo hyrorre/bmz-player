@@ -2790,6 +2790,13 @@ gauge typeで、`0=ASSIST EASY`, `1=EASY`, `2=NORMAL`, `3=HARD`, `4=EX HARD`,
 `5=HAZARD`, `6=CLASS`, `7=EX CLASS`, `8=EX HARD CLASS`です。JSON `gauge.type`の
 ゲージアニメーション種別とも別の値です。
 
+### Playのゲージクリア条件
+
+beatoraja互換の`OPTION_1P_BORDER_OR_MORE`（`1240`、名前は`border_or_more_1p`）は、
+Play画面で現在適用中の1Pゲージが0より大きく、そのゲージのクリアボーダー以上のときに成立します。
+Luaの`main_state.option(1240)`とdestinationの`op`で同じ条件を使います。
+ボーダーが0のゲージも、残量が0なら条件は成立しません。
+
 ### beatoraja 採点ルールの文字列
 
 beatoraja 開発版の次の text ref は、ID と名前の両方で参照できます。[upstream の StringPropertyFactory](https://github.com/exch-bms2/beatoraja/blob/cdd5ffaaef52ca228b01f1b7af2adbf7c4a4a66a/src/bms/player/beatoraja/skin/property/StringPropertyFactory.java)

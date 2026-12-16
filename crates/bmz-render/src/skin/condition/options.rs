@@ -392,6 +392,8 @@ pub(in crate::skin) fn test_skin_op(
         // OPTION_1P_0_9 .. OPTION_1P_100. beatoraja evaluates these only on
         // BMSPlayer and compares the displayed gauge value with its configured maximum.
         230..=240 => gauge_range_option_matches(op, state),
+        // OPTION_1P_BORDER_OR_MORE. A zero gauge fails even when the border is zero.
+        1240 => state.play_screen && state.gauge > 0.0 && state.gauge >= state.gauge_border,
         // Judgement-existence options are live on BMSPlayer as well as Result.
         // Play skins use negative BAD/POOR ops to gate full-combo effects.
         // EmptyPoor is beatoraja's MISS bucket.

@@ -605,6 +605,58 @@ fn skin_value_number_evaluates_peaceful_play_gauge_values() {
 }
 
 #[test]
+fn play_gauge_border_option_requires_a_positive_gauge_at_or_above_the_border() {
+    for (gauge, gauge_border, play_screen, expected) in [
+        (84.99, 85.0, true, false),
+        (85.0, 85.0, true, true),
+        (85.01, 85.0, true, true),
+        (85.0, 90.0, true, false),
+        (0.0, 0.0, true, false),
+        (0.01, 0.0, true, true),
+        (120.0, 85.0, false, false),
+    ] {
+        let state = SkinDrawState { play_screen, gauge, gauge_border, ..Default::default() };
+        assert_eq!(
+            lua_main_state_option(1240, &[], &state),
+            expected,
+            "gauge={gauge}, border={gauge_border}, Play={play_screen}",
+        );
+        assert_eq!(lua_main_state_option(1240, &[1240], &state), expected);
+    }
+}
+
+#[test]
+fn peaceful_play_gauge_panel_and_pomyu_motions_follow_the_gauge_border() {
+    let motions: [(&str, &[i32]); 5] = [
+        ("1P FEVER WIN", &[240]),
+        ("1P WIN", &[1240, -240]),
+        ("1P LOSE", &[-1240]),
+        ("2P WIN", &[-1240]),
+        ("2P LOSE", &[1240]),
+    ];
+    for (gauge, clear, expected_motions) in [
+        (84.0, false, ["1P LOSE", "2P WIN"]),
+        (85.0, true, ["1P WIN", "2P LOSE"]),
+        (120.0, true, ["1P FEVER WIN", "2P LOSE"]),
+    ] {
+        let state = SkinDrawState {
+            play_screen: true,
+            gauge,
+            gauge_border: 85.0,
+            gauge_max: 120.0,
+            ..Default::default()
+        };
+        assert_eq!(eval_skin_draw_condition("option(1240)", &state), clear);
+        assert_eq!(eval_skin_draw_condition("!option(1240)", &state), !clear);
+        let active: Vec<_> = motions
+            .iter()
+            .filter_map(|&(name, ops)| test_skin_ops(ops, &[], &state).then_some(name))
+            .collect();
+        assert_eq!(active, expected_motions, "gauge={gauge}");
+    }
+}
+
+#[test]
 fn score_rate_parts_matches_beatoraja_score_data_property() {
     let (integer, afterdot) = score_rate_parts(3948, 2006);
     assert_eq!(integer, 98);
