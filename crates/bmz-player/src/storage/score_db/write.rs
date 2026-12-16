@@ -213,6 +213,10 @@ pub(super) fn insert_score_history(
             id,
         ],
     )?;
+    if let Some(freq_semitones) = record.freq_semitones {
+        conn.prepare_cached("UPDATE score_history SET freq_semitones = ?1 WHERE id = ?2")?
+            .execute(params![freq_semitones, id])?;
+    }
     // Only imports carry independent source evidence. Leave ordinary histories
     // at the nullable column's default, without changing their computed BP.
     if let Some(source_min_bp) = score_record_source_min_bp(record) {

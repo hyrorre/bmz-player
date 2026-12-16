@@ -344,6 +344,7 @@ fn course_row_looks_up_best_score_with_normalized_ln_policy() {
     assert_eq!(identity.bms_ir_course_key, None);
     score_db
         .insert_course_score(&crate::storage::score_db::CourseScoreInsert {
+            freq_semitones: None,
             course_hash: identity.course_hash,
             ln_policy: LnScorePolicy::ForceLn,
             rule_mode: RuleMode::Beatoraja,
@@ -554,6 +555,7 @@ fn score_for_chart(chart_sha256: [u8; 32]) -> ScoreRecord {
     });
 
     ScoreRecord {
+        freq_semitones: None,
         source_min_bp: None,
         chart_sha256,
         ln_policy: LnScorePolicy::ForceLn,

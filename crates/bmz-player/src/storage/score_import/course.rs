@@ -101,6 +101,7 @@ pub(super) fn lr2_course_score_insert(
     let clear_type = lr2_clear_type(row.clear);
     let course_failed = matches!(clear_type, ClearType::NoPlay | ClearType::Failed);
     CourseScoreInsert {
+        freq_semitones: None,
         course_hash: target.course_hash.clone(),
         ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
         rule_mode,

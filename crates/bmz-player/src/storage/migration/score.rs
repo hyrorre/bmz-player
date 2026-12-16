@@ -1451,4 +1451,11 @@ pub const SCORE_MIGRATIONS: &[Migration] = &[
              );",
         ],
     },
+    Migration {
+        version: 50,
+        statements: &[
+            "ALTER TABLE score_history ADD COLUMN freq_semitones INTEGER;",
+            "ALTER TABLE course_scores ADD COLUMN freq_semitones INTEGER;",
+        ],
+    },
 ];

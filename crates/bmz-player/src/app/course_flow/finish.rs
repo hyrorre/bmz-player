@@ -279,6 +279,7 @@ impl WinitApp {
                 let trophies_json =
                     serde_json::to_string(&achieved_trophies).unwrap_or_else(|_| "[]".to_string());
                 let insert = crate::storage::score_db::CourseScoreInsert {
+                    freq_semitones: course_result.freq_semitones(),
                     course_hash: identity.course_hash.clone(),
                     ln_policy: course_ln_policy,
                     rule_mode: course_rule_mode,

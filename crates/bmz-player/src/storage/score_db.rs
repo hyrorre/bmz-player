@@ -281,6 +281,8 @@ pub struct ScoreRecord {
     pub device_type: InputDeviceKind,
     pub replay_path: String,
     pub source_kind: ScoreSourceKind,
+    /// Applied FREQ in semitones. Missing for histories without a known rate.
+    pub freq_semitones: Option<i8>,
     /// Source DB's minbp, independent of the representative judgement counts.
     /// Local plays and sources without this information leave it unknown.
     pub source_min_bp: Option<u32>,
@@ -405,6 +407,7 @@ impl ScoreRecord {
             device_type,
             replay_path,
             source_kind,
+            freq_semitones: None,
             source_min_bp: None,
         }
     }
@@ -579,6 +582,7 @@ pub struct ScoreHistoryEntry {
     pub device_type: InputDeviceKind,
     pub replay_path: String,
     pub source_kind: ScoreSourceKind,
+    pub freq_semitones: Option<i8>,
     /// `score.db`'s `course_scores.id` if this chart play happened as part
     /// of a course attempt, otherwise `None`.
     pub course_score_id: Option<i64>,

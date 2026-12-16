@@ -140,6 +140,7 @@ pub(super) fn score_history_entry_from_row(
         course_score_id: row.get(13)?,
         device_type: device_type_from_row(row, 20)?,
         source_kind: score_source_kind_from_row(row, 21)?,
+        freq_semitones: row.get(23)?,
         previous_best,
     })
 }

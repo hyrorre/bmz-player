@@ -68,7 +68,7 @@ pub struct StorePlayResultRequest {
     pub s_random_scheme: SRandomScheme,
     pub s_random_scheme_2p: Option<SRandomScheme>,
     pub h_random_threshold_ms: Option<u32>,
-    /// LR2 FREQ semitones the play ran at; 0 is not written to the replay.
+    /// LR2 FREQ semitones applied to the play.
     pub freq_semitones: i8,
     pub freq_audio_mode: bmz_core::freq::FreqAudioMode,
     pub arrange_pattern: Option<Vec<u8>>,
@@ -209,6 +209,7 @@ pub fn store_play_result(
         .with_playtime_seconds(request.playtime_seconds),
     );
     record.clear_type = request.mode.stored_clear_type(result.clear_type);
+    record.freq_semitones = Some(request.freq_semitones);
     let score_history_id = if request.update_score {
         score_db.insert_play_score(
             &record,

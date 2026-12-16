@@ -95,7 +95,8 @@ impl ScoreDatabase {
                 old_cb,
                 device_type,
                 source_kind,
-                applied_double_option
+                applied_double_option,
+                freq_semitones
             FROM score_history
             ORDER BY played_at DESC, id DESC
             LIMIT ?1 OFFSET ?2",

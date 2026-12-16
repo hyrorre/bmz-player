@@ -40,7 +40,35 @@ fn screenshot_uses_frame_table_level_and_omits_it_for_course_totals() {
 }
 
 fn filename(scene: &AppSceneSnapshot) -> String {
-    screenshot_filename(STAMP, &screenshot_name(scene, None), 0)
+    screenshot_filename(STAMP, &screenshot_name(scene, None, None), 0)
+}
+
+#[test]
+fn screenshot_uses_the_applied_freq_as_the_title_prefix() {
+    let mut scene = bmz_render::sample::sample_result_scene();
+    let AppSceneSnapshot::Result(snapshot) = &mut scene else { unreachable!() };
+    snapshot.title = "Song".into();
+    snapshot.subtitle = "[ANOTHER]".into();
+    snapshot.table_text_secondary = "s15".into();
+    snapshot.clear_type = ClearType::Hard;
+    snapshot.skin_input.freq_semitones = 7;
+    assert_eq!(filename(&scene), format!("{STAMP}_s15_[1.50x] Song_[ANOTHER]_Hard.png"));
+
+    let AppSceneSnapshot::Result(snapshot) = &mut scene else { unreachable!() };
+    snapshot.title = "Course".into();
+    snapshot.subtitle.clear();
+    snapshot.course_result.stage_count = 4;
+    let course = screenshot_name(&scene, None, Some(3));
+    assert_eq!(screenshot_filename(STAMP, &course, 0), format!("{STAMP}_[1.19x] Course_Hard.png"));
+    assert_eq!(filename(&scene), format!("{STAMP}_Course_Hard.png"));
+
+    let mut play =
+        RenderSnapshot { title: "Song".into(), play_level: "12".into(), ..Default::default() };
+    play.skin_input.freq_semitones = -12;
+    assert_eq!(
+        filename(&AppSceneSnapshot::Play(play)),
+        format!("{STAMP}_Play_LEVEL12_[0.50x] Song.png")
+    );
 }
 
 #[test]
@@ -97,11 +125,13 @@ fn screenshot_course_decide_keeps_stage_song_before_course_title_override() {
             subtitle: String::new(),
         }),
     };
-    let scene = AppSceneSnapshot::Decide(decide.snapshot_for_render());
-    let name = screenshot_name(&scene, Some(&decide.snapshot));
+    let mut rendered = decide.snapshot_for_render();
+    rendered.skin_input.freq_semitones = 7;
+    let scene = AppSceneSnapshot::Decide(rendered);
+    let name = screenshot_name(&scene, Some(&decide.snapshot), None);
     assert_eq!(
         screenshot_filename(STAMP, &name, 0),
-        format!("{STAMP}_Decide_LEVEL9_Stage Song_[HYPER].png")
+        format!("{STAMP}_Decide_LEVEL9_[1.50x] Stage Song_[HYPER].png")
     );
 }
 
@@ -276,6 +306,7 @@ fn screenshot_capture_hides_the_notice_and_uses_the_rendered_scene_for_the_name(
     finished.summary.play_level = "12".into();
     finished.summary.clear_type = ClearType::Failed;
     finished.summary.best_clear_type = Some(ClearType::Max);
+    finished.applied_arrange.freq_semitones = 7;
     app.result.finished_play = Some(finished);
     app.render_current_scene(None);
     let Some(AppSceneSnapshot::Result(rendered)) = app.renderer.last_scene() else {
@@ -285,7 +316,7 @@ fn screenshot_capture_hides_the_notice_and_uses_the_rendered_scene_for_the_name(
     assert_eq!(rendered.clear_type, ClearType::Failed);
     assert!(rendered.overlay.system_message.is_empty());
     app.flush_pending_screenshots("screenshot regression test");
-    let path = dir.join(format!("{STAMP}_LEVEL12_Played Song_[ANOTHER]_Failed.png"));
+    let path = dir.join(format!("{STAMP}_LEVEL12_[1.50x] Played Song_[ANOTHER]_Failed.png"));
     let png = image::open(&path).unwrap();
     assert_eq!((png.width(), png.height()), (32, 32));
     assert!(app.screenshots.pending.is_none());

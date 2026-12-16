@@ -274,6 +274,40 @@ fn save_manual_slot(
 }
 
 #[test]
+fn freq_is_saved_with_scores_without_a_replay_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let (paths, mut db) = manual_replay_fixture(temp.path());
+    let config = ReplayConfig { auto_save: false, slot_rules: [ReplaySlotRule::Always; 4] };
+    let result = play_result(false);
+    for (played_at, freq_semitones, mode, update_score) in [
+        (1, 7, StorePlayResultMode::Normal, true),
+        (2, 0, StorePlayResultMode::Normal, true),
+        (3, 7, StorePlayResultMode::CourseStage, true),
+        (4, 7, StorePlayResultMode::Normal, false),
+    ] {
+        let stored = store_play_result(
+            &mut db,
+            &paths,
+            &config,
+            &result,
+            StorePlayResultRequest {
+                freq_semitones,
+                mode,
+                update_score,
+                ..manual_replay_request(played_at)
+            },
+        )
+        .unwrap();
+        assert_eq!(stored.score_history_id > 0, update_score);
+        assert!(stored.replay_path.is_empty());
+    }
+    assert!(!paths.replay_dir.exists());
+    let history = db.recent_history(10, 0).unwrap();
+    let freq: Vec<_> = history.iter().map(|row| (row.played_at, row.freq_semitones)).collect();
+    assert_eq!(freq, [(3, Some(7)), (2, Some(0)), (1, Some(7))]);
+}
+
+#[test]
 fn save_existing_replay_to_slot_reuses_the_history_file() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -468,6 +502,7 @@ fn manual_course_save_reuses_stage_save_and_rolls_back_incomplete_attempts() {
     let id = db
         .insert_played_course_score(
             &CourseScoreInsert {
+                freq_semitones: None,
                 course_hash: "manual".into(),
                 ln_policy: LnScorePolicy::ForceLn,
                 rule_mode: bmz_gameplay::rule::RuleMode::Beatoraja,

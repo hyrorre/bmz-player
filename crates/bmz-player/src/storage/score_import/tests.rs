@@ -26,6 +26,12 @@ use crate::storage::migration::{LIBRARY_MIGRATIONS, SCORE_MIGRATIONS, run_migrat
 use crate::storage::score_db::ScoreKey;
 use bmz_gameplay::rule::RuleMode;
 
+// These fixtures rewind user_version on a current schema to replay legacy repairs.
+fn replay_legacy_score_migrations(conn: &mut Connection) -> Result<()> {
+    let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 50);
+    run_migrations(conn, &SCORE_MIGRATIONS[..before])
+}
+
 fn open_test_databases() -> (LibraryDatabase, ScoreDatabase, [u8; 32], [u8; 16]) {
     open_test_databases_with_chart(chart())
 }

@@ -31,6 +31,8 @@ pub struct CourseReplayRecord {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CourseScoreInsert {
     pub(crate) folder_ir_disabled: bool,
+    /// Applied FREQ common to the played stages, when known.
+    pub freq_semitones: Option<i8>,
     pub course_hash: String,
     pub ln_policy: LnScorePolicy,
     pub rule_mode: RuleMode,
@@ -108,6 +110,7 @@ pub struct CourseBestScore {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CourseScoreEntry {
     pub course_score_id: i64,
+    pub freq_semitones: Option<i8>,
     pub course_hash: String,
     pub ln_policy: LnScorePolicy,
     pub rule_mode: RuleMode,
@@ -284,6 +287,10 @@ fn insert_course_score_rows(
         ],
     )?;
     let course_score_id = tx.last_insert_rowid();
+    if let Some(freq_semitones) = record.freq_semitones {
+        tx.prepare_cached("UPDATE course_scores SET freq_semitones = ?1 WHERE id = ?2")?
+            .execute(params![freq_semitones, course_score_id])?;
+    }
 
     for chart in &record.charts {
         tx.execute(
@@ -772,7 +779,7 @@ pub(super) fn list_recent_course_scores(
     let mut stmt = conn.prepare(
         "SELECT id, course_hash, ln_policy, rule_mode, source, course_key, title, kind, constraints_json,
                 chart_sha256s_json, ex_score, max_ex_score, clear_type, gauge_type,
-                gauge_value, max_combo, bp, course_failed, course_clear, played_at
+                gauge_value, max_combo, bp, course_failed, course_clear, played_at, freq_semitones
          FROM course_scores
          WHERE course_hash = ?1 AND ln_policy = ?2 AND rule_mode = ?3
            AND replay_only = 0
@@ -798,7 +805,7 @@ pub(super) fn list_recent_course_scores_all_contexts(
     let mut stmt = conn.prepare(
         "SELECT id, course_hash, ln_policy, rule_mode, source, course_key, title, kind, constraints_json,
                 chart_sha256s_json, ex_score, max_ex_score, clear_type, gauge_type,
-                gauge_value, max_combo, bp, course_failed, course_clear, played_at
+                gauge_value, max_combo, bp, course_failed, course_clear, played_at, freq_semitones
          FROM course_scores
          WHERE course_hash = ?1 AND replay_only = 0
          ORDER BY played_at DESC, id DESC
@@ -838,7 +845,7 @@ pub(super) fn course_score_entry_by_id(
         .query_row(
             "SELECT id, course_hash, ln_policy, rule_mode, source, course_key, title, kind, constraints_json,
                     chart_sha256s_json, ex_score, max_ex_score, clear_type, gauge_type,
-                    gauge_value, max_combo, bp, course_failed, course_clear, played_at
+                    gauge_value, max_combo, bp, course_failed, course_clear, played_at, freq_semitones
              FROM course_scores
              WHERE id = ?1",
             params![course_score_id],
@@ -1095,6 +1102,7 @@ fn course_best_score_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Cours
 fn course_score_entry_base_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CourseScoreEntry> {
     Ok(CourseScoreEntry {
         course_score_id: row.get(0)?,
+        freq_semitones: row.get(20)?,
         course_hash: row.get(1)?,
         ln_policy: ln_score_policy_from_row(row, 2)?,
         rule_mode: rule_mode_from_row(row, 3)?,

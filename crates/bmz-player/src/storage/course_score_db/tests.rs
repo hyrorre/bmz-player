@@ -8,6 +8,51 @@ use crate::storage::migration::{
 const LN_POLICY: LnScorePolicy = LnScorePolicy::ForceLn;
 
 #[test]
+fn v50_leaves_legacy_freq_unknown_and_saves_new_course_freq() {
+    use crate::storage::migration::migrate_score_db;
+    use crate::storage::score_db::{ScoreDatabase, fixture_score_record};
+    use bmz_core::clear::ClearType;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("score.db");
+    let mut conn = Connection::open(&path).unwrap();
+    super::super::common::configure_connection(&conn).unwrap();
+    let before = SCORE_MIGRATIONS.partition_point(|m| m.version < 50);
+    run_migrations(&mut conn, &SCORE_MIGRATIONS[..before]).unwrap();
+    let mut db = ScoreDatabase::from_connection(conn);
+    let score_id = db.insert_score(&fixture_score_record(50, ClearType::Normal)).unwrap();
+    let old_course_id = db.insert_course_score(&sample_score("freq", 500, "Normal", 100)).unwrap();
+    drop(db);
+
+    migrate_score_db(&path).unwrap();
+    let mut db = ScoreDatabase::open(&path).unwrap();
+    let old = &db.recent_history(1, 0).unwrap()[0];
+    assert_eq!((old.id, old.ex_score, old.freq_semitones), (score_id, 50, None));
+    let old = db.course_score_entry_by_id(old_course_id).unwrap().unwrap();
+    assert_eq!((old.ex_score, old.freq_semitones), (500, None));
+
+    for (freq, played_at) in [(7, 200), (0, 300)] {
+        let mut course = sample_score("freq", 700, "Normal", played_at);
+        course.freq_semitones = Some(freq);
+        db.insert_played_course_score(&course, &[], &[], true).unwrap();
+    }
+    drop(db);
+    migrate_score_db(&path).unwrap();
+    let db = ScoreDatabase::open(&path).unwrap();
+    assert_eq!(
+        db.conn().pragma_query_value(None, "user_version", |row| row.get::<_, i32>(0)).unwrap(),
+        SCORE_DB_VERSION
+    );
+    let freq: Vec<_> = db
+        .list_recent_course_scores_all_contexts("freq", 3, 0)
+        .unwrap()
+        .iter()
+        .map(|row| row.freq_semitones)
+        .collect();
+    assert_eq!(freq, [Some(0), Some(7), None]);
+}
+
+#[test]
 fn last_play_course_tracks_non_best_failed_attempts_and_excludes_replay_only() {
     let mut conn = open_conn();
     assert!(best_course_score(&conn, "date", LN_POLICY, RuleMode::Beatoraja).unwrap().is_none());
@@ -101,6 +146,7 @@ fn sample_score(
     played_at: i64,
 ) -> CourseScoreInsert {
     CourseScoreInsert {
+        freq_semitones: None,
         course_hash: course_hash.to_string(),
         ln_policy: LN_POLICY,
         rule_mode: RuleMode::Beatoraja,

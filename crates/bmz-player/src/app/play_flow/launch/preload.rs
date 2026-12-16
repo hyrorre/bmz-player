@@ -2191,6 +2191,7 @@ mod first_play_score_key_tests {
         );
         boot.score_db
             .insert_score(&ScoreRecord {
+                freq_semitones: None,
                 chart_sha256: new_sha256,
                 ln_policy,
                 double_option: DoubleOptionScoreBucket::Off,

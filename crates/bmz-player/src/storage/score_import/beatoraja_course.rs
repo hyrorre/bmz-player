@@ -133,6 +133,7 @@ impl BeatorajaCourseIndex {
             _ => ArrangeOption::Normal.to_persistent_str(),
         };
         let record = CourseScoreInsert {
+            freq_semitones: None,
             course_hash: identity.course_hash.clone(),
             ln_policy,
             rule_mode: kind.rule_mode_enum(),

@@ -835,6 +835,7 @@ fn finish_session_result_returns_summary() {
         crate::storage::replay::load_replay(&paths.root_dir.join(&finished.stored.replay_path))
             .unwrap();
     assert_eq!(recorded.freq_semitones, Some(3));
+    assert_eq!(score_db.recent_history(1, 0).unwrap()[0].freq_semitones, Some(3));
     assert_eq!(recorded.recorded_freq_semitones(), 3);
     assert_eq!(recorded.freq_audio_mode, bmz_core::freq::FreqAudioMode::Speed);
     assert_eq!(recorded.lr2_seed, Some(2179));

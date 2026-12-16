@@ -125,6 +125,15 @@ pub struct TrophyResult {
     pub achieved: bool,
 }
 
+impl CourseResultSummary {
+    pub(crate) fn freq_semitones(&self) -> Option<i8> {
+        let (first, rest) = self.entry_arranges.split_first()?;
+        rest.iter()
+            .all(|stage| stage.freq_semitones == first.freq_semitones)
+            .then_some(first.freq_semitones)
+    }
+}
+
 impl ActiveCourseSession {
     pub fn current_entry(&self) -> Option<&CourseEntry> {
         self.definition.entries.get(self.current_index)
@@ -721,6 +730,18 @@ mod tests {
 
         assert!(result.trophy_results.is_empty());
         assert!(result.course_clear);
+    }
+
+    #[test]
+    fn course_result_freq_requires_agreement_between_played_stages() {
+        let played = || vec![(make_score(100, 0), 100, ClearType::Normal); 2];
+        for (rates, expected) in [([7, 7], Some(7)), ([0, 0], Some(0)), ([7, 3], None)] {
+            let mut attempt = make_partial_session(3, played());
+            for (stage, rate) in attempt.entry_results.iter_mut().zip(rates) {
+                stage.finished.applied_arrange.freq_semitones = rate;
+            }
+            assert_eq!(attempt.into_result().freq_semitones(), expected);
+        }
     }
 
     /// Build a session of `entry_count` entries, but only fill `played` of them

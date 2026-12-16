@@ -638,6 +638,7 @@ fn import_course_replay(
         });
     }
     let record = CourseScoreInsert {
+        freq_semitones: None,
         course_hash: target.course_hash.clone(),
         ln_policy,
         rule_mode,

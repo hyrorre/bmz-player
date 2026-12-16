@@ -430,6 +430,7 @@ fn builtin_virtual_folder_autoplay_walks_queries_new_songs_and_clear_types() {
     let sha = boot.library_db.chart_sha256_by_chart_id(chart_id).unwrap().unwrap();
     boot.score_db
         .insert_score(&ScoreRecord {
+            freq_semitones: None,
             chart_sha256: sha,
             ln_policy: crate::ln_policy::LnScorePolicy::ForceLn,
             double_option: Default::default(),

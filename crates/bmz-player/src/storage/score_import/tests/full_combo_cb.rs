@@ -93,13 +93,13 @@ fn combo_cb_migration_repairs_both_pre_v37_and_already_migrated_imports() {
             }
             db.conn_mut().pragma_update(None, "user_version", version).unwrap();
             let identities = all_rows(&db, "score_history_ir_identity", &[]);
-            run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+            replay_legacy_score_migrations(db.conn_mut()).unwrap();
             assert_eq!(history_metrics(&db), (2005, 2005, Some(2005)));
             assert_eq!((best(&db, sha, kind).bp, best(&db, sha, kind).cb), (2005, 0));
             assert_eq!(all_rows(&db, "score_history_ir_identity", &[]), identities);
             let history = all_rows(&db, "score_history", &[]);
             let saved = all_rows(&db, "score_best", &[]);
-            run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+            replay_legacy_score_migrations(db.conn_mut()).unwrap();
             assert_eq!(all_rows(&db, "score_history", &[]), history);
             assert_eq!(all_rows(&db, "score_best", &[]), saved);
             assert_eq!(
@@ -145,7 +145,7 @@ fn combo_cb_migration_keeps_key_partitions_local_and_ineligible_history() {
             .execute_batch("UPDATE score_best SET cb = 10; PRAGMA user_version = 37;")
             .unwrap();
         let histories = all_rows(&db, "score_history", &[]);
-        run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+        replay_legacy_score_migrations(db.conn_mut()).unwrap();
         let zeros: i64 = db
             .conn()
             .query_row("SELECT COUNT(*) FROM score_best WHERE cb = 0", [], |r| r.get(0))

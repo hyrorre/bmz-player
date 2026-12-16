@@ -31,7 +31,8 @@ In Settings → **Song selection**, set **ESC exit hold time (ms)** to 0 to quit
 Register another profile under Rivals on the same page to compare against past scores. Press 7 to cycle rivals and F5 to reload.
 
 Screenshot filenames start with the capture date and time. Decide and Play add the song title and
-subtitle; Result also adds the current clear type, such as `Hard` or `FullCombo`.
+subtitle. Result also adds the current clear type, such as `Hard` or `FullCombo`.
+When FREQ changes the playback rate, a multiplier such as `[1.50x]` appears before the title.
 The overall course Result uses the course title, while course Decide uses the stage's song title.
 The filename places the table symbol and level (such as `s15`) before the song title. If the table level is empty, it uses the chart level (such as `LEVEL12`) when available.
 Music Select adds the open folder's display name, omitted at the root.

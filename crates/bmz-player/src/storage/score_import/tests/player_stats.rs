@@ -60,7 +60,7 @@ fn covered_dp_log_keeps_its_play_in_select_and_uses_one_play_from_the_snapshot()
         // Upgrade an existing v43 profile without reading the external DB again.
         db.conn_mut().execute_batch("DROP TRIGGER chart_counts_insert; DROP TRIGGER chart_counts_update;
             DROP TRIGGER chart_counts_delete; DROP TABLE chart_select_counts; PRAGMA user_version=43").unwrap();
-        run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+        replay_legacy_score_migrations(db.conn_mut()).unwrap();
         assert_eq!(counts(&db), [(1, 1), (4, 3)]);
         let log_id: i64 = db
             .conn()
@@ -248,7 +248,7 @@ fn profile_totals_replace_old_import_counts_and_keep_bmz_plays() {
     db.conn_mut()
         .execute_batch("DROP TABLE imported_player_stats; PRAGMA user_version = 36;")
         .unwrap();
-    run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+    replay_legacy_score_migrations(db.conn_mut()).unwrap();
     assert_eq!(db.player_stats().unwrap(), previous_stats);
 
     add_player_table(&source);

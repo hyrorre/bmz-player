@@ -226,7 +226,7 @@ fn reimport_repairs_v33_import_without_inventing_missing_bp_during_migration() {
         )
         .unwrap();
     let before = metadata(&db);
-    run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+    replay_legacy_score_migrations(db.conn_mut()).unwrap();
     assert_eq!(
         db.conn()
             .query_row("SELECT normal_best_eligible FROM score_history", [], |r| r.get::<_, i64>(0))

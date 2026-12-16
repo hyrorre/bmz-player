@@ -163,7 +163,7 @@ fn lr2_completed_score_excludes_empty_poor_from_cb() {
         UPDATE score_best SET cb = 12; PRAGMA user_version = 36;",
         )
         .unwrap();
-    run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+    replay_legacy_score_migrations(db.conn_mut()).unwrap();
     assert_eq!(history_metrics(&db), (12, 3, Some(3)));
     assert_eq!(best(&db, sha, kind).cb, 3);
     assert_eq!(import(&source, kind, &mut library, &mut db, InputDeviceKind::Keyboard).skipped, 1);
@@ -185,14 +185,14 @@ fn migration_repairs_old_imports_without_duplicates_or_metadata_changes() {
         let best_before = all_rows(&db, "score_best", &["bp", "cb"]);
         let identities_before = all_rows(&db, "score_history_ir_identity", &[]);
         let stats_before = all_rows(&db, "player_stats", &[]);
-        run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+        replay_legacy_score_migrations(db.conn_mut()).unwrap();
         assert_eq!(history_metrics(&db), (2005, 2005, Some(2005)));
         assert_eq!((best(&db, sha, kind).bp, best(&db, sha, kind).cb), (2005, 2005));
         assert_eq!(all_rows(&db, "score_history", &["bp", "cb"]), history_before);
         assert_eq!(all_rows(&db, "score_best", &["bp", "cb"]), best_before);
         assert_eq!(all_rows(&db, "score_history_ir_identity", &[]), identities_before);
         assert_eq!(all_rows(&db, "player_stats", &[]), stats_before);
-        run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+        replay_legacy_score_migrations(db.conn_mut()).unwrap();
         assert_eq!(
             import(&source, kind, &mut library, &mut db, InputDeviceKind::Keyboard).skipped,
             1
@@ -235,7 +235,7 @@ fn migration_excludes_local_and_ir_histories_and_rolls_back_atomically() {
             }
         }
         let before = all_rows(&db, "score_history", &[]);
-        let result = run_migrations(db.conn_mut(), SCORE_MIGRATIONS);
+        let result = replay_legacy_score_migrations(db.conn_mut());
         assert_eq!(result.is_err(), provenance == "import");
         assert_eq!(all_rows(&db, "score_history", &[]), before);
         assert_eq!(best(&db, sha, kind).bp, 2);
@@ -244,7 +244,7 @@ fn migration_excludes_local_and_ir_histories_and_rolls_back_atomically() {
                 db.conn().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
             assert_eq!(version, 36);
             db.conn_mut().execute_batch("DROP TRIGGER reject_repair;").unwrap();
-            run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+            replay_legacy_score_migrations(db.conn_mut()).unwrap();
             assert_eq!(best(&db, sha, kind).bp, 2005);
         }
     }
@@ -277,7 +277,7 @@ fn migrated_bests_merge_local_scores_and_rebuild_after_their_deletion() {
         UPDATE score_best SET bp = 2, cb = 2; PRAGMA user_version = 36;",
         )
         .unwrap();
-    run_migrations(db.conn_mut(), SCORE_MIGRATIONS).unwrap();
+    replay_legacy_score_migrations(db.conn_mut()).unwrap();
     assert_eq!((best(&db, sha, kind).bp, best(&db, sha, kind).cb), (10, 10));
     assert_eq!(best(&db, sha, kind).play_count, 2);
     db.purge_score_history_ids_and_rebuild(&[id]).unwrap();

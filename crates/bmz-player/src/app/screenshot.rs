@@ -1,3 +1,5 @@
+use bmz_core::freq::freq_title;
+
 use super::*;
 use crate::paths::sanitize_filename_component as sanitize_component;
 
@@ -67,7 +69,9 @@ impl WinitApp {
         // Course Decide replaces the displayed title with the course name;
         // filenames still identify the actual stage's chart.
         let decide_chart = self.play.pending_decide.as_ref().map(|decide| &decide.snapshot);
-        let name = screenshot_name(scene, decide_chart);
+        let course_freq =
+            self.result.finished_course.as_ref().and_then(|course| course.freq_semitones());
+        let name = screenshot_name(scene, decide_chart, course_freq);
         let path = self.screenshots.next_path(&request.dir, &request.stamp, &name);
         if request.copy_to_clipboard {
             self.renderer.request_screenshot_with_clipboard(path.clone());
@@ -90,6 +94,7 @@ impl WinitApp {
 fn screenshot_name(
     scene: &AppSceneSnapshot,
     decide_chart: Option<&RenderSnapshot>,
+    course_freq: Option<i8>,
 ) -> ScreenshotName {
     let (body, clear_type) = match scene {
         AppSceneSnapshot::Select(snapshot) => {
@@ -111,6 +116,7 @@ fn screenshot_name(
                         &chart.subtitle,
                         &chart.table_text_secondary,
                         &chart.play_level,
+                        snapshot.skin_input.freq_semitones,
                     )
                 ),
                 None,
@@ -124,19 +130,24 @@ fn screenshot_name(
                     &snapshot.subtitle,
                     &snapshot.table_text_secondary,
                     &snapshot.play_level,
+                    snapshot.skin_input.freq_semitones,
                 )
             ),
             None,
         ),
         AppSceneSnapshot::Result(snapshot) => {
             let title = if snapshot.course_result.stage_count > 0 {
-                screenshot_title(&snapshot.title, &snapshot.subtitle)
+                freq_title(
+                    screenshot_title(&snapshot.title, &snapshot.subtitle),
+                    course_freq.unwrap_or(0),
+                )
             } else {
                 screenshot_chart_title(
                     &snapshot.title,
                     &snapshot.subtitle,
                     &snapshot.table_text_secondary,
                     &snapshot.play_level,
+                    snapshot.skin_input.freq_semitones,
                 )
             };
             (title, Some(snapshot.clear_type))
@@ -145,8 +156,14 @@ fn screenshot_name(
     ScreenshotName { body, clear_type }
 }
 
-fn screenshot_chart_title(title: &str, subtitle: &str, table: &str, play_level: &str) -> String {
-    let title = screenshot_title(title, subtitle);
+fn screenshot_chart_title(
+    title: &str,
+    subtitle: &str,
+    table: &str,
+    play_level: &str,
+    freq_semitones: i8,
+) -> String {
+    let title = freq_title(screenshot_title(title, subtitle), freq_semitones);
     let table = sanitize_component(table);
     if !table.is_empty() {
         return format!("{table}_{title}");
