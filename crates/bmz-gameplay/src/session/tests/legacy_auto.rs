@@ -87,7 +87,7 @@ fn auto_session(chart: PlayableChart) -> GameSession {
 }
 
 /// 判定の数（PGREAT, GREAT, GOOD, BAD, POOR, 空POOR）。G-BATTLE の相手の `ScoreState` 用。
-fn score_judge_counts(score: &ScoreState) -> [u32; 6] {
+pub(super) fn score_judge_counts(score: &ScoreState) -> [u32; 6] {
     let judges = &score.judges;
     [
         judges.fast_pgreat + judges.slow_pgreat,
@@ -1280,7 +1280,7 @@ fn o20_a_seek_does_not_have_auto_press_a_past_note_stored_after_the_cursor() {
 /// The owner's chart of PR #291: a FREE ZONE (`SG`, 2000 to 2004 ms) on the scratch lane whose
 /// inner taps are stored out of time order (2002.25 ms, then 2001.5 ms). `trailing` adds the
 /// scratch tap at 2004 ms that closes the lane.
-fn p291_free_zone_chart(trailing: bool) -> PlayableChart {
+pub(super) fn p291_free_zone_chart(trailing: bool) -> PlayableChart {
     use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
     let text = format!(
         "#PLAYER 1\n#TITLE PR291 FREE ZONE Seek\n#BPM 120\n#WAV01 key.wav\n#00004:00\n\

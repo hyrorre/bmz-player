@@ -640,23 +640,29 @@ pub(super) fn advance_viewer_seek_prefix(
 
 fn apply_viewer_pgreat_prefix(session: &mut GameSession, start_time: TimeUs) {
     let display_only_lane_mask = session.display_only_lane_mask;
-    let events = chart_scoring_events(&session.chart, start_time, |lane| {
+    let free_zones = super::free_zone_seek::restore_free_zones(
+        &mut session.judge,
+        &session.chart,
+        session.autoplay.as_ref(),
+        start_time,
+    );
+    let mut events = chart_scoring_events(&session.chart, start_time, |lane| {
         !display_only_lane_mask[lane.index()]
     });
+    free_zones.apply(&mut events);
     // The poll start sets these lanes later (the same value); the prefix needs them to tell the
     // players apart.
     session.judge.set_legacy_second_player_lanes(display_only_lane_mask);
     session.judge.count_legacy_prefilled(&events);
-    restore_legacy_free_zone_inner_notes(&mut session.judge, &session.chart, start_time);
     for event in events {
         session.score.apply(&event);
-        session.gauge.apply_judge(Judge::PGreat, 1.0);
+        session.gauge.apply_judge(event.judge, 1.0);
         if let Some(note_id) = event.note_id {
-            session.judge.core.judged_notes.insert(note_id, Judge::PGreat);
+            session.judge.core.judged_notes.insert(note_id, event.judge);
             session.result_judgements.insert(
                 note_id,
                 ResultJudgementDetail {
-                    judge: Judge::PGreat,
+                    judge: event.judge,
                     side: TimingSide::Slow,
                     delta: TimeUs(0),
                     time: event.time,
@@ -674,14 +680,15 @@ fn apply_viewer_pgreat_prefix(session: &mut GameSession, start_time: TimeUs) {
 
     // The primary judge judges the display-only lanes too (judgement.rs), so a note scored here is
     // registered even when an independent opponent scores the 2P side: it must not be judged again.
-    let opponent_events = chart_scoring_events(&session.chart, start_time, |lane| {
+    let mut opponent_events = chart_scoring_events(&session.chart, start_time, |lane| {
         display_only_lane_mask[lane.index()]
     });
+    free_zones.apply(&mut opponent_events);
     let scores_2p = session.opponent.independent.is_none();
     session.judge.count_legacy_prefilled(&opponent_events);
     for event in opponent_events {
         if let Some(note_id) = event.note_id {
-            session.judge.core.judged_notes.insert(note_id, Judge::PGreat);
+            session.judge.core.judged_notes.insert(note_id, event.judge);
         }
         if !scores_2p {
             continue;
@@ -690,7 +697,7 @@ fn apply_viewer_pgreat_prefix(session: &mut GameSession, start_time: TimeUs) {
             score.apply(&event);
         }
         if let Some(gauge) = &mut session.opponent.gauge {
-            gauge.apply_judge(Judge::PGreat, 1.0);
+            gauge.apply_judge(event.judge, 1.0);
         }
     }
     if scores_2p
@@ -708,15 +715,21 @@ fn apply_battle_opponent_viewer_pgreat_prefix(
     opponent: &mut BattleOpponentSession,
     start_time: TimeUs,
 ) {
-    let events = chart_scoring_events(&opponent.chart, start_time, |_| true);
+    let free_zones = super::free_zone_seek::restore_free_zones(
+        &mut opponent.judge,
+        &opponent.chart,
+        opponent.autoplay.as_ref(),
+        start_time,
+    );
+    let mut events = chart_scoring_events(&opponent.chart, start_time, |_| true);
+    free_zones.apply(&mut events);
     opponent.judge.count_legacy_prefilled(&events);
-    restore_legacy_free_zone_inner_notes(&mut opponent.judge, &opponent.chart, start_time);
     for event in events {
         if let Some(note_id) = event.note_id {
-            opponent.judge.core.judged_notes.insert(note_id, Judge::PGreat);
+            opponent.judge.core.judged_notes.insert(note_id, event.judge);
         }
         opponent.score.apply(&event);
-        opponent.gauge.apply_judge(Judge::PGreat, 1.0);
+        opponent.gauge.apply_judge(event.judge, 1.0);
     }
     if opponent.scored_total_notes != 0
         && opponent.score.past_notes == opponent.scored_total_notes
@@ -736,26 +749,8 @@ pub(super) fn chart_scoring_events(
     chart_prefix_events(chart, before, includes_lane, false)
 }
 
-/// LR2 only: the FREE ZONE inner notes before the seek are judged PGREAT, as the AUTO play from the
-/// start judges them (the zone's own note carries the score, so they are not scored). The seek
-/// presses no past note again, so without this the lane's next-note lookup waits for an inner
-/// note nothing presses (an out-of-order stored one behind the resume cursor). The other rules
-/// keep their own play-from-the-start result, which does not judge those notes the same way.
-fn restore_legacy_free_zone_inner_notes(
-    judge: &mut JudgeEngine,
-    chart: &PlayableChart,
-    start_time: TimeUs,
-) {
-    if !judge.is_legacy() {
-        return;
-    }
-    for note_id in chart_free_zone_inner_notes(chart, start_time, |_| true) {
-        judge.core.judged_notes.insert(note_id, Judge::PGreat);
-    }
-}
-
 /// The FREE ZONE inner notes before `before`, as the ids `chart_scoring_events` leaves out.
-fn chart_free_zone_inner_notes(
+pub(super) fn chart_free_zone_inner_notes(
     chart: &PlayableChart,
     before: TimeUs,
     includes_lane: impl FnMut(Lane) -> bool,

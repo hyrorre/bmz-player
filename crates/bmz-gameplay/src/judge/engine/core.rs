@@ -187,8 +187,13 @@ impl JudgeCore {
     /// an orphaned charge end with the current windows. Holds, HLN and free
     /// zones have their own deadlines, so callers check those separately.
     pub(super) fn next_miss_due(&self, chart: &PlayableChart) -> Option<TimeUs> {
+        self.next_miss_due_in(chart, chart.metadata.key_mode.active_lanes())
+    }
+
+    /// `next_miss_due` for the notes of `lanes` alone.
+    pub(super) fn next_miss_due_in(&self, chart: &PlayableChart, lanes: &[Lane]) -> Option<TimeUs> {
         let mut due = None;
-        for &lane in chart.metadata.key_mode.active_lanes() {
+        for &lane in lanes {
             let windows = press_window(self.window_set, self.scratch_lane_mask[lane.index()]);
             let state = &self.lanes[lane.index()];
             let note = next_unjudged_press_reference_note(

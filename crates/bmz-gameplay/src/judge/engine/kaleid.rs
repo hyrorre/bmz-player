@@ -1,6 +1,48 @@
 use super::*;
 
 impl JudgeCore {
+    /// What a viewer seek takes over from `scratch`, a judge that played AUTO's presses of the
+    /// zones' lanes from the start up to the seek (the seek itself restores everything else).
+    /// Only the state the zones need is copied; the rest of the lane state stays as
+    /// `skip_before` left it (mine cursor, scratch state, the hold of a note outside the zones).
+    /// - the lane cursor of `lanes`, when `scratch` still waits at an earlier note;
+    /// - a hold of an inner note of `zones` on those lanes (`scratch`'s, or none if it ended);
+    /// - the grades and the attempted flag of the inner notes, and the zones' scratched flag.
+    pub(super) fn restore_free_zone_lanes_from(
+        &mut self,
+        scratch: &Self,
+        lanes: &[Lane],
+        zones: &[&bmz_chart::model::FreeZone],
+    ) {
+        let inner: HashSet<NoteId> =
+            zones.iter().flat_map(|zone| zone.inner_notes.iter().copied()).collect();
+        for &lane in lanes {
+            let (real, from) = (&mut self.lanes[lane.index()], &scratch.lanes[lane.index()]);
+            real.next_note_index = real.next_note_index.min(from.next_note_index);
+            if real.active_long.is_some_and(|active| inner.contains(&active.start_note_id)) {
+                real.active_long = None;
+            }
+            if let Some(active) = from.active_long
+                && inner.contains(&active.start_note_id)
+            {
+                real.active_long = Some(active);
+            }
+        }
+        for &id in &inner {
+            if let Some(&grade) = scratch.judged_notes.get(&id) {
+                self.judged_notes.insert(id, grade);
+            }
+            if scratch.attempted_notes.contains(&id) {
+                self.attempted_notes.insert(id);
+            }
+        }
+        for zone in zones {
+            if scratch.free_zone_scratched.contains(&zone.note_id) {
+                self.free_zone_scratched.insert(zone.note_id);
+            }
+        }
+    }
+
     pub(super) fn mark_free_zone_input(&mut self, chart: &PlayableChart, input: InputEvent) {
         if input.kind == InputKind::Press {
             for zone in &chart.metadata.free_zones {

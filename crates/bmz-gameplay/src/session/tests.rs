@@ -388,6 +388,8 @@ mod cases_03;
 mod cases_04;
 #[path = "tests/chart_miss_text.rs"]
 mod chart_miss_text;
+#[path = "tests/free_zone_seek.rs"]
+mod free_zone_seek;
 #[path = "tests/hln.rs"]
 mod hln_tests;
 #[path = "tests/judgement_display_time.rs"]

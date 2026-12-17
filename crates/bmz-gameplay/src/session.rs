@@ -40,6 +40,7 @@ const CHART_KEY_FUTURE_SLACK_US: i64 = 1_000_000;
 mod audio;
 pub mod conditional;
 mod frame;
+mod free_zone_seek;
 mod hcn;
 mod idle_ticks;
 mod input;

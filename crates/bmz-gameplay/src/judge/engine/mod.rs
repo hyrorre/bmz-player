@@ -624,6 +624,38 @@ impl JudgeEngine {
         self.core.next_miss_due(chart)
     }
 
+    /// `next_miss_due` for the notes of `lanes` alone.
+    pub(crate) fn next_miss_due_in(&self, chart: &PlayableChart, lanes: &[Lane]) -> Option<TimeUs> {
+        self.core.next_miss_due_in(chart, lanes)
+    }
+
+    /// `process_misses_at` at the judgement time `now` for `lanes` alone, silently (not LR2).
+    pub(crate) fn process_misses_in_lanes(
+        &mut self,
+        chart: &PlayableChart,
+        now: TimeUs,
+        lanes: &[Lane],
+    ) -> JudgeOutcome {
+        let mut outcome = JudgeOutcome::default();
+        for &lane in lanes {
+            let part =
+                self.process_misses_at_filtered(chart, now, |_| now, false, Some(lane), true);
+            append_outcome(&mut outcome, part);
+        }
+        outcome
+    }
+
+    /// Takes over from `scratch` the state a viewer seek into FREE ZONEs needs (see
+    /// `JudgeCore::restore_free_zone_lanes_from`).
+    pub(crate) fn restore_free_zone_lanes_from(
+        &mut self,
+        scratch: &Self,
+        lanes: &[Lane],
+        zones: &[&bmz_chart::model::FreeZone],
+    ) {
+        self.core.restore_free_zone_lanes_from(&scratch.core, lanes, zones);
+    }
+
     /// The earliest time at which [`Self::process_mine_passes_at`] passes a Mine or
     /// Potion on a held lane. Other passes only advance the lane's cursor.
     pub(crate) fn next_held_mine_due(

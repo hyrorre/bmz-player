@@ -1576,6 +1576,101 @@ mod tests {
         }
     }
 
+    /// #285: an AUTOPLAY seek to the start, the inside or the end of a FREE ZONE, or past it, lets
+    /// the song finish as the play from the start does, in every rule: 2 judgements, EX 4, the
+    /// judge exhausted, the same gauge and no press for a note before the seek, at the update
+    /// intervals of 16.667 ms and 1 ms.
+    #[test]
+    fn viewer_auto_seek_into_a_free_zone_finishes_like_the_play_from_the_start() {
+        use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+        use bmz_core::input::{InputKind, InputSource};
+        use bmz_gameplay::rule::RuleMode;
+        use bmz_gameplay::session::{
+            PlayState, ReplaySeekCache, SkinRuntimeEventKind, advance_session_frame,
+        };
+
+        let text = "#PLAYER 1\n#TITLE Issue 285\n#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n\
+                    #001SG:01\n#00116:01\n#003SG:01\n#00411:01\n";
+        let path = std::path::Path::new("issue285.bms");
+        let source = BmsRandomSource::Lr2Seed(1);
+        let mut imported = import_chart_bytes_with_assets(
+            path,
+            text.as_bytes(),
+            source.clone(),
+            AssetLookup::Declared,
+        )
+        .unwrap();
+        bmz_chart::import::openlr2::apply_from_bytes(
+            &mut imported.chart,
+            path,
+            text.as_bytes(),
+            &source,
+            None,
+        )
+        .unwrap();
+        let chart = Arc::new(imported.chart);
+        for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+            let mut profile = ProfileConfig::new_default("test", "Test", 1);
+            profile.play.rule_mode = rule;
+            let build = || {
+                let options = play_session_options_from_start(
+                    &AppConfig::default(),
+                    PlayStartOptions { autoplay: true, ..Default::default() },
+                );
+                build_viewer_seek_session(
+                    chart.clone(),
+                    0,
+                    KeyMode::K7,
+                    &profile,
+                    options,
+                    SharedInputBackend::default(),
+                    None,
+                )
+            };
+            let play = |mut session: bmz_gameplay::session::GameSession, from: i64, step: i64| {
+                let mut audio = bmz_audio::engine::AudioEngine::new(48_000);
+                let mut past_press = false;
+                let mut now = from;
+                while now <= 16_000_000 {
+                    session.audio_clock.pause_at(TimeUs(now));
+                    let frame = advance_session_frame(&mut session, &mut audio);
+                    for event in frame.skin_events {
+                        if let SkinRuntimeEventKind::Input(input) = event.kind
+                            && input.kind == InputKind::Press
+                            && input.source == InputSource::Auto
+                        {
+                            past_press |= input.time.0 < from;
+                        }
+                    }
+                    now += step;
+                }
+                (
+                    session.state == PlayState::Finished,
+                    session.judge.is_exhausted(&session.chart),
+                    session.score.past_notes,
+                    session.score.ex_score(),
+                    format!("{:.4}", session.gauge.current().value),
+                    past_press,
+                )
+            };
+            for step in [16_667, 1_000] {
+                let full = play(build(), 0, step);
+                assert_eq!(
+                    (full.0, full.1, full.2, full.3),
+                    (true, true, 2, 4),
+                    "{rule:?} straight play, step {step}"
+                );
+                for seek in
+                    [2_000_000, 2_500_000, 4_000_000, 5_000_000, 6_000_000, 6_001_000, 7_000_000]
+                {
+                    let mut session = build();
+                    ReplaySeekCache::default().prepare(&mut session, TimeUs(seek));
+                    assert_eq!(play(session, seek, step), full, "{rule:?} seek {seek} step {step}");
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore = "release CPU benchmark; run alone with --ignored --nocapture"]
     fn profile_replay_seek_chart_index() {
