@@ -32,7 +32,7 @@ use helpers::*;
 pub(crate) use legacy::LegacyLaneKey;
 use legacy::{legacy_exact_ms, legacy_ln_margin_us, legacy_note_expired, legacy_offset};
 use long::*;
-use standard::{lr2oraja_multi_bad_candidates, note_expired};
+use standard::lr2oraja_multi_bad_candidates;
 
 /// The rule-specific half of a [`JudgeEngine`].
 #[derive(Debug, Clone)]
@@ -503,7 +503,7 @@ impl JudgeEngine {
                 press_window(self.core.window_set, self.core.scratch_lane_mask[lane.index()]);
             let orphan_ends = &mut self.core.orphan_charge_ends[lane.index()];
             while let Some(&(time, id)) = orphan_ends.first() {
-                if judge_time.0 <= time.0 + windows.bad_slow_us {
+                if !note_expired(judge_time, time, windows) {
                     break;
                 }
                 orphan_ends.pop_first();
@@ -531,7 +531,7 @@ impl JudgeEngine {
                 );
                 if let Some(pending) = active.pending_release
                     && ((matches!(pending.judge, Judge::Bad | Judge::Poor)
-                        && now.0 >= pending.released_at.0 + release_margin_us)
+                        && pending.deadline(release_margin_us).is_some_and(|at| now >= at))
                         || (is_beatoraja
                             && active.mode == LongNoteMode::Ln
                             && judge_time > active.end.end_time))
@@ -591,7 +591,7 @@ impl JudgeEngine {
                             self.core.window_set,
                             self.core.scratch_lane_mask[lane.index()],
                         );
-                        if judge_time.0 > active.end.end_time.0 + windows.bad_slow_us {
+                        if note_expired(judge_time, active.end.end_time, windows) {
                             lane_state.active_long = None;
                             self.core.judged_notes.insert(active.end.end_note_id, Judge::Poor);
                             if play_keysound {

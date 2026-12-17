@@ -223,17 +223,17 @@ impl JudgeEngine {
                 continue;
             }
             let scratch = self.core.scratch_lane_mask[lane.index()];
-            let late = press_window(self.core.window_set, scratch).bad_slow_us.saturating_add(1);
-            let first = notes.partition_point(|n| n.time.0.saturating_add(late) <= previous.0);
+            let windows = press_window(self.core.window_set, scratch);
+            let first = notes.partition_point(|n| note_expired(previous, n.time, windows));
             for note in notes[first..].iter().take_while(|n| n.time <= now) {
                 match note.kind {
-                    NoteKind::Tap | NoteKind::LongStart => {
-                        add(TimeUs(note.time.0.saturating_add(late)))
-                    }
-                    NoteKind::LongEnd => {
-                        // LN completion and the late boundary of an unreleased CN/HCN.
-                        add(TimeUs(note.time.0.saturating_add(1)));
-                        add(TimeUs(note.time.0.saturating_add(late)));
+                    NoteKind::Tap | NoteKind::LongStart | NoteKind::LongEnd => {
+                        if note.kind == NoteKind::LongEnd {
+                            add(TimeUs(note.time.0.saturating_add(1)));
+                        }
+                        if let Some(at) = miss_due(note.time, windows) {
+                            add(at);
+                        }
                     }
                     NoteKind::Mine | NoteKind::Potion | NoteKind::FreeZoneEnd => add(note.time),
                     _ => {}
@@ -241,13 +241,10 @@ impl JudgeEngine {
             }
             if let Some(release) =
                 self.core.lanes[lane.index()].active_long.and_then(|l| l.pending_release)
+                && let Some(at) =
+                    release.deadline(long_release_margin_us(self.core.window_set, scratch))
             {
-                add(TimeUs(
-                    release
-                        .released_at
-                        .0
-                        .saturating_add(long_release_margin_us(self.core.window_set, scratch)),
-                ));
+                add(at);
             }
         }
     }

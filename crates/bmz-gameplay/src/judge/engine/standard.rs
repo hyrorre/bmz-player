@@ -146,11 +146,6 @@ impl StandardJudge {
     }
 }
 
-/// Whether a press note was missed: it is past the BAD width.
-pub(super) fn note_expired(judge_time: TimeUs, note_time: TimeUs, windows: JudgeWindow) -> bool {
-    judge_time.0 > note_time.0 + windows.bad_slow_us
-}
-
 pub(super) fn judge_algorithm_prefers_new_candidate(
     algorithm: JudgeAlgorithm,
     current_delta: i64,

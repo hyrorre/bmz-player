@@ -191,9 +191,7 @@ impl JudgeCore {
     pub(super) fn next_miss_due(&self, chart: &PlayableChart) -> Option<TimeUs> {
         let mut due = None;
         for &lane in chart.metadata.key_mode.active_lanes() {
-            let late = press_window(self.window_set, self.scratch_lane_mask[lane.index()])
-                .bad_slow_us
-                .saturating_add(1);
+            let windows = press_window(self.window_set, self.scratch_lane_mask[lane.index()]);
             let state = &self.lanes[lane.index()];
             let note = next_unjudged_press_reference_note(
                 chart,
@@ -204,8 +202,9 @@ impl JudgeCore {
             .map(|(_, note)| note.time);
             let orphan = self.orphan_charge_ends[lane.index()].first().map(|&(time, _)| time);
             for time in note.into_iter().chain(orphan) {
-                let at = TimeUs(time.0.saturating_add(late));
-                due = Some(due.map_or(at, |due: TimeUs| due.min(at)));
+                if let Some(at) = miss_due(time, windows) {
+                    due = Some(due.map_or(at, |due: TimeUs| due.min(at)));
+                }
             }
         }
         due

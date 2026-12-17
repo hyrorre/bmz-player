@@ -1,5 +1,15 @@
 use super::*;
 
+/// First microsecond outside the inclusive BAD window. A BPM stop can put
+/// the tail at i64::MAX, in which case its miss is unreachable.
+pub(super) fn miss_due(time: TimeUs, windows: JudgeWindow) -> Option<TimeUs> {
+    time.0.checked_add(windows.bad_slow_us)?.checked_add(1).map(TimeUs)
+}
+
+pub(super) fn note_expired(now: TimeUs, time: TimeUs, windows: JudgeWindow) -> bool {
+    miss_due(time, windows).is_some_and(|due| now >= due)
+}
+
 pub(super) fn press_window(window_set: JudgeWindows, scratch: bool) -> JudgeWindow {
     if scratch { window_set.scratch } else { window_set.note }
 }

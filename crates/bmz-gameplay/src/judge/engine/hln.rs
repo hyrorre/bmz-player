@@ -177,15 +177,11 @@ impl JudgeCore {
                 continue;
             }
             let idx = pair.lane.index();
-            let missed_at = TimeUs(
-                pair.start_time
-                    .0
-                    .saturating_add(
-                        press_window(self.window_set, self.scratch_lane_mask[idx]).bad_slow_us,
-                    )
-                    .saturating_add(1),
-            );
             if body.activated.is_none()
+                && let Some(missed_at) = miss_due(
+                    pair.start_time,
+                    press_window(self.window_set, self.scratch_lane_mask[idx]),
+                )
                 && now >= missed_at
                 && !self.judged_notes.contains_key(&pair.start_note_id)
             {
@@ -216,11 +212,11 @@ impl JudgeCore {
                 }
             }
             if let Some(active) = body.active {
-                let deadline = active.pending_release.map(|pending| {
-                    TimeUs(pending.released_at.0.saturating_add(long_release_margin_us(
+                let deadline = active.pending_release.and_then(|pending| {
+                    pending.deadline(long_release_margin_us(
                         self.window_set,
                         self.scratch_lane_mask[idx],
-                    )))
+                    ))
                 });
                 let end = pair.end_time.max(active.started_at);
                 let final_at = deadline.map_or(end, |deadline| deadline.min(end));

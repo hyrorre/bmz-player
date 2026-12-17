@@ -4,6 +4,12 @@ use super::*;
 
 const BSS_REVERSE_PRESS_SUPPRESSION_US: i64 = 30_000;
 
+impl PendingLongRelease {
+    pub(super) fn deadline(self, margin_us: i64) -> Option<TimeUs> {
+        self.released_at.0.checked_add(margin_us).map(TimeUs)
+    }
+}
+
 /// LN 終端の離し時刻差 `delta_us`（負が早離し）に使う窓。
 pub(super) fn long_end_window(
     window_set: JudgeWindows,

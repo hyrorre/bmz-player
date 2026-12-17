@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn unreachable_charge_tail_has_no_miss_deadline() {
+    let end = TimeUs(i64::MAX);
+    let pending = PendingLongRelease {
+        released_at: TimeUs(i64::MAX - 1),
+        judge: Judge::Bad,
+        delta: TimeUs(-1),
+    };
+    assert_eq!(pending.deadline(1), Some(end));
+    assert_eq!(pending.deadline(2), None);
+    for rule in [RuleMode::Lr2, RuleMode::Beatoraja] {
+        let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, rule);
+        let boundary = TimeUs(i64::MAX - window.bad_slow_us - 1);
+        assert_eq!(miss_due(boundary, window), Some(end));
+        assert!(!note_expired(TimeUs(i64::MAX - 1), boundary, window));
+        assert!(note_expired(end, boundary, window));
+        assert_eq!(miss_due(end, window), None);
+        for mode in [LongNoteMode::Cn, LongNoteMode::Hcn] {
+            let mut chart = chart_with_long_start(TimeUs(2_000_000), end);
+            chart.long_notes[0].mode = Some(mode);
+            let mut engine = JudgeEngine::new_with_rule_mode(window, rule);
+            engine.process_input(&chart, press_at(TimeUs(2_000_000)));
+            let lane = Lane::Key1.index();
+            assert!(engine.process_misses(&chart, TimeUs(2_500_000)).events.is_empty());
+            assert!(engine.core.lanes[lane].active_long.is_some());
+            engine.core.lanes[lane].active_long = None;
+            engine.core.orphan_charge_ends[lane].insert((end, chart.long_notes[0].end_note_id));
+            assert_eq!(engine.next_miss_due(&chart), None);
+            assert!(engine.process_misses(&chart, TimeUs(3_000_000)).events.is_empty());
+        }
+    }
+}
+
+#[test]
 fn legacy_same_input_can_score_differently_when_an_idle_poll_precedes_it() {
     let chart = chart_with_two_taps(TimeUs(1_000_100), TimeUs(1_201_100));
     let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
