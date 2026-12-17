@@ -44,6 +44,51 @@ fn legacy_bad_recursion_scores_the_next_ln_as_a_single_note() {
 }
 
 #[test]
+fn legacy_recursive_bad_stops_at_an_extended_hold_and_scores_its_end_once() {
+    for mode in [LongNoteMode::Cn, LongNoteMode::Hcn, LongNoteMode::Hln] {
+        let mut chart = chart_with_long_start(TimeUs(1_300_000), TimeUs(2_000_000));
+        chart.long_notes[0].mode = Some(mode);
+        let notes = &mut chart.lane_notes[Lane::Key1.index()];
+        let tap = NoteEvent {
+            id: NoteId(3),
+            kind: NoteKind::Tap,
+            time: TimeUs(1_000_000),
+            ..notes[0].clone()
+        };
+        notes.insert(0, tap.clone());
+        notes.insert(2, NoteEvent { id: NoteId(4), time: TimeUs(1_310_000), ..tap });
+        chart.total_notes = 3;
+        let window =
+            crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+        let mut engine = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
+        let head = engine.process_input(&chart, press_at(TimeUs(1_150_000)));
+        assert_eq!(
+            head.events.iter().map(|e| e.judge).collect::<Vec<_>>(),
+            [Judge::Bad, Judge::Bad]
+        );
+        assert_eq!(head.events[1].advances_score, mode != LongNoteMode::Hln);
+        assert_eq!(engine.core.lanes[Lane::Key1.index()].active_long.unwrap().mode, mode);
+        assert!(!engine.core.judged_notes.contains_key(&NoteId(4)));
+        let before = engine.process_misses(&chart, TimeUs(1_900_000));
+        let tail = engine.process_input(&chart, release_at(TimeUs(2_000_000)));
+        let id = if mode == LongNoteMode::Hln { NoteId(1) } else { NoteId(2) };
+        assert_eq!(
+            tail.events.iter().filter(|e| e.note_id == Some(id) && e.advances_score).count(),
+            1
+        );
+        // CN/HCN block the next tap until release. HLN allows its miss during the hold.
+        let after = engine.process_misses(&chart, TimeUs(2_500_000));
+        let misses = before
+            .events
+            .iter()
+            .chain(&after.events)
+            .map(|event| (event.note_id, event.judge))
+            .collect::<Vec<_>>();
+        assert_eq!(misses, [(Some(NoteId(4)), Judge::Poor)], "{mode:?}");
+    }
+}
+
+#[test]
 fn legacy_recursive_ln_bad_uses_the_tap_window_and_continues_recursion() {
     let mut chart = chart_with_long_start(TimeUs(1_000_000), TimeUs(2_000_000));
     let mut first = chart.lane_notes[Lane::Key1.index()][0].clone();

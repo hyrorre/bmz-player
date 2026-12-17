@@ -223,12 +223,7 @@ impl JudgeEngine {
         play_miss_keysound: bool,
     ) -> JudgeOutcome {
         self.core.mark_free_zone_input(chart, input);
-        // An LR2 edge advances its own lane alone; the poll advanced every lane already.
-        let mut outcome = self.core.advance_hln_in(
-            chart,
-            input.time,
-            self.rule.is_legacy().then_some(input.lane),
-        );
+        let mut outcome = self.advance_before_hold_edge(chart, input);
         // HLN の保持中にも他ノートを捕捉できる。保留取消の Press だけは既存の
         // active-long 経路で消費し、Mine も通常どおり判定する。
         if input.kind == InputKind::Press
@@ -300,6 +295,25 @@ impl JudgeEngine {
         self.core.update_hln_input(chart, input, &mut input_outcome, self.rule.is_legacy(), false);
         outcome.press_judgement_note = input_outcome.press_judgement_note;
         append_outcome(&mut outcome, input_outcome);
+        self.finish_hold_edge(chart, input, outcome)
+    }
+
+    // Integrate with the old key state even when the merged scratch edge is not scored.
+    // An LR2 poll already advanced all lanes, so an edge advances its own lane alone.
+    fn advance_before_hold_edge(
+        &mut self,
+        chart: &PlayableChart,
+        input: InputEvent,
+    ) -> JudgeOutcome {
+        self.core.advance_hln_in(chart, input.time, self.rule.is_legacy().then_some(input.lane))
+    }
+
+    fn finish_hold_edge(
+        &mut self,
+        chart: &PlayableChart,
+        input: InputEvent,
+        mut outcome: JudgeOutcome,
+    ) -> JudgeOutcome {
         self.core.filter_free_zone_outcome(chart, &mut outcome);
         // An LR2 poll ends its FREE ZONEs once, at its end.
         if !self.rule.is_legacy() {
@@ -317,9 +331,9 @@ impl JudgeEngine {
         chart: &PlayableChart,
         input: InputEvent,
     ) -> JudgeOutcome {
-        let mut outcome = JudgeOutcome::default();
+        let mut outcome = self.advance_before_hold_edge(chart, input);
         self.core.update_hln_input(chart, input, &mut outcome, self.rule.is_legacy(), true);
-        outcome
+        self.finish_hold_edge(chart, input, outcome)
     }
 
     pub fn process_misses(&mut self, chart: &PlayableChart, now: TimeUs) -> JudgeOutcome {
@@ -737,11 +751,13 @@ impl JudgeEngine {
         while recurse {
             let pending = legacy::cap::legacy_scored(&outcome);
             let next = self.process_legacy_recursive_single(chart, input, event_time, pending);
-            // A BAD on a free slot already continued through the free slots.
-            recurse = next
-                .events
-                .last()
-                .is_some_and(|event| event.judge == Judge::Bad && event.note_id.is_some());
+            // A free slot already continued through its slots. A captured head
+            // owns the hold until its end, even when the head itself was BAD.
+            recurse = self.core.lanes[input.lane.index()].active_long.is_none()
+                && next
+                    .events
+                    .last()
+                    .is_some_and(|event| event.judge == Judge::Bad && event.note_id.is_some());
             append_outcome(&mut outcome, next);
         }
         outcome

@@ -402,21 +402,6 @@ impl JudgeEngine {
             None => Progression::Ordered,
         }
     }
-
-    /// ProcSinglenote recurses directly into itself after BAD. It does not
-    /// redispatch through ProcNoteOnTiming, even when the next object is an LN.
-    pub(super) fn process_legacy_recursive_single(
-        &mut self,
-        chart: &PlayableChart,
-        input: InputEvent,
-        event_time: TimeUs,
-        pending: u32,
-    ) -> JudgeOutcome {
-        match self.legacy_poll() {
-            Some(mut poll) => poll.recursive_single(chart, input, event_time, pending),
-            None => JudgeOutcome::default(),
-        }
-    }
 }
 
 impl LegacyPoll<'_> {
@@ -445,31 +430,34 @@ impl LegacyPoll<'_> {
         }
         outcome
     }
+}
 
-    /// ProcSinglenote recurses directly into itself after BAD. It does not
-    /// redispatch through ProcNoteOnTiming, even when the next object is an LN.
-    fn recursive_single(
+impl JudgeEngine {
+    /// BAD recursion uses the single-note window, including on a normal LN.
+    /// Extended long notes still need the same hold state as a direct press.
+    pub(super) fn process_legacy_recursive_single(
         &mut self,
         chart: &PlayableChart,
         input: InputEvent,
         event_time: TimeUs,
         pending: u32,
     ) -> JudgeOutcome {
-        if let Some(mine) = self.process_recursive_mine(chart, input, event_time) {
+        let Some(mut poll) = self.legacy_poll() else { return JudgeOutcome::default() };
+        if let Some(mine) = poll.process_recursive_mine(chart, input, event_time) {
             return mine;
         }
-        let state = &self.core.lanes[input.lane.index()];
+        let state = &poll.core.lanes[input.lane.index()];
         let Some((index, note)) = next_unjudged_press_reference_note(
             chart,
             input.lane,
             state.next_note_index,
-            &self.core.judged_notes,
+            &poll.core.judged_notes,
         ) else {
-            return self
+            return poll
                 .recurse_into_free_slot(chart, input, event_time, pending)
                 .unwrap_or_default();
         };
-        if self.legacy.capped(chart, input.lane, pending) {
+        if poll.legacy.capped(chart, input.lane, pending) {
             return JudgeOutcome::default();
         }
         let mut single = note.clone();
@@ -482,6 +470,11 @@ impl LegacyPoll<'_> {
         else {
             return JudgeOutcome::default();
         };
+        if note.kind == NoteKind::LongStart
+            && (charge_pair_for_start(chart, note.id).is_some() || hln::is_hln_head(chart, note.id))
+        {
+            return self.apply_press_candidate(chart, input, event_time, windows, candidate);
+        }
         self.core.judged_notes.insert(note.id, candidate.judge);
         self.core.lanes[input.lane.index()].next_note_index = index + 1;
         self.core.lanes[input.lane.index()].last_press_time = Some(note.time);
@@ -505,7 +498,9 @@ impl LegacyPoll<'_> {
             ..Default::default()
         }
     }
+}
 
+impl LegacyPoll<'_> {
     /// A new key edge while an LR2 LN is held. ProcLongnote evaluates it
     /// even while active; it overwrites the provisional head grade, not the
     /// score.

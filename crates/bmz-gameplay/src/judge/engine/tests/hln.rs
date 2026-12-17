@@ -7,6 +7,35 @@ fn chart() -> PlayableChart {
 }
 
 #[test]
+fn unjudged_scratch_edge_counts_only_a_scoring_hln_deadline() {
+    for inner in [false, true] {
+        let mut chart = chart_with_lane_long_start(Lane::Scratch, TimeUs(0), TimeUs(1_000_000));
+        chart.long_notes[0].mode = Some(LongNoteMode::Hln);
+        if inner {
+            chart.metadata.free_zones.push(bmz_chart::model::FreeZone {
+                note_id: NoteId(3),
+                lane: Lane::Scratch,
+                start_tick: Default::default(),
+                start_sub_tick: 0,
+                end_tick: Default::default(),
+                end_sub_tick: 0,
+                start_time: TimeUs(0),
+                end_time: TimeUs(1_500_000),
+                inner_notes: vec![NoteId(1), NoteId(2)],
+            });
+        }
+        let window =
+            crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+        let mut engine = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
+        let edge = press_lane_at(Lane::Scratch, TimeUs(200_800));
+        let missed = engine.process_unjudged_hold_edge(&chart, edge);
+        assert_eq!(missed.events.len(), usize::from(!inner));
+        assert_eq!(engine.legacy_poll().unwrap().legacy.note_current[0], u32::from(!inner));
+        assert!(engine.advance_hln(&chart, TimeUs(201_000)).events.is_empty());
+    }
+}
+
+#[test]
 fn hln_overlapping_bodies_keep_independent_pending_scores_and_counters() {
     let mut chart = chart();
     let mut second = chart.long_notes[0].clone();

@@ -1825,6 +1825,85 @@ fn early_finish_round_trips_saved_gauge_and_lamp_before_later_mine() {
 }
 
 #[test]
+fn lr2_hold_judgements_round_trip_through_result_storage() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+    use bmz_core::input::{InputEvent, ScratchDirection};
+    use bmz_gameplay::rule::RuleMode;
+    use bmz_gameplay::session::advance_session_frame;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut profile = ProfileConfig::new_default("test", "Test", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    for mode in [2, 3, 4] {
+        let path = root.path().join(format!("hold{mode}.bms"));
+        let hln = mode == 4;
+        let body = if hln {
+            "#00156:01\n#00256:01".to_owned()
+        } else {
+            // The tap at 1000 ms and the charge head at 1150 ms share one press.
+            format!("#00011:0001\n#00051:{}01{}\n#00151:01", "00".repeat(23), "00".repeat(16))
+        };
+        std::fs::write(
+            &path,
+            format!(
+                "#TITLE Hold\n#BPM 120\n#RANK 2\n#TOTAL 19\n#WAV01 k.wav\n#LNMODE {mode}\n{body}\n"
+            ),
+        )
+        .unwrap();
+        let chart =
+            Arc::new(bmz_chart::import::import_bms_chart(&path, None, false).unwrap().chart);
+        let setup = || {
+            build_game_session(
+                chart.clone(),
+                &profile,
+                PlaySessionOptions {
+                    rule_mode: RuleMode::Lr2,
+                    gauge_override: Some(bmz_core::clear::GaugeType::Normal),
+                    ..Default::default()
+                },
+            )
+        };
+        let mut live = setup();
+        let edges = if hln {
+            [
+                (2_400_800, InputKind::Press, Some(ScratchDirection::Up)),
+                (2_400_900, InputKind::Press, Some(ScratchDirection::Down)),
+            ]
+        } else {
+            [(1_150_000, InputKind::Press, None), (2_000_000, InputKind::Release, None)]
+        };
+        for (time, kind, scratch_direction) in edges {
+            live.conditional.pending_inputs.push(InputEvent {
+                lane: if hln { Lane::Scratch } else { Lane::Key1 },
+                kind,
+                time: TimeUs(time),
+                source: InputSource::Human,
+                device_kind: InputDeviceKind::Keyboard,
+                scratch_direction,
+            });
+        }
+        let end = TimeUs(chart.end_time.0 + bmz_gameplay::session::SESSION_END_MARGIN_US + 1);
+        live.audio_clock.pause_at(end);
+        let frame =
+            advance_session_frame(&mut live, &mut bmz_audio::queue::ScheduledSoundQueue::new());
+        assert_eq!(live.score.past_notes, if hln { 1 } else { 3 });
+        assert_eq!(live.score.max_combo, if hln { 0 } else { 2 });
+        if hln {
+            assert_eq!(live.gauge.current().value, 78.5);
+        }
+        let (history, replay, replay_frame) = assert_recorded_stop_round_trip(&live, setup(), end);
+        assert_eq!(replay.replay_player.as_ref().unwrap().events, live.replay_recorder.events);
+        if hln {
+            assert_eq!(history.clear_type, ClearType::Failed.as_str());
+        }
+        assert_eq!(frame.judgements, replay_frame.judgements);
+        assert_eq!(live.gauge, replay.gauge);
+        assert_eq!(live.score.past_notes, replay.score.past_notes);
+    }
+}
+
+#[test]
 fn ready_holds_round_trip_a_scratch_ln_and_mines_without_press_edges() {
     use crate::config::profile_config::ProfileConfig;
     use crate::screens::play_session::{PlaySessionOptions, build_game_session};

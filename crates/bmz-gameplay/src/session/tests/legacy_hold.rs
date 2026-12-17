@@ -1057,6 +1057,104 @@ fn o6_a2d_every_judgement_is_counted_once() {
     assert_eq!(run.judges, [4, 0, 0, 0, 0, 0], "{:?}", run.judgements);
 }
 
+#[test]
+fn unjudged_scratch_press_integrates_the_missed_hln_before_changing_hold() {
+    use bmz_core::input::ScratchDirection::{Down, Up};
+    let chart = long_chart(&[(Lane::Scratch, LongNoteMode::Hln, 2_000_000, 4_000_000)], &[]);
+    let gauge = GaugeState::new_with_property_and_rule_mode(
+        GaugeType::Normal,
+        19.0,
+        1,
+        GaugeProperty::for_rule_mode(KeyMode::K7, RuleMode::Lr2, None),
+        RuleMode::Lr2,
+    );
+    let (mut live, _keys) = legacy_human_session_with(chart.clone(), &[]);
+    live.gauge = gauge.clone();
+    for (direction, time) in [(Up, 2_400_800), (Down, 2_400_900)] {
+        live.conditional.pending_inputs.push(InputEvent {
+            lane: Lane::Scratch,
+            kind: InputKind::Press,
+            time: TimeUs(time),
+            source: InputSource::Human,
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: Some(direction),
+        });
+    }
+    let run = |session: &mut GameSession, owner| {
+        hold_log::take(owner);
+        advance_at(session, &mut TestAudio::default(), 5_000_000);
+        hold_log::take(owner)
+    };
+    let holds = run(&mut live, Owner::Primary);
+    let events = live.replay_recorder.events.clone();
+    assert_eq!(events.len(), 2);
+    let mut replay = legacy_replay_session(chart.clone(), events.clone());
+    replay.gauge = gauge.clone();
+    let mut host = legacy_battle_host_with(chart, Some(events), gauge);
+    assert_eq!(run(&mut replay, Owner::Primary), holds);
+    assert_eq!(run(&mut host, Owner::Opponent), holds);
+    let rival = host.opponent.independent.unwrap();
+    assert_eq!(holds.first(), Some(&(2_400_002, Lane::Scratch, false)));
+    assert_eq!(holds.len(), 8);
+    assert!(holds[1..].iter().all(|event| event.2));
+    for (score, gauge) in
+        [(&live.score, &live.gauge), (&replay.score, &replay.gauge), (&rival.score, &rival.gauge)]
+    {
+        assert_eq!(score_counts_of(score), [0, 0, 0, 0, 1, 0]);
+        assert_eq!(gauge.current().value, 78.5);
+        assert_eq!(
+            crate::score::compute_clear_type_for_rule(RuleMode::Lr2, 1, false, score, gauge),
+            bmz_core::clear::ClearType::Failed
+        );
+    }
+}
+
+#[test]
+fn recursive_bad_activates_the_charge_end() {
+    use super::legacy_progression::{play, press_on};
+    for mode in [LongNoteMode::Cn, LongNoteMode::Hcn] {
+        let chart =
+            long_chart(&[(Lane::Key1, mode, 1_150_000, 2_000_000)], &[(Lane::Key1, 1_000_000)]);
+        for (release_at, tail) in [(2_000_000, Judge::PGreat), (1_500_000, Judge::Poor)] {
+            let edges = [press(Lane::Key1, 1_150_000), release(Lane::Key1, release_at)];
+            let run = o2_all_runs_until(&chart, &edges, END);
+            assert_eq!(
+                run.judgements,
+                [
+                    (1, Judge::Bad, 1_150_000),
+                    (100, Judge::PGreat, 1_150_000),
+                    (101, tail, release_at),
+                ],
+                "{mode:?}"
+            );
+            let inputs = edges.map(|(lane, kind, time)| press_on(lane, kind, time));
+            let mut live = play(chart.clone(), inputs.to_vec());
+            live.gauge = o2_gauge();
+            advance_at(&mut live, &mut TestAudio::default(), END);
+            let events = live.replay_recorder.events;
+            let mut replay = legacy_replay_session(chart.clone(), events.clone());
+            replay.gauge = o2_gauge();
+            let mut host = legacy_battle_host_with(chart.clone(), Some(events), o2_gauge());
+            advance_at(&mut replay, &mut TestAudio::default(), END);
+            advance_at(&mut host, &mut TestAudio::default(), END);
+            let rival = host.opponent.independent.unwrap();
+            for score in [&live.score, &replay.score, &rival.score] {
+                assert_eq!(score.past_notes, 3);
+                assert_eq!(
+                    (score.combo, score.max_combo),
+                    if tail == Judge::Poor { (0, 1) } else { (2, 2) }
+                );
+            }
+            if mode == LongNoteMode::Hcn {
+                assert!(run.holds.iter().any(|event| event.2));
+                assert_eq!(run.holds.iter().any(|event| !event.2), tail == Judge::Poor);
+            } else {
+                assert!(run.holds.is_empty());
+            }
+        }
+    }
+}
+
 /// O13: a scratch HLN at 2000-4000 ms in LR2, and the turntable moved Up 2000, Down pressed 2200
 /// while Up is held, Up released 2400, Down released 2600. The merged key is never released at
 /// 2400, but it is at 2600: the HLN ends there (kaleid.md: the hold follows every direction, and
