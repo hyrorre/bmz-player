@@ -448,6 +448,40 @@ fn mixed_hold_does_not_recover_a_missed_hcn_after_a_same_direction_release() {
 }
 
 #[test]
+fn ready_holds_restore_scoring_slots_without_an_attack_or_keysound() {
+    use bmz_core::input::ScratchDirection::{Down, Up};
+    let setup = || {
+        let mut session = session_with_autoplay(chart_with_keysound());
+        session.autoplay = None;
+        session
+    };
+    let mut live = setup();
+    let scratch = Lane::Scratch.index();
+    let key = Lane::Key1.index();
+    live.lane_key_hold[key].update(InputKind::Press, None);
+    live.lane_key_hold[scratch].update(InputKind::Press, Some(Down));
+    live.lane_key_hold[scratch].update_with_origin(InputKind::Press, Some(Up), true);
+    live.lane_keyon_started_at[key] = Some(TimeUs(-100_000));
+    live.lane_keyon_started_at[scratch] = Some(TimeUs(-100_000));
+    advance_session_frame(&mut live, &mut TestAudio::default());
+    assert!(live.replay_recorder.events.is_empty());
+    assert_eq!(live.replay_recorder.ready_holds.len(), 3);
+    let mut replay = setup();
+    replay.replay_player =
+        Some(ReplayPlayer { ready_holds: live.replay_recorder.ready_holds, ..Default::default() });
+    let mut audio = TestAudio::default();
+    let frame = advance_session_frame(&mut replay, &mut audio);
+    assert!(frame.judgements.is_empty());
+    assert!(audio.scheduled.is_empty());
+    assert!(replay.scoring_held(key));
+    assert_eq!(replay.lane_key_hold[scratch].direction, Some(Up));
+    replay.lane_key_hold[scratch].update(InputKind::Release, Some(Up));
+    assert_eq!(replay.lane_key_hold[scratch].direction, Some(Down));
+    replay.lane_key_hold[scratch].update(InputKind::Release, Some(Down));
+    assert!(!replay.scoring_held(scratch));
+}
+
+#[test]
 fn ready_holds_cannot_trigger_mines_on_replay_lanes() {
     for partial in [false, true] {
         let mut s = session_with_autoplay(chart_with_mine(TimeUs(0), 8.));

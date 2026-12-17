@@ -54,6 +54,7 @@ pub struct StorePlayResultRequest {
     pub rule_mode: String,
     pub assist_mask: u32,
     pub replay_events: Vec<ReplayEvent>,
+    pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     pub judge_algorithm: JudgeAlgorithm,
     pub judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
     pub branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
@@ -152,7 +153,11 @@ pub fn store_play_result(
             arrange_2p,
             request.arrange_seed,
             request.arrange_pattern,
-            ReplayInputs { events: request.replay_events, kaleid: request.kaleid.clone() },
+            ReplayInputs {
+                events: request.replay_events,
+                ready_holds: request.ready_holds,
+                kaleid: request.kaleid.clone(),
+            },
         )
         .with_branch_decisions(request.branch_decisions)
         .with_judge_window_rates(request.judge_window_rates)

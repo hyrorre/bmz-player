@@ -7,6 +7,7 @@ use crate::judge::window::DxPopJudgeRevision;
 
 #[derive(Debug, Clone, Default)]
 pub struct ReplayRecorder {
+    pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     pub events: Vec<ReplayEvent>,
 }
 
@@ -92,6 +93,7 @@ pub const REPLAY_SCORING_STEP_US: i64 = 1_000;
 
 #[derive(Debug, Clone, Default)]
 pub struct ReplayPlayer {
+    pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     pub judge_window_rates: Option<crate::judge::window::JudgeWindowRates>,
     pub kaleid: Option<bmz_chart::kaleid::KaleidPlayEvidence>,
     pub branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,

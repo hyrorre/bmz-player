@@ -312,6 +312,7 @@ pub struct FinishSessionSnapshot {
     auto_scratch_lanes: [bool; LANE_COUNT],
     primary_key_mode: KeyMode,
     replay_events: Vec<ReplayEvent>,
+    ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     judge_algorithm: JudgeAlgorithm,
     judge_window_rates: Option<bmz_gameplay::judge::window::JudgeWindowRates>,
     branch_decisions: Option<Vec<bmz_core::replay::BranchDecision>>,
@@ -535,6 +536,7 @@ impl FinishSessionSnapshot {
             auto_scratch_lanes: session.auto_scratch_lanes,
             primary_key_mode: session.primary_key_mode,
             replay_events: session.replay_recorder.events.clone(),
+            ready_holds: session.replay_recorder.ready_holds.clone(),
             judge_algorithm: session.judge.core.algorithm,
             judge_window_rates: Some(session.judge.core.window_rates),
             branch_decisions: session
@@ -748,6 +750,7 @@ fn finish_session_snapshot_result(
                     rule_mode: snapshot.rule_mode.as_str().to_string(),
                     assist_mask: crate::assist::recorded_mask(snapshot.assist),
                     replay_events: snapshot.replay_events.clone(),
+                    ready_holds: snapshot.ready_holds.clone(),
                     judge_algorithm: snapshot.judge_algorithm,
                     judge_window_rates: snapshot.judge_window_rates,
                     branch_decisions: snapshot.branch_decisions.clone(),

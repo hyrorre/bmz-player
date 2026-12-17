@@ -482,24 +482,97 @@ pub fn drain_pre_ready_visual_inputs(session: &mut GameSession, visual_now: Time
     update_scratch_angle_phase(session, visual_now);
 }
 
-// Drop manual READY holds before the first replay tick. A viewer seek may
-// already have reconstructed genuine replay holds from a scored prefix.
-pub(super) fn clear_ready_replay_holds(session: &mut GameSession) {
-    if session.state != PlayState::Ready
-        || session.replay_player.is_none()
-        || session.conditional.processed_time.is_some()
-    {
+// READY holds affect passage and LN release, but are not scored input edges.
+pub(super) fn record_ready_holds(session: &mut GameSession) {
+    if session.comparison_only || session.conditional.processed_time.is_some() {
         return;
     }
     for &lane in session.chart.metadata.key_mode.active_lanes() {
         let i = lane.index();
-        if session.replay_lane_mask.is_some_and(|mask| !mask[i]) {
+        let Some(started_at) = session.scoring_keyon(i) else { continue };
+        if session.display_only_lane_mask[i]
+            || session.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane))
+            || (session.replay_player.is_some()
+                && session.replay_lane_mask.is_none_or(|mask| mask[i]))
+        {
             continue;
         }
-        session.lane_key_hold[i] = Default::default();
-        session.lane_keyon_started_at[i] = None;
-        session.lane_keyoff_started_at[i] = None;
-        session.lane_auto_release_at[i] = None;
+        let Some(source) =
+            session.replay_lane_projection.as_ref().map_or(Some(lane), |p| p.record_to_source[i])
+        else {
+            continue;
+        };
+        let hold = session.lane_key_hold[i];
+        // Restore the last active direction last, even when both directions are held.
+        let mut directions = [None, Some(ScratchDirection::Up), Some(ScratchDirection::Down)];
+        directions.swap(LaneKeyHold::slot(hold.direction), 2);
+        for scratch_direction in directions {
+            if hold.scoring[LaneKeyHold::slot(scratch_direction)] {
+                session.replay_recorder.ready_holds.push(bmz_core::replay::ReplayReadyHold {
+                    lane: source,
+                    alternate_scratch: source == Lane::Scratch
+                        && session
+                            .replay_lane_projection
+                            .as_ref()
+                            .is_some_and(|p| p.playback_to_chart[source.index()] != lane),
+                    started_at,
+                    scratch_direction,
+                });
+            }
+        }
+    }
+}
+
+// Replace viewer input before scoring or seeking. Never overwrite a restored prefix.
+pub(super) fn restore_ready_holds(session: &mut GameSession) {
+    if session.state != PlayState::Ready || session.conditional.processed_time.is_some() {
+        return;
+    }
+    if let Some(player) = &session.replay_player {
+        let lanes = session.chart.metadata.key_mode.active_lanes();
+        let enabled = |lane: Lane| session.replay_lane_mask.is_none_or(|mask| mask[lane.index()]);
+        for &lane in lanes {
+            if enabled(lane) {
+                let i = lane.index();
+                session.lane_key_hold[i] = Default::default();
+                session.lane_keyon_started_at[i] = None;
+                session.lane_keyoff_started_at[i] = None;
+                session.lane_auto_release_at[i] = None;
+            }
+        }
+        for hold in &player.ready_holds {
+            let lane = session.replay_lane_projection.as_ref().map_or(hold.lane, |p| {
+                let primary = p.playback_to_chart[hold.lane.index()];
+                if hold.lane == Lane::Scratch && hold.alternate_scratch {
+                    lanes
+                        .iter()
+                        .copied()
+                        .find(|&l| l != primary && p.playback_scratch_lane_mask[l.index()])
+                        .unwrap_or(primary)
+                } else {
+                    primary
+                }
+            });
+            if enabled(lane) && lanes.contains(&lane) {
+                session.lane_key_hold[lane.index()]
+                    .update(InputKind::Press, hold.scratch_direction);
+                session.lane_keyon_started_at[lane.index()] = Some(hold.started_at);
+                if hold.lane == Lane::Scratch
+                    && let Some(p) = &mut session.replay_lane_projection
+                {
+                    p.active_playback_scratch_lane = Some(lane);
+                }
+            }
+        }
+    }
+    if let Some(rival) = &mut session.opponent.independent
+        && let Some(player) = &rival.replay_player
+    {
+        for hold in &player.ready_holds {
+            let i = hold.lane.index();
+            rival.lane_key_hold[i].update(InputKind::Press, hold.scratch_direction);
+            rival.lane_keyon_started_at[i] = Some(hold.started_at);
+        }
     }
 }
 

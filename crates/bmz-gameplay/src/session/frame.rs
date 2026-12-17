@@ -98,7 +98,8 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
             update_recent_inputs(session, &[], times.audio_now);
         }
     } else if session.state == PlayState::Ready {
-        clear_ready_replay_holds(session);
+        record_ready_holds(session);
+        restore_ready_holds(session);
         // Mines at song start see keys already held during READY.
         for comparison in &mut session.comparisons {
             comparison.session.lane_keyon_started_at = session.lane_keyon_started_at;
@@ -508,7 +509,7 @@ pub(super) fn prepare_viewer_seek_inner(
     // Inputs held for a judgement time at the previous position never score after the seek.
     session.conditional.pending_inputs.clear();
     session.input_system.reset_device_state();
-    clear_ready_replay_holds(session);
+    restore_ready_holds(session);
     if session.chart.metadata.conditional.is_some() || session.replay_player.is_some() {
         session.conditional.bgm_seek_history =
             session.chart.metadata.conditional.is_some().then(Box::default);
@@ -567,13 +568,13 @@ pub(super) fn prepare_viewer_seek_inner(
     {
         // Restore the actual history, leaving the exact boundary for playback.
         score_battle_ghost_through(opponent, before);
-    } else if session
-        .opponent
-        .independent
-        .as_ref()
-        .is_some_and(|rival| rival.judge.is_legacy() && rival.replay_player.is_some())
-    {
-        // LR2 only: an input replay holds keys and lanes that no PGREAT prefix can restore (a normal LN
+    } else if session.opponent.independent.as_ref().is_some_and(|rival| {
+        rival
+            .replay_player
+            .as_ref()
+            .is_some_and(|player| rival.judge.is_legacy() || !player.ready_holds.is_empty())
+    }) {
+        // A replay with READY holds or LR2 judgement can hold keys that no PGREAT prefix can restore (a normal LN
         // held across the seek is ended by its hold poll). Play its recorded inputs up to the
         // boundary, silently, so it continues as in a play from the start.
         let previous_state = session.state;

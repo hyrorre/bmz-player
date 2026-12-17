@@ -1825,6 +1825,97 @@ fn early_finish_round_trips_saved_gauge_and_lamp_before_later_mine() {
 }
 
 #[test]
+fn ready_holds_round_trip_a_scratch_ln_and_mines_without_press_edges() {
+    use crate::config::profile_config::ProfileConfig;
+    use crate::screens::play_session::{PlaySessionOptions, build_game_session};
+    use bmz_core::input::{InputEvent, ScratchDirection};
+    use bmz_gameplay::rule::RuleMode;
+    use bmz_gameplay::session::{advance_session_frame, update_lane_key_states};
+
+    let root = tempfile::tempdir().unwrap();
+    for rule_mode in [RuleMode::Lr2, RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+        let path = root.path().join("ready.bms");
+        let scratch = rule_mode == RuleMode::Lr2;
+        let ln = if scratch { "#00056:0001\n#00156:01\n" } else { "" };
+        std::fs::write(
+            &path,
+            // The untouched Key2 mine keeps settlement after the final tap's miss window.
+            format!(
+                "#TITLE READY\n#BPM 120\n#WAV01 k.wav\n#000D1:000A0000\n{ln}#00218:01\n#003D2:0A\n"
+            ),
+        )
+        .unwrap();
+        let chart =
+            Arc::new(bmz_chart::import::import_bms_chart(&path, None, false).unwrap().chart);
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = rule_mode;
+        let setup = || {
+            build_game_session(
+                chart.clone(),
+                &profile,
+                PlaySessionOptions { rule_mode, ..Default::default() },
+            )
+        };
+        let mut live = setup();
+        let key = InputEvent {
+            lane: Lane::Key1,
+            kind: InputKind::Press,
+            time: TimeUs(-100_000),
+            source: InputSource::Human,
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: None,
+        };
+        let down = InputEvent {
+            lane: Lane::Scratch,
+            scratch_direction: Some(ScratchDirection::Down),
+            ..key
+        };
+        update_lane_key_states(&mut live, &[key, down]);
+        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        let mut hits = Vec::new();
+        let mut judgements = Vec::new();
+        // Finish naturally past the final tap and the end margin. An explicit stop
+        // may be refused when all scoring notes have already been processed.
+        let end = chart.end_time.0 + bmz_gameplay::session::SESSION_END_MARGIN_US + 1;
+        // Poll the last tap on the same millisecond grid as playback, so even
+        // unselected gauges record the same death time on its missed judgement.
+        for now in [0, 500_000, 1_000_000, 1_100_000, 2_000_000]
+            .into_iter()
+            .chain((4_000_000..=4_500_000).step_by(1_000))
+            .chain([end])
+        {
+            if scratch && matches!(now, 1_000_000 | 1_100_000) {
+                live.conditional.pending_inputs.push(InputEvent {
+                    kind: if now == 1_000_000 { InputKind::Press } else { InputKind::Release },
+                    time: TimeUs(now),
+                    scratch_direction: Some(ScratchDirection::Up),
+                    ..down
+                });
+            }
+            live.audio_clock.pause_at(TimeUs(now));
+            let frame = advance_session_frame(&mut live, &mut audio);
+            hits.extend(frame.mine_hits.into_iter().map(|hit| (hit.note_id, hit.damage)));
+            judgements.extend(frame.judgements);
+        }
+        assert_eq!(live.replay_recorder.events.len(), if scratch { 2 } else { 0 });
+        assert_eq!(hits.len(), 1, "{rule_mode:?}");
+        assert_eq!(live.score.ex_score(), if scratch { 2 } else { 0 });
+        assert_eq!(live.state, PlayState::Finished, "{rule_mode:?}");
+        let (_, replay, frame) = assert_recorded_stop_round_trip(&live, setup(), TimeUs(end));
+        assert_eq!(replay.replay_player.as_ref().unwrap().ready_holds.len(), 2);
+        let outcomes = |events: &[bmz_gameplay::judge::model::JudgementEvent]| {
+            events.iter().map(|e| (e.note_id, e.judge)).collect::<Vec<_>>()
+        };
+        assert_eq!(outcomes(&frame.judgements), outcomes(&judgements));
+        assert_eq!(
+            frame.mine_hits.iter().map(|hit| (hit.note_id, hit.damage)).collect::<Vec<_>>(),
+            hits
+        );
+        assert_eq!(replay.gauge, live.gauge);
+    }
+}
+
+#[test]
 fn manual_stop_replays_the_last_scored_press_without_hitting_the_next_mine() {
     use bmz_core::{clear::GaugeType, input::InputEvent};
     use bmz_gameplay::{gauge::GaugeState, session::PlayEndRequest};
@@ -2192,7 +2283,7 @@ fn assert_recorded_stop_round_trip(
     let history = score_db.recent_history(1, 0).unwrap().pop().unwrap();
     assert_eq!(history.id, finished.stored.score_history_id);
 
-    replay.state = PlayState::Playing;
+    replay.state = PlayState::Ready;
     replay.replay_player = Some(
         crate::storage::replay::load_replay_player(&root.path().join(&history.replay_path))
             .unwrap(),

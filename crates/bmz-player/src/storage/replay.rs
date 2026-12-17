@@ -96,6 +96,8 @@ pub struct ReplayFile {
     pub s_random_scheme_2p: String,
     #[serde(default)]
     pub lane_shuffle_pattern: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     pub events: Vec<ReplayEvent>,
 }
 
@@ -108,19 +110,21 @@ fn default_double_option() -> String {
 }
 
 pub struct ReplayInputs {
+    pub ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     pub events: Vec<ReplayEvent>,
     pub kaleid: Option<KaleidPlayEvidence>,
 }
 
 impl From<Vec<ReplayEvent>> for ReplayInputs {
     fn from(events: Vec<ReplayEvent>) -> Self {
-        Self { events, kaleid: None }
+        Self { events, ready_holds: Vec::new(), kaleid: None }
     }
 }
 
 impl ReplayFile {
     pub fn player(&self) -> ReplayPlayer {
         ReplayPlayer {
+            ready_holds: self.ready_holds.clone(),
             kaleid: self.kaleid.clone(),
             events: self.events.clone(),
             judge_algorithm: self.judge_algorithm,
@@ -189,7 +193,7 @@ impl ReplayFile {
         lane_shuffle_pattern: Option<Vec<u8>>,
         inputs: impl Into<ReplayInputs>,
     ) -> Self {
-        let ReplayInputs { mut events, kaleid } = inputs.into();
+        let ReplayInputs { mut events, ready_holds, kaleid } = inputs.into();
         sort_replay_events(&mut events, kaleid.as_ref());
         Self {
             kaleid,
@@ -220,6 +224,7 @@ impl ReplayFile {
             s_random_scheme: S_RANDOM_SCHEME_LM_120HZ_V1.to_string(),
             s_random_scheme_2p: String::new(),
             lane_shuffle_pattern,
+            ready_holds,
             events,
         }
     }
@@ -752,6 +757,7 @@ mod tests {
             None,
             None,
             ReplayInputs {
+                ready_holds: Vec::new(),
                 events: Vec::new(),
                 kaleid: Some(KaleidPlayEvidence {
                     evaluations: vec![evaluation.clone()],

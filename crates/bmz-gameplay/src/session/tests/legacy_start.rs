@@ -28,6 +28,48 @@ fn n1_chart() -> PlayableChart {
     chart
 }
 
+#[test]
+fn ready_holds_survive_seek_without_reusing_a_different_replays_checkpoint() {
+    let mut cache = ReplaySeekCache::with_layout(100_000, 2);
+    let chart = Arc::new(n1_chart());
+    for held in [true, false] {
+        let mut session = super::legacy::legacy_session((*chart).clone());
+        session.chart = chart.clone();
+        let mut player = ReplayPlayer::default();
+        if held {
+            player.ready_holds.push(bmz_core::replay::ReplayReadyHold {
+                alternate_scratch: false,
+                lane: Lane::Key1,
+                started_at: TimeUs(-100_000),
+                scratch_direction: None,
+            });
+        }
+        session.replay_player = Some(player);
+        cache.prepare(&mut session, TimeUs(300_000));
+        assert_eq!(session.lane_key_hold[Lane::Key1.index()].is_held(), held);
+        let before = session.gauge.current().value;
+        advance_at(&mut session, &mut TestAudio::default(), 600_000);
+        assert_eq!(session.gauge.current().value < before, held);
+    }
+}
+
+#[test]
+fn opponent_ready_holds_are_independent_of_the_player() {
+    let gauge = GaugeState::new(GaugeType::Normal, 160.0, 1);
+    let mut session = legacy_battle_host_with(n1_chart(), Some(Vec::new()), gauge);
+    let rival = session.opponent.independent.as_mut().unwrap();
+    rival.replay_player.as_mut().unwrap().ready_holds.push(bmz_core::replay::ReplayReadyHold {
+        alternate_scratch: false,
+        lane: Lane::Key1,
+        started_at: TimeUs(-100_000),
+        scratch_direction: None,
+    });
+    let before = rival.gauge.current().value;
+    advance_at(&mut session, &mut TestAudio::default(), 600_000);
+    assert!(session.opponent.independent.unwrap().gauge.current().value < before);
+    assert!(!session.lane_key_hold[Lane::Key1.index()].is_held());
+}
+
 /// N2 の譜面: KEY2 にノート 5。
 fn n2_chart() -> PlayableChart {
     taps_chart(&[(Lane::Key2, 5_000)])

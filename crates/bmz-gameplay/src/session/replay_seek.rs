@@ -98,6 +98,7 @@ struct CachedReplay {
 
 #[derive(PartialEq)]
 struct Rules {
+    ready_holds: Vec<bmz_core::replay::ReplayReadyHold>,
     base_windows: JudgeWindows,
     rates: crate::judge::window::JudgeWindowRates,
     algorithm: crate::judge::model::JudgeAlgorithm,
@@ -114,6 +115,7 @@ struct Rules {
 impl Rules {
     fn from_session(session: &GameSession) -> Self {
         Self {
+            ready_holds: session.replay_player.as_ref().unwrap().ready_holds.clone(),
             base_windows: session.base_judge_windows,
             rates: session.judge.core.window_rates,
             algorithm: session.judge.core.algorithm,

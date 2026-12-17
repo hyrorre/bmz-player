@@ -105,7 +105,7 @@ fn lr2_conditional_late_input_survives_replay_file_round_trip() {
         ArrangeOption::Normal,
         None,
         None,
-        ReplayInputs { events: events.clone(), kaleid: Some(evidence) },
+        ReplayInputs { events: events.clone(), ready_holds: Vec::new(), kaleid: Some(evidence) },
     )
     .with_branch_decisions(Some(live.conditional.decisions.clone()));
     let dir = tempfile::tempdir().unwrap();

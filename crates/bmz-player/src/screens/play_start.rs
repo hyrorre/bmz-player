@@ -209,7 +209,7 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
     replay: &mut ReplayFile,
     key_mode: KeyMode,
 ) -> Result<()> {
-    if replay.events.is_empty() {
+    if replay.events.is_empty() && replay.ready_holds.is_empty() {
         anyhow::bail!("battle score has no full input replay");
     }
     let has_arrangement_pattern =
@@ -226,6 +226,7 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
         anyhow::bail!("battle replay has no seed or pattern for its recorded arrangement");
     }
     let active_lanes = key_mode.active_lanes();
+    replay.ready_holds.retain(|hold| active_lanes.contains(&hold.lane));
     if let Some(evidence) = &mut replay.kaleid {
         let mut removed_indices = Vec::new();
         let mut index = 0;
@@ -244,7 +245,7 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
     } else {
         replay.events.retain(|event| active_lanes.contains(&event.lane));
     }
-    if replay.events.is_empty() {
+    if replay.events.is_empty() && replay.ready_holds.is_empty() {
         anyhow::bail!("battle replay has no playable input for the selected key mode");
     }
     crate::storage::replay::sort_replay_events(&mut replay.events, replay.kaleid.as_ref());
@@ -1004,6 +1005,24 @@ mod tests {
         );
         assert_eq!(SeedScheme::from_ir_value(None, SeedScheme::Unknown), SeedScheme::Unknown);
         assert_eq!(SeedScheme::from_ir_value(Some(""), SeedScheme::Unknown), SeedScheme::Unknown);
+    }
+
+    #[test]
+    fn battle_replay_accepts_ready_holds_only_on_playable_lanes() {
+        use bmz_core::lane::Lane;
+        let mut replay =
+            ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new());
+        let hold = |lane| bmz_core::replay::ReplayReadyHold {
+            lane,
+            started_at: TimeUs(-100_000),
+            alternate_scratch: false,
+            scratch_direction: None,
+        };
+        replay.ready_holds = vec![hold(Lane::Key8), hold(Lane::Key1)];
+        normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).unwrap();
+        assert_eq!(replay.ready_holds, [hold(Lane::Key1)]);
+        replay.ready_holds = vec![hold(Lane::Key8)];
+        assert!(normalize_battle_replay_for_key_mode(&mut replay, KeyMode::K7).is_err());
     }
 
     #[test]

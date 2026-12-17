@@ -45,6 +45,17 @@ pub struct ReplayEvent {
     pub scratch_direction: Option<ScratchDirection>,
 }
 
+/// A scoring hold at chart start, without a scored press or keysound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayReadyHold {
+    pub lane: Lane,
+    /// 7-to-9 can map both scratch buttons to a single source lane.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alternate_scratch: bool,
+    pub started_at: TimeUs,
+    pub scratch_direction: Option<ScratchDirection>,
+}
+
 impl ReplayEvent {
     pub fn delivery_time(&self) -> TimeUs {
         self.applied_after.unwrap_or(self.time).max(self.time)

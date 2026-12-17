@@ -73,6 +73,34 @@ fn session_7to9(chart: PlayableChart, alternating: bool, hp: f32, rule: RuleMode
     session
 }
 
+#[test]
+fn ready_holds_preserve_the_alternate_scratch_lane_until_release() {
+    let mut chart = taps_chart(&[(Lane::Key1, END)]);
+    super::legacy_progression::push_note(
+        &mut chart,
+        Lane::Key8,
+        NoteKind::Mine,
+        500_000,
+        100,
+        Some(10.0),
+    );
+    let setup = || session_7to9(chart.clone(), true, 100.0, RuleMode::Lr2);
+    let mut live = setup();
+    update_lane_key_states(&mut live, &[press_on(Lane::Key8, InputKind::Press, -100_000)]);
+    live.conditional.pending_inputs.push(press_on(Lane::Key8, InputKind::Release, 700_000));
+    drive(&mut live, &[800_000]);
+    assert!(live.gauge.current().value < 100.0);
+    let mut replay = setup();
+    replay.replay_player = Some(ReplayPlayer {
+        ready_holds: live.replay_recorder.ready_holds,
+        events: live.replay_recorder.events,
+        ..Default::default()
+    });
+    drive(&mut replay, &[800_000]);
+    assert_eq!(live.gauge, replay.gauge);
+    assert!(!replay.lane_key_hold[Lane::Key8.index()].is_held());
+}
+
 /// 記録と再生の比較。記録時は一括の更新で進め、その記録を再生する（3 通りの更新）。
 /// 判定の列・判定数・ゲージ・最終状態が、記録時と一致することを確かめる。
 fn assert_recorded_replays_the_same(
