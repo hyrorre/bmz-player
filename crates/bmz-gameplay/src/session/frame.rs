@@ -1309,27 +1309,8 @@ pub(super) fn apply_battle_opponent_outcome(
     let has_hln = opponent.chart.long_notes.iter().any(|pair| {
         pair.mode.unwrap_or(opponent.chart.metadata.long_note_mode) == LongNoteMode::Hln
     });
-    if has_hln || !outcome.hold_ticks.is_empty() || !outcome.potion_hits.is_empty() {
-        enum Effect {
-            Judge(JudgementEvent),
-            Hold(crate::judge::model::HoldGaugeEvent),
-            Mine(crate::judge::model::MineHitEvent),
-            Potion(crate::judge::model::PotionHitEvent),
-        }
-        let mut effects = Vec::new();
-        effects
-            .extend(outcome.events.into_iter().map(|e| (e.time, e.lane.index(), Effect::Judge(e))));
-        effects.extend(
-            outcome.hold_ticks.into_iter().map(|e| (e.time, e.lane.index(), Effect::Hold(e))),
-        );
-        effects.extend(
-            outcome.mine_hits.into_iter().map(|e| (e.time, e.lane.index(), Effect::Mine(e))),
-        );
-        effects.extend(
-            outcome.potion_hits.into_iter().map(|e| (e.time, e.lane.index(), Effect::Potion(e))),
-        );
-        effects
-            .sort_by_key(|(time, lane, effect)| (*time, !matches!(effect, Effect::Hold(_)), *lane));
+    if let Some(effects) = super::judgement::take_ordered_effects(&mut outcome, has_hln) {
+        use super::judgement::Effect;
         let mut judgements = Vec::new();
         for (time, _, effect) in effects {
             // An LR2 poll finishes all its lanes before the gauge closes play.

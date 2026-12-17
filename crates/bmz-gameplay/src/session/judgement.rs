@@ -1,5 +1,47 @@
 use crate::gauge::GaugeDeathPoint;
 
+pub(super) enum Effect {
+    Judge(JudgementEvent),
+    Hold(crate::judge::model::HoldGaugeEvent),
+    Mine(crate::judge::model::MineHitEvent),
+    Potion(crate::judge::model::PotionHitEvent),
+}
+
+/// Keep sounds on the original outcome. At equal times, apply holds before
+/// other effects, then order by lane. Stable ties preserve judge/mine/potion order.
+pub(super) fn take_ordered_effects(
+    outcome: &mut JudgeOutcome,
+    has_hln: bool,
+) -> Option<Vec<(TimeUs, usize, Effect)>> {
+    if !has_hln && outcome.hold_ticks.is_empty() && outcome.potion_hits.is_empty() {
+        return None;
+    }
+    let mut effects = Vec::new();
+    effects.extend(
+        std::mem::take(&mut outcome.events)
+            .into_iter()
+            .map(|e| (e.time, e.lane.index(), Effect::Judge(e))),
+    );
+    effects.extend(
+        std::mem::take(&mut outcome.hold_ticks)
+            .into_iter()
+            .map(|e| (e.time, e.lane.index(), Effect::Hold(e))),
+    );
+    effects.extend(
+        std::mem::take(&mut outcome.mine_hits)
+            .into_iter()
+            .map(|e| (e.time, e.lane.index(), Effect::Mine(e))),
+    );
+    effects.extend(
+        std::mem::take(&mut outcome.potion_hits)
+            .into_iter()
+            .map(|e| (e.time, e.lane.index(), Effect::Potion(e))),
+    );
+    effects.sort_by_key(|(time, lane, effect)| (*time, !matches!(effect, Effect::Hold(_)), *lane));
+
+    Some(effects)
+}
+
 pub fn apply_judge_outcome(
     session: &mut GameSession,
     outcome: JudgeOutcome,
@@ -21,36 +63,7 @@ pub(super) fn apply_judge_outcome_with_display_time(
     // HLN の BODY と通常判定は時刻順に適用する。上限クリップや HARD 落ちを
     // フレーム分割に依存させず、BODY 自体はスコア/コンボへ流さない。
     let mut timed_events = Vec::new();
-    if has_hln || !outcome.hold_ticks.is_empty() || !outcome.potion_hits.is_empty() {
-        enum Effect {
-            Judge(JudgementEvent),
-            Hold(crate::judge::model::HoldGaugeEvent),
-            Mine(crate::judge::model::MineHitEvent),
-            Potion(crate::judge::model::PotionHitEvent),
-        }
-        let mut effects = Vec::new();
-        effects.extend(
-            std::mem::take(&mut outcome.events)
-                .into_iter()
-                .map(|e| (e.time, e.lane.index(), Effect::Judge(e))),
-        );
-        effects.extend(
-            std::mem::take(&mut outcome.hold_ticks)
-                .into_iter()
-                .map(|e| (e.time, e.lane.index(), Effect::Hold(e))),
-        );
-        effects.extend(
-            std::mem::take(&mut outcome.mine_hits)
-                .into_iter()
-                .map(|e| (e.time, e.lane.index(), Effect::Mine(e))),
-        );
-        effects.extend(
-            std::mem::take(&mut outcome.potion_hits)
-                .into_iter()
-                .map(|e| (e.time, e.lane.index(), Effect::Potion(e))),
-        );
-        effects
-            .sort_by_key(|(time, lane, effect)| (*time, !matches!(effect, Effect::Hold(_)), *lane));
+    if let Some(effects) = take_ordered_effects(&mut outcome, has_hln) {
         let mut failed_at = None;
         for (time, _, effect) in effects {
             if session.state == PlayState::Failed {
