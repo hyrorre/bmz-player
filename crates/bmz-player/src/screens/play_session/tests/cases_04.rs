@@ -71,22 +71,23 @@ fn lr2_conditional_late_input_survives_replay_file_round_trip() {
     let replay_path = dir.path().join("conditional.bmzreplay");
     crate::storage::replay::save_replay(&replay_path, &file).unwrap();
     let mut loaded = crate::storage::replay::load_replay(&replay_path).unwrap();
-    let mut replay = load_game_session_for_chart(
-        &library_db,
-        chart_id,
-        &profile,
-        PlaySessionOptions { replay_player: Some(loaded.player()), ..options },
-    )
-    .unwrap();
+    for updates in [&[0, 4_000_000][..], &[0, 3_000_500, 3_000_800, 3_001_000, 4_000_000]] {
+        let mut replay = load_game_session_for_chart(
+            &library_db,
+            chart_id,
+            &profile,
+            PlaySessionOptions { replay_player: Some(loaded.player()), ..options.clone() },
+        )
+        .unwrap();
+        let replay_judges: Vec<_> = updates.iter().flat_map(|&t| advance(&mut replay, t)).collect();
+        assert_eq!(replay.conditional.decisions, live.conditional.decisions);
+        assert_eq!(replay.score.ex_score(), live.score.ex_score());
+        assert_eq!(
+            replay_judges.iter().map(|event| (event.lane, event.judge)).collect::<Vec<_>>(),
+            live_judges.iter().map(|event| (event.lane, event.judge)).collect::<Vec<_>>(),
+        );
+    }
     std::fs::remove_file(path).unwrap();
-    let mut replay_judges = advance(&mut replay, 0);
-    replay_judges.extend(advance(&mut replay, 4_000_000));
-    assert_eq!(replay.conditional.decisions, live.conditional.decisions);
-    assert_eq!(replay.score.ex_score(), live.score.ex_score());
-    assert_eq!(
-        replay_judges.iter().map(|event| (event.lane, event.judge)).collect::<Vec<_>>(),
-        live_judges.iter().map(|event| (event.lane, event.judge)).collect::<Vec<_>>(),
-    );
     assert_eq!(loaded.events, events);
 
     let mut seeking = loaded.player();

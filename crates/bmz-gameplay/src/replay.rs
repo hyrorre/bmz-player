@@ -209,16 +209,9 @@ impl ReplayPlayer {
     }
 
     pub fn skip_before(&mut self, start_time: TimeUs) {
-        let before = |event: &ReplayEvent| event.delivery_time() < start_time;
-        self.next_index = if self.kaleid.as_ref().is_some_and(|evidence| {
-            evidence.evaluations.iter().any(|evaluation| evaluation.score_position.is_some())
-        }) {
-            // Delivery times can go back across recorded branch boundaries.
-            // Skip only a contiguous prefix, as polling does.
-            self.events.iter().take_while(|event| before(event)).count()
-        } else {
-            self.events.partition_point(before)
-        };
+        // Late inputs can go back in time. Skip only the prefix that polling would consume.
+        self.next_index =
+            self.events.iter().take_while(|event| event.delivery_time() < start_time).count();
         self.next_scoring_time = Some(start_time);
     }
 }
@@ -306,6 +299,27 @@ mod tests {
         assert_eq!(replayed.len(), 1);
         assert_eq!(replayed[0].source, InputSource::Replay);
         assert_eq!(replayed[0].scratch_direction, Some(ScratchDirection::Up));
+    }
+
+    #[test]
+    fn player_skip_before_stops_at_first_pending_input_even_without_branch_metadata() {
+        let events = [100, 400, 200, 500].map(|time| ReplayEvent {
+            time: TimeUs(time),
+            lane: Lane::Key1,
+            kind: InputKind::Press,
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: None,
+            applied_after: None,
+        });
+        let mut player = ReplayPlayer::new(events.to_vec());
+        player.skip_before(TimeUs(300));
+        assert_eq!(player.next_index, 1);
+        assert!(player.poll_until(TimeUs(300)).is_empty());
+        let due = player.poll_until(TimeUs(400));
+        assert_eq!(
+            due.iter().map(|event| event.time).collect::<Vec<_>>(),
+            [TimeUs(400), TimeUs(200)]
+        );
     }
 
     #[test]

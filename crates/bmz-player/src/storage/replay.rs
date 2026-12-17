@@ -360,13 +360,16 @@ impl ReplayFile {
 pub(crate) fn sort_replay_events(events: &mut [ReplayEvent], kaleid: Option<&KaleidPlayEvidence>) {
     // Each recorded count identifies the input prefix already applied at a
     // branch. Sort by delivery time only within those boundaries.
-    let mut start = 0;
-    for position in kaleid
+    // External replays can store evaluations out of order.
+    let mut boundaries: Vec<_> = kaleid
         .into_iter()
         .flat_map(|evidence| &evidence.evaluations)
         .filter_map(|evaluation| evaluation.score_position)
-    {
-        let end = position.input_count.clamp(start, events.len());
+        .map(|position| position.input_count.min(events.len()))
+        .collect();
+    boundaries.sort_unstable();
+    let mut start = 0;
+    for end in boundaries {
         events[start..end].sort_by_key(ReplayEvent::delivery_time);
         start = end;
     }
@@ -785,7 +788,7 @@ mod tests {
             event(Lane::Key6, 6),
             event(Lane::Key7, 5),
         ];
-        let evidence = KaleidPlayEvidence {
+        let mut evidence = KaleidPlayEvidence {
             evaluations: [3, 3, 5]
                 .into_iter()
                 .enumerate()
@@ -803,7 +806,11 @@ mod tests {
             ..Default::default()
         };
 
+        let mut reversed = events;
         sort_replay_events(&mut events, Some(&evidence));
+        evidence.evaluations.reverse();
+        sort_replay_events(&mut reversed, Some(&evidence));
+        assert_eq!(reversed, events);
 
         assert_eq!(
             events.map(|event| event.lane),
