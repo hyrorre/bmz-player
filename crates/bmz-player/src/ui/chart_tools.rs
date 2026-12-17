@@ -434,13 +434,20 @@ impl VideoExportPanel {
                         .context("chart is no longer in the library")?,
                 };
                 let source = db.verified_chart_source(chart_id)?;
+                // A byte-identical chart in another folder can have different keysounds or BGA.
+                ensure!(
+                    request.result.is_none() || source.chart.chart_id == chart_id,
+                    "the played chart is no longer available at its original location"
+                );
                 ensure!(source.chart.sha256 == sha256, "chart changed in the library");
                 let path = crate::chart_asset::canonical_chart_path(&source.path)?;
-                let output = cli::resolve_video_output(
+                let stamp = play_stamp(request.result.as_ref().map(|r| r.stored.played_at));
+                let output = cli::resolve_video_output_with_stamp(
                     &request.output,
                     &request.table,
                     &source.chart.title,
                     &source.chart.subtitle,
+                    Some(&stamp),
                 )?;
                 let args = &mut request.args;
                 // Validate the literal destination and the same option combinations as the CLI.
@@ -497,23 +504,13 @@ fn output_path(paths: &AppPaths, output: &str, target: Option<VideoExportTarget<
         _ => None,
     };
     let default = if result.is_some() { RESULT_OUTPUT } else { cli::DEFAULT_VIDEO_OUTPUT };
-    let mut path =
-        paths.data_dir.join("videos").join(if output.is_empty() { default } else { output });
-    if let Some(name) = path.file_name().and_then(|n| n.to_str())
-        && name.contains("{played_at}")
-    {
-        let stamp = result
-            .map(|seconds| {
-                let d = crate::datetime::local_datetime(seconds);
-                format!(
-                    "{:04}{:02}{:02}_{:02}{:02}{:02}",
-                    d.year, d.month, d.day, d.hour, d.minute, d.second
-                )
-            })
-            .unwrap_or_default();
-        path.set_file_name(name.replace("{played_at}", &stamp));
-    }
-    path
+    paths.data_dir.join("videos").join(if output.is_empty() { default } else { output })
+}
+
+fn play_stamp(played_at: Option<i64>) -> String {
+    let Some(seconds) = played_at else { return String::new() };
+    let d = crate::datetime::local_datetime(seconds);
+    format!("{:04}{:02}{:02}_{:02}{:02}{:02}", d.year, d.month, d.day, d.hour, d.minute, d.second)
 }
 
 fn run_export(
@@ -758,8 +755,7 @@ mod tests {
         let mut request = panel.pending.pop_front().unwrap();
         assert_eq!(request.table, "sl1");
         assert_eq!(request.result.as_ref().unwrap().chart_id, 27);
-        assert!(!request.output.to_string_lossy().contains("{played_at}"));
-        assert!(request.output.to_string_lossy().contains("1970"));
+        assert!(request.output.ends_with(RESULT_OUTPUT));
         request.args.push("chart.bms".into());
         let invocation = cli::parse_cli_command(request.args).unwrap();
         assert_eq!(invocation.profile_id.as_deref(), Some(boot.profile_config.id.as_str()));

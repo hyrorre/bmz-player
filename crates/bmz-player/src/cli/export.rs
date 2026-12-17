@@ -12,6 +12,16 @@ pub(crate) fn resolve_video_output(
     title: &str,
     subtitle: &str,
 ) -> Result<PathBuf> {
+    resolve_video_output_with_stamp(path, table, title, subtitle, None)
+}
+
+pub(crate) fn resolve_video_output_with_stamp(
+    path: &Path,
+    table: &str,
+    title: &str,
+    subtitle: &str,
+    stamp: Option<&str>,
+) -> Result<PathBuf> {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return Ok(path.to_path_buf());
     };
@@ -33,6 +43,7 @@ pub(crate) fn resolve_video_output(
             "table" => table,
             "title" => title,
             "subtitle" => subtitle,
+            "played_at" => stamp.context("unknown output placeholder: {played_at}")?,
             _ => bail!("unknown output placeholder: {{{token}}}"),
         };
         expanded.push_str(
@@ -42,10 +53,21 @@ pub(crate) fn resolve_video_output(
     }
     ensure!(!rest.contains('}'), "unexpected closing brace in output template");
     expanded.push_str(rest);
-    let expanded = crate::paths::sanitize_filename_component(
+    let mut expanded = crate::paths::sanitize_filename_component(
         &expanded.split_whitespace().collect::<Vec<_>>().join(" "),
     );
-    let end = expanded.floor_char_boundary(180);
+    // Keep the play timestamp distinct even when a long title fills the filename budget.
+    const MAX_STEM: usize = 180;
+    if expanded.len() > MAX_STEM
+        && stem.ends_with("{played_at}")
+        && let Some(stamp) = stamp.filter(|s| !s.is_empty() && s.len() < MAX_STEM)
+    {
+        let end = expanded.floor_char_boundary(MAX_STEM - stamp.len() - 1);
+        expanded.truncate(expanded[..end].trim_end_matches([' ', '.']).len());
+        expanded.push(' ');
+        expanded.push_str(stamp);
+    }
+    let end = expanded.floor_char_boundary(MAX_STEM);
     let stem = expanded[..end].trim_end_matches([' ', '.']);
     let stem = if stem.is_empty() { "Untitled" } else { stem };
     let device = stem.split('.').next().unwrap_or(stem).to_ascii_uppercase();
@@ -371,6 +393,19 @@ mod tests {
         );
         assert!(resolve_video_output(Path::new("{unknown}.mp4"), "", "", "").is_err());
     }
+
+    #[test]
+    fn played_at_only_templates_still_validate_and_normalize_the_filename() {
+        let resolve = |name: &str, stamp: &str| {
+            resolve_video_output_with_stamp(Path::new(name), "", "", "", Some(stamp))
+        };
+        let name = "{played_at}.mp4";
+        assert_eq!(resolve(name, "").unwrap(), Path::new("Untitled.mp4"));
+        assert_eq!(resolve("CON{played_at}.mp4", "").unwrap(), Path::new("_CON.mp4"));
+        assert!(resolve("{played_at}.mkv", "20261218_120000").is_err());
+        assert!(resolve_video_output(Path::new(name), "", "", "").is_err());
+    }
+
     #[test]
     fn rational_clock_has_no_accumulated_drift() {
         let fps = FrameRate::parse("60000/1001").unwrap();

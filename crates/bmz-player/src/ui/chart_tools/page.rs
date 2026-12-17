@@ -889,7 +889,11 @@ fn resolved_output(
                     (table, &play.summary.title, &play.summary.subtitle)
                 }
             };
-            cli::resolve_video_output(&raw, table, title, subtitle).ok()
+            let stamp = super::play_stamp(match target {
+                VideoExportTarget::Select(_) => None,
+                VideoExportTarget::Result { play, .. } => Some(play.stored.played_at),
+            });
+            cli::resolve_video_output_with_stamp(&raw, table, title, subtitle, Some(&stamp)).ok()
         })
         .unwrap_or(raw)
 }
@@ -963,6 +967,27 @@ fn help_body(ui: &mut egui::Ui, help: &str, flag: &str, text: Localizer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_result_video_names_keep_the_play_timestamp() {
+        let paths = AppPaths::from_dirs("res".into(), "data".into(), "cache".into(), "logs".into());
+        let mut play = crate::app::video_export_test_play();
+        play.summary.title = "曲".repeat(70);
+        let mut output = |seconds| {
+            play.stored.played_at = seconds;
+            let target = VideoExportTarget::Result {
+                play: &play,
+                chart_id: Some(1),
+                table: "★1",
+                ready: true,
+            };
+            resolved_output(&paths, "", Some(target))
+        };
+        let first = output(86400);
+        assert_ne!(first, output(86401));
+        let stem = first.file_stem().unwrap().to_str().unwrap();
+        assert!(stem.len() <= 180 && stem.ends_with(&super::super::play_stamp(Some(86400))));
+    }
 
     #[test]
     fn failed_queue_submission_keeps_its_error_and_the_completed_jobs_reveal_button() {
