@@ -1280,15 +1280,27 @@ fn o20_a_seek_does_not_have_auto_press_a_past_note_stored_after_the_cursor() {
 /// The owner's chart of PR #291: a FREE ZONE (`SG`, 2000 to 2004 ms) on the scratch lane whose
 /// inner taps are stored out of time order (2002.25 ms, then 2001.5 ms). `trailing` adds the
 /// scratch tap at 2004 ms that closes the lane.
-pub(super) fn p291_free_zone_chart(trailing: bool) -> PlayableChart {
-    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
-    let text = format!(
+pub(super) fn p291_free_zone_text(trailing: bool) -> String {
+    format!(
         "#PLAYER 1\n#TITLE PR291 FREE ZONE Seek\n#BPM 120\n#WAV01 key.wav\n#00004:00\n\
          #00056:0001\n#00102:0.001\n#00116:00000001\n#00202:0.001\n#00256:01\n\
          #00216:0001000000000000\n#00418:01\n#001SG:01\n#003SG:01\n{}",
         if trailing { "#00316:01\n" } else { "" }
-    );
-    let path = std::path::Path::new("p291.bms");
+    )
+}
+
+/// `p291_free_zone_text` read the LR2 way under every rule: the chart a non-LR2 rule never plays
+/// (the re-read stores the zone's inner notes out of time order, which only the LR2-read chart
+/// does). It pins the reordered-storage case of the seek, not the play of any rule's own load.
+pub(super) fn p291_free_zone_chart(trailing: bool) -> PlayableChart {
+    load_chart_for(&p291_free_zone_text(trailing), RuleMode::Lr2)
+}
+
+/// A chart as the play start loads it under `rule` (`preload.rs`): imported, and re-read with
+/// OpenLR2's clock only under LR2.
+pub(super) fn load_chart_for(text: &str, rule: RuleMode) -> PlayableChart {
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+    let path = std::path::Path::new("free_zone.bms");
     let source = BmsRandomSource::Lr2Seed(1);
     let mut imported = import_chart_bytes_with_assets(
         path,
@@ -1297,14 +1309,16 @@ pub(super) fn p291_free_zone_chart(trailing: bool) -> PlayableChart {
         AssetLookup::Declared,
     )
     .unwrap();
-    bmz_chart::import::openlr2::apply_from_bytes(
-        &mut imported.chart,
-        path,
-        text.as_bytes(),
-        &source,
-        None,
-    )
-    .unwrap();
+    if rule == RuleMode::Lr2 {
+        bmz_chart::import::openlr2::apply_from_bytes(
+            &mut imported.chart,
+            path,
+            text.as_bytes(),
+            &source,
+            None,
+        )
+        .unwrap();
+    }
     imported.chart.metadata.key_mode = KeyMode::K7;
     imported.chart
 }

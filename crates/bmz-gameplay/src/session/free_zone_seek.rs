@@ -4,8 +4,12 @@
 //! inner notes out (the zone's own note carries their score). The zone settles from the grades its
 //! inner notes got, though (`settle_free_zones`), and the notes before the seek are skipped by the
 //! lane's cursor, so a zone with an inner note before the seek would wait for it forever (#285).
-//! The play from the start also settles a zone later than its end, or GOOD when AUTO misses an
-//! inner note stored out of order, so the zone cannot simply be scored PGREAT at its end.
+//! The play from the start also settles a zone later than its end (an LN across it), or GOOD when
+//! AUTO misses an inner note stored out of order, so the zone cannot simply be scored PGREAT at
+//! its end. That storage order only comes from the LR2 re-read of the chart, which only the LR2
+//! rule's play start does: a chart a non-LR2 rule loads in the ordinary way stores the inner notes
+//! in order and ends PGREAT (EX 4 for #291's chart); the GOOD needs the LR2-read chart judged by
+//! another rule's windows, which a test builds on purpose.
 //!
 //! A zone whose lanes AUTO plays (the zone's lane and the lane of every inner note: an arrangement
 //! option such as S-RANDOM moves inner notes to other lanes) is therefore taken from the play from
@@ -51,8 +55,9 @@ impl FreeZoneRestore {
 }
 
 /// The zone's lane and the lanes of its inner notes.
-fn zone_lanes(chart: &PlayableChart, zone: &FreeZone) -> Vec<Lane> {
-    let inner = zone.inner_notes.iter().filter_map(|&id| chart.note_by_id(id)).map(|n| n.lane);
+fn zone_lanes(judge: &JudgeEngine, chart: &PlayableChart, zone: &FreeZone) -> Vec<Lane> {
+    let inner =
+        zone.inner_notes.iter().filter_map(|&id| judge.note_by_id(chart, id)).map(|n| n.lane);
     let mut lanes: Vec<Lane> = std::iter::once(zone.lane).chain(inner).collect();
     lanes.sort_by_key(|lane| lane.index());
     lanes.dedup();
@@ -83,7 +88,7 @@ pub(super) fn restore_free_zones(
                 || zone
                     .inner_notes
                     .iter()
-                    .any(|&id| chart.note_by_id(id).is_some_and(|note| note.time < start_time))
+                    .any(|&id| judge.note_by_id(chart, id).is_some_and(|n| n.time < start_time))
         })
         .collect();
     if zones.is_empty() {
@@ -92,7 +97,9 @@ pub(super) fn restore_free_zones(
     let (played, unplayed): (Vec<&FreeZone>, Vec<&FreeZone>) =
         zones.into_iter().partition(|zone| {
             autoplay.is_some_and(|autoplay| {
-                zone_lanes(chart, zone).into_iter().all(|lane| autoplay.is_lane_enabled(lane))
+                zone_lanes(judge, chart, zone)
+                    .into_iter()
+                    .all(|lane| autoplay.is_lane_enabled(lane))
             })
         });
     judge_inner_notes_pgreat(judge, chart, &unplayed, start_time);
@@ -175,7 +182,8 @@ fn simulate_zones(
     zones: &[&FreeZone],
     start_time: TimeUs,
 ) -> FreeZoneRestore {
-    let mut lanes: Vec<Lane> = zones.iter().flat_map(|zone| zone_lanes(chart, zone)).collect();
+    let mut lanes: Vec<Lane> =
+        zones.iter().flat_map(|zone| zone_lanes(judge, chart, zone)).collect();
     lanes.sort_by_key(|lane| lane.index());
     lanes.dedup();
     // The play begins where the earliest zone does (an inner LN may start before its zone).
@@ -184,7 +192,7 @@ fn simulate_zones(
         .flat_map(|zone| {
             zone.inner_notes
                 .iter()
-                .filter_map(|&id| chart.note_by_id(id))
+                .filter_map(|&id| judge.note_by_id(chart, id))
                 .map(|note| note.time)
                 .chain([zone.start_time])
         })

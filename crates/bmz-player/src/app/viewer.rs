@@ -1576,10 +1576,13 @@ mod tests {
         }
     }
 
-    /// #285: an AUTOPLAY seek to the start, the inside or the end of a FREE ZONE, or past it, lets
-    /// the song finish as the play from the start does, in every rule: 2 judgements, EX 4, the
-    /// judge exhausted, the same gauge and no press for a note before the seek, at the update
-    /// intervals of 16.667 ms and 1 ms.
+    /// #285 and #291: an AUTOPLAY seek to the start, the inside or the end of a FREE ZONE, or past
+    /// it, lets the song finish as the play from the start does, in every rule: 2 judgements, EX
+    /// 4, the judge exhausted, the same gauge and no press for a note before the seek, at the
+    /// update intervals of 16.667 ms and 1 ms. Each chart is loaded as the play start loads it
+    /// (`preload.rs`): imported, and read again with OpenLR2's clock only under LR2. (The
+    /// beatoraja GOOD of #291's chart needs the LR2-read chart judged by beatoraja's rules, which
+    /// no play start produces; it is covered by the gameplay test `fz285_3b`.)
     #[test]
     fn viewer_auto_seek_into_a_free_zone_finishes_like_the_play_from_the_start() {
         use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
@@ -1589,83 +1592,111 @@ mod tests {
             PlayState, ReplaySeekCache, SkinRuntimeEventKind, advance_session_frame,
         };
 
-        let text = "#PLAYER 1\n#TITLE Issue 285\n#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n\
-                    #001SG:01\n#00116:01\n#003SG:01\n#00411:01\n";
-        let path = std::path::Path::new("issue285.bms");
-        let source = BmsRandomSource::Lr2Seed(1);
-        let mut imported = import_chart_bytes_with_assets(
-            path,
-            text.as_bytes(),
-            source.clone(),
-            AssetLookup::Declared,
-        )
-        .unwrap();
-        bmz_chart::import::openlr2::apply_from_bytes(
-            &mut imported.chart,
-            path,
-            text.as_bytes(),
-            &source,
-            None,
-        )
-        .unwrap();
-        let chart = Arc::new(imported.chart);
-        for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
-            let mut profile = ProfileConfig::new_default("test", "Test", 1);
-            profile.play.rule_mode = rule;
-            let build = || {
-                let options = play_session_options_from_start(
-                    &AppConfig::default(),
-                    PlayStartOptions { autoplay: true, ..Default::default() },
-                );
-                build_viewer_seek_session(
-                    chart.clone(),
-                    0,
-                    KeyMode::K7,
-                    &profile,
-                    options,
-                    SharedInputBackend::default(),
-                    None,
+        let issue_285 = "#PLAYER 1\n#TITLE Issue 285\n#BPM 120\n#WAV01 a.wav\n#WAV02 b.wav\n\
+                         #001SG:01\n#00116:01\n#003SG:01\n#00411:01\n";
+        let issue_291 = "#PLAYER 1\n#TITLE PR291 FREE ZONE Seek\n#BPM 120\n#WAV01 key.wav\n\
+                         #00004:00\n#00056:0001\n#00102:0.001\n#00116:00000001\n#00202:0.001\n\
+                         #00256:01\n#00216:0001000000000000\n#00418:01\n#001SG:01\n#003SG:01\n";
+        let issue_291_trailing = format!("{issue_291}#00316:01\n");
+        let charts: [(&str, &str, &[i64]); 3] = [
+            (
+                "#285",
+                issue_285,
+                &[2_000_000, 2_500_000, 4_000_000, 5_000_000, 6_000_000, 6_001_000, 7_000_000],
+            ),
+            (
+                "#291",
+                issue_291,
+                &[1_999_000, 2_001_000, 2_002_100, 2_004_000, 2_004_500, 3_000_000],
+            ),
+            (
+                "#291 with the trailing scratch",
+                &issue_291_trailing,
+                &[1_999_000, 2_001_000, 2_002_100, 2_004_000, 2_004_500, 3_000_000],
+            ),
+        ];
+        for (name, text, seeks) in charts {
+            for rule in [RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx, RuleMode::Lr2] {
+                let path = std::path::Path::new("free_zone.bms");
+                let source = BmsRandomSource::Lr2Seed(1);
+                let mut imported = import_chart_bytes_with_assets(
+                    path,
+                    text.as_bytes(),
+                    source.clone(),
+                    AssetLookup::Declared,
                 )
-            };
-            let play = |mut session: bmz_gameplay::session::GameSession, from: i64, step: i64| {
-                let mut audio = bmz_audio::engine::AudioEngine::new(48_000);
-                let mut past_press = false;
-                let mut now = from;
-                while now <= 16_000_000 {
-                    session.audio_clock.pause_at(TimeUs(now));
-                    let frame = advance_session_frame(&mut session, &mut audio);
-                    for event in frame.skin_events {
-                        if let SkinRuntimeEventKind::Input(input) = event.kind
-                            && input.kind == InputKind::Press
-                            && input.source == InputSource::Auto
-                        {
-                            past_press |= input.time.0 < from;
-                        }
-                    }
-                    now += step;
+                .unwrap();
+                if rule == RuleMode::Lr2 {
+                    bmz_chart::import::openlr2::apply_from_bytes(
+                        &mut imported.chart,
+                        path,
+                        text.as_bytes(),
+                        &source,
+                        None,
+                    )
+                    .unwrap();
                 }
-                (
-                    session.state == PlayState::Finished,
-                    session.judge.is_exhausted(&session.chart),
-                    session.score.past_notes,
-                    session.score.ex_score(),
-                    format!("{:.4}", session.gauge.current().value),
-                    past_press,
-                )
-            };
-            for step in [16_667, 1_000] {
-                let full = play(build(), 0, step);
-                assert_eq!(
-                    (full.0, full.1, full.2, full.3),
-                    (true, true, 2, 4),
-                    "{rule:?} straight play, step {step}"
-                );
-                for seek in
-                    [2_000_000, 2_500_000, 4_000_000, 5_000_000, 6_000_000, 6_001_000, 7_000_000]
-                {
-                    let mut session = build();
-                    ReplaySeekCache::default().prepare(&mut session, TimeUs(seek));
-                    assert_eq!(play(session, seek, step), full, "{rule:?} seek {seek} step {step}");
+                let chart = Arc::new(imported.chart);
+                let mut profile = ProfileConfig::new_default("test", "Test", 1);
+                profile.play.rule_mode = rule;
+                let build = || {
+                    let options = play_session_options_from_start(
+                        &AppConfig::default(),
+                        PlayStartOptions { autoplay: true, ..Default::default() },
+                    );
+                    build_viewer_seek_session(
+                        chart.clone(),
+                        0,
+                        KeyMode::K7,
+                        &profile,
+                        options,
+                        SharedInputBackend::default(),
+                        None,
+                    )
+                };
+                let play =
+                    |mut session: bmz_gameplay::session::GameSession, from: i64, step: i64| {
+                        let mut audio = bmz_audio::engine::AudioEngine::new(48_000);
+                        let mut past_press = false;
+                        let mut now = from;
+                        while now <= 16_000_000 {
+                            session.audio_clock.pause_at(TimeUs(now));
+                            let frame = advance_session_frame(&mut session, &mut audio);
+                            for event in frame.skin_events {
+                                if let SkinRuntimeEventKind::Input(input) = event.kind
+                                    && input.kind == InputKind::Press
+                                    && input.source == InputSource::Auto
+                                {
+                                    past_press |= input.time.0 < from;
+                                }
+                            }
+                            now += step;
+                        }
+                        (
+                            session.state == PlayState::Finished,
+                            session.judge.is_exhausted(&session.chart),
+                            session.score.past_notes,
+                            session.score.ex_score(),
+                            format!("{:.4}", session.gauge.current().value),
+                            past_press,
+                        )
+                    };
+                for step in [16_667, 1_000] {
+                    let full = play(build(), 0, step);
+                    assert_eq!(
+                        (full.0, full.1, full.2, full.3),
+                        (true, true, 2, 4),
+                        "{name} {rule:?} straight play, step {step}"
+                    );
+                    for &seek in seeks {
+                        let mut session = build();
+                        ReplaySeekCache::default().prepare(&mut session, TimeUs(seek));
+                        assert_eq!(
+                            play(session, seek, step),
+                            full,
+                            "{name} {rule:?} seek {seek} step {step}"
+                        );
+                    }
                 }
             }
         }

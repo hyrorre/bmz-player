@@ -223,12 +223,7 @@ impl JudgeEngine {
     }
 
     pub fn note_by_id<'a>(&self, chart: &'a PlayableChart, id: NoteId) -> Option<&'a NoteEvent> {
-        if let Some(index) = self.matching_index(chart) {
-            let &(lane, offset) = index.notes.get(&id)?;
-            Some(&chart.lane_notes[lane][offset])
-        } else {
-            chart.note_by_id(id)
-        }
+        self.core.note_by_id(chart, id)
     }
 
     pub(crate) fn hcn_pairs_at<'a>(
@@ -360,4 +355,21 @@ fn result_end_time(chart: &PlayableChart) -> TimeUs {
 
 fn contains_mines(chart: &PlayableChart) -> bool {
     chart.lane_notes.iter().flatten().any(|note| note.kind == NoteKind::Mine)
+}
+
+impl JudgeCore {
+    /// The note of `id`: an index lookup when the chart is the indexed one, else a linear scan.
+    pub(super) fn note_by_id<'a>(
+        &self,
+        chart: &'a PlayableChart,
+        id: NoteId,
+    ) -> Option<&'a NoteEvent> {
+        match self.chart_index.as_deref().filter(|index| index.matches(chart)) {
+            Some(index) => {
+                let &(lane, offset) = index.notes.get(&id)?;
+                Some(&chart.lane_notes[lane][offset])
+            }
+            None => chart.note_by_id(id),
+        }
+    }
 }

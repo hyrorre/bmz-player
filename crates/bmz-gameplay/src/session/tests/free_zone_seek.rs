@@ -19,6 +19,18 @@ fn import(text: &str) -> PlayableChart {
     import_in(text, KeyMode::K7)
 }
 
+/// `text` as the play start loads it under `rule` (`preload.rs`): the ordinary import, which only
+/// LR2 reads again with OpenLR2's clock.
+fn load_for_rule(text: &str, key_mode: KeyMode, rule: RuleMode) -> PlayableChart {
+    let mut chart = super::legacy_auto::load_chart_for(text, rule);
+    chart.metadata.key_mode = key_mode;
+    chart
+}
+
+/// `text` read the LR2 way under every rule. That is what only the LR2 play start does: for the
+/// other rules this is a chart they never play, whose re-read storage order of a zone's inner
+/// notes can differ (see `fz285_3b`). The tests that use it say so; `load_for_rule` is the load
+/// of the play.
 fn import_in(text: &str, key_mode: KeyMode) -> PlayableChart {
     use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
     let path = std::path::Path::new("free_zone_seek.bms");
@@ -156,7 +168,49 @@ fn assert_seeks_match_straight_play_at(
     }
 }
 
-/// #285: the owner's chart, in AUTO under every rule: a seek to the start, the inside or the end of
+/// #285 and #291, each chart loaded as the play start loads it under the rule (`load_for_rule`),
+/// in AUTO: the song ends by itself with 2 PGREAT judgements and EX 4, straight and after a seek
+/// into, onto or past the zone, with no press for a note before the seek. The beatoraja GOOD of
+/// the PR's description does not show here: it needs the LR2-read chart (the zone's inner notes
+/// stored out of time order) judged by beatoraja's rules, which no play start produces
+/// (`fz285_3b` pins that case).
+#[test]
+fn fz285_12_the_issue_charts_loaded_as_each_rule_plays_them_match_after_a_seek() {
+    let issue_291 = |trailing: bool| super::legacy_auto::p291_free_zone_text(trailing);
+    let charts: [(&str, String, &[i64], i64); 3] = [
+        ("#285", ISSUE_285.to_string(), &SEEKS_285, END_285),
+        ("#291", issue_291(true), &SEEKS_291, END_291),
+        ("#291 without the trailing scratch", issue_291(false), &SEEKS_291, END_291),
+    ];
+    for (name, text, seeks, end) in charts {
+        for rule in RULES {
+            let chart = load_for_rule(&text, KeyMode::K7, rule);
+            let make = || rule_session(chart.clone(), rule);
+            for step in STEPS {
+                let full = play(make(), 0, step, end);
+                let label = format!("{name} {rule:?} step {step}");
+                assert_eq!(full.state, PlayState::Finished, "{label}");
+                assert!(full.exhausted, "{label}");
+                assert_eq!(full.ex, 4, "{label}: {full:?}");
+                assert_eq!(full.counts[0], 2, "{label}: {full:?}");
+                assert_eq!(full.counts.iter().sum::<u32>(), 2, "{label}: {full:?}");
+                assert_eq!(full.past_presses, 0, "{label}");
+            }
+            assert_seeks_match_straight_play(&format!("{name} {rule:?}"), &make, seeks, end);
+        }
+    }
+}
+
+/// The seeks around #291's zone (2000 to 2004 ms, inner taps at 2000 to 2002.25 ms) and the end
+/// of its play (a last note at 6 s).
+const SEEKS_291: [i64; 15] = [
+    1_999_000, 2_000_000, 2_001_000, 2_001_600, 2_002_000, 2_002_100, 2_003_000, 2_004_000,
+    2_004_001, 2_004_500, 2_100_000, 2_230_000, 2_240_000, 2_500_000, 3_000_000,
+];
+const END_291: i64 = 10_000_000;
+
+/// #285: the owner's chart (read the LR2 way for every rule, as `import` does), in AUTO under
+/// every rule: a seek to the start, the inside or the end of
 /// the FREE ZONE, or after it, finishes the song with the 2 judgements and EX 4 of the play from
 /// the start (and the same gauge).
 #[test]
@@ -257,7 +311,10 @@ fn fz285_3_a_seek_into_a_zone_with_holds_matches_the_play_from_the_start() {
     }
 }
 
-/// #291's FREE ZONE chart (inner taps stored out of time order, the last one at the zone's end):
+/// #291's FREE ZONE chart read the LR2 way for every rule (inner taps stored out of time order,
+/// the last one at the zone's end). Only the LR2 play start loads the chart so; a non-LR2 rule
+/// loads it in order and ends PGREAT (`fz285_12`), so the GOOD below is the LR2-read chart judged
+/// by the other rules' windows, built on purpose to cover the reordered-storage case:
 /// AUTO's presses are delivered to the judge in the batches of the update interval, and the zone
 /// settles GOOD in the 16.667 ms play from the start (all three presses in one update) and PGREAT
 /// in the 1 ms one (the first two in one update, the last one in its own). The seek cannot know
@@ -579,5 +636,105 @@ fn fz285_10_a_zone_on_a_lane_auto_does_not_play_still_settles_after_a_seek() {
             assert!(session.result_judgements.contains_key(&zone.note_id), "{rule:?}");
             assert!(session.judge.is_exhausted(&session.chart), "{rule:?}");
         }
+    }
+}
+
+/// The chart of the review's measurement: a double play chart of 96 measures with a 2P scratch
+/// FREE ZONE (`SI`, 0 to 8 s, 64 inner notes) and, when `ln_end` is given, a 2P scratch LN that
+/// starts exactly at the zone's end (measure 5) and ends in measure `ln_end`, so the zone stays
+/// unsettled until the LN ends. A 1P `SF` zone and 3,840 notes of other lanes surround it.
+fn long_zone_chart(ln_end: Option<u32>) -> PlayableChart {
+    let mut text =
+        String::from("#PLAYER 3\n#BPM 120\n#WAV01 a.wav\n#001SF:01\n#001SI:01\n#005SI:01\n");
+    for measure in 1..=96 {
+        for channel in [11, 12, 21, 22, 16] {
+            text.push_str(&format!("#{measure:03}{channel}:0101010101010101\n"));
+        }
+        if measure <= 4 {
+            text.push_str(&format!("#{measure:03}26:{}\n", "01".repeat(16)));
+        }
+    }
+    text.push_str("#00118:01\n#00128:01\n");
+    if let Some(end) = ln_end {
+        text.push_str(&format!("#00566:01\n#{end:03}66:01\n"));
+    }
+    import_in(&text, KeyMode::K14)
+}
+
+/// A zone's settlement, its number of inner notes and their grades.
+type ZoneSeek = (Option<(Judge, TimeUs)>, usize, Vec<Judge>);
+
+/// What `prepare` of a beatoraja AUTO seek to 193 s of `long_zone_chart(ln_end)` restored: per
+/// zone the grade and time of its settlement and the grades of its inner notes, the EX score and
+/// the number of scored notes.
+fn long_zone_seek(ln_end: Option<u32>) -> (Vec<ZoneSeek>, u32, u32) {
+    let mut session = rule_session(long_zone_chart(ln_end), RuleMode::Beatoraja);
+    ReplaySeekCache::default().prepare(&mut session, TimeUs(193_000_000));
+    let zones = session
+        .chart
+        .metadata
+        .free_zones
+        .iter()
+        .map(|zone| {
+            let settled = session.result_judgements.get(&zone.note_id).map(|d| (d.judge, d.time));
+            let inner = zone
+                .inner_notes
+                .iter()
+                .filter_map(|id| session.judge.core.judged_notes.get(id).copied())
+                .collect();
+            (settled, zone.inner_notes.len(), inner)
+        })
+        .collect();
+    (zones, session.score.ex_score(), session.score.past_notes)
+}
+
+/// The review of the seek's cost: a scratch LN across the zone's end keeps the zone unsettled
+/// until it ends, and the seek's simulation settles the zones after every input. The seek still
+/// restores the zones as the play from the start settled them: the 1P zone at its end (2.5 s), the
+/// 2P zone (0 to 8 s) at its end, or when the LN across its end is released (2 s after the LN's
+/// end note), all PGREAT with every inner note judged, and EX 7642 for 3,821 scored notes.
+#[test]
+fn fz285_11_a_seek_past_a_zone_held_open_by_an_ln_settles_it_when_the_ln_ends() {
+    for (ln_end, settled_at) in [(None, 10_000_000), (Some(13), 26_000_000)] {
+        let (zones, ex, past_notes) = long_zone_seek(ln_end);
+        assert_eq!(zones.len(), 2, "LN end {ln_end:?}");
+        assert_eq!(zones[0], (Some((Judge::PGreat, TimeUs(2_500_000))), 3, vec![Judge::PGreat; 3]));
+        // The 64 notes of measures 1 to 4, and the LN's head and end (only the head is graded).
+        let (inner, graded) =
+            (64 + 2 * usize::from(ln_end.is_some()), 64 + usize::from(ln_end.is_some()));
+        assert_eq!(
+            zones[1],
+            (Some((Judge::PGreat, TimeUs(settled_at))), inner, vec![Judge::PGreat; graded]),
+            "LN end {ln_end:?}"
+        );
+        assert_eq!((ex, past_notes), (7642, 3821), "LN end {ln_end:?}");
+    }
+}
+
+/// The review's measurement (run alone, in release): `ReplaySeekCache::prepare` of a beatoraja
+/// AUTO seek to 193 s of `long_zone_chart`, the median of 5. Before the zone's inner notes were
+/// looked up by `ChartIndex` it took 1.9 / 33 / 121 / 345 ms for no LN / an LN ending 16 / 64 /
+/// 182 s past the zone's end, now 1.4 / 2.0 / 3.7 / 7.5 ms; the limit catches the linear scan.
+#[test]
+#[ignore = "release CPU benchmark; run alone with --release --ignored --nocapture"]
+fn fz285_profile_seek_with_a_long_ln_across_the_zone_end() {
+    for (name, ln_end) in
+        [("no LN", None), ("LN 16 s", Some(13)), ("LN 64 s", Some(37)), ("LN 182 s", Some(96))]
+    {
+        let chart = long_zone_chart(ln_end);
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let mut session = rule_session(chart.clone(), RuleMode::Beatoraja);
+            let started = std::time::Instant::now();
+            ReplaySeekCache::default().prepare(&mut session, TimeUs(193_000_000));
+            times.push(started.elapsed());
+        }
+        times.sort();
+        println!("PROFILE {name}: notes {} median {:?}", chart.total_notes, times[2]);
+        assert!(
+            times[2] < std::time::Duration::from_millis(50),
+            "{name}: the seek took {:?}",
+            times[2]
+        );
     }
 }

@@ -92,7 +92,7 @@ impl JudgeCore {
                 return false;
             }
             sound.trigger != KeySoundTrigger::Fallback
-                || chart.note_by_id(sound.note_id).is_none_or(|note| {
+                || self.note_by_id(chart, sound.note_id).is_none_or(|note| {
                     !chart.metadata.free_zones.iter().any(|zone| {
                         zone.lane == note.lane
                             && sound.time >= zone.start_time
@@ -115,7 +115,7 @@ impl JudgeCore {
             let mut grades = Vec::new();
             let mut pending = false;
             for &id in &zone.inner_notes {
-                let Some(note) = chart.note_by_id(id) else { continue };
+                let Some(note) = self.note_by_id(chart, id) else { continue };
                 if note.kind == NoteKind::LongEnd {
                     let pair = chart.long_notes.iter().find(|pair| pair.end_note_id == id);
                     if pair.is_some_and(|pair| {
