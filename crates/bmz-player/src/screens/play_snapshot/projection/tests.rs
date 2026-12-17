@@ -109,8 +109,12 @@ fn cached_projection_recomputes_all_skin_timers_across_ready_beats_and_event_bou
         pending_release: None,
     });
     for (lane, inclease) in [(Lane::Key4, false), (Lane::Key5, true)] {
-        session.lane_hcn_timer[lane.index()] =
-            Some(HcnLaneTimer { inclease, since: TimeUs(500_999), passing_count_us: 0 });
+        session.lane_hcn_timer[lane.index()] = Some(HcnLaneTimer {
+            source: bmz_gameplay::session::HoldTimerSource::Hcn(bmz_core::ids::NoteId(1)),
+            inclease,
+            since: TimeUs(500_999),
+            passing_count_us: 0,
+        });
     }
     let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
     let mut pool = PlayfieldProjection::pool(&session, &cache);
@@ -506,6 +510,7 @@ fn projection_matches_existing_playfield_rules_and_published_judgements() {
                     pending_release: None,
                 });
                 session.lane_hcn_timer[Lane::Key5.index()] = Some(HcnLaneTimer {
+                    source: bmz_gameplay::session::HoldTimerSource::Hcn(bmz_core::ids::NoteId(1)),
                     inclease: false,
                     since: TimeUs(500_000),
                     passing_count_us: 0,

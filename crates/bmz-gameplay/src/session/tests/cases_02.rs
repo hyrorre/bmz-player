@@ -246,10 +246,18 @@ fn overlapping_hcn_recovery_and_damage_follow_their_chart_times() {
     let mut session = session_with_autoplay(chart_with_hcn_long_note());
     session.gauge.set_initial_value(100.0);
     session.last_hcn_gauge_at = Some(TimeUs(0));
-    session.lane_hcn_timer[Lane::Key1.index()] =
-        Some(HcnLaneTimer { inclease: true, since: TimeUs(0), passing_count_us: 190_000 });
-    session.lane_hcn_timer[Lane::Key2.index()] =
-        Some(HcnLaneTimer { inclease: false, since: TimeUs(0), passing_count_us: -199_500 });
+    session.lane_hcn_timer[Lane::Key1.index()] = Some(HcnLaneTimer {
+        source: HoldTimerSource::Hcn(NoteId(1)),
+        inclease: true,
+        since: TimeUs(0),
+        passing_count_us: 190_000,
+    });
+    session.lane_hcn_timer[Lane::Key2.index()] = Some(HcnLaneTimer {
+        source: HoldTimerSource::Hcn(NoteId(1)),
+        inclease: false,
+        since: TimeUs(0),
+        passing_count_us: -199_500,
+    });
     let mut expected = session.gauge.clone();
     expected.apply_hcn_drain(); // 501us
     expected.apply_hcn_hold(); // 10001us

@@ -21,6 +21,33 @@ use crate::session::hcn::hold_log::{self, Owner};
 const END: i64 = 3_000_000;
 
 #[test]
+fn overlapping_hln_does_not_mask_hcn_or_pass_its_remainder() {
+    let lane = Lane::Key1;
+    let chart = long_chart(
+        &[
+            (lane, LongNoteMode::Hln, 1_000_000, 3_000_000),
+            (lane, LongNoteMode::Hcn, 1_500_000, 2_500_000),
+        ],
+        &[],
+    );
+    let mut s = session_for_rule(chart, RuleMode::Lr2, vec![]);
+    advance_at(&mut s, &mut TestAudio::default(), 1_490_000);
+    let i = lane.index();
+    let hln = s.lane_hcn_timer[i].unwrap();
+    assert_eq!(hln.source, HoldTimerSource::Hln(NoteId(100)));
+    assert_ne!(hln.passing_count_us, 0);
+    s.judge.core.judged_notes.insert(NoteId(102), Judge::PGreat);
+    update_hcn_lane_timers(&mut s, TimeUs(1_500_000));
+    let timer = s.lane_hcn_timer[i].unwrap();
+    assert_eq!(timer.source, HoldTimerSource::Hcn(NoteId(102)));
+    assert_eq!(timer.passing_count_us, 0);
+    s.last_hcn_gauge_at = Some(TimeUs(1_500_000));
+    hold_log::take(Owner::Primary);
+    apply_hcn_gauge(&mut s, TimeUs(1_700_001));
+    assert!(hold_log::take(Owner::Primary).contains(&(1_700_001, lane, false)));
+}
+
+#[test]
 fn ready_hln_holds_survive_replay_seek_and_battle_without_an_attack() {
     let chart = ln_chart(LongNoteMode::Hln);
     let run = |s: &mut GameSession, owner| {

@@ -1,7 +1,7 @@
 use super::*;
 use crate::judge::model::{HoldGaugeEvent, HoldSoundEvent};
 
-const INTERVAL_US: i64 = 200_000;
+use crate::judge::hold::{INTERVAL_US, integrate};
 
 #[derive(Debug, Clone)]
 pub(super) struct HlnState {
@@ -246,24 +246,17 @@ impl JudgeCore {
             if body.activated.is_some() {
                 // [開始, 終点) の全経過時間を積分し、終点で残量を捨てる。
                 let until = now.min(pair.end_time);
-                while until > body.last {
-                    let to_tick = if body.held {
-                        INTERVAL_US + 1 - body.counter
-                    } else {
-                        INTERVAL_US + 1 + body.counter
-                    };
-                    let dt = (until.0 - body.last.0).min(to_tick);
-                    body.counter += if body.held { dt } else { -dt };
-                    body.last.0 += dt;
-                    if body.counter.abs() > INTERVAL_US {
-                        if !chart.is_free_zone_inner(pair.start_note_id) {
-                            outcome.hold_ticks.push(HoldGaugeEvent {
-                                lane: pair.lane,
-                                time: body.last,
-                                increase: body.held,
-                            });
-                        }
-                        body.counter += if body.held { -INTERVAL_US } else { INTERVAL_US };
+                let first = integrate(&mut body.counter, body.held, body.last, until);
+                body.last = body.last.max(until);
+                if let Some(first) = first
+                    && !chart.is_free_zone_inner(pair.start_note_id)
+                {
+                    for time in (first.0..=until.0).step_by(INTERVAL_US as usize) {
+                        outcome.hold_ticks.push(HoldGaugeEvent {
+                            lane: pair.lane,
+                            time: TimeUs(time),
+                            increase: body.held,
+                        });
                     }
                 }
             }

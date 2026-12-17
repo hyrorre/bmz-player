@@ -1,8 +1,17 @@
 use crate::judge::model::HoldGaugeEvent;
 
+use crate::judge::hold::{INTERVAL_US, integrate};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoldTimerSource {
+    Hcn(NoteId),
+    Hln(NoteId),
+}
+
 /// HCN passing 中レーンの表示タイマー状態。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HcnLaneTimer {
+    pub source: HoldTimerSource,
     /// 押下中 (回復中) なら true、離している (減衰中) なら false。
     pub inclease: bool,
     /// 現在の inclease 状態が始まった時刻。タイマー経過時間の起点。
@@ -54,7 +63,7 @@ fn update_hcn_lane_timers_in(
         if only.is_some_and(|(lane, _)| lane != pair.lane) {
             continue;
         }
-        if next[idx].is_some() {
+        if !accept_timer(next[idx], pair.mode.unwrap_or(session.chart.metadata.long_note_mode)) {
             continue;
         }
         let keyon = only.map_or_else(|| session.scoring_keyon(idx), |(_, keyon)| keyon);
@@ -120,8 +129,12 @@ fn update_hcn_lane_timers_in(
     session.lane_hcn_keysound_muted = next_muted;
 }
 
-/// beatoraja `JudgeManager` の `hcnmduration` (200ms)。
-pub(super) const HCN_UPDATE_US: i64 = 200_000;
+// An overlapping HCN needs the lane counter. HLNs keep their own per-pair counters.
+fn accept_timer(current: Option<HcnLaneTimer>, mode: LongNoteMode) -> bool {
+    current.is_none_or(|timer| {
+        matches!(timer.source, HoldTimerSource::Hln(_)) && mode == LongNoteMode::Hcn
+    })
+}
 
 fn hcn_timer_for_pair(
     chart: &PlayableChart,
@@ -137,7 +150,12 @@ fn hcn_timer_for_pair(
     }
     if pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln {
         let (held, _, since, counter) = judge.hln_body_state(index, now)?;
-        return Some(HcnLaneTimer { inclease: held, since, passing_count_us: counter });
+        return Some(HcnLaneTimer {
+            source: HoldTimerSource::Hln(pair.start_note_id),
+            inclease: held,
+            since,
+            passing_count_us: counter,
+        });
     }
     if pair.mode.unwrap_or(chart.metadata.long_note_mode) != LongNoteMode::Hcn
         || now < pair.start_time
@@ -146,29 +164,19 @@ fn hcn_timer_for_pair(
     {
         return None;
     }
+    let source = HoldTimerSource::Hcn(pair.start_note_id);
+    let previous = previous.filter(|prev| prev.source == source);
     let inclease = keyon.is_some()
         || matches!(
             judge.core.judged_notes.get(&pair.end_note_id),
             Some(Judge::PGreat | Judge::Great | Judge::Good)
         );
     Some(HcnLaneTimer {
+        source,
         inclease,
         since: previous.filter(|prev| prev.inclease == inclease).map_or(now, |prev| prev.since),
         passing_count_us: previous.map_or(0, |prev| prev.passing_count_us),
     })
-}
-
-fn advance_hcn_counter(timer: &mut HcnLaneTimer, delta_us: i64) -> i64 {
-    timer.passing_count_us += if timer.inclease { delta_us } else { -delta_us };
-    let ticks = if timer.passing_count_us > HCN_UPDATE_US {
-        (timer.passing_count_us - 1) / HCN_UPDATE_US
-    } else if timer.passing_count_us < -HCN_UPDATE_US {
-        (timer.passing_count_us + 1) / HCN_UPDATE_US
-    } else {
-        0
-    };
-    timer.passing_count_us -= ticks * HCN_UPDATE_US;
-    ticks
 }
 
 pub(super) fn update_battle_opponent_hcn(opponent: &mut BattleOpponentSession, now: TimeUs) {
@@ -200,7 +208,7 @@ fn update_battle_opponent_hcn_in(
         if only.is_some_and(|(lane, _)| lane != pair.lane) {
             continue;
         }
-        if next[idx].is_some() {
+        if !accept_timer(next[idx], pair.mode.unwrap_or(opponent.chart.metadata.long_note_mode)) {
             continue;
         }
         let keyon = only.map_or(opponent.lane_keyon_started_at[idx], |(_, keyon)| keyon);
@@ -233,7 +241,6 @@ fn update_battle_opponent_hcn_in(
 /// its own edge, so its lanes can start at different times.
 fn hcn_ticks(
     chart: &PlayableChart,
-    judge: &JudgeEngine,
     timers: &mut [Option<HcnLaneTimer>; LANE_COUNT],
     starts: &[Option<TimeUs>; LANE_COUNT],
     now: TimeUs,
@@ -243,26 +250,17 @@ fn hcn_ticks(
     for (lane, timer) in timers[..chart.metadata.key_mode.pattern_len()].iter_mut().enumerate() {
         let Some(timer) = timer else { continue };
         let Some(previous) = starts[lane].filter(|&start| start < now) else { continue };
-        let hln = judge.hold_timer_pairs_at(chart, previous).any(|(index, pair)| {
-            pair.lane.index() == lane
-                && pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln
-                && previous < pair.end_time
-                && (pair.start_time <= previous || judge.hln_body_state(index, previous).is_some())
-        });
-        if hln {
+        // HLN is integrated by its own body. Its lane timer is a display projection.
+        if matches!(timer.source, HoldTimerSource::Hln(_)) {
             continue;
         }
-        let delta = now.0.saturating_sub(previous.0).max(0);
-        let count = timer.passing_count_us;
-        if advance_hcn_counter(timer, delta) != 0 {
-            let progress = if timer.inclease { count } else { -count };
-            let first = TimeUs(previous.0 + (HCN_UPDATE_US + 1 - progress));
+        if let Some(first) = integrate(&mut timer.passing_count_us, timer.inclease, previous, now) {
             next.push(Reverse((first, lane, timer.inclease)));
         }
     }
     std::iter::from_fn(move || {
         let Reverse((at, lane, held)) = next.pop()?;
-        if let Some(next_at) = at.0.checked_add(HCN_UPDATE_US).map(TimeUs).filter(|&t| t <= now) {
+        if let Some(next_at) = at.0.checked_add(INTERVAL_US).map(TimeUs).filter(|&t| t <= now) {
             next.push(Reverse((next_at, lane, held)));
         }
         Some(HoldGaugeEvent { time: at, lane: Lane::ALL[lane], increase: held })
@@ -296,8 +294,7 @@ pub(super) fn apply_battle_opponent_hcn_gauge(
         opponent.last_hcn_gauge_at = Some(now);
         let starts = [Some(previous); LANE_COUNT];
         let mut ticks =
-            hcn_ticks(&opponent.chart, &opponent.judge, &mut opponent.lane_hcn_timer, &starts, now)
-                .peekable();
+            hcn_ticks(&opponent.chart, &mut opponent.lane_hcn_timer, &starts, now).peekable();
         // An LR2 poll finishes all its lanes before the gauge closes play.
         while (opponent.conditional.legacy_polling || !opponent.gauge.current_closes_play_on_zero())
             && let Some(outcome) =
@@ -358,8 +355,7 @@ fn legacy_battle_opponent_hcn_gauge(
     }
     note_legacy_integrated(&mut opponent.lane_hcn_gauge_at, &starts, now, only);
     let mut ticks =
-        hcn_ticks(&opponent.chart, &opponent.judge, &mut opponent.lane_hcn_timer, &starts, now)
-            .peekable();
+        hcn_ticks(&opponent.chart, &mut opponent.lane_hcn_timer, &starts, now).peekable();
     // An LR2 poll finishes all its lanes before the gauge closes play.
     while (opponent.conditional.legacy_polling || !opponent.gauge.current_closes_play_on_zero())
         && let Some(outcome) =
@@ -415,8 +411,7 @@ pub fn apply_hcn_gauge(session: &mut GameSession, audio_now: TimeUs) -> Vec<Judg
 
     let starts = [Some(previous); LANE_COUNT];
     let mut ticks =
-        hcn_ticks(&session.chart, &session.judge, &mut session.lane_hcn_timer, &starts, audio_now)
-            .peekable();
+        hcn_ticks(&session.chart, &mut session.lane_hcn_timer, &starts, audio_now).peekable();
     while session.state != PlayState::Failed
         && let Some(outcome) =
             next_hold_outcome(&mut ticks, &mut session.judge, &session.chart, None)
@@ -490,9 +485,7 @@ fn legacy_hcn_gauge(
         session.last_hcn_gauge_at = Some(previous.max(now));
     }
     note_legacy_integrated(&mut session.lane_hcn_gauge_at, &starts, now, only);
-    let mut ticks =
-        hcn_ticks(&session.chart, &session.judge, &mut session.lane_hcn_timer, &starts, now)
-            .peekable();
+    let mut ticks = hcn_ticks(&session.chart, &mut session.lane_hcn_timer, &starts, now).peekable();
     while session.state != PlayState::Failed
         && let Some(outcome) =
             next_hold_outcome(&mut ticks, &mut session.judge, &session.chart, only)
