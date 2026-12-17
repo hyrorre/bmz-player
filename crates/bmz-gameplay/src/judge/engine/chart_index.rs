@@ -11,11 +11,13 @@ pub struct ChartIndex {
     timing_map: Arc<TimingMap>,
     note_count: usize,
     notes: HashMap<NoteId, (usize, usize)>,
+    long_starts: HashMap<NoteId, usize>,
     hcn: Vec<usize>,
     dummy_longs: Vec<bool>,
     hcn_prefix_end: Vec<TimeUs>,
     hcn_sorted: bool,
     has_hcn: bool,
+    last_hln_end: Option<TimeUs>,
     result_end_time: TimeUs,
     has_mines: bool,
 }
@@ -23,6 +25,10 @@ pub struct ChartIndex {
 impl ChartIndex {
     /// Build during loading, after transforms and before timed input.
     pub fn new(chart: Arc<PlayableChart>) -> Self {
+        let mut long_starts = HashMap::with_capacity(chart.long_notes.len());
+        for (index, pair) in chart.long_notes.iter().enumerate() {
+            long_starts.entry(pair.start_note_id).or_insert(index);
+        }
         let count = chart.lane_notes.iter().map(Vec::len).sum();
         let mut notes = HashMap::with_capacity(count);
         for (lane, events) in chart.lane_notes.iter().enumerate() {
@@ -31,6 +37,7 @@ impl ChartIndex {
             }
         }
         let mut has_hcn = false;
+        let mut last_hln_end = None;
         let hcn: Vec<_> = chart
             .long_notes
             .iter()
@@ -38,6 +45,9 @@ impl ChartIndex {
             .filter_map(|(i, pair)| {
                 let mode = pair.mode.unwrap_or(chart.metadata.long_note_mode);
                 has_hcn |= mode == LongNoteMode::Hcn;
+                if mode == LongNoteMode::Hln {
+                    last_hln_end = last_hln_end.max(Some(pair.end_time));
+                }
                 matches!(mode, LongNoteMode::Hcn | LongNoteMode::Hln).then_some(i)
             })
             .collect();
@@ -69,11 +79,13 @@ impl ChartIndex {
             timing_map,
             note_count: count,
             notes,
+            long_starts,
             hcn,
             dummy_longs,
             hcn_prefix_end,
             hcn_sorted,
             has_hcn,
+            last_hln_end,
             result_end_time,
             has_mines,
         }
@@ -91,6 +103,33 @@ impl ChartIndex {
     pub(crate) fn without_dummy_long_index(mut self) -> Self {
         self.dummy_longs.clear();
         self
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LongHead<'a> {
+    pub index: usize,
+    pub pair: &'a LongNotePair,
+    pub mode: LongNoteMode,
+}
+
+impl<'a> LongHead<'a> {
+    pub fn at(chart: &'a PlayableChart, index: usize) -> Self {
+        let pair = &chart.long_notes[index];
+        Self { index, pair, mode: pair.mode.unwrap_or(chart.metadata.long_note_mode) }
+    }
+
+    pub fn find(chart: &'a PlayableChart, cache: Option<&ChartIndex>, id: NoteId) -> Option<Self> {
+        let index = if let Some(cache) = cache.filter(|c| c.matches(chart)) {
+            *cache.long_starts.get(&id)?
+        } else {
+            chart.long_notes.iter().position(|pair| pair.start_note_id == id)?
+        };
+        Some(Self::at(chart, index))
+    }
+
+    pub fn charge(self) -> bool {
+        matches!(self.mode, LongNoteMode::Cn | LongNoteMode::Hcn)
     }
 }
 
@@ -128,6 +167,30 @@ impl JudgeEngine {
 
     pub(crate) fn has_mines(&self, chart: &PlayableChart) -> bool {
         self.matching_index(chart).map_or_else(|| contains_mines(chart), |index| index.has_mines)
+    }
+
+    pub(crate) fn has_hln(&self, chart: &PlayableChart) -> bool {
+        self.matching_index(chart).map_or_else(
+            || {
+                chart
+                    .long_notes
+                    .iter()
+                    .any(|p| p.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln)
+            },
+            |index| index.last_hln_end.is_some(),
+        )
+    }
+
+    pub(crate) fn has_hln_after(&self, chart: &PlayableChart, now: TimeUs) -> bool {
+        self.matching_index(chart).map_or_else(
+            || {
+                chart.long_notes.iter().any(|p| {
+                    p.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln
+                        && p.end_time > now
+                })
+            },
+            |index| index.last_hln_end.is_some_and(|end| end > now),
+        )
     }
 
     pub(crate) fn has_hcn(&self, chart: &PlayableChart) -> bool {
@@ -223,31 +286,29 @@ impl JudgeEngine {
                 continue;
             }
             let scratch = self.core.scratch_lane_mask[lane.index()];
-            let late = press_window(self.core.window_set, scratch).bad_slow_us.saturating_add(1);
-            let first = notes.partition_point(|n| n.time.0.saturating_add(late) <= previous.0);
+            let windows = press_window(self.core.window_set, scratch);
+            let first = notes.partition_point(|n| note_expired(previous, n.time, windows));
             for note in notes[first..].iter().take_while(|n| n.time <= now) {
                 match note.kind {
-                    NoteKind::Tap | NoteKind::LongStart => {
-                        add(TimeUs(note.time.0.saturating_add(late)))
-                    }
-                    NoteKind::LongEnd => {
-                        // LN completion and the late boundary of an unreleased CN/HCN.
-                        add(TimeUs(note.time.0.saturating_add(1)));
-                        add(TimeUs(note.time.0.saturating_add(late)));
+                    NoteKind::Tap | NoteKind::LongStart | NoteKind::LongEnd => {
+                        if note.kind == NoteKind::LongEnd {
+                            add(TimeUs(note.time.0.saturating_add(1)));
+                        }
+                        if let Some(at) = miss_due(note.time, windows) {
+                            add(at);
+                        }
                     }
                     NoteKind::Mine | NoteKind::Potion | NoteKind::FreeZoneEnd => add(note.time),
                     _ => {}
                 }
             }
-            if let Some(release) =
-                self.core.lanes[lane.index()].active_long.and_then(|l| l.pending_release)
-            {
-                add(TimeUs(
-                    release
-                        .released_at
-                        .0
-                        .saturating_add(long_release_margin_us(self.core.window_set, scratch)),
-                ));
+            for active in self.core.active_longs(lane) {
+                if let Some(release) = active.pending_release
+                    && let Some(at) =
+                        release.deadline(long_release_margin_us(self.core.window_set, scratch))
+                {
+                    add(at);
+                }
             }
         }
     }

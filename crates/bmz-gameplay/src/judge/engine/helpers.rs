@@ -1,5 +1,15 @@
 use super::*;
 
+/// First microsecond outside the inclusive BAD window. A BPM stop can put
+/// the tail at i64::MAX, in which case its miss is unreachable.
+pub(super) fn miss_due(time: TimeUs, windows: JudgeWindow) -> Option<TimeUs> {
+    time.0.checked_add(windows.bad_slow_us)?.checked_add(1).map(TimeUs)
+}
+
+pub(super) fn note_expired(now: TimeUs, time: TimeUs, windows: JudgeWindow) -> bool {
+    miss_due(time, windows).is_some_and(|due| now >= due)
+}
+
 pub(super) fn press_window(window_set: JudgeWindows, scratch: bool) -> JudgeWindow {
     if scratch { window_set.scratch } else { window_set.note }
 }
@@ -131,22 +141,16 @@ pub(super) fn side_from_delta(delta_us: i64) -> TimingSide {
 }
 
 pub(super) fn make_active_long(
-    chart: &PlayableChart,
-    start_note_id: NoteId,
+    head: LongHead<'_>,
     start_judge: Judge,
     start_delta: TimeUs,
     started_at: TimeUs,
-) -> Option<ActiveLongNote> {
-    let (pair_index, pair) = chart
-        .long_notes
-        .iter()
-        .enumerate()
-        .find(|(_, pair)| pair.start_note_id == start_note_id)?;
-
-    Some(ActiveLongNote {
-        pair_index,
-        mode: pair.mode.unwrap_or(chart.metadata.long_note_mode),
-        start_note_id,
+) -> ActiveLongNote {
+    let pair = head.pair;
+    ActiveLongNote {
+        pair_index: head.index,
+        mode: head.mode,
+        start_note_id: pair.start_note_id,
         start_judge,
         start_delta,
         end: LongNoteEndRef {
@@ -157,21 +161,7 @@ pub(super) fn make_active_long(
         started_at,
         scratch_direction: None,
         pending_release: None,
-    })
-}
-
-pub(super) fn active_long_scores_on_start(chart: &PlayableChart, start_note_id: NoteId) -> bool {
-    chart
-        .long_notes
-        .iter()
-        .find(|pair| pair.start_note_id == start_note_id)
-        .map(|pair| {
-            matches!(
-                pair.mode.unwrap_or(chart.metadata.long_note_mode),
-                LongNoteMode::Cn | LongNoteMode::Hcn
-            )
-        })
-        .unwrap_or(true)
+    }
 }
 
 pub(super) fn empty_poor(

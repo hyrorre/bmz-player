@@ -207,7 +207,7 @@ pub(super) fn update_lane_edge(
 ) {
     let lane_index = input.lane.index();
     let held = &mut session.lane_key_hold[lane_index];
-    let active = session.judge.core.lanes[lane_index].active_long.as_ref().filter(|_| judged);
+    let active = session.judge.core.representative_long(input.lane).filter(|_| judged);
     held.apply_input(input, active, analog);
     match input.kind {
         InputKind::Press => {
@@ -238,7 +238,7 @@ pub fn apply_auto_key_release(session: &mut GameSession, audio_now: TimeUs) {
         let lane_index = lane.index();
         if let Some(release_at) = session.lane_auto_release_at[lane_index]
             && audio_now.0 >= release_at.0
-            && session.judge.core.lanes[lane_index].active_long.is_none()
+            && session.judge.core.representative_long(lane).is_none()
         {
             push_skin_runtime_event(
                 session,
@@ -523,6 +523,22 @@ pub(super) fn record_ready_holds(session: &mut GameSession) {
     }
 }
 
+impl GameSession {
+    pub(super) fn seed_hln_ready_holds(&mut self) {
+        if self.conditional.processed_time.is_some() {
+            return;
+        }
+        for &lane in self.chart.metadata.key_mode.active_lanes() {
+            let i = lane.index();
+            if !self.display_only_lane_mask[i]
+                && !self.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane))
+            {
+                self.judge.core.seed_hln_hold(lane, self.lane_key_hold[i].scoring);
+            }
+        }
+    }
+}
+
 // Replace viewer input before scoring or seeking. Never overwrite a restored prefix.
 pub(super) fn restore_ready_holds(session: &mut GameSession) {
     if session.state != PlayState::Ready || session.conditional.processed_time.is_some() {
@@ -565,13 +581,24 @@ pub(super) fn restore_ready_holds(session: &mut GameSession) {
             }
         }
     }
+    session.seed_hln_ready_holds();
     if let Some(rival) = &mut session.opponent.independent
+        && rival.conditional.processed_time.is_none()
         && let Some(player) = &rival.replay_player
     {
+        let lanes = rival.chart.metadata.key_mode.active_lanes();
         for hold in &player.ready_holds {
+            if !lanes.contains(&hold.lane) {
+                continue;
+            }
             let i = hold.lane.index();
             rival.lane_key_hold[i].update(InputKind::Press, hold.scratch_direction);
             rival.lane_keyon_started_at[i] = Some(hold.started_at);
+        }
+        for &lane in lanes {
+            if !rival.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane)) {
+                rival.judge.core.seed_hln_hold(lane, rival.lane_key_hold[lane.index()].scoring);
+            }
         }
     }
 }
@@ -1187,7 +1214,7 @@ fn hold_note_passing_at(session: &GameSession, lane: Lane, time: TimeUs) -> bool
 }
 
 fn fallback_keysound_note_id(session: &GameSession, lane: Lane, time: TimeUs) -> Option<NoteId> {
-    if session.judge.core.lanes[lane.index()].active_long.is_some() {
+    if session.judge.core.representative_long(lane).is_some() {
         return None;
     }
 

@@ -1,6 +1,58 @@
 use super::*;
 
 #[test]
+fn long_head_index_respects_pair_overrides_and_replaced_charts() {
+    let mut chart = chart_with_long_start(TimeUs(1), TimeUs(2));
+    chart.metadata.long_note_mode = LongNoteMode::Ln;
+    chart.long_notes[0].mode = Some(LongNoteMode::Hcn);
+    let id = chart.long_notes[0].start_note_id;
+    let chart = std::sync::Arc::new(chart);
+    let index = ChartIndex::new(chart.clone());
+    assert!(LongHead::find(&chart, Some(&index), id).unwrap().charge());
+    let mut changed = (*chart).clone();
+    changed.long_notes[0].mode = None;
+    changed.metadata.long_note_mode = LongNoteMode::Hln;
+    let head = LongHead::find(&changed, Some(&index), id).unwrap();
+    assert_eq!(head.mode, LongNoteMode::Hln);
+    assert!(!head.charge());
+    changed.long_notes.clear();
+    assert!(LongHead::find(&changed, Some(&index), id).is_none());
+}
+
+#[test]
+fn unreachable_charge_tail_has_no_miss_deadline() {
+    let end = TimeUs(i64::MAX);
+    let pending = PendingLongRelease {
+        released_at: TimeUs(i64::MAX - 1),
+        judge: Judge::Bad,
+        delta: TimeUs(-1),
+    };
+    assert_eq!(pending.deadline(1), Some(end));
+    assert_eq!(pending.deadline(2), None);
+    for rule in [RuleMode::Lr2, RuleMode::Beatoraja] {
+        let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, rule);
+        let boundary = TimeUs(i64::MAX - window.bad_slow_us - 1);
+        assert_eq!(miss_due(boundary, window), Some(end));
+        assert!(!note_expired(TimeUs(i64::MAX - 1), boundary, window));
+        assert!(note_expired(end, boundary, window));
+        assert_eq!(miss_due(end, window), None);
+        for mode in [LongNoteMode::Cn, LongNoteMode::Hcn] {
+            let mut chart = chart_with_long_start(TimeUs(2_000_000), end);
+            chart.long_notes[0].mode = Some(mode);
+            let mut engine = JudgeEngine::new_with_rule_mode(window, rule);
+            engine.process_input(&chart, press_at(TimeUs(2_000_000)));
+            let lane = Lane::Key1.index();
+            assert!(engine.process_misses(&chart, TimeUs(2_500_000)).events.is_empty());
+            assert!(engine.core.lanes[lane].active_long.is_some());
+            engine.core.lanes[lane].active_long = None;
+            engine.core.orphan_charge_ends[lane].insert((end, chart.long_notes[0].end_note_id));
+            assert_eq!(engine.next_miss_due(&chart), None);
+            assert!(engine.process_misses(&chart, TimeUs(3_000_000)).events.is_empty());
+        }
+    }
+}
+
+#[test]
 fn legacy_same_input_can_score_differently_when_an_idle_poll_precedes_it() {
     let chart = chart_with_two_taps(TimeUs(1_000_100), TimeUs(1_201_100));
     let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
@@ -98,7 +150,7 @@ fn legacy_recursive_bad_stops_at_an_extended_hold_and_scores_its_end_once() {
             [Judge::Bad, Judge::Bad]
         );
         assert_eq!(head.events[1].advances_score, mode != LongNoteMode::Hln);
-        assert_eq!(engine.core.lanes[Lane::Key1.index()].active_long.unwrap().mode, mode);
+        assert_eq!(engine.core.representative_long(Lane::Key1).unwrap().mode, mode);
         assert!(!engine.core.judged_notes.contains_key(&NoteId(4)));
         let before = engine.process_misses(&chart, TimeUs(1_900_000));
         let tail = engine.process_input(&chart, release_at(TimeUs(2_000_000)));
@@ -184,6 +236,30 @@ fn hold_index_returns_the_original_hln_pair_position() {
     assert!(!judge.has_hcn(&chart));
     let pairs: Vec<_> = judge.hcn_pairs_at(&chart, TimeUs(500)).map(|(i, _)| i).collect();
     assert_eq!(pairs, [1]);
+}
+
+#[test]
+fn hln_presence_and_last_end_follow_the_current_chart() {
+    let mut chart = chart_with_long_start(TimeUs(0), TimeUs(1_000));
+    chart.metadata.long_note_mode = LongNoteMode::Hln;
+    let mut other = chart.long_notes[0].clone();
+    other.start_note_id = NoteId(3);
+    other.end_note_id = NoteId(4);
+    other.end_time = TimeUs(500);
+    other.mode = Some(LongNoteMode::Hln);
+    chart.long_notes.push(other);
+    let chart = std::sync::Arc::new(chart);
+    let engine = JudgeEngine::new(windows()).with_chart_index(chart.clone());
+    assert!(engine.has_hln(&chart));
+    assert!(engine.has_hln_after(&chart, TimeUs(999)));
+    assert!(!engine.has_hln_after(&chart, TimeUs(1000)));
+    let mut changed = (*chart).clone();
+    changed.metadata.long_note_mode = LongNoteMode::Hcn;
+    assert!(engine.has_hln(&changed));
+    assert!(!engine.has_hln_after(&changed, TimeUs(500)));
+    changed.long_notes.pop();
+    assert!(!engine.has_hln(&changed));
+    assert!(!engine.has_hln_after(&changed, TimeUs(0)));
 }
 
 #[test]

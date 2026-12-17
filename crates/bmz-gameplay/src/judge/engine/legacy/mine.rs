@@ -50,8 +50,18 @@ impl LegacyPoll<'_> {
 
     /// The mine at the lane cursor, when it comes before the next note. An
     /// active LN stays at the cursor until it is finalized.
-    pub(super) fn mine_head(&mut self, chart: &PlayableChart, lane: Lane) -> Option<usize> {
-        if self.core.lanes[lane.index()].active_long.is_some() {
+    pub(super) fn mine_head(
+        &mut self,
+        chart: &PlayableChart,
+        lane: Lane,
+        key: LegacyLaneKey,
+    ) -> Option<usize> {
+        if !self.legacy.inline_mines
+            || match key {
+                LegacyLaneKey::Press => self.core.blocks_press(lane),
+                _ => self.core.representative_long(lane).is_some(),
+            }
+        {
             return None;
         }
         let mine = self.pending_mine(chart, lane)?;
@@ -75,7 +85,7 @@ impl LegacyPoll<'_> {
         judge_time: TimeUs,
         event_time: TimeUs,
     ) -> Option<JudgeOutcome> {
-        let index = self.mine_head(chart, lane)?;
+        let index = self.mine_head(chart, lane, key)?;
         let note = &chart.notes_for_lane(lane)[index];
         // OpenLR2 compares the integer-ms poll time with the double note time:
         // `timing <= realTiming` exactly, `realTiming - timing < GREAT` after
@@ -125,7 +135,7 @@ impl LegacyPoll<'_> {
         input: InputEvent,
         event_time: TimeUs,
     ) -> Option<JudgeOutcome> {
-        let index = self.mine_head(chart, input.lane)?;
+        let index = self.mine_head(chart, input.lane, LegacyLaneKey::Press)?;
         let note = &chart.notes_for_lane(input.lane)[index];
         let windows =
             press_window(self.core.window_set, self.core.scratch_lane_mask[input.lane.index()]);

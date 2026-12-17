@@ -353,6 +353,7 @@ pub struct ScratchPressSuppression {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LaneJudgeState {
     pub next_note_index: usize,
+    /// Exclusive LN/CN/HCN only. HLN scoring is per pair in JudgeCore.
     pub active_long: Option<ActiveLongNote>,
     pub scratch_press_suppression: Option<ScratchPressSuppression>,
     pub last_press_time: Option<TimeUs>,

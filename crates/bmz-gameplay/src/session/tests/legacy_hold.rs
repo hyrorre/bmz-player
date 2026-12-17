@@ -20,6 +20,116 @@ use crate::session::hcn::hold_log::{self, Owner};
 
 const END: i64 = 3_000_000;
 
+#[test]
+fn overlapping_hln_does_not_mask_hcn_or_pass_its_remainder() {
+    let lane = Lane::Key1;
+    let chart = long_chart(
+        &[
+            (lane, LongNoteMode::Hln, 1_000_000, 3_000_000),
+            (lane, LongNoteMode::Hcn, 1_500_000, 2_500_000),
+        ],
+        &[],
+    );
+    let mut s = session_for_rule(chart, RuleMode::Lr2, vec![]);
+    advance_at(&mut s, &mut TestAudio::default(), 1_490_000);
+    let i = lane.index();
+    let hln = s.lane_hcn_timer[i].unwrap();
+    assert_eq!(hln.source, HoldTimerSource::Hln(NoteId(100)));
+    assert_ne!(hln.passing_count_us, 0);
+    s.judge.core.judged_notes.insert(NoteId(102), Judge::PGreat);
+    update_hcn_lane_timers(&mut s, TimeUs(1_500_000));
+    let timer = s.lane_hcn_timer[i].unwrap();
+    assert_eq!(timer.source, HoldTimerSource::Hcn(NoteId(102)));
+    assert_eq!(timer.passing_count_us, 0);
+    s.last_hcn_gauge_at = Some(TimeUs(1_500_000));
+    hold_log::take(Owner::Primary);
+    apply_hcn_gauge(&mut s, TimeUs(1_700_001));
+    assert!(hold_log::take(Owner::Primary).contains(&(1_700_001, lane, false)));
+}
+
+#[test]
+fn ready_hln_holds_survive_replay_seek_and_battle_without_an_attack() {
+    let chart = ln_chart(LongNoteMode::Hln);
+    let run = |s: &mut GameSession, owner| {
+        hold_log::take(owner);
+        advance_at(s, &mut TestAudio::default(), 1_950_000);
+        hold_log::take(owner)
+    };
+    for rule in [RuleMode::Lr2, RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+        let mut live = session_for_rule(chart.clone(), rule, vec![]);
+        live.replay_player = None;
+        update_lane_key_states(&mut live, &[human_press(TimeUs(-100_000))]);
+        let holds = run(&mut live, Owner::Primary);
+        assert!(!holds.is_empty() && holds.iter().all(|e| e.2));
+        assert_eq!(live.score.bp(), 1);
+        assert!(live.replay_recorder.events.is_empty());
+        let ready = live.replay_recorder.ready_holds;
+        assert_eq!(ready.len(), 1);
+        let mut replay = session_for_rule(chart.clone(), rule, vec![]);
+        replay.replay_player.as_mut().unwrap().ready_holds = ready.clone();
+        prepare_viewer_seek(&mut replay, TimeUs(500_000));
+        assert_eq!(run(&mut replay, Owner::Primary), holds);
+        assert_eq!(live.gauge.current().value, replay.gauge.current().value);
+        if rule == RuleMode::Lr2 {
+            let mut host =
+                legacy_battle_host_with(chart.clone(), Some(vec![]), replay.gauge.clone());
+            let rival = host.opponent.independent.as_mut().unwrap();
+            let mut holds_at_start = ready;
+            holds_at_start.push(bmz_core::replay::ReplayReadyHold {
+                lane: Lane::Scratch2,
+                ..holds_at_start[0]
+            });
+            rival.replay_player.as_mut().unwrap().ready_holds = holds_at_start;
+            assert_eq!(run(&mut host, Owner::Opponent), holds);
+            assert!(
+                !host.opponent.independent.as_ref().unwrap().lane_key_hold[Lane::Scratch2.index()]
+                    .is_held()
+            );
+            assert!(!host.scoring_held(Lane::Key1.index()));
+        }
+    }
+}
+
+#[test]
+fn free_zone_hln_only_scores_the_zone_even_on_a_hold_tick() {
+    use InputKind::{Press, Release};
+    for rule in [RuleMode::Lr2, RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+        for held in [false, true] {
+            for hcn in [false, true] {
+                let mut body =
+                    String::from("#HLNOBJ ZZ\n#HCNOBJ YY\n#001SF:01\n#00116:01ZZ\n#00212:01");
+                let mut events = Vec::new();
+                if held {
+                    events.push(replay_event(
+                        Lane::Scratch,
+                        Press,
+                        2000,
+                        Some(bmz_core::input::ScratchDirection::Up),
+                    ));
+                }
+                if hcn {
+                    body.push_str("\n#00111:01\n#00211:YY");
+                    events.push(replay_event(Lane::Key1, Press, 2000, None));
+                    events.push(replay_event(Lane::Key1, Release, 4000, None));
+                }
+                events.push(replay_event(Lane::Key2, Press, 4000, None));
+                let chart = super::conditional::imported(&body);
+                let mut session = session_for_rule(chart, rule, events);
+                advance_at(&mut session, &mut TestAudio::default(), 5_000_000);
+                let expected = if hcn { 4 } else { 2 };
+                assert_eq!(session.score.past_notes, expected, "{rule:?} {held} {hcn}");
+                assert_eq!(session.score.bp(), u32::from(!held));
+                assert_eq!(session.score.ex_score(), 2 * (expected - u32::from(!held)));
+                assert!(
+                    session
+                        .result_judgements
+                        .contains_key(&session.chart.metadata.free_zones[0].note_id)
+                );
+            }
+        }
+    }
+}
+
 /// 時刻（µs）で押下・離しの入力を作る。レーンは KEY1。
 fn at_us(kind: InputKind, us: i64) -> ReplayEvent {
     ReplayEvent { time: TimeUs(us), ..replay_event(Lane::Key1, kind, 0, None) }

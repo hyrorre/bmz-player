@@ -104,6 +104,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         for comparison in &mut session.comparisons {
             comparison.session.lane_keyon_started_at = session.lane_keyon_started_at;
             comparison.session.lane_key_hold = session.lane_key_hold;
+            comparison.session.seed_hln_ready_holds();
         }
         session.state = PlayState::Playing;
     }
@@ -548,7 +549,7 @@ pub(super) fn prepare_viewer_seek_inner(
         autoplay.skip_before(&session.chart, start_time);
         for &lane in session.chart.metadata.key_mode.active_lanes() {
             if autoplay.is_lane_enabled(lane)
-                && session.judge.core.lanes[lane.index()].active_long.is_some()
+                && session.judge.core.representative_long(lane).is_some()
             {
                 session.lane_keyon_started_at[lane.index()] = Some(start_time);
                 session.lane_keyoff_started_at[lane.index()] = None;
@@ -600,7 +601,7 @@ pub(super) fn prepare_viewer_seek_inner(
             autoplay.skip_before(&opponent.chart, start_time);
             for &lane in opponent.chart.metadata.key_mode.active_lanes() {
                 if autoplay.is_lane_enabled(lane)
-                    && opponent.judge.core.lanes[lane.index()].active_long.is_some()
+                    && opponent.judge.core.representative_long(lane).is_some()
                 {
                     opponent.lane_keyon_started_at[lane.index()] = Some(start_time);
                 }
@@ -970,9 +971,7 @@ pub(super) fn next_battle_opponent_time(
 
 fn uses_fixed_opponent_clock(opponent: &BattleOpponentSession) -> bool {
     super::conditional::uses_ordered_timeline(&opponent.chart)
-        || opponent.chart.long_notes.iter().any(|pair| {
-            pair.mode.unwrap_or(opponent.chart.metadata.long_note_mode) == LongNoteMode::Hln
-        })
+        || opponent.judge.has_hln(&opponent.chart)
 }
 
 fn advance_battle_opponent_at(session: &mut GameSession, now: TimeUs, input_limit: usize) {
@@ -1214,7 +1213,7 @@ impl super::input::InputScoring for BattleOpponentSession {
         let lane = input.lane.index();
         let outcome = self.judge.process_input_at(&self.chart, input, judge_time, false);
         let held = &mut self.lane_key_hold[lane];
-        held.apply_input(input, self.judge.core.lanes[lane].active_long.as_ref(), false);
+        held.apply_input(input, self.judge.core.representative_long(input.lane), false);
         if input.kind == InputKind::Press {
             self.lane_keyon_started_at[lane] = Some(input.time);
         } else if !held.is_held() {
@@ -1305,30 +1304,9 @@ pub(super) fn apply_battle_opponent_outcome(
     if opponent_hold_failed(opponent) {
         return Vec::new();
     }
-    let has_hln = opponent.chart.long_notes.iter().any(|pair| {
-        pair.mode.unwrap_or(opponent.chart.metadata.long_note_mode) == LongNoteMode::Hln
-    });
-    if has_hln || !outcome.hold_ticks.is_empty() || !outcome.potion_hits.is_empty() {
-        enum Effect {
-            Judge(JudgementEvent),
-            Hold(crate::judge::model::HoldGaugeEvent),
-            Mine(crate::judge::model::MineHitEvent),
-            Potion(crate::judge::model::PotionHitEvent),
-        }
-        let mut effects = Vec::new();
-        effects
-            .extend(outcome.events.into_iter().map(|e| (e.time, e.lane.index(), Effect::Judge(e))));
-        effects.extend(
-            outcome.hold_ticks.into_iter().map(|e| (e.time, e.lane.index(), Effect::Hold(e))),
-        );
-        effects.extend(
-            outcome.mine_hits.into_iter().map(|e| (e.time, e.lane.index(), Effect::Mine(e))),
-        );
-        effects.extend(
-            outcome.potion_hits.into_iter().map(|e| (e.time, e.lane.index(), Effect::Potion(e))),
-        );
-        effects
-            .sort_by_key(|(time, lane, effect)| (*time, !matches!(effect, Effect::Hold(_)), *lane));
+    let has_hln = opponent.judge.has_hln(&opponent.chart);
+    if let Some(effects) = super::judgement::take_ordered_effects(&mut outcome, has_hln) {
+        use super::judgement::Effect;
         let mut judgements = Vec::new();
         for (time, _, effect) in effects {
             // An LR2 poll finishes all its lanes before the gauge closes play.
@@ -1436,10 +1414,7 @@ fn update_battle_opponent_skin_timers(
         || opponent.score.past_notes < opponent.scored_total_notes
         || opponent.score.combo < opponent.scored_total_notes
         || opponent.ghost.as_ref().is_some_and(|ghost| !ghost.is_finished())
-        || opponent.chart.long_notes.iter().any(|pair| {
-            pair.mode.unwrap_or(opponent.chart.metadata.long_note_mode) == LongNoteMode::Hln
-                && pair.end_time > now
-        })
+        || opponent.judge.has_hln_after(&opponent.chart, now)
     {
         return;
     }
@@ -1455,10 +1430,7 @@ pub(super) fn update_full_combo_timer(session: &mut GameSession, judgements: &[J
     update_opponent_full_combo_timer(session, judgements);
     if session.full_combo_started_at.is_some()
         || super::conditional::next_evaluation(session).is_some()
-        || session.chart.long_notes.iter().any(|pair| {
-            pair.mode.unwrap_or(session.chart.metadata.long_note_mode) == LongNoteMode::Hln
-                && pair.end_time > session.audio_clock.now()
-        })
+        || session.judge.has_hln_after(&session.chart, session.audio_clock.now())
         || session.scored_total_notes == 0
         || session.score.past_notes < session.scored_total_notes
         || session.score.combo < session.scored_total_notes
@@ -1478,10 +1450,7 @@ fn update_opponent_full_combo_timer(session: &mut GameSession, judgements: &[Jud
         return;
     };
     if session.opponent.full_combo_started_at.is_some()
-        || session.chart.long_notes.iter().any(|pair| {
-            pair.mode.unwrap_or(session.chart.metadata.long_note_mode) == LongNoteMode::Hln
-                && pair.end_time > session.audio_clock.now()
-        })
+        || session.judge.has_hln_after(&session.chart, session.audio_clock.now())
         || session.scored_total_notes == 0
         || score.past_notes < session.scored_total_notes
         || score.combo < session.scored_total_notes

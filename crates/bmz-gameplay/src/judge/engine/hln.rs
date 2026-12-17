@@ -1,12 +1,13 @@
 use super::*;
 use crate::judge::model::{HoldGaugeEvent, HoldSoundEvent};
 
-const INTERVAL_US: i64 = 200_000;
+use crate::judge::hold::{INTERVAL_US, integrate};
 
 #[derive(Debug, Clone)]
 pub(super) struct HlnState {
     initialized: bool,
     bodies: Vec<HlnBody>,
+    by_lane: Vec<Vec<usize>>,
     /// Latest chart head whose body has already been activated.
     pub(super) latest_captured_head: Option<TimeUs>,
     /// 鍵盤、方向未記録スクラッチ、上、下の押下を独立に保持する。
@@ -32,6 +33,7 @@ impl Default for HlnState {
         Self {
             initialized: false,
             bodies: Vec::new(),
+            by_lane: Vec::new(),
             latest_captured_head: None,
             held: [[0; 3]; LANE_COUNT],
         }
@@ -39,6 +41,34 @@ impl Default for HlnState {
 }
 
 impl HlnState {
+    fn body_index(&self, pair_index: usize) -> Option<usize> {
+        self.bodies.binary_search_by_key(&pair_index, |body| body.pair_index).ok()
+    }
+
+    /// Capture the provisional grade at the actual edge, even when the
+    /// judgement clock used to compute the delta differs from it.
+    pub(super) fn capture(
+        &mut self,
+        head: LongHead<'_>,
+        edge: InputEvent,
+        judge: Judge,
+        delta: TimeUs,
+    ) -> bool {
+        let Some(index) = self.body_index(head.index) else { return false };
+        let body = &mut self.bodies[index];
+        let mut active = make_active_long(head, judge, delta, edge.time);
+        active.scratch_direction = edge.scratch_direction;
+        body.active = Some(active);
+        self.latest_captured_head = self.latest_captured_head.max(Some(head.pair.start_time));
+        body.activated = Some(edge.time);
+        body.last = edge.time.max(head.pair.start_time);
+        body.since = edge.time;
+        body.held = true;
+        body.reactive = judge == Judge::Bad;
+        body.sound_started = true;
+        true
+    }
+
     pub(super) fn pending_note(&self, chart: &PlayableChart, id: NoteId) -> bool {
         self.bodies.iter().any(|body| {
             chart.long_notes[body.pair_index].start_note_id == id && body.active.is_some()
@@ -69,7 +99,7 @@ impl HlnState {
         }
     }
     pub(super) fn is_exhausted(&self) -> bool {
-        self.bodies.iter().all(|body| body.ended)
+        self.bodies.iter().all(|body| body.ended && body.active.is_none())
     }
 
     fn ensure(&mut self, chart: &PlayableChart) {
@@ -98,17 +128,45 @@ impl HlnState {
                     })
             })
             .collect();
+        self.by_lane.clear();
+        if !self.bodies.is_empty() {
+            self.by_lane.resize_with(LANE_COUNT, Vec::new);
+            for (i, body) in self.bodies.iter().enumerate() {
+                self.by_lane[chart.long_notes[body.pair_index].lane.index()].push(i);
+            }
+        }
     }
 }
 
-pub(super) fn is_hln_head(chart: &PlayableChart, id: NoteId) -> bool {
-    chart.long_notes.iter().any(|pair| {
-        pair.start_note_id == id
-            && pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln
-    })
-}
-
 impl JudgeCore {
+    /// Lane holds own LN/CN/HCN. Each HLN owns its pending grade separately.
+    pub(crate) fn active_longs(&self, lane: Lane) -> impl Iterator<Item = &ActiveLongNote> {
+        self.lanes[lane.index()].active_long.iter().chain(
+            self.hln
+                .by_lane
+                .get(lane.index())
+                .into_iter()
+                .flatten()
+                .filter_map(|&index| self.hln.bodies[index].active.as_ref()),
+        )
+    }
+
+    /// Read-only representative for timers, key beams and lane routing.
+    pub fn representative_long(&self, lane: Lane) -> Option<&ActiveLongNote> {
+        self.active_longs(lane).next()
+    }
+
+    // A new press can reach another note during an HLN except when cancelling a release.
+    pub(super) fn blocks_press(&self, lane: Lane) -> bool {
+        self.active_longs(lane)
+            .any(|active| active.mode != LongNoteMode::Hln || active.pending_release.is_some())
+    }
+
+    /// Seed the three scoring slots (undirected, up, down) without an attack.
+    pub(crate) fn seed_hln_hold(&mut self, lane: Lane, slots: [bool; 3]) {
+        self.hln.held[lane.index()] = slots.map(u16::from);
+    }
+
     pub fn hln_body_visuals(
         &self,
     ) -> impl Iterator<Item = crate::judge::model::HlnBodyVisualState> + '_ {
@@ -127,8 +185,7 @@ impl JudgeCore {
         pair_index: usize,
         now: TimeUs,
     ) -> Option<(bool, bool, TimeUs, i64)> {
-        let index =
-            self.hln.bodies.binary_search_by_key(&pair_index, |body| body.pair_index).ok()?;
+        let index = self.hln.body_index(pair_index)?;
         let body = &self.hln.bodies[index];
         (body.activated.is_some_and(|at| at <= now) && !body.ended).then_some((
             body.held,
@@ -146,8 +203,13 @@ impl JudgeCore {
                 body.ended = true;
                 self.judged_notes.insert(pair.start_note_id, Judge::PGreat);
             } else if pair.start_time < at {
-                body.active =
-                    make_active_long(chart, pair.start_note_id, Judge::PGreat, TimeUs(0), at);
+                self.judged_notes.insert(pair.start_note_id, Judge::PGreat);
+                body.active = Some(make_active_long(
+                    LongHead::at(chart, body.pair_index),
+                    Judge::PGreat,
+                    TimeUs(0),
+                    at,
+                ));
                 body.activated = Some(at);
                 body.last = at;
                 body.since = at;
@@ -171,21 +233,19 @@ impl JudgeCore {
     ) -> JudgeOutcome {
         self.hln.ensure(chart);
         let mut outcome = JudgeOutcome::default();
-        for body in &mut self.hln.bodies {
+        // Keep chart order across lanes, including ties at the same time.
+        let lane_indices = only.and_then(|lane| self.hln.by_lane.get(lane.index()));
+        let count = lane_indices.map_or(self.hln.bodies.len(), Vec::len);
+        for pos in 0..count {
+            let index = lane_indices.map_or(pos, |indices| indices[pos]);
+            let body = &mut self.hln.bodies[index];
             let pair = &chart.long_notes[body.pair_index];
-            if only.is_some_and(|lane| lane != pair.lane) {
-                continue;
-            }
             let idx = pair.lane.index();
-            let missed_at = TimeUs(
-                pair.start_time
-                    .0
-                    .saturating_add(
-                        press_window(self.window_set, self.scratch_lane_mask[idx]).bad_slow_us,
-                    )
-                    .saturating_add(1),
-            );
             if body.activated.is_none()
+                && let Some(missed_at) = miss_due(
+                    pair.start_time,
+                    press_window(self.window_set, self.scratch_lane_mask[idx]),
+                )
                 && now >= missed_at
                 && !self.judged_notes.contains_key(&pair.start_note_id)
             {
@@ -216,11 +276,11 @@ impl JudgeCore {
                 }
             }
             if let Some(active) = body.active {
-                let deadline = active.pending_release.map(|pending| {
-                    TimeUs(pending.released_at.0.saturating_add(long_release_margin_us(
+                let deadline = active.pending_release.and_then(|pending| {
+                    pending.deadline(long_release_margin_us(
                         self.window_set,
                         self.scratch_lane_mask[idx],
-                    )))
+                    ))
                 });
                 let end = pair.end_time.max(active.started_at);
                 let final_at = deadline.map_or(end, |deadline| deadline.min(end));
@@ -232,12 +292,6 @@ impl JudgeCore {
                         (active.start_judge, active.start_delta)
                     };
                     body.active = None;
-                    if self.lanes[idx]
-                        .active_long
-                        .is_some_and(|current| current.pair_index == body.pair_index)
-                    {
-                        self.lanes[idx].active_long = None;
-                    }
                     self.judged_notes.insert(pair.start_note_id, judge);
                     outcome.events.push(ln_final_event(pair.lane, active, judge, delta, final_at));
                 }
@@ -248,24 +302,17 @@ impl JudgeCore {
             if body.activated.is_some() {
                 // [開始, 終点) の全経過時間を積分し、終点で残量を捨てる。
                 let until = now.min(pair.end_time);
-                while until > body.last {
-                    let to_tick = if body.held {
-                        INTERVAL_US + 1 - body.counter
-                    } else {
-                        INTERVAL_US + 1 + body.counter
-                    };
-                    let dt = (until.0 - body.last.0).min(to_tick);
-                    body.counter += if body.held { dt } else { -dt };
-                    body.last.0 += dt;
-                    if body.counter.abs() > INTERVAL_US {
-                        if !chart.is_free_zone_inner(pair.start_note_id) {
-                            outcome.hold_ticks.push(HoldGaugeEvent {
-                                lane: pair.lane,
-                                time: body.last,
-                                increase: body.held,
-                            });
-                        }
-                        body.counter += if body.held { -INTERVAL_US } else { INTERVAL_US };
+                let first = integrate(&mut body.counter, body.held, body.last, until);
+                body.last = body.last.max(until);
+                if let Some(first) = first
+                    && !chart.is_free_zone_inner(pair.start_note_id)
+                {
+                    for time in (first.0..=until.0).step_by(INTERVAL_US as usize) {
+                        outcome.hold_ticks.push(HoldGaugeEvent {
+                            lane: pair.lane,
+                            time: TimeUs(time),
+                            increase: body.held,
+                        });
                     }
                 }
             }
@@ -280,20 +327,6 @@ impl JudgeCore {
         }
         outcome.hold_ticks.sort_by_key(|event| (event.time, event.lane.index()));
         outcome.events.sort_by_key(|event| (event.time, event.lane.index()));
-        for &lane in chart.metadata.key_mode.active_lanes() {
-            if only.is_some_and(|only| only != lane) {
-                continue;
-            }
-            let idx = lane.index();
-            if self.lanes[idx].active_long.is_none_or(|active| active.mode == LongNoteMode::Hln) {
-                self.lanes[idx].active_long = self
-                    .hln
-                    .bodies
-                    .iter()
-                    .filter_map(|body| body.active)
-                    .find(|active| chart.long_notes[active.pair_index].lane == lane);
-            }
-        }
         outcome
     }
 
@@ -320,49 +353,12 @@ impl JudgeCore {
         // up, whichever direction started it.
         let all_released = legacy && self.hln.held[idx].iter().all(|count| *count == 0);
         let mut passing = false;
-        for body in &mut self.hln.bodies {
+        for &index in self.hln.by_lane.get(idx).into_iter().flatten() {
+            let body = &mut self.hln.bodies[index];
             let pair = &chart.long_notes[body.pair_index];
-            if pair.lane != input.lane {
-                continue;
-            }
             // An edge the poll does not judge only moves the key state of the hold.
-            let captured = outcome
-                .events
-                .iter()
-                .find(|event| event.note_id == Some(pair.start_note_id) && !event.affects_score)
-                .filter(|_| !hold_only);
-            if let Some(event) = captured {
-                body.active = make_active_long(
-                    chart,
-                    pair.start_note_id,
-                    event.judge,
-                    event.delta,
-                    input.time,
-                );
-                if let Some(active) = &mut body.active {
-                    active.scratch_direction = input.scratch_direction;
-                }
-                self.hln.latest_captured_head =
-                    self.hln.latest_captured_head.max(Some(pair.start_time));
-                body.activated = Some(input.time);
-                body.last = input.time.max(pair.start_time);
-                body.since = input.time;
-                body.held = true;
-                body.reactive = event.judge == Judge::Bad;
-                body.sound_started = true;
-                if !outcome.keysounds.iter().any(|sound| sound.note_id == pair.start_note_id) {
-                    outcome.keysounds.push(KeySoundEvent {
-                        note_id: pair.start_note_id,
-                        time: input.time,
-                        trigger: KeySoundTrigger::NoteJudged,
-                    });
-                }
-            }
             if let Some(mut active) = body.active.filter(|_| !hold_only) {
-                if captured.is_none()
-                    && input.kind == InputKind::Press
-                    && active.pending_release.is_some()
-                {
+                if input.kind == InputKind::Press && active.pending_release.is_some() {
                     active.pending_release = None;
                     body.active = Some(active);
                     outcome.consumed_input = true;
@@ -446,15 +442,6 @@ impl JudgeCore {
         let only = legacy.then_some(input.lane);
         if !hold_only {
             append_outcome(outcome, self.advance_hln_in(chart, input.time, only));
-        }
-        // 既存 HOLD timer / Auto keybeam 用のレーン代表。採点状態は pair に保持する。
-        if self.lanes[idx].active_long.is_none_or(|active| active.mode == LongNoteMode::Hln) {
-            self.lanes[idx].active_long = self
-                .hln
-                .bodies
-                .iter()
-                .filter_map(|body| body.active)
-                .find(|active| chart.long_notes[active.pair_index].lane == input.lane);
         }
     }
 }

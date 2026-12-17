@@ -25,7 +25,7 @@ impl IdleTicks {
             || super::input::uses_legacy_poll(session)
             || !chart.metadata.free_zones.is_empty()
             || chart.metadata.kaleid.effective.hln
-            || chart.long_notes.iter().any(|pair| long_mode(pair) == LongNoteMode::Hln)
+            || session.judge.has_hln(chart)
         {
             return None;
         }
@@ -141,7 +141,7 @@ impl IdleTicks {
                 }
                 -timer.passing_count_us
             };
-            let crossing = super::hcn::HCN_UPDATE_US + 1 - count;
+            let crossing = crate::judge::hold::INTERVAL_US + 1 - count;
             due = due.min(pair.end_time).min(TimeUs(now.0.saturating_add(crossing)));
         }
         covered

@@ -365,8 +365,12 @@ fn display_only_opponent_hcn_updates_only_opponent_gauge() {
     session.gauge.set_initial_value(50.0);
     session.opponent.gauge = Some(session.gauge.clone());
     session.display_only_lane_mask[Lane::Key8.index()] = true;
-    session.lane_hcn_timer[Lane::Key8.index()] =
-        Some(HcnLaneTimer { inclease: true, since: TimeUs(0), passing_count_us: 0 });
+    session.lane_hcn_timer[Lane::Key8.index()] = Some(HcnLaneTimer {
+        source: HoldTimerSource::Hcn(NoteId(1)),
+        inclease: true,
+        since: TimeUs(0),
+        passing_count_us: 0,
+    });
     session.last_hcn_gauge_at = Some(TimeUs(0));
 
     apply_hcn_gauge(&mut session, TimeUs(500_000));

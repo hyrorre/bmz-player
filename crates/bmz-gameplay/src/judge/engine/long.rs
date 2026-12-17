@@ -4,6 +4,12 @@ use super::*;
 
 const BSS_REVERSE_PRESS_SUPPRESSION_US: i64 = 30_000;
 
+impl PendingLongRelease {
+    pub(super) fn deadline(self, margin_us: i64) -> Option<TimeUs> {
+        self.released_at.0.checked_add(margin_us).map(TimeUs)
+    }
+}
+
 /// LN 終端の離し時刻差 `delta_us`（負が早離し）に使う窓。
 pub(super) fn long_end_window(
     window_set: JudgeWindows,
@@ -256,26 +262,6 @@ pub(super) fn active_scored_note_id(active: ActiveLongNote) -> NoteId {
         LongNoteMode::Ln | LongNoteMode::Hln => active.start_note_id,
         LongNoteMode::Cn | LongNoteMode::Hcn => active.end.end_note_id,
     }
-}
-
-pub(super) fn missed_charge_end_for_start(
-    chart: &PlayableChart,
-    start_note_id: NoteId,
-) -> Option<NoteId> {
-    charge_pair_for_start(chart, start_note_id).map(|pair| pair.end_note_id)
-}
-
-pub(super) fn charge_pair_for_start(
-    chart: &PlayableChart,
-    start_note_id: NoteId,
-) -> Option<&bmz_chart::model::LongNotePair> {
-    chart.long_notes.iter().find(|pair| {
-        pair.start_note_id == start_note_id
-            && matches!(
-                pair.mode.unwrap_or(chart.metadata.long_note_mode),
-                LongNoteMode::Cn | LongNoteMode::Hcn
-            )
-    })
 }
 
 pub(super) fn ln_final_event(

@@ -24,6 +24,7 @@ mod long;
 mod standard;
 
 pub use chart_index::ChartIndex;
+use chart_index::LongHead;
 pub use core::JudgeCore;
 pub use legacy::{LEGACY_LANE_ORDER, LegacyJudge, LegacyPoll, Progression};
 pub use standard::{StandardJudge, StandardRule};
@@ -32,7 +33,7 @@ use helpers::*;
 pub(crate) use legacy::LegacyLaneKey;
 use legacy::{legacy_exact_ms, legacy_ln_margin_us, legacy_note_expired, legacy_offset};
 use long::*;
-use standard::{lr2oraja_multi_bad_candidates, note_expired};
+use standard::lr2oraja_multi_bad_candidates;
 
 /// The rule-specific half of a [`JudgeEngine`].
 #[derive(Debug, Clone)]
@@ -195,8 +196,8 @@ impl JudgeEngine {
         only: Option<Lane>,
     ) -> JudgeOutcome {
         let outcome = self.core.advance_hln_in(chart, now, only);
-        self.count_legacy_judgements(&outcome);
-        outcome
+        // An intermediate hold tick cannot settle the zone ahead of other lanes.
+        self.finish_outcome(chart, outcome, None)
     }
 
     pub fn process_input(&mut self, chart: &PlayableChart, input: InputEvent) -> JudgeOutcome {
@@ -224,15 +225,6 @@ impl JudgeEngine {
     ) -> JudgeOutcome {
         self.core.mark_free_zone_input(chart, input);
         let mut outcome = self.advance_before_hold_edge(chart, input);
-        // HLN の保持中にも他ノートを捕捉できる。保留取消の Press だけは既存の
-        // active-long 経路で消費し、Mine も通常どおり判定する。
-        if input.kind == InputKind::Press
-            && self.core.lanes[input.lane.index()].active_long.is_some_and(|active| {
-                active.mode == LongNoteMode::Hln && active.pending_release.is_none()
-            })
-        {
-            self.core.lanes[input.lane.index()].active_long = None;
-        }
         let timed_input = InputEvent { time: judge_time, ..input };
         // An LR2 AUTO edge judges its note directly, apart from the paths
         // a manual press takes.
@@ -295,7 +287,7 @@ impl JudgeEngine {
         self.core.update_hln_input(chart, input, &mut input_outcome, self.rule.is_legacy(), false);
         outcome.press_judgement_note = input_outcome.press_judgement_note;
         append_outcome(&mut outcome, input_outcome);
-        self.finish_hold_edge(chart, input, outcome)
+        self.finish_outcome(chart, outcome, (!self.rule.is_legacy()).then_some(input.time))
     }
 
     // Integrate with the old key state even when the merged scratch edge is not scored.
@@ -308,16 +300,16 @@ impl JudgeEngine {
         self.core.advance_hln_in(chart, input.time, self.rule.is_legacy().then_some(input.lane))
     }
 
-    fn finish_hold_edge(
+    // Keep inner grades for zone settlement, but never count or publish them.
+    fn finish_outcome(
         &mut self,
         chart: &PlayableChart,
-        input: InputEvent,
         mut outcome: JudgeOutcome,
+        settle_at: Option<TimeUs>,
     ) -> JudgeOutcome {
         self.core.filter_free_zone_outcome(chart, &mut outcome);
-        // An LR2 poll ends its FREE ZONEs once, at its end.
-        if !self.rule.is_legacy() {
-            self.core.settle_free_zones(chart, input.time, &mut outcome);
+        if let Some(now) = settle_at {
+            self.core.settle_free_zones(chart, now, &mut outcome);
         }
         self.count_legacy_judgements(&outcome);
         outcome
@@ -333,7 +325,7 @@ impl JudgeEngine {
     ) -> JudgeOutcome {
         let mut outcome = self.advance_before_hold_edge(chart, input);
         self.core.update_hln_input(chart, input, &mut outcome, self.rule.is_legacy(), true);
-        self.finish_hold_edge(chart, input, outcome)
+        self.finish_outcome(chart, outcome, (!self.rule.is_legacy()).then_some(input.time))
     }
 
     pub fn process_misses(&mut self, chart: &PlayableChart, now: TimeUs) -> JudgeOutcome {
@@ -375,9 +367,7 @@ impl JudgeEngine {
         let lane_state = &mut core.lanes[lane.index()];
         // OpenLR2 keeps a held LN as the lane's current note (`note.active > 0`): no later note
         // is looked at until it ends. (A HLN is the BMZ's own hold, with its own rules.)
-        if legacy.is_some()
-            && lane_state.active_long.is_some_and(|active| active.mode != LongNoteMode::Hln)
-        {
+        if legacy.is_some() && lane_state.active_long.is_some() {
             return;
         }
         while let Some((idx, note)) = next_unjudged_press_reference_note(
@@ -389,7 +379,12 @@ impl JudgeEngine {
             if mine_bound.is_some_and(|mine| mine < idx) {
                 break;
             }
-            if legacy.is_some() && hln::is_hln_head(chart, note.id) {
+            let head = if note.kind == NoteKind::LongStart {
+                LongHead::find(chart, core.chart_index.as_deref(), note.id)
+            } else {
+                None
+            };
+            if legacy.is_some() && head.is_some_and(|h| h.mode == LongNoteMode::Hln) {
                 break;
             }
             // OpenLR2 never settles a passed single note once the cap is reached.
@@ -437,7 +432,8 @@ impl JudgeEngine {
             // head and its paired tail become POOR immediately. If the head
             // had already produced a non-vanishing BAD, only the tail adds
             // another score event (MissCondition.ONE).
-            if let Some(end_note_id) = missed_charge_end_for_start(chart, note.id) {
+            if let Some(charge) = head.filter(|h| h.charge()) {
+                let end_note_id = charge.pair.end_note_id;
                 core.judged_notes.insert(end_note_id, Judge::Poor);
                 outcome.events.push(JudgementEvent {
                     note_id: Some(end_note_id),
@@ -503,7 +499,7 @@ impl JudgeEngine {
                 press_window(self.core.window_set, self.core.scratch_lane_mask[lane.index()]);
             let orphan_ends = &mut self.core.orphan_charge_ends[lane.index()];
             while let Some(&(time, id)) = orphan_ends.first() {
-                if judge_time.0 <= time.0 + windows.bad_slow_us {
+                if !note_expired(judge_time, time, windows) {
                     break;
                 }
                 orphan_ends.pop_first();
@@ -531,7 +527,7 @@ impl JudgeEngine {
                 );
                 if let Some(pending) = active.pending_release
                     && ((matches!(pending.judge, Judge::Bad | Judge::Poor)
-                        && now.0 >= pending.released_at.0 + release_margin_us)
+                        && pending.deadline(release_margin_us).is_some_and(|at| now >= at))
                         || (is_beatoraja
                             && active.mode == LongNoteMode::Ln
                             && judge_time > active.end.end_time))
@@ -556,14 +552,14 @@ impl JudgeEngine {
                 }
 
                 match active.mode {
-                    LongNoteMode::Ln | LongNoteMode::Hln => {
-                        let elapsed = if is_legacy && active.mode == LongNoteMode::Ln {
+                    LongNoteMode::Hln => unreachable!("HLN is scored per pair"),
+                    LongNoteMode::Ln => {
+                        let elapsed = if is_legacy {
                             legacy_offset(judge_time, active.end.end_time)
                         } else {
                             judge_time.0 - active.end.end_time.0
                         };
-                        let legacy_ln = is_legacy && active.mode == LongNoteMode::Ln;
-                        if elapsed > 0 && (held || !legacy_ln) {
+                        if elapsed > 0 && (held || !is_legacy) {
                             lane_state.active_long = None;
                             self.core.judged_notes.insert(active.start_note_id, active.start_judge);
                             outcome.events.push(ln_final_event(
@@ -574,7 +570,7 @@ impl JudgeEngine {
                                 now,
                             ));
                             // OpenLR2 finishes an LN without playing an end sound.
-                            if !(is_legacy && active.mode == LongNoteMode::Ln) {
+                            if !is_legacy {
                                 outcome.keysounds.push(KeySoundEvent {
                                     note_id: active.end.end_note_id,
                                     time: now,
@@ -591,7 +587,7 @@ impl JudgeEngine {
                             self.core.window_set,
                             self.core.scratch_lane_mask[lane.index()],
                         );
-                        if judge_time.0 > active.end.end_time.0 + windows.bad_slow_us {
+                        if note_expired(judge_time, active.end.end_time, windows) {
                             lane_state.active_long = None;
                             self.core.judged_notes.insert(active.end.end_note_id, Judge::Poor);
                             if play_keysound {
@@ -617,13 +613,8 @@ impl JudgeEngine {
             }
         }
 
-        self.core.filter_free_zone_outcome(chart, &mut outcome);
         // An LR2 poll ends its FREE ZONEs once, after every lane.
-        if !(is_legacy && lane_filter.is_some()) {
-            self.core.settle_free_zones(chart, now, &mut outcome);
-        }
-        self.count_legacy_judgements(&outcome);
-        outcome
+        self.finish_outcome(chart, outcome, (!is_legacy || lane_filter.is_none()).then_some(now))
     }
 
     /// The earliest judgement time at which [`Self::process_misses_at`] misses a press
@@ -749,16 +740,7 @@ impl JudgeEngine {
                     .is_some_and(|note| note.kind == NoteKind::Tap)
         });
         while recurse {
-            let pending = legacy::cap::legacy_scored(&outcome);
-            let next = self.process_legacy_recursive_single(chart, input, event_time, pending);
-            // A free slot already continued through its slots. A captured head
-            // owns the hold until its end, even when the head itself was BAD.
-            recurse = self.core.lanes[input.lane.index()].active_long.is_none()
-                && next
-                    .events
-                    .last()
-                    .is_some_and(|event| event.judge == Judge::Bad && event.note_id.is_some());
-            append_outcome(&mut outcome, next);
+            recurse = self.process_legacy_recursive_single(chart, input, event_time, &mut outcome);
         }
         outcome
     }
@@ -772,7 +754,7 @@ impl JudgeEngine {
         lane: Lane,
         release_time: TimeUs,
     ) -> bool {
-        let Some(active) = self.core.lanes[lane.index()].active_long else {
+        let Some(active) = self.core.representative_long(lane) else {
             return false;
         };
         let scratch = self.core.scratch_lane_mask[lane.index()];
@@ -829,6 +811,10 @@ impl JudgeEngine {
             return JudgeOutcome::default();
         }
 
+        if self.core.blocks_press(input.lane) {
+            // update_hln_input cancels the pending release on the pair itself.
+            return JudgeOutcome { consumed_input: true, ..Default::default() };
+        }
         let windows =
             press_window(self.core.window_set, self.core.scratch_lane_mask[input.lane.index()]);
         let candidate = match &self.rule {
@@ -855,9 +841,7 @@ impl JudgeEngine {
         windows: JudgeWindow,
         candidate: PressCandidate,
     ) -> JudgeOutcome {
-        let rule_mode = self.rule_mode();
         let note_id = candidate.note_id;
-        let side = side_from_delta(candidate.delta.0);
         // A regrab can restore the HCN body after its tail has already failed.
         if candidate.judge == Judge::EmptyPoor
             && self.hcn_pairs_at(chart, input.time).any(|(_, pair)| {
@@ -875,6 +859,7 @@ impl JudgeEngine {
             return JudgeOutcome::default();
         };
         let mut events = Vec::new();
+        let mut extra_hlns = Vec::new();
         if matches!(&self.rule, RuleJudge::Standard(standard) if standard.judges_multi_bad()) {
             for extra in lr2oraja_multi_bad_candidates(
                 chart,
@@ -885,17 +870,17 @@ impl JudgeEngine {
                 candidate,
                 &self.core.judged_notes,
             ) {
-                let hln = hln::is_hln_head(chart, extra.note_id);
-                if hln
-                    && !chart.long_notes.iter().any(|pair| {
-                        pair.start_note_id == extra.note_id && input.time >= pair.end_time
-                    })
-                {
-                    continue;
+                let head = LongHead::find(chart, self.core.chart_index.as_deref(), extra.note_id);
+                let hln = head.filter(|h| h.mode == LongNoteMode::Hln);
+                if let Some(head) = hln {
+                    if input.time < head.pair.end_time {
+                        continue;
+                    }
+                    extra_hlns.push((head, extra.delta));
                 }
-                if self.core.bad_judge_vanish || hln {
+                if self.core.bad_judge_vanish || hln.is_some() {
                     self.core.judged_notes.insert(extra.note_id, Judge::Bad);
-                    if let Some(pair) = charge_pair_for_start(chart, extra.note_id) {
+                    if let Some(pair) = head.filter(|h| h.charge()).map(|h| h.pair) {
                         self.core.orphan_charge_ends[input.lane.index()]
                             .insert((pair.end_time, pair.end_note_id));
                     }
@@ -909,21 +894,53 @@ impl JudgeEngine {
                     side: side_from_delta(extra.delta.0),
                     delta: extra.delta,
                     time: input.time,
-                    affects_score: !hln,
-                    advances_score: self.core.bad_judge_vanish && !hln,
+                    affects_score: hln.is_none(),
+                    advances_score: self.core.bad_judge_vanish && hln.is_none(),
                 });
             }
         }
+        let edge = InputEvent { time: event_time, ..input };
+        let mut outcome = self.apply_selected_press(chart, edge, note, candidate, events);
+        // Play the selected sound first, then the extra HLNs in chart order.
+        extra_hlns.sort_unstable_by_key(|(head, _)| head.index);
+        for (head, delta) in extra_hlns {
+            if self.core.hln.capture(head, edge, Judge::Bad, delta) {
+                outcome.keysounds.push(KeySoundEvent {
+                    note_id: head.pair.start_note_id,
+                    time: event_time,
+                    trigger: KeySoundTrigger::NoteJudged,
+                });
+            }
+        }
+        outcome
+    }
+
+    fn apply_selected_press(
+        &mut self,
+        chart: &PlayableChart,
+        input: InputEvent,
+        note: &NoteEvent,
+        candidate: PressCandidate,
+        mut events: Vec<JudgementEvent>,
+    ) -> JudgeOutcome {
+        let note_id = candidate.note_id;
+        let side = side_from_delta(candidate.delta.0);
         if candidate.judge == Judge::EmptyPoor {
             if !self.core.bad_judge_vanish && candidate.delta.0 != 0 {
                 self.core.attempted_notes.insert(note_id);
             }
             return empty_poor(input.lane, side, candidate.delta, input.time, note_id, events);
         }
+        let head = if note.kind == NoteKind::LongStart {
+            LongHead::find(chart, self.core.chart_index.as_deref(), note.id)
+        } else {
+            None
+        };
+        let scores_on_start = head.is_none_or(LongHead::charge);
         let note_vanishes = candidate.judge != Judge::Bad
             || self.core.bad_judge_vanish
-            || rule_mode == RuleMode::Lr2
-            || hln::is_hln_head(chart, note.id);
+            || self.rule.is_legacy()
+            || head.is_some_and(|h| h.mode == LongNoteMode::Hln);
         let lane_state = &mut self.core.lanes[input.lane.index()];
         lane_state.last_press_time = Some(note.time);
         if note_vanishes {
@@ -933,15 +950,17 @@ impl JudgeEngine {
             self.core.attempted_notes.insert(note.id);
         }
 
-        if note_vanishes
-            && note.kind == NoteKind::LongStart
-            && let Some(mut active) =
-                make_active_long(chart, note.id, candidate.judge, candidate.delta, event_time)
-        {
-            if matches!(input.lane, Lane::Scratch | Lane::Scratch2) {
-                active.scratch_direction = input.scratch_direction;
+        if note_vanishes && let Some(head) = head {
+            if head.mode == LongNoteMode::Hln {
+                self.core.hln.capture(head, input, candidate.judge, candidate.delta);
+            } else {
+                let mut active =
+                    make_active_long(head, candidate.judge, candidate.delta, input.time);
+                if matches!(input.lane, Lane::Scratch | Lane::Scratch2) {
+                    active.scratch_direction = input.scratch_direction;
+                }
+                lane_state.active_long = Some(active);
             }
-            lane_state.active_long = Some(active);
         }
         advance_press_cursor(
             chart,
@@ -956,12 +975,8 @@ impl JudgeEngine {
             side,
             delta: candidate.delta,
             time: input.time,
-            affects_score: !note_vanishes
-                || note.kind != NoteKind::LongStart
-                || active_long_scores_on_start(chart, note.id),
-            advances_score: note_vanishes
-                && (note.kind != NoteKind::LongStart
-                    || active_long_scores_on_start(chart, note.id)),
+            affects_score: !note_vanishes || scores_on_start,
+            advances_score: note_vanishes && scores_on_start,
         });
 
         JudgeOutcome {
@@ -990,9 +1005,6 @@ impl JudgeEngine {
         let Some(mut active) = lane_state.active_long else {
             return JudgeOutcome::default();
         };
-        if active.mode == LongNoteMode::Hln {
-            return JudgeOutcome::default(); // pair ごとの LN 合成を update_hln_input で行う。
-        }
         // LR2 merges both scratch directions into one key state before
         // judging (as OpenLR2 does), so its release ends the LN whichever
         // direction started it.
@@ -1018,7 +1030,8 @@ impl JudgeEngine {
         );
 
         match active.mode {
-            LongNoteMode::Ln | LongNoteMode::Hln => {
+            LongNoteMode::Hln => unreachable!("HLN is scored per pair"),
+            LongNoteMode::Ln => {
                 let end_delta = TimeUs(input.time.0 - active.end.end_time.0);
                 let end_window = long_end_window(
                     self.core.window_set,
