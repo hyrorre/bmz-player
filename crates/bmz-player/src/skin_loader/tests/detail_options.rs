@@ -392,7 +392,7 @@ fn invalid_detail_menu_keeps_the_full_error_in_the_log_and_summarizes_the_unknow
 
     let logs = LogBuffer::default();
     let subscriber = tracing_subscriber::registry().with(LogBufferLayer::new(logs.clone()));
-    let decoded = tracing::subscriber::with_default(subscriber, || {
+    let decoded = crate::test_tracing::with_subscriber(subscriber, || {
         decode_experimental(&path, SkinKind::Select).unwrap()
     });
 

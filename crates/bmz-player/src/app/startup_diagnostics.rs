@@ -129,7 +129,7 @@ mod tests {
             .with_max_level(tracing::Level::INFO)
             .with_writer(move || writer.clone())
             .finish();
-        let result = tracing::subscriber::with_default(subscriber, run);
+        let result = crate::test_tracing::with_subscriber(subscriber, run);
         let output = String::from_utf8(bytes.lock().unwrap().clone()).unwrap();
         (result, output)
     }

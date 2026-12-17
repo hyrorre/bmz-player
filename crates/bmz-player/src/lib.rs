@@ -76,6 +76,8 @@ pub mod system_sound_manager;
 pub mod table_cmd;
 #[cfg(test)]
 mod test_dir;
+#[cfg(test)]
+mod test_tracing;
 pub mod ui;
 pub mod update;
 pub mod video_bga;
