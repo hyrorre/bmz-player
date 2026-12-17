@@ -24,6 +24,7 @@ mod long;
 mod standard;
 
 pub use chart_index::ChartIndex;
+use chart_index::LongHead;
 pub use core::JudgeCore;
 pub use legacy::{LEGACY_LANE_ORDER, LegacyJudge, LegacyPoll, Progression};
 pub use standard::{StandardJudge, StandardRule};
@@ -389,7 +390,12 @@ impl JudgeEngine {
             if mine_bound.is_some_and(|mine| mine < idx) {
                 break;
             }
-            if legacy.is_some() && hln::is_hln_head(chart, note.id) {
+            let head = if note.kind == NoteKind::LongStart {
+                LongHead::find(chart, core.chart_index.as_deref(), note.id)
+            } else {
+                None
+            };
+            if legacy.is_some() && head.is_some_and(|h| h.mode == LongNoteMode::Hln) {
                 break;
             }
             // OpenLR2 never settles a passed single note once the cap is reached.
@@ -437,7 +443,8 @@ impl JudgeEngine {
             // head and its paired tail become POOR immediately. If the head
             // had already produced a non-vanishing BAD, only the tail adds
             // another score event (MissCondition.ONE).
-            if let Some(end_note_id) = missed_charge_end_for_start(chart, note.id) {
+            if let Some(charge) = head.filter(|h| h.charge()) {
+                let end_note_id = charge.pair.end_note_id;
                 core.judged_notes.insert(end_note_id, Judge::Poor);
                 outcome.events.push(JudgementEvent {
                     note_id: Some(end_note_id),
@@ -880,17 +887,14 @@ impl JudgeEngine {
                 candidate,
                 &self.core.judged_notes,
             ) {
-                let hln = hln::is_hln_head(chart, extra.note_id);
-                if hln
-                    && !chart.long_notes.iter().any(|pair| {
-                        pair.start_note_id == extra.note_id && input.time >= pair.end_time
-                    })
-                {
+                let head = LongHead::find(chart, self.core.chart_index.as_deref(), extra.note_id);
+                let hln = head.is_some_and(|h| h.mode == LongNoteMode::Hln);
+                if hln && head.is_some_and(|h| input.time < h.pair.end_time) {
                     continue;
                 }
                 if self.core.bad_judge_vanish || hln {
                     self.core.judged_notes.insert(extra.note_id, Judge::Bad);
-                    if let Some(pair) = charge_pair_for_start(chart, extra.note_id) {
+                    if let Some(pair) = head.filter(|h| h.charge()).map(|h| h.pair) {
                         self.core.orphan_charge_ends[input.lane.index()]
                             .insert((pair.end_time, pair.end_note_id));
                     }
@@ -915,10 +919,16 @@ impl JudgeEngine {
             }
             return empty_poor(input.lane, side, candidate.delta, input.time, note_id, events);
         }
+        let head = if note.kind == NoteKind::LongStart {
+            LongHead::find(chart, self.core.chart_index.as_deref(), note.id)
+        } else {
+            None
+        };
+        let scores_on_start = head.is_none_or(LongHead::charge);
         let note_vanishes = candidate.judge != Judge::Bad
             || self.core.bad_judge_vanish
             || rule_mode == RuleMode::Lr2
-            || hln::is_hln_head(chart, note.id);
+            || head.is_some_and(|h| h.mode == LongNoteMode::Hln);
         let lane_state = &mut self.core.lanes[input.lane.index()];
         lane_state.last_press_time = Some(note.time);
         if note_vanishes {
@@ -928,11 +938,8 @@ impl JudgeEngine {
             self.core.attempted_notes.insert(note.id);
         }
 
-        if note_vanishes
-            && note.kind == NoteKind::LongStart
-            && let Some(mut active) =
-                make_active_long(chart, note.id, candidate.judge, candidate.delta, event_time)
-        {
+        if note_vanishes && let Some(head) = head {
+            let mut active = make_active_long(head, candidate.judge, candidate.delta, event_time);
             if matches!(input.lane, Lane::Scratch | Lane::Scratch2) {
                 active.scratch_direction = input.scratch_direction;
             }
@@ -951,12 +958,8 @@ impl JudgeEngine {
             side,
             delta: candidate.delta,
             time: input.time,
-            affects_score: !note_vanishes
-                || note.kind != NoteKind::LongStart
-                || active_long_scores_on_start(chart, note.id),
-            advances_score: note_vanishes
-                && (note.kind != NoteKind::LongStart
-                    || active_long_scores_on_start(chart, note.id)),
+            affects_score: !note_vanishes || scores_on_start,
+            advances_score: note_vanishes && scores_on_start,
         });
 
         JudgeOutcome {

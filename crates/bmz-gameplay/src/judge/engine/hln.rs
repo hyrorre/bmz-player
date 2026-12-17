@@ -101,13 +101,6 @@ impl HlnState {
     }
 }
 
-pub(super) fn is_hln_head(chart: &PlayableChart, id: NoteId) -> bool {
-    chart.long_notes.iter().any(|pair| {
-        pair.start_note_id == id
-            && pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln
-    })
-}
-
 impl JudgeCore {
     /// Seed the three scoring slots (undirected, up, down) without an attack.
     pub(crate) fn seed_hln_hold(&mut self, lane: Lane, slots: [bool; 3]) {
@@ -151,8 +144,12 @@ impl JudgeCore {
                 body.ended = true;
                 self.judged_notes.insert(pair.start_note_id, Judge::PGreat);
             } else if pair.start_time < at {
-                body.active =
-                    make_active_long(chart, pair.start_note_id, Judge::PGreat, TimeUs(0), at);
+                body.active = Some(make_active_long(
+                    LongHead::at(chart, body.pair_index),
+                    Judge::PGreat,
+                    TimeUs(0),
+                    at,
+                ));
                 body.activated = Some(at);
                 body.last = at;
                 body.since = at;
@@ -333,16 +330,14 @@ impl JudgeCore {
                 .find(|event| event.note_id == Some(pair.start_note_id) && !event.affects_score)
                 .filter(|_| !hold_only);
             if let Some(event) = captured {
-                body.active = make_active_long(
-                    chart,
-                    pair.start_note_id,
+                let mut active = make_active_long(
+                    LongHead::at(chart, body.pair_index),
                     event.judge,
                     event.delta,
                     input.time,
                 );
-                if let Some(active) = &mut body.active {
-                    active.scratch_direction = input.scratch_direction;
-                }
+                active.scratch_direction = input.scratch_direction;
+                body.active = Some(active);
                 self.hln.latest_captured_head =
                     self.hln.latest_captured_head.max(Some(pair.start_time));
                 body.activated = Some(input.time);

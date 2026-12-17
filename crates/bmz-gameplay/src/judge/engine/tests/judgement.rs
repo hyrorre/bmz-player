@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn long_head_index_respects_pair_overrides_and_replaced_charts() {
+    let mut chart = chart_with_long_start(TimeUs(1), TimeUs(2));
+    chart.metadata.long_note_mode = LongNoteMode::Ln;
+    chart.long_notes[0].mode = Some(LongNoteMode::Hcn);
+    let id = chart.long_notes[0].start_note_id;
+    let chart = std::sync::Arc::new(chart);
+    let index = ChartIndex::new(chart.clone());
+    assert!(LongHead::find(&chart, Some(&index), id).unwrap().charge());
+    let mut changed = (*chart).clone();
+    changed.long_notes[0].mode = None;
+    changed.metadata.long_note_mode = LongNoteMode::Hln;
+    let head = LongHead::find(&changed, Some(&index), id).unwrap();
+    assert_eq!(head.mode, LongNoteMode::Hln);
+    assert!(!head.charge());
+    changed.long_notes.clear();
+    assert!(LongHead::find(&changed, Some(&index), id).is_none());
+}
+
+#[test]
 fn unreachable_charge_tail_has_no_miss_deadline() {
     let end = TimeUs(i64::MAX);
     let pending = PendingLongRelease {

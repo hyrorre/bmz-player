@@ -264,26 +264,6 @@ pub(super) fn active_scored_note_id(active: ActiveLongNote) -> NoteId {
     }
 }
 
-pub(super) fn missed_charge_end_for_start(
-    chart: &PlayableChart,
-    start_note_id: NoteId,
-) -> Option<NoteId> {
-    charge_pair_for_start(chart, start_note_id).map(|pair| pair.end_note_id)
-}
-
-pub(super) fn charge_pair_for_start(
-    chart: &PlayableChart,
-    start_note_id: NoteId,
-) -> Option<&bmz_chart::model::LongNotePair> {
-    chart.long_notes.iter().find(|pair| {
-        pair.start_note_id == start_note_id
-            && matches!(
-                pair.mode.unwrap_or(chart.metadata.long_note_mode),
-                LongNoteMode::Cn | LongNoteMode::Hcn
-            )
-    })
-}
-
 pub(super) fn ln_final_event(
     lane: Lane,
     active: ActiveLongNote,

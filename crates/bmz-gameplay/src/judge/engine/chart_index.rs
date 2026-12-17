@@ -11,6 +11,7 @@ pub struct ChartIndex {
     timing_map: Arc<TimingMap>,
     note_count: usize,
     notes: HashMap<NoteId, (usize, usize)>,
+    long_starts: HashMap<NoteId, usize>,
     hcn: Vec<usize>,
     dummy_longs: Vec<bool>,
     hcn_prefix_end: Vec<TimeUs>,
@@ -23,6 +24,10 @@ pub struct ChartIndex {
 impl ChartIndex {
     /// Build during loading, after transforms and before timed input.
     pub fn new(chart: Arc<PlayableChart>) -> Self {
+        let mut long_starts = HashMap::with_capacity(chart.long_notes.len());
+        for (index, pair) in chart.long_notes.iter().enumerate() {
+            long_starts.entry(pair.start_note_id).or_insert(index);
+        }
         let count = chart.lane_notes.iter().map(Vec::len).sum();
         let mut notes = HashMap::with_capacity(count);
         for (lane, events) in chart.lane_notes.iter().enumerate() {
@@ -69,6 +74,7 @@ impl ChartIndex {
             timing_map,
             note_count: count,
             notes,
+            long_starts,
             hcn,
             dummy_longs,
             hcn_prefix_end,
@@ -91,6 +97,33 @@ impl ChartIndex {
     pub(crate) fn without_dummy_long_index(mut self) -> Self {
         self.dummy_longs.clear();
         self
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct LongHead<'a> {
+    pub index: usize,
+    pub pair: &'a LongNotePair,
+    pub mode: LongNoteMode,
+}
+
+impl<'a> LongHead<'a> {
+    pub fn at(chart: &'a PlayableChart, index: usize) -> Self {
+        let pair = &chart.long_notes[index];
+        Self { index, pair, mode: pair.mode.unwrap_or(chart.metadata.long_note_mode) }
+    }
+
+    pub fn find(chart: &'a PlayableChart, cache: Option<&ChartIndex>, id: NoteId) -> Option<Self> {
+        let index = if let Some(cache) = cache.filter(|c| c.matches(chart)) {
+            *cache.long_starts.get(&id)?
+        } else {
+            chart.long_notes.iter().position(|pair| pair.start_note_id == id)?
+        };
+        Some(Self::at(chart, index))
+    }
+
+    pub fn charge(self) -> bool {
+        matches!(self.mode, LongNoteMode::Cn | LongNoteMode::Hcn)
     }
 }
 

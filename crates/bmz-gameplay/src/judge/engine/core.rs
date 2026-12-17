@@ -153,18 +153,15 @@ impl JudgeCore {
                 ..Default::default()
             };
         }
-        for pair in &chart.long_notes {
+        for (index, pair) in chart.long_notes.iter().enumerate() {
             if pair.start_time >= start_time
                 || pair.end_time < start_time
                 || chart.is_dummy_long(pair)
             {
                 continue;
             }
-            let Some(active) =
-                make_active_long(chart, pair.start_note_id, Judge::PGreat, TimeUs(0), start_time)
-            else {
-                continue;
-            };
+            let active =
+                make_active_long(LongHead::at(chart, index), Judge::PGreat, TimeUs(0), start_time);
             self.judged_notes.insert(pair.start_note_id, Judge::PGreat);
             self.lanes[pair.lane.index()].active_long = Some(active);
         }

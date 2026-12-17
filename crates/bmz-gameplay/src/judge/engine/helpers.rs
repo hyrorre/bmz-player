@@ -141,22 +141,16 @@ pub(super) fn side_from_delta(delta_us: i64) -> TimingSide {
 }
 
 pub(super) fn make_active_long(
-    chart: &PlayableChart,
-    start_note_id: NoteId,
+    head: LongHead<'_>,
     start_judge: Judge,
     start_delta: TimeUs,
     started_at: TimeUs,
-) -> Option<ActiveLongNote> {
-    let (pair_index, pair) = chart
-        .long_notes
-        .iter()
-        .enumerate()
-        .find(|(_, pair)| pair.start_note_id == start_note_id)?;
-
-    Some(ActiveLongNote {
-        pair_index,
-        mode: pair.mode.unwrap_or(chart.metadata.long_note_mode),
-        start_note_id,
+) -> ActiveLongNote {
+    let pair = head.pair;
+    ActiveLongNote {
+        pair_index: head.index,
+        mode: head.mode,
+        start_note_id: pair.start_note_id,
         start_judge,
         start_delta,
         end: LongNoteEndRef {
@@ -167,21 +161,7 @@ pub(super) fn make_active_long(
         started_at,
         scratch_direction: None,
         pending_release: None,
-    })
-}
-
-pub(super) fn active_long_scores_on_start(chart: &PlayableChart, start_note_id: NoteId) -> bool {
-    chart
-        .long_notes
-        .iter()
-        .find(|pair| pair.start_note_id == start_note_id)
-        .map(|pair| {
-            matches!(
-                pair.mode.unwrap_or(chart.metadata.long_note_mode),
-                LongNoteMode::Cn | LongNoteMode::Hcn
-            )
-        })
-        .unwrap_or(true)
+    }
 }
 
 pub(super) fn empty_poor(

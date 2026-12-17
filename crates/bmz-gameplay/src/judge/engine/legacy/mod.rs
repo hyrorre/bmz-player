@@ -468,7 +468,8 @@ impl JudgeEngine {
             return JudgeOutcome::default();
         };
         if note.kind == NoteKind::LongStart
-            && (charge_pair_for_start(chart, note.id).is_some() || hln::is_hln_head(chart, note.id))
+            && LongHead::find(chart, self.core.chart_index.as_deref(), note.id)
+                .is_some_and(|head| head.mode != LongNoteMode::Ln)
         {
             return self.apply_press_candidate(chart, input, event_time, windows, candidate);
         }
