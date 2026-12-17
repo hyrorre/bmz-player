@@ -500,6 +500,70 @@ fn finish_replay_fixture(
 }
 
 #[test]
+#[ignore = "requires isolated Winit, GPU, BMZ_TEST_FFMPEG and BMZ_TEST_NVENC_WORKER"]
+fn result_video_export_shortcut_queues_unsaved_play_once_without_leaving() {
+    with_result_app(|mut app, chart_id, path| {
+        enter_result(&mut app, chart_id);
+        app.boot.app_paths.resource_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data")
+            .canonicalize()
+            .unwrap();
+        app.boot.profile_config.skin = Default::default();
+        app.ui.video_export.configure_result_test();
+        app.boot.profile_config.input.ui.bindings.push(
+            crate::config::profile_config::BindingConfigEntry {
+                device: "keyboard".into(),
+                control: "F6".into(),
+                action: Some(InputActionConfig::SelectExportVideo),
+                lane: None,
+                keyboard_slot: None,
+                scratch: None,
+            },
+        );
+        app.test_apply_input_config();
+        let key = PhysicalControl::KeyboardKey("F6".into());
+        let press = |app: &mut WinitApp, repeat| {
+            app.route_finished_play_keyboard(&app.test_input(&key, true, repeat), false);
+        };
+        press(&mut app, false);
+        assert!(!app.ui.video_export.is_running());
+        let finished = finish_replay_fixture(&mut app, path, 1234, FinishResultMode::Normal);
+        let id = finished.stored.score_history_id;
+        app.result.finished_play = Some(finished);
+        press(&mut app, true);
+        assert!(!app.ui.video_export.is_running());
+        press(&mut app, false);
+        assert!(app.ui.video_export.is_running());
+        assert!(app.result.result_exit.is_none());
+        assert!(app.boot.score_db.replay_path_for_history(id).unwrap().is_none());
+        assert!(app.result.finished_play.as_ref().unwrap().stored.pending_replay.is_some());
+        app.result.finished_play = None;
+        let text = Localizer::new(app.boot.profile_config.ui.locale());
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let message = loop {
+            if let Some(message) = app.ui.video_export.poll(text) {
+                break message;
+            }
+            assert!(Instant::now() < deadline, "export timeout");
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        let files = std::fs::read_dir(app.boot.app_paths.data_dir.join("videos"))
+            .unwrap_or_else(|err| panic!("{message}: {err}"));
+        let json = files
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .unwrap_or_else(|| panic!("{message}"));
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(json).unwrap()).unwrap();
+        assert_eq!(metadata["replay"]["played_at"], 1234);
+        assert_eq!(metadata["replay"]["events"].as_array().unwrap().len(), 1);
+        assert!(app.boot.score_db.replay_path_for_history(id).unwrap().is_none());
+        assert!(!app.ui.video_export.is_running());
+    });
+}
+
+#[test]
 #[ignore = "requires an isolated Winit event loop and offscreen GPU; run alone with --ignored"]
 fn result_replay_digits_and_skin_save_with_auto_save_off() {
     with_result_app(|mut app, chart_id, path| {

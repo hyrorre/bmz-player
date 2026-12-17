@@ -4,8 +4,8 @@ use crate::{
     i18n::Localizer,
     ir::table::RianTableIdentity,
     paths::AppPaths,
-    screens::select_model::SelectChartRow,
-    storage::library_db::LibraryDatabase,
+    screens::{play_finish::FinishedPlaySession, select_model::SelectChartRow},
+    storage::{library_db::LibraryDatabase, play_result::StoredPlayResult, replay::ReplayFile},
     video_export::{
         ExportPublication, ensure_output_available,
         queued::{QueuedExport, QueuedExportProfile, STAGED_OUTPUT, WORKER_ARG},
@@ -24,6 +24,68 @@ use std::{
 };
 
 mod page;
+
+const RESULT_OUTPUT: &str = "{table} {title} {subtitle} {played_at}.mp4";
+
+#[derive(Clone, Copy)]
+pub(crate) enum VideoExportTarget<'a> {
+    Select(&'a SelectChartRow),
+    Result { play: &'a FinishedPlaySession, chart_id: Option<i64>, table: &'a str, ready: bool },
+}
+
+impl VideoExportTarget<'_> {
+    pub(crate) fn available(self) -> bool {
+        match self {
+            Self::Select(row) => row.chart.is_some(),
+            Self::Result { play, chart_id, .. } => {
+                chart_id.is_some()
+                    && !play.result.autoplay
+                    && !play.replay_playback
+                    && (play.stored.pending_replay.is_some()
+                        || (!play.stored.replay_path.is_empty()
+                            && play.stored.replay_sha256.is_some()))
+            }
+        }
+    }
+
+    fn ready(self) -> bool {
+        self.available() && !matches!(self, Self::Result { ready: false, .. })
+    }
+}
+
+struct ResultSource {
+    chart_id: i64,
+    stored: StoredPlayResult,
+    ln_policy: crate::ln_policy::LnScorePolicy,
+    double_option: crate::select_options::DoubleOptionScoreBucket,
+}
+
+impl ResultSource {
+    fn replay(
+        self,
+        paths: &AppPaths,
+        profile_id: &str,
+        sha256: [u8; 32],
+    ) -> Result<Box<ReplayFile>> {
+        let replay = if let Some(file) = self.stored.pending_replay {
+            Arc::unwrap_or_clone(file)
+        } else {
+            let root = crate::paths::resolve_profile_paths(paths, profile_id)?.root_dir;
+            crate::storage::replay::load_verified_history_replay(
+                &root.join(self.stored.replay_path),
+                self.stored.replay_sha256.as_deref().context("missing play history replay hash")?,
+            )?
+        };
+        ensure!(
+            replay.chart_sha256_bytes()? == sha256
+                && replay.played_at == self.stored.played_at
+                && replay.ln_policy == self.ln_policy.as_str()
+                && replay.double_option_bucket() == self.double_option,
+            "replay does not match the finished play"
+        );
+        Ok(Box::new(replay))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct VideoExportPanel {
@@ -53,6 +115,7 @@ struct ActiveExport {
 
 struct ExportRequest {
     chart: ActiveExport,
+    result: Option<ResultSource>,
     paths: AppPaths,
     table: String,
     output: PathBuf,
@@ -107,6 +170,20 @@ enum ExportStatus {
 }
 
 impl VideoExportPanel {
+    #[cfg(all(test, windows))]
+    pub(crate) fn configure_result_test(&mut self) {
+        let exe = std::env::var_os("BMZ_TEST_NVENC_WORKER").unwrap();
+        self.test_worker = Some(Arc::new(move || Process::new(&exe)));
+        self.metadata = true;
+        self.values.extend([
+            ("--resolution", "320x180".into()),
+            ("--fps", "12".into()),
+            ("--encoder", "software".into()),
+            ("--ffmpeg", std::env::var("BMZ_TEST_FFMPEG").unwrap()),
+        ]);
+        self.output = "result-{played_at}.mp4".into();
+    }
+
     pub(crate) fn new(on_finished: impl Fn() + Send + Sync + 'static) -> Self {
         Self { on_finished: Some(Arc::new(on_finished)), ..Self::default() }
     }
@@ -205,10 +282,11 @@ impl VideoExportPanel {
         ui.ctx().request_repaint_after(Duration::from_millis(250));
     }
 
-    fn args(&self, profile_id: &str, output: &Path, inspect: bool) -> Vec<String> {
+    fn args(&self, profile_id: &str, output: &Path, inspect: bool, result: bool) -> Vec<String> {
         let mut args = vec!["export".into(), "video".into()];
-        args.push(format!("--profile={}", self.profile.as_deref().unwrap_or(profile_id)));
-        for field in page::all_fields() {
+        let id = if result { profile_id } else { self.profile.as_deref().unwrap_or(profile_id) };
+        args.push(format!("--profile={id}"));
+        for field in page::export_fields(result) {
             let flag = field.flag;
             if let Some(value) = self.values.get(flag).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 args.push(format!("{flag}={value}"));
@@ -221,7 +299,7 @@ impl VideoExportPanel {
         if self.metadata {
             args.push("--metadata".into());
         }
-        if self.battle {
+        if self.battle && !result {
             args.push(cli::VIEWER_BATTLE_ARG.into());
         }
         if inspect {
@@ -232,24 +310,65 @@ impl VideoExportPanel {
 
     pub(crate) fn start(
         &mut self,
-        row: &SelectChartRow,
+        target: VideoExportTarget<'_>,
         paths: &AppPaths,
         profile: &ProfileConfig,
         inspect: bool,
     ) -> Result<()> {
-        let chart = row.chart.as_ref().context("select a chart to export")?;
+        ensure!(target.ready(), "no playable export target");
         for field in &page::FFMPEG_FIELDS {
             if let Some(value) = self.values.get(field.flag) {
                 cli::parse_ffmpeg_args(field.flag, value)?;
             }
         }
-        let output = output_path(paths, &self.output);
-        let args = self.args(&profile.id, &output, inspect);
-        let profile = self.export_profile(paths, profile)?;
+        let output = output_path(paths, &self.output, Some(target));
+        let args = self.args(
+            &profile.id,
+            &output,
+            inspect,
+            matches!(target, VideoExportTarget::Result { .. }),
+        );
+        let (sha256, title, table, profile, result) = match target {
+            VideoExportTarget::Select(row) => {
+                let chart = row.chart.as_ref().context("select a chart to export")?;
+                (
+                    chart.sha256,
+                    &chart.title,
+                    row.table_text.table_level.as_str(),
+                    self.export_profile(paths, profile)?,
+                    None,
+                )
+            }
+            VideoExportTarget::Result { play, chart_id, table, .. } => {
+                let mut snapshot = profile.clone();
+                snapshot.clear_cli_play();
+                snapshot.play.set_primary_rule(play.rule_mode);
+                snapshot.play.ln_mode_policy = play.ln_policy.as_setting();
+                snapshot.play.key_mode_conversion = play.applied_arrange.key_mode_conversion;
+                snapshot.play.seven_to_nine_pattern = play.applied_arrange.seven_to_nine_pattern;
+                snapshot.play.seven_to_nine_type = play.applied_arrange.seven_to_nine_type;
+                snapshot.play.seven_to_nine_rule_mode =
+                    play.applied_arrange.seven_to_nine_rule_mode;
+                let source = ResultSource {
+                    chart_id: chart_id.context("missing played chart")?,
+                    stored: play.stored.clone(),
+                    ln_policy: play.ln_policy,
+                    double_option: play.double_option,
+                };
+                (
+                    play.result.chart_sha256,
+                    &play.summary.title,
+                    table,
+                    Self::snapshot(snapshot)?,
+                    Some(source),
+                )
+            }
+        };
         let request = ExportRequest {
-            chart: ActiveExport { sha256: chart.sha256, title: chart.title.clone(), inspect },
+            chart: ActiveExport { sha256, title: title.clone(), inspect },
+            result,
             paths: paths.clone(),
-            table: row.table_text.table_level.clone(),
+            table: table.to_owned(),
             output,
             use_default_directory: !Path::new(self.output.trim()).is_absolute(),
             args,
@@ -264,19 +383,27 @@ impl VideoExportPanel {
         paths: &AppPaths,
         current: &ProfileConfig,
     ) -> Result<QueuedExportProfile> {
-        let mut profile = if let Some(id) = self.profile.as_deref().filter(|id| *id != current.id) {
+        let profile = if let Some(id) = self.profile.as_deref().filter(|id| *id != current.id) {
             let root = crate::paths::resolve_profile_paths(paths, id)?;
             crate::config::load::load_profile_config(&root.profile_toml)
                 .with_context(|| format!("cannot read profile {id}"))?
         } else {
             current.clone()
         };
+        Self::snapshot(profile)
+    }
+
+    fn snapshot(mut profile: ProfileConfig) -> Result<QueuedExportProfile> {
         // The editable mirror is deserialized as K7. Keep the mode map and mirror in sync.
         profile.activate_play_mode(bmz_core::lane::KeyMode::K7);
         let ir_table_source_prefix = RianTableIdentity::from_ir_config(&profile.ir)
             .map(|identity| identity.source_prefix().to_owned());
         profile.ir = Default::default();
-        Ok(QueuedExportProfile { profile_toml: toml::to_string(&profile)?, ir_table_source_prefix })
+        Ok(QueuedExportProfile {
+            profile_toml: toml::to_string(&profile)?,
+            ir_table_source_prefix,
+            result_replay: None,
+        })
     }
 
     fn enqueue(&mut self, request: ExportRequest) {
@@ -300,8 +427,12 @@ impl VideoExportPanel {
         let result = std::thread::Builder::new().name("video-export".into()).spawn(move || {
             let result = (|| {
                 let db = LibraryDatabase::open_read_only(&request.paths.library_db)?;
-                let chart_id =
-                    db.chart_id_by_sha256(sha256)?.context("chart is no longer in the library")?;
+                let chart_id = match &request.result {
+                    Some(result) => result.chart_id,
+                    None => db
+                        .chart_id_by_sha256(sha256)?
+                        .context("chart is no longer in the library")?,
+                };
                 let source = db.verified_chart_source(chart_id)?;
                 ensure!(source.chart.sha256 == sha256, "chart changed in the library");
                 let path = crate::chart_asset::canonical_chart_path(&source.path)?;
@@ -322,8 +453,15 @@ impl VideoExportPanel {
                     output.to_str().context("output path is not valid Unicode")?
                 );
                 args.push(path.to_str().context("chart path is not valid Unicode")?.to_owned());
-                let command = cli::parse_command(args.iter())?;
-                let Command::Export(options) = command else { unreachable!("export args") };
+                let invocation = cli::parse_cli_command(args.iter().cloned())?;
+                let Command::Export(options) = invocation.command else {
+                    unreachable!("export args")
+                };
+                if let Some(result) = request.result.take() {
+                    let id = invocation.profile_id.as_deref().context("missing result profile")?;
+                    request.profile.result_replay =
+                        Some(result.replay(&request.paths, id, sha256)?);
+                }
                 let worker = Process::new(std::env::current_exe()?);
                 #[cfg(all(test, windows))]
                 let worker = test_worker.as_ref().map(|command| command()).unwrap_or(worker);
@@ -352,10 +490,30 @@ impl VideoExportPanel {
     }
 }
 
-fn output_path(paths: &AppPaths, output: &str) -> PathBuf {
+fn output_path(paths: &AppPaths, output: &str, target: Option<VideoExportTarget<'_>>) -> PathBuf {
     let output = output.trim();
-    let output = if output.is_empty() { cli::DEFAULT_VIDEO_OUTPUT } else { output };
-    paths.data_dir.join("videos").join(output)
+    let result = match target {
+        Some(VideoExportTarget::Result { play, .. }) => Some(play.stored.played_at),
+        _ => None,
+    };
+    let default = if result.is_some() { RESULT_OUTPUT } else { cli::DEFAULT_VIDEO_OUTPUT };
+    let mut path =
+        paths.data_dir.join("videos").join(if output.is_empty() { default } else { output });
+    if let Some(name) = path.file_name().and_then(|n| n.to_str())
+        && name.contains("{played_at}")
+    {
+        let stamp = result
+            .map(|seconds| {
+                let d = crate::datetime::local_datetime(seconds);
+                format!(
+                    "{:04}{:02}{:02}_{:02}{:02}{:02}",
+                    d.year, d.month, d.day, d.hour, d.minute, d.second
+                )
+            })
+            .unwrap_or_default();
+        path.set_file_name(name.replace("{played_at}", &stamp));
+    }
+    path
 }
 
 fn run_export(
@@ -530,6 +688,118 @@ mod tests {
     use super::*;
 
     #[test]
+    fn result_video_export_survives_retry_and_ignores_select_play_options() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let boot = data.boot();
+        let mut panel = VideoExportPanel {
+            active: Some(ActiveExport { sha256: [0; 32], title: "busy".into(), inspect: false }),
+            profile: Some("missing".into()),
+            battle: true,
+            ..Default::default()
+        };
+        panel.values.insert("--fps", "30".into());
+        panel.values.insert("--replay-slot", "3".into());
+        panel.values.insert("--seed", "42".into());
+        panel.values.insert("--arrange", "mirror".into());
+        let mut play = crate::app::video_export_test_play();
+        play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        play.stored.played_at = 86400;
+        fn target(play: &FinishedPlaySession) -> VideoExportTarget<'_> {
+            VideoExportTarget::Result { play, chart_id: Some(27), table: "sl1", ready: true }
+        }
+        assert!(!target(&play).available());
+        let file = ReplayFile::new([0; 32], 86400, None, play.arrange, Some(7), None, vec![]);
+        play.stored.pending_replay = Some(Arc::new(file));
+        let ctx = egui::Context::default();
+        let text = Localizer::new(crate::i18n::AppLocale::En);
+        let mut frame = |events| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1080.0));
+            ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen), events, ..Default::default() },
+                |ui| {
+                    panel.show(
+                        ui,
+                        Some(target(&play)),
+                        &data.paths,
+                        &boot.profile_config,
+                        &|_| panic!("result used select options"),
+                        &mut crate::ui::ProfileSummariesCache::default(),
+                        text,
+                    );
+                },
+            )
+        };
+        let _ = frame(vec![]);
+        let output = frame(vec![]);
+        let label = |key| {
+            output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(label) if label.galley.text() == text.text(key) => {
+                    Some(label.galley.rect.translate(label.pos.to_vec2()).center())
+                }
+                _ => None,
+            })
+        };
+        assert!(label("chart-tools-result-replay").is_some());
+        assert!(label("chart-tools-section-play").is_none());
+        let pos = label("chart-tools-queue-export").unwrap();
+        for pressed in [true, false] {
+            let _ = frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        assert_eq!(panel.pending.len(), 1);
+        drop(play);
+        let mut request = panel.pending.pop_front().unwrap();
+        assert_eq!(request.table, "sl1");
+        assert_eq!(request.result.as_ref().unwrap().chart_id, 27);
+        assert!(!request.output.to_string_lossy().contains("{played_at}"));
+        assert!(request.output.to_string_lossy().contains("1970"));
+        request.args.push("chart.bms".into());
+        let invocation = cli::parse_cli_command(request.args).unwrap();
+        assert_eq!(invocation.profile_id.as_deref(), Some(boot.profile_config.id.as_str()));
+        let Command::Export(options) = invocation.command else { panic!() };
+        assert_eq!(options.fps, cli::FrameRate::parse("30").unwrap());
+        assert!(!options.battle && options.seed.is_none() && options.replay_slot.is_none());
+        let snapshot: ProfileConfig = toml::from_str(&request.profile.profile_toml).unwrap();
+        assert_eq!(snapshot.play.rule_mode, bmz_gameplay::rule::RuleMode::Lr2);
+        assert_eq!(snapshot.play.ln_mode_policy, crate::ln_policy::LnPolicySetting::ForceLn);
+        let file = request.result.unwrap().replay(&data.paths, &snapshot.id, [0; 32]).unwrap();
+        assert_eq!(file.arrange_seed, Some(7));
+        assert!(panel.battle && panel.values["--replay-slot"] == "3");
+    }
+
+    #[test]
+    fn result_video_export_rejects_replaced_history_even_for_the_same_chart() {
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let boot = data.boot();
+        let mut play = crate::app::video_export_test_play();
+        let file = ReplayFile::new([0; 32], 0, None, play.arrange, Some(7), None, vec![]);
+        play.stored.replay_path = "replay/history.bmzreplay".into();
+        let path = boot.profile_paths.root_dir.join(&play.stored.replay_path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        play.stored.replay_sha256 =
+            Some(crate::storage::replay::save_replay_with_hash(&path, &file).unwrap());
+        let load = || {
+            ResultSource {
+                chart_id: 3,
+                stored: play.stored.clone(),
+                ln_policy: play.ln_policy,
+                double_option: play.double_option,
+            }
+            .replay(&data.paths, &boot.profile_config.id, [0; 32])
+        };
+        assert_eq!(load().unwrap().arrange_seed, Some(7));
+        crate::storage::replay::save_replay(&path, &file.with_freq_semitones(1)).unwrap();
+        assert!(load().is_err());
+    }
+
+    #[test]
     fn cancelling_a_publication_lock_wait_leaves_files_untouched_and_allows_the_next_export() {
         let root = tempfile::tempdir().unwrap();
         let staged = root.path().join("ready.mp4");
@@ -593,7 +863,7 @@ mod tests {
         form.values.insert("--replay-slot", "4".into());
         form.values.insert("--ffmpeg-mux-args", r#"-metadata title="queued take""#.into());
         let parse = |form: &VideoExportPanel| {
-            let mut args = form.args("current", Path::new("out file.mp4"), false);
+            let mut args = form.args("current", Path::new("out file.mp4"), false, false);
             args.push("sample chart.bms".into());
             cli::parse_cli_command(args)
         };
@@ -674,9 +944,9 @@ mod tests {
             active: Some(ActiveExport { sha256, title: "Busy".into(), inspect: false }),
             ..Default::default()
         };
-        panel.start(row, &data.paths, &current, false).unwrap();
+        panel.start(VideoExportTarget::Select(row), &data.paths, &current, false).unwrap();
         panel.profile = Some(other.id.clone());
-        panel.start(row, &data.paths, &current, false).unwrap();
+        panel.start(VideoExportTarget::Select(row), &data.paths, &current, false).unwrap();
         // The worker uses the queued profile rather than rereading a changed account.
         other.ir.providers.clear();
         save_profile_config(&other_paths.profile_toml, &other).unwrap();
@@ -718,13 +988,15 @@ mod tests {
             let output = PathBuf::from(output);
             form.values.insert("--ffmpeg-mux-args", format!(r#"-metadata title="{profile} take""#));
             form.enqueue(ExportRequest {
+                result: None,
                 chart: ActiveExport { sha256: [index; 32], title: profile.into(), inspect: false },
                 paths: data.paths.clone(),
                 table: String::new(),
-                args: form.args(profile, &output, false),
+                args: form.args(profile, &output, false, false),
                 output,
                 use_default_directory: true,
                 profile: QueuedExportProfile {
+                    result_replay: None,
                     profile_toml: String::new(),
                     ir_table_source_prefix: None,
                 },
@@ -737,7 +1009,7 @@ mod tests {
         assert!(form.poll(text).is_none());
         assert_eq!(form.pending.len(), 2);
         assert!(rx.try_recv().is_err());
-        let third_args = form.args("third", Path::new("three.mp4"), false);
+        let third_args = form.args("third", Path::new("three.mp4"), false, false);
         form.values.insert("--ffmpeg-mux-args", "-metadata title=edited".into());
 
         *form.status.lock().unwrap() = ExportStatus::Exported("one.mp4".into());
@@ -854,12 +1126,13 @@ mod tests {
             panel.values.insert("--ffmpeg-video-args", video_args.into());
             panel.values.insert("--ffmpeg-mux-args", format!("-metadata title={title}"));
             panel.enqueue(ExportRequest {
+                result: None,
                 chart: ActiveExport { sha256, title: title.into(), inspect: false },
                 paths: paths.clone(),
                 table: String::new(),
                 output: output.clone(),
                 use_default_directory: false,
-                args: panel.args("default", output, false),
+                args: panel.args("default", output, false, false),
                 profile: panel.export_profile(&paths, &profile).unwrap(),
             });
         }
@@ -978,12 +1251,13 @@ mod tests {
                 snapshot.play.assist.long_note_rate = 0.9602786670950857;
                 snapshot.lane.hispeed = 2.5;
                 panel.enqueue(ExportRequest {
+                    result: None,
                     chart: ActiveExport { sha256, title: title.into(), inspect: false },
                     paths: paths.clone(),
                     table: String::new(),
                     output: output.clone(),
                     use_default_directory,
-                    args: panel.args("default", output, false),
+                    args: panel.args("default", output, false, false),
                     profile: panel.export_profile(&paths, &snapshot).unwrap(),
                 });
             }

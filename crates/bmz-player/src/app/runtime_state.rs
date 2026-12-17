@@ -1,5 +1,27 @@
 use super::*;
 
+/// Only the auto-exit deadline pauses. Skin timers and input keep their scene clock.
+#[derive(Default)]
+pub(super) struct ResultAutoExitPause {
+    scene: Option<Instant>,
+    since: Option<Instant>,
+    total: Duration,
+}
+
+impl ResultAutoExitPause {
+    pub(super) fn elapsed(&mut self, scene: Instant, now: Instant, paused: bool) -> Duration {
+        if self.scene != Some(scene) {
+            *self = Self { scene: Some(scene), ..Default::default() };
+        }
+        if paused {
+            self.since.get_or_insert(now);
+        } else if let Some(since) = self.since.take() {
+            self.total += now.saturating_duration_since(since);
+        }
+        self.since.unwrap_or(now).saturating_duration_since(scene).saturating_sub(self.total)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) enum SkinSliderDrag {
     #[default]
@@ -246,6 +268,7 @@ pub(super) struct ResultRuntimeState {
     /// 無い場面でも、実際の再生速度をskinへ渡すために保持する。
     pub(super) last_play_freq_semitones: i8,
     pub(super) result_scene_started_at: Instant,
+    pub(super) auto_exit_pause: ResultAutoExitPause,
     pub(super) result_rule_switched_at: Option<Instant>,
     pub(super) lr2_result_progress: bmz_render::skin::Lr2ResultProgress,
     pub(super) lr2_result_epoch: Option<Instant>,

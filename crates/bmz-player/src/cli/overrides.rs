@@ -228,7 +228,7 @@ pub fn print_effective(
     paths: &crate::paths::AppPaths,
     profile_id: Option<&str>,
 ) -> Result<()> {
-    print_effective_with_profile(command, paths, profile_id, None)
+    print_effective_with_profile(command, paths, profile_id, None, None)
 }
 
 pub(crate) fn print_effective_with_profile(
@@ -236,6 +236,7 @@ pub(crate) fn print_effective_with_profile(
     paths: &crate::paths::AppPaths,
     profile_id: Option<&str>,
     profile: Option<ProfileConfig>,
+    result_replay: Option<&crate::storage::replay::ReplayFile>,
 ) -> Result<()> {
     let (play, window, chart, export) = match command {
         super::Command::Run(o) => (
@@ -285,10 +286,19 @@ pub(crate) fn print_effective_with_profile(
     }
     profile.set_cli_play(play.clone());
     window.apply(&mut app)?;
-    let value = json!({"profile": id, "chart": chart, "export": export,
+    let mut value = json!({"profile": id, "chart": chart, "export": export,
         "window": app.video, "play": profile.play, "lane": profile.lane,
         "cli_play": play, "cli_window": window, "seed": play.seed,
         "source": "profile settings with listed CLI overrides; replay metadata is applied when loading the replay"});
+    if let Some(file) = result_replay {
+        value["result_replay"] = json!({
+            "chart_sha256": file.chart_sha256, "played_at": file.played_at,
+            "arrange": file.arrange, "arrange_2p": file.arrange_2p,
+            "double_option": file.applied_double_option, "gauge": file.gauge_type,
+            "ln_policy": file.ln_policy, "freq_semitones": file.recorded_freq_semitones(),
+            "freq_audio_mode": file.freq_audio_mode, "judge_algorithm": file.judge_algorithm,
+        });
+    }
     crate::stdio::stdout_line(format_args!("{}", serde_json::to_string_pretty(&value)?));
     Ok(())
 }

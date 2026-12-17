@@ -269,7 +269,17 @@ impl WinitApp {
         if self.result.finished_play.is_some()
             && self.result.result_exit.is_none()
             && let Some(auto_exit_duration) = self.result_auto_exit_duration()
-            && self.result.result_scene_started_at.elapsed() >= auto_exit_duration
+            && {
+                let paused = !self.is_course_intermediate_result()
+                    && self.result.finished_course.is_none()
+                    && self.ui.egui.as_ref().is_some_and(|egui| egui.video_export_visible());
+                let elapsed = self.result.auto_exit_pause.elapsed(
+                    self.result.result_scene_started_at,
+                    Instant::now(),
+                    paused,
+                );
+                !paused && elapsed >= auto_exit_duration
+            }
         {
             // 中間リザルトは scene 時間経過で次の曲へ、それ以外は選曲へ戻る。
             let action = if self.is_course_intermediate_result() {

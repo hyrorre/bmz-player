@@ -4,6 +4,18 @@ use super::*;
 #[path = "result_held_retry.rs"]
 mod held_retry;
 
+#[test]
+fn result_video_export_only_pauses_the_current_auto_exit_deadline() {
+    let mut pause = ResultAutoExitPause::default();
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    assert_eq!(pause.elapsed(start, at(3), true).as_secs(), 3);
+    assert_eq!(pause.elapsed(start, at(10), true).as_secs(), 3);
+    assert_eq!(pause.elapsed(start, at(12), false).as_secs(), 3);
+    assert_eq!(pause.elapsed(start, at(14), true).as_secs(), 5);
+    assert_eq!(pause.elapsed(at(15), at(16), false).as_secs(), 1);
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 #[ignore = "creates an isolated Winit event loop and hidden window; run alone"]

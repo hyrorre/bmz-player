@@ -436,6 +436,11 @@ use crate::screens::result_model::ResultFastSlowJudgeCounts;
 use bmz_audio::sample::DecodedSample;
 #[cfg(test)]
 use result_runtime::debug_boot_result_summary;
+
+#[cfg(test)]
+pub(crate) fn video_export_test_play() -> FinishedPlaySession {
+    debug_boot_finished_play_session()
+}
 #[cfg(test)]
 use select_assets::{SELECT_PREVIEW_FADE_DURATION, SelectPreviewLoadQueue, prepare_select_preview};
 #[cfg(test)]

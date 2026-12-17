@@ -996,9 +996,12 @@ impl WinitApp {
                             self.selected_play_config_key_mode(),
                             self.current_select_play_options(),
                         );
-                        if let Err(error) =
-                            self.ui.video_export.start(row, &self.boot.app_paths, &profile, false)
-                        {
+                        if let Err(error) = self.ui.video_export.start(
+                            crate::ui::chart_tools::VideoExportTarget::Select(row),
+                            &self.boot.app_paths,
+                            &profile,
+                            false,
+                        ) {
                             self.show_left_overlay_toast(format!("{error:#}"));
                         }
                     }

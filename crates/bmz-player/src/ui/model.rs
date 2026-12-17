@@ -346,7 +346,7 @@ pub struct EguiRunContext<'a, 'practice> {
     pub result_started_at: std::time::Instant,
     pub course_stage_result: bool,
     pub course_preview: Option<&'a SelectCourseRow>,
-    pub(crate) chart_tool_target: Option<&'a crate::screens::select_model::SelectChartRow>,
+    pub(crate) chart_tool_target: Option<super::chart_tools::VideoExportTarget<'a>>,
     pub(crate) chart_tool_profile: &'a dyn Fn(&ProfileConfig) -> ProfileConfig,
     pub(crate) video_export: &'a mut super::chart_tools::VideoExportPanel,
     pub course_editor: &'a CourseEditorData,

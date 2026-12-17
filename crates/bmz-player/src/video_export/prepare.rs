@@ -137,6 +137,8 @@ pub(super) fn load_inputs_with_profile(
     };
     let profile_id = profile_id.unwrap_or(&app.active_profile);
     let profile_paths: ProfilePaths = crate::paths::resolve_profile_paths(paths, profile_id)?;
+    let mut profile = profile;
+    let result_replay = profile.as_mut().and_then(|snapshot| snapshot.result_replay.take());
     let (mut profile, ir_table_source_prefix) = match profile {
         Some(profile) => (toml::from_str(&profile.profile_toml)?, profile.ir_table_source_prefix),
         None => {
@@ -203,7 +205,17 @@ pub(super) fn load_inputs_with_profile(
         .exists()
         .then(|| ScoreDatabase::open_read_only(&profile_paths.score_db))
         .transpose()?;
-    let replay = if let Some(slot) = options.replay_slot {
+    let replay = if let Some(file) = result_replay {
+        ensure!(
+            options.replay_slot.is_none() && options.seed.is_none() && !options.battle,
+            "conflicting playback options for result replay"
+        );
+        ensure!(
+            file.chart_sha256_bytes()? == imported.chart.identity.file_sha256,
+            "result replay chart changed"
+        );
+        Some(*file)
+    } else if let Some(slot) = options.replay_slot {
         let key = crate::storage::score_db::ScoreKey::with_options(
             imported.chart.identity.file_sha256,
             crate::ln_policy::score_ln_policy_for_chart(

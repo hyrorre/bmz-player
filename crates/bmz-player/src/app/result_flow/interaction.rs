@@ -88,6 +88,18 @@ impl WinitApp {
         if self.handle_result_ir_scroll_control(input) {
             return true;
         }
+        if matches!(kind, ResultControlKind::Chart)
+            && control.e_action().is_none()
+            && control.has_shortcut(InputActionConfig::SelectExportVideo)
+            && digit_to_replay_slot(&control).is_none()
+            && scene_result_action(input).is_none()
+        {
+            if pressed && !repeat && self.result_input_ready() && self.result.result_exit.is_none()
+            {
+                self.export_result_video();
+            }
+            return true;
+        }
         if pressed
             && !repeat
             && self.result_input_ready()
@@ -110,6 +122,33 @@ impl WinitApp {
             ResultLaneAction::from_scene(&control),
             kind.exit_action(),
         )
+    }
+
+    fn export_result_video(&mut self) {
+        let Some(play) = self.result.finished_play.as_ref() else { return };
+        let target = crate::ui::chart_tools::VideoExportTarget::Result {
+            play,
+            chart_id: self.play.last_started_chart_id,
+            table: &self.play.play_table_text_secondary,
+            ready: true,
+        };
+        let text = Localizer::new(self.boot.profile_config.ui.locale());
+        let queued = self.ui.video_export.is_running();
+        let message = if !target.available() {
+            text.text("chart-tools-result-unavailable")
+        } else if let Err(error) = self.ui.video_export.start(
+            target,
+            &self.boot.app_paths,
+            &self.boot.profile_config,
+            false,
+        ) {
+            format!("{error:#}")
+        } else if queued {
+            text.text("chart-tools-result-queued")
+        } else {
+            text.text("chart-tools-result-started")
+        };
+        self.show_left_overlay_toast(message);
     }
 
     pub(super) fn apply_result_lane_action(
