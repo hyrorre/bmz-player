@@ -1456,6 +1456,126 @@ mod tests {
         }
     }
 
+    /// PR #291 review: an LR2 AUTO seek into a chart with a FREE ZONE (`SG`) whose inner scratch
+    /// taps are stored out of time order (2002.25 ms before 2001.5 ms). The seek keeps the past
+    /// input suppressed, and the inner notes before the seek are consumed on the judge side, so
+    /// the play from the seek ends with the EX score of the play from the start, whether or not
+    /// a scratch tap closes the zone, at every update interval.
+    #[test]
+    fn viewer_lr2_auto_seek_into_a_free_zone_matches_the_play_from_the_start() {
+        use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+        use bmz_core::input::{InputKind, InputSource};
+        use bmz_gameplay::session::{ReplaySeekCache, advance_session_frame};
+
+        let base = "#PLAYER 1\n#TITLE PR291 FREE ZONE Seek\n#BPM 120\n#WAV01 key.wav\n\
+                    #00004:00\n#00056:0001\n#00102:0.001\n#00116:00000001\n#00202:0.001\n\
+                    #00256:01\n#00216:0001000000000000\n#00418:01\n#001SG:01\n#003SG:01\n";
+        use bmz_gameplay::rule::RuleMode;
+        for (name, text, rule) in [
+            ("LR2 trailing scratch", format!("{base}#00316:01\n"), RuleMode::Lr2),
+            ("LR2 no trailing", base.into(), RuleMode::Lr2),
+            ("beatoraja trailing scratch", format!("{base}#00316:01\n"), RuleMode::Beatoraja),
+            ("beatoraja no trailing", base.into(), RuleMode::Beatoraja),
+        ] {
+            let path = std::path::Path::new("pr291.bms");
+            let source = BmsRandomSource::Lr2Seed(1);
+            let mut imported = import_chart_bytes_with_assets(
+                path,
+                text.as_bytes(),
+                source.clone(),
+                AssetLookup::Declared,
+            )
+            .unwrap();
+            bmz_chart::import::openlr2::apply_from_bytes(
+                &mut imported.chart,
+                path,
+                text.as_bytes(),
+                &source,
+                None,
+            )
+            .unwrap();
+            let chart = Arc::new(imported.chart);
+            let mut profile = ProfileConfig::new_default("test", "Test", 1);
+            profile.play.rule_mode = rule;
+            let build = || {
+                let options = play_session_options_from_start(
+                    &AppConfig::default(),
+                    PlayStartOptions { autoplay: true, ..Default::default() },
+                );
+                build_viewer_seek_session(
+                    chart.clone(),
+                    0,
+                    KeyMode::K7,
+                    &profile,
+                    options,
+                    SharedInputBackend::default(),
+                    None,
+                )
+            };
+            let play = |mut session: bmz_gameplay::session::GameSession, from: i64, step: i64| {
+                let mut audio = bmz_audio::engine::AudioEngine::new(48_000);
+                let mut past_press = false;
+                let mut presses = 0;
+                let mut now = from;
+                while now <= 6_000_000 {
+                    session.audio_clock.pause_at(TimeUs(now));
+                    let frame = advance_session_frame(&mut session, &mut audio);
+                    for event in frame.skin_events {
+                        if let bmz_gameplay::session::SkinRuntimeEventKind::Input(input) =
+                            event.kind
+                            && input.kind == InputKind::Press
+                            && input.source == InputSource::Auto
+                        {
+                            presses += 1;
+                            past_press |= input.time.0 < from;
+                        }
+                    }
+                    now += step;
+                }
+                (
+                    session.score.ex_score(),
+                    session.score.past_notes,
+                    past_press,
+                    presses,
+                    session.state == bmz_gameplay::session::PlayState::Finished,
+                )
+            };
+            for step in [16_667, 1_000, 400] {
+                let full = play(build(), 0, step);
+                if rule == RuleMode::Lr2 {
+                    assert_eq!(full.0, 4, "{name} straight play, step {step}");
+                }
+                assert!(full.3 > 0, "{name} step {step}: AUTO pressed nothing");
+                // A seek strictly inside the zone after one inner tap (2002.1 ms) does not settle the
+                // zone in the other rules (#285); LR2 does.
+                let seeks: &[i64] = if rule == RuleMode::Lr2 {
+                    &[2_002_000, 2_001_000, 2_002_100, 2_004_500]
+                } else {
+                    &[2_002_000, 2_001_000, 2_004_500]
+                };
+                for &seek in seeks {
+                    let mut session = build();
+                    ReplaySeekCache::default().prepare(&mut session, TimeUs(seek));
+                    let seeked = play(session, seek, step);
+                    assert!(!seeked.2, "{name} seek {seek} step {step}: a past press was emitted");
+                    assert_eq!(
+                        seeked.4, full.4,
+                        "{name} seek {seek} step {step}: the play end differs"
+                    );
+                    // Only LR2 settles a seek like the play from the start; the other rules
+                    // score the zone differently there (PGREAT by the seek, GOOD in play).
+                    if rule == RuleMode::Lr2 {
+                        assert_eq!(
+                            (seeked.0, seeked.1),
+                            (full.0, full.1),
+                            "{name} seek {seek} step {step}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore = "release CPU benchmark; run alone with --ignored --nocapture"]
     fn profile_replay_seek_chart_index() {

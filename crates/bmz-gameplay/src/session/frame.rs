@@ -645,6 +645,7 @@ fn apply_viewer_pgreat_prefix(session: &mut GameSession, start_time: TimeUs) {
     // players apart.
     session.judge.set_legacy_second_player_lanes(display_only_lane_mask);
     session.judge.count_legacy_prefilled(&events);
+    restore_legacy_free_zone_inner_notes(&mut session.judge, &session.chart, start_time);
     for event in events {
         session.score.apply(&event);
         session.gauge.apply_judge(Judge::PGreat, 1.0);
@@ -707,6 +708,7 @@ fn apply_battle_opponent_viewer_pgreat_prefix(
 ) {
     let events = chart_scoring_events(&opponent.chart, start_time, |_| true);
     opponent.judge.count_legacy_prefilled(&events);
+    restore_legacy_free_zone_inner_notes(&mut opponent.judge, &opponent.chart, start_time);
     for event in events {
         if let Some(note_id) = event.note_id {
             opponent.judge.core.judged_notes.insert(note_id, Judge::PGreat);
@@ -727,7 +729,46 @@ fn apply_battle_opponent_viewer_pgreat_prefix(
 pub(super) fn chart_scoring_events(
     chart: &PlayableChart,
     before: TimeUs,
+    includes_lane: impl FnMut(Lane) -> bool,
+) -> Vec<JudgementEvent> {
+    chart_prefix_events(chart, before, includes_lane, false)
+}
+
+/// LR2 only: the FREE ZONE inner notes before the seek are judged PGREAT, as the AUTO play from the
+/// start judges them (the zone's own note carries the score, so they are not scored). The seek
+/// presses no past note again, so without this the lane's next-note lookup waits for an inner
+/// note nothing presses (an out-of-order stored one behind the resume cursor). The other rules
+/// keep their own play-from-the-start result, which does not judge those notes the same way.
+fn restore_legacy_free_zone_inner_notes(
+    judge: &mut JudgeEngine,
+    chart: &PlayableChart,
+    start_time: TimeUs,
+) {
+    if !judge.is_legacy() {
+        return;
+    }
+    for note_id in chart_free_zone_inner_notes(chart, start_time, |_| true) {
+        judge.core.judged_notes.insert(note_id, Judge::PGreat);
+    }
+}
+
+/// The FREE ZONE inner notes before `before`, as the ids `chart_scoring_events` leaves out.
+fn chart_free_zone_inner_notes(
+    chart: &PlayableChart,
+    before: TimeUs,
+    includes_lane: impl FnMut(Lane) -> bool,
+) -> Vec<NoteId> {
+    chart_prefix_events(chart, before, includes_lane, true)
+        .into_iter()
+        .filter_map(|event| event.note_id)
+        .collect()
+}
+
+fn chart_prefix_events(
+    chart: &PlayableChart,
+    before: TimeUs,
     mut includes_lane: impl FnMut(Lane) -> bool,
+    free_zone_inner: bool,
 ) -> Vec<JudgementEvent> {
     let mut events = Vec::new();
     let mut long_ids = HashMap::with_capacity(chart.long_notes.len());
@@ -748,7 +789,7 @@ pub(super) fn chart_scoring_events(
             continue;
         }
         for note in chart.notes_for_lane(lane).iter().filter(|note| note.time < before) {
-            if chart.is_free_zone_inner(note.id) {
+            if chart.is_free_zone_inner(note.id) != free_zone_inner {
                 continue;
             }
             let note_id = match note.kind {
