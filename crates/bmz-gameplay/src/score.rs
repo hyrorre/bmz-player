@@ -48,6 +48,31 @@ pub fn scored_note_count_excluding_lanes(
     base_notes.saturating_add(long_ends.count() as u32)
 }
 
+/// The score denominator of the first player of a battle chart whose second player's lanes only
+/// show the opponent: `base_total` (the first player's loaded note count) plus the ends of the
+/// first player's CN / HCN. The notes are not counted again, so a count the loader adjusted
+/// (a long note replacing a mine) is kept.
+pub fn scored_note_count_from_total(
+    chart: &PlayableChart,
+    base_total: u32,
+    excluded_lanes: &[bool; LANE_COUNT],
+) -> u32 {
+    let long_ends = scored_long_end_lanes(chart).filter(|lane| !excluded_lanes[lane.index()]);
+    base_total.saturating_add(long_ends.count() as u32)
+}
+
+/// The scored heads (notes and long note starts, not the ends of CN / HCN) outside `excluded_lanes`.
+pub fn scored_head_count_excluding_lanes(
+    chart: &PlayableChart,
+    excluded_lanes: &[bool; LANE_COUNT],
+) -> u32 {
+    Lane::ALL
+        .into_iter()
+        .filter(|lane| !excluded_lanes[lane.index()])
+        .map(|lane| scored_heads_in_lane(chart, lane))
+        .sum()
+}
+
 /// Score denominator by physical lane in an already-resolved chart.
 pub fn scored_notes_by_lane(chart: &PlayableChart) -> [u32; LANE_COUNT] {
     let mut counts =
@@ -163,6 +188,15 @@ impl ScoreState {
         }
     }
 
+    /// OpenLR2's `ApplyJudgeMine` adds a hit mine to the POOR total (shared with the empty POORs),
+    /// and so to BP, but not to the early / late POOR counts, the combo break count, the combo,
+    /// the EX score or the processed notes. beatoraja's LR2 judge counts it as an early empty
+    /// POOR. BMZ keeps it with the empty POORs, early: BP counts it, CB, the late POOR and the
+    /// SLOW total do not.
+    pub fn record_legacy_mine_hit(&mut self) {
+        self.judges.fast_empty_poor += 1;
+    }
+
     pub fn ex_score(&self) -> u32 {
         (self.judges.fast_pgreat + self.judges.slow_pgreat) * 2
             + self.judges.fast_great
@@ -178,7 +212,12 @@ impl ScoreState {
     }
 
     pub fn bp(&self) -> u32 {
-        self.cb() + self.judges.fast_empty_poor + self.judges.slow_empty_poor
+        self.judges.fast_bad
+            + self.judges.slow_bad
+            + self.judges.fast_poor
+            + self.judges.slow_poor
+            + self.judges.fast_empty_poor
+            + self.judges.slow_empty_poor
     }
 
     pub fn cb(&self) -> u32 {
@@ -219,7 +258,7 @@ pub fn empty_poor_breaks_combo_for_rule_mode(key_mode: KeyMode, rule_mode: RuleM
     match rule_mode {
         RuleMode::Beatoraja => matches!(key_mode, KeyMode::K5 | KeyMode::K10 | KeyMode::K9),
         RuleMode::Dx => key_mode == KeyMode::K9,
-        RuleMode::Lr2Oraja => false,
+        RuleMode::Lr2Oraja | RuleMode::Lr2 => false,
     }
 }
 
@@ -240,16 +279,66 @@ pub fn compute_clear_type(failed_state: bool, score: &ScoreState, gauge: &GaugeS
     }
 
     if score.past_notes == score.combo {
-        if score.total_good() == 0 {
-            if score.total_great() == 0 {
-                return ClearType::Max;
-            }
-            return ClearType::Perfect;
-        }
-        return ClearType::FullCombo;
+        return full_combo_clear_type(score);
     }
 
     result_gauge.definition.clear_type.unwrap_or(ClearType::Failed)
+}
+
+/// The stage of a full combo: no GOOD and no GREAT is MAX, no GOOD is PERFECT.
+fn full_combo_clear_type(score: &ScoreState) -> ClearType {
+    if score.total_good() == 0 {
+        if score.total_great() == 0 {
+            return ClearType::Max;
+        }
+        return ClearType::Perfect;
+    }
+    ClearType::FullCombo
+}
+
+/// The clear type of a play under `rule_mode`. OpenLR2's `CheckClear` takes FULL COMBO before the
+/// gauge: the maximum combo equals the note count, whatever the gauge, the BP or the notes
+/// processed. Otherwise the notes processed must equal the note count before the gauge counts. A
+/// closed play (`failed_state`) stays FAILED, and the other rules are unchanged.
+pub fn compute_clear_type_for_rule(
+    rule_mode: RuleMode,
+    scored_total_notes: u32,
+    failed_state: bool,
+    score: &ScoreState,
+    gauge: &GaugeState,
+) -> ClearType {
+    if rule_mode == RuleMode::Lr2
+        && !failed_state
+        && scored_total_notes > 0
+        && score.max_combo == scored_total_notes
+    {
+        // beatoraja's LR2 judge and OpenLR2 both give FULL COMBO to a full combo whose gauge
+        // missed the border. PERFECT and MAX are BMZ's stages of a cleared one.
+        if !gauge.result_gauge().is_qualified() {
+            return ClearType::FullCombo;
+        }
+        return full_combo_clear_type(score);
+    }
+    // Without a full combo, `CheckClear` clears only a play that processed exactly the notes
+    // there are (more or fewer, as with an LN that overlaps a note, is FAILED), then by the gauge.
+    if rule_mode == RuleMode::Lr2
+        && !failed_state
+        && scored_total_notes > 0
+        && score.past_notes != scored_total_notes
+    {
+        return ClearType::Failed;
+    }
+    compute_clear_type(failed_state, score, gauge)
+}
+
+/// OpenLR2's normal SCORE (`ApplyJudgeNote`): `(GOOD + (GREAT + PGREAT * 2) * 2) * 50000 / notes`,
+/// in unsigned 64 bits and rounded down, for every key mode. 0 without notes.
+pub fn lr2_point_score(pgreat: u32, great: u32, good: u32, total_notes: u32) -> u32 {
+    if total_notes == 0 {
+        return 0;
+    }
+    let points = u64::from(good) + (u64::from(great) + u64::from(pgreat) * 2) * 2;
+    (points * 50_000 / u64::from(total_notes)).min(u64::from(u32::MAX)) as u32
 }
 
 #[cfg(test)]

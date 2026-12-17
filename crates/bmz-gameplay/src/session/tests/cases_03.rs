@@ -186,6 +186,7 @@ fn viewer_seek_prefills_independent_battle_opponent() {
         lane_key_hold: std::array::from_fn(|_| Default::default()),
         lane_hcn_timer: std::array::from_fn(|_| Default::default()),
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: std::array::from_fn(|_| None),
     });
     let opponent_gauge_before =
         session.opponent.independent.as_ref().unwrap().gauge.current().value;
@@ -200,6 +201,47 @@ fn viewer_seek_prefills_independent_battle_opponent() {
     assert_eq!(opponent.full_combo_started_at, Some(TimeUs(500_000)));
 }
 
+/// O16-2 (other rules): a Beatoraja opponent replay keeps the PGREAT prefix on a seek; only the
+/// LR2 opponent replays its recorded inputs.
+#[test]
+fn viewer_seek_prefills_a_beatoraja_replay_opponent_as_before() {
+    let opponent_chart = Arc::new(chart_with_keysound());
+    let window = JudgeWindow::symmetric(16_000, 40_000, 80_000, 120_000, 500_000, 200_000);
+    let mut session = session_with_autoplay(chart_with_keysound());
+    session.opponent.independent = Some(BattleOpponentSession {
+        ghost: None,
+        conditional: Default::default(),
+        chart: Arc::clone(&opponent_chart),
+        key_mode: opponent_chart.metadata.key_mode,
+        scored_total_notes: 1,
+        judge: JudgeEngine::new(window),
+        base_judge_windows: JudgeWindows::uniform(window),
+        rule_mode: RuleMode::Beatoraja,
+        score: ScoreState::default(),
+        gauge: GaugeState::new(bmz_core::clear::GaugeType::Normal, 160.0, 1),
+        replay_player: Some(crate::replay::ReplayPlayer::default()),
+        replay_judge_rate_percent: 100,
+        autoplay: None,
+        display_uses_primary_arrangement: true,
+        publish_display_judgements: true,
+        gauge_increase_started_at: None,
+        gauge_max_started_at: None,
+        full_combo_started_at: None,
+        lane_keyon_started_at: std::array::from_fn(|_| Default::default()),
+        lane_key_hold: std::array::from_fn(|_| Default::default()),
+        lane_hcn_timer: std::array::from_fn(|_| Default::default()),
+        last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: std::array::from_fn(|_| None),
+    });
+
+    prepare_viewer_seek(&mut session, TimeUs(500_000));
+
+    let opponent = session.opponent.independent.as_ref().unwrap();
+    assert_eq!(opponent.score.ex_score(), 2);
+    assert_eq!(opponent.score.past_notes, 1);
+    assert_eq!(opponent.score.combo, 1);
+}
+
 #[test]
 fn viewer_seek_prefills_pgreats_and_restores_crossing_hcn() {
     let mut session = session_with_autoplay(chart_with_hcn_long_note());
@@ -210,8 +252,8 @@ fn viewer_seek_prefills_pgreats_and_restores_crossing_hcn() {
     assert_eq!(session.score.past_notes, 1);
     assert_eq!(session.score.combo, 1);
     assert_eq!(session.score.ex_score(), 2);
-    assert_eq!(session.judge.judged_notes.get(&NoteId(1)), Some(&Judge::PGreat));
-    assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_some());
+    assert_eq!(session.judge.core.judged_notes.get(&NoteId(1)), Some(&Judge::PGreat));
+    assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_some());
     assert_eq!(session.lane_keyon_started_at[Lane::Key1.index()], Some(TimeUs(500_000)));
     let gauge_at_seek = session.gauge.carry_values();
     session.audio_clock.pause_at(TimeUs(500_000));
@@ -227,7 +269,7 @@ fn viewer_seek_prefills_pgreats_and_restores_crossing_hcn() {
     assert_eq!(session.score.past_notes, 2);
     assert_eq!(session.score.combo, 2);
     assert_eq!(session.score.ex_score(), 4);
-    assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_none());
+    assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_none());
 }
 
 #[test]
@@ -236,7 +278,7 @@ fn viewer_seek_prefills_completed_ln_only_at_its_end() {
 
     prepare_viewer_seek(&mut session, TimeUs(500_000));
     assert_eq!(session.score.past_notes, 0);
-    assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_some());
+    assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_some());
 
     session.audio_clock =
         AudioClock::with_position(48_000, 0, 1_000_000, Arc::new(AtomicU64::new(0)), true);
@@ -373,6 +415,44 @@ fn viewer_seek_auto_keysound_skips_past_notes_and_keeps_boundary_once() {
                 assert_eq!(sound.start_frame, if sound.sound_id == SoundId(5) { 2_400 } else { 0 });
             }
         }
+    }
+}
+
+/// O17-2: a lane stored out of time order (2002, 2002.25, then 2001.5 ms) keeps the note before
+/// the seek behind the resume cursor. Its keysound is not scheduled; the one on the seek position
+/// still is, once.
+#[test]
+fn viewer_seek_auto_keysound_skips_a_past_note_stored_after_the_resume_cursor() {
+    let mut chart = chart_with_keysound();
+    let template = chart.lane_notes[Lane::Key1.index()][0].clone();
+    chart.lane_notes[Lane::Key1.index()] = [(1, 2_002_000), (2, 2_002_250), (3, 2_001_500)]
+        .into_iter()
+        .map(|(id, time)| NoteEvent {
+            id: NoteId(id),
+            time: TimeUs(time),
+            sound: Some(SoundId(id)),
+            ..template.clone()
+        })
+        .collect();
+    chart.total_notes = 3;
+    chart.end_time = TimeUs(2_002_250);
+    for (start, expected) in [
+        (2_001_000, vec![SoundId(1), SoundId(2), SoundId(3)]),
+        (2_002_000, vec![SoundId(1), SoundId(2)]),
+        (2_002_100, vec![SoundId(2)]),
+        (2_003_000, vec![]),
+    ] {
+        let mut session = session_with_autoplay(chart.clone());
+        session.audio_mix.auto_keysound = true;
+        prepare_viewer_seek(&mut session, TimeUs(start));
+        session.audio_clock =
+            AudioClock::with_position(48_000, 0, start, Arc::new(AtomicU64::new(0)), true);
+        let mut audio = TestAudio::default();
+        advance_session_frame(&mut session, &mut audio);
+        advance_session_frame(&mut session, &mut audio);
+        let mut sounds: Vec<_> = audio.scheduled.iter().map(|sound| sound.sound_id).collect();
+        sounds.sort_by_key(|sound| sound.0);
+        assert_eq!(sounds, expected, "seek at {start}");
     }
 }
 

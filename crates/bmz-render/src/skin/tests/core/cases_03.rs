@@ -130,6 +130,93 @@ fn skin_state_number_maps_beatoraja_point_score() {
     assert_eq!(skin_state_number(100, &five_key), Some(55_000));
 }
 
+const O12_RULES: [(usize, &str); 4] = [(0, "Beatoraja"), (1, "LR2oraja"), (2, "DX"), (3, "LR2")];
+
+fn o12_state(rule: usize, key_mode: KeyMode, pgreat: u32, great: u32) -> SkinDrawState {
+    SkinDrawState {
+        key_mode,
+        rule_mode_index: rule,
+        max_combo: 1,
+        total_notes: 1,
+        judge_counts: DisplayJudgeCounts { pgreat, great, ..Default::default() },
+        ..SkinDrawState::default()
+    }
+}
+
+/// O12-2h to k and 2i: under the LR2 rule the number 100 is OpenLR2's formula in every key mode.
+#[test]
+fn o12_2_the_lr2_rule_shows_openlr2s_normal_score() {
+    assert_eq!(crate::snapshot::LR2_RULE_MODE_INDEX, 3);
+    // O12-2h: one GREAT of one note.
+    assert_eq!(skin_state_number(100, &o12_state(3, KeyMode::K7, 0, 1)), Some(100_000));
+    // O12-2i: the other rules keep the key mode's points.
+    for (rule, name) in &O12_RULES[..3] {
+        assert_eq!(
+            skin_state_number(100, &o12_state(*rule, KeyMode::K7, 0, 1)),
+            Some(150_000),
+            "{name}"
+        );
+    }
+    // O12-2j, 2k: every key mode but 7 and 14 shows OpenLR2's score halved in 10-point steps (LR2's display);
+    // 7 and 14 keys as it is.
+    assert_eq!(skin_state_number(100, &o12_state(3, KeyMode::K5, 1, 0)), Some(100_000));
+    assert_eq!(skin_state_number(100, &o12_state(3, KeyMode::K10, 1, 0)), Some(100_000));
+    assert_eq!(skin_state_number(100, &o12_state(3, KeyMode::K5, 0, 1)), Some(50_000));
+    assert_eq!(skin_state_number(100, &o12_state(3, KeyMode::K14, 1, 0)), Some(200_000));
+    // 9, 24 and 48 keys are halved too: LR2 shows everything but 7 and 14 keys that way.
+    for key_mode in [KeyMode::K9, KeyMode::K24, KeyMode::K48] {
+        assert_eq!(skin_state_number(100, &o12_state(3, key_mode, 1, 0)), Some(100_000));
+    }
+}
+
+/// O12-2l to o: the LR2 skin's number 100 (and the opponent's 120).
+#[test]
+fn o12_2_the_lr2_skin_number_follows_the_rule() {
+    let lr2 = |state: &SkinDrawState| skin_state_number(LR2_NUMBER_BASE + 100, state);
+    assert_eq!(lr2(&o12_state(3, KeyMode::K7, 0, 1)), Some(100_000));
+    assert_eq!(lr2(&o12_state(3, KeyMode::K5, 1, 0)), Some(100_000));
+    assert_eq!(lr2(&o12_state(3, KeyMode::K10, 1, 0)), Some(100_000));
+    assert_eq!(lr2(&o12_state(3, KeyMode::K14, 1, 0)), Some(200_000));
+    assert_eq!(lr2(&o12_state(3, KeyMode::K9, 1, 0)), Some(100_000));
+    // 3 PGREAT of 3 notes: 66666 raw, 33330 shown on 5 keys.
+    let mut three = o12_state(3, KeyMode::K5, 1, 0);
+    three.total_notes = 3;
+    assert_eq!(lr2(&three), Some(33_330));
+    // The opponent's number 120 follows the same rule on 5, 10, 7 keys.
+    for (key_mode, expected) in [
+        (KeyMode::K5, 100_000),
+        (KeyMode::K10, 100_000),
+        (KeyMode::K7, 200_000),
+        (KeyMode::K14, 200_000),
+        (KeyMode::K9, 100_000),
+    ] {
+        let state = SkinDrawState {
+            key_mode,
+            rule_mode_index: 3,
+            lr2_opponent: Some(crate::snapshot::OpponentRenderSnapshot {
+                total_notes: 1,
+                judge_counts: DisplayJudgeCounts { pgreat: 1, ..Default::default() },
+                ..Default::default()
+            }),
+            ..SkinDrawState::default()
+        };
+        assert_eq!(
+            skin_state_number(crate::skin::SKIN_REF_BMZ_LR2_2P_BASE, &state),
+            Some(expected),
+            "{key_mode:?}"
+        );
+    }
+    // Under the other rules the LR2 skin halves the points outside 7 and 14 keys, as before.
+    assert_eq!(lr2(&o12_state(0, KeyMode::K5, 1, 0)), Some(100_000));
+    assert_eq!(lr2(&o12_state(0, KeyMode::K7, 0, 1)), Some(100_000));
+    // O12-2o: the EX SCORE is the same under every rule.
+    for (rule, _) in O12_RULES {
+        let mut state = o12_state(rule, KeyMode::K5, 1, 0);
+        state.ex_score = 2;
+        assert_eq!(skin_state_number(71, &state), Some(2));
+    }
+}
+
 #[test]
 fn skin_state_maps_level_failcount_and_float_properties() {
     let select = SkinDrawState {

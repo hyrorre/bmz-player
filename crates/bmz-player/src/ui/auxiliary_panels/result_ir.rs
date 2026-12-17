@@ -123,7 +123,11 @@ pub(super) fn build_result_ir_content(
 
     ui.separator();
     if !state.supports_tab(ResultRankingTab::Global) {
-        ui.label(tr!(text, "ir-bokutachi-no-ranking"));
+        if state.is_lr2_local_only() {
+            ui.label(tr!(text, "ir-lr2-local-only"));
+        } else {
+            ui.label(tr!(text, "ir-bokutachi-no-ranking"));
+        }
         return;
     }
     let mut selected_tab = None;

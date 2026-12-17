@@ -93,7 +93,7 @@ fn cached_projection_recomputes_all_skin_timers_across_ready_beats_and_event_bou
     session.opponent.gauge_increase_started_at = Some(TimeUs(30_999));
     session.opponent.gauge_max_started_at = Some(TimeUs(250_999));
     let long = &session.chart.long_notes[0];
-    session.judge.lanes[long.lane.index()].active_long = Some(ActiveLongNote {
+    session.judge.core.lanes[long.lane.index()].active_long = Some(ActiveLongNote {
         pair_index: 0,
         mode: LongNoteMode::Ln,
         start_note_id: long.start_note_id,
@@ -127,7 +127,7 @@ fn cached_projection_recomputes_all_skin_timers_across_ready_beats_and_event_bou
     session.lane_keyon_started_at.fill(None);
     session.lane_keyoff_started_at.fill(None);
     session.lane_hcn_timer.fill(None);
-    session.judge.lanes[Lane::Key3.index()].active_long = None;
+    session.judge.core.lanes[Lane::Key3.index()].active_long = None;
     session.full_combo_started_at = None;
     session.natural_result_settled_at = None;
     session.gauge_increase_started_at = None;
@@ -488,9 +488,9 @@ fn projection_matches_existing_playfield_rules_and_published_judgements() {
                 session.lane_cover = 0.25;
                 session.hidden_enabled = true;
                 session.offsets.visual_offset_us = 15_000;
-                session.judge.judged_notes.insert(NoteId(1), Judge::Poor);
+                session.judge.core.judged_notes.insert(NoteId(1), Judge::Poor);
                 let long = &session.chart.long_notes[0];
-                session.judge.lanes[long.lane.index()].active_long = Some(ActiveLongNote {
+                session.judge.core.lanes[long.lane.index()].active_long = Some(ActiveLongNote {
                     pair_index: 0,
                     mode: LongNoteMode::Ln,
                     start_note_id: long.start_note_id,
@@ -582,7 +582,7 @@ fn published_buffers_are_immutable_and_reuse_map_capacity() {
     let free = Arc::get_mut(&mut pool[1]).unwrap();
     let capacity = free.judged_notes.capacity();
     for judge in [Judge::PGreat, Judge::Poor, Judge::Good] {
-        session.judge.judged_notes.insert(NoteId(1), judge);
+        session.judge.core.judged_notes.insert(NoteId(1), judge);
         free.update(&session, TimeUs(500_000));
         assert_eq!(free.judged_notes[&NoteId(1)], judge);
         assert_eq!(free.judged_notes.capacity(), capacity);

@@ -39,7 +39,7 @@ fn timing_judge_window_tracks_runtime_rules_and_playback_speed() {
                 for now in [TimeUs(0), TimeUs(1_500_000)] {
                     sync_judge_windows(&mut session, now);
                     let snapshot = build_render_snapshot(&session, now, &[], None);
-                    let actual = session.judge.window_set.note;
+                    let actual = session.judge.core.window_set.note;
                     assert_eq!(snapshot.note_judge_window, Some(actual));
                     let scale = if replay { 100 } else { i64::from(rate) };
                     assert_eq!(actual.pgreat_us, pgreat_us * scale / 100, "{rule:?} {mode:?}");
@@ -54,7 +54,7 @@ fn judge_area_uses_fast_good_edge_for_approaching_notes() {
     let profile = ProfileConfig::new_default("default", "Default", 1);
     let mut session = build_game_session(Arc::new(chart()), &profile, Default::default());
     session.assist.judge_area = true;
-    let mut windows = session.judge.window_set;
+    let mut windows = session.judge.core.window_set;
     windows.note.fast_bands = Some([15_000, 45_000, 165_000]);
     windows.note.good_us = 210_000;
     windows.note.bad_fast_us = 165_000;

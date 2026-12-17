@@ -136,6 +136,9 @@ impl SelectRivalFetchTarget {
 }
 
 fn select_rival_provider(profile: &ProfileConfig) -> Option<&IrProviderConfig> {
+    if profile.play.rule_mode == RuleMode::Lr2 {
+        return None;
+    }
     let provider = crate::ir::provider_key::primary_provider_config(&profile.ir)?;
     let supported = if crate::ir::bms_ir::is_bms_ir_config(provider) {
         profile.play.rule_mode != RuleMode::Dx
@@ -1463,6 +1466,73 @@ mod tests {
         // 取得中は次のフレームでも取り直さない。
         assert!(matches!(lookup(&mut select_ir), SelectIrResultLookup::Loading));
         assert_eq!(select_ir.in_flight.as_ref().unwrap().2, requested_at);
+    }
+
+    /// O16-5: an LR2 chart is not fetched from an IR (its rankings are local only). The refusal
+    /// is not a failed connection: the skin sees the row as having no ranking, with no
+    /// connection-failure timer.
+    #[tokio::test]
+    async fn an_lr2_chart_is_not_a_failed_ir_fetch() {
+        let mut select_ir = SelectIrRanking::default();
+        let sha = [7u8; 32];
+        let config = ir_config(true);
+        let (_temp, root) = missing_profile_root("lr2-chart");
+        select_ir.pending = Some((sha, Instant::now() - FETCH_DEBOUNCE * 2));
+        let update = |select_ir: &mut SelectIrRanking| {
+            select_ir.update(
+                &config,
+                &root,
+                "ctx",
+                LnScorePolicy::ForceLn,
+                DoubleOptionScoreBucket::Off,
+                RuleMode::Lr2,
+                Some(sha),
+                None,
+                None,
+            );
+        };
+        update(&mut select_ir);
+        for _ in 0..200 {
+            if select_ir.in_flight.is_none() && select_ir.cache.contains_key(&sha) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            update(&mut select_ir);
+        }
+        let snapshot = select_ir.snapshot_for(&config, Some(sha));
+        assert_eq!(snapshot.state, SkinIrState::Offline);
+        assert_eq!(snapshot.connect_fail_ms, None);
+    }
+
+    #[tokio::test]
+    async fn an_lr2_course_is_not_a_failed_ir_fetch() {
+        let mut select_ir = SelectIrRanking::default();
+        let target = SelectCourseIrTarget {
+            library_course_id: None,
+            local_course_score_id: None,
+            course_hash: "ab".repeat(32),
+            rian_course_hash_v1: "cd".repeat(32),
+            bms_ir_course_key: Some("ef".repeat(48)),
+            gauge: "Class".to_string(),
+            ln_policy: "auto".to_string(),
+            rule_mode: RuleMode::Lr2,
+        };
+        let config = ir_config(true);
+        let (_temp, root) = missing_profile_root("lr2-course");
+        select_ir.context = "course-context".to_string();
+        select_ir.course_pending = Some((target.clone(), Instant::now() - FETCH_DEBOUNCE * 2));
+        select_ir.update_course(&config, &root, "course-context", Some(target.clone()));
+        for _ in 0..200 {
+            if select_ir.course_cache.contains_key(&target) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            select_ir.update_course(&config, &root, "course-context", Some(target.clone()));
+        }
+        assert!(select_ir.course_cache.contains_key(&target));
+        let snapshot = select_ir.course_snapshot_for(&config, Some(&target));
+        assert_eq!(snapshot.state, SkinIrState::Offline);
+        assert_eq!(snapshot.connect_fail_ms, None);
     }
 
     #[test]

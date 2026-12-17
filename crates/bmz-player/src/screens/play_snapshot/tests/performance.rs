@@ -84,7 +84,7 @@ fn profile_judged_projection_copy() -> anyhow::Result<()> {
             &profile,
             PlaySessionOptions::default(),
         );
-        session.judge.judged_notes.extend((1..=count).map(|id| (NoteId(id), Judge::PGreat)));
+        session.judge.core.judged_notes.extend((1..=count).map(|id| (NoteId(id), Judge::PGreat)));
         let cache = PlayRenderSnapshotCache::from_chart(&session.chart);
         let mut pool = PlayfieldProjection::pool(&session, &cache);
         let projection = Arc::get_mut(&mut pool[0]).unwrap();

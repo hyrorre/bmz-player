@@ -15,6 +15,7 @@ ir-bokutachi-no-change = 未確認新增成績（重複等原因）
 ir-bokutachi-pending = 等待登錄確認
 ir-bokutachi-accepted = 已受理，正在確認登錄
 ir-bokutachi-no-ranking = 此結果無法顯示 Bokutachi 排行榜。
+ir-lr2-local-only = LR2 的成績僅限本機，因此不顯示 IR 排行榜。
 profile-ir-delete-key = 刪除 API 金鑰
 profile-ir-check-key = 檢查連線
 settings-language-label = 語言

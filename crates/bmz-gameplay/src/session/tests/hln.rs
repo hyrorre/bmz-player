@@ -190,7 +190,7 @@ fn hln_body_failure_discards_a_later_press_from_timing_auto_adjust() {
     let press = InputEvent { lane: Lane::Key2, ..human_press(TimeUs(1_002_000)) };
     let events = process_session_input(&mut session, press);
 
-    assert_eq!(session.judge.judged_notes.get(&NoteId(3)), Some(&Judge::PGreat));
+    assert_eq!(session.judge.core.judged_notes.get(&NoteId(3)), Some(&Judge::PGreat));
     assert!(events.is_empty());
     assert_eq!(session.state, PlayState::Failed);
     assert_eq!(session.input_offset_auto_adjust, sample);
@@ -269,6 +269,7 @@ fn hln_independent_battle_autoplay_matches_primary() {
         lane_key_hold: std::array::from_fn(|_| Default::default()),
         lane_hcn_timer: std::array::from_fn(|_| Default::default()),
         last_hcn_gauge_at: None,
+        lane_hcn_gauge_at: std::array::from_fn(|_| None),
     });
     let mut audio = TestAudio::default();
     at(&mut session, 1_000_000);

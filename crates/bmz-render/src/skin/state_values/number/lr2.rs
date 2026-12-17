@@ -74,12 +74,12 @@ pub(in crate::skin) fn lr2_number(id: i32, state: &SkinDrawState) -> Option<i64>
             }
             Some(i64::from(state.select_ex_score?) - state.rival_ex_score?)
         }
-        100 => Some(lr2_point_score(
+        100 => Some(lr2_play_point_score(
+            state,
             counts.pgreat,
             counts.great,
             counts.good,
             state.total_notes,
-            state.key_mode,
         )),
         107 => Some(lr2_gauge(state.gauge)),
         // EX difference to the 2P player; in single play LR2's 2P is the target ghost.
@@ -184,6 +184,21 @@ pub(in crate::skin) fn lr2_player_number_diverges(id: i32) -> bool {
     matches!(id, 100 | 107 | 108 | 109 | 114)
 }
 
+/// The normal SCORE of the play: OpenLR2's formula under the LR2 rule, and the LR2 skin's own
+/// rounding of the best score under the others. Both show 5 and 10 keys halved.
+fn lr2_play_point_score(
+    state: &SkinDrawState,
+    pgreat: u32,
+    great: u32,
+    good: u32,
+    total_notes: u32,
+) -> i64 {
+    if state.rule_mode_index == crate::snapshot::LR2_RULE_MODE_INDEX {
+        return i64::from(lr2_rule_point_score(state, pgreat, great, good, total_notes));
+    }
+    lr2_point_score(pgreat, great, good, total_notes, state.key_mode)
+}
+
 /// LR2's score: (PG*4 + GR*2 + GD) * 50000 / notes, halved in 10-point steps
 /// outside 7/14 keys.
 fn lr2_point_score(pgreat: u32, great: u32, good: u32, total_notes: u32, key_mode: KeyMode) -> i64 {
@@ -267,12 +282,12 @@ fn lr2_player_number(
     let final_rate = if total > 0 { ex * 10_000 / total } else { 0 };
     let counts = opponent.judge_counts;
     match number {
-        120 => lr2_point_score(
+        120 => lr2_play_point_score(
+            state,
             counts.pgreat,
             counts.great,
             counts.good,
             opponent.total_notes,
-            state.key_mode,
         ),
         121 => ex,
         122 => current_rate / 100,

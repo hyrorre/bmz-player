@@ -239,16 +239,9 @@ pub(super) fn add_extra_notes(
     if depth == 0 || chart.bgm_events.is_empty() {
         return false;
     }
-    let Some(first_id) = chart
-        .lane_notes
-        .iter()
-        .flatten()
-        .map(|note| note.id.0)
-        .chain(chart.long_notes.iter().flat_map(|pair| [pair.start_note_id.0, pair.end_note_id.0]))
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-    else {
+    // The ID the caller took as `apply_extra_note_assist`'s first one: after every note and every
+    // OpenLR2 time of the chart.
+    let Some(first_id) = super::highest_note_id(chart).checked_add(1) else {
         return false;
     };
     let lanes: Vec<_> = chart

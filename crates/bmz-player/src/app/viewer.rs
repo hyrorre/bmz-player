@@ -1355,6 +1355,107 @@ mod tests {
         }
     }
 
+    /// O17-1: an LR2 chart whose KEY1 is stored out of time order (LN end 2002, taps 2002.25 and
+    /// 2001.5 ms), imported and built as an AUTOPLAY BATTLE: the 2P lanes score each note once
+    /// whether the play starts at 0 or is seeked to 2001 / 2002 / 2003 ms.
+    #[test]
+    fn viewer_battle_seek_scores_a_2p_note_stored_after_the_resume_cursor_once() {
+        use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+        use bmz_chart::model::LongNotePair;
+        use bmz_core::ids::NoteId;
+        use bmz_gameplay::session::{advance_session_frame, prepare_viewer_seek};
+
+        let text = "#BPM 120\n#WAV01 key.wav\n#00004:00\n#00051:0001\n#00102:0.001\n\
+                    #00111:00000001\n#00202:0.001\n#00251:01\n#00211:0001000000000000\n\
+                    #00311:0101\n";
+        let path = std::path::Path::new("o17.bms");
+        let source = BmsRandomSource::Lr2Seed(1);
+        let mut imported = import_chart_bytes_with_assets(
+            path,
+            text.as_bytes(),
+            source.clone(),
+            AssetLookup::Declared,
+        )
+        .unwrap();
+        bmz_chart::import::openlr2::apply_from_bytes(
+            &mut imported.chart,
+            path,
+            text.as_bytes(),
+            &source,
+            None,
+        )
+        .unwrap();
+        let mut chart = imported.chart;
+        // The Battle presentation: KEY1 duplicated to the display-only 2P lane KEY8.
+        let copies: Vec<_> = chart.lane_notes[Lane::Key1.index()]
+            .iter()
+            .map(|note| bmz_chart::model::NoteEvent {
+                lane: Lane::Key8,
+                id: NoteId(note.id.0 + 100),
+                ..note.clone()
+            })
+            .collect();
+        chart.lane_notes[Lane::Key8.index()] = copies;
+        let pairs: Vec<_> = chart
+            .long_notes
+            .iter()
+            .map(|pair| LongNotePair {
+                lane: Lane::Key8,
+                start_note_id: NoteId(pair.start_note_id.0 + 100),
+                end_note_id: NoteId(pair.end_note_id.0 + 100),
+                ..pair.clone()
+            })
+            .collect();
+        chart.long_notes.extend(pairs);
+        chart.metadata.key_mode = KeyMode::K14;
+        let chart = Arc::new(chart);
+        let mut profile = ProfileConfig::new_default("test", "Test", 1);
+        profile.play.rule_mode = bmz_gameplay::rule::RuleMode::Lr2;
+        let build = || {
+            let options = play_session_options_from_start(
+                &AppConfig::default(),
+                PlayStartOptions {
+                    session_mode: SessionMode::AutoplayBattle,
+                    autoplay: true,
+                    ..Default::default()
+                },
+            );
+            build_viewer_seek_session(
+                chart.clone(),
+                0,
+                KeyMode::K7,
+                &profile,
+                options,
+                SharedInputBackend::default(),
+                None,
+            )
+        };
+        let play = |mut session: bmz_gameplay::session::GameSession, from: i64| {
+            let mut audio = bmz_audio::engine::AudioEngine::new(48_000);
+            let mut now = from;
+            while now <= 6_000_000 {
+                session.audio_clock.pause_at(TimeUs(now));
+                advance_session_frame(&mut session, &mut audio);
+                now += 16_667;
+            }
+            let opponent = session.opponent.score.as_ref().unwrap();
+            (
+                session.score.ex_score(),
+                session.score.past_notes,
+                opponent.ex_score(),
+                opponent.past_notes,
+                opponent.judges.fast_pgreat + opponent.judges.slow_pgreat,
+            )
+        };
+        let full = play(build(), 0);
+        assert_eq!(full.2, full.0, "{full:?}");
+        for seek in [2_001_000, 2_002_000, 2_003_000] {
+            let mut session = build();
+            prepare_viewer_seek(&mut session, TimeUs(seek));
+            assert_eq!(play(session, seek), full, "seek {seek}");
+        }
+    }
+
     #[test]
     #[ignore = "release CPU benchmark; run alone with --ignored --nocapture"]
     fn profile_replay_seek_chart_index() {
@@ -1463,9 +1564,9 @@ mod tests {
                 session.gauge,
                 format!("{:?}", session.score),
                 format!("{:?}", session.lane_key_hold),
-                format!("{:?}", session.judge.lanes[Lane::Key1.index()].active_long),
+                format!("{:?}", session.judge.core.lanes[Lane::Key1.index()].active_long),
             );
-            assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_some());
+            assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_some());
             match &reference {
                 Some(reference) => assert_eq!(reference, &signature),
                 None => reference = Some(signature),

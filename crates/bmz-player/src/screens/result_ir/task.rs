@@ -61,7 +61,12 @@ pub fn cached_result_ir_state(
         submit: IrSubmitState::Done { submitted: 0, failed: 0, message: None, status: None },
         provider_submissions: Vec::new(),
         local_submission_notice: None,
-        global: RankingLoadState::Loading,
+        // LR2 rankings are local only: nothing is fetched, so nothing is loading.
+        global: if rule_mode == RuleMode::Lr2 {
+            RankingLoadState::NotRequested
+        } else {
+            RankingLoadState::Loading
+        },
         self_and_rivals: RankingLoadState::NotRequested,
         active_tab: ResultRankingTab::Global,
         chart_restricted: false,

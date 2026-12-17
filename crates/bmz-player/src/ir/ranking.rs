@@ -7,6 +7,19 @@ use crate::select_options::DoubleOptionScoreBucket;
 use bmz_gameplay::rule::RuleMode;
 use std::path::{Path, PathBuf};
 
+/// The LR2 rule keeps its rankings local: no ranking is requested from an IR. This is a refusal
+/// made before any communication, not a failed one, so screens treat it as "not fetched".
+#[derive(Debug)]
+pub(crate) struct LocalOnlyRule;
+
+impl std::fmt::Display for LocalOnlyRule {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("LR2 rankings are local only")
+    }
+}
+
+impl std::error::Error for LocalOnlyRule {}
+
 #[derive(Debug, Clone)]
 pub struct ChartRankingQuery {
     pub(crate) local_score_id: Option<i64>,
@@ -42,6 +55,9 @@ pub(crate) async fn fetch_course_ranking(
     base_url: &str,
     target: &CourseRankingTarget,
 ) -> anyhow::Result<IrCourseRankingResult> {
+    if target.rule_mode == RuleMode::Lr2 {
+        return Err(LocalOnlyRule.into());
+    }
     let check = || {
         super::folder_privacy::check_course(
             profile_root,
@@ -131,6 +147,9 @@ pub(crate) async fn fetch_ranking_with_limit(
     scope: IrRankingScope,
     limit: u32,
 ) -> anyhow::Result<IrRankingResult> {
+    if query.rule_mode == RuleMode::Lr2 {
+        return Err(LocalOnlyRule.into());
+    }
     let guard = super::folder_privacy::RequestPrivacy::Chart {
         profile_root: query.profile_root.clone(),
         local_score_id: query.local_score_id,

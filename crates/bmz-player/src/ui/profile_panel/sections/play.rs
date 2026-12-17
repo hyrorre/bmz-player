@@ -23,7 +23,7 @@ pub(in crate::ui::profile_panel) fn build_profile_play_section(
             egui::ComboBox::new("profile_rule", tr!(text, "profile-play-rule"))
                 .selected_text(profile.play.rule_mode.display_name())
                 .show_ui(ui, |ui| {
-                    for rule in RuleMode::ALL {
+                    for rule in RuleMode::ALL.into_iter().chain([RuleMode::Lr2]) {
                         ui.selectable_value(&mut selected, rule, rule.display_name());
                     }
                 });

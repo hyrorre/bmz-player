@@ -173,6 +173,12 @@ impl ResultIrTarget {
         matches!(self, Self::Course { .. })
     }
 
+    fn rule_mode(&self) -> RuleMode {
+        match self {
+            Self::Chart { rule_mode, .. } | Self::Course { rule_mode, .. } => *rule_mode,
+        }
+    }
+
     fn submission_job(&self) -> (IrJobKind, i64) {
         match self {
             Self::Chart { local_score_id, .. } => (IrJobKind::Score, *local_score_id),
@@ -208,6 +214,10 @@ impl ResultIrTarget {
 
 impl ResultIrTaskQuery {
     fn supports_scope(&self, scope: IrRankingScope) -> bool {
+        // LR2 rankings are local only: nothing is requested, so nothing can fail.
+        if self.target.rule_mode() == RuleMode::Lr2 {
+            return false;
+        }
         if crate::ir::bokutachi::is_provider(&self.provider) {
             return self.ranking_primary
                 && scope == IrRankingScope::Global
@@ -519,6 +529,11 @@ impl ResultIrState {
         self.query.supports_scope(scope_for_tab(tab))
     }
 
+    /// LR2 results keep their rankings local: no ranking is requested from an IR.
+    pub fn is_lr2_local_only(&self) -> bool {
+        self.query.target.rule_mode() == RuleMode::Lr2
+    }
+
     pub fn is_course(&self) -> bool {
         self.query.target.is_course()
     }
@@ -689,6 +704,74 @@ use snapshot::*;
 use task::*;
 #[cfg(test)]
 mod tests {
+    /// O16-5: LR2 rankings are local only. A Result of an LR2 chart or course requests no ranking
+    /// and shows no failed connection: the skin sees a row without a ranking target.
+    #[test]
+    fn an_lr2_result_requests_no_ranking_and_shows_no_failure() {
+        let targets = [
+            ResultIrTarget::Chart {
+                played_kaleid: None,
+                local_score_id: 1,
+                chart_sha256_hex: "chart".to_string(),
+                chart_md5_hex: None,
+                ln_policy: LnScorePolicy::AutoLn,
+                double_option: DoubleOptionScoreBucket::Off,
+                rule_mode: RuleMode::Lr2,
+                bokutachi_game: None,
+            },
+            ResultIrTarget::Course {
+                library_course_id: None,
+                entry_kaleid: Vec::new(),
+                local_score_id: 1,
+                course_hash: "course".to_string(),
+                rian_course_hash_v1: "course".to_string(),
+                bms_ir_course_key: None,
+                gauge: "Class".to_string(),
+                ln_policy: "auto".to_string(),
+                rule_mode: RuleMode::Lr2,
+            },
+        ];
+        for target in targets {
+            let (sender, receiver) = channel::<ResultIrEvent>();
+            let mut state = ResultIrState {
+                local_submission_notice: None,
+                submit: IrSubmitState::Sending,
+                provider_submissions: Vec::new(),
+                global: RankingLoadState::NotRequested,
+                self_and_rivals: RankingLoadState::NotRequested,
+                active_tab: ResultRankingTab::Global,
+                chart_restricted: false,
+                ir_connect_begin_at: None,
+                ir_connect_success_at: None,
+                ir_connect_fail_at: None,
+                provider_name: bmz_render::scene::ResultIrRankingName::default(),
+                user_name: bmz_render::scene::ResultIrRankingName::default(),
+                global_skin_scroll_offset: 0,
+                self_and_rivals_skin_scroll_offset: 0,
+                source: super::ResultIrSource::Submission,
+                _bokutachi_result_lifetime: None,
+                query: ResultIrTaskQuery {
+                    profile_root: PathBuf::new(),
+                    provider: "bmz-official".to_string(),
+                    account_id: "account-1".to_string(),
+                    base_url: "https://ir.example.test".to_string(),
+                    ranking_primary: true,
+                    target,
+                },
+                sender,
+                receiver,
+            };
+            assert!(state.is_lr2_local_only());
+            assert!(!state.supports_tab(ResultRankingTab::Global));
+            assert!(!state.supports_tab(ResultRankingTab::SelfAndRivals));
+            state.request_scope(IrRankingScope::Global);
+            assert!(matches!(state.global, RankingLoadState::NotRequested));
+            let snapshot = state.skin_snapshot();
+            assert_eq!(snapshot.state, bmz_render::scene::ResultIrState::Offline);
+            assert_eq!(snapshot.connect_fail_ms, None);
+        }
+    }
+
     use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::sync::mpsc::channel;

@@ -41,6 +41,10 @@ pub struct ChartMetadata {
     pub kaleid: crate::kaleid::KaleidProvenance,
     /// Counts of the original chart retained when BATTLE AS transforms it for scoring.
     pub source_note_counts: Option<ChartNoteCounts>,
+    /// The first player's note count of a G-BATTLE chart whose second-player lanes copy the first
+    /// player's chart (no opponent given): the count before the copy, plus what the assists changed
+    /// on the first player's lanes. `None` for every other chart.
+    pub battle_first_player_total: Option<u32>,
     /// Amount already added to the source timeline to make room for the first note.
     pub start_note_margin: TimeUs,
     pub free_zones: Vec<FreeZone>,
@@ -48,6 +52,12 @@ pub struct ChartMetadata {
     pub isolated_sound_sources: std::collections::BTreeMap<u32, u32>,
     pub conditional: Option<std::sync::Arc<crate::conditional::ConditionalProgram>>,
     pub conditional_bgm_keys: Vec<crate::conditional::BgmKey>,
+    /// LR2: OpenLR2's double `realTiming` (ms) of each lane object, for the
+    /// judge comparisons that depend on its exact value. `time` is floored to µs.
+    pub legacy_note_ms: Option<std::sync::Arc<std::collections::HashMap<NoteId, f64>>>,
+    /// LR2: OpenLR2's `song_runtime` (ms), the length its result graphs
+    /// are sampled over.
+    pub legacy_song_runtime_ms: Option<f64>,
     pub conditional_evaluation_times: Vec<TimeUs>,
     pub conditional_revision: usize,
     /// File syntax used to import the chart. Runtime transforms preserve this provenance.
@@ -158,11 +168,14 @@ impl Default for ChartMetadata {
         Self {
             kaleid: Default::default(),
             source_note_counts: None,
+            battle_first_player_total: None,
             start_note_margin: TimeUs(0),
             free_zones: Vec::new(),
             isolated_sound_sources: Default::default(),
             conditional: None,
             conditional_bgm_keys: Vec::new(),
+            legacy_note_ms: None,
+            legacy_song_runtime_ms: None,
             conditional_evaluation_times: Vec::new(),
             conditional_revision: 0,
             source_format: ChartSourceFormat::Unknown,
@@ -587,6 +600,15 @@ impl PlayableChart {
 
     pub fn notes_for_lane(&self, lane: Lane) -> &[NoteEvent] {
         &self.lane_notes[lane.index()]
+    }
+
+    /// The index of the first note of `lane` whose time is not before `time`, in stored order.
+    /// A stored order that is not sorted by time (OpenLR2 stores sub-millisecond neighbours by
+    /// their truncated milliseconds) has no partition point, so this takes the first one, which
+    /// never skips a note at or after `time`. For a sorted lane it equals `partition_point`.
+    pub fn first_note_index_at_or_after(&self, lane: Lane, time: TimeUs) -> usize {
+        let notes = self.notes_for_lane(lane);
+        notes.iter().position(|note| note.time >= time).unwrap_or(notes.len())
     }
 
     pub fn note_by_id(&self, id: NoteId) -> Option<&NoteEvent> {

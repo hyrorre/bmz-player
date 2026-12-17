@@ -15,6 +15,7 @@ ir-bokutachi-no-change = 新規追加なし（重複等）
 ir-bokutachi-pending = 登録確認待ち
 ir-bokutachi-accepted = 受付済み・登録確認中
 ir-bokutachi-no-ranking = このリザルトではBokutachiのランキングを表示できません。
+ir-lr2-local-only = LR2のスコアはローカル専用のため、IRランキングは表示しません。
 profile-ir-delete-key = APIキーを削除
 profile-ir-check-key = 接続を再確認
 settings-language-label = 言語

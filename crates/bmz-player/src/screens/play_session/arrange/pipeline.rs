@@ -1,4 +1,5 @@
 use super::*;
+use crate::assist::next_note_id;
 
 /// Compute only a fixed permutation; never draw a missing seed or import a chart.
 pub(crate) fn preview_arrange_pattern(
@@ -492,6 +493,8 @@ pub(super) fn apply_battle_double_option(chart: &mut PlayableChart) {
             .collect();
         chart.lane_notes[dest_index].extend(clones);
     }
+    // A copy is judged at its source's OpenLR2 time.
+    copy_legacy_note_times(chart, None, &cloned_ids);
 
     let source_to_dest: std::collections::HashMap<_, _> = battle_pairs(source, next_mode).collect();
     let mut cloned_long_notes = Vec::new();
@@ -557,6 +560,7 @@ pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &
             .collect();
         chart.lane_notes[destination.index()] = notes;
     }
+    copy_legacy_note_times(chart, Some(opponent), &cloned_ids);
     let source_to_destination: std::collections::HashMap<_, _> =
         battle_pairs(source, next_mode).collect();
     for pair in &opponent.long_notes {
@@ -593,19 +597,27 @@ pub(super) fn apply_battle_opponent_chart(chart: &mut PlayableChart, opponent: &
     chart.metadata.key_mode = next_mode;
 }
 
-pub(crate) fn second_player_lane_mask(mode: KeyMode) -> [bool; LANE_COUNT] {
-    Lane::ALL.map(|lane| mode.is_second_player(lane))
+/// Gives each copy (`copies`: source note ID to the copy's ID) the OpenLR2 time of its source.
+/// The source is a note of `from`, or of `chart` itself when that is `None`. A chart with no
+/// such times (not LR2, or a dynamic conditional) is left alone.
+fn copy_legacy_note_times(
+    chart: &mut PlayableChart,
+    from: Option<&PlayableChart>,
+    copies: &std::collections::HashMap<NoteId, NoteId>,
+) {
+    let source = from.unwrap_or(chart).metadata.legacy_note_ms.clone();
+    let Some(source) = source else { return };
+    let copied: Vec<_> =
+        copies.iter().filter_map(|(old, new)| source.get(old).map(|&ms| (*new, ms))).collect();
+    if copied.is_empty() {
+        return;
+    }
+    let table = chart.metadata.legacy_note_ms.get_or_insert_with(Default::default);
+    std::sync::Arc::make_mut(table).extend(copied);
 }
 
-pub(super) fn next_note_id(chart: &PlayableChart) -> NoteId {
-    let lane_max = chart.lane_notes.iter().flatten().map(|note| note.id.0).max().unwrap_or(0);
-    let long_max = chart
-        .long_notes
-        .iter()
-        .flat_map(|pair| [pair.start_note_id.0, pair.end_note_id.0])
-        .max()
-        .unwrap_or(0);
-    NoteId(lane_max.max(long_max).saturating_add(1))
+pub(crate) fn second_player_lane_mask(mode: KeyMode) -> [bool; LANE_COUNT] {
+    Lane::ALL.map(|lane| mode.is_second_player(lane))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

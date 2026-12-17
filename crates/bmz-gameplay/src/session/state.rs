@@ -171,11 +171,14 @@ pub struct BgmScheduler {
 pub struct AutoKeysoundScheduler {
     pub next_note_index: [usize; LANE_COUNT],
     pub(super) skip: std::collections::HashSet<(NoteId, SoundId)>,
+    /// A seek's start: a note before it is never scheduled, wherever it is stored (a lane stored
+    /// out of time order can keep one behind the resume cursor).
+    not_before: Option<TimeUs>,
 }
 
 impl Default for AutoKeysoundScheduler {
     fn default() -> Self {
-        Self { next_note_index: [0; LANE_COUNT], skip: Default::default() }
+        Self { next_note_index: [0; LANE_COUNT], skip: Default::default(), not_before: None }
     }
 }
 
@@ -418,6 +421,9 @@ pub struct GameSession {
     pub natural_result_settled_at: Option<TimeUs>,
     /// HCN ゲージ増減の前回更新時刻。
     pub last_hcn_gauge_at: Option<TimeUs>,
+    /// LR2: how far each lane was integrated when an edge of its own took it past the
+    /// poll's time. Lanes without one are integrated to `last_hcn_gauge_at`.
+    pub lane_hcn_gauge_at: [Option<TimeUs>; LANE_COUNT],
 }
 
 /// A silent judge of the same performed chart. Only the primary session owns
@@ -540,6 +546,9 @@ pub struct BattleOpponentSession {
     pub lane_key_hold: [LaneKeyHold; LANE_COUNT],
     pub lane_hcn_timer: [Option<HcnLaneTimer>; LANE_COUNT],
     pub last_hcn_gauge_at: Option<TimeUs>,
+    /// LR2: how far each lane was integrated when an edge of its own took it past the
+    /// poll's time. Lanes without one are integrated to `last_hcn_gauge_at`.
+    pub lane_hcn_gauge_at: [Option<TimeUs>; LANE_COUNT],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -822,10 +831,10 @@ impl GameSession {
 impl AutoKeysoundScheduler {
     /// Skip notes before the seek position while keeping notes exactly on the boundary.
     pub fn starting_at(chart: &PlayableChart, start_time: TimeUs) -> Self {
-        let mut scheduler = Self::default();
+        let mut scheduler = Self { not_before: Some(start_time), ..Self::default() };
         for &lane in chart.metadata.key_mode.active_lanes() {
             scheduler.next_note_index[lane.index()] =
-                chart.notes_for_lane(lane).partition_point(|note| note.time < start_time);
+                chart.first_note_index_at_or_after(lane, start_time);
         }
         scheduler
     }
@@ -859,6 +868,9 @@ impl AutoKeysoundScheduler {
                 self.next_note_index[lane_index] += 1;
 
                 if !note.kind.is_scheduled_keysound() {
+                    continue;
+                }
+                if self.not_before.is_some_and(|start| note.time < start) {
                     continue;
                 }
 

@@ -66,6 +66,8 @@ pub struct IrLocalUploadReport {
     pub skipped_course_stage: u32,
     pub skipped_folder_ir_disabled: u32,
     pub skipped_autoplay: u32,
+    /// LR2 scores stay local: they are never sent to an IR.
+    pub skipped_legacy: u32,
     pub missing_replays: u32,
     /// 読み取り・payload作成に失敗して飛ばした履歴数。詳細は `messages`。
     pub skipped_invalid: u32,
@@ -173,6 +175,10 @@ pub(crate) fn enqueue_local_score_jobs_with_scan(
                 }
             };
 
+            if row.rule_mode == bmz_gameplay::rule::RuleMode::Lr2.as_str() {
+                report.skipped_legacy += 1;
+                continue;
+            }
             if folder_privacy.blocks_history(
                 score_db,
                 library_db,

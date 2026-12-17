@@ -37,7 +37,7 @@ impl RuntimeProbe {
                 crate::screens::play_finish::play_result_from_session(session),
                 &session.replay_recorder.events,
                 &session.gauge,
-                &session.judge.lanes,
+                &session.judge.core.lanes,
                 details,
                 session.offsets,
                 &session.hit_error_ring,

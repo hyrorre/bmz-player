@@ -64,7 +64,7 @@ fn add_ln_is_visible_and_shows_its_hold_with_or_without_extra_notes() {
         assert_eq!(held.visible_long_notes[0].body_state, LongBodyState::Processing);
 
         session.judge.process_input(&session.chart, input(InputKind::Release, end));
-        assert_eq!(session.judge.judged_notes.get(&id), Some(&Judge::PGreat));
+        assert_eq!(session.judge.core.judged_notes.get(&id), Some(&Judge::PGreat));
     }
 }
 
@@ -161,8 +161,8 @@ fn negative_bpm_fold_keeps_the_missed_hln_body_until_its_end() {
     let mut session = build_game_session(Arc::new(chart), &profile, PlaySessionOptions::default());
     session.hispeed = 1.0;
     session.judge.process_misses(&session.chart, TimeUs(900_000));
-    assert_eq!(session.judge.judged_notes.get(&NoteId(1)), Some(&Judge::Poor));
-    assert!(session.judge.lanes[Lane::Key1.index()].active_long.is_none());
+    assert_eq!(session.judge.core.judged_notes.get(&NoteId(1)), Some(&Judge::Poor));
+    assert!(session.judge.core.lanes[Lane::Key1.index()].active_long.is_none());
 
     let after = build_render_snapshot(&session, TimeUs(1_010_000), &[], None);
     assert_eq!(after.visible_long_notes.len(), 1);

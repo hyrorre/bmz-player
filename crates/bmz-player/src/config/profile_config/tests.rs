@@ -15,6 +15,28 @@ fn additional_rules_default_off_and_follow_the_selected_primary() {
     assert_eq!(restored.play.additional_rules, [RuleMode::Beatoraja]);
 }
 
+/// LR2 is never an additional rule: leaving it as the primary rule does not add it, and a
+/// stored LR2 entry is dropped on load.
+#[test]
+fn legacy_never_becomes_an_additional_rule() {
+    use bmz_gameplay::rule::RuleMode;
+    let mut profile = ProfileConfig::new_default("default", "Player", 0);
+    profile.play.rule_mode = RuleMode::Lr2;
+    profile.play.additional_rules = vec![RuleMode::Beatoraja];
+    profile.play.set_primary_rule(RuleMode::Beatoraja);
+    assert_eq!(profile.play.rule_mode, RuleMode::Beatoraja);
+    assert!(profile.play.additional_rules.is_empty(), "{:?}", profile.play.additional_rules);
+
+    let mut value =
+        toml::Value::try_from(ProfileConfig::new_default("default", "Player", 0)).unwrap();
+    value["play"].as_table_mut().unwrap().insert(
+        "additional_rules".into(),
+        toml::Value::try_from(vec![RuleMode::Lr2, RuleMode::Dx]).unwrap(),
+    );
+    let decoded: ProfileConfig = value.try_into().unwrap();
+    assert_eq!(decoded.play.additional_rules, [RuleMode::Dx]);
+}
+
 #[test]
 fn freq_audio_mode_defaults_for_old_profiles_and_roundtrips() {
     use bmz_core::freq::FreqAudioMode;
