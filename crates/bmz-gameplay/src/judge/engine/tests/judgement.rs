@@ -44,6 +44,37 @@ fn legacy_bad_recursion_scores_the_next_ln_as_a_single_note() {
 }
 
 #[test]
+fn legacy_held_hln_does_not_interrupt_tap_bad_recursion() {
+    let mut chart = chart_with_long_start(TimeUs(500_000), TimeUs(2_000_000));
+    chart.long_notes[0].mode = Some(LongNoteMode::Hln);
+    let notes = &mut chart.lane_notes[Lane::Key1.index()];
+    for (id, time) in [(3, 950_000), (4, 1_000_000), (5, 1_150_000)] {
+        let tap = NoteEvent {
+            id: NoteId(id),
+            kind: NoteKind::Tap,
+            time: TimeUs(time),
+            ..notes[0].clone()
+        };
+        notes.insert(notes.len() - 1, tap);
+    }
+    chart.total_notes = 4;
+    let window = crate::judge::window::note_judge_window_for_rule_mode(KeyMode::K7, RuleMode::Lr2);
+    let mut engine = JudgeEngine::new_with_rule_mode(window, RuleMode::Lr2);
+    let head = engine.process_input(&chart, press_at(TimeUs(500_000)));
+    let taps = engine.process_input(&chart, press_at(TimeUs(1_150_000)));
+    let tail = engine.advance_hln(&chart, TimeUs(2_000_000));
+    let scored = head
+        .events
+        .iter()
+        .chain(&taps.events)
+        .chain(&tail.events)
+        .filter(|event| event.advances_score)
+        .map(|event| (event.note_id.unwrap().0, event.judge))
+        .collect::<Vec<_>>();
+    assert_eq!(scored, [(3, Judge::Bad), (4, Judge::Bad), (5, Judge::PGreat), (1, Judge::PGreat)]);
+}
+
+#[test]
 fn legacy_recursive_bad_stops_at_an_extended_hold_and_scores_its_end_once() {
     for mode in [LongNoteMode::Cn, LongNoteMode::Hcn, LongNoteMode::Hln] {
         let mut chart = chart_with_long_start(TimeUs(1_300_000), TimeUs(2_000_000));
