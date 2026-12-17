@@ -40,6 +40,7 @@ pub mod discord_presence;
 pub mod distribution;
 #[cfg(unix)]
 mod external_process;
+mod filename_template;
 pub mod gameplay_runtime;
 pub mod generated_preview;
 pub mod i18n;
@@ -61,6 +62,7 @@ pub mod random_option_seed;
 pub mod random_trainer;
 pub mod replay_cmd;
 pub mod screens;
+mod screenshot_filename;
 pub mod select_detail_options;
 pub mod select_options;
 pub mod skin_audio;

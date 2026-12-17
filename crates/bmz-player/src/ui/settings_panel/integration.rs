@@ -1,4 +1,80 @@
 use super::*;
+use crate::config::app_config::{ScreenshotConfig, ScreenshotScene};
+
+fn build_screenshot_filename_settings(
+    ui: &mut egui::Ui,
+    config: &mut ScreenshotConfig,
+    text: Localizer,
+) {
+    egui::CollapsingHeader::new(tr!(text, "settings-screenshot-filename")).show(ui, |ui| {
+        ui.label(tr!(text, "settings-screenshot-filename-help"));
+        ui.horizontal_wrapped(|ui| {
+            for token in [
+                "{date}",
+                "{time}",
+                "{timestamp}",
+                "{scene}",
+                "{folder}",
+                "{title}",
+                "{subtitle}",
+                "{full_title}",
+                "{artist}",
+                "{subartist}",
+                "{full_artist}",
+                "{genre}",
+                "{level}",
+                "{table}",
+                "{play_level}",
+                "{clear}",
+                "{rank}",
+                "{ex_score}",
+                "{rate}",
+            ] {
+                ui.monospace(token);
+            }
+        });
+        for scene in ScreenshotScene::ALL {
+            let label = match scene {
+                ScreenshotScene::Select => tr!(text, "skin-scene-select"),
+                ScreenshotScene::Decide => tr!(text, "skin-scene-decide"),
+                ScreenshotScene::Play => tr!(text, "settings-screenshot-play"),
+                ScreenshotScene::Result => tr!(text, "skin-scene-result"),
+                ScreenshotScene::CourseResult => tr!(text, "skin-scene-course-result"),
+            };
+            ui.push_id(scene as u8, |ui| {
+                ui.label(label);
+                let mut template =
+                    config.filename_templates.get(&scene).cloned().unwrap_or_default();
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut template)
+                        .hint_text(scene.default_template())
+                        .desired_width(f32::INFINITY),
+                );
+                match crate::screenshot_filename::preview(&template, scene) {
+                    Ok(example) => {
+                        ui.small(
+                            tr!(text, "settings-screenshot-preview", "name" => example.as_str()),
+                        );
+                    }
+                    Err(error) => {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            tr!(text, "settings-screenshot-invalid"),
+                        )
+                        .on_hover_text(error.to_string());
+                    }
+                }
+                if edit.changed() {
+                    if template.is_empty() {
+                        config.filename_templates.remove(&scene);
+                    } else {
+                        config.filename_templates.insert(scene, template);
+                    }
+                }
+            });
+        }
+    });
+}
 
 pub(super) fn build_integration_settings_sections(
     ui: &mut egui::Ui,
@@ -107,6 +183,7 @@ pub(super) fn build_integration_settings_sections(
                     tr!(text, "settings-screenshot-copy-clipboard"),
                 );
             });
+            build_screenshot_filename_settings(ui, &mut config.screenshot, text);
         });
 
     SettingsSection::new(SettingsPage::InputDevices, tr!(text, "settings-input-backends-title"))

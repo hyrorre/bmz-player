@@ -4,6 +4,8 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+use crate::filename_template::{self, Part};
+
 pub const DEFAULT_VIDEO_OUTPUT: &str = "{table} {title} {subtitle}.mp4";
 
 pub(crate) fn resolve_video_output(
@@ -33,12 +35,15 @@ pub(crate) fn resolve_video_output_with_stamp(
         "output must have .mp4 extension"
     );
     let stem = name.get(..name.len().saturating_sub(4)).context("invalid output name")?;
-    let mut rest = stem;
     let mut expanded = String::new();
-    while let Some((literal, token)) = rest.split_once('{') {
-        ensure!(!literal.contains('}'), "unexpected closing brace in output template");
-        expanded.push_str(literal);
-        let (token, next) = token.split_once('}').context("unclosed output placeholder")?;
+    filename_template::visit(stem, |part| {
+        let token = match part {
+            Part::Literal(literal) => {
+                expanded.push_str(literal);
+                return Ok(());
+            }
+            Part::Placeholder(token) => token,
+        };
         let value = match token {
             "table" => table,
             "title" => title,
@@ -49,10 +54,8 @@ pub(crate) fn resolve_video_output_with_stamp(
         expanded.push_str(
             &crate::paths::sanitize_filename_component(value).replace('{', "｛").replace('}', "｝"),
         );
-        rest = next;
-    }
-    ensure!(!rest.contains('}'), "unexpected closing brace in output template");
-    expanded.push_str(rest);
+        Ok(())
+    })?;
     let mut expanded = crate::paths::sanitize_filename_component(
         &expanded.split_whitespace().collect::<Vec<_>>().join(" "),
     );
@@ -70,17 +73,7 @@ pub(crate) fn resolve_video_output_with_stamp(
     let end = expanded.floor_char_boundary(MAX_STEM);
     let stem = expanded[..end].trim_end_matches([' ', '.']);
     let stem = if stem.is_empty() { "Untitled" } else { stem };
-    let device = stem.split('.').next().unwrap_or(stem).to_ascii_uppercase();
-    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"].iter().any(|prefix| {
-            device.strip_prefix(prefix).is_some_and(|number| {
-                matches!(
-                    number,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        });
-    let prefix = if reserved { "_" } else { "" };
+    let prefix = if crate::paths::is_reserved_windows_filename(stem) { "_" } else { "" };
     Ok(path.with_file_name(format!("{prefix}{stem}.mp4")))
 }
 

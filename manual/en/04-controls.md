@@ -30,14 +30,11 @@ Assign a shortcut in Key Config → Common / Song Selection → RANDOM TRAINER t
 In Settings → **Song selection**, set **ESC exit hold time (ms)** to 0 to quit with a single press.
 Register another profile under Rivals on the same page to compare against past scores. Press 7 to cycle rivals and F5 to reload.
 
-Screenshot filenames start with the capture date and time. Decide and Play add the song title and
-subtitle. Result also adds the current clear type, such as `Hard` or `FullCombo`.
-When FREQ changes the playback rate, a multiplier such as `[1.50x]` appears before the title.
-The overall course Result uses the course title, while course Decide uses the stage's song title.
-The filename places the table symbol and level (such as `s15`) before the song title. If the table level is empty, it uses the chart level (such as `LEVEL12`) when available.
-Music Select adds the open folder's display name, omitted at the root.
-Empty subtitles are omitted. Invalid characters and long names are adjusted, and duplicate names get a number.
-Example: `20261105_203045_123_LEVEL12_Song_[ANOTHER]_Hard.png`.
+Screenshot filenames use beatoraja-style defaults. Select and Decide include the capture time and screen name. Play includes the level and song title. Results also include the clear type and rank. The overall course Result uses the course title.
+
+Edit the template for each screen under Integrations & capture → Screenshots → Filename templates. Clear a field to restore its default. When a chart has no table level, the filename uses its chart level, such as `LEVEL12`. When FREQ changes the playback rate, the song title includes a multiplier such as `[1.50x]`.
+
+Example: `20261207_234255_LEVEL12_Song [ANOTHER] HARD CLEAR AA.png`.
 
 ## Song select
 

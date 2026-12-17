@@ -269,6 +269,18 @@ pub struct ScreenshotConfig {
     pub dir: String,
     #[serde(default = "default_true")]
     pub copy_to_clipboard: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub filename_templates: BTreeMap<ScreenshotScene, String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotScene {
+    Select,
+    Decide,
+    Play,
+    Result,
+    CourseResult,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -452,7 +464,11 @@ fn default_obs_record_stop_wait_ms() -> u64 {
 
 impl Default for ScreenshotConfig {
     fn default() -> Self {
-        Self { dir: default_screenshot_dir(), copy_to_clipboard: true }
+        Self {
+            dir: default_screenshot_dir(),
+            copy_to_clipboard: true,
+            filename_templates: BTreeMap::new(),
+        }
     }
 }
 

@@ -62,6 +62,19 @@ pub(crate) fn sanitize_filename_component(value: &str) -> String {
     value.trim().trim_matches('.').trim().to_string()
 }
 
+pub(crate) fn is_reserved_windows_filename(stem: &str) -> bool {
+    let device = stem.split('.').next().unwrap_or(stem).to_ascii_uppercase();
+    matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            device.strip_prefix(prefix).is_some_and(|number| {
+                matches!(
+                    number,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        })
+}
+
 /// ライブラリへ保存するファイルシステムパスを正準化する。
 ///
 /// Windows の `canonicalize()` が付ける extended-length path prefix は

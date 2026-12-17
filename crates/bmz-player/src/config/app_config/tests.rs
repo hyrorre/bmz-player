@@ -131,6 +131,18 @@ fn app_config_defaults_screenshot_settings() {
 
     assert_eq!(config.screenshot.dir, "screenshots");
     assert!(config.screenshot.copy_to_clipboard);
+    assert!(config.screenshot.filename_templates.is_empty());
+}
+
+#[test]
+fn screenshot_templates_round_trip_with_scene_keys() {
+    let mut config = AppConfig::default();
+    config.screenshot.filename_templates.insert(ScreenshotScene::Result, "{clear} {rank}".into());
+    config.screenshot.filename_templates.insert(ScreenshotScene::CourseResult, "{title}".into());
+    let serialized = toml::to_string(&config).unwrap();
+    assert!(serialized.contains("[screenshot.filename_templates]"));
+    let loaded: AppConfig = toml::from_str(&serialized).unwrap();
+    assert_eq!(config.screenshot, loaded.screenshot);
 }
 
 #[test]
