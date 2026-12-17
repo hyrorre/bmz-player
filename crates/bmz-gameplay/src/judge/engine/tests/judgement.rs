@@ -150,7 +150,7 @@ fn legacy_recursive_bad_stops_at_an_extended_hold_and_scores_its_end_once() {
             [Judge::Bad, Judge::Bad]
         );
         assert_eq!(head.events[1].advances_score, mode != LongNoteMode::Hln);
-        assert_eq!(engine.core.lanes[Lane::Key1.index()].active_long.unwrap().mode, mode);
+        assert_eq!(engine.core.representative_long(Lane::Key1).unwrap().mode, mode);
         assert!(!engine.core.judged_notes.contains_key(&NoteId(4)));
         let before = engine.process_misses(&chart, TimeUs(1_900_000));
         let tail = engine.process_input(&chart, release_at(TimeUs(2_000_000)));

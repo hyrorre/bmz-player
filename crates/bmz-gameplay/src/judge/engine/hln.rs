@@ -7,6 +7,7 @@ use crate::judge::hold::{INTERVAL_US, integrate};
 pub(super) struct HlnState {
     initialized: bool,
     bodies: Vec<HlnBody>,
+    by_lane: Vec<Vec<usize>>,
     /// Latest chart head whose body has already been activated.
     pub(super) latest_captured_head: Option<TimeUs>,
     /// 鍵盤、方向未記録スクラッチ、上、下の押下を独立に保持する。
@@ -32,6 +33,7 @@ impl Default for HlnState {
         Self {
             initialized: false,
             bodies: Vec::new(),
+            by_lane: Vec::new(),
             latest_captured_head: None,
             held: [[0; 3]; LANE_COUNT],
         }
@@ -69,7 +71,7 @@ impl HlnState {
         }
     }
     pub(super) fn is_exhausted(&self) -> bool {
-        self.bodies.iter().all(|body| body.ended)
+        self.bodies.iter().all(|body| body.ended && body.active.is_none())
     }
 
     fn ensure(&mut self, chart: &PlayableChart) {
@@ -98,10 +100,41 @@ impl HlnState {
                     })
             })
             .collect();
+        self.by_lane.clear();
+        if !self.bodies.is_empty() {
+            self.by_lane.resize_with(LANE_COUNT, Vec::new);
+            for (i, body) in self.bodies.iter().enumerate() {
+                self.by_lane[chart.long_notes[body.pair_index].lane.index()].push(i);
+            }
+        }
     }
 }
 
 impl JudgeCore {
+    /// Lane holds own LN/CN/HCN. Each HLN owns its pending grade separately.
+    pub(crate) fn active_longs(&self, lane: Lane) -> impl Iterator<Item = &ActiveLongNote> {
+        self.lanes[lane.index()].active_long.iter().chain(
+            self.hln
+                .by_lane
+                .get(lane.index())
+                .into_iter()
+                .flatten()
+                .filter_map(|&index| self.hln.bodies[index].active.as_ref()),
+        )
+    }
+
+    /// Read-only representative for timers, key beams and lane routing.
+    pub fn representative_long(&self, lane: Lane) -> Option<&ActiveLongNote> {
+        self.active_longs(lane).next()
+    }
+
+    // A new press can reach another note during an HLN except when cancelling a release.
+    pub(super) fn blocks_press(&self, lane: Lane) -> bool {
+        self.representative_long(lane).is_some_and(|active| {
+            active.mode != LongNoteMode::Hln || active.pending_release.is_some()
+        })
+    }
+
     /// Seed the three scoring slots (undirected, up, down) without an attack.
     pub(crate) fn seed_hln_hold(&mut self, lane: Lane, slots: [bool; 3]) {
         self.hln.held[lane.index()] = slots.map(u16::from);
@@ -144,6 +177,7 @@ impl JudgeCore {
                 body.ended = true;
                 self.judged_notes.insert(pair.start_note_id, Judge::PGreat);
             } else if pair.start_time < at {
+                self.judged_notes.insert(pair.start_note_id, Judge::PGreat);
                 body.active = Some(make_active_long(
                     LongHead::at(chart, body.pair_index),
                     Judge::PGreat,
@@ -230,12 +264,6 @@ impl JudgeCore {
                         (active.start_judge, active.start_delta)
                     };
                     body.active = None;
-                    if self.lanes[idx]
-                        .active_long
-                        .is_some_and(|current| current.pair_index == body.pair_index)
-                    {
-                        self.lanes[idx].active_long = None;
-                    }
                     self.judged_notes.insert(pair.start_note_id, judge);
                     outcome.events.push(ln_final_event(pair.lane, active, judge, delta, final_at));
                 }
@@ -271,20 +299,6 @@ impl JudgeCore {
         }
         outcome.hold_ticks.sort_by_key(|event| (event.time, event.lane.index()));
         outcome.events.sort_by_key(|event| (event.time, event.lane.index()));
-        for &lane in chart.metadata.key_mode.active_lanes() {
-            if only.is_some_and(|only| only != lane) {
-                continue;
-            }
-            let idx = lane.index();
-            if self.lanes[idx].active_long.is_none_or(|active| active.mode == LongNoteMode::Hln) {
-                self.lanes[idx].active_long = self
-                    .hln
-                    .bodies
-                    .iter()
-                    .filter_map(|body| body.active)
-                    .find(|active| chart.long_notes[active.pair_index].lane == lane);
-            }
-        }
         outcome
     }
 
@@ -435,15 +449,6 @@ impl JudgeCore {
         let only = legacy.then_some(input.lane);
         if !hold_only {
             append_outcome(outcome, self.advance_hln_in(chart, input.time, only));
-        }
-        // 既存 HOLD timer / Auto keybeam 用のレーン代表。採点状態は pair に保持する。
-        if self.lanes[idx].active_long.is_none_or(|active| active.mode == LongNoteMode::Hln) {
-            self.lanes[idx].active_long = self
-                .hln
-                .bodies
-                .iter()
-                .filter_map(|body| body.active)
-                .find(|active| chart.long_notes[active.pair_index].lane == input.lane);
         }
     }
 }

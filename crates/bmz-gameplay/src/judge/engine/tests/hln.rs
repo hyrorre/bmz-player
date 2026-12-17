@@ -57,8 +57,12 @@ fn hln_overlapping_bodies_keep_independent_pending_scores_and_counters() {
     let second_head = engine.process_input(&chart, press_at(TimeUs(500_000)));
     assert_eq!(second_head.events.len(), 1);
     assert!(!second_head.events[0].affects_score);
+    assert!(engine.core.lanes[Lane::Key1.index()].active_long.is_none());
+    assert_eq!(engine.core.active_longs(Lane::Key1).count(), 2);
+    assert_eq!(engine.core.representative_long(Lane::Key1).unwrap().start_note_id, NoteId(1));
     let first_end = engine.process_misses(&chart, TimeUs(1_000_000));
     assert_eq!(first_end.events[0].note_id, Some(NoteId(1)));
+    assert_eq!(engine.core.representative_long(Lane::Key1).unwrap().start_note_id, NoteId(3));
     let released = engine.process_input(&chart, release_at(TimeUs(1_450_000)));
     assert_eq!(released.events.len(), 1);
     assert_eq!(released.events[0].note_id, Some(NoteId(3)));
@@ -234,6 +238,9 @@ fn hln_viewer_seek_restores_pending_head_without_retroactive_ticks() {
     let chart = chart();
     let mut engine = JudgeEngine::new(windows());
     engine.skip_before(&chart, TimeUs(600_000));
+    assert!(engine.is_note_started(chart.long_notes[0].start_note_id));
+    assert!(engine.core.lanes[Lane::Key1.index()].active_long.is_none());
+    assert!(engine.core.representative_long(Lane::Key1).is_some());
     assert!(engine.process_misses(&chart, TimeUs(800_000)).hold_ticks.is_empty());
     let end = engine.process_misses(&chart, TimeUs(1_000_000));
     assert_eq!(end.events.len(), 1);

@@ -225,15 +225,6 @@ impl JudgeEngine {
     ) -> JudgeOutcome {
         self.core.mark_free_zone_input(chart, input);
         let mut outcome = self.advance_before_hold_edge(chart, input);
-        // HLN の保持中にも他ノートを捕捉できる。保留取消の Press だけは既存の
-        // active-long 経路で消費し、Mine も通常どおり判定する。
-        if input.kind == InputKind::Press
-            && self.core.lanes[input.lane.index()].active_long.is_some_and(|active| {
-                active.mode == LongNoteMode::Hln && active.pending_release.is_none()
-            })
-        {
-            self.core.lanes[input.lane.index()].active_long = None;
-        }
         let timed_input = InputEvent { time: judge_time, ..input };
         // An LR2 AUTO edge judges its note directly, apart from the paths
         // a manual press takes.
@@ -376,9 +367,7 @@ impl JudgeEngine {
         let lane_state = &mut core.lanes[lane.index()];
         // OpenLR2 keeps a held LN as the lane's current note (`note.active > 0`): no later note
         // is looked at until it ends. (A HLN is the BMZ's own hold, with its own rules.)
-        if legacy.is_some()
-            && lane_state.active_long.is_some_and(|active| active.mode != LongNoteMode::Hln)
-        {
+        if legacy.is_some() && lane_state.active_long.is_some() {
             return;
         }
         while let Some((idx, note)) = next_unjudged_press_reference_note(
@@ -563,14 +552,14 @@ impl JudgeEngine {
                 }
 
                 match active.mode {
-                    LongNoteMode::Ln | LongNoteMode::Hln => {
-                        let elapsed = if is_legacy && active.mode == LongNoteMode::Ln {
+                    LongNoteMode::Hln => unreachable!("HLN is scored per pair"),
+                    LongNoteMode::Ln => {
+                        let elapsed = if is_legacy {
                             legacy_offset(judge_time, active.end.end_time)
                         } else {
                             judge_time.0 - active.end.end_time.0
                         };
-                        let legacy_ln = is_legacy && active.mode == LongNoteMode::Ln;
-                        if elapsed > 0 && (held || !legacy_ln) {
+                        if elapsed > 0 && (held || !is_legacy) {
                             lane_state.active_long = None;
                             self.core.judged_notes.insert(active.start_note_id, active.start_judge);
                             outcome.events.push(ln_final_event(
@@ -581,7 +570,7 @@ impl JudgeEngine {
                                 now,
                             ));
                             // OpenLR2 finishes an LN without playing an end sound.
-                            if !(is_legacy && active.mode == LongNoteMode::Ln) {
+                            if !is_legacy {
                                 outcome.keysounds.push(KeySoundEvent {
                                     note_id: active.end.end_note_id,
                                     time: now,
@@ -754,12 +743,11 @@ impl JudgeEngine {
             let pending = legacy::cap::legacy_scored(&outcome);
             let next = self.process_legacy_recursive_single(chart, input, event_time, pending);
             // A free slot already continued through its slots. A captured head
-            // owns the hold until its end, even when the head itself was BAD.
+            // owns the hold even on BAD. A provisional HLN grade does not affect score.
             recurse = self.core.lanes[input.lane.index()].active_long.is_none()
-                && next
-                    .events
-                    .last()
-                    .is_some_and(|event| event.judge == Judge::Bad && event.note_id.is_some());
+                && next.events.last().is_some_and(|event| {
+                    event.judge == Judge::Bad && event.note_id.is_some() && event.affects_score
+                });
             append_outcome(&mut outcome, next);
         }
         outcome
@@ -774,7 +762,7 @@ impl JudgeEngine {
         lane: Lane,
         release_time: TimeUs,
     ) -> bool {
-        let Some(active) = self.core.lanes[lane.index()].active_long else {
+        let Some(active) = self.core.representative_long(lane) else {
             return false;
         };
         let scratch = self.core.scratch_lane_mask[lane.index()];
@@ -831,6 +819,10 @@ impl JudgeEngine {
             return JudgeOutcome::default();
         }
 
+        if self.core.blocks_press(input.lane) {
+            // update_hln_input cancels the pending release on the pair itself.
+            return JudgeOutcome { consumed_input: true, ..Default::default() };
+        }
         let windows =
             press_window(self.core.window_set, self.core.scratch_lane_mask[input.lane.index()]);
         let candidate = match &self.rule {
@@ -938,7 +930,7 @@ impl JudgeEngine {
             self.core.attempted_notes.insert(note.id);
         }
 
-        if note_vanishes && let Some(head) = head {
+        if note_vanishes && let Some(head) = head.filter(|h| h.mode != LongNoteMode::Hln) {
             let mut active = make_active_long(head, candidate.judge, candidate.delta, event_time);
             if matches!(input.lane, Lane::Scratch | Lane::Scratch2) {
                 active.scratch_direction = input.scratch_direction;
@@ -988,9 +980,6 @@ impl JudgeEngine {
         let Some(mut active) = lane_state.active_long else {
             return JudgeOutcome::default();
         };
-        if active.mode == LongNoteMode::Hln {
-            return JudgeOutcome::default(); // pair ごとの LN 合成を update_hln_input で行う。
-        }
         // LR2 merges both scratch directions into one key state before
         // judging (as OpenLR2 does), so its release ends the LN whichever
         // direction started it.
@@ -1016,7 +1005,8 @@ impl JudgeEngine {
         );
 
         match active.mode {
-            LongNoteMode::Ln | LongNoteMode::Hln => {
+            LongNoteMode::Hln => unreachable!("HLN is scored per pair"),
+            LongNoteMode::Ln => {
                 let end_delta = TimeUs(input.time.0 - active.end.end_time.0);
                 let end_window = long_end_window(
                     self.core.window_set,

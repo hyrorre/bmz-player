@@ -53,7 +53,7 @@ impl GameplayRuntime {
                         .saturating_add(delay),
                 );
             }
-            if let Some(long) = state.active_long {
+            for long in session.judge.core.active_longs(lane) {
                 consider(
                     session.chart.long_notes[long.pair_index].end_time.0.saturating_add(delay),
                 );

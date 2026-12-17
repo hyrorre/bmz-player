@@ -207,7 +207,7 @@ pub(super) fn update_lane_edge(
 ) {
     let lane_index = input.lane.index();
     let held = &mut session.lane_key_hold[lane_index];
-    let active = session.judge.core.lanes[lane_index].active_long.as_ref().filter(|_| judged);
+    let active = session.judge.core.representative_long(input.lane).filter(|_| judged);
     held.apply_input(input, active, analog);
     match input.kind {
         InputKind::Press => {
@@ -238,7 +238,7 @@ pub fn apply_auto_key_release(session: &mut GameSession, audio_now: TimeUs) {
         let lane_index = lane.index();
         if let Some(release_at) = session.lane_auto_release_at[lane_index]
             && audio_now.0 >= release_at.0
-            && session.judge.core.lanes[lane_index].active_long.is_none()
+            && session.judge.core.representative_long(lane).is_none()
         {
             push_skin_runtime_event(
                 session,
@@ -1214,7 +1214,7 @@ fn hold_note_passing_at(session: &GameSession, lane: Lane, time: TimeUs) -> bool
 }
 
 fn fallback_keysound_note_id(session: &GameSession, lane: Lane, time: TimeUs) -> Option<NoteId> {
-    if session.judge.core.lanes[lane.index()].active_long.is_some() {
+    if session.judge.core.representative_long(lane).is_some() {
         return None;
     }
 

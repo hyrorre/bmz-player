@@ -549,7 +549,7 @@ pub(super) fn prepare_viewer_seek_inner(
         autoplay.skip_before(&session.chart, start_time);
         for &lane in session.chart.metadata.key_mode.active_lanes() {
             if autoplay.is_lane_enabled(lane)
-                && session.judge.core.lanes[lane.index()].active_long.is_some()
+                && session.judge.core.representative_long(lane).is_some()
             {
                 session.lane_keyon_started_at[lane.index()] = Some(start_time);
                 session.lane_keyoff_started_at[lane.index()] = None;
@@ -601,7 +601,7 @@ pub(super) fn prepare_viewer_seek_inner(
             autoplay.skip_before(&opponent.chart, start_time);
             for &lane in opponent.chart.metadata.key_mode.active_lanes() {
                 if autoplay.is_lane_enabled(lane)
-                    && opponent.judge.core.lanes[lane.index()].active_long.is_some()
+                    && opponent.judge.core.representative_long(lane).is_some()
                 {
                     opponent.lane_keyon_started_at[lane.index()] = Some(start_time);
                 }
@@ -1215,7 +1215,7 @@ impl super::input::InputScoring for BattleOpponentSession {
         let lane = input.lane.index();
         let outcome = self.judge.process_input_at(&self.chart, input, judge_time, false);
         let held = &mut self.lane_key_hold[lane];
-        held.apply_input(input, self.judge.core.lanes[lane].active_long.as_ref(), false);
+        held.apply_input(input, self.judge.core.representative_long(input.lane), false);
         if input.kind == InputKind::Press {
             self.lane_keyon_started_at[lane] = Some(input.time);
         } else if !held.is_held() {

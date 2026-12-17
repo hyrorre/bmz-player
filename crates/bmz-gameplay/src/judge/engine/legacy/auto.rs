@@ -79,7 +79,7 @@ impl JudgeEngine {
 impl LegacyPoll<'_> {
     /// The mines before the lane's next note, which an AUTO press passes.
     pub(super) fn pass_mines_before_auto_note(&mut self, chart: &PlayableChart, lane: Lane) {
-        if !self.legacy.inline_mines || self.core.lanes[lane.index()].active_long.is_some() {
+        if !self.legacy.inline_mines || self.core.blocks_press(lane) {
             return;
         }
         let Some(next_note) = next_unjudged_press_reference_note(

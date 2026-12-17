@@ -272,12 +272,13 @@ impl JudgeEngine {
                     _ => {}
                 }
             }
-            if let Some(release) =
-                self.core.lanes[lane.index()].active_long.and_then(|l| l.pending_release)
-                && let Some(at) =
-                    release.deadline(long_release_margin_us(self.core.window_set, scratch))
-            {
-                add(at);
+            for active in self.core.active_longs(lane) {
+                if let Some(release) = active.pending_release
+                    && let Some(at) =
+                        release.deadline(long_release_margin_us(self.core.window_set, scratch))
+                {
+                    add(at);
+                }
             }
         }
     }

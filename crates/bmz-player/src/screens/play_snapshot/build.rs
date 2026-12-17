@@ -597,10 +597,12 @@ pub(crate) fn build_render_state_with_target_and_bga_frames_cached(
             .metadata
             .key_mode
             .map_active_lanes(|lane_index| {
-                session.judge.core.lanes[lane_index].active_long.map(|active| {
-                    ((chart_now.0 - active.started_at.0) / 1_000)
-                        .clamp(i32::MIN as i64, i32::MAX as i64) as i32
-                })
+                session.judge.core.representative_long(bmz_core::lane::Lane::ALL[lane_index]).map(
+                    |active| {
+                        ((chart_now.0 - active.started_at.0) / 1_000)
+                            .clamp(i32::MIN as i64, i32::MAX as i64) as i32
+                    },
+                )
             })
             .into(),
         overlay: OverlaySnapshot::default(),

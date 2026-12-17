@@ -157,6 +157,7 @@ impl JudgeCore {
             if pair.start_time >= start_time
                 || pair.end_time < start_time
                 || chart.is_dummy_long(pair)
+                || pair.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln
             {
                 continue;
             }
