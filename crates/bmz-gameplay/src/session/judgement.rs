@@ -54,9 +54,7 @@ pub(super) fn apply_judge_outcome_with_display_time(
     mut outcome: JudgeOutcome,
     display_time: Option<TimeUs>,
 ) -> Vec<JudgementEvent> {
-    let has_hln = session.chart.long_notes.iter().any(|pair| {
-        pair.mode.unwrap_or(session.chart.metadata.long_note_mode) == LongNoteMode::Hln
-    });
+    let has_hln = session.judge.has_hln(&session.chart);
     if has_hln && session.state == PlayState::Failed {
         return Vec::new();
     }

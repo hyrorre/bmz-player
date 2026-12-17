@@ -25,7 +25,7 @@ impl IdleTicks {
             || super::input::uses_legacy_poll(session)
             || !chart.metadata.free_zones.is_empty()
             || chart.metadata.kaleid.effective.hln
-            || chart.long_notes.iter().any(|pair| long_mode(pair) == LongNoteMode::Hln)
+            || session.judge.has_hln(chart)
         {
             return None;
         }

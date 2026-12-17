@@ -239,6 +239,30 @@ fn hold_index_returns_the_original_hln_pair_position() {
 }
 
 #[test]
+fn hln_presence_and_last_end_follow_the_current_chart() {
+    let mut chart = chart_with_long_start(TimeUs(0), TimeUs(1_000));
+    chart.metadata.long_note_mode = LongNoteMode::Hln;
+    let mut other = chart.long_notes[0].clone();
+    other.start_note_id = NoteId(3);
+    other.end_note_id = NoteId(4);
+    other.end_time = TimeUs(500);
+    other.mode = Some(LongNoteMode::Hln);
+    chart.long_notes.push(other);
+    let chart = std::sync::Arc::new(chart);
+    let engine = JudgeEngine::new(windows()).with_chart_index(chart.clone());
+    assert!(engine.has_hln(&chart));
+    assert!(engine.has_hln_after(&chart, TimeUs(999)));
+    assert!(!engine.has_hln_after(&chart, TimeUs(1000)));
+    let mut changed = (*chart).clone();
+    changed.metadata.long_note_mode = LongNoteMode::Hcn;
+    assert!(engine.has_hln(&changed));
+    assert!(!engine.has_hln_after(&changed, TimeUs(500)));
+    changed.long_notes.pop();
+    assert!(!engine.has_hln(&changed));
+    assert!(!engine.has_hln_after(&changed, TimeUs(0)));
+}
+
+#[test]
 fn indexed_hcn_handles_unsorted_pairs_and_per_pair_mode_override() {
     let mut chart = chart_with_long_start(TimeUs(500), TimeUs(1000));
     chart.metadata.long_note_mode = LongNoteMode::Hcn;

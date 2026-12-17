@@ -17,6 +17,7 @@ pub struct ChartIndex {
     hcn_prefix_end: Vec<TimeUs>,
     hcn_sorted: bool,
     has_hcn: bool,
+    last_hln_end: Option<TimeUs>,
     result_end_time: TimeUs,
     has_mines: bool,
 }
@@ -36,6 +37,7 @@ impl ChartIndex {
             }
         }
         let mut has_hcn = false;
+        let mut last_hln_end = None;
         let hcn: Vec<_> = chart
             .long_notes
             .iter()
@@ -43,6 +45,9 @@ impl ChartIndex {
             .filter_map(|(i, pair)| {
                 let mode = pair.mode.unwrap_or(chart.metadata.long_note_mode);
                 has_hcn |= mode == LongNoteMode::Hcn;
+                if mode == LongNoteMode::Hln {
+                    last_hln_end = last_hln_end.max(Some(pair.end_time));
+                }
                 matches!(mode, LongNoteMode::Hcn | LongNoteMode::Hln).then_some(i)
             })
             .collect();
@@ -80,6 +85,7 @@ impl ChartIndex {
             hcn_prefix_end,
             hcn_sorted,
             has_hcn,
+            last_hln_end,
             result_end_time,
             has_mines,
         }
@@ -161,6 +167,30 @@ impl JudgeEngine {
 
     pub(crate) fn has_mines(&self, chart: &PlayableChart) -> bool {
         self.matching_index(chart).map_or_else(|| contains_mines(chart), |index| index.has_mines)
+    }
+
+    pub(crate) fn has_hln(&self, chart: &PlayableChart) -> bool {
+        self.matching_index(chart).map_or_else(
+            || {
+                chart
+                    .long_notes
+                    .iter()
+                    .any(|p| p.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln)
+            },
+            |index| index.last_hln_end.is_some(),
+        )
+    }
+
+    pub(crate) fn has_hln_after(&self, chart: &PlayableChart, now: TimeUs) -> bool {
+        self.matching_index(chart).map_or_else(
+            || {
+                chart.long_notes.iter().any(|p| {
+                    p.mode.unwrap_or(chart.metadata.long_note_mode) == LongNoteMode::Hln
+                        && p.end_time > now
+                })
+            },
+            |index| index.last_hln_end.is_some_and(|end| end > now),
+        )
     }
 
     pub(crate) fn has_hcn(&self, chart: &PlayableChart) -> bool {

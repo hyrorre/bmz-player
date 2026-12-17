@@ -971,9 +971,7 @@ pub(super) fn next_battle_opponent_time(
 
 fn uses_fixed_opponent_clock(opponent: &BattleOpponentSession) -> bool {
     super::conditional::uses_ordered_timeline(&opponent.chart)
-        || opponent.chart.long_notes.iter().any(|pair| {
-            pair.mode.unwrap_or(opponent.chart.metadata.long_note_mode) == LongNoteMode::Hln
-        })
+        || opponent.judge.has_hln(&opponent.chart)
 }
 
 fn advance_battle_opponent_at(session: &mut GameSession, now: TimeUs, input_limit: usize) {
@@ -1306,9 +1304,7 @@ pub(super) fn apply_battle_opponent_outcome(
     if opponent_hold_failed(opponent) {
         return Vec::new();
     }
-    let has_hln = opponent.chart.long_notes.iter().any(|pair| {
-        pair.mode.unwrap_or(opponent.chart.metadata.long_note_mode) == LongNoteMode::Hln
-    });
+    let has_hln = opponent.judge.has_hln(&opponent.chart);
     if let Some(effects) = super::judgement::take_ordered_effects(&mut outcome, has_hln) {
         use super::judgement::Effect;
         let mut judgements = Vec::new();
@@ -1418,10 +1414,7 @@ fn update_battle_opponent_skin_timers(
         || opponent.score.past_notes < opponent.scored_total_notes
         || opponent.score.combo < opponent.scored_total_notes
         || opponent.ghost.as_ref().is_some_and(|ghost| !ghost.is_finished())
-        || opponent.chart.long_notes.iter().any(|pair| {
-            pair.mode.unwrap_or(opponent.chart.metadata.long_note_mode) == LongNoteMode::Hln
-                && pair.end_time > now
-        })
+        || opponent.judge.has_hln_after(&opponent.chart, now)
     {
         return;
     }
@@ -1437,10 +1430,7 @@ pub(super) fn update_full_combo_timer(session: &mut GameSession, judgements: &[J
     update_opponent_full_combo_timer(session, judgements);
     if session.full_combo_started_at.is_some()
         || super::conditional::next_evaluation(session).is_some()
-        || session.chart.long_notes.iter().any(|pair| {
-            pair.mode.unwrap_or(session.chart.metadata.long_note_mode) == LongNoteMode::Hln
-                && pair.end_time > session.audio_clock.now()
-        })
+        || session.judge.has_hln_after(&session.chart, session.audio_clock.now())
         || session.scored_total_notes == 0
         || session.score.past_notes < session.scored_total_notes
         || session.score.combo < session.scored_total_notes
@@ -1460,10 +1450,7 @@ fn update_opponent_full_combo_timer(session: &mut GameSession, judgements: &[Jud
         return;
     };
     if session.opponent.full_combo_started_at.is_some()
-        || session.chart.long_notes.iter().any(|pair| {
-            pair.mode.unwrap_or(session.chart.metadata.long_note_mode) == LongNoteMode::Hln
-                && pair.end_time > session.audio_clock.now()
-        })
+        || session.judge.has_hln_after(&session.chart, session.audio_clock.now())
         || session.scored_total_notes == 0
         || score.past_notes < session.scored_total_notes
         || score.combo < session.scored_total_notes

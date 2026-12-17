@@ -206,11 +206,13 @@ impl JudgeCore {
     ) -> JudgeOutcome {
         self.hln.ensure(chart);
         let mut outcome = JudgeOutcome::default();
-        for body in &mut self.hln.bodies {
+        // Keep chart order across lanes, including ties at the same time.
+        let lane_indices = only.and_then(|lane| self.hln.by_lane.get(lane.index()));
+        let count = lane_indices.map_or(self.hln.bodies.len(), Vec::len);
+        for pos in 0..count {
+            let index = lane_indices.map_or(pos, |indices| indices[pos]);
+            let body = &mut self.hln.bodies[index];
             let pair = &chart.long_notes[body.pair_index];
-            if only.is_some_and(|lane| lane != pair.lane) {
-                continue;
-            }
             let idx = pair.lane.index();
             if body.activated.is_none()
                 && let Some(missed_at) = miss_due(
@@ -324,11 +326,9 @@ impl JudgeCore {
         // up, whichever direction started it.
         let all_released = legacy && self.hln.held[idx].iter().all(|count| *count == 0);
         let mut passing = false;
-        for body in &mut self.hln.bodies {
+        for &index in self.hln.by_lane.get(idx).into_iter().flatten() {
+            let body = &mut self.hln.bodies[index];
             let pair = &chart.long_notes[body.pair_index];
-            if pair.lane != input.lane {
-                continue;
-            }
             // An edge the poll does not judge only moves the key state of the hold.
             let captured = outcome
                 .events
