@@ -104,6 +104,7 @@ fn advance_session_frame_inner<const DEVICE_INPUT: bool>(
         for comparison in &mut session.comparisons {
             comparison.session.lane_keyon_started_at = session.lane_keyon_started_at;
             comparison.session.lane_key_hold = session.lane_key_hold;
+            comparison.session.seed_hln_ready_holds();
         }
         session.state = PlayState::Playing;
     }

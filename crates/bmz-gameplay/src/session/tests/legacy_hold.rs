@@ -21,6 +21,49 @@ use crate::session::hcn::hold_log::{self, Owner};
 const END: i64 = 3_000_000;
 
 #[test]
+fn ready_hln_holds_survive_replay_seek_and_battle_without_an_attack() {
+    let chart = ln_chart(LongNoteMode::Hln);
+    let run = |s: &mut GameSession, owner| {
+        hold_log::take(owner);
+        advance_at(s, &mut TestAudio::default(), 1_950_000);
+        hold_log::take(owner)
+    };
+    for rule in [RuleMode::Lr2, RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+        let mut live = session_for_rule(chart.clone(), rule, vec![]);
+        live.replay_player = None;
+        update_lane_key_states(&mut live, &[human_press(TimeUs(-100_000))]);
+        let holds = run(&mut live, Owner::Primary);
+        assert!(!holds.is_empty() && holds.iter().all(|e| e.2));
+        assert_eq!(live.score.bp(), 1);
+        assert!(live.replay_recorder.events.is_empty());
+        let ready = live.replay_recorder.ready_holds;
+        assert_eq!(ready.len(), 1);
+        let mut replay = session_for_rule(chart.clone(), rule, vec![]);
+        replay.replay_player.as_mut().unwrap().ready_holds = ready.clone();
+        prepare_viewer_seek(&mut replay, TimeUs(500_000));
+        assert_eq!(run(&mut replay, Owner::Primary), holds);
+        assert_eq!(live.gauge.current().value, replay.gauge.current().value);
+        if rule == RuleMode::Lr2 {
+            let mut host =
+                legacy_battle_host_with(chart.clone(), Some(vec![]), replay.gauge.clone());
+            let rival = host.opponent.independent.as_mut().unwrap();
+            let mut holds_at_start = ready;
+            holds_at_start.push(bmz_core::replay::ReplayReadyHold {
+                lane: Lane::Scratch2,
+                ..holds_at_start[0]
+            });
+            rival.replay_player.as_mut().unwrap().ready_holds = holds_at_start;
+            assert_eq!(run(&mut host, Owner::Opponent), holds);
+            assert!(
+                !host.opponent.independent.as_ref().unwrap().lane_key_hold[Lane::Scratch2.index()]
+                    .is_held()
+            );
+            assert!(!host.scoring_held(Lane::Key1.index()));
+        }
+    }
+}
+
+#[test]
 fn free_zone_hln_only_scores_the_zone_even_on_a_hold_tick() {
     use InputKind::{Press, Release};
     for rule in [RuleMode::Lr2, RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {

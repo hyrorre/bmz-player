@@ -109,6 +109,11 @@ pub(super) fn is_hln_head(chart: &PlayableChart, id: NoteId) -> bool {
 }
 
 impl JudgeCore {
+    /// Seed the three scoring slots (undirected, up, down) without an attack.
+    pub(crate) fn seed_hln_hold(&mut self, lane: Lane, slots: [bool; 3]) {
+        self.hln.held[lane.index()] = slots.map(u16::from);
+    }
+
     pub fn hln_body_visuals(
         &self,
     ) -> impl Iterator<Item = crate::judge::model::HlnBodyVisualState> + '_ {
