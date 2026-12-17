@@ -375,6 +375,7 @@ impl JudgeEngine {
 
     /// Resumes the potions at the cursors of the replaced chart, but no later
     /// than the first note at or after `at`.
+    /// (`partition_point` needs time-sorted lanes: a dynamic #CONDITIONAL chart keeps the BMZ clock.)
     pub fn restore_potion_cursors(
         &mut self,
         chart: &PlayableChart,

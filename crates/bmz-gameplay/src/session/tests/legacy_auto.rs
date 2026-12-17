@@ -1228,16 +1228,47 @@ fn o19_lr2_poll_counts_only_human_press_judgements_for_the_input_offset_auto_adj
             note + 50_000,
         ));
     }
-    // An EMPTY POOR press far before any note.
-    session.conditional.pending_inputs.push(press(Lane::Key4, InputKind::Press, 500_000));
+    // An EMPTY POOR press well before the first note of Key1 (it is not counted).
+    session.conditional.pending_inputs.push(press(Lane::Key1, InputKind::Press, 500_000));
+    session.conditional.pending_inputs.push(press(Lane::Key1, InputKind::Release, 550_000));
     let mut audio = TestAudio::default();
     for ms in (0..=5_000).step_by(10) {
         advance_at(&mut session, &mut audio, ms * 1_000);
     }
     let state = session.input_offset_auto_adjust.unwrap();
     assert_eq!(state.count, 3, "{state:?}");
-    assert_eq!(state.sum_delta_us.unsigned_abs() % 3, 0, "{state:?}");
-    assert!(state.sum_delta_us != 0 && state.sum_delta_us.abs() <= 60_000, "{state:?}");
-    // The Key3 note was missed and the Key2 notes were AUTO: three judgements besides.
-    assert_eq!(judge_counts(&session)[4], 1, "{:?}", judge_counts(&session));
+    assert_eq!(state.sum_delta_us, 15_000, "{state:?}");
+    // The EMPTY POOR press happened and the Key3 note was missed (POOR); neither is counted.
+    let counts = judge_counts(&session);
+    assert_eq!((counts[4], counts[5]), (1, 1), "{counts:?}");
+}
+
+/// Review follow-up: a seek to 2002 ms of the owner's chart (KEY1 stores the LN end, a tap at
+/// 2002.25 ms, then a tap at 2001.5 ms) does not have AUTO press the tap at 2001.5 ms again:
+/// no input is presented for it and the lane's key-on time does not go back. Only KEY1 is AUTO.
+#[test]
+fn o20_a_seek_does_not_have_auto_press_a_past_note_stored_after_the_cursor() {
+    let chart = o16_1_chart();
+    let mut session = legacy_session(chart);
+    session.autoplay = Some(AutoplayController::for_lanes(&[Lane::Key1]));
+    prepare_viewer_seek(&mut session, TimeUs(2_002_000));
+    let mut audio = TestAudio::default();
+    let mut presses = Vec::new();
+    for now in (2_002_000..=2_100_000).step_by(1_000) {
+        let frame = advance_at(&mut session, &mut audio, now);
+        for event in frame.skin_events {
+            if let SkinRuntimeEventKind::Input(input) = event.kind
+                && input.lane == Lane::Key1
+                && input.kind == InputKind::Press
+            {
+                presses.push(input.time.0);
+            }
+        }
+        let now_keyon = session.lane_keyon_started_at[Lane::Key1.index()];
+        assert!(
+            now_keyon.is_none_or(|time| time >= TimeUs(2_002_000)),
+            "key-on went back at {now}: {now_keyon:?}"
+        );
+    }
+    assert_eq!(presses, vec![2_002_250, 2_004_000], "{presses:?}");
 }
