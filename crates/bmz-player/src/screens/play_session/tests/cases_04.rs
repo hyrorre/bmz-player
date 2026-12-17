@@ -2,6 +2,47 @@ use super::*;
 use bmz_gameplay::judge::window::judge_windows_for_keymode_and_rule_mode;
 
 #[test]
+fn lr2_extreme_bpm_preserves_chart_times_and_allows_manual_stop() {
+    use bmz_gameplay::session::{PlayEndRequest, PlayState, advance_session_frame};
+    use bmz_render::chart_graph::note_graph_seconds;
+
+    for (bpm, channel, oversized) in [
+        ("0", "#00108:01", true),
+        ("0.0001", "#00108:01", true),
+        ("0", "", false),
+        ("120", "#00108:01", false),
+    ] {
+        let (path, db, id) = register_temp_bms(&format!(
+            "#PLAYER 1\n#TITLE Test\n#BPM 120\n#RANK 2\n#WAV01 k.wav\n#BPM01 {bpm}\n{channel}\n#00211:01\n#00318:01\n"
+        ));
+        let mut profile = ProfileConfig::new_default("default", "Default", 1);
+        profile.play.rule_mode = RuleMode::Lr2;
+        let options = PlaySessionOptions { rule_mode: RuleMode::Lr2, ..Default::default() };
+        let mut session = load_game_session_for_chart(&db, id, &profile, options).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(session.chart.total_notes, 2);
+        if !oversized {
+            assert_eq!(session.chart.end_time, TimeUs(6_000_000));
+            assert_eq!(note_graph_seconds(&session.chart), 7);
+            continue;
+        }
+        assert_eq!(session.chart.end_time.0 == i64::MAX, bpm == "0");
+        assert_eq!(note_graph_seconds(&session.chart), 0);
+        let cache =
+            crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&session.chart);
+        assert!(cache.play_note_graphs.notes.is_empty());
+        let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+        session.audio_clock.pause_at(TimeUs(12_000_000));
+        advance_session_frame(&mut session, &mut audio);
+        assert_eq!(session.state, PlayState::Playing);
+        session.play_end.request(PlayEndRequest::ManualStop);
+        session.audio_clock.pause_at(TimeUs(12_001_000));
+        advance_session_frame(&mut session, &mut audio);
+        assert!(session.result_settled_at().is_some());
+    }
+}
+
+#[test]
 fn lr2_conditional_late_input_survives_replay_file_round_trip() {
     use crate::storage::replay::{ReplayFile, ReplayInputs};
     use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};

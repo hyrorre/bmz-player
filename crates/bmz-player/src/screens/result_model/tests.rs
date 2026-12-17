@@ -747,6 +747,31 @@ fn terminal_gauges_trim_audio_samples_past_the_scoring_cutoff() {
 }
 
 #[test]
+fn oversized_charts_keep_timing_and_terminal_gauge_without_duration_sized_graphs() {
+    let mut chart = chart();
+    chart.end_time = TimeUs(bmz_render::chart_graph::MAX_GRAPH_DURATION_US);
+    assert_eq!(bmz_render::chart_graph::note_graph_seconds(&chart), 86_401);
+    chart.end_time = TimeUs(i64::MAX);
+    chart.lane_notes[Lane::Key1.index()] = vec![note(1, 0), note(2, i64::MAX)];
+    assert_eq!(bmz_render::chart_graph::note_graph_seconds(&chart), 0);
+    let judgements = HashMap::from([(NoteId(1), detail(Judge::Great, 5_000))]);
+    let mut graphs = PlayNoteGraphs::default();
+    let mut tracker = PlayJudgeGraphTracker::new(&chart, &judgements, &graphs);
+    tracker.publish(Duration::ZERO, &mut graphs);
+    let stopped = gauge_with(&[(GaugeType::Normal, 66.0)]);
+    let mut collector = ResultGraphCollector::for_runtime(&chart);
+    collector.record_terminal_gauges(&stopped, TimeUs(1_230_000));
+    let graph = collector.snapshot_for_result_parts(&chart, &judgements, Some(&stopped));
+    assert_eq!(points_of(&graph, GaugeType::Normal), vec![(1230, 66.0)]);
+    assert!(graph.note_graph_buckets.is_empty());
+    assert!(graph.judge_graph_density.is_empty());
+    assert!(graph.judge_graph_buckets.is_empty());
+    assert!(graph.early_late_graph_buckets.is_empty());
+    assert_eq!(graph.timing_points.len(), 1);
+    assert_eq!(graphs.timing_stats, graph.timing_metrics.stats);
+}
+
+#[test]
 fn failed_tail_keeps_the_stop_point_and_fills_later_samples_only() {
     // A manual stop at 1230ms with a non-zero gauge keeps the existing zero tail.
     let sampled = gauge_with(&[(GaugeType::Normal, 70.0)]);

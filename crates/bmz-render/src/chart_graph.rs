@@ -10,8 +10,14 @@ use bmz_skin_document::ResultNoteGraphBucket;
 
 pub use bmz_skin_document::BpmGraphSegment;
 
-/// Buckets of `SkinNoteDistributionGraph`, one per second of the chart.
+/// Keep one-second graphs bounded even when LR2 timing saturates at i64::MAX.
+pub const MAX_GRAPH_DURATION_US: i64 = 24 * 60 * 60 * 1_000_000;
+
+/// One bucket per second, or zero to omit the entire time series.
 pub fn note_graph_seconds(chart: &PlayableChart) -> usize {
+    if chart.end_time.0 > MAX_GRAPH_DURATION_US {
+        return 0;
+    }
     (chart.end_time.0 / 1_000_000).max(0) as usize + 1
 }
 
@@ -60,6 +66,9 @@ pub fn build_note_graph_buckets(
     chart: &PlayableChart,
     seconds: usize,
 ) -> Vec<ResultNoteGraphBucket> {
+    if seconds == 0 {
+        return Vec::new();
+    }
     let pairs = long_note_pairs(chart);
     let mut buckets = vec![ResultNoteGraphBucket::default(); seconds];
     for note in sorted_graph_notes(chart) {
@@ -131,8 +140,11 @@ pub fn judge_graph_notes(chart: &PlayableChart, seconds: usize) -> Vec<(&NoteEve
 }
 
 pub fn build_judge_graph_density(chart: &PlayableChart) -> Vec<u8> {
-    let seconds = (chart.end_time.0 / 1_000_000).max(0) as usize + 1;
-    let mut density = vec![0u8; seconds.max(1)];
+    let seconds = note_graph_seconds(chart);
+    if seconds == 0 {
+        return Vec::new();
+    }
+    let mut density = vec![0u8; seconds];
     for lane in &chart.lane_notes {
         for note in lane {
             if note.kind.is_dummy()
@@ -174,7 +186,7 @@ pub fn build_bpm_graph_segments(chart: &PlayableChart) -> Vec<BpmGraphSegment> {
                 is_stop: false,
             });
             // STOP 区間 [event_us, event_us + stop_dur] を追加。
-            let stop_end_us = event_us + stop_dur;
+            let stop_end_us = event_us.saturating_add(stop_dur);
             segments.push(BpmGraphSegment {
                 start_ratio: event_us as f32 / duration_us,
                 end_ratio: (stop_end_us as f32 / duration_us).min(1.0),

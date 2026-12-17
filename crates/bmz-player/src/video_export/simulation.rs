@@ -13,6 +13,14 @@ use std::collections::HashMap;
 
 const PCM_BLOCK_FRAMES: usize = 4096;
 
+fn check_export_duration(end_time: TimeUs) -> Result<()> {
+    ensure!(
+        end_time.0 <= bmz_render::chart_graph::MAX_GRAPH_DURATION_US,
+        "video export does not support charts longer than 24 hours"
+    );
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 pub struct SceneTiming {
     pub ready_us: i64,
@@ -88,6 +96,7 @@ impl Simulation {
         skin_audio: crate::skin_audio::SkinAudioRuntime,
         paths: &AppPaths,
     ) -> Result<Self> {
+        check_export_duration(prepared.play.session.chart.end_time)?;
         let rate = prepared.play.session.audio_clock.playback_rate_percent();
         prepared.play.session.audio_clock = AudioClock::with_position(
             48_000,
@@ -220,6 +229,7 @@ impl Simulation {
             session.chart.metadata.conditional.is_some().then(|| session.chart.clone());
         let frame = advance_offline_session_frame(session, &mut self.queue);
         if previous_chart.is_some_and(|before| !std::sync::Arc::ptr_eq(&before, &session.chart)) {
+            check_export_duration(session.chart.end_time)?;
             self.target_note_count = bmz_gameplay::score::scored_note_count(&session.chart);
             self.prepared.play.render_snapshot_cache =
                 crate::screens::play_snapshot::PlayRenderSnapshotCache::from_chart(&session.chart);
@@ -451,4 +461,12 @@ impl Simulation {
                 + self.fadeout_duration_us,
         )
     }
+}
+
+#[test]
+fn export_duration_rejects_extreme_chart_times_before_estimation() {
+    let limit = bmz_render::chart_graph::MAX_GRAPH_DURATION_US;
+    assert!(check_export_duration(TimeUs(limit)).is_ok());
+    assert!(check_export_duration(TimeUs(limit + 1)).is_err());
+    assert!(check_export_duration(TimeUs(i64::MAX)).is_err());
 }

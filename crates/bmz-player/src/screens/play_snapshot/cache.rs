@@ -154,6 +154,9 @@ impl PlayRenderSnapshotCache {
 
 fn play_note_graphs_for_chart(chart: &PlayableChart) -> PlayNoteGraphs {
     let seconds = bmz_render::chart_graph::note_graph_seconds(chart);
+    if seconds == 0 {
+        return PlayNoteGraphs::default();
+    }
     let notes = bmz_render::chart_graph::build_note_graph_buckets(chart, seconds);
     let mut judge = vec![ResultJudgeGraphBucket::default(); seconds];
     let mut early_late = vec![ResultEarlyLateGraphBucket::default(); seconds];
