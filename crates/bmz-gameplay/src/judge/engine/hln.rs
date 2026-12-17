@@ -41,6 +41,34 @@ impl Default for HlnState {
 }
 
 impl HlnState {
+    fn body_index(&self, pair_index: usize) -> Option<usize> {
+        self.bodies.binary_search_by_key(&pair_index, |body| body.pair_index).ok()
+    }
+
+    /// Capture the provisional grade at the actual edge, even when the
+    /// judgement clock used to compute the delta differs from it.
+    pub(super) fn capture(
+        &mut self,
+        head: LongHead<'_>,
+        edge: InputEvent,
+        judge: Judge,
+        delta: TimeUs,
+    ) -> bool {
+        let Some(index) = self.body_index(head.index) else { return false };
+        let body = &mut self.bodies[index];
+        let mut active = make_active_long(head, judge, delta, edge.time);
+        active.scratch_direction = edge.scratch_direction;
+        body.active = Some(active);
+        self.latest_captured_head = self.latest_captured_head.max(Some(head.pair.start_time));
+        body.activated = Some(edge.time);
+        body.last = edge.time.max(head.pair.start_time);
+        body.since = edge.time;
+        body.held = true;
+        body.reactive = judge == Judge::Bad;
+        body.sound_started = true;
+        true
+    }
+
     pub(super) fn pending_note(&self, chart: &PlayableChart, id: NoteId) -> bool {
         self.bodies.iter().any(|body| {
             chart.long_notes[body.pair_index].start_note_id == id && body.active.is_some()
@@ -157,8 +185,7 @@ impl JudgeCore {
         pair_index: usize,
         now: TimeUs,
     ) -> Option<(bool, bool, TimeUs, i64)> {
-        let index =
-            self.hln.bodies.binary_search_by_key(&pair_index, |body| body.pair_index).ok()?;
+        let index = self.hln.body_index(pair_index)?;
         let body = &self.hln.bodies[index];
         (body.activated.is_some_and(|at| at <= now) && !body.ended).then_some((
             body.held,
@@ -330,41 +357,8 @@ impl JudgeCore {
             let body = &mut self.hln.bodies[index];
             let pair = &chart.long_notes[body.pair_index];
             // An edge the poll does not judge only moves the key state of the hold.
-            let captured = outcome
-                .events
-                .iter()
-                .find(|event| event.note_id == Some(pair.start_note_id) && !event.affects_score)
-                .filter(|_| !hold_only);
-            if let Some(event) = captured {
-                let mut active = make_active_long(
-                    LongHead::at(chart, body.pair_index),
-                    event.judge,
-                    event.delta,
-                    input.time,
-                );
-                active.scratch_direction = input.scratch_direction;
-                body.active = Some(active);
-                self.hln.latest_captured_head =
-                    self.hln.latest_captured_head.max(Some(pair.start_time));
-                body.activated = Some(input.time);
-                body.last = input.time.max(pair.start_time);
-                body.since = input.time;
-                body.held = true;
-                body.reactive = event.judge == Judge::Bad;
-                body.sound_started = true;
-                if !outcome.keysounds.iter().any(|sound| sound.note_id == pair.start_note_id) {
-                    outcome.keysounds.push(KeySoundEvent {
-                        note_id: pair.start_note_id,
-                        time: input.time,
-                        trigger: KeySoundTrigger::NoteJudged,
-                    });
-                }
-            }
             if let Some(mut active) = body.active.filter(|_| !hold_only) {
-                if captured.is_none()
-                    && input.kind == InputKind::Press
-                    && active.pending_release.is_some()
-                {
+                if input.kind == InputKind::Press && active.pending_release.is_some() {
                     active.pending_release = None;
                     body.active = Some(active);
                     outcome.consumed_input = true;

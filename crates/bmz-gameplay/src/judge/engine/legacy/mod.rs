@@ -432,16 +432,19 @@ impl LegacyPoll<'_> {
 impl JudgeEngine {
     /// BAD recursion uses the single-note window, including on a normal LN.
     /// Extended long notes still need the same hold state as a direct press.
+    /// Returns true only when another single-note BAD can continue the chain.
     pub(super) fn process_legacy_recursive_single(
         &mut self,
         chart: &PlayableChart,
         input: InputEvent,
         event_time: TimeUs,
-        pending: u32,
-    ) -> JudgeOutcome {
-        let Some(mut poll) = self.legacy_poll() else { return JudgeOutcome::default() };
+        outcome: &mut JudgeOutcome,
+    ) -> bool {
+        let pending = cap::legacy_scored(outcome);
+        let Some(mut poll) = self.legacy_poll() else { return false };
         if let Some(mine) = poll.process_recursive_mine(chart, input, event_time) {
-            return mine;
+            append_outcome(outcome, mine);
+            return false;
         }
         let state = &poll.core.lanes[input.lane.index()];
         let Some((index, note)) = next_unjudged_press_reference_note(
@@ -450,12 +453,13 @@ impl JudgeEngine {
             state.next_note_index,
             &poll.core.judged_notes,
         ) else {
-            return poll
-                .recurse_into_free_slot(chart, input, event_time, pending)
-                .unwrap_or_default();
+            if let Some(slots) = poll.recurse_into_free_slot(chart, input, event_time, pending) {
+                append_outcome(outcome, slots);
+            }
+            return false;
         };
         if poll.legacy.capped(chart, input.lane, pending) {
-            return JudgeOutcome::default();
+            return false;
         }
         let mut single = note.clone();
         single.kind = NoteKind::Tap;
@@ -465,36 +469,36 @@ impl JudgeEngine {
             legacy_press_candidate(&single, legacy_exact_ms(chart, note), input.time, windows)
                 .filter(|candidate| candidate.judge != Judge::EmptyPoor)
         else {
-            return JudgeOutcome::default();
+            return false;
         };
         if note.kind == NoteKind::LongStart
             && LongHead::find(chart, self.core.chart_index.as_deref(), note.id)
                 .is_some_and(|head| head.mode != LongNoteMode::Ln)
         {
-            return self.apply_press_candidate(chart, input, event_time, windows, candidate);
+            let hold = self.apply_press_candidate(chart, input, event_time, windows, candidate);
+            append_outcome(outcome, hold);
+            return false;
         }
         self.core.judged_notes.insert(note.id, candidate.judge);
         self.core.lanes[input.lane.index()].next_note_index = index + 1;
         self.core.lanes[input.lane.index()].last_press_time = Some(note.time);
-        JudgeOutcome {
-            consumed_input: true,
-            events: vec![JudgementEvent {
-                note_id: Some(note.id),
-                lane: input.lane,
-                judge: candidate.judge,
-                side: side_from_delta(candidate.delta.0),
-                delta: candidate.delta,
-                time: event_time,
-                affects_score: true,
-                advances_score: true,
-            }],
-            keysounds: vec![KeySoundEvent {
-                note_id: note.id,
-                time: event_time,
-                trigger: KeySoundTrigger::NoteJudged,
-            }],
-            ..Default::default()
-        }
+        outcome.consumed_input = true;
+        outcome.events.push(JudgementEvent {
+            note_id: Some(note.id),
+            lane: input.lane,
+            judge: candidate.judge,
+            side: side_from_delta(candidate.delta.0),
+            delta: candidate.delta,
+            time: event_time,
+            affects_score: true,
+            advances_score: true,
+        });
+        outcome.keysounds.push(KeySoundEvent {
+            note_id: note.id,
+            time: event_time,
+            trigger: KeySoundTrigger::NoteJudged,
+        });
+        candidate.judge == Judge::Bad
     }
 }
 

@@ -517,6 +517,42 @@ fn dx_hln_after_tap() -> PlayableChart {
 }
 
 #[test]
+fn dx_multi_bad_finishes_a_short_hln_once_at_the_input_time() {
+    let mut chart = chart_with_long_start(TimeUs(860_000), TimeUs(950_000));
+    chart.long_notes[0].mode = Some(LongNoteMode::Hln);
+    let notes = &mut chart.lane_notes[Lane::Key1.index()];
+    let mut tap = chart_with_tap(TimeUs(840_000)).lane_notes[Lane::Key1.index()][0].clone();
+    tap.id = NoteId(3);
+    notes.insert(0, tap.clone());
+    tap.id = NoteId(4);
+    tap.time = TimeUs(1_000_000);
+    notes.push(tap);
+    chart.total_notes = 3;
+
+    let mut judge = engine(RuleMode::Dx, KeyMode::K7, 100, JudgeAlgorithm::Combo);
+    let at = TimeUs(1_000_500);
+    let hit = judge.process_input_at(&chart, press_at(at), TimeUs(1_000_000), false);
+    let grades: Vec<_> = hit
+        .events
+        .iter()
+        .filter(|e| e.note_id == Some(NoteId(1)))
+        .map(|e| (e.judge, e.affects_score, e.time, e.delta))
+        .collect();
+    assert_eq!(
+        grades,
+        [(Judge::Bad, false, at, TimeUs(140_000)), (Judge::Bad, true, at, TimeUs(140_000)),]
+    );
+    let sounds: Vec<_> = hit
+        .keysounds
+        .iter()
+        .filter(|e| e.note_id != NoteId(2))
+        .map(|e| (e.note_id, e.time))
+        .collect();
+    assert_eq!(sounds, [(NoteId(4), at), (NoteId(1), at)]);
+    assert!(judge.process_misses(&chart, TimeUs(1_500_000)).events.is_empty());
+}
+
+#[test]
 fn dx_multi_bad_leaves_an_unfinished_hln_untouched() {
     let chart = dx_hln_after_tap();
     let mut judge = engine(RuleMode::Dx, KeyMode::K7, 100, JudgeAlgorithm::Combo);

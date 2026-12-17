@@ -740,15 +740,7 @@ impl JudgeEngine {
                     .is_some_and(|note| note.kind == NoteKind::Tap)
         });
         while recurse {
-            let pending = legacy::cap::legacy_scored(&outcome);
-            let next = self.process_legacy_recursive_single(chart, input, event_time, pending);
-            // A free slot already continued through its slots. A captured head
-            // owns the hold even on BAD. A provisional HLN grade does not affect score.
-            recurse = self.core.lanes[input.lane.index()].active_long.is_none()
-                && next.events.last().is_some_and(|event| {
-                    event.judge == Judge::Bad && event.note_id.is_some() && event.affects_score
-                });
-            append_outcome(&mut outcome, next);
+            recurse = self.process_legacy_recursive_single(chart, input, event_time, &mut outcome);
         }
         outcome
     }
@@ -849,9 +841,7 @@ impl JudgeEngine {
         windows: JudgeWindow,
         candidate: PressCandidate,
     ) -> JudgeOutcome {
-        let rule_mode = self.rule_mode();
         let note_id = candidate.note_id;
-        let side = side_from_delta(candidate.delta.0);
         // A regrab can restore the HCN body after its tail has already failed.
         if candidate.judge == Judge::EmptyPoor
             && self.hcn_pairs_at(chart, input.time).any(|(_, pair)| {
@@ -869,6 +859,7 @@ impl JudgeEngine {
             return JudgeOutcome::default();
         };
         let mut events = Vec::new();
+        let mut extra_hlns = Vec::new();
         if matches!(&self.rule, RuleJudge::Standard(standard) if standard.judges_multi_bad()) {
             for extra in lr2oraja_multi_bad_candidates(
                 chart,
@@ -880,11 +871,14 @@ impl JudgeEngine {
                 &self.core.judged_notes,
             ) {
                 let head = LongHead::find(chart, self.core.chart_index.as_deref(), extra.note_id);
-                let hln = head.is_some_and(|h| h.mode == LongNoteMode::Hln);
-                if hln && head.is_some_and(|h| input.time < h.pair.end_time) {
-                    continue;
+                let hln = head.filter(|h| h.mode == LongNoteMode::Hln);
+                if let Some(head) = hln {
+                    if input.time < head.pair.end_time {
+                        continue;
+                    }
+                    extra_hlns.push((head, extra.delta));
                 }
-                if self.core.bad_judge_vanish || hln {
+                if self.core.bad_judge_vanish || hln.is_some() {
                     self.core.judged_notes.insert(extra.note_id, Judge::Bad);
                     if let Some(pair) = head.filter(|h| h.charge()).map(|h| h.pair) {
                         self.core.orphan_charge_ends[input.lane.index()]
@@ -900,11 +894,37 @@ impl JudgeEngine {
                     side: side_from_delta(extra.delta.0),
                     delta: extra.delta,
                     time: input.time,
-                    affects_score: !hln,
-                    advances_score: self.core.bad_judge_vanish && !hln,
+                    affects_score: hln.is_none(),
+                    advances_score: self.core.bad_judge_vanish && hln.is_none(),
                 });
             }
         }
+        let edge = InputEvent { time: event_time, ..input };
+        let mut outcome = self.apply_selected_press(chart, edge, note, candidate, events);
+        // Play the selected sound first, then the extra HLNs in chart order.
+        extra_hlns.sort_unstable_by_key(|(head, _)| head.index);
+        for (head, delta) in extra_hlns {
+            if self.core.hln.capture(head, edge, Judge::Bad, delta) {
+                outcome.keysounds.push(KeySoundEvent {
+                    note_id: head.pair.start_note_id,
+                    time: event_time,
+                    trigger: KeySoundTrigger::NoteJudged,
+                });
+            }
+        }
+        outcome
+    }
+
+    fn apply_selected_press(
+        &mut self,
+        chart: &PlayableChart,
+        input: InputEvent,
+        note: &NoteEvent,
+        candidate: PressCandidate,
+        mut events: Vec<JudgementEvent>,
+    ) -> JudgeOutcome {
+        let note_id = candidate.note_id;
+        let side = side_from_delta(candidate.delta.0);
         if candidate.judge == Judge::EmptyPoor {
             if !self.core.bad_judge_vanish && candidate.delta.0 != 0 {
                 self.core.attempted_notes.insert(note_id);
@@ -919,7 +939,7 @@ impl JudgeEngine {
         let scores_on_start = head.is_none_or(LongHead::charge);
         let note_vanishes = candidate.judge != Judge::Bad
             || self.core.bad_judge_vanish
-            || rule_mode == RuleMode::Lr2
+            || self.rule.is_legacy()
             || head.is_some_and(|h| h.mode == LongNoteMode::Hln);
         let lane_state = &mut self.core.lanes[input.lane.index()];
         lane_state.last_press_time = Some(note.time);
@@ -930,12 +950,17 @@ impl JudgeEngine {
             self.core.attempted_notes.insert(note.id);
         }
 
-        if note_vanishes && let Some(head) = head.filter(|h| h.mode != LongNoteMode::Hln) {
-            let mut active = make_active_long(head, candidate.judge, candidate.delta, event_time);
-            if matches!(input.lane, Lane::Scratch | Lane::Scratch2) {
-                active.scratch_direction = input.scratch_direction;
+        if note_vanishes && let Some(head) = head {
+            if head.mode == LongNoteMode::Hln {
+                self.core.hln.capture(head, input, candidate.judge, candidate.delta);
+            } else {
+                let mut active =
+                    make_active_long(head, candidate.judge, candidate.delta, input.time);
+                if matches!(input.lane, Lane::Scratch | Lane::Scratch2) {
+                    active.scratch_direction = input.scratch_direction;
+                }
+                lane_state.active_long = Some(active);
             }
-            lane_state.active_long = Some(active);
         }
         advance_press_cursor(
             chart,
