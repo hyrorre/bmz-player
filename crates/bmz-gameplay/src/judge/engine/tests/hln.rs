@@ -35,23 +35,78 @@ fn unjudged_scratch_edge_counts_only_a_scoring_hln_deadline() {
     }
 }
 
-#[test]
-fn hln_overlapping_bodies_keep_independent_pending_scores_and_counters() {
-    let mut chart = chart();
+fn overlapping_hln_chart(lane: Lane) -> PlayableChart {
+    let mut chart = chart_with_lane_long_start(lane, TimeUs(0), TimeUs(1_000_000));
+    chart.long_notes[0].mode = Some(LongNoteMode::Hln);
     let mut second = chart.long_notes[0].clone();
     second.start_note_id = NoteId(3);
     second.end_note_id = NoteId(4);
     second.start_time = TimeUs(500_000);
     second.end_time = TimeUs(1_500_000);
-    let mut head = chart.lane_notes[Lane::Key1.index()][0].clone();
+    let mut head = chart.lane_notes[lane.index()][0].clone();
     head.id = NoteId(3);
     head.time = second.start_time;
-    let mut tail = chart.lane_notes[Lane::Key1.index()][1].clone();
+    let mut tail = chart.lane_notes[lane.index()][1].clone();
     tail.id = NoteId(4);
     tail.time = second.end_time;
-    chart.lane_notes[Lane::Key1.index()].extend([head, tail]);
-    chart.lane_notes[Lane::Key1.index()].sort_by_key(|note| note.time);
+    chart.lane_notes[lane.index()].extend([head, tail]);
+    chart.lane_notes[lane.index()].sort_by_key(|note| note.time);
     chart.long_notes.push(second);
+    chart.total_notes = 2;
+    chart.end_time = TimeUs(1_500_000);
+    chart
+}
+
+#[test]
+fn regrabbing_the_second_hln_does_not_also_hit_a_tap() {
+    use ScratchDirection::{Down, Up};
+    let lane = Lane::Scratch;
+    let mut chart = overlapping_hln_chart(lane);
+    let notes = &mut chart.lane_notes[lane.index()];
+    notes.insert(
+        2,
+        NoteEvent { id: NoteId(5), time: TimeUs(700_000), kind: NoteKind::Tap, ..notes[0].clone() },
+    );
+    chart.total_notes += 1;
+    let edge = |time, kind, direction| InputEvent {
+        kind,
+        scratch_direction: Some(direction),
+        ..press_lane_at(lane, TimeUs(time))
+    };
+    // A nonzero test margin isolates the second pair's grace period. With the
+    // standard zero scratch margin the same press is available for the tap.
+    for margin in [0, 200_000] {
+        let mut set = JudgeWindows::uniform(windows());
+        set.long_scratch_release_margin_us = margin;
+        let mut engine = JudgeEngine::new_with_window_set(set, RuleMode::Beatoraja);
+        engine.process_input(&chart, edge(0, InputKind::Press, Up));
+        engine.process_input(&chart, edge(500_000, InputKind::Press, Down));
+        engine.process_input(&chart, edge(600_000, InputKind::Release, Down));
+        let pending: Vec<_> =
+            engine.core.active_longs(lane).map(|a| a.pending_release.is_some()).collect();
+        if margin > 0 {
+            assert_eq!(pending, [false, true]);
+        } else {
+            assert_eq!(pending, [false]);
+        }
+        let press = engine.process_input(&chart, edge(700_000, InputKind::Press, Down));
+        assert_eq!(press.events.iter().any(|e| e.note_id == Some(NoteId(5))), margin == 0);
+        assert!(engine.core.active_longs(lane).all(|a| a.pending_release.is_none()));
+        if margin > 0 {
+            let end = engine.process_misses(&chart, TimeUs(1_500_000));
+            assert!(
+                end.events.iter().any(|e| e.note_id == Some(NoteId(3)) && e.judge == Judge::PGreat)
+            );
+            assert!(
+                end.events.iter().any(|e| e.note_id == Some(NoteId(5)) && e.judge == Judge::Poor)
+            );
+        }
+    }
+}
+
+#[test]
+fn hln_overlapping_bodies_keep_independent_pending_scores_and_counters() {
+    let chart = overlapping_hln_chart(Lane::Key1);
     let mut engine = JudgeEngine::new(windows());
     engine.process_input(&chart, press_at(TimeUs(0)));
     let second_head = engine.process_input(&chart, press_at(TimeUs(500_000)));

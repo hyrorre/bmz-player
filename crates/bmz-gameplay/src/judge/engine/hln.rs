@@ -130,9 +130,8 @@ impl JudgeCore {
 
     // A new press can reach another note during an HLN except when cancelling a release.
     pub(super) fn blocks_press(&self, lane: Lane) -> bool {
-        self.representative_long(lane).is_some_and(|active| {
-            active.mode != LongNoteMode::Hln || active.pending_release.is_some()
-        })
+        self.active_longs(lane)
+            .any(|active| active.mode != LongNoteMode::Hln || active.pending_release.is_some())
     }
 
     /// Seed the three scoring slots (undirected, up, down) without an attack.
