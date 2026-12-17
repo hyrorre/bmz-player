@@ -209,7 +209,16 @@ impl ReplayPlayer {
     }
 
     pub fn skip_before(&mut self, start_time: TimeUs) {
-        self.next_index = self.events.partition_point(|event| event.delivery_time() < start_time);
+        let before = |event: &ReplayEvent| event.delivery_time() < start_time;
+        self.next_index = if self.kaleid.as_ref().is_some_and(|evidence| {
+            evidence.evaluations.iter().any(|evaluation| evaluation.score_position.is_some())
+        }) {
+            // Delivery times can go back across recorded branch boundaries.
+            // Skip only a contiguous prefix, as polling does.
+            self.events.iter().take_while(|event| before(event)).count()
+        } else {
+            self.events.partition_point(before)
+        };
         self.next_scoring_time = Some(start_time);
     }
 }

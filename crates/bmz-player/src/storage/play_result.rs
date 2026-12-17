@@ -14,7 +14,8 @@ use crate::screens::play_session::SRandomScheme;
 use crate::select_options::{ArrangeOption, DoubleOption, DoubleOptionScoreBucket};
 
 use super::replay::{
-    ReplayFile, ReplaySizes, replay_file_name, save_replay_with_hash_and_size, saved_replay_info,
+    ReplayFile, ReplayInputs, ReplaySizes, replay_file_name, save_replay_with_hash_and_size,
+    saved_replay_info,
 };
 use super::score_db::{
     CourseReplayRecord, CourseReplaySlotRecord, CourseStageReplay, ReplaySlotRecord, ScoreDatabase,
@@ -151,11 +152,10 @@ pub fn store_play_result(
             arrange_2p,
             request.arrange_seed,
             request.arrange_pattern,
-            request.replay_events,
+            ReplayInputs { events: request.replay_events, kaleid: request.kaleid.clone() },
         )
         .with_branch_decisions(request.branch_decisions)
         .with_judge_window_rates(request.judge_window_rates)
-        .with_kaleid_evidence(request.kaleid.clone())
         .with_randomization(
             request.arrange_seed_2p,
             request.bms_random_choices,
