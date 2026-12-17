@@ -362,7 +362,7 @@ late BAD幅より過ぎた時点でPOORにします。
 
 ## HCN中の空POOR
 
-BMZはbeatoraja／LR2oraja／DXの全3ルールで、同一レーンの実効HCN本体を通過中に
+BMZはbeatoraja／LR2oraja／DX／LR2の全4ルールで、同一レーンの実効HCN本体を通過中に
 発生する空POORを抑止します。保持復帰の押し直しに追加ペナルティを与えないための仕様です。
 DXはLR2oraja Endless Dreamの`state.passing != null && judge >= 4`の分岐と同じ扱いで、
 beatoraja／LR2orajaについては上流と異なる意図的な互換例外です。通常プレイ・リプレイ・コースで共通です。
@@ -514,7 +514,7 @@ Practiceのゲージカテゴリ・判定ランク・TOTALの保存値はDX採�
 
 `RuleMode::Beatoraja`は後方互換のためreplay slot filename suffixを省略します。
 `RuleMode::Lr2Oraja` / `RuleMode::Dx` / `RuleMode::Lr2`はsuffixを付けます。
-コースリザルトも同じcourse hashでbeatoraja / LR2oraja / DXを別スコアとして保存します。
+コースリザルトも同じcourse hashでbeatoraja / LR2oraja / DX / LR2を別スコアとして保存します。
 コースの集計キーは`(course_hash, ln_policy, rule_mode)`とし、`ln_policy`には
 全譜面の`ChartLnProfile`とコースLN constraintから正規化した`LnScorePolicy`を保存します。
 

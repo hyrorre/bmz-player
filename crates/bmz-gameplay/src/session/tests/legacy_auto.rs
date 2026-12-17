@@ -1228,16 +1228,257 @@ fn o19_lr2_poll_counts_only_human_press_judgements_for_the_input_offset_auto_adj
             note + 50_000,
         ));
     }
-    // An EMPTY POOR press far before any note.
-    session.conditional.pending_inputs.push(press(Lane::Key4, InputKind::Press, 500_000));
+    // An EMPTY POOR press well before the first note of Key1 (it is not counted).
+    session.conditional.pending_inputs.push(press(Lane::Key1, InputKind::Press, 500_000));
+    session.conditional.pending_inputs.push(press(Lane::Key1, InputKind::Release, 550_000));
     let mut audio = TestAudio::default();
     for ms in (0..=5_000).step_by(10) {
         advance_at(&mut session, &mut audio, ms * 1_000);
     }
     let state = session.input_offset_auto_adjust.unwrap();
     assert_eq!(state.count, 3, "{state:?}");
-    assert_eq!(state.sum_delta_us.unsigned_abs() % 3, 0, "{state:?}");
-    assert!(state.sum_delta_us != 0 && state.sum_delta_us.abs() <= 60_000, "{state:?}");
-    // The Key3 note was missed and the Key2 notes were AUTO: three judgements besides.
-    assert_eq!(judge_counts(&session)[4], 1, "{:?}", judge_counts(&session));
+    assert_eq!(state.sum_delta_us, 15_000, "{state:?}");
+    // The EMPTY POOR press happened and the Key3 note was missed (POOR); neither is counted.
+    let counts = judge_counts(&session);
+    assert_eq!((counts[4], counts[5]), (1, 1), "{counts:?}");
+}
+
+/// Review follow-up: a seek to 2002 ms of the owner's chart (KEY1 stores the LN end, a tap at
+/// 2002.25 ms, then a tap at 2001.5 ms) does not have AUTO press the tap at 2001.5 ms again:
+/// no input is presented for it and the lane's key-on time does not go back. Only KEY1 is AUTO.
+#[test]
+fn o20_a_seek_does_not_have_auto_press_a_past_note_stored_after_the_cursor() {
+    let chart = o16_1_chart();
+    let mut session = legacy_session(chart);
+    session.autoplay = Some(AutoplayController::for_lanes(&[Lane::Key1]));
+    prepare_viewer_seek(&mut session, TimeUs(2_002_000));
+    let mut audio = TestAudio::default();
+    let mut presses = Vec::new();
+    for now in (2_002_000..=2_100_000).step_by(1_000) {
+        let frame = advance_at(&mut session, &mut audio, now);
+        for event in frame.skin_events {
+            if let SkinRuntimeEventKind::Input(input) = event.kind
+                && input.lane == Lane::Key1
+                && input.kind == InputKind::Press
+            {
+                presses.push(input.time.0);
+            }
+        }
+        let now_keyon = session.lane_keyon_started_at[Lane::Key1.index()];
+        assert!(
+            now_keyon.is_none_or(|time| time >= TimeUs(2_002_000)),
+            "key-on went back at {now}: {now_keyon:?}"
+        );
+    }
+    assert_eq!(presses, vec![2_002_250, 2_004_000], "{presses:?}");
+}
+
+/// The owner's chart of PR #291: a FREE ZONE (`SG`, 2000 to 2004 ms) on the scratch lane whose
+/// inner taps are stored out of time order (2002.25 ms, then 2001.5 ms). `trailing` adds the
+/// scratch tap at 2004 ms that closes the lane.
+fn p291_free_zone_chart(trailing: bool) -> PlayableChart {
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+    let text = format!(
+        "#PLAYER 1\n#TITLE PR291 FREE ZONE Seek\n#BPM 120\n#WAV01 key.wav\n#00004:00\n\
+         #00056:0001\n#00102:0.001\n#00116:00000001\n#00202:0.001\n#00256:01\n\
+         #00216:0001000000000000\n#00418:01\n#001SG:01\n#003SG:01\n{}",
+        if trailing { "#00316:01\n" } else { "" }
+    );
+    let path = std::path::Path::new("p291.bms");
+    let source = BmsRandomSource::Lr2Seed(1);
+    let mut imported = import_chart_bytes_with_assets(
+        path,
+        text.as_bytes(),
+        source.clone(),
+        AssetLookup::Declared,
+    )
+    .unwrap();
+    bmz_chart::import::openlr2::apply_from_bytes(
+        &mut imported.chart,
+        path,
+        text.as_bytes(),
+        &source,
+        None,
+    )
+    .unwrap();
+    imported.chart.metadata.key_mode = KeyMode::K7;
+    imported.chart
+}
+
+/// Plays `session` (seeked to `from`, or from the start) to 10 s with updates `step` apart.
+/// Returns the AUTO presses it emitted before `from`, and the AUTO presses in all.
+fn play_counting_presses(session: &mut GameSession, from: i64, step: usize) -> (u32, u32) {
+    let mut audio = TestAudio::default();
+    let (mut past, mut all) = (0, 0);
+    for now in (from..=10_000_000).step_by(step) {
+        let frame = advance_at(session, &mut audio, now);
+        for event in frame.skin_events {
+            if let SkinRuntimeEventKind::Input(input) = event.kind
+                && input.kind == InputKind::Press
+                && input.source == bmz_core::input::InputSource::Auto
+            {
+                all += 1;
+                past += u32::from(input.time.0 < from);
+            }
+        }
+    }
+    (past, all)
+}
+
+/// P291-1: a seek into the owner's FREE ZONE chart (before, inside and after the zone) emits no
+/// press for a note before the seek, does not panic on the lane's next-note lookup, finishes the
+/// play, and ends with the EX score of the play from the start, with and without the trailing
+/// scratch tap, at every update interval. The inner taps before the seek are judged (not scored)
+/// by the seek, so the lane does not wait for them.
+#[test]
+fn p291_1_a_seek_around_a_free_zone_matches_the_play_from_the_start() {
+    for trailing in [true, false] {
+        let chart = p291_free_zone_chart(trailing);
+        let make = || {
+            let mut session = auto_session(chart.clone());
+            session.audio_mix.auto_keysound = true;
+            session
+        };
+        for step in [16_667, 1_000, 400] {
+            let mut full = make();
+            let (_, all) = play_counting_presses(&mut full, 0, step);
+            assert!(all > 0);
+            assert_eq!(full.state, PlayState::Finished, "trailing {trailing} step {step}");
+            assert_eq!(full.score.ex_score(), 4, "trailing {trailing} step {step}");
+            for seek in
+                [1_999_000, 2_001_000, 2_001_600, 2_002_000, 2_002_100, 2_003_000, 2_004_000]
+            {
+                let mut session = make();
+                prepare_viewer_seek(&mut session, TimeUs(seek));
+                let (past, _) = play_counting_presses(&mut session, seek, step);
+                let label = format!("trailing {trailing} step {step} seek {seek}");
+                assert_eq!(past, 0, "{label}: a press for a note before the seek");
+                assert_eq!(session.state, PlayState::Finished, "{label}");
+                assert_eq!(session.score.ex_score(), full.score.ex_score(), "{label}");
+                assert_eq!(judge_counts(&session), judge_counts(&full), "{label}");
+            }
+        }
+    }
+}
+
+/// P291-2: the seek restore also puts the FREE ZONE inner notes the lane's next-note lookup waits
+/// for (taps and long heads) into the judged state without scoring them: a tap before the seek
+/// is judged, one at or after it is not, and the score the seek restored is that of the notes
+/// outside the zone.
+#[test]
+fn p291_2_a_seek_judges_the_free_zone_inner_notes_before_it_without_scoring_them() {
+    let chart = p291_free_zone_chart(true);
+    let inner: Vec<_> = chart
+        .metadata
+        .free_zones
+        .iter()
+        .flat_map(|zone| zone.inner_notes.iter())
+        .filter_map(|&id| chart.note_by_id(id))
+        .filter(|note| matches!(note.kind, NoteKind::Tap | NoteKind::LongStart))
+        .collect();
+    assert_eq!(inner.len(), 4, "{inner:?}");
+    for seek in [2_001_000, 2_001_600, 2_002_000, 2_003_000, 2_004_000, 2_004_500] {
+        let mut session = auto_session(chart.clone());
+        prepare_viewer_seek(&mut session, TimeUs(seek));
+        for note in &inner {
+            // A long head crossing the seek is judged by the seek as a held note.
+            let expected = note.time.0 < seek;
+            assert_eq!(
+                session.judge.core.judged_notes.contains_key(&note.id),
+                expected,
+                "seek {seek} note {:?} at {}",
+                note.id,
+                note.time.0
+            );
+        }
+        let outside = chart
+            .lane_notes
+            .iter()
+            .flatten()
+            .filter(|note| {
+                note.time.0 < seek
+                    && matches!(note.kind, NoteKind::Tap | NoteKind::FreeZoneEnd)
+                    && !chart.is_free_zone_inner(note.id)
+            })
+            .count() as u32;
+        assert_eq!(session.score.past_notes, outside, "seek {seek}");
+    }
+}
+
+/// P291-4: the other notes a seek restore does not register (mine, potion, dummy, invisible) do
+/// not make the seek differ from the play from the start when one before the seek is stored
+/// behind the resume cursor (2001.5 ms after a tap at 2002.25 ms): same gauge, score and judge
+/// counts, no mine hit or press for it.
+#[test]
+fn p291_4_a_past_note_of_another_kind_behind_the_cursor_leaves_the_seek_unchanged() {
+    for kind in [
+        NoteKind::Mine,
+        NoteKind::Potion,
+        NoteKind::Invisible,
+        NoteKind::DummyTap,
+        NoteKind::DummyMine,
+        NoteKind::DummyPotion,
+    ] {
+        let mut chart = taps_chart(&[]);
+        let notes =
+            [(1, NoteKind::Tap, 2_002_250), (2, kind, 2_001_500), (3, NoteKind::Tap, 3_000_000)];
+        chart.lane_notes[Lane::Key1.index()] = notes
+            .into_iter()
+            .map(|(id, kind, time)| NoteEvent {
+                id: NoteId(id),
+                lane: Lane::Key1,
+                kind,
+                tick: ChartTick(0),
+                sub_tick: 0,
+                time: TimeUs(time),
+                sound: None,
+                layered_sounds: Vec::new(),
+                damage: Some(10.0),
+            })
+            .collect();
+        chart.total_notes = 2;
+        chart.end_time = TimeUs(3_000_000);
+        let make = || {
+            let mut session = auto_session(chart.clone());
+            session.gauge.set_initial_value(50.0);
+            session
+        };
+        let play = |mut session: GameSession, from: i64, step: usize| {
+            let mut audio = TestAudio::default();
+            let (mut past, mut mine_hits) = (0, 0);
+            for now in (from..=6_000_000).step_by(step) {
+                let frame = advance_at(&mut session, &mut audio, now);
+                mine_hits += frame.mine_hits.len();
+                for event in frame.skin_events {
+                    if let SkinRuntimeEventKind::Input(input) = event.kind
+                        && input.kind == InputKind::Press
+                        && input.time.0 < from
+                    {
+                        past += 1;
+                    }
+                }
+            }
+            (session, past, mine_hits)
+        };
+        for step in [16_667, 1_000, 400] {
+            let (full, _, full_hits) = play(make(), 0, step);
+            for seek in [2_001_000, 2_002_000] {
+                let mut session = make();
+                prepare_viewer_seek(&mut session, TimeUs(seek));
+                let (session, past, hits) = play(session, seek, step);
+                let label = format!("{kind:?} step {step} seek {seek}");
+                assert_eq!(past, 0, "{label}");
+                assert_eq!(hits, full_hits, "{label}");
+                assert_eq!(session.state, full.state, "{label}");
+                assert_eq!(session.score.ex_score(), full.score.ex_score(), "{label}");
+                assert_eq!(judge_counts(&session), judge_counts(&full), "{label}");
+                assert!(
+                    (session.gauge.current().value - full.gauge.current().value).abs() < 1e-6,
+                    "{label}: gauge {} vs {}",
+                    session.gauge.current().value,
+                    full.gauge.current().value
+                );
+            }
+        }
+    }
 }

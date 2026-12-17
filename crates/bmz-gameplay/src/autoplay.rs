@@ -13,6 +13,9 @@ pub struct AutoplayController {
     /// emitted as inputs.
     polled_until: Option<TimeUs>,
     held_scratches: Vec<(Lane, NoteId, Option<ScratchDirection>)>,
+    /// The position a seek resumed at. A note before it that is stored after the cursor (notes
+    /// less than a millisecond apart can be stored out of time order) is never played.
+    not_before: Option<TimeUs>,
 }
 
 impl Default for AutoplayController {
@@ -23,6 +26,7 @@ impl Default for AutoplayController {
             next_scratch_direction: [ScratchDirection::Down; LANE_COUNT],
             polled_until: None,
             held_scratches: Vec::new(),
+            not_before: None,
         }
     }
 }
@@ -87,6 +91,9 @@ impl AutoplayController {
                     break;
                 }
                 self.next_note_index[lane_index] += 1;
+                if self.not_before.is_some_and(|start| note.time < start) {
+                    continue;
+                }
                 due = due.max(note.time);
                 let edge = |input| AutoEdge { input, note_id: note.id, due };
                 match note.kind {
@@ -148,6 +155,7 @@ impl AutoplayController {
     /// A conditional branch moves the cursors but retains already played heads.
     pub(crate) fn resume_at(&mut self, chart: &PlayableChart, start_time: TimeUs) {
         self.polled_until = Some(TimeUs(start_time.0.saturating_sub(1)));
+        self.not_before = Some(start_time);
         for &lane in chart.metadata.key_mode.active_lanes() {
             self.next_note_index[lane.index()] =
                 chart.first_note_index_at_or_after(lane, start_time);
@@ -267,6 +275,38 @@ mod tests {
 
         assert_eq!(inputs.len(), 1);
         assert_eq!(inputs[0].time, TimeUs(2_000_000));
+    }
+
+    /// A note stored behind the resume cursor that lies before the seek position is not played
+    /// (and does not flip the scratch direction); the note at the position is played once.
+    #[test]
+    fn autoplay_seek_does_not_play_a_past_note_stored_after_the_cursor() {
+        let chart =
+            chart_with_scratch_taps([TimeUs(2_002_000), TimeUs(2_002_250), TimeUs(2_001_500)]);
+        for (seek, expected) in [
+            (
+                2_002_000,
+                vec![(2_002_000, ScratchDirection::Down), (2_002_250, ScratchDirection::Up)],
+            ),
+            (
+                2_001_000,
+                vec![
+                    (2_002_000, ScratchDirection::Down),
+                    (2_002_250, ScratchDirection::Up),
+                    (2_001_500, ScratchDirection::Down),
+                ],
+            ),
+            (2_002_100, vec![(2_002_250, ScratchDirection::Down)]),
+        ] {
+            let mut autoplay = AutoplayController::default();
+            autoplay.skip_before(&chart, TimeUs(seek));
+            let edges = autoplay.poll_edges_until(&chart, TimeUs(2_003_000));
+            let got: Vec<_> = edges
+                .iter()
+                .map(|edge| (edge.input.time.0, edge.input.scratch_direction.unwrap()))
+                .collect();
+            assert_eq!(got, expected, "seek {seek}");
+        }
     }
 
     fn chart_with_scratch_taps<const N: usize>(times: [TimeUs; N]) -> PlayableChart {
