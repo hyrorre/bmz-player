@@ -204,7 +204,7 @@ fn lr2_seed_from_ir(seed: i64) -> Option<u32> {
 ///
 /// 旧BMZでは5K/7Kのバトル表示中に2P側キーバインドが有効だったため、表示用入力が
 /// リプレイへ混入することがあった。また、同じpollで得た複数入力のtimestampが数usだけ
-/// 前後する場合がある。再生対象を1P側へ限定し、安定sortして既存リプレイを救済する。
+/// 前後する場合がある。再生対象を元譜面のレーンへ限定し、分岐評価の区間ごとに安定ソートする。
 pub(crate) fn normalize_battle_replay_for_key_mode(
     replay: &mut ReplayFile,
     key_mode: KeyMode,
@@ -226,11 +226,28 @@ pub(crate) fn normalize_battle_replay_for_key_mode(
         anyhow::bail!("battle replay has no seed or pattern for its recorded arrangement");
     }
     let active_lanes = key_mode.active_lanes();
-    replay.events.retain(|event| active_lanes.contains(&event.lane));
+    if let Some(evidence) = &mut replay.kaleid {
+        let mut removed_indices = Vec::new();
+        let mut index = 0;
+        replay.events.retain(|event| {
+            let keep = active_lanes.contains(&event.lane);
+            if !keep {
+                removed_indices.push(index);
+            }
+            index += 1;
+            keep
+        });
+        for position in evidence.evaluations.iter_mut().filter_map(|e| e.score_position.as_mut()) {
+            position.input_count -=
+                removed_indices.partition_point(|&index| index < position.input_count);
+        }
+    } else {
+        replay.events.retain(|event| active_lanes.contains(&event.lane));
+    }
     if replay.events.is_empty() {
         anyhow::bail!("battle replay has no playable input for the selected key mode");
     }
-    replay.events.sort_by_key(bmz_core::replay::ReplayEvent::delivery_time);
+    crate::storage::replay::sort_replay_events(&mut replay.events, replay.kaleid.as_ref());
     Ok(())
 }
 

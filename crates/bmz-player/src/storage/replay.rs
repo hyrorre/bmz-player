@@ -3,6 +3,7 @@ use std::path::Path;
 
 use super::common::hash_to_hex;
 use anyhow::{Result, bail};
+use bmz_chart::kaleid::KaleidPlayEvidence;
 use bmz_core::clear::GaugeType;
 use bmz_core::replay::ReplayEvent;
 use bmz_gameplay::judge::model::JudgeAlgorithm;
@@ -106,6 +107,17 @@ fn default_double_option() -> String {
     "Off".to_string()
 }
 
+pub struct ReplayInputs {
+    pub events: Vec<ReplayEvent>,
+    pub kaleid: Option<KaleidPlayEvidence>,
+}
+
+impl From<Vec<ReplayEvent>> for ReplayInputs {
+    fn from(events: Vec<ReplayEvent>) -> Self {
+        Self { events, kaleid: None }
+    }
+}
+
 impl ReplayFile {
     pub fn player(&self) -> ReplayPlayer {
         ReplayPlayer {
@@ -142,13 +154,6 @@ impl ReplayFile {
         self.branch_decisions = decisions;
         self
     }
-    pub fn with_kaleid_evidence(
-        mut self,
-        evidence: Option<bmz_chart::kaleid::KaleidPlayEvidence>,
-    ) -> Self {
-        self.kaleid = evidence;
-        self
-    }
     pub fn new(
         chart_sha256: [u8; 32],
         played_at: i64,
@@ -182,14 +187,12 @@ impl ReplayFile {
         arrange_2p: ArrangeOption,
         arrange_seed: Option<i64>,
         lane_shuffle_pattern: Option<Vec<u8>>,
-        mut events: Vec<ReplayEvent>,
+        inputs: impl Into<ReplayInputs>,
     ) -> Self {
-        // Device timestamps received in the same poll can differ by a few
-        // microseconds and arrive out of order. ReplayPlayer consumes a time-
-        // ordered stream, so preserve equal-time order while normalizing it.
-        events.sort_by_key(ReplayEvent::delivery_time);
+        let ReplayInputs { mut events, kaleid } = inputs.into();
+        sort_replay_events(&mut events, kaleid.as_ref());
         Self {
-            kaleid: None,
+            kaleid,
             branch_decisions: None,
             version: REPLAY_FILE_VERSION,
             judge_revision: REPLAY_JUDGE_REVISION,
@@ -352,6 +355,25 @@ impl ReplayFile {
             _ => None,
         }
     }
+}
+
+pub(crate) fn sort_replay_events(events: &mut [ReplayEvent], kaleid: Option<&KaleidPlayEvidence>) {
+    // Each recorded count identifies the input prefix already applied at a
+    // branch. Sort by delivery time only within those boundaries.
+    // External replays can store evaluations out of order.
+    let mut boundaries: Vec<_> = kaleid
+        .into_iter()
+        .flat_map(|evidence| &evidence.evaluations)
+        .filter_map(|evaluation| evaluation.score_position)
+        .map(|position| position.input_count.min(events.len()))
+        .collect();
+    boundaries.sort_unstable();
+    let mut start = 0;
+    for end in boundaries {
+        events[start..end].sort_by_key(ReplayEvent::delivery_time);
+        start = end;
+    }
+    events[start..].sort_by_key(ReplayEvent::delivery_time);
 }
 
 pub fn save_replay(path: &Path, replay: &ReplayFile) -> Result<()> {
@@ -719,18 +741,81 @@ mod tests {
             calculated_branch: 1,
             from_replay: false,
         };
-        let replay =
-            ReplayFile::new([1; 32], 1, None, ArrangeOption::Normal, None, None, Vec::new())
-                .with_kaleid_evidence(Some(bmz_chart::kaleid::KaleidPlayEvidence {
+        let replay = ReplayFile::new_with_policy(
+            [1; 32],
+            LnScorePolicy::ForceLn,
+            DoubleOptionScoreBucket::Off,
+            1,
+            None,
+            ArrangeOption::Normal,
+            ArrangeOption::Normal,
+            None,
+            None,
+            ReplayInputs {
+                events: Vec::new(),
+                kaleid: Some(KaleidPlayEvidence {
                     evaluations: vec![evaluation.clone()],
                     ..Default::default()
-                }))
-                .with_branch_decisions(Some(vec![decision]));
+                }),
+            },
+        )
+        .with_branch_decisions(Some(vec![decision]));
         let parsed = parse_replay(&toml::to_string(&replay).unwrap()).unwrap();
         assert_eq!(parsed.player().branch_decisions, Some(vec![decision]));
         assert_eq!(parsed.player().kaleid.unwrap().evaluations, [evaluation]);
         let duplicate = replay.with_branch_decisions(Some(vec![decision, decision]));
         assert!(parse_replay(&toml::to_string(&duplicate).unwrap()).is_err());
+    }
+
+    #[test]
+    fn replay_events_stably_sort_between_multiple_branch_positions() {
+        use bmz_core::replay::{BranchDecision, BranchEvaluation, ReplayScorePosition};
+
+        let event = |lane, time| ReplayEvent {
+            applied_after: None,
+            lane,
+            kind: InputKind::Press,
+            time: TimeUs(time),
+            device_kind: InputDeviceKind::Keyboard,
+            scratch_direction: None,
+        };
+        let mut events = [
+            event(Lane::Key1, 30),
+            event(Lane::Key2, 20),
+            event(Lane::Key3, 20),
+            event(Lane::Key4, 15),
+            event(Lane::Key5, 12),
+            event(Lane::Key6, 6),
+            event(Lane::Key7, 5),
+        ];
+        let mut evidence = KaleidPlayEvidence {
+            evaluations: [3, 3, 5]
+                .into_iter()
+                .enumerate()
+                .map(|(block, input_count)| {
+                    let time = TimeUs(40 + block as i64);
+                    BranchEvaluation {
+                        decision: BranchDecision { block, branch: 0, time },
+                        score_position: Some(ReplayScorePosition { time, input_count }),
+                        values: Default::default(),
+                        calculated_branch: 0,
+                        from_replay: false,
+                    }
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        let mut reversed = events;
+        sort_replay_events(&mut events, Some(&evidence));
+        evidence.evaluations.reverse();
+        sort_replay_events(&mut reversed, Some(&evidence));
+        assert_eq!(reversed, events);
+
+        assert_eq!(
+            events.map(|event| event.lane),
+            [Lane::Key2, Lane::Key3, Lane::Key1, Lane::Key5, Lane::Key4, Lane::Key7, Lane::Key6],
+        );
     }
 
     #[test]

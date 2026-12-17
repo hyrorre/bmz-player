@@ -2,6 +2,112 @@ use super::*;
 use bmz_gameplay::judge::window::judge_windows_for_keymode_and_rule_mode;
 
 #[test]
+fn lr2_conditional_late_input_survives_replay_file_round_trip() {
+    use crate::storage::replay::{ReplayFile, ReplayInputs};
+    use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};
+    use bmz_core::judge::Judge;
+    use bmz_gameplay::session::advance_session_frame;
+
+    let (path, library_db, chart_id) = register_temp_bms(concat!(
+        "#TITLE Conditional Replay\n#BPM 120\n#WAV01 a.wav\n",
+        "#00002:1.50025\n#00013:0001\n#00102:0.0005\n",
+        "#CONDITIONAL 1\n#WHEN AUTO==0\n#00111:0001\n#DEFAULT\n#ENDCONDITIONAL\n",
+    ));
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    let options = PlaySessionOptions { rule_mode: RuleMode::Lr2, ..Default::default() };
+    let mut live =
+        load_game_session_for_chart(&library_db, chart_id, &profile, options.clone()).unwrap();
+    assert_eq!(live.rule_mode, RuleMode::Lr2);
+    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut advance = |session: &mut GameSession, time: i64| {
+        session.audio_clock.pause_at(TimeUs(time));
+        advance_session_frame(session, &mut audio).judgements
+    };
+    let press = |lane, time| InputEvent {
+        lane,
+        kind: InputKind::Press,
+        time: TimeUs(time),
+        source: InputSource::Human,
+        device_kind: InputDeviceKind::Keyboard,
+        scratch_direction: None,
+    };
+    let mut live_judges = advance(&mut live, 0);
+    live.conditional.pending_inputs.push(press(Lane::Key2, 3_000_400));
+    live_judges.extend(advance(&mut live, 3_000_500));
+    assert_eq!(live.conditional.decisions[0].time, TimeUs(3_000_500));
+    assert_eq!(live.conditional.evaluations[0].score_position.unwrap().input_count, 1);
+    assert_eq!(live.chart.notes_for_lane(Lane::Key1)[0].time, TimeUs(3_001_000));
+    live.conditional.pending_inputs.push(press(Lane::Key1, 3_000_100));
+    live_judges.extend(advance(&mut live, 3_001_000));
+    live_judges.extend(advance(&mut live, 4_000_000));
+    assert_eq!(live.score.ex_score(), 2);
+    assert!(
+        live_judges.iter().any(|event| event.lane == Lane::Key1 && event.judge == Judge::PGreat)
+    );
+
+    let events = live.replay_recorder.events.clone();
+    assert_eq!(events.iter().map(|e| e.lane).collect::<Vec<_>>(), [Lane::Key2, Lane::Key1]);
+    assert_eq!(events[1].applied_after, Some(TimeUs(3_000_000)));
+    let evidence = bmz_chart::kaleid::KaleidPlayEvidence {
+        evaluations: live.conditional.evaluations.clone(),
+        branches: live.conditional.decisions.clone(),
+        ..Default::default()
+    };
+    let file = ReplayFile::new_with_policy(
+        [0; 32],
+        crate::ln_policy::LnScorePolicy::ForceLn,
+        crate::select_options::DoubleOptionScoreBucket::Off,
+        0,
+        None,
+        ArrangeOption::Normal,
+        ArrangeOption::Normal,
+        None,
+        None,
+        ReplayInputs { events: events.clone(), kaleid: Some(evidence) },
+    )
+    .with_branch_decisions(Some(live.conditional.decisions.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let replay_path = dir.path().join("conditional.bmzreplay");
+    crate::storage::replay::save_replay(&replay_path, &file).unwrap();
+    let mut loaded = crate::storage::replay::load_replay(&replay_path).unwrap();
+    for updates in [&[0, 4_000_000][..], &[0, 3_000_500, 3_000_800, 3_001_000, 4_000_000]] {
+        let mut replay = load_game_session_for_chart(
+            &library_db,
+            chart_id,
+            &profile,
+            PlaySessionOptions { replay_player: Some(loaded.player()), ..options.clone() },
+        )
+        .unwrap();
+        let replay_judges: Vec<_> = updates.iter().flat_map(|&t| advance(&mut replay, t)).collect();
+        assert_eq!(replay.conditional.decisions, live.conditional.decisions);
+        assert_eq!(replay.score.ex_score(), live.score.ex_score());
+        assert_eq!(
+            replay_judges.iter().map(|event| (event.lane, event.judge)).collect::<Vec<_>>(),
+            live_judges.iter().map(|event| (event.lane, event.judge)).collect::<Vec<_>>(),
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(loaded.events, events);
+
+    let mut seeking = loaded.player();
+    seeking.skip_before(TimeUs(3_000_200));
+    assert_eq!(seeking.next_index, 0);
+
+    // An older battle recording can also include an input from the display-only side.
+    loaded.events.insert(0, bmz_core::replay::ReplayEvent { lane: Lane::Key8, ..events[0] });
+    let position = loaded.kaleid.as_mut().unwrap().evaluations[0].score_position.as_mut().unwrap();
+    position.input_count += 1;
+    crate::screens::play_start::normalize_battle_replay_for_key_mode(&mut loaded, KeyMode::K7)
+        .unwrap();
+    assert_eq!(loaded.events, events);
+    assert_eq!(
+        loaded.kaleid.unwrap().evaluations[0].score_position,
+        live.conditional.evaluations[0].score_position,
+    );
+}
+
+#[test]
 fn build_game_session_maps_profile_bga_expand() {
     let mut profile = ProfileConfig::new_default("default", "Default", 1);
 
