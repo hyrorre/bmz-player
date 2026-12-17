@@ -689,10 +689,14 @@ fn o1_7_a_human_press_judges_the_stored_order_as_before() {
 
 /// O16-1: the owner's chart, whose KEY1 stores the LN end (2002) before taps at 2002.25 and 2001.5.
 fn o16_1_chart() -> PlayableChart {
-    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
     let text = "#BPM 120\n#WAV01 key.wav\n#00004:00\n#00051:0001\n#00102:0.001\n#00111:00000001\n\
                 #00202:0.001\n#00251:01\n#00211:0001000000000000\n#00311:0101\n";
-    let path = std::path::Path::new("o16.bms");
+    import_lr2_k7("o16.bms", text)
+}
+
+pub(super) fn import_lr2_k7(filename: &str, text: &str) -> PlayableChart {
+    use bmz_chart::import::{AssetLookup, BmsRandomSource, import_chart_bytes_with_assets};
+    let path = std::path::Path::new(filename);
     let source = BmsRandomSource::Lr2Seed(1);
     let mut imported = import_chart_bytes_with_assets(
         path,

@@ -223,6 +223,12 @@ impl JudgeEngine {
         }
     }
 
+    /// The LR2 processed-note count (`note_current`) for the first player.
+    #[cfg(test)]
+    pub(crate) fn legacy_note_current_for_test(&self) -> Option<u32> {
+        self.rule.legacy().map(|legacy| legacy.note_current[0])
+    }
+
     /// Adds a finished call's judgements to OpenLR2's `note_current`.
     pub(super) fn count_legacy_judgements(&mut self, outcome: &JudgeOutcome) {
         if let RuleJudge::Legacy(legacy) = &mut self.rule {
