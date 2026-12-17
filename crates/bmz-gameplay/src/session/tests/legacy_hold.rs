@@ -20,6 +20,46 @@ use crate::session::hcn::hold_log::{self, Owner};
 
 const END: i64 = 3_000_000;
 
+#[test]
+fn free_zone_hln_only_scores_the_zone_even_on_a_hold_tick() {
+    use InputKind::{Press, Release};
+    for rule in [RuleMode::Lr2, RuleMode::Beatoraja, RuleMode::Lr2Oraja, RuleMode::Dx] {
+        for held in [false, true] {
+            for hcn in [false, true] {
+                let mut body =
+                    String::from("#HLNOBJ ZZ\n#HCNOBJ YY\n#001SF:01\n#00116:01ZZ\n#00212:01");
+                let mut events = Vec::new();
+                if held {
+                    events.push(replay_event(
+                        Lane::Scratch,
+                        Press,
+                        2000,
+                        Some(bmz_core::input::ScratchDirection::Up),
+                    ));
+                }
+                if hcn {
+                    body.push_str("\n#00111:01\n#00211:YY");
+                    events.push(replay_event(Lane::Key1, Press, 2000, None));
+                    events.push(replay_event(Lane::Key1, Release, 4000, None));
+                }
+                events.push(replay_event(Lane::Key2, Press, 4000, None));
+                let chart = super::conditional::imported(&body);
+                let mut session = session_for_rule(chart, rule, events);
+                advance_at(&mut session, &mut TestAudio::default(), 5_000_000);
+                let expected = if hcn { 4 } else { 2 };
+                assert_eq!(session.score.past_notes, expected, "{rule:?} {held} {hcn}");
+                assert_eq!(session.score.bp(), u32::from(!held));
+                assert_eq!(session.score.ex_score(), 2 * (expected - u32::from(!held)));
+                assert!(
+                    session
+                        .result_judgements
+                        .contains_key(&session.chart.metadata.free_zones[0].note_id)
+                );
+            }
+        }
+    }
+}
+
 /// 時刻（µs）で押下・離しの入力を作る。レーンは KEY1。
 fn at_us(kind: InputKind, us: i64) -> ReplayEvent {
     ReplayEvent { time: TimeUs(us), ..replay_event(Lane::Key1, kind, 0, None) }

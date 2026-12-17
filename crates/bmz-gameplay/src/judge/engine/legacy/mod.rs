@@ -362,10 +362,7 @@ impl JudgeEngine {
 
     /// FREE ZONEs that ended by `now`, at the end of a poll.
     pub fn settle_legacy_free_zones(&mut self, chart: &PlayableChart, now: TimeUs) -> JudgeOutcome {
-        let mut outcome = JudgeOutcome::default();
-        self.core.settle_free_zones(chart, now, &mut outcome);
-        self.count_legacy_judgements(&outcome);
-        outcome
+        self.finish_outcome(chart, JudgeOutcome::default(), Some(now))
     }
 
     /// The potion cursors, to restore after a branch replaces the chart.

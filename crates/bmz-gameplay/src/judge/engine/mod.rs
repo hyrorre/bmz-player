@@ -195,8 +195,8 @@ impl JudgeEngine {
         only: Option<Lane>,
     ) -> JudgeOutcome {
         let outcome = self.core.advance_hln_in(chart, now, only);
-        self.count_legacy_judgements(&outcome);
-        outcome
+        // An intermediate hold tick cannot settle the zone ahead of other lanes.
+        self.finish_outcome(chart, outcome, None)
     }
 
     pub fn process_input(&mut self, chart: &PlayableChart, input: InputEvent) -> JudgeOutcome {
@@ -295,7 +295,7 @@ impl JudgeEngine {
         self.core.update_hln_input(chart, input, &mut input_outcome, self.rule.is_legacy(), false);
         outcome.press_judgement_note = input_outcome.press_judgement_note;
         append_outcome(&mut outcome, input_outcome);
-        self.finish_hold_edge(chart, input, outcome)
+        self.finish_outcome(chart, outcome, (!self.rule.is_legacy()).then_some(input.time))
     }
 
     // Integrate with the old key state even when the merged scratch edge is not scored.
@@ -308,16 +308,16 @@ impl JudgeEngine {
         self.core.advance_hln_in(chart, input.time, self.rule.is_legacy().then_some(input.lane))
     }
 
-    fn finish_hold_edge(
+    // Keep inner grades for zone settlement, but never count or publish them.
+    fn finish_outcome(
         &mut self,
         chart: &PlayableChart,
-        input: InputEvent,
         mut outcome: JudgeOutcome,
+        settle_at: Option<TimeUs>,
     ) -> JudgeOutcome {
         self.core.filter_free_zone_outcome(chart, &mut outcome);
-        // An LR2 poll ends its FREE ZONEs once, at its end.
-        if !self.rule.is_legacy() {
-            self.core.settle_free_zones(chart, input.time, &mut outcome);
+        if let Some(now) = settle_at {
+            self.core.settle_free_zones(chart, now, &mut outcome);
         }
         self.count_legacy_judgements(&outcome);
         outcome
@@ -333,7 +333,7 @@ impl JudgeEngine {
     ) -> JudgeOutcome {
         let mut outcome = self.advance_before_hold_edge(chart, input);
         self.core.update_hln_input(chart, input, &mut outcome, self.rule.is_legacy(), true);
-        self.finish_hold_edge(chart, input, outcome)
+        self.finish_outcome(chart, outcome, (!self.rule.is_legacy()).then_some(input.time))
     }
 
     pub fn process_misses(&mut self, chart: &PlayableChart, now: TimeUs) -> JudgeOutcome {
@@ -617,13 +617,8 @@ impl JudgeEngine {
             }
         }
 
-        self.core.filter_free_zone_outcome(chart, &mut outcome);
         // An LR2 poll ends its FREE ZONEs once, after every lane.
-        if !(is_legacy && lane_filter.is_some()) {
-            self.core.settle_free_zones(chart, now, &mut outcome);
-        }
-        self.count_legacy_judgements(&outcome);
-        outcome
+        self.finish_outcome(chart, outcome, (!is_legacy || lane_filter.is_none()).then_some(now))
     }
 
     /// The earliest judgement time at which [`Self::process_misses_at`] misses a press
