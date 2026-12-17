@@ -7,6 +7,15 @@ fn menu_collapse_id() -> egui::Id {
     egui::Id::new(MENU_WINDOW_ID).with("collapsing")
 }
 
+impl EguiLayer {
+    pub(crate) fn video_export_visible(&self) -> bool {
+        self.visible
+            && SettingsNavigation::load(&self.ctx).page == SettingsPage::VideoExport
+            && egui::collapsing_header::CollapsingState::load(&self.ctx, menu_collapse_id())
+                .is_none_or(|state| state.is_open())
+    }
+}
+
 pub(super) fn open_menu_window(ctx: &egui::Context, visible: &mut bool) {
     *visible = true;
     let id = menu_collapse_id();

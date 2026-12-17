@@ -30,6 +30,24 @@ mod timing;
 mod worker;
 #[doc(hidden)]
 pub use queued::queued_worker_entry;
+
+// Windows gives the executable's main thread 1 MiB. In debug builds, parsing
+// the snapshot and preparing Play on top of async main can exceed that stack.
+fn run_worker(work: impl FnOnce() -> Result<()> + Send) -> Result<()> {
+    #[cfg(all(windows, debug_assertions))]
+    {
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("video-export-worker".into())
+                .stack_size(4 * 1024 * 1024)
+                .spawn_scoped(scope, work)?
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    }
+    #[cfg(not(all(windows, debug_assertions)))]
+    work()
+}
 #[cfg(windows)]
 #[doc(hidden)]
 pub use worker::direct_worker_entry;

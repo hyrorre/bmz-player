@@ -242,11 +242,22 @@ impl WinitApp {
         let course_result = self.result.finished_course.as_ref().filter(|_| is_result);
         let play_result = self.result.finished_play.as_ref().filter(|_| is_result);
         let course_preview = self.egui_course_preview(scene_kind);
+        use crate::ui::chart_tools::VideoExportTarget;
         let chart_tool_target = match self.select.select_items.get(self.select.selected_index) {
             Some(SelectItem::Chart(row))
                 if scene_kind == AppSceneKind::Select && row.chart.is_some() =>
             {
-                Some(row)
+                Some(VideoExportTarget::Select(row))
+            }
+            _ if !course_stage_result && !course_result_active => {
+                let ready =
+                    is_result && self.result.result_exit.is_none() && self.result_input_ready();
+                play_result.map(|play| VideoExportTarget::Result {
+                    play,
+                    chart_id: self.play.last_started_chart_id,
+                    table: &self.play.play_table_text_secondary,
+                    ready,
+                })
             }
             _ => None,
         };

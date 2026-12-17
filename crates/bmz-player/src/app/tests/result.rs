@@ -4,6 +4,53 @@ use super::*;
 #[path = "result_held_retry.rs"]
 mod held_retry;
 
+#[test]
+fn result_video_export_does_not_switch_to_another_copy_of_the_chart() {
+    use crate::ui::chart_tools::{VideoExportPanel, VideoExportTarget};
+
+    let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+    let (boot, path, copy) = super::boot_chart::registered_charts(&data);
+    let db = &boot.library_db;
+    let id = db.chart_id_by_chart_file_path(&path).unwrap().unwrap();
+    let mut play = debug_boot_finished_play_session();
+    play.result.chart_sha256 = db.chart_sha256_by_chart_id(id).unwrap().unwrap();
+    play.stored.pending_replay = Some(Arc::new(crate::storage::replay::ReplayFile::new(
+        play.result.chart_sha256,
+        play.stored.played_at,
+        None,
+        play.arrange,
+        Some(7),
+        None,
+        vec![],
+    )));
+    std::fs::write(&path, "#TITLE Replaced\n#BPM 120\n#00012:01\n").unwrap();
+    assert_eq!(
+        db.verified_chart_source(id).unwrap().path.canonicalize().unwrap(),
+        copy.canonicalize().unwrap()
+    );
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut panel = VideoExportPanel::new(move || tx.send(()).unwrap());
+    let target =
+        VideoExportTarget::Result { play: &play, chart_id: Some(id), table: "", ready: true };
+    panel.start(target, &boot.app_paths, &boot.profile_config, false).unwrap();
+    rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    let error = panel.poll(Localizer::new(crate::i18n::AppLocale::En)).unwrap();
+    assert!(error.contains("original location"), "{error}");
+}
+
+#[test]
+fn result_video_export_only_pauses_the_current_auto_exit_deadline() {
+    let mut pause = ResultAutoExitPause::default();
+    let start = Instant::now();
+    let at = |s| start + Duration::from_secs(s);
+    assert_eq!(pause.elapsed(start, at(3), true).as_secs(), 3);
+    assert_eq!(pause.elapsed(start, at(10), true).as_secs(), 3);
+    assert_eq!(pause.elapsed(start, at(12), false).as_secs(), 3);
+    assert_eq!(pause.elapsed(start, at(14), true).as_secs(), 5);
+    assert_eq!(pause.elapsed(at(15), at(16), false).as_secs(), 1);
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 #[ignore = "creates an isolated Winit event loop and hidden window; run alone"]

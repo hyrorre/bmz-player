@@ -76,7 +76,7 @@ pub fn direct_worker_entry(args: &[String]) -> Option<ExitCode> {
     if args != [WORKER_ARG] {
         return None;
     }
-    let result = (|| -> Result<()> {
+    let result = run_worker(|| {
         let Request { options, output, inputs } =
             serde_json::from_reader(BufReader::new(io::stdin().lock())).map_err(|error| {
                 DirectFailure(format!("could not read DX12 export request: {error}"))
@@ -89,7 +89,7 @@ pub fn direct_worker_entry(args: &[String]) -> Option<ExitCode> {
         let inputs =
             inputs.prepare(&options).map_err(|error| DirectFailure(format!("{error:#}")))?;
         run_attempt(&options, &output, &paths, inputs, true)
-    })();
+    });
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

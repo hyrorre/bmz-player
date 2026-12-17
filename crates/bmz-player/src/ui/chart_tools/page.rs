@@ -1,7 +1,7 @@
 //! The video export page of the BMZ menu: the chart to export, cards for the
 //! output, video and play options, and an action bar that stays below them.
 
-use super::{ExportStatus, VideoExportPanel, output_path};
+use super::{ExportStatus, RESULT_OUTPUT, VideoExportPanel, VideoExportTarget, output_path};
 use crate::ui::{settings_navigation::setting_help_with, widgets};
 use crate::{
     cli, config::profile_config::ProfileConfig, i18n::Localizer, paths::AppPaths,
@@ -282,12 +282,12 @@ pub(super) static PLAY_FIELDS: [Field; 17] = [
 ];
 
 /// Every option the page passes to `export video`.
-pub(super) fn all_fields() -> impl Iterator<Item = &'static Field> {
+pub(super) fn export_fields(result: bool) -> impl Iterator<Item = &'static Field> {
     VIDEO_FIELDS
         .iter()
-        .chain(std::iter::once(&REPLAY_FIELD))
         .chain(FFMPEG_FIELDS.iter())
-        .chain(PLAY_FIELDS.iter())
+        .chain((!result).then_some(&REPLAY_FIELD))
+        .chain(PLAY_FIELDS.iter().filter(move |_| !result))
 }
 
 const GAP: f32 = 6.0;
@@ -310,16 +310,33 @@ impl VideoExportPanel {
     pub(in crate::ui) fn show(
         &mut self,
         ui: &mut egui::Ui,
-        chart: Option<&SelectChartRow>,
+        target: Option<VideoExportTarget<'_>>,
         paths: &AppPaths,
         profile: &ProfileConfig,
         snapshot: &dyn Fn(&ProfileConfig) -> ProfileConfig,
         profile_summaries: &mut crate::ui::ProfileSummariesCache,
         text: Localizer,
     ) {
-        let target = chart.filter(|row| row.chart.is_some());
+        let result = matches!(target, Some(VideoExportTarget::Result { .. }));
         match target {
-            Some(row) => target_card(ui, row, text),
+            Some(VideoExportTarget::Select(row)) => target_card(ui, row, text),
+            Some(VideoExportTarget::Result { play, table, .. }) => {
+                let summary = &play.summary;
+                widgets::card(ui, |ui| {
+                    ui.weak(text.text("chart-tools-result-replay"));
+                    ui.strong(format!("{table} {} {}", summary.title, summary.subtitle));
+                    ui.label(format!(
+                        "{}   EX SCORE {}   BP {}   {}   {}   {}",
+                        summary.clear_type.as_str(),
+                        summary.ex_score,
+                        summary.bp,
+                        summary.arrange,
+                        summary.gauge_type.as_str(),
+                        play.rule_mode.display_name()
+                    ));
+                    ui.weak(tr!(text, "chart-tools-profile", "id" => profile.id.as_str()));
+                });
+            }
             None => {
                 widgets::notice(ui, &text.text("chart-tools-no-chart"), ui.visuals().warn_fg_color)
             }
@@ -344,7 +361,11 @@ impl VideoExportPanel {
                 ui.add_space(GAP);
                 self.video_card(ui, text);
                 ui.add_space(GAP);
-                self.play_card(ui, paths, &profile.id, profile_summaries, text);
+                if !result {
+                    self.play_card(ui, paths, &profile.id, profile_summaries, text);
+                } else {
+                    ui.small(text.text("chart-tools-result-output"));
+                }
                 ui.add_space(GAP);
                 ui.add(
                     egui::Label::new(
@@ -355,12 +376,19 @@ impl VideoExportPanel {
             });
 
         ui.separator();
-        let actions = self.action_bar(ui, target.is_some(), text);
+        let unavailable = match target {
+            Some(t) if t.ready() => None,
+            Some(t) if result && !t.available() => Some("chart-tools-result-unavailable"),
+            Some(_) if result => Some("chart-tools-result-wait"),
+            _ => Some("chart-tools-need-chart"),
+        };
+        let actions = self.action_bar(ui, unavailable, text);
         if (actions.start || actions.inspect)
-            && let Some(row) = target
+            && let Some(target) = target
         {
+            let select_profile = (!result).then(|| snapshot(profile));
             self.action_error = self
-                .start(row, paths, &snapshot(profile), actions.inspect)
+                .start(target, paths, select_profile.as_ref().unwrap_or(profile), actions.inspect)
                 .err()
                 .map(|error| ("chart-tools-start-failed", format!("{error:#}")));
         }
@@ -400,7 +428,7 @@ impl VideoExportPanel {
         &mut self,
         ui: &mut egui::Ui,
         paths: &AppPaths,
-        target: Option<&SelectChartRow>,
+        target: Option<VideoExportTarget<'_>>,
         text: Localizer,
     ) {
         widgets::card(ui, |ui| {
@@ -418,7 +446,13 @@ impl VideoExportPanel {
                                 + ui.spacing().item_spacing.x;
                         ui.add(
                             egui::TextEdit::singleline(&mut self.output)
-                                .hint_text(cli::DEFAULT_VIDEO_OUTPUT)
+                                .hint_text(
+                                    if matches!(target, Some(VideoExportTarget::Result { .. })) {
+                                        RESULT_OUTPUT
+                                    } else {
+                                        cli::DEFAULT_VIDEO_OUTPUT
+                                    },
+                                )
                                 .desired_width((ui.available_width() - browse_width).max(160.0)),
                         );
                         if ui.button(browse).clicked() {
@@ -463,7 +497,7 @@ impl VideoExportPanel {
         });
     }
 
-    fn browse_output(&mut self, paths: &AppPaths, target: Option<&SelectChartRow>) {
+    fn browse_output(&mut self, paths: &AppPaths, target: Option<VideoExportTarget<'_>>) {
         let suggested = resolved_output(paths, &self.output, target);
         let mut dialog = rfd::FileDialog::new().add_filter("MP4", &["mp4"]);
         if let Some(parent) = suggested.parent().filter(|parent| parent.is_dir()) {
@@ -659,7 +693,13 @@ impl VideoExportPanel {
             .count()
     }
 
-    fn action_bar(&self, ui: &mut egui::Ui, has_target: bool, text: Localizer) -> BarActions {
+    fn action_bar(
+        &self,
+        ui: &mut egui::Ui,
+        unavailable: Option<&'static str>,
+        text: Localizer,
+    ) -> BarActions {
+        let has_target = unavailable.is_none();
         let mut actions = BarActions::default();
         if let Some((percent, detail)) = self.running() {
             let (stopping, publishing) = self.owner.as_ref().map_or((false, false), |owner| {
@@ -695,14 +735,16 @@ impl VideoExportPanel {
         }
         let (reveal, ()) = egui::Sides::new().shrink_left().truncate().show(
             ui,
-            |ui| self.status_line(ui, has_target, text),
+            |ui| self.status_line(ui, unavailable, text),
             |ui| {
                 let busy = self.is_running();
                 let label =
                     if busy { "chart-tools-queue-export" } else { "chart-tools-start-export" };
                 actions.start = ui
                     .add_enabled(has_target, widgets::primary_button(ui, &text.text(label)))
-                    .on_disabled_hover_text(text.text("chart-tools-need-chart"))
+                    .on_disabled_hover_text(
+                        text.text(unavailable.unwrap_or("chart-tools-need-chart")),
+                    )
                     .clicked();
                 actions.inspect = ui
                     .add_enabled(
@@ -734,7 +776,12 @@ impl VideoExportPanel {
 
     /// The left side of the action bar: the result of the last action, or what the page needs.
     /// Returns the video to show in the file browser when its button is pressed.
-    fn status_line(&self, ui: &mut egui::Ui, has_target: bool, text: Localizer) -> Option<PathBuf> {
+    fn status_line(
+        &self,
+        ui: &mut egui::Ui,
+        unavailable: Option<&'static str>,
+        text: Localizer,
+    ) -> Option<PathBuf> {
         let error = ui.visuals().error_fg_color;
         match &*self.status.lock().unwrap() {
             ExportStatus::Error(detail) => {
@@ -760,13 +807,10 @@ impl VideoExportPanel {
         }
         if let Some((summary, detail)) = &self.action_error {
             ui.colored_label(error, format!("⚠ {}", text.text(summary))).on_hover_text(detail);
-        } else if has_target {
-            ui.weak(text.text("chart-tools-requires-ffmpeg"));
+        } else if let Some(reason) = unavailable {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {}", text.text(reason)));
         } else {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("⚠ {}", text.text("chart-tools-need-chart")),
-            );
+            ui.weak(text.text("chart-tools-requires-ffmpeg"));
         }
         None
     }
@@ -828,18 +872,28 @@ fn pairs_per_row(ui: &egui::Ui) -> usize {
 }
 
 /// The destination with the chart's names filled in, or the raw pattern without a chart.
-fn resolved_output(paths: &AppPaths, output: &str, target: Option<&SelectChartRow>) -> PathBuf {
-    let raw = output_path(paths, output);
+fn resolved_output(
+    paths: &AppPaths,
+    output: &str,
+    target: Option<VideoExportTarget<'_>>,
+) -> PathBuf {
+    let raw = output_path(paths, output, target);
     target
-        .and_then(|row| {
-            let chart = row.chart.as_ref()?;
-            cli::resolve_video_output(
-                &raw,
-                &row.table_text.table_level,
-                &chart.title,
-                &chart.subtitle,
-            )
-            .ok()
+        .and_then(|target| {
+            let (table, title, subtitle) = match target {
+                VideoExportTarget::Select(row) => {
+                    let chart = row.chart.as_ref()?;
+                    (row.table_text.table_level.as_str(), &chart.title, &chart.subtitle)
+                }
+                VideoExportTarget::Result { play, table, .. } => {
+                    (table, &play.summary.title, &play.summary.subtitle)
+                }
+            };
+            let stamp = super::play_stamp(match target {
+                VideoExportTarget::Select(_) => None,
+                VideoExportTarget::Result { play, .. } => Some(play.stored.played_at),
+            });
+            cli::resolve_video_output_with_stamp(&raw, table, title, subtitle, Some(&stamp)).ok()
         })
         .unwrap_or(raw)
 }
@@ -915,6 +969,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_result_video_names_keep_the_play_timestamp() {
+        let paths = AppPaths::from_dirs("res".into(), "data".into(), "cache".into(), "logs".into());
+        let mut play = crate::app::video_export_test_play();
+        play.summary.title = "曲".repeat(70);
+        let mut output = |seconds| {
+            play.stored.played_at = seconds;
+            let target = VideoExportTarget::Result {
+                play: &play,
+                chart_id: Some(1),
+                table: "★1",
+                ready: true,
+            };
+            resolved_output(&paths, "", Some(target))
+        };
+        let first = output(86400);
+        assert_ne!(first, output(86401));
+        let stem = first.file_stem().unwrap().to_str().unwrap();
+        assert!(stem.len() <= 180 && stem.ends_with(&super::super::play_stamp(Some(86400))));
+    }
+
+    #[test]
     fn failed_queue_submission_keeps_its_error_and_the_completed_jobs_reveal_button() {
         let mut panel = VideoExportPanel {
             action_error: Some(("chart-tools-start-failed", "Invalid FFmpeg argument".into())),
@@ -949,12 +1024,12 @@ mod tests {
 
     #[test]
     fn every_option_is_listed_once_and_choices_are_cli_values() {
-        let flags: Vec<_> = all_fields().map(|field| field.flag).collect();
+        let flags: Vec<_> = export_fields(false).map(|field| field.flag).collect();
         let mut unique = flags.clone();
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), flags.len(), "duplicate flag in {flags:?}");
-        for field in all_fields() {
+        for field in export_fields(false) {
             assert!(field.flag.starts_with("--"), "{}", field.flag);
             if let Input::Choice { choices, .. } = field.input {
                 assert!(!choices.is_empty(), "{}", field.flag);

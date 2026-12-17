@@ -1013,6 +1013,117 @@ fn saved_freq_replay_scales_chart_duration_and_uses_recorded_audio_mode() {
     assert!(durations[1..].iter().all(|duration| (durations[0] - duration * 2).abs() <= 1000));
 }
 
+fn result_snapshot(fixture: &Fixture) -> queued::QueuedExportProfile {
+    let snapshot = queued::QueuedExport {
+        profile: queued::QueuedExportProfile {
+            profile_toml: fs::read_to_string(fixture.root.join("profiles/default/profile.toml"))
+                .unwrap(),
+            ir_table_source_prefix: None,
+            result_replay: Some(Box::new(
+                crate::storage::replay::load_replay(
+                    &fixture.root.join("profiles/default/replay/fixture.json"),
+                )
+                .unwrap(),
+            )),
+        },
+        workspace: None,
+    };
+    serde_json::from_slice::<queued::QueuedExport>(&serde_json::to_vec(&snapshot).unwrap())
+        .unwrap()
+        .profile
+}
+
+#[test]
+fn result_video_export_uses_queued_inputs_without_a_slot_or_history_file() {
+    let mut fixture = Fixture::new();
+    fixture.save_replay_at_freq(7, bmz_core::freq::FreqAudioMode::Frequency);
+    let snapshot = result_snapshot(&fixture);
+    let mut stale = result_snapshot(&fixture);
+    stale.result_replay.as_mut().unwrap().chart_sha256 = "00".repeat(32);
+    fixture.options.replay_slot = None;
+    let history = fixture.root.join("profiles/default/replay/fixture.json");
+    fs::remove_file(&history).unwrap();
+    let db = fixture.root.join("profiles/default/score.db");
+    let before = fs::read(&db).unwrap();
+    let prepare = |snapshot| {
+        prepare::load_inputs_with_profile(
+            &fixture.options,
+            &fixture.paths,
+            Some("default"),
+            Some(snapshot),
+        )
+    };
+    assert!(prepare(stale).is_err());
+    let inputs = prepare(snapshot).unwrap();
+    #[cfg(windows)]
+    {
+        let direct =
+            inputs.direct_inputs().unwrap().prepare(&fixture.options).unwrap().start().unwrap();
+        assert_eq!(direct.play.applied_arrange.freq_semitones, 7);
+        assert!(direct.play.session.replay_player.is_some());
+    }
+    let prepared = inputs.start().unwrap();
+    assert_eq!(prepared.play.applied_arrange.freq_semitones, 7);
+    assert!(prepared.play.session.replay_player.is_some());
+    assert!(!history.exists());
+    assert_eq!(before, fs::read(db).unwrap());
+}
+
+#[test]
+#[ignore = "requires a working GPU and BMZ_TEST_FFMPEG with libx264/AAC"]
+fn result_video_export_matches_slot_video_audio_and_judgements() {
+    let mut fixture = Fixture::new();
+    fixture.options.encoder = crate::cli::VideoEncoder::Software;
+    fixture.options.fps = crate::cli::FrameRate::parse("12").unwrap();
+    fixture.save_replay();
+    let snapshot = result_snapshot(&fixture);
+    let original = fixture.options.output.clone();
+    run(fixture.options.clone(), &fixture.paths, Some("default")).unwrap();
+    fixture.options.replay_slot = None;
+    fixture.options.output = fixture.root.join("result.mp4");
+    run_with_snapshot(
+        fixture.options.clone(),
+        &fixture.paths,
+        Some("default"),
+        Some(snapshot),
+        None,
+    )
+    .unwrap();
+    let read = |path: &Path| {
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(path.with_extension("export.json")).unwrap()).unwrap();
+        let hashes = encoder::command(&fixture.options.ffmpeg)
+            .arg("-i")
+            .arg(path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0",
+                "-c:v",
+                "rawvideo",
+                "-c:a",
+                "pcm_f32le",
+                "-f",
+                "streamhash",
+                "-hash",
+                "sha256",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(hashes.status.success(), "{}", String::from_utf8_lossy(&hashes.stderr));
+        (metadata, hashes.stdout)
+    };
+    let (slot, baseline) = read(&original);
+    let (result, hashes) = read(&fixture.options.output);
+    assert!(result["ex_score"].as_u64().unwrap() > 0);
+    for key in ["replay", "frames", "ex_score", "judge_counts"] {
+        assert_eq!(slot[key], result[key], "{key}");
+    }
+    assert_eq!(baseline, hashes);
+}
+
 #[test]
 fn saved_replay_reproduces_judgements_without_modifying_score_database() {
     let simulate = |fps: u64| {

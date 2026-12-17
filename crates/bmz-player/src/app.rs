@@ -436,6 +436,11 @@ use crate::screens::result_model::ResultFastSlowJudgeCounts;
 use bmz_audio::sample::DecodedSample;
 #[cfg(test)]
 use result_runtime::debug_boot_result_summary;
+
+#[cfg(test)]
+pub(crate) fn video_export_test_play() -> FinishedPlaySession {
+    debug_boot_finished_play_session()
+}
 #[cfg(test)]
 use select_assets::{SELECT_PREVIEW_FADE_DURATION, SelectPreviewLoadQueue, prepare_select_preview};
 #[cfg(test)]
@@ -972,6 +977,40 @@ use runtime_helpers::*;
 #[cfg(test)]
 #[path = "app/tests.rs"]
 mod tests;
+
+pub(crate) fn result_video_export_profile(
+    profile: &ProfileConfig,
+    play: &FinishedPlaySession,
+) -> ProfileConfig {
+    let mut snapshot = profile.clone();
+    snapshot.clear_cli_play();
+    let applied = &play.applied_arrange;
+    if let Some(source) = applied.source_key_mode {
+        // The worker reads HS-FIX from the source slot, but lane speed comes from
+        // the played slot. Use the actual conversion, even with 7K rules on 9K.
+        let played = play_skin_key_mode_for_options(
+            source,
+            applied.double_option,
+            SessionMode::Normal,
+            applied.key_mode_conversion,
+            false,
+        );
+        if played != source {
+            let hs_fix = snapshot.play_mode_config(played).hs_fix;
+            snapshot.activate_play_mode(source);
+            snapshot.play.hs_fix = hs_fix;
+            snapshot.sync_active_play_mode();
+        }
+    }
+    snapshot.play.set_primary_rule(play.rule_mode);
+    snapshot.play.ln_mode_policy = play.ln_policy.as_setting();
+    snapshot.play.key_mode_conversion = applied.key_mode_conversion;
+    snapshot.play.seven_to_nine_pattern = applied.seven_to_nine_pattern;
+    snapshot.play.seven_to_nine_type = applied.seven_to_nine_type;
+    snapshot.play.seven_to_nine_rule_mode = applied.seven_to_nine_rule_mode;
+    snapshot
+}
+
 /// Shared profile option mapping for a noninteractive export session.
 pub(crate) fn offline_play_options(
     profile: &crate::config::profile_config::ProfileConfig,

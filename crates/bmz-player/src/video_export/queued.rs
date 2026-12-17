@@ -16,6 +16,7 @@ pub(crate) struct QueuedExport {
 pub(crate) struct QueuedExportProfile {
     pub(crate) profile_toml: String,
     pub(crate) ir_table_source_prefix: Option<String>,
+    pub(crate) result_replay: Option<Box<crate::storage::replay::ReplayFile>>,
 }
 
 pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
@@ -23,7 +24,7 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
     if marker != WORKER_ARG {
         return None;
     }
-    let result = (|| {
+    let result = run_worker(|| {
         let mut line = String::new();
         io::stdin().read_line(&mut line)?;
         ensure!(line.ends_with('\n'), "video export request was interrupted");
@@ -44,6 +45,7 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
                 &paths,
                 profile_id,
                 Some(toml::from_str(&request.profile.profile_toml)?),
+                request.profile.result_replay.as_deref(),
             );
         }
         let _logging = initialize_worker_logging(&paths)?;
@@ -56,7 +58,7 @@ pub fn queued_worker_entry(args: &[String]) -> Option<ExitCode> {
             Some(request.profile),
             Some(&workspace.join(STAGED_OUTPUT)),
         )
-    })();
+    });
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

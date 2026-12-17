@@ -811,10 +811,13 @@ impl EguiLayer {
                             .show(ui, |ui| {
                                 ui.small(tr!(text, "delete-score-section-help"));
                                 ui.add_space(4.0);
-                                let selected_chart = (info.scene == "Select")
-                                    .then_some(chart_tool_target)
-                                    .flatten()
-                                    .filter(|row| row.score_sha256().is_some());
+                                let selected_chart =
+                                    match chart_tool_target {
+                                        Some(super::chart_tools::VideoExportTarget::Select(
+                                            row,
+                                        )) if row.score_sha256().is_some() => Some(row),
+                                        _ => None,
+                                    };
                                 if let Some(row) = selected_chart {
                                     ui.horizontal_wrapped(|ui| {
                                         ui.strong(tr!(text, "delete-score-target-chart"));

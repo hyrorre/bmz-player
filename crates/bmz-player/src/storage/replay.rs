@@ -519,6 +519,12 @@ pub fn load_replay(path: &Path) -> Result<ReplayFile> {
     decode_replay(&read_local_replay(path)?, LOCAL_TOML_LIMIT)
 }
 
+pub(crate) fn load_verified_history_replay(path: &Path, hash: &str) -> Result<ReplayFile> {
+    let bytes = read_local_replay(path)?;
+    anyhow::ensure!(replay_info(&bytes, 0).0 == hash, "play history replay changed");
+    decode_replay(&bytes, LOCAL_TOML_LIMIT)
+}
+
 /// Parse a replay received from local storage or a trusted IR transport.
 pub fn parse_replay(text: &str) -> Result<ReplayFile> {
     let replay: ReplayFile = toml::from_str(text)?;
