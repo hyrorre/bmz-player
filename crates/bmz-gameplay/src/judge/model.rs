@@ -235,6 +235,8 @@ pub struct JudgeOutcome {
     /// HLN 専用音声のゲート。音量係数であり、スコアには作用しない。
     pub hold_sounds: Vec<HoldSoundEvent>,
     pub events: Vec<JudgementEvent>,
+    /// Identifies the PGREAT–GOOD tap or long-note head hit directly by this press.
+    pub press_judgement_note: Option<NoteId>,
     pub mine_hits: Vec<MineHitEvent>,
     pub potion_hits: Vec<PotionHitEvent>,
     /// Input-triggered key sounds.  This is intentionally separate from

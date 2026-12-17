@@ -259,6 +259,7 @@ impl JudgeEngine {
             input_outcome.stamp_judgement_time(input.time);
         }
         self.update_hln_input(chart, input, &mut input_outcome);
+        outcome.press_judgement_note = input_outcome.press_judgement_note;
         append_outcome(&mut outcome, input_outcome);
         self.filter_free_zone_outcome(chart, &mut outcome);
         self.settle_free_zones(chart, input.time, &mut outcome);
@@ -763,6 +764,10 @@ impl JudgeEngine {
 
         JudgeOutcome {
             events,
+            press_judgement_note: (matches!(note.kind, NoteKind::Tap | NoteKind::LongStart)
+                && matches!(candidate.judge, Judge::PGreat | Judge::Great | Judge::Good)
+                && !chart.is_free_zone_inner(note_id))
+            .then_some(note_id),
             keysounds: vec![KeySoundEvent {
                 note_id,
                 time: input.time,

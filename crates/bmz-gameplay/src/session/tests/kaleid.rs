@@ -19,6 +19,29 @@ fn free_zone_replaces_inner_judgements_with_one_score_and_display_event() {
 }
 
 #[test]
+fn free_zone_press_and_settlement_do_not_feed_timing_auto_adjust() {
+    let chart = imported("#001SF:01\n#00116:01000000");
+    let zone = &chart.metadata.free_zones[0];
+    let inner = chart.note_by_id(zone.inner_notes[0]).unwrap();
+    let inner_id = inner.id;
+    let zone_id = zone.note_id;
+    let press = InputEvent { lane: inner.lane, ..human_press(TimeUs(inner.time.0 + 2_000)) };
+    let end_press = InputEvent { lane: zone.lane, ..human_press(zone.end_time) };
+    let mut session = session_with_autoplay(chart);
+    session.autoplay = None;
+    let empty = Some(InputOffsetAutoAdjustState::default());
+    session.input_offset_auto_adjust = empty;
+
+    process_session_input(&mut session, press);
+    assert_eq!(session.judge.judged_notes.get(&inner_id), Some(&Judge::PGreat));
+    assert_eq!(session.input_offset_auto_adjust, empty);
+
+    let events = process_session_input(&mut session, end_press);
+    assert!(events.iter().any(|event| event.note_id == Some(zone_id) && event.affects_score));
+    assert_eq!(session.input_offset_auto_adjust, empty);
+}
+
+#[test]
 fn free_zone_waits_for_normal_ln_moved_to_another_lane() {
     let mut chart = imported("#LNMODE 1\n#LNOBJ ZZ\n#001SF:01\n#00116:0100ZZ00");
     let zone = &chart.metadata.free_zones[0];
