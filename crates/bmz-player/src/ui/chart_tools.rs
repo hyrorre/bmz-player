@@ -340,15 +340,7 @@ impl VideoExportPanel {
                 )
             }
             VideoExportTarget::Result { play, chart_id, table, .. } => {
-                let mut snapshot = profile.clone();
-                snapshot.clear_cli_play();
-                snapshot.play.set_primary_rule(play.rule_mode);
-                snapshot.play.ln_mode_policy = play.ln_policy.as_setting();
-                snapshot.play.key_mode_conversion = play.applied_arrange.key_mode_conversion;
-                snapshot.play.seven_to_nine_pattern = play.applied_arrange.seven_to_nine_pattern;
-                snapshot.play.seven_to_nine_type = play.applied_arrange.seven_to_nine_type;
-                snapshot.play.seven_to_nine_rule_mode =
-                    play.applied_arrange.seven_to_nine_rule_mode;
+                let snapshot = crate::app::result_video_export_profile(profile, play);
                 let source = ResultSource {
                     chart_id: chart_id.context("missing played chart")?,
                     stored: play.stored.clone(),
@@ -683,6 +675,34 @@ fn check_exit(status: ExitStatus, diagnostic: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn result_video_export_uses_hs_fix_from_the_played_mode() {
+        use crate::config::profile_config::{HsFixConfig, KeyModeConversionConfig};
+        use crate::select_options::DoubleOption;
+        use bmz_core::lane::KeyMode;
+
+        let data = crate::bootstrap::profile_tests::ProfileTestDir::new();
+        let mut profile = data.boot().profile_config;
+        profile.activate_play_mode(KeyMode::K7);
+        profile.play.hs_fix = HsFixConfig::StartBpm;
+        let mut play = crate::app::video_export_test_play();
+        play.applied_arrange.source_key_mode = Some(KeyMode::K7);
+        for (mode, double, conversion) in [
+            (KeyMode::K14, DoubleOption::Battle, KeyModeConversionConfig::Off),
+            (KeyMode::K9, DoubleOption::Off, KeyModeConversionConfig::SevenToNine),
+        ] {
+            profile.activate_play_mode(mode);
+            profile.play.hs_fix = HsFixConfig::MaxBpm;
+            play.applied_arrange.double_option = double;
+            play.applied_arrange.key_mode_conversion = conversion;
+            let snapshot = crate::app::result_video_export_profile(&profile, &play);
+            let queued = VideoExportPanel::snapshot(snapshot).unwrap();
+            let export: ProfileConfig = toml::from_str(&queued.profile_toml).unwrap();
+            assert_eq!(export.play_mode_config(KeyMode::K7).hs_fix, HsFixConfig::MaxBpm);
+            assert_eq!(profile.play_mode_config(KeyMode::K7).hs_fix, HsFixConfig::StartBpm);
+        }
+    }
 
     #[test]
     fn result_video_export_survives_retry_and_ignores_select_play_options() {
