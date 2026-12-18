@@ -738,3 +738,28 @@ fn fz285_profile_seek_with_a_long_ln_across_the_zone_end() {
         );
     }
 }
+
+/// A normal note just before the zone, on its lane, is not judged again by the zone's first AUTO
+/// press after a seek (the straight play judges it once, before the zone).
+#[test]
+fn a_normal_tap_immediately_before_zone_is_not_rejudged() {
+    let text = format!(
+        "#PLAYER 1\n#BPM 120\n#WAV01 a.wav\n#00016:{}01\n\
+         #001SF:01\n#00116:01\n#00311:01\n",
+        "00".repeat(63)
+    );
+    for rule in RULES {
+        let chart = load_for_rule(&text, KeyMode::K7, rule);
+        let make = || rule_session(chart.clone(), rule);
+        if rule != RuleMode::Lr2 {
+            let full = play(make(), 0, 1_000, 9_000_000);
+            assert_eq!((full.counts, full.ex), ([3, 0, 0, 0, 0, 0], 6), "{rule:?}");
+        }
+        assert_seeks_match_straight_play(
+            &format!("{rule:?}"),
+            &make,
+            &[2_200_000, 3_000_000],
+            9_000_000,
+        );
+    }
+}

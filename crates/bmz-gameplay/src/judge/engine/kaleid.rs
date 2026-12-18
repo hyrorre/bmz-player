@@ -43,6 +43,36 @@ impl JudgeCore {
         }
     }
 
+    /// Counts the press notes of `lanes` before `from` as judged, as AUTO left them in the play
+    /// from the start. `skip_before` only moves the cursors, so a press candidate search would
+    /// else let such a note absorb the first press of a zone right after it.
+    /// Inner notes of a zone, a hold across `from` and the judged ones stay as they are.
+    pub(super) fn mark_free_zone_lanes_passed(
+        &mut self,
+        chart: &PlayableChart,
+        lanes: &[Lane],
+        from: TimeUs,
+    ) {
+        let held: HashSet<NoteId> = chart
+            .long_notes
+            .iter()
+            .filter(|pair| pair.end_time >= from)
+            .map(|pair| pair.start_note_id)
+            .collect();
+        for &lane in lanes {
+            for note in chart.notes_for_lane(lane) {
+                if note.time >= from
+                    || !is_press_reference_note(note)
+                    || chart.is_free_zone_inner(note.id)
+                    || held.contains(&note.id)
+                {
+                    continue;
+                }
+                self.judged_notes.entry(note.id).or_insert(Judge::PGreat);
+            }
+        }
+    }
+
     pub(super) fn mark_free_zone_input(&mut self, chart: &PlayableChart, input: InputEvent) {
         if input.kind == InputKind::Press {
             for zone in &chart.metadata.free_zones {

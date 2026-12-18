@@ -201,6 +201,7 @@ fn simulate_zones(
     let before = TimeUs(start_time.0.saturating_sub(1));
     let mut scratch = judge.clone();
     scratch.skip_before(chart, from);
+    scratch.mark_free_zone_lanes_passed(chart, &lanes, from);
     scratch.core.auto_lanes = autoplay.lane_mask();
     // AUTO's inputs come from the start of the song (the direction of a scratch alternates).
     let mut edges = AutoplayController::for_lanes(&lanes).poll_until(chart, before);

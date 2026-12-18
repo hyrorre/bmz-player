@@ -656,6 +656,17 @@ impl JudgeEngine {
         self.core.restore_free_zone_lanes_from(&scratch.core, lanes, zones);
     }
 
+    /// Counts the press notes of `lanes` before `from` as judged (see
+    /// `JudgeCore::mark_free_zone_lanes_passed`).
+    pub(crate) fn mark_free_zone_lanes_passed(
+        &mut self,
+        chart: &PlayableChart,
+        lanes: &[Lane],
+        from: TimeUs,
+    ) {
+        self.core.mark_free_zone_lanes_passed(chart, lanes, from);
+    }
+
     /// The earliest time at which [`Self::process_mine_passes_at`] passes a Mine or
     /// Potion on a held lane. Other passes only advance the lane's cursor.
     pub(crate) fn next_held_mine_due(
