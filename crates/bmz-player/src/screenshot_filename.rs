@@ -1,7 +1,9 @@
+use std::borrow::Cow;
+
 use anyhow::{Result, bail};
 use bmz_core::{clear::ClearType, freq::freq_title, score::score_rank_index};
 
-use crate::config::app_config::ScreenshotScene;
+use crate::config::app_config::{ScreenshotConfig, ScreenshotScene};
 use crate::filename_template::{self, Part};
 use crate::paths::{is_reserved_windows_filename, sanitize_filename_component};
 
@@ -140,18 +142,120 @@ fn is_separator(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '_' | '-')
 }
 
-fn strip_empty_wrapper<'a>(output: &mut String, next: &'a str) -> &'a str {
-    let left = output.trim_end();
-    let pair = match left.chars().next_back() {
-        Some('(') => ')',
-        Some('[') => ']',
-        _ => return next,
-    };
-    if let Some(rest) = next.trim_start().strip_prefix(pair) {
-        output.truncate(left.len() - 1);
-        rest
-    } else {
-        next
+enum Piece<'a> {
+    Text(Cow<'a, str>),
+    Separator(&'a str),
+    Open(&'a str),
+    Close(&'a str),
+    Missing,
+}
+
+impl Piece<'_> {
+    fn is_gap(&self) -> bool {
+        matches!(self, Self::Separator(_) | Self::Missing)
+    }
+}
+
+fn push_literal<'a>(pieces: &mut Vec<Piece<'a>>, mut literal: &'a str) {
+    fn is_bracket(ch: char) -> bool {
+        matches!(ch, '(' | ')' | '[' | ']')
+    }
+
+    while let Some(first) = literal.chars().next() {
+        let end = if is_bracket(first) {
+            first.len_utf8()
+        } else {
+            literal
+                .find(|ch| is_bracket(ch) || is_separator(ch) != is_separator(first))
+                .unwrap_or(literal.len())
+        };
+        let (text, rest) = literal.split_at(end);
+        let piece = match first {
+            '(' | '[' => Piece::Open(text),
+            ')' | ']' => Piece::Close(text),
+            ch if is_separator(ch) => Piece::Separator(text),
+            _ => Piece::Text(Cow::Borrowed(text)),
+        };
+        pieces.push(piece);
+        literal = rest;
+    }
+}
+
+fn omit_empty_groups(pieces: Vec<Piece<'_>>) -> Vec<Piece<'_>> {
+    let mut reduced = Vec::with_capacity(pieces.len());
+    let mut opening = Vec::new();
+    for piece in pieces {
+        match piece {
+            Piece::Open(bracket) => opening.push((reduced.len(), bracket)),
+            Piece::Close(bracket) => {
+                if let Some(&(index, opener)) = opening.last()
+                    && matches!((opener, bracket), ("(", ")") | ("[", "]"))
+                {
+                    opening.pop();
+                    let contents: &[Piece<'_>] = &reduced[index + 1..];
+                    if contents.iter().all(Piece::is_gap)
+                        && contents.iter().any(|p| matches!(p, Piece::Missing))
+                    {
+                        reduced.truncate(index);
+                        reduced.push(Piece::Missing);
+                        continue;
+                    }
+                }
+            }
+            _ => {}
+        }
+        reduced.push(piece);
+    }
+    reduced
+}
+
+fn render_pieces(pieces: &[Piece<'_>]) -> String {
+    let mut output = String::new();
+    let mut groups = pieces.chunk_by(|a, b| a.is_gap() && b.is_gap()).peekable();
+    let mut after_open_or_start = true;
+    while let Some(group) = groups.next() {
+        match &group[0] {
+            Piece::Text(text) => output.push_str(text),
+            Piece::Open(text) | Piece::Close(text) => output.push_str(text),
+            Piece::Separator(_) | Piece::Missing => {
+                let separators = group.iter().filter_map(|piece| match piece {
+                    Piece::Separator(text) => Some(*text),
+                    _ => None,
+                });
+                if group.iter().any(|p| matches!(p, Piece::Missing)) {
+                    // Keep one authored separator only between surviving content.
+                    if !after_open_or_start
+                        && groups.peek().is_some_and(|next| !matches!(next[0], Piece::Close(_)))
+                    {
+                        output.extend(separators.take(1));
+                    }
+                } else {
+                    output.extend(separators);
+                }
+                continue;
+            }
+        }
+        after_open_or_start = matches!(group[0], Piece::Open(_));
+    }
+    output
+}
+
+pub(crate) fn template_body(template: &str) -> &str {
+    let template = template.trim();
+    // Allow pasting a filename template including its PNG extension.
+    template
+        .get(..template.len().saturating_sub(4))
+        .filter(|stem| template[stem.len()..].eq_ignore_ascii_case(".png"))
+        .map_or(template, str::trim_end)
+}
+
+impl ScreenshotConfig {
+    pub(crate) fn set_filename_template(&mut self, scene: ScreenshotScene, template: String) {
+        if template_body(&template).is_empty() {
+            self.filename_templates.remove(&scene);
+        } else {
+            self.filename_templates.insert(scene, template);
+        }
     }
 }
 
@@ -161,39 +265,17 @@ pub(crate) fn filename_stem(
     time: &CaptureTime,
     fields: &ScreenshotFields<'_>,
 ) -> Result<ScreenshotStem> {
-    let template = template.trim();
+    let template = template_body(template);
     let template = if template.is_empty() { scene.default_template() } else { template };
-    // Allow pasting a filename template including its PNG extension.
-    let template = template
-        .get(..template.len().saturating_sub(4))
-        .filter(|stem| template[stem.len()..].eq_ignore_ascii_case(".png"))
-        .unwrap_or(template);
     let result = fields.result.as_ref();
     let clear = result.map_or("", |score| clear_label(score.clear));
     let rank = result
         .and_then(|score| score_rank_index(score.ex_score, score.notes))
         .map_or("", |rank| ["AAA", "AA", "A", "B", "C", "D", "E", "F"][rank]);
-    let mut output = String::new();
-    let mut omitted = false;
-    let mut omitted_after_literal = false;
-    let mut previous_literal = false;
+    let mut pieces = Vec::new();
     filename_template::visit(template, |part| {
         match part {
-            Part::Literal(mut literal) => {
-                if omitted_after_literal {
-                    literal = strip_empty_wrapper(&mut output, literal);
-                    omitted_after_literal = false;
-                }
-                previous_literal = !literal.is_empty();
-                if omitted {
-                    let content = literal.trim_start_matches(is_separator);
-                    if output.is_empty() || output.ends_with(is_separator) {
-                        literal = content;
-                    }
-                    omitted = content.is_empty();
-                }
-                output.push_str(literal);
-            }
+            Part::Literal(literal) => push_literal(&mut pieces, literal),
             Part::Placeholder(token) => {
                 let value = match token {
                     "date" => time.date.clone(),
@@ -233,17 +315,17 @@ pub(crate) fn filename_stem(
                         .unwrap_or_default(),
                     _ => bail!("unknown output placeholder: {{{token}}}"),
                 };
-                omitted = value.is_empty();
-                omitted_after_literal = omitted && previous_literal;
-                previous_literal = false;
-                output.push_str(&value);
+                // Template punctuation is structural. Metadata stays opaque.
+                pieces.push(if value.is_empty() {
+                    Piece::Missing
+                } else {
+                    Piece::Text(Cow::Owned(value))
+                });
             }
         }
         Ok(())
     })?;
-    if omitted {
-        output.truncate(output.trim_end_matches(is_separator).len());
-    }
+    let output = render_pieces(&omit_empty_groups(pieces));
     let stem =
         sanitize_filename_component(&output.split_whitespace().collect::<Vec<_>>().join(" "));
     let text = if stem.is_empty() { time.timestamp() } else { stem };
@@ -309,6 +391,53 @@ mod tests {
             ("{genre}", "20261207_234255_123.png"),
         ] {
             assert_eq!(preview(template, ScreenshotScene::Result).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn empty_fields_leave_metadata_punctuation_intact() {
+        let fields = ScreenshotFields {
+            title: "Song (",
+            artist: "Artist_",
+            subartist: "---",
+            ..Default::default()
+        };
+        for (template, expected) in [
+            ("({title} {subtitle})", "(Song ().png"),
+            ("{artist}_{genre}", "Artist_.png"),
+            ("{date}_{subartist}-{genre}", "20261207_---.png"),
+        ] {
+            let stem =
+                filename_stem(template, ScreenshotScene::Play, &CaptureTime::example(), &fields)
+                    .unwrap();
+            assert_eq!(stem.with_png_suffix(0), expected);
+        }
+    }
+
+    #[test]
+    fn brackets_keep_nonempty_content_and_omit_empty_groups() {
+        for (template, expected) in [
+            ("[{genre}_{full_title}]", "[Example Song [ANOTHER]].png"),
+            ("({title} {genre})", "(Example Song).png"),
+            ("{title} ({genre}{folder})", "Example Song.png"),
+            ("{title} [ ({genre})_{folder} ]", "Example Song.png"),
+            ("{title} []", "Example Song [].png"),
+        ] {
+            assert_eq!(preview(template, ScreenshotScene::Result).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn blank_or_extension_only_edits_restore_the_scene_default() {
+        let scene = ScreenshotScene::Play;
+        let expected = "20261207_234255_Play_sl11 Example Song [ANOTHER].png";
+        let mut config = ScreenshotConfig::default();
+        for blank in ["", " \t　", ".png", " .PNG "] {
+            config.set_filename_template(scene, "{title}.PNG".into());
+            assert_eq!(config.filename_templates[&scene], "{title}.PNG");
+            config.set_filename_template(scene, blank.into());
+            assert!(!config.filename_templates.contains_key(&scene));
+            assert_eq!(preview(blank, scene).unwrap(), expected);
         }
     }
 

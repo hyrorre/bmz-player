@@ -34,7 +34,7 @@ Screenshot filenames use beatoraja-style defaults. Select and Decide include the
 
 Edit the template for each screen under Integrations & capture → Screenshots → Filename templates. Clear a field to restore its default. When a chart has no table level, the filename uses its chart level, such as `LEVEL12`. When FREQ changes the playback rate, the song title includes a multiplier such as `[1.50x]`.
 
-Example: `20261207_234255_LEVEL12_Song [ANOTHER] HARD CLEAR AA.png`.
+Example: `20261207_234255_LEVEL12 Song [ANOTHER] HARD CLEAR AA.png`.
 
 ## Song select
 

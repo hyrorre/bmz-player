@@ -6,7 +6,10 @@ pub(crate) enum Part<'a> {
     Placeholder(&'a str),
 }
 
-pub(crate) fn visit(template: &str, mut visit: impl FnMut(Part<'_>) -> Result<()>) -> Result<()> {
+pub(crate) fn visit<'a>(
+    template: &'a str,
+    mut visit: impl FnMut(Part<'a>) -> Result<()>,
+) -> Result<()> {
     let mut rest = template;
     while let Some((literal, token)) = rest.split_once('{') {
         ensure!(!literal.contains('}'), "unexpected closing brace in output template");

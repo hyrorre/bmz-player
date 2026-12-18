@@ -43,8 +43,12 @@ fn build_screenshot_filename_settings(
             };
             ui.push_id(scene as u8, |ui| {
                 ui.label(label);
-                let mut template =
-                    config.filename_templates.get(&scene).cloned().unwrap_or_default();
+                let mut template = config
+                    .filename_templates
+                    .get(&scene)
+                    .filter(|value| !crate::screenshot_filename::template_body(value).is_empty())
+                    .cloned()
+                    .unwrap_or_default();
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut template)
                         .hint_text(scene.default_template())
@@ -65,11 +69,7 @@ fn build_screenshot_filename_settings(
                     }
                 }
                 if edit.changed() {
-                    if template.is_empty() {
-                        config.filename_templates.remove(&scene);
-                    } else {
-                        config.filename_templates.insert(scene, template);
-                    }
+                    config.set_filename_template(scene, template);
                 }
             });
         }
