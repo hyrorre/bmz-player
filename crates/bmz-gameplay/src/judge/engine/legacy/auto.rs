@@ -94,7 +94,7 @@ impl LegacyPoll<'_> {
         while let Some(mine) = self.pending_mine(chart, lane)
             && mine < next_note
         {
-            self.core.lanes[lane.index()].next_mine_index = mine + 1;
+            self.consume_mine(chart, lane, mine);
         }
     }
 }

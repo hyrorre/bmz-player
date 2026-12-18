@@ -150,6 +150,7 @@ pub(crate) fn compile_bmson(
             bga_assets: None,
             margin: TimeUs(0),
             transform: None,
+            openlr2: None,
         },
         false,
     )

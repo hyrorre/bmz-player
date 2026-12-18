@@ -468,7 +468,9 @@ impl LegacyPolling for GameSession {
         let held = self.scoring_held(lane.index())
             && !self.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane));
         let judge_time = self.timing_map.reflected_judge_time(time);
-        let outcome = self.judge.pass_legacy_potions(&self.chart, lane, judge_time, held);
+        // The potions from the next branch evaluation on are the replacing chart's.
+        let before = super::conditional::next_evaluation_for(&self.chart, &self.conditional);
+        let outcome = self.judge.pass_legacy_potions(&self.chart, lane, judge_time, held, before);
         apply_judge_outcome(self, outcome)
     }
     fn settle_legacy_poll(&mut self, time: TimeUs) -> Vec<JudgementEvent> {
@@ -663,7 +665,10 @@ impl LegacyPolling for LegacyOpponent<'_> {
         let held = opponent.lane_key_hold[lane.index()].is_held()
             && !opponent.autoplay.as_ref().is_some_and(|auto| auto.is_lane_enabled(lane));
         let judge_time = opponent_reflected_time(opponent, time).unwrap_or(time);
-        let outcome = opponent.judge.pass_legacy_potions(&opponent.chart, lane, judge_time, held);
+        let before =
+            super::conditional::next_evaluation_for(&opponent.chart, &opponent.conditional);
+        let outcome =
+            opponent.judge.pass_legacy_potions(&opponent.chart, lane, judge_time, held, before);
         apply_battle_opponent_outcome(opponent, outcome)
     }
     fn settle_legacy_poll(&mut self, time: TimeUs) -> Vec<DisplayJudgementEvent> {

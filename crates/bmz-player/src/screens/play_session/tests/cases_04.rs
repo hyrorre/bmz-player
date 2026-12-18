@@ -2472,3 +2472,155 @@ fn build_game_session_keeps_classic_hispeed_unscaled_with_hsfix() {
     assert_eq!(snapshot.hispeed, 3.0);
     assert_eq!(snapshot.hispeed_config_index, 1);
 }
+
+/// The chart of `lr2_conditional_late_input_survives_replay_file_round_trip` (issue #290, D).
+const D_CHART: &str = concat!(
+    "#TITLE Conditional Replay D\n#BPM 120\n#WAV01 a.wav\n",
+    "#00002:1.50025\n#00013:0001\n#00102:0.0005\n",
+    "#CONDITIONAL 1\n#WHEN AUTO==0\n#00111:0001\n#DEFAULT\n#ENDCONDITIONAL\n",
+);
+
+/// Records a play of `D_CHART` with the late inputs of the #292 test, and saves its replay file.
+/// Returns the live session's judgements, the loaded file and the library for the replays.
+fn d_record() -> (
+    Vec<(Lane, bmz_core::judge::Judge)>,
+    crate::storage::replay::ReplayFile,
+    bmz_gameplay::session::GameSession,
+    LibraryDatabase,
+    i64,
+    ProfileConfig,
+    PlaySessionOptions,
+    tempfile::TempDir,
+    std::path::PathBuf,
+) {
+    use crate::storage::replay::{ReplayFile, ReplayInputs};
+    use bmz_core::input::{InputDeviceKind, InputEvent, InputKind, InputSource};
+    use bmz_gameplay::session::advance_session_frame;
+
+    let (path, library_db, chart_id) = register_temp_bms(D_CHART);
+    let mut profile = ProfileConfig::new_default("default", "Default", 1);
+    profile.play.rule_mode = RuleMode::Lr2;
+    let options = PlaySessionOptions { rule_mode: RuleMode::Lr2, ..Default::default() };
+    let mut live =
+        load_game_session_for_chart(&library_db, chart_id, &profile, options.clone()).unwrap();
+    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut advance = |session: &mut GameSession, time: i64| {
+        session.audio_clock.pause_at(TimeUs(time));
+        advance_session_frame(session, &mut audio).judgements
+    };
+    let press = |lane, time| InputEvent {
+        lane,
+        kind: InputKind::Press,
+        time: TimeUs(time),
+        source: InputSource::Human,
+        device_kind: InputDeviceKind::Keyboard,
+        scratch_direction: None,
+    };
+    let mut judges = advance(&mut live, 0);
+    live.conditional.pending_inputs.push(press(Lane::Key2, 3_000_400));
+    judges.extend(advance(&mut live, 3_000_500));
+    live.conditional.pending_inputs.push(press(Lane::Key1, 3_000_100));
+    judges.extend(advance(&mut live, 3_001_000));
+    judges.extend(advance(&mut live, 4_000_000));
+    let judges: Vec<_> = judges.iter().map(|event| (event.lane, event.judge)).collect();
+
+    let events = live.replay_recorder.events.clone();
+    let evidence = bmz_chart::kaleid::KaleidPlayEvidence {
+        evaluations: live.conditional.evaluations.clone(),
+        branches: live.conditional.decisions.clone(),
+        ..Default::default()
+    };
+    let file = ReplayFile::new_with_policy(
+        [0; 32],
+        crate::ln_policy::LnScorePolicy::ForceLn,
+        crate::select_options::DoubleOptionScoreBucket::Off,
+        0,
+        None,
+        ArrangeOption::Normal,
+        ArrangeOption::Normal,
+        None,
+        None,
+        ReplayInputs { events, ready_holds: Vec::new(), kaleid: Some(evidence) },
+    )
+    .with_branch_decisions(Some(live.conditional.decisions.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    let replay_path = dir.path().join("d.bmzreplay");
+    crate::storage::replay::save_replay(&replay_path, &file).unwrap();
+    let loaded = crate::storage::replay::load_replay(&replay_path).unwrap();
+    (judges, loaded, live, library_db, chart_id, profile, options, dir, path)
+}
+
+/// Plays `loaded` as a replay of `D_CHART` through `updates` (µs); returns the judgements and the
+/// session.
+fn d_replay(
+    loaded: &crate::storage::replay::ReplayFile,
+    library_db: &LibraryDatabase,
+    chart_id: i64,
+    profile: &ProfileConfig,
+    options: &PlaySessionOptions,
+    updates: &[i64],
+) -> (Vec<(Lane, bmz_core::judge::Judge)>, bmz_gameplay::session::GameSession) {
+    use bmz_gameplay::session::advance_session_frame;
+    let mut replay = load_game_session_for_chart(
+        library_db,
+        chart_id,
+        profile,
+        PlaySessionOptions { replay_player: Some(loaded.player()), ..options.clone() },
+    )
+    .unwrap();
+    let mut audio = bmz_audio::queue::ScheduledSoundQueue::new();
+    let mut judges = Vec::new();
+    for &time in updates {
+        replay.audio_clock.pause_at(TimeUs(time));
+        judges.extend(
+            advance_session_frame(&mut replay, &mut audio)
+                .judgements
+                .iter()
+                .map(|event| (event.lane, event.judge)),
+        );
+    }
+    (judges, replay)
+}
+
+/// D3: a replay with no evaluation position (score position) is played without a panic, through
+/// one update or split updates. `docs/legacy-judge.md` (replay, the last bullet of the section):
+/// without the position, an input before the evaluation time in the evaluation's millisecond is
+/// processed before the evaluation, against the DEFAULT chart. The KEY1 press at 3000.1 ms is such an
+/// input, and the DEFAULT has no KEY1 note, so it is a POOR here (the recorded play had a PGREAT
+/// because the press was applied after the evaluation).
+#[test]
+fn d3_a_replay_without_the_evaluation_position_plays_by_the_documented_rule() {
+    use bmz_core::judge::Judge;
+    let (live_judges, mut loaded, live, library_db, chart_id, profile, options, _dir, chart_path) =
+        d_record();
+    assert!(live_judges.contains(&(Lane::Key1, Judge::PGreat)), "{live_judges:?}");
+    loaded.kaleid.as_mut().unwrap().evaluations[0].score_position = None;
+    for updates in [&[0, 4_000_000][..], &[0, 3_000_500, 3_000_800, 3_001_000, 4_000_000]] {
+        let (judges, replay) =
+            d_replay(&loaded, &library_db, chart_id, &profile, &options, updates);
+        assert_eq!(replay.conditional.decisions.len(), 1, "{updates:?}");
+        assert_eq!(judges, [(Lane::Key3, Judge::Poor), (Lane::Key1, Judge::Poor)], "{updates:?}");
+        assert_ne!(replay.score.ex_score(), live.score.ex_score(), "{updates:?}");
+    }
+    std::fs::remove_file(chart_path).unwrap();
+}
+
+/// D4: the recorded branch differs from the recalculated one. The replay reports the same
+/// diagnostic as before and plays the recorded branch (DEFAULT here, which adds no KEY1 note).
+#[test]
+fn d4_a_recorded_branch_that_differs_from_the_recalculation_is_played_and_reported() {
+    let (_live_judges, mut loaded, _live, library_db, chart_id, profile, options, _dir, chart_path) =
+        d_record();
+    loaded.kaleid.as_mut().unwrap().evaluations[0].decision.branch = 1;
+    if let Some(decisions) = loaded.branch_decisions.as_mut() {
+        decisions[0].branch = 1;
+    }
+    let (_, replay) = d_replay(&loaded, &library_db, chart_id, &profile, &options, &[0, 4_000_000]);
+    assert_eq!(replay.conditional.decisions[0].branch, 1);
+    assert!(
+        replay.chart.metadata.kaleid.diagnostics.iter().any(|message| message.contains("記録枝")),
+        "{:?}",
+        replay.chart.metadata.kaleid.diagnostics
+    );
+    std::fs::remove_file(chart_path).unwrap();
+}

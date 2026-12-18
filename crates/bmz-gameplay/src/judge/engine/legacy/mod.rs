@@ -64,6 +64,14 @@ pub struct LegacyJudge {
     /// Per lane, the position in the lane's notes up to which potions have
     /// passed. Mines have their own cursor, so neither loses the other.
     pub(super) potion_cursor: [usize; LANE_COUNT],
+    /// The potions the cursors passed, whether a held key recovered them or not, in a chart with a
+    /// dynamic `#CONDITIONAL`. A branch replaces the chart and the cursors start again from its
+    /// notes; a potion that was passed is never passed twice.
+    pub(super) passed_potions: std::collections::HashSet<NoteId>,
+    /// The mines the lane cursors consumed (hit or let go), in a chart with a dynamic
+    /// `#CONDITIONAL`, so that a mine a press hit before the branch is not hit again by the
+    /// replaced chart's cursor.
+    pub(super) consumed_mines: std::collections::HashSet<NoteId>,
     /// The first player's scored note count, which OpenLR2 keeps from loading (`totalnotes` is not
     /// counted again during play), when a battle chart's second player's lanes only show the
     /// opponent. Both players use it.
@@ -83,6 +91,8 @@ impl LegacyJudge {
             read_past_lane_buffer: false,
             free_slots: [LegacyFreeSlots::default(); LANE_COUNT],
             potion_cursor: [0; LANE_COUNT],
+            passed_potions: std::collections::HashSet::new(),
+            consumed_mines: std::collections::HashSet::new(),
             scored_cap_override: None,
             scored_cap: std::cell::Cell::new([None; 2]),
         }
@@ -98,6 +108,8 @@ impl LegacyJudge {
     pub(super) fn skip_before(&mut self, chart: &PlayableChart, start_time: TimeUs) {
         self.note_current = [0; 2];
         self.free_slots = [LegacyFreeSlots::default(); LANE_COUNT];
+        self.passed_potions.clear();
+        self.consumed_mines.clear();
         for &lane in chart.metadata.key_mode.active_lanes() {
             self.potion_cursor[lane.index()] = chart.first_note_index_at_or_after(lane, start_time);
         }
@@ -352,16 +364,21 @@ impl JudgeEngine {
     }
 
     /// The potions of the lane that passed by `judge_time`. A held key
-    /// recovers; an AUTO lane (`held == false`) only moves the cursor.
+    /// recovers; an AUTO lane (`held == false`) only moves the cursor. A potion at or after
+    /// `before` (the next branch evaluation, when one is left) does not pass yet: the chart that
+    /// replaces this one decides which potions are there.
     pub fn pass_legacy_potions(
         &mut self,
         chart: &PlayableChart,
         lane: Lane,
         judge_time: TimeUs,
         held: bool,
+        before: Option<TimeUs>,
     ) -> JudgeOutcome {
         match self.progression() {
-            Progression::LegacyPoll(mut poll) => poll.pass_potions(chart, lane, judge_time, held),
+            Progression::LegacyPoll(mut poll) => {
+                poll.pass_potions(chart, lane, judge_time, held, before)
+            }
             Progression::Ordered => JudgeOutcome::default(),
         }
     }
@@ -377,8 +394,8 @@ impl JudgeEngine {
     }
 
     /// Resumes the potions at the cursors of the replaced chart, but no later
-    /// than the first note at or after `at`.
-    /// (`partition_point` needs time-sorted lanes: a dynamic #CONDITIONAL chart keeps the BMZ clock.)
+    /// than the first note at or after `at`. (`partition_point` needs time-sorted lanes; a chart in
+    /// OpenLR2's order is restored by [`Self::restore_legacy_cursors`].)
     pub fn restore_potion_cursors(
         &mut self,
         chart: &PlayableChart,
@@ -391,6 +408,26 @@ impl JudgeEngine {
                     .min(chart.notes_for_lane(lane).partition_point(|n| n.time < at));
             }
         }
+    }
+
+    /// Restores the potion and mine cursors of a chart in OpenLR2's order, which a branch
+    /// replaced: each cursor stops at the first potion that has not passed and the first mine that
+    /// has not been consumed. Returns whether this is an LR2 engine (nothing is restored
+    /// otherwise).
+    pub fn restore_legacy_cursors(&mut self, chart: &PlayableChart) -> bool {
+        let RuleJudge::Legacy(legacy) = &mut self.rule else { return false };
+        for &lane in chart.metadata.key_mode.active_lanes() {
+            let notes = chart.notes_for_lane(lane);
+            legacy.potion_cursor[lane.index()] = notes
+                .iter()
+                .take_while(|n| n.kind != NoteKind::Potion || legacy.passed_potions.contains(&n.id))
+                .count();
+            self.core.lanes[lane.index()].next_mine_index = notes
+                .iter()
+                .take_while(|n| n.kind != NoteKind::Mine || legacy.consumed_mines.contains(&n.id))
+                .count();
+        }
+        true
     }
 
     /// Whether this engine advances on OpenLR2's polling clock.
@@ -417,18 +454,28 @@ impl LegacyPoll<'_> {
         lane: Lane,
         judge_time: TimeUs,
         held: bool,
+        before: Option<TimeUs>,
     ) -> JudgeOutcome {
         let mut outcome = JudgeOutcome::default();
         let notes = chart.notes_for_lane(lane);
+        let dynamic = chart.metadata.conditional.is_some();
         let cursor = &mut self.legacy.potion_cursor[lane.index()];
         let poll_ms = judge_time.0 / 1_000;
         while let Some(note) = notes.get(*cursor) {
             if note.time.0 / 1_000 > poll_ms {
                 break;
             }
+            let is_potion = note.kind == NoteKind::Potion;
+            if is_potion && before.is_some_and(|before| note.time >= before) {
+                break;
+            }
             *cursor += 1;
-            if note.kind == NoteKind::Potion && held {
-                outcome.potion_hits.push(JudgeCore::potion_hit(note));
+            if is_potion {
+                // A potion the replaced chart already passed is not recovered a second time.
+                let first = !dynamic || self.legacy.passed_potions.insert(note.id);
+                if first && held {
+                    outcome.potion_hits.push(JudgeCore::potion_hit(note));
+                }
             }
         }
         outcome
