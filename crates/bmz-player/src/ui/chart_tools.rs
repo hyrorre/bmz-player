@@ -93,6 +93,8 @@ pub(crate) struct VideoExportPanel {
     profile: Option<String>,
     overwrite: bool,
     metadata: bool,
+    skip_decide: bool,
+    skip_result: bool,
     battle: bool,
     output: String,
     /// The summary key and the full text of the last page action that failed.
@@ -298,6 +300,12 @@ impl VideoExportPanel {
         }
         if self.metadata {
             args.push("--metadata".into());
+        }
+        if self.skip_decide {
+            args.push(cli::SKIP_DECIDE_ARG.into());
+        }
+        if self.skip_result {
+            args.push(cli::SKIP_RESULT_ARG.into());
         }
         if self.battle && !result {
             args.push(cli::VIEWER_BATTLE_ARG.into());
@@ -675,6 +683,24 @@ fn check_exit(status: ExitStatus, diagnostic: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_scene_flags_round_trip_for_select_and_result() {
+        for result in [false, true] {
+            let mut panel = VideoExportPanel::default();
+            assert!(!panel.skip_decide && !panel.skip_result);
+            for (decide, end) in [(false, false), (true, false), (false, true), (true, true)] {
+                panel.skip_decide = decide;
+                panel.skip_result = end;
+                let mut args = panel.args("default", Path::new("out.mp4"), false, result);
+                args.push("chart.bms".into());
+                let Command::Export(options) = cli::parse_cli_command(args).unwrap().command else {
+                    panic!()
+                };
+                assert_eq!((options.skip_decide, options.skip_result), (decide, end));
+            }
+        }
+    }
 
     #[test]
     fn result_video_export_uses_hs_fix_from_the_played_mode() {

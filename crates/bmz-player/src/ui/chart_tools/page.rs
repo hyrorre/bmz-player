@@ -517,6 +517,26 @@ impl VideoExportPanel {
     fn video_card(&mut self, ui: &mut egui::Ui, text: Localizer) {
         widgets::card(ui, |ui| {
             widgets::section_title(ui, &text.text("chart-tools-section-video"), "");
+            ui.horizontal_wrapped(|ui| {
+                for (skip, label, help, flag) in [
+                    (
+                        &mut self.skip_decide,
+                        "chart-tools-field-decide",
+                        "chart-tools-decide",
+                        cli::SKIP_DECIDE_ARG,
+                    ),
+                    (
+                        &mut self.skip_result,
+                        "chart-tools-field-result",
+                        "chart-tools-result",
+                        cli::SKIP_RESULT_ARG,
+                    ),
+                ] {
+                    let mut include = !*skip;
+                    checkbox(ui, &mut include, label, help, flag, text);
+                    *skip = !include;
+                }
+            });
             let pairs = pairs_per_row(ui);
             egui::Grid::new("video_export_video")
                 .num_columns(pairs * 2)

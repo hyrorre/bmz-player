@@ -1086,6 +1086,67 @@ pub(crate) fn offline_skin_load_state(
     lua_runtime_state_with_skin_offsets(runtime, selection.offsets)
 }
 
+pub(crate) fn offline_result_sounds(
+    view: &ResultSnapshot,
+    has: impl Fn(crate::system_sound::SoundType) -> bool,
+    bgm: impl Fn(crate::system_sound::SoundType) -> bool,
+) -> Vec<crate::system_sound::SoundType> {
+    result_entry_sounds(view.clear_type, view.ex_score, view.total_notes, has, bgm)
+}
+
+pub(crate) fn offline_decide_state(
+    profile: &ProfileConfig,
+    snapshot: &mut RenderSnapshot,
+) -> bmz_skin::LuaLoadRuntimeState {
+    snapshot.skin_offsets = skin_offset_values_from_config(&profile.skin.decide_offsets);
+    let mut state = lua_runtime_state_for_frontend_last_play(&profile.display_name, None, None);
+    state.freq_semitones = snapshot.skin_input.freq_semitones;
+    apply_decide_chart_lua_load_state(&mut state, snapshot);
+    lua_runtime_state_with_skin_offsets(state, &profile.skin.decide_offsets)
+}
+
+pub(crate) fn offline_result_state(
+    summary: &ResultSummary,
+    profile: &ProfileConfig,
+    play: &crate::screens::play_session::PreparedPlaySession,
+    lanes: &crate::screens::result_model::ResultLaneDetails,
+    table: &str,
+) -> (ResultSnapshot, bmz_skin::LuaLoadRuntimeState) {
+    let mut view = scene_state::result_snapshot(summary, profile);
+    view.player_name = profile.display_name.clone();
+    view.table_text_secondary = table.to_owned();
+    view.table_text_fallback = table.to_owned();
+    view.skin_offsets = skin_offset_values_from_config(&profile.skin.result_offsets);
+    view.skin_input.freq_semitones = play.applied_arrange.freq_semitones;
+    view.autoplay = play.session.autoplay.as_ref().is_some_and(|v| v.is_full());
+    view.double_option = play.applied_arrange.double_option.as_str().to_owned();
+    view.lane_scores = lanes.skin_scores();
+    view.rule_mode_index = crate::skin_extension::rule_mode_index(play.score_key.rule_mode);
+    view.ln_score_policy_index =
+        Some(crate::skin_extension::ln_score_policy_index(play.score_key.ln_policy));
+    let mut state = lua_runtime_state_for_result(
+        !table.is_empty(),
+        None,
+        false,
+        view.autoplay,
+        summary.key_mode,
+        result_lua_runtime_number_values_for_summary(summary),
+        view.lane_scores,
+        &profile.display_name,
+    );
+    apply_scoring_rule_lua_load_state(
+        &mut state,
+        play.score_key.rule_mode,
+        None,
+        Some(view.gauge_type),
+    );
+    state.freq_semitones = view.skin_input.freq_semitones;
+    state.option_values.extend([(90, !view.result_failed), (91, view.result_failed)]);
+    apply_skin_attempt_lua_load_state(&mut state, summary.skin_attempt);
+    apply_result_summary_lua_load_state(&mut state, summary, "", table, table);
+    (view, lua_runtime_state_with_skin_offsets(state, &profile.skin.result_offsets))
+}
+
 pub(crate) fn offline_skin_video_gating(
     document: &SkinDocument,
     source: &str,

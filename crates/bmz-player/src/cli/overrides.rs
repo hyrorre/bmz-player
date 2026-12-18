@@ -290,6 +290,10 @@ pub(crate) fn print_effective_with_profile(
         "window": app.video, "play": profile.play, "lane": profile.lane,
         "cli_play": play, "cli_window": window, "seed": play.seed,
         "source": "profile settings with listed CLI overrides; replay metadata is applied when loading the replay"});
+    if let super::Command::Export(options) = command {
+        value["skip_decide"] = options.skip_decide.into();
+        value["skip_result"] = options.skip_result.into();
+    }
     if let Some(file) = result_replay {
         value["result_replay"] = json!({
             "chart_sha256": file.chart_sha256, "played_at": file.played_at,

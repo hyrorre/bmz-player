@@ -17,13 +17,11 @@ pub struct Media {
     /// Decoders of videos no channel shows now, kept open for their next start.
     idle_bga: Vec<(BgaAssetId, VideoBgaDecoder)>,
     output_texture_base: u32,
-    stagefile_size: Option<bmz_render::skin::SkinImageSize>,
-    backbmp: bool,
-    skin_videos: Vec<SkinVideo>,
-    document: bmz_render::skin::SkinDocument,
-    skin_video_options: Vec<i32>,
+    pub(super) stagefile_size: Option<bmz_render::skin::SkinImageSize>,
+    pub(super) backbmp: bool,
+    skin_videos: SkinVideos,
     animated_bga: crate::animated_bga::AnimatedBgaState,
-    /// Animated BACKBMP / BANNER, played from Play entry (scene time 0).
+    /// Chart images restart on each scene. Play has separate STAGEFILE clocks.
     meta_animations: Vec<MetaAnimation>,
     /// Animated STAGEFILE with live play's Loading / READY waits.
     presentation: crate::play_presentation::PresentationPlayback,
@@ -41,7 +39,6 @@ struct SkinVideo {
     texture: TextureId,
     path: PathBuf,
     period: i64,
-    active: bool,
     ops: Vec<Vec<i32>>,
     origin: Option<i64>,
     cycle: i64,
@@ -49,127 +46,21 @@ struct SkinVideo {
     decoder: Option<VideoBgaDecoder>,
 }
 
-impl Media {
-    /// Applies the animated STAGEFILE waits and fixes its offline origins.
-    pub fn presentation_timing(
-        &mut self,
-        timing: simulation::SceneTiming,
-    ) -> simulation::SceneTiming {
-        let timing = timing.with_presentation(
-            self.presentation.images.loading_us(),
-            self.presentation.images.ready_us(),
-        );
-        self.ready_us = timing.ready_us;
-        self.presentation.set_offline_origins(timing.ready_us);
-        timing
-    }
+pub(super) struct SkinVideos {
+    entries: Vec<SkinVideo>,
+    options: Vec<i32>,
+}
 
-    pub fn load(
-        chart: &Arc<PlayableChart>,
-        chart_path: &Path,
-        decoded: &crate::skin_loader::DecodedSkin,
-        renderer: &mut Renderer,
-    ) -> Result<Self> {
-        let max_texture = chart
-            .bga_assets
-            .iter()
-            .map(|asset| bga_texture_id(asset.id))
-            .chain(decoded.sources.iter().map(|source| source.texture.0))
-            .max()
-            .unwrap_or(50_000);
-        let mut media = Self {
-            catalog: HashMap::new(),
-            videos: HashMap::new(),
-            bga_event_starts: BgaEventStarts::new(chart),
-            skin_videos: Vec::new(),
-            document: decoded.document.clone(),
-            skin_video_options: decoded.document.enabled_options(),
-            active_bga: std::array::from_fn(|_| None),
-            idle_bga: Vec::new(),
-            output_texture_base: max_texture.checked_add(16).context("texture ID overflow")?,
-            stagefile_size: None,
-            backbmp: false,
-            animated_bga: Default::default(),
-            meta_animations: Vec::new(),
-            presentation: Default::default(),
-            ready_us: 0,
-        };
-        let mut animation_budget = crate::animated_bga::AnimatedBgaBudget::default();
-        let folder = chart_path.parent().context("chart has no parent folder")?.to_string_lossy();
-        for (id, relative) in [
-            (bmz_render::plan::SELECT_STAGE_TEXTURE, &chart.metadata.stage_file),
-            (bmz_render::plan::PLAY_BACKBMP_TEXTURE, &chart.metadata.backbmp_file),
-            (bmz_render::plan::SELECT_BANNER_TEXTURE, &chart.metadata.banner_file),
-        ] {
-            if let Some(path) = crate::chart_asset::resolve_chart_asset_path(&folder, relative)
-                && let Ok(decoded) = bmz_render::assets::load_chart_image(
-                    &path,
-                    &bmz_render::assets::AnimatedImageLimits::CHART,
-                )
-            {
-                let image = decoded.first_frame();
-                renderer.upsert_image_asset(id, image)?;
-                match decoded.animation() {
-                    Some(animation) if id == bmz_render::plan::SELECT_STAGE_TEXTURE => {
-                        media.presentation = crate::play_presentation::PresentationPlayback::new(
-                            crate::play_presentation::PresentationImages::from_stagefile(Some(
-                                animation.clone(),
-                            )),
-                        );
-                    }
-                    Some(animation) => media.meta_animations.push(MetaAnimation {
-                        texture: id,
-                        image: animation.clone(),
-                        uploaded: Some(0),
-                    }),
-                    None => {}
-                }
-                if id == bmz_render::plan::SELECT_STAGE_TEXTURE {
-                    media.stagefile_size = Some(bmz_render::skin::SkinImageSize {
-                        width: image.width as f32,
-                        height: image.height as f32,
-                    });
-                }
-                if id == bmz_render::plan::PLAY_BACKBMP_TEXTURE {
-                    media.backbmp = true;
-                }
-            }
-        }
-        // Resolve GPU failures before calculating the offline start deadline.
-        media.presentation.draw(renderer, 0, false);
-        media.presentation.draw(renderer, 0, true);
-        media.presentation.reset();
-        for asset in &chart.bga_assets {
-            match asset.kind {
-                BgaAssetKind::Video => {
-                    media.videos.insert(asset.id, asset.path.clone());
-                    media.catalog.insert(asset.id, display_video_bga_frame(asset.id, 1, 1));
-                }
-                _ => match animation_budget.load_unpadded(&asset.path) {
-                    Ok(decoded) => {
-                        let image = decoded.first_frame();
-                        renderer.upsert_image_asset(TextureId(bga_texture_id(asset.id)), image)?;
-                        media.catalog.insert(
-                            asset.id,
-                            display_bga_frame(asset.id, image.width, image.height),
-                        );
-                        if let Some(animation) = decoded.animation() {
-                            media.animated_bga.insert_uploaded_first(asset.id, animation.clone());
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(path = %asset.path.display(), %error, "BGA image unavailable")
-                    }
-                },
-            }
-        }
+impl SkinVideos {
+    pub(super) fn load(decoded: &crate::skin_loader::DecodedSkin) -> Result<Self> {
+        let mut entries = Vec::new();
         for source in decoded.sources.iter().filter(|s| s.is_video) {
             let (active, ops) =
                 crate::app::offline_skin_video_gating(&decoded.document, &source.source_id);
             if !active {
                 continue;
             }
-            media.skin_videos.push(SkinVideo {
+            entries.push(SkinVideo {
                 options: crate::skin_loader::document_video_options(
                     &decoded.document,
                     &source.source_id,
@@ -177,7 +68,6 @@ impl Media {
                 texture: TextureId(source.texture.0),
                 path: source.path.clone(),
                 period: bmz_video::video_duration_us(&source.path)?,
-                active,
                 ops,
                 origin: None,
                 cycle: 0,
@@ -185,31 +75,26 @@ impl Media {
                 decoder: None,
             });
         }
-        Ok(media)
+        Ok(Self { entries, options: decoded.document.enabled_options() })
     }
 
-    pub fn update(
+    pub(super) fn update(
         &mut self,
-        session: &GameSession,
-        cache: &PlayRenderSnapshotCache,
-        snapshot: &mut RenderSnapshot,
         renderer: &mut Renderer,
-        chart_us: i64,
         scene_us: i64,
+        mut state: impl FnMut(&Renderer) -> Option<bmz_render::skin::SkinDrawState>,
     ) -> Result<()> {
-        snapshot.stagefile_background = self.stagefile_size.is_some();
-        snapshot.stagefile_image_size = self.stagefile_size;
-        snapshot.backbmp_background = self.backbmp;
         let mut gated_state = None;
-        for source in &mut self.skin_videos {
-            if !source.active
-                || (!source.ops.is_empty()
-                    && !source.ops.iter().any(|ops| {
-                        let state = gated_state.get_or_insert_with(|| {
-                            crate::app::offline_skin_video_state(snapshot, &self.document)
-                        });
-                        bmz_render::skin::test_skin_ops(ops, &self.skin_video_options, state)
-                    }))
+        for source in &mut self.entries {
+            if !source.ops.is_empty()
+                && gated_state.get_or_insert_with(|| state(renderer)).as_ref().is_some_and(
+                    |state| {
+                        !source
+                            .ops
+                            .iter()
+                            .any(|ops| bmz_render::skin::test_skin_ops(ops, &self.options, state))
+                    },
+                )
             {
                 if !source.options.play_once {
                     source.decoder = None;
@@ -253,11 +138,137 @@ impl Media {
                 decoder.restart();
             }
         }
-        snapshot.stagefile_override =
-            self.presentation.draw(renderer, scene_us, scene_us >= self.ready_us);
+        Ok(())
+    }
+}
+
+impl Media {
+    /// Applies the animated STAGEFILE waits and fixes its offline origins.
+    pub fn presentation_timing(
+        &mut self,
+        timing: simulation::SceneTiming,
+    ) -> simulation::SceneTiming {
+        let timing = timing.with_presentation(
+            self.presentation.images.loading_us(),
+            self.presentation.images.ready_us(),
+        );
+        self.ready_us = timing.ready_us;
+        self.presentation.set_offline_origins(timing.ready_us);
+        timing
+    }
+
+    pub fn load(
+        chart: &Arc<PlayableChart>,
+        chart_path: &Path,
+        decoded: &crate::skin_loader::DecodedSkin,
+        renderer: &mut Renderer,
+    ) -> Result<Self> {
+        let max_texture = chart
+            .bga_assets
+            .iter()
+            .map(|asset| bga_texture_id(asset.id))
+            .chain(decoded.sources.iter().map(|source| source.texture.0))
+            .max()
+            .unwrap_or(50_000);
+        let mut media = Self {
+            catalog: HashMap::new(),
+            videos: HashMap::new(),
+            bga_event_starts: BgaEventStarts::new(chart),
+            skin_videos: SkinVideos::load(decoded)?,
+            active_bga: std::array::from_fn(|_| None),
+            idle_bga: Vec::new(),
+            output_texture_base: max_texture.checked_add(16).context("texture ID overflow")?,
+            stagefile_size: None,
+            backbmp: false,
+            animated_bga: Default::default(),
+            meta_animations: Vec::new(),
+            presentation: Default::default(),
+            ready_us: 0,
+        };
+        let mut animation_budget = crate::animated_bga::AnimatedBgaBudget::default();
+        let folder = chart_path.parent().context("chart has no parent folder")?.to_string_lossy();
+        for (id, relative) in [
+            (bmz_render::plan::SELECT_STAGE_TEXTURE, &chart.metadata.stage_file),
+            (bmz_render::plan::PLAY_BACKBMP_TEXTURE, &chart.metadata.backbmp_file),
+            (bmz_render::plan::SELECT_BANNER_TEXTURE, &chart.metadata.banner_file),
+        ] {
+            if let Some(path) = crate::chart_asset::resolve_chart_asset_path(&folder, relative)
+                && let Ok(decoded) = bmz_render::assets::load_chart_image(
+                    &path,
+                    &bmz_render::assets::AnimatedImageLimits::CHART,
+                )
+            {
+                let image = decoded.first_frame();
+                renderer.upsert_image_asset(id, image)?;
+                if let Some(animation) = decoded.animation() {
+                    if id == bmz_render::plan::SELECT_STAGE_TEXTURE {
+                        media.presentation = crate::play_presentation::PresentationPlayback::new(
+                            crate::play_presentation::PresentationImages::from_stagefile(Some(
+                                animation.clone(),
+                            )),
+                        );
+                    }
+                    media.meta_animations.push(MetaAnimation {
+                        texture: id,
+                        image: animation.clone(),
+                        uploaded: Some(0),
+                    });
+                }
+                if id == bmz_render::plan::SELECT_STAGE_TEXTURE {
+                    media.stagefile_size = Some(bmz_render::skin::SkinImageSize {
+                        width: image.width as f32,
+                        height: image.height as f32,
+                    });
+                }
+                if id == bmz_render::plan::PLAY_BACKBMP_TEXTURE {
+                    media.backbmp = true;
+                }
+            }
+        }
+        // Resolve GPU failures before calculating the offline start deadline.
+        media.presentation.draw(renderer, 0, false);
+        media.presentation.draw(renderer, 0, true);
+        media.presentation.reset();
+        for asset in &chart.bga_assets {
+            match asset.kind {
+                BgaAssetKind::Video => {
+                    media.videos.insert(asset.id, asset.path.clone());
+                    media.catalog.insert(asset.id, display_video_bga_frame(asset.id, 1, 1));
+                }
+                _ => match animation_budget.load_unpadded(&asset.path) {
+                    Ok(decoded) => {
+                        let image = decoded.first_frame();
+                        renderer.upsert_image_asset(TextureId(bga_texture_id(asset.id)), image)?;
+                        media.catalog.insert(
+                            asset.id,
+                            display_bga_frame(asset.id, image.width, image.height),
+                        );
+                        if let Some(animation) = decoded.animation() {
+                            media.animated_bga.insert_uploaded_first(asset.id, animation.clone());
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(path = %asset.path.display(), %error, "BGA image unavailable")
+                    }
+                },
+            }
+        }
+        Ok(media)
+    }
+
+    pub(super) fn update_art(
+        &mut self,
+        renderer: &mut Renderer,
+        scene_us: i64,
+        play: bool,
+    ) -> Result<()> {
         let meta_elapsed_us = u64::try_from(scene_us).unwrap_or(0);
         for meta in &mut self.meta_animations {
-            let index = meta.image.frame_index(meta_elapsed_us);
+            let index = if play && meta.texture == bmz_render::plan::SELECT_STAGE_TEXTURE {
+                0
+            } else {
+                meta.image.frame_index(meta_elapsed_us)
+            };
             if meta.uploaded != Some(index) {
                 let frame = meta.image.frame(index);
                 renderer.upsert_rgba_texture_ref(
@@ -269,6 +280,27 @@ impl Media {
                 meta.uploaded = Some(index);
             }
         }
+        Ok(())
+    }
+
+    pub fn update(
+        &mut self,
+        session: &GameSession,
+        cache: &PlayRenderSnapshotCache,
+        snapshot: &mut RenderSnapshot,
+        renderer: &mut Renderer,
+        chart_us: i64,
+        scene_us: i64,
+    ) -> Result<()> {
+        snapshot.stagefile_background = self.stagefile_size.is_some();
+        snapshot.stagefile_image_size = self.stagefile_size;
+        snapshot.backbmp_background = self.backbmp;
+        self.skin_videos.update(renderer, scene_us, |r| {
+            r.play_skin_document().map(|doc| crate::app::offline_skin_video_state(snapshot, doc))
+        })?;
+        snapshot.stagefile_override =
+            self.presentation.draw(renderer, scene_us, scene_us >= self.ready_us);
+        self.update_art(renderer, scene_us, true)?;
         let chart = &session.chart;
         let judgements = &snapshot.recent_judgements;
         if !Arc::ptr_eq(chart, &self.bga_event_starts.chart) {

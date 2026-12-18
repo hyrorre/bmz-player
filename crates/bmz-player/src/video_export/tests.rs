@@ -320,6 +320,8 @@ impl Fixture {
             replay_slot: None,
             overwrite: false,
             metadata: true,
+            skip_decide: false,
+            skip_result: false,
             battle: false,
             codec: crate::cli::VideoCodec::default(),
             encoder: crate::cli::VideoEncoder::default(),
@@ -1117,11 +1119,74 @@ fn result_video_export_matches_slot_video_audio_and_judgements() {
     };
     let (slot, baseline) = read(&original);
     let (result, hashes) = read(&fixture.options.output);
+    assert_eq!(result["scenes"][0]["scene"], "decide");
+    assert_eq!(result["scenes"][1]["scene"], "play");
+    assert_eq!(result["scenes"][2]["scene"], "result");
     assert!(result["ex_score"].as_u64().unwrap() > 0);
     for key in ["replay", "frames", "ex_score", "judge_counts"] {
         assert_eq!(slot[key], result[key], "{key}");
     }
     assert_eq!(baseline, hashes);
+}
+
+#[test]
+fn offline_result_uses_finished_score_and_graph_without_writing_history() {
+    let mut fixture = Fixture::new();
+    fixture.save_replay();
+    let db = fixture.root.join("profiles/default/score.db");
+    let before = fs::read(&db).unwrap();
+    let mut sim = fixture.simulation();
+    sim.collect_result();
+    sim.advance_to(12 * 48_000, |_| Ok(())).unwrap();
+    let (view, _) = sim.result_scene();
+    assert_eq!(view.ex_score, sim.prepared.play.session.score.ex_score());
+    assert!(view.ex_score > 0);
+    assert!(!view.graph.gauge_points.is_empty());
+    assert!(!view.score_save_enabled && !view.replay_saved);
+    assert_eq!(fs::read(db).unwrap(), before);
+}
+
+#[test]
+#[ignore = "requires a working GPU and BMZ_TEST_FFMPEG with libx264/AAC"]
+fn video_export_scene_matrix_keeps_play_length_and_sample_clock() {
+    let mut fixture = Fixture::new();
+    fixture.options.encoder = crate::cli::VideoEncoder::Software;
+    fixture.options.fps = crate::cli::FrameRate::parse("30000/1001").unwrap();
+    let mut play = None;
+    for (decide, result) in [(false, false), (false, true), (true, false), (true, true)] {
+        let options = &mut fixture.options;
+        options.skip_decide = !decide;
+        options.skip_result = !result;
+        options.output = fixture.root.join(format!("{decide}-{result}.mp4"));
+        run(options.clone(), &fixture.paths, Some("default")).unwrap();
+        let meta: serde_json::Value = serde_json::from_slice(
+            &fs::read(options.output.with_extension("export.json")).unwrap(),
+        )
+        .unwrap();
+        let scenes = meta["scenes"].as_array().unwrap();
+        let mut cursor = 0;
+        let expected = [decide.then_some("decide"), Some("play"), result.then_some("result")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+        assert_eq!(scenes.len(), expected.len());
+        for (scene, name) in scenes.iter().zip(expected) {
+            assert_eq!(scene["scene"], name);
+            assert_eq!(scene["start_frame"], cursor);
+            let count = scene["frames"].as_u64().unwrap();
+            match name {
+                "decide" => assert_eq!(count, 60),
+                "result" => assert_eq!(count, 300),
+                _ => {
+                    let observation = (count, meta["judge_counts"].clone());
+                    assert_eq!(*play.get_or_insert_with(|| observation.clone()), observation);
+                }
+            }
+            cursor += count;
+        }
+        assert_eq!(meta["frames"], cursor);
+        assert_eq!(meta["audio_samples"], options.fps.samples(cursor));
+    }
 }
 
 #[test]
@@ -1678,7 +1743,10 @@ fn generates_complete_mp4_and_metadata_without_persistence() {
         .unwrap();
     let doc: bmz_render::skin::SkinDocument = serde_json::from_str("{}").unwrap();
     let start = simulation::SceneTiming::from_document(&doc).chart_zero_us;
-    let expected_sample = ((first_note + start) as u64 * 48000 / 1_000_000) as usize;
+    assert_eq!(metadata["scenes"][1]["scene"], "play");
+    let play_start = metadata["scenes"][1]["start_frame"].as_u64().unwrap();
+    let expected_sample = (fixture.options.fps.samples(play_start)
+        + (first_note + start) as u64 * 48000 / 1_000_000) as usize;
     let peak = pcm
         .iter()
         .enumerate()

@@ -84,6 +84,7 @@ pub struct Simulation {
     judge_graph: crate::screens::result_model::PlayJudgeGraphTracker,
     note_graphs: bmz_render::snapshot::PlayNoteGraphs,
     target_note_count: u32,
+    result_graph: Option<crate::screens::result_model::ResultGraphCollector>,
 }
 
 impl Simulation {
@@ -121,8 +122,18 @@ impl Simulation {
         for (index, (kind, candidates)) in
             SoundType::ALL.into_iter().zip(candidates_by_type).enumerate()
         {
-            // 動画出力はPlayだけを描画するため、RESULT専用BGMはロードしない。
-            if kind.is_result_bgm() {
+            if !matches!(
+                kind,
+                SoundType::PlayReady
+                    | SoundType::PlayStop
+                    | SoundType::Landmine
+                    | SoundType::GuideSePGreat
+                    | SoundType::GuideSeGreat
+                    | SoundType::GuideSeGood
+                    | SoundType::GuideSeBad
+                    | SoundType::GuideSePoor
+                    | SoundType::GuideSeMiss
+            ) {
                 continue;
             }
             for candidate in candidates {
@@ -172,11 +183,64 @@ impl Simulation {
             judge_graph,
             note_graphs,
             target_note_count,
+            result_graph: None,
         };
         let volume = result.system_volume();
         result.skin_audio.start_scene(result.system_bgm_volume(), volume);
         Ok(result)
     }
+    pub(super) fn collect_result(&mut self) {
+        self.result_graph = Some(crate::screens::result_model::ResultGraphCollector::for_runtime(
+            &self.prepared.play.session.chart,
+        ));
+    }
+
+    pub(super) fn result_scene(
+        &self,
+    ) -> (bmz_render::scene::ResultSnapshot, bmz_skin::LuaLoadRuntimeState) {
+        let play = &self.prepared.play;
+        let session = &play.session;
+        let finished = crate::screens::play_finish::FinishSessionSnapshot::from_session(
+            session,
+            play.source_ln_profile,
+            &play.applied_arrange,
+            session.result_settled_at(),
+        );
+        let mut summary = finished.summary(&Default::default(), &play.applied_arrange);
+        summary.graph = Arc::new(
+            self.result_graph
+                .as_ref()
+                .expect("result collection enabled")
+                .snapshot_for_session(session),
+        );
+        summary.target = play.target_option;
+        let target = play.resolved_target.clone().or_else(|| {
+            play.target_option.resolve_local_target(self.target_note_count, self.prepared.best)
+        });
+        summary.apply_effective_target(target.as_ref());
+        if let Some(best) = &self.prepared.result_best {
+            summary.best_ex_score = self.prepared.best;
+            summary.best_clear_type =
+                crate::screens::play_finish::clear_type_from_name(&best.clear);
+            summary.best_max_combo = best.max_combo;
+            summary.best_bp = best.bp;
+            summary.previous_best_ex_score = summary.best_ex_score;
+            summary.previous_best_clear_type = summary.best_clear_type;
+            summary.previous_best_max_combo = best.max_combo;
+            summary.previous_best_bp = best.bp;
+        }
+        let lanes = finished.lane_details(&play.applied_arrange);
+        let (mut snapshot, runtime) = crate::app::offline_result_state(
+            &summary,
+            &self.prepared.profile,
+            play,
+            &lanes,
+            &self.prepared.table_level,
+        );
+        snapshot.difficulty_tables = self.prepared.difficulty_tables.clone();
+        (snapshot, runtime)
+    }
+
     fn system_volume(&self) -> f32 {
         let mix = &self.prepared.profile.audio_mix;
         crate::config::play::volume_unit_to_f32(mix.master_volume)
@@ -243,6 +307,12 @@ impl Simulation {
         }
         let play_finished = self.finish_us.is_none()
             && matches!(frame.state, PlayState::Finished | PlayState::Failed);
+        if let Some(graph) = &mut self.result_graph {
+            graph.record_runtime_frame(session, &frame);
+            if play_finished && let Some(at) = session.result_settled_at() {
+                graph.record_terminal_gauges(&session.gauge, at);
+            }
+        }
         let start_fadeout =
             !self.fadeout_triggered && self.fadeout_us.is_some_and(|start| scene_us >= start);
         if !self.queue.is_empty()
@@ -355,6 +425,14 @@ impl Simulation {
     pub fn acknowledge_frame(&mut self) {
         self.skin_events.clear();
     }
+    pub(super) fn sync_audio_mix(&mut self) {
+        let session = &mut self.prepared.play.session;
+        session.audio_mix = crate::config::play::audio_mix_from_profile_with_chart_gain(
+            &self.prepared.profile,
+            session.audio_mix.chart_normalization_gain,
+        );
+    }
+
     /// Applies what the Play skin's Lua `customEvents` requested while the frame
     /// was drawn, like live play does after `prepare_scene`. Sounds start at the
     /// current sample cursor; volume changes stay in this export's profile copy.
@@ -369,12 +447,7 @@ impl Simulation {
                 SkinLuaEffect::SetVolume { channel, value } => {
                     let profile = &mut self.prepared.profile;
                     if crate::app::set_audio_mix_volume(&mut profile.audio_mix, channel, value) {
-                        let session = &mut self.prepared.play.session;
-                        session.audio_mix =
-                            crate::config::play::audio_mix_from_profile_with_chart_gain(
-                                profile,
-                                session.audio_mix.chart_normalization_gain,
-                            );
+                        self.sync_audio_mix();
                     }
                 }
                 // Play has no built-in event for a Lua event action, as in live play.

@@ -1,4 +1,4 @@
-//! Deterministic, device-independent Play scene video generation.
+//! Deterministic, device-independent single-song video generation.
 #[cfg(windows)]
 use crate::cli::{VideoCodec, VideoEncoder};
 use crate::{cli::VideoExportOptions, paths::AppPaths};
@@ -24,6 +24,7 @@ pub(crate) mod job;
 mod media;
 mod prepare;
 pub(crate) mod queued;
+mod scenes;
 mod simulation;
 mod timing;
 #[cfg(windows)]
@@ -69,7 +70,8 @@ fn random_id() -> Result<uuid::Uuid> {
 }
 
 pub fn run(options: VideoExportOptions, paths: &AppPaths, profile_id: Option<&str>) -> Result<()> {
-    run_with_snapshot(options, paths, profile_id, None, None)
+    // Software exports can run entirely in the CLI process, without a child worker.
+    run_worker(|| run_with_snapshot(options, paths, profile_id, None, None))
 }
 
 fn run_with_snapshot(
@@ -113,7 +115,7 @@ fn prepare_export(
     profile_id: Option<&str>,
     profile: Option<queued::QueuedExportProfile>,
 ) -> Result<prepare::ExportInputs> {
-    crate::stdio::stderr_line(format_args!("Preparing offline Play export..."));
+    crate::stdio::stderr_line(format_args!("Preparing offline video export..."));
     let started = Instant::now();
     let inputs = prepare::load_inputs_with_profile(options, paths, profile_id, profile)?;
     crate::stdio::stderr_line(format_args!(
@@ -258,7 +260,7 @@ fn run_attempt(
     .decode_inline();
     let timing =
         media.presentation_timing(simulation::SceneTiming::from_document(&decoded.document));
-    crate::skin_loader::install_decoded_skin(&mut renderer, decoded, manifest)?;
+    crate::skin_loader::install_decoded_skin(&mut renderer, decoded, manifest.clone())?;
     phases.skin = skin_started.elapsed().saturating_sub(phases.media_load);
     prepared.play.audio.spectrum().set_enabled(renderer.play_skin_document().is_some_and(
         |document| {
@@ -302,7 +304,7 @@ fn run_attempt(
             "bms_switch_choices": prepared.play.applied_arrange.bms_switch_choices,
             "lane_pattern": prepared.play.applied_arrange.pattern,
         },
-        "interval": "play_skin_entry_through_exit", "sample_rate": 48000,
+        "interval": if options.skip_decide && options.skip_result {"play_skin_entry_through_exit"} else {"scenes"}, "sample_rate": 48000,
         "physical_input_offset_us": 0,
     }));
     let timing = simulation::SceneTiming {
@@ -320,9 +322,35 @@ fn run_attempt(
     )?;
     phases.setup = setup_started.elapsed();
     let started = Instant::now();
-    let mut last_progress = Instant::now();
-    let mut frame = 0;
+    let mut timeline = scenes::Timeline::new(options, simulation.estimated_exit_us());
+    if !options.skip_decide {
+        let initial_mix = simulation.prepared.profile.audio_mix.clone();
+        let decide = scenes::Screen::load(
+            &simulation,
+            &media,
+            &mut renderer,
+            &manifest,
+            paths,
+            crate::skin_loader::SkinKind::Decide,
+        )?;
+        decide.render(
+            &mut timeline,
+            &mut renderer,
+            &mut media,
+            &mut encoder,
+            &mut simulation.prepared.profile,
+            renderer_error,
+        )?;
+        if simulation.prepared.profile.audio_mix != initial_mix {
+            simulation.sync_audio_mix();
+        }
+    }
+    if !options.skip_result {
+        simulation.collect_result();
+    }
+    let first = timeline.frame;
     loop {
+        let frame = timeline.frame - first;
         let scene_us = options.fps.time_us(frame);
         let simulate_started = Instant::now();
         simulation.advance_to(options.fps.samples(frame), |pcm| encoder.audio(pcm))?;
@@ -352,23 +380,38 @@ fn run_attempt(
             );
             Ok(())
         })?;
-        timing::ExportTiming::measure(&mut phases.capture, || encoder.capture())?;
-        frame += 1;
-        if last_progress.elapsed().as_secs() >= 1 {
-            let seconds = scene_us as f64 / 1_000_000.0;
-            let speed = seconds / started.elapsed().as_secs_f64().max(0.001);
-            let estimated = simulation.estimated_exit_us().max(1) as f64;
-            let remaining = (estimated / 1_000_000.0 - seconds).max(0.0) / speed.max(0.001);
-            let progress = (100.0 * scene_us as f64 / estimated).clamp(0.0, 99.0) as u8;
-            crate::stdio::stderr_line(format_args!(
-                "{frame} frames | {seconds:.2}s | {speed:.2}x | ETA {remaining:.0}s | {progress}%"
-            ));
-            last_progress = Instant::now();
-        }
+        timing::ExportTiming::measure(&mut phases.capture, || timeline.capture(&mut encoder))?;
     }
+    // Play keeps its own sample origin so prepending Decide never moves a judgement.
+    // At fractional FPS, the difference of two floors can leave one sample.
+    let expected = options.fps.samples(timeline.frame) - options.fps.samples(first);
+    if expected > simulation.cursor {
+        encoder.audio(&[0.0, 0.0])?;
+    }
+    timeline.finish_scene("play", first, &skin_path);
+    if !options.skip_result {
+        let result = scenes::Screen::load(
+            &simulation,
+            &media,
+            &mut renderer,
+            &manifest,
+            paths,
+            crate::skin_loader::SkinKind::Result,
+        )?;
+        result.render(
+            &mut timeline,
+            &mut renderer,
+            &mut media,
+            &mut encoder,
+            &mut simulation.prepared.profile,
+            renderer_error,
+        )?;
+    }
+    let frame = timeline.frame;
     if let Some(metadata) = metadata.as_mut() {
         metadata["frames"] = frame.into();
-        metadata["audio_samples"] = simulation.cursor.into();
+        metadata["audio_samples"] = options.fps.samples(frame).into();
+        metadata["scenes"] = timeline.scenes.into();
         metadata["scene_exit_us"] = simulation.exit_us.into();
         metadata["ex_score"] = simulation.prepared.play.session.score.ex_score().into();
         metadata["judge_counts"] =

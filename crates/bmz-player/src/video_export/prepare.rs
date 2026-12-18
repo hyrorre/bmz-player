@@ -22,7 +22,17 @@ use bmz_chart::model::PlayableChart;
 use bmz_gameplay::input::backend::NullInputBackend;
 use bmz_render::snapshot::DifficultyTableMemberships;
 
+#[derive(Clone)]
+#[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
+pub(super) struct ResultBest {
+    pub clear: String,
+    pub max_combo: Option<u32>,
+    pub bp: Option<u32>,
+}
+
 pub struct Prepared {
+    pub(super) result_best: Option<ResultBest>,
+    pub table_level: String,
     pub play: PreparedPlaySession,
     pub difficulty_tables: DifficultyTableMemberships,
     pub profile: ProfileConfig,
@@ -34,6 +44,7 @@ pub struct Prepared {
 }
 
 pub(super) struct ExportInputs {
+    result_best: Option<ResultBest>,
     pub chart_path: PathBuf,
     pub table_level: String,
     difficulty_tables: DifficultyTableMemberships,
@@ -99,6 +110,8 @@ impl ExportInputs {
         play.session.input_offset_auto_adjust_enabled = false;
         play.session.input_offset_auto_adjust = None;
         Ok(Prepared {
+            result_best: self.result_best,
+            table_level: self.table_level,
             play,
             difficulty_tables: self.difficulty_tables,
             profile: self.profile,
@@ -181,10 +194,12 @@ pub(super) fn load_inputs_with_profile(
                 )
                 .unwrap_or_default();
                 if !sources.is_empty()
-                    && options
-                        .output
-                        .file_name()
-                        .is_some_and(|name| name.to_string_lossy().contains("{table}"))
+                    && (!options.skip_decide
+                        || !options.skip_result
+                        || options
+                            .output
+                            .file_name()
+                            .is_some_and(|name| name.to_string_lossy().contains("{table}")))
                     && let Some(chart) = library.list_charts_by_ids(&[imported.chart_id])?.pop()
                 {
                     match crate::screens::select_model::difficulty_table_text_for_chart_with_active_sources(
@@ -253,6 +268,17 @@ pub(super) fn load_inputs_with_profile(
     };
     let best =
         scores.as_ref().map(|db| db.best_ex_score(prepared_chart.score_key)).transpose()?.flatten();
+    let result_best = if !options.skip_result
+        && let Some(db) = &scores
+    {
+        db.best_scores_for_charts(&[prepared_chart.score_key])?.pop().map(|b| ResultBest {
+            clear: b.clear_type,
+            max_combo: b.numeric_score_available.then_some(b.max_combo),
+            bp: b.numeric_score_available.then_some(b.bp),
+        })
+    } else {
+        None
+    };
     let ghost = scores
         .as_ref()
         .map(|db| {
@@ -264,6 +290,7 @@ pub(super) fn load_inputs_with_profile(
         .transpose()?
         .flatten();
     Ok(ExportInputs {
+        result_best,
         chart_path,
         table_level,
         difficulty_tables,
@@ -445,6 +472,8 @@ fn validate_sound_files(
 #[cfg(windows)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct DirectInputs {
+    result_best: Option<ResultBest>,
+    table_level: String,
     chart_path: PathBuf,
     chart_sha256: [u8; 32],
     difficulty_tables: Vec<bmz_render::snapshot::DifficultyTableMembership>,
@@ -465,6 +494,8 @@ impl ExportInputs {
         profile.clear_cli_play();
         profile.ir = Default::default();
         Ok(DirectInputs {
+            result_best: self.result_best.clone(),
+            table_level: self.table_level.clone(),
             chart_path: self.chart_path.clone(),
             chart_sha256: self.prepared_chart.chart.identity.file_sha256,
             difficulty_tables: self.difficulty_tables.entries().to_vec(),
@@ -489,6 +520,8 @@ impl ExportInputs {
 impl DirectInputs {
     pub fn prepare(self, options: &VideoExportOptions) -> Result<ExportInputs> {
         let Self {
+            result_best,
+            table_level,
             chart_path,
             chart_sha256,
             difficulty_tables,
@@ -531,7 +564,8 @@ impl DirectInputs {
         );
         Ok(ExportInputs {
             chart_path,
-            table_level: String::new(),
+            result_best,
+            table_level,
             difficulty_tables: DifficultyTableMemberships::new(difficulty_tables),
             prepared_chart,
             library,

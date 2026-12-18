@@ -133,6 +133,8 @@ pub struct VideoExportOptions {
     pub replay_slot: Option<u8>,
     pub overwrite: bool,
     pub metadata: bool,
+    pub skip_decide: bool,
+    pub skip_result: bool,
     pub battle: bool,
     pub codec: VideoCodec,
     pub encoder: VideoEncoder,
@@ -265,6 +267,8 @@ pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
         replay_slot: None,
         overwrite: false,
         metadata: false,
+        skip_decide: false,
+        skip_result: false,
         battle: false,
         codec: VideoCodec::default(),
         encoder: VideoEncoder::default(),
@@ -277,6 +281,14 @@ pub(super) fn parse(args: &[String]) -> Result<VideoExportOptions> {
     };
     let mut args = args[1..].iter();
     while let Some(arg) = args.next() {
+        if arg == super::SKIP_DECIDE_ARG {
+            options.skip_decide = true;
+            continue;
+        }
+        if arg == super::SKIP_RESULT_ARG {
+            options.skip_result = true;
+            continue;
+        }
         if arg == "--overwrite" {
             options.overwrite = true;
             continue;

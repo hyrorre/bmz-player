@@ -665,6 +665,42 @@ fn finish_session_result_when(
     )
 }
 
+impl FinishSessionSnapshot {
+    /// Shared result data, independent of database updates and IR submission.
+    pub(crate) fn summary(
+        &self,
+        stored: &StoredPlayResult,
+        applied_arrange: &AppliedArrange,
+    ) -> ResultSummary {
+        let snapshot = self;
+        let result = &self.result;
+        let mut summary = ResultSummary::from_play_result(result, stored, &self.chart);
+        summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
+            &snapshot.chart.metadata,
+            snapshot.reference_total.unwrap_or(result.total_notes),
+            snapshot.rule_mode,
+        ) as f32;
+        summary.skin_attempt = snapshot.skin_attempt;
+        summary.key_mode = snapshot.primary_key_mode;
+        summary.note_judge_window = Some(snapshot.note_judge_window);
+        summary.arrange = applied_arrange.arrange.as_str().to_string();
+        summary.arrange_2p = applied_arrange.arrange_2p.as_str().to_string();
+        summary.lane_shuffle_pattern = applied_arrange.pattern.clone().unwrap_or_default();
+        summary.battle_opponent = snapshot.battle_opponent.clone();
+        summary
+    }
+
+    pub(crate) fn lane_details(&self, applied_arrange: &AppliedArrange) -> ResultLaneDetails {
+        ResultLaneDetails::new(
+            &self.chart,
+            &self.result,
+            applied_arrange,
+            self.result_lane_key_mode,
+            &self.auto_scratch_lanes,
+        )
+    }
+}
+
 fn finish_session_snapshot_result(
     score_db: &mut ScoreDatabase,
     network_db: &mut NetworkDatabase,
@@ -778,26 +814,14 @@ fn finish_session_snapshot_result(
                 },
             )?
         };
-    let mut summary = ResultSummary::from_play_result(&result, &stored, &snapshot.chart);
+    let mut summary = snapshot.summary(&stored, applied_arrange);
     summary.folder_ir_disabled = ir_privacy.disabled;
-    summary.total_gauge = bmz_gameplay::gauge::gauge_total_for_play(
-        &snapshot.chart.metadata,
-        snapshot.reference_total.unwrap_or(result.total_notes),
-        snapshot.rule_mode,
-    ) as f32;
     summary.last_played_at =
         score_data_changed.then_some(stored.played_at).filter(|date| *date > 0);
-    summary.skin_attempt = snapshot.skin_attempt;
     // Result refers to the same pre-save record as its MYBEST score display.
     summary.skin_attempt.best_score_options =
         previous_best.as_ref().and_then(|best| best.play_options);
-    summary.key_mode = snapshot.primary_key_mode;
-    summary.note_judge_window = Some(snapshot.note_judge_window);
     summary.clear_type = summary_clear_type;
-    summary.arrange = applied_arrange.arrange.as_str().to_string();
-    summary.arrange_2p = applied_arrange.arrange_2p.as_str().to_string();
-    summary.lane_shuffle_pattern = applied_arrange.pattern.clone().unwrap_or_default();
-    summary.battle_opponent = snapshot.battle_opponent.clone();
     summary.target_ex_score = target_ex_score;
     summary.saved_replay_slots = stored.slot_paths.each_ref().map(Option::is_some);
     if let Some(best) = &previous_best {
@@ -857,13 +881,7 @@ fn finish_session_snapshot_result(
         );
     }
 
-    let lane_details = ResultLaneDetails::new(
-        &snapshot.chart,
-        &result,
-        applied_arrange,
-        snapshot.result_lane_key_mode,
-        &snapshot.auto_scratch_lanes,
-    );
+    let lane_details = snapshot.lane_details(applied_arrange);
     let mut comparisons = snapshot.comparisons.clone();
     for (comparison, key) in comparisons.iter_mut().zip(comparison_keys) {
         let other = &mut comparison.summary;
@@ -942,7 +960,7 @@ fn finish_session_snapshot_result(
     })
 }
 
-fn clear_type_from_name(name: &str) -> Option<ClearType> {
+pub(crate) fn clear_type_from_name(name: &str) -> Option<ClearType> {
     match name {
         "NoPlay" => Some(ClearType::NoPlay),
         "Failed" => Some(ClearType::Failed),

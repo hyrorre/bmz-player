@@ -153,7 +153,9 @@ Commands:
 
   monitors list                                  List monitor IDs for --monitor
 
-  export video <PATH> [-o <OUTPUT.mp4>] [OPTIONS] Render Play (skin entry to exit) to a video
+  export video <PATH> [-o <OUTPUT.mp4>] [OPTIONS] Render Decide, Play and Result to a video
+    --skip-decide              Omit the Decide screen
+    --skip-result              Omit the Result screen (10 seconds plus fadeout)
     -o, --output PATH          Default: {table} {title} {subtitle}.mp4 (filename placeholders)
     --resolution WIDTHxHEIGHT  Default: 1920x1080 (even dimensions)
     --fps N[/D]                Default: 60; rational FPS supported
