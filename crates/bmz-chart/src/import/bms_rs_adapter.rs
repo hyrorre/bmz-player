@@ -91,7 +91,9 @@ use timing::*;
 
 pub(crate) const MAX_SUPPORTED_MEASURE: u32 = 100_000;
 
-pub(crate) fn openlr2_resolved_text(
+/// The text OpenLR2 reads: the BMS source with the encoding and `#RANDOM` resolved, as the file
+/// stands for LR2. The BMZ extension note lines are still in it (see [`openlr2_resolved_text`]).
+pub(crate) fn openlr2_resolved_source(
     path: &Path,
     bytes: &[u8],
     encoding: Option<BmsTextEncoding>,
@@ -103,7 +105,7 @@ pub(crate) fn openlr2_resolved_text(
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         text = text.find('\n').map_or_else(String::new, |end| text[end..].to_string());
     }
-    let resolved = resolve_kaleid_source(
+    Ok(resolve_kaleid_source(
         &text,
         false,
         source,
@@ -111,11 +113,25 @@ pub(crate) fn openlr2_resolved_text(
         &mut Vec::new(),
         &mut Vec::new(),
     )
-    .0;
+    .0)
+}
+
+pub(crate) fn openlr2_resolved_text(
+    path: &Path,
+    bytes: &[u8],
+    encoding: Option<BmsTextEncoding>,
+    source: &BmsRandomSource,
+) -> Result<String, ImportError> {
     // The extension notes are layered on afterwards from the BMZ load; OpenLR2
     // must not read the same lines as BGM, BPM, STOP, bar length or BGA.
-    Ok(kaleid::blank_extension_note_lines(&resolved))
+    Ok(blank_extension_lines(&openlr2_resolved_source(path, bytes, encoding, source)?))
 }
+
+/// Blanks the lines of the BMZ extension notes, keeping the line count.
+pub(crate) fn blank_extension_lines(text: &str) -> String {
+    kaleid::blank_extension_note_lines(text)
+}
+
 const SPARSE_BMS_MESSAGE_OBJECT_THRESHOLD: usize = 8_192;
 const SPARSE_BMS_MARKER_HEADER: &str = "BMZSPARSE";
 

@@ -302,6 +302,8 @@ pub struct PlayStartOptions {
     pub arrange_pattern: Option<Vec<u8>>,
     /// Start from the previous play's resolved arrangement.
     pub reuse_applied_arrangement: bool,
+    /// See `PlaySessionOptions::conditional_keeps_bmz_clock`.
+    pub conditional_keeps_bmz_clock: bool,
     /// Override the starting gauge value (used to carry the gauge between
     /// charts in a course).  None means use the gauge's default `init`.
     pub initial_gauge_value: Option<f32>,
@@ -482,6 +484,7 @@ pub fn play_session_options_from_start(
         bms_switch_choices: start_options.bms_switch_choices,
         arrange_pattern: start_options.arrange_pattern,
         reuse_applied_arrangement: start_options.reuse_applied_arrangement,
+        conditional_keeps_bmz_clock: start_options.conditional_keeps_bmz_clock,
         initial_gauge_value: start_options.initial_gauge_value,
         initial_gauge_values: start_options.initial_gauge_values,
         initial_course_combo: start_options.initial_course_combo,
@@ -863,6 +866,7 @@ pub(crate) fn apply_replay(options: &mut PlayStartOptions, replay: &ReplayFile) 
     options.bms_switch_choices = replay.bms_switch_choices.clone();
     options.lr2_seed = replay.lr2_seed;
     options.arrange_pattern = replay.lane_shuffle_pattern.clone();
+    options.conditional_keeps_bmz_clock = replay.conditional_keeps_bmz_clock();
     // Play back at the recorded rate, not the player's current FREQ.
     options.freq_semitones = replay.recorded_freq_semitones();
     options.freq_audio_mode = replay.freq_audio_mode;

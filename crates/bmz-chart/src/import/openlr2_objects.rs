@@ -46,9 +46,123 @@ pub(super) enum Origin {
     SoundOnly,
 }
 
+/// Where an object is written in the source: the measure and the reduced position inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct SourcePos {
+    pub measure: u32,
+    pub num: u32,
+    pub den: u32,
+}
+
+impl SourcePos {
+    /// The `index`-th of `divisions` objects of a measure, reduced as the conditional programs'
+    /// position keys are.
+    pub(crate) fn new(measure: u32, index: u32, divisions: u32) -> Self {
+        let (mut a, mut b) = (index, divisions);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let gcd = a.max(1);
+        Self { measure, num: index / gcd, den: divisions / gcd }
+    }
+}
+
+/// What a note of the rebuilt lanes is made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Lr2NoteKeyKind {
+    /// A single note, a mine or the start of a long note.
+    Start,
+    /// The end of a long note: the object that closes it.
+    End,
+    /// The end of a long note that has no closing object, which plays at the start's own place.
+    Synthetic,
+}
+
+/// The key of a note OpenLR2 builds from an object of the chart text. The same key is the same
+/// note in every chart text made of the same lines (the branches of a dynamic `#CONDITIONAL`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct Lr2NoteKey {
+    /// OpenLR2's lane, 0..20.
+    pub lane: u8,
+    pub mine: bool,
+    pub pos: SourcePos,
+    pub kind: Lr2NoteKeyKind,
+}
+
+/// Gives the notes of the rebuilt lanes their IDs.
+pub(crate) trait NoteIds {
+    /// The ID of a note OpenLR2 builds.
+    fn lr2(&mut self, key: Lr2NoteKey) -> NoteId;
+    /// The ID of a note kept from BMZ's own load.
+    fn kept(&mut self, note: &NoteEvent) -> NoteId;
+}
+
+/// A chart text read alone: the IDs follow OpenLR2's order from 0, and the kept notes come after.
+#[derive(Default)]
+pub(crate) struct SequentialIds(u32);
+
+impl SequentialIds {
+    fn next(&mut self) -> NoteId {
+        let id = NoteId(self.0);
+        self.0 += 1;
+        id
+    }
+}
+
+impl NoteIds for SequentialIds {
+    fn lr2(&mut self, _key: Lr2NoteKey) -> NoteId {
+        self.next()
+    }
+    fn kept(&mut self, _note: &NoteEvent) -> NoteId {
+        self.next()
+    }
+}
+
+/// The IDs of a conditional program: a note has the ID its key has in the program's table, in
+/// every branch, and a kept note keeps the ID the program gave it.
+pub(crate) struct KeyedIds<'a> {
+    table: &'a std::collections::BTreeMap<Lr2NoteKey, u32>,
+    used: std::collections::HashSet<u32>,
+    extra: u32,
+}
+
+impl<'a> KeyedIds<'a> {
+    pub(crate) fn new(
+        table: &'a std::collections::BTreeMap<Lr2NoteKey, u32>,
+        first_extra: u32,
+    ) -> Self {
+        Self { table, used: std::collections::HashSet::new(), extra: first_extra }
+    }
+}
+
+impl NoteIds for KeyedIds<'_> {
+    fn lr2(&mut self, key: Lr2NoteKey) -> NoteId {
+        // A second note of one chart with the same key (or a key the table does not know) gets
+        // an ID of its own after the table's, so no ID is used twice.
+        if let Some(&id) = self.table.get(&key)
+            && self.used.insert(id)
+        {
+            return NoteId(id);
+        }
+        let id = self.extra;
+        self.extra += 1;
+        self.used.insert(id);
+        NoteId(id)
+    }
+    fn kept(&mut self, note: &NoteEvent) -> NoteId {
+        note.id
+    }
+}
+
 /// One `NoteStruct` of `bmsobj`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct LrObject {
+    /// Where the object is written; `None` for the entries LR2 adds.
+    pub source: Option<SourcePos>,
+    /// The converted channel as it was read, before the real-time loop changes `op`.
+    pub source_op: i32,
+    /// Where the object that closes the long note this one starts is written.
+    pub ln_end_source: Option<SourcePos>,
     /// `bmsTiming` before the real-time loop.
     pub position: f64,
     /// Converted LR2 channel; changed by the loop as in LR2.
@@ -81,10 +195,10 @@ pub(super) struct LrObject {
 }
 
 /// `bmsobj` after the real-time loop and the second sort.
-pub(super) struct Loaded {
-    pub objects: Vec<LrObject>,
+pub(crate) struct Loaded {
+    pub(super) objects: Vec<LrObject>,
     /// LR2 moved every object one measure later for a note at position 0.
-    pub origin_shift: bool,
+    pub(crate) origin_shift: bool,
     /// LR2's clock between its objects, to time a place no object is at.
     clock: Vec<ClockSegment>,
 }
@@ -125,7 +239,12 @@ impl Loaded {
         }
         let fraction = (precise - measure.start_tick.0) as f64 / measure.tick_len as f64;
         let shift = if self.origin_shift { 1.0 } else { 0.0 };
-        let position = f64::from(measure.index) + fraction + shift;
+        self.time_ms_at_position(f64::from(measure.index) + fraction + shift)
+    }
+
+    /// LR2's time in ms of a position in measures (a measure plus a fraction) after the origin
+    /// shift. At a position an object is at, the time is that object's, before a STOP it starts.
+    pub(crate) fn time_ms_at_position(&self, position: f64) -> Option<f64> {
         let segment = self.clock.iter().rev().find(|segment| segment.start <= position)?;
         if position == segment.start {
             return Some(segment.start_ms);
@@ -133,6 +252,31 @@ impl Loaded {
         let run =
             240.0 / segment.bpm * segment.measure_length * (position - segment.start) * 1000.0;
         Some(segment.start_ms + run + segment.stop_ms)
+    }
+
+    /// The keys of every note the objects of the text can make: each object of a note channel as
+    /// a note, as the end of a long note, and as the end of a long note without a closing object.
+    /// Chart texts made of some of the lines have notes whose keys are among these.
+    pub(crate) fn note_keys(&self) -> Vec<Lr2NoteKey> {
+        let mut keys = Vec::new();
+        for o in self.objects.iter().filter(|o| matches!(o.origin, Origin::Data)) {
+            let Some(pos) = o.source else { continue };
+            let (lane, mine) = match o.source_op {
+                10..=29 => (o.source_op - 10, false),
+                50..=69 => (o.source_op - 50, false),
+                130..=148 => (o.source_op - 130, true),
+                _ => continue,
+            };
+            let lane = lane as u8;
+            for (kind, mine) in [
+                (Lr2NoteKeyKind::Start, mine),
+                (Lr2NoteKeyKind::End, false),
+                (Lr2NoteKeyKind::Synthetic, mine),
+            ] {
+                keys.push(Lr2NoteKey { lane, mine, pos, kind });
+            }
+        }
+        keys
     }
 }
 
@@ -434,6 +578,9 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                 let token = [org_at(ii), org_at(ii + 1)];
                 let key = if base62 { token } else { token.map(|b| b.to_ascii_uppercase()) };
                 objects.push(LrObject {
+                    source: Some(SourcePos::new(measure, index as u32, divisions as u32)),
+                    source_op: channel,
+                    ln_end_source: None,
                     position: f64::from(measure) + index as f64 / divisions as f64,
                     op: channel,
                     val: f64::from(value),
@@ -477,6 +624,9 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
     }
     if sound_only {
         objects.push(LrObject {
+            source: None,
+            source_op: 4,
+            ln_end_source: None,
             position: 0.0,
             op: 4,
             val: 1295.0,
@@ -498,6 +648,9 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
     }
     for measure in 0..MEASURE_OBJECTS {
         objects.push(LrObject {
+            source: None,
+            source_op: 2,
+            ln_end_source: None,
             position: f64::from(measure),
             op: 2,
             val: measure_length[measure as usize],
@@ -586,6 +739,7 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                 objects[start].realtime_ln = realtime;
                 objects[start].ln_end_tick = objects[i].tick;
                 objects[start].ln_end_sub_tick = objects[i].sub_tick;
+                objects[start].ln_end_source = objects[i].source;
                 pending[slot] = usize::MAX;
             }
         } else if (lnobj != -1 || !source.typed_lnobj.is_empty()) && (10..=29).contains(&op) {
@@ -607,6 +761,7 @@ pub(super) fn load(text: &str, source: &IntermediateChart, pms: bool) -> Loaded 
                 objects[start].realtime_ln = realtime;
                 objects[start].ln_end_tick = objects[i].tick;
                 objects[start].ln_end_sub_tick = objects[i].sub_tick;
+                objects[start].ln_end_source = objects[i].source;
                 objects[start].lnobj_end = true;
                 objects[start].end_mode = end_mode;
                 pending[slot] = usize::MAX;
@@ -706,6 +861,7 @@ pub(super) fn rebuild(
     source: &IntermediateChart,
     loaded: &Loaded,
     shift_ticks: u64,
+    ids: &mut dyn NoteIds,
 ) {
     let objects = &loaded.objects;
     let floor_us = |ms: f64| TimeUs((ms * 1000.0).floor() as i64);
@@ -750,14 +906,9 @@ pub(super) fn rebuild(
         }
     }
 
-    // The rebuilt notes take the IDs 0.. in LR2's order, so adding a BMZ
-    // extension never moves them; the notes kept from BMZ follow (see below).
-    let mut next_id = 0;
-    let mut id = || {
-        let current = NoteId(next_id);
-        next_id += 1;
-        current
-    };
+    // The rebuilt notes take their IDs from `ids`: for a chart text read alone 0.. in LR2's
+    // order, so adding a BMZ extension never moves them, and the notes kept from BMZ follow (see
+    // below); for a conditional program the ID of the note's key.
     // BMZ's loader moves the lanes of a `#4K` / `#6K` / `#8K` chart's standard notes (invisible notes
     // included); OpenLR2 does not read the declaration. The invisible notes go back to the lane they
     // were declared on, like the rebuilt notes, by the record the loader left (when two lanes
@@ -830,11 +981,30 @@ pub(super) fn rebuild(
             let tick = ChartTick(tick.saturating_add(shift_ticks));
             let time = floor_us(o.realtime);
             let sound = if mine { None } else { o.wav_key.and_then(|k| sound_of.get(&k).copied()) };
-            let start_id = id();
+            let source_pos = o.source.unwrap_or(SourcePos { measure: 0, num: 0, den: 1 });
+            let start_id = ids.lr2(Lr2NoteKey {
+                lane: lane_index as u8,
+                mine: o.mine > 0.0,
+                pos: source_pos,
+                kind: Lr2NoteKeyKind::Start,
+            });
             exact_ms.insert(start_id, o.realtime);
             // An unpaired LN start has realTiming_ln == -1 and plays as a single note.
             if long {
-                let end_id = id();
+                let end_id = ids.lr2(match o.ln_end_source {
+                    Some(pos) => Lr2NoteKey {
+                        lane: lane_index as u8,
+                        mine: false,
+                        pos,
+                        kind: Lr2NoteKeyKind::End,
+                    },
+                    None => Lr2NoteKey {
+                        lane: lane_index as u8,
+                        mine: o.mine > 0.0,
+                        pos: source_pos,
+                        kind: Lr2NoteKeyKind::Synthetic,
+                    },
+                });
                 let end_tick =
                     ChartTick(o.ln_end_tick.unwrap_or(tick.0).saturating_add(shift_ticks));
                 let end_sub_tick =
@@ -903,7 +1073,7 @@ pub(super) fn rebuild(
     // The notes kept from BMZ take the IDs after the rebuilt ones.
     let mut remap: HashMap<NoteId, NoteId> = HashMap::new();
     for note in kept.iter_mut().flatten() {
-        let new = id();
+        let new = ids.kept(note);
         remap.insert(note.id, new);
         note.id = new;
     }
